@@ -22,6 +22,8 @@ pub(crate) struct SpawnOpts {
     cwd: Option<String>,
     env: Vec<(String, String)>,
     clear_env: bool,
+    /// scrub adjustments (SPEC §3.6 part two.6): names kept / dropped beyond the default rule
+    env_policy: super::subenv::EnvPolicy,
     pub(crate) stdin: bool,
     sandbox: Value,
     /// set by [`build`]: the sandbox policy + network proxy; the caller keeps it alive for as
@@ -45,6 +47,7 @@ pub(crate) fn parse_opts(t: &Table) -> mlua::Result<SpawnOpts> {
         cwd,
         env,
         clear_env: t.get::<Option<bool>>("clear_env")?.unwrap_or(false),
+        env_policy: super::subenv::policy_from(t)?,
         stdin: t.get::<Option<bool>>("stdin")?.unwrap_or(false),
         // inside a tool call the core forces the context policy (SPEC §3.6)
         sandbox: crate::exec_ctx::spawn_sandbox(t, t.get("sandbox")?)?,
@@ -88,8 +91,11 @@ pub(crate) fn build(o: &SpawnOpts, default_cwd: &str) -> mlua::Result<Command> {
     };
     *o.prepared.borrow_mut() = prepared;
     c.current_dir(&cwd);
-    if o.clear_env {
-        c.env_clear();
+    // every child starts from the scrubbed parent environment (dsh scrubbedParentEnv); explicit
+    // variables merge after it, so deliberately forwarded credentials still work
+    c.env_clear();
+    if !o.clear_env {
+        c.envs(super::subenv::scrubbed_parent_env(&o.env_policy));
     }
     for (k, v) in o.env.iter().chain(extra_env.iter()) {
         c.env(k, v);
@@ -233,6 +239,24 @@ impl UserData for Process {
 
 pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
     let t = lua.create_table()?;
+    // alive(pid) -> whether a process with this pid exists (spill-file cleanup, stale records)
+    t.set("alive", lua.create_function(|_, pid: u32| Ok(super::peers::alive(pid)))?)?;
+    // env{env_include?, env_exclude?} -> the scrubbed parent environment every child starts from
+    // (SPEC §3.6 part two.6) — for spawners outside mare.proc/job/pty (MCP servers, sub-agents)
+    t.set(
+        "env",
+        lua.create_function(|lua, opts: Option<Table>| {
+            let policy = match &opts {
+                Some(o) => super::subenv::policy_from(o)?,
+                None => Default::default(),
+            };
+            let out = lua.create_table()?;
+            for (k, v) in super::subenv::scrubbed_parent_env(&policy) {
+                out.set(k.to_string_lossy().to_string(), v.to_string_lossy().to_string())?;
+            }
+            Ok(out)
+        })?,
+    )?;
     let cwd2 = cwd.clone();
     t.set(
         "spawn",
@@ -301,36 +325,54 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                 let (mut ob, mut eb) = (HeadTail::new(max), HeadTail::new(max));
                 let (mut obuf, mut ebuf) = (vec![0u8; 16384], vec![0u8; 16384]);
                 let (mut o_done, mut e_done) = (false, false);
+                // bytes → text per stream, characters split across reads kept whole; non-UTF-8
+                // output decoded (Windows console code page / Codex guess) — pi-rust output_decode
+                let (mut od, mut ed) = (super::outdecode::StreamDecoder::new(), super::outdecode::StreamDecoder::new());
                 let deadline = timeout.map(|d| tokio::time::Instant::now() + d);
                 let mut timed_out = false;
                 let mut cancelled = false;
                 let never = CancellationTokenOpt(token);
+                // the shell itself may exit while a background child keeps the pipes open: don't
+                // wait for EOF — after a short grace, stop reading and say so (pi bash.ts)
+                let mut exited: Option<std::process::ExitStatus> = None;
+                let mut drain_until: Option<tokio::time::Instant> = None;
+                let mut background_left = false;
                 while !(o_done && e_done) {
                     tokio::select! {
+                        s = child.wait(), if exited.is_none() => {
+                            exited = s.ok();
+                            drain_until = Some(tokio::time::Instant::now() + Duration::from_millis(250));
+                        }
+                        _ = async { tokio::time::sleep_until(drain_until.unwrap()).await }, if drain_until.is_some() => {
+                            background_left = !(o_done && e_done);
+                            break;
+                        }
                         r = out.read(&mut obuf), if !o_done => {
                             let n = r.unwrap_or(0);
-                            if n == 0 { o_done = true; continue; }
-                            ob.push(&obuf[..n]);
+                            let text = if n == 0 { o_done = true; od.finish() } else { od.push(&obuf[..n]) };
+                            if text.is_empty() { continue; }
+                            ob.push(text.as_bytes());
                             if let Some(f) = spill.as_mut() {
-                                let _ = f.write_all(&obuf[..n]).await;
+                                let _ = f.write_all(text.as_bytes()).await;
                             }
                             if let Some(f) = &on_output {
-                                let _ = mare_shared::exec_ctx::call_in::<()>(&lua, ectx.clone(), f.clone(), lua.create_string(&obuf[..n])?).await;
+                                let _ = mare_shared::exec_ctx::call_in::<()>(&lua, ectx.clone(), f.clone(), lua.create_string(&text)?).await;
                             }
                         }
                         r = err.read(&mut ebuf), if !e_done => {
                             let n = r.unwrap_or(0);
-                            if n == 0 { e_done = true; continue; }
+                            let text = if n == 0 { e_done = true; ed.finish() } else { ed.push(&ebuf[..n]) };
+                            if text.is_empty() { continue; }
                             if merge {
-                                ob.push(&ebuf[..n]);
+                                ob.push(text.as_bytes());
                                 if let Some(f) = spill.as_mut() {
-                                    let _ = f.write_all(&ebuf[..n]).await;
+                                    let _ = f.write_all(text.as_bytes()).await;
                                 }
                                 if let Some(f) = &on_output {
-                                    let _ = mare_shared::exec_ctx::call_in::<()>(&lua, ectx.clone(), f.clone(), lua.create_string(&ebuf[..n])?).await;
+                                    let _ = mare_shared::exec_ctx::call_in::<()>(&lua, ectx.clone(), f.clone(), lua.create_string(&text)?).await;
                                 }
                             } else {
-                                eb.push(&ebuf[..n]);
+                                eb.push(text.as_bytes());
                             }
                         }
                         _ = sleep_until(deadline) => {
@@ -345,9 +387,9 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                 }
                 // Both streams may close while the process keeps running (e.g. `exec >&-`): the wait
                 // for exit must still honour the deadline and the cancellation token.
-                if !(timed_out || cancelled) {
+                if !(timed_out || cancelled) && exited.is_none() {
                     tokio::select! {
-                        _ = child.wait() => {}
+                        s = child.wait() => exited = s.ok(),
                         _ = sleep_until(deadline) => timed_out = true,
                         _ = never.cancelled() => cancelled = true,
                     }
@@ -355,12 +397,48 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                 // hard stop: SIGTERM → grace → SIGKILL → bounded reap (SPEC §3.6 part five)
                 let mut stop_unconfirmed = false;
                 let st = if timed_out || cancelled {
-                    let (st, confirmed) = stop_tree(&mut child, pid, grace).await;
-                    stop_unconfirmed = !confirmed;
-                    st
+                    // an interrupt is an interrupt first (Codex unified_exec: the interrupt
+                    // character, then the hard stop): SIGINT to the group, a moment to stop
+                    let mut early = None;
+                    if cancelled {
+                        kill_group(pid, Signal::Int);
+                        early = tokio::time::timeout(Duration::from_secs(1), child.wait()).await.ok().and_then(|r| r.ok());
+                    }
+                    if early.is_some() && !platform::tree_alive(pid) {
+                        early
+                    } else {
+                        let (st, confirmed) = stop_tree(&mut child, pid, grace).await;
+                        stop_unconfirmed = !confirmed;
+                        st
+                    }
+                } else if let Some(s) = exited {
+                    Some(s)
                 } else {
                     Some(child.wait().await.map_err(rt_err)?)
                 };
+                // what the command wrote while it was being stopped (an INT handler's last words)
+                // is still in the pipes: drain it, bounded
+                if timed_out || cancelled {
+                    let until = tokio::time::Instant::now() + Duration::from_millis(300);
+                    while !(o_done && e_done) {
+                        tokio::select! {
+                            r = out.read(&mut obuf), if !o_done => {
+                                let n = r.unwrap_or(0);
+                                let text = if n == 0 { o_done = true; od.finish() } else { od.push(&obuf[..n]) };
+                                ob.push(text.as_bytes());
+                                if let Some(f) = spill.as_mut() {
+                                    let _ = f.write_all(text.as_bytes()).await;
+                                }
+                            }
+                            r = err.read(&mut ebuf), if !e_done => {
+                                let n = r.unwrap_or(0);
+                                let text = if n == 0 { e_done = true; ed.finish() } else { ed.push(&ebuf[..n]) };
+                                if merge { ob.push(text.as_bytes()) } else { eb.push(text.as_bytes()) }
+                            }
+                            _ = tokio::time::sleep_until(until) => break,
+                        }
+                    }
+                }
                 if let Some(f) = spill.as_mut() {
                     let _ = f.flush().await;
                 }
@@ -386,6 +464,9 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                     t.set("stop_unconfirmed", true)?;
                 }
                 t.set("dropped", dropped)?;
+                if background_left {
+                    t.set("background_left", true)?;
+                }
                 if let Some(sb) = &sandbox {
                     t.set("sandbox", sb.report(&lua)?)?;
                     let stderr_text = String::from_utf8_lossy(&eb);

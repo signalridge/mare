@@ -54,17 +54,28 @@ pub fn style_from(theme: &Theme, v: &Value) -> Style {
     st
 }
 
-fn span_from(theme: &Theme, v: Value) -> mlua::Result<Option<Span>> {
+/// Text from Lua → spans. Untrusted text may carry SGR colors: they are parsed into styled spans
+/// (layered on the span's style); every other escape is removed here (SPEC §6.5 trust boundary).
+fn text_spans(text: &str, style: Style) -> Vec<Span> {
+    let text = mare_shared::style::expand_tabs(text);
+    if !text.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+        return vec![Span::styled(text, style)];
+    }
+    let clean = mare_shared::ansi::sanitize(&text, true);
+    mare_shared::ansi::sgr_spans(&clean, style)
+}
+
+fn span_from(theme: &Theme, v: Value) -> mlua::Result<Vec<Span>> {
     Ok(match v {
-        Value::String(s) => Some(Span::raw(mare_shared::style::expand_tabs(&s.to_str()?))),
-        Value::Integer(n) => Some(Span::raw(n.to_string())),
-        Value::Number(n) => Some(Span::raw(n.to_string())),
+        Value::String(s) => text_spans(&s.to_str()?, Style::default()),
+        Value::Integer(n) => vec![Span::raw(n.to_string())],
+        Value::Number(n) => vec![Span::raw(n.to_string())],
         Value::Table(t) => {
             let text: String = t.get::<Option<String>>("text")?.unwrap_or_default();
             let style = style_from(theme, &t.get::<Value>("style")?);
-            Some(Span::styled(mare_shared::style::expand_tabs(&text), style))
+            text_spans(&text, style)
         }
-        _ => None,
+        _ => vec![],
     })
 }
 
@@ -73,16 +84,14 @@ fn spans_from(theme: &Theme, v: Value) -> mlua::Result<Vec<Span>> {
         Value::Table(t) if t.get::<Option<String>>("type")?.is_none() => {
             let mut out = vec![];
             for v in t.sequence_values::<Value>() {
-                if let Some(s) = span_from(theme, v?)? {
-                    out.push(s);
-                }
+                out.extend(span_from(theme, v?)?);
             }
             Ok(out)
         }
         Value::Table(t) if t.get::<Option<String>>("type")?.as_deref() == Some("line") => {
             spans_from(theme, t.get("spans")?)
         }
-        v => Ok(span_from(theme, v)?.into_iter().collect()),
+        v => span_from(theme, v),
     }
 }
 
@@ -101,7 +110,9 @@ fn line_from(theme: &Theme, t: &Table) -> mlua::Result<Line> {
 pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
     let t = match v {
         Value::Nil => return Ok(Node::Empty),
-        Value::String(s) => return Ok(Node::Paragraph { line: Line::raw(s.to_str()?.to_string()), indent: vec![] }),
+        Value::String(s) => {
+            return Ok(Node::Paragraph { line: Line::new(text_spans(&s.to_str()?, Style::default())), indent: vec![] });
+        }
         Value::Table(t) => t,
         _ => return Ok(Node::Empty),
     };
@@ -115,7 +126,7 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
         return Ok(Node::Lines(out));
     };
     Ok(match ty.as_str() {
-        "span" => Node::Line(Line::new(span_from(theme, Value::Table(t))?.into_iter().collect())),
+        "span" => Node::Line(Line::new(span_from(theme, Value::Table(t))?)),
         "line" => {
             let line = line_from(theme, &t)?;
             if t.get::<Option<bool>>("wrap")?.unwrap_or(false) {
@@ -407,6 +418,21 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
     )?;
     let s = sh!();
     ui.set("focused", lua.create_function(move |_, ()| Ok(s.focused.load(Ordering::Relaxed)))?)?;
+    // caps() -> the terminal capability table (static table + startup probe + `ui/caps`
+    // listeners): {sync, scroll_region, truecolor, grapheme, kitty_keyboard, position_known, …}
+    let s2 = shared.clone();
+    ui.set("caps", lua.create_function(move |lua, ()| mare_shared::lua::json_to_lua(lua, &s2.caps.read().unwrap()))?)?;
+    // slow_frames() -> { {at_ms, ms, what}, … } frames over 16ms, newest last (128 kept)
+    ui.set(
+        "slow_frames",
+        lua.create_function(|lua, ()| {
+            let v: Vec<serde_json::Value> = mare_shared::profile::slow_frames()
+                .into_iter()
+                .map(|(at, ms, what)| serde_json::json!({ "at_ms": at, "ms": ms, "what": what }))
+                .collect();
+            mare_shared::lua::json_to_lua(lua, &serde_json::Value::Array(v))
+        })?,
+    )?;
     let s = sh!();
     ui.set(
         "notify",

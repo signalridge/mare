@@ -14,7 +14,13 @@ use std::sync::{Arc, Mutex};
 /// side-effecting tool, at each step start — SPEC §3.6, dsh session-checkpoint-policy), at an
 /// explicit `flush()`, and on close. No timer-based group commit.
 pub struct LuaSessionFile {
-    file: Arc<Mutex<SessionFile>>,
+    /// `None` once closed (`close()`): the session's lock and in-process registry entry are
+    /// released at once, not whenever Lua collects the handle
+    file: Arc<Mutex<Option<SessionFile>>>,
+}
+
+fn closed() -> mlua::Error {
+    mlua::Error::runtime("session file is closed")
 }
 
 impl UserData for LuaSessionFile {
@@ -35,40 +41,56 @@ impl UserData for LuaSessionFile {
                 .collect::<mlua::Result<Vec<_>>>()?;
             this.write(entries, opts)
         });
-        m.add_method("flush", |_, this, ()| this.file.lock().unwrap().flush().map_err(rt_err));
-        // checkpoint(): fsync and record an integrity checkpoint in the session index (SPEC
-        // §3.6) — after a compaction; a clean close records one automatically
+        m.add_method("flush", |_, this, ()| {
+            this.file.lock().unwrap().as_mut().ok_or_else(closed)?.flush().map_err(rt_err)
+        });
+        // checkpoint(): fsync and record a resume checkpoint (length + mtime) in the session index
+        // (SPEC §3.6) — after a compaction; a clean close records one automatically
         m.add_async_method("checkpoint", |_, this, ()| {
             let file = this.file.clone();
             async move {
-                tokio::task::spawn_blocking(move || record_checkpoint(&mut file.lock().unwrap()))
-                    .await
-                    .map_err(rt_err)?
-                    .map_err(rt_err)
+                tokio::task::spawn_blocking(move || match file.lock().unwrap().as_mut() {
+                    Some(f) => record_checkpoint(f),
+                    None => Ok(false),
+                })
+                .await
+                .map_err(rt_err)?
+                .map_err(rt_err)
             }
+        });
+        // close(): flush, record a checkpoint and release the session (lock + in-process registry)
+        // now; idempotent. A second open of a session in this process is refused until then.
+        m.add_method("close", |_, this, ()| {
+            if let Some(mut f) = this.file.lock().unwrap().take()
+                && record_checkpoint(&mut f).is_err()
+            {
+                let _ = f.flush();
+            }
+            Ok(())
         });
         // stats() -> {scanned_from, checkpoint_mismatch, torn_bytes}: how open validated the file
         m.add_method("stats", |lua, this, ()| {
-            let st = this.file.lock().unwrap().stats();
+            let st = this.file.lock().unwrap().as_ref().ok_or_else(closed)?.stats();
             let t = lua.create_table()?;
             t.set("scanned_from", st.scanned_from)?;
             t.set("checkpoint_mismatch", st.checkpoint_mismatch)?;
-            t.set("hashed_bytes", st.hashed_bytes)?;
             t.set("torn_bytes", st.torn_bytes)?;
             Ok(t)
         });
-        m.add_method("path", |_, this, ()| Ok(this.file.lock().unwrap().path().to_string_lossy().into_owned()));
+        m.add_method("path", |_, this, ()| {
+            Ok(this.file.lock().unwrap().as_ref().ok_or_else(closed)?.path().to_string_lossy().into_owned())
+        });
     }
 }
 
 impl LuaSessionFile {
     fn write(&self, entries: Vec<serde_json::Value>, opts: Option<Table>) -> mlua::Result<()> {
         let sync = opts.and_then(|o| o.get::<Option<bool>>("sync").ok().flatten()).unwrap_or(false);
-        self.file.lock().unwrap().append_batch(&entries, sync).map_err(rt_err)
+        self.file.lock().unwrap().as_mut().ok_or_else(closed)?.append_batch(&entries, sync).map_err(rt_err)
     }
 }
 
-/// fsync, then record the file's integrity checkpoint in the session index.
+/// fsync, then record the file's resume checkpoint in the session index.
 fn record_checkpoint(f: &mut SessionFile) -> anyhow::Result<bool> {
     match f.checkpoint()? {
         Some(c) => {
@@ -80,11 +102,12 @@ fn record_checkpoint(f: &mut SessionFile) -> anyhow::Result<bool> {
 }
 
 impl Drop for LuaSessionFile {
-    // a clean close: flush and record an integrity checkpoint (a crash records none, so the
-    // next open validates everything after the previous checkpoint)
+    // a clean close: flush and record a checkpoint (a crash records none, so the next open
+    // validates everything after the previous checkpoint)
     fn drop(&mut self) {
-        if let Ok(mut f) = self.file.lock()
-            && record_checkpoint(&mut f).is_err()
+        if let Ok(mut g) = self.file.lock()
+            && let Some(f) = g.as_mut()
+            && record_checkpoint(f).is_err()
         {
             let _ = f.flush();
         }
@@ -98,8 +121,9 @@ fn index_path() -> PathBuf {
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let t = lua.create_table()?;
     // open(path) -> handle: lock (`<path>.lock`, inode re-checked) → validate (from the last
-    // checkpoint when it matches) → migrate → append (a torn tail is cut first). Errors carry
-    // mare_store::LOCKED / CORRUPT; the file is untouched on either.
+    // checkpoint when it matches) → migrate (keeping `<path>.v<N>.bak`) → append (a torn tail is
+    // cut first). Errors carry mare_store::LOCKED / OPEN_HERE (already open in this process) /
+    // CORRUPT; the file is untouched on any of them.
     t.set(
         "open",
         lua.create_function(|lua, p: String| {
@@ -107,13 +131,13 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             // a matching checkpoint lets open validate only what was appended after it
             let cp = mare_store::index::read_checkpoint(&index_path(), Path::new(&p));
             Ok(LuaSessionFile {
-                file: Arc::new(Mutex::new(SessionFile::open_with(Path::new(&p), cp.as_ref()).map_err(rt_err)?)),
+                file: Arc::new(Mutex::new(Some(SessionFile::open_with(Path::new(&p), cp.as_ref()).map_err(rt_err)?))),
             })
         })?,
     )?;
     // read(path, {lenient?}) -> entries, skipped, intact, stable (async: parsing runs on the
-    // blocking pool). `stable = false`: the file kept changing across 3 stat-checked reads (a
-    // writer appending or rolling back) — show it as "being written", never fork from it.
+    // blocking pool). `stable = false`: the file still changed on the stat-checked re-read (a
+    // writer appending or rolling back) — mark the read-only view "unstable", never fork from it.
     // `intact`: entries before the first bad line (what a fork of a damaged file may copy).
     // Lock-free with a frozen end; an unterminated final entry never counts. Strict by default: a damaged file (a bad line that isn't a torn tail) is an error carrying
     // mare_store::CORRUPT. `lenient = true` (read-only views of a damaged file) skips bad lines
@@ -139,6 +163,16 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         })?,
     )?;
     // list(dir) -> { {path, header, mtime, size} } newest first
+    // files(path) -> every file of a session (session, lock, migration backup) — for delete
+    t.set(
+        "files",
+        lua.create_function(|_, p: String| {
+            Ok(mare_store::session_files(Path::new(&p))
+                .into_iter()
+                .map(|f| f.to_string_lossy().into_owned())
+                .collect::<Vec<_>>())
+        })?,
+    )?;
     t.set(
         "list",
         // async: reads the header of every session file in the dir (SPEC §3.6 part five)

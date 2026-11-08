@@ -1083,73 +1083,6 @@ fn host_of(target: &str) -> String {
     }
 }
 
-// ---- admin constraints (SPEC §5.9 part one, Codex `config/src/constraint.rs`) ----------------------
-// `allow_only` limits the values a dimension may take. One-way: a later call can only narrow it,
-// so whatever loads first (project/organisation configuration) can't be widened by user
-// configuration or plugins. Enforced by core wherever a policy takes effect.
-
-#[derive(Clone, Debug, Default)]
-pub struct Constraint {
-    /// allowed file levels (`danger-full-access` = unconfined)
-    pub levels: Option<Vec<Level>>,
-    /// allowed network states: "blocked" | "filtered" | "open"
-    pub network: Option<Vec<String>>,
-}
-
-static CONSTRAINT: RwLock<Option<Constraint>> = RwLock::new(None);
-
-/// Narrow the process-wide constraint (never widens). Returns the effective one.
-pub fn constrain(c: Constraint) -> Constraint {
-    GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let mut g = CONSTRAINT.write().unwrap_or_else(|e| e.into_inner());
-    let merged = match g.take() {
-        None => c,
-        Some(old) => Constraint {
-            levels: match (old.levels, c.levels) {
-                (Some(a), Some(b)) => Some(a.into_iter().filter(|l| b.contains(l)).collect()),
-                (a, b) => a.or(b),
-            },
-            network: match (old.network, c.network) {
-                (Some(a), Some(b)) => Some(a.into_iter().filter(|n| b.contains(n)).collect()),
-                (a, b) => a.or(b),
-            },
-        },
-    };
-    *g = Some(merged.clone());
-    merged
-}
-
-#[doc(hidden)]
-pub fn reset_constraint_for_tests() {
-    *CONSTRAINT.write().unwrap_or_else(|e| e.into_inner()) = None;
-}
-
-/// `Err(reason)` when `policy` (`None` = unconfined) uses a value `allow_only` excludes.
-pub fn check_constraint(policy: Option<&Policy>) -> Result<(), String> {
-    let Some(c) = CONSTRAINT.read().ok().and_then(|g| g.clone()) else { return Ok(()) };
-    let level = policy.map_or(Level::FullAccess, |p| p.level);
-    if let Some(ls) = &c.levels
-        && !ls.contains(&level)
-    {
-        return Err(format!(
-            "sandbox: `{}` is not allowed here (allow_only: {})",
-            level.as_str(),
-            ls.iter().map(|l| l.as_str()).collect::<Vec<_>>().join(", ")
-        ));
-    }
-    let net = match policy.map(|p| &p.network) {
-        None | Some(Network::Open) => "open",
-        Some(Network::Proxy(n)) if n.is_deny_all() => "blocked",
-        Some(Network::Proxy(_)) => "filtered",
-    };
-    if let Some(ns) = &c.network
-        && !ns.iter().any(|n| n == net)
-    {
-        return Err(format!("sandbox: network `{net}` is not allowed here (allow_only: {})", ns.join(", ")));
-    }
-    Ok(())
-}
-
 // ---- the session's current policy (SPEC §3.6 / §5.9) ---------------------------------------------
 // Set by the permissions plugin (`mare.proc.sandbox.set_current`, persisted per session through
 // the session plugin); enforced by core for every primitive called inside a tool execution
@@ -1162,11 +1095,11 @@ pub fn current() -> Option<Policy> {
     CURRENT.read().map(|g| g.clone()).unwrap_or_default()
 }
 
-/// Bumped on every change of the current policy or the constraint: approvals are bound to the
+/// Bumped on every change of the current policy: approvals are bound to the
 /// policy generation they were given under (SPEC §3.2 snapshot re-check).
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// The current policy generation (changes whenever `set_current` / `constrain` runs).
+/// The current policy generation (changes whenever `set_current` runs).
 pub fn generation() -> u64 {
     GENERATION.load(std::sync::atomic::Ordering::SeqCst)
 }
@@ -1236,7 +1169,6 @@ impl Prepared {
     }
 
     pub fn from_policy(policy: Policy, cwd: &Path) -> mlua::Result<Self> {
-        check_constraint(Some(&policy)).map_err(rt_err)?;
         let backend = ensure_supported(&policy)?;
         policy.revalidate().map_err(rt_err)?;
         let proxy = match &policy.network {
@@ -1685,7 +1617,7 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
             Policy::from_lua(&spec, &c2(cwd))?.map(|p| p.to_lua(lua)).transpose()
         })?,
     )?;
-    // generation() -> integer, changes whenever the current policy or constraint changes
+    // generation() -> integer, changes whenever the current policy changes
     t.set("generation", lua.create_function(|_, ()| Ok(generation()))?)?;
     // current() -> the session policy enforced inside tool calls | nil (unconfined)
     t.set("current", lua.create_function(|lua, ()| current().map(|p| p.to_lua(lua)).transpose())?)?;
@@ -1696,7 +1628,6 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
         "set_current",
         lua.create_function(move |lua, (spec, cwd): (Value, Option<String>)| {
             let p = Policy::from_lua(&spec, &c3(cwd))?;
-            check_constraint(p.as_ref()).map_err(rt_err)?;
             let out = p.as_ref().map(|p| p.to_lua(lua)).transpose()?;
             set_current(p);
             Ok(out)
@@ -1754,32 +1685,6 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
             }
             let p = resolve(&p);
             Ok(roots.iter().any(|r| p.starts_with(resolve(&expand(r, &cwd)))))
-        })?,
-    )?;
-    // constrain{level = {...}, network = {"blocked"|"filtered"|"open", ...}} -> effective
-    // constraint; one-way (allow_only, SPEC §5.9 part one)
-    t.set(
-        "constrain",
-        lua.create_function(|lua, t: Table| {
-            let levels = match t.get::<Option<Vec<String>>>("level")? {
-                Some(v) => Some(v.iter().map(|l| Level::parse(l)).collect::<mlua::Result<Vec<_>>>()?),
-                None => None,
-            };
-            let network = t.get::<Option<Vec<String>>>("network")?;
-            if let Some(n) = &network
-                && let Some(bad) = n.iter().find(|x| !matches!(x.as_str(), "blocked" | "filtered" | "open"))
-            {
-                return Err(rt_err(format!("allow_only.network: unknown value `{bad}` (blocked, filtered, open)")));
-            }
-            let c = constrain(Constraint { levels, network });
-            let out = lua.create_table()?;
-            if let Some(l) = c.levels {
-                out.set("level", l.iter().map(|x| x.as_str()).collect::<Vec<_>>())?;
-            }
-            if let Some(n) = c.network {
-                out.set("network", n)?;
-            }
-            Ok(out)
         })?,
     )?;
     t.set("marker", lua.create_function(|_, level: String| Ok(Level::parse(&level)?.marker()))?)?;

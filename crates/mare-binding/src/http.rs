@@ -24,6 +24,83 @@ pub struct Response {
     body: AsyncMutex<Option<ByteStream>>,
     sse: AsyncMutex<Option<SseStream>>,
     cancel: Option<CancellationToken>,
+    /// set by the UTF-8 guard when the SSE body can't be valid UTF-8
+    bad_utf8: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// idle watchdog (SPEC §8.1 part one, dsh `adapter.ts:68-77`): no bytes at all for this long
+    /// fails the read. Measured on raw bytes, so SSE heartbeat comments count as activity.
+    idle: Option<Duration>,
+    last_activity: std::sync::Arc<std::sync::Mutex<std::time::Instant>>,
+}
+
+/// Error prefixes the `llm` classifier keys on (SPEC §8.1 part one): `transport:` = any failure
+/// sending or reading (retryable, fresh connection); `malformed_response:` = a stream that can't
+/// be parsed (typed protocols don't retry); `aborted` = the caller cancelled (never wrapped).
+const TRANSPORT: &str = "transport: ";
+const MALFORMED: &str = "malformed_response: ";
+
+/// SSE input must be UTF-8. eventsource-stream keeps an incomplete sequence buffered waiting
+/// for its continuation, so bytes that can never become valid (a sequence the decoder rejects, or
+/// a pending remainder longer than any UTF-8 sequence) would stall the stream: stop it and flag
+/// a `malformed_response` instead.
+fn utf8_guarded(s: ByteStream, bad: std::sync::Arc<std::sync::atomic::AtomicBool>) -> ByteStream {
+    let mut pending: Vec<u8> = Vec::new();
+    Box::pin(s.scan((), move |_, item| {
+        let out = match item {
+            Ok(b) => {
+                pending.extend_from_slice(&b);
+                match std::str::from_utf8(&pending) {
+                    Ok(_) => {
+                        pending.clear();
+                        Some(Ok(b))
+                    }
+                    Err(e) if e.error_len().is_some() || pending.len() - e.valid_up_to() > 4 => {
+                        bad.store(true, std::sync::atomic::Ordering::SeqCst);
+                        None
+                    }
+                    Err(e) => {
+                        pending.drain(..e.valid_up_to());
+                        Some(Ok(b))
+                    }
+                }
+            }
+            Err(e) => Some(Err(e)),
+        };
+        std::future::ready(out)
+    }))
+}
+
+/// Wrap a body stream so every chunk (heartbeat comments included) stamps `last`.
+fn stamped(s: ByteStream, last: std::sync::Arc<std::sync::Mutex<std::time::Instant>>) -> ByteStream {
+    Box::pin(s.inspect(move |_| {
+        if let Ok(mut l) = last.lock() {
+            *l = std::time::Instant::now();
+        }
+    }))
+}
+
+/// `next()` on a stream under the cancel token and the idle watchdog: wakes when the idle period
+/// since the last *byte* (not the last parsed event) has passed.
+async fn next_watched<S: Stream + Unpin>(this: &Response, s: &mut S) -> mlua::Result<Option<S::Item>> {
+    let Some(idle) = this.idle else { return cancellable(&this.cancel, s.next()).await };
+    let mut next = s.next();
+    loop {
+        let since = this.last_activity.lock().map(|l| l.elapsed()).unwrap_or_default();
+        if since >= idle {
+            return Err(rt_err(format!("{TRANSPORT}stream idle for {}s", idle.as_secs())));
+        }
+        let wait = tokio::time::sleep(idle - since);
+        match &this.cancel {
+            Some(t) => tokio::select! {
+                v = &mut next => return Ok(v),
+                _ = t.cancelled() => return Err(rt_err("aborted")),
+                _ = wait => {}
+            },
+            None => tokio::select! {
+                v = &mut next => return Ok(v),
+                _ = wait => {}
+            },
+        }
+    }
 }
 
 async fn cancellable<T>(tok: &Option<CancellationToken>, f: impl std::future::Future<Output = T>) -> mlua::Result<T> {
@@ -55,9 +132,9 @@ impl UserData for Response {
         m.add_async_method("read", |lua, this, ()| async move {
             let mut g = this.body.lock().await;
             let Some(s) = g.as_mut() else { return Ok(Value::Nil) };
-            match cancellable(&this.cancel, s.next()).await? {
+            match next_watched(&this, s).await? {
                 Some(Ok(b)) => Ok(Value::String(lua.create_string(&b)?)),
-                Some(Err(e)) => Err(rt_err(e)),
+                Some(Err(e)) => Err(rt_err(format!("{TRANSPORT}{e}"))),
                 None => Ok(Value::Nil),
             }
         });
@@ -89,13 +166,17 @@ impl UserData for Response {
             if sg.is_none() {
                 let body = this.body.lock().await.take();
                 if let Some(b) = body {
-                    *sg = Some(Box::pin(b.eventsource()));
+                    *sg = Some(Box::pin(utf8_guarded(b, this.bad_utf8.clone()).eventsource()));
                 } else {
                     return Ok(Value::Nil);
                 }
             }
             let s = sg.as_mut().unwrap();
-            match cancellable(&this.cancel, s.next()).await? {
+            let next = next_watched(&this, s).await?;
+            if this.bad_utf8.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(rt_err(format!("{MALFORMED}stream is not valid UTF-8")));
+            }
+            match next {
                 Some(Ok(ev)) => {
                     let t = lua.create_table()?;
                     t.set("event", if ev.event.is_empty() { "message".to_string() } else { ev.event })?;
@@ -105,7 +186,8 @@ impl UserData for Response {
                     }
                     Ok(Value::Table(t))
                 }
-                Some(Err(e)) => Err(rt_err(format!("stream error: {e}"))),
+                Some(Err(EventStreamError::Transport(e))) => Err(rt_err(format!("{TRANSPORT}stream error: {e}"))),
+                Some(Err(e)) => Err(rt_err(format!("{MALFORMED}{e}"))),
                 None => Ok(Value::Nil),
             }
         });
@@ -117,15 +199,68 @@ impl UserData for Response {
     }
 }
 
-fn client() -> &'static reqwest::Client {
-    static C: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    C.get_or_init(|| {
-        reqwest::Client::builder()
-            .user_agent(concat!("mare/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(30))
-            .build()
-            .expect("http client")
-    })
+/// Every `mare.http` client starts here: user agent, connect timeout, the proxy variables
+/// reqwest reads itself (`HTTP(S)_PROXY`, `ALL_PROXY`, `NO_PROXY` via reqwest's NoProxy, as Codex
+/// `outbound_proxy.rs:409-429` does) and a custom CA bundle.
+fn base_builder() -> Result<reqwest::ClientBuilder, String> {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+    crate::proxyenv::check_supported(&env)?;
+    let mut b = reqwest::Client::builder()
+        .user_agent(concat!("mare/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(30));
+    for cert in custom_ca(&env)? {
+        b = b.add_root_certificate(cert);
+    }
+    Ok(b)
+}
+
+/// `MARE_CA_CERTIFICATE`, else `SSL_CERT_FILE`: a PEM bundle added to the trusted roots (Codex
+/// `http-client/src/custom_ca.rs`, Apache-2.0: same precedence, empty = unset, a clear hint).
+fn custom_ca(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<reqwest::Certificate>, String> {
+    let Some((var, path)) = ["MARE_CA_CERTIFICATE", "SSL_CERT_FILE"].iter().find_map(|k| env(k).map(|v| (*k, v)))
+    else {
+        return Ok(vec![]);
+    };
+    const HINT: &str =
+        "point it to a PEM file with one or more CERTIFICATE blocks, or unset it to use the system roots";
+    let pem = std::fs::read(&path).map_err(|e| format!("{var}={path}: {e} ({HINT})"))?;
+    let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|e| format!("{var}={path}: {e} ({HINT})"))?;
+    if certs.is_empty() {
+        return Err(format!("{var}={path}: no certificates found ({HINT})"));
+    }
+    Ok(certs)
+}
+
+fn client() -> mlua::Result<&'static reqwest::Client> {
+    static C: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
+    C.get_or_init(|| base_builder().and_then(|b| b.build().map_err(|e| e.to_string())))
+        .as_ref()
+        .map_err(|e| rt_err(e.clone()))
+}
+
+/// A client that never reuses pooled connections: retries after a transport failure must not get
+/// the broken (HTTP/2) connection back from the pool (jcode `jcode-provider-core/src/lib.rs:866-882`).
+fn fresh_client() -> mlua::Result<reqwest::Client> {
+    base_builder().map_err(rt_err)?.pool_max_idle_per_host(0).build().map_err(rt_err)
+}
+
+/// `Retry-After` (seconds or an HTTP date) and `retry-after-ms`, in milliseconds (pi
+/// `provider-retry.ts:54`). Past dates give 0; unparseable values give None.
+pub fn retry_after_ms(headers: &[(String, String)]) -> Option<u64> {
+    let get = |n: &str| headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.trim());
+    if let Some(ms) = get("retry-after-ms").and_then(|v| v.parse::<f64>().ok())
+        && ms.is_finite()
+        && ms >= 0.0
+    {
+        return Some(ms as u64);
+    }
+    let v = get("retry-after")?;
+    if let Ok(secs) = v.parse::<f64>() {
+        return (secs.is_finite() && secs >= 0.0).then_some((secs * 1000.0) as u64);
+    }
+    let when = jiff::fmt::rfc2822::parse(v).ok()?;
+    let ms = when.timestamp().as_millisecond() - jiff::Timestamp::now().as_millisecond();
+    Some(ms.max(0) as u64)
 }
 
 /// The parts of a request that every hop re-sends (redirects are followed by hand when the
@@ -135,6 +270,27 @@ struct Parts {
     headers: Vec<(String, String)>,
     body: Option<Vec<u8>>,
     timeout: Option<Duration>,
+    /// waiting for the response headers (jcode `transport.rs:13-30`)
+    header_timeout: Option<Duration>,
+    /// a new connection, not one from the pool
+    fresh: bool,
+}
+
+/// Send under the cancel token and the header timeout; failures are `transport:` errors.
+async fn send(
+    rb: reqwest::RequestBuilder,
+    p: &Parts,
+    tok: &Option<CancellationToken>,
+) -> mlua::Result<reqwest::Response> {
+    let fut = rb.send();
+    let res = match p.header_timeout {
+        Some(t) => match tokio::time::timeout(t, cancellable(tok, fut)).await {
+            Ok(r) => r?,
+            Err(_) => return Err(rt_err(format!("{TRANSPORT}no response headers within {}s", t.as_secs()))),
+        },
+        None => cancellable(tok, fut).await?,
+    };
+    res.map_err(|e| rt_err(format!("{TRANSPORT}request failed: {e}")))
 }
 
 fn parts(lua: &Lua, opts: &Table) -> mlua::Result<Parts> {
@@ -162,7 +318,9 @@ fn parts(lua: &Lua, opts: &Table) -> mlua::Result<Parts> {
         body = Some(b.as_bytes().to_vec());
     }
     let timeout = opts.get::<Option<f64>>("timeout_ms")?.map(|ms| Duration::from_millis(ms as u64));
-    Ok(Parts { method, headers, body, timeout })
+    let header_timeout = opts.get::<Option<f64>>("header_timeout_ms")?.map(|ms| Duration::from_millis(ms as u64));
+    let fresh = opts.get::<Option<bool>>("fresh")?.unwrap_or(false);
+    Ok(Parts { method, headers, body, timeout, header_timeout, fresh })
 }
 
 fn builder(
@@ -222,16 +380,15 @@ async fn send_authorized(
             Ok(a) => a,
             Err(reason) => return Err(crate::exec_ctx::deny_network(lua, a, &host, &reason)),
         };
-        let client = reqwest::Client::builder()
-            .user_agent(concat!("mare/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(30))
+        let client = base_builder()
+            .map_err(rt_err)?
             .redirect(reqwest::redirect::Policy::none())
             .resolve_to_addrs(&host, &addrs)
             .build()
             .map_err(rt_err)?;
         // credentials never follow a cross-host redirect
         let rb = builder(&client, p, url.as_str(), method.clone(), with_body, host != first_host);
-        let resp = cancellable(tok, rb.send()).await?.map_err(|e| rt_err(format!("request failed: {e}")))?;
+        let resp = send(rb, p, tok).await?;
         let status = resp.status();
         if !status.is_redirection() {
             return Ok(resp);
@@ -253,7 +410,8 @@ async fn send_authorized(
     Err(rt_err(format!("too many redirects (> {MAX_REDIRECTS})")))
 }
 
-/// request{url, method="GET", headers={}, body=string, json=table, form=table, timeout_ms, cancel}
+/// request{url, method="GET", headers={}, body=string, json=table, form=table, timeout_ms, cancel,
+/// header_timeout_ms, idle_timeout_ms, fresh}
 /// -> Response (status/ok/headers fields; read/text/json/next_event methods). `authz` = the
 /// calling tool's context when its network is restricted (checked per hop, pinned).
 async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) -> mlua::Result<Response> {
@@ -266,8 +424,15 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
             send_authorized(&lua, a, np, &p, &url, &tok).await?
         }
         None => {
-            let rb = builder(client(), &p, &url, p.method.clone(), true, false);
-            cancellable(&tok, rb.send()).await?.map_err(|e| rt_err(format!("request failed: {e}")))?
+            let fresh;
+            let c = if p.fresh {
+                fresh = fresh_client()?;
+                &fresh
+            } else {
+                client()?
+            };
+            let rb = builder(c, &p, &url, p.method.clone(), true, false);
+            send(rb, &p, &tok).await?
         }
     };
     let status = resp.status().as_u16();
@@ -276,12 +441,18 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
         .iter()
         .map(|(k, v)| (k.as_str().to_ascii_lowercase(), v.to_str().unwrap_or("").to_string()))
         .collect();
+    let idle =
+        opts.get::<Option<f64>>("idle_timeout_ms")?.filter(|ms| *ms > 0.0).map(|ms| Duration::from_millis(ms as u64));
+    let last_activity = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
     Ok(Response {
         status,
         headers,
-        body: AsyncMutex::new(Some(Box::pin(resp.bytes_stream()))),
+        body: AsyncMutex::new(Some(stamped(Box::pin(resp.bytes_stream()), last_activity.clone()))),
         sse: AsyncMutex::new(None),
         cancel: tok,
+        bad_utf8: Default::default(),
+        idle,
+        last_activity,
     })
 }
 
@@ -367,6 +538,14 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             }
         })?,
     )?;
+    // retry_after(headers) -> ms | nil: `retry-after-ms`, `Retry-After` seconds or HTTP date
+    t.set(
+        "retry_after",
+        lua.create_function(|_, h: Table| {
+            let pairs: Vec<(String, String)> = h.pairs::<String, String>().collect::<mlua::Result<_>>()?;
+            Ok(retry_after_ms(&pairs))
+        })?,
+    )?;
     t.set(
         "url_encode",
         lua.create_function(|_, s: String| Ok(url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>()))?,
@@ -388,4 +567,39 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let _ = lua.null();
     let _ = LuaSerdeExt::null(lua);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_after_reads_ms_seconds_and_http_dates() {
+        let h = |k: &str, v: &str| vec![(k.to_string(), v.to_string())];
+        assert_eq!(retry_after_ms(&h("retry-after-ms", "250")), Some(250));
+        assert_eq!(retry_after_ms(&h("Retry-After", "2")), Some(2000));
+        assert_eq!(retry_after_ms(&h("retry-after", "Wed, 21 Oct 2015 07:28:00 GMT")), Some(0), "past date");
+        let future = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(120);
+        let v = jiff::fmt::rfc2822::to_string(&future.to_zoned(jiff::tz::TimeZone::UTC)).unwrap();
+        let ms = retry_after_ms(&h("retry-after", &v)).unwrap();
+        assert!((110_000..=120_000).contains(&ms), "{ms}");
+        assert_eq!(retry_after_ms(&h("retry-after", "soon")), None);
+    }
+
+    #[tokio::test]
+    async fn invalid_utf8_ends_the_stream_instead_of_stalling() {
+        let bad = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // a split multi-byte character is fine; an invalid byte is not
+        let chunks: Vec<reqwest::Result<Bytes>> = vec![
+            Ok(Bytes::from_static(b"data: \xe4\xbd")),
+            Ok(Bytes::from_static(b"\xa0\n\n")),
+            Ok(Bytes::from_static(b"data: \xff\xfe\n\n")),
+        ];
+        let mut s = utf8_guarded(Box::pin(futures_util::stream::iter(chunks)), bad.clone());
+        assert!(s.next().await.is_some());
+        assert!(s.next().await.is_some());
+        assert!(!bad.load(std::sync::atomic::Ordering::SeqCst), "split character accepted");
+        assert!(s.next().await.is_none(), "stream ends");
+        assert!(bad.load(std::sync::atomic::Ordering::SeqCst), "flagged malformed");
+    }
 }

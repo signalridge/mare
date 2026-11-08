@@ -62,6 +62,9 @@ pub struct Truncated {
     pub total_lines: usize,
     pub shown_lines: usize,
     pub omitted_lines: usize,
+    /// lines kept from the start / the end (for "lines 1-H and T-N of N" notices)
+    pub head_lines: usize,
+    pub tail_lines: usize,
 }
 
 /// Cap a single line at `max` chars (pi: search result lines ≤ 500 chars).
@@ -90,7 +93,15 @@ pub fn truncate(s: &str, max_lines: usize, max_bytes: usize, keep: Keep, max_lin
     let all_bytes: usize = lines.iter().map(|l| l.len() + 1).sum();
     if fits(total, all_bytes) {
         let text = lines.join("\n");
-        return Truncated { text, truncated: false, total_lines: total, shown_lines: total, omitted_lines: 0 };
+        return Truncated {
+            text,
+            truncated: false,
+            total_lines: total,
+            shown_lines: total,
+            omitted_lines: 0,
+            head_lines: total,
+            tail_lines: 0,
+        };
     }
     let take = |iter: &mut dyn Iterator<Item = usize>, budget_lines: usize, budget_bytes: usize| -> Vec<usize> {
         let mut out = vec![];
@@ -133,6 +144,8 @@ pub fn truncate(s: &str, max_lines: usize, max_bytes: usize, keep: Keep, max_lin
         total_lines: total,
         shown_lines: shown,
         omitted_lines: omitted,
+        head_lines: head.len(),
+        tail_lines: tail.len(),
     }
 }
 
@@ -198,6 +211,8 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             info.set("total_lines", r.total_lines)?;
             info.set("shown_lines", r.shown_lines)?;
             info.set("omitted_lines", r.omitted_lines)?;
+            info.set("head_lines", r.head_lines)?;
+            info.set("tail_lines", r.tail_lines)?;
             Ok((r.text, info))
         })?,
     )?;
@@ -206,6 +221,25 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     // `<` `>` newline, `$(…)` or backticks) — callers matching command rules must not treat a
     // compound command as its first word
     t.set("shell_split", lua.create_function(|_, cmd: String| Ok((shlex::split(&cmd), is_compound(&cmd))))?)?;
+    // dangerous(cmd, {shell = "bash"|"powershell"}) -> rule name ("forced_rm" |
+    // "windows_force_delete") | nil, literal commands {argv…} — built-in dangerous-command rules
+    // (Codex command_safety, SPEC §5.9 part 5.5); the list of commands lets plugins add their own
+    t.set(
+        "dangerous",
+        lua.create_function(|lua, (cmd, opts): (String, Option<mlua::Table>)| {
+            let ps = opts
+                .as_ref()
+                .and_then(|o| o.get::<Option<String>>("shell").ok().flatten())
+                .is_some_and(|s| s == "powershell");
+            let m = crate::danger::dangerous(&cmd, ps, ps || cfg!(windows));
+            let cmds = if ps { vec![] } else { crate::danger::literal_commands(&cmd) };
+            let list = lua.create_table()?;
+            for c in cmds {
+                list.push(c)?;
+            }
+            Ok((m.map(|m| m.name()), list))
+        })?,
+    )?;
     // shell_parse(cmd, {shell = "bash"|"powershell", budget_ms?, max_nodes?, safe_sinks?}) ->
     //   {analyzable, reason?, segments = {{argv, op?}}, script?}: plain-word segments joined by
     //   && || ; | (SPEC §5.9 part five); anything dynamic is not analyzable (see shellparse.rs)

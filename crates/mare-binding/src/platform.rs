@@ -126,7 +126,31 @@ impl SandboxBackend for Host {
 #[cfg(unix)]
 impl ProcessBackend for Host {
     fn isolate(cmd: &mut tokio::process::Command) {
-        cmd.process_group(0);
+        // own session (falls back to a process group when already a session leader), and on Linux
+        // the parent-death signal — Codex utils/pty/src/process_group.rs (Apache-2.0)
+        #[cfg(target_os = "linux")]
+        let parent = unsafe { libc::getpid() };
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::setsid() == -1 {
+                    let err = io::Error::last_os_error();
+                    if err.raw_os_error() != Some(libc::EPERM) || libc::setpgid(0, 0) == -1 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    // the parent died between fork and here: the signal would never come
+                    if libc::getppid() != parent {
+                        libc::raise(libc::SIGTERM);
+                    }
+                }
+                Ok(())
+            });
+        }
     }
     fn adopt(_child: &tokio::process::Child) -> io::Result<()> {
         Ok(())
@@ -250,12 +274,24 @@ mod win {
             }
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            SetInformationJobObject(
+            // without KILL_ON_JOB_CLOSE the tree would outlive mare: a failure is a spawn failure
+            if SetInformationJobObject(
                 job,
                 JobObjectExtendedLimitInformation,
                 &info as *const _ as *const core::ffi::c_void,
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            );
+            ) == 0
+            {
+                let e = last();
+                CloseHandle(job);
+                // the new process is still suspended: end it rather than let it run unconfined
+                let p = OpenProcess(PROCESS_TERMINATE, 0, pid);
+                if !p.is_null() {
+                    TerminateProcess(p, 1);
+                    CloseHandle(p);
+                }
+                return Err(e);
+            }
             if AssignProcessToJobObject(job, process) == 0 {
                 let e = last();
                 CloseHandle(job);
@@ -403,21 +439,6 @@ pub mod pipe {
                 Self::Client(c) => Pin::new(c).poll_shutdown(cx),
                 Self::Server(s) => Pin::new(s).poll_shutdown(cx),
             }
-        }
-    }
-
-    impl PipeStream {
-        /// The connected client's process id (server side), for identifying a peer session
-        /// (SPEC §5.11; the counterpart of SO_PEERCRED). The pipe's DACL already limits
-        /// clients to the owner (same user) and SYSTEM.
-        pub fn client_pid(&self) -> Option<u32> {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
-            let Self::Server(s) = self else { return None };
-            let mut pid = 0u32;
-            // SAFETY: a valid pipe handle owned by `s`; `pid` is a properly sized out parameter
-            let ok = unsafe { GetNamedPipeClientProcessId(s.as_raw_handle() as _, &mut pid) };
-            (ok != 0 && pid != 0).then_some(pid)
         }
     }
 

@@ -52,12 +52,46 @@ impl HeadTail {
     /// head + (marker if anything was dropped) + tail.
     pub fn finish(self) -> Vec<u8> {
         let mut out = self.head;
-        if self.omitted > 0 {
-            out.extend_from_slice(marker(self.omitted).as_bytes());
+        let mut tail: Vec<u8> = self.tail.into();
+        let mut omitted = self.omitted;
+        if omitted > 0 {
+            // the cut never splits a character or an escape sequence: the head ends at a whole
+            // UTF-8 character and before an unterminated escape (pi ansi.ts
+            // splitIncompleteAnsiSuffix); the tail starts at a character boundary
+            let keep = whole_prefix(&out);
+            omitted += out.len() - keep;
+            out.truncate(keep);
+            let skip = tail.iter().take(3).take_while(|&&b| (0x80..0xC0).contains(&b)).count();
+            omitted += skip;
+            tail.drain(..skip);
+            out.extend_from_slice(marker(omitted).as_bytes());
         }
-        out.extend(self.tail);
+        out.extend(tail);
         out
     }
+}
+
+/// Length of the longest prefix that ends at a whole UTF-8 character and outside an unfinished
+/// escape sequence (CSI `ESC [ … final`, OSC `ESC ] … BEL|ESC \\`, two-byte `ESC x`).
+fn whole_prefix(b: &[u8]) -> usize {
+    let mut end = match std::str::from_utf8(b) {
+        Ok(_) => b.len(),
+        Err(e) if e.error_len().is_none() => e.valid_up_to(),
+        Err(_) => b.len(),
+    };
+    if let Some(esc) = b[..end].iter().rposition(|&c| c == 0x1b) {
+        let rest = &b[esc + 1..end];
+        let done = match rest.first() {
+            None => false,
+            Some(b'[') => rest[1..].iter().any(|c| (0x40..=0x7e).contains(c)),
+            Some(b']') => rest.contains(&0x07) || rest.windows(2).any(|w| w == b"\x1b\\"),
+            Some(_) => true,
+        };
+        if !done {
+            end = esc;
+        }
+    }
+    end
 }
 
 #[cfg(test)]
@@ -78,6 +112,23 @@ mod tests {
         assert!(out.ends_with("LAST LINE\n"), "tail lost");
         assert!(out.contains("bytes omitted"));
         assert!(out.len() <= 1000, "{} > max", out.len());
+    }
+
+    #[test]
+    fn the_cut_never_splits_a_character_or_an_escape() {
+        // head ends inside "中" (3 bytes) and inside an SGR sequence
+        let mut b = HeadTail::new(MARKER_RESERVE * 4 + 20);
+        let head_budget = b.head_budget;
+        let mut data = vec![b'a'; head_budget - 4];
+        data.extend_from_slice(b"\x1b[3");
+        data.extend_from_slice("中".as_bytes());
+        data.extend(std::iter::repeat_n(b'z', 400));
+        data.extend_from_slice("尾".as_bytes());
+        b.push(&data);
+        let out = b.finish();
+        let text = String::from_utf8(out).expect("valid UTF-8 after the cut");
+        assert!(!text.contains('\x1b'), "no half escape: {text:?}");
+        assert!(text.ends_with("尾"));
     }
 
     #[test]

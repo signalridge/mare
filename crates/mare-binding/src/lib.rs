@@ -2,7 +2,10 @@
 //! itself into the `mare` table; `mare-plugin` assembles the runtime.
 
 pub mod codec;
+pub mod crashguard;
+pub mod danger;
 pub mod exec_ctx;
+pub mod filelock;
 pub mod fs;
 pub mod headtail;
 pub mod http;
@@ -12,15 +15,18 @@ pub mod net_unix;
 pub mod netauth;
 pub mod netproxy;
 pub mod ossandbox;
+pub mod outdecode;
 pub mod peers;
 pub mod platform;
 pub mod proc;
+pub mod proxyenv;
 pub mod pty;
 pub mod ptybridge;
 pub mod sandbox;
 pub mod shell;
 pub mod shellparse;
 pub mod store;
+pub mod subenv;
 pub mod task;
 pub mod text;
 pub mod ui;

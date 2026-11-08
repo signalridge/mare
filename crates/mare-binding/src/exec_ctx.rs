@@ -46,8 +46,6 @@ pub fn active(lua: &Lua) -> mlua::Result<Option<Active>> {
         Value::Nil | Value::Boolean(false) => crate::ossandbox::current(),
         spec => Policy::from_lua(&spec, &cwd)?,
     };
-    // admin constraints (allow_only) apply to whatever a tool call runs under
-    crate::ossandbox::check_constraint(policy.as_ref()).map_err(rt_err)?;
     Ok(policy.map(|policy| Active { ctx, policy, cwd }))
 }
 

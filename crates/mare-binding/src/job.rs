@@ -403,7 +403,11 @@ fn start(opts: &Table, cwd: &str) -> mlua::Result<Job> {
     }));
     let (tx, rx) = watch::channel(false);
     let mut stdin = child.stdin.take();
-    if let (Some(inp), Some(mut w)) = (input, stdin.take()) {
+    // only with `input` is stdin written and closed; otherwise it stays open for job:write
+    // (the tuple form took stdin unconditionally, closing it for every job)
+    if let Some(inp) = input
+        && let Some(mut w) = stdin.take()
+    {
         let data = inp.as_bytes().to_vec();
         tokio::spawn(async move {
             let _ = w.write_all(&data).await;
@@ -420,28 +424,42 @@ fn start(opts: &Table, cwd: &str) -> mlua::Result<Job> {
         // after the process exits, children it left behind may keep the pipes open: drain what
         // is buffered for a moment, then call the job finished
         let mut grace: Option<tokio::time::Instant> = None;
+        // decoded per stream (pi-rust output_decode, see proc.rs)
+        let (mut od, mut ed) = (super::outdecode::StreamDecoder::new(), super::outdecode::StreamDecoder::new());
         loop {
             if out.is_none() && err.is_none() && status.is_some() {
                 break;
             }
             tokio::select! {
-                r = async { out.as_mut().unwrap().read(&mut ob).await }, if out.is_some() => match r {
-                    Ok(n) if n > 0 => {
-                        st.lock().unwrap().ring.push(Stream::Out, &ob[..n]);
+                r = async { out.as_mut().unwrap().read(&mut ob).await }, if out.is_some() => {
+                    let text = match r {
+                        Ok(n) if n > 0 => od.push(&ob[..n]),
+                        _ => {
+                            out = None;
+                            od.finish()
+                        }
+                    };
+                    if !text.is_empty() {
+                        st.lock().unwrap().ring.push(Stream::Out, text.as_bytes());
                         if let Some(f) = spill.as_mut() {
-                            let _ = f.write_all(&ob[..n]).await;
+                            let _ = f.write_all(text.as_bytes()).await;
                         }
                     }
-                    _ => out = None,
                 },
-                r = async { err.as_mut().unwrap().read(&mut eb).await }, if err.is_some() => match r {
-                    Ok(n) if n > 0 => {
-                        st.lock().unwrap().ring.push(Stream::Err, &eb[..n]);
+                r = async { err.as_mut().unwrap().read(&mut eb).await }, if err.is_some() => {
+                    let text = match r {
+                        Ok(n) if n > 0 => ed.push(&eb[..n]),
+                        _ => {
+                            err = None;
+                            ed.finish()
+                        }
+                    };
+                    if !text.is_empty() {
+                        st.lock().unwrap().ring.push(Stream::Err, text.as_bytes());
                         if let Some(f) = spill.as_mut() {
-                            let _ = f.write_all(&eb[..n]).await;
+                            let _ = f.write_all(text.as_bytes()).await;
                         }
                     }
-                    _ => err = None,
                 },
                 s = child.wait(), if status.is_none() => {
                     status = Some(s);

@@ -150,8 +150,14 @@ impl UserData for Pty {
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 }
             }
-            platform::signal_tree(pid, platform::Signal::Term);
-            let mut done = until(grace, || exited(&this)).await;
+            // the interrupt character first, as a user's Ctrl+C would (Codex unified_exec; on
+            // Windows the only interrupt a ConPTY child understands), then the hard stop
+            let _ = this.write(b"\x03");
+            let mut done = until(std::time::Duration::from_millis(500).min(grace), || exited(&this)).await;
+            if !done {
+                platform::signal_tree(pid, platform::Signal::Term);
+                done = until(grace, || exited(&this)).await;
+            }
             if !done || platform::tree_alive(pid) {
                 let _ = this.kill();
             }
@@ -178,6 +184,7 @@ struct Spec {
     args: Vec<String>,
     cwd: String,
     env: Vec<(String, String)>,
+    env_policy: super::subenv::EnvPolicy,
     cols: u16,
     rows: u16,
 }
@@ -194,6 +201,7 @@ fn spec(opts: &Table, default_cwd: &str) -> mlua::Result<Spec> {
         args: opts.get::<Option<Vec<String>>>("args")?.unwrap_or_default(),
         cwd: opts.get::<Option<String>>("cwd")?.unwrap_or_else(|| default_cwd.to_string()),
         env,
+        env_policy: super::subenv::policy_from(opts)?,
         cols: opts.get::<Option<u16>>("cols")?.unwrap_or(80),
         rows: opts.get::<Option<u16>>("rows")?.unwrap_or(24),
     })
@@ -213,6 +221,11 @@ fn spawn_native(
     let mut cb = CommandBuilder::new(prog);
     cb.args(args);
     cb.cwd(&s.cwd);
+    // scrubbed parent environment first, explicit variables after (SPEC §3.6 part two.6)
+    cb.env_clear();
+    for (k, v) in super::subenv::scrubbed_parent_env(&s.env_policy) {
+        cb.env(k, v);
+    }
     for (k, v) in s.env.iter().chain(extra_env) {
         cb.env(k, v);
     }
@@ -246,6 +259,8 @@ fn spawn_bridged(s: &Spec, p: &Prepared, tx: mpsc::UnboundedSender<Vec<u8>>) -> 
     let mut cmd = tokio::process::Command::new(&w.prog);
     cmd.args(&w.args)
         .current_dir(&s.cwd)
+        .env_clear()
+        .envs(super::subenv::scrubbed_parent_env(&s.env_policy))
         .envs(s.env.iter().cloned())
         .envs(w.env.iter().cloned())
         .stdin(std::process::Stdio::piped())

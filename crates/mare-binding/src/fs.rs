@@ -6,6 +6,26 @@ use mlua::{Lua, MultiValue, Table, Value};
 
 use mare_shared::lua::{nil_err, rt_err};
 
+/// A binary format recognized by its magic number.
+fn sniff_kind(head: &[u8]) -> Option<&'static str> {
+    const MAGIC: &[(&[u8], &str)] = &[
+        (b"\x89PNG", "PNG image"),
+        (b"\xff\xd8\xff", "JPEG image"),
+        (b"GIF8", "GIF image"),
+        (b"%PDF", "PDF document"),
+        (b"PK\x03\x04", "zip archive"),
+        (b"\x1f\x8b", "gzip archive"),
+        (b"\x7fELF", "ELF executable"),
+        (b"\xcf\xfa\xed\xfe", "Mach-O executable"),
+        (b"\xca\xfe\xba\xbe", "Mach-O universal binary"),
+        (b"MZ", "Windows executable"),
+        (b"\0asm", "WebAssembly module"),
+        (b"SQLite format 3\0", "SQLite database"),
+        (b"(\xb5/\xfd", "zstd archive"),
+    ];
+    MAGIC.iter().find(|(m, _)| head.starts_with(m)).map(|(_, k)| *k)
+}
+
 fn resolve(cwd: &Path, p: &str) -> PathBuf {
     let p = mare_shared::paths::expand(p);
     if p.is_absolute() { p } else { cwd.join(p) }
@@ -493,6 +513,42 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             let (a, b) = (resolve(&c, &a), resolve(&c, &b));
             crate::exec_ctx::check_all(lua, "write", [&*a.to_string_lossy(), &*b.to_string_lossy()])?;
             std::fs::rename(a, b).map_err(rt_err)
+        })?,
+    )?;
+    // identity(path) -> "dev:ino" (Windows "volume:index") | nil: one key per file however the path
+    // is spelled (read-before-edit records, file locks, the mutation queue — SPEC §8.1 part three)
+    let c = cwdc!();
+    t.set("identity", lua.create_function(move |_, p: String| Ok(mare_store::file_identity(&resolve(&c, &p))))?)?;
+    // sniff(path) -> {binary, kind, size}: a look at the first 8 KiB only (dsh fs read rejects
+    // binary files with their type and size; never loads a large binary to find out)
+    let c = cwdc!();
+    t.set(
+        "sniff",
+        lua.create_async_function(move |lua, p: String| {
+            let path = resolve(&c, &p);
+            let denied = crate::exec_ctx::check(&lua, "read", &path.to_string_lossy());
+            async move {
+                denied?;
+                let (head, size) = tokio::task::spawn_blocking(move || -> std::io::Result<(Vec<u8>, u64)> {
+                    use std::io::Read;
+                    let mut f = std::fs::File::open(&path)?;
+                    let size = f.metadata()?.len();
+                    let mut buf = vec![0u8; 8192];
+                    let n = f.read(&mut buf)?;
+                    buf.truncate(n);
+                    Ok((buf, size))
+                })
+                .await
+                .map_err(rt_err)?
+                .map_err(rt_err)?;
+                let kind = sniff_kind(&head);
+                let binary = kind.is_some() || head.contains(&0);
+                let t = lua.create_table()?;
+                t.set("binary", binary)?;
+                t.set("kind", kind.unwrap_or(if binary { "binary data" } else { "text" }))?;
+                t.set("size", size)?;
+                Ok(t)
+            }
         })?,
     )?;
     // list(dir) -> { {name, kind}, ... } sorted
