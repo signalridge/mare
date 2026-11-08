@@ -136,3 +136,74 @@ mandatory label with an exact-ACE skip; `token.ts`: the write-restricted, Low-in
     FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
     OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
     DEALINGS IN THE SOFTWARE.
+
+## Compaction (`crates/mare-plugin/preset/plugins/compact.lua`) — pi, Codex, DeepSeek Harness, Kimi Code
+
+The staged compaction (SPEC §5.5.1) is translated to Lua from these projects; sources are marked in
+the code comments:
+
+- **pi** (`earendil-works/pi-mono`, MIT): the summary prompts are *verbatim* or near-verbatim from
+  `packages/coding-agent/src/core/compaction/compaction.ts` (`SUMMARIZATION_PROMPT`, the update
+  prompt, the turn-prefix prompt, the system prompt), plus the conversation serialization, the
+  cumulative read/modified file lists, the split-turn handling and the cut-point rules.
+- **OpenAI Codex** (`openai/codex`, Apache-2.0, see the first Codex section): the remote compaction
+  call and replay (`codex-api/src/endpoint/compact.rs`, `core/src/compact_remote.rs`: `/responses/compact`
+  request shape, developer items dropped from the compacted history), the recent-user-message budget
+  and order (`core/src/compact.rs` `COMPACT_USER_MESSAGE_MAX_TOKENS`, `build_compacted_history`: user
+  messages first, summary last), the 0.9 × window trigger cap and the long-session warning.
+- **DeepSeek Harness** (`deepseek-ai/deepseek-harness`, MIT, license text in the dsh section above):
+  `packages/compaction/compaction-tool-result-pruner` (head/tail defaults 8192 / 4096 / 1024 code
+  points and the "tool result middle pruned" marker), `compaction-image-offload` (oldest input-message
+  images first, assistant output untouched), prune-then-remeasure, the prefix-replay summary request
+  and the "summary longer than its input" check.
+- **Kimi Code** (`MoonshotAI/kimi-code`, MIT): the context-recovery footer
+  (`packages/agent-core-v2/src/agent/fullCompaction/context-recovery-footer.md`, adapted to mare's
+  session log), the image placeholder wording (`contextProjector/mediaProjection.ts`), at most 3
+  consecutive overflow compactions, the live todo list appended to the summary, and discarding a
+  summary when the history changed meanwhile.
+- **oh-my-pi** (`can1357/oh-my-pi`): design reference only (windowed folding, hysteresis band, pruning
+  after the cache boundary); no code copied.
+
+    MIT License
+    Copyright (c) 2025 Mario Zechner
+    Copyright (c) 2026 Moonshot AI
+    Permission is hereby granted, free of charge, to any person obtaining a copy of this
+    software and associated documentation files (the "Software"), to deal in the Software
+    without restriction, including without limitation the rights to use, copy, modify, merge,
+    publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
+    to whom the Software is furnished to do so, subject to the following conditions:
+    The above copyright notice and this permission notice shall be included in all copies or
+    substantial portions of the Software.
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+    INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+    PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+    FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+    OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+
+## Renderer, terminal modes and the control-sequence trust boundary — Codex, jcode, OpenTUI, Bubble Tea, pi, DeepSeek Harness, Kimi Code
+
+These files follow the named designs; the code is a reimplementation in mare's structure, not a
+verbatim copy (constants and rules are taken from the sources as noted in the module docs):
+
+- `crates/mare-tui/src/term.rs` — scrollback insertion through a DECSTBM scroll region above the
+  live area, with a non-scroll-region fallback for Zellij: OpenAI Codex `tui/src/insert_history.rs`
+  (Apache-2.0, see the first Codex section). Row-then-cell diffing with merged same-style runs and
+  zero output for an unchanged frame: OpenTUI `packages/core/src/native/src/renderer.zig`
+  (MIT, Copyright (c) 2025 opentui).
+- `crates/mare-tui/src/schedule.rs` — frame limit / input-first / backpressure: OpenTUI
+  `renderer.ts`; idle wakeup intervals (250ms, 5s after 30s, unfocused = deep idle): jcode
+  `redraw_schedule.rs` (MIT, Copyright (c) 2025 1jehuang).
+- `crates/mare-tui/src/term_input.rs` (`probe_query`, `parse_probe`) — DECRQM 2026/2027 and
+  XTGETTCAP on known terminals: Bubble Tea `tea.go`, `termcap.go` (MIT, Copyright (c) 2020-2025
+  Charmbracelet, Inc); one batched probe with a 100ms deadline: Codex `terminal_probe.rs`.
+- `crates/mare-tui/src/modes.rs` — kitty keyboard push/pop with an ownership flag, editor
+  handoff, the exit reset list and terminal liveness polling: jcode `jcode-tui/src/tui/mod.rs`,
+  `app/commands.rs`, `docs/TERMINAL_CAPABILITIES.md`, `terminal_liveness.rs` (MIT).
+- `crates/mare-tui/src/out.rs` — label cleaning for the window title and the 100 KB OSC 52 cap:
+  Codex `terminal_title.rs`, `clipboard_copy.rs`.
+- `crates/mare-shared/src/ansi.rs` — the streaming filter's rule set merges pi
+  `coding-agent/src/utils/ansi.ts` (MIT, Copyright (c) 2025 Mario Zechner), DeepSeek Harness
+  `terminal/terminal-bash/src/sanitize.ts` (MIT), Kimi Code `tui/utils/shell-output.ts` (MIT,
+  Copyright (c) 2026 Moonshot AI) and Codex `ansi-escape` / `terminal_hyperlinks.rs`.
+- `crates/mare-shared/src/profile.rs` (slow-frame ring) — jcode `TUI_SLOW_FRAME`.

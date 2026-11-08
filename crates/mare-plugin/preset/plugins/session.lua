@@ -2,11 +2,15 @@
 -- tree navigation. Entries:
 --   {type="session", version=2, id, cwd, created, parent_session?}                 header (first line)
 --   {type="message", id, parent, message}
---   {type="compaction", id, parent, summary, first_kept, tokens_before}
+--   {type="compaction", id, parent, summary, first_kept, tokens_before, tokens_after?, method?,
+--    range?={from, to}, preserved?={user messages kept verbatim}, remote?={provider, model, items}}
+--      method = "local" (windowed summary) | "remote" (provider /responses/compact, SPEC §5.5.1)
 --   {type="name", name}   {type="leaf", target}   {type="model", model, effort, at}
 --   {type="branch_summary", id, parent, from_id, summary, files}         abandoned-branch summary (pi)
 --   {type="custom", kind="agent/queue", data={steer, follow}}          queued inputs (dsh inbox)
---   {type="prune", targets={[entry id]=content}}  shrunk old tool outputs (dsh tool-result pruner)
+--   {type="prune", targets={[entry id]=content}, method?, tokens_before?, tokens_after?}
+--      method = "prune" (old tool outputs → head + tail, dsh tool-result pruner) | "offload"
+--      (images → attachment files, dsh image-offload); originals stay in the log
 --   {type="custom", kind, data}                                     plugin records (session:record)
 
 return {
@@ -174,6 +178,13 @@ return {
 			end
 			local msgs = {}
 			if summary then
+				-- recent user messages kept verbatim come first, the summary last (Codex
+				-- build_compacted_history)
+				for _, pm in ipairs(summary.preserved or {}) do
+					local m = table.copy(pm)
+					m.preserved = true
+					msgs[#msgs + 1] = m
+				end
 				msgs[#msgs + 1] = {
 					role = "user",
 					content = {
@@ -187,6 +198,10 @@ return {
 					compaction = true,
 					summary = summary.summary,
 					details = summary.details,
+					method = summary.method,
+					-- provider-native compacted history (remote compaction): providers that
+					-- understand it replay these items instead of the text above
+					remote = summary.remote,
 				}
 			end
 			for i = start, #path do
@@ -213,6 +228,7 @@ return {
 									.. "\n</summary>",
 							},
 						},
+						files = e.files, -- accumulated into the next branch summary (pi)
 					}
 					S.ids[m] = e.id
 					msgs[#msgs + 1] = m
@@ -732,11 +748,28 @@ return {
 			ctx.agent:set_messages(msgs)
 			ctx:emit("session/loaded", { messages = msgs, path = S.path, name = S.name, navigated = true })
 		end
+		--- Every message of the live context is a session entry (so the context can be rebuilt from
+		--- the log). Not true for messages a plugin or test put in with agent:set_messages.
+		local function all_tracked(msgs)
+			for _, m in ipairs(msgs) do
+				if not S.ids[m] then
+					return false
+				end
+			end
+			return true
+		end
 		--- Record a compaction; returns the new context.
 		--- append_compaction(...) -> new context | nil, err. The compaction is committed in memory
 		--- (leaf moved) only after it was durably written.
-		function session.append_compaction(_, _, summary, first_kept_msg, tokens_before, details)
+		--- `extra` (SPEC §5.5.1 record): {method, range = {from_msg, to_msg}, tokens_after,
+		--- preserved = {user messages kept verbatim}, remote = {provider, model, items}}
+		function session.append_compaction(_, _, summary, first_kept_msg, tokens_before, details, extra)
+			extra = extra or {}
+			local live_msgs = ctx.agent:messages()
+			local live_tracked = all_tracked(live_msgs)
 			local id = new_id()
+			local range = extra.range and { from = S.ids[extra.range[1]] or nil, to = S.ids[extra.range[2]] or nil }
+				or nil
 			local ok, err = add({
 				type = "compaction",
 				id = id,
@@ -745,6 +778,11 @@ return {
 				details = details,
 				first_kept = first_kept_msg and S.ids[first_kept_msg],
 				tokens_before = tokens_before,
+				tokens_after = extra.tokens_after,
+				method = extra.method,
+				range = range,
+				preserved = extra.preserved,
+				remote = extra.remote,
 				timestamp = mare.task.now(),
 			})
 			if not ok then
@@ -790,13 +828,39 @@ return {
 					ctx:log("warn", "session checkpoint not recorded: " .. tostring(cerr))
 				end
 			end
-			return context_for(id)
+			if live_tracked then
+				return context_for(id)
+			end
+			-- the live context isn't all session entries: build it from what's there
+			local new = context_for(id)
+			local start
+			for i, m in ipairs(live_msgs) do
+				if m == first_kept_msg then
+					start = i
+					break
+				end
+			end
+			if start then
+				local head = {}
+				for _, m in ipairs(new) do
+					if m.compaction or m.preserved then
+						head[#head + 1] = m
+					end
+				end
+				for i = start, #live_msgs do
+					head[#head + 1] = live_msgs[i]
+				end
+				new = head
+			end
+			return new
 		end
 		--- append_prune(map) -> new context | nil, err: replace the content of some messages (by
 		--- message table) in the model's view, e.g. oversized old tool outputs cut to head/tail
 		--- (dsh compaction-tool-result-pruner). Stored history is untouched; the prune entry is
 		--- applied whenever the context is rebuilt.
-		function session.append_prune(_, _, map)
+		--- `meta` = {method = "prune"|"offload", tokens_before, tokens_after} (recorded with it)
+		function session.append_prune(_, _, map, meta)
+			meta = meta or {}
 			local targets, n = {}, 0
 			for msg, content in pairs(map) do
 				local id = S.ids[msg]
@@ -805,17 +869,48 @@ return {
 					n = n + 1
 				end
 			end
-			if n == 0 then
-				return context_for(S.leaf)
+			-- the replacement as seen live (also for messages that aren't session entries)
+			local live = ctx.agent:messages()
+			local function applied()
+				local out = {}
+				for _, m in ipairs(live) do
+					local c = map[m]
+					if c then
+						local copy = table.copy(m)
+						copy.content, copy.pruned = c, true
+						S.ids[copy] = S.ids[m]
+						out[#out + 1] = copy
+					else
+						out[#out + 1] = m
+					end
+				end
+				return out
 			end
-			local ok, err = add({ type = "prune", targets = targets, timestamp = mare.task.now() })
+			if n == 0 then
+				return applied()
+			end
+			local ok, err = add({
+				type = "prune",
+				targets = targets,
+				method = meta.method,
+				tokens_before = meta.tokens_before,
+				tokens_after = meta.tokens_after,
+				timestamp = mare.task.now(),
+			})
 			if not ok then
 				return nil, "session write failed: " .. tostring(err)
 			end
 			for id, c in pairs(targets) do
 				S.prunes[id] = c
 			end
-			return context_for(S.leaf)
+			if all_tracked(live) then
+				return context_for(S.leaf)
+			end
+			return applied()
+		end
+		--- id_of(msg) -> the session entry id of a message in the current context (nil when unknown)
+		function session.id_of(_, _, msg)
+			return S.ids[msg]
 		end
 		--- set_sandbox_mode(spec) -> policy | nil (unconfined): switch this session's sandbox policy
 		--- (`mare.proc.sandbox.set_current` spec). Logged in the session, effective from the next
@@ -1297,64 +1392,84 @@ return {
 				.. "to continue from an earlier point. Summarize in a few bullet points what was tried, what was learned "
 				.. "and what failed, so the new branch can benefit. Preserve exact file paths and error messages. Output only the summary."
 
-			--- pi branch_summary: carry a short summary of the abandoned branch onto the new one
+			--- pi branch_summary: carry a short summary of the abandoned branch onto the new one.
+			--- The summary goes through compact's windowed folding (same budget, nothing cut out of
+			--- the middle, SPEC §5.5.1 part four) when the compact service is present.
 			local function summarize_branch(msgs, from_id)
 				if not ctx.llm then
 					return
 				end
-				local parts = {}
-				for _, m in ipairs(msgs) do
-					for _, b in ipairs(m.content or {}) do
-						if b.type == "text" then
-							local t = b.text
-							if #t > 2000 then
-								t = string.sub(t, 1, 2000) .. " …"
-							end
-							parts[#parts + 1] = ("[%s]: %s"):format(m.role, t)
-						elseif b.type == "tool_call" then
-							parts[#parts + 1] = ("[%s tool call]: %s %s"):format(
-								m.role,
-								b.name,
-								mare.json.encode(b.arguments or {})
-							)
-						end
-					end
-				end
 				if mare.ui.connected() then
 					mare.ui.working("Summarizing abandoned branch")
 				end
-				local res = ctx.llm:complete({
-					system = "You summarize coding session branches precisely.",
-					messages = {
-						{
-							role = "user",
-							content = {
-								{
-									type = "text",
-									text = "<conversation>\n"
-										.. table.concat(parts, "\n\n")
-										.. "\n</conversation>\n\n"
-										.. BRANCH_PROMPT,
+				local okk, K = pcall(ctx.inject, ctx, "compact")
+				local summary, ferr
+				if okk and K and K.fold then
+					summary, ferr = K:fold(msgs, {
+						prompt = BRANCH_PROMPT,
+						system = "You summarize coding session branches precisely.",
+					})
+				else
+					local parts = {}
+					for _, m in ipairs(msgs) do
+						for _, b in ipairs(m.content or {}) do
+							if b.type == "text" then
+								parts[#parts + 1] = ("[%s]: %s"):format(m.role, b.text)
+							elseif b.type == "tool_call" then
+								parts[#parts + 1] = ("[%s tool call]: %s %s"):format(
+									m.role,
+									b.name,
+									mare.json.encode(b.arguments or {})
+								)
+							end
+						end
+					end
+					local res = ctx.llm:complete({
+						system = "You summarize coding session branches precisely.",
+						messages = {
+							{
+								role = "user",
+								content = {
+									{
+										type = "text",
+										text = "<conversation>\n"
+											.. table.concat(parts, "\n\n")
+											.. "\n</conversation>\n\n"
+											.. BRANCH_PROMPT,
+									},
 								},
 							},
 						},
-					},
-					tools = {},
-					cache = false,
-				})
+						tools = {},
+						cache = false,
+					})
+					if res.stop_reason == "error" then
+						ferr = tostring(res.error)
+					else
+						summary = ctx.llm:text_of(res)
+					end
+				end
 				if mare.ui.connected() then
 					mare.ui.working(nil)
 				end
-				if res.stop_reason == "error" then
-					ui.notify("Branch summary failed: " .. tostring(res.error), "warning")
+				if not summary then
+					ui.notify("Branch summary failed: " .. tostring(ferr), "warning")
 					return
 				end
-				local summary = ctx.llm:text_of(res)
 				if summary == "" then
 					return
 				end
-				-- its own entry (pi branch_summary): where it came from and the files it touched
+				-- its own entry (pi branch_summary): where it came from and the files it touched,
+				-- accumulated from earlier branch summaries on the abandoned path
 				local files, seen = {}, {}
+				for _, m in ipairs(msgs) do
+					for _, f in ipairs(m.files or {}) do
+						if not seen[f] then
+							seen[f] = true
+							files[#files + 1] = f
+						end
+					end
+				end
 				for _, m in ipairs(msgs) do
 					for _, b in ipairs(m.content or {}) do
 						if b.type == "tool_call" then

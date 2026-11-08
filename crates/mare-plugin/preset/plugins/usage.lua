@@ -5,7 +5,16 @@ return {
 	optional = { "commands" },
 	provide = { "usage" },
 	apply = function(ctx)
-		local U = { input = 0, output = 0, cache_read = 0, cache_write = 0, cost = 0, requests = 0, last_context = 0 }
+		local U = {
+			input = 0,
+			output = 0,
+			cache_read = 0,
+			cache_write = 0,
+			cost = 0,
+			requests = 0,
+			last_context = 0,
+			last_cache_read = 0, -- prompt-cache prefix of the last request (compaction prunes after it)
+		}
 
 		local function cost_of(model, u)
 			local c = model and model.cost
@@ -59,6 +68,7 @@ return {
 				U.cost = U.cost + cost_of(model, u)
 			end
 			U.last_context = (u.input or 0) + (u.cache_read or 0) + (u.cache_write or 0) + (u.output or 0)
+			U.last_cache_read = u.cache_read or 0
 			ctx:emit("usage/changed", U)
 		end)
 		ctx:on("session/loaded", function(ev)

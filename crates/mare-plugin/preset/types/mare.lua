@@ -471,6 +471,9 @@ function Regex:split(s) end
 ---@field login? async fun()
 ---@field login_label? string
 ---@field is_configured? fun(): boolean
+--- Provider-side compaction (SPEC §5.5.1, e.g. OpenAI /responses/compact): returns the replacement
+--- history as provider-native items, replayed by the provider's own message conversion.
+---@field compact? fun(req: {model: mare.Model, system: string, tools: table[], messages: mare.Message[], session_id?: string, cancel?: any}): ({items: table[], model: string}|nil), string|nil
 
 ---@class mare.LlmService
 ---@field EFFORTS string[]
@@ -510,6 +513,11 @@ function LlmService:stream(req, sink) end
 ---@async
 ---@return mare.Message
 function LlmService:complete(req) end
+--- Provider-side compaction; nil, "unsupported" when the model's provider has none.
+---@async
+---@param req {model?: mare.Model, system: string, tools: table[], messages: mare.Message[], session_id?: string, cancel?: any}
+---@return {items: table[], model: string, provider: string}|nil, string|nil err
+function LlmService:compact_remote(req) end
 ---@param msg mare.Message
 ---@return string
 function LlmService:text_of(msg) end
@@ -811,12 +819,49 @@ function CommandsService:run(line) end
 ---@return table[]
 function CommandsService:list() end
 
+--- Staged compaction (SPEC §5.5.1): stages from `stages` (default prune, offload, remote, local),
+--- re-measured after each; auto runs stop once below the threshold, manual / overflow runs stop
+--- after the first summary stage that succeeds.
 ---@class mare.CompactService
 local CompactService = {}
 ---@async
----@param instructions? string
+---@param instructions? string extra focus for the summary
+---@param opts? {cancel?: any, reason?: "auto"|"overflow"|"manual", only?: string, allow_lossy?: boolean}
 ---@return boolean|nil ok, string|nil reason
-function CompactService:run(instructions) end
+function CompactService:run(instructions, opts) end
+--- Only the prune stage; true when the context ends up under `threshold`.
+---@async
+---@param threshold? integer
+---@return boolean
+function CompactService:prune(threshold) end
+--- Add a stage or replace a built-in one (removed when the calling plugin is disposed). The order
+--- comes from the `stages` option. `fn(state) -> changed, reason`; `opts.summary`: counts as a
+--- summary stage (manual / overflow runs stop after it).
+---@param name string
+---@param fn async fun(state: table): boolean, string|nil
+---@param opts? {summary?: boolean}
+function CompactService:register_stage(name, fn, opts) end
+---@return string[]
+function CompactService:stages() end
+--- Current usage: the larger of the local estimate and the provider-reported usage while that still
+--- belongs to the current context version.
+---@return integer
+function CompactService:measure() end
+---@param model? mare.Model
+---@return integer
+function CompactService:threshold(model) end
+--- Bumped whenever compaction changes the context (older provider usage no longer applies).
+---@return integer
+function CompactService:context_version() end
+---@return integer
+function CompactService:overflow_limit() end
+--- Windowed summary of `msgs` with the compaction budget (branch summaries use it).
+---@async
+---@param msgs mare.Message[]
+---@param opts? {prompt?: string, update?: string, system?: string, previous?: string, allow_lossy?: boolean}
+---@return string|nil summary, string|nil err
+function CompactService:fold(msgs, opts) end
+function CompactService:abort() end
 
 ---@class mare.UsageService
 local UsageService = {}
@@ -1827,7 +1872,18 @@ function mare.reload_config() end
 --   stream event; dispatched only while someone listens),
 -- theme/palette (waterfall: the palette of a flavor after blending, before styles are built;
 --   extra {flavor, background}),
--- compact/start, compact/end, ui/resize,
+-- compact/before (bail {reason, tokens, threshold, only}: false cancels, any other value = handled
+--   by the plugin), compact/stage {stage, phase = "before"|"after", changed, reason, tokens_before,
+--   tokens_after}, compact/pruned / compact/offloaded {count, tokens_before, tokens_after},
+--   compact/summary-error (waterfall {error, kind, window, messages} → return {summary = "..."} to
+--   substitute), compact/approaching {tokens, threshold}, compact/start, compact/end {summary,
+--   tokens_before, tokens_after, error, changed}, compact/after {reason, ok, error, tokens_before,
+--   tokens_after}, ui/resize,
+-- ui/caps (waterfall: the capability table → return a modified table to add or override
+--   capabilities; `sync`, `scroll_region` and `truecolor` are applied by the renderer),
+-- ui/commit:before (waterfall {lines = {"plain text", ...}} → return {lines = {...}} to rewrite or
+--   append lines before they go into scrollback; unchanged entries keep their styles, new text may
+--   carry SGR colors; held at most 2s), ui/commit:after {lines} (what went into scrollback),
 -- fs/observed {path, observation} (read-before-edit records), fs/edit-intent / fs/write-intent
 --   {path, tool, exists, observation} (policy events before edit tools write — SPEC §5.4),
 -- fs/changes-inexact {tool, paths} (an edit's effect is uncertain — a write errored and the file
@@ -1941,6 +1997,13 @@ function ui.notify_os(text, opts) end
 function ui.set_title(text) end
 ---@return boolean
 function ui.focused() end
+--- Terminal capabilities: static table + startup probe (DECRQM 2026/2027, XTGETTCAP, kitty
+--- keyboard, cursor position) + the `terminal_caps` option + `ui/caps` listeners.
+---@return {sync: boolean, scroll_region: boolean, position_known: boolean, truecolor: boolean, grapheme: boolean, kitty_keyboard: boolean, probed: boolean, term: string, term_program: string, multiplexer: ""|"tmux"|"zellij"|"screen"}
+function ui.caps() end
+--- Frames that took longer than 16ms, newest last (128 kept): {at_ms, ms, what}.
+---@return {at_ms: integer, ms: number, what: string}[]
+function ui.slow_frames() end
 
 -- std additions installed by the core
 ---@generic T

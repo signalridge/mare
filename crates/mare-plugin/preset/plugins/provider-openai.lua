@@ -31,7 +31,16 @@ local M = {}
 function M.convert_messages(messages, model_id)
 	local input = {}
 	for _, m in ipairs(messages) do
-		if m.role == "user" then
+		if m.compaction and type(m.remote) == "table" and m.remote.provider == "openai" and m.remote.items then
+			-- remote compaction (Codex compact_remote.rs): the server's compacted history replaces
+			-- the readable placeholder; developer items are dropped (stale instructions, Codex
+			-- should_keep_compacted_history_item)
+			for _, item in ipairs(m.remote.items) do
+				if not (item.type == "message" and item.role == "developer") then
+					input[#input + 1] = item
+				end
+			end
+		elseif m.role == "user" then
 			local content = {}
 			for _, b in ipairs(m.content) do
 				if b.type == "text" then
@@ -770,7 +779,65 @@ return {
 			return msg
 		end
 
+		--- /responses/compact (Codex endpoint/compact.rs + compact_remote.rs): the server compacts
+		--- the whole input into a replacement history. Returns {items, model} | nil, err.
+		local function compact(req)
+			local url, headers, codex = endpoint()
+			url = url .. "/compact"
+			headers["accept"] = "application/json"
+			local model = req.model
+			local body = {
+				model = model.id,
+				instructions = req.system ~= "" and req.system or "You are a helpful assistant.",
+				input = M.convert_messages(req.messages, model.id),
+				parallel_tool_calls = true,
+			}
+			local tools = M.convert_tools(req.tools or {}, function(name)
+				return ctx.tools and ctx.tools:get(name)
+			end)
+			if #tools > 0 then
+				body.tools = tools
+			end
+			if model.reasoning and req.effort then
+				body.reasoning = { effort = EFFORT_MAP[req.effort] or req.effort }
+			end
+			if req.session_id then
+				body.prompt_cache_key = req.session_id
+				headers["session-id"] = req.session_id
+				headers["thread-id"] = req.session_id
+			end
+			if turn_state then
+				headers["x-codex-turn-state"] = turn_state
+			end
+			for k, v in pairs(cfg.headers or {}) do
+				headers[k] = v
+			end
+			local wire =
+				{ provider = "openai", url = url, headers = headers, body = body, model = model.id, compact = true }
+			wire = ctx:waterfall("provider/request", wire) or wire
+			local ok, resp = pcall(mare.http.request, {
+				method = "POST",
+				url = wire.url,
+				headers = wire.headers,
+				json = wire.body,
+				cancel = req.cancel,
+			})
+			if not ok then
+				return nil, tostring(resp)
+			end
+			local text = resp:text()
+			if not resp.ok then
+				return nil, ("OpenAI compact %d: %s"):format(resp.status, text:sub(1, 300))
+			end
+			local j = mare.json.decode(text)
+			if type(j) ~= "table" or type(j.output) ~= "table" or #j.output == 0 then
+				return nil, "OpenAI compact returned no history"
+			end
+			return { items = j.output, model = model.id, subscription = codex or nil }
+		end
+
 		llm:register_provider({
+			compact = compact,
 			warm_url = function()
 				return (cfg.base_url or "https://api.openai.com/v1")
 			end,

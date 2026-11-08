@@ -350,6 +350,30 @@ return {
 			end
 		end
 
+		--- Provider-side compaction (SPEC §5.5.1: OpenAI /responses/compact). Returns
+		--- {items, model, provider} | nil, err ("unsupported" when the provider has none).
+		function llm.compact_remote(self, caller, req)
+			local model = req.model or self:current(caller)
+			local p = model and providers[model.provider]
+			if not (p and p.compact) or model.remote_compact == false then
+				return nil, "unsupported"
+			end
+			req.model = model
+			if req.effort == nil then
+				req.effort = self:clamp_effort(caller, model, state.effort)
+			end
+			local ok, res, err = pcall(p.compact, req)
+			if not ok then
+				return nil, type(res) == "table" and (res.message or mare.json.encode(res)) or tostring(res)
+			end
+			if not res then
+				return nil, err or "remote compaction failed"
+			end
+			res.provider = model.provider
+			res.model = res.model or model.id
+			return res
+		end
+
 		--- Non-streaming convenience: returns assistant message.
 		function llm.complete(self, caller, req)
 			return self:stream(caller, req, nil)

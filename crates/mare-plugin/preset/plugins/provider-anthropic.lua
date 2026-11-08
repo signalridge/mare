@@ -254,7 +254,7 @@ return {
 				model = model.id,
 				max_tokens = max_tokens,
 				stream = true,
-				messages = M.convert_messages(req.messages, req.cache == false),
+				messages = M.convert_messages(req.messages, req.cache == false or req.cache == "read"),
 			}
 			if req.system and req.system ~= "" then
 				-- req.cache == false (compaction summaries): don't write the prompt cache
@@ -262,7 +262,7 @@ return {
 					{
 						type = "text",
 						text = req.system,
-						cache_control = req.cache ~= false and { type = "ephemeral" } or nil,
+						cache_control = (req.cache ~= false and req.cache ~= "read") and { type = "ephemeral" } or nil,
 					},
 				}
 			end

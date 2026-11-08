@@ -431,7 +431,8 @@ return {
 				append(note_message(drain(A.notes)))
 			end
 			local turns = 0
-			local overflow_retried = false
+			-- consecutive context overflows answered by compaction (Kimi: at most 3, then stop)
+			local overflow_rounds = 0
 			-- freshness before the first request (SPEC §3.6 part 6): listeners refresh what the
 			-- request depends on (instruction files, skills, MCP servers marked `direct` — each
 			-- with its own cap, e.g. 10 s). Later updates wait for the next prompt.
@@ -509,19 +510,28 @@ return {
 				if msg.stop_reason == "error" then
 					ctx:emit("agent/request-error", { error = msg.error, kind = msg.error_kind })
 				end
-				-- context overflow (pi/dsh/Codex): compact once and retry the request
-				if
-					msg.stop_reason == "error"
-					and msg.error_kind == "context_overflow"
-					and not overflow_retried
-					and ctx.compact
-				then
-					overflow_retried = true
-					local ok = ctx.compact:run(nil, { cancel = token })
-					if ok then
-						turns = turns - 1
-						goto continue
+				-- context overflow (pi/dsh/Codex/Kimi): drop the failed reply, run the staged
+				-- compaction (SPEC §5.5.1) and retry — at most `max_overflow_compactions` rounds in
+				-- a row, then stop with an error
+				-- (compact injects agent, so it's looked up at call time, not declared as a dependency)
+				local K = msg.stop_reason == "error" and msg.error_kind == "context_overflow" and ctx:inject("compact")
+				if K then
+					local max_rounds = K.overflow_limit and K:overflow_limit() or 3
+					if overflow_rounds < max_rounds then
+						overflow_rounds = overflow_rounds + 1
+						local ok = K:run(nil, { cancel = token, reason = "overflow" })
+						if ok then
+							turns = turns - 1
+							goto continue
+						end
+					else
+						msg.error = ("the context still exceeds the model's window after %d compactions in a row (%s)"):format(
+							max_rounds,
+							tostring(msg.error)
+						)
 					end
+				elseif msg.stop_reason ~= "error" then
+					overflow_rounds = 0
 				end
 				-- an interrupted/failed response keeps what was streamed (marked interrupted, dsh);
 				-- one with nothing in it is not added to the history at all
