@@ -64,13 +64,38 @@ proxy, allowed connections are tunnelled through it with `CONNECT host:port`, th
 and `NO_PROXY` matched by reqwest's own `hyper-util` matcher. Copyright 2025 OpenAI, Apache-2.0
 (see the first Codex section).
 
+## OpenAI Codex — Responses WebSocket transport (Apache License 2.0)
+
+`crates/mare-binding/src/ws.rs` (`mare.http.websocket`) and the WebSocket path in
+`crates/mare-plugin/preset/plugins/provider-openai.lua` follow Codex's
+`codex-rs/codex-api/src/endpoint/responses_websocket.rs`: the `wss://…/responses` URL derived
+from the HTTPS base, the `openai-beta: responses_websockets=…` header, `response.create` frames
+carrying the request body, events as the same JSON as the SSE `data:` lines, wrapped `error`
+events (connection-limit / `previous_response_not_found` retryable), one connection reused across
+turns, the idle watchdog, and falling back to HTTPS after failures. Copyright 2025 OpenAI,
+Apache-2.0 (see the first Codex section).
+
 ## OpenAI Codex — MCP client (Apache License 2.0)
 
-`crates/mare-binding/src/mcp.rs` follows the structure of `codex-rs/rmcp-client` on the official
+`crates/mare-binding/src/mcp/` follows the structure of `codex-rs/rmcp-client` on the official
 Rust SDK `rmcp`: stdio servers as child processes started from the scrubbed environment,
 streamable HTTP with static headers or a bearer token, OAuth through `rmcp`'s authorization
 manager with a loopback redirect listener (`perform_oauth_login.rs` shape) and a file-backed
-credential store. Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
+credential store. `mcp/oauth.rs` keys stored credentials by server name plus a hash of the URL
+after `oauth.rs` `compute_store_key`; `mcp/conn.rs` ports the streamable-HTTP initialize retry
+(`streamable_http_retry.rs`, the 250 ms / 1 s delays on transient statuses) and disables rmcp's
+response cache as `rmcp_client.rs` does. The tool-name hash suffix in
+`crates/mare-plugin/preset/plugins/mcp.lua` follows `codex-mcp/src/tools.rs`. Copyright 2025
+OpenAI, Apache-2.0 (see the first Codex section).
+
+The same files take design and constants from MIT-licensed projects: the 16-page listing cap
+from DeepSeek Harness `packages/mcp/mcp-client/src/probe.ts` (Copyright (c) 2026 DeepSeek, see
+the DeepSeek Harness section); configuration rules, OAuth options (`callbackPort`,
+`authServerMetadataUrl`, pasting the redirect over SSH), the 20 KB middle cut of long results,
+resource tools, server-name collision rule and `mcp.log` rotation from pi
+`packages/coding-agent/docs/mcp.md` (Copyright (c) 2025 Mario Zechner, see the pi section).
+No code was copied from Cursor; its CLI was consulted for design only (approvals keyed by a
+configuration hash, the separate disabled-state file).
 
 `crates/mare-binding/src/winsandbox.rs` (Windows default sandbox tier) adapts Codex's
 `codex-rs/windows-sandbox-rs/src/token.rs` (the write-restricted token with logon + Everyone +
@@ -165,6 +190,19 @@ The following follow Codex (`openai/codex`, `codex-rs/`) behaviour; text marked 
 stays read-only inside writable roots; mare protects `.mare` the way Codex protects `.codex`.
 Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
 
+## OpenAI Codex — approval keys, rule prefixes, executable normalization, base seccomp (Apache License 2.0)
+
+`crates/mare-plugin/preset/plugins/permissions.lua` follows Codex: the session-approval key on the
+full command, directory and requested permissions (`codex-rs/core/src/tools/runtimes/shell.rs`),
+the prefixes never offered as "always allow" rules (`codex-rs/core/src/exec_policy.rs`, banned
+prefix suggestions), and the executable lookup key — basename, case-folded where the file system
+is (`codex-rs/execpolicy/src/policy.rs`, `shell-command/src/command_safety/is_dangerous_command.rs`).
+The wrapper table in `crates/mare-binding/src/danger.rs` extends the same port. The base seccomp
+set (`ptrace`, `process_vm_readv`, `process_vm_writev`) in `ossandbox.rs` follows
+`codex-rs/linux-sandbox/src/landlock.rs`, and the post-run removal of protected paths a
+bubblewrap / Landlock / Windows command created follows `codex-rs/linux-sandbox/src/bwrap.rs`
+(protected-path handling). Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
+
 ## OpenAI Codex — clipboard copy (Apache License 2.0)
 
 `crates/mare-binding/src/clipboard.rs` (`mare.clipboard.copy`, SPEC §6.5.2) is ported from Codex
@@ -183,6 +221,17 @@ templates and `SYSTEM.md` / `APPEND_SYSTEM.md` handling in
 `docs/prompt-templates.md` (substitutions `$1`, `$@`, `$ARGUMENTS`, `${1:-default}`, `${@:N}`,
 `${@:N:L}`). Copyright (c) 2025 Mario Zechner, MIT License (full text in the compaction section below).
 
+Skills follow the Agent Skills format (agentskills.io) with pi's lenient validation
+(`coding-agent/src/core/skills.ts` `validateName` / `validateDescription`, the directory-name
+fallback, skipping only a missing description, first-wins collisions reported, symlinked duplicates
+skipped silently) and pi `utils/frontmatter.ts` frontmatter splitting
+(`crates/mare-binding/src/yaml.rs`). Instruction files: BOM stripping and the read-error warning
+from pi `resource-loader.ts` `loadContextFileFromDir`, lossy UTF-8 and skipping blank files from
+Codex `core/src/agents_md.rs`, keeping the file nearest the cwd when the budget runs out and
+counting one file once by path or content from DeepSeek Harness `context/agent-instructions`
+(MIT). `@file` references: quoted paths and the skip notes follow dsh `context/file-reference`
+(grammar) and pi `cli/file-processor.ts` (BOM, never silent).
+
 ## DeepSeek Harness (dsh) — process sandbox (MIT License)
 
 `crates/mare-binding/src/ossandbox.rs` adapts the logic of dsh's `packages/sandbox`
@@ -191,7 +240,10 @@ templates and `SYSTEM.md` / `APPEND_SYSTEM.md` handling in
 one-call escalation rules, the denial marker text, the extra-writable-root validation, the
 Seatbelt / bubblewrap / Landlock profiles and the `SANDBOX_UNAVAILABLE` refusal. The
 system-prompt sandbox nudge in `crates/mare-plugin/preset/plugins/context.lua` follows dsh's
-finding. `crates/mare-binding/src/winsandbox.rs` adapts `packages/sandbox/sandbox-windows-acl`
+finding. Physical path resolution (`ossandbox::resolve`: a symlink is followed before a following `..`,
+the way the kernel resolves it) follows dsh `sandbox/src/fs-sandbox/index.ts`, and the
+temp/workspace disjointness check in `winsandbox.rs` follows `sandbox-windows-acl/src/path-boundary.ts`.
+`crates/mare-binding/src/winsandbox.rs` adapts `packages/sandbox/sandbox-windows-acl`
 (`workspace-sid.ts`: deterministic per-workspace and per-temp-directory capability SIDs;
 `acl.ts` `grantWrite`: the inheritable write grant, the Everyone child-delete deny and the Low
 mandatory label with an exact-ACE skip; `token.ts`: the write-restricted, Low-integrity token;
@@ -250,6 +302,19 @@ the code comments:
   summary when the history changed meanwhile.
 - **oh-my-pi** (`can1357/oh-my-pi`): design reference only (pruning after the cache boundary); no
   code copied.
+- Token estimate (`crates/mare-binding/src/text.rs` `tokens` / `estimate_bytes`, used by
+  compaction, `/context` and the OpenAI remote trimming): 4 bytes per token from Codex
+  `utils/string/src/truncate.rs` `approx_token_count`, inline image payloads replaced by a constant
+  as in Codex `context_manager/history.rs` `estimate_response_item_model_visible_bytes`, the
+  constant (4800 characters) from pi `compaction.ts` `ESTIMATED_IMAGE_CHARS`; the system prompt and
+  tool declarations added to the estimate (Codex `estimate_token_count`).
+- Later compaction fixes: earlier kept user messages compete again for the budget (Codex
+  `compact.rs` collecting every user message), nothing-new returns without a model call (pi
+  `compaction.ts` `prepareCompaction`), the focus reaches the turn-prefix summary (pi
+  `customInstructions`), tool results cut to 2000 characters in the summary request before units
+  are dropped (pi `utils.ts` `TOOL_RESULT_MAX_CHARS` / `serializeConversation`), per-block pruning
+  that keeps images and separates "text pruned" from "images offloaded" (dsh
+  `compaction-tool-result-pruner` tests).
 
     MIT License
     Copyright (c) 2025 Mario Zechner
@@ -312,6 +377,10 @@ verbatim copy (constants and rules are taken from the sources as noted in the mo
   capture-stdout (MIT, Copyright (c) 2025 opentui).
 - `crates/mare-tui/src/keyconflict.rs` — known terminal key conflicts, warned once per distinct
   set: jcode `docs/KEYMAP_CONFLICTS.md` (MIT; mare keeps a static table and doesn't scan configs).
+- `crates/mare-tui/src/termcaps.rs` — per-terminal capability table (truecolor, emoji width,
+  kitty keyboard, known quirks; Terminal.app before macOS Tahoe draws many emoji one cell wide):
+  jcode `docs/TERMINAL_CAPABILITIES.md` (MIT, Copyright (c) 2025 Jeremy Huang); data only,
+  restated as a Rust table.
 - `crates/mare-shared/src/style.rs` (`cluster_width`) — grapheme-cluster width rules translated
   from pi `packages/tui/src/utils.ts` `graphemeWidth` (MIT, Copyright (c) 2025 Mario Zechner).
 
@@ -388,6 +457,20 @@ SOFTWARE.
   (the head/tail cut in `crates/mare-binding/src/headtail.rs`); jcode `edit.rs` (the
   "only whitespace differs" hint); Codex `session_resume.rs` / `cwd_prompt.rs` (`resume_cwd`); dsh
   fs (binary refusal with type and size, file-identity keys).
+- `crates/mare-edit/src/lib.rs` `line_ending_at` and the CR-seam handling in
+  `crates/mare-edit/src/replace.rs` `splice` port pi `edit-diff.ts` (`getLineEndingAt`,
+  `applyReplacementsToOriginal`); MIT License, same notice as above. `crates/mare-edit/src/apply_patch.rs`
+  follows Codex `apply-patch` for end-of-file hunks (searched only from the end, no mid-file
+  fallback) and for pure additions (inserted before a trailing empty line); Apache-2.0.
+- The writer thread for terminal input in `crates/mare-binding/src/pty.rs` follows Codex
+  `utils/pty/src/process.rs` (input through a channel to a dedicated writer); the bounded persistent-
+  shell output in `crates/mare-plugin/preset/plugins/tools.lua` (`new_output_acc`) adapts Codex
+  `unified_exec/head_tail_buffer.rs`; the UTF-8 locale and `GH_PAGER` defaults in `process_env`
+  follow Codex `unified_exec` `UNIFIED_EXEC_ENV`. Apache-2.0 (see the first Codex section).
+- Behaviour only: dsh `fs-local/src/fsio.ts` and `tool-fs/src/read.ts` (`FS_NOT_TEXT`,
+  `FS_TOO_LARGE` checked by size and while reading, streamed reads from 10 MiB, content hash in the
+  staleness check); pi `bash.ts` (timeout message with the limit and elapsed time; a detached
+  group stays registered until it is empty).
 
 ## Markdown styles and terminal images (SPEC §6.5.1, §6.5.3)
 
@@ -404,3 +487,138 @@ SOFTWARE.
   MeanderingProgrammer), jcode `jcode-tui-markdown` (MIT). Designs only; no code copied verbatim
   except the callout icon code points.
 - `crates/mare-cli/src/app.rs` `hyperlinks_by_env`: pi's OSC 8 terminal list (MIT, as above).
+
+## Package sources and git (SPEC §3.3 part one)
+
+- `crates/mare-pkg/src/git.rs`: the git environment is ported from lazy.nvim
+  `lua/lazy/manage/process.lua` `Process:env` (`GIT_TERMINAL_PROMPT=0`,
+  `GIT_SSH_COMMAND="ssh -oBatchMode=yes"`, clearing `GIT_DIR` / `GIT_WORK_TREE` /
+  `GIT_INDEX_FILE`) and the kill-on-timeout of `Process:guard`; local changes are counted as in
+  `lua/lazy/manage/task/git.lua` `status` (`git ls-files -d -m`). `crates/mare-pkg/src/source.rs`:
+  `DEFAULT_URL_FORMAT` and the 120 s default timeout come from lazy.nvim `lua/lazy/core/config.lua`
+  (`git.url_format`, `git.timeout`). lazy.nvim is Apache-2.0 (github.com/folke/lazy.nvim; its LICENSE names no copyright line). Address
+  classification follows git's own rules (`transport.c`, `connect.c` `url_is_local_not_ssh`,
+  GPL-2.0), reimplemented from the documented behaviour; no git code was copied.
+
+## Package declarations, management and kernel conveniences (SPEC §3.3 "对照后补齐的部分")
+
+- `crates/mare-config/src/lib.rs` (`mare.packages`): the opts merge of repeated declarations
+  (`pkg_values`: a function transforms the opts so far, a table deep-merges with the last write
+  winning, `opts_extend` paths concatenate lists) is ported from lazy.nvim
+  `lua/lazy/core/plugin.lua` `M._values`; the files an `import` reads (`<mod>.lua`,
+  `<mod>/init.lua`, `<mod>/*.lua`, `<mod>/<dir>/init.lua`, each module once) follow
+  `lua/lazy/core/util.lua` `lsmod` and `Spec:import`. lazy.nvim is Apache-2.0
+  (github.com/folke/lazy.nvim).
+- `crates/mare-pkg/src/lib.rs`: the clone flags (`--filter=blob:none`, `--recurse-submodules`
+  unless `submodules = false`, `--origin=origin`, `-c core.autocrlf=false`) and the default
+  concurrency 8 come from lazy.nvim `lua/lazy/manage/task/git.lua` and `lua/lazy/core/config.lua`;
+  keeping disabled packages' lock entries and recording the branch follow `lua/lazy/manage/lock.lua`;
+  listing new commits after an upgrade follows `task/git.lua` `log`. Installing each package on its
+  own and writing the lock after each one follows the design of Yazi `yazi-cli/src/package/package.rs`
+  (MIT, github.com/sxyazi/yazi); no Yazi code was copied.
+- Extras dependencies, "not managed by the panel", sorted saving and `/news` follow LazyVim
+  `lua/lazyvim/util/extras.lua`, `plugins/xtras.lua` and `util/news.lua` (Apache-2.0,
+  github.com/LazyVim/LazyVim) — design only.
+- `mare.keymap.set` options (`desc`, `unique`, several modes, an undo handle), `mare.deprecate` and
+  `mare.loader.reset` follow the documented behaviour of Neovim's `vim.keymap.set`,
+  `vim.deprecate` and `vim.loader` (Apache-2.0, github.com/neovim/neovim); no Neovim code was
+  copied. `ctx:once`, `ctx:after` and `ctx:every` follow Cordis `events.ts` / `timer` (MIT) by
+  design.
+
+## Input editor and TUI performance (Codex Apache-2.0, pi MIT)
+
+- `crates/mare-tui/src/editor.rs`: word motion ports Codex `codex-rs/tui/src/bottom_pane/textarea.rs`
+  (`WORD_SEPARATORS`, `split_word_pieces`, `beginning_of_previous_word`, `end_of_next_word`: Unicode
+  word bounds split further at ASCII punctuation); the history gate follows
+  `chat_composer_history.rs` `should_handle_navigation` (empty input, or the untouched recalled entry
+  with the cursor at its start or end); placeholders expand in one pass over their positions, as in
+  `chat_composer.rs` `expand_pending_pastes`; per-line wrap results are cached as in the textarea's
+  wrap cache. Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
+- `crates/mare-tui/src/editor.rs`: the kill ring (consecutive kills accumulate, backward kills
+  prepend, Alt+Y yank-pop rotates) ports pi `packages/tui/src/kill-ring.ts` and the kill/yank logic
+  of `packages/tui/src/components/editor.ts`; undo units start at whitespace (`insertCharacter`);
+  Up-recall puts the cursor at the start and Up on a draft's first row jumps to its start
+  (`navigateHistory`, `moveToLineStart`). `crates/mare-tui/src/term_input.rs` `EscJoin`: the 10 ms
+  escape timeout of pi `packages/tui/src/stdin-buffer.ts` (itself based on OpenTUI, MIT,
+  Copyright (c) 2025 opentui). Copyright (c) 2025 Mario Zechner, MIT License (full text in the
+  compaction section above).
+
+## Providers and streaming (pi MIT, Codex Apache-2.0)
+
+- `crates/mare-plugin/preset/plugins/provider-openai-compat.lua`: `parse_usage` translates pi
+  `packages/ai/src/api/openai-completions.ts` `parseChunkUsage` (cache reads from
+  `prompt_tokens_details.cached_tokens` / `prompt_cache_hit_tokens` / Kimi's top-level
+  `cached_tokens`, cache writes from `cache_write_tokens`, input clamped at 0, reasoning tokens);
+  tool-call deltas are matched by index, then id, as in `ensureToolCallBlock` there.
+- `provider-openai.lua`: Responses usage with `cache_write_tokens` and the input clamp follow pi
+  `openai-responses-shared.ts`; `server_is_overloaded` / `slow_down` → overloaded follows Codex
+  `codex-rs/codex-api/src/sse/responses.rs` `is_server_overloaded_error`.
+- `provider-anthropic.lua`: `message_delta` usage fields override only when present, as in pi
+  `anthropic-messages.ts`.
+- `provider-google.lua`: fallback tool-call ids from name, time and a counter, as in pi
+  `google-generative-ai.ts`.
+- `llm.lua`: `with_response` closes provider responses on every exit path, after Codex
+  `sse/responses.rs` `process_sse`; `stream_error` classifies mid-stream error events by code as
+  Codex does for `response.failed`; the 0.5 s → 8 s backoff follows pi `utils/provider-retry.ts`.
+
+Copyright (c) 2025 Mario Zechner, MIT License (full text in the compaction section above);
+Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
+
+## OpenAI Codex — headless prompt from stdin (Apache License 2.0)
+
+`read_stdin_prompt` / `prompt_with_stdin` in `crates/mare-cli/src/main.rs` follow Codex's
+`codex-rs/exec/src/lib.rs` (`read_prompt_from_stdin`, `prompt_with_stdin_context`, `resolve_prompt`:
+`-` forces stdin, a missing prompt reads piped stdin, a prompt argument gets piped stdin appended as
+a `<stdin>…</stdin>` block); the tests in `crates/mare-cli/tests/suite/cli.rs` follow
+`codex-rs/exec/tests/suite/prompt_stdin.rs`. Copyright 2025 OpenAI, Apache-2.0 (see the first Codex
+section).
+
+## Login and provider management (SPEC §3.3.2) — Codex (Apache-2.0), pi (MIT)
+
+- `login_device` in `crates/mare-plugin/preset/plugins/provider-openai.lua` ports Codex
+  `codex-rs/login/src/device_code_auth.rs` (the `/api/accounts/deviceauth/usercode` and `/token`
+  endpoints, 403/404 = still pending, the 15-minute limit, the code exchange with the
+  `{issuer}/deviceauth/callback` redirect URI and the anti-phishing note);
+- `revoke` there ports Codex `codex-rs/login/src/auth/revoke.rs` (revoke the refresh token, else the
+  access token, at `/oauth/revoke` with `token_type_hint`; a failure doesn't keep the login);
+- the refresh-failure classification in `token_request` follows Codex
+  `codex-rs/login/src/auth/manager.rs` (`classify_refresh_token_failure`: only a 401 or a known
+  `refresh_token_*` code is permanent);
+- the callback fallback port (1455, then 1457) follows Codex `codex-rs/login/src/server.rs`;
+- `mare login [--with-api-key | --device-auth]`, `mare login status`, `mare logout`
+  (`crates/mare-cli/src/login_cmd.rs`) follow Codex `codex-rs/cli/src/login.rs`;
+- `mare.state` (`crates/mare-binding/src/statefile.rs`) follows the design of pi
+  `packages/coding-agent/src/core/settings-manager.ts` (locked atomic read-modify-write, an
+  unparseable file is never overwritten).
+
+Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section); Copyright (c) 2025 Mario Zechner, MIT (full text in the compaction section).
+
+## Session storage and the session UI (SPEC §3.6, §5.3.2) — Codex (Apache-2.0), pi (MIT), DeepSeek Harness (MIT)
+
+Behaviour and structure ported, no code copied verbatim:
+
+- `crates/mare-store/src/reverse.rs`: the reverse line iterator yields `Result` so a failed read
+  ends the scan as an error instead of looking like the start of the file (Codex
+  `codex-rs/rollout/src/reverse_jsonl_scanner.rs`); `crates/mare-store/src/lib.rs` streams the
+  strict validation and parse in bounded chunks the same way;
+- `crates/mare-store/src/lib.rs` `delete_session`: delete under the session's lock, refuse while
+  it is open elsewhere, take the sub-agent sessions along, and write an index tombstone instead
+  of rebuilding the index (Codex `codex-rs/thread-store/src/local/delete_thread.rs`); `open_existing`: a resumed
+  path must exist, never re-created headerless (pi `session-manager.ts` setSessionFile, Codex
+  `rollout/src/session_index_tests.rs`); the parent-directory fsync after creating a session file (dsh
+  `generation.ts`);
+- `crates/mare-store/src/index.rs`: an append starts on a fresh line after a torn one (Codex
+  `session_index_tests.rs`);
+- `crates/mare-plugin/preset/plugins/session.lua`: fork copies labels and prunes with the entries
+  (pi `session-manager.ts` createBranchedSession, `labels.test.ts`); `set_leaf` refuses an unknown
+  id (pi `branch()`); explicit lock release when a resume fails half-way (dsh `lease.ts`); a
+  missing session directory is reported, not silently replaced (pi `session-cwd.ts`); the tree
+  view's node kinds, filters, folding, labels and the three-way branch-summary question (pi
+  `tree-selector.ts`, `interactive-mode.ts`); the /resume picker's sort / named-only / rename /
+  delete-with-confirmation / lazy preview / fork nesting (Codex `tui/src/resume_picker.rs`, pi
+  `session-selector.ts`); a draft is never overwritten (pi `interactive-mode.ts`);
+- `crates/mare-plugin/preset/plugins/ui.lua`, `crates/mare-cli/src/app.rs`: Esc Esc rewinds only
+  with an empty input (Codex `tui/src/app_backtrack.rs` composer_is_empty).
+
+Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section); Copyright (c) 2025 Mario Zechner,
+MIT (full text in the compaction section); DeepSeek Harness, MIT (license text in the dsh section).
