@@ -385,6 +385,53 @@ pub fn truncate_str(s: &str, max: usize, ellipsis: &str) -> String {
     out
 }
 
+/// A directory for display, the one rule for every place mare shows the working directory
+/// (welcome line, status bar, trust question): the home directory becomes `~`, and a path wider
+/// than `max` cells keeps its last components behind `…/` (`…/uxlab/repo`, like kimi's status
+/// line and fish's prompt_pwd). A last component that alone is too wide keeps its end.
+pub fn display_path(path: &str, home: &str, max: usize) -> String {
+    let home = home.trim_end_matches(['/', '\\']);
+    let shown = match path.strip_prefix(home) {
+        Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with(['/', '\\'])) => format!("~{rest}"),
+        _ => path.to_string(),
+    };
+    if max == 0 || str_width(&shown) <= max {
+        return shown;
+    }
+    let sep = if shown.contains('/') { '/' } else { '\\' };
+    let parts: Vec<&str> = shown.split(sep).filter(|p| !p.is_empty()).collect();
+    let mut kept: Vec<&str> = Vec::new();
+    let mut w = 1; // "…"
+    for p in parts.iter().rev() {
+        let pw = str_width(p) + 1; // the separator before it
+        if w + pw > max && !kept.is_empty() {
+            break;
+        }
+        kept.push(p);
+        w += pw;
+    }
+    kept.reverse();
+    let tail = kept.join(&sep.to_string());
+    let out = format!("…{sep}{tail}");
+    if str_width(&out) <= max {
+        return out;
+    }
+    // only the last component is left and it's still too wide: keep its end
+    let budget = max.saturating_sub(1);
+    let mut end: Vec<&str> = Vec::new();
+    let mut ew = 0;
+    for g in tail.graphemes(true).rev() {
+        let gw = grapheme_width(g);
+        if ew + gw > budget {
+            break;
+        }
+        end.push(g);
+        ew += gw;
+    }
+    end.reverse();
+    format!("…{}", end.concat())
+}
+
 /// Truncate a line to `max` cells with an ellipsis.
 pub fn truncate_line(line: &Line, max: usize) -> Line {
     if line.width() <= max {
@@ -713,7 +760,7 @@ impl Default for Theme {
         let code_bg = rgb(0x26, 0x26, 0x26);
         let (green, yellow, red, blue) =
             (rgb(0x98, 0xc3, 0x79), rgb(0xe5, 0xc0, 0x7b), rgb(0xe0, 0x6c, 0x75), rgb(0x61, 0xaf, 0xef));
-        set("md.h1", fg(accent).bold().underline());
+        set("md.h1", fg(accent).bold()); // no underline: it read as a link (SPEC §6.5.3)
         set("md.h2", fg(accent).bold());
         set("md.h3", Style::new().bold());
         for h in ["md.h4", "md.h5", "md.h6"] {
@@ -952,6 +999,26 @@ pub fn line_to_ansi(line: &Line, width: usize, mode: ColorMode) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_path_tilde_and_middle_elision() {
+        assert_eq!(display_path("/home/u/src/repo", "/home/u", 40), "~/src/repo");
+        assert_eq!(display_path("/home/u", "/home/u/", 40), "~");
+        assert_eq!(display_path("/home/user2/x", "/home/u", 40), "/home/user2/x", "not a prefix by component");
+        let p = "/home/u/scratchpad/claude-501/uxlab/repo";
+        assert_eq!(display_path(p, "/home/u", 14), "…/uxlab/repo");
+        assert_eq!(display_path(p, "/home/u", 12), "…/uxlab/repo");
+        assert_eq!(display_path(p, "/home/u", 11), "…/repo");
+        assert_eq!(display_path(p, "/home/u", 0), "~/scratchpad/claude-501/uxlab/repo", "0 = no limit");
+        // one component too wide: keep its end
+        assert_eq!(display_path("/a/very-long-directory-name", "", 8), "…ry-name");
+        // CJK counts two cells per character
+        assert_eq!(display_path("/home/u/项目/代码库", "/home/u", 9), "…/代码库");
+        assert!(str_width(&display_path("/home/u/项目/代码库", "/home/u", 5)) <= 5);
+        // Windows paths
+        assert_eq!(display_path(r"C:\Users\u\src\proj", r"C:\Users\u", 40), r"~\src\proj");
+        assert_eq!(display_path(r"D:\work\deep\proj", "", 10), r"…\proj");
+    }
 
     #[test]
     fn grapheme_widths_follow_terminal_rules() {

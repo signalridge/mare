@@ -55,6 +55,15 @@ pub fn install_plugin_config_apis(
     Ok(())
 }
 
+/// Merge the package declarations the config files made (`mare.packages`, SPEC §3.3): once per
+/// evaluation, after every config file ran.
+pub fn finalize_packages(mare: &mlua::Table) -> mlua::Result<()> {
+    if let Ok(f) = mare.get::<mlua::Function>("_finalize_packages") {
+        f.call::<()>(())?;
+    }
+    Ok(())
+}
+
 /// Run `init.lua` (and the trusted project's `.mare/init.lua`) and collect the settings.
 pub async fn load(cwd: &Path, project_trusted: bool) -> Result<Config> {
     let mut files = vec![mare_config::user_init()];
@@ -89,6 +98,7 @@ pub async fn load_files(cwd: &Path, files: &[PathBuf]) -> Result<Config> {
             .await
             .map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?;
     }
+    finalize_packages(&mare)?;
     let c: mlua::Value = mare.get("config")?;
     let value = mare_shared::lua::lua_to_json(&lua, c)?;
     let warnings: Vec<String> = mare.get::<Option<Vec<String>>>("_warnings")?.unwrap_or_default();

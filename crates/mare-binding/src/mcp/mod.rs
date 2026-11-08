@@ -1,0 +1,214 @@
+//! `mare.mcp`: the Model Context Protocol client as a core primitive (SPEC §2, §5.1 builtin
+//! `mcp`, §5.2.1), on the official Rust SDK `rmcp` — the transport and protocol layer only. The
+//! Lua `mcp` plugin does configuration, tool registration (`mcp__<server>__<tool>`) and `/mcp`.
+//! Structure follows Codex `codex-rs/rmcp-client` (Apache-2.0 — see THIRD_PARTY_NOTICES.md).
+//!
+//! Lua:
+//! - `mare.mcp.connect(spec)` → client: initialize, then tools / resources / templates / prompts
+//!   listed in parallel (each at most 16 pages), all within `timeout_ms` (default 60 s, at most
+//!   300 s). `spec = { name, command, args?, env?, cwd?, env_include?, env_exclude?, roots? }`
+//!   (stdio: own process group, scrubbed env, stderr to `<state>/mcp.log` + a tail) or
+//!   `{ name, url, headers?, bearer_token?, oauth? = {key?, scopes?, client_id?, ...}, tls? =
+//!   {ca_bundle} }` (streamable HTTP). `type = "sse"` is a clear error (rmcp has no SSE client).
+//! - `client:tools()`, `client:resources()`, `client:resource_templates()`, `client:prompts()`:
+//!   the prefetched lists; `client:refresh()` lists them again (bounded by the startup timeout).
+//! - `client:call(name, args, {timeout_ms})`: tools/call; progress resets the timeout; on
+//!   timeout or when the calling task is dropped `notifications/cancelled` is sent. A connection
+//!   that went away (stdio exit, HTTP session lost) is reopened before the call.
+//! - `client:read_resource(uri, {timeout_ms})`, `client:get_prompt(name, args, {timeout_ms})`.
+//! - `client:next_event()` → `{type = "tools_changed" | "prompts_changed" | "resources_changed"
+//!   | "reconnected" | "elicit", id?, params?}` or nil once closed; `client:respond(id, result)`
+//!   answers an elicitation (`{action = "accept"|"decline"|"cancel", content?}`).
+//! - `client:info()`, `client:status()`, `client:stderr()`, `client:reconnect()`,
+//!   `client:close()`.
+//! - `mare.mcp.oauth_begin(url, key, opts?)` → `{url, redirect, finish(timeout_ms),
+//!   paste(url)}`; `mare.mcp.logout(key, url?)`; `mare.mcp.spill(data, ext?)` → path of a private
+//!   file holding a long result; `mare.mcp.log(server, level, msg)`; `mare.mcp.log_path`.
+
+mod conn;
+mod oauth;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use mare_shared::lua::{json_to_lua, lua_to_json};
+use mlua::{Lua, Table, UserData, UserDataMethods, Value};
+
+pub use oauth::OAuthLogin;
+
+fn rt_err(e: impl std::fmt::Display) -> mlua::Error {
+    mlua::Error::runtime(e.to_string())
+}
+
+fn opt_timeout(opts: &Option<Table>, default: u64) -> Duration {
+    Duration::from_millis(
+        opts.as_ref().and_then(|o| o.get::<Option<u64>>("timeout_ms").ok().flatten()).unwrap_or(default),
+    )
+}
+
+pub struct McpClient(Arc<conn::Inner>);
+
+impl UserData for McpClient {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_async_method("info", |lua, this, ()| async move { json_to_lua(&lua, &this.0.info().await) });
+        m.add_async_method("status", |_, this, ()| async move { Ok(this.0.status().await) });
+        m.add_method("stderr", |_, this, ()| Ok(this.0.stderr_tail()));
+        m.add_async_method("tools", |lua, this, ()| async move { json_to_lua(&lua, &this.0.listings().await.tools) });
+        // refresh(): list tools, resources and prompts again (after a list_changed
+        // notification), bounded by the startup timeout
+        m.add_async_method("refresh", |_, this, ()| async move { this.0.refresh().await.map_err(rt_err) });
+        m.add_async_method("resources", |lua, this, ()| async move {
+            json_to_lua(&lua, &this.0.listings().await.resources)
+        });
+        m.add_async_method("resource_templates", |lua, this, ()| async move {
+            json_to_lua(&lua, &this.0.listings().await.templates)
+        });
+        m.add_async_method(
+            "prompts",
+            |lua, this, ()| async move { json_to_lua(&lua, &this.0.listings().await.prompts) },
+        );
+        m.add_async_method("call", |lua, this, (name, args, opts): (String, Value, Option<Table>)| async move {
+            let timeout = opt_timeout(&opts, 120_000);
+            let args = match lua_to_json(&lua, args)? {
+                serde_json::Value::Object(o) => o,
+                serde_json::Value::Null => serde_json::Map::new(),
+                serde_json::Value::Array(a) if a.is_empty() => serde_json::Map::new(),
+                _ => return Err(rt_err("MCP tool arguments must be an object")),
+            };
+            let peer = this.0.peer().await.map_err(rt_err)?;
+            let res = conn::call_tool(peer, name, args, timeout).await.map_err(rt_err)?;
+            json_to_lua(&lua, &res)
+        });
+        m.add_async_method("read_resource", |lua, this, (uri, opts): (String, Option<Table>)| async move {
+            let timeout = opt_timeout(&opts, 120_000);
+            let peer = this.0.peer().await.map_err(rt_err)?;
+            let params = serde_json::from_value(serde_json::json!({ "uri": uri })).map_err(rt_err)?;
+            let r = tokio::time::timeout(timeout, peer.read_resource(params))
+                .await
+                .map_err(|_| rt_err(format!("resources/read timed out after {}ms", timeout.as_millis())))?
+                .map_err(rt_err)?;
+            json_to_lua(&lua, &serde_json::to_value(r).map_err(rt_err)?)
+        });
+        m.add_async_method("get_prompt", |lua, this, (name, args, opts): (String, Value, Option<Table>)| async move {
+            let timeout = opt_timeout(&opts, 120_000);
+            let args = match lua_to_json(&lua, args)? {
+                serde_json::Value::Object(o) => serde_json::Value::Object(o),
+                _ => serde_json::Value::Null,
+            };
+            let peer = this.0.peer().await.map_err(rt_err)?;
+            let params =
+                serde_json::from_value(serde_json::json!({ "name": name, "arguments": args })).map_err(rt_err)?;
+            let r = tokio::time::timeout(timeout, peer.get_prompt(params))
+                .await
+                .map_err(|_| rt_err(format!("prompts/get timed out after {}ms", timeout.as_millis())))?
+                .map_err(rt_err)?;
+            json_to_lua(&lua, &serde_json::to_value(r).map_err(rt_err)?)
+        });
+        m.add_async_method("next_event", |lua, this, ()| async move {
+            let Some(ev) = this.0.next_event().await else { return Ok(Value::Nil) };
+            let v = match ev {
+                conn::Event::ToolsChanged => serde_json::json!({ "type": "tools_changed" }),
+                conn::Event::PromptsChanged => serde_json::json!({ "type": "prompts_changed" }),
+                conn::Event::ResourcesChanged => serde_json::json!({ "type": "resources_changed" }),
+                conn::Event::Reconnected => serde_json::json!({ "type": "reconnected" }),
+                conn::Event::Elicit { id, params } => {
+                    serde_json::json!({ "type": "elicit", "id": id, "params": params })
+                }
+            };
+            json_to_lua(&lua, &v)
+        });
+        m.add_method("respond", |lua, this, (id, result): (u64, Value)| {
+            Ok(this.0.respond(id, lua_to_json(lua, result)?))
+        });
+        m.add_async_method("reconnect", |_, this, ()| async move { this.0.reconnect().await.map_err(rt_err) });
+        m.add_async_method("close", |_, this, ()| async move {
+            this.0.close().await;
+            Ok(())
+        });
+    }
+}
+
+impl UserData for OAuthLogin {
+    fn add_fields<F: mlua::UserDataFields<Self>>(f: &mut F) {
+        f.add_field_method_get("url", |_, this| Ok(this.url.clone()));
+        f.add_field_method_get("redirect", |_, this| Ok(this.redirect.clone()));
+    }
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_async_method("finish", |_, this, timeout_ms: Option<u64>| async move {
+            this.finish(Duration::from_millis(timeout_ms.unwrap_or(300_000))).await.map_err(rt_err)
+        });
+        m.add_method("paste", |_, this, url: String| {
+            this.paste(url);
+            Ok(())
+        });
+    }
+}
+
+/// A private file under `<state>/mcp-output/` holding `text` (the full form of a truncated
+/// result; written by mare itself, outside the tool sandbox like bash spill files).
+fn spill(data: &[u8], ext: &str) -> std::io::Result<std::path::PathBuf> {
+    let dir = mare_shared::paths::state_dir().join("mcp-output");
+    let name = format!(
+        "mcp-{}-{}-{:08x}.{ext}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0),
+        rand::random::<u32>()
+    );
+    let path = dir.join(name);
+    oauth::write_private(&path, data)?;
+    Ok(path)
+}
+
+pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
+    let t = lua.create_table()?;
+    t.set(
+        "connect",
+        lua.create_async_function(|lua, spec: Value| async move {
+            let spec = conn::Spec::parse(lua_to_json(&lua, spec)?).map_err(rt_err)?;
+            let inner = conn::Inner::new(spec);
+            if let Err(e) = inner.start().await {
+                inner.close().await;
+                return Err(rt_err(e));
+            }
+            Ok(McpClient(inner))
+        })?,
+    )?;
+    t.set(
+        "oauth_begin",
+        lua.create_async_function(|lua, (url, key, opts): (String, String, Value)| async move {
+            let opts = oauth::OAuthOpts::from_json(Some(&lua_to_json(&lua, opts)?));
+            oauth::begin(url, key, opts).await.map_err(rt_err)
+        })?,
+    )?;
+    t.set(
+        "logout",
+        lua.create_function(|_, (key, url): (String, Option<String>)| {
+            oauth::logout(&key, url.as_deref()).map_err(rt_err)
+        })?,
+    )?;
+    t.set(
+        "has_credentials",
+        lua.create_function(|_, (key, url): (String, String)| Ok(oauth::oauth_file(&key, &url).exists()))?,
+    )?;
+    t.set(
+        "spill",
+        lua.create_function(|_, (data, ext): (mlua::LuaString, Option<String>)| {
+            let ext: String =
+                ext.unwrap_or_else(|| "txt".into()).chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
+            spill(&data.as_bytes(), if ext.is_empty() { "bin" } else { &ext })
+                .map(|p| p.to_string_lossy().into_owned())
+                .map_err(rt_err)
+        })?,
+    )?;
+    t.set(
+        "log",
+        lua.create_function(|_, (server, level, msg): (String, String, String)| {
+            conn::mcp_log(&server, &level, &msg);
+            Ok(())
+        })?,
+    )?;
+    t.set("log_path", conn::log_path().to_string_lossy().into_owned())?;
+    t.set("redact", lua.create_function(|_, s: String| Ok(mare_shared::redact::redact_str(&s)))?)?;
+    mare.set("mcp", t)?;
+    Ok(())
+}

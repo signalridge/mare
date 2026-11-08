@@ -26,6 +26,8 @@ mare-binding.workspace = true
 mare-pkg.workspace = true
 mlua.workspace = true
 tokio.workspace = true
+# cancelling package operations (mare.pkg): git stops when the Lua call is dropped
+tokio-util.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 tracing.workspace = true

@@ -71,7 +71,7 @@ fn exit() -> &'static Exit {
                         match crate::capture::tty_fd() {
                             Some(fd) => write_fd(fd, &b),
                             None => {
-                                let _ = stdout.write_all(&b);
+                                write_frame(|chunk| stdout.write(chunk), &b);
                                 let _ = stdout.flush();
                             }
                         }
@@ -87,21 +87,52 @@ fn exit() -> &'static Exit {
     })
 }
 
+/// Write all of `b` through `write_some`, so a frame never stops halfway with synchronized
+/// output still on (`?2026h` written, its `?2026l` not — the terminal would hold every later
+/// frame until its own timeout): EINTR retries, EAGAIN (a child left the shared tty
+/// non-blocking) waits briefly and retries, and on any other failure — or if it stays blocked —
+/// the closing `?2026l` is still attempted once.
+fn write_frame(mut write_some: impl FnMut(&[u8]) -> std::io::Result<usize>, b: &[u8]) {
+    const END_SYNC: &[u8] = b"\x1b[?2026l";
+    let mut rest = b;
+    let mut waited = std::time::Duration::ZERO;
+    while !rest.is_empty() {
+        match write_some(rest) {
+            Ok(0) => break,
+            Ok(n) => rest = &rest[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && waited < std::time::Duration::from_secs(2) => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                waited += std::time::Duration::from_millis(2);
+            }
+            Err(_) => break,
+        }
+    }
+    let opened = b.windows(8).any(|w| w == b"\x1b[?2026h");
+    if !rest.is_empty() && opened && rest.windows(END_SYNC.len()).any(|w| w == END_SYNC) {
+        let mut end = END_SYNC;
+        for _ in 0..3 {
+            match write_some(end) {
+                Ok(n) if n >= end.len() => break,
+                Ok(n) => end = &end[n..],
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(2)),
+            }
+        }
+    }
+}
+
 /// Write all of `b` to a raw fd (the saved terminal while output is captured; Unix only —
 /// [`crate::capture::tty_fd`] is always `None` elsewhere).
 #[cfg(unix)]
-fn write_fd(fd: i32, mut b: &[u8]) {
-    while !b.is_empty() {
-        // SAFETY: `fd` is the dup of the terminal owned by crate::capture
-        let n = unsafe { libc::write(fd, b.as_ptr().cast(), b.len()) };
-        if n < 0 {
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            return;
-        }
-        b = &b[n as usize..];
-    }
+fn write_fd(fd: i32, b: &[u8]) {
+    write_frame(
+        |chunk| {
+            // SAFETY: `fd` is the dup of the terminal owned by crate::capture
+            let n = unsafe { libc::write(fd, chunk.as_ptr().cast(), chunk.len()) };
+            if n < 0 { Err(std::io::Error::last_os_error()) } else { Ok(n as usize) }
+        },
+        b,
+    );
 }
 
 #[cfg(not(unix))]
@@ -503,6 +534,59 @@ fn base64_encode(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_write_never_leaves_synchronized_output_on() {
+        use std::io::{Error, ErrorKind};
+        let frame = b"\x1b[?2026h0123456789abcdef\x1b[?2026l".to_vec();
+        // EAGAIN twice, then the rest goes through: the whole frame arrives
+        let mut out = Vec::new();
+        let mut fails = 2;
+        write_frame(
+            |c| {
+                if fails > 0 {
+                    fails -= 1;
+                    return Err(Error::from(ErrorKind::WouldBlock));
+                }
+                let n = c.len().min(5);
+                out.extend_from_slice(&c[..n]);
+                Ok(n)
+            },
+            &frame,
+        );
+        assert_eq!(out, frame);
+        // a hard error halfway: the closing ?2026l is still written
+        let mut out = Vec::new();
+        let mut calls = 0;
+        write_frame(
+            |c| {
+                calls += 1;
+                if calls == 2 {
+                    return Err(Error::from(ErrorKind::BrokenPipe));
+                }
+                let n = c.len().min(10);
+                out.extend_from_slice(&c[..n]);
+                Ok(n)
+            },
+            &frame,
+        );
+        assert!(out.starts_with(b"\x1b[?2026h"));
+        assert!(out.ends_with(b"\x1b[?2026l"), "{:?}", String::from_utf8_lossy(&out));
+        // EINTR is retried transparently
+        let mut out = Vec::new();
+        let mut intr = true;
+        write_frame(
+            |c| {
+                if std::mem::take(&mut intr) {
+                    return Err(Error::from(ErrorKind::Interrupted));
+                }
+                out.extend_from_slice(c);
+                Ok(c.len())
+            },
+            &frame,
+        );
+        assert_eq!(out, frame);
+    }
 
     fn g(b: &str, o: Origin) -> (String, usize) {
         let (out, n) = guard(b.as_bytes(), o);

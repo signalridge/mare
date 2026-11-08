@@ -116,11 +116,14 @@ pub struct BlockPatch {
     pub kind: Option<String>,
 }
 
+#[derive(Default)]
 pub struct SelectItem {
     pub label: String,
     pub detail: Option<String>,
     /// shown in a preview pane next to the list (multi-pane overlays, SPEC §6.3.1)
     pub preview: Option<Node>,
+    /// a group heading (`── Today ──`): shown, never selected; hidden while filtering
+    pub header: bool,
 }
 
 /// One tab of a tabbed select (`Running │ All`): its own items and selection.
@@ -131,12 +134,14 @@ pub struct SelectTab {
 }
 
 /// What a select returns: the chosen item (0-based) and the tab it was in.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct SelectReply {
     pub index: usize,
     pub tab: usize,
     /// one of the select's extra `keys` pressed on the item, instead of Enter
     pub key: Option<char>,
+    /// the search text at that moment, so a picker re-opened after an action keeps it
+    pub filter: String,
 }
 
 pub enum UiCmd {
@@ -192,7 +197,19 @@ pub enum UiCmd {
         /// explanatory lines shown above the options (e.g. the trust overlay's directory and
         /// resources)
         body: Vec<String>,
+        /// vim-style navigation while not searching: j/k (with a count prefix), h/l switch
+        /// tabs, g/G first/last; letters then don't start a search (`/` does)
+        vim: bool,
+        /// told `(tab, item)` whenever the highlighted item changes: the owner answers with
+        /// [`UiCmd::SelectPreview`] (lazily loaded preview panes)
+        highlight: Option<UnboundedSender<(usize, usize)>>,
         reply: oneshot::Sender<Option<SelectReply>>,
+    },
+    /// the preview pane of one item of the open select (an answer to its `highlight`)
+    SelectPreview {
+        tab: usize,
+        index: usize,
+        node: Node,
     },
     Input {
         title: String,
@@ -212,6 +229,9 @@ pub enum UiCmd {
     },
     SetEditor {
         text: String,
+        /// leave a non-empty input alone (pi interactive-mode.ts: /tree, /fork and /undo never
+        /// overwrite a draft)
+        keep_draft: bool,
     },
     EditorConfig {
         prompt: Option<String>,

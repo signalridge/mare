@@ -54,6 +54,7 @@ mare-host.workspace = true
 mare-pkg.workspace = true
 mare-protocol.workspace = true
 clap.workspace = true
+clap_complete.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
 mimalloc = { workspace = true, optional = true }
@@ -63,13 +64,13 @@ tracing-subscriber.workspace = true
 crossterm.workspace = true
 futures-util.workspace = true
 nucleo-matcher.workspace = true
+regex.workspace = true
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 agent-client-protocol.workspace = true
 mlua.workspace = true
-reqwest.workspace = true
 mare-store.workspace = true
 
 [dev-dependencies]
@@ -80,3 +81,5 @@ vt100 = "0.18"
 portable-pty.workspace = true
 insta.workspace = true
 mare-edit.workspace = true
+# a local Responses WebSocket server for the WebSocket transport tests (already built by mare-binding)
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

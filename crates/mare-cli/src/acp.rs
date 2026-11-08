@@ -229,7 +229,7 @@ pub async fn run(opts: HostOptions) -> Result<i32> {
                     continue;
                 };
                 tokio::task::spawn_local(async move {
-                    let (etx, mut erx) = mpsc::unbounded_channel();
+                    let (etx, mut erx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
                     host.kernel.add_tap(etx);
                     let fwd = tokio::spawn(async move {
                         while let Some(ev) = erx.recv().await {

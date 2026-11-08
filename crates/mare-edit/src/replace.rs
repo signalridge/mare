@@ -22,16 +22,7 @@ pub enum ReplaceError {
     NoChange,
 }
 
-fn norm_char(c: char) -> char {
-    match c {
-        '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2015}' | '\u{2212}' => '-',
-        '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => '\'',
-        '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' => '"',
-        '\u{00A0}' | '\u{2002}' | '\u{2003}' | '\u{2004}' | '\u{2005}' | '\u{2006}' | '\u{2007}' | '\u{2008}'
-        | '\u{2009}' | '\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' => ' ',
-        c => c,
-    }
-}
+use crate::norm_char;
 
 /// Normalized text plus, for each normalized byte, the original (start, end) byte range.
 struct Norm {
@@ -86,16 +77,59 @@ fn find_all(hay: &str, needle: &str) -> Vec<usize> {
     out
 }
 
+/// Splice `new` into `content` at each range; the new text's line breaks take the line ending of
+/// the line where its range starts (pi edit-diff.ts applyReplacementsToOriginal), so a mixed
+/// LF/CRLF file keeps every untouched line's ending.
 fn splice(content: &str, ranges: &[(usize, usize)], new: &str) -> String {
+    let lf_new = new.replace("\r\n", "\n");
     let mut out = String::with_capacity(content.len() + new.len());
+    let mut ends_with_cr = false;
+    let mut push = |out: &mut String, part: &str| {
+        if part.is_empty() {
+            return;
+        }
+        // a kept lone CR followed by an inserted LF would merge into one CRLF: keep them apart
+        if ends_with_cr && part.starts_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(part);
+        ends_with_cr = part.ends_with('\r');
+    };
     let mut last = 0;
     for &(s, e) in ranges {
-        out.push_str(&content[last..s]);
-        out.push_str(new);
+        push(&mut out, &content[last..s]);
+        let ending = crate::line_ending_at(content, s);
+        let piece = if ending == "\n" { lf_new.clone() } else { lf_new.replace('\n', ending) };
+        push(&mut out, &piece);
         last = e;
     }
-    out.push_str(&content[last..]);
+    push(&mut out, &content[last..]);
     out
+}
+
+/// LF-normalized `content` plus a map back to original byte offsets (only CRLF changes length):
+/// the n-th CRLF's LF sits at normalized offset p - n (pi edit-diff.ts toOriginal).
+struct Lf {
+    text: String,
+    crlf_lf: Vec<usize>,
+}
+
+impl Lf {
+    fn new(content: &str) -> Self {
+        let mut crlf_lf = vec![];
+        let mut n = 0;
+        let b = content.as_bytes();
+        for (i, w) in b.windows(2).enumerate() {
+            if w == b"\r\n" {
+                crlf_lf.push(i - n);
+                n += 1;
+            }
+        }
+        Self { text: content.replace("\r\n", "\n"), crlf_lf }
+    }
+    fn to_original(&self, offset: usize) -> usize {
+        offset + self.crlf_lf.partition_point(|&p| p < offset)
+    }
 }
 
 fn line_of(content: &str, offset: usize) -> usize {
@@ -136,20 +170,16 @@ fn replace_inner(content: &str, old: &str, new: &str, replace_all: bool) -> Resu
     if old == new {
         return Err(ReplaceError::NoChange);
     }
-    // Keep line endings consistent with the file.
-    let crlf = content.contains("\r\n");
-    let fix_nl =
-        |s: &str| -> String { if crlf && !s.contains("\r\n") { s.replace('\n', "\r\n") } else { s.to_string() } };
-
-    // 1) exact
-    let old_exact = fix_nl(old);
-    let hits = find_all(content, &old_exact);
+    // 1) exact — on the LF-normalized text, mapped back to the original bytes
+    let lf = Lf::new(content);
+    let old_lf = old.replace("\r\n", "\n");
+    let hits = find_all(&lf.text, &old_lf);
     if !hits.is_empty() {
         if hits.len() > 1 && !replace_all {
-            return Err(ambiguous(content, &hits));
+            return Err(ambiguous(&lf.text, &hits));
         }
-        let ranges: Vec<_> = hits.iter().map(|&s| (s, s + old_exact.len())).collect();
-        return Ok(splice(content, &ranges, &fix_nl(new)));
+        let ranges: Vec<_> = hits.iter().map(|&s| (lf.to_original(s), lf.to_original(s + old_lf.len()))).collect();
+        return Ok(splice(content, &ranges, new));
     }
 
     // 2) fuzzy (normalized)
@@ -170,7 +200,7 @@ fn replace_inner(content: &str, old: &str, new: &str, replace_all: bool) -> Resu
         return Err(ambiguous(content, &offsets));
     }
     let ranges: Vec<_> = hits.iter().map(|&s| (nc.starts[s], nc.ends[s + no.len() - 1])).collect();
-    Ok(splice(content, &ranges, &fix_nl(new)))
+    Ok(splice(content, &ranges, new))
 }
 
 #[cfg(test)]
@@ -229,5 +259,16 @@ mod tests {
     fn fuzzy_nbsp() {
         let r = replace("foo\u{00A0}bar\n", "foo bar", "baz", false).unwrap();
         assert_eq!(r, "baz\n");
+    }
+
+    /// mixed LF/CRLF: only the replaced range changes, and its line breaks take the ending of
+    /// the line where it starts (pi edit-diff.ts)
+    #[test]
+    fn mixed_line_endings_keep_untouched_lines() {
+        let content = "a\r\nb\nc\r\n";
+        assert_eq!(replace(content, "b\nc", "B\nC", false).unwrap(), "a\r\nB\nC\r\n");
+        assert_eq!(replace(content, "a", "A1\nA2", false).unwrap(), "A1\r\nA2\r\nb\nc\r\n");
+        // a file without a trailing newline stays without one
+        assert_eq!(replace("x\ny", "y", "Y", false).unwrap(), "x\nY");
     }
 }

@@ -2,7 +2,7 @@
 //! bracketed-paste folding and a rounded-box renderer that reports the real
 //! terminal cursor position (so IME candidate windows land in the right spot).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -55,24 +55,120 @@ enum LastOp {
     Other,
     Insert,
     Delete,
+    /// A kill (Ctrl+K/U/W, Alt+D…): the next consecutive kill joins the same kill-ring entry.
+    Kill,
+    /// A yank (Ctrl+Y / Alt+Y): Alt+Y right after it swaps in the previous kill-ring entry.
+    Yank,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Class {
-    Space,
-    Word,
-    Punct,
+// Word pieces after Codex `tui/src/bottom_pane/textarea.rs` (Apache-2.0): Unicode word bounds
+// (UAX #29, so every CJK ideograph is its own word), each further split where it switches
+// between ASCII punctuation separators and other text ("bar.baz" -> "bar", ".", "baz").
+const WORD_SEPARATORS: &str = "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/?";
+
+fn is_word_separator(ch: char) -> bool {
+    WORD_SEPARATORS.contains(ch)
 }
 
-fn class_of(g: &str) -> Class {
-    let c = g.chars().next().unwrap_or(' ');
-    if c.is_whitespace() {
-        Class::Space
-    } else if c.is_alphanumeric() || c == '_' {
-        Class::Word
-    } else {
-        Class::Punct
+fn split_word_pieces(run: &str) -> Vec<(usize, &str)> {
+    let mut pieces = Vec::new();
+    for (segment_start, segment) in run.split_word_bound_indices() {
+        let mut piece_start = 0;
+        let mut chars = segment.char_indices();
+        let Some((_, first)) = chars.next() else { continue };
+        let mut in_sep = is_word_separator(first);
+        for (idx, ch) in chars {
+            let sep = is_word_separator(ch);
+            if sep == in_sep {
+                continue;
+            }
+            pieces.push((segment_start + piece_start, &segment[piece_start..idx]));
+            piece_start = idx;
+            in_sep = sep;
+        }
+        pieces.push((segment_start + piece_start, &segment[piece_start..]));
     }
+    pieces
+}
+
+/// Start of the word before byte `col` of `line` (Codex `beginning_of_previous_word`).
+fn prev_word_start(line: &str, col: usize) -> usize {
+    let prefix = &line[..col];
+    let Some((first_non_ws, ch)) = prefix.char_indices().rev().find(|&(_, c)| !c.is_whitespace()) else {
+        return 0;
+    };
+    let run_start = prefix[..first_non_ws]
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| c.is_whitespace())
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let run_end = first_non_ws + ch.len_utf8();
+    let mut pieces = split_word_pieces(&prefix[run_start..run_end]).into_iter().rev().peekable();
+    let Some((piece_start, piece)) = pieces.next() else { return run_start };
+    let mut start = run_start + piece_start;
+    if piece.chars().all(is_word_separator) {
+        while let Some((i, p)) = pieces.peek() {
+            if !p.chars().all(is_word_separator) {
+                break;
+            }
+            start = run_start + *i;
+            pieces.next();
+        }
+    }
+    start
+}
+
+/// End of the word at/after byte `col` of `line` (Codex `end_of_next_word`).
+fn next_word_end(line: &str, col: usize) -> usize {
+    let suffix = &line[col..];
+    let Some(first_non_ws) = suffix.find(|c: char| !c.is_whitespace()) else { return line.len() };
+    let run = &suffix[first_non_ws..];
+    let run = &run[..run.find(char::is_whitespace).unwrap_or(run.len())];
+    let mut pieces = split_word_pieces(run).into_iter().peekable();
+    let Some((start, piece)) = pieces.next() else { return col + first_non_ws };
+    let base = col + first_non_ws;
+    let mut end = base + start + piece.len();
+    if piece.chars().all(is_word_separator) {
+        while let Some((i, p)) = pieces.peek() {
+            if !p.chars().all(is_word_separator) {
+                break;
+            }
+            end = base + *i + p.len();
+            pieces.next();
+        }
+    }
+    end
+}
+
+/// Tabs to spaces (tab stop 4), counting columns from `start_col` so a tab typed or pasted
+/// mid-line still lands on the next stop.
+fn expand_tabs_from(s: &str, start_col: usize) -> String {
+    if !s.contains('\t') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len() + 8);
+    let mut col = start_col;
+    for g in s.graphemes(true) {
+        if g == "\t" {
+            let n = 4 - (col % 4);
+            out.extend(std::iter::repeat_n(' ', n));
+            col += n;
+        } else {
+            out.push_str(g);
+            col += grapheme_width(g);
+        }
+    }
+    out
+}
+
+/// Cached wrap of one logical row: its text and width when computed, and the segments.
+#[derive(Default)]
+struct WrapRow {
+    text: String,
+    width: usize,
+    segs: Vec<Range<usize>>,
+    /// Width of the last segment, to decide the cursor-at-end extra row without re-measuring.
+    last_w: usize,
 }
 
 pub struct Editor {
@@ -81,12 +177,19 @@ pub struct Editor {
     col: usize,
     pastes: Vec<Paste>,
     paste_counter: usize,
-    kill: String,
+    /// Kill ring after pi `packages/tui/src/kill-ring.ts` (MIT): newest entry last.
+    kill_ring: Vec<String>,
+    /// Buffer state before the last yank, so Alt+Y can replace the yanked text.
+    yank_base: Option<(Vec<String>, usize, usize)>,
     undo: Vec<(Vec<String>, usize, usize)>,
     last_op: LastOp,
     preferred_x: Option<usize>,
+    /// The history entry last put in by `recall`: Up/Down keep browsing history only while the
+    /// text still equals it and the cursor is at its start or end (or the input is empty).
+    recalled: Option<String>,
     last_width: Cell<usize>,
     scroll: Cell<usize>,
+    wrap: RefCell<Vec<WrapRow>>,
 }
 
 impl Default for Editor {
@@ -103,12 +206,15 @@ impl Editor {
             col: 0,
             pastes: Vec::new(),
             paste_counter: 0,
-            kill: String::new(),
+            kill_ring: Vec::new(),
+            yank_base: None,
             undo: Vec::new(),
             last_op: LastOp::Other,
             preferred_x: None,
+            recalled: None,
             last_width: Cell::new(0),
             scroll: Cell::new(0),
+            wrap: RefCell::new(Vec::new()),
         }
     }
 
@@ -119,22 +225,61 @@ impl Editor {
         self.lines.join("\n")
     }
 
-    /// Buffer text with paste placeholders expanded to the pasted content.
+    /// Buffer text with paste placeholders expanded to the pasted content. One pass over the
+    /// placeholders' actual positions (Codex `expand_pending_pastes`), so pasted content that
+    /// happens to contain another placeholder's text is never expanded a second time.
     pub fn text(&self) -> String {
-        let mut s = self.raw_text();
-        for p in &self.pastes {
-            s = s.replace(&p.token, &p.content);
+        if self.pastes.is_empty() {
+            return self.raw_text();
         }
-        s
+        let mut out = String::new();
+        for (r, line) in self.lines.iter().enumerate() {
+            if r > 0 {
+                out.push('\n');
+            }
+            let mut pos = 0;
+            for (range, idx) in self.tokens(r) {
+                out.push_str(&line[pos..range.start]);
+                out.push_str(&self.pastes[idx].content);
+                pos = range.end;
+            }
+            out.push_str(&line[pos..]);
+        }
+        out
     }
 
     pub fn set_text(&mut self, text: &str) {
         self.snapshot();
-        self.lines = normalize_newlines(text).split('\n').map(str::to_string).collect();
+        self.lines = normalize_newlines(text).split('\n').map(|l| expand_tabs_from(l, 0)).collect();
         self.row = self.lines.len() - 1;
         self.col = self.lines[self.row].len();
         self.preferred_x = None;
         self.last_op = LastOp::Other;
+        self.recalled = None;
+    }
+
+    /// Put a history entry in the input. Up-recall leaves the cursor at the start (so the next
+    /// Up keeps going back, pi), Down-recall at the end; either way the next Up/Down keeps
+    /// browsing while the text is unchanged and the cursor stays at that start/end (Codex).
+    pub fn recall(&mut self, text: &str, at_start: bool) {
+        self.set_text(text);
+        if at_start {
+            self.row = 0;
+            self.col = 0;
+        }
+        self.recalled = Some(self.raw_text());
+    }
+
+    /// Whether Up/Down should browse history instead of moving the cursor (Codex
+    /// `should_handle_navigation`): empty input, or the untouched recalled entry with the cursor
+    /// at its very start or end.
+    fn history_gate(&self) -> bool {
+        if self.is_empty() {
+            return true;
+        }
+        let last = self.lines.len() - 1;
+        let at_edge = (self.row == 0 && self.col == 0) || (self.row == last && self.col == self.lines[last].len());
+        at_edge && self.recalled.as_deref().is_some_and(|r| r == self.raw_text())
     }
 
     pub fn clear(&mut self) {
@@ -144,6 +289,8 @@ impl Editor {
         self.pastes.clear();
         self.preferred_x = None;
         self.last_op = LastOp::Other;
+        self.recalled = None;
+        self.yank_base = None;
         self.scroll.set(0);
     }
 
@@ -160,14 +307,17 @@ impl Editor {
         let s = normalize_newlines(s);
         let mut parts = s.split('\n');
         let first = parts.next().unwrap_or("");
+        let start_col = str_width(&self.lines[self.row][..self.col]);
+        let first = expand_tabs_from(first, start_col);
         let line = &mut self.lines[self.row];
         let tail = line.split_off(self.col);
-        line.push_str(first);
+        line.push_str(&first);
         self.col = line.len();
         for part in parts {
-            self.lines.insert(self.row + 1, part.to_string());
-            self.row += 1;
+            let part = expand_tabs_from(part, 0);
             self.col = part.len();
+            self.lines.insert(self.row + 1, part);
+            self.row += 1;
         }
         self.lines[self.row].push_str(&tail);
         self.preferred_x = None;
@@ -175,19 +325,36 @@ impl Editor {
 
     // --------------------------------------------------------------- tokens
 
-    fn token_ranges(&self, row: usize) -> Vec<Range<usize>> {
+    /// Placeholder occurrences on a row, in order, without overlaps: (byte range, paste index).
+    /// A placeholder that appears twice (yanked back after a kill) expands to the same content.
+    fn tokens(&self, row: usize) -> Vec<(Range<usize>, usize)> {
         let line = &self.lines[row];
         let mut out = Vec::new();
-        for p in &self.pastes {
+        if self.pastes.is_empty() {
+            return out;
+        }
+        for (idx, p) in self.pastes.iter().enumerate() {
             let mut from = 0;
             while let Some(i) = line[from..].find(&p.token) {
                 let s = from + i;
-                out.push(s..s + p.token.len());
+                out.push((s..s + p.token.len(), idx));
                 from = s + p.token.len();
             }
         }
-        out.sort_by_key(|r| r.start);
+        out.sort_by_key(|(r, _)| (r.start, std::cmp::Reverse(r.end)));
+        let mut end = 0;
+        out.retain(|(r, _)| {
+            let keep = r.start >= end;
+            if keep {
+                end = r.end;
+            }
+            keep
+        });
         out
+    }
+
+    fn token_ranges(&self, row: usize) -> Vec<Range<usize>> {
+        self.tokens(row).into_iter().map(|(r, _)| r).collect()
     }
 
     /// Token that the cursor is strictly inside or immediately after (start < col <= end).
@@ -225,37 +392,12 @@ impl Editor {
     }
 
     fn word_left(&self, row: usize, col: usize) -> usize {
-        let line = &self.lines[row];
-        let gs: Vec<(usize, &str)> = line[..col].grapheme_indices(true).collect();
-        let mut i = gs.len();
-        while i > 0 && class_of(gs[i - 1].1) == Class::Space {
-            i -= 1;
-        }
-        if i == 0 {
-            return 0;
-        }
-        let cls = class_of(gs[i - 1].1);
-        while i > 0 && class_of(gs[i - 1].1) == cls {
-            i -= 1;
-        }
-        let pos = gs.get(i).map(|g| g.0).unwrap_or(0);
+        let pos = prev_word_start(&self.lines[row], col);
         self.snap_out_of_token(row, pos)
     }
 
     fn word_right(&self, row: usize, col: usize) -> usize {
-        let line = &self.lines[row];
-        let gs: Vec<(usize, &str)> = line[col..].grapheme_indices(true).collect();
-        let mut i = 0;
-        while i < gs.len() && class_of(gs[i].1) == Class::Space {
-            i += 1;
-        }
-        if i < gs.len() {
-            let cls = class_of(gs[i].1);
-            while i < gs.len() && class_of(gs[i].1) == cls {
-                i += 1;
-            }
-        }
-        let pos = gs.get(i).map(|g| col + g.0).unwrap_or(line.len());
+        let pos = next_word_end(&self.lines[row], col);
         match self.token_ranges(row).into_iter().find(|r| r.start < pos && pos < r.end) {
             Some(r) => r.end,
             None => pos,
@@ -365,6 +507,64 @@ impl Editor {
         }
     }
 
+    /// Delete `range` of the current row into the kill ring. Consecutive kills accumulate
+    /// into one entry (backward kills prepend, forward kills append), after pi `editor.ts`.
+    fn kill_range(&mut self, range: Range<usize>, backward: bool) {
+        let accumulate = self.last_op == LastOp::Kill;
+        self.begin(LastOp::Other);
+        let text = self.delete_range(self.row, range);
+        self.push_kill(text, backward, accumulate);
+        self.last_op = LastOp::Kill;
+    }
+
+    fn push_kill(&mut self, text: String, backward: bool, accumulate: bool) {
+        if text.is_empty() {
+            return;
+        }
+        match self.kill_ring.last_mut() {
+            Some(last) if accumulate => {
+                if backward {
+                    last.insert_str(0, &text);
+                } else {
+                    last.push_str(&text);
+                }
+            }
+            _ => {
+                self.kill_ring.push(text);
+                if self.kill_ring.len() > 30 {
+                    self.kill_ring.remove(0);
+                }
+            }
+        }
+    }
+
+    /// Ctrl+Y: insert the newest kill.
+    fn yank(&mut self) -> EditorAction {
+        let Some(text) = self.kill_ring.last().cloned() else { return EditorAction::None };
+        self.begin(LastOp::Other);
+        self.yank_base = Some((self.lines.clone(), self.row, self.col));
+        self.insert_str(&text);
+        self.last_op = LastOp::Yank;
+        EditorAction::Changed
+    }
+
+    /// Alt+Y right after a yank: replace the yanked text with the next older kill (pi `yankPop`).
+    fn yank_pop(&mut self) -> EditorAction {
+        if self.last_op != LastOp::Yank || self.kill_ring.len() < 2 {
+            return EditorAction::None;
+        }
+        let Some((lines, row, col)) = self.yank_base.clone() else { return EditorAction::None };
+        let newest = self.kill_ring.pop().expect("len >= 2");
+        self.kill_ring.insert(0, newest);
+        self.lines = lines;
+        self.row = row;
+        self.col = col;
+        let text = self.kill_ring.last().cloned().unwrap_or_default();
+        self.insert_str(&text);
+        self.last_op = LastOp::Yank;
+        EditorAction::Changed
+    }
+
     // ----------------------------------------------------------- key input
 
     pub fn handle_key(&mut self, ev: KeyEvent) -> EditorAction {
@@ -466,26 +666,8 @@ impl Editor {
                 self.begin(LastOp::Delete);
                 if self.backspace() { EditorAction::Changed } else { EditorAction::None }
             }
-            KeyCode::Delete if alt || ctrl => {
-                let end = self.word_right(self.row, self.col);
-                if end > self.col {
-                    self.begin(LastOp::Other);
-                    self.kill = self.delete_range(self.row, self.col..end);
-                    EditorAction::Changed
-                } else {
-                    EditorAction::None
-                }
-            }
-            KeyCode::Char('d') if alt && !ctrl => {
-                let end = self.word_right(self.row, self.col);
-                if end > self.col {
-                    self.begin(LastOp::Other);
-                    self.kill = self.delete_range(self.row, self.col..end);
-                    EditorAction::Changed
-                } else {
-                    EditorAction::None
-                }
-            }
+            KeyCode::Delete if alt || ctrl => self.delete_word_forward(),
+            KeyCode::Char('d') if alt && !ctrl => self.delete_word_forward(),
             KeyCode::Delete => {
                 self.begin(LastOp::Delete);
                 if self.delete_forward() { EditorAction::Changed } else { EditorAction::None }
@@ -502,36 +684,28 @@ impl Editor {
                 if self.col == 0 {
                     EditorAction::None
                 } else {
-                    self.begin(LastOp::Other);
-                    self.kill = self.delete_range(self.row, 0..self.col);
+                    self.kill_range(0..self.col, true);
                     EditorAction::Changed
                 }
             }
             KeyCode::Char('k') if ctrl && !alt => {
                 let len = self.lines[self.row].len();
                 if self.col < len {
-                    self.begin(LastOp::Other);
-                    self.kill = self.delete_range(self.row, self.col..len);
+                    self.kill_range(self.col..len, false);
                     EditorAction::Changed
                 } else if self.row + 1 < self.lines.len() {
+                    let accumulate = self.last_op == LastOp::Kill;
                     self.begin(LastOp::Other);
                     self.delete_forward();
-                    self.kill = "\n".into();
+                    self.push_kill("\n".into(), false, accumulate);
+                    self.last_op = LastOp::Kill;
                     EditorAction::Changed
                 } else {
                     EditorAction::None
                 }
             }
-            KeyCode::Char('y') if ctrl && !alt => {
-                if self.kill.is_empty() {
-                    EditorAction::None
-                } else {
-                    self.begin(LastOp::Other);
-                    let k = self.kill.clone();
-                    self.insert_str(&k);
-                    EditorAction::Changed
-                }
-            }
+            KeyCode::Char('y') if ctrl && !alt => self.yank(),
+            KeyCode::Char('y') if alt && !ctrl => self.yank_pop(),
             KeyCode::Char('z') if ctrl && !alt => {
                 if self.undo() {
                     EditorAction::Changed
@@ -547,7 +721,12 @@ impl Editor {
                 }
             }
             KeyCode::Char(c) if plain => {
-                self.begin(LastOp::Insert);
+                // fish/pi-style undo units: whitespace starts a new unit, so one undo removes the
+                // last word together with the space before it (pi `insertCharacter`)
+                if c.is_whitespace() || self.last_op != LastOp::Insert {
+                    self.snapshot();
+                }
+                self.last_op = LastOp::Insert;
                 let mut buf = [0u8; 4];
                 self.insert_str(c.encode_utf8(&mut buf));
                 EditorAction::Changed
@@ -572,9 +751,18 @@ impl Editor {
             Some(r) => r.start,
             None => self.word_left(self.row, self.col),
         };
-        self.begin(LastOp::Other);
-        self.kill = self.delete_range(self.row, start..self.col);
+        self.kill_range(start..self.col, true);
         EditorAction::Changed
+    }
+
+    fn delete_word_forward(&mut self) -> EditorAction {
+        let end = self.word_right(self.row, self.col);
+        if end > self.col {
+            self.kill_range(self.col..end, false);
+            EditorAction::Changed
+        } else {
+            EditorAction::None
+        }
     }
 
     /// Bracketed paste. Large pastes collapse into an atomic placeholder token.
@@ -625,9 +813,8 @@ impl Editor {
 
     // ------------------------------------------------------------- layout
 
-    /// Visual segments (byte ranges) for a logical row at content width `w`.
-    fn segments(&self, row: usize, w: usize) -> Vec<Range<usize>> {
-        let line = &self.lines[row];
+    /// Wrap one line at content width `w`: segments and the last segment's width.
+    fn wrap_line(line: &str, w: usize) -> (Vec<Range<usize>>, usize) {
         let w = w.max(1);
         let mut segs = Vec::new();
         let mut start = 0;
@@ -642,19 +829,28 @@ impl Editor {
             cur_w += gw;
         }
         segs.push(start..line.len());
-        // Cursor at the end of a full last segment wraps onto a fresh visual row.
-        if row == self.row && self.col == line.len() && cur_w >= w && !line.is_empty() {
-            segs.push(line.len()..line.len());
-        }
-        segs
+        (segs, cur_w)
     }
 
-    /// All visual rows: (logical row, byte range).
+    /// All visual rows: (logical row, byte range). Each line's wrap is cached by its text and
+    /// width (Codex `textarea.rs` wrap cache), so a keystroke re-measures only the edited line.
     fn visual_rows(&self, w: usize) -> Vec<(usize, Range<usize>)> {
+        let mut cache = self.wrap.borrow_mut();
+        cache.resize_with(self.lines.len(), WrapRow::default);
         let mut out = Vec::new();
-        for r in 0..self.lines.len() {
-            for s in self.segments(r, w) {
-                out.push((r, s));
+        for (r, line) in self.lines.iter().enumerate() {
+            let c = &mut cache[r];
+            if c.width != w || c.text != *line || c.segs.is_empty() {
+                let (segs, last_w) = Self::wrap_line(line, w);
+                c.text.clone_from(line);
+                c.width = w;
+                c.segs = segs;
+                c.last_w = last_w;
+            }
+            out.extend(c.segs.iter().map(|s| (r, s.clone())));
+            // Cursor at the end of a full last segment wraps onto a fresh visual row.
+            if r == self.row && self.col == line.len() && c.last_w >= w.max(1) && !line.is_empty() {
+                out.push((r, line.len()..line.len()));
             }
         }
         out
@@ -677,6 +873,9 @@ impl Editor {
     }
 
     fn move_vertical(&mut self, dir: i32) -> EditorAction {
+        if self.history_gate() {
+            return if dir < 0 { EditorAction::HistoryPrev } else { EditorAction::HistoryNext };
+        }
         let w = match self.last_width.get() {
             0 => 76,
             w => w,
@@ -685,12 +884,15 @@ impl Editor {
         let (v, x) = self.cursor_visual(&rows);
         let target = if dir < 0 {
             if v == 0 {
-                return EditorAction::HistoryPrev;
+                // already on the top row of a draft: jump to its start (pi `moveToLineStart`)
+                self.col = 0;
+                return EditorAction::None;
             }
             v - 1
         } else {
             if v + 1 >= rows.len() {
-                return EditorAction::HistoryNext;
+                self.col = self.lines[self.row].len();
+                return EditorAction::None;
             }
             v + 1
         };
@@ -891,12 +1093,191 @@ mod tests {
         let mut e = Editor::new();
         assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::HistoryPrev);
         assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::HistoryNext);
+        // a typed (not recalled) draft: Up/Down move the cursor and never leave the draft
         e.set_text("one\ntwo");
         assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
         assert_eq!(e.cursor(), (0, 3));
-        assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::HistoryPrev);
+        assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
+        assert_eq!(e.cursor(), (0, 0), "top row: Up jumps to the start");
+        assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None, "draft gate: no history");
         assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::None);
+        assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::None);
+        assert_eq!(e.cursor(), (1, 3), "bottom row: Down jumps to the end");
+        assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::None);
+    }
+
+    #[test]
+    fn multiline_history_recall_gate() {
+        let mut e = Editor::new();
+        // Up-recall of a multi-line entry: cursor at the start, the next Up keeps browsing
+        e.recall("first\nsecond\nthird", true);
+        assert_eq!(e.cursor(), (0, 0));
+        assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::HistoryPrev);
+        // Down-recall: cursor at the end, Down keeps browsing
+        e.recall("a\nb", false);
+        assert_eq!(e.cursor(), (1, 1));
         assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::HistoryNext);
+        // moving into the middle of the entry: Up/Down move within it
+        e.recall("first\nsecond\nthird", true);
+        e.handle_key(key(KeyCode::Right));
+        assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::None);
+        assert_eq!(e.cursor().0, 1);
+        assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
+        assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
+        assert_eq!(e.cursor(), (0, 0));
+        // back at the start of the untouched entry: history again
+        assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::HistoryPrev);
+        // an edited entry is a draft: no history even at the edges
+        e.recall("abc", false);
+        typ(&mut e, "d");
+        assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
+        assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
+        assert_eq!(e.raw_text(), "abcd");
+    }
+
+    #[test]
+    fn tabs_expand_on_insert_and_set_text() {
+        let mut e = Editor::new();
+        e.set_text("a\tb\n\tc");
+        assert_eq!(e.raw_text(), "a   b\n    c");
+        e.clear();
+        typ(&mut e, "ab");
+        e.insert_str("\tx\n\ty");
+        // the first tab counts from the cursor's column: "ab" + 2 spaces to the stop at 4
+        assert_eq!(e.raw_text(), "ab  x\n    y");
+        // a typed Tab key is the app's (completion), not text
+        assert_eq!(e.handle_key(key(KeyCode::Tab)), EditorAction::Unhandled);
+        // CJK counts two columns toward the tab stop
+        e.clear();
+        e.insert_str("中\tz");
+        assert_eq!(e.raw_text(), "中  z");
+        // rendering aligns: every rendered row keeps the box width
+        let th = Theme::default();
+        let r = e.render(20, &th, &EditorRenderOpts::default());
+        assert!(r.lines.iter().all(|l| l.width() == 20));
+        assert!(!r.lines.iter().any(|l| l.plain().contains('\t')));
+    }
+
+    #[test]
+    fn cjk_word_motion() {
+        // every ideograph is its own word (Unicode word bounds), punctuation splits words
+        let mut e = Editor::new();
+        typ(&mut e, "你好世界 foo.bar");
+        e.handle_key(alt(KeyCode::Left));
+        assert_eq!(e.cursor().1, "你好世界 foo.".len());
+        e.handle_key(alt(KeyCode::Left));
+        assert_eq!(e.cursor().1, "你好世界 foo".len());
+        e.handle_key(alt(KeyCode::Left));
+        assert_eq!(e.cursor().1, "你好世界 ".len());
+        e.handle_key(alt(KeyCode::Left));
+        assert_eq!(e.cursor().1, "你好世".len());
+        e.handle_key(alt(KeyCode::Left));
+        assert_eq!(e.cursor().1, "你好".len());
+        e.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL));
+        assert_eq!(e.cursor().1, "你好世".len());
+        e.handle_key(ctrl('w'));
+        assert_eq!(e.raw_text(), "你好界 foo.bar");
+        // Japanese kana/kanji and Hangul: word motion never splits a grapheme
+        e.set_text("日本語テキスト 한국어");
+        for _ in 0..10 {
+            e.handle_key(alt(KeyCode::Left));
+            let (_, c) = e.cursor();
+            assert!(e.raw_text().is_char_boundary(c));
+        }
+        assert_eq!(e.cursor().1, 0);
+    }
+
+    #[test]
+    fn kill_ring_accumulates_and_yank_pops() {
+        let mut e = Editor::new();
+        typ(&mut e, "one two three");
+        // consecutive backward kills join into one entry
+        e.handle_key(ctrl('w'));
+        e.handle_key(ctrl('w'));
+        assert_eq!(e.raw_text(), "one ");
+        e.handle_key(ctrl('y'));
+        assert_eq!(e.raw_text(), "one two three");
+        // a movement breaks accumulation: a new entry
+        e.handle_key(ctrl('a'));
+        e.handle_key(alt(KeyCode::Char('d')));
+        assert_eq!(e.raw_text(), " two three");
+        e.handle_key(ctrl('e'));
+        e.handle_key(ctrl('y'));
+        assert_eq!(e.raw_text(), " two threeone");
+        // Alt+Y right after a yank swaps in the older entry, and cycles
+        e.handle_key(alt(KeyCode::Char('y')));
+        assert_eq!(e.raw_text(), " two threetwo three");
+        e.handle_key(alt(KeyCode::Char('y')));
+        assert_eq!(e.raw_text(), " two threeone");
+        // not after a yank: Alt+Y does nothing
+        e.handle_key(key(KeyCode::Left));
+        assert_eq!(e.handle_key(alt(KeyCode::Char('y'))), EditorAction::None);
+        // forward kills append: Ctrl+K at line end joins the next line into the same entry
+        let mut e = Editor::new();
+        e.set_text("ab\ncd");
+        e.handle_key(key(KeyCode::Up));
+        e.handle_key(ctrl('a'));
+        e.handle_key(ctrl('k'));
+        e.handle_key(ctrl('k'));
+        e.handle_key(ctrl('k'));
+        assert_eq!(e.raw_text(), "");
+        e.handle_key(ctrl('y'));
+        assert_eq!(e.raw_text(), "ab\ncd");
+    }
+
+    #[test]
+    fn undo_by_words() {
+        let mut e = Editor::new();
+        typ(&mut e, "hello big world");
+        e.handle_key(ctrl('z'));
+        assert_eq!(e.raw_text(), "hello big");
+        e.handle_key(ctrl('z'));
+        assert_eq!(e.raw_text(), "hello");
+        e.handle_key(ctrl('z'));
+        assert_eq!(e.raw_text(), "");
+        // a movement in between starts a new unit even mid-word
+        typ(&mut e, "abc");
+        e.handle_key(key(KeyCode::Left));
+        typ(&mut e, "X");
+        e.handle_key(ctrl('z'));
+        assert_eq!(e.raw_text(), "abc");
+    }
+
+    #[test]
+    fn paste_placeholders_expand_by_position() {
+        let big = |tag: &str| (0..12).map(|i| format!("{tag}{i}\n")).collect::<String>();
+        let mut e = Editor::new();
+        // pasted content that contains the next placeholder's text is not expanded twice
+        let tricky = format!("{}[Pasted text #2 +13 lines]", big("x"));
+        e.handle_paste(&tricky);
+        typ(&mut e, " ");
+        e.handle_paste(&big("y"));
+        let raw = e.raw_text();
+        assert!(raw.starts_with("[Pasted text #1 +13 lines] [Pasted text #2 +13 lines]"), "{raw}");
+        assert_eq!(e.text(), format!("{} {}", tricky, big("y")));
+        // a duplicated placeholder (killed and yanked twice) expands both times
+        e.handle_key(ctrl('w'));
+        e.handle_key(ctrl('y'));
+        e.handle_key(ctrl('y'));
+        assert_eq!(e.text(), format!("{} {}{}", tricky, big("y"), big("y")));
+        // deleting one placeholder (atomically) leaves the others intact
+        e.handle_key(key(KeyCode::Backspace));
+        assert_eq!(e.text(), format!("{} {}", tricky, big("y")));
+        e.handle_key(ctrl('a'));
+        e.handle_key(key(KeyCode::Delete));
+        assert_eq!(e.raw_text(), " [Pasted text #2 +13 lines]");
+        assert_eq!(e.text(), format!(" {}", big("y")));
+        // numbers never repeat, so a new paste can't collide with a surviving placeholder
+        e.handle_key(ctrl('e'));
+        e.handle_paste(&big("z"));
+        assert!(e.raw_text().ends_with("[Pasted text #3 +13 lines]"));
+        assert_eq!(e.text(), format!(" {}{}", big("y"), big("z")));
+        // a placeholder broken by hand is plain text
+        let mut e = Editor::new();
+        e.handle_paste(&big("q"));
+        let raw = e.raw_text();
+        e.set_text(&raw[..raw.len() - 1]);
+        assert_eq!(e.text(), raw[..raw.len() - 1]);
     }
 
     #[test]

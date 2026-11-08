@@ -32,10 +32,29 @@ async fn acquire(
     cancel: Option<tokio_util::sync::CancellationToken>,
 ) -> mlua::Result<Guard> {
     let p = std::path::PathBuf::from(&path);
-    if let Some(dir) = p.parent() {
-        std::fs::create_dir_all(dir).map_err(rt_err)?;
+    if let Some(dir) = p.parent()
+        && !dir.exists()
+    {
+        // lock files sit next to credentials and state: a directory mare creates is private
+        // (0700) and the lock file itself 0600, whatever the umask (pi auth-storage.ts:71,
+        // Codex login/src/auth/storage.rs:213)
+        let mut b = std::fs::DirBuilder::new();
+        b.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            b.mode(0o700);
+        }
+        b.create(dir).map_err(rt_err)?;
     }
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&p).map_err(rt_err)?;
+    let mut oo = std::fs::OpenOptions::new();
+    oo.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        oo.mode(0o600);
+    }
+    let f = oo.open(&p).map_err(rt_err)?;
     let start = Instant::now();
     loop {
         match f.try_lock() {
@@ -83,5 +102,19 @@ mod tests {
         assert!(busy.is_err(), "held elsewhere: the wait times out");
         g.0.lock().unwrap().take().unwrap().unlock().unwrap();
         assert!(acquire(p, Some(Duration::from_millis(500)), None).await.is_ok());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn lock_files_and_new_parent_dirs_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("state");
+        let p = sub.join("x.lock");
+        let g = acquire(p.to_string_lossy().to_string(), None, None).await.unwrap();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&p), 0o600);
+        assert_eq!(mode(&sub), 0o700);
+        drop(g);
     }
 }

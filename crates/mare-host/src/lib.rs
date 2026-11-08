@@ -35,6 +35,8 @@ pub struct Host {
     root: AnyUserData,
     /// what built the config, for `/reload config`
     reload: ReloadInfo,
+    /// cancelled on shutdown: package operations (git) started by the host stop with it
+    cancel: tokio_util::sync::CancellationToken,
 }
 
 #[derive(Clone)]
@@ -99,77 +101,40 @@ impl Host {
         mare_shared::profile::record("init.lua", t_init.elapsed());
         // packages (SPEC §3.3): extras.json renames, missing packages installed before plugins
         // load (lazy.nvim install.missing; offline → skipped with a notice), load problems
+        let cancel = tokio_util::sync::CancellationToken::new();
         let mut pkg_notices: Vec<String> = vec![];
         if opts.load_init && !opts.no_user_plugins {
-            let c2 = config.clone();
-            pkg_notices = tokio::task::spawn_blocking(move || {
-                let mut n = mare_pkg::migrate_extras();
-                n.extend(mare_pkg::install_missing(&c2, &mut |name| tracing::info!("installed package {name}")));
-                n.extend(mare_pkg::problems(&c2));
-                n
-            })
-            .await
-            .unwrap_or_default();
+            pkg_notices = install_packages(&config, &cancel).await;
             mare_shared::profile::mark("packages");
         }
         let kernel = Kernel::new(lua, config.clone())?;
-        let sources = loader::discover(&config, &opts.cwd, opts.project_trusted, opts.no_user_plugins);
-        let mut defs = Vec::new();
-        for s in &sources {
-            match kernel.load_def(s) {
-                Ok(d) => defs.push(d),
-                Err(e) => {
-                    tracing::warn!("{e}");
-                    eprintln!("mare: {e}");
-                }
-            }
-        }
-        // `[plugins.<name>] enabled = false` disables a plugin
-        let disabled: Vec<String> = config
-            .get("plugins")
-            .and_then(|p| p.as_object())
-            .map(|t| {
-                t.iter()
-                    .filter(|(_, v)| v.get("enabled").and_then(|e| e.as_bool()) == Some(false))
-                    .map(|(k, _)| k.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        defs.retain(|d| !disabled.contains(&d.name));
-        // mare.builtins.profile / disable / enable (SPEC §3.5.1)
-        defs.retain(|d| d.source.origin != mare_kernel::Origin::Builtin || loader::builtin_enabled(&d.name, &config));
+        let defs = wanted_defs(&kernel, &config, &opts.cwd, opts.project_trusted, opts.no_user_plugins, &mut |e| {
+            tracing::warn!("{e}");
+            eprintln!("mare: {e}");
+        });
         kernel.set_defs(defs);
         let root = mare_kernel::root_ctx(&kernel)?;
+        // packages' `init(pkg)` (lazy.nvim `init`): before their plugins load
+        if opts.load_init {
+            for p in package_hooks(&kernel, "init", &config).await {
+                kernel.add_problem(p);
+            }
+        }
         let t_plugins = std::time::Instant::now();
         kernel.start().await.context("starting plugins")?;
         mare_shared::profile::record("plugins (all)", t_plugins.elapsed());
         for n in pkg_notices {
             kernel.add_problem(n);
         }
-        // packages' `config = function(pkg, opts)` (lazy.nvim `config`): after their plugins load
+        // packages' `config = function(pkg, opts)` (lazy.nvim `config`): after their plugins load,
+        // only for packages that are installed and loaded
         if opts.load_init {
-            let run: mlua::Function = kernel
-                .lua()
-                .load(
-                    r#"
-local problems = {}
-for _, p in ipairs((mare.config and mare.config.packages) or {}) do
-  if type(p.config) == "function" and p.enabled ~= false then
-    local ok, err = pcall(p.config, { name = p.name, dir = p.dir, subdir = p.subdir }, p.opts or {})
-    if not ok then problems[#problems + 1] = ("package %s: config failed: %s"):format(tostring(p.name), tostring(err)) end
-  end
-end
-return problems
-"#,
-                )
-                .set_name("@core/package-config")
-                .into_function()?;
-            if let Ok(probs) = run.call_async::<Vec<String>>(()).await {
-                for p in probs {
-                    kernel.add_problem(p);
-                }
+            for p in package_hooks(&kernel, "config", &config).await {
+                kernel.add_problem(p);
             }
         }
+        // the bytecode cache drops entries that can't be used again (at most daily, off-thread)
+        tokio::task::spawn_blocking(mare_kernel::loader_prune_if_due);
         // Host lives on the single-threaded actor runtime; Arc (not Rc) so frontends can share it
         // the same way across modes. It is intentionally !Send.
         let reload = ReloadInfo {
@@ -179,10 +144,11 @@ return problems
             cli: opts.config.clone(),
         };
         #[allow(clippy::arc_with_non_send_sync)]
-        let host = Arc::new(Self { kernel, ui, mode: opts.mode, cwd: opts.cwd, root, reload });
+        let host = Arc::new(Self { kernel, ui, mode: opts.mode, cwd: opts.cwd, root, reload, cancel });
         host.install_config_runtime()?;
         host.install_net_approver();
         host.install_wait_hook()?;
+        host.forward_child_events();
         // The interactive TUI emits app/ready itself *after* its first frame, so session restore
         // (-c / -r) and other app/ready work never delay the input box (SPEC §3.2.1).
         if opts.mode != Mode::Tui {
@@ -267,6 +233,21 @@ return problems
         )
         .set_name("=config_introspection")
         .call::<()>(mare.clone())?;
+        let weak_all = Arc::downgrade(self);
+        mare.set(
+            "reload",
+            lua.create_async_function(move |lua, ()| {
+                let weak = weak_all.clone();
+                async move {
+                    let Some(h) = weak.upgrade() else { return Ok(Value::Nil) };
+                    // detached: the reload disposes the plugin that asked for it (and its task)
+                    let job = tokio::task::spawn_local(async move { h.reload_all().await });
+                    let r = job.await.map_err(|e| mlua::Error::runtime(e.to_string()))?;
+                    let r = r.map_err(|e| mlua::Error::runtime(format!("{e:#}")))?;
+                    mare_shared::lua::json_to_lua(&lua, &r)
+                }
+            })?,
+        )?;
         mare.set(
             "reload_config",
             lua.create_async_function(move |lua, ()| {
@@ -285,6 +266,28 @@ return problems
     /// list becomes a `net/approval` policy vote (fail-closed; nobody listening = refused).
     /// `allow_session` / `allow_amend` are cached per session and host:port (Codex
     /// `HostApprovalKey`); every outcome is reported as `net/approval-result`.
+    /// Child-agent lifecycle (mare.agent.spawn) → `agent/child-start {id, label}` /
+    /// `agent/child-end {id, ok}` on this host's kernel.
+    fn forward_child_events(self: &Arc<Self>) {
+        let rx =
+            self.lua().app_data_ref::<agent::ChildEventsRx>().and_then(|r| r.0.lock().ok().and_then(|mut g| g.take()));
+        let Some(mut rx) = rx else { return };
+        let weak = Arc::downgrade(self);
+        tokio::task::spawn_local(async move {
+            while let Some(ev) = rx.recv().await {
+                let Some(h) = weak.upgrade() else { break };
+                match ev {
+                    agent::ChildEvent::Start { id, label } => {
+                        h.kernel.emit_json("agent/child-start", serde_json::json!({ "id": id, "label": label })).await
+                    }
+                    agent::ChildEvent::End { id, ok } => {
+                        h.kernel.emit_json("agent/child-end", serde_json::json!({ "id": id, "ok": ok })).await
+                    }
+                }
+            }
+        });
+    }
+
     fn install_net_approver(self: &Arc<Self>) {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<mare_binding::netproxy::NetAsk>();
         mare_binding::netproxy::set_approver(Some(tx));
@@ -354,6 +357,82 @@ return problems
     /// effective config, reload only plugins whose opts changed and notify changed core options.
     /// Returns `{changed = {...}, reloaded = {...}, warnings = {...}}`.
     pub async fn reload_config(self: &Arc<Self>) -> Result<serde_json::Value> {
+        let (old, new, mut changed) = self.reevaluate().await?;
+        // plugins whose opts changed → reload just those (and their dependents)
+        let empty = serde_json::json!({});
+        let po = old.get("plugins").unwrap_or(&empty);
+        let pn = new.get("plugins").unwrap_or(&empty);
+        let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for o in [po, pn] {
+            if let Some(m) = o.as_object() {
+                names.extend(m.keys().cloned());
+            }
+        }
+        let mut reloaded = vec![];
+        for n in names {
+            if po.get(&n) != pn.get(&n) && self.kernel.def_names().contains(&n) {
+                changed.push(format!("plugins.{n}"));
+                match self.kernel.reload(Some(&n)).await {
+                    Ok(v) => reloaded.extend(v),
+                    Err(e) => tracing::warn!("reload {n}: {e}"),
+                }
+            }
+        }
+        reloaded.sort();
+        reloaded.dedup();
+        let warnings = self.finish_reevaluate(&new, &changed)?;
+        Ok(serde_json::json!({ "changed": changed, "reloaded": reloaded, "warnings": warnings }))
+    }
+
+    /// Full `/reload` (SPEC §3.2, §3.3 "`/reload` 也处理新增和删除的包", §3.6 part five): init.lua
+    /// runs again, newly declared packages are installed, plugins of added packages start and
+    /// those of removed packages are disposed, everything else reloads (a plugin whose new
+    /// definition fails keeps its old one), then packages' `config()` runs again. Emits
+    /// `reload/done {added, removed, reloaded, notices}`.
+    pub async fn reload_all(self: &Arc<Self>) -> Result<serde_json::Value> {
+        let mut notices: Vec<String> = vec![];
+        let mut changed = vec![];
+        let config = if self.reload.load_init {
+            let (_, new, ch) = self.reevaluate().await?;
+            changed = ch;
+            new
+        } else {
+            self.kernel.config()
+        };
+        if self.reload.load_init && !self.reload.no_user_plugins {
+            notices.extend(install_packages(&config, &self.cancel).await);
+        }
+        let defs = wanted_defs(
+            &self.kernel,
+            &config,
+            &self.cwd,
+            self.reload.project_trusted.get(),
+            self.reload.no_user_plugins,
+            &mut |e| notices.push(e),
+        );
+        let (added, removed, replaced) = self.kernel.sync_defs(defs).await;
+        if self.reload.load_init {
+            notices.extend(package_hooks(&self.kernel, "init", &config).await);
+        }
+        let reloaded = self.kernel.reload(None).await?;
+        if self.reload.load_init {
+            notices.extend(package_hooks(&self.kernel, "config", &config).await);
+            notices.extend(self.finish_reevaluate(&config, &changed)?);
+        }
+        let out = serde_json::json!({
+            "added": added,
+            "removed": removed,
+            "replaced": replaced,
+            "reloaded": reloaded,
+            "notices": notices,
+        });
+        self.kernel.emit_json("reload/done", out.clone()).await;
+        Ok(out)
+    }
+
+    /// Run init.lua (+ the trusted project's) again: returns (old config, new config, changed
+    /// core option names). Plugins are not touched.
+    async fn reevaluate(self: &Arc<Self>) -> Result<(serde_json::Value, serde_json::Value, Vec<String>)> {
         if !self.reload.load_init {
             anyhow::bail!("config reload is unavailable (started without user config)");
         }
@@ -385,40 +464,25 @@ return problems
                 changed.push(k.clone());
             }
         }
-        // plugins whose opts changed → reload just those (and their dependents)
-        let empty = serde_json::json!({});
-        let po = old.get("plugins").unwrap_or(&empty);
-        let pn = new.get("plugins").unwrap_or(&empty);
-        let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        for o in [po, pn] {
-            if let Some(m) = o.as_object() {
-                names.extend(m.keys().cloned());
-            }
-        }
-        let mut reloaded = vec![];
-        for n in names {
-            if po.get(&n) != pn.get(&n) && self.kernel.def_names().contains(&n) {
-                changed.push(format!("plugins.{n}"));
-                match self.kernel.reload(Some(&n)).await {
-                    Ok(v) => reloaded.extend(v),
-                    Err(e) => tracing::warn!("reload {n}: {e}"),
-                }
-            }
-        }
-        reloaded.sort();
-        reloaded.dedup();
-        // core options take effect immediately (theme next frame, prompt sections next request)
+        Ok((old, new, changed))
+    }
+
+    /// After [`Self::reevaluate`]: re-arm the runtime config API and report changed core options
+    /// (they take effect immediately: theme next frame, prompt sections next request). Returns
+    /// the config warnings.
+    fn finish_reevaluate(self: &Arc<Self>, new: &serde_json::Value, changed: &[String]) -> Result<Vec<String>> {
+        let lua = self.lua().clone();
+        let mare: Table = lua.globals().get("mare")?;
         self.install_config_runtime()?;
         if let Ok(f) = mare.get::<Function>("_option_changed") {
-            for k in &changed {
+            for k in changed {
                 if !k.starts_with("plugins.") {
                     let v = mare_shared::lua::json_to_lua(&lua, new.get(k).unwrap_or(&serde_json::Value::Null))?;
                     let _ = f.call::<()>((k.clone(), v));
                 }
             }
         }
-        let warnings: Vec<String> = mare.get::<Option<Vec<String>>>("_warnings")?.unwrap_or_default();
-        Ok(serde_json::json!({ "changed": changed, "reloaded": reloaded, "warnings": warnings }))
+        Ok(mare.get::<Option<Vec<String>>>("_warnings")?.unwrap_or_default())
     }
 
     /// Apply the answer to the trust overlay. `Trust` saves the decision and loads the project's
@@ -582,6 +646,8 @@ return problems
     }
 
     pub async fn shutdown(&self) {
+        // package operations (git) the host started stop now (SPEC §3.3: cancellable)
+        self.cancel.cancel();
         self.kernel.emit("app/shutdown", MultiValue::new()).await;
         self.kernel.shutdown().await;
     }
@@ -647,6 +713,8 @@ async fn evaluate_config(
     let r = run_init_files(lua, mare, &files).await;
     mare.set("_in_config", false)?;
     r?;
+    // the package declarations of every config file, merged (SPEC §3.3 合并规则)
+    mare_plugin::config_load::finalize_packages(mare)?;
     let mut cfg = mare_config::Config {
         value: mare_shared::lua::config_to_json(lua, mare.get::<Value>("config")?)?,
         warnings: vec![],
@@ -685,4 +753,106 @@ async fn evaluate_config(
         }
     }
     Ok(cfg.value)
+}
+
+/// Packages before plugins load (SPEC §3.3 part three): extras.json renames, missing packages
+/// installed (offline → skipped with a notice), load problems. git runs on the blocking pool
+/// and stops when `cancel` is cancelled (shutdown) or this future is dropped.
+async fn install_packages(config: &serde_json::Value, cancel: &tokio_util::sync::CancellationToken) -> Vec<String> {
+    let c2 = config.clone();
+    let token = cancel.child_token();
+    let _guard = token.clone().drop_guard();
+    tokio::task::spawn_blocking(move || {
+        mare_pkg::with_cancel(&token, || {
+            let mut n = mare_pkg::migrate_extras_for(&c2);
+            n.extend(mare_pkg::install_missing(&c2, &mut |name| tracing::info!("installed package {name}")));
+            n.extend(mare_pkg::problems(&c2));
+            n
+        })
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// The plugin definitions this config asks for: every discovered source, minus plugins turned
+/// off (`mare.plugin(name, { enabled = false })`) and builtins left out by `mare.builtins`
+/// (SPEC §3.5.1). Load errors go to `on_error`.
+fn wanted_defs(
+    kernel: &Kernel,
+    config: &serde_json::Value,
+    cwd: &std::path::Path,
+    trusted: bool,
+    no_user: bool,
+    on_error: &mut dyn FnMut(String),
+) -> Vec<mare_kernel::PluginDef> {
+    let mut defs = Vec::new();
+    for s in &loader::discover(config, cwd, trusted, no_user) {
+        match kernel.load_def(s) {
+            Ok(d) => defs.push(d),
+            Err(e) => on_error(e.to_string()),
+        }
+    }
+    let disabled: Vec<String> = config
+        .get("plugins")
+        .and_then(|p| p.as_object())
+        .map(|t| {
+            t.iter()
+                .filter(|(_, v)| v.get("enabled").and_then(|e| e.as_bool()) == Some(false))
+                .map(|(k, _)| k.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    defs.retain(|d| !disabled.contains(&d.name));
+    defs.retain(|d| d.source.origin != mare_kernel::Origin::Builtin || loader::builtin_enabled(&d.name, config));
+    defs
+}
+
+/// Run packages' `init(pkg)` (before their plugins load) or `config(pkg, opts)` (after) —
+/// lazy.nvim `init` / `config` — for packages that are installed and loadable only (one that
+/// failed to install or is blocked by its manifest runs neither). `config = true` means "the
+/// default": the package's opts already reach its plugins. Returns the failures.
+async fn package_hooks(kernel: &Kernel, which: &str, config: &serde_json::Value) -> Vec<String> {
+    let loaded: Vec<(String, String)> = {
+        let c = config.clone();
+        tokio::task::spawn_blocking(move || {
+            mare_pkg::installed(&c).into_iter().map(|p| (p.name, p.dir.to_string_lossy().into_owned())).collect()
+        })
+        .await
+        .unwrap_or_default()
+    };
+    if loaded.is_empty() {
+        return vec![];
+    }
+    let lua = kernel.lua();
+    let run = || -> mlua::Result<mlua::Function> {
+        lua.load(
+            r#"
+local which, loaded = ...
+local problems = {}
+for _, p in ipairs((mare.config and mare.config.packages) or {}) do
+  local f = p[which]
+  local dir = loaded[p.name]
+  if type(f) == "function" and p.enabled ~= false and dir then
+    local info = { name = p.name, display = p.display, dir = dir, subdir = p.subdir }
+    local ok, err
+    if which == "init" then ok, err = pcall(f, info) else ok, err = pcall(f, info, p.opts or {}) end
+    if not ok then
+      problems[#problems + 1] = ("package %s: %s failed: %s"):format(tostring(p.name), which, tostring(err))
+    end
+  end
+end
+return problems
+"#,
+        )
+        .set_name("@core/package-hooks")
+        .into_function()
+    };
+    let Ok(f) = run() else { return vec![] };
+    let Ok(map) = lua.create_table() else { return vec![] };
+    for (n, d) in loaded {
+        let _ = map.set(n, d);
+    }
+    f.call_async::<Vec<String>>((which.to_string(), map))
+        .await
+        .unwrap_or_else(|e| vec![format!("package {which}: {e}")])
 }

@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex, Weak};
 use mlua::{
     AnyUserData, Function, IntoLua, Lua, LuaSerdeExt, MetaMethod, MultiValue, Table, UserData, UserDataMethods, Value,
 };
-use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::AbortHandle;
 
 use mare_shared::lua::{json_to_lua, lua_to_json};
@@ -100,6 +99,9 @@ struct Listener {
     /// policy dispatch: stateful checks hold one decision slot; only the first registered
     /// listener of a slot decides (`ctx:on(ev, f, {slot = "fs-observation"})`, SPEC §3.2)
     slot: Option<String>,
+    /// `ctx:on(ev, f, {once = true})` / `ctx:once(ev, f)`: removed before its first call
+    /// (Cordis `events.ts` `once`)
+    once: bool,
 }
 
 struct ServiceEntry {
@@ -124,6 +126,32 @@ pub struct TapEvent {
     pub payload: serde_json::Value,
 }
 
+/// Capacity of each tap (the event stream a frontend reads: TUI, headless, RPC, ACP, peers,
+/// child agents). Bounded so a frontend that stops reading can't grow mare's memory without
+/// limit; see [`Kernel::add_tap`] for what happens when one is full.
+pub const TAP_CAPACITY: usize = 4096;
+
+/// How long a must-deliver event waits for room in a full tap before it is dropped (counted).
+const TAP_BLOCK_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[derive(Clone)]
+struct Tap {
+    tx: tokio::sync::mpsc::Sender<TapEvent>,
+    /// events dropped since the last delivery: reported as one `kernel/tap-dropped {count}`
+    dropped: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// Events a tap never drops: security votes and their outcomes, turn and session boundaries,
+/// shutdown — frontends decide exit codes and approvals on them. Everything else (streaming
+/// deltas, status, UI notices) is dropped when the tap is full and coalesced into one
+/// `kernel/tap-dropped {count}` event.
+fn must_deliver(event: &str) -> bool {
+    event.ends_with("/approval-result")
+        || event.ends_with("/approval")
+        || matches!(event, "tool/before" | "tool/rewrite" | "agent/turn-end" | "app/shutdown" | "trust/changed")
+        || event.starts_with("session/")
+}
+
 #[derive(Default)]
 struct State {
     next_id: u64,
@@ -135,7 +163,7 @@ struct State {
     listeners: HashMap<String, Vec<Listener>>,
     services: HashMap<String, Vec<ServiceEntry>>,
     ctxs: HashMap<u64, CtxState>,
-    taps: Vec<UnboundedSender<TapEvent>>,
+    taps: Vec<Tap>,
     /// failures / skips for diagnostics
     problems: Vec<String>,
 }
@@ -284,7 +312,15 @@ return setmetatable({}, {
             )
             .set_name("@kernel/mare.g")
             .eval()?;
-        mare.raw_set("g", g)
+        mare.raw_set("g", g)?;
+        // mare.loader.reset([path]) / mare.loader.prune() (Neovim vim.loader, SPEC §3.3)
+        let loader = lua.create_table()?;
+        loader.set(
+            "reset",
+            lua.create_function(|_, path: Option<String>| Ok(loader_reset(path.as_deref().map(std::path::Path::new))))?,
+        )?;
+        loader.set("prune", lua.create_function(|_, ()| Ok(loader_prune()))?)?;
+        mare.raw_set("loader", loader)
     }
 
     /// `require("review.run")` looks in every registered `<plugin>/lua/` dir (Neovim `lua/`
@@ -388,8 +424,13 @@ return setmetatable({}, {
         w.upgrade().map(Kernel)
     }
 
-    pub fn add_tap(&self, tx: UnboundedSender<TapEvent>) {
-        self.st().taps.push(tx);
+    /// Subscribe a frontend to every kernel event. The channel is bounded (create it with
+    /// [`TAP_CAPACITY`]); when it is full, policy-dispatched and other must-deliver events
+    /// (approvals and their results, turn / session boundaries, shutdown) wait for room — the
+    /// producer blocks, up to 5 s — while the rest are dropped and reported as one
+    /// `kernel/tap-dropped {count}` event once there is room again.
+    pub fn add_tap(&self, tx: tokio::sync::mpsc::Sender<TapEvent>) {
+        self.st().taps.push(Tap { tx, dropped: Default::default() });
     }
 
     pub fn problems(&self) -> Vec<String> {
@@ -471,6 +512,49 @@ return setmetatable({}, {
             }
         }
         replaced
+    }
+
+    /// Make the definition set match `defs` (a full `/reload` after packages changed, SPEC §3.3
+    /// "`/reload` 也处理新增和删除的包"): plugins no longer defined are disposed and dropped,
+    /// new ones are added (the caller starts them), and a name now coming from another source
+    /// (a package plugin removed, so the builtin is back) gets that definition. Returns
+    /// (added, removed, replaced).
+    pub async fn sync_defs(&self, defs: Vec<PluginDef>) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let mut wanted: Vec<PluginDef> = Vec::new();
+        for d in defs {
+            if let Some(pos) = wanted.iter().position(|x| x.name == d.name) {
+                wanted.remove(pos);
+            }
+            wanted.push(d);
+        }
+        let current = self.st().defs.clone();
+        let removed: Vec<String> =
+            current.iter().filter(|c| !wanted.iter().any(|w| w.name == c.name)).map(|c| c.name.clone()).collect();
+        let order = self.st().order.clone();
+        for n in order.iter().rev().filter(|n| removed.contains(n)) {
+            self.dispose_plugin(n).await;
+        }
+        let mut added = vec![];
+        let mut replaced = vec![];
+        let mut st = self.st();
+        st.defs.retain(|d| !removed.contains(&d.name));
+        for w in wanted {
+            match st.defs.iter().position(|d| d.name == w.name) {
+                Some(pos) => {
+                    let same =
+                        st.defs[pos].source.path == w.source.path && st.defs[pos].source.origin == w.source.origin;
+                    if !same {
+                        replaced.push(w.name.clone());
+                        st.defs[pos] = w;
+                    }
+                }
+                None => {
+                    added.push(w.name.clone());
+                    st.defs.push(w);
+                }
+            }
+        }
+        (added, removed, replaced)
     }
 
     pub fn def_names(&self) -> Vec<String> {
@@ -712,7 +796,7 @@ return setmetatable({}, {
         };
         for f in disposers.into_iter().rev() {
             if let Err(e) = f.call_async::<()>(()).await {
-                tracing::warn!("dispose hook of {plugin} failed: {e}");
+                self.notify_error(&plugin, "dispose hook", &e.to_string());
             }
         }
         for t in tasks {
@@ -790,7 +874,7 @@ return setmetatable({}, {
         // 1. prepare: new definitions are loaded and validated before anything is disposed
         let defs = self.st().defs.clone();
         let old_defs: HashMap<String, PluginDef> = defs.iter().map(|d| (d.name.clone(), d.clone())).collect();
-        let mut new_defs = Vec::with_capacity(defs.len());
+        let mut new_defs: Vec<PluginDef> = Vec::with_capacity(defs.len());
         let mut kept: Vec<String> = vec![];
         for d in &defs {
             if !targets.contains(&d.name) {
@@ -819,16 +903,47 @@ return setmetatable({}, {
                 }
             }
         }
-        let (order, failed) = Self::resolve_partial(&new_defs);
+        let (mut order, mut failed) = Self::resolve_partial(&new_defs);
         if let Some(n) = name
             && let Some((_, e)) = failed.iter().find(|(i, _)| new_defs[*i].name == n)
         {
             anyhow::bail!("reload of {n} aborted, nothing changed: {e}");
         }
+        if name.is_none() && !failed.is_empty() {
+            // a full reload never drops a plugin whose new definition can't be resolved: it goes
+            // back to its old definition (SPEC §3.6 part five, items 1 and 4)
+            let mut swapped = false;
+            for (i, e) in &failed {
+                let n = new_defs[*i].name.clone();
+                if let Some(old) = old_defs.get(&n)
+                    && old.table.to_pointer() != new_defs[*i].table.to_pointer()
+                {
+                    self.st()
+                        .problems
+                        .push(format!("plugin {n}: new definition can't start ({e}); keeping the running one"));
+                    new_defs[*i] = old.clone();
+                    kept.push(n);
+                    swapped = true;
+                }
+            }
+            if swapped {
+                (order, failed) = Self::resolve_partial(&new_defs);
+            }
+            // still unresolvable (with the old definition too): whatever runs keeps running
+            let active = self.st().active.clone();
+            for (i, _) in &failed {
+                if active.contains_key(&new_defs[*i].name) {
+                    kept.push(new_defs[*i].name.clone());
+                }
+            }
+        }
         // plugins whose new definition failed to prepare keep running untouched
         targets.retain(|t| !kept.contains(t));
+        let active = self.st().active.clone();
         for (i, e) in &failed {
-            self.st().problems.push(format!("plugin {} not started: {e}", new_defs[*i].name));
+            if !active.contains_key(&new_defs[*i].name) {
+                self.st().problems.push(format!("plugin {} not started: {e}", new_defs[*i].name));
+            }
         }
 
         // 2. switch: dispose the targets, then apply the prepared definitions in order
@@ -947,7 +1062,7 @@ return setmetatable({}, {
         let id = st.next_id;
         st.next_id += 1;
         let v = st.listeners.entry(event.to_string()).or_default();
-        v.push(Listener { id, ctx, priority, func, timeout, slot: None });
+        v.push(Listener { id, ctx, priority, func, timeout, slot: None, once: false });
         // higher priority first; stable for equal priorities (registration order)
         v.sort_by_key(|l| std::cmp::Reverse(l.priority));
         Ok(id)
@@ -960,6 +1075,27 @@ return setmetatable({}, {
             if let Some(l) = v.iter_mut().find(|l| l.id == id) {
                 l.slot = Some(slot.to_string());
             }
+        }
+    }
+
+    /// Make a listener fire once (it is removed before its first call).
+    pub fn set_listener_once(&self, id: u64) {
+        let mut st = self.st();
+        for v in st.listeners.values_mut() {
+            if let Some(l) = v.iter_mut().find(|l| l.id == id) {
+                l.once = true;
+            }
+        }
+    }
+
+    /// Before calling a listener: a `once` listener is removed, so it never runs twice even
+    /// when its call re-enters the same event.
+    fn consume(&self, event: &str, id: u64) {
+        let mut st = self.st();
+        if let Some(v) = st.listeners.get_mut(event)
+            && v.iter().any(|l| l.id == id && l.once)
+        {
+            v.retain(|l| l.id != id);
         }
     }
 
@@ -1010,11 +1146,11 @@ return setmetatable({}, {
         self.st().listeners.get(event).map(|v| v.len()).unwrap_or(0)
     }
 
-    fn tap(&self, event: &str, args: &MultiValue) {
+    fn tap_payload(&self, args: &MultiValue) -> Option<(Vec<Tap>, serde_json::Value)> {
         let taps = {
             let st = self.st();
             if st.taps.is_empty() {
-                return;
+                return None;
             }
             st.taps.clone()
         };
@@ -1022,15 +1158,66 @@ return setmetatable({}, {
             Some(v) => lua_to_json(self.lua(), v.clone()).unwrap_or(serde_json::Value::Null),
             None => serde_json::Value::Null,
         };
+        Some((taps, payload))
+    }
+
+    /// Before an event goes into a tap that dropped some: one `kernel/tap-dropped {count}`.
+    fn flush_dropped(t: &Tap) {
+        use std::sync::atomic::Ordering;
+        let n = t.dropped.swap(0, Ordering::Relaxed);
+        if n > 0 {
+            let ev = TapEvent { name: "kernel/tap-dropped".into(), payload: serde_json::json!({ "count": n }) };
+            if t.tx.try_send(ev).is_err() {
+                t.dropped.fetch_add(n, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Deliver to the taps without waiting: a full tap drops the event (counted, coalesced).
+    fn tap(&self, event: &str, args: &MultiValue) {
+        use std::sync::atomic::Ordering;
+        let Some((taps, payload)) = self.tap_payload(args) else { return };
         let mut dead = false;
         for t in &taps {
-            if t.send(TapEvent { name: event.to_string(), payload: payload.clone() }).is_err() {
-                dead = true;
+            Self::flush_dropped(t);
+            match t.tx.try_send(TapEvent { name: event.to_string(), payload: payload.clone() }) {
+                Ok(()) => {}
+                Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                    t.dropped.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => dead = true,
             }
         }
         if dead {
-            self.st().taps.retain(|t| !t.is_closed());
+            self.st().taps.retain(|t| !t.tx.is_closed());
         }
+    }
+
+    /// Deliver a must-deliver event: a full tap makes the producer wait (bounded by
+    /// [`TAP_BLOCK_LIMIT`], then the event is dropped and counted).
+    async fn tap_wait(&self, event: &str, args: &MultiValue) {
+        use std::sync::atomic::Ordering;
+        let Some((taps, payload)) = self.tap_payload(args) else { return };
+        let mut dead = false;
+        for t in &taps {
+            Self::flush_dropped(t);
+            let ev = TapEvent { name: event.to_string(), payload: payload.clone() };
+            match tokio::time::timeout(TAP_BLOCK_LIMIT, t.tx.send(ev)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => dead = true,
+                Err(_) => {
+                    tracing::warn!("event tap full for {}s: `{event}` dropped", TAP_BLOCK_LIMIT.as_secs());
+                    t.dropped.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+        if dead {
+            self.st().taps.retain(|t| !t.tx.is_closed());
+        }
+    }
+
+    async fn tap_event(&self, event: &str, args: &MultiValue) {
+        if must_deliver(event) { self.tap_wait(event, args).await } else { self.tap(event, args) }
     }
 
     fn report(&self, event: &str, plugin: &str, e: &mlua::Error) {
@@ -1056,14 +1243,33 @@ return setmetatable({}, {
         }
     }
 
+    /// A failure outside an event callback (a background task, a timer, a dispose hook): logged
+    /// and shown in the UI through `kernel/error` (SPEC §3.2 错误隔离).
+    pub fn notify_error(&self, plugin: &str, what: &str, err: &str) {
+        let msg = format!("[{plugin}] {what} failed: {err}");
+        tracing::warn!("{msg}");
+        if err.contains("watchdog:") {
+            self.st().problems.push(format!("plugin {plugin} errored: aborted by the watchdog in a {what}"));
+        }
+        let Ok(t) = self.lua().create_table() else { return };
+        let _ = t.set("message", msg);
+        let _ = t.set("plugin", plugin);
+        let _ = t.set("event", what);
+        let k = self.clone();
+        tokio::task::spawn_local(async move {
+            k.emit("kernel/error", MultiValue::from_vec(vec![Value::Table(t)])).await;
+        });
+    }
+
     /// Notify every listener in order; return values are ignored.
     pub async fn emit(&self, event: &str, args: MultiValue) {
         record_event(event);
-        self.tap(event, &args);
+        self.tap_event(event, &args).await;
         for (id, f, plugin) in self.listeners(event) {
             if !self.alive(event, id) {
                 continue;
             }
+            self.consume(event, id);
             let t0 = std::time::Instant::now();
             if let Err(e) = f.call_async::<()>(args.clone()).await {
                 self.report(event, &plugin, &e);
@@ -1075,11 +1281,12 @@ return setmetatable({}, {
     /// First listener returning a non-nil value wins.
     pub async fn bail(&self, event: &str, args: MultiValue) -> Value {
         record_event(event);
-        self.tap(event, &args);
+        self.tap_event(event, &args).await;
         for (id, f, plugin) in self.listeners(event) {
             if !self.alive(event, id) {
                 continue;
             }
+            self.consume(event, id);
             match f.call_async::<Value>(args.clone()).await {
                 Ok(Value::Nil) => {}
                 Ok(v) => return v,
@@ -1108,7 +1315,8 @@ return setmetatable({}, {
     /// block?}` (`block` = the deny reason, for older callers).
     pub async fn policy(&self, event: &str, args: MultiValue) -> mlua::Result<Table> {
         record_event(event);
-        self.tap(event, &args);
+        // a security vote is never dropped from a tap: the producer waits for room
+        self.tap_wait(event, &args).await;
         let lua = self.lua().clone();
         let args: Vec<Value> = args.into_vec();
         let mut decision = "allow";
@@ -1132,6 +1340,7 @@ return setmetatable({}, {
             if losers.contains(&id) || !self.alive(event, id) {
                 continue;
             }
+            self.consume(event, id);
             let call = f.call_async::<Value>(MultiValue::from_vec(args.clone()));
             let r = match self.listener_timeout(event, id) {
                 Some(d) => match tokio::time::timeout(d, call).await {
@@ -1231,11 +1440,12 @@ return setmetatable({}, {
         let mut args: Value = call.get("arguments")?;
         let mut tapped = MultiValue::new();
         tapped.push_back(Value::Table(call.clone()));
-        self.tap(event, &tapped);
+        self.tap_wait(event, &tapped).await;
         for (id, f, plugin) in self.listeners(event) {
             if !self.alive(event, id) {
                 continue;
             }
+            self.consume(event, id);
             let copy = lua.create_table()?;
             for pair in call.pairs::<Value, Value>() {
                 let (k, v) = pair?;
@@ -1278,6 +1488,7 @@ return setmetatable({}, {
             if !self.alive(event, id) {
                 continue;
             }
+            self.consume(event, id);
             let mut args = MultiValue::new();
             args.push_back(value.clone());
             args.extend(extra.iter().cloned());
@@ -1381,14 +1592,13 @@ pub fn compile_cached(lua: &Lua, path: &std::path::Path, chunk_name: &str) -> an
     let meta = std::fs::metadata(path)?;
     let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
     let stamp = format!(
-        "mare-luac {} {} {}\n",
+        "mare-luac {} {} {} {}\n",
         env!("CARGO_PKG_VERSION"),
         mtime.map(|d| d.as_nanos()).unwrap_or(0),
-        meta.len()
+        meta.len(),
+        path.to_string_lossy()
     );
-    let cache = mare_shared::paths::cache_dir()
-        .join("luac")
-        .join(format!("{:016x}.luac", fnv(path.to_string_lossy().as_bytes())));
+    let cache = luac_dir().join(format!("{:016x}.luac", fnv(path.to_string_lossy().as_bytes())));
     if let Ok(data) = std::fs::read(&cache)
         && data.starts_with(stamp.as_bytes())
     {
@@ -1407,6 +1617,86 @@ pub fn compile_cached(lua: &Lua, path: &std::path::Path, chunk_name: &str) -> an
         }
     }
     Ok(code)
+}
+
+fn luac_dir() -> PathBuf {
+    mare_shared::paths::cache_dir().join("luac")
+}
+
+/// `mare.loader.reset([path])` (Neovim `vim.loader.reset`): drop the bytecode cache, or the
+/// entry of one source file. Returns how many entries were removed.
+pub fn loader_reset(path: Option<&std::path::Path>) -> usize {
+    let dir = luac_dir();
+    if let Some(p) = path {
+        let f = dir.join(format!("{:016x}.luac", fnv(p.to_string_lossy().as_bytes())));
+        return usize::from(std::fs::remove_file(f).is_ok());
+    }
+    let mut n = 0;
+    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        if e.path().extension().is_some_and(|x| x == "luac") && std::fs::remove_file(e.path()).is_ok() {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Drop cache entries that can't be used again: another mare version, or a source file that is
+/// gone or changed (Neovim `vim.loader` keeps its cache from growing the same way). Returns how
+/// many were removed.
+pub fn loader_prune() -> usize {
+    use std::io::BufRead;
+    let mut n = 0;
+    for e in std::fs::read_dir(luac_dir()).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.extension().is_none_or(|x| x != "luac") {
+            // a temporary file of an interrupted write
+            if p.extension().is_some_and(|x| x.to_string_lossy().starts_with("tmp")) && std::fs::remove_file(&p).is_ok()
+            {
+                n += 1;
+            }
+            continue;
+        }
+        let mut line = String::new();
+        let ok =
+            std::fs::File::open(&p).ok().and_then(|f| std::io::BufReader::new(f).read_line(&mut line).ok()).is_some();
+        let fresh = ok && {
+            let mut it = line.trim_end_matches('\n').splitn(5, ' ');
+            let (magic, ver, mtime, len, src) = (it.next(), it.next(), it.next(), it.next(), it.next());
+            magic == Some("mare-luac")
+                && ver == Some(env!("CARGO_PKG_VERSION"))
+                && src.is_some_and(|src| {
+                    std::fs::metadata(src).is_ok_and(|m| {
+                        let mt = m
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_nanos())
+                            .unwrap_or(0);
+                        Some(mt.to_string().as_str()) == mtime && Some(m.len().to_string().as_str()) == len
+                    })
+                })
+        };
+        if !fresh && std::fs::remove_file(&p).is_ok() {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// [`loader_prune`] at most once a day (a `.pruned` stamp in the cache directory).
+pub fn loader_prune_if_due() -> usize {
+    let stamp = luac_dir().join(".pruned");
+    let due = std::fs::metadata(&stamp)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_none_or(|age| age > std::time::Duration::from_secs(24 * 3600));
+    if !due || !luac_dir().is_dir() {
+        return 0;
+    }
+    let n = loader_prune();
+    let _ = std::fs::write(&stamp, b"");
+    n
 }
 
 fn fnv(b: &[u8]) -> u64 {
@@ -1471,25 +1761,22 @@ fn args_from(lua: &Lua, rest: MultiValue) -> MultiValue {
 impl UserData for Ctx {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         // ctx:on(event, fn [, {priority = n}]) -> unsubscribe()
+        // ctx:on(event, fn [, {priority = n, timeout_ms = n, slot = s, once = true}]) -> unsubscribe()
+        // timeout_ms applies to policy / rewrite dispatch: absent = the default
+        // (`policy_timeout_ms`, 30 s), `0` or `false` = none (a listener that waits for a person)
         m.add_method("on", |lua, this, (event, func, opts): (String, Function, Option<Table>)| {
             let k = this.k()?;
-            let prio = opts.as_ref().and_then(|o| o.get::<Option<i64>>("priority").ok().flatten()).unwrap_or(0);
-            let timeout = opts
-                .as_ref()
-                .and_then(|o| o.get::<Option<f64>>("timeout_ms").ok().flatten())
-                .map(|ms| std::time::Duration::from_millis(ms.max(0.0) as u64));
-            let id = k.on_with(this.id, &event, func, prio, timeout)?;
-            if let Some(slot) = opts.as_ref().and_then(|o| o.get::<Option<String>>("slot").ok().flatten()) {
-                k.set_listener_slot(id, &slot);
-            }
-            let w = k.weak();
-            lua.create_function(move |_, ()| {
-                if let Some(k) = Kernel::from_weak(&w) {
-                    k.off(id);
-                }
-                Ok(())
-            })
+            subscribe(lua, &k, this.id, &event, func, opts.as_ref(), false)
         });
+        // ctx:once(event, fn [, opts]) -> unsubscribe(): the listener is removed before its first call
+        m.add_method("once", |lua, this, (event, func, opts): (String, Function, Option<Table>)| {
+            let k = this.k()?;
+            subscribe(lua, &k, this.id, &event, func, opts.as_ref(), true)
+        });
+        // ctx:after(ms, fn) / ctx:every(ms, fn) -> task: timers owned by the plugin (cancelled on
+        // dispose, Cordis `timer`); `every` stops when fn returns false; errors are shown in the UI
+        m.add_method("after", |lua, this, (ms, f): (f64, Function)| timer(lua, this, ms, f, false));
+        m.add_method("every", |lua, this, (ms, f): (f64, Function)| timer(lua, this, ms, f, true));
         m.add_async_method("emit", |lua, this, (event, rest): (String, MultiValue)| async move {
             let k = this.k()?;
             k.emit(&event, args_from(&lua, rest)).await;
@@ -1542,6 +1829,7 @@ impl UserData for Ctx {
                 Some(_) => Some(mare_shared::exec_ctx::inherit_thread(lua, f.clone())?),
                 None => None,
             };
+            let w = k.weak();
             let h = tokio::task::spawn_local(async move {
                 let r = match inherited {
                     Some(th) => match th.into_async::<()>(args) {
@@ -1551,7 +1839,10 @@ impl UserData for Ctx {
                     None => f.call_async::<()>(args).await,
                 };
                 if let Err(e) = r {
-                    tracing::warn!("task of {plugin} failed: {e}");
+                    // SPEC §3.2: shown in the UI, not only logged
+                    if let Some(k) = Kernel::from_weak(&w) {
+                        k.notify_error(&plugin, "task", &e.to_string());
+                    }
                 }
             });
             k.add_task(this.id, h.abort_handle())?;
@@ -1623,6 +1914,87 @@ impl UserData for Ctx {
             Ok(format!("ctx<{}>", this.k().ok().and_then(|k| k.ctx_plugin(this.id)).unwrap_or_default()))
         });
     }
+}
+
+/// Default answer time for a policy / rewrite listener that didn't set `timeout_ms` (SPEC §3.2:
+/// a listener that never answers must still end in `deny`); `policy_timeout_ms` overrides it.
+pub const DEFAULT_POLICY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn subscribe(
+    lua: &Lua,
+    k: &Kernel,
+    ctx: u64,
+    event: &str,
+    func: Function,
+    opts: Option<&Table>,
+    once: bool,
+) -> mlua::Result<Function> {
+    let prio = opts.and_then(|o| o.get::<Option<i64>>("priority").ok().flatten()).unwrap_or(0);
+    let timeout = match opts.map(|o| o.get::<Value>("timeout_ms")).transpose()? {
+        None | Some(Value::Nil) => Some(
+            k.config()
+                .get("policy_timeout_ms")
+                .and_then(|v| v.as_u64())
+                .map(std::time::Duration::from_millis)
+                .unwrap_or(DEFAULT_POLICY_TIMEOUT),
+        ),
+        Some(Value::Boolean(false)) => None,
+        Some(Value::Integer(n)) if n <= 0 => None,
+        Some(Value::Number(n)) if n <= 0.0 => None,
+        Some(Value::Integer(n)) => Some(std::time::Duration::from_millis(n as u64)),
+        Some(Value::Number(n)) => Some(std::time::Duration::from_millis(n as u64)),
+        Some(other) => {
+            return Err(mlua::Error::runtime(format!(
+                "timeout_ms must be a number of milliseconds or false, got {}",
+                other.type_name()
+            )));
+        }
+    };
+    let id = k.on_with(ctx, event, func, prio, timeout)?;
+    if let Some(slot) = opts.and_then(|o| o.get::<Option<String>>("slot").ok().flatten()) {
+        k.set_listener_slot(id, &slot);
+    }
+    if once || opts.and_then(|o| o.get::<Option<bool>>("once").ok().flatten()).unwrap_or(false) {
+        k.set_listener_once(id);
+    }
+    let w = k.weak();
+    lua.create_function(move |_, ()| {
+        if let Some(k) = Kernel::from_weak(&w) {
+            k.off(id);
+        }
+        Ok(())
+    })
+}
+
+fn timer(lua: &Lua, this: &Ctx, ms: f64, f: Function, repeat: bool) -> mlua::Result<AnyUserData> {
+    let k = this.k()?;
+    k.ctx_live(this.id)?;
+    let plugin = k.ctx_plugin(this.id).unwrap_or_default();
+    let every = std::time::Duration::from_millis(ms.max(if repeat { 1.0 } else { 0.0 }) as u64);
+    let w = k.weak();
+    let h = tokio::task::spawn_local(async move {
+        let what = if repeat { "timer (every)" } else { "timer (after)" };
+        loop {
+            tokio::time::sleep(every).await;
+            match f.call_async::<Value>(()).await {
+                Ok(Value::Boolean(false)) if repeat => break,
+                Ok(_) => {}
+                Err(e) => {
+                    if let Some(k) = Kernel::from_weak(&w) {
+                        k.notify_error(&plugin, what, &e.to_string());
+                    }
+                    if !repeat {
+                        break;
+                    }
+                }
+            }
+            if !repeat {
+                break;
+            }
+        }
+    });
+    k.add_task(this.id, h.abort_handle())?;
+    mare_shared::lua::TaskHandle::wrap(lua, h)
 }
 
 /// Install a root ctx (not owned by a plugin) — used by Rust frontends that need to call into Lua
@@ -1744,35 +2116,38 @@ fn parse_vote(v: &Value) -> Result<Vote, String> {
 /// the single-threaded runtime. The runtime stamps `progress` from a tick task (which can only
 /// run while Lua is yielded); the instruction hook aborts the running Lua code when the stamp
 /// has stayed stale for `limit` while Lua kept executing.
+///
+/// The abort can't be swallowed: once it fires, the coroutine that ran away is latched — every
+/// call and every instruction it executes raises again, so a `pcall` (or a loop of them) only
+/// delays the error to its next instruction outside the protected call, up to the callback's
+/// caller. The latch clears when the runtime makes progress again (Lua yielded). Implemented as
+/// a raw Lua hook (mlua's hook can't change its own mask from inside), installed on the main
+/// state and inherited by every coroutine.
 pub fn install_watchdog(
     lua: &Lua,
     limit: std::time::Duration,
 ) -> mlua::Result<std::sync::Arc<std::sync::atomic::AtomicU64>> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    let start = std::time::Instant::now();
-    let progress = std::sync::Arc::new(AtomicU64::new(0));
-    let p2 = progress.clone();
-    let stall_since = std::sync::Mutex::new(None::<u64>);
-    lua.set_global_hook(mlua::HookTriggers::new().every_nth_instruction(1_000_000), move |_, _| {
-        let now = start.elapsed().as_millis() as u64;
-        let last = p2.load(Ordering::Relaxed);
-        let mut stall = stall_since.lock().unwrap();
-        if now.saturating_sub(last) < 1000 {
-            *stall = None;
-            return Ok(mlua::VmState::Continue);
-        }
-        let since = *stall.get_or_insert(now);
-        if now - since > limit.as_millis() as u64 {
-            *stall = None;
-            return Err(mlua::Error::runtime(format!(
-                "watchdog: Lua code ran for more than {}ms without yielding (aborted)",
-                limit.as_millis()
-            )));
-        }
-        Ok(mlua::VmState::Continue)
-    })?;
-    // the tick task (spawned by the host) stores `start.elapsed()` here
-    let stamp = progress.clone();
+    use std::sync::atomic::Ordering;
+    let w = std::sync::Arc::new(Watchdog {
+        start: std::time::Instant::now(),
+        progress: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        limit_ms: limit.as_millis() as u64,
+        stall_since: std::sync::atomic::AtomicU64::new(0),
+        latched: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let ptr = std::sync::Arc::as_ptr(&w) as *mut std::ffi::c_void;
+    // the VM owns the watchdog: the raw pointer stays valid as long as the hook can run
+    lua.set_app_data(WatchdogHold(w.clone()));
+    unsafe {
+        lua.exec_raw::<()>((), |state| {
+            mlua::ffi::lua_pushlightuserdata(state, ptr);
+            mlua::ffi::lua_rawsetp(state, mlua::ffi::LUA_REGISTRYINDEX, &WATCHDOG_KEY as *const u8 as *const _);
+            mlua::ffi::lua_sethook(state, Some(watchdog_hook), mlua::ffi::LUA_MASKCOUNT, WATCHDOG_EVERY);
+        })?;
+    }
+    // the tick task stores `start.elapsed()` here (it only runs while Lua is yielded)
+    let stamp = w.progress.clone();
+    let start = w.start;
     tokio::task::spawn_local(async move {
         let mut iv = tokio::time::interval(std::time::Duration::from_millis(100));
         loop {
@@ -1780,5 +2155,74 @@ pub fn install_watchdog(
             stamp.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
         }
     });
-    Ok(progress)
+    Ok(w.progress.clone())
+}
+
+const WATCHDOG_EVERY: std::ffi::c_int = 1_000_000;
+static WATCHDOG_KEY: u8 = 0;
+
+struct Watchdog {
+    start: std::time::Instant,
+    progress: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    limit_ms: u64,
+    /// ms (since start) when Lua was first seen running without progress; 0 = not stalled
+    stall_since: std::sync::atomic::AtomicU64,
+    /// the coroutine (lua_State address) that was aborted, until the runtime makes progress
+    latched: std::sync::atomic::AtomicUsize,
+}
+
+struct WatchdogHold(#[allow(dead_code)] std::sync::Arc<Watchdog>);
+
+unsafe extern "C-unwind" fn watchdog_hook(state: *mut mlua::ffi::lua_State, _ar: *mut mlua::ffi::lua_Debug) {
+    use mlua::ffi;
+    use std::sync::atomic::Ordering;
+    unsafe {
+        ffi::lua_rawgetp(state, ffi::LUA_REGISTRYINDEX, &WATCHDOG_KEY as *const u8 as *const _);
+        let p = ffi::lua_touserdata(state, -1) as *const Watchdog;
+        ffi::lua_settop(state, -2);
+        if p.is_null() {
+            return;
+        }
+        let w = &*p;
+        let now = (w.start.elapsed().as_millis() as u64).max(1);
+        let last = w.progress.load(Ordering::Relaxed);
+        if now.saturating_sub(last) < 1000 {
+            // the runtime got control recently: nothing ran away (or it's over)
+            w.stall_since.store(0, Ordering::Relaxed);
+            w.latched.store(0, Ordering::Relaxed);
+            if ffi::lua_gethookmask(state) != ffi::LUA_MASKCOUNT {
+                ffi::lua_sethook(state, Some(watchdog_hook), ffi::LUA_MASKCOUNT, WATCHDOG_EVERY);
+            }
+            return;
+        }
+        let me = state as usize;
+        let tripped = if w.latched.load(Ordering::Relaxed) == me {
+            true
+        } else {
+            let since = match w.stall_since.load(Ordering::Relaxed) {
+                0 => {
+                    w.stall_since.store(now, Ordering::Relaxed);
+                    now
+                }
+                t => t,
+            };
+            if now - since > w.limit_ms {
+                // the next stalled callback gets a full limit of its own
+                w.stall_since.store(0, Ordering::Relaxed);
+                w.latched.store(me, Ordering::Relaxed);
+                true
+            } else {
+                false
+            }
+        };
+        if !tripped {
+            return;
+        }
+        // latched: raise on every call and instruction of this coroutine from now on
+        ffi::lua_sethook(state, Some(watchdog_hook), ffi::LUA_MASKCOUNT | ffi::LUA_MASKCALL, 1);
+        let msg = format!("watchdog: Lua code ran for more than {}ms without yielding (aborted)\0", w.limit_ms);
+        ffi::lua_pushstring(state, msg.as_ptr() as *const std::ffi::c_char);
+        drop(msg);
+        ffi::lua_error(state);
+    }
 }

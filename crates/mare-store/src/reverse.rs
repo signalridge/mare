@@ -68,13 +68,20 @@ impl ReverseLines {
     }
 }
 
+/// Items are `Err` when a read fails (Codex `reverse_jsonl_scanner.rs`): an I/O error is never
+/// mistaken for the start of the file, which would return a cut-short tail marked complete.
+/// After an error the iterator ends.
 impl Iterator for ReverseLines {
-    type Item = Vec<u8>;
-    fn next(&mut self) -> Option<Vec<u8>> {
-        if self.pending.is_empty() {
-            self.fill().ok()?;
+    type Item = Result<Vec<u8>>;
+    fn next(&mut self) -> Option<Result<Vec<u8>>> {
+        if self.pending.is_empty()
+            && let Err(e) = self.fill()
+        {
+            self.done = true;
+            self.pending.clear();
+            return Some(Err(e));
         }
-        self.pending.pop()
+        self.pending.pop().map(Ok)
     }
 }
 
@@ -111,6 +118,7 @@ fn read_from_compaction_once(path: &Path) -> Result<Tail> {
     let mut found_compaction = false;
     let mut stopped = false;
     for raw in lines.by_ref() {
+        let raw = raw?;
         if raw.iter().all(|b| b.is_ascii_whitespace()) {
             continue;
         }
@@ -165,7 +173,7 @@ fn complete_end(file: &mut File, end: u64) -> Result<u64> {
 pub fn read_tail(path: &Path, n: usize) -> Result<Vec<Value>> {
     let mut out = Vec::with_capacity(n);
     for raw in ReverseLines::open(path)? {
-        if let Some(v) = crate::parse_line(&raw) {
+        if let Some(v) = crate::parse_line(&raw?) {
             out.push(v);
             if out.len() >= n {
                 break;
@@ -225,5 +233,24 @@ mod tests {
         assert_eq!(t.entries.len(), 10 + 1 + 1);
         assert_eq!(read_tail(&p, 2).unwrap()[1]["id"], "n1");
         assert_eq!(read_head(&p, 2, 1 << 20).unwrap()[0]["type"], "session");
+    }
+
+    /// A read failing mid-scan (here: the file cut short under the frozen end) is an error, never
+    /// a short tail that looks complete (Codex reverse_jsonl_scanner.rs:60).
+    #[test]
+    fn an_io_error_mid_scan_is_an_error_not_the_start_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("s.jsonl");
+        let mut f = std::io::BufWriter::new(File::create(&p).unwrap());
+        for i in 0..4000 {
+            writeln!(f, "{}", json!({"type":"message","id":format!("m{i}"),"pad":"x".repeat(40)})).unwrap();
+        }
+        drop(f);
+        let mut lines = ReverseLines::open(&p).unwrap();
+        assert!(lines.next().unwrap().is_ok(), "the first chunk reads");
+        std::fs::OpenOptions::new().write(true).open(&p).unwrap().set_len(100).unwrap();
+        let rest: Vec<_> = lines.collect();
+        assert!(rest.iter().any(|r| r.is_err()), "the failed read is reported");
+        assert!(rest.last().unwrap().is_err(), "and ends the scan");
     }
 }

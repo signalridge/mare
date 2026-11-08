@@ -27,6 +27,9 @@ use mare_shared::lua::rt_err;
 pub const DEFAULT_CAP: u64 = 64 * 1024 * 1024;
 /// Files larger than this are not backed up (recorded as missing; `/rewind` says so).
 const MAX_FILE: u64 = 16 * 1024 * 1024;
+/// Index records kept: past this, the oldest turns' records go (their backups were trimmed
+/// first anyway) so the index and every scan of it stay bounded.
+const MAX_RECORDS: usize = 20_000;
 
 struct Journal {
     dir: PathBuf,
@@ -34,6 +37,21 @@ struct Journal {
     turn: Option<String>,
     /// paths already captured in the current turn (only the first touch matters)
     seen: HashSet<PathBuf>,
+    /// total size of `blobs/`, counted once and then kept up to date (not rescanned per capture)
+    blob_bytes: Option<u64>,
+}
+
+impl Journal {
+    fn new(dir: PathBuf, cap: u64) -> Self {
+        // temp files of a blob write cut short by a crash (each write uses a fresh name)
+        let blobs = dir.join("blobs");
+        for e in std::fs::read_dir(&blobs).into_iter().flatten().flatten() {
+            if e.file_name().to_string_lossy().ends_with(".tmp") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        Self { dir, cap, turn: None, seen: HashSet::new(), blob_bytes: None }
+    }
 }
 
 static JOURNAL: Mutex<Option<Journal>> = Mutex::new(None);
@@ -81,22 +99,27 @@ fn append(dir: &Path, rec: &J) -> std::io::Result<()> {
     f.sync_data()
 }
 
-/// Store `bytes` as a blob (atomic: temp → fsync → rename). Returns its hash.
-fn put_blob(dir: &Path, bytes: &[u8]) -> std::io::Result<String> {
+/// Store `bytes` as a blob (atomic: temp → fsync → rename). Returns its hash and whether it
+/// was new (counted into the journal's size).
+fn put_blob(dir: &Path, bytes: &[u8]) -> std::io::Result<(String, bool)> {
     let h = sha(bytes);
     let blobs = dir.join("blobs");
     private_dir(&blobs)?;
     let target = blobs.join(&h);
-    if !target.exists() {
-        let tmp = blobs.join(format!(".{h}.{}.tmp", std::process::id()));
-        {
-            let mut f = open_private(&tmp, false)?;
-            f.write_all(bytes)?;
-            f.sync_all()?;
-        }
-        std::fs::rename(&tmp, &target)?;
+    if target.exists() {
+        return Ok((h, false));
     }
-    Ok(h)
+    let tmp = blobs.join(format!(".{h}.{}.tmp", std::process::id()));
+    let w = (|| {
+        let mut f = open_private(&tmp, false)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, &target)
+    })();
+    if w.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    w.map(|_| (h, true))
 }
 
 fn read_index(dir: &Path) -> Vec<J> {
@@ -138,16 +161,26 @@ pub fn capture(path: &Path, call: Option<&str>) {
     }
     let before = match std::fs::symlink_metadata(path) {
         Err(_) => Some(J::Null),
-        Ok(m) if m.is_file() && m.len() <= MAX_FILE && !linked(path) => {
-            std::fs::read(path).ok().and_then(|b| put_blob(&j.dir, &b).ok()).map(J::String)
-        }
+        Ok(m) if m.is_file() && m.len() <= MAX_FILE && !linked(path) => std::fs::read(path)
+            .ok()
+            .and_then(|b| put_blob(&j.dir, &b).ok().map(|r| (r, b.len() as u64)))
+            .map(|((h, new), n)| {
+                if new && let Some(t) = j.blob_bytes.as_mut() {
+                    *t += n;
+                }
+                J::String(h)
+            }),
         Ok(_) => None, // too large, a link or not a regular file: no backup
     };
+    let mode = file_mode(path);
     let rec = match before {
-        Some(b) => json!({ "turn": turn, "call": call, "path": path, "before": b }),
+        Some(b) => json!({ "turn": turn, "call": call, "path": path, "before": b, "mode": mode }),
         None => json!({ "turn": turn, "call": call, "path": path, "missing": true }),
     };
-    let _ = append(&j.dir, &rec);
+    if let Err(e) = append(&j.dir, &rec) {
+        // the write goes ahead; /rewind will report the file as having no snapshot
+        tracing::warn!("snapshot journal: record for {} not written: {e}", path.display());
+    }
     trim(j);
 }
 
@@ -157,7 +190,9 @@ pub fn after(path: &Path) {
     let Some(j) = g.as_ref() else { return };
     let Some(turn) = j.turn.clone() else { return };
     let after = std::fs::read(path).ok().map(|b| J::String(sha(&b))).unwrap_or(J::Null);
-    let _ = append(&j.dir, &json!({ "turn": turn, "path": path, "after": after }));
+    if let Err(e) = append(&j.dir, &json!({ "turn": turn, "path": path, "after": after })) {
+        tracing::warn!("snapshot journal: record for {} not written: {e}", path.display());
+    }
 }
 
 /// The call id when a tool call is running on this thread and a journal is configured.
@@ -171,10 +206,12 @@ pub fn in_tool(lua: &Lua) -> Option<Option<String>> {
 
 /// Over the cap: delete the backups of the oldest turns (records stay; restores report them as
 /// missing). Blobs still referenced by a newer turn are kept.
-fn trim(j: &Journal) {
+fn trim(j: &mut Journal) {
     let blobs = j.dir.join("blobs");
     let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-    let total: u64 = std::fs::read_dir(&blobs).into_iter().flatten().flatten().map(|e| size(&e.path())).sum();
+    let total = *j.blob_bytes.get_or_insert_with(|| {
+        std::fs::read_dir(&blobs).into_iter().flatten().flatten().map(|e| size(&e.path())).sum()
+    });
     if total <= j.cap {
         return;
     }
@@ -208,14 +245,54 @@ fn trim(j: &Journal) {
             }
         }
     }
+    j.blob_bytes = Some(total);
+    cap_records(&j.dir, &idx, &order);
+}
+
+/// Over [`MAX_RECORDS`]: rewrite the index without the oldest turns (atomically), down to half.
+fn cap_records(dir: &Path, idx: &[J], order: &[String]) {
+    if idx.len() <= MAX_RECORDS {
+        return;
+    }
+    let mut per_turn: std::collections::HashMap<&str, usize> = Default::default();
+    for r in idx {
+        if let Some(t) = r["turn"].as_str() {
+            *per_turn.entry(t).or_default() += 1;
+        }
+    }
+    let (mut n, mut drop) = (idx.len(), HashSet::new());
+    for t in order {
+        if n <= MAX_RECORDS / 2 || drop.len() + 1 >= order.len() {
+            break;
+        }
+        n -= per_turn.get(t.as_str()).copied().unwrap_or(0);
+        drop.insert(t.as_str());
+    }
+    let mut buf = String::new();
+    for r in idx.iter().filter(|r| !r["turn"].as_str().is_some_and(|t| drop.contains(t))) {
+        buf.push_str(&r.to_string());
+        buf.push('\n');
+    }
+    let tmp = dir.join(format!(".index.{}.tmp", std::process::id()));
+    let w = (|| {
+        let mut f = open_private(&tmp, false)?;
+        f.write_all(buf.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, dir.join("index.jsonl"))
+    })();
+    if let Err(e) = w {
+        let _ = std::fs::remove_file(&tmp);
+        tracing::warn!("snapshot journal: index not trimmed: {e}");
+    }
 }
 
 fn turn_order(idx: &[J]) -> Vec<String> {
     let mut order: Vec<String> = vec![];
+    let mut seen: HashSet<&str> = HashSet::new();
     for r in idx {
         if r.get("path").is_none()
             && let Some(t) = r["turn"].as_str()
-            && !order.iter().any(|x| x == t)
+            && seen.insert(t)
         {
             order.push(t.to_string());
         }
@@ -229,20 +306,25 @@ fn turns(dir: &Path) -> Vec<(String, Vec<(String, J)>)> {
     let idx = read_index(dir);
     let order = turn_order(&idx);
     let mut out: Vec<(String, Vec<(String, J)>)> = order.iter().map(|t| (t.clone(), vec![])).collect();
+    // turn -> slot, (turn, path) -> file: one pass, no linear searches
+    let slot_of: std::collections::HashMap<String, usize> =
+        order.iter().cloned().enumerate().map(|(i, t)| (t, i)).collect();
+    let mut file_of: std::collections::HashMap<(usize, String), usize> = Default::default();
     for r in &idx {
         let (Some(t), Some(p)) = (r["turn"].as_str(), r["path"].as_str()) else { continue };
-        let Some(slot) = out.iter_mut().find(|(x, _)| x == t) else { continue };
-        let files = &mut slot.1;
-        let entry = match files.iter_mut().find(|(x, _)| x == p) {
-            Some(e) => e,
-            None => {
-                files.push((p.to_string(), json!({})));
-                files.last_mut().unwrap()
-            }
-        };
+        let Some(&si) = slot_of.get(t) else { continue };
+        let files = &mut out[si].1;
+        let fi = *file_of.entry((si, p.to_string())).or_insert_with(|| {
+            files.push((p.to_string(), json!({})));
+            files.len() - 1
+        });
+        let entry = &mut files[fi];
         let e = entry.1.as_object_mut().unwrap();
         if r.get("before").is_some() || r.get("missing").is_some() {
             e.entry("before").or_insert(r.get("before").cloned().unwrap_or(J::Null));
+            if let Some(m) = r.get("mode").filter(|m| !m.is_null()) {
+                e.entry("mode").or_insert(m.clone());
+            }
             if r.get("missing").is_some() {
                 e.insert("missing".into(), J::Bool(true));
             }
@@ -254,7 +336,7 @@ fn turns(dir: &Path) -> Vec<(String, Vec<(String, J)>)> {
     out
 }
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 struct Outcome {
     restored: Vec<String>,
     conflicts: Vec<String>,
@@ -272,25 +354,33 @@ fn restore(dir: &Path, from: &str, force: bool) -> Result<Outcome, String> {
         return Err(format!("no snapshots for turn {from}"));
     };
     // earliest "before" per path (from `start` on) and the latest "after" written by mare
-    let mut plan: BTreeMap<String, (J, bool, Option<J>)> = BTreeMap::new();
+    let mut plan: BTreeMap<String, (J, bool, Option<J>, Option<u32>)> = BTreeMap::new();
     for (_, files) in &all[start..] {
         for (p, e) in files {
-            let slot = plan
-                .entry(p.clone())
-                .or_insert_with(|| (e.get("before").cloned().unwrap_or(J::Null), e.get("missing").is_some(), None));
+            let slot = plan.entry(p.clone()).or_insert_with(|| {
+                (
+                    e.get("before").cloned().unwrap_or(J::Null),
+                    e.get("missing").is_some(),
+                    None,
+                    e.get("mode").and_then(J::as_u64).map(|m| m as u32),
+                )
+            });
             if let Some(a) = e.get("after") {
                 slot.2 = Some(a.clone());
             }
         }
     }
     let mut out = Outcome::default();
-    for (p, (before, missing, last_after)) in plan {
+    for (p, (before, missing, last_after, mode)) in plan {
         let path = PathBuf::from(&p);
         if missing {
             out.missing.push(p);
             continue;
         }
-        if linked(&path) {
+        // never through a link — neither the file nor any directory above it that the user (or
+        // the model, running as the user) could have created; a planted link would make mare,
+        // which isn't sandboxed, write outside the sandbox
+        if linked(&path) || user_linked_ancestor(&path) {
             out.refused.push(p);
             continue;
         }
@@ -305,11 +395,12 @@ fn restore(dir: &Path, from: &str, force: bool) -> Result<Outcome, String> {
                 _ => Ok(()),
             },
             J::String(h) => match std::fs::read(dir.join("blobs").join(h)) {
-                Err(_) => {
+                // a damaged backup is reported, never written back
+                Ok(bytes) if sha(&bytes) == *h => write_atomic(&path, &bytes, mode).map_err(|e| e.to_string()),
+                _ => {
                     out.missing.push(p);
                     continue;
                 }
-                Ok(bytes) => write_atomic(&path, &bytes).map_err(|e| e.to_string()),
             },
             _ => Err("bad record".into()),
         };
@@ -321,25 +412,123 @@ fn restore(dir: &Path, from: &str, force: bool) -> Result<Outcome, String> {
     Ok(out)
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+/// Permission bits of a file (Unix), recorded with its backup so a deleted file comes back
+/// with them.
+fn file_mode(path: &Path) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::symlink_metadata(path).ok().filter(|m| m.is_file()).map(|m| m.permissions().mode() & 0o7777)
     }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Is any existing directory above `path` a symlink the current user owns (and so could have
+/// planted)? Root-owned system links (macOS `/var`, `/tmp`) are fine. Windows: any link.
+fn user_linked_ancestor(path: &Path) -> bool {
+    let mut a = path.parent();
+    while let Some(dir) = a {
+        if let Ok(m) = std::fs::symlink_metadata(dir)
+            && m.file_type().is_symlink()
+        {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                // SAFETY: getuid has no preconditions
+                if m.uid() == unsafe { libc::getuid() } {
+                    return true;
+                }
+            }
+            #[cfg(not(unix))]
+            return true;
+        }
+        a = dir.parent();
+    }
+    false
+}
+
+/// Create missing directories one level at a time, refusing to go through a link (after
+/// dsh fsio.ts: never follow links on the restore path).
+fn create_dirs_nofollow(dir: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.file_type().is_symlink() => {
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "a directory on the path is a link"));
+        }
+        Ok(m) if m.is_dir() => return Ok(()),
+        Ok(_) => return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "not a directory")),
+        Err(_) => {}
+    }
+    if let Some(parent) = dir.parent() {
+        create_dirs_nofollow(parent)?;
+    }
+    match std::fs::create_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if std::fs::symlink_metadata(dir)?.file_type().is_symlink() {
+                Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "a directory on the path is a link"))
+            } else {
+                Ok(())
+            }
+        }
+        r => r,
+    }
+}
+
+/// Restore `bytes` to `path`: a random-named temp file next to it, created exclusively and
+/// without following links (O_EXCL | O_NOFOLLOW, 0600 — after dsh fsio.ts:633-655), fsynced,
+/// given the original (or recorded) mode, renamed over the target, then the directory fsynced.
+fn write_atomic(path: &Path, bytes: &[u8], recorded_mode: Option<u32>) -> std::io::Result<()> {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    create_dirs_nofollow(parent)?;
     let mode = std::fs::metadata(path).ok().map(|m| m.permissions());
-    let tmp = path.with_file_name(format!(
+    let mut rnd = [0u8; 8];
+    rand::fill(&mut rnd[..]);
+    let tmp = parent.join(format!(
         ".{}.mare-rewind.{}",
         path.file_name().and_then(|n| n.to_str()).unwrap_or("f"),
-        std::process::id()
+        rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
     ));
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
     {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    if let Some(m) = mode {
-        let _ = std::fs::set_permissions(&tmp, m);
+    {
+        let mut f = o.open(&tmp)?;
+        let w = f.write_all(bytes).and_then(|_| f.sync_all());
+        if let Err(e) = w {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
     }
-    std::fs::rename(&tmp, path)
+    match mode {
+        Some(m) => {
+            let _ = std::fs::set_permissions(&tmp, m);
+        }
+        None => {
+            #[cfg(unix)]
+            if let Some(m) = recorded_mode {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(m));
+            }
+            #[cfg(not(unix))]
+            let _ = recorded_mode;
+        }
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    #[cfg(unix)]
+    if let Ok(d) = std::fs::File::open(parent) {
+        let _ = d.sync_all();
+    }
+    Ok(())
 }
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
@@ -352,7 +541,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             let cap =
                 opts.as_ref().and_then(|o| o.get::<Option<u64>>("cap_bytes").ok().flatten()).unwrap_or(DEFAULT_CAP);
             let mut g = JOURNAL.lock().unwrap_or_else(|e| e.into_inner());
-            *g = dir.map(|d| Journal { dir: PathBuf::from(d), cap, turn: None, seen: HashSet::new() });
+            *g = dir.map(|d| Journal::new(PathBuf::from(d), cap));
             Ok(())
         })?,
     )?;
@@ -433,8 +622,11 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
 mod tests {
     use super::*;
 
+    /// the journal is process-global: tests that configure it run one at a time
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn setup(dir: &Path, cap: u64) {
-        *JOURNAL.lock().unwrap() = Some(Journal { dir: dir.to_path_buf(), cap, turn: None, seen: HashSet::new() });
+        *JOURNAL.lock().unwrap() = Some(Journal::new(dir.to_path_buf(), cap));
     }
     fn begin(id: &str) {
         let mut g = JOURNAL.lock().unwrap();
@@ -447,6 +639,7 @@ mod tests {
     // one test: the journal is process-global
     #[test]
     fn restores_before_a_turn_refuses_links_reports_conflicts_and_trims() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let j = tmp.path().join("journal");
         let f = tmp.path().join("a.txt");
@@ -504,5 +697,95 @@ mod tests {
         let o = restore(&j2, "u0", true).unwrap();
         assert_eq!(o.missing, vec![g.to_string_lossy().to_string()], "trimmed backup reported, not guessed");
         *JOURNAL.lock().unwrap() = None;
+    }
+
+    /// The journal stays bounded and tidy: stale blob temp files from a crash are removed when
+    /// it is configured, the blob total is kept up to date without rescanning, the index drops
+    /// the oldest turns past its cap, and a restore that can't finish leaves no temp file.
+    #[test]
+    fn journal_cleans_up_caps_its_index_and_restores_leave_no_temp_files() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let j = tmp.path().join("journal");
+        std::fs::create_dir_all(j.join("blobs")).unwrap();
+        std::fs::write(j.join("blobs/.abc.123.tmp"), "half").unwrap();
+        setup(&j, DEFAULT_CAP);
+        assert!(!j.join("blobs/.abc.123.tmp").exists(), "crash leftovers removed");
+        let f = tmp.path().join("a.txt");
+        std::fs::write(&f, "12345").unwrap();
+        begin("t1");
+        capture(&f, None);
+        trim(JOURNAL.lock().unwrap().as_mut().unwrap());
+        assert_eq!(JOURNAL.lock().unwrap().as_ref().unwrap().blob_bytes, Some(5));
+        // the index cap: the oldest turns' records go, the newest stay
+        let mut idx = vec![];
+        for t in 0..(MAX_RECORDS / 4 + 1) {
+            idx.push(json!({ "turn": format!("t{t}") }));
+            for k in 0..3 {
+                idx.push(json!({ "turn": format!("t{t}"), "path": format!("/f{k}"), "before": null }));
+            }
+        }
+        let order = turn_order(&idx);
+        cap_records(&j, &idx, &order);
+        let kept = read_index(&j);
+        assert!(kept.len() <= MAX_RECORDS / 2 + 4, "{}", kept.len());
+        assert_eq!(kept.last().unwrap()["turn"], format!("t{}", MAX_RECORDS / 4));
+        // a restore whose rename fails (the target is a directory now) cleans its temp file up
+        let target = tmp.path().join("d");
+        std::fs::create_dir_all(target.join("inner")).unwrap();
+        assert!(write_atomic(&target, b"x", None).is_err());
+        let left: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("mare-rewind"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        *JOURNAL.lock().unwrap() = None;
+    }
+
+    /// A planted link must never make the (unsandboxed) restore write elsewhere: a parent
+    /// directory replaced by a user-owned symlink is refused, a deleted file comes back with its
+    /// recorded mode, and a damaged backup is reported instead of written.
+    #[cfg(unix)]
+    #[test]
+    fn restore_refuses_planted_parent_links_keeps_modes_and_checks_backups() {
+        use std::os::unix::fs::PermissionsExt;
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let ws = tmp.path().join("ws");
+        let sub = ws.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let f = sub.join("a.sh");
+        std::fs::write(&f, "v1").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o750)).unwrap();
+        let j = tmp.path().join("journal");
+        setup(&j, DEFAULT_CAP);
+        begin("t1");
+        capture(&f, Some("c1"));
+        std::fs::remove_file(&f).unwrap();
+        after(&f);
+        // the model swaps the directory for a link pointing outside the workspace
+        std::fs::remove_dir(&sub).unwrap();
+        std::os::unix::fs::symlink(&outside, &sub).unwrap();
+        let o = restore(&j, "t1", true).unwrap();
+        assert_eq!(o.refused.len(), 1, "{o:?}");
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none(), "nothing written through the link");
+        // with the real directory back, the deleted file returns with its recorded mode
+        std::fs::remove_file(&sub).unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+        let o = restore(&j, "t1", true).unwrap();
+        assert_eq!(o.restored.len(), 1, "{o:?}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "v1");
+        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o750);
+        // a damaged backup is reported, never written back
+        for e in std::fs::read_dir(j.join("blobs")).unwrap().flatten() {
+            std::fs::write(e.path(), "tampered").unwrap();
+        }
+        std::fs::remove_file(&f).unwrap();
+        let o = restore(&j, "t1", true).unwrap();
+        assert_eq!(o.missing.len(), 1, "{o:?}");
+        assert!(!f.exists());
     }
 }

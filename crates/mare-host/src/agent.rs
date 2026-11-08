@@ -11,8 +11,18 @@ use crate::{Host, HostOptions};
 use mare_kernel::TapEvent;
 use mare_shared::lua::{json_to_lua, lua_to_json, rt_err};
 
+/// Lifecycle of child agents, sent to the parent host, which emits them as `agent/child-start`
+/// and `agent/child-end` (the status plugin reports `working` while any runs, SPEC §5.10).
+pub enum ChildEvent {
+    Start { id: u64, label: Option<String> },
+    End { id: u64, ok: bool },
+}
+pub struct ChildEvents(pub mpsc::UnboundedSender<ChildEvent>);
+pub struct ChildEventsRx(pub std::sync::Mutex<Option<mpsc::UnboundedReceiver<ChildEvent>>>);
+static NEXT_CHILD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 pub struct AgentHandle {
-    events: AsyncMutex<mpsc::UnboundedReceiver<TapEvent>>,
+    events: AsyncMutex<mpsc::Receiver<TapEvent>>,
     result: AsyncMutex<Option<oneshot::Receiver<Result<serde_json::Value, String>>>>,
     done: std::sync::Mutex<Option<Result<serde_json::Value, String>>>,
     cancel: CancellationToken,
@@ -79,8 +89,14 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
             config[key] = serde_json::Value::String(v.into());
         }
     }
-    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    let (ev_tx, ev_rx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
     let (res_tx, res_rx) = oneshot::channel();
+    let child_id = NEXT_CHILD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let lifecycle = lua.app_data_ref::<ChildEvents>().map(|c| c.0.clone());
+    if let Some(tx) = &lifecycle {
+        let label = spec.get("label").or_else(|| spec.get("name")).and_then(|v| v.as_str()).map(str::to_string);
+        let _ = tx.send(ChildEvent::Start { id: child_id, label });
+    }
     let (steer_tx, mut steer_rx) = mpsc::unbounded_channel::<String>();
     let cancel = CancellationToken::new();
     let cancel2 = cancel.clone();
@@ -132,6 +148,9 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
                 host.shutdown().await;
                 r
             });
+            if let Some(tx) = &lifecycle {
+                let _ = tx.send(ChildEvent::End { id: child_id, ok: res.is_ok() });
+            }
             let _ = res_tx.send(res);
         })
         .map_err(rt_err)?;
@@ -145,6 +164,9 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
 }
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    lua.set_app_data(ChildEvents(tx));
+    lua.set_app_data(ChildEventsRx(std::sync::Mutex::new(Some(rx))));
     let t = lua.create_table()?;
     t.set("spawn", lua.create_function(spawn)?)?;
     mare.set("agent", t)?;

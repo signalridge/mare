@@ -24,7 +24,10 @@ use mare_shared::lua::rt_err;
 enum Inner {
     Native {
         master: Mutex<Box<dyn MasterPty + Send>>,
-        writer: Mutex<Box<dyn Write + Send>>,
+        /// input for the writer thread: a program that isn't reading fills the terminal's
+        /// input queue, and a blocking write must never stall the (single-threaded) runtime
+        /// (Codex utils/pty: writer channel + thread)
+        writer: std::sync::mpsc::Sender<Vec<u8>>,
         child: Mutex<Box<dyn portable_pty::Child + Send + Sync>>,
     },
     /// sandbox runner owning the ConPTY: frames to its stdin, terminal output from its stdout
@@ -41,11 +44,7 @@ pub struct Pty {
 impl Pty {
     fn write(&self, data: &[u8]) -> mlua::Result<()> {
         match &self.inner {
-            Inner::Native { writer, .. } => {
-                let mut w = writer.lock().unwrap();
-                w.write_all(data).map_err(rt_err)?;
-                w.flush().map_err(rt_err)
-            }
+            Inner::Native { writer, .. } => writer.send(data.to_vec()).map_err(|_| rt_err("terminal closed")),
             Inner::Bridged { input, .. } => {
                 input.send(crate::ptybridge::encode_data(data)).map_err(|_| rt_err("terminal closed"))
             }
@@ -232,7 +231,19 @@ fn spawn_native(
     let child = pair.slave.spawn_command(cb).map_err(rt_err)?;
     drop(pair.slave);
     let mut reader = pair.master.try_clone_reader().map_err(rt_err)?;
-    let writer = pair.master.take_writer().map_err(rt_err)?;
+    let mut w = pair.master.take_writer().map_err(rt_err)?;
+    let (writer, input) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::Builder::new()
+        .name("mare-pty-writer".into())
+        .spawn(move || {
+            // ends when the terminal is dropped (sender gone) or the program closed it
+            while let Ok(data) = input.recv() {
+                if w.write_all(&data).and_then(|()| w.flush()).is_err() {
+                    break;
+                }
+            }
+        })
+        .map_err(rt_err)?;
     std::thread::Builder::new()
         .name("mare-pty".into())
         .spawn(move || {
@@ -249,7 +260,7 @@ fn spawn_native(
             }
         })
         .map_err(rt_err)?;
-    Ok(Inner::Native { master: Mutex::new(pair.master), writer: Mutex::new(writer), child: Mutex::new(child) })
+    Ok(Inner::Native { master: Mutex::new(pair.master), writer, child: Mutex::new(child) })
 }
 
 /// The Windows sandbox runner in PTY mode, on pipes: it owns the ConPTY (SPEC §2.2).

@@ -13,7 +13,7 @@
 //!   session is open at most once (an in-process registry).
 
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -33,6 +33,23 @@ pub const OPEN_HERE: &str = "session is already open in this process";
 /// Error marker for a session file with a '\n'-terminated line that does not parse (SPEC
 /// §3.6). The file is left byte-for-byte untouched.
 pub const CORRUPT: &str = "session file is corrupt";
+
+/// Error marker for resuming a session whose file no longer exists (never re-created empty).
+pub const NOT_FOUND: &str = "session file not found";
+
+/// fsync the directory holding `path` (Unix; a no-op elsewhere): makes a newly created or
+/// renamed entry in it durable.
+pub fn sync_dir(path: &Path) {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+        if let Ok(d) = File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
 
 /// The lock file of a session: `<session>.jsonl.lock`. Separate from the session file so that
 /// rewriting the session (migration: temp file + rename) never invalidates the lock.
@@ -284,30 +301,54 @@ pub(crate) fn parse_line(line: &[u8]) -> Option<Value> {
     serde_json::from_slice(line).ok()
 }
 
-/// Strict validation of `data[start..]` (`start` is at a line boundary): every '\n'-terminated
-/// line must parse; bytes after the last '\n' are a torn write. Uses `IgnoredAny`, so it costs
-/// a fast scan, not a full decode. Returns the length up to and including the last '\n'.
-fn scan_bytes(data: &[u8], start: usize, path: &Path) -> Result<u64> {
-    use serde::de::IgnoredAny;
-    let mut offset = start;
-    let mut line_no = data[..start].iter().filter(|&&b| b == b'\n').count();
-    while let Some(i) = data[offset..].iter().position(|&b| b == b'\n') {
-        line_no += 1;
-        let line = &data[offset..offset + i];
-        let blank = line.iter().all(|b| b.is_ascii_whitespace());
-        if !blank && serde_json::from_slice::<IgnoredAny>(line).is_err() {
-            anyhow::bail!("{CORRUPT}: line {line_no} of {} does not parse", path.display());
+/// Call `f(line_no, line)` for every complete ('\n'-terminated) line of the file from byte
+/// `from` up to its length when opened (frozen end), streaming in 64 KiB reads so memory stays
+/// bounded by the longest line, not the file (Codex `reverse_jsonl_scanner.rs`). Returns the
+/// length up to and including the last '\n' and the frozen end; bytes between them are a torn
+/// final write. `line_no` counts from 1 at `from`.
+fn complete_lines(path: &Path, from: u64, mut f: impl FnMut(usize, &[u8]) -> Result<()>) -> Result<(u64, u64)> {
+    use std::io::Read;
+    let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let end = file.metadata()?.len();
+    file.seek(SeekFrom::Start(from))?;
+    let mut r = BufReader::with_capacity(64 * 1024, file.take(end.saturating_sub(from)));
+    let mut line = Vec::new();
+    let (mut complete, mut line_no) = (from, 0usize);
+    loop {
+        line.clear();
+        let n = r.read_until(b'\n', &mut line)?;
+        if n == 0 || line.last() != Some(&b'\n') {
+            break;
         }
-        offset += i + 1;
+        line_no += 1;
+        f(line_no, &line[..n - 1])?;
+        complete += n as u64;
     }
-    Ok(offset as u64)
+    Ok((complete, end.max(from)))
+}
+
+fn blank(line: &[u8]) -> bool {
+    line.iter().all(|b| b.is_ascii_whitespace())
+}
+
+/// Strict validation of the file from `start` (a line boundary): every '\n'-terminated line must
+/// parse; bytes after the last '\n' are a torn write. Uses `IgnoredAny`, so it costs a fast scan,
+/// not a full decode, and streams (no whole-file buffer). Returns (complete length, file length).
+fn scan_file(path: &Path, start: u64) -> Result<(u64, u64)> {
+    use serde::de::IgnoredAny;
+    complete_lines(path, start, |n, line| {
+        if !blank(line) && serde_json::from_slice::<IgnoredAny>(line).is_err() {
+            anyhow::bail!("{CORRUPT}: line {n} of {} does not parse", path.display());
+        }
+        Ok(())
+    })
 }
 
 /// One validation pass for [`SessionFile::open_with`]: from the checkpoint when its anchor holds
 /// (reading only what follows it), otherwise the whole file. Returns (complete length, start of
 /// a torn tail, stats).
 fn validate(path: &Path, checkpoint: Option<&Checkpoint>) -> Result<(u64, Option<u64>, OpenStats)> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::Read;
     let mut stats = OpenStats::default();
     let now = stamp(path)?;
     if let Some(c) = checkpoint {
@@ -320,25 +361,21 @@ fn validate(path: &Path, checkpoint: Option<&Checkpoint>) -> Result<(u64, Option
             f.seek(SeekFrom::Start(k - 1))?;
             f.read_exact(&mut last)?;
             if last[0] == b'\n' {
-                let mut rest = Vec::new();
-                f.read_to_end(&mut rest)?;
-                let complete = scan_bytes(&rest, 0, path)?;
+                let (len, end) = scan_file(path, k)?;
                 stats.scanned_from = k;
-                let len = k + complete;
-                let torn = (complete as usize) < rest.len();
+                let torn = len < end;
                 if torn {
-                    stats.torn_bytes = rest.len() as u64 - complete;
+                    stats.torn_bytes = end - len;
                 }
                 return Ok((len, torn.then_some(len), stats));
             }
         }
         stats.checkpoint_mismatch = true;
     }
-    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let len = scan_bytes(&data, 0, path)?;
-    let torn = (len as usize) < data.len();
+    let (len, end) = scan_file(path, 0)?;
+    let torn = len < end;
     if torn {
-        stats.torn_bytes = data.len() as u64 - len;
+        stats.torn_bytes = end - len;
     }
     Ok((len, torn.then_some(len), stats))
 }
@@ -356,10 +393,29 @@ impl SessionFile {
     /// otherwise the whole file is, before anything can be written. The file is stat'ed before
     /// and after reading and read once more if it changed meanwhile.
     pub fn open_with(path: &Path, checkpoint: Option<&Checkpoint>) -> Result<Self> {
+        Self::open_impl(path, checkpoint, false)
+    }
+
+    /// [`open_with`](Self::open_with) for resuming: the session file must already exist
+    /// ([`NOT_FOUND`] otherwise) — a stale path never becomes a new, headerless session (pi
+    /// `session-manager.ts` setSessionFile, Codex `session_index_tests.rs`). Nothing is created,
+    /// not even the lock file, when it is missing.
+    pub fn open_existing(path: &Path, checkpoint: Option<&Checkpoint>) -> Result<Self> {
+        Self::open_impl(path, checkpoint, true)
+    }
+
+    fn open_impl(path: &Path, checkpoint: Option<&Checkpoint>, must_exist: bool) -> Result<Self> {
+        if must_exist && !path.is_file() {
+            anyhow::bail!("{NOT_FOUND}: {}", path.display());
+        }
         let lock = lock_session(path)?;
         let mut stats = OpenStats::default();
         let (mut len, mut torn_at) = (0u64, None);
-        if path.exists() {
+        let existed = path.exists();
+        if must_exist && !existed {
+            anyhow::bail!("{NOT_FOUND}: {}", path.display());
+        }
+        if existed {
             let (v, stable) = stable_read(path, || validate(path, checkpoint))?;
             if !stable {
                 anyhow::bail!("session file {} keeps changing while it is opened; try again", path.display());
@@ -372,9 +428,17 @@ impl SessionFile {
                 torn_at = None;
             }
         }
-        let file = private_file(OpenOptions::new().create(true).read(true).append(true))
+        // read + write, not O_APPEND: on Windows an append-only handle lacks FILE_WRITE_DATA, so
+        // `set_len` (cutting a torn tail, rolling back a failed batch) fails with access denied.
+        // We hold the lock, so every write seeks to the end of the complete lines itself.
+        let file = private_file(OpenOptions::new().create(!must_exist).truncate(false).read(true).write(true))
             .open(path)
             .with_context(|| format!("opening session {}", path.display()))?;
+        if !existed {
+            // the new file's directory entry is durable before anything relies on it (dsh
+            // generation.ts: fsync the parent after creating)
+            sync_dir(path);
+        }
         Ok(Self { path: path.to_path_buf(), file, _lock: lock, dirty: false, poisoned: false, torn_at, len, stats })
     }
 
@@ -437,7 +501,11 @@ impl SessionFile {
             buf.push('\n');
         }
         let before = self.len;
-        let res = self.file.write_all(buf.as_bytes()).and_then(|_| if sync { self.sync() } else { Ok(()) });
+        let res = self
+            .file
+            .seek(SeekFrom::Start(before))
+            .and_then(|_| self.file.write_all(buf.as_bytes()))
+            .and_then(|_| if sync { self.sync() } else { Ok(()) });
         if let Err(e) = res {
             if self.file.set_len(before).and_then(|_| self.file.sync_data()).is_err() {
                 self.poisoned = true;
@@ -488,28 +556,21 @@ fn header_version(entries: &[Value]) -> u64 {
         .unwrap_or(1)
 }
 
-/// The file's bytes as of now (end offset frozen), cut after the last '\n': an unterminated
-/// final entry is still being written or torn, and never counts (Codex frozen tail).
-fn frozen_complete(path: &Path) -> Result<Vec<u8>> {
-    let mut data = std::fs::read(path).with_context(|| format!("opening {}", path.display()))?;
-    let end = data.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-    data.truncate(end);
-    Ok(data)
-}
-
-/// Strict parse of the complete lines: any line that does not parse is [`CORRUPT`].
+/// Strict parse of the complete lines (end frozen when the read starts; an unterminated final
+/// entry is still being written or torn and never counts — Codex frozen tail): any line that
+/// does not parse is [`CORRUPT`]. Streams the file.
 fn parse_lines(path: &Path) -> Result<Vec<Value>> {
-    let data = frozen_complete(path)?;
     let mut out = Vec::new();
-    for (i, line) in data.split(|&b| b == b'\n').enumerate() {
-        if line.iter().all(|b| b.is_ascii_whitespace()) {
-            continue;
+    complete_lines(path, 0, |n, line| {
+        if blank(line) {
+            return Ok(());
         }
         match parse_line(line) {
             Some(v) => out.push(v),
-            None => anyhow::bail!("{CORRUPT}: line {} of {} does not parse", i + 1, path.display()),
+            None => anyhow::bail!("{CORRUPT}: line {n} of {} does not parse", path.display()),
         }
-    }
+        Ok(())
+    })?;
     Ok(out)
 }
 
@@ -517,13 +578,12 @@ fn parse_lines(path: &Path) -> Result<Vec<Value>> {
 /// how many entries come before the first bad line (`intact`). Never silently lenient: callers
 /// show the skipped count, and a fork copies only the `intact` prefix (SPEC §3.6 part four).
 pub fn read_entries_lenient(path: &Path) -> Result<(Vec<Value>, usize, usize)> {
-    let data = frozen_complete(path)?;
     let mut out = Vec::new();
     let mut skipped = 0usize;
     let mut intact = None;
-    for line in data.split(|&b| b == b'\n') {
-        if line.iter().all(|b| b.is_ascii_whitespace()) {
-            continue;
+    complete_lines(path, 0, |_, line| {
+        if blank(line) {
+            return Ok(());
         }
         match parse_line(line) {
             Some(v) => out.push(v),
@@ -532,7 +592,8 @@ pub fn read_entries_lenient(path: &Path) -> Result<(Vec<Value>, usize, usize)> {
                 intact.get_or_insert(out.len());
             }
         }
-    }
+        Ok(())
+    })?;
     let intact = intact.unwrap_or(out.len());
     Ok((out, skipped, intact))
 }
@@ -568,7 +629,98 @@ fn backups(path: &Path) -> Vec<PathBuf> {
 pub fn session_files(path: &Path) -> Vec<PathBuf> {
     let mut out = vec![path.to_path_buf(), lock_path(path)];
     out.extend(backups(path));
+    // directories that belong to the session: pasted images and the file snapshot journal
+    // (`<id>.attachments`, as compaction's image offload names it; `<id>.jsonl.snapshots`)
+    let base = path.with_extension("");
+    for d in [
+        PathBuf::from(format!("{}.attachments", base.display())),
+        PathBuf::from(format!("{}.snapshots", path.display())),
+    ] {
+        if d.is_dir() {
+            out.push(d);
+        }
+    }
+    out.extend(child_session_files(path));
     out
+}
+
+/// The sub-agent sessions of a session (`<dir>/agents/<run_id>/*.jsonl` whose header names it
+/// as `parent_session`, SPEC §5.12): a run directory that holds only this session's children
+/// goes whole; otherwise its matching files and their locks.
+fn child_session_files(path: &Path) -> Vec<PathBuf> {
+    let Some(id) = read_header(path).and_then(|h| h.get("id").and_then(Value::as_str).map(str::to_string)) else {
+        return vec![];
+    };
+    let Some(agents) = path.parent().map(|d| d.join("agents")) else { return vec![] };
+    let mut out = vec![];
+    for run in std::fs::read_dir(&agents).into_iter().flatten().flatten() {
+        let run = run.path();
+        if !run.is_dir() {
+            continue;
+        }
+        let (mut mine, mut others) = (vec![], false);
+        for f in std::fs::read_dir(&run).into_iter().flatten().flatten() {
+            let f = f.path();
+            if f.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let parent =
+                read_header(&f).and_then(|h| h.get("parent_session").and_then(Value::as_str).map(str::to_string));
+            if parent.as_deref() == Some(id.as_str()) {
+                mine.push(f);
+            } else {
+                others = true;
+            }
+        }
+        if mine.is_empty() {
+            continue;
+        }
+        if others {
+            for f in mine {
+                out.push(lock_path(&f));
+                out.push(f);
+            }
+        } else {
+            out.push(run);
+        }
+    }
+    out
+}
+
+/// Delete a session and everything that belongs to it ([`session_files`]: lock, migration
+/// backup, attachments, snapshot journal, sub-agent sessions), holding its lock meanwhile (Codex
+/// `delete_thread.rs`): a session open in another process ([`LOCKED`]) or in this one
+/// ([`OPEN_HERE`]: close it first) is refused and left alone. Missing pieces are fine; any other
+/// failure is reported (with what could not be removed) after trying the rest. The session index
+/// is the caller's (a tombstone line, never a rebuild).
+pub fn delete_session(path: &Path) -> Result<()> {
+    if !path.exists() {
+        anyhow::bail!("{NOT_FOUND}: {}", path.display());
+    }
+    let guard = lock_session(path)?;
+    let lock = lock_path(path);
+    let mut failed = vec![];
+    for f in session_files(path) {
+        if f == lock {
+            continue;
+        }
+        let r = if f.is_dir() { std::fs::remove_dir_all(&f) } else { std::fs::remove_file(&f) };
+        if let Err(e) = r
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            failed.push(format!("{} ({e})", f.display()));
+        }
+    }
+    drop(guard);
+    let _ = std::fs::remove_file(&lock);
+    if let Some(agents) = path.parent().map(|d| d.join("agents")) {
+        let _ = std::fs::remove_dir(agents); // only when it became empty
+    }
+    sync_dir(path);
+    if !failed.is_empty() {
+        anyhow::bail!("could not delete: {}", failed.join(", "));
+    }
+    Ok(())
 }
 
 fn migrate_entries(entries: &mut Vec<Value>) -> u64 {
@@ -993,7 +1145,7 @@ mod tests {
         let mut frozen = reverse::ReverseLines::open(&p).unwrap();
         writeln!(stdin, "finish").unwrap();
         wait_for(&mut out, "MARK done");
-        assert!(frozen.all(|l| !String::from_utf8_lossy(&l).contains("m2")));
+        assert!(frozen.all(|l| !String::from_utf8_lossy(&l.unwrap()).contains("m2")));
         assert_eq!(ids(read_entries(&p).unwrap()), ["m0", "m1", "m2"]);
         writeln!(stdin, "exit").unwrap();
         assert!(child.wait().unwrap().success());
@@ -1133,6 +1285,85 @@ mod tests {
         .unwrap();
         assert_eq!((calls, stable), (STABLE_READ_TRIES, false));
         assert!(read_entries_stable(&p).unwrap().1, "quiet file: stable");
+    }
+
+    #[test]
+    fn resuming_a_missing_file_creates_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("proj/gone.jsonl");
+        let err = SessionFile::open_existing(&p, None).err().expect("refused").to_string();
+        assert!(err.contains(NOT_FOUND), "{err}");
+        assert!(!p.exists() && !lock_path(&p).exists(), "no headerless session, no lock file");
+        // an existing one opens; opening alone never touches it (no mtime change; Codex
+        // recorder_tests.rs:150)
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, SESSION).unwrap();
+        let before = std::fs::metadata(&p).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        drop(SessionFile::open_existing(&p, None).unwrap());
+        assert_eq!(std::fs::metadata(&p).unwrap().modified().unwrap(), before);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), SESSION);
+    }
+
+    #[test]
+    fn migration_keeps_unknown_fields_and_entry_types() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("old.jsonl");
+        let body = "{\"type\":\"session\",\"id\":\"s\",\"future\":{\"x\":1}}\n\
+                    {\"type\":\"hologram\",\"id\":\"h\",\"payload\":[1,2]}\n\
+                    {\"type\":\"message\",\"id\":\"m\",\"extra\":\"kept\"}\n";
+        std::fs::write(&p, body).unwrap();
+        drop(SessionFile::open(&p).unwrap()); // migrates under the lock
+        let back = read_entries(&p).unwrap();
+        assert_eq!(back[0]["version"], CURRENT_VERSION);
+        assert_eq!(back[0]["future"]["x"], 1, "unknown header field kept");
+        assert_eq!(back[1]["type"], "hologram", "unknown entry type kept");
+        assert_eq!(back[1]["payload"][1], 2);
+        assert_eq!(back[2]["extra"], "kept");
+    }
+
+    /// `/delete`: under the lock — refused while another holder has the session; otherwise the
+    /// session goes with everything that belongs to it, including its sub-agents' sessions.
+    #[test]
+    fn delete_takes_the_lock_and_removes_everything_of_the_session() {
+        let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("2026-01-01T00-00-00_abcd.jsonl");
+        std::fs::write(&p, "{\"type\":\"session\",\"id\":\"S1\",\"version\":2}\n").unwrap();
+        std::fs::write(backup_path(&p, 1), "old").unwrap();
+        let att = dir.path().join("2026-01-01T00-00-00_abcd.attachments");
+        std::fs::create_dir_all(&att).unwrap();
+        std::fs::write(att.join("x.png"), "img").unwrap();
+        let snaps = dir.path().join("2026-01-01T00-00-00_abcd.jsonl.snapshots");
+        std::fs::create_dir_all(snaps.join("blobs")).unwrap();
+        // sub-agent sessions: a run of only ours goes whole; a shared run keeps the others'
+        let mine = dir.path().join("agents/run1");
+        let shared = dir.path().join("agents/run2");
+        std::fs::create_dir_all(&mine).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        let child = |d: &Path, n: &str, parent: &str| {
+            std::fs::write(
+                d.join(n),
+                format!("{{\"type\":\"session\",\"id\":\"{n}\",\"parent_session\":\"{parent}\"}}\n"),
+            )
+            .unwrap()
+        };
+        child(&mine, "000-a.jsonl", "S1");
+        child(&shared, "000-b.jsonl", "S1");
+        child(&shared, "001-c.jsonl", "OTHER");
+        // locked by another holder (stands in for another process): refused, nothing removed
+        let other = File::open(lock_path(&p)).or_else(|_| File::create(lock_path(&p))).unwrap();
+        other.try_lock().unwrap();
+        let err = delete_session(&p).unwrap_err().to_string();
+        assert!(err.contains(LOCKED), "{err}");
+        assert!(p.exists() && att.exists() && mine.exists());
+        drop(other);
+        delete_session(&p).unwrap();
+        for gone in [p.clone(), lock_path(&p), backup_path(&p, 1), att, snaps, mine, shared.join("000-b.jsonl")] {
+            assert!(!gone.exists(), "{} left behind", gone.display());
+        }
+        assert!(shared.join("001-c.jsonl").exists(), "another session's sub-agent stays");
+        assert!(delete_session(&p).unwrap_err().to_string().contains(NOT_FOUND));
     }
 
     #[test]

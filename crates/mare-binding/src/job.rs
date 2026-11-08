@@ -487,8 +487,14 @@ fn start(opts: &Table, cwd: &str) -> mlua::Result<Job> {
             g.exit = Some(exit);
             g.ended = Some(Instant::now());
         }
-        track(pid, false);
         let _ = tx.send(true);
+        // the leader is gone, but what it started in the background may still be running in its
+        // group: keep the group registered (killed when mare exits) until the tree is empty (pi
+        // bash.ts keeps the detached group too)
+        while crate::platform::tree_alive(pid) {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        track(pid, false);
     });
     Ok(Job { pid, started: Instant::now(), state, exited: rx, stdin: AsyncMutex::new(stdin), sandbox })
 }

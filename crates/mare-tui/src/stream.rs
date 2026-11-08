@@ -262,6 +262,21 @@ impl StreamCommit {
         self.queued_upto = stable;
     }
 
+    /// [`StreamCommit::sync`] given only the rows from row `skip` on (`skip` ≤ the rows already
+    /// queued — the committed ones aren't rebuilt each frame).
+    pub fn sync_from(&mut self, rows_from: &[Line], skip: usize, stable: usize, stable_src: usize, now: Instant) {
+        debug_assert!(skip <= self.queued_upto, "rows before the queue were skipped");
+        let stable = stable.min(skip + rows_from.len());
+        if stable <= self.queued_upto || skip > self.queued_upto {
+            return;
+        }
+        for (i, line) in rows_from[self.queued_upto - skip..stable - skip].iter().enumerate() {
+            let last = self.queued_upto + i + 1 == stable;
+            self.queue.push_back(Queued { line: line.clone(), at: now, src_end: last.then_some(stable_src) });
+        }
+        self.queued_upto = stable;
+    }
+
     /// One commit tick (a frame): the rows to commit now, per the chunking policy.
     pub fn tick(&mut self, now: Instant) -> Vec<Line> {
         let snapshot = QueueSnapshot {
@@ -378,6 +393,33 @@ mod tests {
         let rows = md.render(width, &theme);
         committed.extend(rows[sc.drained..].iter().map(|l| l.plain()));
         committed
+    }
+
+    #[test]
+    fn sync_from_tail_rows_matches_sync_of_all_rows() {
+        // the frontend's per-frame path: render only the rows after the committed ones
+        let theme = Theme::default();
+        let doc = "# T\n\npara one\n\n- a\n- b\n\n```\ncode\n```\n\nlast para that wraps around a bit\n\nend\n";
+        let (mut a_md, mut b_md) = (StreamingMarkdown::new(), StreamingMarkdown::new());
+        let (mut a, mut b) = (StreamCommit::new(), StreamCommit::new());
+        let (mut ca, mut cb) = (Vec::new(), Vec::new());
+        let t0 = Instant::now();
+        for (step, ch) in doc.chars().enumerate() {
+            let mut buf = [0u8; 4];
+            let s = ch.encode_utf8(&mut buf);
+            a_md.push(s);
+            b_md.push(s);
+            let now = t0 + Duration::from_millis(step as u64 * 16);
+            let all = a_md.render(20, &theme);
+            a.sync(&all, a_md.stable_lines(), a_md.stable_src(), now);
+            ca.extend(a.tick(now).iter().map(|l| l.plain()));
+            let skip = b.drained;
+            let tail = b_md.render_from(20, &theme, skip);
+            b.sync_from(&tail, skip, b_md.stable_lines(), b_md.stable_src(), now);
+            cb.extend(b.tick(now).iter().map(|l| l.plain()));
+        }
+        assert_eq!(ca, cb);
+        assert!(!ca.is_empty());
     }
 
     #[test]

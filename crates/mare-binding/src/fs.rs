@@ -277,6 +277,11 @@ fn write_file(
         std::fs::write(path, &data[..data.len() / 2])?;
         return Err(std::io::Error::other("injected I/O error (MARE_TEST_FS_FAULT)"));
     }
+    // act on the physical path the policy checked (symlinks resolved per component, `..` after
+    // them, as the kernel does — dsh fs-sandbox index.ts:148-175): `ws/link/..` can't be checked
+    // as `ws/` and then opened as link's parent, and a write through a link edits its target
+    let physical = crate::ossandbox::resolve(path);
+    let path: &Path = &physical;
     if let Some(roots) = beneath {
         match anchor(roots, path) {
             Some((_root, _rel)) => {
@@ -298,8 +303,19 @@ fn write_file(
             None => {}
         }
     }
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
+    if let Some(d) = path.parent()
+        && !d.exists()
+    {
+        // a private file (mode without group/other bits: auth.json, state, locks) gets private
+        // parent directories too (0700), whatever the umask; anything else uses the defaults
+        let mut b = std::fs::DirBuilder::new();
+        b.recursive(true);
+        #[cfg(unix)]
+        if mode.is_some_and(|m| m & 0o077 == 0) {
+            use std::os::unix::fs::DirBuilderExt;
+            b.mode(0o700);
+        }
+        b.create(d)?;
     }
     let open = |p: &Path, append: bool| -> std::io::Result<std::fs::File> {
         let mut oo = std::fs::OpenOptions::new();
@@ -381,6 +397,67 @@ fn write_file(
     open(path, append)?.write_all(data)
 }
 
+/// Read a whole file, refusing one larger than `max` bytes — checked by the size first, and again
+/// while reading (one byte past the cap), so growth after the stat is caught too.
+fn read_capped(path: &Path, max: Option<u64>, shown: &str) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let Some(max) = max else { return std::fs::read(path) };
+    let too_large = |what: String| {
+        std::io::Error::other(format!("cannot read {shown}: {what} exceeds the {max}-byte limit (too_large)"))
+    };
+    let f = std::fs::File::open(path)?;
+    let size = f.metadata()?.len();
+    if size > max {
+        return Err(too_large(format!("{size} bytes")));
+    }
+    let mut buf = Vec::with_capacity(size as usize);
+    f.take(max + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > max {
+        return Err(too_large("the content".into()));
+    }
+    Ok(buf)
+}
+
+/// Stream `path` line by line, keeping lines `offset..offset+limit` (1-based, without their line
+/// breaks — like `str::lines`), counting all lines and hashing the whole content.
+fn read_window(
+    path: &Path,
+    offset: usize,
+    limit: usize,
+    shown: &str,
+) -> std::io::Result<(Vec<String>, usize, u64, String)> {
+    use sha2::{Digest, Sha256};
+    use std::io::BufRead;
+    let f = std::fs::File::open(path)?;
+    let mut r = std::io::BufReader::with_capacity(64 * 1024, f);
+    let (mut hasher, mut size, mut total) = (Sha256::new(), 0u64, 0usize);
+    let mut lines = Vec::new();
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let n = r.read_until(b'\n', &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf);
+        size += n as u64;
+        total += 1;
+        // a multi-byte UTF-8 character never contains a 0x0A byte, so lines validate on their own
+        let body = buf.strip_suffix(b"\n").unwrap_or(&buf);
+        let body = body.strip_suffix(b"\r").unwrap_or(body);
+        let text = std::str::from_utf8(body).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("cannot read {shown}: invalid UTF-8 text (not_text)"),
+            )
+        })?;
+        if total >= offset && total - offset < limit {
+            lines.push(text.to_string());
+        }
+    }
+    Ok((lines, total, size, hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()))
+}
+
 pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     let t = lua.create_table()?;
     macro_rules! cwdc {
@@ -393,17 +470,54 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     t.set("resolve", lua.create_function(move |_, p: String| Ok(resolve(&c, &p).to_string_lossy().into_owned()))?)?;
     // read / write / list run on the blocking pool (async): large files never stall the
     // single-threaded runtime. Call them from coroutines (all plugin code runs in one).
-    // read(path) -> content | nil, err
+    // read(path, {max_bytes}?) -> content | nil, err. With max_bytes the size is checked first
+    // and the read stops one byte past the cap, so a file that grows after the stat is still
+    // refused (dsh fsio.ts readWholeBytes, FS_TOO_LARGE); the error ends in "(too_large)".
     let c = cwdc!();
     t.set(
         "read",
-        lua.create_async_function(move |lua, p: String| {
+        lua.create_async_function(move |lua, (p, opts): (String, Option<Table>)| {
             let path = resolve(&c, &p);
             let denied = crate::exec_ctx::check(&lua, "read", &path.to_string_lossy());
+            let max = opts.and_then(|o| o.get::<Option<u64>>("max_bytes").ok().flatten());
             async move {
                 denied?;
-                match tokio::task::spawn_blocking(move || std::fs::read(path)).await.map_err(rt_err)? {
+                let shown = p.clone();
+                let r = tokio::task::spawn_blocking(move || read_capped(&path, max, &shown)).await.map_err(rt_err)?;
+                match r {
                     Ok(b) => Ok(MultiValue::from_vec(vec![Value::String(lua.create_string(&b)?)])),
+                    Err(e) => nil_err(&lua, e),
+                }
+            }
+        })?,
+    )?;
+    // read_window(path, {offset=1, limit, max_bytes?}) -> {lines, total, size, hash} | nil, err
+    // — streams the file line by line (dsh tool-fs read streams files ≥ 10 MiB): only the window
+    // is kept, the whole content is hashed (sha256 hex, same as mare.crypto.sha256) for the
+    // read-before-edit record; a line that isn't UTF-8 is a refusal ending in "(not_text)".
+    let c = cwdc!();
+    t.set(
+        "read_window",
+        lua.create_async_function(move |lua, (p, opts): (String, Option<Table>)| {
+            let path = resolve(&c, &p);
+            let denied = crate::exec_ctx::check(&lua, "read", &path.to_string_lossy());
+            let get = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<usize>>(k).ok().flatten());
+            let (offset, limit) = (get("offset").unwrap_or(1).max(1), get("limit").unwrap_or(usize::MAX));
+            async move {
+                denied?;
+                let shown = p.clone();
+                let r = tokio::task::spawn_blocking(move || read_window(&path, offset, limit, &shown))
+                    .await
+                    .map_err(rt_err)?;
+                match r {
+                    Ok((lines, total, size, hash)) => {
+                        let t = lua.create_table()?;
+                        t.set("lines", lines)?;
+                        t.set("total", total)?;
+                        t.set("size", size)?;
+                        t.set("hash", hash)?;
+                        Ok(MultiValue::from_vec(vec![Value::Table(t)]))
+                    }
                     Err(e) => nil_err(&lua, e),
                 }
             }
@@ -482,6 +596,8 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             {
                 use std::os::unix::fs::PermissionsExt;
                 t.set("mode", m.permissions().mode() & 0o7777)?;
+                // hard links to this file (edits of a linked file write in place to keep them)
+                t.set("nlink", std::os::unix::fs::MetadataExt::nlink(&m))?;
             }
             Ok(Some(t))
         })?,
@@ -645,4 +761,31 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     t.set("sep", std::path::MAIN_SEPARATOR.to_string())?;
     mare.set("fs", t)?;
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// the cap holds at the size check and again while reading: exactly at the cap is fine, a
+    /// file that is bigger than its stat said (here a FIFO: size 0, then 100 bytes) is refused
+    #[test]
+    fn read_capped_checks_the_size_and_the_bytes_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("f");
+        std::fs::write(&f, [b'x'; 64]).unwrap();
+        assert_eq!(read_capped(&f, Some(64), "f").unwrap().len(), 64);
+        assert!(read_capped(&f, Some(63), "f").unwrap_err().to_string().contains("(too_large)"));
+        let fifo = dir.path().join("p");
+        let c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let w = fifo.clone();
+        let t = std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = std::fs::OpenOptions::new().write(true).open(w).and_then(|mut p| p.write_all(&[b'y'; 100]));
+        });
+        let e = read_capped(&fifo, Some(64), "p").unwrap_err().to_string();
+        assert!(e.contains("the content exceeds") && e.contains("(too_large)"), "{e}");
+        t.join().unwrap();
+    }
 }

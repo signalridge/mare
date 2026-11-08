@@ -1002,7 +1002,17 @@ impl StreamingMarkdown {
     }
 
     pub fn render(&mut self, width: usize, theme: &Theme) -> Vec<Line> {
-        let split = stable_split(&self.text);
+        self.render_from(width, theme, 0)
+    }
+
+    /// The rendered rows from row `skip` on — what a streaming block still shows live once its
+    /// first `skip` rows are in the scrollback. Only the source after the stable prefix is
+    /// scanned and parsed, and only the rows asked for are copied (SPEC §6.7).
+    pub fn render_from(&mut self, width: usize, theme: &Theme, skip: usize) -> Vec<Line> {
+        // a stable split is right after a blank line outside any fence, where the scanner's
+        // state is fresh: scanning on from the cached split finds the same later splits
+        let from = if width == self.cache_width { self.cache_src_len.min(self.text.len()) } else { 0 };
+        let split = from + stable_split(&self.text[from..]);
         if width != self.cache_width || split < self.cache_src_len {
             self.cache = if split == 0 { Vec::new() } else { render_markdown(&self.text[..split], width, theme) };
             self.cache_src_len = split;
@@ -1017,12 +1027,19 @@ impl StreamingMarkdown {
             self.cache_src_len = split;
         }
         let tail = render_markdown(&self.text[split..], width, theme);
-        let mut out = self.cache.clone();
-        if !out.is_empty() && !tail.is_empty() {
-            out.push(Line::empty());
+        let mut rest = Vec::with_capacity(tail.len() + 1);
+        if !self.cache.is_empty() && !tail.is_empty() {
+            rest.push(Line::empty());
         }
-        out.extend(tail);
-        out
+        rest.extend(tail);
+        if skip <= self.cache.len() {
+            let mut out = Vec::with_capacity(self.cache.len() - skip + rest.len());
+            out.extend_from_slice(&self.cache[skip..]);
+            out.extend(rest);
+            out
+        } else {
+            rest.split_off((skip - self.cache.len()).min(rest.len()))
+        }
     }
 }
 
@@ -1102,6 +1119,35 @@ mod tests {
         assert!(p.iter().any(|l| l.starts_with(" def f():") && l.ends_with("python ⋯ ")), "{p:?}");
         assert!(p.iter().any(|l| l == "     return 1 "));
         assert_eq!(stable_split("intro\n\n```python\ndef f():\n\n    return 1\n"), "intro\n\n".len());
+    }
+
+    #[test]
+    fn streaming_render_from_is_the_tail_of_render() {
+        let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let t = Theme::default();
+        let mut sm = StreamingMarkdown::new();
+        let mut reference = StreamingMarkdown::new();
+        for (i, ch) in DOC.char_indices() {
+            let mut b = [0u8; 4];
+            sm.push(ch.encode_utf8(&mut b));
+            reference.push(ch.encode_utf8(&mut b));
+            if i % 7 != 0 {
+                continue;
+            }
+            let full = plain(&reference.render(40, &t));
+            assert_eq!(full, plain(&render_markdown_stream_ref(&DOC[..i + ch.len_utf8()], 40, &t)));
+            for skip in [0, 1, 3, full.len().saturating_sub(1), full.len(), full.len() + 2] {
+                let want: Vec<String> = full.iter().skip(skip).cloned().collect();
+                assert_eq!(plain(&sm.render_from(40, &t, skip)), want, "at {i}, skip {skip}");
+            }
+        }
+    }
+
+    /// What a from-scratch streaming render shows for `src` (no incremental state).
+    fn render_markdown_stream_ref(src: &str, w: usize, t: &Theme) -> Vec<Line> {
+        let mut sm = StreamingMarkdown::new();
+        sm.push(src);
+        sm.render(w, t)
     }
 
     #[test]
@@ -1246,7 +1292,7 @@ fn main() {
         let mut t = Theme::default();
         let fg = |c| Style::new().fg(c);
         for (k, st) in [
-            ("md.h1", fg(accent).bold().underline()),
+            ("md.h1", fg(accent).bold()),
             ("md.h2", fg(accent).bold()),
             ("md.h3", fg(text).bold()),
             ("md.h4", fg(muted).bold()),

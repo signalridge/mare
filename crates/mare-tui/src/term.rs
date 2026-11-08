@@ -37,9 +37,61 @@ impl Default for RenderCaps {
     }
 }
 
+/// One grapheme's bytes, stored inline (no allocation) unless it's unusually long (a long ZWJ
+/// emoji sequence): a frame builds one per cell, so a `String` each was the renderer's main
+/// allocation cost.
+#[derive(Clone)]
+enum Grapheme {
+    Inline { len: u8, buf: [u8; 22] },
+    Heap(Box<str>),
+}
+
+impl Grapheme {
+    fn new(s: &str) -> Self {
+        let mut g = Self::Inline { len: 0, buf: [0; 22] };
+        g.push_str(s);
+        g
+    }
+
+    fn as_str(&self) -> &str {
+        match self {
+            // only whole UTF-8 strings are copied in
+            Self::Inline { len, buf } => std::str::from_utf8(&buf[..*len as usize]).unwrap_or(""),
+            Self::Heap(s) => s,
+        }
+    }
+
+    fn push_str(&mut self, s: &str) {
+        match self {
+            Self::Inline { len, buf } if *len as usize + s.len() <= buf.len() => {
+                buf[*len as usize..*len as usize + s.len()].copy_from_slice(s.as_bytes());
+                *len += s.len() as u8;
+            }
+            _ => {
+                let mut owned = self.as_str().to_string();
+                owned.push_str(s);
+                *self = Self::Heap(owned.into_boxed_str());
+            }
+        }
+    }
+}
+
+impl PartialEq for Grapheme {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+impl Eq for Grapheme {}
+
+impl std::fmt::Debug for Grapheme {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}", self.as_str())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Cell {
-    text: String,
+    text: Grapheme,
     width: usize,
     style: Style,
     /// a row's raw suffix ([`Line::raw`]: a core image sequence), carried by a zero-width last
@@ -67,19 +119,19 @@ fn cells_of(line: &Line, width: usize) -> Vec<Cell> {
                 break 'spans;
             }
             used += w;
-            out.push(Cell { text: g.to_string(), width: w, style: span.style, raw: None });
+            out.push(Cell { text: Grapheme::new(g), width: w, style: span.style, raw: None });
         }
     }
     if let Some(bg) = line.fill_bg {
         let mut st = Style::new();
         st.bg = Some(bg);
         while used < width {
-            out.push(Cell { text: " ".into(), width: 1, style: st, raw: None });
+            out.push(Cell { text: Grapheme::new(" "), width: 1, style: st, raw: None });
             used += 1;
         }
     }
     if let Some(raw) = &line.raw {
-        out.push(Cell { text: String::new(), width: 0, style: Style::new(), raw: Some(raw.clone()) });
+        out.push(Cell { text: Grapheme::new(""), width: 0, style: Style::new(), raw: Some(raw.clone()) });
     }
     out
 }
@@ -96,7 +148,10 @@ fn cells_ansi(cells: &[Cell], mode: ColorMode) -> String {
         if let Some(r) = &c.raw {
             raws.push_str(r);
         } else {
-            line.push(Span::styled(c.text.clone(), c.style));
+            match line.spans.last_mut() {
+                Some(last) if last.style == c.style => last.text.push_str(c.text.as_str()),
+                _ => line.push(Span::styled(c.text.as_str().to_string(), c.style)),
+            }
         }
     }
     let w = cells_width(cells);

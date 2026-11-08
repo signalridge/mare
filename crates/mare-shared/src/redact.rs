@@ -12,7 +12,9 @@ pub const REDACTED: &str = "[REDACTED]";
 /// JSON object keys whose values are always replaced (compared lowercased, without `_ - .`).
 const REDACTED_KEYS: &[&str] = &[
     "authorization",
+    "proxyauthorization",
     "apikey",
+    "xapikey",
     "token",
     "refreshtoken",
     "accesstoken",
@@ -26,22 +28,43 @@ const REDACTED_KEYS: &[&str] = &[
     "bearer",
 ];
 
+/// Key fragments: a key containing one of these (e.g. `openai_api_key`, `x-goog-api-key`,
+/// `github_token`) loses a *string* value — numbers stay, so usage counts like `max_tokens` or
+/// `input_tokens` survive (pi `bug-report.ts` redactJsonValue; Kimi formatter substring match).
+const REDACTED_FRAGMENTS: &[&str] = &["apikey", "token", "secret", "authorization", "password", "passwd", "cookie"];
+
 static PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     let re = |p: &str| Regex::new(p).expect("redaction pattern");
     vec![
-        // Kimi formatter.ts RAW_SECRET_PATTERNS (keep the label, drop the value)
-        (re(r#"(?i)\b(authorization\s*[:=]\s*bearer\s+)[^\s"'`]+"#), "${1}[REDACTED]"),
+        // Kimi formatter.ts RAW_SECRET_PATTERNS (keep the label, drop the value); the label may be
+        // part of a longer name (`openai_api_key=`, `x-api-key:`) and quoted (`"api_key": "…"`)
         (
             re(
-                r#"(?i)\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|password|secret)\s*[:=]\s*)[^\s"'`]+"#,
+                r#"(?i)\b((?:proxy-)?authorization["']?\s*[:=]\s*["']?)(?:(?:basic|bearer|token|digest)\s+)?[^\s"'`,]+"#,
             ),
             "${1}[REDACTED]",
         ),
-        (re(r"(?i)\b(cookie\s*[:=]\s*)[^\r\n]+"), "${1}[REDACTED]"),
-        // Codex sanitizer.rs
+        (
+            re(
+                r#"(?i)\b([a-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|password|secret)["']?\s*[:=]\s*["']?)[^\s"'`,&]+"#,
+            ),
+            "${1}[REDACTED]",
+        ),
+        (re(r"(?i)\b((?:set-)?cookie\s*[:=]\s*)[^\r\n]+"), "${1}[REDACTED]"),
+        // pi bug-report.ts redactUrl: credentials in a URL's userinfo and secret query params
+        (re(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@"), "${1}[REDACTED]@"),
+        (
+            re(r#"(?i)([?&](?:[a-z0-9_-]*(?:key|token|secret|password|auth)|sig|signature|code)=)[^&#\s"']+"#),
+            "${1}[REDACTED]",
+        ),
+        // Codex sanitizer.rs, plus well-known token shapes (JWT, GitHub, Google)
         (re(r"sk-[A-Za-z0-9_-]{20,}"), "[REDACTED]"),
         (re(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED]"),
         (re(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{16,}"), "Bearer [REDACTED]"),
+        (re(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), "[REDACTED]"),
+        (re(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"), "[REDACTED]"),
+        (re(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "[REDACTED]"),
+        (re(r"\bAIza[0-9A-Za-z_-]{30,}"), "[REDACTED]"),
     ]
 });
 
@@ -54,9 +77,19 @@ pub fn redact_str(s: &str) -> String {
     out
 }
 
+fn norm_key(k: &str) -> String {
+    k.chars().filter(|c| !matches!(c, '_' | '-' | '.')).flat_map(char::to_lowercase).collect()
+}
+
+/// Always redacted, whatever the value.
 fn sensitive_key(k: &str) -> bool {
-    let n: String = k.chars().filter(|c| !matches!(c, '_' | '-' | '.')).flat_map(char::to_lowercase).collect();
-    REDACTED_KEYS.contains(&n.as_str())
+    REDACTED_KEYS.contains(&norm_key(k).as_str())
+}
+
+/// Redacted when the value is a string.
+fn sensitive_fragment(k: &str) -> bool {
+    let n = norm_key(k);
+    REDACTED_FRAGMENTS.iter().any(|f| n.contains(f))
 }
 
 /// Redact a JSON value: sensitive keys lose their values, strings go through [`redact_str`].
@@ -66,7 +99,8 @@ pub fn redact_json(v: &serde_json::Value) -> serde_json::Value {
         Value::Object(m) => Value::Object(
             m.iter()
                 .map(|(k, v)| {
-                    (k.clone(), if sensitive_key(k) { Value::String(REDACTED.into()) } else { redact_json(v) })
+                    let hide = sensitive_key(k) || (v.is_string() && sensitive_fragment(k));
+                    (k.clone(), if hide { Value::String(REDACTED.into()) } else { redact_json(v) })
                 })
                 .collect(),
         ),
@@ -93,5 +127,43 @@ mod tests {
         assert_eq!(j["Api-Key"], REDACTED);
         assert_eq!(j["nested"]["refresh_token"], REDACTED);
         assert_eq!(j["nested"]["note"], "token=[REDACTED]");
+    }
+
+    #[test]
+    fn key_fragments_urls_and_token_shapes_are_redacted() {
+        let j = redact_json(&serde_json::json!({
+            "x-api-key": "k1", "openai_api_key": "k2", "Proxy-Authorization": "Basic dXNlcjpwYXNz",
+            "github_token": "k3", "max_tokens": 4096, "input_tokens": 12
+        }));
+        for k in ["x-api-key", "openai_api_key", "Proxy-Authorization", "github_token"] {
+            assert_eq!(j[k], REDACTED, "{k}: {j}");
+        }
+        assert_eq!(j["max_tokens"], 4096, "counts survive");
+        assert_eq!(j["input_tokens"], 12);
+        let t = redact_str(concat!(
+            "x-api-key: XKEY0123456789 openai_api_key=OKEY0123456789 \"api_key\": \"QKEY0123456789\" ",
+            "proxy-authorization: Basic dXNlcjpwYXNzd29yZA== ",
+            "https://alice:hunter2pass@example.com/x?api_key=QP123456&ok=1&access_token=AT123456 ",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlLXZhbHVl ",
+            "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123 github_pat_11ABCDEFG0123456789_abcdefghijk ",
+            "AIzaSyA-0123456789abcdefghijklmnopqrstu"
+        ));
+        for leak in [
+            "XKEY",
+            "OKEY",
+            "QKEY",
+            "dXNlcjpw",
+            "alice",
+            "hunter2",
+            "QP123456",
+            "AT123456",
+            "eyJzdWIi",
+            "ghp_ABC",
+            "github_pat_11",
+            "AIzaSyA",
+        ] {
+            assert!(!t.contains(leak), "{leak} leaked: {t}");
+        }
+        assert!(t.contains("example.com/x?api_key=[REDACTED]&ok=1"), "{t}");
     }
 }

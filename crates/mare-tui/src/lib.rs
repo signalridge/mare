@@ -32,5 +32,6 @@ pub mod search;
 pub mod snapshot;
 pub mod stream;
 pub mod term_input;
+pub mod termcaps;
 pub mod termdetect;
 pub mod winprobe;

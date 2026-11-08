@@ -185,6 +185,57 @@ pub fn is_compound(cmd: &str) -> bool {
     false
 }
 
+/// pi `ESTIMATED_IMAGE_CHARS` (compaction.ts): an inline image costs about as much as this much
+/// text, whatever the size of its base64 payload (Codex history.rs discounts payloads the same way)
+pub const IMAGE_ESTIMATE_BYTES: usize = 4800;
+
+/// Codex `approx_token_count` (utils/string truncate.rs): 4 bytes per token, rounded up
+pub fn approx_tokens(bytes: usize) -> usize {
+    bytes.div_ceil(4)
+}
+
+fn is_image_mime(v: Option<&serde_json::Value>) -> bool {
+    v.and_then(|v| v.as_str()).is_some_and(|m| m.len() >= 6 && m[..6].eq_ignore_ascii_case("image/"))
+}
+
+/// base64 bytes of inline images in `v` and how many there are: `data:image/…;base64,` URLs, and
+/// the `data` of an image block (mare / Anthropic / Gemini shapes)
+fn image_payloads(v: &serde_json::Value) -> (usize, usize) {
+    use serde_json::Value as J;
+    match v {
+        J::String(s) => {
+            let lower = s.get(..11).map(|p| p.eq_ignore_ascii_case("data:image/")).unwrap_or(false);
+            match s.find(";base64,") {
+                Some(i) if lower => (s.len() - i - 8, 1),
+                _ => (0, 0),
+            }
+        }
+        J::Array(a) => a.iter().map(image_payloads).fold((0, 0), |x, y| (x.0 + y.0, x.1 + y.1)),
+        J::Object(o) => {
+            let image = matches!(o.get("type").and_then(|t| t.as_str()), Some("image" | "input_image"))
+                || ["mime", "mime_type", "mimeType", "media_type"].iter().any(|k| is_image_mime(o.get(*k)));
+            let mut acc = (0, 0);
+            for (k, val) in o {
+                let p = match val {
+                    J::String(s) if image && k == "data" => (s.len(), 1),
+                    other => image_payloads(other),
+                };
+                acc = (acc.0 + p.0, acc.1 + p.1);
+            }
+            acc
+        }
+        _ => (0, 0),
+    }
+}
+
+/// Model-visible size of a JSON value in bytes: its serialization, with every inline image's
+/// payload replaced by IMAGE_ESTIMATE_BYTES (Codex estimate_response_item_model_visible_bytes)
+pub fn estimate_bytes(v: &serde_json::Value) -> usize {
+    let raw = serde_json::to_string(v).map(|s| s.len()).unwrap_or(0);
+    let (payload, images) = image_payloads(v);
+    raw.saturating_sub(payload) + images * IMAGE_ESTIMATE_BYTES
+}
+
 pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     let t = lua.create_table()?;
     t.set(
@@ -221,6 +272,21 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     // `<` `>` newline, `$(…)` or backticks) — callers matching command rules must not treat a
     // compound command as its first word
     t.set("shell_split", lua.create_function(|_, cmd: String| Ok((shlex::split(&cmd), is_compound(&cmd))))?)?;
+    // redact(value) -> value: the unified redactor (SPEC §3.3.1; mare-shared redact.rs) — strings
+    // lose credential-looking parts, tables lose the values of sensitive keys (recursively)
+    t.set(
+        "redact",
+        lua.create_function(|lua, v: mlua::Value| match v {
+            mlua::Value::String(s) => {
+                Ok(mlua::Value::String(lua.create_string(mare_shared::redact::redact_str(&s.to_string_lossy()))?))
+            }
+            mlua::Value::Table(_) => {
+                let j = mare_shared::lua::lua_to_json(lua, v)?;
+                mare_shared::lua::json_to_lua(lua, &mare_shared::redact::redact_json(&j))
+            }
+            other => Ok(other),
+        })?,
+    )?;
     // dangerous(cmd, {shell = "bash"|"powershell"}) -> rule name ("forced_rm" |
     // "windows_force_delete") | nil, literal commands {argv…} — built-in dangerous-command rules
     // (Codex command_safety, SPEC §5.9 part 5.5); the list of commands lets plugins add their own
@@ -280,7 +346,22 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             Ok(out)
         })?,
     )?;
-    t.set("tokens", lua.create_function(|_, s: String| Ok(s.chars().count().div_ceil(4)))?)?;
+    // tokens(string | table) -> the one token estimate (SPEC §5.5.1; compaction, /context and
+    // providers all use it): text is bytes / 4 (Codex approx_token_count), a table is its JSON
+    // with each inline image counted as IMAGE_ESTIMATE_BYTES instead of its base64 payload
+    t.set(
+        "tokens",
+        lua.create_function(|lua, v: Value| {
+            Ok(match v {
+                Value::String(s) => approx_tokens(s.as_bytes().len()),
+                Value::Nil => 0,
+                v @ Value::Table(_) => approx_tokens(estimate_bytes(&mare_shared::lua::lua_to_json(lua, v)?)),
+                other => approx_tokens(other.to_string()?.len()),
+            })
+        })?,
+    )?;
+    t.set("image_tokens", approx_tokens(IMAGE_ESTIMATE_BYTES))?;
+    crate::yaml::install(lua, &t)?;
     t.set("width", lua.create_function(|_, s: String| Ok(mare_shared::style::str_width(&s)))?)?;
     t.set(
         "trunc_width",
@@ -318,7 +399,24 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             let active = crate::exec_ctx::active(&lua);
             async move {
                 let dry = o.and_then(|o| o.get::<Option<bool>>("dry_run").ok().flatten()).unwrap_or(false);
-                if let Some(a) = active?
+                let active = active?;
+                // the dry run reads every file the patch touches: inside a tool call those reads go
+                // through the same policy check as mare.fs.read first, so a read-denied file's
+                // contents (or existence, via the error text) never reach the model
+                if let Some(a) = &active
+                    && let Ok(hunks) = apply_patch::parse_patch(&patch)
+                {
+                    for h in &hunks {
+                        let p = match h {
+                            apply_patch::Hunk::Add { path, .. }
+                            | apply_patch::Hunk::Delete { path }
+                            | apply_patch::Hunk::Update { path, .. } => path,
+                        };
+                        let abs = if p.is_absolute() { p.clone() } else { c.join(p) };
+                        crate::exec_ctx::check_with(&lua, a, "read", &abs.to_string_lossy())?;
+                    }
+                }
+                if let Some(a) = active
                     && !dry
                 {
                     let (p2, c2) = (patch.clone(), c.clone());
@@ -389,7 +487,22 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
 
 #[cfg(test)]
 mod shell_tests {
-    use super::is_compound;
+    use super::{IMAGE_ESTIMATE_BYTES, approx_tokens, estimate_bytes, is_compound};
+
+    #[test]
+    fn token_estimate_counts_bytes_and_images_as_a_constant() {
+        assert_eq!(approx_tokens("abcd".len()), 1);
+        assert_eq!(approx_tokens("中文".len()), 2, "6 bytes, not 2 characters");
+        let img = |data: &str| serde_json::json!([{ "type": "text", "text": "hi" }, { "type": "image", "mime": "image/png", "data": data }]);
+        let small = estimate_bytes(&img("eA=="));
+        let huge = estimate_bytes(&img(&"A".repeat(2_000_000)));
+        assert_eq!(small, huge, "the payload size doesn't matter");
+        assert!((IMAGE_ESTIMATE_BYTES..IMAGE_ESTIMATE_BYTES + 100).contains(&small), "{small}");
+        let url = serde_json::json!({ "type": "input_image", "image_url": format!("data:image/png;base64,{}", "A".repeat(100_000)) });
+        assert!(estimate_bytes(&url) < IMAGE_ESTIMATE_BYTES + 100);
+        let anthropic = serde_json::json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "A".repeat(50_000) } });
+        assert!(estimate_bytes(&anthropic) < 2 * IMAGE_ESTIMATE_BYTES, "{}", estimate_bytes(&anthropic));
+    }
 
     #[test]
     fn compound_detection() {

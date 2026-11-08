@@ -15,13 +15,14 @@ mod askpass;
 mod doctor;
 mod hardening;
 mod headless;
+mod login_cmd;
 mod peer;
 mod rpc;
 mod sandbox_cmd;
 mod signals;
 mod terminal;
 
-use mare_config::{Config, parse_override};
+use mare_config::Config;
 use mare_host::{Host, HostOptions};
 use mare_shared::ui::Mode;
 
@@ -34,7 +35,12 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 #[derive(Parser, Debug)]
-#[command(name = "mare", version, about = "Terminal coding agent harness (Rust core, Lua plugins)")]
+#[command(
+    name = "mare",
+    version,
+    long_version = LONG_VERSION,
+    about = "Terminal coding agent harness (Rust core, Lua plugins)"
+)]
 struct Cli {
     /// Initial prompt (interactive) or the prompt to run (with -p)
     prompt: Vec<String>,
@@ -45,10 +51,10 @@ struct Cli {
     #[arg(long, value_parser = ["text", "json", "rpc"])]
     mode: Option<String>,
     /// Shorthand for --mode json
-    #[arg(long)]
+    #[arg(long, conflicts_with = "mode")]
     json: bool,
     /// Bidirectional JSON-RPC 2.0 over stdin/stdout (same as --mode rpc; `mare rpc schema`)
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["print", "json", "mode"])]
     rpc: bool,
     /// Model, e.g. openai/gpt-6.1-terra
     #[arg(short, long, global = true)]
@@ -62,12 +68,25 @@ struct Cli {
     /// Append text to the system prompt
     #[arg(long, global = true, value_name = "TEXT")]
     append_system_prompt: Option<String>,
-    /// Continue the most recent session in this directory
+    /// Continue the most recent session in this directory (with --all: in any directory)
     #[arg(short = 'c', long = "continue")]
     continue_: bool,
-    /// Resume a session (file path or id prefix); without a value opens the picker
-    #[arg(short, long, num_args = 0..=1, default_missing_value = "")]
+    /// Resume a session: its id (or an unambiguous prefix), its name, -N (the Nth most recent)
+    /// or a file path; without a value opens the picker
+    #[arg(short, long, num_args = 0..=1, default_missing_value = "", allow_negative_numbers = true)]
     resume: Option<String>,
+    /// With -c / --resume: look at sessions of every directory, not just this one
+    #[arg(long)]
+    all: bool,
+    /// With -c / --resume: continue in a copy (a new session), leaving the original as it was
+    #[arg(long)]
+    fork_session: bool,
+    /// Use this id for the new session (8-64 letters, digits, - or _; e.g. a UUID)
+    #[arg(long, value_name = "ID")]
+    session_id: Option<String>,
+    /// Name the session (also `mare session new --name …`)
+    #[arg(long, value_name = "NAME", global = true)]
+    name: Option<String>,
     /// Do not persist this session
     #[arg(long)]
     no_session: bool,
@@ -75,8 +94,8 @@ struct Cli {
     #[arg(long, value_name = "N")]
     max_turns: Option<u32>,
     /// Stop the run after this long, e.g. 90s, 5m, 1h (headless exit code 4)
-    #[arg(long, value_name = "DURATION")]
-    timeout: Option<String>,
+    #[arg(long, value_name = "DURATION", value_parser = crate::headless::parse_duration, conflicts_with = "rpc")]
+    timeout: Option<std::time::Duration>,
     /// Permission preset for this session: read-only | auto | full-access (SPEC §5.9)
     #[arg(long, value_parser = ["read-only", "auto", "full-access"])]
     permission: Option<String>,
@@ -88,8 +107,12 @@ struct Cli {
     #[arg(long)]
     peer: bool,
     /// Override config values: --set plugins.tools.edit_mode=replace
-    #[arg(long = "set", value_name = "KEY=VALUE", global = true)]
-    set: Vec<String>,
+    #[arg(long = "set", value_name = "KEY=VALUE", global = true, value_parser = mare_config::parse_override)]
+    set: Vec<(String, serde_json::Value)>,
+    /// Refuse to start when the configuration has warnings (unknown options, type errors,
+    /// unparseable MARE_* values) instead of printing them
+    #[arg(long, global = true)]
+    strict_config: bool,
     /// Skip packages, user and project plugins (builtins only)
     #[arg(long, global = true)]
     no_plugins: bool,
@@ -100,6 +123,10 @@ struct Cli {
     /// Don't trust this project for this run, whatever was saved (pi `--no-approve`)
     #[arg(long, global = true)]
     no_approve: bool,
+    /// Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and
+    /// configuration hash) without asking — for headless runs (SPEC §5.2.1)
+    #[arg(long, global = true)]
+    approve_mcps: bool,
     /// Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
     #[arg(long, global = true)]
     clean: bool,
@@ -131,6 +158,12 @@ enum Cmd {
         #[arg(long)]
         revoke: bool,
     },
+    /// Sessions: `mare session new` creates an empty session and prints its id (for scripts:
+    /// `mare -p --resume <id> …`)
+    Session {
+        #[command(subcommand)]
+        action: SessionCmd,
+    },
     /// Print the runtime directory (read-only copies of builtin plugins and types)
     Runtime,
     /// Create a default ~/.config/mare/init.lua and .luarc.json
@@ -140,10 +173,41 @@ enum Cmd {
         /// Safe fixes only: create missing directories, tighten permissions (0700 / 0600)
         #[arg(long)]
         fix: bool,
+        /// Print the checks as one JSON document
+        #[arg(long)]
+        json: bool,
+    },
+    /// Log in to a provider (default openai: ChatGPT); `mare login status` lists every provider
+    Login {
+        /// provider name, or `status`
+        provider: Option<String>,
+        /// Read an API key from stdin: `printenv OPENAI_API_KEY | mare login openai --with-api-key`
+        #[arg(long)]
+        with_api_key: bool,
+        /// ChatGPT: sign in with a device code (no browser here, e.g. over SSH)
+        #[arg(long, conflicts_with = "with_api_key")]
+        device_auth: bool,
+    },
+    /// Remove a provider's stored credentials (all of them; tokens are revoked first)
+    Logout { provider: Option<String> },
+    /// Model catalogue: `mare models refresh` re-reads every logged-in provider's model list
+    Models {
+        #[command(subcommand)]
+        action: ModelsCmd,
+    },
+    /// Print a shell completion script: `mare completion zsh > ~/.zfunc/_mare`
+    Completion {
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
     },
     /// sudo askpass helper (run by sudo through SUDO_ASKPASS while the TUI is open)
     #[command(hide = true)]
     Askpass { prompt: Option<String> },
+    /// MCP servers: list, list-tools, enable, disable, login (SPEC §5.2.1)
+    Mcp {
+        #[command(subcommand)]
+        action: McpCmd,
+    },
     /// Talk to mare sessions over their peer sockets (SPEC §5.11)
     Peer {
         #[command(subcommand)]
@@ -184,6 +248,26 @@ enum SandboxCmd {
 }
 
 #[derive(Subcommand, Debug)]
+enum ModelsCmd {
+    /// Fetch the model lists (and models.dev metadata) now
+    Refresh,
+}
+
+#[derive(Subcommand, Debug)]
+enum McpCmd {
+    /// Connect to every enabled server and print its state, tools and errors (exit 1 on problems)
+    List,
+    /// Print a server's tools with their input schemas
+    ListTools { server: String },
+    /// Enable a server in this project (kept in the state directory, not the config file)
+    Enable { server: String },
+    /// Disable a server in this project
+    Disable { server: String },
+    /// Log in to an OAuth server in the browser
+    Login { server: String },
+}
+
+#[derive(Subcommand, Debug)]
 enum PeerCmd {
     /// Send a message to a session: by default the one this process runs under
     /// ($MARE_PEER_SOCKET, set for tools and hooks); held until its user confirms
@@ -194,6 +278,12 @@ enum PeerCmd {
         /// the message (read from stdin when omitted)
         text: Vec<String>,
     },
+}
+
+#[derive(Subcommand, Debug)]
+enum SessionCmd {
+    /// Create an empty session in this directory and print its id
+    New,
 }
 
 #[derive(Subcommand, Debug)]
@@ -219,11 +309,11 @@ enum PkgCmd {
 /// `MARE_LOG` sets the level / filter (`info` by default; e.g. `debug`, `mare_binding=trace`).
 fn init_logging() {
     // opened on the first log line, not at startup
-    let writer = std::sync::Mutex::new(mare_shared::logfile::Lazy::new(
+    let writer = std::sync::Mutex::new(mare_shared::logfile::Redacting(mare_shared::logfile::Lazy::new(
         &mare_shared::paths::log_dir(),
         mare_shared::logfile::MAX_BYTES,
         mare_shared::logfile::KEEP,
-    ));
+    )));
     let filter = tracing_subscriber::EnvFilter::try_from_env("MARE_LOG").unwrap_or_else(|_| "info".into());
     let _ = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(writer).try_init();
 }
@@ -341,7 +431,7 @@ pub fn main() -> Result<()> {
     mare_shared::profile::start();
     // sandbox capability probes (child processes) run while the rest of startup proceeds
     mare_binding::ossandbox::warm();
-    let cli = Cli::parse();
+    let cli = parse_cli();
     mare_shared::profile::mark("cli parsed");
     init_logging();
     mare_shared::profile::mark("logging");
@@ -362,10 +452,8 @@ async fn run(cli: Cli) -> Result<i32> {
         None => std::env::current_dir()?,
     };
     let apply_overrides = |cfg: &mut Config| {
-        for s in &cli.set {
-            if let Some((k, v)) = parse_override(s) {
-                cfg.set_dotted(&k, v);
-            }
+        for (k, v) in &cli.set {
+            cfg.set_dotted(k, v.clone());
         }
     };
 
@@ -374,15 +462,16 @@ async fn run(cli: Cli) -> Result<i32> {
             Cmd::Pkg { action } => {
                 let mut cfg = mare_plugin::config_load::load(&cwd, false).await?;
                 apply_overrides(&mut cfg);
-                match action {
-                    PkgCmd::Sync => mare_pkg::sync(&cfg.value, &mut |l| println!("{l}"))?,
-                    PkgCmd::Upgrade { name } => {
-                        mare_pkg::upgrade(&cfg.value, name.as_deref(), &mut |l| println!("{l}"))?
-                    }
-                    PkgCmd::Restore => mare_pkg::restore(&cfg.value, &mut |l| println!("{l}"))?,
-                    PkgCmd::List => mare_pkg::list(&cfg.value, &mut |l| println!("{l}"))?,
-                    PkgCmd::Clean => mare_pkg::remove_unused(&cfg.value, &mut |l| println!("{l}"))?,
-                }
+                // off the runtime thread; Ctrl-C stops git (SPEC §3.3: cancellable)
+                let (v, name) = (cfg.value, if let PkgCmd::Upgrade { name } = action { name.clone() } else { None });
+                let op: fn(&serde_json::Value, Option<&str>, mare_pkg::Log) -> anyhow::Result<()> = match action {
+                    PkgCmd::Sync => |c, _, l| mare_pkg::sync(c, l),
+                    PkgCmd::Upgrade { .. } => |c, n, l| mare_pkg::upgrade(c, n, l),
+                    PkgCmd::Restore => |c, _, l| mare_pkg::restore(c, l),
+                    PkgCmd::List => |c, _, l| mare_pkg::list(c, l),
+                    PkgCmd::Clean => |c, _, l| mare_pkg::remove_unused(c, l),
+                };
+                mare_plugin::pkg_binding::run_cli(move |log| op(&v, name.as_deref(), log)).await?;
                 return Ok(0);
             }
             Cmd::Trust { revoke } => {
@@ -390,6 +479,7 @@ async fn run(cli: Cli) -> Result<i32> {
                 println!("{} {}", if *revoke { "untrusted" } else { "trusted" }, cwd.display());
                 return Ok(0);
             }
+            Cmd::Session { action: SessionCmd::New } => return session_new(&cwd, cli.name.clone()).await,
             Cmd::Runtime => {
                 println!("{}", mare_plugin::runtime::ensure()?.display());
                 return Ok(0);
@@ -400,9 +490,32 @@ async fn run(cli: Cli) -> Result<i32> {
                 }
                 return Ok(0);
             }
-            Cmd::Doctor { fix } => {
+            Cmd::Doctor { fix, json } => {
                 let trusted = mare_config::trust::decision(&cwd).unwrap_or(false);
-                return crate::doctor::run(&cwd, trusted, *fix).await;
+                return crate::doctor::run(&cwd, trusted, *fix, *json).await;
+            }
+            Cmd::Login { provider, with_api_key, device_auth } => {
+                let req = if provider.as_deref() == Some("status") {
+                    crate::login_cmd::Request::Status
+                } else {
+                    crate::login_cmd::Request::Login {
+                        provider: provider.clone(),
+                        with_api_key: *with_api_key,
+                        device_auth: *device_auth,
+                    }
+                };
+                return crate::login_cmd::run(&cwd, req).await;
+            }
+            Cmd::Logout { provider } => {
+                return crate::login_cmd::run(&cwd, crate::login_cmd::Request::Logout(provider.clone())).await;
+            }
+            Cmd::Models { action: ModelsCmd::Refresh } => {
+                return crate::login_cmd::run(&cwd, crate::login_cmd::Request::ModelsRefresh).await;
+            }
+            Cmd::Completion { shell } => {
+                use clap::CommandFactory;
+                clap_complete::generate(*shell, &mut Cli::command(), "mare", &mut std::io::stdout());
+                return Ok(0);
             }
             Cmd::Sandbox { action } => {
                 let cfg = mare_plugin::config_load::load(&cwd, false).await?;
@@ -412,6 +525,17 @@ async fn run(cli: Cli) -> Result<i32> {
                     }
                     SandboxCmd::Status { require_full } => crate::sandbox_cmd::status(*require_full),
                 });
+            }
+            Cmd::Mcp { action } => {
+                let (name, server) = match action {
+                    McpCmd::List => ("list", None),
+                    McpCmd::ListTools { server } => ("list-tools", Some(server.clone())),
+                    McpCmd::Enable { server } => ("enable", Some(server.clone())),
+                    McpCmd::Disable { server } => ("disable", Some(server.clone())),
+                    McpCmd::Login { server } => ("login", Some(server.clone())),
+                };
+                let trusted = !cli.no_approve && (cli.approve || mare_config::trust::decision(&cwd).unwrap_or(false));
+                return mcp_cli(&cwd, trusted, cli.approve_mcps, name, server).await;
             }
             Cmd::Peer { action: PeerCmd::Send { to, text } } => {
                 return crate::peer::send_cli(to.as_deref(), text).await;
@@ -494,25 +618,50 @@ async fn run(cli: Cli) -> Result<i32> {
         }
     });
 
-    let mut prompt = expand_attachments(&cli.prompt, &cwd);
-    if matches!(mode, Mode::Print | Mode::Json) && !std::io::stdin().is_terminal() {
-        // piped stdin is appended to the prompt
-        let mut s = String::new();
-        use std::io::Read;
-        std::io::stdin().read_to_string(&mut s)?;
-        if !s.trim().is_empty() {
-            prompt = if prompt.is_empty() { s } else { format!("{prompt}\n\n{s}") };
+    let headless_json = mode == Mode::Json;
+    // --timeout bounds a headless run only (clap already refuses it with --rpc)
+    if cli.timeout.is_some() && !matches!(mode, Mode::Print | Mode::Json) {
+        eprintln!("mare: --timeout only applies to headless runs (-p / --json)");
+        return Ok(2);
+    }
+    let mut prompt;
+    if matches!(mode, Mode::Print | Mode::Json) {
+        // `-` (or no prompt with piped stdin) reads the prompt from stdin; a prompt argument
+        // gets piped stdin appended as <stdin>…</stdin> (Codex exec/src/lib.rs:1900-1952)
+        let dash = cli.prompt.len() == 1 && cli.prompt[0] == "-";
+        let args: &[String] = if dash { &[] } else { &cli.prompt };
+        prompt = expand_attachments(args, &cwd);
+        let piped = !std::io::stdin().is_terminal();
+        if dash || (prompt.is_empty() && piped && !cli.continue_) {
+            match read_stdin_prompt(None) {
+                Ok(Some(s)) if !s.trim().is_empty() => prompt = s,
+                Ok(_) => return Ok(crate::headless::usage_error(headless_json, "no prompt provided via stdin")),
+                Err(e) => return Ok(crate::headless::usage_error(headless_json, &e)),
+            }
+        } else if piped && !prompt.is_empty() {
+            match read_stdin_prompt(Some(STDIN_FIRST_BYTE_WAIT)) {
+                Ok(Some(s)) if !s.trim().is_empty() => prompt = prompt_with_stdin(&prompt, &s),
+                Ok(_) => {}
+                Err(e) => return Ok(crate::headless::usage_error(headless_json, &e)),
+            }
         }
+    } else {
+        prompt = expand_attachments(&cli.prompt, &cwd);
     }
 
     let args = serde_json::json!({
         "continue": cli.continue_,
         "resume": cli.resume,
+        "all": cli.all,
+        "fork_session": cli.fork_session,
+        "session_id": cli.session_id,
+        "name": cli.name,
         "no_session": cli.no_session,
         "permission": if cli.yolo { Some("full-access".to_string()) } else { cli.permission.clone() },
         "prompt": prompt,
         // "trusted" | "untrusted" | "undecided": context labels AGENTS.md of untrusted projects
         "trust": trust.state(),
+        "approve_mcps": cli.approve_mcps,
         // the TUI asks with an overlay after its first frame (then loads them, if trusted)
         "trust_pending": !no_plugins && trust.source == mare_config::trust::Source::Pending,
     });
@@ -550,15 +699,16 @@ async fn run(cli: Cli) -> Result<i32> {
                     "no prompt given (with -c, an empty prompt continues an interrupted turn)",
                 ));
             }
-            let timeout = match cli.timeout.as_deref().map(crate::headless::parse_duration).transpose() {
-                Ok(t) => t,
-                Err(e) => return Ok(crate::headless::usage_error(json, &format!("--timeout: {e}"))),
-            };
+            let timeout = cli.timeout;
             // a host that can't start (init.lua, configuration) is a usage error: exit code 2
             let host = match Host::new(opts).await {
                 Ok(h) => h,
                 Err(e) => return Ok(crate::headless::usage_error(json, &format!("{e:#}"))),
             };
+            if let Err(msg) = report_config_warnings(&host, cli.strict_config) {
+                host.shutdown().await;
+                return Ok(crate::headless::usage_error(json, &msg));
+            }
             if cli.peer {
                 start_peer(&host);
             }
@@ -566,6 +716,11 @@ async fn run(cli: Cli) -> Result<i32> {
         }
         Mode::Rpc => {
             let host = Host::new(opts).await?;
+            if let Err(msg) = report_config_warnings(&host, cli.strict_config) {
+                host.shutdown().await;
+                eprintln!("mare: {msg}");
+                return Ok(2);
+            }
             if cli.peer {
                 start_peer(&host);
             }
@@ -573,6 +728,203 @@ async fn run(cli: Cli) -> Result<i32> {
         }
         Mode::Acp => crate::acp::run(opts).await,
         Mode::Child => unreachable!(),
+    }
+}
+
+/// `mare --version`: version, commit, commit date, target (build.rs).
+const LONG_VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    "\ncommit: ",
+    env!("MARE_GIT_COMMIT"),
+    "\ndate: ",
+    env!("MARE_GIT_DATE"),
+    "\ntarget: ",
+    env!("MARE_TARGET"),
+);
+
+/// Parse the command line. A usage error in `--json` mode still ends with one `settled` line
+/// (exit code 2), so a script reading the event stream always gets the outcome.
+fn parse_cli() -> Cli {
+    match Cli::try_parse() {
+        Ok(c) => c,
+        Err(e) => {
+            use clap::error::ErrorKind;
+            let args: Vec<String> = std::env::args().collect();
+            let json = args.iter().any(|a| a == "--json" || a == "--mode=json")
+                || args.windows(2).any(|w| w[0] == "--mode" && w[1] == "json");
+            if json && !matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
+                let first = e.to_string();
+                let msg = first.lines().next().unwrap_or("invalid arguments").trim_start_matches("error: ");
+                std::process::exit(crate::headless::usage_error(true, msg));
+            }
+            e.exit()
+        }
+    }
+}
+
+/// With a prompt argument, piped stdin is only appended when its first byte (or EOF) arrives
+/// within this long: an inherited pipe that never closes must not hang the run.
+const STDIN_FIRST_BYTE_WAIT: std::time::Duration = std::time::Duration::from_millis(1000);
+/// Largest stdin prompt (larger input is a usage error, not unbounded memory).
+const MAX_STDIN_PROMPT: usize = 64 * 1024 * 1024;
+
+/// Read the prompt from stdin (UTF-8, at most [`MAX_STDIN_PROMPT`]). `first_byte_wait`: give
+/// up (`Ok(None)`, stdin ignored) when nothing — not even EOF — arrives within it.
+fn read_stdin_prompt(first_byte_wait: Option<std::time::Duration>) -> Result<Option<String>, String> {
+    use std::io::Read;
+    let (tx, rx) = std::sync::mpsc::channel::<std::io::Result<Vec<u8>>>();
+    let (first_tx, first_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin().lock();
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut out = Vec::new();
+        let mut first = Some(first_tx);
+        loop {
+            match stdin.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Some(f) = first.take() {
+                        let _ = f.send(());
+                    }
+                    out.extend_from_slice(&buf[..n]);
+                    if out.len() > MAX_STDIN_PROMPT {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            }
+        }
+        drop(first);
+        let _ = tx.send(Ok(out));
+    });
+    if let Some(wait) = first_byte_wait {
+        // Ok: data arrived; Disconnected: EOF (or an error) before any data
+        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = first_rx.recv_timeout(wait) {
+            tracing::info!("stdin: nothing arrived within {wait:?}; not appending it to the prompt");
+            return Ok(None);
+        }
+    }
+    let bytes = match rx.recv() {
+        Ok(Ok(b)) => b,
+        Ok(Err(e)) => return Err(format!("failed to read the prompt from stdin: {e}")),
+        Err(_) => return Err("failed to read the prompt from stdin".into()),
+    };
+    if bytes.len() > MAX_STDIN_PROMPT {
+        return Err(format!("stdin is larger than {} MiB", MAX_STDIN_PROMPT / (1024 * 1024)));
+    }
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    String::from_utf8(bytes.to_vec()).map(Some).map_err(|e| {
+        format!(
+            "stdin is not valid UTF-8 (invalid byte at offset {}): pass text, or convert it first",
+            e.utf8_error().valid_up_to()
+        )
+    })
+}
+
+/// A prompt argument plus piped stdin (Codex `prompt_with_stdin_context`, Apache-2.0).
+fn prompt_with_stdin(prompt: &str, stdin: &str) -> String {
+    let mut out = format!("{prompt}\n\n<stdin>\n{stdin}");
+    if !stdin.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("</stdin>");
+    out
+}
+
+/// Headless / RPC: configuration warnings (unknown `mare.o.*` names, type errors, bad `MARE_*`
+/// values) go to stderr, where scripts see them (Codex cli/src/main.rs config warnings);
+/// `--strict-config` turns them into a usage error.
+fn report_config_warnings(host: &Host, strict: bool) -> std::result::Result<(), String> {
+    let mut warnings = mare_config::env_warnings();
+    if let Ok(mare) = host.lua().globals().get::<mlua::Table>("mare")
+        && let Ok(Some(w)) = mare.get::<Option<Vec<String>>>("_warnings")
+    {
+        warnings.extend(w);
+    }
+    if warnings.is_empty() {
+        return Ok(());
+    }
+    if strict {
+        return Err(format!("configuration warnings (--strict-config): {}", warnings.join("; ")));
+    }
+    for w in &warnings {
+        eprintln!("mare: config warning: {w}");
+    }
+    Ok(())
+}
+
+/// `mare mcp …`: a headless host whose `mcp` plugin answers the `mcp/cli` event.
+async fn mcp_cli(
+    cwd: &std::path::Path,
+    trusted: bool,
+    approve: bool,
+    action: &str,
+    server: Option<String>,
+) -> Result<i32> {
+    let opts = HostOptions {
+        cwd: cwd.to_path_buf(),
+        mode: Mode::Print,
+        config: serde_json::json!({}),
+        load_init: true,
+        project_trusted: trusted,
+        args: serde_json::json!({ "no_session": true, "approve_mcps": approve }),
+        no_user_plugins: false,
+    };
+    let host = Host::new(opts).await?;
+    let lua = host.lua();
+    let req = lua.create_table()?;
+    req.set("action", action)?;
+    req.set("server", server)?;
+    req.set("lines", lua.create_table()?)?;
+    req.set("code", 0)?;
+    host.kernel.emit("mcp/cli", mlua::MultiValue::from_vec(vec![mlua::Value::Table(req.clone())])).await;
+    let lines: mlua::Table = req.get("lines")?;
+    if lines.raw_len() == 0 {
+        println!("the mcp plugin is disabled");
+    }
+    for l in lines.sequence_values::<String>().flatten() {
+        println!("{l}");
+    }
+    let code: i32 = req.get("code")?;
+    host.shutdown().await;
+    Ok(code)
+}
+
+/// `mare session new`: the session plugin creates the session file (header only) and indexes it;
+/// its id goes to stdout (Cursor `create-chat`).
+async fn session_new(cwd: &std::path::Path, name: Option<String>) -> Result<i32> {
+    let opts = HostOptions {
+        cwd: cwd.to_path_buf(),
+        mode: Mode::Print,
+        config: serde_json::json!({}),
+        load_init: false,
+        project_trusted: false,
+        args: serde_json::json!({ "session_new": true, "name": name }),
+        no_user_plugins: true,
+    };
+    let host = Host::new(opts).await?;
+    let mut id = None;
+    if let Some(s) = host.service_table("session")
+        && let Ok(info) = s.get::<mlua::Function>("info")
+        && let Ok(mlua::Value::Table(t)) = info.call_async::<mlua::Value>((s, mlua::Value::Nil)).await
+        && t.get::<Option<String>>("path").ok().flatten().is_some()
+    {
+        id = t.get::<Option<String>>("id").ok().flatten();
+    }
+    host.shutdown().await;
+    match id {
+        Some(id) => {
+            println!("{id}");
+            Ok(0)
+        }
+        None => {
+            eprintln!("mare: no session created (sessions are off?)");
+            Ok(1)
+        }
     }
 }
 

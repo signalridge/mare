@@ -126,13 +126,19 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     // CORRUPT; the file is untouched on any of them.
     t.set(
         "open",
-        lua.create_function(|lua, p: String| {
+        // open(path, {existing = true}): resuming — a missing file is an error carrying
+        // mare_store::NOT_FOUND instead of a new, headerless session (nothing is created)
+        lua.create_function(|lua, (p, opts): (String, Option<Table>)| {
             crate::exec_ctx::check(lua, "write", &p)?;
+            let existing = opts.and_then(|o| o.get::<Option<bool>>("existing").ok().flatten()).unwrap_or(false);
             // a matching checkpoint lets open validate only what was appended after it
             let cp = mare_store::index::read_checkpoint(&index_path(), Path::new(&p));
-            Ok(LuaSessionFile {
-                file: Arc::new(Mutex::new(Some(SessionFile::open_with(Path::new(&p), cp.as_ref()).map_err(rt_err)?))),
-            })
+            let f = if existing {
+                SessionFile::open_existing(Path::new(&p), cp.as_ref())
+            } else {
+                SessionFile::open_with(Path::new(&p), cp.as_ref())
+            };
+            Ok(LuaSessionFile { file: Arc::new(Mutex::new(Some(f.map_err(rt_err)?))) })
         })?,
     )?;
     // read(path, {lenient?}) -> entries, skipped, intact, stable (async: parsing runs on the
@@ -171,6 +177,20 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 .into_iter()
                 .map(|f| f.to_string_lossy().into_owned())
                 .collect::<Vec<_>>())
+        })?,
+    )?;
+    // delete(path) -> true | nil, err: the session and everything that belongs to it (lock,
+    // backup, attachments, snapshots, sub-agent sessions), under its lock — refused (LOCKED /
+    // OPEN_HERE) while open. The index is the caller's: append a tombstone {id, deleted = true}.
+    t.set(
+        "delete",
+        lua.create_async_function(|_, p: String| async move {
+            let r =
+                tokio::task::spawn_blocking(move || mare_store::delete_session(Path::new(&p))).await.map_err(rt_err)?;
+            Ok(match r {
+                Ok(()) => (true, None),
+                Err(e) => (false, Some(format!("{e:#}"))),
+            })
         })?,
     )?;
     t.set(

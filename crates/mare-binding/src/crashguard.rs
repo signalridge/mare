@@ -46,8 +46,17 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
+/// The state; a missing file is empty. A corrupt one is also treated as empty (the guard must not
+/// block every request), but not silently: the crash counts it held are lost.
 fn load(p: &Path) -> State {
-    std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    let Ok(b) = std::fs::read(p) else { return State::default() };
+    match serde_json::from_slice(&b) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!("crash guard: {} is unreadable ({e}); starting with empty crash counts", p.display());
+            State::default()
+        }
+    }
 }
 
 fn save(p: &Path, s: &State) -> std::io::Result<()> {
@@ -110,11 +119,24 @@ fn evict(s: &mut State) {
 
 /// The attempt ended normally: the request made progress, its crash count is cleared.
 pub fn finish(p: &Path, fp: &str) -> std::io::Result<()> {
+    end(p, fp, true)
+}
+
+/// The request was not sent (refused at the crash limit): it is no longer in flight — so it is
+/// evictable and the next `begin` does not count another crash — but its count is kept, so the
+/// same request stays refused.
+pub fn release(p: &Path, fp: &str) -> std::io::Result<()> {
+    end(p, fp, false)
+}
+
+fn end(p: &Path, fp: &str, clear: bool) -> std::io::Result<()> {
     locked(p, || {
         let mut s = load(p);
         let Some(e) = s.entries.get_mut(fp) else { return Ok(()) };
         e.inflight = false;
-        e.crashes = 0;
+        if clear {
+            e.crashes = 0;
+        }
         e.at = now_ms();
         evict(&mut s);
         save(p, &s)
@@ -137,6 +159,13 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             tokio::task::spawn_blocking(move || finish(&path(), &fp)).await.map_err(rt_err)?.map_err(rt_err)
         })?,
     )?;
+    // release(fingerprint): the request was refused, not sent (keeps its crash count)
+    t.set(
+        "release",
+        lua.create_async_function(|_, fp: String| async move {
+            tokio::task::spawn_blocking(move || release(&path(), &fp)).await.map_err(rt_err)?.map_err(rt_err)
+        })?,
+    )?;
     mare.set("crash", t)?;
     Ok(())
 }
@@ -157,6 +186,28 @@ mod tests {
         finish(&p, "a").unwrap();
         assert!(!load(&p).entries["a"].inflight, "finished entries are kept as ended");
         assert_eq!(begin(&p, "a").unwrap(), 0, "a normal finish resets it");
+    }
+
+    #[test]
+    fn a_refused_request_stays_refused_without_counting_more_crashes() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("crash-guard.json");
+        for _ in 0..3 {
+            begin(&p, "a").unwrap();
+        }
+        assert_eq!(begin(&p, "a").unwrap(), 3, "at the limit");
+        release(&p, "a").unwrap();
+        assert!(!load(&p).entries["a"].inflight, "a refused request is not in flight (evictable)");
+        assert_eq!(begin(&p, "a").unwrap(), 3, "still refused; the refusal is not another crash");
+    }
+
+    #[test]
+    fn a_corrupt_state_file_starts_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("crash-guard.json");
+        std::fs::write(&p, b"{not json").unwrap();
+        assert_eq!(begin(&p, "a").unwrap(), 0);
+        assert!(load(&p).entries.contains_key("a"), "rewritten as valid state");
     }
 
     #[test]

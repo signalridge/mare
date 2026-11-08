@@ -480,25 +480,96 @@ fn lexical(p: &Path) -> PathBuf {
     out
 }
 
-/// Resolve symlinks for the longest existing prefix (paths that don't exist yet — a file about to
-/// be created — still resolve through their parent). `.`/`..` are dropped lexically first so a
-/// missing intermediate directory can't hide an escape.
+/// The physical path the kernel would open for `p`: symlinks are resolved component by
+/// component and `..` applies to the *resolved* parent, as the kernel does (so `ws/link/..` is
+/// the parent of link's target, never `ws/`). Components that don't exist yet (a file about to
+/// be created) are appended lexically — a missing directory can't be a link. Callers check the
+/// returned path and then write to that same path (dsh fs-sandbox `index.ts:148-175`: return the
+/// canonical target and act on it). One implementation for every backend (Windows included,
+/// `dunce` strips `\\?\`).
 pub fn resolve(p: &Path) -> PathBuf {
-    let lexical = lexical(p);
-    let mut existing = lexical.clone();
-    let mut rest: Vec<std::ffi::OsString> = vec![];
-    loop {
-        if let Ok(mut out) = std::fs::canonicalize(&existing) {
-            out.extend(rest.iter().rev());
-            return out;
+    let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(p) };
+    let mut pending: std::collections::VecDeque<std::ffi::OsString> = std::collections::VecDeque::new();
+    let mut out = PathBuf::new();
+    for c in abs.components() {
+        match c {
+            Component::Prefix(_) | Component::RootDir => out.push(c.as_os_str()),
+            other => pending.push_back(other.as_os_str().to_os_string()),
         }
-        match (existing.file_name().map(|s| s.to_os_string()), existing.parent()) {
-            (Some(name), Some(parent)) => {
-                rest.push(name);
-                existing = parent.to_path_buf();
+    }
+    let mut hops = 0;
+    let mut missing = false; // once a component doesn't exist, the rest is lexical
+    while let Some(name) = pending.pop_front() {
+        if name == "." {
+            continue;
+        }
+        if name == ".." {
+            out.pop();
+            continue;
+        }
+        let cand = out.join(&name);
+        if missing {
+            out = cand;
+            continue;
+        }
+        match std::fs::symlink_metadata(&cand) {
+            Ok(m) if m.file_type().is_symlink() => {
+                hops += 1;
+                let Ok(target) = std::fs::read_link(&cand) else {
+                    out = cand;
+                    continue;
+                };
+                if hops > 40 {
+                    // a link loop: leave it to the kernel (it fails with ELOOP)
+                    out = cand;
+                    continue;
+                }
+                // splice the target's components in front of what's left
+                let mut front: Vec<std::ffi::OsString> = vec![];
+                if target.is_absolute() {
+                    out = PathBuf::new();
+                    for c in target.components() {
+                        match c {
+                            Component::Prefix(_) | Component::RootDir => out.push(c.as_os_str()),
+                            other => front.push(other.as_os_str().to_os_string()),
+                        }
+                    }
+                } else {
+                    front.extend(target.components().map(|c| c.as_os_str().to_os_string()));
+                }
+                for f in front.into_iter().rev() {
+                    pending.push_front(f);
+                }
             }
-            _ => return lexical,
+            Ok(_) => out = cand,
+            Err(_) => {
+                missing = true;
+                out = cand;
+            }
         }
+    }
+    // the same spelling canonicalize gives (macOS /private/var, Windows without \\?\)
+    dunce::canonicalize(&out).unwrap_or(out)
+}
+
+/// Case-folding key for comparing paths on case-insensitive file systems (macOS, Windows):
+/// resolved, separators unified, lowercased there; unchanged elsewhere (Codex
+/// `windows-sandbox-rs/src/path_normalization.rs` canonical_path_key).
+pub fn canonical_path_key(p: &Path) -> String {
+    let s = resolve(p).to_string_lossy().into_owned();
+    if cfg!(any(target_os = "macos", windows)) { s.replace('\\', "/").to_lowercase() } else { s }
+}
+
+/// `p` is `root` or inside it, compared case-insensitively where the file system is
+/// (`.GIT/config` is `.git/config` on macOS and Windows). Both sides are already resolved.
+pub fn path_within(p: &Path, root: &Path) -> bool {
+    if cfg!(any(target_os = "macos", windows)) {
+        let fold = |x: &Path| x.to_string_lossy().replace('\\', "/").to_lowercase();
+        let (p, r) = (fold(p), fold(root));
+        let r = r.trim_end_matches('/');
+        p == r || p.starts_with(&format!("{r}/"))
+    } else {
+        p.starts_with(root)
     }
 }
 
@@ -567,10 +638,29 @@ fn temp_roots() -> Vec<PathBuf> {
     if let Ok(t) = std::env::var("TMPDIR") {
         v.push(t.into());
     }
-    if cfg!(target_os = "macos") {
-        v.push("/private/var/folders".into());
+    // macOS: this user's temp dir only, never all of /private/var/folders (other apps' caches;
+    // Codex protocol/src/permissions.rs grants TMPDIR and /tmp)
+    #[cfg(target_os = "macos")]
+    if let Some(t) = darwin_user_temp_dir() {
+        v.push(t);
     }
-    v.into_iter().filter_map(|p| std::fs::canonicalize(p).ok()).collect()
+    let mut out: Vec<PathBuf> = v.into_iter().filter_map(|p| std::fs::canonicalize(p).ok()).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// `confstr(_CS_DARWIN_USER_TEMP_DIR)`: the per-user temp dir under /var/folders.
+#[cfg(target_os = "macos")]
+fn darwin_user_temp_dir() -> Option<PathBuf> {
+    let mut buf = vec![0u8; 1024];
+    // SAFETY: buf is valid for buf.len() bytes; confstr writes a NUL-terminated string
+    let n = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, buf.as_mut_ptr().cast(), buf.len()) };
+    if n == 0 || n > buf.len() {
+        return None;
+    }
+    buf.truncate(n - 1);
+    String::from_utf8(buf).ok().map(PathBuf::from)
 }
 
 /// Roots every process needs to read when reads are restricted (binaries, libraries, config).
@@ -852,9 +942,10 @@ impl Policy {
             return false;
         }
         // `.git` / `.mare` stay read-only inside writable roots unless explicitly granted
-        // (SPEC §5.9 part one; Codex protocol/src/permissions.rs read-only subpaths)
-        !self.protected_subpaths().iter().any(|s| p.starts_with(s))
-            || self.granted_in_protected().iter().any(|g| p.starts_with(g))
+        // (SPEC §5.9 part one; Codex protocol/src/permissions.rs read-only subpaths); compared
+        // case-insensitively on macOS/Windows, where `.GIT/config` is the same file
+        !self.protected_subpaths().iter().any(|s| path_within(&p, s))
+            || self.granted_in_protected().iter().any(|g| path_within(&p, g))
     }
 
     /// Read-only subpaths inside the workspace roots (SPEC §5.9 part one, after Codex
@@ -870,7 +961,9 @@ impl Policy {
                     out.push(gitdir);
                 }
                 out.push(git);
-            } else if git.is_dir() {
+            } else {
+                // a directory, or protected before it exists (Codex protected create targets:
+                // a sandboxed `git init` would otherwise plant hooks)
                 out.push(git);
             }
             out.push(root.join(".mare"));
@@ -1072,7 +1165,8 @@ impl Policy {
     pub fn landlock_rw(&self) -> Vec<PathBuf> {
         let mut rw: Vec<PathBuf> = vec!["/dev/null".into()];
         if self.level == Level::WorkspaceWrite {
-            rw.push("/tmp".into());
+            // the same temp roots every other backend grants (/tmp, temp_dir, $TMPDIR)
+            rw.extend(temp_roots());
             rw.extend(self.workspace_roots());
         }
         rw.extend(passthrough_dirs());
@@ -1262,6 +1356,26 @@ pub struct Prepared {
     pub backend: Backend,
     /// Windows: capability SIDs granted on the writable roots (the runner restricts to them)
     pub win_sids: Vec<String>,
+    /// Protected paths (`.git`, `.mare`) that didn't exist when the command started, on backends
+    /// that can't mount over a missing path (bwrap, Landlock, Windows): if the command creates
+    /// one it is removed when the command ends (Codex linux-sandbox protected create targets +
+    /// `cleanup_protected_create_targets`)
+    pub protected_missing: Vec<PathBuf>,
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        for p in &self.protected_missing {
+            let Ok(m) = std::fs::symlink_metadata(p) else { continue };
+            let r = if m.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+            tracing::warn!(
+                "sandbox: a command created the protected path {} — removed ({})",
+                p.display(),
+                if r.is_ok() { "ok" } else { "failed" }
+            );
+            let _ = r;
+        }
+    }
 }
 
 impl Prepared {
@@ -1309,7 +1423,19 @@ impl Prepared {
                 rt_err(format!("{}granting the sandbox accounts: {e}", crate::winsandbox::RUNNER_SIGNATURE))
             })?;
         }
-        Ok(Self { policy, proxy, cwd: cwd.to_path_buf(), backend, win_sids })
+        // Seatbelt denies the protected paths by name, existing or not; the other backends can't
+        // mount over / deny a missing path, so creating one is undone when the command ends
+        let protected_missing = if policy.level == Level::WorkspaceWrite && backend != Backend::Seatbelt {
+            let granted = policy.granted_in_protected();
+            policy
+                .protected_subpaths()
+                .into_iter()
+                .filter(|p| std::fs::symlink_metadata(p).is_err() && !granted.iter().any(|g| p.starts_with(g)))
+                .collect()
+        } else {
+            vec![]
+        };
+        Ok(Self { policy, proxy, cwd: cwd.to_path_buf(), backend, win_sids, protected_missing })
     }
 
     /// The command to run in place of `cmd args…`, plus extra environment.
@@ -1446,8 +1572,10 @@ pub fn landlock_restrict(rw: &[PathBuf]) -> std::io::Result<()> {
 }
 
 /// Classic-BPF seccomp program refusing (EPERM) `socket(2)` for the blocked families, plus
-/// `io_uring_setup` (io_uring can create sockets without the syscall) and syscalls of a foreign
-/// architecture / the x32 ABI (which would bypass the number check). Built in the parent;
+/// `io_uring_setup` (io_uring can create sockets without the syscall), the base set every
+/// confined child gets — `ptrace`, `process_vm_readv`, `process_vm_writev` (Codex
+/// linux-sandbox landlock.rs:179-184) — and syscalls of a foreign architecture / the x32 ABI
+/// (which would bypass the number check). Built in the parent;
 /// [`child_restrict`] only installs it.
 #[cfg(target_os = "linux")]
 pub fn seccomp_filter(b: SocketBlock) -> std::io::Result<Vec<libc::sock_filter>> {
@@ -1473,21 +1601,24 @@ pub fn seccomp_filter(b: SocketBlock) -> std::io::Result<Vec<libc::sock_filter>>
             fams.extend([libc::AF_INET as u32, libc::AF_INET6 as u32]);
         }
         // labels: instruction indices of the two returns, known once the body length is
-        let body = 7 + fams.len();
+        let body = 10 + fams.len();
         let (allow_at, deny_at) = (body, body + 1);
         let f = |code: u16, k: u32, jt: usize, jf: usize| libc::sock_filter { code, jt: jt as u8, jf: jf as u8, k };
         let to = |target: usize, at: usize| target - (at + 1);
         let mut p = vec![
-            f(LD_W_ABS, 4, 0, 0),                                         // 0: arch
-            f(JEQ_K, ARCH, 0, to(deny_at, 1)),                            // 1: foreign arch → deny
-            f(LD_W_ABS, 0, 0, 0),                                         // 2: syscall nr
-            f(JGE_K, 0x4000_0000, to(deny_at, 3), 0),                     // 3: x32 ABI → deny
-            f(JEQ_K, libc::SYS_io_uring_setup as u32, to(deny_at, 4), 0), // 4
-            f(JEQ_K, libc::SYS_socket as u32, 0, to(allow_at, 5)),        // 5: not socket → allow
-            f(LD_W_ABS, 16, 0, 0),                                        // 6: args[0] (family)
+            f(LD_W_ABS, 4, 0, 0),                                            // 0: arch
+            f(JEQ_K, ARCH, 0, to(deny_at, 1)),                               // 1: foreign arch → deny
+            f(LD_W_ABS, 0, 0, 0),                                            // 2: syscall nr
+            f(JGE_K, 0x4000_0000, to(deny_at, 3), 0),                        // 3: x32 ABI → deny
+            f(JEQ_K, libc::SYS_io_uring_setup as u32, to(deny_at, 4), 0),    // 4
+            f(JEQ_K, libc::SYS_ptrace as u32, to(deny_at, 5), 0),            // 5
+            f(JEQ_K, libc::SYS_process_vm_readv as u32, to(deny_at, 6), 0),  // 6
+            f(JEQ_K, libc::SYS_process_vm_writev as u32, to(deny_at, 7), 0), // 7
+            f(JEQ_K, libc::SYS_socket as u32, 0, to(allow_at, 8)),           // 8: not socket → allow
+            f(LD_W_ABS, 16, 0, 0),                                           // 9: args[0] (family)
         ];
         for (i, fam) in fams.iter().enumerate() {
-            let at = 7 + i;
+            let at = 10 + i;
             p.push(f(JEQ_K, *fam, to(deny_at, at), 0));
         }
         p.push(f(RET_K, ALLOW, 0, 0));
@@ -1889,6 +2020,59 @@ mod tests {
         std::fs::rename(real.join("dir"), real.join("dir2")).unwrap();
         std::os::unix::fs::symlink(real.join("dir2"), real.join("dir")).unwrap();
         assert!(p.revalidate().is_err());
+    }
+
+    /// the base seccomp set holds even with no socket family blocked (peer batch five item 5)
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn base_seccomp_refuses_ptrace_without_a_socket_block() {
+        use std::os::unix::process::CommandExt;
+        let f = seccomp_filter(SocketBlock::default()).unwrap();
+        let mut c = std::process::Command::new("true");
+        // SAFETY: only syscalls in the forked child before exec
+        unsafe {
+            c.pre_exec(move || {
+                child_restrict(None, Some(&f))?;
+                if libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0) == 0 {
+                    return Err(std::io::Error::other("ptrace allowed"));
+                }
+                match std::io::Error::last_os_error().raw_os_error() {
+                    Some(libc::EPERM) => Ok(()),
+                    _ => Err(std::io::Error::other("ptrace failed for another reason")),
+                }
+            });
+        }
+        assert!(c.status().unwrap().success());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn link_dotdot_resolves_like_the_kernel_and_is_refused() {
+        // ws/link -> outside/sub: `ws/link/../x` is outside/x for the kernel, so it must not be
+        // checked as ws/x (peer review batch five #1; dsh fs-sandbox index.ts:148-175)
+        let d = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        let ws_dir = root.join("ws");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(outside.join("sub")).unwrap();
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::os::unix::fs::symlink(outside.join("sub"), ws_dir.join("link")).unwrap();
+        assert_eq!(resolve(&ws_dir.join("link/../x")), outside.join("x"));
+        assert_eq!(resolve(&ws_dir.join("link/f")), outside.join("sub/f"));
+        let p = ws(&ws_dir, &[]);
+        // (the temp dir itself is writable in tests, so compare with the physical target: the
+        // check must be the one for outside/x, not for ws/x)
+        assert_eq!(p.can_write(&ws_dir.join("link/../x")), p.can_write(&outside.join("x")));
+        assert!(!p.can_write(&ws_dir.join("link/../../../../../../../etc/mare-x")));
+        assert!(p.can_write(&ws_dir.join("plain/../x")), "a missing dir resolves lexically");
+        // .GIT is .git where the file system is case-insensitive
+        std::fs::create_dir_all(ws_dir.join(".git")).unwrap();
+        if cfg!(target_os = "macos") {
+            assert!(!p.can_write(&ws_dir.join(".GIT/config")));
+        }
+        assert!(!p.can_write(&ws_dir.join(".git/config")));
+        // .mare is protected before it exists
+        assert!(!p.can_write(&ws_dir.join(".mare/init.lua")));
     }
 
     #[test]

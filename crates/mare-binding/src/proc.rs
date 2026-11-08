@@ -68,9 +68,12 @@ pub(crate) fn build(o: &SpawnOpts, default_cwd: &str) -> mlua::Result<Command> {
             #[cfg(target_os = "linux")]
             if w.landlock_rw.is_some() || w.socket_block.any() {
                 // restrict the child right before exec: Landlock (read everywhere, write only
-                // under rw) and the seccomp socket-family filter, both built here in the parent
+                // under rw) and the seccomp filter, both built here in the parent. Landlock
+                // children always get the filter (its base set: no ptrace / process_vm_*);
+                // bubblewrap only when sockets are restricted — `--unshare-pid` already hides
+                // every process outside the sandbox, and no_new_privs would break a setuid bwrap
                 let rw = w.landlock_rw;
-                let filter = if w.socket_block.any() {
+                let filter = if w.socket_block.any() || rw.is_some() {
                     Some(super::ossandbox::seccomp_filter(w.socket_block).map_err(rt_err)?)
                 } else {
                     None
@@ -237,10 +240,53 @@ impl UserData for Process {
     }
 }
 
+/// `path` if it names a spill file directly inside `<state>/spill` (`bash-*.log`), else an error.
+fn spill_path(path: &str) -> mlua::Result<std::path::PathBuf> {
+    let p = std::path::Path::new(path);
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let dir = mare_shared::paths::state_dir().join("spill");
+    if p.parent() == Some(dir.as_path()) && name.starts_with("bash-") && name.ends_with(".log") {
+        Ok(p.to_path_buf())
+    } else {
+        Err(rt_err(format!("not a spill file: {path}")))
+    }
+}
+
 pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
     let t = lua.create_table()?;
     // alive(pid) -> whether a process with this pid exists (spill-file cleanup, stale records)
     t.set("alive", lua.create_function(|_, pid: u32| Ok(super::peers::alive(pid)))?)?;
+    // spill_write(path, data, append?) / spill_remove(path): mare's own spill files
+    // (`<state>/spill/bash-*.log`, the complete output of a shell command). Not sandbox-checked
+    // like `mare.fs`: inside a tool call that check would refuse mare's own housekeeping, record
+    // it as a denial and turn it into a bogus "request write access to the spill dir" hint
+    // (SPEC §5.9). Any other path is refused.
+    t.set(
+        "spill_write",
+        lua.create_function(|_, (path, data, append): (String, mlua::LuaString, Option<bool>)| {
+            let p = spill_path(&path)?;
+            if let Some(d) = p.parent() {
+                std::fs::create_dir_all(d).map_err(rt_err)?;
+            }
+            let mut o = std::fs::OpenOptions::new();
+            o.create(true).write(true);
+            if append == Some(true) {
+                o.append(true)
+            } else {
+                o.truncate(true)
+            };
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+            std::io::Write::write_all(&mut o.open(&p).map_err(rt_err)?, &data.as_bytes()).map_err(rt_err)
+        })?,
+    )?;
+    t.set(
+        "spill_remove",
+        lua.create_function(|_, path: String| {
+            let _ = std::fs::remove_file(spill_path(&path)?);
+            Ok(())
+        })?,
+    )?;
     // env{env_include?, env_exclude?} -> the scrubbed parent environment every child starts from
     // (SPEC §3.6 part two.6) — for spawners outside mare.proc/job/pty (MCP servers, sub-agents)
     t.set(

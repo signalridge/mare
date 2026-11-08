@@ -256,6 +256,14 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
     ui.set("connected", lua.create_function(move |_, ()| Ok(s.connected()))?)?;
     let s = sh!();
     ui.set("width", lua.create_function(move |_, ()| Ok(s.width.load(Ordering::Relaxed)))?)?;
+    // display_path(path, max_width?) -> "~/…" with middle elision (mare_shared::style::display_path)
+    ui.set(
+        "display_path",
+        lua.create_function(|_, (path, max): (String, Option<usize>)| {
+            let home = dirs::home_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            Ok(mare_shared::style::display_path(&path, &home, max.unwrap_or(0)))
+        })?,
+    )?;
     let s = sh!();
     ui.set("height", lua.create_function(move |_, ()| Ok(s.height.load(Ordering::Relaxed)))?)?;
 
@@ -497,7 +505,7 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                     for v in list.into_iter().flat_map(|l| l.sequence_values::<Value>().collect::<Vec<_>>()) {
                         match v? {
                             Value::String(s) => {
-                                items.push(SelectItem { label: s.to_str()?.to_string(), detail: None, preview: None })
+                                items.push(SelectItem { label: s.to_str()?.to_string(), ..Default::default() })
                             }
                             Value::Table(it) => items.push(SelectItem {
                                 label: it.get::<Option<String>>("label")?.unwrap_or_default(),
@@ -506,6 +514,7 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                                     Value::Nil => None,
                                     v => Some(node_from(&theme, v)?),
                                 },
+                                header: it.get::<Option<bool>>("header")?.unwrap_or(false),
                             }),
                             _ => {}
                         }
@@ -541,7 +550,13 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                             ),
                             _ => continue,
                         };
-                        if let Some(c) = k.chars().next().filter(|_| k.chars().count() == 1) {
+                        // "ctrl+d": kept as the control character (works while searching)
+                        if let Some(c) = k.strip_prefix("ctrl+").and_then(|r| {
+                            let mut it = r.chars();
+                            it.next().filter(|c| c.is_ascii_alphabetic() && it.next().is_none())
+                        }) {
+                            keys.push((((c.to_ascii_lowercase() as u8) & 0x1f) as char, label));
+                        } else if let Some(c) = k.chars().next().filter(|_| k.chars().count() == 1) {
                             keys.push((c, label));
                         }
                     }
@@ -552,14 +567,64 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                     Value::Table(l) => l.sequence_values::<String>().collect::<mlua::Result<_>>()?,
                     _ => vec![],
                 };
-                let (tx, rx) = oneshot::channel();
-                if !s.send(UiCmd::Select { title, items, selected, filter, tabs, tab, kind, keys, body, reply: tx }) {
-                    return Ok((None, None, None));
+                let vim = t.get::<Option<bool>>("vim")?.unwrap_or(false);
+                // on_highlight(index, tab) -> node | nil: a preview pane computed only for the
+                // item the user is on (1-based, like the reply)
+                let on_highlight = t.get::<Option<mlua::Function>>("on_highlight")?;
+                let (htx, mut hrx) = tokio::sync::mpsc::unbounded_channel::<(usize, usize)>();
+                let highlight = on_highlight.is_some().then_some(htx);
+                let (tx, mut rx) = oneshot::channel();
+                let cmd = UiCmd::Select {
+                    title,
+                    items,
+                    selected,
+                    filter,
+                    tabs,
+                    tab,
+                    kind,
+                    keys,
+                    body,
+                    vim,
+                    highlight,
+                    reply: tx,
+                };
+                if !s.send(cmd) {
+                    return Ok((None, None, None, None));
                 }
-                // -> index (1-based), tab (1-based), key (when an extra key chose the item)
-                Ok(match rx.await.ok().flatten() {
-                    Some(r) => (Some(r.index + 1), Some(r.tab + 1), r.key.map(|c| c.to_string())),
-                    None => (None, None, None),
+                let reply = loop {
+                    tokio::select! {
+                        r = &mut rx => break r.ok().flatten(),
+                        Some((tab, index)) = hrx.recv(), if on_highlight.is_some() => {
+                            // only the newest highlight matters (scrolling sends many)
+                            let (mut tab, mut index) = (tab, index);
+                            while let Ok((t2, i2)) = hrx.try_recv() {
+                                (tab, index) = (t2, i2);
+                            }
+                            let f = on_highlight.as_ref().expect("checked");
+                            if let Ok(v) = f.call_async::<Value>((index + 1, tab + 1)).await
+                                && !v.is_nil()
+                                && let Ok(node) = node_from(&s.theme.read().unwrap().clone(), v)
+                            {
+                                s.send(UiCmd::SelectPreview { tab, index, node });
+                            }
+                        }
+                    }
+                };
+                // -> index (1-based), tab (1-based), key (when an extra key chose the item), and
+                // the search text then (re-open a picker after an action without losing it)
+                Ok(match reply {
+                    Some(r) => {
+                        // a Ctrl key comes back as "ctrl+d", the way it was asked for
+                        let key = r.key.map(|c| {
+                            if (c as u32) < 0x20 {
+                                format!("ctrl+{}", ((c as u8) | 0x60) as char)
+                            } else {
+                                c.to_string()
+                            }
+                        });
+                        (Some(r.index + 1), Some(r.tab + 1), key, Some(r.filter))
+                    }
+                    None => (None, None, None, None),
                 })
             }
         })?,
@@ -612,8 +677,10 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
     let s = sh!();
     ui.set(
         "set_editor",
-        lua.create_function(move |_, text: String| {
-            s.send(UiCmd::SetEditor { text });
+        // set_editor(text, {keep_draft = true}): keep_draft leaves a non-empty input untouched
+        lua.create_function(move |_, (text, opts): (String, Option<Table>)| {
+            let keep_draft = opts.and_then(|o| o.get::<Option<bool>>("keep_draft").ok().flatten()).unwrap_or(false);
+            s.send(UiCmd::SetEditor { text, keep_draft });
             Ok(())
         })?,
     )?;

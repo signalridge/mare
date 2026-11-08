@@ -6,7 +6,6 @@
 //! ```
 
 use std::path::Path;
-use std::time::Duration;
 
 use anyhow::Result;
 use mlua::{MultiValue, Table, Value};
@@ -16,31 +15,100 @@ use mare_shared::ui::Mode;
 
 struct Report {
     failures: usize,
+    /// ANSI colours: only on a terminal and without `NO_COLOR` (no-color.org; Codex doctor.rs)
+    color: bool,
+    /// `--json`: checks are collected and printed as one JSON document at the end
+    json: Option<Vec<serde_json::Value>>,
 }
 
 impl Report {
     fn line(&mut self, ok: bool, name: &str, detail: &str) {
-        if !ok {
+        self.check(ok, false, name, detail);
+    }
+
+    /// `warn`: shown with `!` (yellow) and never counted as a failure — something to know
+    /// about that works (e.g. a credential overridden by another source, SPEC §3.3.2)
+    fn check(&mut self, ok: bool, warn: bool, name: &str, detail: &str) {
+        if !ok && !warn {
             self.failures += 1;
         }
-        let (mark, color) = if ok { ("✓", "32") } else { ("✗", "31") };
-        println!("\x1b[{color}m{mark}\x1b[0m {name:<22} \x1b[2m{detail}\x1b[0m");
+        if let Some(j) = &mut self.json {
+            let mut v = serde_json::json!({ "name": name.trim(), "ok": ok, "detail": detail });
+            if warn {
+                v["warn"] = serde_json::Value::Bool(true);
+            }
+            j.push(v);
+            return;
+        }
+        let mark = if warn {
+            "!"
+        } else if ok {
+            "✓"
+        } else {
+            "✗"
+        };
+        if self.color {
+            let color = if warn {
+                "33"
+            } else if ok {
+                "32"
+            } else {
+                "31"
+            };
+            println!("\x1b[{color}m{mark}\x1b[0m {name:<22} \x1b[2m{detail}\x1b[0m");
+        } else {
+            println!("{mark} {name:<22} {detail}");
+        }
     }
 }
 
-async fn reachable(url: &str) -> Result<u16, String> {
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(5)).build().map_err(|e| e.to_string())?;
-    client.get(url).send().await.map(|r| r.status().as_u16()).map_err(|e| e.to_string())
+/// Colour only when stdout is a terminal and `NO_COLOR` is unset or empty.
+pub(crate) fn use_color() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
 }
 
-pub async fn run(cwd: &Path, trusted: bool, fix: bool) -> Result<i32> {
-    let mut r = Report { failures: 0 };
-    println!("mare {} — doctor\n", env!("CARGO_PKG_VERSION"));
+pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32> {
+    let mut r = Report { failures: 0, color: !json && use_color(), json: json.then(Vec::new) };
+    if !json {
+        println!("mare {} — doctor\n", env!("CARGO_PKG_VERSION"));
+    }
 
     // directories and permissions: `--fix` only creates what's missing and tightens modes
     // (dirs 0700, credential / session files 0600) — nothing else is ever changed (SPEC §5.1)
     for (name, detail, ok) in fs_checks(fix) {
         r.line(ok, name, &detail);
+    }
+
+    // the terminal on every platform (SPEC §5.1 capability table; the startup probe refines it)
+    {
+        let var = |k: &str| std::env::var(k).ok();
+        match mare_tui::termcaps::detect(&var) {
+            Some(c) => {
+                let yn = |b: bool| if b { "yes" } else { "no" };
+                let mut d = format!(
+                    "{}: truecolor {}, wide emoji {}, kitty keyboard {}, bracketed paste {}",
+                    c.name,
+                    yn(c.truecolor),
+                    yn(c.emoji_wide),
+                    yn(c.kitty_keyboard),
+                    yn(c.bracketed_paste)
+                );
+                if let Some(q) = c.quirk {
+                    d.push_str(" — ");
+                    d.push_str(q);
+                }
+                r.line(c.quirk.is_none(), "terminal capabilities", &d);
+            }
+            None => r.line(
+                true,
+                "terminal capabilities",
+                &format!(
+                    "unknown terminal (TERM={}): capabilities come from the startup probe only",
+                    var("TERM").unwrap_or_default()
+                ),
+            ),
+        }
     }
 
     // Windows: legacy conhost and Windows Terminal key forwarding (SPEC §2.2)
@@ -74,37 +142,21 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool) -> Result<i32> {
         Err(e) => r.line(false, "config", &format!("{e:#}")),
     }
 
-    // auth
+    // auth.json: a file that doesn't parse is reported, never treated as "no credentials" (the
+    // per-provider sources come from the llm plugin's `credential sources` check below)
     let auth = mare_shared::paths::auth_file();
-    let stored: Vec<String> = std::fs::read_to_string(&auth)
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| v.as_object().map(|o| o.keys().cloned().collect()))
-        .unwrap_or_default();
-    let env_keys: Vec<&str> = [
-        "OPENAI_API_KEY",
-        "ANTHROPIC_API_KEY",
-        "GEMINI_API_KEY",
-        "GOOGLE_API_KEY",
-        "DEEPSEEK_API_KEY",
-        "MOONSHOT_API_KEY",
-        "OPENROUTER_API_KEY",
-    ]
-    .into_iter()
-    .filter(|k| std::env::var(k).is_ok_and(|v| !v.is_empty()))
-    .collect();
-    let any = !stored.is_empty() || !env_keys.is_empty();
-    let mut detail = vec![];
-    if !stored.is_empty() {
-        detail.push(format!("auth.json: {}", stored.join(", ")));
+    if let Ok(text) = std::fs::read_to_string(&auth)
+        && !text.trim().is_empty()
+        && let Err(e) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text)
+    {
+        r.line(
+            false,
+            "auth.json",
+            &format!(
+                "corrupt ({e}): saved credentials can't be read or changed until it's fixed — mare keeps a copy in auth.json.bak when it first notices; fix the file or delete it and log in again"
+            ),
+        );
     }
-    if !env_keys.is_empty() {
-        detail.push(format!("env: {}", env_keys.join(", ")));
-    }
-    if !any {
-        detail.push("no credentials — run /login".into());
-    }
-    r.line(any, "credentials", &detail.join("; "));
     #[cfg(unix)]
     if auth.exists() {
         use std::os::unix::fs::PermissionsExt;
@@ -112,17 +164,7 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool) -> Result<i32> {
         r.line(mode & 0o077 == 0, "auth.json mode", &format!("{mode:o}"));
     }
 
-    // connectivity (best effort, short timeouts)
-    for (name, url) in [
-        ("chatgpt.com", "https://chatgpt.com/"),
-        ("api.openai.com", "https://api.openai.com/v1/models"),
-        ("api.anthropic.com", "https://api.anthropic.com/v1/models"),
-    ] {
-        match reachable(url).await {
-            Ok(code) => r.line(true, name, &format!("reachable (HTTP {code})")),
-            Err(e) => r.line(false, name, &e),
-        }
-    }
+    // connectivity: only the configured providers, by the llm plugin (`doctor` event below)
 
     // sandbox: the backend and the capability dimensions probed on this host (SPEC §5.9)
     let (ok, detail) = mare_binding::ossandbox::capability_summary();
@@ -214,19 +256,65 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool) -> Result<i32> {
             }
             let lua = host.lua();
             let checks: Table = lua.create_table()?;
+            // key bindings a terminal / multiplexer is known to take first (SPEC §5.1)
+            {
+                let binds: Vec<(String, String)> = host
+                    .ui
+                    .keymap
+                    .read()
+                    .map(|m| m.iter().map(|(k, a)| (k.clone(), a.clone())).collect())
+                    .unwrap_or_default();
+                let mut table = mare_tui::keyconflict::builtin();
+                if let Some(list) = host.kernel.config().get("key_conflicts").and_then(|v| v.as_array().cloned()) {
+                    for e in list {
+                        let s = |k: &str| e.get(k).and_then(|v| v.as_str()).map(str::to_string);
+                        if let Some(key) = s("key") {
+                            table.push(mare_tui::keyconflict::Entry {
+                                key,
+                                terminal: s("terminal").unwrap_or_else(|| "any".into()),
+                                by: s("by").unwrap_or_else(|| "the terminal or OS".into()),
+                                fix: s("fix").unwrap_or_else(|| "rebind it in mare".into()),
+                            });
+                        }
+                    }
+                }
+                let terms = mare_tui::keyconflict::terminal_id(&|k| std::env::var(k).ok());
+                let found = mare_tui::keyconflict::find(&binds, &table, &terms);
+                let detail = if found.is_empty() {
+                    "none for this terminal".to_string()
+                } else {
+                    found
+                        .iter()
+                        .map(|c| format!("{} ({}) — {}; {}", c.key, c.action, c.by, c.fix))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                };
+                r.line(found.is_empty(), "key conflicts", &detail);
+            }
             host.kernel.emit("doctor", MultiValue::from_vec(vec![Value::Table(checks.clone())])).await;
             for c in checks.sequence_values::<Table>().flatten() {
                 let name: String =
                     c.get::<Option<String>>("name").ok().flatten().unwrap_or_else(|| "plugin check".into());
                 let ok = c.get::<Option<bool>>("ok").ok().flatten().unwrap_or(false);
+                let warn = c.get::<Option<bool>>("warn").ok().flatten().unwrap_or(false);
                 let detail = c.get::<Option<String>>("detail").ok().flatten().unwrap_or_default();
-                r.line(ok, &name, &detail);
+                r.check(ok, warn, &name, &detail);
             }
             host.shutdown().await;
         }
         Err(e) => r.line(false, "plugins", &format!("{e:#}")),
     }
 
+    if let Some(checks) = r.json.take() {
+        let doc = serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "ok": r.failures == 0,
+            "failures": r.failures,
+            "checks": checks,
+        });
+        println!("{}", serde_json::to_string_pretty(&doc)?);
+        return Ok(if r.failures == 0 { 0 } else { 1 });
+    }
     println!();
     if r.failures == 0 {
         println!("all checks passed");

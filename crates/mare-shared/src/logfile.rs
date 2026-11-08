@@ -65,6 +65,21 @@ impl std::io::Write for Lazy {
     }
 }
 
+/// Passes every log write through the unified redactor (SPEC §3.3.1): tracing formats one
+/// event per write, so a credential-looking value in a log line never reaches the file.
+pub struct Redacting<W>(pub W);
+
+impl<W: std::io::Write> std::io::Write for Redacting<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let text = String::from_utf8_lossy(buf);
+        self.0.write_all(crate::redact::redact_str(&text).as_bytes())?;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
@@ -91,5 +106,15 @@ mod tests {
             assert_eq!(mode(&dir.join("mare.log")), 0o600);
             assert_eq!(mode(dir), 0o700);
         }
+    }
+
+    #[test]
+    fn log_writes_are_redacted() {
+        use std::io::Write;
+        let mut w = super::Redacting(Vec::new());
+        w.write_all(b"request with Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123 sk-ABCDEFGHIJKLMNOPQRSTUVWX\n")
+            .unwrap();
+        let out = String::from_utf8(w.0).unwrap();
+        assert!(!out.contains("abcdefghijklmnopqrstuvwxyz0123") && !out.contains("sk-ABCDEFGH"), "{out}");
     }
 }

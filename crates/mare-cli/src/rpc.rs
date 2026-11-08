@@ -37,7 +37,7 @@ type Pending = RefCell<HashMap<String, oneshot::Sender<Result<J, proto::RpcError
 /// One RPC connection (single-threaded: everything runs on the main LocalSet).
 struct Conn {
     host: Arc<Host>,
-    out: mpsc::UnboundedSender<String>,
+    out: mpsc::Sender<String>,
     pending: Pending,
     next_id: Cell<u64>,
     caps: RefCell<proto::ClientCapabilities>,
@@ -53,6 +53,11 @@ struct Conn {
     shutdown: Cell<bool>,
     /// the host disconnected: new callbacks fail at once
     closed: Cell<bool>,
+    /// the outgoing queue filled up (the host stopped reading): the connection is dropped
+    overflowed: Cell<bool>,
+    overflow_notify: tokio::sync::Notify,
+    /// requests being handled right now (bounded by [`MAX_INFLIGHT`])
+    inflight: Cell<usize>,
     /// the session's own frontend (stdio `--rpc`); peer socket connections are secondary
     primary: bool,
     /// pending `peer.notify_when_idle` requests: one `peer.idle` on the next idle (or exit)
@@ -134,9 +139,23 @@ impl Conn {
         self.primary || self.allowed("events") || self.allowed(methods::EVENTS_SUBSCRIBE)
     }
 
+    /// Queue one outgoing line. The queue is bounded ([`OUT_QUEUE`]): a host that stops reading
+    /// while the session keeps producing is disconnected instead of growing memory without limit
+    /// (Codex app-server transport.rs:157-165 bounds its channels the same way).
     fn send(&self, m: &Message) {
-        if let Ok(s) = serde_json::to_string(m) {
-            let _ = self.out.send(s);
+        let Ok(s) = serde_json::to_string(m) else { return };
+        match self.out.try_send(s) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                if !self.closed.replace(true) {
+                    tracing::warn!(
+                        "rpc: the host is not reading its output ({OUT_QUEUE} lines queued) — disconnecting"
+                    );
+                    self.overflowed.set(true);
+                    self.overflow_notify.notify_one();
+                }
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {}
         }
     }
 
@@ -1091,7 +1110,15 @@ fn restore_ui(conn: &Conn) {
 
 pub async fn run(host: Arc<Host>) -> Result<i32> {
     // with --peer the stdio session is also reachable over its socket (SPEC §5.11)
-    serve(host, tokio::io::stdin(), tokio::io::stdout(), true, crate::signals::terminate()).await;
+    // SIGTERM / SIGHUP and SIGINT (Ctrl+C in the host's terminal) all stop the running turn and
+    // shut down normally, so plugins still see app/shutdown (headless does the same, headless.rs)
+    let stop = async {
+        tokio::select! {
+            _ = crate::signals::terminate() => {}
+            _ = tokio::signal::ctrl_c() => {}
+        }
+    };
+    serve(host, tokio::io::stdin(), tokio::io::stdout(), true, stop).await;
     Ok(0)
 }
 
@@ -1120,17 +1147,69 @@ where
     serve_inner(host, reader, writer, false, std::future::pending()).await
 }
 
-/// Read one line (without the trailing newline). `None` = closed or error.
-async fn next_line<R: AsyncRead + Unpin>(r: &mut BufReader<R>) -> Option<String> {
+/// Longest accepted request line (64 MiB: room for base64 images in a prompt). A longer line is
+/// skipped up to its newline and answered with -32600, never buffered without limit.
+pub(crate) const MAX_LINE: usize = 64 * 1024 * 1024;
+/// Outgoing lines queued for the writer; a host that stops reading is disconnected when full.
+const OUT_QUEUE: usize = 4096;
+/// Requests handled concurrently; more are refused with -32001 (Codex error_code.rs:7 overloaded).
+const MAX_INFLIGHT: usize = 256;
+
+/// What reading one line produced.
+enum Line {
+    Text(String),
+    /// longer than [`MAX_LINE`] (the rest of it was discarded)
+    TooLong,
+    Eof,
+    Error(std::io::Error),
+}
+
+/// Read one line (without the trailing newline), at most `max` bytes.
+async fn next_line<R: AsyncRead + Unpin>(r: &mut BufReader<R>, max: usize) -> Line {
     let mut buf = Vec::new();
-    let n = r.read_until(b'\n', &mut buf).await.ok()?;
-    if n == 0 {
-        return None;
+    let mut too_long = false;
+    loop {
+        let chunk = match r.fill_buf().await {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Line::Error(e),
+        };
+        if chunk.is_empty() {
+            if too_long {
+                return Line::TooLong;
+            }
+            if buf.is_empty() {
+                return Line::Eof;
+            }
+            break;
+        }
+        let (take, done) = match chunk.iter().position(|b| *b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (chunk.len(), false),
+        };
+        if !too_long {
+            if buf.len() + take > max + 2 {
+                too_long = true;
+                buf = Vec::new();
+            } else {
+                buf.extend_from_slice(&chunk[..take]);
+            }
+        }
+        r.consume(take);
+        if done {
+            break;
+        }
+    }
+    if too_long {
+        return Line::TooLong;
     }
     while matches!(buf.last(), Some(b'\n' | b'\r')) {
         buf.pop();
     }
-    Some(String::from_utf8_lossy(&buf).into_owned())
+    if buf.len() > max {
+        return Line::TooLong;
+    }
+    Line::Text(String::from_utf8_lossy(&buf).into_owned())
 }
 
 async fn serve_inner<R, W>(
@@ -1144,7 +1223,7 @@ async fn serve_inner<R, W>(
     W: AsyncWrite + Unpin + Send + 'static,
 {
     // single writer: protocol messages only
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+    let (out_tx, mut out_rx) = mpsc::channel::<String>(OUT_QUEUE);
     let writer = tokio::spawn(async move {
         let mut w = writer;
         while let Some(line) = out_rx.recv().await {
@@ -1171,6 +1250,9 @@ async fn serve_inner<R, W>(
         saved_ui: RefCell::new(vec![]),
         shutdown: Cell::new(false),
         closed: Cell::new(false),
+        overflowed: Cell::new(false),
+        overflow_notify: tokio::sync::Notify::new(),
+        inflight: Cell::new(0),
         primary,
         idle_waiters: Cell::new(0),
         seq: Cell::new(0),
@@ -1179,7 +1261,7 @@ async fn serve_inner<R, W>(
     });
 
     // event stream → `event` notifications (same shape as `mare -p --json`)
-    let (tap_tx, mut tap_rx) = mpsc::unbounded_channel();
+    let (tap_tx, mut tap_rx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
     host.kernel.add_tap(tap_tx);
     let ev_conn = conn.clone();
     let events = tokio::task::spawn_local(async move {
@@ -1229,11 +1311,31 @@ async fn serve_inner<R, W>(
     tokio::pin!(term);
     let mut signaled = false;
     loop {
+        if conn.overflowed.get() {
+            break;
+        }
         let line = tokio::select! {
-            r = next_line(&mut reader) => match r {
-                Some(l) => l,
-                None => break,
+            r = next_line(&mut reader, MAX_LINE) => match r {
+                Line::Text(l) => l,
+                Line::Eof => break,
+                Line::TooLong => {
+                    conn.send(&Message::error(
+                        None,
+                        codes::INVALID_REQUEST,
+                        format!("request line longer than {} MiB", MAX_LINE / (1024 * 1024)),
+                    ));
+                    continue;
+                }
+                // a read error is not a clean EOF: say so (stderr and log), then disconnect
+                Line::Error(e) => {
+                    tracing::warn!("rpc: reading the request stream failed: {e}");
+                    if primary {
+                        eprintln!("mare: rpc: reading stdin failed: {e}");
+                    }
+                    break;
+                }
             },
+            _ = conn.overflow_notify.notified() => break,
             _ = &mut term => {
                 signaled = true;
                 break;
@@ -1265,6 +1367,15 @@ async fn serve_inner<R, W>(
             }
             // request: handled concurrently so callbacks can be answered meanwhile
             (Some(method), Some(id)) => {
+                if conn.inflight.get() >= MAX_INFLIGHT {
+                    conn.send(&Message::error(
+                        Some(id),
+                        codes::BUSY,
+                        format!("server overloaded: {MAX_INFLIGHT} requests in flight; retry later"),
+                    ));
+                    continue;
+                }
+                conn.inflight.set(conn.inflight.get() + 1);
                 let c = conn.clone();
                 let params = msg.params.clone();
                 tokio::task::spawn_local(async move {
@@ -1272,6 +1383,7 @@ async fn serve_inner<R, W>(
                         Ok(v) => Message::response(id, v),
                         Err((code, m)) => Message::error(Some(id), code, m),
                     };
+                    c.inflight.set(c.inflight.get().saturating_sub(1));
                     c.send(&reply);
                 });
             }

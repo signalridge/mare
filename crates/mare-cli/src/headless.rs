@@ -12,12 +12,46 @@ use serde_json::{Value, json};
 
 use mare_host::Host;
 
-fn write_line(kind: &str, data: Value) {
-    let line = json!({ "type": kind, "data": data });
-    let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{line}");
-    let _ = out.flush();
+/// Set once a write to stdout failed (the reader went away, e.g. `mare --json … | head`): the
+/// run stops instead of finishing the turn (and spending tokens) for nobody. Rust ignores
+/// SIGPIPE, so a closed pipe shows up as EPIPE here; `println!` would panic on it instead.
+static STDOUT_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn stdout_closed() -> bool {
+    STDOUT_CLOSED.load(std::sync::atomic::Ordering::SeqCst)
 }
+
+/// Write to stdout; a failure marks stdout closed (nothing is ever written after that).
+fn write_out(text: &str) {
+    if stdout_closed() {
+        return;
+    }
+    let mut out = std::io::stdout().lock();
+    if writeln!(out, "{text}").and_then(|_| out.flush()).is_err() {
+        STDOUT_CLOSED.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn write_line(kind: &str, data: Value) {
+    write_out(&json!({ "type": kind, "data": data }).to_string());
+}
+
+/// Unix: has the reader of stdout gone away? (`poll` reports POLLERR / POLLHUP on the write end
+/// of a pipe whose read end is closed.) Text mode writes only at the end, so it asks this.
+#[cfg(unix)]
+fn stdout_reader_gone() -> bool {
+    let mut p = libc::pollfd { fd: 1, events: 0, revents: 0 };
+    // SAFETY: one valid pollfd, zero timeout
+    let n = unsafe { libc::poll(&mut p, 1, 0) };
+    n > 0 && p.revents & (libc::POLLERR | libc::POLLHUP) != 0
+}
+#[cfg(not(unix))]
+fn stdout_reader_gone() -> bool {
+    false
+}
+
+/// Exit code when stdout closed under us (128 + SIGPIPE, what a shell reports for `… | head`).
+pub const STDOUT_CLOSED_CODE: i32 = 141;
 
 /// The `session` record: id and file of the session the run writes (what `mare -r` takes).
 async fn session_record(host: &Host) -> headless::SessionRecord {
@@ -114,8 +148,35 @@ pub fn parse_duration(s: &str) -> Result<std::time::Duration, String> {
     Ok(std::time::Duration::from_millis((n * mul_ms as f64) as u64))
 }
 
+/// Why `-c` / `--resume` found no session (the session plugin's `info().resume_error`).
+async fn resume_error(host: &Host) -> Option<String> {
+    let s = host.service_table("session")?;
+    let info = s.get::<mlua::Function>("info").ok()?;
+    match info.call_async::<mlua::Value>((s, mlua::Value::Nil)).await {
+        Ok(mlua::Value::Table(t)) => t.get::<Option<String>>("resume_error").ok().flatten(),
+        _ => None,
+    }
+}
+
 pub async fn run(host: Arc<Host>, prompt: String, json: bool, timeout: Option<std::time::Duration>) -> Result<i32> {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    // `--resume <unknown>` / `-c` with nothing to continue: an error (exit 1), never a silent
+    // new session (SPEC §5.3.2)
+    if let Some(err) = resume_error(&host).await {
+        if json {
+            let s = headless::Settled {
+                error: Some(err.clone()),
+                exit_code: 1,
+                reason: "error".into(),
+                ..Default::default()
+            };
+            write_line("turn.failed", json!({ "error": err }));
+            write_line("settled", serde_json::to_value(&s).unwrap_or_default());
+        }
+        eprintln!("mare: {err}");
+        host.shutdown().await;
+        return Ok(1);
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::channel(mare_kernel::TAP_CAPACITY);
     if json {
         write_line("session", serde_json::to_value(session_record(&host).await)?);
     }
@@ -152,9 +213,21 @@ pub async fn run(host: Arc<Host>, prompt: String, json: bool, timeout: Option<st
         // SIGINT (SPEC §8.1 part three): the first cancels the turn (it then ends as aborted),
         // a second one exits right away
         let mut interrupts = 0u32;
+        let mut pipe_check = tokio::time::interval(std::time::Duration::from_millis(250));
+        pipe_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
+            if stdout_closed() {
+                // nobody reads the output any more: stop the turn and leave quietly
+                let _ = host.abort().await;
+                break Err(anyhow::anyhow!("stdout closed"));
+            }
             tokio::select! {
                 Some(ev) = rx.recv() => print(ev),
+                _ = pipe_check.tick() => {
+                    if stdout_reader_gone() {
+                        STDOUT_CLOSED.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
                 r = &mut fut => break r,
                 _ = tokio::signal::ctrl_c() => {
                     interrupts += 1;
@@ -188,6 +261,10 @@ pub async fn run(host: Arc<Host>, prompt: String, json: bool, timeout: Option<st
         print(ev);
     }
     drop(host);
+    if stdout_closed() {
+        tracing::info!("headless: stdout closed — the turn was stopped");
+        return Ok(STDOUT_CLOSED_CODE);
+    }
     let (mut settled, outcome) = match &res {
         Ok(v) => {
             let error = v.get("error").and_then(|e| e.as_str()).map(str::to_string);
@@ -219,7 +296,10 @@ pub async fn run(host: Arc<Host>, prompt: String, json: bool, timeout: Option<st
         }
         write_line("settled", serde_json::to_value(&settled)?);
     } else if res.is_ok() {
-        println!("{}", settled.text);
+        write_out(&settled.text);
+    }
+    if stdout_closed() {
+        return Ok(STDOUT_CLOSED_CODE);
     }
     if let Some(e) = &settled.error {
         eprintln!("mare: {e}");

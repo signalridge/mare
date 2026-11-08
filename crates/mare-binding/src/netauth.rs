@@ -108,8 +108,10 @@ pub fn is_non_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => non_public_v4(v4),
         IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return non_public_v4(v4);
+            // mapped (`::ffff:a.b.c.d`) and IPv4-compatible (`::a.b.c.d`) addresses both reach
+            // the IPv4 host (Codex network-proxy policy.rs:84 uses to_ipv4)
+            if let Some(v4) = v6.to_ipv4() {
+                return non_public_v4(v4) || v6.is_loopback() || v6.is_unspecified();
             }
             v6.is_loopback()
                 || v6.is_unspecified()
@@ -326,5 +328,16 @@ mod tests {
         // allow_local opts in
         assert_eq!(pol(&["rebind.test"], true).authorize("rebind.test", 80).await.unwrap().len(), 1);
         set_resolver_override(None);
+    }
+}
+
+#[cfg(test)]
+mod v6_tests {
+    #[test]
+    fn ipv4_compatible_and_mapped_v6_loopback_are_non_public() {
+        for a in ["::127.0.0.1", "::ffff:127.0.0.1", "::10.0.0.1", "::1", "::"] {
+            assert!(super::is_non_public(a.parse().unwrap()), "{a}");
+        }
+        assert!(!super::is_non_public("2606:4700::1111".parse().unwrap()));
     }
 }

@@ -18,6 +18,12 @@ serde.workspace = true
 serde_json.workspace = true
 semver = "1.0.28"
 toml = { version = "1.2.1", default-features = false, features = ["parse", "serde"] }
+# cancelling git operations: the host's cancellation token
+tokio-util.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# killing a timed-out git and its process group
+libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

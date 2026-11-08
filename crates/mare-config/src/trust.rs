@@ -5,19 +5,46 @@ use std::path::Path;
 
 use anyhow::Result;
 
-fn load() -> serde_json::Map<String, serde_json::Value> {
-    std::fs::read_to_string(mare_shared::paths::trust_file())
+/// trust.json format version. v1: `{version, decisions: {path: bool}}`; the pre-version file was
+/// a flat `{path: bool}` map and is read as v0. Unknown top-level fields are kept on rewrite.
+const VERSION: u64 = 1;
+
+/// The whole file (unknown fields kept) and its decisions.
+fn load_file() -> (serde_json::Map<String, serde_json::Value>, serde_json::Map<String, serde_json::Value>) {
+    let raw: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(mare_shared::paths::trust_file())
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if raw.contains_key("version") {
+        let d = raw.get("decisions").and_then(|d| d.as_object()).cloned().unwrap_or_default();
+        (raw, d)
+    } else {
+        // v0: every boolean entry was a decision
+        let d = raw.into_iter().filter(|(_, v)| v.is_boolean()).collect();
+        (serde_json::Map::new(), d)
+    }
 }
 
+fn load() -> serde_json::Map<String, serde_json::Value> {
+    load_file().1
+}
+
+/// Atomic write: temp file → fsync → rename → fsync the directory.
 fn save(t: &serde_json::Map<String, serde_json::Value>) -> Result<()> {
+    use std::io::Write;
     let p = mare_shared::paths::trust_file();
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d)?;
+    let dir = p.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| std::path::PathBuf::from("."));
+    std::fs::create_dir_all(&dir)?;
+    let (mut file, _) = load_file();
+    file.insert("version".into(), VERSION.into());
+    file.insert("decisions".into(), serde_json::Value::Object(t.clone()));
+    let tmp = dir.join(format!(".trust.json.{}.tmp", std::process::id()));
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all((serde_json::to_string_pretty(&file)? + "\n").as_bytes())?;
+        f.sync_all()?;
     }
-    std::fs::write(p, serde_json::to_string_pretty(t)? + "\n")?;
+    mare_shared::paths::replace_durable(&tmp, &p)?;
     Ok(())
 }
 
@@ -209,6 +236,21 @@ mod tests {
         let plain = root.path().join("plain");
         std::fs::create_dir_all(&plain).unwrap();
         assert_eq!(resolve_with(&plain, false, None).state(), "none", "nothing protected, nothing saved");
+
+        // trust.json is versioned, written atomically, keeps unknown fields and reads the flat v0
+        let p = mare_shared::paths::trust_file();
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v["version"], 1, "{v}");
+        assert_eq!(v["decisions"][key(&parent)], true);
+        let mut v = v;
+        v["extra"] = serde_json::json!(1);
+        std::fs::write(&p, v.to_string()).unwrap();
+        set(&plain, true).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v["extra"], 1, "unknown fields are kept");
+        let flat = serde_json::json!({ key(&plain): false });
+        std::fs::write(&p, flat.to_string()).unwrap();
+        assert_eq!(decision(&plain), Some(false), "the flat v0 file is still read");
     }
 
     /// A git repo under the user's home: neither the user-level `~/.agents/skills` nor an

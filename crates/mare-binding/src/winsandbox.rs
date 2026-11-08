@@ -39,7 +39,8 @@ pub const RUNNER_FAILURE_EXIT: i32 = 127;
 fn sid_parts(domain: &[u8], path: &Path) -> (u32, u32) {
     let mut h = Sha256::new();
     h.update(domain);
-    h.update(path.to_string_lossy().as_bytes());
+    // one identity per directory however it's spelled (`C:\\Repo` = `c:\\repo`)
+    h.update(crate::ossandbox::canonical_path_key(path).as_bytes());
     let d = h.finalize();
     let word = |i: usize| u32::from_le_bytes([d[i], d[i + 1], d[i + 2], d[i + 3]]);
     // 30-bit subauthorities, never 0 (dsh's shape)
@@ -201,17 +202,29 @@ extern "C" fn remove_session_temp() {
 }
 
 fn dunce_canonical(p: &Path) -> PathBuf {
-    let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    // `\\?\C:\x` → `C:\x` (user-visible, and what the policy compares against)
-    match c.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
-        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
-        _ => c,
-    }
+    // the one path resolver (symlinks resolved per component, `\\?\` stripped)
+    crate::ossandbox::resolve(p)
+}
+
+/// The private temp directory and a writable root must not nest either way: ACE inheritance
+/// would hand one's capability to the other (dsh sandbox-windows-acl `path-boundary.ts:22-40`).
+pub fn disjoint(a: &Path, b: &Path) -> bool {
+    let (ka, kb) = (crate::ossandbox::canonical_path_key(a), crate::ossandbox::canonical_path_key(b));
+    let inside = |x: &str, y: &str| x == y || x.starts_with(&format!("{}/", y.trim_end_matches('/')));
+    !inside(&ka, &kb) && !inside(&kb, &ka)
 }
 
 /// Grant the roots of a workspace-write policy (parent side) and return the capability SIDs the
 /// runner restricts to: one per workspace root (standing grant) plus the private temp directory.
 pub fn prepare_grants(roots: &[PathBuf], temp: &Path) -> Result<Vec<String>, String> {
+    if let Some(r) = roots.iter().find(|r| !disjoint(r, temp)) {
+        return Err(format!(
+            "sandbox: the private temp directory {} and the writable root {} overlap (ACL inheritance \
+             would merge their capabilities); set TEMP outside the workspace",
+            temp.display(),
+            r.display()
+        ));
+    }
     let mut sids = vec![];
     for r in roots {
         let sid = workspace_write_sid(r);
@@ -926,6 +939,24 @@ pub(crate) mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temp_and_workspace_must_not_nest() {
+        let root = std::env::temp_dir().join("mare-disjoint-test");
+        let (ws, tmp) = (root.join("ws"), root.join("ws").join("tmp"));
+        assert!(!disjoint(&ws, &tmp) && !disjoint(&tmp, &ws), "nested either way");
+        assert!(!disjoint(&ws, &ws), "equal");
+        assert!(disjoint(&ws, &root.join("ws2")), "a shared name prefix isn't nesting");
+        assert!(disjoint(&root.join("a"), &root.join("b")));
+        // `..` and (macOS/Windows) case can't hide the nesting
+        assert!(!disjoint(&ws, &root.join("x").join("..").join("ws").join("t")));
+        if cfg!(any(target_os = "macos", windows)) {
+            assert!(!disjoint(&root.join("WS"), &tmp));
+            // the capability SID follows the canonical key, not the spelling
+            assert_eq!(workspace_write_sid(&root.join("WS")), workspace_write_sid(&ws));
+        }
+        assert!(prepare_grants(std::slice::from_ref(&ws), &tmp).is_err());
+    }
 
     #[test]
     fn sids_are_stable_and_distinct() {

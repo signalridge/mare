@@ -81,7 +81,8 @@ mare.setup {
 -- mare.keymap.set("editor", "<C-o>", "transcript")
 "##;
 
-/// `mare init`: default init.lua (never overwritten) + .luarc.json pointing at runtime/types.
+/// `mare init`: default init.lua (never overwritten) + .luarc.json pointing at runtime/types
+/// (rewritten only while it is still mare's own).
 pub fn init() -> Result<Vec<String>> {
     let rt = ensure()?;
     let cfg = mare_shared::paths::config_dir();
@@ -102,7 +103,23 @@ pub fn init() -> Result<Vec<String>> {
         "workspace.checkThirdParty": false,
         "diagnostics.globals": ["mare", "ui"],
     });
-    std::fs::write(&luarc, serde_json::to_string_pretty(&json)? + "\n")?;
-    out.push(format!("wrote    {}", luarc.display()));
+    let text = serde_json::to_string_pretty(&json)? + "\n";
+    // a .luarc.json the user changed is theirs: only a missing one, or one still exactly as mare
+    // last wrote it (recorded next to the state), is (re)written
+    let record = mare_shared::paths::state_dir().join("luarc.generated");
+    let current = std::fs::read_to_string(&luarc).ok();
+    let ours = current.is_none()
+        || current.as_deref() == Some(text.as_str())
+        || std::fs::read_to_string(&record).ok().is_some_and(|prev| current.as_deref() == Some(prev.as_str()));
+    if ours {
+        std::fs::write(&luarc, &text)?;
+        if let Some(d) = record.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(&record, &text);
+        out.push(format!("wrote    {}", luarc.display()));
+    } else {
+        out.push(format!("kept     {} (changed by you; delete it to get the default)", luarc.display()));
+    }
     Ok(out)
 }

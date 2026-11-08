@@ -102,6 +102,34 @@ impl Block {
     }
 }
 
+impl Block {
+    /// A streaming answer's rows from row `skip` on: only the uncommitted part is built (the
+    /// rows already in the scrollback aren't copied again every frame). Other blocks: the full
+    /// render with the first `skip` rows dropped.
+    fn render_from(&mut self, width: usize, theme: &Theme, frame: usize, skip: usize) -> Vec<Line> {
+        if self.kind == "assistant"
+            && self.node.is_none()
+            && self.expanded.is_none()
+            && let Some(md) = self.md.as_mut()
+        {
+            let inner = md.render_from(width.saturating_sub(2), theme, skip);
+            let first = Span::styled("● ", theme.fg("MareAssistantMarker"));
+            let rest = Span::raw("  ");
+            return inner
+                .into_iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    let fill = l.fill_bg;
+                    let mut nl = l.prefixed(vec![if i == 0 && skip == 0 { first.clone() } else { rest.clone() }]);
+                    nl.fill_bg = fill;
+                    nl
+                })
+                .collect();
+        }
+        self.render(width, theme, frame, false).into_iter().skip(skip).collect()
+    }
+}
+
 /// `/show-thinking`: render thinking blocks in full instead of folded (set via `mare.ui.flag`).
 static SHOW_THINKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -149,6 +177,13 @@ enum Modal {
         body: Vec<String>,
         /// `/` pressed (or typing): the border turns to the search color
         searching: bool,
+        /// vim-style keys while not searching (`mare.ui.select{vim=true}`)
+        vim: bool,
+        /// pending count prefix for j/k (vim)
+        count: usize,
+        /// told the highlighted (tab, item) when it changes (lazily loaded previews)
+        highlight: Option<tokio::sync::mpsc::UnboundedSender<(usize, usize)>>,
+        last_hl: Option<(usize, usize)>,
         reply: Option<oneshot::Sender<Option<SelectReply>>>,
     },
     /// `?`: every key of the current context, searchable; Enter runs it (lazygit keybindings menu)
@@ -216,6 +251,9 @@ struct HeldCommit {
 }
 
 struct App {
+    /// the info overlay's last scroll position with its last line on screen (set when drawn),
+    /// so scrolling past the end doesn't pile up key presses to come back
+    info_scroll_max: usize,
     /// commits held for `ui/commit:before` (SPEC §6.4.1 extension points)
     held: std::collections::VecDeque<HeldCommit>,
     held_seq: u64,
@@ -253,6 +291,11 @@ struct App {
     suspend_requested: bool,
     /// Ctrl+T transcript open (top line index)
     transcript: Option<usize>,
+    /// why the transcript opened, when Ctrl+O opened it (its header line)
+    transcript_hint: Option<String>,
+    /// the transcript's last drawn rows (diffed against the next frame) and their width
+    tframe: Vec<String>,
+    tframe_width: usize,
     /// plugin-supplied transcript content (mare.ui.transcript) shown instead of the blocks
     transcript_src: Option<(String, Node)>,
     editor_prompt: String,
@@ -396,7 +439,20 @@ impl App {
                 None => self.working = None,
             },
             UiCmd::Notify { text, level } => self.push_notice((text, level, Instant::now())),
-            UiCmd::Select { title, mut items, selected, filter, mut tabs, tab, kind, keys, body, reply } => {
+            UiCmd::Select {
+                title,
+                mut items,
+                selected,
+                filter,
+                mut tabs,
+                tab,
+                kind,
+                keys,
+                body,
+                vim,
+                highlight,
+                reply,
+            } => {
                 // with an initial filter, start at the best match
                 let mut selected = if filter.is_empty() { selected } else { 0 };
                 let tab = tab.min(tabs.len().saturating_sub(1));
@@ -404,6 +460,8 @@ impl App {
                     items = std::mem::take(&mut t.items);
                     selected = t.selected;
                 }
+                // never start on a group heading
+                selected = skip_headers(&items, &filter_items(&items, &filter), selected, true);
                 self.modal = Some(Modal::Select {
                     title,
                     items,
@@ -415,14 +473,30 @@ impl App {
                     keys,
                     body,
                     searching: false,
+                    vim,
+                    count: 0,
+                    highlight,
+                    last_hl: None,
                     reply: Some(reply),
                 });
+                self.notify_highlight();
+            }
+            UiCmd::SelectPreview { tab: t, index, node } => {
+                if let Some(Modal::Select { items, tabs, tab, .. }) = self.modal.as_mut() {
+                    let list = if t == *tab { Some(items) } else { tabs.get_mut(t).map(|x| &mut x.items) };
+                    if let Some(it) = list.and_then(|l| l.get_mut(index)) {
+                        it.preview = Some(node);
+                    }
+                }
             }
             UiCmd::Input { title, placeholder, secret, reply } => {
                 self.modal =
                     Some(Modal::Input { title, editor: Editor::new(), secret, placeholder, reply: Some(reply) });
             }
-            UiCmd::Overlay { title, node } => self.modal = Some(Modal::Info { title, node, scroll: 0 }),
+            UiCmd::Overlay { title, node } => {
+                self.info_scroll_max = usize::MAX;
+                self.modal = Some(Modal::Info { title, node, scroll: 0 })
+            }
             UiCmd::TranscriptView { title, node } => {
                 let same = self.transcript.is_some() && self.transcript_src.as_ref().is_some_and(|(t, _)| *t == title);
                 // following the end (live tail) keeps following after a refresh
@@ -437,7 +511,20 @@ impl App {
                     self.transcript = Some(n.saturating_sub(page));
                 }
             }
-            UiCmd::SetEditor { text } => self.editor.set_text(&text),
+            UiCmd::SetEditor { text, keep_draft } => {
+                if keep_draft && !self.editor.is_empty() {
+                    // the draft wins; say where the message text would have gone
+                    if !text.is_empty() {
+                        self.push_notice((
+                            "Kept your draft (the message text was not put in the input)".into(),
+                            "info".into(),
+                            Instant::now(),
+                        ));
+                    }
+                } else {
+                    self.editor.set_text(&text)
+                }
+            }
             UiCmd::EditorConfig { prompt, placeholder, busy_placeholder, border } => {
                 if let Some(p) = prompt {
                     self.editor_prompt = p;
@@ -553,11 +640,22 @@ impl App {
                 if self.completion.is_some() {
                     self.completion = None;
                 } else {
-                    self.emit("key/interrupt", serde_json::json!({}));
+                    // double-Esc rewinds only with an empty input (Codex app_backtrack.rs:150)
+                    self.emit("key/interrupt", serde_json::json!({ "editor_empty": self.editor.is_empty() }));
                 }
             }
             "transcript" => self.transcript_overlay(),
             "toggle-expand" => {
+                // the latest tool call / thinking is already in the scrollback, which an inline
+                // UI can't redraw: show it in the Ctrl+T transcript instead (expanded, scrolled
+                // to it; Codex reads full output in its Ctrl+T overlay). SPEC §6.8
+                let latest = self.blocks.iter().rposition(|b| b.kind == "tool" || b.kind == "thinking");
+                if let Some(i) = latest
+                    && i < self.committed.min(self.blocks.len())
+                {
+                    self.transcript_at(i);
+                    return true;
+                }
                 // Ctrl+O: one switch for the whole conversation — live blocks re-render now,
                 // later blocks commit in the chosen form (Ctrl+T still opens the full transcript)
                 self.expand_all = !self.expand_all;
@@ -568,7 +666,7 @@ impl App {
                 if !self.editor.is_empty() {
                     self.editor.clear();
                 } else if self.working.is_some() {
-                    self.emit("key/interrupt", serde_json::json!({}));
+                    self.emit("key/interrupt", serde_json::json!({ "editor_empty": true }));
                 } else if self.quit_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
                     self.quit = true;
                 } else {
@@ -661,7 +759,7 @@ impl App {
         let entries: Vec<String> =
             self.history.iter().rev().filter(|h| seen.insert((*h).clone())).take(500).cloned().collect();
         let items =
-            entries.iter().map(|h| SelectItem { label: h.replace('\n', " ⏎ "), detail: None, preview: None }).collect();
+            entries.iter().map(|h| SelectItem { label: h.replace('\n', " ⏎ "), ..Default::default() }).collect();
         let (tx, rx) = oneshot::channel();
         self.modal = Some(Modal::Select {
             title: "Search history (type to filter)".into(),
@@ -674,6 +772,10 @@ impl App {
             keys: vec![],
             body: vec![],
             searching: true,
+            vim: false,
+            count: 0,
+            highlight: None,
+            last_hl: None,
             reply: Some(tx),
         });
         let app_tx = self.app_tx.clone();
@@ -882,13 +984,13 @@ impl App {
                     Some(i) => i.saturating_sub(1),
                 };
                 self.hist_idx = Some(idx);
-                self.editor.set_text(&self.history[idx].clone());
+                self.editor.recall(&self.history[idx].clone(), true);
             }
             EditorAction::HistoryNext => {
                 if let Some(i) = self.hist_idx {
                     if i + 1 < self.history.len() {
                         self.hist_idx = Some(i + 1);
-                        self.editor.set_text(&self.history[i + 1].clone());
+                        self.editor.recall(&self.history[i + 1].clone(), false);
                     } else {
                         self.hist_idx = None;
                         let d = std::mem::take(&mut self.draft);
@@ -901,6 +1003,26 @@ impl App {
     }
 
     fn handle_modal_key(&mut self, key: KeyEvent) {
+        self.handle_modal_key_inner(key);
+        self.notify_highlight();
+    }
+
+    /// Tell a select's owner which item is highlighted now, when that changed (lazily loaded
+    /// preview panes: `mare.ui.select{on_highlight=…}`).
+    fn notify_highlight(&mut self) {
+        if let Some(Modal::Select { items, filter, selected, tab, highlight: Some(h), last_hl, .. }) =
+            self.modal.as_mut()
+            && let Some(&i) = filter_items(items, filter).get(*selected)
+            && !items[i].header
+            && *last_hl != Some((*tab, i))
+        {
+            *last_hl = Some((*tab, i));
+            let _ = h.send((*tab, i));
+        }
+    }
+
+    fn handle_modal_key_inner(&mut self, key: KeyEvent) {
+        let info_max = self.info_scroll_max;
         let Some(modal) = self.modal.as_mut() else { return };
         let mut close = false;
         let mut open_help = false;
@@ -909,7 +1031,7 @@ impl App {
             Modal::Select { items, filter, selected, reply, tabs, tab, kind, searching, .. } if kind == "confirm" => {
                 let answer = |r: &mut Option<oneshot::Sender<Option<SelectReply>>>, i: Option<usize>| {
                     if let Some(r) = r.take() {
-                        let _ = r.send(i.map(|index| SelectReply { index, tab: 0, key: None }));
+                        let _ = r.send(i.map(|index| SelectReply { index, tab: 0, key: None, filter: String::new() }));
                     }
                 };
                 let _ = (items, filter, tabs, tab, searching);
@@ -940,7 +1062,7 @@ impl App {
                     _ => {}
                 }
             }
-            Modal::Select { items, filter, selected, reply, tabs, tab, searching, keys, .. } => {
+            Modal::Select { items, filter, selected, reply, tabs, tab, searching, keys, vim, count, .. } => {
                 let visible = filter_items(items, filter);
                 let switch_tab = |items: &mut Vec<SelectItem>,
                                   selected: &mut usize,
@@ -959,6 +1081,34 @@ impl App {
                     filter.clear();
                 };
                 let n_tabs = tabs.len();
+                let n = visible.len();
+                // Ctrl+<letter> action keys are kept as control characters (`keys = {"ctrl+d"}`):
+                // they work while typing a search too, so letters can always search
+                let ctrl_char = match key.code {
+                    KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) && c.is_ascii_alphabetic() => {
+                        Some(((c.to_ascii_lowercase() as u8) & 0x1f) as char)
+                    }
+                    _ => None,
+                };
+                // a count prefix (vim): digits while not searching
+                let step = (*count).max(1);
+                if !matches!(key.code, KeyCode::Char('0'..='9')) || *searching || !*vim {
+                    *count = 0;
+                }
+                let reply_with =
+                    |r: &mut Option<oneshot::Sender<Option<SelectReply>>>, k: Option<char>| {
+                        if let Some(r) = r.take() {
+                            let pick = visible
+                                .get(*selected)
+                                .filter(|&&i| !items[i].header)
+                                .map(|&index| SelectReply { index, tab: *tab, key: k, filter: filter.clone() });
+                            let _ = r.send(pick);
+                        }
+                    };
+                // moving lands on the next item that isn't a group heading
+                let mv = |selected: &mut usize, to: usize, down: bool| {
+                    *selected = skip_headers(items, &visible, to, down);
+                };
                 match key.code {
                     KeyCode::Esc if *searching && !filter.is_empty() => {
                         filter.clear();
@@ -972,13 +1122,15 @@ impl App {
                         close = true;
                     }
                     KeyCode::Enter => {
-                        if let Some(r) = reply.take() {
-                            let _ = r.send(visible.get(*selected).map(|&index| SelectReply {
-                                index,
-                                tab: *tab,
-                                key: None,
-                            }));
+                        // Enter on a heading does nothing (and keeps the search)
+                        if visible.get(*selected).is_some_and(|&i| items[i].header) {
+                            return;
                         }
+                        reply_with(reply, None);
+                        close = true;
+                    }
+                    KeyCode::Char(_) if ctrl_char.is_some_and(|cc| keys.iter().any(|(k, _)| *k == cc)) => {
+                        reply_with(reply, ctrl_char);
                         close = true;
                     }
                     // an extra action key on the highlighted item (not while typing a filter)
@@ -987,23 +1139,45 @@ impl App {
                             && !key.modifiers.contains(KeyModifiers::CONTROL)
                             && keys.iter().any(|(k, _)| *k == c) =>
                     {
-                        if let Some(r) = reply.take() {
-                            let _ = r.send(visible.get(*selected).map(|&index| SelectReply {
-                                index,
-                                tab: *tab,
-                                key: Some(c),
-                            }));
-                        }
+                        reply_with(reply, Some(c));
                         close = true;
                     }
-                    KeyCode::Up => *selected = selected.checked_sub(1).unwrap_or(visible.len().saturating_sub(1)),
-                    KeyCode::Down => *selected = (*selected + 1) % visible.len().max(1),
-                    KeyCode::PageUp => *selected = selected.saturating_sub(10),
-                    KeyCode::PageDown => *selected = (*selected + 10).min(visible.len().saturating_sub(1)),
-                    KeyCode::Home => *selected = 0,
-                    KeyCode::End => *selected = visible.len().saturating_sub(1),
-                    KeyCode::Tab if n_tabs > 1 => switch_tab(items, selected, filter, tabs, tab, *tab + 1),
-                    KeyCode::BackTab if n_tabs > 1 => switch_tab(items, selected, filter, tabs, tab, *tab + n_tabs - 1),
+                    KeyCode::Char(d @ '0'..='9') if *vim && !*searching && (d != '0' || *count > 0) => {
+                        *count = (*count * 10 + d.to_digit(10).unwrap_or(0) as usize).min(9999);
+                    }
+                    KeyCode::Char('j') if *vim && !*searching => {
+                        mv(selected, (*selected + step).min(n.saturating_sub(1)), true)
+                    }
+                    KeyCode::Char('k') if *vim && !*searching => mv(selected, selected.saturating_sub(step), false),
+                    KeyCode::Char('g') if *vim && !*searching => mv(selected, 0, true),
+                    KeyCode::Char('G') if *vim && !*searching => mv(selected, n.saturating_sub(1), false),
+                    KeyCode::Char('l') if *vim && !*searching && n_tabs > 1 => {
+                        switch_tab(items, selected, filter, tabs, tab, *tab + 1)
+                    }
+                    KeyCode::Char('h') if *vim && !*searching && n_tabs > 1 => {
+                        switch_tab(items, selected, filter, tabs, tab, *tab + n_tabs - 1)
+                    }
+                    // ↑ / ↓ wrap around, past any headings
+                    KeyCode::Up => {
+                        let ok = |p: usize| visible.get(p).is_some_and(|&i| !items[i].header);
+                        let to = (0..*selected).rev().find(|&p| ok(p)).or_else(|| (0..n).rev().find(|&p| ok(p)));
+                        *selected = to.unwrap_or(*selected);
+                    }
+                    KeyCode::Down => {
+                        let ok = |p: usize| visible.get(p).is_some_and(|&i| !items[i].header);
+                        let to = (*selected + 1..n).find(|&p| ok(p)).or_else(|| (0..n).find(|&p| ok(p)));
+                        *selected = to.unwrap_or(*selected);
+                    }
+                    KeyCode::PageUp => mv(selected, selected.saturating_sub(10), false),
+                    KeyCode::PageDown => mv(selected, (*selected + 10).min(n.saturating_sub(1)), true),
+                    KeyCode::Home => mv(selected, 0, true),
+                    KeyCode::End => mv(selected, n.saturating_sub(1), false),
+                    KeyCode::Tab | KeyCode::Right if n_tabs > 1 => {
+                        switch_tab(items, selected, filter, tabs, tab, *tab + 1)
+                    }
+                    KeyCode::BackTab | KeyCode::Left if n_tabs > 1 => {
+                        switch_tab(items, selected, filter, tabs, tab, *tab + n_tabs - 1)
+                    }
                     KeyCode::Char(']') if n_tabs > 1 && !*searching => {
                         switch_tab(items, selected, filter, tabs, tab, *tab + 1)
                     }
@@ -1025,13 +1199,19 @@ impl App {
                         }
                         close = true;
                     }
-                    // typing filters right away (the search border shows it)
+                    // typing filters right away (the search border shows it); with vim keys a
+                    // leading j/k/h/l/g/G/digit moves instead (`/` searches for those)
                     KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                         filter.push(c);
                         *searching = true;
                         *selected = 0;
                     }
                     _ => {}
+                }
+                // after a filter / tab change the first row may be a heading
+                if !close {
+                    let vis = filter_items(items, filter);
+                    *selected = skip_headers(items, &vis, (*selected).min(vis.len().saturating_sub(1)), true);
                 }
             }
             Modal::Help { items, filter, selected, .. } => {
@@ -1070,9 +1250,9 @@ impl App {
             },
             Modal::Info { scroll, .. } => match key.code {
                 KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
-                KeyCode::Down | KeyCode::Char('j') => *scroll += 1,
+                KeyCode::Down | KeyCode::Char('j') => *scroll = (*scroll + 1).min(info_max),
                 KeyCode::PageUp => *scroll = scroll.saturating_sub(10),
-                KeyCode::PageDown | KeyCode::Char(' ') => *scroll += 10,
+                KeyCode::PageDown | KeyCode::Char(' ') => *scroll = (*scroll + 10).min(info_max),
                 _ => close = true,
             },
         }
@@ -1118,15 +1298,22 @@ impl App {
             ("Esc", "clear search / close", k(KeyCode::Esc)),
         ];
         if tabs {
-            rows.push(("Tab ]", "next tab", k(KeyCode::Tab)));
-            rows.push(("S-Tab [", "previous tab", k(KeyCode::BackTab)));
+            rows.push(("Tab ] →", "next tab", k(KeyCode::Tab)));
+            rows.push(("S-Tab [ ←", "previous tab", k(KeyCode::BackTab)));
+        }
+        if matches!(&self.modal, Some(Modal::Select { vim: true, .. })) {
+            rows.push(("j / k", "next / previous (a number first moves that many)", k(KeyCode::Down)));
+            rows.push(("g / G", "first / last", k(KeyCode::Home)));
+            if tabs {
+                rows.push(("h / l", "previous / next tab", k(KeyCode::Tab)));
+            }
         }
         let items = rows
             .iter()
             .map(|(key, desc, _)| SelectItem {
                 label: (*key).to_string(),
                 detail: Some((*desc).to_string()),
-                preview: None,
+                ..Default::default()
             })
             .collect();
         let acts = rows.into_iter().map(|(_, _, e)| HelpAct::Key(e)).collect();
@@ -1172,7 +1359,7 @@ impl App {
                 if let Some(c) = conflicts.iter().find(|c| &c.key == key) {
                     let _ = std::fmt::Write::write_fmt(&mut detail, format_args!("  ⚠ taken by {} — {}", c.by, c.fix));
                 }
-                SelectItem { label: key.clone(), detail: Some(detail), preview: None }
+                SelectItem { label: key.clone(), detail: Some(detail), ..Default::default() }
             })
             .collect();
         let acts = binds.into_iter().map(|(_, a)| HelpAct::Action(a)).collect();
@@ -1258,7 +1445,13 @@ impl App {
             self.tcache = Some(TranscriptCache {
                 width: w,
                 blocks: 0,
-                prefix: vec![Line::styled(format!(" Transcript (expanded) — {help}"), theme.fg("dim")), Line::empty()],
+                prefix: vec![
+                    match &self.transcript_hint {
+                        Some(h) => Line::styled(format!(" Transcript · {h} — {help}"), theme.fg("dim")),
+                        None => Line::styled(format!(" Transcript (expanded) — {help}"), theme.fg("dim")),
+                    },
+                    Line::empty(),
+                ],
             });
         }
         let c = self.tcache.as_mut().expect("just set");
@@ -1278,12 +1471,35 @@ impl App {
     /// Ctrl+T: expanded transcript on the alternate screen. Non-blocking — the event loop keeps
     /// running (streaming, agent, plugins); content refreshes as blocks change.
     fn transcript_overlay(&mut self) {
+        self.tframe.clear();
         mare_tui::modes::set_alt_screen(true);
         let n = self.transcript_lines().len();
         self.transcript = Some(n.saturating_sub(self.height.saturating_sub(1)));
     }
 
+    /// Ctrl+O on output already in the scrollback: the transcript, scrolled to block `i`, with a
+    /// header that says why it opened (it doesn't claim the scrollback was expanded).
+    fn transcript_at(&mut self, i: usize) {
+        self.transcript_hint = Some("already in the scrollback, which can't be redrawn — full output here".into());
+        self.tcache = None;
+        self.tframe.clear();
+        mare_tui::modes::set_alt_screen(true);
+        let n = self.transcript_lines().len();
+        let theme = self.theme();
+        let w = self.width.saturating_sub(2).max(20);
+        let frame = self.frame;
+        // the overlay's two header lines, then each block followed by a blank line
+        let mut line = 2;
+        for b in self.blocks.iter_mut().take(i) {
+            line += b.render(w, &theme, frame, true).len() + 1;
+        }
+        let max_top = n.saturating_sub(self.height.saturating_sub(1));
+        self.transcript = Some(line.min(max_top));
+    }
+
     fn close_transcript(&mut self) {
+        self.transcript_hint = None;
+        self.tframe.clear();
         self.transcript = None;
         self.tcache = None;
         self.tsearch = None;
@@ -1425,18 +1641,35 @@ impl App {
         };
         let query = self.tsearch.as_ref().filter(|se| !se.typing).map(|se| se.query.as_str()).unwrap_or("");
         let hl = theme.style("MareAccent").reverse();
-        let mut s = String::from("\x1b[?2026h\x1b[H\x1b[2J");
+        // the screen as rows of bytes, diffed against the last frame: scrolling or a streaming
+        // block rewrites only the rows that changed, an unchanged frame writes nothing
+        let mut frame: Vec<String> = vec![String::new(); page + 1];
         for (i, l) in lines.iter().skip(top).take(rows).enumerate() {
-            if i > 0 {
-                s.push_str("\r\n");
-            }
             let shown = if query.is_empty() { l.clone() } else { mare_tui::search::highlight(l, query, hl) };
-            s.push_str(&line_to_ansi(&shown, self.width, color));
+            frame[i] = line_to_ansi(&shown, self.width, color);
         }
         if let Some(st) = status {
-            let _ = std::fmt::Write::write_fmt(&mut s, format_args!("\x1b[{};1H", page + 1));
-            s.push_str(&line_to_ansi(&st, self.width, color));
+            frame[page] = line_to_ansi(&st, self.width, color);
         }
+        let full = self.tframe.len() != frame.len() || self.tframe_width != self.width;
+        let mut s = String::new();
+        for (i, row) in frame.iter().enumerate() {
+            if !full && self.tframe.get(i) == Some(row) {
+                continue;
+            }
+            // erase after an SGR reset, so no leftover background paints the cleared cells
+            let _ = std::fmt::Write::write_fmt(&mut s, format_args!("\x1b[{};1H\x1b[0m\x1b[2K", i + 1));
+            s.push_str(row);
+        }
+        if full {
+            s.insert_str(0, "\x1b[H\x1b[0m\x1b[2J");
+        }
+        self.tframe = frame;
+        self.tframe_width = self.width;
+        if s.is_empty() {
+            return;
+        }
+        s.insert_str(0, "\x1b[?2026h");
         s.push_str("\x1b[?2026l");
         mare_tui::out::write(s.into_bytes());
     }
@@ -1552,8 +1785,10 @@ impl App {
             "term": env("TERM").unwrap_or_default(),
             "term_program": env("TERM_PROGRAM").unwrap_or_default(),
             "multiplexer": mux,
-            // Terminal.app draws emoji one cell wide (the ui plugin picks ASCII icons there)
-            "emoji_wide": env("TERM_PROGRAM").as_deref() != Some("Apple_Terminal"),
+            // the static capability table (SPEC §5.1; jcode): Terminal.app before macOS Tahoe
+            // draws many emoji one cell wide (the ui plugin picks ASCII icons there)
+            "emoji_wide": mare_tui::termcaps::detect(&env).is_none_or(|c| c.emoji_wide),
+            "terminal": mare_tui::termcaps::detect(&env).map(|c| c.name).unwrap_or(""),
             // SPEC §6.5.1 / §6.5.3: image protocol, OSC 8 links, cell size, what the probe heard
             "images": image_protocol(&self.host.kernel.config(), &env, Some(probe)).name(),
             "hyperlinks": hyperlinks_by_env(&env),
@@ -1711,14 +1946,18 @@ impl App {
         //     streams (the last block stays live — the next line may still change it); rows are
         //     paced by Codex's adaptive chunking: one per frame, or the whole backlog under a
         //     burst (SPEC §6.4.1 流式 Markdown)
+        // the streaming block's rows from its committed part on, built once per frame and
+        // reused for the live area below
+        let mut stream_rows: Option<(usize, usize, Vec<Line>)> = None;
         if self.committed < self.blocks.len() {
             let idx = self.committed;
             let now = Instant::now();
             let b = &mut self.blocks[idx];
-            if !b.finished && b.node.is_none() && b.kind == "assistant" && b.md.is_some() {
-                let lines = b.render(w, &theme, frame, false);
+            if !b.finished && b.node.is_none() && b.expanded.is_none() && b.kind == "assistant" && b.md.is_some() {
+                let skip = b.partial;
+                let lines = b.render_from(w, &theme, frame, skip);
                 let (stable, src) = b.md.as_ref().map(|m| (m.stable_lines(), m.stable_src())).unwrap_or((0, 0));
-                b.sc.sync(&lines, stable, src, now);
+                b.sc.sync_from(&lines, skip, stable, src, now);
                 let rows = b.sc.tick(now);
                 if !rows.is_empty() {
                     if b.partial == 0 && (idx > 0 || !commit.is_empty()) {
@@ -1727,6 +1966,7 @@ impl App {
                     commit.extend(rows);
                     b.partial = b.sc.drained;
                 }
+                stream_rows = Some((idx, skip, lines));
             }
         }
 
@@ -1744,7 +1984,10 @@ impl App {
             if i > 0 && partial == 0 {
                 live.push(Line::empty());
             }
-            live.extend(self.blocks[i].render(w, &theme, frame, self.expand_all).into_iter().skip(partial));
+            match stream_rows.take_if(|(si, _, _)| *si == i) {
+                Some((_, skip, rows)) => live.extend(rows.into_iter().skip(partial.saturating_sub(skip))),
+                None => live.extend(self.blocks[i].render(w, &theme, frame, self.expand_all).into_iter().skip(partial)),
+            }
         }
         if !live.is_empty() || self.committed > 0 {
             live.push(Line::empty());
@@ -1826,6 +2069,9 @@ impl App {
                     .iter()
                     .map(|&i| {
                         let it = &items[i];
+                        if it.header {
+                            return Line::styled(it.label.clone(), theme.fg("MareDim"));
+                        }
                         let mut l = Line::new(frame::highlight_matches(&it.label, filter, Style::new(), hl));
                         if let Some(d) = &it.detail {
                             l.push(Span::styled("  ", Style::new()));
@@ -1980,6 +2226,7 @@ impl App {
                 let lines = render_node(node, pop_w - 4, &theme, frame);
                 let max = self.height.saturating_sub(8).max(5);
                 let sc = (*scroll).min(lines.len().saturating_sub(max));
+                self.info_scroll_max = lines.len().saturating_sub(max);
                 let mut o = frame::BoxOpts::new(set, theme.style("MareBorderActive"));
                 o.title = vec![Span::styled(title.clone(), theme.style("MareTitle"))];
                 if lines.len() > max {
@@ -2124,7 +2371,7 @@ impl App {
         if let Some(Modal::Select { keys, searching: false, .. }) = &self.modal {
             let at = hints.iter().position(|(k, _)| k == "Esc").unwrap_or(hints.len());
             for (i, (c, label)) in keys.iter().enumerate() {
-                hints.insert(at + i, (c.to_string(), if label.is_empty() { "action".into() } else { label.clone() }));
+                hints.insert(at + i, (key_name(*c), if label.is_empty() { "action".into() } else { label.clone() }));
             }
         }
         if !hints.is_empty() {
@@ -2141,6 +2388,8 @@ impl App {
         let sep = Span::styled(" · ", theme.fg("subtle"));
         let mut left: Vec<Span> = vec![Span::raw("  ")];
         let mut right: Vec<Span> = vec![];
+        // spans of the first left segment (the permission-mode badge): kept when narrow
+        let mut badge_end = 0;
         for ((align, _, _), n) in &self.status {
             let spans: Vec<Span> =
                 render_node(n, w, theme, frame).into_iter().next().map(|l| l.spans).unwrap_or_default();
@@ -2152,6 +2401,9 @@ impl App {
                 target.push(sep.clone());
             }
             target.extend(spans);
+            if align != "right" && badge_end == 0 {
+                badge_end = left.len();
+            }
         }
         if let Some(h) = &self.hint {
             left.push(sep.clone());
@@ -2159,12 +2411,29 @@ impl App {
         }
         let lw: usize = left.iter().map(Span::width).sum();
         let rw: usize = right.iter().map(Span::width).sum();
-        let mut l = Line::new(left);
         if lw + rw + 2 < w {
+            let mut l = Line::new(left);
             l.push(Span::raw(" ".repeat(w - lw - rw - 1)));
             for s in right {
                 l.push(s);
             }
+            return truncate_line(&l, w);
+        }
+        // too narrow (Codex `footer.rs` keeps its mode indicator): the mode badge stays whole,
+        // the rest of the left side gives way first, then the right side is cut at its end
+        let rest = left.split_off(badge_end.min(left.len()));
+        let bw: usize = left.iter().map(Span::width).sum();
+        let mut l = Line::new(left);
+        let rest_room = w.saturating_sub(bw + rw + 1);
+        if rest_room >= 6 {
+            l.spans.extend(truncate_line(&Line::new(rest), rest_room).spans);
+        }
+        let used = l.width();
+        let room = w.saturating_sub(used + 1);
+        if room >= 4 && !right.is_empty() {
+            let r = truncate_line(&Line::new(right), room);
+            l.push(Span::raw(" ".repeat(w - used - r.width())));
+            l.spans.extend(r.spans);
         }
         truncate_line(&l, w)
     }
@@ -2267,11 +2536,54 @@ fn node_has_spinner(n: &Node) -> bool {
 
 /// Popup filtering: fuzzy (nucleo, like fzf) over label + detail, best matches first; ties keep
 /// the original order. Friendly model names live in `detail`, so they match too (SPEC §6.8).
+/// How a select action key is shown: `d`, or `^D` for a Ctrl key (kept as a control character).
+fn key_name(c: char) -> String {
+    if (c as u32) < 0x20 { format!("^{}", ((c as u8) | 0x40) as char) } else { c.to_string() }
+}
+
+/// The nearest selectable (non-heading) position from `at` in `visible`, searching down (or up)
+/// first, then the other way; `at` itself when nothing is selectable.
+fn skip_headers(items: &[SelectItem], visible: &[usize], at: usize, down: bool) -> usize {
+    let ok = |p: usize| visible.get(p).is_some_and(|&i| !items[i].header);
+    if ok(at) || visible.is_empty() {
+        return at;
+    }
+    let fwd = (at..visible.len()).find(|&p| ok(p));
+    let back = (0..at.min(visible.len())).rev().find(|&p| ok(p));
+    if down { fwd.or(back) } else { back.or(fwd) }.unwrap_or(at)
+}
+
+/// Rows matching the search text. Fuzzy by default; `re:<regex>` is a case-insensitive regular
+/// expression and `"exact phrase"` a case-insensitive substring (SPEC §5.3.2, the /resume and
+/// /tree searches). Group headings only show without a search.
 fn filter_items(items: &[SelectItem], filter: &str) -> Vec<usize> {
     use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
     use nucleo_matcher::{Config, Matcher, Utf32Str};
     if filter.trim().is_empty() {
         return (0..items.len()).collect();
+    }
+    let hay = |it: &SelectItem| match &it.detail {
+        Some(d) => format!("{} {d}", it.label),
+        None => it.label.clone(),
+    };
+    if let Some(re) = filter.strip_prefix("re:") {
+        // an unfinished pattern (`re:foo(`) matches nothing rather than everything
+        let Ok(re) = regex::RegexBuilder::new(re).case_insensitive(true).build() else { return vec![] };
+        return items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| !it.header && re.is_match(&hay(it)))
+            .map(|(i, _)| i)
+            .collect();
+    }
+    if let Some(q) = filter.strip_prefix('"') {
+        let q = q.strip_suffix('"').unwrap_or(q).to_lowercase();
+        return items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| !it.header && hay(it).to_lowercase().contains(&q))
+            .map(|(i, _)| i)
+            .collect();
     }
     let pat = Pattern::parse(filter, CaseMatching::Smart, Normalization::Smart);
     let mut m = Matcher::new(Config::DEFAULT);
@@ -2279,11 +2591,9 @@ fn filter_items(items: &[SelectItem], filter: &str) -> Vec<usize> {
     let mut scored: Vec<(u32, usize)> = items
         .iter()
         .enumerate()
+        .filter(|(_, it)| !it.header)
         .filter_map(|(i, it)| {
-            let hay = match &it.detail {
-                Some(d) => format!("{} {d}", it.label),
-                None => it.label.clone(),
-            };
+            let hay = hay(it);
             pat.score(Utf32Str::new(&hay, &mut buf), &mut m).map(|s| (s, i))
         })
         .collect();
@@ -2487,6 +2797,10 @@ impl App {
             tsearch: None,
             replay: mare_tui::reflow::Replay::Visible,
             reflow_cap: mare_tui::reflow::max_rows(&|k| std::env::var(k).ok()),
+            info_scroll_max: usize::MAX,
+            transcript_hint: None,
+            tframe: Vec::new(),
+            tframe_width: 0,
             held: Default::default(),
             held_seq: 0,
         };
@@ -2502,11 +2816,9 @@ impl App {
 async fn ask_trust(host: &std::sync::Arc<Host>) {
     use mare_host::TrustChoice;
     let cwd = host.cwd.display().to_string();
-    let home = std::env::var("HOME").unwrap_or_default();
-    let shown = match cwd.strip_prefix(&home) {
-        Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"),
-        _ => cwd.clone(),
-    };
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
+    // the same `~` + middle-elision rule as the welcome line and the status bar
+    let shown = mare_shared::style::display_path(&cwd, &home, 56);
     let mut body = vec![shown, String::new(), "This folder contains project resources:".to_string()];
     for (cat, n) in mare_config::trust::summarize(&host.cwd) {
         let cat = match (n, cat) {
@@ -2520,8 +2832,11 @@ async fn ask_trust(host: &std::sync::Arc<Host>) {
     }
     body.push(String::new());
     body.push("mare works without trusting it; these resources just don't load.".to_string());
-    let item =
-        |label: &str, detail: &str| SelectItem { label: label.into(), detail: Some(detail.into()), preview: None };
+    let item = |label: &str, detail: &str| SelectItem {
+        label: label.into(),
+        detail: Some(detail.into()),
+        ..Default::default()
+    };
     let items = vec![
         item("Trust and load", "remember for this folder"),
         item("Don't trust", "remember; never load them"),
@@ -2538,6 +2853,8 @@ async fn ask_trust(host: &std::sync::Arc<Host>) {
         kind: "list".into(),
         keys: vec![],
         body,
+        vim: false,
+        highlight: None,
         reply: tx,
     });
     let choice = match if sent { rx.await.ok().flatten() } else { None } {
@@ -2603,6 +2920,7 @@ pub async fn run(
     // created after the first frame: the terminal background query (OSC 11) must finish before
     // anything else reads the tty, and must not delay the first frame (SPEC §3.2.1, §6.3.1)
     let mut events: Option<EventStream> = None;
+    let mut esc_join = mare_tui::term_input::EscJoin::default();
     let mut bg_query: Option<tokio::task::JoinHandle<ProbeReply>> = None;
     // frame scheduling: ≤ 60 fps, input renders at once, backpressure from the write exit, the
     // timed (animation) redraw slows when idle or unfocused (SPEC §6.4.1 / §6.7)
@@ -2784,6 +3102,7 @@ pub async fn run(
         let reflow_next = if app.transcript.is_none() { app.reflow.next() } else { None };
         let reflow_pending = reflow_next.is_some();
         let reflow_at = reflow_next.unwrap_or_else(Instant::now);
+        let esc_at = esc_join.deadline();
         tokio::select! {
             // input first: typing must never wait behind streaming output (SPEC §6.8)
             biased;
@@ -2804,9 +3123,16 @@ pub async fn run(
                             anim_at = anim_at.min(now + mare_tui::schedule::ANIMATE);
                             urgent = true;
                             gc_done = false;
-                            app.handle_key(k)
+                            for k in esc_join.push(k, now) {
+                                app.handle_key(k);
+                            }
                         }
-                        Some(Ok(other)) => handle_event(&mut app, &ui, other),
+                        Some(Ok(other)) => {
+                            for k in esc_join.flush() {
+                                app.handle_key(k);
+                            }
+                            handle_event(&mut app, &ui, other)
+                        }
                         // EOF or EIO on stdin: the terminal is gone (a hangup without SIGHUP) —
                         // quit as on SIGHUP (no liveness polling, SPEC §6.4.1)
                         Some(Err(_)) | None => {
@@ -2904,6 +3230,14 @@ pub async fn run(
                 }
                 dirty = true;
             }
+            // a lone ESC that no sequence followed: now it's the Esc key
+            _ = tokio::time::sleep_until(esc_at.unwrap_or_else(Instant::now).into()), if esc_at.is_some() => {
+                for k in esc_join.flush() {
+                    app.handle_key(k);
+                }
+                urgent = true;
+                dirty = true;
+            }
             _ = tokio::time::sleep_until(anim_at.into()), if animating => {
                 app.frame = app.frame.wrapping_add(1);
                 dirty = true;
@@ -2968,7 +3302,7 @@ pub mod testkit {
         app_rx: mpsc::UnboundedReceiver<AppMsg>,
         pub host: Arc<Host>,
         started: bool,
-        taps: mpsc::UnboundedReceiver<mare_kernel::TapEvent>,
+        taps: mpsc::Receiver<mare_kernel::TapEvent>,
         turns_ended: usize,
         trust_pending: bool,
         _lock: std::sync::MutexGuard<'static, ()>,
@@ -2992,7 +3326,7 @@ pub mod testkit {
             ui.width.store(w, std::sync::atomic::Ordering::Relaxed);
             ui.height.store(h, std::sync::atomic::Ordering::Relaxed);
             let host = Host::with_ui(opts, ui.clone()).await?;
-            let (tap_tx, taps) = mpsc::unbounded_channel();
+            let (tap_tx, taps) = mpsc::channel(mare_kernel::TAP_CAPACITY);
             host.kernel.add_tap(tap_tx);
             let (app_tx, app_rx) = mpsc::unbounded_channel();
             let mut app = App::new(host.clone(), ui.clone(), app_tx, w, h);

@@ -263,22 +263,12 @@ fn parse_chunk(
 // ---------------------------------------------------------------------------
 
 fn normalise(s: &str) -> String {
-    s.trim()
-        .chars()
-        .map(|c| match c {
-            '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2015}' | '\u{2212}' => '-',
-            '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => '\'',
-            '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' => '"',
-            '\u{00A0}' | '\u{2002}' | '\u{2003}' | '\u{2004}' | '\u{2005}' | '\u{2006}' | '\u{2007}' | '\u{2008}'
-            | '\u{2009}' | '\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' => ' ',
-            c => c,
-        })
-        .collect()
+    s.trim().chars().map(crate::norm_char).collect()
 }
 
 /// Find `pattern` in `lines` at or after `start`, with decreasing strictness:
 /// exact, trailing-whitespace-insensitive, trim-insensitive, then unicode-punctuation-normalized.
-/// With `eof`, try matching at the end of the file first.
+/// With `eof`, match only at the end of the file.
 pub fn seek_sequence(lines: &[String], pattern: &[String], start: usize, eof: bool) -> Option<usize> {
     if pattern.is_empty() {
         return Some(start);
@@ -300,9 +290,8 @@ pub fn seek_sequence(lines: &[String], pattern: &[String], start: usize, eof: bo
             }
         }
     }
-    if eof && search_start > start {
-        return seek_sequence(lines, pattern, start, false);
-    }
+    // an `*** End of File` hunk only matches at the end — never falls back to mid-file (Codex
+    // seek_sequence.rs: the eof search starts at the last possible position only)
     None
 }
 
@@ -331,8 +320,9 @@ fn compute_replacements(
             }
         }
         if chunk.old_lines.is_empty() {
-            // pure addition: append at end of file
-            reps.push((original.len(), 0, chunk.new_lines.clone()));
+            // pure addition: at the end, or just before a trailing empty line (Codex lib.rs:743-748)
+            let at = if original.last().is_some_and(String::is_empty) { original.len() - 1 } else { original.len() };
+            reps.push((at, 0, chunk.new_lines.clone()));
             continue;
         }
         let mut pattern: &[String] = &chunk.old_lines;
@@ -369,29 +359,82 @@ fn derive_update(original: &str, path: &Path, chunks: &[UpdateChunk]) -> Result<
         Some(rest) => ("\u{feff}", rest),
         None => ("", original),
     };
-    let crlf = original.contains("\r\n");
-    let mut lines: Vec<String> = original.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_string()).collect();
-    if lines.last().is_some_and(String::is_empty) {
-        lines.pop();
+    // every line keeps its own ending (mixed LF/CRLF files stay mixed — pi edit-diff.ts:26-67);
+    // new lines take the ending of the line they replace (or the line before an insertion)
+    let def: &'static str = crate::line_ending_at(original, 0);
+    let mut lines: Vec<String> = Vec::new();
+    let mut ends: Vec<&'static str> = Vec::new();
+    for seg in original.split_inclusive('\n') {
+        match seg.strip_suffix("\r\n") {
+            Some(body) => {
+                lines.push(body.to_string());
+                ends.push("\r\n");
+            }
+            None => match seg.strip_suffix('\n') {
+                Some(body) => {
+                    lines.push(body.to_string());
+                    ends.push("\n");
+                }
+                None => {
+                    lines.push(seg.to_string());
+                    ends.push("");
+                }
+            },
+        }
     }
     let reps = compute_replacements(&lines, path, chunks)?;
     for (start, old_len, new) in reps.iter().rev() {
         let end = (*start + *old_len).min(lines.len());
+        let pick = |e: &'static str| if e.is_empty() { def } else { e };
+        // context lines are part of the range: lines equal at the start / end of the old and new
+        // slices keep their own endings; the changed middle takes the ending of its first old line
+        // (or of the line before an insertion)
+        let old = &lines[*start..end];
+        let pre = old.iter().zip(new.iter()).take_while(|(a, b)| a == b).count();
+        let post = old[pre..].iter().rev().zip(new[pre..].iter().rev()).take_while(|(a, b)| a == b).count();
+        let mid_end = if *start + pre < end {
+            pick(ends[*start + pre])
+        } else if *start + pre > 0 {
+            pick(ends[*start + pre - 1])
+        } else {
+            ends.first().copied().map(pick).unwrap_or(def)
+        };
+        let new_ends: Vec<&'static str> = (0..new.len())
+            .map(|k| {
+                if k < pre {
+                    pick(ends[*start + k])
+                } else if k >= new.len() - post {
+                    pick(ends[end - (new.len() - k)])
+                } else {
+                    mid_end
+                }
+            })
+            .collect();
+        // inserting after an unterminated last line: that line needs a line break now
+        if *old_len == 0 && *start > 0 && *start == lines.len() && ends[*start - 1].is_empty() {
+            ends[*start - 1] = def;
+        }
         lines.splice(*start..end, new.iter().cloned());
+        ends.splice(*start..end, new_ends);
     }
-    let nl = if crlf { "\r\n" } else { "\n" };
     let mut s = String::from(bom);
-    s.push_str(&lines.join(nl));
-    if !lines.is_empty() {
-        s.push_str(nl);
+    for (l, e) in lines.iter().zip(&ends) {
+        s.push_str(l);
+        // the file always ends with a line break (Codex)
+        s.push_str(if e.is_empty() { def } else { e });
     }
     Ok(s)
 }
 
 fn read(path: &Path, what: &str) -> Result<String, PatchError> {
-    std::fs::read_to_string(path).map_err(|source| PatchError::Io {
-        context: format!("failed to read file to {what} {}", path.display()),
-        source,
+    std::fs::read_to_string(path).map_err(|source| {
+        // a non-UTF-8 text file is a typed refusal, not an I/O mystery (dsh FS_NOT_TEXT)
+        let context = if source.kind() == std::io::ErrorKind::InvalidData {
+            format!("cannot {what} {}: invalid UTF-8 text (not_text)", path.display())
+        } else {
+            format!("failed to read file to {what} {}", path.display())
+        };
+        PatchError::Io { context, source }
     })
 }
 
@@ -666,10 +709,73 @@ mod tests {
         assert!(!dir.path().join("n.txt").exists());
     }
 
+    /// an `*** End of File` hunk matches at the end only, never mid-file (Codex seek_sequence.rs)
     #[test]
-    fn seek_eof_fallback() {
+    fn eof_hunks_match_only_at_the_end() {
         let lines: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(seek_sequence(&lines, &["a".to_string()], 0, true), Some(0));
+        assert_eq!(seek_sequence(&lines, &["a".to_string()], 0, true), None);
         assert_eq!(seek_sequence(&lines, &["c".to_string()], 0, true), Some(2));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("f.txt"), "x\nend\nx\n").unwrap();
+        let p = "*** Begin Patch\n*** Update File: f.txt\n@@\n-end\n+END\n*** End of File\n*** End Patch";
+        assert!(compute_changes(p, dir.path()).is_err(), "the mid-file 'end' must not match an EOF hunk");
+    }
+
+    /// a pure addition goes before a trailing empty line (Codex lib.rs:743-748)
+    #[test]
+    fn pure_additions_go_before_a_trailing_empty_line() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("f.txt"), "a\n\n").unwrap();
+        let p = "*** Begin Patch\n*** Update File: f.txt\n@@\n+b\n*** End Patch";
+        let ch = compute_changes(p, dir.path()).unwrap();
+        assert_eq!(ch[0].new.as_deref(), Some("a\nb\n\n"));
+    }
+
+    /// mixed line endings: untouched lines keep theirs, new lines take the replaced line's
+    /// (pi edit-diff.ts); a file without a final newline gets one (Codex)
+    #[test]
+    fn line_endings_follow_the_edited_line() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("m.txt"), "one\r\ntwo\nthree\r\n").unwrap();
+        let p = "*** Begin Patch\n*** Update File: m.txt\n@@\n one\n-two\n+TWO\n+2b\n three\n*** End Patch";
+        let ch = compute_changes(p, dir.path()).unwrap();
+        assert_eq!(ch[0].new.as_deref(), Some("one\r\nTWO\n2b\nthree\r\n"));
+        std::fs::write(dir.path().join("n.txt"), "a\nb").unwrap();
+        let p = "*** Begin Patch\n*** Update File: n.txt\n@@\n a\n-b\n+B\n*** End Patch";
+        assert_eq!(compute_changes(p, dir.path()).unwrap()[0].new.as_deref(), Some("a\nB\n"));
+    }
+
+    /// two sections for the same path chain in memory (the second sees the first's result)
+    #[test]
+    fn same_path_sections_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("f.txt"), "a\nb\nc\n").unwrap();
+        let p =
+            "*** Begin Patch\n*** Update File: f.txt\n@@\n-a\n+A\n*** Update File: f.txt\n@@\n-c\n+C\n*** End Patch";
+        let ch = compute_changes(p, dir.path()).unwrap();
+        assert_eq!(ch.len(), 2);
+        assert_eq!(ch[1].old.as_deref(), Some("A\nb\nc\n"));
+        assert_eq!(ch[1].new.as_deref(), Some("A\nb\nC\n"));
+    }
+
+    /// a file without a final newline: the edited last line gets one (Codex), CRLF files get CRLF
+    #[test]
+    fn no_trailing_newline() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("n.txt"), "a\nb").unwrap();
+        std::fs::write(dir.path().join("w.txt"), "a\r\nb").unwrap();
+        let p = |f: &str| format!("*** Begin Patch\n*** Update File: {f}\n@@\n a\n-b\n+B\n*** End Patch");
+        assert_eq!(compute_changes(&p("n.txt"), dir.path()).unwrap()[0].new.as_deref(), Some("a\nB\n"));
+        assert_eq!(compute_changes(&p("w.txt"), dir.path()).unwrap()[0].new.as_deref(), Some("a\r\nB\r\n"));
+    }
+
+    /// a non-UTF-8 text file is a typed `not_text` refusal (dsh FS_NOT_TEXT)
+    #[test]
+    fn non_utf8_files_are_not_text() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("l.txt"), b"caf\xe9\n").unwrap();
+        let p = "*** Begin Patch\n*** Update File: l.txt\n@@\n-x\n+y\n*** End Patch";
+        let e = compute_changes(p, dir.path()).unwrap_err().to_string();
+        assert!(e.contains("not_text"), "{e}");
     }
 }

@@ -1,14 +1,21 @@
 //! `mare.pkg`: the package manager for the `/pkg` panel (SPEC §3.3). The same operations as
 //! `mare pkg …`; git and the network run on the blocking pool, and each returns its log lines.
 //!
-//! - `status()` -> `{ {name, url, dir, local, installed, commit, dirty, problem, constraint} }`
-//! - `run(action, name?)` -> `{ok, log, error?}` — action = sync | upgrade | restore | clean
-//! - `extras()` -> the catalog with `enabled` / `recommended` for this project
-//! - `set_extra(name, on)` -> true | nil, err (conflicts are refused)
-//! - `fetch_catalog()` -> `{ok, log, error?}` (clone the extras repo without enabling anything)
+//! - `status()` -> `{ {name, display, url, dir, local, installed, disabled, commit, locked,
+//!   dirty, problem, constraint, branch} }` (`commit` is what's checked out, `locked` the lock's)
+//! - `run(action, name?, opts?)` -> `{ok, log, error?}` — action = sync | upgrade | restore |
+//!   clean | log | diff (log / diff need a name); `opts.on_line(line)` sees the log as it comes
+//!   (live progress), `opts.cancel` (a `mare.task.token`) stops git. Dropping the call (the task
+//!   is aborted: quit, plugin disposed) stops git too.
+//! - `extras()` -> the catalog with `enabled` / `recommended` / `needed_by` / `managed`
+//! - `set_extra(name, on)` -> true | nil, err (conflicts, hand-declared and needed extras refused)
+//! - `fetch_catalog()` -> `{ok, log, error?}` (clone the extras repos without enabling anything)
+//! - `doctor()` -> `{ {name, ok, detail} }`: git and its version, the lock, plugin name clashes
+//! - `watched()` -> paths whose change means "/reload to apply" (init.lua, extras.json)
 
-use mlua::{Lua, Table, Value};
+use mlua::{Function, Lua, Table, Value};
 use serde_json::{Value as J, json};
+use tokio_util::sync::CancellationToken;
 
 use mare_shared::lua::{config_to_json, json_to_lua, rt_err};
 
@@ -23,6 +30,111 @@ fn outcome(lua: &Lua, r: anyhow::Result<()>, log: Vec<String>) -> mlua::Result<V
         Err(e) => json!({ "ok": false, "log": log, "error": format!("{e:#}") }),
     };
     json_to_lua(lua, &v)
+}
+
+/// A token for one blocking package operation: cancelled by the caller's `opts.cancel`, and when
+/// the awaiting Lua call is dropped (its task aborted), so git never outlives the request.
+fn op_token(opts: &Option<Table>) -> CancellationToken {
+    match mare_binding::task::opt_token(opts) {
+        Some(t) => t.child_token(),
+        None => CancellationToken::new(),
+    }
+}
+
+/// Run `f` on the blocking pool inside [`mare_pkg::with_cancel`], streaming its log lines to
+/// `on_line` while it runs; returns (result, all lines).
+async fn run_logged<F>(
+    token: CancellationToken,
+    on_line: Option<Function>,
+    f: F,
+) -> mlua::Result<(anyhow::Result<()>, Vec<String>)>
+where
+    F: FnOnce(&mut dyn FnMut(String)) -> anyhow::Result<()> + Send + 'static,
+{
+    let _guard = token.clone().drop_guard();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let mut job = tokio::task::spawn_blocking(move || {
+        mare_pkg::with_cancel(&token, || {
+            f(&mut |l| {
+                let _ = tx.send(l);
+            })
+        })
+    });
+    let mut log = vec![];
+    let r = loop {
+        tokio::select! {
+            Some(l) = rx.recv() => {
+                if let Some(cb) = &on_line {
+                    let _ = cb.call_async::<()>(l.clone()).await;
+                }
+                log.push(l);
+            }
+            r = &mut job => break r.map_err(rt_err)?,
+        }
+    };
+    while let Ok(l) = rx.try_recv() {
+        if let Some(cb) = &on_line {
+            let _ = cb.call_async::<()>(l.clone()).await;
+        }
+        log.push(l);
+    }
+    Ok((r, log))
+}
+
+/// Plugin names defined more than once (doctor): a later source overriding an earlier one from
+/// a lower-precedence place is intended (listed); two packages (or two files in one place)
+/// defining the same name is a clash.
+fn plugin_name_check(cfg: &J, cwd: &std::path::Path, trusted: bool) -> (bool, String) {
+    use std::collections::BTreeMap;
+    let mut by: BTreeMap<String, Vec<mare_kernel::PluginSource>> = BTreeMap::new();
+    for s in crate::loader::discover(cfg, cwd, trusted, false) {
+        by.entry(s.name_hint.clone()).or_default().push(s);
+    }
+    let (mut clashes, mut overrides) = (vec![], vec![]);
+    for (name, list) in by.iter().filter(|(_, l)| l.len() > 1) {
+        let where_ = |s: &mare_kernel::PluginSource| {
+            s.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| s.origin.as_str().to_string())
+        };
+        let same_origin = list.windows(2).any(|w| w[0].origin == w[1].origin);
+        let places: Vec<String> = list.iter().map(where_).collect();
+        if same_origin {
+            clashes.push(format!("{name}: {}", places.join(" and ")));
+        } else {
+            overrides.push(format!(
+                "{name} ({} overrides {})",
+                list.last().unwrap().origin.as_str(),
+                list[0].origin.as_str()
+            ));
+        }
+    }
+    if !clashes.is_empty() {
+        return (false, format!("defined twice in one place (the later one wins): {}", clashes.join("; ")));
+    }
+    if overrides.is_empty() {
+        (true, "no duplicate names".into())
+    } else {
+        (true, format!("overrides: {}", overrides.join(", ")))
+    }
+}
+
+/// `mare pkg …`: run a package operation on the blocking pool, printing its log; Ctrl-C cancels
+/// it (git runs in its own process group, so the terminal's SIGINT reaches only mare — which
+/// then kills git and its children instead of leaving them behind).
+pub async fn run_cli<F>(f: F) -> anyhow::Result<()>
+where
+    F: FnOnce(&mut dyn FnMut(String)) -> anyhow::Result<()> + Send + 'static,
+{
+    let token = CancellationToken::new();
+    let t2 = token.clone();
+    let ctrl_c = tokio::task::spawn_local(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            eprintln!("mare: cancelling …");
+            t2.cancel();
+        }
+    });
+    let r = tokio::task::spawn_blocking(move || mare_pkg::with_cancel(&token, || f(&mut |l| println!("{l}")))).await;
+    ctrl_c.abort();
+    r?
 }
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
@@ -40,22 +152,26 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     )?;
     t.set(
         "run",
-        lua.create_async_function(|lua, (action, name): (String, Option<String>)| async move {
+        lua.create_async_function(|lua, (action, name, opts): (String, Option<String>, Option<Table>)| async move {
             let cfg = current_config(&lua)?;
-            let (r, log) = tokio::task::spawn_blocking(move || {
-                let mut log = vec![];
-                let mut sink = |l: String| log.push(l);
-                let r = match action.as_str() {
-                    "sync" => mare_pkg::sync(&cfg, &mut sink),
-                    "upgrade" => mare_pkg::upgrade(&cfg, name.as_deref(), &mut sink),
-                    "restore" => mare_pkg::restore(&cfg, &mut sink),
-                    "clean" => mare_pkg::remove_unused(&cfg, &mut sink),
-                    other => Err(anyhow::anyhow!("unknown action {other} (sync | upgrade | restore | clean)")),
-                };
-                (r, log)
+            let token = op_token(&opts);
+            let on_line = opts.as_ref().and_then(|o| o.get::<Option<Function>>("on_line").ok().flatten());
+            let (r, log) = run_logged(token, on_line, move |sink| {
+                let need =
+                    |n: &Option<String>| n.clone().ok_or_else(|| anyhow::anyhow!("{action} needs a package name"));
+                match action.as_str() {
+                    "sync" => mare_pkg::sync_only(&cfg, name.as_deref(), sink),
+                    "upgrade" => mare_pkg::upgrade(&cfg, name.as_deref(), sink),
+                    "restore" => mare_pkg::restore_only(&cfg, name.as_deref(), sink),
+                    "clean" => mare_pkg::clean_only(&cfg, name.as_deref(), sink),
+                    "log" => mare_pkg::log_of(&cfg, &need(&name)?, sink),
+                    "diff" => mare_pkg::diff_of(&cfg, &need(&name)?, sink),
+                    other => {
+                        Err(anyhow::anyhow!("unknown action {other} (sync | upgrade | restore | clean | log | diff)"))
+                    }
+                }
             })
-            .await
-            .map_err(rt_err)?;
+            .await?;
             outcome(&lua, r, log)
         })?,
     )?;
@@ -63,7 +179,8 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         "extras",
         lua.create_async_function(|lua, ()| async move {
             let cwd: String = lua.globals().get::<Table>("mare")?.get("cwd")?;
-            let r = tokio::task::spawn_blocking(move || mare_pkg::extras(std::path::Path::new(&cwd)))
+            let cfg = current_config(&lua)?;
+            let r = tokio::task::spawn_blocking(move || mare_pkg::extras_for(std::path::Path::new(&cwd), &cfg))
                 .await
                 .map_err(rt_err)?;
             match r {
@@ -75,7 +192,9 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     t.set(
         "set_extra",
         lua.create_async_function(|lua, (name, on): (String, bool)| async move {
-            let r = tokio::task::spawn_blocking(move || mare_pkg::set_extra(&name, on)).await.map_err(rt_err)?;
+            let cfg = current_config(&lua)?;
+            let r =
+                tokio::task::spawn_blocking(move || mare_pkg::set_extra_for(&name, on, &cfg)).await.map_err(rt_err)?;
             let v = match r {
                 Ok(()) => vec![Value::Boolean(true)],
                 Err(e) => vec![Value::Nil, Value::String(lua.create_string(format!("{e:#}"))?)],
@@ -85,15 +204,54 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     )?;
     t.set(
         "fetch_catalog",
+        lua.create_async_function(|lua, opts: Option<Table>| async move {
+            let cfg = current_config(&lua)?;
+            let token = op_token(&opts);
+            let on_line = opts.as_ref().and_then(|o| o.get::<Option<Function>>("on_line").ok().flatten());
+            let (r, log) = run_logged(token, on_line, move |sink| mare_pkg::fetch_catalog_for(&cfg, sink)).await?;
+            outcome(&lua, r, log)
+        })?,
+    )?;
+    t.set(
+        "doctor",
         lua.create_async_function(|lua, ()| async move {
-            let (r, log) = tokio::task::spawn_blocking(|| {
-                let mut log = vec![];
-                let r = mare_pkg::fetch_catalog(&mut |l| log.push(l));
-                (r, log)
+            let mare: Table = lua.globals().get("mare")?;
+            let cwd: String = mare.get("cwd")?;
+            let trusted: bool = mare.get::<Option<bool>>("trusted")?.unwrap_or(false);
+            let cfg = current_config(&lua)?;
+            let checks = tokio::task::spawn_blocking(move || {
+                let mut v = mare_pkg::doctor();
+                let (ok, detail) = plugin_name_check(&cfg, std::path::Path::new(&cwd), trusted);
+                v.push(("plugin names".into(), ok, detail));
+                v
             })
             .await
             .map_err(rt_err)?;
-            outcome(&lua, r, log)
+            let out = lua.create_table()?;
+            for (name, ok, detail) in checks {
+                let c = lua.create_table()?;
+                c.set("name", name)?;
+                c.set("ok", ok)?;
+                c.set("detail", detail)?;
+                out.push(c)?;
+            }
+            Ok(out)
+        })?,
+    )?;
+    t.set(
+        "watched",
+        lua.create_function(|lua, ()| {
+            let v = vec![
+                mare_config::user_init().to_string_lossy().into_owned(),
+                mare_pkg::extras_path().to_string_lossy().into_owned(),
+            ];
+            let mare: Table = lua.globals().get("mare")?;
+            let mut v = v;
+            if mare.get::<Option<bool>>("trusted")?.unwrap_or(false) {
+                let cwd: String = mare.get("cwd")?;
+                v.push(std::path::Path::new(&cwd).join(".mare/init.lua").to_string_lossy().into_owned());
+            }
+            Ok(v)
         })?,
     )?;
     t.set("extras_repo", mare_pkg::EXTRAS_REPO)?;

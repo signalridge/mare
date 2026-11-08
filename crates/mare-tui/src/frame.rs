@@ -205,11 +205,16 @@ pub fn highlight_matches(text: &str, pattern: &str, base: Style, hl: Style) -> V
     if pattern.trim().is_empty() {
         return vec![Span::styled(text, base)];
     }
+    // one matcher per thread, reused: `Matcher::new` allocates its scoring matrices, and a
+    // popup highlights every visible row on every frame
+    thread_local! {
+        static MATCHER: std::cell::RefCell<Matcher> = std::cell::RefCell::new(Matcher::new(Config::DEFAULT));
+    }
     let pat = Pattern::parse(pattern, CaseMatching::Smart, Normalization::Smart);
-    let mut m = Matcher::new(Config::DEFAULT);
     let mut buf = Vec::new();
     let mut idx: Vec<u32> = Vec::new();
-    if pat.indices(Utf32Str::new(text, &mut buf), &mut m, &mut idx).is_none() {
+    let found = MATCHER.with(|m| pat.indices(Utf32Str::new(text, &mut buf), &mut m.borrow_mut(), &mut idx).is_some());
+    if !found {
         return vec![Span::styled(text, base)];
     }
     idx.sort_unstable();

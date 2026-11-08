@@ -65,10 +65,28 @@ pub fn append(index: &Path, entry: &Value) -> Result<()> {
     let _ = lock.lock_shared();
     let mut line = serde_json::to_string(&normalize(entry))?;
     line.push('\n');
-    let mut f = OpenOptions::new().create(true).append(true).open(index)?;
-    f.write_all(line.as_bytes())?;
+    let mut f = OpenOptions::new().create(true).read(true).append(true).open(index)?;
+    // a half line left by an earlier crash would swallow this one: start on a fresh line
+    // (Codex session_index_tests.rs). Two appenders racing here add a blank line at worst.
+    if !ends_with_newline(&mut f)? {
+        line.insert(0, '\n');
+    }
+    let r = f.write_all(line.as_bytes());
     let _ = lock.unlock();
-    Ok(())
+    Ok(r?)
+}
+
+/// Whether the file is empty or its last byte is '\n'.
+fn ends_with_newline(f: &mut File) -> std::io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let len = f.metadata()?.len();
+    if len == 0 {
+        return Ok(true);
+    }
+    let mut b = [0u8; 1];
+    f.seek(SeekFrom::Start(len - 1))?;
+    f.read_exact(&mut b)?;
+    Ok(b[0] == b'\n')
 }
 
 /// Raw lines in file order (torn / malformed lines skipped).
@@ -79,8 +97,12 @@ fn read_raw(index: &Path) -> Vec<Value> {
 
 /// Deduplicated sessions (last line per id wins), tombstones removed, newest first.
 pub fn read(index: &Path) -> Vec<Value> {
+    live_of(read_raw(index))
+}
+
+fn live_of(raw: Vec<Value>) -> Vec<Value> {
     let mut by_id: HashMap<String, (usize, Value)> = HashMap::new();
-    for (i, v) in read_raw(index).into_iter().enumerate() {
+    for (i, v) in raw.into_iter().enumerate() {
         if let Some(id) = v.get("id").and_then(Value::as_str) {
             by_id.insert(id.to_string(), (i, v));
         }
@@ -102,8 +124,12 @@ pub fn append_checkpoint(index: &Path, session: &Path, c: &crate::Checkpoint) ->
 
 /// The latest checkpoint per session path.
 fn checkpoints(index: &Path) -> HashMap<String, Value> {
+    checkpoints_of(&read_raw(index))
+}
+
+fn checkpoints_of(raw: &[Value]) -> HashMap<String, Value> {
     let mut out = HashMap::new();
-    for v in read_raw(index) {
+    for v in raw.iter().cloned() {
         if let Some(p) = v.get("checkpoint").and_then(Value::as_str) {
             out.insert(p.to_string(), v);
         }
@@ -132,10 +158,10 @@ pub fn compact(index: &Path) -> Result<bool> {
     if lock.try_lock().is_err() {
         return Ok(false);
     }
-    let live = read(index);
+    let raw = read_raw(index);
     let cps: Vec<Value> =
-        checkpoints(index).into_iter().filter(|(p, _)| Path::new(p).exists()).map(|(_, v)| v).collect();
-    let r = write_all(index, &live, &cps);
+        checkpoints_of(&raw).into_iter().filter(|(p, _)| Path::new(p).exists()).map(|(_, v)| v).collect();
+    let r = write_all(index, &live_of(raw), &cps);
     let _ = lock.unlock();
     r.map(|_| true)
 }
@@ -159,8 +185,14 @@ fn write_all(index: &Path, entries: &[Value], checkpoints: &[Value]) -> Result<(
 
 /// Number of raw lines vs live entries — compaction is worthwhile when the ratio is high.
 pub fn needs_compaction(index: &Path) -> bool {
-    let raw = read_raw(index).len();
-    raw > 200 && raw > (read(index).len() + checkpoints(index).len()) * 3
+    // parsed once (this runs after every index append)
+    let raw = read_raw(index);
+    let n = raw.len();
+    if n <= 200 {
+        return false;
+    }
+    let cps = checkpoints_of(&raw).len();
+    n > (live_of(raw).len() + cps) * 3
 }
 
 fn text_of(msg: &Value) -> Option<String> {
@@ -177,8 +209,10 @@ pub fn entry_for_file(path: &Path) -> Option<Value> {
     let mut m = Map::new();
     m.insert("id".into(), header.get("id")?.clone());
     m.insert("path".into(), Value::String(path.to_string_lossy().into_owned()));
-    if let Some(cwd) = header.get("cwd") {
-        m.insert("cwd".into(), cwd.clone());
+    for k in ["cwd", "created", "parent_session"] {
+        if let Some(v) = header.get(k).filter(|v| !v.is_null()) {
+            m.insert(k.into(), v.clone());
+        }
     }
     let preview = head.iter().find_map(|e| {
         let msg = e.get("message")?;
@@ -232,7 +266,27 @@ pub fn rebuild(root: &Path, index: &Path) -> Result<Option<usize>> {
     if lock.try_lock().is_err() {
         return Ok(None);
     }
-    let mut entries: Vec<Value> = session_files(root).iter().filter_map(|p| entry_for_file(p)).collect();
+    // what the index already knows wins (message count, labels, a name set after the head /
+    // before the tail window — none of it is cheap to derive from the file); files the index
+    // doesn't know get a head + tail entry
+    let raw = read_raw(index);
+    let known: HashMap<String, Value> =
+        live_of(raw.clone()).into_iter().filter_map(|v| Some((v.get("path")?.as_str()?.to_string(), v))).collect();
+    let mut entries: Vec<Value> = session_files(root)
+        .iter()
+        .filter_map(|p| {
+            let derived = entry_for_file(p)?;
+            let Some(Value::Object(mut prev)) = known.get(p.to_string_lossy().as_ref()).cloned() else {
+                return Some(derived);
+            };
+            if let Value::Object(d) = derived {
+                for (k, v) in d {
+                    prev.entry(k).or_insert(v);
+                }
+            }
+            Some(Value::Object(prev))
+        })
+        .collect();
     entries.sort_by(|a, b| {
         let ua = a.get("updated").and_then(Value::as_f64).unwrap_or(0.0);
         let ub = b.get("updated").and_then(Value::as_f64).unwrap_or(0.0);
@@ -240,7 +294,7 @@ pub fn rebuild(root: &Path, index: &Path) -> Result<Option<usize>> {
     });
     // checkpoints are not derivable from session files: keep the ones still valid (a session
     // without one is fully scanned on its next open — slower, never wrong)
-    let cps: Vec<Value> = checkpoints(index).into_values().collect();
+    let cps: Vec<Value> = checkpoints_of(&raw).into_values().collect();
     let r = write_all(index, &entries, &cps);
     let _ = lock.unlock();
     r.map(|_| Some(entries.len()))
@@ -482,6 +536,49 @@ mod tests {
             tail.len()
         );
         assert!(read_ms < 100.0);
+    }
+
+    /// A half line left by a crash doesn't swallow the next append (Codex
+    /// session_index_tests.rs:241).
+    #[test]
+    fn an_append_after_a_torn_line_starts_a_new_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let idx = dir.path().join("index.jsonl");
+        append(&idx, &json!({"id":"a","updated":1})).unwrap();
+        OpenOptions::new().append(true).open(&idx).unwrap().write_all(b"{\"id\":\"half").unwrap();
+        append(&idx, &json!({"id":"b","updated":2})).unwrap();
+        let ids: Vec<_> = read(&idx).iter().map(|v| v["id"].as_str().unwrap().to_string()).collect();
+        assert_eq!(ids, ["b", "a"]);
+    }
+
+    /// A rebuild keeps what only the index knew (message count, labels, a name outside the
+    /// head / tail window); a tombstone hides a session without any rebuild.
+    #[test]
+    fn rebuild_keeps_messages_labels_and_titles_and_tombstones_hide() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("sessions");
+        let proj = root.join("--w--");
+        std::fs::create_dir_all(&proj).unwrap();
+        write_session(&proj, "2026-01-01T00-00-00_aaaa.jsonl", "aaaa", 4);
+        write_session(&proj, "2026-01-02T00-00-00_cccc.jsonl", "cccc", 2);
+        let idx = dir.path().join("index.jsonl");
+        let pa = proj.join("2026-01-01T00-00-00_aaaa.jsonl");
+        append(
+            &idx,
+            &json!({"id":"aaaa","path":pa,"messages":4,"labels":["checkpoint"],"title":"renamed","updated":5}),
+        )
+        .unwrap();
+        assert_eq!(rebuild(&root, &idx).unwrap(), Some(2));
+        let v = read(&idx);
+        let a = v.iter().find(|e| e["id"] == "aaaa").unwrap();
+        assert_eq!(
+            (a["messages"].as_i64(), a["labels"][0].as_str(), a["title"].as_str()),
+            (Some(4), Some("checkpoint"), Some("renamed"))
+        );
+        assert!(a["cwd"].is_string(), "file-derived fields fill the gaps");
+        append(&idx, &json!({"id":"aaaa","deleted":true})).unwrap();
+        assert!(read(&idx).iter().all(|e| e["id"] != "aaaa"), "tombstone hides it");
+        assert!(!needs_compaction(&idx));
     }
 
     #[test]

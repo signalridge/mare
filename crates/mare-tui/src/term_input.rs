@@ -251,6 +251,100 @@ pub fn decode_keys(bytes: &[u8]) -> Vec<KeyEvent> {
     out
 }
 
+/// A lone ESC waits briefly before it counts as the Esc key (pi `stdin-buffer.ts`, MIT:
+/// 10 ms escape timeout, longer once a sequence has started). crossterm decodes each read on
+/// its own, so an escape sequence split across two reads arrives as Esc followed by plain
+/// characters (`[`, `A`): this joins them back into the key they were.
+#[derive(Default)]
+pub struct EscJoin {
+    /// when the pending Esc arrived, and the characters that followed it so far
+    pending: Option<(std::time::Instant, String)>,
+}
+
+impl EscJoin {
+    /// How long a lone ESC waits for the rest of a sequence.
+    pub const ESC_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(10);
+    /// How long a started sequence (`ESC [`…) waits for its final byte.
+    pub const SEQ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
+
+    /// Feed one key event; returns the events that are now settled, in order.
+    pub fn push(&mut self, ev: KeyEvent, now: std::time::Instant) -> Vec<KeyEvent> {
+        use crossterm::event::KeyEventKind;
+        let lone_esc = ev.code == KeyCode::Esc && ev.modifiers.is_empty() && ev.kind == KeyEventKind::Press;
+        let Some((at, mut chars)) = self.pending.take() else {
+            if lone_esc {
+                self.pending = Some((now, String::new()));
+                return Vec::new();
+            }
+            return vec![ev];
+        };
+        let joinable = match ev.code {
+            KeyCode::Char(c) => {
+                ev.kind == KeyEventKind::Press
+                    && (ev.modifiers - KeyModifiers::SHIFT).is_empty()
+                    && c.is_ascii()
+                    && now <= at + Self::SEQ_TIMEOUT
+            }
+            _ => false,
+        };
+        if !joinable {
+            let mut out = Self::settle_all(chars);
+            out.extend(self.push(ev, now));
+            return out;
+        }
+        if let KeyCode::Char(c) = ev.code {
+            chars.push(c);
+        }
+        match Self::complete(&chars) {
+            Some(true) => decode_keys(format!("\x1b{chars}").as_bytes()),
+            Some(false) => Self::settle_all(chars),
+            None => {
+                self.pending = Some((at, chars));
+                Vec::new()
+            }
+        }
+    }
+
+    /// Whether `ESC chars` is a complete sequence (Some(true)), can't be one (Some(false)),
+    /// or may still be one (None).
+    fn complete(chars: &str) -> Option<bool> {
+        let mut it = chars.chars();
+        match it.next()? {
+            '[' | 'O' => {
+                for c in it {
+                    if c.is_ascii_digit() || c == ';' {
+                        continue;
+                    }
+                    return Some(('\x40'..='\x7e').contains(&c));
+                }
+                None
+            }
+            // ESC + a printable key = Alt+key (legacy encoding)
+            c if !c.is_control() => Some(true),
+            _ => Some(false),
+        }
+    }
+
+    /// Give up joining: the Esc key, then the characters as typed.
+    fn settle_all(chars: String) -> Vec<KeyEvent> {
+        let mut out = vec![KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)];
+        out.extend(chars.chars().map(|c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)));
+        out
+    }
+
+    /// When the pending Esc must be settled even if nothing else arrives.
+    pub fn deadline(&self) -> Option<std::time::Instant> {
+        self.pending
+            .as_ref()
+            .map(|(at, chars)| *at + if chars.is_empty() { Self::ESC_TIMEOUT } else { Self::SEQ_TIMEOUT })
+    }
+
+    /// Settle the pending Esc now (its deadline passed, or a non-key event arrived).
+    pub fn flush(&mut self) -> Vec<KeyEvent> {
+        self.pending.take().map(|(_, chars)| Self::settle_all(chars)).unwrap_or_default()
+    }
+}
+
 /// `ESC ] 11 ; rgb:RRRR/GGGG/BBBB` (1–4 hex digits per channel) → background RGB (0–255).
 pub fn parse_osc11(reply: &str) -> Option<[u8; 3]> {
     let rgb = reply.split("rgb:").nth(1)?;
@@ -318,6 +412,48 @@ mod tests {
     fn typed_bytes_survive_the_query() {
         let buf = b"go\x1b]11;rgb:0000/0000/0000\x1b\\\r\x1b[?62;22c";
         assert_eq!(strip_replies(buf), b"go\r");
+    }
+
+    #[test]
+    fn split_escape_sequences_are_joined() {
+        use std::time::{Duration, Instant};
+        let k = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        let t0 = Instant::now();
+        let mut j = EscJoin::default();
+        // ESC | [ | A across three reads: one Up key
+        assert!(j.push(k(KeyCode::Esc), t0).is_empty());
+        assert_eq!(j.deadline(), Some(t0 + EscJoin::ESC_TIMEOUT));
+        assert!(j.push(k(KeyCode::Char('[')), t0 + Duration::from_millis(2)).is_empty());
+        assert_eq!(j.push(k(KeyCode::Char('A')), t0 + Duration::from_millis(3)), vec![k(KeyCode::Up)]);
+        assert_eq!(j.deadline(), None);
+        // modified arrows: ESC [ 1 ; 5 C
+        j.push(k(KeyCode::Esc), t0);
+        let mut out = Vec::new();
+        for c in "[1;5C".chars() {
+            out.extend(j.push(k(KeyCode::Char(c)), t0 + Duration::from_millis(1)));
+        }
+        assert_eq!(out, vec![KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL)]);
+        // ESC then a letter within the window: Alt+letter (legacy encoding)
+        j.push(k(KeyCode::Esc), t0);
+        assert_eq!(j.push(k(KeyCode::Char('b')), t0), vec![KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT)]);
+        // a lone Esc settles at its deadline
+        j.push(k(KeyCode::Esc), t0);
+        assert_eq!(j.flush(), vec![k(KeyCode::Esc)]);
+        // Esc followed by a letter typed later: two keys
+        j.push(k(KeyCode::Esc), t0);
+        assert_eq!(
+            j.push(k(KeyCode::Char('x')), t0 + Duration::from_millis(80)),
+            vec![k(KeyCode::Esc), k(KeyCode::Char('x'))]
+        );
+        // Esc followed by another key kind: Esc first, then that key
+        j.push(k(KeyCode::Esc), t0);
+        assert_eq!(j.push(k(KeyCode::Enter), t0), vec![k(KeyCode::Esc), k(KeyCode::Enter)]);
+        // Esc Esc: the first settles, the second waits
+        j.push(k(KeyCode::Esc), t0);
+        assert_eq!(j.push(k(KeyCode::Esc), t0), vec![k(KeyCode::Esc)]);
+        assert_eq!(j.flush(), vec![k(KeyCode::Esc)]);
+        // other keys pass straight through
+        assert_eq!(j.push(k(KeyCode::Char('q')), t0), vec![k(KeyCode::Char('q'))]);
     }
 
     #[test]

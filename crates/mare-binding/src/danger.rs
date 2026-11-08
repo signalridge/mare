@@ -35,17 +35,21 @@ impl Match {
 
 /// Every literal command in `script` (bash), as argv.
 pub fn literal_commands(script: &str) -> Vec<Vec<String>> {
+    parse_literal(script).unwrap_or_default()
+}
+
+/// `None` when the script is too long or doesn't parse (callers that decide safety must then
+/// fail closed — see [`word_scan`]).
+fn parse_literal(script: &str) -> Option<Vec<Vec<String>>> {
     if script.len() > MAX_SCRIPT {
-        return vec![];
+        return None;
     }
     let mut parser = Parser::new();
-    if parser.set_language(&tree_sitter_bash::LANGUAGE.into()).is_err() {
-        return vec![];
-    }
-    let Some(tree) = parser.parse(script, None) else { return vec![] };
+    parser.set_language(&tree_sitter_bash::LANGUAGE.into()).ok()?;
+    let tree = parser.parse(script, None)?;
     let root = tree.root_node();
     if root.has_error() {
-        return vec![];
+        return None;
     }
     let mut out = vec![];
     let mut stack = vec![root];
@@ -55,13 +59,23 @@ pub fn literal_commands(script: &str) -> Vec<Vec<String>> {
         {
             out.push(c);
         }
+        // `bash <<EOF … EOF`: a heredoc fed to a shell is shell source
+        if node.kind() == "heredoc_body"
+            && let Some(stmt) = node.parent().filter(|p| p.kind() == "heredoc_redirect").and_then(|p| p.parent())
+            && let Some(cmd) = stmt.child_by_field_name("body").filter(|c| c.kind() == "command")
+            && literal_command(cmd, script)
+                .and_then(|c| c.first().map(|n| base(n)))
+                .is_some_and(|n| matches!(n.as_str(), "bash" | "sh" | "zsh" | "dash" | "ksh"))
+        {
+            out.extend(parse_literal(node.utf8_text(script.as_bytes()).ok()?)?);
+        }
         let mut cur = node.walk();
         for child in node.named_children(&mut cur) {
             stack.push(child);
         }
     }
     out.reverse();
-    out
+    Some(out)
 }
 
 fn literal_command(cmd: Node, src: &str) -> Option<Vec<String>> {
@@ -124,7 +138,31 @@ pub fn dangerous(command: &str, powershell: bool, windows: bool) -> Option<Match
             shlex::split(command).unwrap_or_else(|| command.split_whitespace().map(str::to_string).collect());
         return force_delete_cmdlet(&words).then_some(Match::WindowsForceDelete);
     }
-    literal_commands(command).iter().find_map(|argv| exec_match(argv, 0, windows))
+    match parse_literal(command) {
+        Some(cmds) => cmds.iter().find_map(|argv| exec_match(argv, 0, windows)),
+        None => word_scan(command, windows),
+    }
+}
+
+/// Fail-closed fallback for scripts that are too long or don't parse: plain words, split on
+/// whitespace, quotes and shell punctuation, with no grammar. A forced delete is reported when
+/// its pieces appear in the same `;`/`&`/`|`/newline-separated stretch; quoting can only make
+/// this over-report, never hide a command.
+fn word_scan(script: &str, windows: bool) -> Option<Match> {
+    let head = &script[..script.floor_char_boundary(MAX_SCRIPT * 4)];
+    head.split([';', '&', '|', '\n', '\r', '(', ')', '`', '{', '}']).find_map(|seg| {
+        let words: Vec<String> = seg
+            .split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '$' | '<' | '>'))
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect();
+        (0..words.len()).find_map(|i| {
+            exec_match(&words[i..], MAX_DEPTH, windows).filter(|_| {
+                // only from a word that could be a command name
+                i == 0 || !words[i - 1].starts_with('-')
+            })
+        })
+    })
 }
 
 fn exec_match(argv: &[String], depth: usize, windows: bool) -> Option<Match> {
@@ -135,25 +173,27 @@ fn exec_match(argv: &[String], depth: usize, windows: bool) -> Option<Match> {
     let rest = &argv[1..];
     match cmd.as_str() {
         "rm" if rm_forced(rest) => return Some(Match::ForcedRm),
-        // sudo <cmd>: check <cmd>
-        "sudo" => return exec_match(rest, depth + 1, windows),
-        // env [-i] [NAME=value …] [--] <cmd>
-        "env" => {
-            let mut i = 0;
-            while let Some(a) = rest.get(i) {
-                if a == "--" {
-                    i += 1;
-                    break;
-                }
-                if matches!(a.as_str(), "-i" | "--ignore-environment")
-                    || a.split_once('=').is_some_and(|(n, _)| !n.is_empty() && !n.starts_with('-'))
-                {
-                    i += 1;
-                    continue;
-                }
-                break;
-            }
+        // wrappers that run their operand: skip their own options (and option values), then
+        // check the wrapped command
+        "sudo" | "doas" | "env" | "command" | "exec" | "nohup" | "nice" | "timeout" | "xargs" | "time" | "stdbuf" => {
+            let i = wrapped_start(&cmd, rest);
             return exec_match(&rest[i.min(rest.len())..], depth + 1, windows);
+        }
+        // find … -delete, find … -exec[dir] <cmd> … ;|+
+        "find" => {
+            if rest.iter().any(|a| a == "-delete") {
+                return Some(Match::ForcedRm);
+            }
+            let mut it = rest.iter();
+            while let Some(a) = it.next() {
+                if matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
+                    let inner: Vec<String> =
+                        it.by_ref().take_while(|w| !matches!(w.as_str(), ";" | "\\;" | "+")).cloned().collect();
+                    if let Some(m) = exec_match(&inner, depth + 1, windows) {
+                        return Some(m);
+                    }
+                }
+            }
         }
         // trap [--] '<action>' …: the action is shell source
         "trap" => {
@@ -196,6 +236,40 @@ fn exec_match(argv: &[String], depth: usize, windows: bool) -> Option<Match> {
         }
     }
     None
+}
+
+/// Index of the wrapped command in a wrapper's arguments: its options, the values of options
+/// that take one, `NAME=value` (env) and the duration (timeout) are skipped.
+fn wrapped_start(wrapper: &str, rest: &[String]) -> usize {
+    let takes_value: &[&str] = match wrapper {
+        "sudo" => &["-u", "-g", "-U", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "--user", "--group"],
+        "doas" => &["-u", "-C"],
+        "env" => &["-u", "--unset", "-C", "--chdir", "-S", "--split-string"],
+        "nice" => &["-n", "--adjustment"],
+        "timeout" => &["-s", "--signal", "-k", "--kill-after"],
+        "xargs" => &["-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "--delimiter", "--max-args"],
+        "exec" => &["-a"],
+        "stdbuf" => &["-i", "-o", "-e"],
+        _ => &[],
+    };
+    let mut i = 0;
+    while let Some(a) = rest.get(i) {
+        if a == "--" {
+            return i + 1;
+        }
+        if takes_value.contains(&a.as_str()) {
+            i += 2;
+        } else if a.starts_with('-') && a.len() > 1 {
+            i += 1;
+        } else if wrapper == "env" && a.split_once('=').is_some_and(|(n, _)| !n.is_empty()) {
+            i += 1;
+        } else if wrapper == "timeout" && a.trim_end_matches(['s', 'm', 'h', 'd']).parse::<f64>().is_ok() {
+            return i + 1;
+        } else {
+            break;
+        }
+    }
+    i
 }
 
 fn rm_forced(args: &[String]) -> bool {
@@ -288,6 +362,25 @@ mod tests {
             "bash -c 'rm -rf /tmp/x'",
             "bash -lc 'sudo env A=1 rm -fr /tmp/x'",
             "trap 'rm -rf /tmp/x' EXIT",
+            // option values and wrappers (peer batch five, item 10)
+            "sudo -u root rm -rf /tmp/x",
+            "env -u HOME rm -rf /tmp/x",
+            "env -i -- rm -f x",
+            "command rm -f x",
+            "exec rm -f x",
+            "nohup rm -rf x",
+            "timeout 5 rm -rf x",
+            "timeout -s KILL 5s rm -rf x",
+            "nice -n 5 rm -rf x",
+            "ls | xargs -I{} rm -rf {}",
+            "xargs rm -f < list",
+            "find . -name '*.o' -delete",
+            "find . -exec rm -rf {} \\;",
+            "bash <<'EOF'\nrm -rf /tmp/x\nEOF",
+            // unparsable / oversize: fail closed
+            "rm -rf x; )",
+            "if true; then rm -rf x",
+            "echo 'unterminated; rm -rf x",
         ] {
             assert_eq!(bash(s), Some(Match::ForcedRm), "{s}");
         }
@@ -303,9 +396,18 @@ mod tests {
             "env T=1 rm -r /tmp/x",
             "trap 'echo rm -rf /tmp/x' EXIT",
             "git status",
+            "sudo -u rm ls",
+            "find . -name x",
         ] {
             assert_eq!(bash(s), None, "{s}");
         }
+    }
+
+    #[test]
+    fn oversize_scripts_fail_closed() {
+        let pad = "echo ok; ".repeat(MAX_SCRIPT / 8);
+        assert_eq!(bash(&format!("{pad}rm -rf /tmp/x")), Some(Match::ForcedRm));
+        assert_eq!(bash(&format!("{pad}rm -r /tmp/x")), None);
     }
 
     #[test]

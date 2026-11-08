@@ -113,6 +113,18 @@ async fn cancellable<T>(tok: &Option<CancellationToken>, f: impl std::future::Fu
     }
 }
 
+/// The whole remaining body, under the cancel token and the idle watchdog.
+async fn read_all(this: &Response) -> mlua::Result<Vec<u8>> {
+    let mut g = this.body.lock().await;
+    let mut out = Vec::new();
+    if let Some(s) = g.as_mut() {
+        while let Some(c) = next_watched(this, s).await? {
+            out.extend_from_slice(&c.map_err(|e| rt_err(format!("{TRANSPORT}{e}")))?);
+        }
+    }
+    Ok(out)
+}
+
 fn headers_table(lua: &Lua, h: &[(String, String)]) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     for (k, v) in h {
@@ -138,26 +150,16 @@ impl UserData for Response {
                 None => Ok(Value::Nil),
             }
         });
-        // text() -> whole remaining body
+        // text() -> whole remaining body. Same idle watchdog and `transport:` prefix as read(), so
+        // a reset or a stalled error body (llm.http_error reads it) is retryable, not a hang.
         m.add_async_method("text", |lua, this, ()| async move {
-            let mut g = this.body.lock().await;
-            let mut out = Vec::new();
-            if let Some(s) = g.as_mut() {
-                while let Some(c) = cancellable(&this.cancel, s.next()).await? {
-                    out.extend_from_slice(&c.map_err(rt_err)?);
-                }
-            }
+            let out = read_all(&this).await?;
             lua.create_string(&out)
         });
         m.add_async_method("json", |lua, this, ()| async move {
-            let mut g = this.body.lock().await;
-            let mut out = Vec::new();
-            if let Some(s) = g.as_mut() {
-                while let Some(c) = cancellable(&this.cancel, s.next()).await? {
-                    out.extend_from_slice(&c.map_err(rt_err)?);
-                }
-            }
-            let v: serde_json::Value = serde_json::from_slice(&out).map_err(rt_err)?;
+            let out = read_all(&this).await?;
+            let v: serde_json::Value =
+                serde_json::from_slice(&out).map_err(|e| rt_err(format!("{MALFORMED}invalid JSON body: {e}")))?;
             json_to_lua(&lua, &v)
         });
         // next_event() -> {event, data, id} | nil  (SSE)
@@ -296,6 +298,48 @@ struct Parts {
     header_timeout: Option<Duration>,
     /// a new connection, not one from the pool
     fresh: bool,
+    /// a provider's own proxy and connect timeout (`mare.provider{ proxy, connect_timeout_ms }`,
+    /// SPEC §3.3.2); unset = the environment's proxy settings and the default timeout
+    route: Route,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+struct Route {
+    proxy: Option<String>,
+    connect_timeout_ms: Option<u64>,
+}
+
+/// A client for a non-default route: an explicit proxy (with the environment's `NO_PROXY` still
+/// applied through reqwest's own `NoProxy`, as for the default client) and/or connect timeout.
+/// Kept per route so pooled connections are reused.
+fn route_client(r: &Route, fresh: bool) -> mlua::Result<reqwest::Client> {
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<Route, reqwest::Client>>> =
+        std::sync::LazyLock::new(Default::default);
+    if !fresh && let Some(c) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(r) {
+        return Ok(c.clone());
+    }
+    let mut b = base_builder().map_err(rt_err)?;
+    if let Some(p) = &r.proxy {
+        let lower = p.trim().to_ascii_lowercase();
+        if lower.starts_with("socks") {
+            return Err(rt_err(format!("proxy {p}: SOCKS proxies are not supported — use an HTTP or HTTPS proxy")));
+        }
+        let proxy = reqwest::Proxy::all(p.as_str())
+            .map_err(|e| rt_err(format!("invalid proxy {p}: {e}")))?
+            .no_proxy(reqwest::NoProxy::from_env());
+        b = b.proxy(proxy);
+    }
+    if let Some(ms) = r.connect_timeout_ms {
+        b = b.connect_timeout(Duration::from_millis(ms));
+    }
+    if fresh {
+        b = b.pool_max_idle_per_host(0);
+    }
+    let c = build_client(b).map_err(rt_err)?;
+    if !fresh {
+        CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(r.clone(), c.clone());
+    }
+    Ok(c)
 }
 
 /// Send under the cancel token and the header timeout; failures are `transport:` errors.
@@ -342,7 +386,11 @@ fn parts(lua: &Lua, opts: &Table) -> mlua::Result<Parts> {
     let timeout = opts.get::<Option<f64>>("timeout_ms")?.map(|ms| Duration::from_millis(ms as u64));
     let header_timeout = opts.get::<Option<f64>>("header_timeout_ms")?.map(|ms| Duration::from_millis(ms as u64));
     let fresh = opts.get::<Option<bool>>("fresh")?.unwrap_or(false);
-    Ok(Parts { method, headers, body, timeout, header_timeout, fresh })
+    let route = Route {
+        proxy: opts.get::<Option<String>>("proxy")?.filter(|p| !p.trim().is_empty()),
+        connect_timeout_ms: opts.get::<Option<f64>>("connect_timeout_ms")?.filter(|ms| *ms > 0.0).map(|ms| ms as u64),
+    };
+    Ok(Parts { method, headers, body, timeout, header_timeout, fresh, route })
 }
 
 fn builder(
@@ -431,7 +479,7 @@ async fn send_authorized(
 }
 
 /// request{url, method="GET", headers={}, body=string, json=table, form=table, timeout_ms, cancel,
-/// header_timeout_ms, idle_timeout_ms, fresh}
+/// header_timeout_ms, idle_timeout_ms, fresh, proxy, connect_timeout_ms}
 /// -> Response (status/ok/headers fields; read/text/json/next_event methods). `authz` = the
 /// calling tool's context when its network is restricted (checked per hop, pinned).
 async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) -> mlua::Result<Response> {
@@ -445,7 +493,10 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
         }
         None => {
             let fresh;
-            let c = if p.fresh {
+            let c = if p.route != Route::default() {
+                fresh = route_client(&p.route, p.fresh)?;
+                &fresh
+            } else if p.fresh {
                 fresh = fresh_client()?;
                 &fresh
             } else {
@@ -478,17 +529,37 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
 
 const OK_HTML: &str = "<!doctype html><html><body style=\"font-family:system-ui;padding:3em\"><h2>Login complete</h2><p>You can close this window and return to mare.</p></body></html>";
 
-/// listen_once{port, path="/", host="127.0.0.1", timeout_ms} -> {path, query={...}} | nil, err
+/// listen_once{port | ports = {p1, p2, …}, path="/", host="127.0.0.1", timeout_ms, on_bound}
+/// -> {path, query={...}, port} | nil, err. With `ports` the first free one is used (an OAuth
+/// callback with a fallback port, Codex login/src/server.rs); `on_bound(port)` runs once it is
+/// listening, before the first connection (so the caller can build the redirect URL).
 async fn listen_once(lua: Lua, opts: Table) -> mlua::Result<mlua::MultiValue> {
-    let port: u16 = opts.get("port")?;
+    let ports: Vec<u16> = match opts.get::<Option<Vec<u16>>>("ports")? {
+        Some(p) if !p.is_empty() => p,
+        _ => vec![opts.get("port")?],
+    };
     let host: String = opts.get::<Option<String>>("host")?.unwrap_or_else(|| "127.0.0.1".into());
     let want_path: Option<String> = opts.get("path")?;
     let timeout = opts.get::<Option<f64>>("timeout_ms")?.unwrap_or(300_000.0);
+    let on_bound: Option<mlua::Function> = opts.get("on_bound")?;
     let tok = opt_token(&Some(opts.clone()));
-    let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
-        Ok(l) => l,
-        Err(e) => return mare_shared::lua::nil_err(&lua, format!("cannot listen on {host}:{port}: {e}")),
+    let mut bound = None;
+    let mut errors = vec![];
+    for port in &ports {
+        match tokio::net::TcpListener::bind((host.as_str(), *port)).await {
+            Ok(l) => {
+                bound = Some((l, *port));
+                break;
+            }
+            Err(e) => errors.push(format!("{host}:{port}: {e}")),
+        }
+    }
+    let Some((listener, port)) = bound else {
+        return mare_shared::lua::nil_err(&lua, format!("cannot listen on {}", errors.join("; ")));
     };
+    if let Some(f) = on_bound {
+        f.call_async::<()>(port).await?;
+    }
     let fut = async {
         loop {
             let (mut sock, _) = listener.accept().await?;
@@ -522,6 +593,7 @@ async fn listen_once(lua: Lua, opts: Table) -> mlua::Result<mlua::MultiValue> {
         Ok(Ok(Ok((path, query)))) => {
             let t = lua.create_table()?;
             t.set("path", path)?;
+            t.set("port", port)?;
             let q = lua.create_table()?;
             for (k, v) in query {
                 q.set(k, v)?;
@@ -583,6 +655,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             Ok(u.to_string())
         })?,
     )?;
+    crate::ws::install(lua, &t)?;
     mare.set("http", t)?;
     let _ = lua.null();
     let _ = LuaSerdeExt::null(lua);

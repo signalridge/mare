@@ -113,7 +113,7 @@ pub fn start(host: &Arc<Host>) -> Result<bool> {
     });
 
     // keep the registry's status current (throttled; the last change is always written)
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
     host.kernel.add_tap(tx);
     let e2 = entry.clone();
     let status = tokio::task::spawn_local(async move {
