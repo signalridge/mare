@@ -34,6 +34,37 @@ pub fn writer(dir: &Path, max_bytes: usize, keep: usize) -> Writer {
     )
 }
 
+/// A log writer that creates the directory and opens the rotating file on the first write, not
+/// at startup (the open scans the directory for rotated files — off the startup path).
+pub struct Lazy {
+    dir: std::path::PathBuf,
+    max_bytes: usize,
+    keep: usize,
+    inner: Option<Writer>,
+}
+
+impl Lazy {
+    pub fn new(dir: &Path, max_bytes: usize, keep: usize) -> Self {
+        Self { dir: dir.to_path_buf(), max_bytes, keep, inner: None }
+    }
+    fn get(&mut self) -> &mut Writer {
+        let (dir, max, keep) = (&self.dir, self.max_bytes, self.keep);
+        self.inner.get_or_insert_with(|| writer(dir, max, keep))
+    }
+}
+
+impl std::io::Write for Lazy {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.get().write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self.inner.as_mut() {
+            Some(w) => w.flush(),
+            None => Ok(()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;

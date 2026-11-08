@@ -268,6 +268,15 @@ impl Backend {
     }
 }
 
+/// Start probing the backend and its capabilities on a background thread, so the first caller
+/// (the permissions plugin, at load) usually finds the result ready instead of paying for the
+/// probe processes on the startup path. Same probes, same once-per-process cache.
+pub fn warm() {
+    let _ = std::thread::Builder::new().name("sandbox-probe".into()).spawn(|| {
+        let _ = backend().caps();
+    });
+}
+
 /// The usable backend, probed once per process. `MARE_SANDBOX_BACKEND=none` forces "none"
 /// (to check the refusal path).
 pub fn backend() -> Backend {
@@ -300,15 +309,24 @@ pub fn probe_caps(b: Backend) -> Vec<Cap> {
             };
             // the write allowlist profile is what backend() probed already
             caps.push(FsWrite);
-            if ok("(version 1)(allow default)(deny file-read* (subpath \"/private/var/empty\"))") {
+            // the three probes are independent processes: run them side by side (startup cost)
+            let (read, net, unix) = std::thread::scope(|sc| {
+                let r = sc.spawn(|| ok("(version 1)(allow default)(deny file-read* (subpath \"/private/var/empty\"))"));
+                let n = sc.spawn(|| {
+                    ok("(version 1)(allow default)(deny network*)(allow network-outbound (remote ip \"localhost:9\"))")
+                });
+                let u = sc.spawn(|| {
+                    ok("(version 1)(allow default)(deny network*)(allow network-outbound (remote unix-socket (path-literal \"/dev/null\")))")
+                });
+                (r.join().unwrap_or(false), n.join().unwrap_or(false), u.join().unwrap_or(false))
+            });
+            if read {
                 caps.push(FsRead);
             }
-            if ok("(version 1)(allow default)(deny network*)(allow network-outbound (remote ip \"localhost:9\"))") {
+            if net {
                 caps.extend([NetBlock, NetProxy]);
             }
-            if ok(
-                "(version 1)(allow default)(deny network*)(allow network-outbound (remote unix-socket (path-literal \"/dev/null\")))",
-            ) {
+            if unix {
                 caps.push(UnixSocket);
             }
         }

@@ -197,7 +197,8 @@ enum PkgCmd {
 
 /// `MARE_LOG` sets the level / filter (`info` by default; e.g. `debug`, `mare_binding=trace`).
 fn init_logging() {
-    let writer = std::sync::Mutex::new(mare_shared::logfile::writer(
+    // opened on the first log line, not at startup
+    let writer = std::sync::Mutex::new(mare_shared::logfile::Lazy::new(
         &mare_shared::paths::log_dir(),
         mare_shared::logfile::MAX_BYTES,
         mare_shared::logfile::KEEP,
@@ -316,8 +317,12 @@ fn main() -> Result<()> {
     // before any thread exists: no core dumps / debugger attach / LD_* or DYLD_* injection
     hardening::apply();
     mare_shared::profile::start();
+    // sandbox capability probes (child processes) run while the rest of startup proceeds
+    mare_binding::ossandbox::warm();
     let cli = Cli::parse();
+    mare_shared::profile::mark("cli parsed");
     init_logging();
+    mare_shared::profile::mark("logging");
     install_crash_hook();
     let _crash = CrashGuard;
     // Actor model: the main Lua VM is owned by this single-threaded runtime; everything that
@@ -425,7 +430,9 @@ async fn run(cli: Cli) -> Result<i32> {
     } else {
         None
     };
+    mare_shared::profile::mark("before trust");
     let trust = mare_config::trust::resolve_with(&cwd, mode == Mode::Tui, cli_trust);
+    mare_shared::profile::mark("trust resolved");
     let trusted = !no_plugins && trust.trusted;
     // CLI overrides; the host runs init.lua itself and merges these on top
     let mut cfg = Config::default();

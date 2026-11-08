@@ -200,22 +200,40 @@ return {
 		---------------------------------------------------------------------------
 		-- Windows default tier (SPEC §2.2): the backend can't control the network at all; unless the
 		-- user configured accept_partial (an explicit {} included), accept that and say so (PARTIAL)
-		local CAPS = mare.proc.sandbox.capabilities()
+		-- capabilities come from probing (child processes, started in the background at launch);
+		-- they're looked up lazily so loading this plugin never waits for the probe — on most
+		-- hosts "partial" is decided without them (no accept_partial, not the Windows default tier)
+		local CAPS
+		local function caps()
+			CAPS = CAPS or mare.proc.sandbox.capabilities()
+			return CAPS
+		end
 		local function has_cap(name)
-			for _, c in ipairs(CAPS.caps or {}) do
+			for _, c in ipairs(caps().caps or {}) do
 				if c == name then
 					return true
 				end
 			end
 			return false
 		end
-		local NO_NET_CONTROL = CAPS.mechanism ~= "none" and not has_cap("net_block") and not has_cap("net_proxy")
-		local WIN_DEFAULT = cfg.accept_partial == nil
-			and NO_NET_CONTROL
-			and (CAPS.platform == "windows" or CAPS.simulated == true)
-		local ACCEPT = cfg.accept_partial or (WIN_DEFAULT and { "network" }) or {}
+		local function no_net_control()
+			return caps().mechanism ~= "none" and not has_cap("net_block") and not has_cap("net_proxy")
+		end
+		local function win_default()
+			if cfg.accept_partial ~= nil then
+				return false
+			end
+			-- cheap checks first: only the Windows tier (or a simulated capability set in tests)
+			if not (mare.os == "windows" or (mare.env("MARE_SANDBOX_CAPS") or "") ~= "") then
+				return false
+			end
+			return no_net_control()
+		end
+		local function accepted()
+			return cfg.accept_partial or (win_default() and { "network" }) or {}
+		end
 		local function accepts_network()
-			for _, n in ipairs(ACCEPT) do
+			for _, n in ipairs(accepted()) do
 				if n == "network" or n == "net_block" or n == "net_proxy" then
 					return true
 				end
@@ -226,7 +244,7 @@ return {
 		--- options every sandbox spec carries (capability acceptance, listed sockets)
 		local function with_common(spec)
 			if type(spec) == "table" then
-				spec.accept_partial = spec.accept_partial or ACCEPT
+				spec.accept_partial = spec.accept_partial or accepted()
 				spec.unix_sockets = spec.unix_sockets or cfg.unix_sockets
 			end
 			return spec
@@ -272,7 +290,7 @@ return {
 		--- PARTIAL: the current sandbox restricts the network but the backend can't, and that was
 		--- accepted (Windows default tier) — say so instead of claiming the restriction
 		local function is_partial()
-			if not (NO_NET_CONTROL and accepts_network()) then
+			if not (accepts_network() and no_net_control()) then
 				return false
 			end
 			local cur = mare.proc.sandbox.current()
@@ -1330,7 +1348,7 @@ return {
 			if not mare.ui.connected() or child then
 				return
 			end
-			if WIN_DEFAULT and not load_state().sandbox_setup_hint_shown then
+			if win_default() and not load_state().sandbox_setup_hint_shown then
 				save_state("sandbox_setup_hint_shown", true)
 				mare.ui.notify(
 					"Sandbox: network is not controlled on this Windows tier (PARTIAL; file writes are still "

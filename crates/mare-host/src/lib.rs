@@ -60,7 +60,9 @@ impl Host {
             args: opts.args.clone(),
         };
         let _ = ui.hooks.set(mare_tui::hooks());
+        mare_shared::profile::mark("host: before lua install");
         let mare = lua::install(&lua, &env)?;
+        mare_shared::profile::mark("host: lua install");
         agent::install(&lua, &mare)?;
         mare.set("trusted", opts.project_trusted)?;
         // per-callback limit for Lua that never yields (SPEC §3.6): `watchdog_ms` (default 10s)

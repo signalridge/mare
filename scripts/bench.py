@@ -290,6 +290,10 @@ def main():
     if not os.path.exists(BIN):
         sys.exit(f"build first: {BIN} not found (cargo build --release)")
     home = make_home()
+    # run from an empty directory outside $HOME: project trust walks up from the cwd, and a
+    # trust-gated file above the repo (e.g. ~/.agents/skills) would open the trust prompt
+    work = tempfile.mkdtemp(prefix="mare-bench-work-")
+    os.chdir(work)
     try:
         startup, plugin_max = bench_startup(home)
         idle = bench_idle(home)
