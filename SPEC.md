@@ -354,6 +354,9 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 **四、项目信任**
 
 - 第一次在某个目录运行时询问是否信任，决定记在 `$XDG_STATE_HOME/mare/trust.json`（带 `version` 字段）；按目录记录，判断时从当前目录往上找，**用最近的一条已保存的决定**（照 pi `coding-agent/docs/security.md`：命令行的 `--approve` / `--no-approve` 优先，其次是插件，再其次是当前目录或父目录里最近的已保存决定，都没有就按全局默认，默认是询问）；
+- **哪些算项目资源**（照 pi `coding-agent/src/core/package-manager.ts:507-520`、`:2665-2668`）：`.mare/` 下的受保护资源只看当前目录；`.agents/skills` 从当前目录往上找，**找到 git 根就停**（不在 git 仓库里时找到文件系统根），并且**排除用户级的 `~/.agents/skills`**（它是全局资源，不需要项目信任）；没有任何受保护资源时不询问；
+- **询问的界面**（照 Codex `tui/src/onboarding/trust_directory.rs`，不用启动前的纯文本 `[y/N]`）：在 TUI 里显示一个和其他选择器同样风格的浮层：标题“Trust this folder?”；正文写出目录（家目录缩写成 `~`）、发现的受保护资源按类别列出数量、一句话说明信任的含义（“不信任也能正常使用，只是这些资源不加载”）；选项 `Trust and load`（记住）、`Don't trust`（记住）、`Not now`（这次不加载，下次再问），Esc 等于 `Not now`；按键提示行照常显示；headless 和 RPC 模式不弹窗，照现有规则用 `--approve` / `--no-approve` 和已保存的决定，都没有就按不信任处理并在 stderr 说明；
+- **实现**：`trust::resolve_with` 不读 stdin；TUI 下需要询问时返回 `Pending`（按不信任算，`mare.args.trust = "undecided"`），第一帧画完后由 TUI 弹出浮层（普通的 select，加 `body` 说明行），命令行带的 prompt 等回答之后才发；回答交给 `Host::answer_trust`：`Trust and load` 记住，并在当前会话加载受保护资源（重新执行含 `.mare/init.lua` 的配置；加载 `.mare/plugins`，同名的替换并重载、新的启动；再重载 context，加载 skills、提示词模板和项目系统提示词），本会话的权限预设仍保持不信任时的起始值；`Don't trust` 记住、不加载；`Not now` 不记住、不加载；三者都发 `trust/changed {trusted, saved}`；headless 和 RPC 没有决定时在 stderr 说明项目资源没有加载，提示用 `--approve`，或在这个目录打开 mare 回答一次；
 - **不信任时不加载的项目资源**（照 pi `coding-agent/docs/security.md` 列出的受信任保护资源）：`.mare/plugins`、`.mare/init.lua`、项目级 hook、项目里的 skills（`.mare/skills`、`.agents/skills`）、提示词模板、项目级系统提示词；
 - **AGENTS.md 和 CLAUDE.md 不受信任约束**（它们是给模型看的说明，不执行代码；pi 同样处理），但：
   - 发现规则：从当前目录往上一直找到 git 根，每一层的 `AGENTS.md`（没有就 `CLAUDE.md`）按从根到当前目录的顺序拼接；再加上全局的 `$XDG_CONFIG_HOME/mare/AGENTS.md`；子目录里的 AGENTS.md 在模型读到那个目录的文件时才作为补充上下文加入；
@@ -966,6 +969,8 @@ mare.tool.command {
 
 #### 三、申请越出沙箱（流程照 dsh 的 `bash-sandbox`，粒度照 Cursor CLI）
 
+- **给模型的措辞**（2026-11-09 评测发现模型连 `ls -la` 都申请 `all` 后修正）：工具参数描述和系统提示词的沙箱段落都写明：默认留空，在沙箱里执行；只读命令和工作区内的写入从不申请；**当前档位已经允许的能力（比如 `auto` 下的网络）不申请**，运行时信息里逐项写明当前允许什么；只在沙箱拒绝之后，用拒绝信息给出的最窄范围（`network:<主机>`、`write:<路径>`）重试同一条命令；`all` 只在更窄的都不行时用（措辞照 dsh `sandboxPermissionsDescription` 和 Codex shell 工具的说明）；
+
 - **允许在执行之前申请**：模型预判一条命令需要更多权限时（比如 `git push` 需要联网），可以在调用时直接带上申请的范围和理由，先问用户，批准后再执行；
 - **申请的范围按需要分开**（照 Cursor CLI 的 `required_permissions`）：`network`（只联网，可以再指定域名）、`write:<路径>`（只写某个路径）、`all`（完全不受限）；批准时**只放宽申请的那一项**；
 - **档位只能往更宽的方向申请**（照 dsh 的 `escalation.ts`）：`read-only` 可以申请到 `workspace-write` 或者 `danger-full-access`，`workspace-write` 只能申请到 `danger-full-access`；申请和当前相同的档位直接执行，不用审批；申请更窄的档位视为无效；模型用 `sandbox_permissions` 加 `justification` 两个参数提出申请，缺一个就无效；
@@ -1368,18 +1373,20 @@ ctx:on("agent/progress", function(ev) update(state, ev); ctx.ui:invalidate("suba
 
 局部底色（代码块、选中行、diff 行和改动的词）不写死：启动时 OSC 11 查到终端背景色后，按下表的比例混进**实际的背景色**算出来，换任何终端背景都不会有色差；背景色变化时（`ui/background`）重新计算；查询不到时用表里的值（按 Catppuccin 的背景色 `#1e1e2e` / `#eff1f5` 算好的）。`theme-default` 插件的取值：
 
+**对比度下限**（2026-11-09 用户反馈对比度偏低后定的；按 WCAG 2.x 的算法，在 Catppuccin 的背景 `#1e1e2e` / `#eff1f5`、Dracula 的 `#282a36` 等常见背景上都要满足）：`text` 和 `muted` 是正文，`dim` 是正文里的次要信息，都至少 4.5:1；`subtle`、`border` 是界面元素，至少 3:1；层级保持 `text` > `muted` > `dim` > `subtle`。前景的灰色也按**实际的背景色**检查：OSC 11 查到的背景让某个颜色低于下限时，dark 往亮、light 往暗调到刚好达标（色相不变），所以换任何终端背景都不会看不清。列表、选择器里每一项的说明用 `muted`，`dim` 只用于提示行、占位文字这类次要内容。
+
 | 键 | dark | light | 用在哪 |
 |---|---|---|---|
 | `accent` 主色 | `#a0a4ff` | `#5558d6` | 标记、spinner、标题、有焦点的边框、按键提示、提示符 |
 | `accent2` 撞色 | `#ffa38f` | `#d8604c` | logo 阴影、行内代码、搜索时的边框（替代原来的 `cyan`、`purple`） |
 | `text` | `#cdd6f4` | `#4c4f69` | 只用于需要明确前景色的地方，正文用终端默认色 |
-| `muted` | `#9a9cc0` | `#6c6f85` | |
-| `dim` | `#6f7194` | `#9ca0b0` | |
-| `subtle` | `#585b70` | `#bcc0cc` | |
-| `border` | `#51517e` | `#c4c5e3` | 没有焦点的边框 |
+| `muted` | `#b2b4d4` | `#585b6f` | 次要文字、列表项的说明（对比度 dark ≥ 7、light ≥ 5.5） |
+| `dim` | `#8f91b1` | `#656879` | 提示行、占位文字、版本号（对比度 ≥ 4.5，WCAG AA 正文） |
+| `subtle` | `#707388` | `#828493` | 分隔符等装饰（对比度 ≥ 3） |
+| `border` | `#707199` | `#82839c` | 没有焦点的边框（对比度 ≥ 3，WCAG 界面元素） |
 | `green` / `yellow` / `red` / `blue` | `#9cd8b0` / `#f0d38f` / `#f57fa0` / `#85c1f5` | `#2f8a5c` / `#a0780f` / `#c8406a` / `#2675c4` | 状态色；模式胶囊 READ 绿、AUTO 蓝、FULL 红、CUSTOM 黄 |
 | `on_color` | `#141626` | `#ffffff` | 胶囊上的文字 |
-| `selection` | `#2e2e47` | `#dddff1` | 选中行：背景色混入 12% 的 `accent` |
+| `selection` | `#464868` | `#cdcfee` | 选中行：背景色混入 dark 25%、light 22% 的 `accent`（和背景的对比度 ≥ 1.6，选中行上的正文 ≥ 5） |
 | `code_bg` | `#181825` | `#e5e7eb` | 代码块：背景色变暗，dark 20%、light 4% |
 | `add_bg` / `del_bg` | `#323c43` / `#402e40` | `#d0e1dd` / `#e9d5df` | diff 行：混入 16% 的 `green` / `red` |
 | `add_word` / `del_word` | `#465a58` / `#633d52` | `#b2d0c4` / `#e3b8c9` | diff 改动的词：混入 32% |
@@ -1509,9 +1516,11 @@ xx...xx....xx. ........xx xx...... .xxxxxxx..
   - 选择器里按 `w` 把选中的内容写进文件（当前目录下的 `mare-copy-<时间>.md`，或者代码块按语言给扩展名），报告路径，不经过剪贴板（照 Claude Code，SSH 下有用）；
   - 复制完整回答时，表格整理成列对齐的 GFM 管道表格，方便贴进 GitHub、Notion、Slack（照 Claude Code 修过的问题）；
   - `/tree` 和 `Ctrl+T` 浮层里，对选中的任意一条消息也能复制（照 pi `tree-selector.ts:1226`）；
-  - 默认不占快捷键（`Ctrl+O` 已经用来切换紧凑和展开），用户可以用 `mare.keymap.set` 绑定 `copy.last`；
+  - 默认不占快捷键（`Ctrl+O` 已经用来切换紧凑和展开），动作名 `copy.last`，比如 `mare.keymap.set("editor", "<M-c>", "copy.last")`；
+  - 实现：选择器里 `w` 写文件、`a` 记住“总是复制完整回答”（存进 `state.json` 的 `copy_always_full`，`mare.o.copy.always_full` 和插件选项优先）；`mare.ui.select` 为此新增 `keys = { {key, label} }` 和 `body`，按下额外的键时返回第三个值 `key`；`/tree` 和 `Ctrl+T` 里都用 `y`，经事件 `copy/request {text, kind, from}` 交给 copy 插件；
   - 事件 `copy/done { method, bytes, target }`，插件可以监听；服务 `copy` 可以整个替换；
-- **活动区的鼠标选区复制**仍在核心渲染器里（第 6.5 节，照 OpenTUI），复制时用同一个剪贴板原语；滚动历史里的内容用终端原生的选择和复制。
+- 原语的实现：`crates/mare-binding/src/clipboard.rs`，返回 `{ ok, method, verified, bytes, error? }`，OSC 52 时 `verified = false`；TUI 运行时 OSC 52 经 `UiHooks::osc52` 交给统一写出口，没有 TUI 时写 `/dev/tty`，从不写 stdout；
+- **活动区的鼠标选区复制**仍在核心渲染器里（第 6.5 节，照 OpenTUI，**还没实现，归 N3**），复制时用同一个剪贴板原语；滚动历史里的内容用终端原生的选择和复制。
 
 ### 6.5.3 Markdown 的样式
 
@@ -1765,6 +1774,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
   - **底线：真实进程**（照 pi `exit-restore.test.ts`，只做 3–4 条，用已有的 `portable-pty`）：退出后终端复原（键盘模式出栈、光标显示、括号粘贴和焦点上报关闭，按最后写出的字节核对）、挂断（关掉伪终端主端，mare 退出、会话已落盘）、`Ctrl+C` 两级取消；
   - **本地：herdr 驱动**（`just tui-e2e`，不进 CI，类似 lazygit 的 `just e2e-tui`）：用 `herdr pane split` / `run` / `send-keys` / `send-text` / `wait-output` / `read` / `resize` / `close` 在真实终端里驱动 mare，模型用 `just live` 同一个真实模型，跑交互场景（审批、浮层、缩放、长输出、`/tree`），并核对 mare 报给 herdr 的状态（第 5.10 节）；没装 herdr 时跳过；
   - 真实终端矩阵（Ghostty、kitty、WezTerm、iTerm2、Windows Terminal、tmux、Zellij）暂不做；
+  - 实现：主力层 `mare_cli::testkit::Vt`（驱动真实的 `App`，输入是按键、粘贴、缩放事件，帧从统一写出口截获）喂给 `vt100` 0.18，断言屏幕和滚动历史；拍快照前清掉会按时间消失的通知卡片，临时路径（连同后面的填充）替换成 `<tmp>`；底线层 `suite::tui_pty`（portable-pty，**只在 Unix**：ConPTY 会改写输出，Windows 也没有可模拟的终端挂断），挂断的做法是关掉所有主端 fd；本地层 `just tui-e2e` 即 `scripts/tui_e2e.py`，只在 herdr 窗格里（`HERDR_ENV=1`）运行，key 经 0600 文件交给包装脚本，不出现在命令行；图片只能核对“没有退回文字占位”（herdr 读不到像素）；`provider-faux` 按字符边界切分流，不能切坏多字节字符；
 - **TUI 只给关键状态做快照**（活动区、浮层、提交进滚动历史、缩放前后），其余靠手动跑；渲染器替换时用第 6.4.1 节的对比测试。
 - **CI**：macOS、Linux、Windows 三平台跑 `cargo test`（nextest）和 `cargo clippy`；不追求覆盖率。
 
