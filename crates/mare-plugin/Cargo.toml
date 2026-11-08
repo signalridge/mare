@@ -1,0 +1,27 @@
+[package]
+name         = "mare-plugin"
+description  = "Lua runtime setup and the built-in plugin preset"
+version.workspace      = true
+edition.workspace      = true
+license.workspace      = true
+authors.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mare-shared.workspace = true
+mare-macro.workspace = true
+mare-config.workspace = true
+mare-kernel.workspace = true
+mare-binding.workspace = true
+mare-pkg.workspace = true
+mlua.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+jiff.workspace = true
+dirs.workspace = true

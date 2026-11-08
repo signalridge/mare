@@ -1,0 +1,21 @@
+[package]
+name         = "mare-shared"
+description  = "Shared types for mare: paths, styled text, UI protocol, Lua helpers"
+version.workspace      = true
+edition.workspace      = true
+license.workspace      = true
+authors.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mlua.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+unicode-width.workspace = true
+unicode-segmentation.workspace = true
+dirs.workspace = true
+tracing.workspace = true

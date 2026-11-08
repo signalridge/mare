@@ -5,22 +5,26 @@ default: check
 # format Rust + Lua
 fmt:
     cargo fmt
-    stylua plugins types src/lua
+    stylua crates/mare-plugin/preset
 
 # lint without modifying files (what CI runs)
 lint:
     cargo fmt --check
-    cargo clippy --all-targets -- -D warnings
-    stylua --check plugins types src/lua
+    cargo clippy --workspace --all-targets -- -D warnings
+    stylua --check crates/mare-plugin/preset
 
 test:
-    cargo test
+    cargo test --workspace
 
 check: lint test
 
-# run against the in-tree plugins (debug builds read plugins/ directly)
+# debug builds read the preset (crates/mare-plugin/preset) from disk; /reload picks up edits
 run *ARGS:
     cargo run -- {{ARGS}}
 
 release:
     cargo build --release
+
+# unused dependencies (cargo install cargo-shear)
+shear:
+    cargo shear

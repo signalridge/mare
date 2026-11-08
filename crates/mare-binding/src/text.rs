@@ -1,0 +1,300 @@
+//! `mare.text`: regex, truncation, token estimates, width, fuzzy match, and the heavy edit
+//! engines (hashline / replace / apply_patch) plus diffs.
+
+use std::path::PathBuf;
+
+use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
+
+use mare_edit::{apply_patch, hashline, replace};
+use mare_shared::lua::{lua_to_json, nil_err, rt_err};
+
+pub struct Regex(regex::Regex);
+
+impl UserData for Regex {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("is_match", |_, this, s: String| Ok(this.0.is_match(&s)));
+        // find(s, init?) -> start, end (1-based inclusive) | nil
+        m.add_method("find", |_, this, (s, init): (String, Option<usize>)| {
+            let start = init.unwrap_or(1).saturating_sub(1).min(s.len());
+            Ok(match this.0.find_at(&s, start) {
+                Some(m) => (Some(m.start() + 1), Some(m.end())),
+                None => (None, None),
+            })
+        });
+        // captures(s) -> {full, groups..., named=...} | nil
+        m.add_method("captures", |lua, this, s: String| {
+            let Some(c) = this.0.captures(&s) else { return Ok(None) };
+            let t = lua.create_table()?;
+            for (i, g) in c.iter().enumerate() {
+                if let Some(g) = g {
+                    t.set(i, g.as_str())?;
+                }
+            }
+            for n in this.0.capture_names().flatten() {
+                if let Some(g) = c.name(n) {
+                    t.set(n, g.as_str())?;
+                }
+            }
+            Ok(Some(t))
+        });
+        m.add_method("replace", |_, this, (s, rep, all): (String, String, Option<bool>)| {
+            Ok(if all.unwrap_or(true) {
+                this.0.replace_all(&s, rep.as_str()).into_owned()
+            } else {
+                this.0.replace(&s, rep.as_str()).into_owned()
+            })
+        });
+        m.add_method("split", |_, this, s: String| Ok(this.0.split(&s).map(str::to_string).collect::<Vec<_>>()));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Keep {
+    Head,
+    Tail,
+    /// keep the beginning and the end, mark the omitted middle (SPEC §5.5)
+    Middle,
+}
+
+pub struct Truncated {
+    pub text: String,
+    pub truncated: bool,
+    pub total_lines: usize,
+    pub shown_lines: usize,
+    pub omitted_lines: usize,
+}
+
+/// Cap a single line at `max` chars (pi: search result lines ≤ 500 chars).
+fn cap_line(l: &str, max: usize) -> std::borrow::Cow<'_, str> {
+    if max == 0 || l.chars().count() <= max {
+        return std::borrow::Cow::Borrowed(l);
+    }
+    let head: String = l.chars().take(max).collect();
+    std::borrow::Cow::Owned(format!("{head}… [line truncated]"))
+}
+
+/// Truncate by lines and bytes (whichever limit hits first). Never returns partial lines.
+pub fn truncate(s: &str, max_lines: usize, max_bytes: usize, keep: Keep, max_line_chars: usize) -> Truncated {
+    // a single line longer than half the byte budget is cut by itself, so head/tail never
+    // come back empty (e.g. minified files)
+    let line_cap = match max_line_chars {
+        0 => max_bytes / 2,
+        n => n.min(max_bytes / 2),
+    };
+    let mut lines: Vec<std::borrow::Cow<str>> = s.split('\n').map(|l| cap_line(l, line_cap)).collect();
+    if s.ends_with('\n') {
+        lines.pop();
+    }
+    let total = lines.len();
+    let fits = |n: usize, b: usize| n <= max_lines && b <= max_bytes;
+    let all_bytes: usize = lines.iter().map(|l| l.len() + 1).sum();
+    if fits(total, all_bytes) {
+        let text = lines.join("\n");
+        return Truncated { text, truncated: false, total_lines: total, shown_lines: total, omitted_lines: 0 };
+    }
+    let take = |iter: &mut dyn Iterator<Item = usize>, budget_lines: usize, budget_bytes: usize| -> Vec<usize> {
+        let mut out = vec![];
+        let mut bytes = 0;
+        for i in iter {
+            let lb = lines[i].len() + 1;
+            if out.len() >= budget_lines || bytes + lb > budget_bytes {
+                break;
+            }
+            bytes += lb;
+            out.push(i);
+        }
+        out
+    };
+    let (head, tail): (Vec<usize>, Vec<usize>) = match keep {
+        Keep::Head => (take(&mut (0..total), max_lines, max_bytes), vec![]),
+        Keep::Tail => (vec![], take(&mut (0..total).rev(), max_lines, max_bytes)),
+        Keep::Middle => {
+            let h = take(&mut (0..total), max_lines / 2, max_bytes / 2);
+            let start = h.last().map(|x| x + 1).unwrap_or(0);
+            let t = take(&mut (start..total).rev(), max_lines - h.len(), max_bytes / 2);
+            (h, t)
+        }
+    };
+    let mut tail = tail;
+    tail.reverse();
+    let shown = head.len() + tail.len();
+    let omitted = total - shown;
+    let mut parts: Vec<String> = head.iter().map(|&i| lines[i].to_string()).collect();
+    let marker = format!("[… {omitted} lines omitted …]");
+    match keep {
+        Keep::Head => parts.push(marker),
+        Keep::Tail => parts.insert(0, marker),
+        Keep::Middle => parts.push(marker),
+    }
+    parts.extend(tail.iter().map(|&i| lines[i].to_string()));
+    Truncated {
+        text: parts.join("\n"),
+        truncated: true,
+        total_lines: total,
+        shown_lines: shown,
+        omitted_lines: omitted,
+    }
+}
+
+fn fuzzy(query: &str, items: Vec<String>, limit: usize) -> Vec<String> {
+    use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+    use nucleo_matcher::{Config, Matcher};
+    if query.is_empty() {
+        return items.into_iter().take(limit).collect();
+    }
+    let mut m = Matcher::new(Config::DEFAULT.match_paths());
+    let pat = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
+    let mut res = pat.match_list(items, &mut m);
+    res.truncate(limit);
+    res.into_iter().map(|(s, _)| s).collect()
+}
+
+pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
+    let t = lua.create_table()?;
+    t.set(
+        "regex",
+        lua.create_function(|lua, p: String| match regex::Regex::new(&p) {
+            Ok(r) => Ok(MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(Regex(r))?)])),
+            Err(e) => nil_err(lua, e),
+        })?,
+    )?;
+    // truncate(s, {max_lines=2000, max_bytes=51200, keep="head"|"tail"|"middle", max_line_chars=0})
+    //   -> text, {truncated, total_lines, shown_lines, omitted_lines}
+    t.set(
+        "truncate",
+        lua.create_function(|lua, (s, o): (String, Option<Table>)| {
+            let g = |k: &str, d: usize| o.as_ref().and_then(|o| o.get::<Option<usize>>(k).ok().flatten()).unwrap_or(d);
+            let keep = match o.as_ref().and_then(|o| o.get::<Option<String>>("keep").ok().flatten()).as_deref() {
+                Some("tail") => Keep::Tail,
+                Some("middle") => Keep::Middle,
+                _ => Keep::Head,
+            };
+            let r = truncate(&s, g("max_lines", 2000), g("max_bytes", 50 * 1024), keep, g("max_line_chars", 0));
+            let info = lua.create_table()?;
+            info.set("truncated", r.truncated)?;
+            info.set("total_lines", r.total_lines)?;
+            info.set("shown_lines", r.shown_lines)?;
+            info.set("omitted_lines", r.omitted_lines)?;
+            Ok((r.text, info))
+        })?,
+    )?;
+    t.set("tokens", lua.create_function(|_, s: String| Ok(s.chars().count().div_ceil(4)))?)?;
+    t.set("width", lua.create_function(|_, s: String| Ok(mare_shared::style::str_width(&s)))?)?;
+    t.set(
+        "trunc_width",
+        lua.create_function(|_, (s, w): (String, usize)| Ok(mare_shared::style::truncate_str(&s, w, "…")))?,
+    )?;
+    t.set("sanitize", lua.create_function(|_, s: String| Ok(mare_shared::style::sanitize(&s)))?)?;
+    t.set(
+        "fuzzy",
+        lua.create_function(|_, (q, items, limit): (String, Vec<String>, Option<usize>)| {
+            Ok(fuzzy(&q, items, limit.unwrap_or(50)))
+        })?,
+    )?;
+    t.set("hashline_hash", lua.create_function(|_, s: String| Ok(hashline::line_hash(&s)))?)?;
+    // hashline_anchor(path, line) -> "LINE:HASH" | nil  (for tools that report path:line results)
+    let c = cwd.clone();
+    t.set(
+        "hashline_anchor",
+        lua.create_function(move |_, (path, line): (String, usize)| {
+            let p = if std::path::Path::new(&path).is_absolute() { path.into() } else { c.join(&path) };
+            let Ok(content) = std::fs::read_to_string(&p) else { return Ok(None) };
+            Ok(content.lines().nth(line.saturating_sub(1)).map(|l| format!("{line}:{}", hashline::line_hash(l))))
+        })?,
+    )?;
+    t.set(
+        "hashline_render",
+        lua.create_function(|_, (s, start, limit): (String, Option<usize>, Option<usize>)| {
+            Ok(hashline::render(&s, start.unwrap_or(1), limit))
+        })?,
+    )?;
+    // Heavy edit/diff work runs on the blocking pool so the single-threaded runtime (TUI,
+    // streaming, agent loop) never stalls on large files. These are async: call them from
+    // coroutines (tools, listeners, spawned tasks).
+    // hashline_apply(content, edits) -> new | nil, err
+    t.set(
+        "hashline_apply",
+        lua.create_async_function(|lua, (s, edits): (String, Value)| async move {
+            let j = lua_to_json(&lua, edits)?;
+            let edits: Vec<hashline::HashlineEdit> = match serde_json::from_value(j) {
+                Ok(e) => e,
+                Err(e) => return nil_err(&lua, format!("invalid edits: {e}")),
+            };
+            match tokio::task::spawn_blocking(move || hashline::apply(&s, &edits)).await.map_err(rt_err)? {
+                Ok(v) => Ok(MultiValue::from_vec(vec![Value::String(lua.create_string(&v)?)])),
+                Err(e) => nil_err(&lua, e),
+            }
+        })?,
+    )?;
+    t.set(
+        "replace",
+        lua.create_async_function(|lua, (s, old, new, all): (String, String, String, Option<bool>)| async move {
+            let r = tokio::task::spawn_blocking(move || replace::replace(&s, &old, &new, all.unwrap_or(false)))
+                .await
+                .map_err(rt_err)?;
+            match r {
+                Ok(v) => Ok(MultiValue::from_vec(vec![Value::String(lua.create_string(&v)?)])),
+                Err(e) => nil_err(&lua, e),
+            }
+        })?,
+    )?;
+    // apply_patch(patch, {dry_run}) -> {changes={{path, kind, move_to, old, new}}, summary} | nil, err
+    let c = cwd.clone();
+    t.set(
+        "apply_patch",
+        lua.create_async_function(move |lua, (patch, o): (String, Option<Table>)| {
+            let c = c.clone();
+            async move {
+                let dry = o.and_then(|o| o.get::<Option<bool>>("dry_run").ok().flatten()).unwrap_or(false);
+                let r = tokio::task::spawn_blocking(move || {
+                    if dry { apply_patch::compute_changes(&patch, &c) } else { apply_patch::apply_patch(&patch, &c) }
+                })
+                .await
+                .map_err(rt_err)?;
+                let lua = &lua;
+                match r {
+                    Ok(changes) => {
+                        let t = lua.create_table()?;
+                        let list = lua.create_table()?;
+                        for (i, ch) in changes.iter().enumerate() {
+                            let e = lua.create_table()?;
+                            e.set("path", ch.path.to_string_lossy().into_owned())?;
+                            e.set("move_to", ch.move_to.as_ref().map(|p| p.to_string_lossy().into_owned()))?;
+                            e.set("kind", format!("{:?}", ch.kind).to_lowercase())?;
+                            e.set("old", ch.old.clone())?;
+                            e.set("new", ch.new.clone())?;
+                            list.set(i + 1, e)?;
+                        }
+                        t.set("changes", list)?;
+                        t.set("summary", apply_patch::summarize(&changes))?;
+                        Ok(MultiValue::from_vec(vec![Value::Table(t)]))
+                    }
+                    Err(e) => nil_err(lua, e),
+                }
+            }
+        })?,
+    )?;
+    // diff(old, new, {context=3, path}) -> unified diff text  (async, blocking pool)
+    t.set(
+        "diff",
+        lua.create_async_function(|_, (old, new, o): (String, String, Option<Table>)| async move {
+            let ctx = o.as_ref().and_then(|o| o.get::<Option<usize>>("context").ok().flatten()).unwrap_or(3);
+            let path = o.as_ref().and_then(|o| o.get::<Option<String>>("path").ok().flatten()).unwrap_or_default();
+            tokio::task::spawn_blocking(move || {
+                let d = similar::TextDiff::from_lines(&old, &new);
+                d.unified_diff().context_radius(ctx).header(&format!("a/{path}"), &format!("b/{path}")).to_string()
+            })
+            .await
+            .map_err(rt_err)
+        })?,
+    )?;
+    t.set(
+        "diff_stats",
+        lua.create_async_function(|_, (old, new): (String, String)| async move {
+            tokio::task::spawn_blocking(move || mare_edit::diff_stats(&old, &new)).await.map_err(rt_err)
+        })?,
+    )?;
+    t.set("split_lines", lua.create_function(|_, s: String| Ok(s.lines().map(str::to_string).collect::<Vec<_>>()))?)?;
+    mare.set("text", t)?;
+    Ok(())
+}

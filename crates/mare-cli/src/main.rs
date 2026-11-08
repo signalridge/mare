@@ -1,0 +1,302 @@
+use std::io::IsTerminal;
+use std::path::PathBuf;
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+
+mod acp;
+mod app;
+mod doctor;
+mod headless;
+mod rpc;
+
+use mare_config::{Config, parse_override};
+use mare_host::{Host, HostOptions};
+use mare_shared::ui::Mode;
+
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+#[derive(Parser, Debug)]
+#[command(name = "mare", version, about = "Terminal coding agent harness (Rust core, Lua plugins)")]
+#[command(args_conflicts_with_subcommands = true)]
+struct Cli {
+    /// Initial prompt (interactive) or the prompt to run (with -p)
+    prompt: Vec<String>,
+    /// Headless: run the prompt, print the final answer, exit
+    #[arg(short, long)]
+    print: bool,
+    /// Output mode: text (default), json (event stream), rpc (stdin/stdout JSON lines)
+    #[arg(long, value_parser = ["text", "json", "rpc"])]
+    mode: Option<String>,
+    /// Shorthand for --mode json
+    #[arg(long)]
+    json: bool,
+    /// Model, e.g. openai/gpt-6.1-terra
+    #[arg(short, long, global = true)]
+    model: Option<String>,
+    /// Reasoning effort (off, minimal, low, medium, high, xhigh)
+    #[arg(short, long, global = true, visible_alias = "thinking")]
+    effort: Option<String>,
+    /// Only enable these tools (comma separated), e.g. --tools read,bash
+    #[arg(long, global = true, value_delimiter = ',')]
+    tools: Option<Vec<String>>,
+    /// Append text to the system prompt
+    #[arg(long, global = true, value_name = "TEXT")]
+    append_system_prompt: Option<String>,
+    /// Continue the most recent session in this directory
+    #[arg(short = 'c', long = "continue")]
+    continue_: bool,
+    /// Resume a session (file path or id prefix); without a value opens the picker
+    #[arg(short, long, num_args = 0..=1, default_missing_value = "")]
+    resume: Option<String>,
+    /// Do not persist this session
+    #[arg(long)]
+    no_session: bool,
+    /// Override config values: --set plugins.tools.edit_mode=hashline
+    #[arg(long = "set", value_name = "KEY=VALUE", global = true)]
+    set: Vec<String>,
+    /// Skip packages, user and project plugins (builtins only)
+    #[arg(long, global = true)]
+    no_plugins: bool,
+    /// Working directory
+    #[arg(short = 'C', long, global = true)]
+    cwd: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<Cmd>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Cmd {
+    /// Package manager
+    Pkg {
+        #[command(subcommand)]
+        action: PkgCmd,
+    },
+    /// Run as an Agent Client Protocol server over stdio
+    Acp,
+    /// Trust (or revoke trust for) the current project
+    Trust {
+        #[arg(long)]
+        revoke: bool,
+    },
+    /// Print the runtime directory (read-only copies of builtin plugins and types)
+    Runtime,
+    /// Create a default ~/.config/mare/init.lua and .luarc.json
+    Init,
+    /// Check config, credentials, connectivity and plugins
+    Doctor,
+}
+
+#[derive(Subcommand, Debug)]
+enum PkgCmd {
+    /// Install packages declared in init.lua (respects mare-lock.json)
+    Sync,
+    /// Update packages to their latest revision and rewrite mare.lock
+    Upgrade { name: Option<String> },
+    /// List declared packages
+    List,
+    /// Remove checkouts no longer declared
+    Clean,
+}
+
+fn init_logging() {
+    let dir = mare_shared::paths::log_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("mare.log")) else {
+        return;
+    };
+    let filter = tracing_subscriber::EnvFilter::try_from_env("MARE_LOG").unwrap_or_else(|_| "info".into());
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(file).try_init();
+}
+
+/// Save a crash report (version, panic, backtrace, recent events) to the log directory.
+fn install_crash_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let bt = std::backtrace::Backtrace::force_capture();
+        let dir = mare_shared::paths::log_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let stamp =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let path = dir.join(format!("crash-{stamp}.txt"));
+        let events = mare_kernel::recent_events().join("\n");
+        let report = format!(
+            "mare {} crash\nos: {} {}\n\n{info}\n\nrecent events:\n{events}\n\nbacktrace:\n{bt}\n",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
+        let _ = std::fs::write(&path, report);
+        tracing::error!("panic: {info} (report: {})", path.display());
+        prev(info);
+        eprintln!("mare crashed; report saved to {}", path.display());
+    }));
+}
+
+/// `@path` prompt arguments: text files are attached inline; anything else stays as written.
+fn expand_attachments(args: &[String], cwd: &std::path::Path) -> String {
+    let mut text = vec![];
+    let mut files = vec![];
+    for a in args {
+        if let Some(p) = a.strip_prefix('@') {
+            let path = cwd.join(p);
+            let is_image = matches!(
+                path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
+                Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp")
+            );
+            if !is_image && let Ok(content) = std::fs::read_to_string(&path) {
+                files.push(format!("<file path=\"{p}\">\n{content}\n</file>"));
+                continue;
+            }
+        }
+        text.push(a.clone());
+    }
+    let mut out = text.join(" ");
+    if !files.is_empty() {
+        out = format!("{out}\n\n{}", files.join("\n\n"));
+    }
+    out
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    init_logging();
+    install_crash_hook();
+    // Actor model: the main Lua VM is owned by this single-threaded runtime; everything that
+    // touches Lua runs on its LocalSet. Blocking work goes to the blocking pool.
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let local = tokio::task::LocalSet::new();
+    let code = local.block_on(&rt, run(cli))?;
+    rt.shutdown_timeout(std::time::Duration::from_millis(200));
+    std::process::exit(code);
+}
+
+async fn run(cli: Cli) -> Result<i32> {
+    let cwd = match &cli.cwd {
+        Some(c) => std::fs::canonicalize(c)?,
+        None => std::env::current_dir()?,
+    };
+    let apply_overrides = |cfg: &mut Config| {
+        for s in &cli.set {
+            if let Some((k, v)) = parse_override(s) {
+                cfg.set_dotted(&k, v);
+            }
+        }
+    };
+
+    if let Some(cmd) = &cli.command {
+        match cmd {
+            Cmd::Pkg { action } => {
+                let mut cfg = mare_plugin::config_load::load(&cwd, false).await?;
+                apply_overrides(&mut cfg);
+                match action {
+                    PkgCmd::Sync => mare_pkg::sync(&cfg.value)?,
+                    PkgCmd::Upgrade { name } => mare_pkg::upgrade(&cfg.value, name.as_deref())?,
+                    PkgCmd::List => mare_pkg::list(&cfg.value),
+                    PkgCmd::Clean => mare_pkg::remove_unused(&cfg.value)?,
+                }
+                return Ok(0);
+            }
+            Cmd::Trust { revoke } => {
+                mare_config::trust::set(&cwd, !revoke)?;
+                println!("{} {}", if *revoke { "untrusted" } else { "trusted" }, cwd.display());
+                return Ok(0);
+            }
+            Cmd::Runtime => {
+                println!("{}", mare_plugin::runtime::ensure()?.display());
+                return Ok(0);
+            }
+            Cmd::Init => {
+                for l in mare_plugin::runtime::init()? {
+                    println!("{l}");
+                }
+                return Ok(0);
+            }
+            Cmd::Doctor => {
+                let trusted = mare_config::trust::decision(&cwd).unwrap_or(false);
+                return crate::doctor::run(&cwd, trusted).await;
+            }
+            Cmd::Acp => {}
+        }
+    }
+
+    let mode = if matches!(cli.command, Some(Cmd::Acp)) {
+        Mode::Acp
+    } else {
+        match (cli.mode.as_deref(), cli.json, cli.print) {
+            (Some("rpc"), _, _) => Mode::Rpc,
+            (Some("json"), _, _) | (_, true, _) => Mode::Json,
+            (_, _, true) => Mode::Print,
+            _ if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() => Mode::Print,
+            _ => Mode::Tui,
+        }
+    };
+
+    // Project trust (asks once, interactive modes only), then init.lua (+ trusted .mare/init.lua).
+    let trusted = !cli.no_plugins && mare_config::trust::resolve(&cwd, mode == Mode::Tui);
+    // CLI overrides; the host runs init.lua itself and merges these on top
+    let mut cfg = Config::default();
+    apply_overrides(&mut cfg);
+    if let Some(m) = &cli.model {
+        cfg.value["model"] = serde_json::Value::String(m.clone());
+    }
+    if let Some(e) = &cli.effort {
+        cfg.value["effort"] = serde_json::Value::String(e.clone());
+    }
+    if let Some(t) = &cli.tools {
+        cfg.value["tools_enabled"] = serde_json::json!(t);
+    }
+    if let Some(a) = &cli.append_system_prompt {
+        cfg.set_dotted("plugins.context.append", serde_json::Value::String(a.clone()));
+    }
+    // refresh the read-only runtime copy when the version changed (cheap otherwise)
+    if let Err(e) = mare_plugin::runtime::ensure() {
+        tracing::warn!("runtime dir: {e}");
+    }
+
+    let mut prompt = expand_attachments(&cli.prompt, &cwd);
+    if matches!(mode, Mode::Print | Mode::Json) && !std::io::stdin().is_terminal() {
+        // piped stdin is appended to the prompt
+        let mut s = String::new();
+        use std::io::Read;
+        std::io::stdin().read_to_string(&mut s)?;
+        if !s.trim().is_empty() {
+            prompt = if prompt.is_empty() { s } else { format!("{prompt}\n\n{s}") };
+        }
+    }
+
+    let args = serde_json::json!({
+        "continue": cli.continue_,
+        "resume": cli.resume,
+        "no_session": cli.no_session,
+        "prompt": prompt,
+    });
+    let opts = HostOptions {
+        cwd: cwd.clone(),
+        mode,
+        config: cfg.value.clone(),
+        load_init: !cli.no_plugins,
+        project_trusted: trusted,
+        args,
+        no_user_plugins: cli.no_plugins,
+    };
+
+    match mode {
+        Mode::Tui => crate::app::run(opts, if prompt.is_empty() { None } else { Some(prompt) }).await,
+        Mode::Print | Mode::Json => {
+            if prompt.trim().is_empty() {
+                eprintln!("mare: no prompt given");
+                return Ok(2);
+            }
+            let host = Host::new(opts).await?;
+            crate::headless::run(host, prompt, mode == Mode::Json).await
+        }
+        Mode::Rpc => {
+            let host = Host::new(opts).await?;
+            crate::rpc::run(host).await
+        }
+        Mode::Acp => crate::acp::run(opts).await,
+        Mode::Child => unreachable!(),
+    }
+}

@@ -30,13 +30,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: cargo build --release --locked -p mare-cli --target ${{ matrix.target }}
       - name: package
         run: |
           dir=mare-${{ github.ref_name }}-${{ matrix.target }}
           mkdir "$dir"
           cp target/${{ matrix.target }}/release/mare "$dir/"
-          cp -r types "$dir/"
+          cp -r crates/mare-plugin/preset/types "$dir/"
           tar czf "$dir.tar.gz" "$dir"
           shasum -a 256 "$dir.tar.gz" > "$dir.tar.gz.sha256"
       - uses: actions/upload-artifact@v7

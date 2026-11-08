@@ -49,17 +49,20 @@ in `init.lua` win. Run `mare init` for a `.luarc.json` that gives LuaLS completi
 
 ## Layout
 
+A Cargo workspace in the style of Yazi (`crates/mare-*`), dependencies pointing upward only:
+
 ```
-src/            Rust core: primitives (mare.proc/fs/http/json/crypto/text/task/store/ui/…),
-                plugin kernel (ctx, services, emit/bail/waterfall, dispose, reload),
-                TUI (diff renderer, markdown, highlighting, editor), modes (print/json/rpc/acp)
-plugins/        built-in Lua plugins (agent, llm, providers, tools, session, context, ui, …)
-types/mare.lua  LuaLS type definitions for the plugin and config API
+mare-shared                     paths, styled text, UI protocol, Lua helpers
+mare-macro  mare-config  mare-edit  mare-store  mare-pkg
+mare-kernel  mare-binding       plugin kernel · mare.* primitives
+mare-plugin                     Lua runtime; preset/ = built-in plugins, UI components, types/
+mare-tui  mare-host             renderer, editor, markdown · host + sub-agent runner
+mare-cli                        the `mare` binary: TUI, headless, RPC, ACP, doctor, init
 ```
 
 ## Development
 
 ```sh
 just check   # fmt --check, clippy -D warnings, stylua, cargo test
-just run     # debug builds load plugins/ from the source tree; /reload picks up edits
+just run     # debug builds load crates/mare-plugin/preset from disk; /reload picks up edits
 ```

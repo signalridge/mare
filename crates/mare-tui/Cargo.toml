@@ -1,0 +1,23 @@
+[package]
+name         = "mare-tui"
+description  = "Main-screen TUI renderer: diff rendering, markdown, highlighting, editor, keys"
+version.workspace      = true
+edition.workspace      = true
+license.workspace      = true
+authors.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mare-shared.workspace = true
+crossterm.workspace = true
+pulldown-cmark.workspace = true
+syntect.workspace = true
+unicode-segmentation.workspace = true
+similar.workspace = true
+
+[dev-dependencies]
+syntect = { workspace = true, features = ["default-syntaxes", "default-themes", "dump-create", "yaml-load"] }

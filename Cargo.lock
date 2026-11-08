@@ -1696,49 +1696,185 @@ dependencies = [
 ]
 
 [[package]]
-name = "mare"
+name = "mare-binding"
 version = "0.1.0"
 dependencies = [
- "agent-client-protocol",
  "anyhow",
  "arboard",
  "base64",
  "bytes",
- "clap",
- "crossterm",
  "dirs",
  "eventsource-stream",
  "futures-util",
  "globset",
  "ignore",
  "image",
- "jiff",
  "libc",
- "mimalloc",
+ "mare-edit",
+ "mare-shared",
+ "mare-store",
  "mlua",
  "nucleo-matcher",
  "open",
  "portable-pty",
- "pulldown-cmark",
  "rand",
  "regex",
  "reqwest",
- "serde",
  "serde_json",
  "sha2",
  "similar",
- "syntect",
- "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tracing",
- "tracing-subscriber",
- "unicode-segmentation",
- "unicode-width",
  "url",
  "uuid",
  "which",
+]
+
+[[package]]
+name = "mare-cli"
+version = "0.1.0"
+dependencies = [
+ "agent-client-protocol",
+ "anyhow",
+ "clap",
+ "crossterm",
+ "futures-util",
+ "mare-binding",
+ "mare-config",
+ "mare-edit",
+ "mare-host",
+ "mare-kernel",
+ "mare-pkg",
+ "mare-plugin",
+ "mare-shared",
+ "mare-tui",
+ "mimalloc",
+ "mlua",
+ "reqwest",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "mare-config"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "mare-shared",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "mare-edit"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "similar",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mare-host"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "mare-config",
+ "mare-kernel",
+ "mare-plugin",
+ "mare-shared",
+ "mare-tui",
+ "mlua",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "mare-kernel"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "mare-shared",
+ "mlua",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "mare-macro"
+version = "0.1.0"
+
+[[package]]
+name = "mare-pkg"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "mare-shared",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mare-plugin"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "jiff",
+ "mare-binding",
+ "mare-config",
+ "mare-kernel",
+ "mare-macro",
+ "mare-pkg",
+ "mare-shared",
+ "mlua",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "mare-shared"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "mlua",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "unicode-segmentation",
+ "unicode-width",
+]
+
+[[package]]
+name = "mare-store"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "mare-tui"
+version = "0.1.0"
+dependencies = [
+ "crossterm",
+ "mare-shared",
+ "pulldown-cmark",
+ "similar",
+ "syntect",
+ "unicode-segmentation",
 ]
 
 [[package]]

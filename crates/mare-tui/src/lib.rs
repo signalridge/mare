@@ -1,0 +1,20 @@
+//! Main-screen TUI: finished content goes to native scrollback, a live area at the bottom
+//! (streaming message, widgets, editor, status bar) is diff-rendered with synchronized output.
+
+pub mod diff;
+pub mod editor;
+pub mod highlight;
+pub mod keys;
+pub mod markdown;
+pub mod render;
+pub use mare_shared::style;
+pub mod term;
+
+/// Functions the binding layer needs from the TUI (render nodes, normalize key names),
+/// injected through `UiShared::hooks` so lower crates don't depend on the TUI.
+pub fn hooks() -> mare_shared::ui::UiHooks {
+    mare_shared::ui::UiHooks {
+        render: |node, width, theme| render::render_node(node, width, theme, 0),
+        normalize_key: keys::normalize_key,
+    }
+}

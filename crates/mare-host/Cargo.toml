@@ -1,0 +1,25 @@
+[package]
+name         = "mare-host"
+description  = "Host: kernel + plugins + frontends; sub-agent runner"
+version.workspace      = true
+edition.workspace      = true
+license.workspace      = true
+authors.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mare-shared.workspace = true
+mare-config.workspace = true
+mare-kernel.workspace = true
+mare-plugin.workspace = true
+mare-tui.workspace = true
+mlua.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+tracing.workspace = true

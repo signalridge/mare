@@ -1,0 +1,142 @@
+//! Lua runtime setup (Yazi `yazi-plugin` style): builds a VM with every `mare.*` primitive from
+//! mare-binding, the UI prelude/components and config API from the preset, then freezes the
+//! standard library. `preset/` holds the built-in Lua plugins, UI components and `types/`.
+
+pub mod config_load;
+pub mod loader;
+pub mod runtime;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use mlua::{Lua, Table};
+
+pub use mare_shared::ui::Mode;
+
+pub const UI_PRELUDE: &str = mare_macro::preset!("ui_prelude.lua");
+pub const UI_COMPONENTS: &str = mare_macro::preset!("ui_components.lua");
+pub const TYPES: &str = mare_macro::preset!("types/mare.lua");
+
+pub struct Env {
+    pub cwd: PathBuf,
+    pub mode: Mode,
+    pub ui: Arc<mare_shared::ui::UiShared>,
+    pub config: serde_json::Value,
+    pub args: serde_json::Value,
+}
+
+pub fn new_lua() -> mlua::Result<Lua> {
+    Ok(Lua::new())
+}
+
+pub use mare_shared::lua::isolated_env;
+
+/// Make the standard library tables read-only for new keys and lock their metatables.
+fn freeze_stdlib(lua: &Lua) -> mlua::Result<()> {
+    lua.load(
+        r#"
+        local function deny(_, k) error("attempt to modify standard library field '" .. tostring(k) .. "'", 2) end
+        for _, name in ipairs({ "string", "table", "math", "utf8", "coroutine", "os", "io", "debug", "package" }) do
+            local lib = _G[name]
+            if type(lib) == "table" and getmetatable(lib) == nil then
+                setmetatable(lib, { __newindex = deny, __metatable = false })
+            end
+        end
+        "#,
+    )
+    .set_name("@core/freeze")
+    .exec()
+}
+
+/// Install every primitive into `lua` as the global `mare`.
+pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
+    let mare = lua.create_table()?;
+    use mare_binding::*;
+    task::install(lua, &mare)?;
+    proc::install(lua, &mare, env.cwd.to_string_lossy().into_owned())?;
+    fs::install(lua, &mare, env.cwd.clone())?;
+    http::install(lua, &mare)?;
+    codec::install(lua, &mare)?;
+    text::install(lua, &mare, env.cwd.clone())?;
+    store::install(lua, &mare)?;
+    let ui_table: Table = lua.load(UI_PRELUDE).set_name("@preset/ui_prelude.lua").eval()?;
+    ui::install(lua, &mare, ui_table, env.ui.clone())?;
+    lua.load(UI_COMPONENTS).set_name("@preset/ui_components.lua").call::<()>(mare.clone())?;
+    image::install(lua, &mare, env.cwd.clone())?;
+    pty::install(lua, &mare, env.cwd.to_string_lossy().into_owned())?;
+    sandbox::install(lua, &mare)?;
+    workspace::install(lua, &mare, env.cwd.clone())?;
+
+    mare.set("version", env!("CARGO_PKG_VERSION"))?;
+    mare.set("cwd", env.cwd.to_string_lossy().into_owned())?;
+    mare.set("mode", env.mode.as_str())?;
+    mare.set("os", std::env::consts::OS)?;
+    mare.set("arch", std::env::consts::ARCH)?;
+    let config = match mare_shared::lua::json_to_lua(lua, &env.config)? {
+        mlua::Value::Table(t) => t,
+        _ => lua.create_table()?,
+    };
+    mare.set("config", config.clone())?;
+    mare.set("args", mare_shared::lua::json_to_lua(lua, &env.args)?)?;
+    let paths = lua.create_table()?;
+    paths.set("config", mare_shared::paths::config_dir().to_string_lossy().into_owned())?;
+    paths.set("state", mare_shared::paths::state_dir().to_string_lossy().into_owned())?;
+    paths.set("data", mare_shared::paths::data_dir().to_string_lossy().into_owned())?;
+    paths.set("auth", mare_shared::paths::auth_file().to_string_lossy().into_owned())?;
+    paths.set("sessions", mare_shared::paths::sessions_dir().to_string_lossy().into_owned())?;
+    paths.set("packages", mare_shared::paths::packages_dir().to_string_lossy().into_owned())?;
+    mare.set("paths", paths)?;
+    // mare.env: callable (`mare.env("HOME")`) plus helpers (`mare.env.hostname()`, ...)
+    let envt = lua.create_table()?;
+    envt.set("get", lua.create_function(|_, k: String| Ok(std::env::var(k).ok()))?)?;
+    envt.set(
+        "hostname",
+        lua.create_async_function(|_, ()| async move {
+            let out = tokio::process::Command::new("hostname").output().await.ok();
+            Ok(out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default())
+        })?,
+    )?;
+    envt.set("os", std::env::consts::OS)?;
+    envt.set("arch", std::env::consts::ARCH)?;
+    envt.set("home", dirs::home_dir().map(|p| p.to_string_lossy().into_owned()))?;
+    let envmeta = lua.create_table()?;
+    envmeta.set("__call", lua.create_function(|_, (_, k): (mlua::Value, String)| Ok(std::env::var(k).ok()))?)?;
+    envt.set_metatable(Some(envmeta))?;
+    mare.set("env", envt)?;
+    mare.set(
+        "log",
+        lua.create_function(|_, (level, msg): (String, String)| {
+            match level.as_str() {
+                "error" => tracing::error!(target: "lua", "{msg}"),
+                "warn" => tracing::warn!(target: "lua", "{msg}"),
+                "debug" => tracing::debug!(target: "lua", "{msg}"),
+                _ => tracing::info!(target: "lua", "{msg}"),
+            }
+            Ok(())
+        })?,
+    )?;
+    // date(fmt?) -> local time string (strftime), e.g. "%Y-%m-%d"
+    mare.set(
+        "date",
+        lua.create_function(|_, (fmt, ms): (Option<String>, Option<f64>)| {
+            let ts = match ms {
+                Some(ms) => jiff::Timestamp::from_millisecond(ms as i64).map_err(mare_shared::lua::rt_err)?,
+                None => jiff::Timestamp::now(),
+            };
+            let z = ts.to_zoned(jiff::tz::TimeZone::system());
+            Ok(z.strftime(fmt.as_deref().unwrap_or("%Y-%m-%d %H:%M:%S")).to_string())
+        })?,
+    )?;
+    // small std additions used by plugins (documented in types/mare.lua)
+    lua.load(
+        "function table.copy(t) local o = {} for k, v in pairs(t) do o[k] = v end return o end\n\
+         function table.find(t, x) for i, v in ipairs(t) do if v == x then return i end end return nil end",
+    )
+    .set_name("@core/table")
+    .exec()?;
+    lua.load(mare_config::CONFIG_API).set_name("@core/config_api").call::<()>((mare.clone(), config))?;
+    lua.globals().set("mare", mare.clone())?;
+    lua.globals().set("ui", mare.get::<Table>("ui")?)?;
+    freeze_stdlib(lua)?;
+    Ok(mare)
+}
