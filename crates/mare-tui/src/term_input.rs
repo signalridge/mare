@@ -30,6 +30,7 @@ pub fn strip_replies(buf: &[u8]) -> Vec<u8> {
                 Some(f) => {
                     let params = &buf[i + 2..f];
                     let reply = (params.first() == Some(&b'?') && matches!(buf[f], b'c' | b'y' | b'u'))
+                        || (buf[f] == b't' && params.starts_with(b"6;"))
                         || (buf[f] == b'R'
                             && params.contains(&b';')
                             && params.iter().all(|b| b.is_ascii_digit() || *b == b';'));
@@ -64,6 +65,12 @@ pub struct Probe {
     pub kitty: Option<u32>,
     /// cursor row (1-based) from the cursor-position report
     pub cursor_row: Option<usize>,
+    /// XTVERSION reply (`CSI > q` → `DCS > | name ST`): the terminal's name and version
+    pub xtversion: Option<String>,
+    /// DA1 attributes (`CSI ? 62 ; 4 ; … c`): 4 = sixel (SPEC §6.5.1, Yazi `emulator.rs`)
+    pub da1: Vec<u32>,
+    /// cell size in pixels (`CSI 16 t` → `CSI 6 ; h ; w t`), width × height
+    pub cell_px: Option<(u32, u32)>,
 }
 
 /// Terminals known to answer DECRQM / XTGETTCAP cleanly (others may echo unknown queries).
@@ -86,8 +93,9 @@ pub fn probe_query(osc11: bool, whitelisted: bool) -> Vec<u8> {
         // DECRQM 2026 / 2027; XTGETTCAP RGB (hex 524742) and Tc (hex 5463)
         q.extend_from_slice(b"\x1b[?2026$p\x1b[?2027$p\x1bP+q524742\x1b\\\x1bP+q5463\x1b\\");
     }
-    // kitty keyboard flags query, cursor position report, DA1 fence
-    q.extend_from_slice(b"\x1b[?u\x1b[6n\x1b[c");
+    // XTVERSION and the cell's pixel size (image protocol and layout, SPEC §6.5.1), kitty keyboard
+    // flags query, cursor position report, DA1 fence (its attributes say whether sixel works)
+    q.extend_from_slice(b"\x1b[>q\x1b[16t\x1b[?u\x1b[6n\x1b[c");
     q
 }
 
@@ -113,6 +121,15 @@ pub fn parse_probe(buf: &[u8]) -> Probe {
                 }
             }
             b'u' if params.starts_with('?') => p.kitty = params[1..].parse().ok(),
+            b'c' if params.starts_with('?') => {
+                p.da1 = params[1..].split(';').filter_map(|v| v.parse().ok()).collect();
+            }
+            b't' if params.starts_with("6;") => {
+                let mut it = params[2..].split(';').filter_map(|v| v.parse::<u32>().ok());
+                if let (Some(h), Some(w)) = (it.next(), it.next()) {
+                    p.cell_px = Some((w, h));
+                }
+            }
             b'R' => {
                 if let Some((r, _)) = params.split_once(';') {
                     p.cursor_row = r.parse().ok();
@@ -121,6 +138,13 @@ pub fn parse_probe(buf: &[u8]) -> Probe {
             _ => {}
         }
         rest = &rest[f + 1..];
+    }
+    // XTVERSION: DCS > | text ST
+    if let Some(i) = s.find("\x1bP>|") {
+        let rest = &s[i + 4..];
+        if let Some(j) = rest.find("\x1b\\") {
+            p.xtversion = Some(rest[..j].chars().filter(|c| !c.is_control()).collect());
+        }
     }
     // XTGETTCAP: DCS 1 + r <hex name> = <hex value> ST (valid) / DCS 0 + r … ST (invalid)
     for name in ["524742", "5463"] {
@@ -270,7 +294,7 @@ mod tests {
 
     #[test]
     fn probe_replies_are_parsed_and_stripped_from_typed_keys() {
-        let buf = b"h\x1b[?2026;2$y\x1b[?2027;0$y\x1bP1+r524742=382F382F38\x1b\\i\x1b[?1u\x1b[12;1R\x1b[D\x1b[?62;22c";
+        let buf = b"h\x1b[?2026;2$y\x1b[?2027;0$y\x1bP1+r524742=382F382F38\x1b\\i\x1b[?1u\x1b[12;1R\x1b[D\x1bP>|foot(1.16.2)\x1b\\\x1b[6;20;10t\x1b[?62;4;22c";
         let p = parse_probe(buf);
         assert_eq!(
             p,
@@ -279,7 +303,10 @@ mod tests {
                 grapheme: Some(false),
                 truecolor: Some(true),
                 kitty: Some(1),
-                cursor_row: Some(12)
+                cursor_row: Some(12),
+                xtversion: Some("foot(1.16.2)".into()),
+                da1: vec![62, 4, 22],
+                cell_px: Some((10, 20)),
             }
         );
         // typed `h`, `i` and the Left arrow survive; every reply is gone

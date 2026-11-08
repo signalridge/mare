@@ -128,6 +128,56 @@ fn send(bytes: Vec<u8>, origin: Origin) {
     }
 }
 
+// ---- image sequences ----------------------------------------------------------------------------
+
+/// Hashes of the image sequences core built ([`super::image`], SPEC §6.5.1): the final check
+/// passes a Kitty APC `_G`, an iTerm2 OSC 1337 or a sixel DCS only when its exact bytes are here,
+/// so the same kinds from model, tool or file text stay filtered. Bounded (oldest dropped).
+type ImageSet = (std::collections::HashSet<u64>, std::collections::VecDeque<u64>);
+static IMAGES: std::sync::LazyLock<Mutex<ImageSet>> = std::sync::LazyLock::new(|| Mutex::new(Default::default()));
+const IMAGES_MAX: usize = 4096;
+
+fn seq_hash(b: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    b.hash(&mut h);
+    h.finish()
+}
+
+/// Register one complete image sequence built by core.
+pub fn allow_image(seq: &[u8]) {
+    let h = seq_hash(seq);
+    let mut g = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
+    if g.0.insert(h) {
+        g.1.push_back(h);
+        while g.1.len() > IMAGES_MAX {
+            if let Some(old) = g.1.pop_front() {
+                g.0.remove(&old);
+            }
+        }
+    }
+}
+
+/// Whether these exact bytes are a registered image sequence.
+pub fn image_allowed(seq: &[u8]) -> bool {
+    IMAGES.lock().unwrap_or_else(|e| e.into_inner()).0.contains(&seq_hash(seq))
+}
+
+/// End (exclusive) of the string sequence starting at `i` (APC / DCS: ST; OSC: BEL or ST).
+fn string_seq_end(b: &[u8], i: usize, osc: bool) -> Option<usize> {
+    let mut j = i + 2;
+    while j < b.len() {
+        if osc && b[j] == 0x07 {
+            return Some(j + 1);
+        }
+        if b[j] == 0x1b && b.get(j + 1) == Some(&b'\\') {
+            return Some(j + 2);
+        }
+        j += 1;
+    }
+    None
+}
+
 // ---- the final check ---------------------------------------------------------------------------
 
 static DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -174,6 +224,15 @@ pub fn guard(b: &[u8], origin: Origin) -> (Vec<u8>, usize) {
                 dropped += 1;
                 break;
             };
+            // a registered image sequence (core's image primitive) passes as it is
+            if matches!(k, b'_' | b'P' | b']')
+                && let Some(end) = string_seq_end(b, i, k == b']')
+                && image_allowed(&b[i..end])
+            {
+                out.extend_from_slice(&b[i..end]);
+                i = end;
+                continue;
+            }
             match k {
                 b'[' => {
                     let mut j = i + 2;
@@ -258,8 +317,11 @@ pub fn guard(b: &[u8], origin: Origin) -> (Vec<u8>, usize) {
                         guard(un.as_bytes(), Origin::Own).1 == 0
                     } else if let Some(hex) = body.strip_prefix(b"+q") {
                         hex.iter().all(|c| c.is_ascii_hexdigit() || *c == b';')
-                    } else {
+                    } else if body.first() == Some(&0x1b) {
+                        // screen passthrough wraps an escape sequence: check the inner one
                         guard(body, Origin::Own).1 == 0
+                    } else {
+                        false
                     };
                     if ok {
                         out.extend_from_slice(&b[i..j + 2]);
@@ -486,5 +548,26 @@ mod tests {
         assert_eq!(base64_encode(b"hi!"), "aGkh");
         assert_eq!(base64_encode(b"h"), "aA==");
         assert!(osc52(&"x".repeat(OSC52_MAX + 1)).is_none());
+    }
+
+    #[test]
+    fn image_sequences_pass_only_when_core_built_them() {
+        let kitty = "\x1b_Ga=T,f=100,q=2;AAAA\x1b\\";
+        let iterm = "\x1b]1337;File=inline=1:AAAA\x07";
+        let sixel = "\x1bP9;1q#0;2;0;0;0#0~$\x1b\\";
+        // from model / tool / file text (not registered): dropped, frames and own writes alike
+        for seq in [kitty, iterm, sixel] {
+            let framed = format!("a{seq}b");
+            assert_eq!(g(&framed, Origin::Frame), ("ab".to_string(), 1), "{seq:?}");
+            assert_eq!(g(&framed, Origin::Own).0, "ab", "{seq:?}");
+        }
+        // built by the image primitive: registered, so exactly these bytes pass
+        for seq in [kitty, iterm, sixel] {
+            allow_image(seq.as_bytes());
+            let framed = format!("a{seq}b");
+            assert_eq!(g(&framed, Origin::Frame), (framed.clone(), 0), "{seq:?}");
+        }
+        // a different payload of the same kind still doesn't
+        assert_eq!(g("\x1b_Ga=T,f=100,q=2;BBBB\x1b\\", Origin::Frame).1, 1);
     }
 }

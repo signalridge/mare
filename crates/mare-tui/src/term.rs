@@ -42,6 +42,9 @@ struct Cell {
     text: String,
     width: usize,
     style: Style,
+    /// a row's raw suffix ([`Line::raw`]: a core image sequence), carried by a zero-width last
+    /// cell so a changed image rewrites it and an unchanged one is left alone
+    raw: Option<std::sync::Arc<str>>,
 }
 
 /// One row as cells (graphemes with their width and style), fill background expanded.
@@ -64,16 +67,19 @@ fn cells_of(line: &Line, width: usize) -> Vec<Cell> {
                 break 'spans;
             }
             used += w;
-            out.push(Cell { text: g.to_string(), width: w, style: span.style });
+            out.push(Cell { text: g.to_string(), width: w, style: span.style, raw: None });
         }
     }
     if let Some(bg) = line.fill_bg {
         let mut st = Style::new();
         st.bg = Some(bg);
         while used < width {
-            out.push(Cell { text: " ".into(), width: 1, style: st });
+            out.push(Cell { text: " ".into(), width: 1, style: st, raw: None });
             used += 1;
         }
+    }
+    if let Some(raw) = &line.raw {
+        out.push(Cell { text: String::new(), width: 0, style: Style::new(), raw: Some(raw.clone()) });
     }
     out
 }
@@ -85,12 +91,18 @@ fn cells_width(cells: &[Cell]) -> usize {
 /// SGR + text for a run of cells; adjacent same-style cells become one span (one SGR run).
 fn cells_ansi(cells: &[Cell], mode: ColorMode) -> String {
     let mut line = Line::empty();
+    let mut raws = String::new();
     for c in cells {
-        line.push(Span::styled(c.text.clone(), c.style));
+        if let Some(r) = &c.raw {
+            raws.push_str(r);
+        } else {
+            line.push(Span::styled(c.text.clone(), c.style));
+        }
     }
     let w = cells_width(cells);
     let mut s = line_to_ansi(&line, w.max(1), mode);
     s.push_str("\x1b[0m");
+    s.push_str(&raws);
     s
 }
 
@@ -250,7 +262,12 @@ impl Renderer {
     /// Returns the bytes to write — empty when nothing changed.
     pub fn frame(&mut self, commit: &[Line], lines: &[Line], cursor: Option<(usize, usize)>) -> Vec<u8> {
         let w = self.width.max(1);
-        let new: Vec<Vec<Cell>> = lines.iter().map(|l| cells_of(l, w)).collect();
+        // live rows never soft-wrap (that would break the row accounting): an over-wide line —
+        // only code blocks are left unwrapped (SPEC §6.5.3) — is cut with `…`
+        let new: Vec<Vec<Cell>> = lines
+            .iter()
+            .map(|l| if l.width() > w { cells_of(&super::style::truncate_line(l, w), w) } else { cells_of(l, w) })
+            .collect();
         if commit.is_empty() && new == self.prev && cursor == self.cursor {
             return vec![];
         }
@@ -276,7 +293,9 @@ impl Renderer {
                     let _ = write!(s, "\x1b[1;{r}r\x1b[{r};1H");
                     for l in commit {
                         s.push_str("\r\n");
-                        s.push_str(&line_to_ansi(l, w, self.color));
+                        // inside the scroll region an over-wide line (an unwrapped code line,
+                        // SPEC §6.5.3) is written in full and the terminal wraps it there
+                        s.push_str(&line_to_ansi(l, w.max(l.width()), self.color));
                         s.push_str("\x1b[0m");
                     }
                     s.push_str("\x1b[r\x1b8");

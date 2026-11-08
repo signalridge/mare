@@ -1,0 +1,15 @@
+---
+source: crates/mare-tui/src/markdown.rs
+expression: describe(&lines)
+---
+|• one|
+  ⟶ "• "=#a0a4ff
+|   ◦ two|
+  ⟶ "◦ "=#a0a4ff
+|[✓] done|
+  ⟶ "[✓] "=#9cd8b0
+||
+|▎ ⚠ Warning|
+  ⟶ "▎ "=#f0d38f "⚠ Warning"=#f0d38f,b
+|▎ wide icons|
+  ⟶ "▎ "=#f0d38f "wide icons"=#9a9cc0

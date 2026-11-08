@@ -63,6 +63,14 @@ pub enum Node {
         child: Box<Self>,
     },
     Gap(usize),
+    /// An image (SPEC §6.5.1): `path` or `bytes`, fitted into `max_rows` × `max_cols` cells; the
+    /// renderer picks the terminal's protocol or a one-line text placeholder.
+    Image {
+        path: Option<String>,
+        bytes: Option<std::sync::Arc<[u8]>>,
+        max_rows: usize,
+        max_cols: usize,
+    },
     /// Animated spinner glyph followed by a label (animated by the core).
     Spinner(Line),
     /// Truncate to at most `max` lines with a "… N more lines" hint.

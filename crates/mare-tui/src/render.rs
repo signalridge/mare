@@ -42,6 +42,14 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
                 .collect()
         }
         Node::Gap(n) => vec![Line::empty(); *n],
+        Node::Image { path, bytes, max_rows, max_cols } => {
+            let src = match (path, bytes) {
+                (_, Some(b)) => super::image::Source::Bytes(b.clone()),
+                (Some(p), None) => super::image::Source::Path(p.clone()),
+                (None, None) => return vec![],
+            };
+            super::image::render(&src, *max_rows, (*max_cols).min(width), width, theme)
+        }
         Node::Spinner(label) => {
             let g = SPINNER[frame % SPINNER.len()];
             let mut l = Line::new(vec![Span::styled(format!("{g} "), theme.fg("accent"))]);
@@ -103,11 +111,11 @@ pub fn split_line(line: &Line) -> Vec<Line> {
     if !line.spans.iter().any(|s| s.text.contains('\n')) {
         return vec![line.clone()];
     }
-    let mut out = vec![Line { spans: vec![], fill_bg: line.fill_bg }];
+    let mut out = vec![Line { spans: vec![], fill_bg: line.fill_bg, raw: None }];
     for s in &line.spans {
         for (i, part) in s.text.split('\n').enumerate() {
             if i > 0 {
-                out.push(Line { spans: vec![], fill_bg: line.fill_bg });
+                out.push(Line { spans: vec![], fill_bg: line.fill_bg, raw: None });
             }
             out.last_mut().unwrap().push(Span::styled(part, s.style));
         }

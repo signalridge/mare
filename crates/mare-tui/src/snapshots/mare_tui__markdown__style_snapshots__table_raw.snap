@@ -1,0 +1,20 @@
+---
+source: crates/mare-tui/src/markdown.rs
+expression: "describe(&render_markdown(table, 12, &t))"
+---
+|| Name ||
+  ⟶ "| Name |"=#6f7194
+|Description|
+  ⟶ "Description"=#6f7194
+|| Value ||
+  ⟶ "| Value |"=#6f7194
+||--|--|--||
+  ⟶ "|--|--|--|"=#6f7194
+|| alpha ||
+  ⟶ "| alpha |"=#6f7194
+|the first|
+  ⟶ "the first"=#6f7194
+|entry of|
+  ⟶ "entry of"=#6f7194
+|many | 1 ||
+  ⟶ "many | 1 |"=#6f7194

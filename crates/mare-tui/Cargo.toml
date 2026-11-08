@@ -23,6 +23,9 @@ unicode-segmentation.workspace = true
 similar.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+quantette = { version = "0.6", default-features = false }
+image = { workspace = true, default-features = false, features = ["png"] }
+base64.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
@@ -31,6 +34,7 @@ libc.workspace = true
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Threading"] }
 
 [dev-dependencies]
+insta.workspace = true
 syntect = { workspace = true, features = ["default-syntaxes", "default-themes", "dump-create", "yaml-load"] }
 
 [lib]

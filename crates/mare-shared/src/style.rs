@@ -189,11 +189,14 @@ pub struct Line {
     pub spans: Vec<Span>,
     /// When set, the remainder of the row (after the spans) is painted with this background.
     pub fill_bg: Option<Color>,
+    /// Bytes written after the row's text — only core-built image sequences (SPEC §6.5.1),
+    /// registered with the write exit so its final check lets exactly these through.
+    pub raw: Option<std::sync::Arc<str>>,
 }
 
 impl Line {
     pub fn new(spans: Vec<Span>) -> Self {
-        Self { spans, fill_bg: None }
+        Self { spans, fill_bg: None, raw: None }
     }
     pub fn empty() -> Self {
         Self::default()
@@ -263,6 +266,18 @@ pub fn set_width_overrides(mut ranges: Vec<(u32, u32, u8)>) {
     *WIDTH_OVERRIDES.write().unwrap_or_else(|e| e.into_inner()) = ranges;
 }
 
+/// `mare.o.ambiwidth` (Vim's `ambiwidth`, SPEC §6.5.3): East Asian *ambiguous*-width characters
+/// (`•`, `◦`, `▪`, `✓`, `ⓘ`, `⚠`, box drawing in some fonts, …) take two cells when "double".
+static AMBI_DOUBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_ambiwidth_double(double: bool) {
+    AMBI_DOUBLE.store(double, std::sync::atomic::Ordering::Release);
+}
+
+pub fn ambiwidth_double() -> bool {
+    AMBI_DOUBLE.load(std::sync::atomic::Ordering::Acquire)
+}
+
 pub fn grapheme_width(g: &str) -> usize {
     if g == "\t" {
         return 4;
@@ -322,7 +337,11 @@ fn cluster_width(g: &str) -> usize {
     let base = &g[base_idx..];
     let mut chars = base.chars();
     let Some(bc) = chars.next() else { return 0 };
-    let mut w = unicode_width::UnicodeWidthChar::width(bc).unwrap_or(0);
+    let mut w = if ambiwidth_double() {
+        unicode_width::UnicodeWidthChar::width_cjk(bc).unwrap_or(0)
+    } else {
+        unicode_width::UnicodeWidthChar::width(bc).unwrap_or(0)
+    };
     let mut follows_mark = false;
     for c in chars {
         if spacing_mark(c) {
@@ -371,7 +390,7 @@ pub fn truncate_line(line: &Line, max: usize) -> Line {
     if line.width() <= max {
         return line.clone();
     }
-    let mut out = Line { spans: vec![], fill_bg: line.fill_bg };
+    let mut out = Line { spans: vec![], fill_bg: line.fill_bg, raw: None };
     let mut w = 0;
     let limit = max.saturating_sub(1);
     'outer: for span in &line.spans {
@@ -394,7 +413,7 @@ pub fn truncate_line(line: &Line, max: usize) -> Line {
 
 /// Cells `[start, end)` of a line. A wide grapheme cut by a boundary becomes a space.
 pub fn slice_cells(line: &Line, start: usize, end: usize) -> Line {
-    let mut out = Line { spans: vec![], fill_bg: None };
+    let mut out = Line { spans: vec![], fill_bg: None, raw: None };
     let mut col = 0;
     for span in &line.spans {
         let mut buf = String::new();
@@ -466,7 +485,7 @@ pub fn wrap_line_indent(line: &Line, width: usize, indent: &[Span]) -> Vec<Line>
         }
     }
     let mut lines: Vec<Line> = Vec::new();
-    let mut cur = Line { spans: vec![], fill_bg: line.fill_bg };
+    let mut cur = Line { spans: vec![], fill_bg: line.fill_bg, raw: None };
     let mut cur_w = 0usize;
     let mut first = true;
     let mut i = 0;
@@ -495,13 +514,13 @@ pub fn wrap_line_indent(line: &Line, width: usize, indent: &[Span]) -> Vec<Line>
         if toks[i].space {
             // drop the space at a wrap point
             i += 1;
-            lines.push(std::mem::replace(&mut cur, Line { spans: vec![], fill_bg: line.fill_bg }));
+            lines.push(std::mem::replace(&mut cur, Line { spans: vec![], fill_bg: line.fill_bg, raw: None }));
             cur_w = 0;
             first = false;
             continue;
         }
         if cur_w > 0 && word_w <= avail_for_next(width, indent_w) {
-            lines.push(std::mem::replace(&mut cur, Line { spans: vec![], fill_bg: line.fill_bg }));
+            lines.push(std::mem::replace(&mut cur, Line { spans: vec![], fill_bg: line.fill_bg, raw: None }));
             cur_w = 0;
             first = false;
             continue;
@@ -510,7 +529,7 @@ pub fn wrap_line_indent(line: &Line, width: usize, indent: &[Span]) -> Vec<Line>
         while i < j {
             let avail = if first { width } else { width.saturating_sub(indent_w).max(1) };
             if cur_w + toks[i].w > avail && cur_w > 0 {
-                lines.push(std::mem::replace(&mut cur, Line { spans: vec![], fill_bg: line.fill_bg }));
+                lines.push(std::mem::replace(&mut cur, Line { spans: vec![], fill_bg: line.fill_bg, raw: None }));
                 cur_w = 0;
                 first = false;
                 continue;
@@ -582,6 +601,19 @@ pub struct Theme {
     pub border: String,
     /// icon set: nerd | unicode | ascii
     pub icons: String,
+    /// Markdown rendering options (SPEC §6.5.3): glyph overrides, line numbers, OSC 8 links
+    pub md: MdConfig,
+}
+
+/// Markdown options from `mare.o.markdown` plus what the terminal supports (OSC 8).
+#[derive(Clone, Debug, Default)]
+pub struct MdConfig {
+    /// `mare.o.markdown.glyphs` overrides by name (`bullets`, `rule`, `code_top`, …)
+    pub glyphs: HashMap<String, String>,
+    /// `mare.o.markdown.code_line_numbers` (default off)
+    pub code_line_numbers: bool,
+    /// links show only their text (the URL goes into OSC 8) when the terminal supports it
+    pub osc8: bool,
 }
 
 /// Short slot names used by the core renderers → named styles.
@@ -674,7 +706,46 @@ impl Default for Theme {
         set("MareNotifyWarn", fg(rgb(0xe5, 0xc0, 0x7b)).bold());
         set("MareNotifyError", fg(rgb(0xe0, 0x6c, 0x75)).bold());
         set("MareScrollbar", fg(rgb(0x8a, 0x8a, 0x8a)));
-        Self { styles, border: "rounded".into(), icons: "unicode".into() }
+        // Markdown elements (SPEC §6.5.3); theme-default maps them onto the palette
+        let accent = rgb(0xd7, 0x87, 0x5f);
+        let accent2 = rgb(0xc6, 0xa0, 0xf6);
+        let (muted, dim, border) = (rgb(0x8a, 0x8a, 0x8a), rgb(0x6c, 0x6c, 0x6c), rgb(0x5f, 0x5f, 0x5f));
+        let code_bg = rgb(0x26, 0x26, 0x26);
+        let (green, yellow, red, blue) =
+            (rgb(0x98, 0xc3, 0x79), rgb(0xe5, 0xc0, 0x7b), rgb(0xe0, 0x6c, 0x75), rgb(0x61, 0xaf, 0xef));
+        set("md.h1", fg(accent).bold().underline());
+        set("md.h2", fg(accent).bold());
+        set("md.h3", Style::new().bold());
+        for h in ["md.h4", "md.h5", "md.h6"] {
+            set(h, fg(muted).bold());
+        }
+        set("md.code", fg(accent2).bg(code_bg));
+        set("md.code_block", Style::new().bg(code_bg));
+        set("md.code_edge", fg(code_bg));
+        set("md.code_lang", fg(dim));
+        set("md.code_line_nr", fg(dim));
+        set("md.bullet", fg(accent));
+        set("md.number", fg(accent));
+        set("md.task_done", fg(green));
+        set("md.task_todo", fg(dim));
+        set("md.quote", fg(muted));
+        set("md.quote_bar", fg(border));
+        set("md.alert_note", fg(blue));
+        set("md.alert_tip", fg(green));
+        set("md.alert_important", fg(accent));
+        set("md.alert_warning", fg(yellow));
+        set("md.alert_caution", fg(red));
+        set("md.table_header", Style::new().bold());
+        set("md.table_rule", fg(border));
+        set("md.rule", fg(border));
+        set("md.link", fg(blue).underline());
+        set("md.link_url", fg(dim));
+        set("md.path", fg(accent2).bg(code_bg));
+        set("md.footnote", fg(dim));
+        set("md.html", fg(dim));
+        set("md.strike", fg(dim));
+        set("md.image", fg(dim));
+        Self { styles, border: "rounded".into(), icons: "unicode".into(), md: MdConfig::default() }
     }
 }
 
@@ -872,6 +943,9 @@ pub fn line_to_ansi(line: &Line, width: usize, mode: ColorMode) -> String {
         }
     }
     out.push_str("\x1b[0m");
+    if let Some(raw) = &line.raw {
+        out.push_str(raw);
+    }
     out
 }
 
