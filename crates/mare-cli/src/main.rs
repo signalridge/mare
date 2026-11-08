@@ -68,6 +68,12 @@ struct Cli {
     /// Do not persist this session
     #[arg(long)]
     no_session: bool,
+    /// Stop after this many model turns in one prompt (headless exit code 4)
+    #[arg(long, value_name = "N")]
+    max_turns: Option<u32>,
+    /// Stop the run after this long, e.g. 90s, 5m, 1h (headless exit code 4)
+    #[arg(long, value_name = "DURATION")]
+    timeout: Option<String>,
     /// Permission preset for this session: read-only | auto | full-access (SPEC §5.9)
     #[arg(long, value_parser = ["read-only", "auto", "full-access"])]
     permission: Option<String>,
@@ -84,6 +90,13 @@ struct Cli {
     /// Skip packages, user and project plugins (builtins only)
     #[arg(long, global = true)]
     no_plugins: bool,
+    /// Trust this project for this run (load its plugins, skills, prompts, system prompt);
+    /// overrides the saved decision, saves nothing (pi `--approve`)
+    #[arg(long, global = true, conflicts_with = "no_approve")]
+    approve: bool,
+    /// Don't trust this project for this run, whatever was saved (pi `--no-approve`)
+    #[arg(long, global = true)]
+    no_approve: bool,
     /// Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
     #[arg(long, global = true)]
     clean: bool,
@@ -182,14 +195,15 @@ enum PkgCmd {
     Clean,
 }
 
+/// `MARE_LOG` sets the level / filter (`info` by default; e.g. `debug`, `mare_binding=trace`).
 fn init_logging() {
-    let dir = mare_shared::paths::log_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("mare.log")) else {
-        return;
-    };
+    let writer = std::sync::Mutex::new(mare_shared::logfile::writer(
+        &mare_shared::paths::log_dir(),
+        mare_shared::logfile::MAX_BYTES,
+        mare_shared::logfile::KEEP,
+    ));
     let filter = tracing_subscriber::EnvFilter::try_from_env("MARE_LOG").unwrap_or_else(|_| "info".into());
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(file).try_init();
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(writer).try_init();
 }
 
 /// Prepare a crash report on panic (version, platform, panic, backtrace, recent events), redacted.
@@ -404,7 +418,15 @@ async fn run(cli: Cli) -> Result<i32> {
 
     // Project trust (asks once, interactive modes only), then init.lua (+ trusted .mare/init.lua).
     let no_plugins = cli.no_plugins || cli.clean;
-    let trusted = !no_plugins && mare_config::trust::resolve(&cwd, mode == Mode::Tui);
+    let cli_trust = if cli.approve {
+        Some(true)
+    } else if cli.no_approve {
+        Some(false)
+    } else {
+        None
+    };
+    let trust = mare_config::trust::resolve_with(&cwd, mode == Mode::Tui, cli_trust);
+    let trusted = !no_plugins && trust.trusted;
     // CLI overrides; the host runs init.lua itself and merges these on top
     let mut cfg = Config::default();
     apply_overrides(&mut cfg);
@@ -416,6 +438,9 @@ async fn run(cli: Cli) -> Result<i32> {
     }
     if let Some(t) = &cli.tools {
         cfg.value["tools_enabled"] = serde_json::json!(t);
+    }
+    if let Some(n) = cli.max_turns {
+        cfg.set_dotted("plugins.agent.max_turns", serde_json::json!(n.max(1)));
     }
     if let Some(a) = &cli.append_system_prompt {
         cfg.set_dotted("plugins.context.append", serde_json::Value::String(a.clone()));
@@ -445,6 +470,8 @@ async fn run(cli: Cli) -> Result<i32> {
         "no_session": cli.no_session,
         "permission": if cli.yolo { Some("full-access".to_string()) } else { cli.permission.clone() },
         "prompt": prompt,
+        // "trusted" | "untrusted" | "undecided": context labels AGENTS.md of untrusted projects
+        "trust": trust.state(),
     });
     let opts = HostOptions {
         cwd: cwd.clone(),
@@ -473,15 +500,26 @@ async fn run(cli: Cli) -> Result<i32> {
             crate::app::run(opts, if prompt.is_empty() { None } else { Some(prompt) }, cli.startuptime.clone()).await
         }
         Mode::Print | Mode::Json => {
+            let json = mode == Mode::Json;
             if prompt.trim().is_empty() && !cli.continue_ {
-                eprintln!("mare: no prompt given (with -c, an empty prompt continues an interrupted turn)");
-                return Ok(2);
+                return Ok(crate::headless::usage_error(
+                    json,
+                    "no prompt given (with -c, an empty prompt continues an interrupted turn)",
+                ));
             }
-            let host = Host::new(opts).await?;
+            let timeout = match cli.timeout.as_deref().map(crate::headless::parse_duration).transpose() {
+                Ok(t) => t,
+                Err(e) => return Ok(crate::headless::usage_error(json, &format!("--timeout: {e}"))),
+            };
+            // a host that can't start (init.lua, configuration) is a usage error: exit code 2
+            let host = match Host::new(opts).await {
+                Ok(h) => h,
+                Err(e) => return Ok(crate::headless::usage_error(json, &format!("{e:#}"))),
+            };
             if cli.peer {
                 start_peer(&host);
             }
-            crate::headless::run(host, prompt, mode == Mode::Json).await
+            crate::headless::run(host, prompt, json, timeout).await
         }
         Mode::Rpc => {
             let host = Host::new(opts).await?;

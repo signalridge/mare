@@ -296,3 +296,84 @@ async fn proxy_guarantees_cover_the_connect_target_not_names_inside_the_tunnel()
     })
     .await
 }
+
+/// A minimal upstream HTTP proxy: accepts one CONNECT, records its request line, tunnels to
+/// 127.0.0.1:<the requested port>.
+fn upstream_proxy() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = srv.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let s2 = seen.clone();
+    std::thread::spawn(move || {
+        for c in srv.incoming() {
+            let Ok(mut c) = c else { break };
+            let s2 = s2.clone();
+            std::thread::spawn(move || {
+                let mut head = vec![];
+                let mut b = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if c.read(&mut b).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    head.push(b[0]);
+                }
+                let text = String::from_utf8_lossy(&head).into_owned();
+                let line = text.lines().next().unwrap_or("").to_string();
+                s2.lock().unwrap().push(line.clone());
+                let target_port: u16 = line
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|t| t.rsplit(':').next())
+                    .and_then(|p| p.parse().ok())
+                    .unwrap_or(0);
+                let Ok(mut t) = std::net::TcpStream::connect(("127.0.0.1", target_port)) else { return };
+                c.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").unwrap();
+                let (mut c2, mut t2) = (c.try_clone().unwrap(), t.try_clone().unwrap());
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut c2, &mut t2);
+                });
+                let _ = std::io::copy(&mut t, &mut c);
+                let _ = c.shutdown(std::net::Shutdown::Both);
+            });
+        }
+    });
+    (port, seen)
+}
+
+#[tokio::test]
+async fn the_sandbox_proxy_chains_to_an_upstream_proxy() {
+    // Codex network-proxy UpstreamClient: behind a corporate proxy, allowed connections go
+    // through it (CONNECT by name); refused targets never reach it
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let (port, hosts) = http_server(String::new());
+        let (up_port, connects) = upstream_proxy();
+        fake_dns(&["allowed.test"]);
+        let lua = mlua::Lua::new();
+        let t: mlua::Table = lua.load(r#"return { allow = { "allowed.test" }, allow_local = true }"#).eval().unwrap();
+        let policy = mare_binding::netauth::NetPolicy::from_lua(&t).unwrap();
+        let upstream = mare_binding::netproxy::Upstream::fixed(&format!("http://127.0.0.1:{up_port}"), "");
+        let proxy = mare_binding::netproxy::ProxyHandle::start_with(policy, None, Some(upstream)).unwrap();
+        let p = proxy.port();
+        let res = tokio::task::spawn_blocking(move || {
+            let inner = "GET / HTTP/1.1\r\nHost: allowed.test\r\nConnection: close\r\n\r\n";
+            (
+                connect_through(p, &format!("allowed.test:{port}"), inner),
+                connect_through(p, &format!("blocked.test:{port}"), inner),
+            )
+        })
+        .await
+        .unwrap();
+        mare_binding::netauth::set_resolver_override(None);
+        let ((s1, b1), (s2, _)) = res;
+        assert!(s1.contains(" 200 ") && b1.ends_with("ok"), "through the upstream: {s1} {b1}");
+        assert_eq!(connects.lock().unwrap().as_slice(), [format!("CONNECT allowed.test:{port} HTTP/1.1")]);
+        assert_eq!(hosts.lock().unwrap().as_slice(), ["allowed.test"]);
+        assert!(s2.contains(" 403 "), "refused before the upstream: {s2}");
+        drop(proxy);
+        h.shutdown().await;
+    })
+    .await
+}

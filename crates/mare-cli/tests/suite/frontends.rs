@@ -207,6 +207,55 @@ fn headless_sigint_cancels_the_turn_instead_of_hanging() {
     };
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("cancelling the turn"), "status {:?}: {err}", out.status);
+    assert_eq!(out.status.code(), Some(130), "SIGINT exits 130: {err}");
+}
+
+/// `mare --json …` with a faux script: (exit code, the `settled` line's data).
+fn headless_run(script: Value, extra: &[&str]) -> (Option<i32>, Value) {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("faux.json");
+    std::fs::write(&path, script.to_string()).unwrap();
+    let mut args = vec!["--json", "--model", "faux/echo", "--no-session"];
+    args.extend_from_slice(extra);
+    let out = Command::new(mare_bin())
+        .args(&args)
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &path)
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let last = stdout.lines().last().unwrap_or_else(|| panic!("no output: {}", String::from_utf8_lossy(&out.stderr)));
+    let ev: Value = serde_json::from_str(last).unwrap();
+    assert_eq!(ev["type"], "settled", "{stdout}");
+    (out.status.code(), ev["data"].clone())
+}
+
+/// Headless exit codes (SPEC §5.1): each outcome has its code, and `settled` says the same.
+#[test]
+fn headless_exit_codes_follow_the_outcome_and_are_in_settled() {
+    let tool = |cmd: &str| json!({ "tool_calls": [{ "name": "bash", "arguments": { "command": cmd } }] });
+    // 0: completed
+    let (code, s) = headless_run(json!([{ "text": "ok" }]), &["hi"]);
+    assert_eq!((code, s["exit_code"].as_i64(), s["reason"].as_str()), (Some(0), Some(0), Some("completed")), "{s}");
+    // 4: --max-turns reached (the model keeps calling tools)
+    let (code, s) = headless_run(
+        json!([tool("true"), tool("true"), tool("true"), { "text": "never" }]),
+        &["--yolo", "--max-turns", "1", "go"],
+    );
+    assert_eq!((code, s["reason"].as_str()), (Some(4), Some("max_turns")), "{s}");
+    // 4: --timeout reached (a slow reply)
+    let (code, s) = headless_run(json!([{ "text": "x".repeat(4000), "delay_ms": 20 }]), &["--timeout", "300ms", "go"]);
+    assert_eq!((code, s["reason"].as_str()), (Some(4), Some("timeout")), "{s}");
+    // 3: an approval was needed and nobody could answer
+    let ask = json!({ "tool_calls": [{ "name": "bash", "arguments": {
+        "command": "touch x", "sandbox_permissions": "all", "justification": "test" } }] });
+    let (code, s) = headless_run(json!([ask, { "text": "gave up" }]), &["--permission", "read-only", "go"]);
+    assert_eq!((code, s["reason"].as_str()), (Some(3), Some("approval_unavailable")), "{s}");
+    // 2: bad arguments (an unparseable --timeout) — still one settled line in --json
+    let (code, s) = headless_run(json!([]), &["--timeout", "soon", "go"]);
+    assert_eq!((code, s["reason"].as_str()), (Some(2), Some("usage")), "{s}");
 }
 
 /// `mare doctor --fix` only creates missing directories and tightens permissions (SPEC §5.1).

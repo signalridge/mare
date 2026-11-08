@@ -45,7 +45,7 @@ live *args:
     export MARE_LIVE_OPENCODE_KEY
     filter='test(/suite::live::/)'
     if command -v cargo-nextest >/dev/null; then
-        cargo nextest run -p mare-cli --run-ignored only --no-capture -E "$filter" {{args}}
+        cargo nextest run -p mare-cli --profile live --run-ignored only --no-capture -E "$filter" {{args}}
     else
         cargo test -p mare-cli --test all -- --ignored --nocapture live:: {{args}}
     fi

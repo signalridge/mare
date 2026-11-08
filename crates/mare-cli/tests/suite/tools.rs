@@ -547,6 +547,29 @@ async fn bash_runs_in_one_persistent_shell_that_resets_on_exit() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn the_persistent_shell_sees_this_sessions_current_mare_variables() {
+    local(async {
+        let env = TestEnv::new().await;
+        // an outer mare's value must never reach children (scrubbed, then injected)
+        // SAFETY: env-dependent tests hold TestEnv's global lock
+        unsafe { std::env::set_var("MARE_MODEL", "outer/model") };
+        let h = host(&env).await;
+        let r = call(&h, "bash", json!({ "command": "echo \"model=$MARE_MODEL\"" })).await;
+        let first = text(&r).lines().next().unwrap_or("").to_string();
+        assert!(first.starts_with("model=faux/") && !first.contains("outer"), "{r}");
+        // the shell outlives a model switch; the next command sees the new value
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, r#"L:set_model(nil, "faux/echo2", { save = false })"#).await;
+        let r = call(&h, "bash", json!({ "command": "echo \"model=$MARE_MODEL\"" })).await;
+        assert_eq!(text(&r).lines().next().unwrap_or(""), "model=faux/echo2", "{r}");
+        unsafe { std::env::remove_var("MARE_MODEL") };
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn spawned_commands_never_inherit_credential_shaped_variables() {
     local(async {
         let env = TestEnv::new().await;

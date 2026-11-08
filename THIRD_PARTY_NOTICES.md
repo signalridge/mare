@@ -58,6 +58,20 @@ proxy's loopback port). `crates/mare-binding/src/netproxy.rs` adapts the host po
 global `*`, and the non-public IPv4/IPv6 ranges blocked unless local access is allowed).
 Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
 
+Chaining the sandbox proxy to an upstream proxy (`netproxy.rs` `Upstream`, `connect_target`)
+follows the design of `codex-rs/network-proxy`'s `UpstreamClient`: when mare itself runs behind a
+proxy, allowed connections are tunnelled through it with `CONNECT host:port`, the proxy variables
+and `NO_PROXY` matched by reqwest's own `hyper-util` matcher. Copyright 2025 OpenAI, Apache-2.0
+(see the first Codex section).
+
+## OpenAI Codex — MCP client (Apache License 2.0)
+
+`crates/mare-binding/src/mcp.rs` follows the structure of `codex-rs/rmcp-client` on the official
+Rust SDK `rmcp`: stdio servers as child processes started from the scrubbed environment,
+streamable HTTP with static headers or a bearer token, OAuth through `rmcp`'s authorization
+manager with a loopback redirect listener (`perform_oauth_login.rs` shape) and a file-backed
+credential store. Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
+
 `crates/mare-binding/src/winsandbox.rs` (Windows default sandbox tier) adapts Codex's
 `codex-rs/windows-sandbox-rs/src/token.rs` (the write-restricted token with logon + Everyone +
 capability restricting SIDs and the permissive default DACL so confined PowerShell pipelines can
@@ -142,6 +156,22 @@ The following follow Codex (`openai/codex`, `codex-rs/`) behaviour; text marked 
   command classification (`tui/src/exec_cell/`, `core/src/parse_command.rs`).
 - `crates/mare-edit/src/apply_patch.rs`: sequential hunk semantics and blank-line skipping between
   chunks (`apply-patch/src/lib.rs`, `parser.rs`).
+
+## OpenAI Codex — protected workspace metadata (Apache License 2.0)
+
+`crates/mare-binding/src/ossandbox.rs` (`protected_subpaths`, `gitdir_from_file`) follows Codex
+`codex-rs/protocol/src/permissions.rs` (`default_read_only_subpaths_for_writable_root`,
+`resolve_gitdir_from_file`): `.git` (or a worktree `.git` pointer file and the gitdir it names)
+stays read-only inside writable roots; mare protects `.mare` the way Codex protects `.codex`.
+Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
+
+## pi coding-agent — project trust and prompt templates (MIT License)
+
+`crates/mare-config/src/trust.rs` (the protected-resource list and decision order) and the prompt
+templates and `SYSTEM.md` / `APPEND_SYSTEM.md` handling in
+`crates/mare-plugin/preset/plugins/context.lua` follow pi `coding-agent/docs/security.md` and
+`docs/prompt-templates.md` (substitutions `$1`, `$@`, `$ARGUMENTS`, `${1:-default}`, `${@:N}`,
+`${@:N:L}`). Copyright (c) 2025 Mario Zechner, MIT License (full text in the compaction section below).
 
 ## DeepSeek Harness (dsh) — process sandbox (MIT License)
 
@@ -245,8 +275,8 @@ verbatim copy (constants and rules are taken from the sources as noted in the mo
   XTGETTCAP on known terminals: Bubble Tea `tea.go`, `termcap.go` (MIT, Copyright (c) 2020-2025
   Charmbracelet, Inc); one batched probe with a 100ms deadline: Codex `terminal_probe.rs`.
 - `crates/mare-tui/src/modes.rs` — kitty keyboard push/pop with an ownership flag, editor
-  handoff, the exit reset list and terminal liveness polling: jcode `jcode-tui/src/tui/mod.rs`,
-  `app/commands.rs`, `docs/TERMINAL_CAPABILITIES.md`, `terminal_liveness.rs` (MIT).
+  handoff and the exit reset list: jcode `jcode-tui/src/tui/mod.rs`, `app/commands.rs`,
+  `docs/TERMINAL_CAPABILITIES.md` (MIT).
 - `crates/mare-tui/src/out.rs` — label cleaning for the window title and the 100 KB OSC 52 cap:
   Codex `terminal_title.rs`, `clipboard_copy.rs`.
 - `crates/mare-shared/src/ansi.rs` — the streaming filter's rule set merges pi
@@ -254,6 +284,26 @@ verbatim copy (constants and rules are taken from the sources as noted in the mo
   `terminal/terminal-bash/src/sanitize.ts` (MIT), Kimi Code `tui/utils/shell-output.ts` (MIT,
   Copyright (c) 2026 Moonshot AI) and Codex `ansi-escape` / `terminal_hyperlinks.rs`.
 - `crates/mare-shared/src/profile.rs` (slow-frame ring) — jcode `TUI_SLOW_FRAME`.
+- `crates/mare-tui/src/stream.rs` — the adaptive chunking policy (smooth / catch-up with
+  hysteresis, its thresholds and tests) is **ported** from OpenAI Codex
+  `codex-rs/tui/src/streaming/chunking.rs` (Apache-2.0, see the first Codex section); the commit
+  queue around it is mare's.
+- `crates/mare-tui/src/reflow.rs` — the 75 ms resize debounce and the per-terminal replay row
+  caps are ported from Codex `codex-rs/tui/src/transcript_reflow.rs` and `resize_reflow_cap.rs`
+  (Apache-2.0); keeping `CSI 3J` optional follows Ink `ink.tsx` (MIT, Copyright (c) Vadim Demedes).
+- `crates/mare-tui/src/paste.rs` — the paste-burst thresholds and the "direct insert" Enter rule
+  are ported from Codex `codex-rs/tui/src/bottom_pane/paste_burst.rs` (Apache-2.0); the 150 ms
+  stray-Enter guard follows jcode `app/input/paste_guard.rs` (MIT).
+- `crates/mare-tui/src/winprobe.rs` — the Windows console probe (virtual-terminal input, OSC 10/11
+  read under a deadline, console color-table fallback) is ported from Codex
+  `codex-rs/tui/src/terminal_probe.rs` (`#[cfg(windows)] mod imp`, Apache-2.0).
+- `crates/mare-tui/src/capture.rs` — capturing stdout/stderr while the TUI owns the terminal,
+  `\r` resetting the current line and at most 8 lines per frame: OpenTUI `renderer.ts`
+  capture-stdout (MIT, Copyright (c) 2025 opentui).
+- `crates/mare-tui/src/keyconflict.rs` — known terminal key conflicts, warned once per distinct
+  set: jcode `docs/KEYMAP_CONFLICTS.md` (MIT; mare keeps a static table and doesn't scan configs).
+- `crates/mare-shared/src/style.rs` (`cluster_width`) — grapheme-cluster width rules translated
+  from pi `packages/tui/src/utils.ts` `graphemeWidth` (MIT, Copyright (c) 2025 Mario Zechner).
 
 ## Provider error handling and streaming boundaries (SPEC §8.1 part one)
 

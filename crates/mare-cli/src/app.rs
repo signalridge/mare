@@ -35,8 +35,10 @@ struct Block {
     /// for "Thought for N s" (thinking blocks)
     started: Instant,
     ended: Option<Instant>,
-    /// lines already committed to scrollback while still streaming (long answers)
+    /// lines already committed to scrollback while still streaming
     partial: usize,
+    /// streaming commit pacing + the committed source position (SPEC §6.4.1)
+    sc: mare_tui::stream::StreamCommit,
 }
 
 impl Block {
@@ -114,6 +116,20 @@ fn prefix_lines(lines: Vec<Line>, first: Span, rest: Span) -> Vec<Line> {
             nl
         })
         .collect()
+}
+
+struct TranscriptCache {
+    width: usize,
+    /// blocks rendered into `prefix`
+    blocks: usize,
+    prefix: Vec<Line>,
+}
+
+#[derive(Default)]
+struct TranscriptSearch {
+    query: String,
+    typing: bool,
+    matches: Vec<usize>,
 }
 
 enum Modal {
@@ -243,6 +259,23 @@ struct App {
     attachments: Vec<(String, serde_json::Value)>,
     image_counter: usize,
     app_tx: mpsc::UnboundedSender<AppMsg>,
+    /// Ctrl+T: rendered prefix (committed blocks, which can't change) cached while the overlay is
+    /// open; only the live suffix is re-rendered per frame (jcode `ui_prepare.rs` reuse)
+    tcache: Option<TranscriptCache>,
+    /// Ctrl+T search: query, whether it's being typed, matching line indexes
+    tsearch: Option<TranscriptSearch>,
+    /// key-conflict table (built-in + `key_conflicts` from init.lua; SPEC §5.1)
+    conflict_table: Vec<mare_tui::keyconflict::Entry>,
+    /// pastes without bracketed-paste markers / the stray Enter after one (SPEC §8.1 part two)
+    burst: mare_tui::paste::PasteBurst,
+    /// burst detection only where pastes arrive unbracketed: crossterm has bracketed paste on Unix,
+    /// not on Windows (SPEC: bracketed paste first; `paste_burst` overrides)
+    burst_enabled: bool,
+    paste_guard: mare_tui::paste::PasteGuard,
+    /// resize reflow: debounce state, replay mode, per-terminal row cap (SPEC §6.4.1)
+    reflow: mare_tui::reflow::ReflowState,
+    replay: mare_tui::reflow::Replay,
+    reflow_cap: usize,
 }
 
 fn history_path() -> std::path::PathBuf {
@@ -296,6 +329,7 @@ impl App {
                     started: Instant::now(),
                     ended: None,
                     partial: 0,
+                    sc: Default::default(),
                 };
                 b.apply(patch);
                 self.blocks.push(b);
@@ -335,6 +369,7 @@ impl App {
                     started: Instant::now(),
                     ended: None,
                     partial: 0,
+                    sc: Default::default(),
                 });
             }
             UiCmd::Widget { id, slot, order, node } => {
@@ -709,6 +744,30 @@ impl App {
             self.handle_transcript_key(key);
             return;
         }
+        // pastes the terminal didn't bracket arrive as fast key streams: an Enter inside one is a
+        // newline, not a submit (Codex paste_burst); the Enter Windows Terminal sends right after
+        // a bracketed paste is dropped (jcode paste_guard)
+        let now = Instant::now();
+        let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Enter if key.modifiers.is_empty() => {
+                if self.paste_guard.swallow_enter(now) {
+                    return;
+                }
+                if self.burst_enabled && self.modal.is_none() && self.burst.enter_is_newline(now) {
+                    self.editor.insert_str("\n");
+                    return;
+                }
+            }
+            KeyCode::Char(_) if plain => {
+                self.burst.on_char(now);
+                self.paste_guard.clear();
+            }
+            _ => {
+                self.burst.clear();
+                self.paste_guard.clear();
+            }
+        }
         if self.modal.is_some() {
             self.handle_modal_key(key);
             return;
@@ -790,6 +849,7 @@ impl App {
         // `?` on an empty input: all key bindings (Claude Code "? for shortcuts", lazygit menu)
         if self.editor.is_empty()
             && self.completion.is_none()
+            && !(self.burst_enabled && self.burst.active(now))
             && key.code == KeyCode::Char('?')
             && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
         {
@@ -1050,15 +1110,42 @@ impl App {
     }
 
     /// `?` on an empty input (Claude Code): every key binding, searchable; Enter runs it.
+    /// Bindings that a terminal / multiplexer is known to take first (SPEC §5.1).
+    fn key_conflicts(&self) -> Vec<mare_tui::keyconflict::Conflict> {
+        let binds: Vec<(String, String)> = self.keymap.iter().map(|(k, a)| (k.clone(), a.clone())).collect();
+        let terms = mare_tui::keyconflict::terminal_id(&|k| std::env::var(k).ok());
+        mare_tui::keyconflict::find(&binds, &self.conflict_table, &terms)
+    }
+
+    /// Startup: tell the user once per distinct set of conflicts (jcode's debounce by signature).
+    fn warn_key_conflicts(&mut self) {
+        let c = self.key_conflicts();
+        let path = mare_shared::paths::state_dir().join("key-conflicts");
+        let sig = mare_tui::keyconflict::signature(&c);
+        if c.is_empty() || std::fs::read_to_string(&path).ok().as_deref() == Some(sig.as_str()) {
+            return;
+        }
+        let _ = std::fs::write(&path, &sig);
+        let list: Vec<String> = c.iter().map(|c| format!("{} ({})", c.key, c.by)).collect();
+        self.push_notice((
+            format!("Some key bindings may never reach mare: {} — `?` shows how to fix them", list.join(", ")),
+            "warning".into(),
+            Instant::now(),
+        ));
+    }
+
     fn open_keymap_help(&mut self) {
         let mut binds: Vec<(String, String)> = self.keymap.iter().map(|(k, a)| (k.clone(), a.clone())).collect();
         binds.sort();
+        let conflicts = self.key_conflicts();
         let items = binds
             .iter()
-            .map(|(key, action)| SelectItem {
-                label: key.clone(),
-                detail: Some(if action.starts_with("fn:") { "(lua function)".into() } else { action.clone() }),
-                preview: None,
+            .map(|(key, action)| {
+                let mut detail = if action.starts_with("fn:") { "(lua function)".to_string() } else { action.clone() };
+                if let Some(c) = conflicts.iter().find(|c| &c.key == key) {
+                    let _ = std::fmt::Write::write_fmt(&mut detail, format_args!("  ⚠ taken by {} — {}", c.by, c.fix));
+                }
+                SelectItem { label: key.clone(), detail: Some(detail), preview: None }
             })
             .collect();
         let acts = binds.into_iter().map(|(_, a)| HelpAct::Action(a)).collect();
@@ -1093,6 +1180,7 @@ impl App {
     }
 
     fn handle_paste(&mut self, text: &str) {
+        self.paste_guard.pasted(Instant::now());
         match self.modal.as_mut() {
             Some(Modal::Input { editor, .. }) => editor.insert_str(text.trim_end_matches(['\n', '\r'])),
             Some(Modal::Select { filter, .. }) | Some(Modal::Help { filter, .. }) => {
@@ -1130,19 +1218,30 @@ impl App {
         let theme = self.theme();
         let w = self.width.saturating_sub(2).max(20);
         let frame = self.frame;
+        let help = "↑/↓ PgUp/PgDn g/G, / search, Esc to close";
         if let Some((title, node)) = &self.transcript_src {
-            let mut lines = vec![
-                Line::styled(format!(" {title} — ↑/↓ PgUp/PgDn g/G, Esc to close"), theme.fg("dim")),
-                Line::empty(),
-            ];
+            let mut lines = vec![Line::styled(format!(" {title} — {help}"), theme.fg("dim")), Line::empty()];
             lines.extend(render_node(node, w, &theme, frame).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])));
             return lines;
         }
-        let mut lines: Vec<Line> = vec![
-            Line::styled(" Transcript (expanded) — ↑/↓ PgUp/PgDn g/G, Esc to close", theme.fg("dim")),
-            Line::empty(),
-        ];
-        for b in &mut self.blocks {
+        // committed blocks never change: render them once per open overlay (and width)
+        let committed = self.committed.min(self.blocks.len());
+        let stale = self.tcache.as_ref().is_none_or(|c| c.width != w || c.blocks > committed);
+        if stale {
+            self.tcache = Some(TranscriptCache {
+                width: w,
+                blocks: 0,
+                prefix: vec![Line::styled(format!(" Transcript (expanded) — {help}"), theme.fg("dim")), Line::empty()],
+            });
+        }
+        let c = self.tcache.as_mut().expect("just set");
+        for b in &mut self.blocks[c.blocks..committed] {
+            c.prefix.extend(b.render(w, &theme, frame, true).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])));
+            c.prefix.push(Line::empty());
+        }
+        c.blocks = committed;
+        let mut lines = c.prefix.clone();
+        for b in &mut self.blocks[committed..] {
             lines.extend(b.render(w, &theme, frame, true).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])));
             lines.push(Line::empty());
         }
@@ -1159,6 +1258,8 @@ impl App {
 
     fn close_transcript(&mut self) {
         self.transcript = None;
+        self.tcache = None;
+        self.tsearch = None;
         self.transcript_src = None;
         *self.ui.transcript_title.write().unwrap() = None;
         mare_tui::modes::set_alt_screen(false);
@@ -1167,7 +1268,59 @@ impl App {
 
     fn handle_transcript_key(&mut self, k: KeyEvent) {
         let page = self.height.saturating_sub(1).max(1);
+        // typing a search query: `/` opened it, Enter jumps to the first match, Esc cancels
+        if self.tsearch.as_ref().is_some_and(|se| se.typing) {
+            match k.code {
+                KeyCode::Esc => self.tsearch = None,
+                KeyCode::Backspace => {
+                    if let Some(se) = self.tsearch.as_mut() {
+                        se.query.pop();
+                    }
+                }
+                KeyCode::Enter => {
+                    let lines = self.transcript_lines();
+                    let max_top = lines.len().saturating_sub(page);
+                    let se = self.tsearch.as_mut().expect("checked");
+                    se.typing = false;
+                    se.matches = mare_tui::search::find(&lines, &se.query);
+                    let from = self.transcript.unwrap_or(0);
+                    if let Some(m) = mare_tui::search::step(&se.matches, from, false) {
+                        self.transcript = Some(m.saturating_sub(page / 3).min(max_top));
+                    }
+                }
+                KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
+                    if let Some(se) = self.tsearch.as_mut() {
+                        se.query.push(c);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         let max_top = self.transcript_lines().len().saturating_sub(page);
+        match k.code {
+            KeyCode::Char('/') => {
+                self.tsearch = Some(TranscriptSearch { typing: true, ..Default::default() });
+                return;
+            }
+            KeyCode::Char(c @ ('n' | 'N')) if self.tsearch.is_some() => {
+                let back = c == 'N';
+                let se = self.tsearch.as_ref().expect("checked");
+                // the match at the reading position (a third down the page) is the current one
+                let cur = self.transcript.unwrap_or(0) + page / 3;
+                let from = if back { cur } else { cur + 1 };
+                if let Some(m) = mare_tui::search::step(&se.matches, from, back) {
+                    self.transcript = Some(m.saturating_sub(page / 3).min(max_top));
+                }
+                return;
+            }
+            // Esc first clears an active search, then closes the overlay
+            KeyCode::Esc if self.tsearch.is_some() => {
+                self.tsearch = None;
+                return;
+            }
+            _ => {}
+        }
         let Some(top) = self.transcript.as_mut() else { return };
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') => self.close_transcript(),
@@ -1187,12 +1340,36 @@ impl App {
         let page = self.height.saturating_sub(1).max(1);
         let top = self.transcript.unwrap_or(0).min(lines.len().saturating_sub(page));
         let color = self.renderer.color;
+        let theme = self.theme();
+        // a search reserves the last row for its prompt / match count
+        let (rows, status) = match &self.tsearch {
+            Some(se) => {
+                let text = if se.typing {
+                    format!("/{}", se.query)
+                } else if se.matches.is_empty() {
+                    format!("/{}  no matches", se.query)
+                } else {
+                    let cur = top + page / 3;
+                    let i = se.matches.iter().position(|&m| m >= cur.min(top + page)).unwrap_or(0);
+                    format!("/{}  {} of {}  n/N next/previous, Esc clears", se.query, i + 1, se.matches.len())
+                };
+                (page.saturating_sub(1).max(1), Some(Line::styled(text, theme.style("MareAccent"))))
+            }
+            None => (page, None),
+        };
+        let query = self.tsearch.as_ref().filter(|se| !se.typing).map(|se| se.query.as_str()).unwrap_or("");
+        let hl = theme.style("MareAccent").reverse();
         let mut s = String::from("\x1b[?2026h\x1b[H\x1b[2J");
-        for (i, l) in lines.iter().skip(top).take(page).enumerate() {
+        for (i, l) in lines.iter().skip(top).take(rows).enumerate() {
             if i > 0 {
                 s.push_str("\r\n");
             }
-            s.push_str(&line_to_ansi(l, self.width, color));
+            let shown = if query.is_empty() { l.clone() } else { mare_tui::search::highlight(l, query, hl) };
+            s.push_str(&line_to_ansi(&shown, self.width, color));
+        }
+        if let Some(st) = status {
+            let _ = std::fmt::Write::write_fmt(&mut s, format_args!("\x1b[{};1H", page + 1));
+            s.push_str(&line_to_ansi(&st, self.width, color));
         }
         s.push_str("\x1b[?2026l");
         mare_tui::out::write(s.into_bytes());
@@ -1309,6 +1486,8 @@ impl App {
             "term": env("TERM").unwrap_or_default(),
             "term_program": env("TERM_PROGRAM").unwrap_or_default(),
             "multiplexer": mux,
+            // Terminal.app draws emoji one cell wide (the ui plugin picks ASCII icons there)
+            "emoji_wide": env("TERM_PROGRAM").as_deref() != Some("Apple_Terminal"),
         });
         // `terminal_caps = { { match = { TERM_PROGRAM = "…" }, caps = { sync = false } }, … }`
         if let Some(entries) = self.host.kernel.config().get("terminal_caps").and_then(|v| v.as_array().cloned()) {
@@ -1352,6 +1531,62 @@ impl App {
         *self.ui.caps.write().unwrap() = caps;
     }
 
+    /// Resize reflow (SPEC §6.4.1): re-render committed history at the current width from the
+    /// in-memory records and replay the newest part (`resize_replay`: the screen, or — `full` —
+    /// up to the terminal's row cap after clearing its scrollback). A streaming block's committed
+    /// part is recomputed from its committed *source position*, not the old row count.
+    fn rebuild_history(&mut self) {
+        let theme = self.theme();
+        let w = self.width.max(10);
+        if self.committed < self.blocks.len() {
+            let b = &mut self.blocks[self.committed];
+            if b.partial > 0
+                && let Some(md) = b.md.as_mut()
+            {
+                let src = b.sc.drained_src.min(md.text().len());
+                let n = md.rows_for(src, w.saturating_sub(2), &theme);
+                md.drop_cache();
+                b.sc.rewidth(n);
+                b.partial = n;
+            }
+        }
+        let cap = match self.replay {
+            mare_tui::reflow::Replay::Visible => self.height,
+            mare_tui::reflow::Replay::Full => self.reflow_cap,
+        };
+        let mut rows: Vec<Line> = vec![];
+        if self.committed < self.blocks.len() && self.blocks[self.committed].partial > 0 {
+            let idx = self.committed;
+            let p = self.blocks[idx].partial;
+            rows = self.blocks[idx].render(w, &theme, 0, false);
+            rows.truncate(p);
+            if idx > 0 {
+                rows.insert(0, Line::empty());
+            }
+        }
+        for idx in (0..self.committed).rev() {
+            if rows.len() >= cap {
+                break;
+            }
+            let mut r = self.blocks[idx].render(w, &theme, 0, self.expand_all);
+            if let Some(md) = self.blocks[idx].md.as_mut() {
+                md.drop_cache();
+            }
+            if idx > 0 {
+                r.insert(0, Line::empty());
+            }
+            r.append(&mut rows);
+            rows = r;
+        }
+        if rows.len() > cap {
+            rows.drain(..rows.len() - cap);
+        }
+        let full = self.replay == mare_tui::reflow::Replay::Full;
+        let bytes = self.renderer.replay_bytes(full, &rows);
+        mare_tui::out::write(bytes);
+        self.emit("ui/reflow", serde_json::json!({ "rows": rows.len(), "full": full }));
+    }
+
     fn render(&mut self) {
         if self.transcript.is_some() {
             return self.render_transcript();
@@ -1360,8 +1595,17 @@ impl App {
         let w = self.width.max(10);
         let frame = self.frame;
 
-        // 1. commit finished leading blocks into scrollback
+        // 0. captured external output: at most 8 lines a frame, above everything else
         let mut commit: Vec<Line> = vec![];
+        let ext = mare_tui::capture::take_frame();
+        if !ext.is_empty() {
+            let base = theme.fg("dim");
+            commit.extend(ext.iter().map(|t| mare_shared::ansi::sgr_line(t, base)));
+            let plain: Vec<String> = ext.iter().map(|t| mare_shared::ansi::sanitize(t, false)).collect();
+            self.emit("ui/external_output", serde_json::json!({ "lines": plain }));
+        }
+
+        // 1. commit finished leading blocks into scrollback
         while self.committed < self.blocks.len() && self.blocks[self.committed].finished {
             let idx = self.committed;
             let partial = self.blocks[idx].partial;
@@ -1378,21 +1622,25 @@ impl App {
             self.committed += 1;
         }
 
-        // 1b. a streaming answer taller than the screen: commit its stable prefix early so the
-        //     beginning stays readable in scrollback (pi-tui does the same)
+        // 1b. a streaming answer: its finished top-level blocks move into scrollback while it
+        //     streams (the last block stays live — the next line may still change it); rows are
+        //     paced by Codex's adaptive chunking: one per frame, or the whole backlog under a
+        //     burst (SPEC §6.4.1 流式 Markdown)
         if self.committed < self.blocks.len() {
             let idx = self.committed;
-            let budget = self.height.saturating_sub(12).max(6);
+            let now = Instant::now();
             let b = &mut self.blocks[idx];
             if !b.finished && b.node.is_none() && b.kind == "assistant" && b.md.is_some() {
                 let lines = b.render(w, &theme, frame, false);
-                let stable = b.md.as_ref().map(|m| m.stable_lines()).unwrap_or(0).min(lines.len());
-                if lines.len().saturating_sub(b.partial) > budget && stable > b.partial {
+                let (stable, src) = b.md.as_ref().map(|m| (m.stable_lines(), m.stable_src())).unwrap_or((0, 0));
+                b.sc.sync(&lines, stable, src, now);
+                let rows = b.sc.tick(now);
+                if !rows.is_empty() {
                     if b.partial == 0 && (idx > 0 || !commit.is_empty()) {
                         commit.push(Line::empty());
                     }
-                    commit.extend(lines[b.partial..stable].iter().cloned());
-                    b.partial = stable;
+                    commit.extend(rows);
+                    b.partial = b.sc.drained;
                 }
             }
         }
@@ -1954,6 +2202,7 @@ fn handle_event(app: &mut App, ui: &UiShared, ev: Event) {
             ui.width.store(nw, Relaxed);
             ui.height.store(nh, Relaxed);
             app.renderer.resize(nw as usize, nh as usize);
+            app.reflow.resized(nw as usize, Instant::now());
             app.emit("ui/resize", serde_json::json!({ "width": nw, "height": nh }));
         }
         _ => {}
@@ -2055,6 +2304,9 @@ pub async fn run(
 
     let opts_perf = opts.config.get("perf").cloned().unwrap_or_else(|| serde_json::json!({}));
     let guard = TermGuard::enter()?;
+    // stdout/stderr writes from inside mare (plugin `print`, libraries, inherited child stdio)
+    // are captured from here on and committed above the live area (SPEC §6.4.1 外部输出)
+    mare_tui::capture::start();
     let host = match Host::with_ui(opts, ui.clone()).await {
         Ok(h) => h,
         Err(e) => {
@@ -2113,6 +2365,15 @@ pub async fn run(
         attachments: vec![],
         image_counter: 0,
         app_tx,
+        reflow: Default::default(),
+        burst: Default::default(),
+        burst_enabled: cfg!(windows),
+        conflict_table: mare_tui::keyconflict::builtin(),
+        paste_guard: Default::default(),
+        tcache: None,
+        tsearch: None,
+        replay: mare_tui::reflow::Replay::Visible,
+        reflow_cap: mare_tui::reflow::max_rows(&|k| std::env::var(k).ok()),
         held: Default::default(),
         held_seq: 0,
     };
@@ -2136,10 +2397,6 @@ pub async fn run(
     let mut dirty = true;
     let mut ready_sent = false;
     let mut gc_done = false;
-    let mut hibernated = false;
-    let perf = opts_perf.clone();
-    let hibernate_after =
-        Duration::from_millis(perf.get("hibernate_after_ms").and_then(|v| v.as_u64()).unwrap_or(600_000));
     // width rules appended in init.lua (`char_widths`)
     if let Some(list) = host.kernel.config().get("char_widths").and_then(|v| v.as_array().cloned()) {
         let ranges = list
@@ -2154,7 +2411,24 @@ pub async fn run(
             .collect();
         mare_shared::style::set_width_overrides(ranges);
     }
-    if let Some(n) = perf.get("highlight_cache").and_then(|v| v.as_u64()) {
+    if let Some(list) = host.kernel.config().get("key_conflicts").and_then(|v| v.as_array().cloned()) {
+        for e in list {
+            let s = |k: &str| e.get(k).and_then(|v| v.as_str()).map(str::to_string);
+            if let Some(key) = s("key") {
+                app.conflict_table.push(mare_tui::keyconflict::Entry {
+                    key,
+                    terminal: s("terminal").unwrap_or_else(|| "any".into()),
+                    by: s("by").unwrap_or_else(|| "the terminal or OS".into()),
+                    fix: s("fix").unwrap_or_else(|| "rebind it in mare".into()),
+                });
+            }
+        }
+    }
+    if let Some(b) = host.kernel.config().get("paste_burst").and_then(|v| v.as_bool()) {
+        app.burst_enabled = b;
+    }
+    app.replay = mare_tui::reflow::Replay::parse(host.kernel.config().get("resize_replay").and_then(|v| v.as_str()));
+    if let Some(n) = opts_perf.get("highlight_cache").and_then(|v| v.as_u64()) {
         mare_tui::highlight::set_cache_capacity(n as usize);
     }
     // MARE_FRAME_LOG=<file>: one render duration (µs) per line, for `just bench`
@@ -2183,11 +2457,14 @@ pub async fn run(
                 mare_shared::profile::slow_frame(took, app.frame_summary());
             }
             sched.drawn(Instant::now());
-            dirty = false;
+            // captured output beyond this frame's 8 lines goes out in the next frames
+            dirty = mare_tui::capture::pending() > 0;
             urgent = false;
             if !ready_sent {
                 // first frame drawn: startup-to-input ends here (SPEC §3.2.1 phase 3)
                 ready_sent = true;
+                app.reflow.initial(app.width);
+                app.warn_key_conflicts();
                 mare_shared::profile::mark("first frame");
                 // before any tool process can start: sudo prompts come back to the TUI's
                 // masked input box (SPEC §6.8); other sessions can reach this one (SPEC §5.11)
@@ -2222,8 +2499,8 @@ pub async fn run(
                 // reader starts when it's done (keys typed meanwhile are replayed)
                 let flavor = host.kernel.config().get("flavor").and_then(|v| v.as_str()).map(str::to_string);
                 let osc11 = flavor.as_deref().unwrap_or("auto") == "auto";
-                // (Unix only: on Windows nothing reads the replies before the console event reader would
-                // turn them into keys)
+                // (Unix: the batched probe; Windows: the background only, through the console
+                // handles — see below)
                 if cfg!(unix)
                     && std::env::var_os("MARE_NO_TERM_PROBE").is_none()
                     && std::env::var_os("MARE_NO_OSC11").is_none()
@@ -2231,6 +2508,17 @@ pub async fn run(
                     let wl = mare_tui::term_input::query_whitelisted(&|k| std::env::var(k).ok());
                     mare_tui::out::write_own(mare_tui::term_input::probe_query(osc11, wl));
                     bg_query = Some(tokio::task::spawn_blocking(read_probe));
+                } else if cfg!(windows)
+                    && osc11
+                    && std::env::var_os("MARE_NO_TERM_PROBE").is_none()
+                    && std::env::var_os("MARE_NO_OSC11").is_none()
+                {
+                    // Windows: the background via the raw console handles (Codex terminal_probe
+                    // Windows path), before the key reader starts so the reply isn't read as keys
+                    bg_query = Some(tokio::task::spawn_blocking(|| {
+                        let rgb = mare_tui::winprobe::background(Duration::from_millis(100));
+                        (rgb, Default::default(), Vec::new())
+                    }));
                 } else {
                     app.publish_caps(&Default::default());
                     events = Some(EventStream::new());
@@ -2258,27 +2546,20 @@ pub async fn run(
             dirty = true;
             continue;
         }
-        // idle housekeeping: one full Lua GC shortly after activity stops; hibernate (drop render
-        // caches) after `perf.hibernate_after_ms` idle (SPEC §6.7, jcode SESSION_HIBERNATION)
+        // idle housekeeping: one full Lua GC shortly after activity stops (SPEC §6.7; caches are
+        // bounded, so there is no hibernation — SPEC lists it as not adopted)
         sched.set_focused(ui.focused.load(std::sync::atomic::Ordering::Relaxed));
         let idle = sched.idle_for(Instant::now());
         if !gc_done && app.working.is_none() && idle > Duration::from_secs(3) {
             gc_done = true;
             let _ = host.lua().gc_collect();
         }
-        if !hibernated && app.working.is_none() && idle > hibernate_after {
-            hibernated = true;
-            mare_tui::highlight::clear_cache();
-            for b in &mut app.blocks[..app.committed] {
-                if let Some(md) = b.md.as_mut() {
-                    md.drop_cache();
-                }
-            }
-            app.emit("ui/hibernate", serde_json::json!({}));
-        }
         let animating = app.animating() || !app.notices.is_empty();
         let writer_busy = mare_tui::out::busy();
         let redraw_in = sched.frame_delay(Instant::now());
+        let reflow_next = if app.transcript.is_none() { app.reflow.next() } else { None };
+        let reflow_pending = reflow_next.is_some();
+        let reflow_at = reflow_next.unwrap_or_else(Instant::now);
         tokio::select! {
             // input first: typing must never wait behind streaming output (SPEC §6.8)
             biased;
@@ -2299,7 +2580,6 @@ pub async fn run(
                             anim_at = anim_at.min(now + mare_tui::schedule::ANIMATE);
                             urgent = true;
                             gc_done = false;
-                            hibernated = false;
                             app.handle_key(k)
                         }
                         Some(Ok(other)) => handle_event(&mut app, &ui, other),
@@ -2389,11 +2669,25 @@ pub async fn run(
                 }
                 dirty = true;
             }
+            // resize reflow: rebuild committed history at the settled width, then repaint once
+            // more (deferred while the Ctrl+T transcript owns the alternate screen)
+            _ = tokio::time::sleep_until(reflow_at.into()), if reflow_pending => {
+                let now = Instant::now();
+                match app.reflow.take_due(now, app.width) {
+                    Some(mare_tui::reflow::Due::Rebuild) => app.rebuild_history(),
+                    Some(mare_tui::reflow::Due::Repaint) => app.renderer.erase(),
+                    None => {}
+                }
+                dirty = true;
+            }
             _ = tokio::time::sleep_until(anim_at.into()), if animating => {
                 app.frame = app.frame.wrapping_add(1);
                 dirty = true;
                 let now = Instant::now();
                 anim_at = now + sched.animation_interval(now, app.working.is_some());
+            }
+            _ = mare_tui::capture::arrived() => {
+                dirty = true;
             }
             // backpressure: the previous frame is still being written — wait for the writer
             _ = mare_tui::out::drained(), if dirty && writer_busy => {}
@@ -2413,7 +2707,9 @@ pub async fn run(
     {
         let theme = app.theme();
         let w = app.width;
-        let mut commit = app.drain_held();
+        let mut commit: Vec<Line> =
+            mare_tui::capture::take_all().iter().map(|t| mare_shared::ansi::sgr_line(t, theme.fg("dim"))).collect();
+        commit.extend(app.drain_held());
         while app.committed < app.blocks.len() {
             if app.committed > 0 {
                 commit.push(Line::empty());

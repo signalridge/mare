@@ -709,3 +709,138 @@ async fn headless_denies_dangerous_commands_even_in_full_access() {
     })
     .await
 }
+
+#[tokio::test]
+async fn git_and_mare_metadata_stay_read_only_until_write_git_is_granted() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.cwd.join(".git/hooks")).unwrap();
+        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        global(&h, "ROOT", env.cwd.to_string_lossy().to_string());
+        let (git, src, mare_dir, granted, why): (bool, bool, bool, bool, String) = eval(
+            &h,
+            r#"local S, spec = mare.proc.sandbox, { level = "workspace-write" }
+               local git, why = S.check("write", ROOT .. "/.git/config", spec)
+               return git, S.check("write", ROOT .. "/src/a.txt", spec),
+                      S.check("write", ROOT .. "/.mare/init.lua", spec),
+                      S.check("write", ROOT .. "/.git/config", { level = "workspace-write", writable = { ROOT .. "/.git" } }),
+                      tostring(why)"#,
+        )
+        .await;
+        assert!(!git, ".git is read-only inside the workspace");
+        assert!(why.contains("write:.git"), "the denial names the scope to request: {why}");
+        assert!(src, "the rest of the workspace stays writable");
+        assert!(!mare_dir, ".mare is read-only, even before it exists");
+        assert!(granted, "an explicit write:.git grant makes it writable");
+
+        // the kernel profile agrees (Seatbelt / bubblewrap carve-outs), not just the policy layer
+        let mech: String = eval(&h, "return mare.proc.sandbox.capabilities().mechanism").await;
+        if mech == "seatbelt" || mech == "bwrap" {
+            let (blocked, allowed): (i64, i64) = eval(
+                &h,
+                r#"local a = mare.proc.run({ cmd = "sh", args = { "-c", "echo x > .git/hooks/pre-commit" }, sandbox = "workspace-write" })
+                   local b = mare.proc.run({ cmd = "sh", args = { "-c", "echo x > .git/hooks/pre-commit" },
+                                            sandbox = { level = "workspace-write", writable = { ROOT .. "/.git" } } })
+                   return a.code, b.code"#,
+            )
+            .await;
+            assert_ne!(blocked, 0, "a sandboxed process can't write git hooks");
+            assert_eq!(allowed, 0, "with write:.git it can");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn write_git_in_a_worktree_grants_the_gitdir_it_points_to() {
+    local(async {
+        let env = TestEnv::new().await;
+        // a worktree: `.git` is a pointer file to a gitdir (here inside the workspace)
+        std::fs::create_dir_all(env.cwd.join(".gitstore/wt")).unwrap();
+        std::fs::write(env.cwd.join(".git"), "gitdir: .gitstore/wt\n").unwrap();
+        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        global(&h, "ROOT", env.cwd.to_string_lossy().to_string());
+        exec(&h, VOTE).await;
+        let (protected, scope_dir): (bool, String) = eval(
+            &h,
+            r#"local ok = mare.proc.sandbox.check("write", ROOT .. "/.gitstore/wt/HEAD", { level = "workspace-write" })
+               local v = VOTE(BASH("git commit -m x", "write:.git", "commit the change"))
+               local w = type(v.sandbox) == "table" and (v.sandbox.writable or v.sandbox.write) or {}
+               return ok, tostring(w[#w])"#,
+        )
+        .await;
+        assert!(!protected, "the gitdir a worktree points to is protected too");
+        assert!(scope_dir.ends_with(".gitstore/wt"), "write:.git grants the gitdir: {scope_dir}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn automatically_allowed_calls_are_logged_with_their_basis() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({}), json!({})).await;
+        exec(&h, VOTE).await;
+        let bases: Vec<String> = eval(
+            &h,
+            r#"P:set(nil, "full-access")
+               VOTE(BASH("ls"))
+               local out = {}
+               for _, r in ipairs(S:records(nil, "permission/auto") or {}) do out[#out + 1] = r.basis end
+               return out"#,
+        )
+        .await;
+        assert_eq!(bases, ["full-access"]);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_external_checker_that_errors_denies_instead_of_falling_back() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        let (decision, dialog): (String, bool) = eval(
+            &h,
+            r#"local asked = false
+               mare.ui.connected = function() return true end
+               mare.ui.select = function() asked = true return 1 end
+               C:on("tool/approval", function() error("checker crashed") end)
+               P:set(nil, "read-only")
+               local r = T:execute(nil, { id = "w1", name = "write", arguments = { path = "x.txt", content = "x" } })
+               return tostring(r.is_error and "deny" or "allow"), asked"#,
+        )
+        .await;
+        assert_eq!(decision, "deny", "an erroring checker is a denial");
+        assert!(!dialog, "the user dialog is not a fallback for a broken checker");
+        assert!(!env.cwd.join("x.txt").exists());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn credential_files_readable_by_others_are_refused() {
+    local(async {
+        use std::os::unix::fs::PermissionsExt;
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        let auth: String = eval(&h, "return mare.paths.auth").await;
+        let auth = std::path::PathBuf::from(auth);
+        std::fs::create_dir_all(auth.parent().unwrap()).unwrap();
+        std::fs::write(&auth, r#"{"openai": {"key": "sk-test"}}"#).unwrap();
+        std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let (ok, err): (bool, String) =
+            eval(&h, r#"local ok, e = pcall(L.auth_get, L, nil, "openai") return ok, tostring(e)"#).await;
+        assert!(!ok && err.contains("readable by other users") && err.contains("mare doctor --fix"), "{err}");
+        std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let ok: bool = eval(&h, r#"return L:auth_get(nil, "openai") ~= nil"#).await;
+        assert!(ok, "0600 is fine");
+        h.shutdown().await;
+    })
+    .await
+}

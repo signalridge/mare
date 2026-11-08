@@ -44,18 +44,96 @@ pub(crate) fn public_extra(host: &Host) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub async fn run(host: Arc<Host>, prompt: String, json: bool) -> Result<i32> {
+/// How a headless run ended (SPEC §5.1 exit codes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Completed,
+    Error,
+    ApprovalUnavailable,
+    MaxTurns,
+    Timeout,
+    Interrupted,
+}
+
+impl Outcome {
+    pub fn code(self) -> i32 {
+        match self {
+            Self::Completed => 0,
+            Self::Error => 1,
+            Self::ApprovalUnavailable => 3,
+            Self::MaxTurns | Self::Timeout => 4,
+            Self::Interrupted => 130,
+        }
+    }
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Error => "error",
+            Self::ApprovalUnavailable => "approval_unavailable",
+            Self::MaxTurns => "max_turns",
+            Self::Timeout => "timeout",
+            Self::Interrupted => "interrupted",
+        }
+    }
+}
+
+/// Settled line for a run that never started (bad arguments or configuration): exit code 2.
+pub fn usage_error(json: bool, msg: &str) -> i32 {
+    if json {
+        let s = headless::Settled {
+            error: Some(msg.to_string()),
+            exit_code: 2,
+            reason: "usage".into(),
+            ..Default::default()
+        };
+        write_line("turn.failed", json!({ "error": msg }));
+        write_line("settled", serde_json::to_value(&s).unwrap_or_default());
+    }
+    eprintln!("mare: {msg}");
+    2
+}
+
+/// `--timeout` values: `90`, `90s`, `5m`, `1h`, `1500ms`.
+pub fn parse_duration(s: &str) -> Result<std::time::Duration, String> {
+    let s = s.trim();
+    let (num, mul_ms) = if let Some(n) = s.strip_suffix("ms") {
+        (n, 1u64)
+    } else if let Some(n) = s.strip_suffix('s') {
+        (n, 1000)
+    } else if let Some(n) = s.strip_suffix('m') {
+        (n, 60_000)
+    } else if let Some(n) = s.strip_suffix('h') {
+        (n, 3_600_000)
+    } else {
+        (s, 1000)
+    };
+    let n: f64 = num.trim().parse().map_err(|_| format!("invalid duration {s:?} (e.g. 90s, 5m, 1h)"))?;
+    if !n.is_finite() || n <= 0.0 {
+        return Err(format!("invalid duration {s:?}"));
+    }
+    Ok(std::time::Duration::from_millis((n * mul_ms as f64) as u64))
+}
+
+pub async fn run(host: Arc<Host>, prompt: String, json: bool, timeout: Option<std::time::Duration>) -> Result<i32> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     if json {
         write_line("session", serde_json::to_value(session_record(&host).await)?);
-        host.kernel.add_tap(tx);
     }
+    // always tapped: approvals nobody could answer decide exit code 3 in text mode too
+    host.kernel.add_tap(tx);
     let extra = public_extra(&host);
-    let print = |ev: mare_kernel::TapEvent| {
-        if headless::is_public_with(&ev.name, &extra) {
+    let mut approval_unavailable = false;
+    let mut print = |ev: mare_kernel::TapEvent| {
+        if ev.name == "tool/approval-result"
+            && ev.payload.get("decision").and_then(|d| d.as_str()) == Some("unavailable")
+        {
+            approval_unavailable = true;
+        }
+        if json && headless::is_public_with(&ev.name, &extra) {
             write_line(&ev.name, ev.payload);
         }
     };
+    let mut forced: Option<Outcome> = None;
     let res = {
         // empty prompt + -c: continue the interrupted turn instead of starting a new one
         let fut = async {
@@ -64,6 +142,13 @@ pub async fn run(host: Arc<Host>, prompt: String, json: bool) -> Result<i32> {
         tokio::pin!(fut);
         let term = crate::signals::terminate();
         tokio::pin!(term);
+        let deadline = async {
+            match timeout {
+                Some(d) => tokio::time::sleep(d).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(deadline);
         // SIGINT (SPEC §8.1 part three): the first cancels the turn (it then ends as aborted),
         // a second one exits right away
         let mut interrupts = 0u32;
@@ -73,12 +158,19 @@ pub async fn run(host: Arc<Host>, prompt: String, json: bool) -> Result<i32> {
                 r = &mut fut => break r,
                 _ = tokio::signal::ctrl_c() => {
                     interrupts += 1;
+                    forced = Some(Outcome::Interrupted);
                     if interrupts == 1 {
                         eprintln!("mare: interrupted — cancelling the turn (interrupt again to exit)");
                         let _ = host.abort().await;
                     } else {
                         break Err(anyhow::anyhow!("interrupted"));
                     }
+                }
+                // --timeout: cancel the turn like an interrupt, then report exit code 4
+                _ = &mut deadline, if forced.is_none() => {
+                    forced = Some(Outcome::Timeout);
+                    eprintln!("mare: --timeout reached — cancelling the turn");
+                    let _ = host.abort().await;
                 }
                 // SIGTERM/SIGHUP: stop the turn, then shut down normally (plugins get app/shutdown)
                 _ = &mut term => {
@@ -96,15 +188,31 @@ pub async fn run(host: Arc<Host>, prompt: String, json: bool) -> Result<i32> {
         print(ev);
     }
     drop(host);
-    let (settled, code) = match &res {
+    let (mut settled, outcome) = match &res {
         Ok(v) => {
             let error = v.get("error").and_then(|e| e.as_str()).map(str::to_string);
+            let kind = v.get("error_kind").and_then(|e| e.as_str());
             let text = v.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
-            let code = i32::from(error.is_some());
-            (headless::Settled { text, usage: v.get("usage").cloned(), error }, code)
+            let outcome = match (forced, kind, &error) {
+                (Some(f), _, _) => f,
+                (None, Some("max_turns"), _) => Outcome::MaxTurns,
+                (None, _, Some(_)) if approval_unavailable => Outcome::ApprovalUnavailable,
+                (None, _, Some(_)) => Outcome::Error,
+                (None, _, None) if approval_unavailable => Outcome::ApprovalUnavailable,
+                (None, _, None) => Outcome::Completed,
+            };
+            (headless::Settled { text, usage: v.get("usage").cloned(), error, ..Default::default() }, outcome)
         }
-        Err(e) => (headless::Settled { error: Some(format!("{e:#}")), ..Default::default() }, 1),
+        Err(e) => (
+            headless::Settled { error: Some(format!("{e:#}")), ..Default::default() },
+            forced.unwrap_or(Outcome::Error),
+        ),
     };
+    if settled.error.is_none() && outcome == Outcome::ApprovalUnavailable {
+        settled.error = Some("an approval was needed and nobody could answer (denied)".into());
+    }
+    settled.exit_code = outcome.code();
+    settled.reason = outcome.reason().into();
     if json {
         if let Some(e) = &settled.error {
             write_line("turn.failed", serde_json::to_value(headless::TurnFailed { error: e.clone() })?);
@@ -116,5 +224,5 @@ pub async fn run(host: Arc<Host>, prompt: String, json: bool) -> Result<i32> {
     if let Some(e) = &settled.error {
         eprintln!("mare: {e}");
     }
-    Ok(code)
+    Ok(settled.exit_code)
 }

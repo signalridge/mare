@@ -144,7 +144,29 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool) -> Result<i32> {
             ),
             None => r.line(false, "tmux clipboard", "couldn't run `tmux show -gv set-clipboard`"),
         }
+        // Shift+Enter inside tmux arrives as plain Enter unless tmux forwards extended keys
+        // (SPEC §8.1 part two; mare's own modifyOtherKeys parsing comes later)
+        let ek = std::process::Command::new("tmux")
+            .args(["show", "-gv", "extended-keys"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+        match ek.as_deref() {
+            Some("on") | Some("always") => r.line(true, "tmux keys", "extended-keys is on"),
+            _ => r.line(
+                false,
+                "tmux keys",
+                "extended-keys is off: Shift+Enter arrives as Enter — use `\\` + Enter or Alt+Enter for a newline, or add `set -g extended-keys on` to tmux.conf",
+            ),
+        }
     }
+    // stdout/stderr capture (SPEC §6.4.1 外部输出): what mare can intercept is shown above the
+    // live area; a program that opens the terminal device itself is outside that guarantee
+    r.line(
+        true,
+        "external output",
+        "output written to mare's stdout/stderr (plugins, libraries, child processes) is captured above the input box; programs that write to the terminal device directly can still disturb the screen",
+    );
 
     // session files (SPEC §3.6 part four): resuming trusts the checkpoint (length + mtime) and
     // parses only what follows it, so a damaged older prefix shows up here — the one place that

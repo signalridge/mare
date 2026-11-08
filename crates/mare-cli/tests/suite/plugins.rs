@@ -177,7 +177,7 @@ for line in sys.stdin:
     if "id" not in m:
         continue
     if m["method"] == "initialize":
-        r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake"}}
+        r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}}
     elif m["method"] == "tools/list":
         r = {"tools": [{"name": "echo", "description": "echo back", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}]}
     elif m["method"] == "tools/call":
@@ -212,6 +212,92 @@ for line in sys.stdin:
         assert!(unconfined, "MCP tools run outside the local sandbox");
         assert_eq!(out, "echo: hi");
         h.shutdown().await;
+    })
+    .await
+}
+
+/// Streamable HTTP through `mare.mcp` (rmcp): headers from the config reach the server, tools are
+/// registered and callable. The server is a tiny Python mock that answers JSON (no SSE).
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_http_servers_tools_are_registered_and_callable() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = env.home.path().join("http_mcp.py");
+        let port_file = env.home.path().join("port");
+        let headers_file = env.home.path().join("headers");
+        std::fs::write(
+            &script,
+            format!(
+                r#"import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        self.send_response(405); self.end_headers()
+    def do_DELETE(self):
+        self.send_response(200); self.end_headers()
+    def do_POST(self):
+        open({headers:?}, "a").write(self.headers.get("x-team", "") + "\n")
+        m = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        if "id" not in m:
+            self.send_response(202); self.end_headers(); return
+        if m["method"] == "initialize":
+            r = {{"protocolVersion": m["params"]["protocolVersion"], "capabilities": {{"tools": {{}}}}, "serverInfo": {{"name": "http-fake", "version": "1"}}}}
+        elif m["method"] == "tools/list":
+            r = {{"tools": [{{"name": "add", "description": "add numbers", "inputSchema": {{"type": "object", "properties": {{"a": {{"type": "number"}}, "b": {{"type": "number"}}}}}}}}]}}
+        elif m["method"] == "tools/call":
+            a = m["params"]["arguments"]
+            r = {{"content": [{{"type": "text", "text": str(a["a"] + a["b"])}}]}}
+        else:
+            r = {{}}
+        body = json.dumps({{"jsonrpc": "2.0", "id": m["id"], "result": r}}).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("mcp-session-id", "s1")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+s = HTTPServer(("127.0.0.1", 0), H)
+open({port:?}, "w").write(str(s.server_port))
+s.serve_forever()
+"#,
+                headers = headers_file.to_string_lossy(),
+                port = port_file.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let mut child = std::process::Command::new("python3").arg(&script).spawn().unwrap();
+        let t0 = std::time::Instant::now();
+        let port = loop {
+            if let Ok(p) = std::fs::read_to_string(&port_file)
+                && !p.is_empty()
+            {
+                break p;
+            }
+            assert!(t0.elapsed() < std::time::Duration::from_secs(10), "mock MCP server didn't start");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        let url = format!("http://127.0.0.1:{port}/mcp");
+        let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "web": { "url": url, "headers": { "x-team": "blue" } } } } } });
+        let h = env.host().config(cfg).no_session().build().await;
+        expose(&h);
+        wait_until(15, "the HTTP MCP tool to be registered", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__web__add') ~= nil").await }
+        })
+        .await;
+        let out: String = eval(
+            &h,
+            r#"local r = T:execute(nil, { id = "m1", name = "mcp__web__add", arguments = { a = 2, b = 3 } }, {})
+               return type(r.content) == "table" and r.content[1].text or tostring(r.content)"#,
+        )
+        .await;
+        h.shutdown().await;
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(out, "5");
+        assert!(std::fs::read_to_string(&headers_file).unwrap().lines().all(|l| l == "blue"), "configured headers on every request");
     })
     .await
 }

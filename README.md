@@ -10,6 +10,7 @@ mare                         # interactive TUI (main-screen mode: native scrollb
 mare "fix the failing test"  # TUI with an initial prompt
 mare -p "summarize @README.md"   # headless: print the final answer
 mare --json "…"              # headless JSON event stream
+mare -p --max-turns 20 --timeout 10m "…"  # headless limits (exit 4 when reached)
 mare --rpc                   # JSON-RPC 2.0 over stdin/stdout (docs/rpc.md)
 mare rpc schema              # JSON Schema of the RPC protocol
 mare acp                     # Agent Client Protocol server
@@ -25,6 +26,10 @@ In the TUI (interaction modelled on Claude Code and Kimi Code): `/help`, `/model
 context). Enter while the agent works queues a message, Ctrl+S steers it into the running turn,
 Esc interrupts (Esc Esc when idle undoes a prompt), Ctrl+O (or Ctrl+T) expands the transcript,
 Ctrl+G edits in `$EDITOR`, Ctrl+V pastes an image.
+
+Headless exit codes: `0` done, `1` error, `2` bad arguments or configuration, `3` an approval was
+needed and nobody could answer, `4` `--max-turns` / `--timeout` reached, `130` interrupted; the
+`--json` stream's last line (`settled`) carries the same `exit_code` and `reason`.
 
 ## Configuration
 
