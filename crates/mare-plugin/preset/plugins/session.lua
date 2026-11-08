@@ -373,9 +373,13 @@ return {
 			-- without parsing their whole history (a damaged file is read whole, leniently)
 			local tail
 			local skipped = 0
+			-- lock-free reads (another writer, or a damaged file) are stat-checked: a file that keeps
+			-- changing may still roll back its last batch (SPEC §3.6 part four)
+			local stable = true
 			if lenient then
-				local all, nskipped, intact = mare.store.read(path, { lenient = true })
+				local all, nskipped, intact, st = mare.store.read(path, { lenient = true })
 				skipped = nskipped or 0
+				stable = st ~= false
 				-- a fork copies only what comes before the first bad line (SPEC §3.6 part four)
 				if fork_it and intact and intact < #all then
 					all = table.move(all, 1, intact, 1, {})
@@ -384,6 +388,13 @@ return {
 				tail = { entries = all, partial = false, header = (h and h.type == "session") and h or nil }
 			else
 				tail = mare.store.read_from_compaction(path)
+				stable = tail.stable ~= false
+			end
+			if not opened and not stable and fork_it then
+				error(
+					"this session is being written right now and its end may still change — fork it again in a moment",
+					0
+				)
 			end
 			local entries = tail.entries
 			reset()
@@ -410,8 +421,21 @@ return {
 			-- first kept entry); otherwise read the whole file.
 			if S.partial and not tail_covers_leaf() then
 				S.entries, S.list = {}, {}
-				apply_entries(mare.store.read(path))
+				local all, _, _, st = mare.store.read(path)
+				apply_entries(all)
 				S.partial = false
+				if st == false then
+					stable = false
+					if not opened and fork_it then
+						error(
+							"this session is being written right now and its end may still change — fork it again in a moment",
+							0
+						)
+					end
+				end
+			end
+			if not opened and not stable and mare.ui.connected() then
+				ui.notify("This session is being written right now — the read-only view may be incomplete", "warning")
 			end
 			if opened then
 				S.file = f
@@ -632,7 +656,15 @@ return {
 		end
 
 		function session.info(_, _)
-			return { id = S.id, path = S.path, name = S.name, leaf = S.leaf, count = #S.list }
+			-- ephemeral (--no-session, SPEC §5.1): nothing is persisted, no crash recovery
+			return {
+				id = S.id,
+				path = S.path,
+				name = S.name,
+				leaf = S.leaf,
+				count = #S.list,
+				ephemeral = (mare.args and mare.args.no_session) and true or nil,
+			}
 		end
 		--- files edited by tools in this session: { {path, old (string|false), new (string|false)} }
 		--- old = content before the first edit, new = content now (Ctrl+R "session" scope)

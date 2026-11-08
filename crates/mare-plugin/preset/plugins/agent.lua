@@ -8,7 +8,8 @@
 --   agent/steer {text} (the user interjected while the agent was busy)
 --   agent/queue {steer, follow} (queued inputs changed; the session persists them, dsh inbox)
 -- Hooks: waterfall input/transform(msg), context/transform(messages), request/build(req),
---   tool/after(result, call); policy tool/before(call, info) and tool/approval(call, info)
+--   tool/after(result, call); tool/rewrite, policy tool/before and tool/approval run inside
+--   the host's tools:execute entry (tools plugin), which this loop calls
 --   (SPEC §3.6: every listener votes, deny > ask > allow, failures deny);
 --   info = {side_effect, idempotent, unconfined}. bail agent/persist {message} and
 --   agent/tool-state {call_id, name, state = "prepared"|"started"|"completed", side_effect,
@@ -311,91 +312,11 @@ return {
 			})
 		end
 
-		--- approval for an `ask` verdict (SPEC §5.9). Decisions (Codex ReviewDecision):
-		---   allow (once) · allow_session · allow_amend (+ `amendment`, a rule the permissions
-		---   plugin persists) · deny · abort (deny and end the turn).
-		--- tool/approval listeners vote (policy; an RPC host answers via `approval.request`);
-		--- without any, an interactive UI asks the user; otherwise (headless) it's denied.
-		--- Returns {decision, reason?, amendment?, sandbox?, source}. Core only reports the
-		--- decision (`tool/approval-result`); caching allow_session / persisting amendments is the
-		--- permissions plugin's job.
-		local function approve_now(call, info, verdict)
-			if ctx:has_listeners("tool/approval") then
-				local v = ctx:policy("tool/approval", call, info, verdict)
-				if v.unavailable then
-					-- nobody could answer (RPC host gone…): a deny, recorded as `unavailable`
-					return { decision = "unavailable", reason = v.reason, source = "policy" }
-				end
-				if v.decision == "allow" then
-					return {
-						decision = v.grant or "allow",
-						amendment = v.amendment,
-						sandbox = v.sandbox,
-						source = "policy",
-					}
-				end
-				return {
-					decision = v.abort and "abort" or "deny",
-					reason = v.reason or (v.decision == "ask" and "nobody approved the request" or nil),
-					source = "policy",
-				}
-			end
-			if mare.ui.connected() then
-				local what = info.unconfined and " (runs outside the local sandbox)" or ""
-				local items = { "Allow once", "Allow for this session" }
-				local choices = { "allow", "allow_session" }
-				if verdict.amendment then
-					items[#items + 1] = "Allow and remember: " .. tostring(verdict.amendment.description or "this rule")
-					choices[#choices + 1] = "allow_amend"
-				end
-				items[#items + 1] = "Deny"
-				choices[#choices + 1] = "deny"
-				items[#items + 1] = "Deny and stop this turn"
-				choices[#choices + 1] = "abort"
-				local i = mare.ui.select({
-					wait_kind = "approval", -- ui/wait-start {kind = "approval"} (status, notify, herdr)
-					title = ("Allow %s%s?%s"):format(
-						call.name,
-						what,
-						verdict.reason and ("  " .. tostring(verdict.reason)) or ""
-					),
-					items = items,
-				})
-				local d = i and choices[i] or "deny"
-				return {
-					decision = d,
-					amendment = d == "allow_amend" and verdict.amendment or nil,
-					reason = (d == "deny" or d == "abort") and "declined by the user" or nil,
-					source = "user",
-				}
-			end
-			-- SPEC §3.2: nobody can answer → `unavailable`, treated as deny and recorded
-			return {
-				decision = "unavailable",
-				reason = "approval required but nobody can answer (headless)",
-				source = "none",
-			}
-		end
-
-		-- one approval at a time: concurrent tool calls of a parallel group never stack prompts
-		local approval_tx, approval_rx = mare.task.channel()
-		approval_tx:send(true)
-		local function approve(call, info, verdict)
-			approval_rx:recv()
-			local ok, a = pcall(approve_now, call, info, verdict)
-			approval_tx:send(true)
-			if not ok then
-				return { decision = "deny", reason = tostring(a), source = "error" }
-			end
-			return a
-		end
-
+		--- Run one tool call through the host's guarded entry (tools:execute: rewrite → frozen
+		--- snapshot → policy vote → approval → re-check → controlled execution, SPEC §3.6 part
+		--- one). The agent only supplies persistence: `prepared` / `started` records must reach
+		--- the session before the entry goes on (a failure refuses the call).
 		local function run_tool(call, token)
-			local se, idem, unconfined = "external", false, false
-			if ctx.tools.side_effect then
-				se, idem, unconfined = ctx.tools:side_effect(call.name)
-			end
-			local info = { side_effect = se, idempotent = idem, unconfined = unconfined }
 			-- persistence fault: every tool stops (read-only ones also write prepared + result)
 			-- until the missing records are written again (SPEC §3.6 part 4)
 			local function not_saved(err)
@@ -410,81 +331,16 @@ return {
 			if A.persist_error and not flush_pending() then
 				return not_saved(A.persist_error)
 			end
-			local pok, perr = tool_state(call, "prepared", info)
-			if not pok then
-				return not_saved(perr)
-			end
-			local verdict = ctx:policy("tool/before", call, info)
-			if verdict.arguments ~= nil then
-				-- a policy listener rewrote the arguments (never applied to denied calls); run the
-				-- rewritten call — tools:execute validates the arguments against the schema again
-				local c = {}
-				for k, v in pairs(call) do
-					c[k] = v
-				end
-				c.arguments = verdict.arguments
-				call = c
-			end
-			local sandbox = verdict.sandbox
-			if verdict.decision == "ask" then
-				local a = approve(call, info, verdict)
-				ctx:emit("tool/approval-result", {
-					call = call,
-					info = info,
-					decision = a.decision,
-					amendment = a.amendment,
-					source = a.source,
-					reason = a.reason,
-				})
-				if a.decision == "unavailable" then
-					-- what was asked and the outcome go into the session (SPEC §3.2, dsh user-approval)
-					local session = ctx:inject("session")
-					if session then
-						pcall(session.record, session, "approval/unavailable", {
-							call_id = call.id,
-							tool = call.name,
-							arguments = call.arguments,
-							reason = a.reason,
-						})
-					end
-				end
-				if a.decision == "abort" then
-					-- end the turn: the remaining calls report "Aborted", the loop stops
-					token:cancel()
-				end
-				if not (a.decision == "allow" or a.decision == "allow_session" or a.decision == "allow_amend") then
-					return {
-						content = "Tool call denied: " .. tostring(a.reason or verdict.reason or "not approved"),
-						is_error = true,
-					}
-				end
-				-- an approval answer can only narrow what was requested (SPEC §5.9 part one): it is
-				-- intersected with the request per dimension, never substituted for it
-				if a.sandbox ~= nil then
-					sandbox = mare.proc.sandbox.intersect(sandbox, a.sandbox) or sandbox
-				end
-			elseif verdict.decision ~= "allow" then
-				if verdict.abort then
-					token:cancel()
-				end
-				return {
-					content = "Tool call blocked: " .. tostring(verdict.reason or verdict.block or "denied by policy"),
-					is_error = true,
-				}
-			end
-			-- `started` must be on disk before the call runs (side effects: fsynced by the store):
-			-- crash recovery must know the call may have run
-			local sok, serr = tool_state(call, "started", info)
-			if not sok then
-				return not_saved(serr)
-			end
-			-- a plugin reload in progress finishes first (the tool may be being replaced)
-			ctx:reload_barrier()
-			ctx:emit("agent/tool-start", { call = call, info = info })
 			local ok, res = pcall(function()
 				return ctx.tools:execute(call, {
 					cancel = token,
-					sandbox = sandbox,
+					on_state = function(c, state, info)
+						local sok, serr = tool_state(c, state, info)
+						if sok and state == "started" then
+							ctx:emit("agent/tool-start", { call = c, info = info })
+						end
+						return sok, serr
+					end,
 					on_update = function(partial)
 						ctx:emit("agent/tool-update", { call = call, partial = partial })
 					end,
@@ -492,6 +348,15 @@ return {
 			end)
 			if not ok then
 				res = { content = "Tool error: " .. tostring(res), is_error = true }
+			end
+			if res.error_code == "persist_failed" then
+				A.halt = A.halt or "the session can't be saved"
+				return res
+			end
+			if res.refused then
+				-- never started (denied, invalid, blocked): no tool/after, no truncation
+				res.refused = nil
+				return res
 			end
 			res = ctx:waterfall("tool/after", res, call) or res
 			res = apply_truncation_policy(res)

@@ -3,6 +3,7 @@
 --
 -- Tool definition:
 --   { description=, parameters=<JSON schema>, execute=function(args, tctx) -> result,
+--     (tctx = { cancel, update, cwd, call_id, idempotency_key })
 --     summary=function(args) -> "Read(src/main.rs)" , render=function(args, result, expanded) -> node,
 --     enabled=function(model, mode) -> bool }
 -- result = { content=string|blocks, is_error=bool, details=table, display=node }
@@ -66,6 +67,13 @@ return {
 		local order = {}
 
 		local tools = {}
+		local def_seq = 0
+		-- bumped whenever the effective permission policy may have changed (preset switch, rule
+		-- edits): approvals given under an older policy are void (SPEC §3.2)
+		local policy_gen = 0
+		ctx:on("permission/changed", function()
+			policy_gen = policy_gen + 1
+		end)
 
 		--- side effects (SPEC §3.6): side_effect = "read" | "write" (local files only) |
 		--- "external" (anything beyond this machine's files: shell, network, git push…), plus
@@ -100,6 +108,8 @@ return {
 				table.insert(order, name)
 			end
 			table.insert(st, def)
+			def_seq = def_seq + 1
+			def._version = def_seq -- the snapshot binds approvals to this exact definition
 			def._running = {} -- cancel tokens of calls in flight (cancelled when the owner goes away)
 			caller:on_dispose(function()
 				-- hot reload / unload (SPEC §3.6): calls of this definition still running are
@@ -310,26 +320,328 @@ return {
 			return res
 		end
 
-		--- execute(call, {cancel, on_update, sandbox}) -> result. The tool runs inside a core
-		--- execution context (SPEC §3.6): every mare.fs / proc / http / net call it makes —
-		--- including from tasks and coroutines it starts — is checked against the sandbox policy
-		--- (`opts.sandbox` = a per-call policy decided before the call, else the session's).
-		function tools.execute(_, _, call, opts)
-			local def = registry[call.name]
-			if not def or (tools.is_disabled and tools.is_disabled(tools, ctx, call.name)) then
-				return { content = "Unknown tool: " .. tostring(call.name), is_error = true }
+		--- the policy version: a counter plus the session's current sandbox policy
+		local function policy_version()
+			return tostring(policy_gen) .. ":" .. tostring(mare.proc.sandbox.generation())
+		end
+		--- canonical serialization for hashing: sorted keys, exact numbers (mare.json.encode
+		--- doesn't promise a key order)
+		local function canon(v, out)
+			local t = type(v)
+			if t == "table" then
+				local n = #v
+				local keys = {}
+				for k in pairs(v) do
+					keys[#keys + 1] = k
+				end
+				if n > 0 and #keys == n then
+					out[#out + 1] = "["
+					for i = 1, n do
+						canon(v[i], out)
+						out[#out + 1] = ","
+					end
+					out[#out + 1] = "]"
+				else
+					table.sort(keys, function(a, b)
+						return tostring(a) < tostring(b)
+					end)
+					out[#out + 1] = "{"
+					for _, k in ipairs(keys) do
+						out[#out + 1] = ("%q:"):format(tostring(k))
+						canon(v[k], out)
+						out[#out + 1] = ","
+					end
+					out[#out + 1] = "}"
+				end
+			elseif t == "string" then
+				out[#out + 1] = ("%q"):format(v)
+			elseif t == "number" then
+				out[#out + 1] = math.type(v) == "integer" and tostring(v) or ("%.17g"):format(v)
+			else
+				out[#out + 1] = tostring(v)
+			end
+			return out
+		end
+		local function snapshot_hash(snap)
+			return mare.crypto.sha256(table.concat(canon({
+				name = snap.name,
+				arguments = snap.arguments,
+				cwd = snap.cwd,
+				sandbox = snap.sandbox or false,
+				policy = snap.policy_version,
+				tool = snap.tool_version,
+			}, {})))
+		end
+
+		--- approval for an `ask` verdict (SPEC §5.9). Decisions (Codex ReviewDecision):
+		---   allow (once) · allow_session · allow_amend (+ `amendment`, a rule the permissions
+		---   plugin persists) · deny · abort (deny and end the turn).
+		--- tool/approval listeners vote (policy; an RPC host answers via `approval.request`);
+		--- without any, an interactive UI asks the user; otherwise (headless) it's `unavailable`.
+		local function approve_now(call, info, verdict)
+			if ctx:has_listeners("tool/approval") then
+				local v = ctx:policy("tool/approval", call, info, verdict)
+				if v.unavailable then
+					return { decision = "unavailable", reason = v.reason, source = "policy" }
+				end
+				if v.decision == "allow" then
+					return {
+						decision = v.grant or "allow",
+						amendment = v.amendment,
+						sandbox = v.sandbox,
+						source = "policy",
+					}
+				end
+				return {
+					decision = v.abort and "abort" or "deny",
+					reason = v.reason or (v.decision == "ask" and "nobody approved the request" or nil),
+					source = "policy",
+				}
+			end
+			if mare.ui.connected() then
+				local what = info.unconfined and " (runs outside the local sandbox)" or ""
+				local items = { "Allow once", "Allow for this session" }
+				local choices = { "allow", "allow_session" }
+				if verdict.amendment then
+					items[#items + 1] = "Allow and remember: " .. tostring(verdict.amendment.description or "this rule")
+					choices[#choices + 1] = "allow_amend"
+				end
+				items[#items + 1] = "Deny"
+				choices[#choices + 1] = "deny"
+				items[#items + 1] = "Deny and stop this turn"
+				choices[#choices + 1] = "abort"
+				local i = mare.ui.select({
+					wait_kind = "approval", -- ui/wait-start {kind = "approval"} (status, notify, herdr)
+					title = ("Allow %s%s?%s"):format(
+						call.name,
+						what,
+						verdict.reason and ("  " .. tostring(verdict.reason)) or ""
+					),
+					items = items,
+				})
+				local d = i and choices[i] or "deny"
+				return {
+					decision = d,
+					amendment = d == "allow_amend" and verdict.amendment or nil,
+					reason = (d == "deny" or d == "abort") and "declined by the user" or nil,
+					source = "user",
+				}
+			end
+			-- SPEC §3.2: nobody can answer → `unavailable`, treated as deny and recorded
+			return {
+				decision = "unavailable",
+				reason = "approval required but nobody can answer (headless)",
+				source = "none",
+			}
+		end
+		-- one approval at a time: concurrent calls never stack prompts
+		local approval_tx, approval_rx = mare.task.channel()
+		approval_tx:send(true)
+		local function approve(call, info, verdict, custom)
+			approval_rx:recv()
+			local ok, a = pcall(custom or approve_now, call, info, verdict)
+			approval_tx:send(true)
+			if not ok then
+				return { decision = "deny", reason = tostring(a), source = "error" }
+			end
+			return a
+		end
+		local function granted(d)
+			return d == "allow" or d == "allow_session" or d == "allow_amend"
+		end
+
+		--- The guarded pipeline every tool call takes (SPEC §3.2 / §3.6; Codex hook_runtime →
+		--- exec_policy → orchestrator, dsh pipeline.ts argument freezing). It lives here, in the
+		--- host's tools service, so a plugin that replaces the agent loop can't skip it:
+		---   1. `tool/rewrite` (strict chain) → schema validation;
+		---   2. freeze a snapshot {arguments, cwd, sandbox requirement, policy version, tool
+		---      definition version} + hash;
+		---   3. `tool/before` votes on the snapshot (votes can't rewrite); `ask` → approval bound to
+		---      the snapshot hash;
+		---   4. right before running, re-check hash, cwd, policy version and tool definition; any
+		---      change voids the approval and the call starts over at step 1 (at most 3 times);
+		---   5. `on_state("started")` must be persisted, then the tool runs in a core execution
+		---      context with the voted sandbox (capability matching happens there).
+		--- Returns (result, frozen call, sandbox). Errors refused before running carry `refused`.
+		local function guarded(call, opts, def, info)
+			-- freeze by value: nobody holding the caller's table (or the voted copy) can change what runs
+			local function clone(v)
+				return mare.json.decode(mare.json.encode(v == nil and {} or v))
 			end
 			local args = call.arguments or {}
 			if type(args) == "string" then
 				args = mare.json.decode(args) or {}
 			end
-			local verr = validate(def, args)
-			if verr then
-				return { content = "Invalid arguments: " .. verr, is_error = true }
+			local pristine = clone(args)
+			local requested = opts.sandbox
+			for _ = 1, 3 do
+				local rewritten, rerr =
+					ctx:rewrite("tool/rewrite", { id = call.id, name = call.name, arguments = clone(pristine) })
+				if rerr then
+					return { content = "Tool call blocked: " .. tostring(rerr), is_error = true, refused = true }
+				end
+				local verr = validate(def, rewritten or {})
+				if verr then
+					return { content = "Invalid arguments: " .. verr, is_error = true, refused = true }
+				end
+				local snap = {
+					name = call.name,
+					arguments = clone(rewritten), -- what runs: never handed to listeners
+					cwd = mare.cwd,
+					sandbox = requested,
+					policy_version = policy_version(),
+					tool_version = def._version,
+				}
+				snap.hash = snapshot_hash(snap)
+				-- the frozen call: one table for the vote, the approval and its result event
+				local frozen = {
+					id = call.id,
+					name = call.name,
+					arguments = clone(snap.arguments),
+					snapshot = snap.hash,
+				}
+				local verdict = ctx:policy("tool/before", frozen, info)
+				local sandbox = verdict.sandbox
+				if requested ~= nil then
+					-- a caller can only narrow what the vote decided (nil = the session's current
+					-- policy); "off" never wins an intersection
+					sandbox = mare.proc.sandbox.intersect(sandbox, requested) or sandbox
+				end
+				if verdict.decision == "ask" then
+					local a = approve(frozen, info, verdict, opts.approve)
+					ctx:emit("tool/approval-result", {
+						call = frozen,
+						info = info,
+						decision = a.decision,
+						amendment = a.amendment,
+						source = a.source,
+						reason = a.reason,
+						snapshot = snap.hash,
+					})
+					if a.decision == "unavailable" then
+						local session = ctx:inject("session")
+						if session then
+							pcall(session.record, session, "approval/unavailable", {
+								call_id = call.id,
+								tool = call.name,
+								arguments = snap.arguments,
+								reason = a.reason,
+							})
+						end
+					end
+					if a.decision == "abort" and opts.cancel then
+						opts.cancel:cancel()
+					end
+					if not granted(a.decision) then
+						return {
+							content = "Tool call denied: " .. tostring(a.reason or verdict.reason or "not approved"),
+							is_error = true,
+							refused = true,
+						},
+							frozen
+					end
+					if a.sandbox ~= nil then
+						sandbox = mare.proc.sandbox.intersect(sandbox, a.sandbox) or sandbox
+					end
+				elseif verdict.decision ~= "allow" then
+					if verdict.abort and opts.cancel then
+						opts.cancel:cancel()
+					end
+					return {
+						content = "Tool call blocked: "
+							.. tostring(verdict.reason or verdict.block or "denied by policy"),
+						is_error = true,
+						refused = true,
+					},
+						frozen
+				end
+				-- re-check right before running: an approval binds this exact snapshot
+				local cur = {
+					name = call.name,
+					arguments = frozen.arguments, -- a listener that mutated the table changes the hash
+					cwd = mare.cwd,
+					sandbox = requested,
+					policy_version = policy_version(),
+					tool_version = registry[call.name] and registry[call.name]._version,
+				}
+				if snapshot_hash(cur) == snap.hash and registry[call.name] == def then
+					return nil, frozen, sandbox, snap.arguments
+				end
+				def = registry[call.name]
+				if not def then
+					return { content = "Unknown tool: " .. tostring(call.name), is_error = true, refused = true },
+						frozen
+				end
+				-- something changed while voting / waiting for approval: start over from the rewrite
+				ctx:emit("tool/snapshot-void", { call = frozen, reason = "the call changed before it ran" })
+			end
+			return {
+				content = "Tool call blocked: its arguments, working directory or permission policy kept changing before it could run",
+				is_error = true,
+				refused = true,
+			}
+		end
+
+		--- execute(call, opts) -> result, frozen_call. The one entry for running a tool (SPEC
+		--- §3.6 part one): rewrite, policy vote, approval, snapshot re-check, persistence hooks and
+		--- controlled execution all happen here. opts:
+		---   cancel (token) · on_update(partial) · sandbox (can only narrow the voted policy) ·
+		---   on_state(call, state, info) -> ok, err: persistence of `prepared` / `started` (a
+		---     failure refuses the call with error_code = "persist_failed") ·
+		---   approve(call, info, verdict) -> {decision, ...}: replaces the built-in approval UI.
+		--- The tool runs inside a core execution context: every mare.fs / proc / http / net call
+		--- it makes is checked against the sandbox policy.
+		function tools.execute(_, _, call, opts)
+			opts = opts or {}
+			local def = registry[call.name]
+			if not def or (tools.is_disabled and tools.is_disabled(tools, ctx, call.name)) then
+				return { content = "Unknown tool: " .. tostring(call.name), is_error = true }
+			end
+			-- a plugin reload in progress finishes first (the tool may be being replaced)
+			ctx:reload_barrier()
+			def = registry[call.name]
+			if not def then
+				return { content = "Unknown tool: " .. tostring(call.name), is_error = true }
+			end
+			local info = { side_effect = def.side_effect, idempotent = def.idempotent, unconfined = def.unconfined }
+			local function persisted(state, c)
+				if not opts.on_state then
+					return true
+				end
+				local ok, err = opts.on_state(c, state, info)
+				if ok then
+					return true
+				end
+				return false,
+					{
+						content = "Not run: the session can't be saved ("
+							.. tostring(err)
+							.. "); no tool runs until session writes work again.",
+						is_error = true,
+						error_code = "persist_failed",
+						refused = true,
+					}
+			end
+			local pok, perr = persisted("prepared", call)
+			if not pok then
+				return perr, call
+			end
+			local refused, frozen, sandbox, args = guarded(call, opts, def, info)
+			if refused then
+				return refused, frozen or call
+			end
+			def = registry[call.name]
+			-- `started` must be on disk before the call runs (crash recovery must know it may have run)
+			local sok, serr = persisted("started", frozen)
+			if not sok then
+				return serr, frozen
 			end
 			-- per-call token: cancelled by the caller (Esc) or by the tool's owner being disposed
-			local tok = (opts and opts.cancel) and opts.cancel:child() or mare.task.token()
-			local tctx = { cancel = tok, update = opts and opts.on_update, cwd = mare.cwd }
+			local tok = opts.cancel and opts.cancel:child() or mare.task.token()
+			-- the call id doubles as an idempotency key (dsh exec.callId): with --no-session there is
+			-- no crash recovery, so tools that can dedupe external effects should key on it (SPEC §5.1)
+			local tctx =
+				{ cancel = tok, update = opts.on_update, cwd = mare.cwd, call_id = call.id, idempotency_key = call.id }
 			local running = def._running
 			if running then
 				running[tok] = true
@@ -339,7 +651,7 @@ return {
 				tool = call.name,
 				call_id = call.id,
 				cwd = mare.cwd,
-				sandbox = opts and opts.sandbox,
+				sandbox = sandbox,
 				unconfined = def.unconfined,
 			}
 			-- dsh timeout-policy: on timeout the call's token is cancelled first, so cooperative tools
@@ -936,6 +1248,10 @@ return {
 			end
 			if r.cancelled then
 				notes[#notes + 1] = "[command aborted]"
+			end
+			if r.stop_unconfirmed then
+				-- SPEC §3.6 part five: never claim the tree was cleaned up when it wasn't confirmed
+				notes[#notes + 1] = "[stop_unconfirmed: the process tree could not be confirmed stopped]"
 			end
 			return bash_result(a, {
 				out = mare.text.sanitize(r.stdout or ""),

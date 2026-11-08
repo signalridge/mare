@@ -53,6 +53,7 @@ return {
 		-- replaced) everything runs with full access, and the capsule says so
 		local mode = ctx.permissions and ctx.permissions:preset() or "full-access"
 		local workflow = false
+		local ephemeral = mare.args and mare.args.no_session and true or false
 		local partial = false
 		local jobs_running = {}
 		local MODE_STYLE = {
@@ -76,6 +77,10 @@ return {
 							text = MODE_TEXT[mode] or string.upper(mode),
 							style = MODE_STYLE[mode] or "MareModeCustom",
 						}
+				end
+				-- --no-session (SPEC §5.1): nothing is persisted and a crash can't be recovered
+				if ephemeral then
+					segs[#segs + 1] = { text = "ephemeral", style = "MareWarning" }
 				end
 				if workflow then
 					segs[#segs + 1] = { text = ui.icon("workflow") .. " workflow", style = "MareAccent" }

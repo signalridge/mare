@@ -25,7 +25,7 @@ return {
 		notify_inline_bytes = 2048, -- completion notices include output up to this size
 		max_wakeups = nil, -- consecutive wake-ups of an idle agent without user input (nil = no limit)
 		batch_ms = 50, -- jobs finishing within this window share one notification
-		kill_grace_ms = 2000, -- SIGTERM, then SIGKILL after this long
+		kill_grace_ms = 3000, -- SIGTERM, then SIGKILL after this long (dsh stopGraceMs; SPEC §3.6 part five)
 		widget = true, -- running-jobs line above the input box
 	},
 	apply = function(ctx, cfg)
@@ -65,6 +65,10 @@ return {
 
 		local function status_text(job)
 			local s = job.status
+			if job.stop_unconfirmed then
+				-- couldn't confirm the process tree ended (SPEC §3.6 part five): say so
+				return s .. ", stop_unconfirmed"
+			end
 			if job.code ~= nil and s ~= "running" then
 				s = s .. (" (exit %d)"):format(job.code)
 			elseif job.signal and s ~= "running" then
@@ -169,7 +173,8 @@ return {
 			local finished = {}
 			for _, id in ipairs(order) do
 				local j = jobs[id]
-				if j and j.status ~= "running" then
+				-- a stop that couldn't be confirmed stays listed (not reused, still visible)
+				if j and j.status ~= "running" and not j.stop_unconfirmed then
 					finished[#finished + 1] = j
 				end
 			end
@@ -296,11 +301,13 @@ return {
 			if opts == nil or opts.silent ~= false then
 				j.suppress = true
 			end
-			pcall(j.handle.kill, j.handle, "TERM")
+			-- hard stop: TERM → grace → KILL → bounded reap; a tree that can't be confirmed gone is
+			-- reported as stop_unconfirmed (SPEC §3.6 part five), never "cleaned up"
 			ctx:spawn(function()
-				mare.task.sleep(cfg.kill_grace_ms)
-				if j.status == "running" then
-					pcall(j.handle.kill, j.handle, "KILL")
+				local ok, r = pcall(j.handle.stop, j.handle, { grace_ms = cfg.kill_grace_ms })
+				if ok and r and r.stop_unconfirmed then
+					j.stop_unconfirmed = true
+					changed(j)
 				end
 			end)
 			changed(j)

@@ -559,8 +559,15 @@ function ToolsService:list() end
 function ToolsService:definitions(model, names) end
 ---@async
 ---@param call {id: string, name: string, arguments: table}
----@param opts? {cancel?: mare.Token, on_update?: fun(partial: table)}
----@return mare.ToolResult
+--- The one guarded entry for running a tool (SPEC §3.6 part one): `tool/rewrite` → schema
+--- check → frozen snapshot + hash → `tool/before` vote → approval bound to the snapshot →
+--- re-check (hash, cwd, policy generation, tool definition; any change restarts from the
+--- rewrite, at most 3 times) → `on_state("started")` → controlled execution. Any caller —
+--- including a replacement agent loop — goes through all of it. `opts.sandbox` can only narrow
+--- the voted policy. Returns the result and the frozen call (`snapshot` = its hash).
+---@param opts? {cancel?: mare.Token, on_update?: fun(partial: table), sandbox?: any, on_state?: fun(call: table, state: "prepared"|"started", info: table): boolean?, string?, approve?: fun(call: table, info: table, verdict: table): table}
+---@return mare.ToolResult result
+---@return table frozen
 function ToolsService:execute(call, opts) end
 ---@param model? mare.Model
 ---@return "apply_patch"|"replace"
@@ -733,7 +740,8 @@ function SessionService:records(kind) end
 ---@param spec mare.SandboxSpec|nil
 ---@return mare.SandboxPolicy|nil
 function SessionService:set_sandbox_mode(spec) end
----@return {id: string, path?: string, name?: string, leaf?: string, count: integer}
+--- `ephemeral`: `--no-session` — nothing is persisted, no resume, no crash recovery (SPEC §5.1)
+---@return {id: string, path?: string, name?: string, leaf?: string, count: integer, ephemeral?: boolean}
 function SessionService:info() end
 --- A sub-session (e.g. a sub-agent conversation): `<session dir>/agents/<run_id>/<seq>-<label>.jsonl`
 --- in the normal session format, locked for writing like any session. The header records
@@ -856,7 +864,6 @@ function UiService:key(key, fn, desc) end
 ---@field unavailable? boolean with deny: nobody could answer (recorded as `unavailable`)
 ---@field amendment? table a rule the permissions plugin may persist (opaque to the core)
 ---@field sandbox? table|string a per-call sandbox
----@field arguments? table rewritten tool arguments (re-validated against the tool schema)
 local Ctx = {}
 ---@param event string
 ---@param fn fun(...): any
@@ -874,12 +881,21 @@ function Ctx:bail(event, ...) end
 --- and the **first deny stops it** (final); otherwise ask > allow. Errors, timeouts,
 --- cancellation and invalid votes count as deny. Used for `tool/before`, `tool/approval`,
 --- `net/approval`. A vote is nil (no objection), "allow" | "deny" | "ask", or a mare.PolicyVote
---- table with only known fields (unknown decisions or fields = invalid = deny). Argument
---- rewrites chain (the next listener sees them) and are dropped when the call is denied.
+--- table with only known fields (unknown decisions or fields = invalid = deny). Votes never
+--- rewrite: `arguments` in a vote is invalid (deny) — rewriting happens before, in `tool/rewrite`.
 ---@async
 ---@param event string
----@return {decision: "allow"|"ask"|"deny", reason?: string, reasons: {plugin: string, decision: string, reason?: string}[], grant?: "allow"|"allow_session"|"allow_amend", abort?: true, unavailable?: true, amendment?: table, sandbox?: any, arguments?: table, block?: string}
+---@return {decision: "allow"|"ask"|"deny", reason?: string, reasons: {plugin: string, decision: string, reason?: string}[], grant?: "allow"|"allow_session"|"allow_amend", abort?: true, unavailable?: true, amendment?: table, sandbox?: any, block?: string}
 function Ctx:policy(event, ...) end
+--- Strict rewrite chain (`tool/rewrite`): each listener gets a copy of the call with the
+--- arguments so far and returns nil (keep) or new arguments. An error, timeout or non-table
+--- result fails the rewrite (the call is refused).
+---@async
+---@param event string
+---@param call {id?: string, name: string, arguments: table}
+---@return table? arguments
+---@return string? error
+function Ctx:rewrite(event, call) end
 ---@param event string
 ---@return boolean
 function Ctx:has_listeners(event) end
@@ -924,7 +940,7 @@ function Ctx:problems() end
 ---@class mare.ToolDef
 ---@field description string|fun(model: table, mode: string): string
 ---@field parameters table|fun(model: table, mode: string): table JSON schema
----@field execute async fun(args: table, tctx: {cancel: mare.Token, update?: fun(partial: table), cwd: string}): table|string
+---@field execute async fun(args: table, tctx: {cancel: mare.Token, update?: fun(partial: table), cwd: string, call_id: string, idempotency_key: string}): table|string
 ---@field readonly? boolean no side effects: consecutive read-only calls run in parallel
 ---@field side_effect? "read"|"write"|"external" SPEC §3.6 (default: "read" when readonly, else "external"); write = local files only, external = anything beyond them (shell, network, git push)
 ---@field idempotent? boolean safe to run twice (default: true only for read); a side-effecting non-idempotent call that crashed mid-way resumes as outcome_unknown, never replayed
@@ -1079,6 +1095,9 @@ function mare.proc.sandbox.policy(spec, cwd) end
 --- The session's current policy (enforced inside tool calls), nil = unconfined.
 ---@return mare.SandboxPolicy|nil
 function mare.proc.sandbox.current() end
+--- Changes whenever the current policy or the admin constraint changes (approvals are bound to it).
+---@return integer
+function mare.proc.sandbox.generation() end
 --- Replace the current policy (takes effect from the next call); errors on an invalid spec.
 --- Prefer `ctx.session:set_sandbox_mode(spec)`, which also logs it in the session.
 ---@param spec mare.SandboxSpec|nil
@@ -1116,7 +1135,7 @@ function mare.proc.sandbox.escalate(current, sandbox_permissions, justification)
 function mare.proc.sandbox.marker(level) end
 ---@type mare.SandboxLevel[]
 mare.proc.sandbox.levels = {}
----@return {platform: string, mechanism: "seatbelt"|"bwrap"|"landlock"|"windows-acl"|"windows-user"|"none", enforcement: "full"|"partial"|"none", levels: mare.SandboxLevel[], caps: mare.SandboxCap[], missing: mare.SandboxCap[], summary: string, network_filter: boolean, network_block: boolean, restrict_read: boolean} capability dimensions are probed on this host (not inferred from the backend name)
+---@return {platform: string, mechanism: "seatbelt"|"bwrap"|"landlock"|"windows-acl"|"windows-user"|"none", enforcement: "full"|"partial"|"none", levels: mare.SandboxLevel[], caps: mare.SandboxCap[], missing: mare.SandboxCap[], summary: string, network_scope: string, network_filter: boolean, network_block: boolean, restrict_read: boolean} capability dimensions are probed on this host (not inferred from the backend name); `network_scope` says what domain rules guarantee (the connection target, not names inside HTTPS tunnels)
 function mare.proc.sandbox.capabilities() end
 --- Start a long-running process whose output goes to a bounded ring buffer (SPEC §5.7).
 --- `spill` additionally receives the complete output.
@@ -1231,7 +1250,7 @@ function mare.net.unix.listen(path, handler, opts) end
 ---@field socket string path of the session's peer socket (least-privilege RPC subset, docs/rpc.md)
 ---@field token string random token a peer presents in `initialize` (the entry file is 0600)
 ---@field identity_check "exe"|"registry-token"|"none" how this platform verifies who connects
----  (macOS: executable; Linux: registry token — proves only "same user and registered"; Windows: none)
+---  (macOS: executable; Linux and Windows: registry token — proves only "same user and registered")
 ---@field mode string tui|print|json|rpc
 ---@field started integer epoch ms
 ---@field status mare.Status|nil unified status (§5.10), kept current
@@ -1403,22 +1422,25 @@ mare.store.root = ""
 --- against the inode at that path) first, then strict validation and migration of an old
 --- format — all under the lock. Fails with "session locked by another process" or "session
 --- file is corrupt" (file untouched). A torn final entry is cut before the first append. With
---- an integrity checkpoint in the session index whose device, inode, length and prefix SHA-256
---- all match, only the part after it is validated. Appends are plain writes; `sync = true`
+--- an integrity checkpoint in the session index, only its anchor (device, inode, length, mtime)
+--- is compared; when it holds only the part after it is read and validated — the prefix SHA-256
+--- is computed only by full scans (anchor mismatch, migration) and `mare doctor`. Appends are plain writes; `sync = true`
 --- (semantic boundaries) fsyncs, and a failed write or fsync truncates back to before it.
 --- `append_batch` writes several entries at once; `checkpoint()` records a checkpoint (also
 --- done on a clean close).
 ---@param path string
----@return {append: fun(self, entry: table, opts?: {sync?: boolean}), append_batch: fun(self, entries: table[], opts?: {sync?: boolean}), flush: fun(self): boolean, path: fun(self): string, checkpoint: async fun(self): boolean, stats: fun(self): {scanned_from: integer, checkpoint_mismatch: boolean, torn_bytes: integer}}
+---@return {append: fun(self, entry: table, opts?: {sync?: boolean}), append_batch: fun(self, entries: table[], opts?: {sync?: boolean}), flush: fun(self): boolean, path: fun(self): string, checkpoint: async fun(self): boolean, stats: fun(self): {scanned_from: integer, checkpoint_mismatch: boolean, torn_bytes: integer, hashed_bytes: integer}}
 function mare.store.open(path) end
 --- Read all entries, lock-free, up to the end as of the call; an unterminated final entry
 --- (still being written, or torn) never counts. Strict: any other unparseable line is an error
 --- ("session file is corrupt"). `lenient = true` (read-only views of a damaged file)
---- skips bad lines and returns how many. Never migrates or rewrites the file.
+--- skips bad lines and returns how many. Never migrates or rewrites the file. The file is
+--- stat'ed before and after; if it changed it is read again (up to 3 times) — `stable = false`
+--- means it kept changing: show it as "being written", never fork from it.
 ---@async
 ---@param path string
 ---@param opts? {lenient?: boolean}
----@return table[] entries, integer skipped
+---@return table[] entries, integer skipped, integer intact, boolean stable
 function mare.store.read(path, opts) end
 ---@async
 ---@param dir string
@@ -1431,7 +1453,7 @@ function mare.store.dir(cwd) end
 --- read-only like `read`.
 ---@async
 ---@param path string
----@return {entries: table[], partial: boolean, header?: table}
+---@return {entries: table[], partial: boolean, stable: boolean, header?: table}
 function mare.store.read_from_compaction(path) end
 ---@async
 ---@param path string
@@ -1791,7 +1813,11 @@ function mare.reload_config() end
 -- workspace/changed, input/submit, input/follow-up, input/complete (bail),
 -- input/transform / context/transform / request/build / context/system (waterfall),
 -- llm/model-changed, model/changed {model, ref, provider, id}, llm/retry, usage/changed,
--- permission/parse (waterfall: shell_parse result before rule matching; extra {command, tool, shell}),
+-- tool/rewrite (strict chain, before voting: return new arguments or nil; see Ctx:rewrite),
+-- tool/snapshot-void {call, reason} (an approval was voided: the call changed before it ran),
+-- permission/parse (tighten only: listeners get a copy of the built-in shell_parse result and
+--   may set analyzable = false (+ reason), segments[i].unanalyzable / .note, deny_reasons = {...},
+--   notes = {...}; any other change, or a different parse, is ignored; extra {command, tool, shell}),
 -- permission/verdict (policy vote, {call, info, preset, verdict}: participants can only tighten
 --   the permissions plugin's verdict — deny, or ask instead of allow; allow votes change nothing;
 --   errors, timeouts and invalid results count as deny),

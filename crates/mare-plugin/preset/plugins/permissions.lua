@@ -638,6 +638,7 @@ return {
 			end
 			return best
 		end
+		local tighten_parse
 		local function rule_for(argv)
 			return strictest(function(r)
 				return r.argv and argv_match(r, argv)
@@ -648,6 +649,61 @@ return {
 			return strictest(function(r)
 				return r.tool and r.tool == call.name
 			end)
+		end
+		local function copy_deep(t)
+			if type(t) ~= "table" then
+				return t
+			end
+			local o = {}
+			for k, x in pairs(t) do
+				o[k] = copy_deep(x)
+			end
+			return o
+		end
+		--- permission/parse: listeners see a copy of the authoritative parse; only tightening
+		--- survives (analyzable → not, a segment → unanalyzable, deny reasons, notes)
+		function tighten_parse(parsed, command, tool, shell)
+			if not ctx:has_listeners("permission/parse") then
+				return parsed
+			end
+			local got =
+				ctx:waterfall("permission/parse", copy_deep(parsed), { command = command, tool = tool, shell = shell })
+			if type(got) ~= "table" then
+				return parsed
+			end
+			local out = copy_deep(parsed)
+			out.notes = {}
+			if type(got.notes) == "table" then
+				for _, n in ipairs(got.notes) do
+					out.notes[#out.notes + 1] = tostring(n)
+				end
+			end
+			if type(got.deny_reasons) == "table" and #got.deny_reasons > 0 then
+				out.deny_reasons = {}
+				for _, d in ipairs(got.deny_reasons) do
+					out.deny_reasons[#out.deny_reasons + 1] = tostring(d)
+				end
+			end
+			if parsed.analyzable and got.analyzable == false then
+				out.analyzable = false
+				out.reason = tostring(got.reason or "marked not analyzable by a plugin")
+				out.segments = {}
+				return out
+			end
+			if out.analyzable and type(got.segments) == "table" then
+				for i, seg in ipairs(out.segments) do
+					local g = got.segments[i]
+					if type(g) == "table" then
+						if g.unanalyzable == true then
+							seg.unanalyzable = true
+						end
+						if g.note ~= nil then
+							seg.note = tostring(g.note)
+						end
+					end
+				end
+			end
+			return out
 		end
 		--- Evaluate shell rules on the parsed command. Returns
 		--- { parsed, segs = {{argv, op, rule}}, decision = "forbidden"|"prompt"|"allow"|nil,
@@ -673,9 +729,12 @@ return {
 					end
 				end
 			end
-			-- plugins can inspect or rewrite the parse result before rules are matched
-			parsed = ctx:waterfall("permission/parse", parsed, { command = command, tool = call.name, shell = shell })
-				or parsed
+			-- the built-in parse is the only authority (SPEC §5.9; Codex fixes its parser, a complex
+			-- parse switches auto-approval off). `permission/parse` listeners get a copy and may
+			-- only tighten: mark the command or single segments not analyzable, add deny reasons,
+			-- add notes for the dialog. A different parse (other argv, ops, more segments) or
+			-- turning "not analyzable" into segments is ignored.
+			parsed = tighten_parse(parsed, command, call.name, shell)
 			local v = { parsed = parsed, segs = {}, unmatched = 0 }
 			if not parsed.analyzable then
 				-- allow rules never apply; a forbidden/prompt rule whose command word appears
@@ -693,10 +752,19 @@ return {
 				end
 				return v
 			end
+			if parsed.deny_reasons and #parsed.deny_reasons > 0 then
+				v.decision = "forbidden"
+				v.rule = { decision = "forbidden", justification = table.concat(parsed.deny_reasons, "; ") }
+				return v
+			end
 			local all_allow, scope_ok, scope = true, true, nil
 			for i, seg in ipairs(parsed.segments) do
+				-- a segment a plugin marked not analyzable never matches an allow rule
 				local r = rule_for(seg.argv)
-				v.segs[i] = { argv = seg.argv, op = seg.op, rule = r }
+				if seg.unanalyzable and r and r.decision == "allow" then
+					r = nil
+				end
+				v.segs[i] = { argv = seg.argv, op = seg.op, rule = r, note = seg.note }
 				if r and r.decision == "forbidden" then
 					v.decision, v.rule = "forbidden", r
 					return v
@@ -728,18 +796,29 @@ return {
 			if not v or not v.parsed then
 				return nil
 			end
+			local notes = (v.parsed.notes and #v.parsed.notes > 0)
+					and ("  [" .. table.concat(v.parsed.notes, "; ") .. "]")
+				or ""
 			if not v.parsed.analyzable then
-				return "not analyzable: " .. tostring(v.parsed.reason)
+				return "not analyzable: " .. tostring(v.parsed.reason) .. notes
 			end
-			if #v.segs < 2 and v.unmatched == #v.segs then
-				return nil
+			local has_note = false
+			for _, sg in ipairs(v.segs) do
+				has_note = has_note or sg.note ~= nil
+			end
+			if #v.segs < 2 and v.unmatched == #v.segs and not has_note then
+				return notes ~= "" and notes or nil
 			end
 			local parts = {}
 			for _, sg in ipairs(v.segs) do
 				local mark = (sg.rule and sg.rule.decision == "allow") and "✓" or "✗"
-				parts[#parts + 1] = (sg.op and (sg.op .. " ") or "") .. mark .. " " .. table.concat(sg.argv, " ")
+				parts[#parts + 1] = (sg.op and (sg.op .. " ") or "")
+					.. mark
+					.. " "
+					.. table.concat(sg.argv, " ")
+					.. (sg.note and (" (" .. sg.note .. ")") or "")
 			end
-			return "segments: " .. table.concat(parts, " ")
+			return "segments: " .. table.concat(parts, " ") .. notes
 		end
 
 		--- "git push" — the command prefix used for session approvals and new rules
@@ -847,7 +926,17 @@ return {
 				key_cmd = prefix and table.concat(prefix, " ") or ""
 			end
 			local key = call.name .. "|" .. key_cmd .. "|" .. tostring(scope or "")
+			-- read-only promises "no network without asking"; where the backend can't block the
+			-- network (Windows default tier, accepted as partial) approval has to keep that promise:
+			-- every shell command asks (SPEC §3.6 part two.4 — a mare rule, no reference has it)
+			local net_note = preset == "read-only"
+				and SHELL_TOOLS[call.name]
+				and is_partial()
+				and "network is not controlled; this command may access the network"
 			local function ask(reason)
+				if net_note then
+					reason = reason and (reason .. " · " .. net_note) or net_note
+				end
 				local text = ("%s%s · %s%s · cwd %s%s"):format(
 					source_tag(),
 					label_of(call, argv),
@@ -912,7 +1001,7 @@ return {
 			if info.unconfined then
 				return ask("not confined by the local sandbox")
 			end
-			if needs then
+			if needs or net_note then
 				return ask()
 			end
 			if preset == "read-only" and info.side_effect == "write" then
@@ -1215,7 +1304,11 @@ return {
 						return show_log()
 					end
 					if args == "caps" then
-						return mare.ui.notify("sandbox " .. tostring(mare.proc.sandbox.capabilities().summary), "info")
+						local caps = mare.proc.sandbox.capabilities()
+						return mare.ui.notify(
+							"sandbox " .. tostring(caps.summary) .. "\nnetwork rules: " .. tostring(caps.network_scope),
+							"info"
+						)
 					end
 					if args ~= "" then
 						local ok, err = set_preset(args, { source = "user", confirm = true })
