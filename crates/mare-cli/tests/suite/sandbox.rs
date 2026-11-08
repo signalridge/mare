@@ -384,3 +384,58 @@ async fn dangling_symlinks_count_as_outside_the_sandbox() {
     })
     .await
 }
+
+#[tokio::test]
+async fn paths_resolve_like_the_kernel_and_protected_names_hold() {
+    // peer batch five items 1, 2, 7, 8: `link/..` follows the link first (dsh fs-sandbox), a
+    // directory swapped for a link between calls is re-resolved, protected names hold when
+    // missing, as a pointer file and in another case, and read-only grants no temp
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let out = dunce::canonicalize(outside.path()).unwrap();
+        std::fs::create_dir(out.join("sub")).unwrap();
+        std::os::unix::fs::symlink(out.join("sub"), env.cwd.join("link")).unwrap();
+        std::fs::create_dir(env.cwd.join("d")).unwrap();
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        global(&h, "OUT", out.to_string_lossy().to_string());
+        let r: String = eval(
+            &h,
+            r#"local pol = { level = "workspace-write" }
+               local function w(p)
+                   local ok, err = mare.exec.run({ cwd = CWD, sandbox = pol }, function()
+                       return pcall(mare.fs.write, p, "x")
+                   end)
+                   return ok and "ok" or (tostring(err):find("denied") and "denied" or tostring(err))
+               end
+               local chk = function(p, po) return tostring(mare.proc.sandbox.check("write", p, po or pol)) end
+               local first = w(CWD .. "/d/f.txt")
+               os.rename(CWD .. "/d", CWD .. "/d.old")
+               mare.proc.run({ cmd = "ln", args = { "-s", OUT, CWD .. "/d" } })
+               return table.concat({
+                   w(CWD .. "/link/../escape.txt"), first, w(CWD .. "/d/f.txt"),
+                   chk(CWD .. "/.mare/config.lua"), chk(CWD .. "/.git/config"),
+                   chk((os.getenv("TMPDIR") or "/tmp") .. "/x", { level = "read-only" }),
+               }, ",")"#,
+        )
+        .await;
+        assert_eq!(r, "denied,ok,denied,false,false,false", "{r}");
+        assert!(!out.join("escape.txt").exists() && !out.join("f.txt").exists());
+        // a `.git` pointer file (worktree / submodule) and, where the file system folds case, `.GIT`
+        std::fs::write(env.cwd.join(".git"), "gitdir: /elsewhere\n").unwrap();
+        let (ptr, upper): (bool, bool) = eval(
+            &h,
+            r#"local pol = { level = "workspace-write" }
+               return mare.proc.sandbox.check("write", CWD .. "/.git", pol),
+                   mare.proc.sandbox.check("write", CWD .. "/.GIT/hooks/pre-commit", pol)"#,
+        )
+        .await;
+        assert!(!ptr, ".git pointer file is protected");
+        if cfg!(target_os = "macos") {
+            assert!(!upper, ".GIT on a case-insensitive volume is .git");
+        }
+        h.shutdown().await;
+    })
+    .await
+}

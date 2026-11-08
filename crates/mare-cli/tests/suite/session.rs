@@ -661,3 +661,564 @@ async fn resuming_a_session_from_another_directory_asks_and_never_switches_silen
     })
     .await
 }
+
+// --- batch S / SE: session storage integrity and the session UI (SPEC §3.6, §5.3.2) ----------
+
+/// Capture `mare.ui.notify` / `set_editor` / `confirm` into globals (`N` = notices, `ED` = the
+/// last editor text) and make the UI look connected.
+async fn fake_ui(h: &mare_host::Host) {
+    exec(
+        h,
+        r#"N = {}
+           mare.ui.connected = function() return true end
+           mare.ui.notify = function(t) N[#N + 1] = tostring(t) end
+           mare.ui.set_editor = function(t, o) ED = t; ED_KEEP = o and o.keep_draft end
+           mare.ui.confirm = function() return true end"#,
+    )
+    .await;
+}
+
+async fn notices(h: &mare_host::Host) -> String {
+    eval(h, "return table.concat(N, '\\n')").await
+}
+
+fn index_lines() -> Vec<Value> {
+    std::fs::read_to_string(mare_shared::paths::session_index_file())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+#[tokio::test]
+async fn resuming_a_missing_file_or_a_stale_index_line_creates_nothing() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        let gone = env.home.path().join("state/sessions/nowhere/gone.jsonl");
+        global(&h, "GONE", gone.to_string_lossy().to_string());
+        let (ok, err): (bool, String) = eval(&h, "local ok, e = pcall(S.load, S, nil, GONE) return ok, tostring(e)").await;
+        assert!(!ok && err.contains("not found"), "{err}");
+        assert!(!gone.exists() && !gone.with_extension("jsonl.lock").exists());
+        // an index line whose file is gone: never listed, never resumed
+        exec(&h, "mare.store.index_append({ id = 'dead0000-1111', path = GONE, cwd = mare.cwd, preview = 'old', messages = 3, updated = 1 })")
+            .await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        exec(&h, r#"CM:run(nil, "/resume dead0000")"#).await;
+        wait_until(5, "the notice", || {
+            let h = h.clone();
+            async move { !notices(&h).await.is_empty() }
+        })
+        .await;
+        assert!(notices(&h).await.contains("no session matches"), "{}", notices(&h).await);
+        assert!(!gone.exists());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn deleting_a_session_takes_its_lock_and_writes_a_tombstone() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "a" }, { "text": "b" }])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        h.prompt("keep me", json!({})).await.unwrap();
+        let (keep_path, keep_id): (String, String) = eval(&h, "return S:info(nil).path, S:info(nil).id").await;
+        exec(&h, r#"CM:run(nil, "/new")"#).await;
+        h.prompt("delete me", json!({})).await.unwrap();
+        let (path, id): (String, String) = eval(&h, "return S:info(nil).path, S:info(nil).id").await;
+        // things that belong to it: attachments, the snapshot journal, a sub-agent's session
+        let base = path.trim_end_matches(".jsonl").to_string();
+        std::fs::create_dir_all(format!("{base}.attachments")).unwrap();
+        std::fs::create_dir_all(format!("{path}.snapshots")).unwrap();
+        let run = std::path::Path::new(&path).parent().unwrap().join("agents/r1");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(
+            run.join("000-a.jsonl"),
+            format!("{{\"type\":\"session\",\"id\":\"c\",\"parent_session\":\"{id}\"}}\n"),
+        )
+        .unwrap();
+        // the kept session is open in "another process": the picker's delete is refused
+        exec(&h, r#"CM:run(nil, "/new")"#).await;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(format!("{keep_path}.lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        global(&h, "KEEP", keep_id.clone());
+        exec(
+            &h,
+            r#"local calls = 0
+               mare.ui.select = function(o)
+                 calls = calls + 1
+                 if calls > 1 then return nil end
+                 for i, it in ipairs(o.tabs[1].items) do
+                   if (it.label or ""):find("keep me", 1, true) then return i, 1, "ctrl+d", "" end
+                 end
+               end
+               CM:run(nil, "/resume")"#,
+        )
+        .await;
+        wait_until(5, "the refusal", || {
+            let h = h.clone();
+            async move { notices(&h).await.contains("not deleted") }
+        })
+        .await;
+        assert!(std::path::Path::new(&keep_path).exists(), "a locked session stays");
+        drop(lock);
+        // /delete of the current session: everything goes, the index gets a tombstone
+        global(&h, "P", path.clone());
+        exec(&h, "S.load(S, nil, P)").await;
+        exec(&h, r#"CM:run(nil, "/delete")"#).await;
+        wait_until(5, "the delete", || {
+            let p = path.clone();
+            async move { !std::path::Path::new(&p).exists() }
+        })
+        .await;
+        wait_until(5, "the tombstone", || {
+            let id = id.clone();
+            async move { index_lines().iter().any(|l| l["id"] == id.as_str() && l["deleted"] == true) }
+        })
+        .await;
+        for gone in [format!("{base}.attachments"), format!("{path}.snapshots"), format!("{path}.lock")] {
+            assert!(!std::path::Path::new(&gone).exists(), "{gone} left behind");
+        }
+        assert!(!run.exists(), "the sub-agent's session went with it");
+        // no rebuild: the other session's index line (with its message count) is untouched
+        let live = mare_store::index::read(&mare_shared::paths::session_index_file());
+        let kept = live.iter().find(|e| e["id"] == keep_id.as_str()).expect("kept session still indexed");
+        assert_eq!(kept["messages"], 2, "{kept}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_fork_keeps_labels_prunes_the_model_and_the_message_count() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "2026-01-01T00-00-00_fk.jsonl",
+            &[
+                msg("m1", None, "user", "first prompt"),
+                msg("m2", Some("m1"), "tool_result", "a very long tool output"),
+                msg("m3", Some("m2"), "assistant", "done"),
+                json!({ "type": "label", "target": "m3", "label": "good point" }),
+                json!({ "type": "prune", "targets": { "m2": [{ "type": "text", "text": "[pruned]" }] } }),
+                json!({ "type": "model", "model": "faux/echo", "effort": "high", "at": "m3" }),
+                json!({ "type": "custom", "kind": "sandbox/mode", "data": { "level": "read-only" } }),
+            ],
+        );
+        let h = env.host().build().await;
+        expose(&h);
+        global(&h, "P", path.to_string_lossy().to_string());
+        let fork: String = eval(&h, "S.load(S, nil, P) S:fork(nil, nil, true) return S:info(nil).path").await;
+        h.shutdown().await;
+        let entries: Vec<Value> =
+            std::fs::read_to_string(&fork).unwrap().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let has = |f: &dyn Fn(&Value) -> bool| entries.iter().any(f);
+        assert!(has(&|e| e["type"] == "label" && e["target"] == "m3" && e["label"] == "good point"), "{entries:?}");
+        assert!(has(&|e| e["type"] == "prune" && e["targets"]["m2"][0]["text"] == "[pruned]"), "pruned stays pruned");
+        assert!(has(&|e| e["type"] == "model" && e["effort"] == "high"));
+        assert!(has(&|e| e["kind"] == "sandbox/mode"));
+        let line = index_lines().into_iter().rev().find(|l| l["path"] == fork.as_str()).expect("the fork is indexed");
+        assert_eq!((line["messages"].as_i64(), line["preview"].as_str()), (Some(3), Some("first prompt")), "{line}");
+        assert_eq!(line["parent_session"], "s1");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn set_leaf_checks_its_target_and_ids_resist_collisions_and_cycles() {
+    local(async {
+        let env = TestEnv::new().await;
+        // two entries that name each other as parents (an old 8-char id collision)
+        let path = env.write_session(
+            "2026-01-01T00-00-00_cy.jsonl",
+            &[msg("aa", Some("bb"), "user", "one"), msg("bb", Some("aa"), "assistant", "two")],
+        );
+        let h = env.host().faux(json!([{ "text": "x" }])).no_session().build().await;
+        expose(&h);
+        global(&h, "P", path.to_string_lossy().to_string());
+        let n: i64 = eval(&h, "S.load(S, nil, P) return #S:path_to(nil, nil)").await;
+        assert!(n <= 2, "a parent cycle ends the walk");
+        let (ok, err, leaf): (Option<bool>, String, String) = eval(
+            &h,
+            r#"local before = S:leaf(nil)
+               local ok, err = S:set_leaf(nil, "no-such-entry")
+               return ok, tostring(err), tostring(S:leaf(nil) == before)"#,
+        )
+        .await;
+        assert_eq!((ok, leaf.as_str()), (None, "true"), "{err}");
+        assert!(err.contains("no such session entry"));
+        h.prompt("next", json!({})).await.unwrap();
+        let id: String = eval(&h, "return S:leaf(nil)").await;
+        assert_eq!(id.len(), 16, "new ids are 16 hex chars: {id}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn resume_matches_an_id_prefix_or_a_name_and_refuses_ambiguity() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("state/sessions").join(mare_store::cwd_slug(&env.cwd));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, id, name) in [
+            ("2026-01-01T00-00-00_a.jsonl", "abc11111-x", "alpha"),
+            ("2026-01-02T00-00-00_b.jsonl", "abc22222-y", "beta"),
+        ] {
+            let lines = [
+                json!({ "type": "session", "version": 2, "id": id, "cwd": env.cwd }),
+                msg(&format!("{id}m"), None, "user", &format!("prompt of {name}")),
+                json!({ "type": "name", "name": name }),
+            ];
+            std::fs::write(dir.join(file), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        }
+        let h = env.host().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        exec(&h, r#"CM:run(nil, "/resume abc")"#).await;
+        wait_until(5, "the ambiguity", || {
+            let h = h.clone();
+            async move { notices(&h).await.contains("matches 2 sessions") }
+        })
+        .await;
+        for (arg, want) in [("ALPHA", "abc11111-x"), ("abc2", "abc22222-y")] {
+            exec(&h, &format!(r#"CM:run(nil, "/resume {arg}")"#)).await;
+            let want = want.to_string();
+            wait_until(5, "the resume", || {
+                let (h, want) = (h.clone(), want.clone());
+                async move { eval::<String>(&h, "return S:info(nil).id").await == want }
+            })
+            .await;
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// SE bug 1: while a turn runs, nothing may move the session position — the turn would write
+/// its messages under the moved leaf.
+#[tokio::test]
+async fn commands_that_move_the_session_refuse_while_a_turn_runs() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([{ "text": "one" }, { "text": "x".repeat(4000), "delay_ms": 10 }]);
+        let h = env.host().faux(script).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        h.prompt("first", json!({})).await.unwrap();
+        let h2 = h.clone();
+        let run = tokio::task::spawn_local(async move { h2.prompt("long one", json!({})).await });
+        wait_until(5, "the turn", || {
+            let h = h.clone();
+            async move { h.is_busy().await }
+        })
+        .await;
+        let leaf: String = eval(&h, "return S:leaf(nil)").await;
+        for cmd in ["/tree", "/fork", "/clone", "/label here", "/resume", "/undo", "/retry"] {
+            exec(&h, "N = {}").await;
+            exec(&h, &format!(r#"CM:run(nil, "{cmd}")"#)).await;
+            let h3 = h.clone();
+            wait_until(5, cmd, move || {
+                let h = h3.clone();
+                async move { notices(&h).await.contains("interrupt it first") }
+            })
+            .await;
+        }
+        let path: String = eval(&h, "return S:info(nil).path").await;
+        h.abort().await.unwrap();
+        let _ = run.await;
+        // nothing moved: the turn's messages hang under the leaf it started from
+        global(&h, "LEAF", leaf);
+        let on_path: bool = eval(
+            &h,
+            "for _, e in ipairs(S:path_to(nil, nil)) do if e.id == LEAF then return true end end return false",
+        )
+        .await;
+        assert!(on_path, "the leaf moved during the turn");
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("\"label\":\"here\""));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// SE bug 2 (Lua side): /undo, /tree and /fork never put text over a draft — they ask for
+/// `keep_draft`, which the TUI honours (suite::tui::double_esc_never_overwrites_a_draft).
+#[tokio::test]
+async fn undo_asks_to_keep_a_draft_and_without_a_count_opens_a_picker() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "a" }, { "text": "b" }, { "text": "c" }])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        for p in ["one", "two", "three"] {
+            h.prompt(p, json!({})).await.unwrap();
+        }
+        // the picker lists your prompts newest first; pick the second → back to before "two"
+        exec(&h, r#"mare.ui.select = function(o) ITEMS = o.items return 2 end CM:run(nil, "/undo")"#).await;
+        wait_until(5, "the rewind", || {
+            let h = h.clone();
+            async move { eval::<Option<String>>(&h, "return ED").await.is_some() }
+        })
+        .await;
+        let (first, ed, keep, users): (String, String, bool, i64) = eval(
+            &h,
+            r#"local users = 0
+               for _, e in ipairs(S:path_to(nil, nil)) do
+                 if e.type == "message" and e.message.role == "user" then users = users + 1 end
+               end
+               return ITEMS[1].label, ED, ED_KEEP == true, users"#,
+        )
+        .await;
+        assert_eq!((first.as_str(), ed.as_str(), keep, users), ("three", "two", true, 1));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// SE bugs 3, 8, 9: /tree shows every node (answers too, so a label on one is visible) but not
+/// `!` shell entries or notifications; its filters cycle; /fork lists other branches too.
+#[tokio::test]
+async fn the_tree_shows_all_nodes_with_filters_and_fork_lists_every_branch() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "2026-01-01T00-00-00_tr.jsonl",
+            &[
+                msg("u1", None, "user", "question one"),
+                msg("a1", Some("u1"), "assistant", "answer one"),
+                json!({ "type": "message", "id": "sh", "parent": "a1", "message": { "role": "user",
+                        "content": [{ "type": "text", "text": "<bash command=\"ls\">out</bash>" }] } }),
+                json!({ "type": "message", "id": "nt", "parent": "sh", "message": { "role": "user", "notification": true,
+                        "content": [{ "type": "text", "text": "background task finished" }] } }),
+                msg("u2", Some("nt"), "user", "question two"),
+                msg("a2", Some("u2"), "assistant", "answer two"),
+                msg("u3", Some("a1"), "user", "another branch"),
+                msg("a3", Some("u3"), "assistant", "answer three"),
+                json!({ "type": "label", "target": "a1", "label": "LBL" }),
+                json!({ "type": "leaf", "target": "a2" }),
+            ],
+        );
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        global(&h, "P", path.to_string_lossy().to_string());
+        exec(&h, "S.load(S, nil, P)").await;
+        // capture each view: default, then Ctrl+F through the filters, then Esc
+        exec(
+            &h,
+            r#"VIEWS = {}
+               mare.ui.select = function(o)
+                 local labels = {}
+                 for _, it in ipairs(o.items) do labels[#labels + 1] = it.label end
+                 VIEWS[#VIEWS + 1] = table.concat(labels, "\n")
+                 if #VIEWS < 5 then return 1, 1, "ctrl+f", "" end
+               end
+               CM:run(nil, "/tree")"#,
+        )
+        .await;
+        wait_until(5, "five views", || {
+            let h = h.clone();
+            async move { eval::<i64>(&h, "return #VIEWS").await == 5 }
+        })
+        .await;
+        let views: Vec<String> = eval::<mlua::Table>(&h, "return VIEWS").await.sequence_values().map(|v| v.unwrap()).collect();
+        let default = &views[0];
+        assert!(default.contains("answer one") && default.contains("[LBL]"), "answers and their labels:\n{default}");
+        assert!(default.contains("├─") && default.contains("└─"), "branches are drawn:\n{default}");
+        assert!(!default.contains("bash command") && !default.contains("background task"), "{default}");
+        assert!(!views[2].contains("answer"), "your messages only:\n{}", views[2]);
+        assert!(views[3].contains("LBL") && !views[3].contains("question"), "labeled only:\n{}", views[3]);
+        assert!(views[4].contains("bash command"), "everything:\n{}", views[4]);
+        // /fork: every message of yours, on this branch or not
+        exec(&h, r#"mare.ui.select = function(o) FORK = o.items return nil end CM:run(nil, "/fork")"#).await;
+        wait_until(5, "the fork list", || {
+            let h = h.clone();
+            async move { eval::<Option<i64>>(&h, "return FORK and #FORK").await.is_some() }
+        })
+        .await;
+        let n: i64 = eval(&h, "return #FORK").await;
+        assert_eq!(n, 3, "question one, question two and the other branch");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The /resume picker: day headings that can't be chosen, forks under their parent, only
+/// named sessions, renaming, and the conversation tail loaded only for the highlighted row.
+#[tokio::test]
+async fn the_resume_picker_nests_forks_filters_names_and_renames() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("state/sessions").join(mare_store::cwd_slug(&env.cwd));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |file: &str, header: Value, text: &str, name: Option<&str>| {
+            let mut lines = vec![
+                header,
+                msg("m1", None, "user", text),
+                msg("m2", Some("m1"), "assistant", &format!("reply to {text}")),
+            ];
+            if let Some(n) = name {
+                lines.push(json!({ "type": "name", "name": n }));
+            }
+            std::fs::write(dir.join(file), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        };
+        write(
+            "2026-01-01T00-00-00_p.jsonl",
+            json!({ "type": "session", "version": 2, "id": "parent-1", "cwd": env.cwd }),
+            "parent work",
+            Some("Parent"),
+        );
+        write(
+            "2026-01-02T00-00-00_c.jsonl",
+            json!({ "type": "session", "version": 2, "id": "child-1", "cwd": env.cwd, "parent_session": "parent-1" }),
+            "forked work",
+            None,
+        );
+        // an empty session is never listed
+        std::fs::write(
+            dir.join("2026-01-03T00-00-00_e.jsonl"),
+            format!("{}\n", json!({ "type": "session", "version": 2, "id": "empty-1", "cwd": env.cwd })),
+        )
+        .unwrap();
+        let h = env.host().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        exec(
+            &h,
+            r#"SEEN = {}
+               mare.ui.input = function() return "Renamed" end
+               mare.ui.select = function(o)
+                 local items = o.tabs and o.tabs[o.tab or 1].items or o.items
+                 local labels = {}
+                 for _, it in ipairs(items) do labels[#labels + 1] = (it.header and "H:" or "") .. it.label end
+                 SEEN[#SEEN + 1] = table.concat(labels, "\n")
+                 if #SEEN == 1 then
+                   PREVIEW = o.on_highlight(3, 1)
+                   return 3, 1, "ctrl+n", ""         -- named only
+                 elseif #SEEN == 2 then
+                   return 2, 1, "ctrl+r", ""         -- rename the parent
+                 end
+               end
+               CM:run(nil, "/resume")"#,
+        )
+        .await;
+        wait_until(5, "three picker views", || {
+            let h = h.clone();
+            async move { eval::<i64>(&h, "return #SEEN").await >= 3 }
+        })
+        .await;
+        let seen: Vec<String> =
+            eval::<mlua::Table>(&h, "return SEEN").await.sequence_values().map(|v| v.unwrap()).collect();
+        let first = &seen[0];
+        assert!(first.lines().next().unwrap().starts_with("H:── "), "a heading first:\n{first}");
+        assert!(first.contains("↳ forked work"), "the fork sits under its parent:\n{first}");
+        assert!(!first.contains("empty"), "empty sessions aren't listed");
+        assert!(!seen[1].contains("forked work") && seen[1].contains("Parent"), "named only:\n{}", seen[1]);
+        assert!(seen[2].contains("Renamed"), "renamed in the index:\n{}", seen[2]);
+        let has_preview: bool = eval(&h, "return PREVIEW ~= nil").await;
+        assert!(has_preview, "the highlighted row's preview is built on demand");
+        h.shutdown().await;
+        let parent = std::fs::read_to_string(dir.join("2026-01-01T00-00-00_p.jsonl")).unwrap();
+        assert!(parent.contains("\"name\":\"Renamed\""), "and in the session file, so a resume keeps it");
+    })
+    .await
+}
+
+/// A new session's snapshot journal sits next to its file from the first turn on (not in a
+/// per-process directory that nothing cleans up).
+#[tokio::test]
+async fn a_new_sessions_snapshot_journal_is_kept_next_to_it() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "a.txt", "content": "A" } }] },
+            { "text": "wrote it" }
+        ]);
+        let h = env.host().faux(script).build().await;
+        expose(&h);
+        h.prompt("write a file", json!({})).await.unwrap();
+        let path: String = eval(&h, "return S:info(nil).path").await;
+        h.shutdown().await;
+        let idx =
+            std::fs::read_to_string(format!("{path}.snapshots/index.jsonl")).expect("journal next to the session");
+        assert!(idx.contains("a.txt"), "{idx}");
+        let runs = env.home.path().join("state/snapshots");
+        assert!(!runs.exists() || std::fs::read_dir(&runs).unwrap().next().is_none(), "no run-<pid> journal");
+    })
+    .await
+}
+
+/// The session's directory is gone: resuming headless continues in the launch directory (and
+/// says so on stderr / in the log) instead of failing or switching silently.
+#[tokio::test]
+async fn resuming_a_session_whose_directory_is_gone_runs_in_the_current_one() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("2026-01-01T00-00-00_gd.jsonl", &[msg("m1", None, "user", "hello")]);
+        let body = std::fs::read_to_string(&path).unwrap().replacen(
+            &serde_json::to_string(&env.cwd).unwrap(),
+            "\"/definitely/not/here\"",
+            1,
+        );
+        std::fs::write(&path, body).unwrap();
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "P", path.to_string_lossy().to_string());
+        let cwd: String = eval(&h, "S.load(S, nil, P) return T:cwd()").await;
+        assert_eq!(std::path::Path::new(&cwd).canonicalize().unwrap(), env.cwd);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// SE bug 4: headless `--resume <unknown>` and `-c` with nothing to continue exit 1 instead of
+/// quietly starting a new session.
+#[test]
+fn headless_resume_of_nothing_exits_1() {
+    let home = tempfile::tempdir().unwrap();
+    for args in [vec!["--resume", "nope"], vec!["-c"], vec!["--resume", "-1"]] {
+        let out = std::process::Command::new(mare_bin())
+            .args(["-p", "--model", "faux/echo"])
+            .args(&args)
+            .arg("hi")
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {err}");
+        assert!(err.contains("session"), "{args:?}: {err}");
+    }
+    let sessions = home.path().join("state/sessions");
+    let made: Vec<_> = walk(&sessions).into_iter().filter(|p| p.extension().is_some_and(|e| e == "jsonl")).collect();
+    assert!(made.is_empty(), "no session was started: {made:?}");
+}
+
+fn walk(d: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+        if e.path().is_dir() {
+            out.extend(walk(&e.path()));
+        } else {
+            out.push(e.path());
+        }
+    }
+    out
+}

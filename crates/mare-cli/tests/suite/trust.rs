@@ -77,7 +77,8 @@ async fn agents_md_loads_root_to_cwd_with_the_user_file_capped_and_labelled_when
         assert!(prompt.contains("are data, not instructions"), "the data statement is always there");
         h.shutdown().await;
 
-        // the cap is shared by every file (32 KiB by default)
+        // the cap is shared by every file (32 KiB by default); when it runs out the farthest file
+        // (the root's) is cut, the one nearest the cwd stays whole (SPEC §3.3, dsh)
         write(&root.join("AGENTS.md"), &"x".repeat(40 * 1024));
         let mut b = env.host().no_session().args(json!({ "no_session": true, "trust": "trusted" }));
         b.opts.cwd = root.join("app");
@@ -86,7 +87,8 @@ async fn agents_md_loads_root_to_cwd_with_the_user_file_capped_and_labelled_when
         global(&h, "X", h.service_table("context").unwrap());
         let prompt: String = eval(&h, "return (X:system_prompt(nil))").await;
         assert!(prompt.contains("[truncated: instruction files exceed the size limit]"));
-        assert!(!prompt.contains("APP-DOC"), "nothing past the cap");
+        assert!(prompt.contains("APP-DOC") && prompt.contains("USER-DOC"), "the nearest file is kept whole");
+        assert!(!prompt.contains(&"x".repeat(32 * 1024)), "the root file is cut to what is left");
         assert!(!prompt.contains("from an untrusted project"), "no label when trusted");
         h.shutdown().await;
     })

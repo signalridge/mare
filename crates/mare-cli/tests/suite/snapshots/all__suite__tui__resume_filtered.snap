@@ -1,8 +1,9 @@
 ---
 source: crates/mare-cli/tests/suite/tui.rs
+assertion_line: 517
 expression: t.snap().await
 ---
-╭╭─ Resume session (type to filter by name or first message)  This workspac… ─╮
+╭╭─ Resume session  This directory │ All ─────────────────────────────────────╮
 ││ / flaky▏                                                                   │
 ╰│   fix the flaky test  just now · sb                                        │
  ╰─────────────────────────────────────────────────────────────────── 1 of 1 ─╯
@@ -14,7 +15,7 @@ expression: t.snap().await
  │ id       sb                                                                │
  │ cwd      <tmp> │
  │                                                                            │
- │ fix the flaky test                                                         │
+ │ you  fix the flaky test                                                    │
  ╰────────────────────────────────────────────────────────────────────────────╯
 ╭──────────────────────────────────────────────────────────────────────────────╮
 │ ❯ Ask mare anything… (@ files, / commands)                                   │

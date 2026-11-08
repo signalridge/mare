@@ -216,3 +216,197 @@ async fn fallback_inner() {
     let err = lua.load("return mare._held:who()").eval::<String>().unwrap_err().to_string();
     assert!(err.contains("no longer available"), "{err}");
 }
+
+fn file_src(dir: &std::path::Path, name: &str, code: &str) -> PluginSource {
+    let p = dir.join(format!("{name}.lua"));
+    std::fs::write(&p, code).unwrap();
+    PluginSource { name_hint: name.into(), origin: Origin::User, path: Some(p), code: None }
+}
+
+#[tokio::test]
+async fn a_full_reload_keeps_a_plugin_whose_new_definition_cannot_start() {
+    tokio::task::LocalSet::new().run_until(reload_keeps_old_inner()).await
+}
+
+async fn reload_keeps_old_inner() {
+    let k = kernel();
+    let d = tempfile::tempdir().unwrap();
+    let a = file_src(
+        d.path(),
+        "a",
+        r#"return { name = "a", provide = {"x"}, apply = function(ctx) mare._a = "v1"; ctx:provide("x", {}) end }"#,
+    );
+    let b = file_src(
+        d.path(),
+        "b",
+        r#"return { name = "b", provide = {"y"}, inject = {"x"}, apply = function(ctx) ctx:provide("y", {}) end }"#,
+    );
+    k.set_defs(vec![k.load_def(&a).unwrap(), k.load_def(&b).unwrap()]);
+    k.start().await.unwrap();
+    // a's new definition closes a cycle with b (SPEC §3.6 part five item 4: the old one stays)
+    std::fs::write(
+        a.path.as_ref().unwrap(),
+        r#"return { name = "a", provide = {"x"}, inject = {"y"}, apply = function(ctx) mare._a = "v2"; ctx:provide("x", {}) end }"#,
+    )
+    .unwrap();
+    k.reload(None).await.unwrap();
+    assert!(k.is_active("a") && k.is_active("b"), "neither is dropped: {:?}", k.problems());
+    let v: String = k.lua().load("return mare._a").eval().unwrap();
+    assert_eq!(v, "v1", "a runs its previous definition");
+    assert!(k.problems().iter().any(|p| p.contains("keeping the running one")), "{:?}", k.problems());
+}
+
+#[tokio::test]
+async fn once_listeners_timers_and_task_errors_reach_the_ui() {
+    tokio::task::LocalSet::new().run_until(once_timers_inner()).await
+}
+
+async fn once_timers_inner() {
+    let k = kernel();
+    let def = k
+        .load_def(&src(
+            "t",
+            r#"return { name = "t", apply = function(ctx)
+              mare._once, mare._every, mare._errors = 0, 0, {}
+              ctx:once("ping", function() mare._once = mare._once + 1 end)
+              ctx:on("pong", function() mare._pong = (mare._pong or 0) + 1 end, { once = true })
+              ctx:after(5, function() mare._after = true end)
+              ctx:every(5, function() mare._every = mare._every + 1; return mare._every < 3 end)
+              ctx:on("kernel/error", function(ev) table.insert(mare._errors, ev.message) end)
+              ctx:spawn(function() error("task boom") end)
+              ctx:after(1, function() error("timer boom") end)
+              ctx:on_dispose(function() error("dispose boom") end)
+            end }"#,
+        ))
+        .unwrap();
+    k.set_defs(vec![def]);
+    k.start().await.unwrap();
+    for _ in 0..2 {
+        k.emit("ping", mlua::MultiValue::new()).await;
+        k.emit("pong", mlua::MultiValue::new()).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let (once, pong, after, every): (i64, i64, bool, i64) =
+        k.lua().load("return mare._once, mare._pong, mare._after == true, mare._every").eval().unwrap();
+    assert_eq!((once, pong, after, every), (1, 1, true, 3));
+    let errors: Vec<String> = k.lua().load("return mare._errors").eval().unwrap();
+    let all = errors.join("\n");
+    assert!(all.contains("task boom") && all.contains("timer boom"), "{all}");
+    // a dispose hook's error is shown too (the listener is gone by then: count the event)
+    let seen = std::rc::Rc::new(std::cell::Cell::new(false));
+    let s2 = seen.clone();
+    let root = mare_kernel::root_ctx(&k).unwrap();
+    let id = root.borrow::<mare_kernel::Ctx>().unwrap().id;
+    let f = k
+        .lua()
+        .create_function(move |_, ev: mlua::Table| {
+            if ev.get::<String>("message")?.contains("dispose boom") {
+                s2.set(true);
+            }
+            Ok(())
+        })
+        .unwrap();
+    k.on(id, "kernel/error", f, 0).unwrap();
+    k.dispose_plugin("t").await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(seen.get());
+}
+
+#[tokio::test]
+async fn a_policy_listener_without_timeout_ms_gets_the_default_and_denies() {
+    tokio::task::LocalSet::new().run_until(policy_default_inner()).await
+}
+
+async fn policy_default_inner() {
+    let l = lua::new_lua().unwrap();
+    let env = Env {
+        cwd: std::env::current_dir().unwrap(),
+        mode: Mode::Child,
+        ui: UiShared::new(),
+        config: Default::default(),
+        args: serde_json::Value::Null,
+    };
+    lua::install(&l, &env).unwrap();
+    let k = Kernel::new(l, serde_json::json!({ "policy_timeout_ms": 200 })).unwrap();
+    let def = k
+        .load_def(&src(
+            "slow",
+            r#"return { name = "slow", apply = function(ctx)
+              ctx:on("check", function() mare.task.sleep(60000); return "allow" end)
+            end }"#,
+        ))
+        .unwrap();
+    k.set_defs(vec![def]);
+    k.start().await.unwrap();
+    let t0 = std::time::Instant::now();
+    let v = k.policy("check", mlua::MultiValue::new()).await.unwrap();
+    assert_eq!(v.get::<String>("decision").unwrap(), "deny");
+    assert!(v.get::<String>("reason").unwrap().contains("timed out after 200ms"));
+    assert!(t0.elapsed() < std::time::Duration::from_secs(5), "{:?}", t0.elapsed());
+    assert_eq!(mare_kernel::DEFAULT_POLICY_TIMEOUT, std::time::Duration::from_secs(30));
+}
+
+#[tokio::test]
+async fn the_watchdog_abort_is_not_swallowed_by_pcall() {
+    tokio::task::LocalSet::new().run_until(watchdog_inner()).await
+}
+
+async fn watchdog_inner() {
+    let k = kernel();
+    let _w = mare_kernel::install_watchdog(k.lua(), std::time::Duration::from_millis(200)).unwrap();
+    // let the tick task run once, then spin inside a loop of pcalls
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let f: mlua::Function =
+        k.lua().load("return function() while true do pcall(function() while true do end end) end end").eval().unwrap();
+    let t0 = std::time::Instant::now();
+    let e = f.call_async::<()>(()).await.unwrap_err().to_string();
+    assert!(e.contains("watchdog"), "{e}");
+    assert!(t0.elapsed() < std::time::Duration::from_secs(10), "{:?}", t0.elapsed());
+    // a single pcall around a runaway loop doesn't let the callback go on either
+    let g: mlua::Function =
+        k.lua().load("return function() pcall(function() while true do end end); return 'went on' end").eval().unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert!(g.call_async::<String>(()).await.is_err());
+    // after the runtime made progress, Lua runs normally again
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    let ok: i64 = k.lua().load("local n = 0 for i = 1, 1000 do n = n + i end return n").eval_async().await.unwrap();
+    assert_eq!(ok, 500500);
+}
+
+#[tokio::test]
+async fn a_full_event_tap_drops_and_coalesces_ui_events_but_blocks_for_must_deliver_ones() {
+    tokio::task::LocalSet::new().run_until(tap_inner()).await
+}
+
+async fn tap_inner() {
+    let k = kernel();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+    k.add_tap(tx);
+    for _ in 0..5 {
+        k.emit("status/changed", mlua::MultiValue::new()).await;
+    }
+    let names = |rx: &mut tokio::sync::mpsc::Receiver<mare_kernel::TapEvent>| {
+        let mut v = vec![];
+        while let Ok(ev) = rx.try_recv() {
+            v.push((ev.name, ev.payload));
+        }
+        v
+    };
+    assert_eq!(names(&mut rx).len(), 2, "the channel is bounded: the rest were dropped");
+    k.emit("status/changed", mlua::MultiValue::new()).await;
+    let got = names(&mut rx);
+    assert_eq!(got[0].0, "kernel/tap-dropped");
+    assert_eq!(got[0].1["count"], 3, "the drops are reported as one event");
+    assert_eq!(got[1].0, "status/changed");
+    // full again: a must-deliver event waits for room instead of being dropped
+    k.emit("status/changed", mlua::MultiValue::new()).await;
+    k.emit("status/changed", mlua::MultiValue::new()).await;
+    let k2 = k.clone();
+    let done = tokio::task::spawn_local(async move { k2.emit("agent/turn-end", mlua::MultiValue::new()).await });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!done.is_finished(), "the producer waits while the tap is full");
+    rx.recv().await.unwrap();
+    done.await.unwrap();
+    let rest: Vec<String> = names(&mut rx).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(rest, ["status/changed", "agent/turn-end"]);
+}

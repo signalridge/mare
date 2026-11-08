@@ -852,6 +852,34 @@ return LLM:stream(nil, req, function() end)
         assert_eq!(msg["error_kind"], "crash_limit", "{msg}");
         assert!(msg["error"].as_str().unwrap().contains("crashed mare 3 times"), "{msg}");
         assert_eq!(server.count("/anthropic"), 0, "not sent");
+        // asking again: still refused, and the refusal is not counted as another crash
+        let again: mlua::Value = h
+            .lua()
+            .load(r#"
+local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+return LLM:stream(nil, { model = m, session_id = "s1", messages = { { role = "user", content = { { type = "text", text = "boom" } } } } }, function() end)
+"#)
+            .eval_async()
+            .await
+            .unwrap();
+        let again = mare_shared::lua::lua_to_json(h.lua(), again).unwrap();
+        assert_eq!(again["error_kind"], "crash_limit", "{again}");
+        assert!(again["error"].as_str().unwrap().contains("crashed mare 3 times"), "{again}");
+        assert_eq!(server.count("/anthropic"), 0, "still not sent");
+        // a crash guard that can't write its state degrades to unguarded, it doesn't fail requests
+        let ok: mlua::Value = h
+            .lua()
+            .load(r#"
+mare.crash.begin = function() error("read-only state dir") end
+local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+return LLM:stream(nil, { model = m, messages = { { role = "user", content = { { type = "text", text = "other" } } } } }, function() end)
+"#)
+            .eval_async()
+            .await
+            .unwrap();
+        let ok = mare_shared::lua::lua_to_json(h.lua(), ok).unwrap();
+        assert!(ok.get("error").is_none_or(Value::is_null), "{ok}");
+        assert_eq!(server.count("/anthropic"), 1);
         h.shutdown().await;
     })
     .await
@@ -1016,6 +1044,495 @@ async fn opencode_go_declares_freeform_tools_as_function_tools() {
         let tool = body["tools"].as_array().unwrap().iter().find(|t| t["name"] == "apply_patch").expect("apply_patch sent");
         assert_eq!(tool["type"], "function", "{tool}");
         assert!(tool["parameters"]["properties"]["input"].is_object(), "{tool}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A local Responses WebSocket server: counts connections, records each `response.create`
+/// frame and the handshake's `openai-beta` header, and answers every frame with the events of
+/// the SSE fixture as text frames (the connection stays open, like the real endpoint).
+async fn ws_server() -> (u16, Arc<std::sync::Mutex<(usize, Vec<Value>, Vec<String>)>>) {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(std::sync::Mutex::new((0usize, vec![], vec![])));
+    let events: Vec<String> =
+        fixture("openai-responses.sse").lines().filter_map(|l| l.strip_prefix("data: ").map(str::to_string)).collect();
+    let s2 = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((sock, _)) = listener.accept().await {
+            let seen = s2.clone();
+            let events = events.clone();
+            tokio::spawn(async move {
+                let beta = Arc::new(std::sync::Mutex::new(String::new()));
+                let b2 = beta.clone();
+                #[allow(clippy::result_large_err)] // the signature tungstenite's callback requires
+                let cb =
+                    move |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                          resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                        *b2.lock().unwrap() =
+                            req.headers().get("openai-beta").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                        Ok(resp)
+                    };
+                let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(sock, cb).await else { return };
+                {
+                    let mut g = seen.lock().unwrap();
+                    g.0 += 1;
+                    g.2.push(beta.lock().unwrap().clone());
+                }
+                while let Some(Ok(msg)) = ws.next().await {
+                    let Message::Text(t) = msg else { continue };
+                    seen.lock().unwrap().1.push(serde_json::from_str(t.as_str()).unwrap());
+                    for e in &events {
+                        if ws.send(Message::Text(e.clone().into())).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (port, seen)
+}
+
+/// SPEC §4: Responses over one WebSocket (Codex responses_websocket.rs): `response.create`
+/// frames with the Responses body, the beta header on the handshake, the connection reused by
+/// the next turn instead of a new handshake.
+#[tokio::test]
+async fn openai_websocket_transport_reuses_one_connection_across_turns() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let (port, seen) = ws_server().await;
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "provider-openai": {
+                "base_url": format!("http://127.0.0.1:{port}/openai"), "transport": "websocket" } } }),
+        )
+        .await;
+        let a = openai_call(&h).await.unwrap();
+        let b = openai_call(&h).await.unwrap();
+        assert_eq!(a["stop_reason"], b["stop_reason"]);
+        assert!(!a["content"].as_array().unwrap().is_empty(), "{a}");
+        let g = seen.lock().unwrap().clone();
+        assert_eq!(g.0, 1, "one connection for both turns");
+        assert_eq!(g.1.len(), 2);
+        assert_eq!(g.1[0]["type"], "response.create");
+        assert_eq!(g.1[0]["model"], "gpt-6.1-terra");
+        assert!(g.1[0]["input"].is_array());
+        assert_eq!(g.2[0], "responses_websockets=2026-02-06");
+        assert!(server.requests().is_empty(), "nothing went over HTTP");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// SPEC §4 / §8.1: a WebSocket that can't connect (no upgrade) falls back to HTTP streaming,
+/// and the rest of the session stays on HTTP (no second handshake attempt).
+#[tokio::test]
+async fn openai_websocket_falls_back_to_http_when_the_upgrade_fails() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/openai",
+            vec![
+                Resp::status(404, "no websockets here"),
+                Resp::sse(fixture("openai-responses.sse")),
+                Resp::sse(fixture("openai-responses.sse")),
+            ],
+        );
+        let h =
+            provider_host(&mut env, &server, json!({ "plugins": { "provider-openai": { "transport": "websocket" } } }))
+                .await;
+        openai_call(&h).await.unwrap();
+        openai_call(&h).await.unwrap();
+        let reqs = server.requests();
+        let upgrades = reqs.iter().filter(|r| r.header("upgrade").is_some()).count();
+        assert_eq!(upgrades, 1, "one handshake attempt, then HTTP for the session");
+        assert_eq!(reqs.len(), 3, "the failed handshake + two HTTP streams");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// SPEC §4 extension points on every provider (not only OpenAI): the `headers` option, the
+/// `provider/request` waterfall (here it injects a header) and `provider/event` (raw events).
+#[tokio::test]
+async fn anthropic_google_and_compat_share_the_request_and_event_hooks_and_headers() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/anthropic", vec![Resp::sse(fixture("anthropic.sse"))]);
+        server.route("/google", vec![Resp::sse(fixture("google.sse"))]);
+        server.route("/compat", vec![Resp::sse(fixture("openai-compat.sse"))]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": {
+                "provider-anthropic": { "headers": { "x-team": "blue" } },
+                "provider-google": { "headers": { "x-team": "blue" } },
+                "provider-openai-compat": { "headers": { "x-team": "blue" } },
+            } }),
+        )
+        .await;
+        expose(&h);
+        let counts: Vec<i64> = eval(
+            &h,
+            r#"local seen = {}
+               C:on("provider/request", function(w) w.headers["x-hooked"] = w.provider; return w end)
+               C:on("provider/event", function(ev, info) seen[info.provider] = (seen[info.provider] or 0) + 1 end)
+               local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
+               for _, ref in ipairs({ "anthropic/claude-sonnet-5-5", "google/gemini-2.5-pro", "deepseek/deepseek-reasoner" }) do
+                 local m = assert(LLM:resolve(nil, ref))
+                 LLM:stream(nil, { model = m, system = "S", messages = msgs }, function() end)
+               end
+               return { seen.anthropic or 0, seen.google or 0, seen.deepseek or 0 }"#,
+        )
+        .await;
+        assert!(counts.iter().all(|n| *n > 0), "provider/event fired for every provider: {counts:?}");
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 3);
+        for (r, prov) in reqs.iter().zip(["anthropic", "google", "deepseek"]) {
+            assert_eq!(r.header("x-team"), Some("blue"), "{}: headers option", r.path);
+            assert_eq!(r.header("x-hooked"), Some(prov), "{}: provider/request rewrote it", r.path);
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Model catalogue (SPEC §4): a provider that lists models gets its cached list at registration
+/// (no request on the startup path); after ui/ready a stale cache is refreshed in the background,
+/// new models are added and the cache rewritten; the static table's entries are never replaced.
+#[tokio::test]
+async fn model_catalogue_reads_the_disk_cache_and_refreshes_in_the_background() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let dir = env.home.path().join("state/models-cache");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("deepseek.json"), r#"{"fetched_at": 1, "models": [{"id": "cached-1"}]}"#).unwrap();
+        let server = MockServer::start().await;
+        server.route(
+            "/compat/models",
+            vec![Resp::status(
+                200,
+                r#"{"object":"list","data":[{"id":"deepseek-chat","context_length":1},{"id":"listed-2","context_length":65536}]}"#,
+            )],
+        );
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "catalog_refresh_ms": 0 } } })).await;
+        global(&h, "C", mare_kernel::root_ctx(&h.kernel).unwrap());
+        let cached: bool = eval(&h, "local m = LLM:resolve(nil, 'deepseek/cached-1'); return m.listed == true").await;
+        assert!(cached, "the cached list is read at registration");
+        assert_eq!(server.count("/compat/models"), 0, "no listing request on the startup path");
+        exec(&h, "C:emit('ui/ready')").await;
+        wait_until(10, "the refreshed model", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "local m = LLM:resolve(nil, 'deepseek/listed-2'); return m.listed == true").await }
+        })
+        .await;
+        let (ctx_listed, ctx_static, name_static): (i64, i64, String) = eval(
+            &h,
+            r#"local l, s = LLM:resolve(nil, 'deepseek/listed-2'), LLM:resolve(nil, 'deepseek/deepseek-chat')
+               return l.context_window, s.context_window, s.name"#,
+        )
+        .await;
+        assert_eq!(ctx_listed, 65536);
+        assert_eq!((ctx_static, name_static.as_str()), (128000, "DeepSeek V3.2"), "the static entry wins");
+        let req = server.requests().into_iter().find(|r| r.path.starts_with("/compat/models")).unwrap();
+        assert_eq!(req.header("authorization"), Some("Bearer test-deepseek"));
+        let cache = std::fs::read_to_string(dir.join("deepseek.json")).unwrap();
+        assert!(cache.contains("listed-2"), "the cache is rewritten: {cache}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+// ---- batch P: streaming edge cases, mid-stream errors, usage, crash guard ---------------------
+
+/// One plain request (no history, no tools) returning the message.
+async fn ask(h: &Host, model: &str) -> Value {
+    let v: mlua::Value = h
+        .lua()
+        .load(
+            r#"local ref = ...
+local m = assert(LLM:resolve(nil, ref))
+return LLM:stream(nil, { model = m, messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)"#,
+        )
+        .into_function()
+        .unwrap()
+        .call_async::<mlua::Value>(model)
+        .await
+        .unwrap_or_else(|e| panic!("{model}: {e}"));
+    mare_shared::lua::lua_to_json(h.lua(), v).unwrap()
+}
+
+fn text_of(msg: &Value) -> String {
+    msg["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["type"] == "text")
+        .map(|b| b["text"].as_str().unwrap())
+        .collect()
+}
+
+fn compat_text(text: &str) -> Value {
+    json!({"choices":[{"index":0,"delta":{"content":text}}]})
+}
+
+fn compat_stop() -> Value {
+    json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]})
+}
+
+/// SSE frames cut between `\r` and `\n`, and a UTF-8 character split across chunks, reassemble
+/// end to end (pi sse parsing tests; eventsource-stream + the UTF-8 guard in mare.http).
+#[tokio::test]
+async fn sse_frames_split_mid_crlf_and_mid_character_reassemble() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let body: String = [compat_text("你好"), compat_text(" world"), compat_stop()]
+            .iter()
+            .map(|e| format!("data: {e}\r\n\r\n"))
+            .collect::<String>()
+            + "data: [DONE]\r\n\r\n";
+        let mid_char = body.find("你").unwrap() + 1;
+        let mid_crlf = body.find("\r\n\r\n").unwrap() + 1; // after the first `\r`
+        let second_crlf = body[mid_crlf + 4..].find("\r\n").unwrap() + mid_crlf + 5;
+        server.route("/compat", vec![Resp::sse(body).chunked(vec![mid_char, mid_crlf, second_crlf], 10)]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        let msg = ask(&h, "deepseek/deepseek-chat").await;
+        assert_eq!(text_of(&msg), "你好 world", "{msg}");
+        assert_eq!(server.count("/compat"), 1);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `: ping` comments keep a stream alive whose events are further apart than the idle limit
+/// (the watchdog counts bytes, not events; Codex stream_idle_timeout).
+#[tokio::test]
+async fn heartbeat_comments_keep_the_idle_watchdog_alive() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let full = fixture("anthropic.sse");
+        let split = full.find("event: content_block_start").unwrap();
+        let ping = ": ping\n\n";
+        let body = format!("{}{ping}{ping}{ping}{}", &full[..split], &full[split..]);
+        let at: Vec<usize> = (0..=3).map(|i| split + i * ping.len()).collect();
+        server.route("/anthropic", vec![Resp::sse(body).chunked(at, 250)]);
+        let h =
+            provider_host(&mut env, &server, json!({ "plugins": { "llm": { "stream_idle_timeout_ms": 500 } } })).await;
+        let t0 = std::time::Instant::now();
+        let msg = stream(&h, "anthropic/claude-sonnet-5-5").await;
+        assert_fixture_message("anthropic", &msg, 5);
+        assert!(t0.elapsed() >= std::time::Duration::from_millis(900), "events were > idle apart");
+        assert_eq!(server.count("/anthropic"), 1, "the heartbeats kept it alive: no retry");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Error events inside a 200 stream keep their code / type / status (Codex
+/// sse/responses.rs:388-417): a 429 is a retried rate limit, an exhausted quota is final,
+/// response.failed with server_is_overloaded counts against overloaded_retries.
+#[tokio::test]
+async fn mid_stream_error_events_are_classified_by_their_code() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let rate = compat_events(&[json!({"error":{"message":"slow down please","code":429}})]);
+        let quota = compat_events(&[json!({"error":{"message":"no money","code":"insufficient_quota"}})]);
+        server.route("/compat", vec![Resp::sse(rate), Resp::sse(fixture("openai-compat.sse")), Resp::sse(quota)]);
+        let exhausted = "data: {\"error\":{\"code\":429,\"message\":\"Resource has been exhausted\",\"status\":\"RESOURCE_EXHAUSTED\"}}\n\n";
+        server.route("/google", vec![Resp::sse(exhausted), Resp::sse(fixture("google.sse"))]);
+        let overloaded = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n";
+        server.route("/anthropic", vec![Resp::sse(overloaded), Resp::sse(fixture("anthropic.sse"))]);
+        let failed = responses_event(
+            json!({"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"busy"}}}),
+        );
+        server.route("/openai", vec![Resp::sse(failed)]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+
+        assert_fixture_message("compat", &stream(&h, "deepseek/deepseek-reasoner").await, 0);
+        assert_eq!(server.count("/compat"), 2, "a mid-stream 429 is retried");
+        let msg = ask(&h, "deepseek/deepseek-chat").await;
+        assert_eq!(msg["error_kind"], "quota", "{msg}");
+        assert_eq!(server.count("/compat"), 3, "an exhausted quota is not retried");
+
+        assert_fixture_message("google", &stream(&h, "google/gemini-2.5-pro").await, 0);
+        assert_eq!(server.count("/google"), 2, "RESOURCE_EXHAUSTED mid-stream is a rate limit");
+
+        assert_fixture_message("anthropic", &stream(&h, "anthropic/claude-sonnet-5-5").await, 5);
+        assert_eq!(server.count("/anthropic"), 2);
+
+        let msg = ask(&h, "openai/gpt-6.1-terra").await;
+        assert_eq!(msg["error_kind"], "overloaded", "{msg}");
+        assert_eq!(server.count("/openai"), 4, "1 + overloaded_retries (3)");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Chat Completions tool-call deltas: without an index they continue the call by id / the last
+/// call (pi openai-completions.ts:488-509); calls interleaved by index stay apart.
+#[tokio::test]
+async fn compat_tool_calls_without_index_and_interleaved_by_index() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let tc = |c: Value| json!({"choices":[{"index":0,"delta":{"tool_calls":[c]}}]});
+        let calls_stop = json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]});
+        let no_index = compat_events(&[
+            tc(json!({"id":"c1","type":"function","function":{"name":"read","arguments":""}})),
+            tc(json!({"function":{"arguments":"{\"path\":"}})),
+            tc(json!({"id":"c1","function":{"arguments":"\"a.txt\"}"}})),
+            calls_stop.clone(),
+        ]);
+        let interleaved = compat_events(&[
+            tc(json!({"index":0,"id":"c1","function":{"name":"read","arguments":""}})),
+            tc(json!({"index":1,"id":"c2","function":{"name":"grep","arguments":"{\"q\":"}})),
+            tc(json!({"index":0,"function":{"arguments":"{\"path\":\"a.txt\"}"}})),
+            tc(json!({"index":1,"function":{"arguments":"\"x\"}"}})),
+            calls_stop,
+        ]);
+        server.route("/compat", vec![Resp::sse(no_index), Resp::sse(interleaved)]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        let calls = |msg: &Value| -> Vec<Value> {
+            msg["content"].as_array().unwrap().iter().filter(|b| b["type"] == "tool_call").cloned().collect()
+        };
+        let msg = ask(&h, "deepseek/deepseek-chat").await;
+        let c = calls(&msg);
+        assert_eq!(c.len(), 1, "{msg}");
+        assert_eq!((c[0]["id"].as_str(), c[0]["arguments"]["path"].as_str()), (Some("c1"), Some("a.txt")), "{msg}");
+        let msg = ask(&h, "deepseek/deepseek-chat").await;
+        let c = calls(&msg);
+        assert_eq!(c.len(), 2, "{msg}");
+        assert_eq!((c[0]["name"].as_str(), c[0]["arguments"]["path"].as_str()), (Some("read"), Some("a.txt")));
+        assert_eq!((c[1]["name"].as_str(), c[1]["arguments"]["q"].as_str()), (Some("grep"), Some("x")));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Usage per provider: OpenRouter cache writes + reasoning, Kimi's top-level cached_tokens, input
+/// clamped at 0 (pi parseChunkUsage); Anthropic message_delta cache fields override only when
+/// present; Responses cache writes.
+#[tokio::test]
+async fn usage_reports_cache_writes_reasoning_and_never_negative_input() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let with_usage = |u: Value| compat_events(&[compat_text("ok"), compat_stop(), json!({"choices":[],"usage":u})]);
+        server.route(
+            "/compat",
+            vec![
+                Resp::sse(with_usage(json!({"prompt_tokens":100,"completion_tokens":50,
+                    "prompt_tokens_details":{"cached_tokens":20,"cache_write_tokens":10},
+                    "completion_tokens_details":{"reasoning_tokens":30}}))),
+                Resp::sse(with_usage(json!({"prompt_tokens":100,"completion_tokens":5,"cached_tokens":40}))),
+                Resp::sse(with_usage(
+                    json!({"prompt_tokens":5,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":20}}),
+                )),
+            ],
+        );
+        let anthropic = fixture("anthropic-text.sse").replace(
+            r#""usage":{"output_tokens":3}"#,
+            r#""usage":{"output_tokens":3,"cache_read_input_tokens":7,"cache_creation_input_tokens":9}"#,
+        );
+        server.route("/anthropic", vec![Resp::sse(anthropic)]);
+        let openai = fixture("openai-responses.sse")
+            .replace(r#""cached_tokens":20}"#, r#""cached_tokens":20,"cache_write_tokens":15}"#);
+        server.route("/openai", vec![Resp::sse(openai)]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        let usage = |m: &Value, k: &str| m["usage"][k].as_i64();
+
+        let m = ask(&h, "deepseek/deepseek-chat").await;
+        assert_eq!(
+            [
+                usage(&m, "input"),
+                usage(&m, "cache_read"),
+                usage(&m, "cache_write"),
+                usage(&m, "reasoning"),
+                usage(&m, "output")
+            ],
+            [Some(70), Some(20), Some(10), Some(30), Some(50)],
+            "{m}"
+        );
+        let m = ask(&h, "deepseek/deepseek-chat").await;
+        assert_eq!([usage(&m, "input"), usage(&m, "cache_read")], [Some(60), Some(40)], "Kimi cached_tokens: {m}");
+        let m = ask(&h, "deepseek/deepseek-chat").await;
+        assert_eq!(usage(&m, "input"), Some(0), "clamped: {m}");
+
+        let m = ask(&h, "anthropic/claude-sonnet-5-5").await;
+        assert_eq!(
+            [usage(&m, "input"), usage(&m, "output"), usage(&m, "cache_read"), usage(&m, "cache_write")],
+            [Some(10), Some(3), Some(7), Some(9)],
+            "message_start input kept, delta cache fields applied: {m}"
+        );
+
+        let m = ask(&h, "openai/gpt-6.1-terra").await;
+        assert_eq!([usage(&m, "input"), usage(&m, "cache_write")], [Some(85), Some(15)], "{m}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Google: function calls without an id get distinct fallback ids; a blocked prompt is a
+/// refusal (not retried); a 200 with a JSON body instead of SSE is read as the chunks.
+#[tokio::test]
+async fn google_missing_call_ids_blocked_prompts_and_json_bodies() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let two_calls = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"read\",\"args\":{\"path\":\"a\"}}}]}}]}\n\n\
+                         data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"read\",\"args\":{\"path\":\"b\"}}}]},\"finishReason\":\"STOP\"}]}\n\n";
+        let blocked = "data: {\"promptFeedback\":{\"blockReason\":\"SAFETY\"},\"usageMetadata\":{\"promptTokenCount\":3}}\n\n";
+        let json_body = r#"[{"candidates":[{"content":{"parts":[{"text":"plain "}]}}]},{"candidates":[{"content":{"parts":[{"text":"json"}]},"finishReason":"STOP"}]}]"#;
+        server.route("/google", vec![Resp::sse(two_calls), Resp::sse(blocked), Resp::status(200, json_body)]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+
+        let msg = ask(&h, "google/gemini-2.5-pro").await;
+        let ids: Vec<&str> = msg["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| b["type"] == "tool_call")
+            .map(|b| b["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.len(), 2, "{msg}");
+        assert!(ids[0] != ids[1] && ids.iter().all(|i| i.starts_with("read_")), "{ids:?}");
+
+        let msg = ask(&h, "google/gemini-2.5-pro").await;
+        assert_eq!(msg["error_kind"], "refusal", "{msg}");
+        assert!(msg["error"].as_str().unwrap().contains("SAFETY"), "{msg}");
+        assert_eq!(server.count("/google"), 2, "a blocked prompt is not retried");
+
+        let msg = ask(&h, "google/gemini-2.5-pro").await;
+        assert_eq!(text_of(&msg), "plain json", "{msg}");
+        assert_eq!(server.count("/google"), 3);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// An error response whose body can't be read (connection reset mid-body) is a retryable
+/// transport failure, even for a status that would otherwise be final.
+#[tokio::test]
+async fn a_failed_error_body_read_is_retried() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let cut = Resp::status(400, r#"{"error":{"message":"bad"#).header("content-length", "1000").cut(10);
+        server.route("/compat", vec![cut, Resp::sse(fixture("openai-compat.sse"))]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        assert_fixture_message("compat", &stream(&h, "deepseek/deepseek-reasoner").await, 0);
+        assert_eq!(server.count("/compat"), 2);
         h.shutdown().await;
     })
     .await

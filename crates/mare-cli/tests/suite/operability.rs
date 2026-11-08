@@ -1,0 +1,403 @@
+//! Operability (SPEC §3.3.1, §5.1, §5.2, §5.5.1, §5.9, §5.10): credential precedence and
+//! sources, redacted approval records, session attachments, the per-source /context breakdown,
+//! branch summaries through compaction, sub-agent/workflow status, tool-table changes in
+//! /profile, and the runtime info's "already allowed" list.
+#![cfg(unix)]
+
+use std::process::{Command, Stdio};
+
+use crate::common::*;
+use serde_json::json;
+
+fn write_auth(env: &TestEnv, body: serde_json::Value) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = env.config_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("auth.json");
+    std::fs::write(&p, body.to_string()).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+/// Environment variables have the lowest priority: auth.json wins over them (SPEC §3.3.1).
+#[tokio::test]
+async fn auth_json_beats_the_environment_variable() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENAI_API_KEY", "ENV-KEY-0000");
+        write_auth(&env, json!({ "openai": { "key": "FILE-KEY-1111" } }));
+        let h = env.host().no_session().build().await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        let (key, src): (String, String) = eval(
+            &h,
+            r#"return L:api_key(nil, "openai", { "OPENAI_API_KEY" }), L:api_key_source(nil, "openai", { "OPENAI_API_KEY" })"#,
+        )
+        .await;
+        assert_eq!(key, "FILE-KEY-1111");
+        assert_eq!(src, "auth.json");
+        h.shutdown().await;
+    })
+    .await
+}
+
+const PROVIDER_VARS: &[&str] = &[
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "MOONSHOT_API_KEY",
+    "OPENROUTER_API_KEY",
+    "OPENCODE_API_KEY",
+];
+
+fn doctor(home: &std::path::Path, envs: &[(&str, &str)]) -> String {
+    let mut c = Command::new(mare_bin());
+    c.arg("doctor").env("MARE_HOME", home).current_dir(home).stdin(Stdio::null());
+    // the developer's own credentials never take part
+    for k in PROVIDER_VARS {
+        c.env_remove(k);
+    }
+    for (k, v) in envs {
+        c.env(k, v);
+    }
+    let out = c.output().unwrap();
+    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+}
+
+/// `mare doctor` names where each provider's credential comes from, never the secret.
+#[test]
+fn doctor_lists_credential_sources_without_secrets() {
+    let home = tempfile::tempdir().unwrap();
+    let out = doctor(home.path(), &[("ANTHROPIC_API_KEY", "sk-ant-SECRET-VALUE-0123456789")]);
+    assert!(out.contains("credential sources"), "{out}");
+    assert!(out.contains("env ANTHROPIC_API_KEY"), "{out}");
+    assert!(!out.contains("SECRET-VALUE"), "the secret leaked: {out}");
+}
+
+/// `mare doctor` reports the terminal's known capabilities on every platform (SPEC §5.1).
+#[test]
+fn doctor_reports_terminal_capabilities_and_key_conflicts() {
+    let home = tempfile::tempdir().unwrap();
+    let out = doctor(
+        home.path(),
+        &[("TERM_PROGRAM", "Apple_Terminal"), ("TERM_PROGRAM_VERSION", "455.1"), ("TMUX", ""), ("STY", "")],
+    );
+    let caps = out.lines().find(|l| l.contains("terminal capabilities")).unwrap_or_else(|| panic!("{out}"));
+    assert!(caps.contains("Terminal.app (before macOS Tahoe)") && caps.contains("one cell wide"), "{caps}");
+    assert!(out.contains("key conflicts"), "{out}");
+}
+
+/// Approval records pass the unified redactor before they reach the session file.
+#[tokio::test]
+async fn approval_records_are_redacted_in_the_session_file() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "ok" }])).build().await;
+        h.prompt("hi", json!({})).await.unwrap();
+        expose(&h);
+        let path: String = eval(
+            &h,
+            r#"S:record(nil, "permission/request", { command = "curl -H 'Authorization: Bearer sk-ABCDEFGHIJKLMNOPQRSTUVWX'" })
+               return S:info(nil).path"#,
+        )
+        .await;
+        h.shutdown().await;
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("permission/request"), "{text}");
+        assert!(!text.contains("sk-ABCDEFGHIJKLMNOP"), "secret written to the session: {text}");
+    })
+    .await
+}
+
+/// Pasted images live in `<session>.attachments/`, referenced from the JSONL; resume reads them
+/// back and the files belong to the session (deleted with it).
+#[tokio::test]
+async fn pasted_images_are_stored_as_session_attachments() {
+    local(async {
+        let env = TestEnv::new().await;
+        let data = "UE5HLUJZVEVTLTEyMzQ1Ng=="; // base64 of "PNG-BYTES-123456"
+        let img = json!([{ "type": "image", "mime": "image/png", "data": data }]);
+        let h = env.host().faux(json!([{ "text": "seen" }])).build().await;
+        let res = h.prompt("look", json!({ "images": img })).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        expose(&h);
+        let (path, files): (String, Vec<String>) =
+            eval(&h, "local p = S:info(nil).path return p, mare.store.files(p)").await;
+        h.shutdown().await;
+
+        let jsonl = std::fs::read_to_string(&path).unwrap();
+        assert!(!jsonl.contains(data), "image data inlined in the JSONL");
+        assert!(jsonl.contains("\"attachment\""), "{jsonl}");
+        let dir = format!("{}.attachments", path.trim_end_matches(".jsonl"));
+        let stored: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(std::fs::read(&stored[0]).unwrap(), b"PNG-BYTES-123456");
+        assert!(files.contains(&dir), "the attachments go with the session: {files:?}");
+
+        let h = env.host().faux(json!([])).resume().build().await;
+        expose(&h);
+        let back: String = eval(
+            &h,
+            r#"for _, m in ipairs(A:messages(nil)) do
+                 for _, b in ipairs(m.content) do if b.type == "image" then return b.data end end
+               end
+               return "none""#,
+        )
+        .await;
+        assert_eq!(back, data, "resume hydrates the image from its attachment");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `/context` splits the context by source (compact.measure by_source).
+#[tokio::test]
+async fn context_breakdown_counts_each_source() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"A:set_messages(nil, {
+                 { role = "user", content = { { type = "text", text = "hello there" },
+                   { type = "image", mime = "image/png", data = mare.crypto.base64_encode("x") } } },
+                 { role = "assistant", content = { { type = "tool_call", id = "1", name = "bash", arguments = { command = "ls" } } } },
+                 { role = "tool_result", tool_call_id = "1", content = { { type = "text", text = string.rep("file ", 100) } } },
+               })
+               REPORT = nil
+               C:on("context/report", function(b) REPORT = b end)"#,
+        )
+        .await;
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "CM", h.service_table("commands").unwrap());
+        let v: mlua::Value = eval(&h, r#"return K:measure(nil, { by_source = true })"#).await;
+        let b = mare_shared::lua::lua_to_json(h.lua(), v).unwrap();
+        assert_eq!(b["images"], 1200, "one image = mare.text.image_tokens (pi ESTIMATED_IMAGE_CHARS / 4): {b}");
+        assert!(b["tool_results"].as_i64().unwrap() > 50 && b["messages"].as_i64().unwrap() > 0, "{b}");
+        assert!(b["tools"].as_i64().unwrap() > 0 && b["system"].as_i64().unwrap() > 0, "{b}");
+        let sum: i64 = ["system", "instructions", "skills", "tools", "messages", "tool_results", "images"]
+            .iter()
+            .map(|k| b[k].as_i64().unwrap())
+            .sum();
+        assert_eq!(b["total"].as_i64().unwrap(), sum, "{b}");
+        exec(&h, r#"CM:run(nil, "/context")"#).await;
+        wait_until(5, "the /context report", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return REPORT ~= nil").await }
+        })
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// /tree branch summaries go through compaction: on overflow the oldest protocol unit is dropped
+/// and said; the live context is untouched.
+#[tokio::test]
+async fn branch_summaries_drop_the_oldest_units_on_overflow() {
+    local(async {
+        let env = TestEnv::new().await;
+        let overflow = json!({ "error": "context length exceeded", "kind": "context_overflow", "retryable": false });
+        let h = env.host().faux(json!([overflow, { "text": "BRANCH-SUMMARY" }])).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (summary, dropped, live): (String, i64, i64) = eval(
+            &h,
+            r#"local msgs = {
+                 { role = "user", content = { { type = "text", text = "OLD question" } } },
+                 { role = "assistant", content = { { type = "text", text = "old answer" } } },
+                 { role = "user", content = { { type = "text", text = "NEW question" } } },
+                 { role = "assistant", content = { { type = "text", text = "new answer" } } },
+               }
+               local s, info = K:run(nil, "summarize the branch", { summarize_only = true, messages = msgs })
+               return s, info.dropped, #A:messages(nil)"#,
+        )
+        .await;
+        assert!(summary.contains("BRANCH-SUMMARY"), "{summary}");
+        assert!(dropped >= 1, "the oldest unit was dropped");
+        assert_eq!(live, 0, "the live context is untouched");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Running sub-agents and workflow runs count as working; workflows say "workflow done/total".
+#[tokio::test]
+async fn status_is_working_while_sub_agents_and_workflows_run() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).no_session().build().await;
+        expose(&h);
+        let seen: Vec<String> = eval(
+            &h,
+            r#"local seen = {}
+               C:on("status/changed", function(s) seen[#seen + 1] = s.state .. "|" .. s.message end)
+               C:emit("agent/child-start", { id = 7, label = "explorer" })
+               C:emit("agent/child-end", { id = 7, ok = true })
+               C:emit("workflow/start", { run_id = "r1", total = 3, name = "review" })
+               C:emit("workflow/agent-end", { run_id = "r1" })
+               C:emit("workflow/end", { run_id = "r1" })
+               mare.task.sleep(50)
+               return seen"#,
+        )
+        .await;
+        let joined = seen.join("\n");
+        assert!(seen.iter().any(|s| s.starts_with("working|") && s.contains("explorer")), "{joined}");
+        assert!(seen.iter().any(|s| s == "working|workflow 1/3"), "{joined}");
+        assert!(seen.last().is_some_and(|s| s.starts_with("idle")), "{joined}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A change to the tool table between requests is recorded for /profile.
+#[tokio::test]
+async fn tool_table_changes_are_recorded_for_profile() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "a" }, { "text": "b" }])).no_session().build().await;
+        expose(&h);
+        exec(&h, r#"CHANGES = {} C:on("profile/tools-changed", function(r) CHANGES[#CHANGES + 1] = r end)"#).await;
+        h.prompt("one", json!({})).await.unwrap();
+        exec(&h, r#"T:command(C, { name = "fmtcheck", description = "format check", command = { "true" } })"#).await;
+        h.prompt("two", json!({})).await.unwrap();
+        let added: Vec<String> = eval(&h, "return CHANGES[1] and CHANGES[1].added or {}").await;
+        assert_eq!(added, ["fmtcheck"]);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The runtime info lists what the current sandbox already allows (open network, writable
+/// directories) and tells the model not to request it (SPEC §5.9).
+#[tokio::test]
+async fn runtime_info_lists_what_is_already_allowed() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).no_session().build().await;
+        expose(&h);
+        global(&h, "X", h.service_table("context").unwrap());
+        let (open, filtered, blocked): (String, String, String) = eval(
+            &h,
+            r#"local function sp(p) mare.proc.sandbox.set_current(p) X:invalidate(nil) return X:system_prompt(nil) end
+               local a = sp({ level = "workspace-write", network = true })
+               local b = sp({ level = "workspace-write", network = { allow = { "pypi.org" }, deny = {}, default = "deny" } })
+               local c = sp({ level = "read-only", network = false })
+               mare.proc.sandbox.set_current(nil)
+               return a, b, c"#,
+        )
+        .await;
+        assert!(open.contains("Already allowed without asking") && open.contains("- network access (open)"), "{open}");
+        assert!(open.contains("Never request what is already allowed"), "{open}");
+        assert!(filtered.contains("network access to: pypi.org"), "{filtered}");
+        assert!(blocked.contains("- writing files") && blocked.contains("network access (blocked)"), "{blocked}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// mare's own spill-file housekeeping never reads as a sandbox denial: an ordinary command under
+/// `auto` gets no "request more access" hint (it made models ask for write access to the spill
+/// dir), and the spill primitives refuse any path that isn't a spill file.
+#[tokio::test]
+async fn spill_housekeeping_is_not_a_sandbox_denial() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": "echo hi; exit 3" } }] },
+            { "text": "done" }
+        ]);
+        let h = env
+            .host()
+            .faux(script)
+            .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "auto" } } }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        h.prompt("go", json!({})).await.unwrap();
+        let out = tool_results(&h).await;
+        assert!(out.contains("hi"), "{out}");
+        assert!(!out.contains("sandbox_permissions") && !out.contains("[sandbox:"), "bogus hint: {out}");
+        let refused: bool = eval(&h, r#"return not pcall(mare.proc.spill_remove, mare.cwd .. "/x.log")"#).await;
+        assert!(refused, "spill_remove must refuse paths outside <state>/spill");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A corrupt auth.json is never overwritten: writes are refused, a copy goes to auth.json.bak,
+/// and `mare doctor` says the file is corrupt instead of "no credentials".
+#[tokio::test]
+async fn corrupt_auth_json_is_kept_backed_up_and_reported() {
+    local(async {
+        let env = TestEnv::new().await;
+        let auth = env.config_dir().join("auth.json");
+        write_auth(&env, json!({}));
+        std::fs::write(&auth, "{\"anthropic\": {\"key\": \"KEEP-ME\"").unwrap(); // truncated
+        let h = env.host().no_session().build().await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        let (ok, err): (bool, String) =
+            eval(&h, r#"local ok, e = pcall(L.auth_set, L, nil, "openai", { key = "new" }) return ok, tostring(e)"#)
+                .await;
+        h.shutdown().await;
+        assert!(!ok && err.contains("corrupt"), "{err}");
+        assert_eq!(std::fs::read_to_string(&auth).unwrap(), "{\"anthropic\": {\"key\": \"KEEP-ME\"");
+        let bak = std::fs::read_to_string(env.config_dir().join("auth.json.bak")).unwrap();
+        assert!(bak.contains("KEEP-ME"), "{bak}");
+        let out = doctor(env.home.path(), &[]);
+        let line =
+            out.lines().find(|l| l.contains("auth.json") && l.contains("corrupt")).unwrap_or_else(|| panic!("{out}"));
+        assert!(line.contains('✗'), "{line}");
+    })
+    .await
+}
+
+/// auth.json read-modify-writes hold a cross-process lock: two processes adding keys at the same
+/// time keep every key.
+#[test]
+fn concurrent_auth_writes_from_two_processes_keep_both() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("authwriter.lua"),
+        r#"return { name = "authwriter", inject = { "llm" }, apply = function(ctx)
+             local who = mare.env("WRITER")
+             if not who then return end
+             for i = 1, 20 do ctx.llm:auth_set(who .. "-" .. i, { key = "k" }) end
+           end }"#,
+    )
+    .unwrap();
+    let spawn = |who: &str| {
+        let mut c = Command::new(mare_bin());
+        c.arg("doctor").env("MARE_HOME", home.path()).env("WRITER", who).current_dir(home.path());
+        c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        c.spawn().unwrap()
+    };
+    let (mut a, mut b) = (spawn("a"), spawn("b"));
+    a.wait().unwrap();
+    b.wait().unwrap();
+    let auth: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(home.path().join("config/auth.json")).unwrap()).unwrap();
+    let keys = auth.as_object().unwrap();
+    for who in ["a", "b"] {
+        for i in 1..=20 {
+            assert!(keys.contains_key(&format!("{who}-{i}")), "lost {who}-{i}: {} keys", keys.len());
+        }
+    }
+}
+
+/// `mare doctor` checks only configured providers: a DeepSeek-only setup gets no probes of
+/// OpenAI / Anthropic / ChatGPT and its credential source is named.
+#[test]
+fn doctor_checks_only_configured_providers() {
+    let home = tempfile::tempdir().unwrap();
+    let out = doctor(home.path(), &[("DEEPSEEK_API_KEY", "sk-deepseek-0123456789abcdefghij")]);
+    let creds = out.lines().find(|l| l.contains("credential sources")).unwrap_or_else(|| panic!("{out}"));
+    assert!(creds.contains("deepseek: env DEEPSEEK_API_KEY") && creds.contains('✓'), "{creds}");
+    for other in ["chatgpt.com", "api.openai.com", "api.anthropic.com", "reach openai", "reach anthropic"] {
+        assert!(!out.contains(other), "{other} probed without being configured: {out}");
+    }
+}

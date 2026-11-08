@@ -1,0 +1,286 @@
+//! Command-line behaviour of the real binary: prompt from piped stdin (after Codex
+//! exec/tests/suite/prompt_stdin.rs), headless output and signals, RPC input limits, config
+//! warnings, `--set` validation, `mare doctor` colour / JSON, version and completion.
+
+#[cfg(unix)]
+use std::io::Read;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
+
+use crate::common::*;
+use serde_json::{Value, json};
+
+/// `mare -p … <args>` with `stdin` piped in: (exit code, stdout, stderr).
+fn headless(home: &std::path::Path, args: &[&str], stdin: Option<&[u8]>) -> (Option<i32>, String, String) {
+    let mut c = Command::new(mare_bin());
+    c.args(["-p", "--model", "faux/echo", "--no-session"])
+        .args(args)
+        .env("MARE_HOME", home)
+        .env_remove("NO_COLOR")
+        .current_dir(home)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    c.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
+    let mut child = c.spawn().unwrap();
+    if let Some(data) = stdin {
+        let mut w = child.stdin.take().unwrap();
+        w.write_all(data).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn piped_stdin_is_appended_read_with_dash_or_alone_and_empty_input_is_handled() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    // a prompt argument + piped stdin: appended as a <stdin> block
+    let (code, out, err) = headless(h, &["Summarize this"], Some(b"my output\n"));
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(out.trim_end(), "echo: Summarize this\n\n<stdin>\nmy output\n</stdin>", "{out}");
+    // a prompt argument + empty stdin: the prompt alone
+    let (code, out, err) = headless(h, &["Summarize this"], Some(b""));
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(out.trim_end(), "echo: Summarize this");
+    // `-`: stdin is the prompt
+    let (code, out, err) = headless(h, &["-"], Some(b"prompt from stdin\n"));
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(out.trim_end(), "echo: prompt from stdin");
+    // no prompt argument: piped stdin is the prompt
+    let (code, out, err) = headless(h, &[], Some(b"prompt from stdin\n"));
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(out.trim_end(), "echo: prompt from stdin");
+    // `-` with empty stdin, and invalid UTF-8: usage errors (exit 2), said clearly
+    let (code, _, err) = headless(h, &["-"], Some(b""));
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("no prompt provided via stdin"), "{err}");
+    let (code, _, err) = headless(h, &["-"], Some(b"bad \xff\xfe bytes"));
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("not valid UTF-8"), "{err}");
+}
+
+/// An inherited pipe that never reaches EOF doesn't hang a run that has a prompt argument.
+#[cfg(unix)]
+#[test]
+fn a_stdin_pipe_without_eof_does_not_hang_a_prompt_argument() {
+    let home = tempfile::tempdir().unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["-p", "--model", "faux/echo", "--no-session", "hello"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _keep_open = child.stdin.take().unwrap();
+    let t0 = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        assert!(t0.elapsed() < std::time::Duration::from_secs(30), "the run waited for stdin forever");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let mut out = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    assert_eq!(out.trim_end(), "echo: hello");
+}
+
+/// stdout closed under a `--json` run (`| head -1`): the turn stops and mare leaves quietly —
+/// no panic, no crash report, no "failed printing" noise.
+#[cfg(unix)]
+#[test]
+fn headless_stops_quietly_when_stdout_is_closed() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("faux.json");
+    // a slow, long stream: the run would take ~20 s if it kept going for nobody
+    std::fs::write(&script, json!([{ "text": "x".repeat(2000), "delay_ms": 10 }]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--json", "--model", "faux/echo", "--no-session", "go"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut first = String::new();
+    out.read_line(&mut first).unwrap();
+    assert!(first.contains("\"session\""), "{first}");
+    drop(out); // the reader goes away, like `head -1`
+    let t0 = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        assert!(t0.elapsed() < std::time::Duration::from_secs(15), "kept running after stdout closed");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let mut err = String::new();
+    child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+    assert_eq!(status.code(), Some(141), "{err}");
+    assert!(!err.contains("panicked") && !err.contains("crash"), "{err}");
+    assert!(!home.path().join("state/crashes").exists(), "no crash report");
+}
+
+/// SIGTERM during a headless turn: the turn is stopped, plugins shut down, mare exits.
+#[cfg(unix)]
+#[test]
+fn headless_sigterm_ends_the_run() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(
+        &script,
+        json!([{ "tool_calls": [{ "name": "bash", "arguments": { "command": "touch started; sleep 30" } }] }, { "text": "done" }])
+            .to_string(),
+    )
+    .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--json", "--model", "faux/echo", "--no-session", "--yolo", "go"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let t0 = std::time::Instant::now();
+    while !home.path().join("started").exists() {
+        assert!(t0.elapsed() < std::time::Duration::from_secs(30), "the command never started");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let t0 = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        assert!(t0.elapsed() < std::time::Duration::from_secs(15), "SIGTERM didn't end the run");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let last: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+    assert_eq!(last["type"], "settled", "{stdout}");
+    assert_eq!(last["data"]["exit_code"], 1, "{last}");
+    assert_eq!(out.status.code(), Some(1));
+}
+
+/// RPC input: a malformed line, an oversized line and an unknown method each get their error,
+/// and the connection keeps working.
+#[test]
+fn rpc_rejects_malformed_oversized_and_unknown_requests_and_keeps_going() {
+    let home = tempfile::tempdir().unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut w = child.stdin.take().unwrap();
+    let mut r = BufReader::new(child.stdout.take().unwrap());
+    // responses only (skip notifications)
+    let mut next = || loop {
+        let mut l = String::new();
+        assert!(r.read_line(&mut l).unwrap() > 0, "rpc closed");
+        let v: Value = serde_json::from_str(&l).unwrap();
+        if v.get("id").is_some() || v.get("error").is_some() {
+            return v;
+        }
+    };
+    w.write_all(b"{not json\n").unwrap();
+    assert_eq!(next()["error"]["code"], -32700);
+    // one line over the 64 MiB limit
+    let big = vec![b'x'; 64 * 1024 * 1024 + 16];
+    w.write_all(&big).unwrap();
+    w.write_all(b"\n").unwrap();
+    assert_eq!(next()["error"]["code"], -32600);
+    w.write_all(format!("{}\n", json!({ "jsonrpc": "2.0", "id": 7, "method": "no/such" })).as_bytes()).unwrap();
+    let v = next();
+    assert_eq!((v["id"].as_i64(), v["error"]["code"].as_i64()), (Some(7), Some(-32601)), "{v}");
+    w.write_all(format!("{}\n", json!({ "jsonrpc": "2.0", "id": 8, "method": "status.get" })).as_bytes()).unwrap();
+    let v = next();
+    assert_eq!(v["id"], 8, "{v}");
+    assert!(v.get("result").is_some(), "still serving after bad input: {v}");
+    drop(w);
+    let _ = child.wait();
+}
+
+/// Headless runs print configuration warnings on stderr; `--strict-config` refuses to start.
+#[test]
+fn headless_prints_config_warnings_and_strict_config_refuses() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg = home.path().join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(cfg.join("init.lua"), "mare.o.scrol_lines = 5\n").unwrap();
+    let (code, out, err) = headless(home.path(), &["hi"], None);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(out.trim_end(), "echo: hi");
+    assert!(err.contains("config warning") && err.contains("scrol_lines"), "{err}");
+    let (code, _, err) = headless(home.path(), &["--strict-config", "hi"], None);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("--strict-config") && err.contains("scrol_lines"), "{err}");
+}
+
+/// `--set` without `=` or with broken JSON is a usage error, also in `--json` (one settled line).
+#[test]
+fn invalid_set_values_are_usage_errors() {
+    let home = tempfile::tempdir().unwrap();
+    let (code, _, err) = headless(home.path(), &["--set", "foo", "hi"], None);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("KEY=VALUE"), "{err}");
+    let out = Command::new(mare_bin())
+        .args(["--json", "--model", "faux/echo", "--no-session", "--set", "plugins.x={broken", "hi"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let last: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+    assert_eq!((last["type"].as_str(), last["data"]["reason"].as_str()), (Some("settled"), Some("usage")), "{last}");
+    assert!(last["data"]["error"].as_str().unwrap().contains("invalid JSON"), "{last}");
+}
+
+/// `mare doctor`: no ANSI colours when stdout isn't a terminal or NO_COLOR is set; `--json`.
+#[test]
+fn doctor_has_no_colour_off_a_terminal_and_a_json_mode() {
+    let home = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(mare_bin())
+            .arg("doctor")
+            .args(args)
+            .env("MARE_HOME", home.path())
+            .env("NO_COLOR", "1")
+            .current_dir(home.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let text = run(&[]);
+    assert!(text.contains("doctor") && !text.contains('\x1b'), "{text:?}");
+    let doc: Value = serde_json::from_str(&run(&["--json"])).unwrap();
+    let checks = doc["checks"].as_array().unwrap();
+    assert!(checks.iter().any(|c| c["name"] == "sandbox" && c["ok"].is_boolean()), "{doc}");
+    assert_eq!(doc["ok"], doc["failures"] == 0);
+}
+
+#[test]
+fn version_is_long_and_completion_scripts_are_generated() {
+    let out = Command::new(mare_bin()).arg("--version").output().unwrap();
+    let v = String::from_utf8_lossy(&out.stdout);
+    assert!(v.contains("commit:") && v.contains("target:"), "{v}");
+    let out = Command::new(mare_bin()).args(["completion", "bash"]).output().unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("_mare"), "bash completion");
+    // --timeout is for headless runs only
+    let out = Command::new(mare_bin()).args(["--rpc", "--timeout", "5s"]).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}

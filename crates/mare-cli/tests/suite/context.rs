@@ -1,0 +1,345 @@
+//! The `context` plugin's inputs (SPEC §5.5, §3.3): skills per the Agent Skills spec with a real
+//! YAML parser and lenient validation (pi skills.ts:310-330), prompt templates sharing that
+//! parser, AGENTS.md budget / BOM / blank / duplicate / read-error handling (Codex
+//! agents_md_tests.rs, dsh agent-instructions), and `@file` references (file-ref).
+#![cfg(unix)]
+
+use crate::common::*;
+use serde_json::{Value, json};
+
+fn write(path: &std::path::Path, text: impl AsRef<[u8]>) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn fixtures(dir: &str) -> String {
+    format!("{}/tests/fixtures/{dir}", env!("CARGO_MANIFEST_DIR"))
+}
+
+async fn context_host(env: &TestEnv, cfg: Value) -> std::sync::Arc<mare_host::Host> {
+    let h = env.host().faux(json!([{ "text": "ok" }])).config(cfg).no_session().build().await;
+    expose(&h);
+    global(&h, "X", h.service_table("context").unwrap());
+    global(&h, "CMD", h.service_table("commands").unwrap());
+    h
+}
+
+fn to_json(h: &mare_host::Host, v: mlua::Value) -> Value {
+    mare_shared::lua::lua_to_json(h.lua(), v).unwrap()
+}
+
+/// Synthetic samples (tests/fixtures/skills): `>` and `|` blocks, escaped quotes, a metadata map,
+/// comments, unknown keys, a missing name, an invalid name, an empty description, invalid YAML
+/// and a same-named skill in a later directory.
+#[tokio::test]
+async fn skills_follow_the_agent_skills_spec_leniently() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "context": { "skill_dirs": [fixtures("skills"), fixtures("skills-extra")] } } });
+        let h = context_host(&env, cfg).await;
+        let skills: mlua::Value = eval(&h, "return X:skills(nil)").await;
+        let skills = to_json(&h, skills);
+        let by_name = |n: &str| skills.as_array().unwrap().iter().find(|s| s["name"] == n).cloned();
+        let mut names: Vec<&str> = skills.as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["Bad_Name--", "colon-in-value", "folded", "full-spec", "literal", "no-name", "quoted"],
+            "only the empty description is skipped; the collision keeps the first"
+        );
+        assert_eq!(
+            by_name("folded").unwrap()["description"],
+            "FOLDED-START Review pull requests for correctness and style.\nFOLDED-PARA second paragraph."
+        );
+        assert!(by_name("folded").unwrap()["path"].as_str().unwrap().contains("/skills/folded/"), "first one wins");
+        assert_eq!(by_name("literal").unwrap()["description"], "LITERAL-LINE-1\nLITERAL-LINE-2");
+        assert_eq!(
+            by_name("quoted").unwrap()["description"],
+            "Use when the user says \"ship it\": run the release\tchecklist (café)"
+        );
+        let full = by_name("full-spec").unwrap();
+        assert_eq!(full["license"], "Apache-2.0");
+        assert_eq!(full["compatibility"], "Requires git and network access");
+        assert_eq!(full["allowed_tools"], "Bash(git:*) Read");
+        assert_eq!(full["metadata"], json!({ "author": "example-org", "version": "1.0" }));
+        assert_eq!(full["argument_hint"], "[pr-number] [--draft]");
+        assert_eq!((&full["frontmatter"]["tier"], &full["frontmatter"]["surface"]), (&json!(2), &json!("cli")));
+        assert_eq!(
+            by_name("colon-in-value").unwrap()["description"],
+            "Use when: the value has an unquoted colon (not valid YAML)"
+        );
+
+        let probs: mlua::Value = eval(&h, "return X:skill_problems(nil)").await;
+        let probs = to_json(&h, probs);
+        let about = |dir: &str| -> Vec<(String, bool)> {
+            probs
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|p| p["path"].as_str().unwrap().ends_with(&format!("/{dir}/SKILL.md")))
+                .map(|p| (p["message"].as_str().unwrap().to_string(), p["skipped"] == true))
+                .collect()
+        };
+        assert!(about("full-spec").is_empty() && about("no-name").is_empty() && about("literal").is_empty(), "{probs}");
+        let bad = about("Bad_Name");
+        assert!(bad.iter().any(|(m, _)| m.contains("invalid characters")) && bad.iter().all(|(_, s)| !s), "{bad:?}");
+        assert!(bad.iter().any(|(m, _)| m.contains("start or end with a hyphen")), "{bad:?}");
+        assert_eq!(about("empty-description"), [("description is required; skill skipped".to_string(), true)]);
+        assert!(about("colon-in-value").iter().any(|(m, s)| m.contains("not valid YAML") && !s));
+        let dup: Vec<_> =
+            probs.as_array().unwrap().iter().filter(|p| p["message"].as_str().unwrap().contains("collides")).collect();
+        assert_eq!(dup.len(), 1, "{probs}");
+        assert!(dup[0]["path"].as_str().unwrap().contains("skills-extra"), "the later one is reported: {probs}");
+
+        // the system prompt lists them; the `/` menu shows argument-hint dim after the name
+        let prompt: String = eval(&h, "return (X:system_prompt(nil))").await;
+        assert!(prompt.contains("FOLDED-PARA") && !prompt.contains("empty-description"), "{prompt}");
+        let menu = h.bail_json("input/complete", json!({ "token": "/skill:full", "start": 0, "line_index": 0 })).await;
+        let item = menu.and_then(|m| m.as_array().and_then(|a| a.first().cloned())).expect("a menu item");
+        assert_eq!((&item["label"], &item["hint"]), (&json!("/skill:full-spec"), &json!("[pr-number] [--draft]")));
+        // /skill:<name> sends the body without the frontmatter
+        exec(&h, r#"CMD:run(nil, "/skill:full-spec 42")"#).await;
+        wait_until(5, "the skill prompt", || {
+            let h = h.clone();
+            async move {
+                eval::<bool>(&h, r#"return mare.json.encode(A:messages(nil)):find("FULL-SPEC-BODY", 1, true) ~= nil"#)
+                    .await
+            }
+        })
+        .await;
+        let sent: String = eval(&h, "return A:messages(nil)[1].content[1].text").await;
+        assert!(!sent.contains("argument-hint") && sent.ends_with("42"), "{sent}");
+
+        // `mare doctor` lists the problems and fails because skills were dropped
+        let check: mlua::Value = eval(
+            &h,
+            r#"local checks = {} C:emit("doctor", checks)
+               for _, c in ipairs(checks) do if c.name == "skills" then return c end end"#,
+        )
+        .await;
+        let check = to_json(&h, check);
+        assert_eq!(check["ok"], false, "{check}");
+        assert!(check["detail"].as_str().unwrap().starts_with("7 loaded, 2 skipped"), "{check}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The user's real skills (473 SKILL.md in ~/.agents/skills, ~/.claude/skills, ~/.harnesses/skills
+/// and plugin dirs): `MARE_TEST_SKILL_CORPUS=dir[:dir…]`. Every SKILL.md below those dirs goes
+/// through the context plugin; none may be dropped or read line by line for a YAML error, and
+/// block-scalar descriptions must come out as text, not `>` / `|`.
+#[tokio::test]
+async fn skill_corpus_parses_without_drops() {
+    let Ok(roots) = std::env::var("MARE_TEST_SKILL_CORPUS") else {
+        return; // opt-in: needs a real corpus
+    };
+    local(async {
+        // every SKILL.md below the roots, following symlinks (each real directory once)
+        let (mut files, mut seen) = (vec![], std::collections::HashSet::new());
+        let mut stack: Vec<std::path::PathBuf> = roots.split(':').filter(|r| !r.is_empty()).map(Into::into).collect();
+        while let Some(dir) = stack.pop() {
+            if !std::fs::canonicalize(&dir).is_ok_and(|real| seen.insert(real)) {
+                continue;
+            }
+            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if e.file_name() == "SKILL.md" {
+                    files.push(p);
+                }
+            }
+        }
+        files.sort();
+        // the plugin scans <skill_dir>/<name>/SKILL.md: every parent of a skill directory is one
+        let mut dirs: Vec<String> =
+            files.iter().filter_map(|f| f.parent()?.parent().map(|d| d.display().to_string())).collect();
+        dirs.sort();
+        dirs.dedup();
+        let env = TestEnv::new().await;
+        let h = context_host(&env, json!({ "plugins": { "context": { "skill_dirs": dirs } } })).await;
+        let skills: mlua::Value = eval(&h, "return X:skills(nil)").await;
+        let skills = to_json(&h, skills);
+        let probs: mlua::Value = eval(&h, "return X:skill_problems(nil)").await;
+        let probs = to_json(&h, probs);
+        let probs = probs.as_array().cloned().unwrap_or_default();
+        let count = |f: &dyn Fn(&str) -> bool| probs.iter().filter(|p| f(p["message"].as_str().unwrap_or(""))).count();
+        let yaml_errors = count(&|m| m.contains("YAML"));
+        let no_description = count(&|m| m.contains("description is required"));
+        let collisions = count(&|m| m.contains("collides"));
+        let name_warnings = count(&|m| m.starts_with("name "));
+        let loaded = skills.as_array().unwrap();
+        let mut multi = 0;
+        for f in &files {
+            let raw = std::fs::read_to_string(f).unwrap_or_default();
+            // `description: >` / `|` (with an optional chomping indicator) inside the frontmatter
+            let block = raw.lines().skip(1).take_while(|l| l.trim_end() != "---").any(|l| {
+                let v = l.strip_prefix("description:").map(str::trim);
+                matches!(v, Some(">" | "|" | ">-" | "|-" | ">+" | "|+"))
+            });
+            if block {
+                multi += 1;
+                let path = f.display().to_string();
+                let sk = loaded.iter().find(|s| s["path"] == path.as_str());
+                if let Some(sk) = sk {
+                    let d = sk["description"].as_str().unwrap();
+                    assert!(d.len() > 20 && !d.starts_with('>') && !d.starts_with('|'), "{path}: {d:?}");
+                }
+            }
+        }
+        eprintln!(
+            "skill corpus: {} SKILL.md in {} dirs; {} loaded; {} YAML errors, {} without description, \
+             {} name collisions, {} name warnings, {} block-scalar descriptions",
+            files.len(),
+            dirs.len(),
+            loaded.len(),
+            yaml_errors,
+            no_description,
+            collisions,
+            name_warnings,
+            multi
+        );
+        assert_eq!(yaml_errors, 0, "{probs:?}");
+        assert_eq!(no_description, 0, "{probs:?}");
+        assert_eq!(loaded.len() + collisions, files.len(), "every file loads or loses a name collision");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Prompt templates share the YAML frontmatter reader: multi-line descriptions, Claude Code's
+/// `argument-hint` (dim after the name in the `/` menu), unknown keys ignored silently.
+#[tokio::test]
+async fn prompt_templates_read_yaml_frontmatter_and_show_the_argument_hint() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("prompts");
+        write(
+            &dir.join("explain.md"),
+            "---\ndescription: >\n  Review a file\n  carefully\nargument-hint: \"<file> [focus]\"\ntier: 1\nsurface: [cli, tui]\n---\nREVIEW $ARGUMENTS now\n",
+        );
+        let cfg = json!({ "plugins": { "context": { "prompt_dirs": [dir.display().to_string()] } } });
+        let h = context_host(&env, cfg).await;
+        let (desc, args): (String, String) =
+            eval(&h, r#"local c = CMD:get(nil, "explain") return c.description, c.args"#).await;
+        assert_eq!((desc.as_str(), args.as_str()), ("Review a file carefully", "<file> [focus]"));
+        let menu = h.bail_json("input/complete", json!({ "token": "/expl", "start": 0, "line_index": 0 })).await;
+        let item = menu.and_then(|m| m.as_array().and_then(|a| a.first().cloned())).expect("a menu item");
+        assert_eq!(item["hint"], "<file> [focus]");
+        exec(&h, r#"CMD:run(nil, "/explain src/a.rs")"#).await;
+        wait_until(5, "the template prompt", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return #A:messages(nil) > 0").await }
+        })
+        .await;
+        let sent: String = eval(&h, "return A:messages(nil)[1].content[1].text").await;
+        assert_eq!(sent.trim(), "REVIEW src/a.rs now");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Codex agents_md_tests.rs / dsh agent-instructions: the budget keeps the file nearest the cwd
+/// and cuts the farthest without splitting a character; BOMs go; blank files are skipped (the
+/// next name is used); one file reached twice (symlink or same content) counts once; an
+/// unreadable file falls back to the next name; invalid UTF-8 is replaced; a 0 budget is off.
+#[tokio::test]
+async fn agents_md_budget_keeps_the_nearest_file_and_skips_blank_bom_duplicate_and_unreadable_files() {
+    local(async {
+        let env = TestEnv::new().await;
+        let root = env.cwd.clone();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        write(&root.join("AGENTS.md"), format!("ROOT-DOC {}", "中".repeat(100)));
+        write(&root.join("a/AGENTS.md"), "\u{feff}A-DOC");
+        write(&root.join("a/b/AGENTS.md"), "  \n\t\n");
+        write(&root.join("a/b/CLAUDE.md"), "B-CLAUDE");
+        std::fs::create_dir_all(root.join("a/b/c")).unwrap();
+        std::os::unix::fs::symlink(root.join("a/AGENTS.md"), root.join("a/b/c/AGENTS.md")).unwrap();
+        std::fs::create_dir_all(root.join("a/b/c/d/AGENTS.md")).unwrap(); // unreadable: a directory
+        write(&root.join("a/b/c/d/CLAUDE.md"), "D-CLAUDE");
+        write(&env.config_dir().join("AGENTS.md"), b"USER\xffDOC");
+        let cwd = root.join("a/b/c/d");
+        // user (10 bytes after U+FFFD) + D + B + A, and 10 bytes of the root file: "ROOT-DOC "
+        // plus a third of a 中 — which must not be split
+        let budget = 10 + 8 + 8 + 5 + 10;
+        let mut b =
+            env.host().no_session().config(json!({ "plugins": { "context": { "project_doc_max_bytes": budget } } }));
+        b.opts.cwd = cwd.clone();
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        global(&h, "X", h.service_table("context").unwrap());
+        let raw: mlua::LuaString = eval(&h, "return (X:system_prompt(nil))").await;
+        let prompt = std::str::from_utf8(&raw.as_bytes()).expect("valid UTF-8 after the cut").to_string();
+        let at = |s: &str| prompt.find(s).unwrap_or_else(|| panic!("{s} missing: {prompt}"));
+        // reading order: the user file, then root → cwd; the symlinked A-DOC counts once, at the
+        // nearer of its two paths (c/AGENTS.md)
+        assert!(at("USER\u{fffd}DOC") < at("ROOT-DOC") && at("ROOT-DOC") < at("B-CLAUDE"), "reading order");
+        assert!(at("B-CLAUDE") < at("A-DOC") && at("A-DOC") < at("D-CLAUDE"), "root → cwd");
+        assert!(prompt.contains("ROOT-DOC \n[truncated"), "cut before the split character: {prompt}");
+        assert_eq!(prompt.matches("A-DOC").count(), 1, "the symlinked copy counts once");
+        assert!(!prompt.contains('\u{feff}'), "BOM stripped");
+        let files: Vec<String> =
+            eval(&h, "local o = {} for _, f in ipairs(X:files(nil)) do o[#o + 1] = f.path end return o").await;
+        assert!(
+            files.iter().any(|f| f.ends_with("a/b/CLAUDE.md")) && !files.iter().any(|f| f.ends_with("a/b/AGENTS.md"))
+        );
+        h.shutdown().await;
+
+        // the budget can't hold the root file at all: it's omitted and said
+        let mut b = env
+            .host()
+            .no_session()
+            .config(json!({ "plugins": { "context": { "project_doc_max_bytes": 10 + 8 + 8 + 5 } } }));
+        b.opts.cwd = cwd.clone();
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        global(&h, "X", h.service_table("context").unwrap());
+        let prompt: String = eval(&h, "return (X:system_prompt(nil))").await;
+        assert!(!prompt.contains("ROOT-DOC") && prompt.contains("D-CLAUDE"), "{prompt}");
+        assert!(prompt.contains("[omitted: ") && prompt.contains(&format!("{}/AGENTS.md", root.display())), "{prompt}");
+        h.shutdown().await;
+
+        // 0 turns instruction files off
+        let mut b = env.host().no_session().config(json!({ "plugins": { "context": { "project_doc_max_bytes": 0 } } }));
+        b.opts.cwd = cwd;
+        let h = b.build().await;
+        global(&h, "X", h.service_table("context").unwrap());
+        let prompt: String = eval(&h, "return (X:system_prompt(nil))").await;
+        assert!(!prompt.contains("project_instructions"), "{prompt}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `@file` references (dsh file-reference service.spec.ts:75-86, pi file-processor): quoted paths
+/// with spaces attach; a missing, binary, oversized or over-budget file is said, not dropped; the
+/// completion quotes paths with spaces.
+#[tokio::test]
+async fn context_file_refs_attach_quoted_paths_and_say_why_others_were_not() {
+    local(async {
+        let env = TestEnv::new().await;
+        write(&env.cwd.join("my notes.txt"), "\u{feff}NOTES-CONTENT");
+        write(&env.cwd.join("bin.dat"), b"\x00\x01binary");
+        write(&env.cwd.join("huge.txt"), "h".repeat(300));
+        write(&env.cwd.join("second.txt"), "s".repeat(190));
+        let cfg = json!({ "plugins": { "file-ref": { "max_bytes": 200, "max_total_bytes": 200 } } });
+        let h = env.host().faux(json!([{ "text": "ok" }])).config(cfg).no_session().build().await;
+        expose(&h);
+        let items =
+            h.bail_json("input/complete", json!({ "token": "@my", "start": 0, "line_index": 0 })).await.unwrap();
+        assert!(items.to_string().contains(r#"@\"my notes.txt\" "#), "{items}");
+        h.prompt(r#"see @"my notes.txt", @missing.txt @bin.dat @huge.txt @second.txt"#, json!({})).await.unwrap();
+        let text: String = eval(&h, "return mare.json.encode(A:messages(nil)[1].content)").await;
+        assert!(text.contains(r#"<file path=\"my notes.txt\">\nNOTES-CONTENT"#), "{text}");
+        assert!(text.contains("[@missing.txt not attached: no such file"), "{text}");
+        assert!(text.contains("[@bin.dat not attached: binary file"), "{text}");
+        assert!(text.contains("[@huge.txt not attached: 300 bytes, over the 200-byte limit"), "{text}");
+        assert!(
+            text.contains("[@second.txt not attached: the attachments of this message would exceed 200 bytes"),
+            "{text}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

@@ -2,14 +2,19 @@
 //! suite with `#![cfg(windows)]`.
 
 mod agent;
+mod cli;
 mod compaction;
 mod config;
+mod context;
 mod copy;
 mod firstrun;
 mod frontends;
 mod kernel;
 mod live;
+mod login;
+mod mcp;
 mod net;
+mod operability;
 mod packages;
 mod peers;
 mod permissions;

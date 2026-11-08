@@ -112,6 +112,7 @@ mare.packages {
   { "c/three", version = "^2", opts = { three = { extra = 1 } } },
   { dir = "~/code/localplug" },
   { import = "packages" },
+  { "corp@git.example.com:g/sub/tool.git", dependencies = { "ops@git.example.com:g/lib.git" } },
 }
 mare.plugin("three", { k = 2 })
 "#,
@@ -120,7 +121,21 @@ mare.plugin("three", { k = 2 })
         let cfg = mare_plugin::config_load::load(&env.cwd, false).await.unwrap();
         let specs = mare_pkg::specs(&cfg.value);
         let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["a/one", "d/four", "c/three", "localplug", "e/five"], "b/two disabled; dependency first");
+        assert_eq!(
+            names,
+            [
+                "a/one",
+                "d/four",
+                "c/three",
+                "localplug",
+                "e/five",
+                "ops@git.example.com:g/lib.git",
+                "corp@git.example.com:g/sub/tool.git"
+            ],
+            "b/two disabled; dependency first; scp addresses keep their colon (not `repo:subdir`)"
+        );
+        assert_eq!(specs[6].url, "corp@git.example.com:g/sub/tool.git");
+        assert_eq!(specs[6].subdir, None);
         assert_eq!(specs[0].subdir.as_deref(), Some("sub"));
         assert_eq!(specs[2].target, mare_pkg::Target::Version("^2".into()), "a repeated declaration merges");
         assert!(specs[3].dir.as_ref().unwrap().ends_with("code/localplug"));
@@ -134,7 +149,7 @@ mare.plugin("three", { k = 2 })
 
 /// A fake extras catalog (the checkout of signalridge/mare-plugins) under this MARE_HOME.
 fn catalog(home: &Path) {
-    let root = home.join("data/packages/signalridge/mare-plugins");
+    let root = home.join("data/packages/github.com/signalridge/mare-plugins");
     for (name, toml) in [
         (
             "rust",
@@ -349,4 +364,182 @@ end }"#,
     assert!(r.get("error").is_none(), "{r}");
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
+}
+
+#[tokio::test]
+async fn repeated_declarations_merge_last_write_wins_and_disabled_or_optional_ones_stay_out() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            r#"
+-- G1: a dotted write to a table option goes to the user's config, never to the default
+mare.o.pkg.url_format = "https://git.example.com/%s.git"
+mare.o.pkg.timeout = 5
+assert(mare.options.pkg.default.url_format == "https://github.com/%s.git", "the default was changed")
+assert(mare.o.pkg.concurrency == 8, "unset fields read the default")
+mare.o.copy.always_full = true
+mare.packages {
+  { "a/one", only = { "p1" }, dependencies = { "d/one" }, opts_extend = { "one.list" },
+    opts = { one = { k = 1, list = { "x" }, deep = { a = 1 } } } },
+  { "a/one", only = { "p2" }, dependencies = { "d/two" }, version = "^2",
+    opts = { one = { k = 2, list = { "y" }, deep = { b = 2 } } } },
+  { "a/one", opts = function(pkg, o) o.one.by = pkg.name end },
+  { "b/off", enabled = false, dependencies = { "d/three" }, opts = { off = { v = 1 } } },
+  { "c/maybe", optional = true },
+  { "e/both", optional = true, opts = { both = { o = 1 } } },
+  "e/both",
+  { "f/plain", name = "Plain", config = true, init = function() end },
+}
+mare.plugin("one", { mine = true })
+"#,
+        )
+        .unwrap();
+        let cfg = mare_plugin::config_load::load(&env.cwd, false).await.unwrap();
+        assert!(!cfg.warnings.iter().any(|w| w.contains("option")), "no unknown-option warnings: {:?}", cfg.warnings);
+        assert_eq!(cfg.value["pkg"], json!({ "url_format": "https://git.example.com/%s.git", "timeout": 5 }));
+        assert_eq!(cfg.value["copy"]["always_full"], true);
+        let specs = mare_pkg::specs(&cfg.value);
+        let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["d/one", "d/two", "a/one", "e/both", "f/plain"],
+            "disabled, its dependency and optional-only dropped"
+        );
+        let one = &specs[2];
+        assert_eq!(one.url, "https://git.example.com/a/one.git", "mare.o.pkg.url_format applies");
+        assert_eq!(one.only.as_deref(), Some(&["p1".to_string(), "p2".to_string()][..]), "only is merged");
+        assert_eq!(one.dependencies, ["d/one", "d/two"], "dependencies are merged");
+        assert_eq!(one.target, mare_pkg::Target::Version("^2".into()));
+        assert_eq!(specs[4].display.as_deref(), Some("Plain"), "name next to the source is only shown");
+        // opts: the last write wins (lazy Util.merge), opts_extend appends, a function transforms
+        let p = &cfg.value["plugins"]["one"];
+        assert_eq!(p["k"], 2, "{p}");
+        assert_eq!(p["list"], json!(["x", "y"]));
+        assert_eq!(p["deep"], json!({ "a": 1, "b": 2 }));
+        assert_eq!(p["by"], "a/one");
+        assert_eq!(p["mine"], true, "mare.plugin still wins over package opts");
+        assert_eq!(cfg.value["plugins"]["both"]["o"], 1, "declared elsewhere too: the optional one counts");
+        assert!(cfg.value["plugins"].get("off").is_none(), "a disabled package's opts stay out");
+        let off: Vec<String> = mare_pkg::disabled_specs(&cfg.value).into_iter().map(|s| s.name).collect();
+        assert_eq!(off, ["b/off", "d/three"], "listed (and kept in the lock), not installed");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn imports_read_modules_once_and_refuse_cycles_and_deep_nesting() {
+    local(async {
+        let env = TestEnv::new().await;
+        let lua_dir = env.config_dir().join("lua");
+        for (rel, body) in [
+            ("packages/init.lua", "return { \"i/init\" }"),
+            ("packages/a.lua", "return { \"i/a\", { import = \"packages.sub\" } }"),
+            ("packages/sub/init.lua", "return { \"i/sub\", { import = \"packages\" } }"),
+            ("off.lua", "return { \"i/off\" }"),
+            ("empty/README", "nothing here"),
+        ] {
+            let p = lua_dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        // a chain d1 → d2 → … → d20
+        for i in 1..=20 {
+            std::fs::write(
+                lua_dir.join(format!("d{i}.lua")),
+                format!("return {{ \"c/d{i}\", {{ import = \"d{}\" }} }}", i + 1),
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            r#"mare.packages {
+  { import = "packages" },
+  { import = "packages" },
+  { import = "off", enabled = function() return false end },
+  { import = "empty" },
+  { import = "d1" },
+}"#,
+        )
+        .unwrap();
+        let cfg = mare_plugin::config_load::load(&env.cwd, false).await.unwrap();
+        let names: Vec<String> = mare_pkg::specs(&cfg.value).into_iter().map(|s| s.name).collect();
+        assert_eq!(&names[..3], ["i/init", "i/a", "i/sub"], "{names:?}");
+        assert!(!names.iter().any(|n| n == "i/off"), "an import with enabled = false is skipped");
+        assert_eq!(names.iter().filter(|n| n.starts_with("c/d")).count(), 16, "{names:?}");
+        let w = cfg.warnings.join("\n");
+        assert!(w.contains("import cycle packages → packages.sub → packages"), "{w}");
+        assert!(w.contains("import empty found no package declarations"), "{w}");
+        assert!(w.contains("nested more than 16 deep"), "{w}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn reload_installs_new_packages_unloads_removed_ones_and_runs_config_again() {
+    local(async {
+        let env = TestEnv::new().await;
+        let alpha = package_repo("alpha", None, "v1.0.0");
+        let beta = package_repo("beta", None, "v1.0.0");
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        let init = |body: String| std::fs::write(env.config_dir().join("init.lua"), body).unwrap();
+        init(format!(
+            r#"mare.setup {{ model = "faux/echo" }}
+mare.packages {{
+  {{ "me/alpha", url = {:?},
+     init = function(pkg) mare.g.init_before_apply = (mare.g.alpha == nil) end,
+     config = function(pkg, opts) mare.g.config_runs = (mare.g.config_runs or 0) + 1 end }},
+  {{ "me/broken", url = {:?}, config = function() mare.g.broken_config = true end }},
+}}
+"#,
+            alpha.path().to_string_lossy(),
+            alpha.path().join("missing").to_string_lossy()
+        ));
+        let mut b = env.host().user_config(false);
+        b.opts.config = json!({ "model": "faux/echo" });
+        let h = mare_host::Host::new(b.opts).await.unwrap();
+        assert!(h.kernel.is_active("alpha"));
+        let (before, runs, broken): (bool, i64, bool) =
+            eval(&h, "return mare.g.init_before_apply, mare.g.config_runs, mare.g.broken_config == true").await;
+        assert!(before, "init runs before the package's plugins load");
+        assert_eq!(runs, 1);
+        assert!(!broken, "config() of a package that failed to install doesn't run");
+        // init.lua now declares beta instead of alpha: /reload installs beta, unloads alpha
+        init(format!(
+            r#"mare.setup {{ model = "faux/echo" }}
+mare.packages {{
+  {{ "me/beta", url = {:?}, config = function() mare.g.config_runs = (mare.g.config_runs or 0) + 1 end }},
+}}
+"#,
+            beta.path().to_string_lossy()
+        ));
+        let (added, removed): (Vec<String>, Vec<String>) =
+            eval(&h, "local r = mare.reload(); return r.added, r.removed").await;
+        assert_eq!(added, ["beta"]);
+        assert_eq!(removed, ["alpha"]);
+        assert!(h.kernel.is_active("beta") && !h.kernel.is_active("alpha"));
+        let runs: i64 = eval(&h, "return mare.g.config_runs").await;
+        assert_eq!(runs, 2, "packages' config() runs again after the reload");
+        let lock = mare_pkg::read_lock().unwrap();
+        assert!(lock.packages.contains_key("me/beta"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn mare_init_keeps_a_luarc_the_user_changed() {
+    local(async {
+        let env = TestEnv::new().await;
+        let luarc = env.config_dir().join(".luarc.json");
+        let out = mare_plugin::runtime::init().unwrap().join("\n");
+        assert!(out.contains("wrote") && luarc.exists(), "{out}");
+        assert!(mare_plugin::runtime::init().unwrap().join("\n").contains("wrote"), "still mare's own: refreshed");
+        std::fs::write(&luarc, "{ \"mine\": true }\n").unwrap();
+        let out = mare_plugin::runtime::init().unwrap().join("\n");
+        assert!(out.contains("kept") && out.contains(".luarc.json"), "{out}");
+        assert_eq!(std::fs::read_to_string(&luarc).unwrap(), "{ \"mine\": true }\n");
+    })
+    .await
 }

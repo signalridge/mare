@@ -193,7 +193,7 @@ for line in sys.stdin:
 "#,
         )
         .unwrap();
-        let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": { "command": "python3", "args": [server.to_string_lossy()] } } } } });
+        let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": { "command": "python3", "args": [server.to_string_lossy()], "tier": "direct" } } } } });
         let h = env.host().config(cfg).no_session().build().await;
         expose(&h);
         wait_until(15, "the MCP tool to be registered", || {
@@ -212,6 +212,169 @@ for line in sys.stdin:
         assert!(unconfined, "MCP tools run outside the local sandbox");
         assert_eq!(out, "echo: hi");
         h.shutdown().await;
+    })
+    .await
+}
+
+/// A stdio MCP server for the tier tests: appends a line to `log` every time it starts, waits
+/// `delay` seconds before answering `initialize`, and has `echo` and `shout` tools.
+#[cfg(unix)]
+fn tiered_mcp_server(env: &TestEnv) -> (std::path::PathBuf, std::path::PathBuf) {
+    let server = env.home.path().join("tiered_mcp.py");
+    let log = env.home.path().join("tiered_mcp.log");
+    std::fs::write(
+        &server,
+        r#"import json, sys, time
+open(sys.argv[1], "a").write("start\n")
+delay = float(sys.argv[2])
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m:
+        continue
+    if m["method"] == "initialize":
+        time.sleep(delay)
+        r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}}
+    elif m["method"] == "tools/list":
+        r = {"tools": [
+            {"name": "echo", "description": "echo text back", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            {"name": "shout", "description": "upper-case text", "inputSchema": {"type": "object"}}]}
+    elif m["method"] == "tools/call":
+        r = {"content": [{"type": "text", "text": "echo: " + m["params"]["arguments"].get("text", "")}]}
+    else:
+        r = None
+    out = {"jsonrpc": "2.0", "id": m["id"]}
+    if r is None:
+        out["error"] = {"code": -32601, "message": "nope"}
+    else:
+        out["result"] = r
+    print(json.dumps(out), flush=True)
+"#,
+    )
+    .unwrap();
+    (server, log)
+}
+
+#[cfg(unix)]
+fn starts(log: &std::path::Path) -> usize {
+    std::fs::read_to_string(log).map(|s| s.lines().count()).unwrap_or(0)
+}
+
+/// Default tier `deferred` (SPEC §5.5): nothing is declared or connected at startup; only
+/// `tool_search` is. A search connects the server (first use, no cached list yet) and loads the
+/// matching tool — declared from the next request on (the tools generation moves) — and the tool
+/// is callable.
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_deferred_tools_stay_hidden_until_tool_search_loads_them() {
+    local(async {
+        let env = TestEnv::new().await;
+        let (server, log) = tiered_mcp_server(&env);
+        let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": {
+            "command": "python3", "args": [server.to_string_lossy(), log.to_string_lossy(), "0"],
+            "tools": { "shout": "hidden" } } } } } });
+        let h = env.host().config(cfg).no_session().build().await;
+        expose(&h);
+        let (hidden, search): (bool, bool) =
+            eval(&h, "return T:get(nil, 'mcp__fake__echo') == nil, T:get(nil, 'tool_search') ~= nil").await;
+        assert!(hidden && search, "deferred tools aren't declared; tool_search is");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(starts(&log), 0, "a deferred server doesn't connect at startup");
+        let (out, gen_moved, declared, shout, called): (String, bool, bool, bool, String) = eval(
+            &h,
+            r#"local g = T:generation()
+               local r = T:execute(nil, { id = "s1", name = "tool_search", arguments = { query = "echo text" } }, {})
+               local text = type(r.content) == "table" and r.content[1].text or r.content
+               local c = T:execute(nil, { id = "s2", name = "mcp__fake__echo", arguments = { text = "hi" } }, {})
+               return text, T:generation() ~= g, T:get(nil, 'mcp__fake__echo') ~= nil,
+                      T:get(nil, 'mcp__fake__shout') ~= nil,
+                      type(c.content) == "table" and c.content[1].text or tostring(c.content)"#,
+        )
+        .await;
+        assert!(out.contains("mcp__fake__echo"), "{out}");
+        assert!(gen_moved && declared, "the found tool is declared from the next request");
+        assert!(!shout, "a per-tool `hidden` override is never loaded");
+        assert_eq!(called, "echo: hi");
+        assert_eq!(starts(&log), 1);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A deferred server whose tool list is cached from an earlier run: tool_search answers from the
+/// cache without starting it, and the server starts when a loaded tool is first called.
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_non_direct_servers_connect_on_first_use() {
+    local(async {
+        let env = TestEnv::new().await;
+        let (server, log) = tiered_mcp_server(&env);
+        let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": {
+            "command": "python3", "args": [server.to_string_lossy(), log.to_string_lossy(), "0"] } } } } });
+        // first run: the search connects and the tool list is cached before the next request
+        let h = env.host().config(cfg.clone()).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"T:execute(nil, { id = "s1", name = "tool_search", arguments = { query = "echo" } }, {})
+               C:emit("request/prepare", {})"#,
+        )
+        .await;
+        h.shutdown().await;
+        assert_eq!(starts(&log), 1);
+        // second run: the search uses the cache; the call starts the server
+        let h = env.host().config(cfg).no_session().build().await;
+        expose(&h);
+        let out: String = eval(
+            &h,
+            r#"local r = T:execute(nil, { id = "s1", name = "tool_search", arguments = { query = "select:mcp__fake__echo" } }, {})
+               return type(r.content) == "table" and r.content[1].text or r.content"#,
+        )
+        .await;
+        assert!(out.contains("mcp__fake__echo"), "{out}");
+        assert_eq!(starts(&log), 1, "tool_search answered from the cached list");
+        let called: String = eval(
+            &h,
+            r#"local c = T:execute(nil, { id = "s2", name = "mcp__fake__echo", arguments = { text = "yo" } }, {})
+               return type(c.content) == "table" and c.content[1].text or tostring(c.content)"#,
+        )
+        .await;
+        assert_eq!(called, "echo: yo");
+        assert_eq!(starts(&log), 2, "the first call connected the server");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The send-time readiness barrier (SPEC §3.2.1, §3.6 part six): the first request waits for a
+/// `direct` server still connecting, so its tools are declared; with a short `ready_timeout_ms`
+/// it gives up and the request goes out without them.
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_first_request_waits_for_direct_servers_and_times_out() {
+    local(async {
+        for (delay, timeout, ready) in [(0.6, 5000, true), (5.0, 300, false)] {
+            let env = TestEnv::new().await;
+            let (server, log) = tiered_mcp_server(&env);
+            let cfg = serde_json::json!({ "plugins": { "mcp": { "ready_timeout_ms": timeout, "servers": { "fake": {
+                "command": "python3", "args": [server.to_string_lossy(), log.to_string_lossy(), delay.to_string()],
+                "tier": "direct" } } } } });
+            let h = env.host().config(cfg).no_session().build().await;
+            expose(&h);
+            let (took, declared): (f64, bool) = eval(
+                &h,
+                r#"local t0 = mare.task.clock()
+                   C:emit("request/prepare", {})
+                   return mare.task.clock() - t0, T:get(nil, 'mcp__fake__echo') ~= nil"#,
+            )
+            .await;
+            assert_eq!(declared, ready, "delay {delay}s, timeout {timeout}ms (waited {took:.0}ms)");
+            if ready {
+                assert!(took >= 300.0, "waited for the server ({took:.0}ms)");
+            } else {
+                assert!((250.0..2500.0).contains(&took), "gave up near the timeout ({took:.0}ms)");
+            }
+            h.shutdown().await;
+        }
     })
     .await
 }
@@ -279,7 +442,7 @@ s.serve_forever()
             std::thread::sleep(std::time::Duration::from_millis(50));
         };
         let url = format!("http://127.0.0.1:{port}/mcp");
-        let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "web": { "url": url, "headers": { "x-team": "blue" } } } } } });
+        let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "web": { "url": url, "headers": { "x-team": "blue" }, "tier": "direct" } } } } });
         let h = env.host().config(cfg).no_session().build().await;
         expose(&h);
         wait_until(15, "the HTTP MCP tool to be registered", || {
@@ -298,6 +461,81 @@ s.serve_forever()
         let _ = child.wait();
         assert_eq!(out, "5");
         assert!(std::fs::read_to_string(&headers_file).unwrap().lines().all(|l| l == "blue"), "configured headers on every request");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn keymap_set_takes_modes_unique_and_returns_an_undo_handle() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let (dup, again, modes): (bool, bool, i64) = eval(
+            &h,
+            r#"local hd = mare.keymap.set({ "editor", "transcript" }, "<C-y>", "redraw", { desc = "d" })
+               local dup = pcall(mare.keymap.set, "editor", "<C-y>", "quit", { unique = true })
+               local modes = #hd.entries
+               hd:remove()
+               local h2 = mare.keymap.set("editor", "<C-y>", "quit", { unique = true })
+               mare.keymap.remove(h2)
+               return dup, h2 ~= nil, modes"#,
+        )
+        .await;
+        assert!(!dup, "unique refuses a key already bound in that mode");
+        assert!(again, "after the handle undid the binding the key is free");
+        assert_eq!(modes, 2);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn deprecate_warns_once_per_call_site_naming_the_caller() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let msgs: Vec<String> = eval(
+            &h,
+            r#"local function old_api() return mare.deprecate("mare.old_api", "mare.new_api", "0.9") end
+               local out = {}
+               for _ = 1, 2 do out[#out + 1] = old_api() or "silent" end
+               return out"#,
+        )
+        .await;
+        assert!(
+            msgs[0].contains("mare.old_api is deprecated, use mare.new_api instead (removed in mare 0.9)"),
+            "{msgs:?}"
+        );
+        assert!(msgs[0].contains("used at =test:3"), "the caller is named: {msgs:?}");
+        assert_eq!(msgs[1], "silent", "once per call site");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn loader_reset_and_prune_clear_the_bytecode_cache() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let src = env.work.path().join("cached.lua");
+        std::fs::write(&src, "return 1").unwrap();
+        mare_kernel::compile_cached(h.lua(), &src, "@cached").unwrap();
+        let gone = env.work.path().join("gone.lua");
+        std::fs::write(&gone, "return 2").unwrap();
+        mare_kernel::compile_cached(h.lua(), &gone, "@gone").unwrap();
+        std::fs::remove_file(&gone).unwrap();
+        let pruned: i64 = eval(&h, "return mare.loader.prune()").await;
+        assert_eq!(pruned, 1, "the entry of a deleted source goes");
+        global(&h, "SRC", src.to_string_lossy().to_string());
+        let (one, rest): (i64, i64) = eval(&h, "return mare.loader.reset(SRC), mare.loader.reset()").await;
+        assert_eq!(one, 1);
+        assert!(rest >= 0);
+        let left = std::fs::read_dir(env.home.path().join("cache/luac"))
+            .map(|d| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "luac")).count())
+            .unwrap_or(0);
+        assert_eq!(left, 0, "nothing left");
+        h.shutdown().await;
     })
     .await
 }

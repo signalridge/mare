@@ -1,14 +1,16 @@
 ---
 source: crates/mare-cli/tests/suite/tui.rs
+assertion_line: 393
 expression: t.snap().await
 ---
-> write a
+❯ write a
   ╭─ Allow write?  write a.txt · write · cwd <tmp> ─╮
 ⠋ │ Allow once                                                               │
   │ Allow for this session                                                   │
+  │ Allow and remember: allow all write calls this session                   │
   │ Deny                                                                     │
   │ Deny and stop this turn                                                  │
-  ╰───────────────────────────────────────────────────────────────── 1 of 4 ─╯
+  ╰───────────────────────────────────────────────────────────────── 1 of 5 ─╯
 ╭──────────────────────────────────────────────────────────────────────────────╮
 │ ❯ Queue a message… (ctrl+s to steer now · esc to interrupt)                  │
 ╰──────────────────────────────────────────────────────────────────────────────╯

@@ -1,14 +1,17 @@
 ---
 source: crates/mare-cli/tests/suite/tui.rs
+assertion_line: 278
 expression: t.snap().await
 ---
-  victor whiskey xray yankee zulu
+worked Ns · 41 tokens · HH:MM
 
-> second
+❯ second
 
 ● alpha bravo charlie delta echo foxtrot golf hotel india juliett kilo
   lima mike november oscar papa quebec romeo sierra tango uniform
   victor whiskey xray yankee zulu END-OF-STREAM
+
+worked Ns · 45 tokens · HH:MM
 
 ╭────────────────────────────────────────────────────────────────────╮
 │ ❯ Ask mare anything… (@ files, / commands)                         │

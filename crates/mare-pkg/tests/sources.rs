@@ -1,0 +1,276 @@
+//! Package sources (SPEC §3.3 part one): transport allowlist, never prompting, timeouts and
+//! cancellation, `<host>/<path>` checkouts and moving checkouts from the old layout.
+
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+/// MARE_HOME and the git environment are process-wide: tests in this binary take turns.
+static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn have_git() -> bool {
+    Command::new("git").arg("--version").output().is_ok()
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn head(dir: &Path) -> String {
+    let out = Command::new("git").current_dir(dir).args(["rev-parse", "HEAD"]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A repo with one file `file` containing `body`, committed on `main`.
+fn work_repo(dir: &Path, file: &str, body: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join(file), body).unwrap();
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-q", "-m", "init"]);
+}
+
+/// A bare repository at `at` (like a hosted one) whose `host.txt` says `body`.
+fn bare_repo(at: &Path, body: &str) {
+    let work = tempfile::tempdir().unwrap();
+    work_repo(work.path(), "host.txt", body);
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    git(work.path(), &["clone", "-q", "--bare", ".", &at.to_string_lossy()]);
+}
+
+fn file_url(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    if s.starts_with('/') { format!("file://{s}") } else { format!("file:///{s}") }
+}
+
+fn home() -> tempfile::TempDir {
+    let h = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("MARE_HOME", h.path()) };
+    h
+}
+
+#[test]
+fn remote_helper_transports_are_refused_before_git_runs() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _h = home();
+    let scratch = tempfile::tempdir().unwrap();
+    let marker = scratch.path().join("pwned");
+    let url = format!("ext::sh -c touch% {}", marker.to_string_lossy());
+    let cfg = serde_json::json!({ "pkg": { "allow_insecure": true }, "packages": [{ "name": "me/evil", "url": url }] });
+    let e = mare_pkg::sync(&cfg, &mut |_| ()).unwrap_err().to_string();
+    assert!(e.contains("never allowed"), "{e}");
+    let notices = mare_pkg::install_missing(&cfg, &mut |_| ()).join("\n");
+    assert!(notices.contains("never allowed"), "{notices}");
+    assert!(!marker.exists());
+    // plain http is refused unless allowed
+    let cfg = serde_json::json!({ "packages": [{ "name": "me/plain", "url": "http://127.0.0.1:9/r.git" }] });
+    let e = mare_pkg::sync(&cfg, &mut |_| ()).unwrap_err().to_string();
+    assert!(e.contains("allow_insecure"), "{e}");
+}
+
+/// Answers every HTTP request with 401 + Basic auth: git would ask for a username.
+fn auth_server() -> u16 {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut c in l.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let _ = c.read(&mut buf);
+            let _ = c.write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"private\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    port
+}
+
+#[test]
+fn startup_install_never_waits_for_credentials_and_says_how_to_check() {
+    if !have_git() {
+        return;
+    }
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _h = home();
+    // no credential helpers from the machine's config: git has nothing but the (disabled) prompt
+    let empty = tempfile::NamedTempFile::new().unwrap();
+    unsafe {
+        std::env::set_var("GIT_CONFIG_GLOBAL", empty.path());
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        // a git hook's environment must not point package commands at another repository
+        std::env::set_var("GIT_DIR", empty.path());
+    }
+    let port = auth_server();
+    let private = format!("http://127.0.0.1:{port}/team/private.git");
+    let cfg = serde_json::json!({ "pkg": { "allow_insecure": true }, "packages": [
+        { "name": "team/private", "url": private },
+        { "name": "team/gone", "url": "https://nonexistent.invalid/team/gone.git" },
+    ]});
+    let t = Instant::now();
+    let notices = mare_pkg::install_missing(&cfg, &mut |_| ());
+    let elapsed = t.elapsed();
+    unsafe {
+        std::env::remove_var("GIT_CONFIG_GLOBAL");
+        std::env::remove_var("GIT_CONFIG_NOSYSTEM");
+        std::env::remove_var("GIT_DIR");
+    }
+    assert!(elapsed < Duration::from_secs(60), "took {elapsed:?}");
+    let all = notices.join("\n");
+    assert_eq!(notices.len(), 2, "{all}");
+    assert!(notices[0].contains("authentication failed") && notices[0].contains("terminal prompts disabled"), "{all}");
+    assert!(notices[0].contains(&format!("git ls-remote {private}")), "{all}");
+    assert!(notices[1].contains("git ls-remote https://nonexistent.invalid/team/gone.git"), "{all}");
+}
+
+#[test]
+fn subgroup_short_names_and_the_same_path_on_two_hosts_get_their_own_checkouts() {
+    if !have_git() {
+        return;
+    }
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _h = home();
+    let srv = tempfile::tempdir().unwrap();
+    let gitlab = srv.path().join("gitlab.com");
+    let github = srv.path().join("github.com");
+    bare_repo(&gitlab.join("a/x.git"), "gitlab");
+    bare_repo(&gitlab.join("group/sub/repo.git"), "subgroup");
+    bare_repo(&github.join("a/x.git"), "github");
+    let gh_url = file_url(&github.join("a/x.git"));
+    let cfg = serde_json::json!({
+        "pkg": { "url_format": format!("{}/%s.git", file_url(&gitlab)) },
+        "packages": [{ "name": "a/x" }, { "name": "group/sub/repo" }, { "name": gh_url }],
+    });
+    mare_pkg::sync(&cfg, &mut |_| ()).unwrap();
+    let pkgs = mare_pkg::installed(&cfg);
+    assert_eq!(pkgs.len(), 3);
+    let body = |i: usize| std::fs::read_to_string(pkgs[i].dir.join("host.txt")).unwrap();
+    assert_eq!((body(0).as_str(), body(1).as_str(), body(2).as_str()), ("gitlab", "subgroup", "github"));
+    assert_ne!(pkgs[0].dir, pkgs[2].dir);
+    assert!(pkgs[1].dir.ends_with("gitlab.com/group/sub/repo"), "{}", pkgs[1].dir.display());
+    let lock = mare_pkg::read_lock().unwrap();
+    assert_eq!(lock.packages["a/x"].url, file_url(&gitlab.join("a/x.git")), "the lock keeps the full address");
+    assert_eq!(lock.packages[&gh_url].url, gh_url);
+}
+
+#[test]
+fn checkouts_from_the_old_layout_move_once_and_keep_their_files() {
+    if !have_git() {
+        return;
+    }
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _h = home();
+    let src = tempfile::tempdir().unwrap();
+    work_repo(src.path(), "a.lua", "return {}\n");
+    let url = src.path().to_string_lossy().to_string();
+    let legacy = mare_shared::paths::packages_dir().join("me/old");
+    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    git(src.path(), &["clone", "-q", &url, &legacy.to_string_lossy()]);
+    std::fs::write(legacy.join("mine.txt"), "kept").unwrap();
+    let cfg = serde_json::json!({ "packages": [{ "name": "me/old", "url": url }] });
+    let pkg = mare_pkg::installed(&cfg).remove(0);
+    assert_eq!(pkg.dir, mare_pkg::checkout_dir(&url));
+    assert_eq!(std::fs::read_to_string(pkg.dir.join("mine.txt")).unwrap(), "kept", "moved, not cloned again");
+    assert!(!legacy.exists() && !legacy.parent().unwrap().exists(), "the old directory (and its empty parent) is gone");
+    mare_pkg::sync(&cfg, &mut |_| ()).unwrap();
+    assert!(pkg.dir.join("mine.txt").exists());
+}
+
+#[test]
+fn restore_ignores_untracked_files() {
+    if !have_git() {
+        return;
+    }
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _h = home();
+    let src = tempfile::tempdir().unwrap();
+    work_repo(src.path(), "a.lua", "return {}\n");
+    let cfg = serde_json::json!({ "packages": [{ "name": "me/u", "url": src.path().to_string_lossy() }] });
+    mare_pkg::sync(&cfg, &mut |_| ()).unwrap();
+    let locked = mare_pkg::read_lock().unwrap().packages["me/u"].commit.clone();
+    let dir = mare_pkg::installed(&cfg).remove(0).dir;
+    std::fs::write(src.path().join("b.lua"), "return {}\n").unwrap();
+    git(src.path(), &["add", "."]);
+    git(src.path(), &["commit", "-q", "-m", "b"]);
+    git(&dir, &["fetch", "-q", "origin"]);
+    git(&dir, &["checkout", "-q", "--detach", "origin/main"]);
+    std::fs::write(dir.join("notes.txt"), "untracked").unwrap();
+    mare_pkg::restore(&cfg, &mut |_| ()).unwrap();
+    assert_eq!(head(&dir), locked, "an untracked file does not block restore");
+    assert!(dir.join("notes.txt").exists());
+}
+
+/// A fake ssh that never answers (and records its pid): git through it hangs until stopped.
+#[cfg(unix)]
+fn slow_ssh(dir: &Path) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let pid = dir.join("ssh.pid");
+    let script = dir.join("slow-ssh");
+    std::fs::write(&script, format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 60\n", pid.display())).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (script, pid)
+}
+
+#[cfg(unix)]
+fn gone(pid_file: &Path) -> bool {
+    let Ok(pid) = std::fs::read_to_string(pid_file) else { return false };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        let alive = Command::new("kill").args(["-0", pid.trim()]).output().is_ok_and(|o| o.status.success());
+        if !alive {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+#[cfg(unix)]
+#[test]
+fn a_slow_git_is_killed_with_its_children_on_timeout_or_cancel() {
+    if !have_git() {
+        return;
+    }
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _h = home();
+    let scratch = tempfile::tempdir().unwrap();
+    let (script, pid) = slow_ssh(scratch.path());
+    unsafe { std::env::set_var("GIT_SSH_COMMAND", &script) };
+    let url = "ssh://example.invalid/slow.git";
+    // timeout
+    // long enough for git to reach the fake ssh even on a loaded machine
+    let cfg = serde_json::json!({ "pkg": { "timeout": 5 }, "packages": [{ "name": "me/slow", "url": url }] });
+    let t = Instant::now();
+    let e = mare_pkg::sync(&cfg, &mut |_| ()).unwrap_err().to_string();
+    assert!(e.contains("timed out"), "{e}");
+    assert!(t.elapsed() < Duration::from_secs(15), "{:?}", t.elapsed());
+    assert!(pid.exists(), "git never reached the fake ssh within the timeout");
+    assert!(gone(&pid), "the ssh grandchild was killed with git");
+    assert!(!mare_pkg::checkout_dir(url).exists(), "no half-written checkout is left");
+    // cancellation (default timeout)
+    let _ = std::fs::remove_file(&pid);
+    let cfg = serde_json::json!({ "packages": [{ "name": "me/slow", "url": url }] });
+    let token = tokio_util::sync::CancellationToken::new();
+    let (t2, pid2) = (token.clone(), pid.clone());
+    std::thread::spawn(move || {
+        // cancel once the fake ssh runs (or after 5s)
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pid2.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        t2.cancel();
+    });
+    let t = Instant::now();
+    let e = mare_pkg::with_cancel(&token, || mare_pkg::sync(&cfg, &mut |_| ())).unwrap_err().to_string();
+    unsafe { std::env::remove_var("GIT_SSH_COMMAND") };
+    assert!(e.contains("cancelled"), "{e}");
+    assert!(t.elapsed() < Duration::from_secs(15), "{:?}", t.elapsed());
+    assert!(gone(&pid));
+}

@@ -360,3 +360,64 @@ async fn stopping_a_pty_sends_the_interrupt_character_first() {
     })
     .await
 }
+
+/// writing to a terminal whose program isn't reading must not stall the (single-threaded)
+/// runtime: input goes through a writer thread (Codex utils/pty), timers keep running
+#[cfg(unix)]
+#[tokio::test]
+async fn pty_write_does_not_block_the_runtime() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let ms: f64 = eval(
+            &h,
+            r#"local p = mare.pty.spawn({ cmd = "sh", args = { "-c", "stty raw -echo; sleep 2" } })
+               mare.task.sleep(300)
+               local t0 = mare.task.clock()
+               p:write(string.rep("x", 4 * 1024 * 1024))
+               local ms = mare.task.clock() - t0
+               p:kill()
+               return ms"#,
+        )
+        .await;
+        assert!(ms < 1000.0, "write blocked for {ms}ms");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// a job whose leader exited but left a background child in its group: the group stays
+/// registered, so mare still ends it on exit (pi bash.ts keeps the detached group)
+#[cfg(unix)]
+#[tokio::test]
+async fn an_exited_jobs_leftover_children_end_with_mare() {
+    let env = TestEnv::new().await;
+    let pidfile = env.home.path().join("orphan.pid");
+    let script = env.home.path().join("faux.json");
+    let cmd = format!("sleep 61 > /dev/null 2>&1 & echo $! > {}", pidfile.display());
+    std::fs::write(
+        &script,
+        json!([{ "tool_calls": [{ "name": "bash", "arguments": { "command": cmd, "run_in_background": true } }] }, { "text": "done" }]).to_string(),
+    )
+    .unwrap();
+    let st = std::process::Command::new(mare_bin())
+        .args(["--yolo", "--model", "faux/echo", "-p", "go"])
+        .env("MARE_HOME", env.home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(&env.cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let pid: i32 = std::fs::read_to_string(&pidfile).expect("the command ran").trim().parse().unwrap();
+    let t0 = std::time::Instant::now();
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        if t0.elapsed() > std::time::Duration::from_secs(5) {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            panic!("the leftover child {pid} outlived mare");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}

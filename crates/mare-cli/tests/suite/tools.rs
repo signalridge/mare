@@ -653,6 +653,10 @@ async fn a_file_read_through_a_symlink_counts_as_read_for_its_real_path() {
         let r = call(&h, "edit", json!({ "path": "link.txt", "old_string": "two", "new_string": "three" })).await;
         assert!(r["is_error"] != true, "{r}");
         assert_eq!(std::fs::read_to_string(env.cwd.join("real.txt")).unwrap(), "three\n");
+        assert!(
+            std::fs::symlink_metadata(env.cwd.join("link.txt")).unwrap().file_type().is_symlink(),
+            "the link stays a link"
+        );
         h.shutdown().await;
     })
     .await
@@ -676,6 +680,237 @@ async fn commands_waiting_for_input_get_empty_stdin_and_a_stall_hint() {
         let t = text(&r);
         assert!(t.contains("no output for") && t.contains("background job"), "{t}");
         assert!(t.contains("waiting for input") && t.contains("stdin is empty"), "{t}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+// --- comparison-study batch two: typed refusals, bounded reads, chained patches ---
+
+/// non-UTF-8 text is a typed `not_text` refusal; edits load at most `edit_max_bytes` (exactly at
+/// the cap is fine); big files are read as a streamed window and still count as read
+#[tokio::test]
+async fn edits_refuse_non_text_and_oversized_files_and_big_reads_stream() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("latin1.txt"), b"caf\xe9\n").unwrap();
+        std::fs::write(env.cwd.join("cap.txt"), format!("{}\n", "a".repeat(63))).unwrap(); // 64 bytes
+        std::fs::write(env.cwd.join("over.txt"), format!("{}\n", "b".repeat(64))).unwrap(); // 65 bytes
+        let big: String = (1..=50).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(env.cwd.join("big.txt"), &big).unwrap();
+        let h = env
+            .host()
+            .no_session()
+            .config(json!({ "plugins": { "tools": { "edit_max_bytes": 64, "read_stream_min_bytes": 32 } } }))
+            .build()
+            .await;
+        expose(&h);
+        let r = call(&h, "read", json!({ "path": "latin1.txt" })).await;
+        assert!(r["is_error"] == true && r["error_code"] == "not_text", "{r}");
+        let r = call(&h, "edit", json!({ "path": "latin1.txt", "old_string": "caf", "new_string": "x" })).await;
+        assert!(r["is_error"] == true && text(&r).contains("not_text"), "{r}");
+
+        call(&h, "read", json!({ "path": "cap.txt" })).await;
+        let r =
+            call(&h, "edit", json!({ "path": "cap.txt", "old_string": "aaa", "new_string": "c", "replace_all": true }))
+                .await;
+        assert!(r["is_error"] != true, "exactly at the cap: {r}");
+        call(&h, "read", json!({ "path": "over.txt" })).await;
+        let r =
+            call(&h, "edit", json!({ "path": "over.txt", "old_string": "b", "new_string": "c", "replace_all": true }))
+                .await;
+        assert!(r["is_error"] == true && text(&r).contains("too_large"), "{r}");
+
+        let r = call(&h, "read", json!({ "path": "big.txt", "offset": 10, "limit": 2 })).await;
+        let t = text(&r);
+        assert!(t.contains("line 10") && t.contains("line 11") && !t.contains("line 12\n"), "{t}");
+        // the streamed window still recorded the whole file's version (what an edit checks)
+        let same: bool = eval(
+            &h,
+            r#"local o = T:observation(nil, "big.txt")
+               return o.hash == mare.crypto.sha256(mare.fs.read("big.txt")) and o.size == #mare.fs.read("big.txt")"#,
+        )
+        .await;
+        assert!(same);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// sections of one file chain (each sees the previous section's result); a move keeps the
+/// mode; `a` → `./a` keeps the file; a move onto a hard link of itself removes only the source;
+/// Add File onto an unread existing file is refused
+#[cfg(unix)]
+#[tokio::test]
+async fn apply_patch_chains_one_files_sections_and_moves_safely() {
+    use std::os::unix::fs::PermissionsExt;
+    local(async {
+        let env = TestEnv::new().await;
+        let p = |n: &str| env.cwd.join(n);
+        std::fs::write(p("f.txt"), "a\nb\nc\n").unwrap();
+        std::fs::write(p("run.sh"), "echo hi\n").unwrap();
+        std::fs::set_permissions(p("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(p("same.txt"), "x\n").unwrap();
+        std::fs::write(p("h1.txt"), "old\n").unwrap();
+        std::fs::hard_link(p("h1.txt"), p("h2.txt")).unwrap();
+        std::fs::write(p("exists.txt"), "keep\n").unwrap();
+        let h = host(&env).await;
+        for f in ["f.txt", "run.sh", "same.txt", "h1.txt"] {
+            call(&h, "read", json!({ "path": f })).await;
+        }
+        let patch = "*** Begin Patch\n*** Update File: f.txt\n@@\n-a\n+A\n*** Update File: f.txt\n@@\n-c\n+C\n\
+                     *** Update File: run.sh\n*** Move to: bin/run.sh\n@@\n-echo hi\n+echo moved\n\
+                     *** Update File: same.txt\n*** Move to: ./same.txt\n@@\n-x\n+y\n\
+                     *** Update File: h1.txt\n*** Move to: h2.txt\n@@\n-old\n+new\n*** End Patch";
+        let r = call(&h, "apply_patch", json!({ "input": patch })).await;
+        assert!(r["is_error"] != true, "{r}");
+        assert_eq!(std::fs::read_to_string(p("f.txt")).unwrap(), "A\nb\nC\n");
+        let mode = std::fs::metadata(p("bin/run.sh")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755, "the moved file keeps its mode");
+        assert!(!p("run.sh").exists());
+        assert_eq!(std::fs::read_to_string(p("same.txt")).unwrap(), "y\n", "a move onto itself keeps the file");
+        assert!(!p("h1.txt").exists() && std::fs::read_to_string(p("h2.txt")).unwrap() == "new\n");
+
+        let add = "*** Begin Patch\n*** Add File: exists.txt\n+clobber\n*** End Patch";
+        let r = call(&h, "apply_patch", json!({ "input": add })).await;
+        assert!(r["is_error"] == true && text(&r).contains("not_observed"), "{r}");
+        assert_eq!(std::fs::read_to_string(p("exists.txt")).unwrap(), "keep\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// apply_patch simulates under the file lock: an edit of the same file that finished first is
+/// not a "stale" failure, both changes land
+#[tokio::test]
+async fn apply_patch_and_edit_of_one_file_are_queued_not_stale() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("r.txt"), "one\ntwo\nthree\n").unwrap();
+        let h = host(&env).await;
+        call(&h, "read", json!({ "path": "r.txt" })).await;
+        let both: String = eval(
+            &h,
+            r#"local res = {}
+               local e = mare.task.spawn(function()
+                 res.e = T:execute(nil, { id = "e", name = "edit",
+                   arguments = { path = "r.txt", old_string = "one", new_string = "ONE" } }, {})
+               end)
+               local p = mare.task.spawn(function()
+                 res.p = T:execute(nil, { id = "p", name = "apply_patch", arguments = { input =
+                   "*** Begin Patch\n*** Update File: r.txt\n@@\n-three\n+THREE\n*** End Patch" } }, {})
+               end)
+               e:wait(); p:wait()
+               return tostring(res.e.is_error) .. "," .. tostring(res.p.is_error)"#,
+        )
+        .await;
+        assert_eq!(both, "nil,nil", "{both}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("r.txt")).unwrap(), "ONE\ntwo\nTHREE\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// editing a hard-linked file updates the shared content (written in place, not renamed over)
+#[cfg(unix)]
+#[tokio::test]
+async fn edits_of_a_hard_linked_file_keep_the_link() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("l1.txt"), "v1\n").unwrap();
+        std::fs::hard_link(env.cwd.join("l1.txt"), env.cwd.join("l2.txt")).unwrap();
+        let h = host(&env).await;
+        call(&h, "read", json!({ "path": "l1.txt" })).await;
+        let r = call(&h, "edit", json!({ "path": "l1.txt", "old_string": "v1", "new_string": "v2" })).await;
+        assert!(r["is_error"] != true, "{r}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("l2.txt")).unwrap(), "v2\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// a file the sandbox can't read: apply_patch says so instead of leaking its content through a
+/// "failed to find expected lines" error
+#[cfg(unix)]
+#[tokio::test]
+async fn apply_patch_checks_reads_against_the_sandbox() {
+    local(async {
+        let env = TestEnv::new().await;
+        let secret = env.home.path().join("secret.txt");
+        std::fs::write(&secret, "token\n").unwrap();
+        let h = host(&env).await;
+        global(&h, "SECRET", secret.to_string_lossy().to_string());
+        let msg: String = eval(
+            &h,
+            r#"mare.proc.sandbox.set_current({ level = "read-only", restrict_read = true })
+               local r = T:execute(nil, { id = "s", name = "apply_patch", arguments = { input =
+                 "*** Begin Patch\n*** Update File: " .. SECRET .. "\n@@\n-nope\n+x\n*** End Patch" } }, {})
+               mare.proc.sandbox.set_current(nil)
+               return type(r.content) == "string" and r.content or r.content[1].text"#,
+        )
+        .await;
+        assert!(msg.contains("sandbox") && !msg.contains("expected lines"), "{msg}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// a flood in the persistent shell stays bounded in memory, the complete output is in the spill
+/// file, and the end marker is still found (the shell keeps working)
+#[cfg(unix)]
+#[tokio::test]
+async fn a_flooded_persistent_shell_stays_bounded() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .no_session()
+            .config(json!({ "plugins": { "tools": { "shell_buffer_bytes": 65536 } } }))
+            .build()
+            .await;
+        expose(&h);
+        let r =
+            call(&h, "bash", json!({ "command": "yes 0123456789 | head -c 3000000; echo; echo END-OF-FLOOD" })).await;
+        let t = text(&r);
+        let out = r["details"]["output"].as_str().unwrap();
+        assert!(out.len() < 80_000 && out.contains("bytes omitted"), "bounded in memory: {}", out.len());
+        assert!(
+            t.contains("END-OF-FLOOD"),
+            "the marker after the flood was found: {}",
+            &t[t.len().saturating_sub(400)..]
+        );
+        let spill =
+            t.split("full output").nth(1).and_then(|s| s.split(": ").nth(1)).map(|s| s.split(']').next().unwrap());
+        let size = spill.and_then(|s| std::fs::metadata(s.trim()).ok()).map(|m| m.len()).unwrap_or(0);
+        assert!(size >= 3_000_000, "the spill file holds everything: {size} ({spill:?})");
+        let r = call(&h, "bash", json!({ "command": "echo still-here" })).await;
+        assert!(text(&r).contains("still-here") && text(&r).contains("exit code 0"), "{r}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// spawned commands get a UTF-8 locale when the user's environment sets none, never overriding
+/// one that is set
+#[cfg(unix)]
+#[tokio::test]
+async fn commands_get_a_utf8_locale_only_when_none_is_set() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        // SAFETY: env-dependent tests hold TestEnv's global lock
+        unsafe {
+            for k in ["LANG", "LC_ALL", "LC_CTYPE"] {
+                std::env::remove_var(k);
+            }
+        }
+        let h = host(&env).await;
+        let r = call(&h, "bash", json!({ "command": "echo \"lang=$LANG gh=$GH_PAGER\"", "workdir": "." })).await;
+        assert!(text(&r).contains(".UTF-8 gh=cat"), "{r}");
+        h.shutdown().await;
+        env.set_var("LANG", "fr_FR.ISO8859-1");
+        let h = host(&env).await;
+        let r = call(&h, "bash", json!({ "command": "echo \"lang=$LANG\"", "workdir": "." })).await;
+        assert!(text(&r).contains("lang=fr_FR.ISO8859-1"), "{r}");
         h.shutdown().await;
     })
     .await

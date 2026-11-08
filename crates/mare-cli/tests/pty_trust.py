@@ -103,7 +103,9 @@ def run(binary, keys):
     except OSError:
         pass
     saved = json.load(open(trust_file)) if os.path.exists(trust_file) else {}
-    return saved, os.path.exists(marker), work
+    if os.path.exists(trust_file):
+        assert saved.get("version") == 1, f"trust.json carries its format version: {saved}"
+    return saved.get("decisions", {}), os.path.exists(marker), work
 
 
 def main():

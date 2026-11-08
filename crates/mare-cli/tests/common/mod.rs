@@ -227,6 +227,9 @@ pub struct Resp {
     pub cut_after: Option<usize>,
     /// after this many body bytes, go silent for the given time (an idle stream)
     pub stall: Option<(usize, u64)>,
+    /// send the body in pieces split at these byte offsets, pausing this many ms between them
+    /// (frames cut mid-line, characters split across chunks, heartbeats between gaps)
+    pub chunks: Option<(Vec<usize>, u64)>,
 }
 
 impl Resp {
@@ -237,6 +240,7 @@ impl Resp {
             body: body.into(),
             cut_after: None,
             stall: None,
+            chunks: None,
         }
     }
     pub fn status(status: u16, body: impl Into<String>) -> Self {
@@ -246,6 +250,7 @@ impl Resp {
             body: body.into(),
             cut_after: None,
             stall: None,
+            chunks: None,
         }
     }
     pub fn header(mut self, k: &str, v: &str) -> Self {
@@ -258,6 +263,10 @@ impl Resp {
     }
     pub fn stall(mut self, after: usize, ms: u64) -> Self {
         self.stall = Some((after, ms));
+        self
+    }
+    pub fn chunked(mut self, at: Vec<usize>, pause_ms: u64) -> Self {
+        self.chunks = Some((at, pause_ms));
         self
     }
 }
@@ -377,6 +386,22 @@ async fn handle(mut sock: tokio::net::TcpStream, routes: Routes, requests: Arc<M
         let _ = sock.flush().await;
         tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
         let _ = sock.write_all(&body.as_bytes()[after..]).await;
+        let _ = sock.shutdown().await;
+        return;
+    }
+    if let Some((at, ms)) = &resp.chunks {
+        let _ = sock.write_all(out.as_bytes()).await;
+        let bytes = body.as_bytes();
+        let mut from = 0;
+        for &to in at.iter().chain(std::iter::once(&bytes.len())) {
+            let to = to.clamp(from, bytes.len());
+            let _ = sock.write_all(&bytes[from..to]).await;
+            let _ = sock.flush().await;
+            from = to;
+            if to < bytes.len() {
+                tokio::time::sleep(std::time::Duration::from_millis(*ms)).await;
+            }
+        }
         let _ = sock.shutdown().await;
         return;
     }

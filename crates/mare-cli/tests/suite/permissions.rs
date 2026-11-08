@@ -844,3 +844,109 @@ async fn credential_files_readable_by_others_are_refused() {
     })
     .await
 }
+
+/// peer batch five item 3: a "this session" approval covers the exact command in the same
+/// directory with the same scope (Codex runtimes/shell.rs) — neither a wider nor a narrower one;
+/// a non-shell approval never approves other calls of that tool
+#[tokio::test]
+async fn session_approvals_cover_only_the_exact_command() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let r: Vec<String> = eval(
+            &h,
+            r#"local c = BASH("git push origin main", "all", "publish")
+               VOTE(c)
+               C:emit("tool/approval-result", { call = c, decision = "allow_session" })
+               local w = { name = "web_fetch", arguments = { url = "https://a.example" } }
+               local first = VOTE(w, { unconfined = true }).decision
+               C:emit("tool/approval-result", { call = w, decision = "allow_session" })
+               return {
+                   VOTE(BASH("git push origin main", "all", "again")).decision,
+                   VOTE(BASH("git push --force origin main", "all", "wider")).decision,
+                   VOTE(BASH("git push", "all", "narrower")).decision,
+                   first,
+                   VOTE({ name = "web_fetch", arguments = { url = "https://a.example" } }, { unconfined = true }).decision,
+                   VOTE({ name = "web_fetch", arguments = { url = "https://b.example" } }, { unconfined = true }).decision,
+               }"#,
+        )
+        .await;
+        assert_eq!(r, ["allow", "ask", "ask", "ask", "allow", "ask"]);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// peer batch five items 3, 4: rules see the normalized executable (path, wrappers, backslash
+/// escapes; case on macOS) — and interpreters, wrappers or a bare `git` never become a rule;
+/// a saved rule carries the default deny_args
+#[tokio::test]
+async fn rules_match_the_normalized_executable_and_broad_prefixes_are_never_saved() {
+    local(async {
+        let env = TestEnv::new().await;
+        let rules = json!([{ "argv": ["git", "push"], "decision": "forbidden" }]);
+        let h = host(&env, true, json!({ "rules": rules }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let hits: Vec<String> = eval(
+            &h,
+            r#"local out = {}
+               for _, s in ipairs({ "/usr/bin/git push", "env GIT_DIR=x git push", "sudo -u root git push",
+                                    "command git push", "nohup git push", "timeout 5 git push", "g\\it push" }) do
+                   out[#out + 1] = VOTE(BASH(s, "all", "x")).decision
+               end
+               return out"#,
+        )
+        .await;
+        assert!(hits.iter().all(|d| d == "deny"), "{hits:?}");
+        let (upper, offers): (String, Vec<String>) = eval(
+            &h,
+            r#"local offers = {}
+               for _, s in ipairs({ "python3 x.py", "env python3 x.py", "sudo sh x.sh", "git -c a=b status", "make -j3", "cargo build" }) do
+                   local v = VOTE(BASH(s, "all", "x"))
+                   local a = v.amendment
+                   offers[#offers + 1] = a and a.argv and (table.concat(a.argv, " ") .. "|" .. tostring(a.deny_args and a.deny_args[1])) or "-"
+               end
+               return VOTE(BASH("Git push", "all", "x")).decision, offers"#,
+        )
+        .await;
+        assert_eq!(offers, ["-", "-", "-", "-", "-", "cargo build|-c"]);
+        assert_eq!(upper, if cfg!(target_os = "macos") { "deny" } else { "ask" });
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// peer batch five item 12: denials before the prompt show in /permission log
+#[tokio::test]
+async fn early_denials_are_recorded() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({}), json!({})).await;
+        exec(&h, VOTE).await;
+        let reasons: Vec<String> = eval(
+            &h,
+            r#"VOTE(BASH("ls", nil, "why"))
+               VOTE(BASH("ls", "network", ""))
+               local off = C:on("permission/verdict", function() return { decision = "deny", reason = "org policy" } end)
+               VOTE(BASH("ls"))
+               off()
+               local out = {}
+               for _, r in ipairs(S:records(nil, "permission/result") or {}) do
+                   if r.decision == "deny" then out[#out + 1] = r.reason end
+               end
+               return out"#,
+        )
+        .await;
+        assert_eq!(
+            reasons,
+            [
+                "justification is only valid together with sandbox_permissions",
+                "sandbox_permissions requires a justification",
+                "org policy"
+            ]
+        );
+        h.shutdown().await;
+    })
+    .await
+}

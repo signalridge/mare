@@ -43,11 +43,13 @@ fn source_change_moves_checkout() {
     let cfg = |url: &Path| serde_json::json!({ "packages": [{ "name": "me/pkg", "url": url.to_string_lossy() }] });
 
     mare_pkg::sync(&cfg(a.path()), &mut |_| ()).unwrap();
-    let pkg = mare_pkg::installed(&cfg(a.path())).remove(0);
-    assert!(pkg.dir.join("plugins/from_a.lua").exists());
+    let pkg_a = mare_pkg::installed(&cfg(a.path())).remove(0);
+    assert!(pkg_a.dir.join("plugins/from_a.lua").exists());
 
-    // the config now points at B: upgrade must check out B and lock B
+    // the config now points at B: upgrade must check out B (its own <host>/<path> checkout) and lock B
     mare_pkg::upgrade(&cfg(b.path()), None, &mut |_| ()).unwrap();
+    let pkg = mare_pkg::installed(&cfg(b.path())).remove(0);
+    assert_ne!(pkg.dir, pkg_a.dir, "checkouts are named by source");
     assert!(pkg.dir.join("plugins/from_b.lua").exists(), "still running the old repository's code");
     assert!(!pkg.dir.join("plugins/from_a.lua").exists());
     let lock = mare_pkg::read_lock().unwrap();
@@ -58,7 +60,8 @@ fn source_change_moves_checkout() {
 
     // and sync after a source change (no upgrade) also follows the new source
     mare_pkg::sync(&cfg(a.path()), &mut |_| ()).unwrap();
-    assert!(pkg.dir.join("plugins/from_a.lua").exists());
+    assert!(mare_pkg::installed(&cfg(a.path())).remove(0).dir.join("plugins/from_a.lua").exists());
+    assert_eq!(mare_pkg::read_lock().unwrap().packages["me/pkg"].url, a.path().to_string_lossy());
 }
 
 #[test]
@@ -143,4 +146,116 @@ fn local_changes_are_flagged_not_refused_and_restore_returns_to_the_lock() {
     let head = Command::new("git").current_dir(&dir).args(["rev-parse", "HEAD"]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), locked);
     assert_eq!(std::fs::read_to_string(mare_shared::paths::lock_file()).unwrap(), lock_before);
+}
+
+fn have_git() -> bool {
+    Command::new("git").arg("--version").output().is_ok()
+}
+
+fn fresh_home() -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("MARE_HOME", home.path()) };
+    home
+}
+
+#[test]
+fn each_package_succeeds_on_its_own_and_is_locked_as_soon_as_it_is_done() {
+    if !have_git() {
+        return;
+    }
+    let _g = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _home = fresh_home();
+    let good = tempfile::tempdir().unwrap();
+    repo(good.path(), "g.lua");
+    let gone = good.path().join("no-such-repo");
+    let cfg = serde_json::json!({ "pkg": { "concurrency": 4 }, "packages": [
+        { "name": "me/bad", "url": gone.to_string_lossy() },
+        { "name": "me/good", "url": good.path().to_string_lossy() },
+    ]});
+    let mut log = vec![];
+    let e = mare_pkg::sync(&cfg, &mut |l| log.push(l)).unwrap_err().to_string();
+    assert!(e.contains("1 package(s) failed") && e.contains("me/bad"), "{e}");
+    // the good one is installed and locked although the bad one (declared first) failed
+    let lock = mare_pkg::read_lock().unwrap();
+    assert!(!lock.packages.contains_key("me/bad"));
+    let entry = &lock.packages["me/good"];
+    assert_eq!(entry.branch.as_deref(), Some("main"), "the lock records the branch");
+    assert!(log.iter().any(|l| l == "● me/good") && log.iter().any(|l| l == "● me/bad"), "{log:?}");
+    // a safe clone leaves no temporary directory behind
+    let parent = mare_pkg::checkout_dir(&good.path().to_string_lossy()).parent().unwrap().to_path_buf();
+    let leftovers: Vec<_> = std::fs::read_dir(&parent)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".cloning-"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    // upgrade: per package too, and it lists the new commits (update log)
+    commit(good.path(), "two.lua");
+    let mut log = vec![];
+    let _ = mare_pkg::upgrade(&cfg, None, &mut |l| log.push(l));
+    assert!(log.iter().any(|l| l.contains("two.lua")), "new commits listed: {log:?}");
+    assert_ne!(mare_pkg::read_lock().unwrap().packages["me/good"].commit, entry.commit);
+}
+
+#[test]
+fn disabled_packages_keep_their_lock_entry_and_clean_drops_stale_ones_but_never_local_work() {
+    if !have_git() {
+        return;
+    }
+    let _g = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _home = fresh_home();
+    let src = tempfile::tempdir().unwrap();
+    repo(src.path(), "a.lua");
+    let url = src.path().to_string_lossy().to_string();
+    let decl = |enabled: bool| serde_json::json!({ "packages": [{ "name": "me/p", "url": url, "enabled": enabled }] });
+    mare_pkg::sync(&decl(true), &mut |_| ()).unwrap();
+    let locked = mare_pkg::read_lock().unwrap().packages["me/p"].clone();
+    // disabled on this machine: sync keeps the entry (dotfiles don't flip back and forth)
+    mare_pkg::sync(&decl(false), &mut |_| ()).unwrap();
+    assert_eq!(mare_pkg::read_lock().unwrap().packages.get("me/p"), Some(&locked));
+    let rows = mare_pkg::status(&decl(false)).unwrap();
+    assert!(rows.iter().any(|r| r.name == "me/p" && r.disabled), "disabled packages are listed");
+    // HEAD is shown, not the lock's commit
+    let dir = mare_pkg::checkout_dir(&url);
+    let newer = commit(src.path(), "b.lua");
+    git(&dir, &["fetch", "-q", "origin"]);
+    git(&dir, &["checkout", "-q", "--detach", &newer]);
+    let row = mare_pkg::status(&decl(true)).unwrap().into_iter().find(|r| r.name == "me/p").unwrap();
+    assert_eq!(row.commit.as_deref(), Some(newer.as_str()));
+    assert_eq!(row.locked.as_deref(), Some(locked.commit.as_str()));
+    // clean: a disabled package's checkout goes, its lock entry stays
+    mare_pkg::remove_unused(&decl(false), &mut |_| ()).unwrap();
+    assert!(!dir.exists());
+    assert!(mare_pkg::read_lock().unwrap().packages.contains_key("me/p"));
+    // undeclared: its stale lock entry is dropped; a checkout with local work is kept
+    mare_pkg::sync(&decl(true), &mut |_| ()).unwrap();
+    std::fs::write(dir.join("mine.txt"), "untracked work").unwrap();
+    let none = serde_json::json!({ "packages": [] });
+    let mut log = vec![];
+    mare_pkg::remove_unused(&none, &mut |l| log.push(l)).unwrap();
+    assert!(dir.join("mine.txt").exists(), "{log:?}");
+    assert!(log.iter().any(|l| l.contains("local changes")), "{log:?}");
+    assert!(!mare_pkg::read_lock().unwrap().packages.contains_key("me/p"));
+    // the extras catalog checkout is never cleaned (the panel lists it)
+    let catalog = mare_pkg::checkout_dir("https://github.com/signalridge/mare-plugins.git");
+    std::fs::create_dir_all(&catalog).unwrap();
+    git(&catalog, &["init", "-q"]);
+    mare_pkg::remove_unused(&none, &mut |_| ()).unwrap();
+    assert!(catalog.exists());
+}
+
+#[test]
+fn a_corrupt_extras_file_is_reported_at_startup() {
+    let _g = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _home = fresh_home();
+    let p = mare_pkg::extras_path();
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, "{ broken").unwrap();
+    let problems = mare_pkg::problems(&serde_json::json!({})).join("\n");
+    assert!(problems.contains("extras not loaded") && problems.contains("extras.json"), "{problems}");
+    // a newer format is refused, not rewritten
+    std::fs::write(&p, r#"{"version":99,"extras":[]}"#).unwrap();
+    assert!(mare_pkg::read_extras().unwrap_err().to_string().contains("newer mare"));
+    assert!(mare_pkg::set_extra("lang.x", false).is_err());
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), r#"{"version":99,"extras":[]}"#);
 }

@@ -147,9 +147,28 @@ impl Term {
 
 /// Screen text without trailing blank lines, temp paths masked (stable snapshots).
 fn trimmed(s: &str) -> String {
-    let lines: Vec<String> = s.lines().map(|l| mask_tmp(l.trim_end())).collect();
+    let lines: Vec<String> = s.lines().map(|l| mask_turn_end(&mask_tmp(l.trim_end()))).collect();
     let end = lines.iter().rposition(|l| !l.is_empty()).map(|i| i + 1).unwrap_or(0);
     lines[..end].join("\n")
+}
+
+/// The closing line of a turn ("worked 4s · 28 tokens · 02:46"): duration and clock masked.
+fn mask_turn_end(l: &str) -> String {
+    let lead = l.len() - l.trim_start().len();
+    let body = &l[lead..];
+    let Some(rest) = body.strip_prefix("worked ").or_else(|| body.strip_prefix("interrupted after ")) else {
+        return l.to_string();
+    };
+    let verb = &body[..body.len() - rest.len()];
+    let mut parts: Vec<String> = rest.split(" · ").map(str::to_string).collect();
+    parts[0] = "Ns".into();
+    if let Some(last) = parts.last_mut()
+        && last.len() == 5
+        && last.as_bytes()[2] == b':'
+    {
+        *last = "HH:MM".into();
+    }
+    format!("{}{verb}{}", &l[..lead], parts.join(" · "))
 }
 
 /// `/private/var/folders/…`, `/var/folders/…`, `/tmp/…` (possibly truncated with `…`) → `<tmp>`,
@@ -157,6 +176,19 @@ fn trimmed(s: &str) -> String {
 fn mask_tmp(l: &str) -> String {
     let mut out = String::new();
     let mut rest = l;
+    // a temp path shortened by `display_path` ("…/T/.tmpAbC123", "…/folders/k4/…/.tmpX")
+    while let Some(i) = ["…/T/.tmp", "…/folders/", "…/tmp/"].iter().filter_map(|p| rest.find(p)).min() {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let end = tail.find([' ', '│']).unwrap_or(tail.len());
+        out.push_str("<tmp>");
+        rest = tail[end..].trim_start_matches(' ');
+        if end < tail.len() && tail[end..].starts_with(' ') {
+            out.push(' ');
+        }
+    }
+    let shortened = std::mem::take(&mut out) + rest;
+    let mut rest = shortened.as_str();
     while let Some(i) = ["/private/var/folders/", "/var/folders/", "/tmp/"].iter().filter_map(|p| rest.find(p)).min() {
         out.push_str(&rest[..i]);
         let tail = &rest[i..];
@@ -364,9 +396,10 @@ async fn the_approval_dialog_allows_and_denies() {
         assert_eq!(std::fs::read_to_string(cwd.join("a.txt")).unwrap(), "A");
         t.submit("write b").await;
         t.until("the second dialog", |s| s.contains("Allow once")).await;
-        // move to "Deny" (third item; the "remember" item appears only with an amendment)
-        t.key(KeyCode::Down, KeyModifiers::NONE);
-        t.key(KeyCode::Down, KeyModifiers::NONE);
+        // move to "Deny": the fourth item, after once / session / remember
+        for _ in 0..3 {
+            t.key(KeyCode::Down, KeyModifiers::NONE);
+        }
         t.step().await;
         t.key(KeyCode::Enter, KeyModifiers::NONE);
         t.idle().await;
@@ -389,6 +422,72 @@ async fn the_tree_overlay_lists_the_conversation() {
         insta::assert_snapshot!("tree_overlay", t.snap().await);
         t.key(KeyCode::Esc, KeyModifiers::NONE);
         t.until("the overlay to close", |s| s.contains("Ask mare")).await;
+    })
+    .await
+}
+
+/// SE bug 2: Esc Esc rewinds only with an empty input (Codex app_backtrack.rs:150); with a
+/// draft it does nothing, and a rewind never puts the old prompt over a draft.
+#[tokio::test]
+async fn double_esc_never_overwrites_a_draft() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "first answer" }, { "text": "second answer" }]), 80, 24).await;
+        t.submit("question one").await;
+        t.idle().await;
+        t.submit("question two").await;
+        t.idle().await;
+        t.vt.type_str("my draft");
+        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        for _ in 0..5 {
+            t.step().await;
+        }
+        assert_eq!(t.vt.editor_text(), "my draft", "a draft is never replaced");
+        // emptied, Esc Esc rewinds: the last prompt comes back to the input
+        t.key(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "");
+        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        let end = Instant::now() + Duration::from_secs(5);
+        while t.vt.editor_text() != "question two" {
+            assert!(Instant::now() < end, "no rewind; input: {:?}", t.vt.editor_text());
+            t.step().await;
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+}
+
+/// Day headings in the /resume picker are shown but never selected: the cursor starts on the
+/// first session and moving skips them; Enter resumes.
+#[tokio::test]
+async fn resume_picker_headings_are_never_selected() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        let dir = t._env.home.path().join("state/sessions").join(mare_store::cwd_slug(&t._env.cwd));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, id, text) in [
+            ("2026-01-01T00-00-00_aaa.jsonl", "sa", "refactor the parser"),
+            ("2026-01-02T00-00-00_bbb.jsonl", "sb", "fix the flaky test"),
+        ] {
+            let lines = [
+                json!({ "type": "session", "version": 2, "id": id, "cwd": t._env.cwd }),
+                json!({ "type": "message", "id": format!("{id}-1"), "parent": null,
+                    "message": { "role": "user", "content": [{ "type": "text", "text": text }] } }),
+            ];
+            std::fs::write(dir.join(file), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        }
+        t.submit("/resume").await;
+        t.until("the picker on the first session", |s| s.contains("2 of 3")).await;
+        t.key(KeyCode::Up, KeyModifiers::NONE);
+        t.until("wrapped past the heading", |s| s.contains("3 of 3")).await;
+        t.key(KeyCode::Down, KeyModifiers::NONE);
+        t.until("over the heading again", |s| s.contains("2 of 3")).await;
+        t.key(KeyCode::Char('k'), KeyModifiers::NONE);
+        t.until("k stops at the first session", |s| s.contains("2 of 3")).await;
+        t.key(KeyCode::Enter, KeyModifiers::NONE);
+        t.until("resumed", |s| !s.contains(" of 3") && s.contains("Ask mare")).await;
     })
     .await
 }
@@ -453,6 +552,156 @@ async fn the_trust_overlay_asks_about_a_folder_with_project_resources() {
         insta::assert_snapshot!("trust_overlay", t.snap().await);
         t.key(KeyCode::Esc, KeyModifiers::NONE);
         t.until("the overlay to close", |s| !s.contains("Trust this folder?")).await;
+    })
+    .await
+}
+
+/// The statusline marks peer methods the session explicitly allows beyond the default set
+/// (SPEC §5.11).
+#[tokio::test]
+async fn the_statusline_marks_explicitly_allowed_peer_methods() {
+    local(async {
+        let mut t = Term::with(json!([]), json!({ "peer": { "allow": ["prompt"] } }), 100, 20).await;
+        t.until("the peer-allow segment", |s| s.contains("peer: prompt")).await;
+    })
+    .await
+}
+
+/// SPEC §6.8: Ctrl+O on a tool call that is already in the scrollback (which an inline UI can't
+/// redraw) opens the transcript, expanded and scrolled to that call, saying why.
+#[tokio::test]
+async fn ctrl_o_on_committed_tool_output_opens_the_transcript_at_it() {
+    local(async {
+        let script = json!([
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "notes.txt" } }] },
+            { "text": "read it" }
+        ]);
+        let mut t = Term::new(script, 80, 20).await;
+        let body: String = (1..=30).map(|i| format!("note line {i}\n")).collect();
+        std::fs::write(t._env.cwd.join("notes.txt"), body).unwrap();
+        t.submit("read the notes").await;
+        t.idle().await;
+        t.until("the answer", |s| s.contains("read it")).await;
+        t.key(KeyCode::Char('o'), KeyModifiers::CONTROL);
+        t.until("the transcript", |s| s.contains("Transcript")).await;
+        let s = t.screen();
+        assert!(s.contains("already in the scrollback"), "the header says why it opened:\n{s}");
+        assert!(!s.contains("Tool output: expanded"), "no claim that the scrollback was expanded:\n{s}");
+        assert!(s.contains("notes.txt"), "scrolled to the tool call:\n{s}");
+        // Esc returns to the main screen
+        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        t.until("the main screen", |s| s.contains("Ask mare")).await;
+    })
+    .await
+}
+
+/// A user message is a full-width bar in the selection color, with the ❯ prompt.
+#[tokio::test]
+async fn user_messages_are_a_full_width_bar() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "ok" }]), 60, 16).await;
+        t.submit("hello bar").await;
+        t.idle().await;
+        let screen = t.parser.screen();
+        let row = (0..16u16)
+            .find(|&r| screen.contents_between(r, 0, r, 60).contains("❯ hello bar"))
+            .expect("the user message row");
+        let bg = |c: u16| screen.cell(row, c).map(|c| c.bgcolor()).unwrap_or_default();
+        assert_ne!(bg(0), vt100::Color::Default, "the bar starts at the left edge");
+        assert_eq!(bg(0), bg(4), "under the text too");
+        assert_eq!(bg(0), bg(59), "and reaches the right edge");
+    })
+    .await
+}
+
+/// A narrow status bar keeps the permission-mode badge whole and cuts the rest.
+#[tokio::test]
+async fn a_narrow_status_bar_keeps_the_mode_badge() {
+    local(async {
+        let mut t = Term::new(json!([]), 30, 12).await;
+        t.until("the status bar", |s| s.contains("READ")).await;
+        let s = t.screen();
+        let last = s.lines().rfind(|l| !l.trim().is_empty()).unwrap_or_default();
+        assert!(last.contains("READ"), "{s}");
+        assert!(mare_shared::style::str_width(last.trim_end()) <= 30, "{s}");
+    })
+    .await
+}
+
+/// Scrolling an info overlay past its end doesn't pile up: one Up moves back at once.
+#[tokio::test]
+async fn info_overlay_scroll_stops_at_the_end() {
+    local(async {
+        let mut t = Term::new(json!([]), 70, 14).await;
+        t.submit("/help").await;
+        t.until("the help overlay", |s| s.contains(" of ")).await;
+        let footer = |s: &str| {
+            let l = s.lines().find(|l| l.contains(" of ") && l.contains('╯')).unwrap_or_default().to_string();
+            let words: Vec<&str> = l.split_whitespace().collect();
+            let at = words.iter().position(|w| *w == "of").unwrap();
+            (words[at - 1].trim_start_matches('─').parse::<usize>().unwrap(), words[at + 1].parse::<usize>().unwrap())
+        };
+        for _ in 0..200 {
+            t.key(KeyCode::Down, KeyModifiers::NONE);
+        }
+        t.step().await;
+        let (shown, total) = footer(&t.screen());
+        assert_eq!(shown, total, "at the end");
+        t.key(KeyCode::Up, KeyModifiers::NONE);
+        t.step().await;
+        let (shown, _) = footer(&t.screen());
+        assert_eq!(shown, total - 1, "one Up moves back one line");
+    })
+    .await
+}
+
+/// Up/Down: a multi-line draft is never replaced by history; a recalled entry keeps browsing.
+#[tokio::test]
+async fn history_needs_an_empty_input_or_the_untouched_recalled_entry() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "a" }, { "text": "b" }]), 70, 16).await;
+        t.submit("first prompt").await;
+        t.idle().await;
+        t.submit("second prompt").await;
+        t.idle().await;
+        // a draft: Up stays in it
+        t.vt.type_str("my draft");
+        t.key(KeyCode::Up, KeyModifiers::NONE);
+        t.key(KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "my draft");
+        // empty input: Up recalls, and the next Up keeps going back
+        t.key(KeyCode::End, KeyModifiers::NONE);
+        t.key(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert_eq!(t.vt.editor_text(), "");
+        t.key(KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "second prompt");
+        t.key(KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "first prompt");
+        t.key(KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "second prompt");
+    })
+    .await
+}
+
+/// Several large pastes: each placeholder expands to its own content, once.
+#[tokio::test]
+async fn several_paste_placeholders_submit_their_own_content() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "got it" }]), 80, 16).await;
+        let a: String = (0..15).map(|i| format!("alpha {i}\n")).collect();
+        let b: String = (0..15).map(|i| format!("beta {i}\n")).collect();
+        t.vt.paste(&a);
+        t.vt.type_str(" and ");
+        t.vt.paste(&b);
+        let text = t.vt.editor_text();
+        assert!(text.contains("[Pasted text #1") && text.contains("[Pasted text #2"), "{text}");
+        // past the window in which an Enter right after a paste is ignored (Windows Terminal)
+        tokio::time::sleep(mare_tui::paste::GUARD_WINDOW + Duration::from_millis(50)).await;
+        t.key(KeyCode::Enter, KeyModifiers::NONE);
+        t.idle().await;
+        let h = t.history();
+        assert!(h.contains("alpha 14") && h.contains("beta 14"), "{h}");
+        assert!(!h.contains("[Pasted text"), "{h}");
     })
     .await
 }
