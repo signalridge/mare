@@ -32,6 +32,10 @@ lto           = false
 strip         = false
 
 [workspace.dependencies]
+shlex = "2"
+# command parsing for permission rules (SPEC §5.9 part five, Codex shell-command)
+tree-sitter = { version = "0.27", default-features = false, features = ["std"] }
+tree-sitter-bash = "0.25"
 # canonical paths without the Windows `\\?\` verbatim prefix (SPEC §2.2)
 dunce = "1.0.5"
 mare-binding = { path = "crates/mare-binding" }
@@ -89,6 +93,7 @@ base64 = "0.23"
 rand = "0.10"
 dirs = "7.0"
 tempfile = "3.27"
+insta = { version = "1.49", default-features = false } # snapshot tests (dev only)
 
 [workspace.lints.clippy]
 format_push_string   = "warn"

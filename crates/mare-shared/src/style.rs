@@ -617,9 +617,11 @@ impl Default for Theme {
         set("MareTitle", fg(rgb(0xd7, 0x87, 0x5f)).bold());
         set("MareSelectionInactive", Style::new().bold());
         set("MareKeyHint", fg(rgb(0xd7, 0x87, 0x5f)));
-        set("MareModeSafe", fg(rgb(0x1c, 0x1c, 0x1c)).bg(rgb(0x98, 0xc3, 0x79)).bold());
+        // permission preset capsules (SPEC §5.9): READ / AUTO / FULL / CUSTOM
+        set("MareModeReadOnly", fg(rgb(0x1c, 0x1c, 0x1c)).bg(rgb(0x98, 0xc3, 0x79)).bold());
         set("MareModeAuto", fg(rgb(0x1c, 0x1c, 0x1c)).bg(rgb(0x61, 0xaf, 0xef)).bold());
-        set("MareModeYolo", fg(rgb(0xff, 0xff, 0xff)).bg(rgb(0xd7, 0x3a, 0x49)).bold());
+        set("MareModeFull", fg(rgb(0xff, 0xff, 0xff)).bg(rgb(0xd7, 0x3a, 0x49)).bold());
+        set("MareModeCustom", fg(rgb(0x1c, 0x1c, 0x1c)).bg(rgb(0xe5, 0xc0, 0x7b)).bold());
         set("MareNotifyInfo", fg(rgb(0x98, 0xc3, 0x79)).bold());
         set("MareNotifyWarn", fg(rgb(0xe5, 0xc0, 0x7b)).bold());
         set("MareNotifyError", fg(rgb(0xe0, 0x6c, 0x75)).bold());

@@ -73,6 +73,9 @@ mare.options = mare.options or {
   border = { type = "string", default = "rounded", desc = "panel/popup borders: rounded|single|double|thick|hidden" },
   icons = { type = "string", desc = "icon set: nerd|unicode|ascii (default: auto-detect)" },
   flavor = { type = "string", default = "auto", desc = "theme flavor: auto (OSC 11 background query)|dark|light" },
+  logo = { desc = "startup logo on a new session: true (pixel logo) | false | \"compact\" (one line)" },
+  prompt = { type = "string", default = "❯", desc = "input prompt symbol" },
+  permission = { type = "string", desc = "permission preset: read-only|auto|full-access (default: the permissions plugin's `preset`)" },
 }
 -- structural keys written by config functions (not user-facing options)
 local STRUCT = {

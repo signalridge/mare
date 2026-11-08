@@ -920,8 +920,12 @@ impl Kernel {
     /// strictest vote, `deny` > `ask` > `allow`. Fail-closed: a listener that errors, times out
     /// (`on(..., {timeout_ms})`), disconnects or returns something unrecognised votes `deny`.
     /// A listener votes with nil (no objection), `true`/`"allow"`, `false`/`"deny"`, `"ask"`,
-    /// or a table `{decision = "allow"|"ask"|"deny", reason = ...}`, `{block = reason}` (deny),
-    /// `{ask = reason}`. Returns `{decision, reason?, reasons = {{plugin, decision, reason}}}`
+    /// or a table `{decision = ..., reason = ..., amendment = ...}`, `{block = reason}` (deny),
+    /// `{ask = reason}`. Approval decisions (SPEC §5.9, Codex ReviewDecision): `"allow"` (once),
+    /// `"allow_session"`, `"allow_amend"` (allow + a rule to persist, in `amendment`) — all
+    /// allow-class — and `"abort"` (deny and end the turn). Returns
+    /// `{decision = "allow"|"ask"|"deny", grant?, abort?, amendment?, reason?, reasons}`: `grant` is
+    /// the strongest allow-class vote when allowed; `abort = true` when a deny came from `abort`
     /// (`block = reason` too when denied, for bail-era callers).
     pub async fn policy(&self, event: &str, args: MultiValue) -> mlua::Result<Table> {
         record_event(event);
@@ -933,6 +937,16 @@ impl Kernel {
         };
         let mut decision = "allow";
         let mut reason: Option<String> = None;
+        let grank = |g: &str| match g {
+            "allow_amend" => 2,
+            "allow_session" => 1,
+            _ => 0,
+        };
+        let mut grant = "allow";
+        let mut abort = false;
+        let mut amendment = Value::Nil;
+        // an `ask` vote may propose an amendment (a rule the approval dialog can offer to keep)
+        let mut ask_amendment = Value::Nil;
         // a vote may carry a per-call sandbox (e.g. an approved escalation); the last one wins
         let mut sandbox = Value::Nil;
         let lua = self.lua().clone();
@@ -955,7 +969,11 @@ impl Kernel {
             {
                 sandbox = sb;
             }
-            let (d, why): (&str, Option<String>) = match r {
+            let vote_amendment = match &r {
+                Ok(Value::Table(t)) => t.get::<Value>("amendment").unwrap_or(Value::Nil),
+                _ => Value::Nil,
+            };
+            let (raw, why): (&str, Option<String>) = match r {
                 Ok(v) => match parse_vote(&v) {
                     Some(x) => x,
                     None => ("deny", Some(format!("invalid policy result from {plugin}"))),
@@ -965,10 +983,33 @@ impl Kernel {
                     ("deny", Some(format!("policy check by {plugin} failed: {e}")))
                 }
             };
+            // fold the approval decisions into the three-way vote
+            let d = match raw {
+                "allow_session" | "allow_amend" => {
+                    if grank(raw) > grank(grant) {
+                        grant = raw;
+                        if !vote_amendment.is_nil() {
+                            amendment = vote_amendment;
+                        }
+                    }
+                    "allow"
+                }
+                "abort" => {
+                    abort = true;
+                    "deny"
+                }
+                "ask" => {
+                    if ask_amendment.is_nil() && !vote_amendment.is_nil() {
+                        ask_amendment = vote_amendment;
+                    }
+                    "ask"
+                }
+                d => d,
+            };
             if why.is_some() || d != "allow" {
                 let e = lua.create_table()?;
                 e.set("plugin", plugin.clone())?;
-                e.set("decision", d)?;
+                e.set("decision", raw)?;
                 e.set("reason", why.clone())?;
                 reasons.push(e)?;
             }
@@ -985,6 +1026,16 @@ impl Kernel {
         out.set("reasons", reasons)?;
         if decision != "deny" {
             out.set("sandbox", sandbox)?;
+        }
+        if decision == "allow" {
+            out.set("grant", grant)?;
+            out.set("amendment", amendment)?;
+        }
+        if decision == "ask" {
+            out.set("amendment", ask_amendment)?;
+        }
+        if decision == "deny" && abort {
+            out.set("abort", true)?;
         }
         if decision == "deny" {
             out.set("block", reason.unwrap_or_else(|| "denied by policy".into()))?;
@@ -1370,8 +1421,11 @@ pub fn lua_serde_check(lua: &Lua) -> mlua::Result<()> {
 fn parse_vote(v: &Value) -> Option<(&'static str, Option<String>)> {
     let norm = |s: &str| match s {
         "allow" => Some("allow"),
+        "allow_session" => Some("allow_session"),
+        "allow_amend" => Some("allow_amend"),
         "ask" => Some("ask"),
         "deny" => Some("deny"),
+        "abort" => Some("abort"),
         _ => None,
     };
     let text = |v: Value| match v {

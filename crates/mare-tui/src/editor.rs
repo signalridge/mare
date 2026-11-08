@@ -33,7 +33,7 @@ pub struct EditorRenderOpts {
 
 impl Default for EditorRenderOpts {
     fn default() -> Self {
-        Self { prompt: "> ".into(), placeholder: String::new(), max_height: 10, border_color: None }
+        Self { prompt: "❯ ".into(), placeholder: String::new(), max_height: 10, border_color: None }
     }
 }
 

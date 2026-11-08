@@ -10,15 +10,19 @@
 //! * host → mare requests: [`methods`] (`initialize`, `session.*`, `prompt`, …)
 //! * mare → host notifications: `event` ([`EventParams`], identical to `mare -p --json` lines)
 //!   `ui.notify` and `status/changed` ([`StatusParams`], the unified agent state, SPEC §5.10)
-//! * mare → host requests (callbacks): `tool.call`, `hook.call`, `ui.select`, `ui.input`,
-//!   `ui.confirm` — only sent when the host declared the capability in `initialize`.
+//! * mare → host requests (callbacks): `tool.call`, `hook.call`, `approval.request`,
+//!   `ui.select`, `ui.input`, `ui.confirm` — only sent when the host declared the capability in
+//!   `initialize`.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// The headless `--json` event stream (public event whitelist and line types).
+pub mod headless;
+
 /// Current protocol version (`major.minor`).
-pub const PROTOCOL_VERSION: &str = "1.2";
+pub const PROTOCOL_VERSION: &str = "1.3";
 
 /// Default timeout for callbacks into the host.
 pub const DEFAULT_CALLBACK_TIMEOUT_MS: u64 = 30_000;
@@ -131,6 +135,12 @@ pub mod methods {
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const TOOLS_REGISTER: &str = "tools.register";
     pub const HOOKS_SUBSCRIBE: &str = "hooks.subscribe";
+    /// read the conversation of the current session (pi `get_messages`)
+    pub const SESSION_MESSAGES: &str = "session.messages";
+    /// raw session entries (tree: id/parent) and the current leaf (pi `get_entries`/`get_tree`)
+    pub const SESSION_ENTRIES: &str = "session.entries";
+    /// available models and the current one (pi `get_available_models`)
+    pub const MODELS_LIST: &str = "models.list";
 
     /// mare → host notifications
     pub const EVENT: &str = "event";
@@ -141,6 +151,8 @@ pub mod methods {
     /// mare → host requests (callbacks)
     pub const TOOL_CALL: &str = "tool.call";
     pub const HOOK_CALL: &str = "hook.call";
+    /// typed approval request (Codex `item/*/requestApproval`, dsh `approval/request`)
+    pub const APPROVAL_REQUEST: &str = "approval.request";
     pub const UI_SELECT: &str = "ui.select";
     pub const UI_INPUT: &str = "ui.input";
     pub const UI_CONFIRM: &str = "ui.confirm";
@@ -186,6 +198,10 @@ pub struct ClientCapabilities {
     /// host answers `ui.select` / `ui.input` / `ui.confirm` and shows `ui.notify`
     #[serde(default)]
     pub ui: bool,
+    /// host answers `approval.request` (tool calls and network hosts that need approval);
+    /// primary connection only
+    #[serde(default)]
+    pub approvals: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -297,6 +313,9 @@ pub struct PromptResult {
     /// with `wait`: `{text, messages, usage, error?}` of the finished run
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
+    /// id of the run this prompt started (events of that run carry the same `turnId`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -372,6 +391,15 @@ pub struct EventParams {
     pub kind: String,
     #[serde(default)]
     pub data: Value,
+    /// session the event belongs to
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "sessionId")]
+    pub session_id: Option<String>,
+    /// run (prompt) the event belongs to — matches `PromptResult.turnId`
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "turnId")]
+    pub turn_id: Option<String>,
+    /// per-connection sequence number, strictly increasing
+    #[serde(default)]
+    pub seq: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -595,6 +623,112 @@ fn s<T: JsonSchema>() -> Value {
     serde_json::to_value(schemars::schema_for!(T)).unwrap_or(Value::Null)
 }
 
+// ---------------------------------------------------------------------------
+// approvals (SPEC §5.9 / §3.6) and history
+// ---------------------------------------------------------------------------
+
+/// An approval decision (Codex `ReviewDecision`): allow-class decisions run the call;
+/// `allowSession` / `allowAmend` are reported to the permissions plugin to cache / persist;
+/// `abort` denies and ends the current turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    Allow,
+    AllowSession,
+    AllowAmend,
+    Deny,
+    Abort,
+}
+
+impl ApprovalDecision {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::AllowSession => "allow_session",
+            Self::AllowAmend => "allow_amend",
+            Self::Deny => "deny",
+            Self::Abort => "abort",
+        }
+    }
+}
+
+/// `approval.request` (mare → host): a tool call or a network host needs approval.
+/// No answer (timeout, disconnect, error, invalid result) counts as `deny`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalRequestParams {
+    /// "tool" or "network"
+    pub kind: String,
+    /// tool call id (kind = tool)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    /// tool name (kind = tool)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// the call's arguments (kind = tool)
+    #[serde(default)]
+    pub arguments: Value,
+    /// shell command, when the tool runs one
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// proposed change (patch / edit), when the tool writes files
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+    /// host:port (kind = network)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    pub cwd: String,
+    /// why approval is needed (from the policy vote)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// "read" | "write" | "external"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_effect: Option<String>,
+    /// runs outside the local sandbox (MCP / RPC-host tools)
+    #[serde(default)]
+    pub unconfined: bool,
+    /// a rule the policy proposes for `allowAmend` (opaque to core)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_amendment: Option<Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalRequestResult {
+    pub decision: ApprovalDecision,
+    /// with `allowAmend`: the rule to persist (opaque to core)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amendment: Option<Value>,
+    /// shown to the model when denied
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMessagesResult {
+    /// the model-visible conversation (messages after the latest compaction)
+    pub messages: Vec<Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionEntriesResult {
+    /// every entry of the session file in order (tree: `id` / `parent`)
+    pub entries: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaf: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelsListResult {
+    /// `{ref, name?, provider, context_window?, ...}` per model
+    pub models: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+}
+
 /// The whole protocol as one JSON document: version, host→mare methods (params/result),
 /// mare→host notifications and callbacks. Printed by `mare rpc schema`.
 pub fn schema() -> Value {
@@ -623,6 +757,9 @@ pub fn schema() -> Value {
             EVENTS_SUBSCRIBE: m(s::<EventsSubscribeParams>(), s::<OkResult>()),
             TOOLS_REGISTER: m(s::<ToolsRegisterParams>(), s::<OkResult>()),
             HOOKS_SUBSCRIBE: m(s::<HooksSubscribeParams>(), s::<OkResult>()),
+            SESSION_MESSAGES: m(s::<EmptyParams>(), s::<SessionMessagesResult>()),
+            SESSION_ENTRIES: m(s::<EmptyParams>(), s::<SessionEntriesResult>()),
+            MODELS_LIST: m(s::<EmptyParams>(), s::<ModelsListResult>()),
         },
         "notifications": {
             EVENT: s::<EventParams>(),
@@ -632,9 +769,18 @@ pub fn schema() -> Value {
         "callbacks": {
             TOOL_CALL: m(s::<ToolCallParams>(), s::<ToolCallResult>()),
             HOOK_CALL: m(s::<HookCallParams>(), s::<HookCallResult>()),
+            APPROVAL_REQUEST: m(s::<ApprovalRequestParams>(), s::<ApprovalRequestResult>()),
             UI_SELECT: m(s::<UiSelectParams>(), s::<UiSelectResult>()),
             UI_INPUT: m(s::<UiInputParams>(), s::<UiInputResult>()),
             UI_CONFIRM: m(s::<UiConfirmParams>(), s::<UiConfirmResult>()),
+        },
+        "headless": {
+            "$comment": "mare --json: first line session, public events, turn.failed on failure, settled last",
+            "line": s::<headless::Line>(),
+            "session": s::<headless::SessionRecord>(),
+            "turnFailed": s::<headless::TurnFailed>(),
+            "settled": s::<headless::Settled>(),
+            "publicEvents": headless::PUBLIC_EVENTS,
         },
         "errors": {
             "parseError": codes::PARSE_ERROR,

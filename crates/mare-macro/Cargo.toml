@@ -13,3 +13,7 @@ workspace = true
 
 [dependencies]
 
+
+[lib]
+# no doctests in this crate; skipping them saves a rustdoc compile per crate on `cargo test`
+doctest = false

@@ -45,6 +45,11 @@ fn lock_session(path: &Path) -> Result<std::sync::Arc<LockGuard>> {
     Ok(l)
 }
 
+/// Tests that fork child processes and tests that assert on flock state must not overlap: a
+/// forked child holds copies of every fd (close-on-exec only closes them at exec).
+#[cfg(test)]
+pub(crate) static FORK_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub struct SessionFile {
     path: PathBuf,
     file: File,
@@ -249,6 +254,8 @@ mod tests {
 
     #[test]
     fn session_lock_is_exclusive_across_handles() {
+        // a child forked by another test inherits our fds until it execs, keeping the flock alive
+        let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("s.jsonl");
         let a = SessionFile::open(&p).unwrap();
