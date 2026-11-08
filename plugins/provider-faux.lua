@@ -1,0 +1,98 @@
+-- faux: scripted provider for tests and offline demos.
+-- Script via env MARE_FAUX_SCRIPT (path to a JSON array of assistant turns) or config
+-- [plugins.provider-faux] script = [...]. Each turn: {text=, thinking=, tool_calls={{name=, arguments={}}}}.
+-- Without a script it echoes the last user message.
+return {
+	name = "provider-faux",
+	inject = { "llm" },
+	config = { script = nil },
+	apply = function(ctx, cfg)
+		local script = cfg.script
+		local path = mare.env("MARE_FAUX_SCRIPT")
+		if path then
+			script = mare.json.decode(assert(mare.fs.read(path), "cannot read faux script"))
+		end
+		local turn = 0
+
+		local function last_user_text(messages)
+			for i = #messages, 1, -1 do
+				local m = messages[i]
+				if m.role == "user" then
+					for _, b in ipairs(m.content) do
+						if b.type == "text" then
+							return b.text
+						end
+					end
+				end
+			end
+			return ""
+		end
+
+		ctx.llm:register_provider({
+			name = "faux",
+			default_model = "echo",
+			is_configured = function()
+				return mare.env("MARE_FAUX_SCRIPT") ~= nil or cfg.script ~= nil
+			end,
+			models = {
+				{
+					id = "echo",
+					name = "Faux Echo",
+					context_window = 100000,
+					max_output = 4096,
+					reasoning = true,
+					efforts = { "low", "medium", "high" },
+					cost = { input = 1, output = 2 },
+				},
+			},
+			stream = function(req, sink)
+				turn = turn + 1
+				local step = script and script[turn] or { text = "echo: " .. last_user_text(req.messages) }
+				local content = {}
+				if step.error then
+					error({ message = step.error, retryable = step.retryable, kind = step.kind })
+				end
+				if step.thinking then
+					sink({ type = "thinking_delta", delta = step.thinking })
+					table.insert(content, { type = "thinking", text = step.thinking })
+				end
+				if step.text then
+					-- stream in small chunks
+					local i = 1
+					while i <= #step.text do
+						local chunk = string.sub(step.text, i, i + 7)
+						sink({ type = "text_delta", delta = chunk })
+						i = i + 8
+						if req.cancel and req.cancel:is_cancelled() then
+							error("aborted")
+						end
+					end
+					table.insert(content, { type = "text", text = step.text })
+				end
+				for n, tc in ipairs(step.tool_calls or {}) do
+					local id = "call_" .. turn .. "_" .. n
+					sink({ type = "tool_call_start", id = id, name = tc.name })
+					table.insert(
+						content,
+						{ type = "tool_call", id = id, name = tc.name, arguments = tc.arguments or {} }
+					)
+				end
+				local input_tokens = 0
+				for _, m in ipairs(req.messages) do
+					input_tokens = input_tokens + mare.text.tokens(mare.json.encode(m))
+				end
+				return {
+					role = "assistant",
+					content = content,
+					stop_reason = (#(step.tool_calls or {}) > 0) and "tool_use" or "stop",
+					usage = {
+						input = input_tokens,
+						output = mare.text.tokens(step.text or ""),
+						cache_read = 0,
+						cache_write = 0,
+					},
+				}
+			end,
+		})
+	end,
+}

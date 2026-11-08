@@ -1,0 +1,597 @@
+//! Codex `apply_patch` format: parser, fuzzy context seeking and application.
+//!
+//! ```text
+//! *** Begin Patch
+//! *** Add File: path
+//! +line
+//! *** Update File: path
+//! *** Move to: new/path
+//! @@ optional context line
+//!  context
+//! -old
+//! +new
+//! *** End of File
+//! *** Delete File: path
+//! *** End Patch
+//! ```
+
+use std::path::{Path, PathBuf};
+
+use thiserror::Error;
+
+const BEGIN_PATCH: &str = "*** Begin Patch";
+const END_PATCH: &str = "*** End Patch";
+const ADD_FILE: &str = "*** Add File: ";
+const DELETE_FILE: &str = "*** Delete File: ";
+const UPDATE_FILE: &str = "*** Update File: ";
+const MOVE_TO: &str = "*** Move to: ";
+const EOF_MARKER: &str = "*** End of File";
+const CONTEXT_MARKER: &str = "@@ ";
+const EMPTY_CONTEXT_MARKER: &str = "@@";
+
+#[derive(Debug, Error)]
+pub enum PatchError {
+    #[error("invalid patch: {0}")]
+    Invalid(String),
+    #[error("invalid hunk at line {line}: {message}")]
+    InvalidHunk { message: String, line: usize },
+    #[error("{0}")]
+    Apply(String),
+    #[error("{context}: {source}")]
+    Io {
+        context: String,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpdateChunk {
+    /// A line (usually a function/class header) to seek to before matching `old_lines`.
+    pub context: Option<String>,
+    pub old_lines: Vec<String>,
+    pub new_lines: Vec<String>,
+    pub is_end_of_file: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Hunk {
+    Add { path: PathBuf, contents: String },
+    Delete { path: PathBuf },
+    Update { path: PathBuf, move_to: Option<PathBuf>, chunks: Vec<UpdateChunk> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    Add,
+    Delete,
+    Update,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileChange {
+    pub path: PathBuf,
+    pub move_to: Option<PathBuf>,
+    pub kind: ChangeKind,
+    pub old: Option<String>,
+    pub new: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Parsing
+// ---------------------------------------------------------------------------
+
+fn check_boundaries<'a>(lines: &'a [&'a str]) -> Result<&'a [&'a str], PatchError> {
+    let strict = |ls: &'a [&'a str]| -> Result<&'a [&'a str], PatchError> {
+        let first = ls.first().map(|l| l.trim());
+        let last = ls.last().map(|l| l.trim());
+        match (first, last) {
+            (Some(f), Some(l)) if f == BEGIN_PATCH && l == END_PATCH && ls.len() >= 2 => Ok(ls),
+            (Some(f), _) if f != BEGIN_PATCH => {
+                Err(PatchError::Invalid("the first line of the patch must be '*** Begin Patch'".into()))
+            }
+            _ => Err(PatchError::Invalid("the last line of the patch must be '*** End Patch'".into())),
+        }
+    };
+    match strict(lines) {
+        Ok(l) => Ok(l),
+        Err(e) => {
+            // Lenient: the model wrapped the patch in a heredoc (`<<'EOF' ... EOF`).
+            if lines.len() >= 4 {
+                let first = lines[0].trim();
+                let last = lines[lines.len() - 1].trim();
+                if (first == "<<EOF" || first == "<<'EOF'" || first == "<<\"EOF\"") && last.ends_with("EOF") {
+                    return strict(&lines[1..lines.len() - 1]);
+                }
+            }
+            Err(e)
+        }
+    }
+}
+
+pub fn parse_patch(text: &str) -> Result<Vec<Hunk>, PatchError> {
+    let all: Vec<&str> = text.trim().lines().collect();
+    let lines = check_boundaries(&all)?;
+    // offset of `lines` within `all` for error line numbers
+    let base = if lines.len() != all.len() { 1 } else { 0 };
+    let body = &lines[1..lines.len() - 1];
+    let mut hunks = Vec::new();
+    let mut i = 0;
+    while i < body.len() {
+        let line_no = base + i + 2;
+        let line = body[i].trim_end();
+        if line.trim().is_empty() {
+            i += 1;
+            continue;
+        }
+        let line = line.trim_start();
+        if let Some(path) = line.strip_prefix(ADD_FILE) {
+            let mut contents = String::new();
+            i += 1;
+            while i < body.len() {
+                if let Some(rest) = body[i].strip_prefix('+') {
+                    contents.push_str(rest);
+                    contents.push('\n');
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            hunks.push(Hunk::Add { path: PathBuf::from(path.trim()), contents });
+        } else if let Some(path) = line.strip_prefix(DELETE_FILE) {
+            hunks.push(Hunk::Delete { path: PathBuf::from(path.trim()) });
+            i += 1;
+        } else if let Some(path) = line.strip_prefix(UPDATE_FILE) {
+            let path = PathBuf::from(path.trim());
+            i += 1;
+            let mut move_to = None;
+            if i < body.len()
+                && let Some(dest) = body[i].trim_start().strip_prefix(MOVE_TO)
+            {
+                move_to = Some(PathBuf::from(dest.trim()));
+                i += 1;
+            }
+            let mut chunks = Vec::new();
+            while i < body.len() {
+                let l = body[i];
+                if l.trim().is_empty() && chunks.is_empty() && !l.starts_with(' ') {
+                    // tolerate blank line(s) directly after the header
+                    i += 1;
+                    continue;
+                }
+                if l.starts_with("***") && l.trim_end() != EOF_MARKER {
+                    break;
+                }
+                let (chunk, used) = parse_chunk(&body[i..], base + i + 2, chunks.is_empty())?;
+                chunks.push(chunk);
+                i += used;
+            }
+            if chunks.is_empty() {
+                return Err(PatchError::InvalidHunk {
+                    message: format!("update hunk for '{}' is empty", path.display()),
+                    line: line_no,
+                });
+            }
+            hunks.push(Hunk::Update { path, move_to, chunks });
+        } else {
+            return Err(PatchError::InvalidHunk {
+                message: format!(
+                    "'{line}' is not a valid hunk header. Valid headers: '*** Add File: {{path}}', '*** Delete File: {{path}}', '*** Update File: {{path}}'"
+                ),
+                line: line_no,
+            });
+        }
+    }
+    Ok(hunks)
+}
+
+fn parse_chunk(
+    lines: &[&str],
+    line_no: usize,
+    allow_missing_context: bool,
+) -> Result<(UpdateChunk, usize), PatchError> {
+    let mut i = 0;
+    let context = if lines[0].trim_end() == EMPTY_CONTEXT_MARKER {
+        i = 1;
+        None
+    } else if let Some(ctx) = lines[0].strip_prefix(CONTEXT_MARKER) {
+        i = 1;
+        Some(ctx.to_string())
+    } else {
+        if !allow_missing_context {
+            return Err(PatchError::InvalidHunk {
+                message: format!("expected '@@' context marker, got: '{}'", lines[0]),
+                line: line_no,
+            });
+        }
+        None
+    };
+    let mut chunk = UpdateChunk { context, old_lines: vec![], new_lines: vec![], is_end_of_file: false };
+    let mut changed = 0;
+    while i < lines.len() {
+        let l = lines[i];
+        if l.trim_end() == EOF_MARKER {
+            if changed == 0 {
+                return Err(PatchError::InvalidHunk { message: "update chunk has no lines".into(), line: line_no + i });
+            }
+            chunk.is_end_of_file = true;
+            i += 1;
+            break;
+        }
+        if changed > 0 && (l.starts_with("@@") || l.starts_with("***")) {
+            break;
+        }
+        if l.starts_with("***") {
+            break;
+        }
+        match l.chars().next() {
+            None => {
+                chunk.old_lines.push(String::new());
+                chunk.new_lines.push(String::new());
+            }
+            Some(' ') => {
+                chunk.old_lines.push(l[1..].to_string());
+                chunk.new_lines.push(l[1..].to_string());
+            }
+            Some('+') => chunk.new_lines.push(l[1..].to_string()),
+            Some('-') => chunk.old_lines.push(l[1..].to_string()),
+            _ => {
+                if changed == 0 {
+                    return Err(PatchError::InvalidHunk {
+                        message: format!(
+                            "unexpected line in update hunk: '{l}'. Every line must start with ' ' (context), '+' or '-'"
+                        ),
+                        line: line_no + i,
+                    });
+                }
+                break;
+            }
+        }
+        changed += 1;
+        i += 1;
+    }
+    if changed == 0 {
+        return Err(PatchError::InvalidHunk { message: "update chunk has no lines".into(), line: line_no + i });
+    }
+    // Trailing blank context lines (often an artifact of trailing newlines) are harmless but drop
+    // pure-empty trailing pairs to improve matching.
+    Ok((chunk, i))
+}
+
+// ---------------------------------------------------------------------------
+// Seeking
+// ---------------------------------------------------------------------------
+
+fn normalise(s: &str) -> String {
+    s.trim()
+        .chars()
+        .map(|c| match c {
+            '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2015}' | '\u{2212}' => '-',
+            '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => '\'',
+            '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' => '"',
+            '\u{00A0}' | '\u{2002}' | '\u{2003}' | '\u{2004}' | '\u{2005}' | '\u{2006}' | '\u{2007}' | '\u{2008}'
+            | '\u{2009}' | '\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' => ' ',
+            c => c,
+        })
+        .collect()
+}
+
+/// Find `pattern` in `lines` at or after `start`, with decreasing strictness:
+/// exact, trailing-whitespace-insensitive, trim-insensitive, then unicode-punctuation-normalized.
+/// With `eof`, try matching at the end of the file first.
+pub fn seek_sequence(lines: &[String], pattern: &[String], start: usize, eof: bool) -> Option<usize> {
+    if pattern.is_empty() {
+        return Some(start);
+    }
+    if pattern.len() > lines.len() {
+        return None;
+    }
+    let last = lines.len() - pattern.len();
+    let search_start = if eof { last } else { start };
+    type Eq = dyn Fn(&str, &str) -> bool;
+    let passes: [&Eq; 4] =
+        [&|a, b| a == b, &|a, b| a.trim_end() == b.trim_end(), &|a, b| a.trim() == b.trim(), &|a, b| {
+            normalise(a) == normalise(b)
+        }];
+    for eq in passes {
+        for i in search_start..=last {
+            if pattern.iter().enumerate().all(|(k, p)| eq(&lines[i + k], p)) {
+                return Some(i);
+            }
+        }
+    }
+    if eof && search_start > start {
+        return seek_sequence(lines, pattern, start, false);
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Application
+// ---------------------------------------------------------------------------
+
+fn resolve(cwd: &Path, p: &Path) -> PathBuf {
+    if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) }
+}
+
+fn compute_replacements(
+    original: &[String],
+    path: &Path,
+    chunks: &[UpdateChunk],
+) -> Result<Vec<(usize, usize, Vec<String>)>, PatchError> {
+    let mut reps = Vec::new();
+    let mut line_index = 0;
+    for chunk in chunks {
+        if let Some(ctx) = &chunk.context {
+            match seek_sequence(original, std::slice::from_ref(ctx), line_index, false) {
+                Some(idx) => line_index = idx + 1,
+                None => {
+                    return Err(PatchError::Apply(format!("failed to find context '{ctx}' in {}", path.display())));
+                }
+            }
+        }
+        if chunk.old_lines.is_empty() {
+            // pure addition: append at end of file
+            reps.push((original.len(), 0, chunk.new_lines.clone()));
+            continue;
+        }
+        let mut pattern: &[String] = &chunk.old_lines;
+        let mut new_slice: &[String] = &chunk.new_lines;
+        let mut found = seek_sequence(original, pattern, line_index, chunk.is_end_of_file);
+        if found.is_none() && pattern.last().is_some_and(String::is_empty) {
+            pattern = &pattern[..pattern.len() - 1];
+            if new_slice.last().is_some_and(String::is_empty) {
+                new_slice = &new_slice[..new_slice.len() - 1];
+            }
+            found = seek_sequence(original, pattern, line_index, chunk.is_end_of_file);
+        }
+        match found {
+            Some(idx) => {
+                reps.push((idx, pattern.len(), new_slice.to_vec()));
+                line_index = idx + pattern.len();
+            }
+            None => {
+                return Err(PatchError::Apply(format!(
+                    "failed to find expected lines in {}:\n{}",
+                    path.display(),
+                    chunk.old_lines.join("\n")
+                )));
+            }
+        }
+    }
+    reps.sort_by_key(|r| r.0);
+    Ok(reps)
+}
+
+fn derive_update(original: &str, path: &Path, chunks: &[UpdateChunk]) -> Result<String, PatchError> {
+    let crlf = original.contains("\r\n");
+    let mut lines: Vec<String> = original.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_string()).collect();
+    if lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    let reps = compute_replacements(&lines, path, chunks)?;
+    for (start, old_len, new) in reps.iter().rev() {
+        let end = (*start + *old_len).min(lines.len());
+        lines.splice(*start..end, new.iter().cloned());
+    }
+    let nl = if crlf { "\r\n" } else { "\n" };
+    let mut s = lines.join(nl);
+    if !lines.is_empty() {
+        s.push_str(nl);
+    }
+    Ok(s)
+}
+
+fn read(path: &Path, what: &str) -> Result<String, PatchError> {
+    std::fs::read_to_string(path).map_err(|source| PatchError::Io {
+        context: format!("failed to read file to {what} {}", path.display()),
+        source,
+    })
+}
+
+/// Dry-run: parse the patch and compute every file's old/new contents without writing.
+pub fn compute_changes(text: &str, cwd: &Path) -> Result<Vec<FileChange>, PatchError> {
+    let hunks = parse_patch(text)?;
+    if hunks.is_empty() {
+        return Err(PatchError::Invalid("patch contains no file operations".into()));
+    }
+    let mut out = Vec::new();
+    for h in hunks {
+        match h {
+            Hunk::Add { path, contents } => {
+                let abs = resolve(cwd, &path);
+                let old = std::fs::read_to_string(&abs).ok();
+                out.push(FileChange { path: abs, move_to: None, kind: ChangeKind::Add, old, new: Some(contents) });
+            }
+            Hunk::Delete { path } => {
+                let abs = resolve(cwd, &path);
+                let old = read(&abs, "delete")?;
+                out.push(FileChange { path: abs, move_to: None, kind: ChangeKind::Delete, old: Some(old), new: None });
+            }
+            Hunk::Update { path, move_to, chunks } => {
+                let abs = resolve(cwd, &path);
+                let old = read(&abs, "update")?;
+                let new = derive_update(&old, &path, &chunks)?;
+                out.push(FileChange {
+                    path: abs,
+                    move_to: move_to.map(|m| resolve(cwd, &m)),
+                    kind: ChangeKind::Update,
+                    old: Some(old),
+                    new: Some(new),
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn write(path: &Path, data: &str) -> Result<(), PatchError> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|source| PatchError::Io {
+            context: format!("failed to create parent directories for {}", path.display()),
+            source,
+        })?;
+    }
+    std::fs::write(path, data)
+        .map_err(|source| PatchError::Io { context: format!("failed to write {}", path.display()), source })
+}
+
+/// Compute all changes first (so a failing hunk writes nothing), then write them.
+pub fn apply_patch(text: &str, cwd: &Path) -> Result<Vec<FileChange>, PatchError> {
+    let changes = compute_changes(text, cwd)?;
+    for c in &changes {
+        match c.kind {
+            ChangeKind::Add => write(&c.path, c.new.as_deref().unwrap_or_default())?,
+            ChangeKind::Delete => std::fs::remove_file(&c.path).map_err(|source| PatchError::Io {
+                context: format!("failed to delete {}", c.path.display()),
+                source,
+            })?,
+            ChangeKind::Update => {
+                let data = c.new.as_deref().unwrap_or_default();
+                if let Some(dest) = &c.move_to {
+                    write(dest, data)?;
+                    if dest != &c.path {
+                        std::fs::remove_file(&c.path).map_err(|source| PatchError::Io {
+                            context: format!("failed to remove original {}", c.path.display()),
+                            source,
+                        })?;
+                    }
+                } else {
+                    write(&c.path, data)?;
+                }
+            }
+        }
+    }
+    Ok(changes)
+}
+
+/// Codex-style summary: `A path`, `M path`, `D path`.
+pub fn summarize(changes: &[FileChange]) -> String {
+    let mut out = String::from("Success. Updated the following files:\n");
+    for c in changes {
+        let (tag, p) = match c.kind {
+            ChangeKind::Add => ("A", &c.path),
+            ChangeKind::Delete => ("D", &c.path),
+            ChangeKind::Update => ("M", c.move_to.as_ref().unwrap_or(&c.path)),
+        };
+        out.push_str(&format!("{tag} {}\n", p.display()));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn wrap(body: &str) -> String {
+        format!("*** Begin Patch\n{body}\n*** End Patch")
+    }
+
+    #[test]
+    fn parse_all_kinds() {
+        let p = wrap(
+            "*** Add File: a.txt\n+x\n+y\n*** Delete File: d.txt\n*** Update File: u.py\n*** Move to: v.py\n@@ def f():\n-    pass\n+    return 1",
+        );
+        let h = parse_patch(&p).unwrap();
+        assert_eq!(h[0], Hunk::Add { path: "a.txt".into(), contents: "x\ny\n".into() });
+        assert_eq!(h[1], Hunk::Delete { path: "d.txt".into() });
+        assert_eq!(
+            h[2],
+            Hunk::Update {
+                path: "u.py".into(),
+                move_to: Some("v.py".into()),
+                chunks: vec![UpdateChunk {
+                    context: Some("def f():".into()),
+                    old_lines: vec!["    pass".into()],
+                    new_lines: vec!["    return 1".into()],
+                    is_end_of_file: false
+                }]
+            }
+        );
+    }
+
+    #[test]
+    fn parse_errors() {
+        assert!(matches!(parse_patch("bad"), Err(PatchError::Invalid(_))));
+        assert!(matches!(parse_patch("*** Begin Patch\nbad"), Err(PatchError::Invalid(_))));
+        assert!(matches!(parse_patch(&wrap("*** Frobnicate: x")), Err(PatchError::InvalidHunk { .. })));
+        assert!(matches!(parse_patch(&wrap("*** Update File: x")), Err(PatchError::InvalidHunk { .. })));
+    }
+
+    #[test]
+    fn heredoc_lenient() {
+        let p = format!("<<'EOF'\n{}\nEOF", wrap("*** Add File: a\n+1"));
+        assert_eq!(parse_patch(&p).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn add_update_delete_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        fs::write(d.join("u.txt"), "one\ntwo\nthree\n").unwrap();
+        fs::write(d.join("gone.txt"), "bye\n").unwrap();
+        fs::write(d.join("m.txt"), "a\nb\n").unwrap();
+        let p = wrap(
+            "*** Add File: sub/new.txt\n+hello\n*** Update File: u.txt\n@@\n one\n-two\n+TWO\n three\n*** Delete File: gone.txt\n*** Update File: m.txt\n*** Move to: moved/m2.txt\n@@\n-a\n+A",
+        );
+        let ch = apply_patch(&p, d).unwrap();
+        assert_eq!(fs::read_to_string(d.join("sub/new.txt")).unwrap(), "hello\n");
+        assert_eq!(fs::read_to_string(d.join("u.txt")).unwrap(), "one\nTWO\nthree\n");
+        assert!(!d.join("gone.txt").exists());
+        assert!(!d.join("m.txt").exists());
+        assert_eq!(fs::read_to_string(d.join("moved/m2.txt")).unwrap(), "A\nb\n");
+        let s = summarize(&ch);
+        assert!(s.contains("A ") && s.contains("M ") && s.contains("D "));
+    }
+
+    #[test]
+    fn multiple_chunks_and_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("f.py");
+        fs::write(&f, "def a():\n    x = 1\n\ndef b():\n    x = 1\n").unwrap();
+        let p = wrap("*** Update File: f.py\n@@ def a():\n-    x = 1\n+    x = 2\n@@ def b():\n-    x = 1\n+    x = 3");
+        apply_patch(&p, dir.path()).unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "def a():\n    x = 2\n\ndef b():\n    x = 3\n");
+    }
+
+    #[test]
+    fn end_of_file_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("f.txt");
+        fs::write(&f, "x\ny\nx\n").unwrap();
+        let p = wrap("*** Update File: f.txt\n@@\n-x\n+z\n*** End of File");
+        apply_patch(&p, dir.path()).unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "x\ny\nz\n");
+    }
+
+    #[test]
+    fn fuzzy_whitespace() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("f.txt");
+        fs::write(&f, "  foo   \n\u{201C}q\u{201D}\n").unwrap();
+        let p = wrap("*** Update File: f.txt\n@@\n-foo\n-\"q\"\n+bar");
+        apply_patch(&p, dir.path()).unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "bar\n");
+    }
+
+    #[test]
+    fn missing_lines_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("f.txt");
+        fs::write(&f, "a\n").unwrap();
+        let p = wrap("*** Add File: n.txt\n+x\n*** Update File: f.txt\n@@\n-zzz\n+y");
+        let e = apply_patch(&p, dir.path()).unwrap_err();
+        assert!(e.to_string().contains("failed to find expected lines"));
+        assert!(!dir.path().join("n.txt").exists());
+    }
+
+    #[test]
+    fn seek_eof_fallback() {
+        let lines: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(seek_sequence(&lines, &["a".to_string()], 0, true), Some(0));
+        assert_eq!(seek_sequence(&lines, &["c".to_string()], 0, true), Some(2));
+    }
+}

@@ -1,0 +1,555 @@
+-- provider-openai: Responses API. Two auth modes sharing one request format:
+--   * ChatGPT subscription (Codex OAuth)  → https://chatgpt.com/backend-api/codex/responses
+--   * API key (OPENAI_API_KEY or /login)  → https://api.openai.com/v1/responses
+-- Refs: pi-ai openai-responses.ts / openai-codex-responses.ts, auth/oauth/openai-codex.ts
+
+local CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
+local AUTH_BASE = "https://auth.openai.com"
+local REDIRECT_URI = "http://localhost:1455/auth/callback"
+local JWT_CLAIM = "https://api.openai.com/auth"
+
+local EFFORT_MAP = { off = "none", minimal = "minimal", low = "low", medium = "medium", high = "high", xhigh = "xhigh" }
+
+local M = {}
+
+--- Convert mare messages to Responses `input` items.
+--- model_id: the request model. Encrypted reasoning is only replayed to the model that produced
+--- it (pi transform-messages: reasoning is dropped when the model changes).
+function M.convert_messages(messages, model_id)
+	local input = {}
+	for _, m in ipairs(messages) do
+		if m.role == "user" then
+			local content = {}
+			for _, b in ipairs(m.content) do
+				if b.type == "text" then
+					content[#content + 1] = { type = "input_text", text = b.text }
+				elseif b.type == "image" then
+					content[#content + 1] = {
+						type = "input_image",
+						image_url = ("data:%s;base64,%s"):format(b.mime or "image/png", b.data),
+					}
+				end
+			end
+			input[#input + 1] = { role = "user", content = content }
+		elseif m.role == "assistant" then
+			local same_provider = (m.provider == nil or m.provider == "openai")
+				and (model_id == nil or m.model == nil or m.model == model_id)
+			for _, b in ipairs(m.content) do
+				if b.type == "thinking" then
+					if same_provider and b.signature then
+						local item = mare.json.decode(b.signature)
+						if item then
+							input[#input + 1] = item
+						end
+					end
+				elseif b.type == "text" then
+					input[#input + 1] = {
+						type = "message",
+						role = "assistant",
+						content = { { type = "output_text", text = b.text, annotations = mare.json.array() } },
+					}
+				elseif b.type == "tool_call" then
+					input[#input + 1] = {
+						type = "function_call",
+						call_id = b.id,
+						name = b.name,
+						arguments = mare.json.encode(b.arguments or {}),
+					}
+				end
+			end
+		elseif m.role == "tool_result" then
+			local parts = {}
+			for _, b in ipairs(m.content) do
+				if b.type == "text" then
+					parts[#parts + 1] = b.text
+				end
+			end
+			input[#input + 1] =
+				{ type = "function_call_output", call_id = m.tool_call_id, output = table.concat(parts, "\n") }
+		end
+	end
+	return input
+end
+
+function M.convert_tools(tools)
+	local out = {}
+	for _, t in ipairs(tools or {}) do
+		out[#out + 1] =
+			{ type = "function", name = t.name, description = t.description, parameters = t.parameters, strict = false }
+	end
+	return out
+end
+
+--- Structured error from an API error message/code (overflow vs retryable vs fatal).
+function M.classify(message, code, status)
+	local m = string.lower(tostring(message or ""))
+	code = code and tostring(code) or ""
+	if
+		code == "context_length_exceeded"
+		or m:find("context window", 1, true)
+		or m:find("maximum context", 1, true)
+		or m:find("context_length_exceeded", 1, true)
+		or m:find("prompt is too long", 1, true)
+	then
+		return { message = message, retryable = false, kind = "context_overflow", status = status }
+	end
+	local retryable = (status ~= nil and (status == 429 or status >= 500))
+		or code == "rate_limit_exceeded"
+		or code == "server_error"
+		or code == "internal_error"
+		or code == "server_is_overloaded"
+		or code == "slow_down"
+		or m:find("rate limit", 1, true) ~= nil
+		or m:find("overloaded", 1, true) ~= nil
+		or m:find("try again", 1, true) ~= nil
+		or m:find("server error", 1, true) ~= nil
+	return { message = message, retryable = retryable, status = status, code = code ~= "" and code or nil }
+end
+
+--- Streaming state machine: feed SSE events, get the final assistant message.
+function M.new_parser(sink)
+	local P = { content = {}, tools = {}, usage = nil, stop = "stop", text_idx = {}, error = nil }
+
+	function P.feed(ev)
+		if ev.data == "[DONE]" then
+			return
+		end
+		local d = mare.json.decode(ev.data)
+		if not d then
+			return
+		end
+		local t = d.type or ev.event
+		if t == "response.output_item.added" then
+			local item = d.item or {}
+			if item.type == "function_call" then
+				P.tools[item.id or item.call_id] = { id = item.call_id, name = item.name, args = "" }
+				sink({ type = "tool_call_start", id = item.call_id, name = item.name })
+			end
+		elseif t == "response.output_text.delta" then
+			sink({ type = "text_delta", delta = d.delta })
+		elseif t == "response.reasoning_summary_text.delta" or t == "response.reasoning_text.delta" then
+			sink({ type = "thinking_delta", delta = d.delta })
+		elseif t == "response.reasoning_summary_part.done" then
+			sink({ type = "thinking_delta", delta = "\n\n" })
+		elseif t == "response.refusal.delta" then
+			sink({ type = "text_delta", delta = d.delta })
+		elseif t == "response.function_call_arguments.delta" then
+			local tc = P.tools[d.item_id]
+			if tc then
+				tc.args = tc.args .. (d.delta or "")
+				sink({ type = "tool_call_delta", id = tc.id, delta = d.delta })
+			end
+		elseif t == "response.output_item.done" then
+			local item = d.item or {}
+			if item.type == "reasoning" then
+				local parts = {}
+				for _, s in ipairs(item.summary or {}) do
+					parts[#parts + 1] = s.text
+				end
+				table.insert(
+					P.content,
+					{ type = "thinking", text = table.concat(parts, "\n\n"), signature = mare.json.encode(item) }
+				)
+			elseif item.type == "message" then
+				local parts = {}
+				for _, c in ipairs(item.content or {}) do
+					if c.type == "output_text" then
+						parts[#parts + 1] = c.text
+					elseif c.type == "refusal" then
+						parts[#parts + 1] = c.refusal
+					end
+				end
+				table.insert(P.content, { type = "text", text = table.concat(parts) })
+			elseif item.type == "function_call" then
+				local args = mare.json.decode(item.arguments or "") or {}
+				table.insert(P.content, { type = "tool_call", id = item.call_id, name = item.name, arguments = args })
+				P.stop = "tool_use"
+			end
+		elseif t == "response.completed" or t == "response.incomplete" then
+			P.completed = true
+			local r = d.response or {}
+			local u = r.usage or {}
+			local cached = u.input_tokens_details and u.input_tokens_details.cached_tokens or 0
+			P.usage = {
+				input = (u.input_tokens or 0) - cached,
+				output = u.output_tokens or 0,
+				cache_read = cached,
+				cache_write = 0,
+				reasoning = u.output_tokens_details and u.output_tokens_details.reasoning_tokens or 0,
+			}
+			if t == "response.incomplete" then
+				P.stop = "length"
+			end
+		elseif t == "response.failed" then
+			local r = d.response or {}
+			P.error = (r.error and r.error.message) or "response failed"
+			P.error_code = r.error and r.error.code
+		elseif t == "error" then
+			P.error = d.message or (d.error and d.error.message) or ev.data
+			P.error_code = d.code or (d.error and d.error.code)
+		end
+	end
+
+	function P.finish()
+		if P.error then
+			error(M.classify(P.error, P.error_code))
+		end
+		if not P.completed then
+			-- Codex: a stream that ends without response.completed was cut off; retry it
+			error({ message = "stream ended before response.completed", retryable = true })
+		end
+		local has_tool = false
+		for _, b in ipairs(P.content) do
+			if b.type == "tool_call" then
+				has_tool = true
+			end
+		end
+		return {
+			role = "assistant",
+			content = P.content,
+			usage = P.usage or {},
+			stop_reason = has_tool and "tool_use" or P.stop,
+		}
+	end
+
+	return P
+end
+
+local function decode_jwt(token)
+	local payload = string.match(token or "", "^[^.]+%.([^.]+)")
+	local raw = payload and mare.crypto.base64url_decode(payload)
+	return raw and mare.json.decode(raw) or nil
+end
+
+return {
+	name = "provider-openai",
+	inject = { "llm" },
+	config = {
+		base_url = nil, -- API-key endpoint override (default https://api.openai.com/v1)
+		codex_base_url = "https://chatgpt.com/backend-api",
+		verbosity = "low",
+		stream_idle_timeout_ms = 300000,
+		originator = "mare",
+	},
+	M = M,
+	apply = function(ctx, cfg)
+		local llm = ctx.llm
+
+		local function oauth()
+			return llm:auth_get("openai-codex")
+		end
+		local function api_key()
+			return llm:api_key("openai", { "OPENAI_API_KEY" })
+		end
+		local function has_key()
+			return llm:has_api_key("openai", { "OPENAI_API_KEY" })
+		end
+
+		local function token_request(form)
+			local r = mare.http.request({
+				method = "POST",
+				url = AUTH_BASE .. "/oauth/token",
+				form = form,
+				timeout_ms = 30000,
+			})
+			local body = r:json()
+			if not r.ok or not body or not body.access_token then
+				error("token request failed (" .. r.status .. "): " .. mare.json.encode(body or {}))
+			end
+			local claims = decode_jwt(body.access_token) or {}
+			local acct = claims[JWT_CLAIM] and claims[JWT_CLAIM].chatgpt_account_id
+			return {
+				type = "oauth",
+				access = body.access_token,
+				refresh = body.refresh_token,
+				expires = mare.task.now() + (body.expires_in or 3600) * 1000,
+				account_id = acct,
+			}
+		end
+
+		local function fresh_oauth(force)
+			local a = oauth()
+			if not a then
+				return nil
+			end
+			if not force and a.expires and a.expires - 60000 > mare.task.now() then
+				return a
+			end
+			local n = token_request({ grant_type = "refresh_token", refresh_token = a.refresh, client_id = CLIENT_ID })
+			n.refresh = n.refresh or a.refresh
+			n.account_id = n.account_id or a.account_id
+			llm:auth_set("openai-codex", n)
+			return n
+		end
+
+		local function login_codex()
+			local pk = mare.crypto.pkce()
+			local state = mare.crypto.random_hex(16)
+			local url = mare.http.build_url(AUTH_BASE .. "/oauth/authorize", {
+				response_type = "code",
+				client_id = CLIENT_ID,
+				redirect_uri = REDIRECT_URI,
+				scope = "openid profile email offline_access",
+				code_challenge = pk.challenge,
+				code_challenge_method = "S256",
+				state = state,
+				id_token_add_organizations = "true",
+				codex_cli_simplified_flow = "true",
+				originator = cfg.originator,
+			})
+			ui.print(ui.Lines({
+				ui.Line({ ui.Span("Opening browser for ChatGPT login. If it doesn't open, visit:"):hl("MareMuted") }),
+				ui.Paragraph(ui.Line({ ui.Span(url):hl("MareLink") })),
+			}))
+			pcall(mare.proc.open, url)
+			local code
+			local idx, a, b = mare.task.select(function()
+				return mare.http.listen_once({ port = 1455, path = "/auth/callback", timeout_ms = 600000 })
+			end, function()
+				return ui.input({
+					title = "Paste the redirect URL (or wait for the browser)",
+					placeholder = "http://localhost:1455/auth/callback?code=...",
+				})
+			end)
+			if idx == 1 then
+				if not a then
+					error(b or "callback failed")
+				end
+				if a.query.state ~= state then
+					error("state mismatch")
+				end
+				code = a.query.code
+			else
+				local s = a or ""
+				-- a pasted redirect URL must carry our state; a bare code is accepted (pi)
+				local pasted_state = string.match(s, "[?&]state=([^&%s]+)")
+				if pasted_state and pasted_state ~= state then
+					error("state mismatch")
+				end
+				code = string.match(s, "code=([^&%s]+)") or s
+			end
+			if not code or code == "" then
+				error("no authorization code")
+			end
+			local tok = token_request({
+				grant_type = "authorization_code",
+				client_id = CLIENT_ID,
+				code = code,
+				code_verifier = pk.verifier,
+				redirect_uri = REDIRECT_URI,
+			})
+			if not tok.account_id then
+				error("failed to read ChatGPT account id from token")
+			end
+			llm:auth_set("openai-codex", tok)
+		end
+
+		local function login()
+			local i = ui.select({
+				title = "OpenAI login",
+				items = {
+					{ label = "ChatGPT subscription", detail = "Codex OAuth (browser)" },
+					{ label = "API key", detail = "platform.openai.com" },
+				},
+			})
+			if i == 1 then
+				login_codex()
+			elseif i == 2 then
+				local key = ui.input({ title = "OpenAI API key", secret = true })
+				if key and key ~= "" then
+					llm:auth_set("openai", { type = "api_key", key = key })
+				end
+			end
+		end
+
+		local function endpoint()
+			local o = oauth()
+			if o then
+				local a = fresh_oauth()
+				return cfg.codex_base_url .. "/codex/responses",
+					{
+						["authorization"] = "Bearer " .. a.access,
+						["chatgpt-account-id"] = a.account_id or "",
+						["openai-beta"] = "responses=experimental",
+						["originator"] = cfg.originator,
+						["accept"] = "text/event-stream",
+					},
+					true
+			end
+			local key = api_key()
+			if not key then
+				error({
+					message = "OpenAI is not configured: run /login openai or set OPENAI_API_KEY",
+					retryable = false,
+				})
+			end
+			return llm:base_url("openai", cfg.base_url or "https://api.openai.com/v1") .. "/responses",
+				{
+					["authorization"] = "Bearer " .. key,
+					["accept"] = "text/event-stream",
+				},
+				false
+		end
+
+		local function stream(req, sink, retried_auth)
+			local url, headers, codex = endpoint()
+			local model = req.model
+			local body = {
+				model = model.id,
+				instructions = req.system ~= "" and req.system or "You are a helpful assistant.",
+				input = M.convert_messages(req.messages, model.id),
+				stream = true,
+				store = false,
+				tool_choice = "auto",
+				parallel_tool_calls = true,
+				include = { "reasoning.encrypted_content" },
+				text = { verbosity = cfg.verbosity },
+			}
+			if req.session_id and req.cache ~= false then
+				body.prompt_cache_key = req.session_id
+				headers["session_id"] = req.session_id
+			end
+			local tools = M.convert_tools(req.tools)
+			if #tools > 0 then
+				body.tools = tools
+			end
+			if model.reasoning and req.effort then
+				body.reasoning = { effort = EFFORT_MAP[req.effort] or req.effort, summary = "auto" }
+			end
+			if not codex and req.max_tokens then
+				body.max_output_tokens = req.max_tokens
+			end
+			local ok, resp = pcall(
+				mare.http.request,
+				{ method = "POST", url = url, headers = headers, json = body, cancel = req.cancel }
+			)
+			if not ok then
+				error({ message = tostring(resp), retryable = true })
+			end
+			if not resp.ok and resp.status == 401 and codex and not retried_auth then
+				-- Codex: on 401 re-read credentials from disk (another process may have rotated the
+				-- refresh token); if unchanged, force a refresh; then retry once
+				local used = headers["authorization"]
+				local disk = oauth()
+				if disk and ("Bearer " .. disk.access) == used then
+					pcall(fresh_oauth, true)
+				end
+				return stream(req, sink, true)
+			end
+			if not resp.ok then
+				local text = resp:text()
+				local msg = text
+				local j = mare.json.decode(text)
+				if j and j.error then
+					msg = j.error.message or mare.json.encode(j.error)
+				end
+				if j and j.detail then
+					msg = tostring(j.detail)
+				end
+				local retry_after = tonumber(resp.headers["retry-after"] or "")
+				local e =
+					M.classify(("OpenAI %d: %s"):format(resp.status, msg), j and j.error and j.error.code, resp.status)
+				e.retry_after_ms = retry_after and retry_after * 1000
+				error(e)
+			end
+			local P = M.new_parser(sink)
+			local idle = cfg.stream_idle_timeout_ms or 300000
+			while true do
+				-- Codex stream_idle_timeout: no event for too long → retryable failure
+				local done, ev = mare.task.timeout(idle, function()
+					return resp:next_event()
+				end)
+				if not done then
+					error({ message = ("stream idle for %ds"):format(idle // 1000), retryable = true })
+				end
+				if not ev then
+					break
+				end
+				P.feed(ev)
+			end
+			local msg = P.finish()
+			msg.subscription = codex or nil -- ChatGPT plan: no per-token cost
+			return msg
+		end
+
+		llm:register_provider({
+			name = "openai",
+			login = login,
+			login_label = "ChatGPT subscription or API key",
+			default_model = "gpt-6.1-terra",
+			default_context = 400000,
+			default_max_output = 128000,
+			default_reasoning = true,
+			is_configured = function()
+				return oauth() ~= nil or has_key()
+			end,
+			auth_mode = function()
+				return oauth() and "chatgpt" or (has_key() and "api_key" or nil)
+			end,
+			stream = stream,
+			models = {
+				-- context_window = measured input limit, not the spec-sheet number (SPEC §4)
+				{
+					id = "gpt-6.1-terra",
+					name = "GPT-6.1 Terra",
+					context_window = 921000,
+					max_output = 128000,
+					reasoning = true,
+					efforts = { "off", "low", "medium", "high", "xhigh" },
+					edit_tool = "apply_patch",
+					cost = { input = 1, output = 5, cache_read = 0.05, cache_write = 1.25 },
+				},
+				{
+					id = "gpt-6.1-sol",
+					name = "GPT-6.1 Sol",
+					context_window = 500000,
+					max_output = 128000,
+					reasoning = true,
+					efforts = { "low", "medium", "high", "xhigh" },
+					edit_tool = "apply_patch",
+					cost = { input = 2, output = 10, cache_read = 0.1, cache_write = 2.5 },
+				},
+				{
+					id = "gpt-6-luna",
+					name = "GPT-6 Luna",
+					context_window = 272000,
+					max_output = 128000,
+					reasoning = true,
+					efforts = { "minimal", "low", "medium", "high" },
+					edit_tool = "apply_patch",
+					cost = { input = 0.1, output = 0.5, cache_read = 0.01, cache_write = 0.125 },
+				},
+				{
+					id = "gpt-5.6-terra",
+					name = "GPT-5.6 Terra",
+					context_window = 400000,
+					max_output = 128000,
+					reasoning = true,
+					efforts = { "low", "medium", "high", "xhigh" },
+					edit_tool = "apply_patch",
+					cost = { input = 2, output = 12, cache_read = 0.2, cache_write = 2.5 },
+				},
+				{
+					id = "gpt-5.6-sol",
+					name = "GPT-5.6 Sol",
+					context_window = 400000,
+					max_output = 128000,
+					reasoning = true,
+					efforts = { "low", "medium", "high", "xhigh" },
+					edit_tool = "apply_patch",
+					cost = { input = 4, output = 20, cache_read = 0.4, cache_write = 5 },
+				},
+				{
+					id = "gpt-5.6-luna",
+					name = "GPT-5.6 Luna",
+					context_window = 400000,
+					max_output = 128000,
+					reasoning = true,
+					efforts = { "minimal", "low", "medium", "high" },
+					edit_tool = "apply_patch",
+					cost = { input = 0.2, output = 1.2, cache_read = 0.02, cache_write = 0.25 },
+				},
+			},
+		})
+	end,
+}

@@ -1,0 +1,206 @@
+//! Syntax highlighting for code blocks and diffs (syntect, pure-Rust regex).
+
+use std::sync::OnceLock;
+
+use syntect::easy::HighlightLines;
+use syntect::highlighting::{FontStyle, Theme as SynTheme};
+use syntect::parsing::{SyntaxReference, SyntaxSet};
+
+use super::style::*;
+
+/// Curated grammars (SPEC §6.3: a few selected syntaxes + one theme, to keep the binary small).
+/// Regenerate with `cargo test gen_syntax_assets -- --ignored`.
+const SYNTAX_DUMP: &[u8] = include_bytes!("../../assets/syntaxes.packdump");
+const THEME_DUMP: &[u8] = include_bytes!("../../assets/theme.themedump");
+
+fn syntax_set() -> &'static SyntaxSet {
+    static SS: OnceLock<SyntaxSet> = OnceLock::new();
+    SS.get_or_init(|| syntect::dumps::from_uncompressed_data(SYNTAX_DUMP).expect("curated syntax dump"))
+}
+
+fn syn_theme() -> &'static SynTheme {
+    static TH: OnceLock<SynTheme> = OnceLock::new();
+    TH.get_or_init(|| syntect::dumps::from_binary(THEME_DUMP))
+}
+
+/// Resolve a fence info string / extension / alias to a syntax.
+pub fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
+    let ss = syntax_set();
+    let token = lang
+        .trim()
+        .split(|c: char| c.is_whitespace() || c == ',' || c == '{')
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    if token.is_empty() {
+        return None;
+    }
+    let mapped: &[&str] = match token.as_str() {
+        "rs" | "rust" => &["rs"],
+        "py" | "python" | "python3" => &["py"],
+        "ts" | "typescript" | "mts" | "cts" => &["ts", "js"],
+        "tsx" => &["tsx", "ts", "js"],
+        "js" | "javascript" | "jsx" | "mjs" | "cjs" => &["js"],
+        "sh" | "bash" | "zsh" | "shell" | "console" | "shellscript" | "fish" => &["sh"],
+        "json" | "jsonc" | "json5" => &["json"],
+        "toml" => &["toml"],
+        "ini" | "cfg" | "properties" => &["properties"],
+        "yaml" | "yml" => &["yaml"],
+        "go" | "golang" => &["go"],
+        "c" | "h" => &["c"],
+        "cpp" | "c++" | "cc" | "cxx" | "hpp" | "hh" => &["cpp"],
+        "md" | "markdown" => &["md"],
+        "lua" | "luau" => &["lua"],
+        "diff" | "patch" => &["diff"],
+        "rb" | "ruby" => &["rb"],
+        "java" => &["java"],
+        "html" | "htm" | "xml" | "svg" => &["html", "xml"],
+        "css" | "scss" => &["css"],
+        "sql" => &["sql"],
+        "make" | "makefile" => &["make"],
+        _ => &[],
+    };
+    for ext in mapped {
+        if let Some(s) = ss.find_syntax_by_extension(ext) {
+            return Some(s);
+        }
+    }
+    ss.find_syntax_by_token(&token).or_else(|| ss.find_syntax_by_extension(&token)).or_else(|| {
+        // grammars without extensions (e.g. "Diff (Basic)"): match by scope
+        let names = [format!("source.{token}"), format!("text.{token}")];
+        let alias = if token == "patch" { "source.diff".to_string() } else { String::new() };
+        ss.syntaxes().iter().find(|s| {
+            let sc = s.scope.build_string();
+            names.contains(&sc) || sc == alias
+        })
+    })
+}
+
+fn convert_color(c: syntect::highlighting::Color) -> Color {
+    Color::Rgb(c.r, c.g, c.b)
+}
+
+/// Unified-diff fences: colored by line prefix (no grammar needed).
+fn diff_lines(code: &str, theme: &Theme) -> Vec<Line> {
+    code.lines()
+        .map(|l| {
+            let l = expand_tabs(l);
+            let st = if l.starts_with("+++") || l.starts_with("---") {
+                theme.fg("MareMuted").bold()
+            } else if l.starts_with('+') {
+                theme.fg("MareDiffAddText")
+            } else if l.starts_with('-') {
+                theme.fg("MareDiffDeleteText")
+            } else if l.starts_with("@@") {
+                theme.fg("MareAccent")
+            } else {
+                theme.fg("MareText")
+            };
+            Line::styled(l, st)
+        })
+        .collect()
+}
+
+fn plain_lines(code: &str, theme: &Theme) -> Vec<Line> {
+    let st = theme.fg("text");
+    code.lines().map(|l| Line::styled(expand_tabs(l), st)).collect()
+}
+
+/// Highlight a code snippet into lines. Background colors from the syntect theme are dropped.
+pub fn highlight(code: &str, lang: &str, theme: &Theme) -> Vec<Line> {
+    if matches!(lang.trim().to_ascii_lowercase().as_str(), "diff" | "patch" | "udiff") {
+        return diff_lines(code, theme);
+    }
+    let Some(syntax) = find_syntax(lang) else {
+        return plain_lines(code, theme);
+    };
+    let mut h = HighlightLines::new(syntax, syn_theme());
+    let ss = syntax_set();
+    let mut out = Vec::new();
+    for raw in code.split_inclusive('\n') {
+        let line_src = expand_tabs(raw);
+        match h.highlight_line(&line_src, ss) {
+            Ok(regions) => {
+                let mut line = Line::empty();
+                for (st, text) in regions {
+                    let text = text.trim_end_matches(['\n', '\r']);
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let mut s = Style::new().fg(convert_color(st.foreground));
+                    if st.font_style.contains(FontStyle::BOLD) {
+                        s = s.bold();
+                    }
+                    if st.font_style.contains(FontStyle::ITALIC) {
+                        s = s.italic();
+                    }
+                    line.push(Span::styled(text, s));
+                }
+                out.push(line);
+            }
+            Err(_) => out.push(Line::raw(line_src.trim_end_matches(['\n', '\r']))),
+        }
+    }
+    out
+}
+
+/// Highlight a single line using the syntax guessed from a file path (stateless; good enough for diffs).
+pub fn highlight_line_for_path(line: &str, path: &str, theme: &Theme) -> Line {
+    let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("");
+    let name = std::path::Path::new(path).file_name().and_then(|e| e.to_str()).unwrap_or("");
+    let lang = if ext.is_empty() { name } else { ext };
+    highlight(line, lang, theme).into_iter().next().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regenerate assets/ from the curated grammar sources in assets/syntaxes (sublimehq/Packages
+    /// at the commit syntect's defaults use) + one theme.
+    #[test]
+    #[ignore]
+    fn gen_syntax_assets() {
+        use syntect::highlighting::ThemeSet;
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/syntaxes");
+        let mut b = syntect::parsing::SyntaxSetBuilder::new();
+        b.add_plain_text_syntax();
+        let mut files: Vec<_> = std::fs::read_dir(&src).unwrap().flatten().map(|e| e.path()).collect();
+        files.sort();
+        for f in files {
+            let text = std::fs::read_to_string(&f).unwrap();
+            match syntect::parsing::SyntaxDefinition::load_from_str(&text, true, None) {
+                Ok(def) => b.add(def),
+                Err(e) => eprintln!("skip {}: {e}", f.display()),
+            }
+        }
+        let ss = b.build();
+        for s in ss.syntaxes() {
+            eprintln!("kept: {}", s.name);
+        }
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        syntect::dumps::dump_to_uncompressed_file(&ss, dir.join("syntaxes.packdump")).unwrap();
+        let mut ts = ThemeSet::load_defaults();
+        let th = ts.themes.remove("base16-ocean.dark").unwrap();
+        syntect::dumps::dump_to_file(&th, dir.join("theme.themedump")).unwrap();
+    }
+
+    #[test]
+    fn known_and_unknown() {
+        let t = Theme::default();
+        let l = highlight("fn main() {\n\tlet x = 1;\n}\n", "rust", &t);
+        assert_eq!(l.len(), 3);
+        assert!(l[0].spans.len() > 1);
+        assert_eq!(l[1].plain(), "    let x = 1;");
+        let p = highlight("a\nb", "nonexistent-lang", &t);
+        assert_eq!(p.len(), 2);
+        assert_ne!(
+            highlight("+a\n-b", "diff", &t)[0].spans[0].style,
+            highlight("+a\n-b", "diff", &t)[1].spans[0].style
+        );
+        for lang in ["ts", "tsx", "lua", "zsh", "toml", "yaml", "go", "cpp", "json", "py"] {
+            assert!(find_syntax(lang).is_some(), "{lang}");
+        }
+    }
+}
