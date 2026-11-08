@@ -10,16 +10,20 @@ mare                         # interactive TUI (main-screen mode: native scrollb
 mare "fix the failing test"  # TUI with an initial prompt
 mare -p "summarize @README.md"   # headless: print the final answer
 mare --json "…"              # headless JSON event stream
-mare --mode rpc              # JSON-lines RPC over stdin/stdout
+mare --rpc                   # JSON-RPC 2.0 over stdin/stdout (docs/rpc.md)
+mare rpc schema              # JSON Schema of the RPC protocol
 mare acp                     # Agent Client Protocol server
 mare -c / mare -r            # continue the last session / pick one
 mare pkg sync|upgrade|list   # packages declared in init.lua
 mare init | runtime | doctor # default config · runtime dir · health checks
 ```
 
-In the TUI: `/help`, `/model`, `/thinking`, `/login`, `/resume`, `/tree`, `/fork`, `/compact`,
-`@file` completion, `!cmd` shell mode, Ctrl+T expanded transcript, Ctrl+G edit in `$EDITOR`,
-Ctrl+V paste image, Esc interrupt, Alt+Enter queue a follow-up.
+In the TUI (interaction modelled on Claude Code and Kimi Code): `/help`, `/model`, `/status`,
+`/resume` (`/sessions`), `/clear` (`/new`), `/undo` (`/rewind`), `/compact`, `/usage` (`/cost`),
+`/init`, `/copy`, `/export`, `/login`; `@file` mentions, `!cmd` bash mode (`!!` keeps it out of
+context). Enter while the agent works queues a message, Ctrl+S steers it into the running turn,
+Esc interrupts (Esc Esc when idle undoes a prompt), Ctrl+O (or Ctrl+T) expands the transcript,
+Ctrl+G edits in `$EDITOR`, Ctrl+V pastes an image.
 
 ## Configuration
 
