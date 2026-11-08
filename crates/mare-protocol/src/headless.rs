@@ -74,6 +74,10 @@ pub struct SessionRecord {
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// `--no-session`: nothing is persisted, the run can't be resumed and has no crash recovery
+    /// (a side-effecting call interrupted by a crash has an unknown, unverifiable outcome)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ephemeral: bool,
 }
 
 /// Structured failure (`type = "turn.failed"`), written before `settled`.

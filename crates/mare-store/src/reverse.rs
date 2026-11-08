@@ -84,6 +84,9 @@ pub struct Tail {
     pub entries: Vec<Value>,
     /// true when the read stopped before the start of the file
     pub partial: bool,
+    /// false when the file kept changing across [`crate::STABLE_READ_TRIES`] reads (a writer
+    /// appending or rolling back a batch): show as "being written", never fork from it
+    pub stable: bool,
 }
 
 /// Read backwards until the most recent `compaction` entry *and* the message it keeps from
@@ -94,6 +97,12 @@ pub struct Tail {
 /// counts. Strict like [`crate::read_entries`]: any complete line that does not parse within the
 /// region read is [`crate::CORRUPT`].
 pub fn read_from_compaction(path: &Path) -> Result<Tail> {
+    let (mut tail, stable) = crate::stable_read(path, || read_from_compaction_once(path))?;
+    tail.stable = stable;
+    Ok(tail)
+}
+
+fn read_from_compaction_once(path: &Path) -> Result<Tail> {
     let mut lines = ReverseLines::open(path)?;
     // drop an unterminated final entry: back the frozen end up to just after the last '\n'
     lines.pos = complete_end(&mut lines.file, lines.pos)?;
@@ -131,7 +140,7 @@ pub fn read_from_compaction(path: &Path) -> Result<Tail> {
     // is read in one go, so position() is 0 even though the scan stopped early)
     let partial = stopped && (lines.position() > 0 || !lines.pending.is_empty());
     out.reverse();
-    Ok(Tail { entries: out, partial })
+    Ok(Tail { entries: out, partial, stable: true })
 }
 
 /// Offset just after the last '\n' at or before `end` (0 when there is none).

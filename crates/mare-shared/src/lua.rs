@@ -37,9 +37,15 @@ const ORDER_HINT: &str = "x-mare-order";
 fn apply_property_order(v: &mut serde_json::Value) {
     match v {
         serde_json::Value::Object(m) => {
+            // Lua table iteration order is arbitrary and serde_json keeps insertion order
+            // (`preserve_order`), so sort: identical tables must give identical bytes (session
+            // records, index lines, hashes, provider request prefixes for prompt caching)
+            m.sort_keys();
+            let mut ordered = false;
             if let Some(serde_json::Value::Array(order)) = m.remove(ORDER_HINT)
                 && let Some(serde_json::Value::Object(props)) = m.get_mut("properties")
             {
+                props.sort_keys();
                 let mut sorted = serde_json::Map::new();
                 for k in order.iter().filter_map(|k| k.as_str()) {
                     if let Some(p) = props.remove(k) {
@@ -48,8 +54,17 @@ fn apply_property_order(v: &mut serde_json::Value) {
                 }
                 sorted.append(props);
                 *props = sorted;
+                ordered = true;
             }
-            m.values_mut().for_each(apply_property_order);
+            for (k, v) in m.iter_mut() {
+                match v {
+                    // keep the explicit order: recurse into each property, not the map itself
+                    serde_json::Value::Object(props) if ordered && k == "properties" => {
+                        props.values_mut().for_each(apply_property_order)
+                    }
+                    v => apply_property_order(v),
+                }
+            }
         }
         serde_json::Value::Array(a) => a.iter_mut().for_each(apply_property_order),
         _ => {}
@@ -272,5 +287,22 @@ impl UserData for TaskHandle {
             Ok(())
         });
         m.add_method("done", |_, this, ()| Ok(this.abort.is_finished()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn lua_tables_encode_with_sorted_keys_except_ordered_properties() {
+        let lua = mlua::Lua::new();
+        let v: mlua::Value = lua
+            .load(r#"return { zeta = 1, alpha = { y = 2, b = 3 }, schema = { ["x-mare-order"] = { "z", "a" }, properties = { a = 1, z = 2 } } }"#)
+            .eval()
+            .unwrap();
+        let j = super::lua_to_json(&lua, v).unwrap();
+        assert_eq!(
+            serde_json::to_string(&j).unwrap(),
+            r#"{"alpha":{"b":3,"y":2},"schema":{"properties":{"z":2,"a":1}},"zeta":1}"#
+        );
     }
 }

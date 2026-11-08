@@ -1914,6 +1914,10 @@
             "string",
             "null"
           ]
+        },
+        "ephemeral": {
+          "description": "`--no-session`: nothing is persisted, the run can't be resumed and has no crash recovery\n(a side-effecting call interrupted by a crash has an unknown, unverifiable outcome)",
+          "type": "boolean"
         }
       },
       "required": [

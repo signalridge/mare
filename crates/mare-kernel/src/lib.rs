@@ -1026,19 +1026,18 @@ impl Kernel {
     ///   fields make the vote invalid): `decision` (required) · `reason` · `grant` (with allow:
     ///   `"allow"|"allow_session"|"allow_amend"`, SPEC §3.6 approval decisions) · `abort` (with
     ///   deny: end the turn) · `unavailable` (with deny: nobody could answer) · `amendment` ·
-    ///   `sandbox` · `arguments` (rewritten tool arguments);
-    /// * argument rewrites chain in order (the next listener sees the rewritten call) and are
-    ///   dropped when the call is denied; the caller re-validates them against the schema;
+    ///   `sandbox`. Votes never rewrite: arguments are frozen before voting (an `arguments`
+    ///   field is an invalid vote, i.e. deny) — rewriting happens earlier in [`Kernel::rewrite`];
     /// * stateful checks occupy one decision slot (`{slot = name}`): only the first registered
     ///   listener of a slot runs (dsh `fs-observation-policy`).
     ///
     /// Returns `{decision, reason?, reasons, grant?, abort?, unavailable?, amendment?, sandbox?,
-    /// arguments?, block?}` (`block` = the deny reason, for older callers).
+    /// block?}` (`block` = the deny reason, for older callers).
     pub async fn policy(&self, event: &str, args: MultiValue) -> mlua::Result<Table> {
         record_event(event);
         self.tap(event, &args);
         let lua = self.lua().clone();
-        let mut args: Vec<Value> = args.into_vec();
+        let args: Vec<Value> = args.into_vec();
         let mut decision = "allow";
         let mut reason: Option<String> = None;
         let grank = |g: &str| match g {
@@ -1054,7 +1053,6 @@ impl Kernel {
         let mut ask_amendment = Value::Nil;
         // a vote may carry a per-call sandbox (e.g. an approved escalation); the last one wins
         let mut sandbox = Value::Nil;
-        let mut rewritten: Option<Value> = None;
         let reasons = lua.create_table()?;
         let losers = self.slot_losers(event);
         for (id, f, plugin) in self.listeners(event) {
@@ -1094,26 +1092,6 @@ impl Kernel {
             }
             if let Some(sb) = vote.sandbox {
                 sandbox = sb;
-            }
-            if let Some(a) = vote.arguments {
-                // chained: the next listener sees the rewritten call
-                match args.first() {
-                    Some(Value::Table(call)) => {
-                        let copy = lua.create_table()?;
-                        for pair in call.pairs::<Value, Value>() {
-                            let (k, v) = pair?;
-                            copy.raw_set(k, v)?;
-                        }
-                        copy.raw_set("arguments", a.clone())?;
-                        args[0] = Value::Table(copy);
-                        rewritten = Some(a);
-                    }
-                    _ => {
-                        decision = "deny";
-                        reason = Some(format!("invalid policy result from {plugin}: `arguments` on a non-call event"));
-                        break;
-                    }
-                }
             }
             match vote.decision {
                 "ask" => {
@@ -1158,8 +1136,6 @@ impl Kernel {
             }
             d => {
                 out.set("sandbox", sandbox)?;
-                // rewrites apply only to calls that aren't denied
-                out.set("arguments", rewritten.unwrap_or(Value::Nil))?;
                 if d == "allow" {
                     out.set("grant", grant)?;
                     out.set("amendment", amendment)?;
@@ -1169,6 +1145,54 @@ impl Kernel {
             }
         }
         Ok(out)
+    }
+
+    /// Strict rewrite chain (`tool/rewrite`, SPEC §3.2; Codex hook_runtime → exec_policy order):
+    /// listeners run in order (priority, then registration); each gets a copy of the call with
+    /// the arguments so far and returns `nil` (keep) or a table of new arguments, which the next
+    /// listener sees. An error, timeout or non-table result fails the whole rewrite (`Err`,
+    /// the caller refuses the call) — a broken rewriter must not silently let the original run.
+    pub async fn rewrite(&self, event: &str, call: Table) -> mlua::Result<std::result::Result<Value, String>> {
+        record_event(event);
+        let lua = self.lua().clone();
+        let mut args: Value = call.get("arguments")?;
+        let mut tapped = MultiValue::new();
+        tapped.push_back(Value::Table(call.clone()));
+        self.tap(event, &tapped);
+        for (id, f, plugin) in self.listeners(event) {
+            if !self.alive(event, id) {
+                continue;
+            }
+            let copy = lua.create_table()?;
+            for pair in call.pairs::<Value, Value>() {
+                let (k, v) = pair?;
+                copy.raw_set(k, v)?;
+            }
+            copy.raw_set("arguments", args.clone())?;
+            let fut = f.call_async::<Value>(copy);
+            let r = match self.listener_timeout(event, id) {
+                Some(d) => match tokio::time::timeout(d, fut).await {
+                    Ok(r) => r,
+                    Err(_) => Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis()))),
+                },
+                None => fut.await,
+            };
+            match r {
+                Ok(Value::Nil) => {}
+                Ok(t @ Value::Table(_)) => args = t,
+                Ok(other) => {
+                    return Ok(Err(format!(
+                        "rewrite by {plugin} returned a {} (nil or an arguments table)",
+                        other.type_name()
+                    )));
+                }
+                Err(e) => {
+                    self.report(event, &plugin, &e);
+                    return Ok(Err(format!("rewrite by {plugin} failed: {e}")));
+                }
+            }
+        }
+        Ok(Ok(args))
     }
 
     /// Each listener receives the current value (plus extra args) and may return a replacement.
@@ -1413,6 +1437,14 @@ impl UserData for Ctx {
             let k = this.k()?;
             k.policy(&event, args_from(&lua, rest)).await
         });
+        // ctx:rewrite(event, call) -> arguments | nil, error (strict chain, see Kernel::rewrite)
+        m.add_async_method("rewrite", |_, this, (event, call): (String, Table)| async move {
+            let k = this.k()?;
+            Ok(match k.rewrite(&event, call).await? {
+                Ok(v) => (v, Value::Nil),
+                Err(e) => (Value::Nil, Value::String(k.lua().create_string(&e)?)),
+            })
+        });
         m.add_async_method("waterfall", |_, this, (event, value, rest): (String, Value, MultiValue)| async move {
             let k = this.k()?;
             Ok(k.waterfall(&event, value, rest).await)
@@ -1557,7 +1589,6 @@ struct Vote {
     unavailable: bool,
     amendment: Option<Value>,
     sandbox: Option<Value>,
-    arguments: Option<Value>,
 }
 
 impl Vote {
@@ -1570,7 +1601,6 @@ impl Vote {
             unavailable: false,
             amendment: None,
             sandbox: None,
-            arguments: None,
         }
     }
     fn deny(reason: String) -> Self {
@@ -1622,7 +1652,12 @@ fn parse_vote(v: &Value) -> Result<Vote, String> {
                     ("unavailable", Value::Boolean(b)) if vote.decision == "deny" => vote.unavailable = b,
                     ("amendment", a @ Value::Table(_)) => vote.amendment = Some(a),
                     ("sandbox", sb @ (Value::Table(_) | Value::String(_))) => vote.sandbox = Some(sb),
-                    ("arguments", a @ Value::Table(_)) => vote.arguments = Some(a),
+                    ("arguments", _) => {
+                        return Err(
+                            "votes can't rewrite arguments (they are frozen before voting; rewrite in `tool/rewrite`)"
+                                .into(),
+                        );
+                    }
                     (k, val) => return Err(format!("field `{k}` ({}) not allowed here", val.type_name())),
                 }
             }

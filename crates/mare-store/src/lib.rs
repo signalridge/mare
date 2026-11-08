@@ -144,7 +144,68 @@ pub struct Checkpoint {
     pub dev: u64,
     pub ino: u64,
     pub len: u64,
-    pub hash: String,
+    /// modification time when the checkpoint was taken (ns since the epoch): with an unchanged
+    /// length it tells an in-place edit apart
+    pub mtime_ns: u64,
+    /// SHA-256 of the verified prefix, when known: computed only by full scans (migration, an
+    /// anchor mismatch, `mare doctor`), never on a plain anchored resume (Kimi generation-loader)
+    pub hash: Option<String>,
+}
+
+/// What a `stat` says about a file: identity, length and modification time (the anchor).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    pub dev: u64,
+    pub ino: u64,
+    pub len: u64,
+    pub mtime_ns: u64,
+}
+
+/// [`FileStamp`] of the file at `path` now.
+pub fn stamp(path: &Path) -> std::io::Result<FileStamp> {
+    let f = File::open(path)?;
+    let m = f.metadata()?;
+    let (dev, ino) = file_id(&f)?;
+    let mtime_ns =
+        m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
+    Ok(FileStamp { dev, ino, len: m.len(), mtime_ns })
+}
+
+/// How many times a lock-free read is retried while the file changes under it.
+pub const STABLE_READ_TRIES: usize = 3;
+
+/// Run a lock-free read with a `stat` before and after it (dsh `readStableJsonlFile`, and
+/// `storage.ts`: the length may only grow): if the file shrank, was replaced or changed at all
+/// during the read, the result may include a batch that is being rolled back — read again, up
+/// to [`STABLE_READ_TRIES`] times. Returns the last result and whether it was stable.
+pub fn stable_read<T>(path: &Path, mut read: impl FnMut() -> Result<T>) -> Result<(T, bool)> {
+    let mut last = None;
+    for _ in 0..STABLE_READ_TRIES {
+        let before = stamp(path).with_context(|| format!("opening {}", path.display()))?;
+        let v = read()?;
+        let after = stamp(path).ok();
+        if after == Some(before) && !forced_unstable(path) {
+            return Ok((v, true));
+        }
+        last = Some(v);
+    }
+    Ok((last.expect("STABLE_READ_TRIES > 0"), false))
+}
+
+/// Test seam (debug builds only; release ignores it): `MARE_TEST_UNSTABLE_READ=<file name>`
+/// makes every read of that file look like it changed mid-read, so "still being written" paths
+/// are tested deterministically instead of racing a real writer.
+fn forced_unstable(path: &Path) -> bool {
+    #[cfg(debug_assertions)]
+    {
+        std::env::var_os("MARE_TEST_UNSTABLE_READ")
+            .is_some_and(|n| !n.is_empty() && path.file_name() == Some(n.as_os_str()))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -165,6 +226,8 @@ pub struct OpenStats {
     pub checkpoint_mismatch: bool,
     /// bytes of a torn final write found (truncated before the next append)
     pub torn_bytes: u64,
+    /// bytes run through SHA-256 while opening: 0 on an anchored resume (only full scans hash)
+    pub hashed_bytes: u64,
 }
 
 /// Tests that fork child processes and tests that assert on flock state must not overlap: a
@@ -188,10 +251,11 @@ pub struct SessionFile {
     poisoned: bool,
     /// a torn final write starts here; cut before the next append (dsh `storage.ts`)
     torn_at: Option<u64>,
-    /// bytes / entries of complete lines, and their running hash (checkpoints)
+    /// bytes / entries of complete lines, and their running hash when it covers the file from
+    /// byte 0 (an anchored resume doesn't hash the prefix, so checkpoints then carry no hash)
     len: u64,
     entries: u64,
-    hasher: sha2::Sha256,
+    hasher: Option<sha2::Sha256>,
     stats: OpenStats,
 }
 
@@ -225,6 +289,71 @@ fn scan_bytes(data: &[u8], start: usize, path: &Path) -> Result<Scan> {
     Ok(out)
 }
 
+type Validated = (u64, u64, Option<sha2::Sha256>, Option<u64>, OpenStats);
+
+/// One validation pass for [`SessionFile::open_with`]: from the checkpoint when its anchor holds
+/// (reading only what follows it), otherwise the whole file (hashing it).
+fn validate(path: &Path, checkpoint: Option<&Checkpoint>) -> Result<Validated> {
+    use sha2::Digest;
+    use std::io::{Read, Seek, SeekFrom};
+    let mut stats = OpenStats::default();
+    let now = stamp(path)?;
+    if let Some(c) = checkpoint {
+        let k = c.len;
+        // the anchor: same file (device + inode), not shorter, and — at the same length — not
+        // modified since (an in-place edit keeps the length but moves the mtime)
+        let same = (c.dev, c.ino) == (now.dev, now.ino)
+            && k > 0
+            && now.len >= k
+            && (now.len > k || now.mtime_ns == c.mtime_ns);
+        if same {
+            let mut f = File::open(path)?;
+            let mut last = [0u8; 1];
+            f.seek(SeekFrom::Start(k - 1))?;
+            f.read_exact(&mut last)?;
+            if last[0] == b'\n' {
+                let mut rest = Vec::new();
+                f.read_to_end(&mut rest)?;
+                let sc = scan_bytes(&rest, 0, path)?;
+                stats.scanned_from = k;
+                let len = k + sc.complete_len;
+                let torn = (sc.complete_len as usize) < rest.len();
+                if torn {
+                    stats.torn_bytes = rest.len() as u64 - sc.complete_len;
+                }
+                // entry count before the checkpoint isn't needed for writing; count what we read
+                return Ok((len, sc.lines, None, torn.then_some(len), stats));
+            }
+        }
+        stats.checkpoint_mismatch = true;
+    }
+    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let sc = scan_bytes(&data, 0, path)?;
+    let mut h = sha2::Sha256::new();
+    h.update(&data[..sc.complete_len as usize]);
+    stats.hashed_bytes = sc.complete_len;
+    let len = sc.complete_len;
+    let torn = (len as usize) < data.len();
+    if torn {
+        stats.torn_bytes = data.len() as u64 - len;
+    }
+    Ok((len, sc.lines, Some(h), torn.then_some(len), stats))
+}
+
+/// `mare doctor`: recompute the prefix SHA-256 a checkpoint recorded (reads the whole prefix).
+/// `Ok(None)` when the checkpoint carries no hash, `Ok(Some(matches))` otherwise.
+pub fn verify_checkpoint(path: &Path, c: &Checkpoint) -> Result<Option<bool>> {
+    use sha2::Digest;
+    let Some(want) = &c.hash else { return Ok(None) };
+    let data = std::fs::read(path)?;
+    if (c.len as usize) > data.len() {
+        return Ok(Some(false));
+    }
+    let mut h = sha2::Sha256::new();
+    h.update(&data[..c.len as usize]);
+    Ok(Some(&hex(&h.finalize()) == want))
+}
+
 impl SessionFile {
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_with(path, None)
@@ -233,47 +362,32 @@ impl SessionFile {
     /// Open a session for writing: lock first, then validate strictly, migrate an old format —
     /// all under the lock (SPEC §3.6). A corrupt file ([`CORRUPT`]) or one locked elsewhere
     /// ([`LOCKED`]) is refused and left untouched; a torn final write is cut before the first
-    /// append. With the session's last checkpoint, when device, inode, length and prefix digest
-    /// all still match, only the bytes after it are validated; otherwise the whole file is
-    /// scanned first. Nothing can be written before validation has passed.
+    /// append. With the session's last checkpoint, only its anchor is compared (device, inode,
+    /// length, mtime — Kimi generation-loader: no content hash on load); when it holds, only the
+    /// bytes after it are read and validated. Any mismatch means a full scan (which also hashes
+    /// the prefix) before anything can be written. The file is stat'ed before and after reading;
+    /// if it changed meanwhile it is read again (up to [`STABLE_READ_TRIES`]).
     pub fn open_with(path: &Path, checkpoint: Option<&Checkpoint>) -> Result<Self> {
-        use sha2::Digest;
         let lock = lock_session(path)?;
         let mut stats = OpenStats::default();
-        let (mut len, mut entries, mut hasher, mut torn_at) = (0u64, 0u64, sha2::Sha256::new(), None);
+        // a new file starts at byte 0: its running digest covers everything
+        let (mut len, mut entries, mut hasher, mut torn_at) =
+            (0u64, 0u64, Some(<sha2::Sha256 as sha2::Digest>::new()), None);
         if path.exists() {
-            let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-            let id = path_id(path)?;
-            let mut start = 0usize;
-            if let Some(c) = checkpoint {
-                let k = c.len as usize;
-                let anchored = (c.dev, c.ino) == id && k > 0 && k <= data.len() && data[k - 1] == b'\n';
-                let mut h = sha2::Sha256::new();
-                if anchored {
-                    h.update(&data[..k]);
-                }
-                if anchored && hex(&h.clone().finalize()) == c.hash {
-                    start = k;
-                    hasher = h;
-                } else {
-                    stats.checkpoint_mismatch = true;
-                }
+            let (v, stable) = stable_read(path, || validate(path, checkpoint))?;
+            if !stable {
+                anyhow::bail!("session file {} keeps changing while it is opened; try again", path.display());
             }
-            stats.scanned_from = start as u64;
-            let sc = scan_bytes(&data, start, path)?;
-            hasher.update(&data[start..sc.complete_len as usize]);
-            len = sc.complete_len;
-            entries = data[..start].iter().filter(|&&b| b == b'\n').count() as u64 + sc.lines;
-            if (len as usize) < data.len() {
-                stats.torn_bytes = data.len() as u64 - len;
-                torn_at = Some(len);
-            }
+            (len, entries, hasher, torn_at, stats) = v;
             if migrate(path)? < CURRENT_VERSION {
                 // rewritten (temp + rename; the migration's strict parse already dropped a torn
                 // tail): account for the new bytes
+                use sha2::Digest;
                 let data = std::fs::read(path)?;
-                hasher = sha2::Sha256::new();
-                hasher.update(&data);
+                let mut h = sha2::Sha256::new();
+                h.update(&data);
+                stats.hashed_bytes += data.len() as u64;
+                hasher = Some(h);
                 len = data.len() as u64;
                 entries = data.iter().filter(|&&b| b == b'\n').count() as u64;
                 torn_at = None;
@@ -313,12 +427,16 @@ impl SessionFile {
     /// session index.
     pub fn checkpoint(&mut self) -> Result<Option<Checkpoint>> {
         use sha2::Digest;
-        if self.poisoned {
+        if self.poisoned || self.torn_at.is_some() {
             return Ok(None);
         }
         self.flush()?;
-        let (dev, ino) = file_id(&self.file)?;
-        Ok(Some(Checkpoint { dev, ino, len: self.len, hash: hex(&self.hasher.clone().finalize()) }))
+        let st = stamp(&self.path)?;
+        if st.len != self.len {
+            return Ok(None); // something else touched the file: no anchor to vouch for
+        }
+        let hash = self.hasher.as_ref().map(|h| hex(&h.clone().finalize()));
+        Ok(Some(Checkpoint { dev: st.dev, ino: st.ino, len: self.len, mtime_ns: st.mtime_ns, hash }))
     }
 
     fn sync(&mut self) -> std::io::Result<()> {
@@ -364,7 +482,9 @@ impl SessionFile {
             }
             return Err(e.into());
         }
-        self.hasher.update(buf.as_bytes());
+        if let Some(h) = &mut self.hasher {
+            h.update(buf.as_bytes());
+        }
         self.len += buf.len() as u64;
         self.entries += entries.len() as u64;
         if sync {
@@ -506,6 +626,18 @@ pub fn migrate(path: &Path) -> Result<u64> {
 /// parse as-is.
 pub fn read_entries(path: &Path) -> Result<Vec<Value>> {
     parse_lines(path)
+}
+
+/// [`read_entries`] with a stat before and after ([`stable_read`]): `false` when the file kept
+/// changing — show it as "being written", never fork from it.
+pub fn read_entries_stable(path: &Path) -> Result<(Vec<Value>, bool)> {
+    stable_read(path, || parse_lines(path))
+}
+
+/// [`read_entries_lenient`] with a stat before and after: `(entries, skipped, intact, stable)`.
+pub fn read_entries_lenient_stable(path: &Path) -> Result<(Vec<Value>, usize, usize, bool)> {
+    let ((e, s, i), stable) = stable_read(path, || read_entries_lenient(path))?;
+    Ok((e, s, i, stable))
 }
 
 /// Read only the first entry (session header) cheaply.
@@ -863,7 +995,9 @@ mod tests {
         let c = f.checkpoint().unwrap().unwrap();
         drop(f);
         assert_eq!(read_entries(&p).unwrap().len(), 3);
+        // a fresh full open agrees on the anchor and the prefix digest
         assert_eq!(SessionFile::open(&p).unwrap().checkpoint().unwrap().unwrap(), c);
+        assert!(c.hash.is_some(), "written from byte 0: the digest is known");
     }
 
     fn checkpointed(dir: &Path) -> (PathBuf, Checkpoint) {
@@ -886,11 +1020,16 @@ mod tests {
         // appended after the checkpoint (e.g. by a run that later crashed)
         OpenOptions::new().append(true).open(&p).unwrap().write_all(b"{\"type\":\"leaf\"}\n").unwrap();
         let mut f = SessionFile::open_with(&p, Some(&c)).unwrap();
-        assert_eq!((f.stats().scanned_from, f.stats().checkpoint_mismatch), (c.len, false));
-        // the running hash carried over: a new checkpoint equals hashing the whole file
+        // only the anchor was compared: nothing before the checkpoint was read or hashed
+        assert_eq!((f.stats().scanned_from, f.stats().checkpoint_mismatch, f.stats().hashed_bytes), (c.len, false, 0));
+        // so the next checkpoint vouches for the anchor only (no digest it didn't compute)
         let c2 = f.checkpoint().unwrap().unwrap();
         drop(f);
-        assert_eq!(SessionFile::open(&p).unwrap().checkpoint().unwrap().unwrap(), c2);
+        assert_eq!(c2.hash, None);
+        let full = SessionFile::open(&p).unwrap().checkpoint().unwrap().unwrap();
+        assert_eq!((full.dev, full.ino, full.len), (c2.dev, c2.ino, c2.len));
+        // `mare doctor` recomputes the digest on demand
+        assert_eq!(verify_checkpoint(&p, &c).unwrap(), Some(true));
     }
 
     #[test]
@@ -901,7 +1040,10 @@ mod tests {
         let body = std::fs::read_to_string(&p).unwrap().replacen("hello", "HELLO", 1);
         std::fs::write(&p, &body).unwrap();
         let f = SessionFile::open_with(&p, Some(&c)).unwrap();
+        // same length, new mtime: the anchor fails → full scan, which hashes the prefix
         assert_eq!((f.stats().scanned_from, f.stats().checkpoint_mismatch), (0, true));
+        assert_eq!(f.stats().hashed_bytes, body.len() as u64);
+        assert_eq!(verify_checkpoint(&p, &c).unwrap(), Some(false), "doctor sees the edit");
         drop(f);
         // a bad line inside the formerly checkpointed prefix is caught by that full scan
         let (p, c) = checkpointed(&dir.path().join("bad"));
@@ -920,6 +1062,48 @@ mod tests {
             let f = SessionFile::open_with(&p, Some(&c)).unwrap();
             assert_eq!((f.stats().scanned_from, f.stats().checkpoint_mismatch), (0, true));
         }
+    }
+
+    #[test]
+    fn readers_retry_while_the_file_changes_and_report_instability() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("s.jsonl");
+        std::fs::write(&p, SESSION).unwrap();
+        let grow =
+            |p: &Path| OpenOptions::new().append(true).open(p).unwrap().write_all(b"{\"type\":\"leaf\"}\n").unwrap();
+        // changed during the first read only (a batch landing): read again, then stable
+        let mut calls = 0;
+        let (_, stable) = stable_read(&p, || {
+            calls += 1;
+            if calls == 1 {
+                grow(&p);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((calls, stable), (2, true));
+        // shrinking during the read (a writer rolling back its failed batch) also re-reads
+        let len = std::fs::metadata(&p).unwrap().len();
+        let mut calls = 0;
+        let (_, stable) = stable_read(&p, || {
+            calls += 1;
+            if calls == 1 {
+                OpenOptions::new().write(true).open(&p).unwrap().set_len(len - 16).unwrap();
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((calls, stable), (2, true));
+        // changing on every try: give up after STABLE_READ_TRIES, marked unstable
+        let mut calls = 0;
+        let (_, stable) = stable_read(&p, || {
+            calls += 1;
+            grow(&p);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((calls, stable), (STABLE_READ_TRIES, false));
+        assert!(read_entries_stable(&p).unwrap().1, "quiet file: stable");
     }
 
     #[test]

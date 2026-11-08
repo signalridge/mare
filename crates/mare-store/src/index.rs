@@ -99,7 +99,7 @@ pub fn read(index: &Path) -> Vec<Value> {
 pub fn append_checkpoint(index: &Path, session: &Path, c: &crate::Checkpoint) -> Result<()> {
     append(
         index,
-        &serde_json::json!({ "checkpoint": session.to_string_lossy(), "dev": c.dev, "ino": c.ino, "len": c.len, "hash": c.hash }),
+        &serde_json::json!({ "checkpoint": session.to_string_lossy(), "dev": c.dev, "ino": c.ino, "len": c.len, "mtime_ns": c.mtime_ns, "hash": c.hash }),
     )
 }
 
@@ -114,14 +114,31 @@ fn checkpoints(index: &Path) -> HashMap<String, Value> {
     out
 }
 
+/// Every session's latest checkpoint whose session file still exists (`mare doctor`).
+pub fn all_checkpoints(index: &Path) -> Vec<(std::path::PathBuf, crate::Checkpoint)> {
+    checkpoints(index)
+        .into_iter()
+        .filter_map(|(p, v)| {
+            let path = std::path::PathBuf::from(&p);
+            let c = checkpoint_of(&v)?;
+            path.exists().then_some((path, c))
+        })
+        .collect()
+}
+
 /// The latest integrity checkpoint recorded for a session file.
 pub fn read_checkpoint(index: &Path, session: &Path) -> Option<crate::Checkpoint> {
-    let v = checkpoints(index).remove(session.to_string_lossy().as_ref())?;
+    checkpoint_of(&checkpoints(index).remove(session.to_string_lossy().as_ref())?)
+}
+
+fn checkpoint_of(v: &Value) -> Option<crate::Checkpoint> {
     Some(crate::Checkpoint {
         dev: v.get("dev")?.as_u64()?,
         ino: v.get("ino")?.as_u64()?,
         len: v.get("len")?.as_u64()?,
-        hash: v.get("hash")?.as_str()?.to_string(),
+        // older lines carry no mtime (0): at an unchanged length they never match → full scan
+        mtime_ns: v.get("mtime_ns").and_then(Value::as_u64).unwrap_or(0),
+        hash: v.get("hash").and_then(Value::as_str).map(str::to_string),
     })
 }
 
@@ -342,8 +359,8 @@ mod tests {
         let idx = dir.path().join("index.jsonl");
         let sess = dir.path().join("s.jsonl");
         std::fs::write(&sess, "{}\n").unwrap();
-        let c1 = crate::Checkpoint { dev: 1, ino: 2, len: 3, hash: "aa".into() };
-        let c2 = crate::Checkpoint { dev: 1, ino: 2, len: 9, hash: "bb".into() };
+        let c1 = crate::Checkpoint { dev: 1, ino: 2, len: 3, mtime_ns: 7, hash: Some("aa".into()) };
+        let c2 = crate::Checkpoint { dev: 1, ino: 2, len: 9, mtime_ns: 8, hash: None };
         super::append_checkpoint(&idx, &sess, &c1).unwrap();
         super::append(&idx, &json!({"id":"x","updated":1})).unwrap();
         super::append_checkpoint(&idx, &sess, &c2).unwrap();
