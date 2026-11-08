@@ -485,6 +485,18 @@ pub fn resolve(p: &Path) -> PathBuf {
 }
 
 /// Whether `p` or one of its ancestors is a symlink whose target doesn't exist.
+/// The gitdir a `.git` pointer file names (`gitdir: <path>`, relative to the file's directory);
+/// `None` when it isn't a pointer or the target doesn't exist (Codex `resolve_gitdir_from_file`).
+pub fn gitdir_from_file(dot_git: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(dot_git).ok()?;
+    let (prefix, raw) = text.trim().split_once(':')?;
+    if prefix.trim() != "gitdir" || raw.trim().is_empty() {
+        return None;
+    }
+    let p = dot_git.parent()?.join(raw.trim());
+    p.exists().then(|| resolve(&p))
+}
+
 pub fn dangling_link(p: &Path) -> bool {
     let mut cur = Some(lexical(p));
     while let Some(c) = cur {
@@ -815,7 +827,44 @@ impl Policy {
             return false;
         }
         let p = resolve(path);
-        is_write_device(&p) || self.writable.iter().any(|r| p.starts_with(r))
+        if is_write_device(&p) {
+            return true;
+        }
+        if !self.writable.iter().any(|r| p.starts_with(r)) {
+            return false;
+        }
+        // `.git` / `.mare` stay read-only inside writable roots unless explicitly granted
+        // (SPEC §5.9 part one; Codex protocol/src/permissions.rs read-only subpaths)
+        !self.protected_subpaths().iter().any(|s| p.starts_with(s))
+            || self.granted_in_protected().iter().any(|g| p.starts_with(g))
+    }
+
+    /// Read-only subpaths inside the workspace roots (SPEC §5.9 part one, after Codex
+    /// `default_read_only_subpaths_for_writable_root`): `<root>/.git` (a directory, or a
+    /// worktree/submodule `.git` file plus the gitdir it points to) and `<root>/.mare` (protected
+    /// even before it exists, so creating project plugins/config goes through approval).
+    pub fn protected_subpaths(&self) -> Vec<PathBuf> {
+        let mut out = vec![];
+        for root in self.workspace_roots() {
+            let git = root.join(".git");
+            if git.is_file() {
+                if let Some(gitdir) = gitdir_from_file(&git) {
+                    out.push(gitdir);
+                }
+                out.push(git);
+            } else if git.is_dir() {
+                out.push(git);
+            }
+            out.push(root.join(".mare"));
+        }
+        dedup(out)
+    }
+
+    /// Extra roots granted inside a protected subpath (an approved `write:.git`): writable again,
+    /// only their own subtree.
+    pub fn granted_in_protected(&self) -> Vec<PathBuf> {
+        let protected = self.protected_subpaths();
+        self.extra.iter().filter(|e| protected.iter().any(|s| e.starts_with(s))).cloned().collect()
     }
 
     pub fn can_read(&self, path: &Path) -> bool {
@@ -922,6 +971,23 @@ impl Policy {
             let _ = writeln!(s, "  (subpath \"{}\")", q(w));
         }
         s.push_str(")\n");
+        // read-only subpaths (.git, .mare); later rules win, so grants inside them come after
+        let protected = self.protected_subpaths();
+        if !protected.is_empty() {
+            s.push_str("(deny file-write*\n");
+            for p in &protected {
+                let _ = writeln!(s, "  (subpath \"{}\")", q(p));
+            }
+            s.push_str(")\n");
+            let granted = self.granted_in_protected();
+            if !granted.is_empty() {
+                s.push_str("(allow file-write*\n");
+                for g in &granted {
+                    let _ = writeln!(s, "  (subpath \"{}\")", q(g));
+                }
+                s.push_str(")\n");
+            }
+        }
         if self.restrict_read {
             s.push_str("(deny file-read*)\n(allow file-read* (literal \"/\")\n");
             for r in SYSTEM_READ_ROOTS {
@@ -959,6 +1025,18 @@ impl Policy {
             a.extend(["--tmpfs".into(), "/tmp".into()]);
             for r in self.workspace_roots() {
                 bind(&mut a, &r);
+            }
+            // read-only subpaths over the writable binds (later mounts win); a missing `.mare`
+            // can't be mounted over — the policy layer still refuses creating it
+            let granted = self.granted_in_protected();
+            for p in self.protected_subpaths() {
+                if p.exists() {
+                    let s = p.to_string_lossy().into_owned();
+                    a.extend(["--ro-bind".into(), s.clone(), s]);
+                }
+            }
+            for g in granted {
+                bind(&mut a, &g);
             }
         }
         for d in passthrough_dirs() {
@@ -1024,6 +1102,14 @@ impl Policy {
         if b == (Backend::Landlock { partial: true }) {
             // older ABI (< 3): truncate(2) isn't covered — still write-restricted otherwise
             t.set("note", "landlock ABI < 3: file truncation is not restricted")?;
+        }
+        // read-only `.git` / `.mare`: Seatbelt and bubblewrap carve them out of the writable
+        // roots; Landlock can't (it only adds grants) and the Windows ACL tier doesn't deny-ACL
+        // them, so there only mare's own file tools enforce it
+        if self.level == Level::WorkspaceWrite
+            && matches!(b, Backend::Landlock { .. } | Backend::WinAcl | Backend::WinUser)
+        {
+            t.set("protected_paths", "policy layer only (processes can still write .git/.mare)")?;
         }
         if !missing.is_empty() {
             let acc = lua.create_table()?;
@@ -1596,7 +1682,17 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
                 Err(d) => {
                     let what = d.path.clone().or(d.host.clone()).unwrap_or_default();
                     let why = match d.kind {
-                        "write" => format!("{what} is outside the writable roots ({})", p.level.as_str()),
+                        "write" => {
+                            let target = Path::new(&what);
+                            match p.protected_subpaths().into_iter().find(|s| target.starts_with(s)) {
+                                Some(s) => format!(
+                                    "{what} is read-only: {} is protected inside the workspace (request `write:{}`)",
+                                    s.display(),
+                                    s.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                                ),
+                                None => format!("{what} is outside the writable roots ({})", p.level.as_str()),
+                            }
+                        }
                         "read" => format!("{what} is not readable"),
                         "network" => format!("network access to {what} is not allowed"),
                         "insufficient" => format!("{SANDBOX_INSUFFICIENT}: this backend can't enforce {what}"),

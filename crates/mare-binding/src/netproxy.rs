@@ -18,6 +18,82 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
+/// Where the sandbox proxy sends allowed connections (Codex `network-proxy` `UpstreamClient`,
+/// Apache-2.0): straight to the checked addresses, or — when mare itself runs behind a proxy
+/// (`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` with `http://`, minus `NO_PROXY`, matched by
+/// reqwest's own `hyper_util` matcher) — through that upstream proxy.
+#[derive(Clone)]
+pub struct Upstream(Arc<hyper_util::client::proxy::matcher::Matcher>);
+
+impl Upstream {
+    /// mare's own environment.
+    pub fn from_env() -> Self {
+        Self(Arc::new(hyper_util::client::proxy::matcher::Matcher::from_env()))
+    }
+    /// An explicit upstream for both schemes (tests, config).
+    pub fn fixed(proxy: &str, no_proxy: &str) -> Self {
+        Self(Arc::new(
+            hyper_util::client::proxy::matcher::Matcher::builder()
+                .http(proxy.to_string())
+                .https(proxy.to_string())
+                .no(no_proxy.to_string())
+                .build(),
+        ))
+    }
+    fn for_target(&self, scheme: &str, host: &str, port: u16) -> Option<(String, Option<String>)> {
+        let h = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
+        let uri: http::Uri = format!("{scheme}://{h}:{port}/").parse().ok()?;
+        let i = self.0.intercept(&uri)?;
+        // only HTTP upstreams; SOCKS / HTTPS-to-proxy upstreams are refused with a clear error
+        let u = i.uri();
+        let addr = format!("{}:{}", u.host()?, u.port_u16().unwrap_or(80));
+        if u.scheme_str() != Some("http") {
+            return Some((format!("unsupported:{}", u.scheme_str().unwrap_or("?")), None));
+        }
+        let auth = i.basic_auth().and_then(|v| v.to_str().ok()).map(str::to_string);
+        Some((addr, auth))
+    }
+}
+
+/// Connect to an allowed target: directly to the checked addresses, or via a CONNECT through
+/// the upstream proxy. Through an upstream the proxy resolves the name itself, so the checked
+/// addresses don't pin that connection (documented in SPEC §3.6 part 2.5).
+async fn connect_target(
+    upstream: Option<&Upstream>,
+    host: &str,
+    port: u16,
+    addrs: &[std::net::SocketAddr],
+) -> std::io::Result<TcpStream> {
+    let via = upstream.and_then(|u| u.for_target(if port == 80 { "http" } else { "https" }, host, port));
+    let Some((proxy, auth)) = via else { return TcpStream::connect(addrs).await };
+    if let Some(s) = proxy.strip_prefix("unsupported:") {
+        return Err(std::io::Error::other(format!("upstream proxy scheme {s} is not supported (use http://)")));
+    }
+    let mut up = TcpStream::connect(&proxy).await?;
+    let h = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
+    let auth = auth.map(|a| format!("Proxy-Authorization: {a}\r\n")).unwrap_or_default();
+    let req = format!("CONNECT {h}:{port} HTTP/1.1\r\nHost: {h}:{port}\r\n{auth}\r\n");
+    up.write_all(req.as_bytes()).await?;
+    // read the upstream's response head byte by byte (nothing of the tunnel may be consumed)
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if up.read(&mut b).await? == 0 || head.len() > 16 * 1024 {
+            return Err(std::io::Error::other("upstream proxy closed the CONNECT"));
+        }
+        head.push(b[0]);
+    }
+    let status = String::from_utf8_lossy(&head);
+    let code = status.split_whitespace().nth(1).unwrap_or("");
+    if code != "200" {
+        return Err(std::io::Error::other(format!(
+            "upstream proxy refused CONNECT {h}:{port}: {}",
+            status.lines().next().unwrap_or("")
+        )));
+    }
+    Ok(up)
+}
+
 /// A running proxy; stops when the last handle drops.
 pub struct ProxyHandle {
     port: u16,
@@ -65,6 +141,15 @@ impl ProxyHandle {
     /// Like [`Self::start`], binding inside `range` (inclusive) when given — the Windows enhanced
     /// tier's WFP filters only let the sandbox account reach those loopback ports.
     pub fn start_in(policy: NetPolicy, range: Option<(u16, u16)>) -> std::io::Result<Self> {
+        Self::start_with(policy, range, Some(Upstream::from_env()))
+    }
+
+    /// Full form: `upstream` = where allowed connections go (None = always direct).
+    pub fn start_with(
+        policy: NetPolicy,
+        range: Option<(u16, u16)>,
+        upstream: Option<Upstream>,
+    ) -> std::io::Result<Self> {
         let std_listener = match range {
             None => std::net::TcpListener::bind(("127.0.0.1", 0))?,
             Some((lo, hi)) => {
@@ -84,9 +169,9 @@ impl ProxyHandle {
         let d2 = denied.clone();
         let task = tokio::spawn(async move {
             while let Ok((sock, _)) = listener.accept().await {
-                let (p, d) = (policy.clone(), d2.clone());
+                let (p, d, u) = (policy.clone(), d2.clone(), upstream.clone());
                 tokio::spawn(async move {
-                    let _ = serve(sock, p, d).await;
+                    let _ = serve(sock, p, d, u).await;
                 });
             }
         })
@@ -97,12 +182,16 @@ impl ProxyHandle {
 
 type Denied = Arc<Mutex<Vec<(String, String)>>>;
 
-async fn serve(sock: TcpStream, policy: Arc<NetPolicy>, denied: Denied) -> std::io::Result<()> {
+async fn serve(sock: TcpStream, policy: Arc<NetPolicy>, denied: Denied, up: Option<Upstream>) -> std::io::Result<()> {
     let mut first = [0u8; 1];
     if sock.peek(&mut first).await? == 0 {
         return Ok(());
     }
-    if first[0] == 0x05 { socks5(sock, &policy, &denied).await } else { http(sock, &policy, &denied).await }
+    if first[0] == 0x05 {
+        socks5(sock, &policy, &denied, up.as_ref()).await
+    } else {
+        http(sock, &policy, &denied, up.as_ref()).await
+    }
 }
 
 fn record(denied: &Denied, host: &str, reason: &str) {
@@ -110,7 +199,12 @@ fn record(denied: &Denied, host: &str, reason: &str) {
     denied.lock().unwrap().push((normalize_host(host), reason.to_string()));
 }
 
-async fn http(sock: TcpStream, policy: &NetPolicy, denied: &Denied) -> std::io::Result<()> {
+async fn http(
+    sock: TcpStream,
+    policy: &NetPolicy,
+    denied: &Denied,
+    upstream: Option<&Upstream>,
+) -> std::io::Result<()> {
     let mut r = BufReader::new(sock);
     let mut head = Vec::new();
     loop {
@@ -159,7 +253,18 @@ async fn http(sock: TcpStream, policy: &NetPolicy, denied: &Denied) -> std::io::
             return Ok(());
         }
     };
-    let mut up = TcpStream::connect(&addrs[..]).await?;
+    let mut up = match connect_target(upstream, &host, port, &addrs).await {
+        Ok(s) => s,
+        Err(e) => {
+            let body = format!("mare sandbox proxy: {e}\n");
+            let resp = format!(
+                "HTTP/1.1 502 Bad Gateway\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            r.get_mut().write_all(resp.as_bytes()).await?;
+            return Ok(());
+        }
+    };
     let buffered = r.buffer().to_vec();
     let mut client = r.into_inner();
     match rest_line {
@@ -195,7 +300,12 @@ fn split_host_port(s: &str, default: u16) -> (String, u16) {
     }
 }
 
-async fn socks5(mut sock: TcpStream, policy: &NetPolicy, denied: &Denied) -> std::io::Result<()> {
+async fn socks5(
+    mut sock: TcpStream,
+    policy: &NetPolicy,
+    denied: &Denied,
+    upstream: Option<&Upstream>,
+) -> std::io::Result<()> {
     // greeting: VER NMETHODS METHODS… → no auth
     let mut hdr = [0u8; 2];
     sock.read_exact(&mut hdr).await?;
@@ -240,7 +350,7 @@ async fn socks5(mut sock: TcpStream, policy: &NetPolicy, denied: &Denied) -> std
             return sock.write_all(&[5, 2, 0, 1, 0, 0, 0, 0, 0, 0]).await;
         }
     };
-    let Ok(mut up) = TcpStream::connect(&addrs[..]).await else {
+    let Ok(mut up) = connect_target(upstream, &host, port, &addrs).await else {
         return sock.write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]).await;
     };
     sock.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;

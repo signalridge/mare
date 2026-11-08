@@ -1938,6 +1938,17 @@
             "string",
             "null"
           ]
+        },
+        "exit_code": {
+          "description": "the process exit code (SPEC §5.1): 0 completed, 1 error, 2 arguments/configuration,\n3 an approval was needed and nobody could answer, 4 `--max-turns` / `--timeout` reached,\n130 interrupted (SIGINT)",
+          "type": "integer",
+          "format": "int32",
+          "default": 0
+        },
+        "reason": {
+          "description": "why the run ended: `completed` | `error` | `usage` | `approval_unavailable` |\n`max_turns` | `timeout` | `interrupted`",
+          "type": "string",
+          "default": ""
         }
       }
     },

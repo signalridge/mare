@@ -99,6 +99,15 @@ pub struct Settled {
     pub usage: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// the process exit code (SPEC §5.1): 0 completed, 1 error, 2 arguments/configuration,
+    /// 3 an approval was needed and nobody could answer, 4 `--max-turns` / `--timeout` reached,
+    /// 130 interrupted (SIGINT)
+    #[serde(default)]
+    pub exit_code: i32,
+    /// why the run ended: `completed` | `error` | `usage` | `approval_unavailable` |
+    /// `max_turns` | `timeout` | `interrupted`
+    #[serde(default)]
+    pub reason: String,
 }
 
 #[cfg(test)]

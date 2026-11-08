@@ -26,6 +26,17 @@ tokio.workspace = true
 tokio-util.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
+# MCP client: the official Rust SDK (SPEC §2; Codex pins it too) — client features only
+rmcp = { version = "3.9", default-features = false, features = [
+    "client",
+    "transport-child-process",
+    "transport-streamable-http-client-reqwest",
+    "auth",
+] }
+async-trait = "0.1"
+# reqwest's own proxy matcher (HTTP(S)_PROXY / NO_PROXY) for the sandbox proxy's upstream; already built via reqwest
+hyper-util = { version = "0.1.21", default-features = false, features = ["client-proxy"] }
+http = "1"
 eventsource-stream.workspace = true
 bytes.workspace = true
 url.workspace = true

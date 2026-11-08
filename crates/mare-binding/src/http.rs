@@ -202,7 +202,7 @@ impl UserData for Response {
 /// Every `mare.http` client starts here: user agent, connect timeout, the proxy variables
 /// reqwest reads itself (`HTTP(S)_PROXY`, `ALL_PROXY`, `NO_PROXY` via reqwest's NoProxy, as Codex
 /// `outbound_proxy.rs:409-429` does) and a custom CA bundle.
-fn base_builder() -> Result<reqwest::ClientBuilder, String> {
+pub(crate) fn base_builder() -> Result<reqwest::ClientBuilder, String> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
     crate::proxyenv::check_supported(&env)?;
     let mut b = reqwest::Client::builder()

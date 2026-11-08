@@ -468,6 +468,12 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             )?;
             t.set("size", m.len())?;
             t.set("mtime", mtime(&m))?;
+            // Unix permission bits (e.g. credential files must not be group/other-readable)
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                t.set("mode", m.permissions().mode() & 0o7777)?;
+            }
             Ok(Some(t))
         })?,
     )?;

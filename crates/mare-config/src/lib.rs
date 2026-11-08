@@ -66,7 +66,7 @@ mare.options = mare.options or {
   scroll_lines = { type = "number", default = 3, desc = "lines per scroll step in the transcript" },
   editor = { type = "string", desc = "editor for Ctrl+G (default $VISUAL / $EDITOR)" },
   keys = { type = "table", desc = "key -> action shorthand" },
-  perf = { type = "table", desc = "cache sizes / hibernation { highlight_cache, hibernate_after_ms }" },
+  perf = { type = "table", desc = "cache sizes { highlight_cache }" },
   models = { type = "table", desc = "per-model overrides" },
   providers = { type = "table", desc = "provider overrides { base_url, api_key }" },
   peer = { desc = "peer socket + registry (SPEC §5.11): false disables; { name = \"...\", allow = { \"prompt\", \"events\", ... } } names the session and opens methods beyond the peer defaults; inbound messages always wait for the user" },
@@ -75,9 +75,13 @@ mare.options = mare.options or {
   flavor = { type = "string", default = "auto", desc = "theme flavor: auto (OSC 11 background query)|dark|light" },
   logo = { desc = "startup logo on a new session: true (pixel logo) | false | \"compact\" (one line)" },
   terminal_caps = { type = "table", desc = "terminal capability overrides { { match = { TERM_PROGRAM = \"…\" }, caps = { sync = false, … } }, … }; ui/caps listeners may also adjust them" },
+  paste_burst = { type = "boolean", desc = "treat a fast stream of keys as a paste (an Enter inside it inserts a newline); default on Windows only, where pastes aren't bracketed" },
+  key_conflicts = { type = "table", desc = "extra known key conflicts { { key = \"ctrl+tab\", terminal = \"ghostty\"|\"any\", by = \"…\", fix = \"…\" }, … } (appended to the built-in table)" },
+  resize_replay = { type = "string", desc = "after a width change: \"visible\" (default: clear only the screen and replay the recent part; earlier history keeps its old wrapping) | \"full\" (CSI 3J: clear the terminal's whole scrollback, including other programs', and replay up to the per-terminal row cap)" },
   char_widths = { type = "table", desc = "display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = \"⚡\", width = 1 }, … }" },
   prompt = { type = "string", default = "❯", desc = "input prompt symbol" },
   permission = { type = "string", desc = "permission preset: read-only|auto|full-access (default: the permissions plugin's `preset`)" },
+  update_check = { type = "boolean", default = true, desc = "check GitHub releases for a newer mare (at most daily, interactive sessions; nothing else is sent)" },
   public_events = { type = "table", desc = "extra event names (or prefix*) added to the public headless/RPC event stream" },
 }
 -- structural keys written by config functions (not user-facing options)

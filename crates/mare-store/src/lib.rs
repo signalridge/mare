@@ -114,7 +114,7 @@ thread_local! {
 /// one; dsh `lease.ts`). One retry: a lock file that keeps being replaced is an error.
 fn lock_file(lp: &Path) -> Result<File> {
     for _ in 0..2 {
-        let f = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(lp)?;
+        let f = private_file(OpenOptions::new().create(true).truncate(false).read(true).write(true)).open(lp)?;
         #[cfg(test)]
         if let Some(hook) = BETWEEN_OPEN_AND_LOCK.with(|h| h.borrow_mut().take()) {
             hook();
@@ -131,11 +131,34 @@ fn lock_file(lp: &Path) -> Result<File> {
     anyhow::bail!("{LOCKED}: lock file {} keeps changing", lp.display())
 }
 
+/// Session directories are private (SPEC §3.3.1): created 0700 on Unix (existing ones untouched;
+/// `mare doctor --fix` tightens those).
+pub fn private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(dir)
+}
+
+/// Session and lock files are created 0600 on Unix (SPEC §3.3.1).
+fn private_file(o: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    o
+}
+
 /// Take the session's lock for writing. Order for writers (SPEC §3.6): lock → read / validate →
 /// migrate → write. A session this process already has open is refused ([`OPEN_HERE`]).
 pub fn lock_session(path: &Path) -> Result<LockGuard> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        private_dir(dir)?;
     }
     let lp = lock_path(path);
     let key = dunce::canonicalize(path.parent().unwrap_or(Path::new(".")))
@@ -349,10 +372,7 @@ impl SessionFile {
                 torn_at = None;
             }
         }
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .append(true)
+        let file = private_file(OpenOptions::new().create(true).read(true).append(true))
             .open(path)
             .with_context(|| format!("opening session {}", path.display()))?;
         Ok(Self { path: path.to_path_buf(), file, _lock: lock, dirty: false, poisoned: false, torn_at, len, stats })
@@ -769,6 +789,20 @@ mod tests {
     }
 
     const SESSION: &str = "{\"type\":\"session\",\"id\":\"s\",\"version\":2}\n";
+
+    #[cfg(unix)]
+    #[test]
+    fn session_dirs_and_files_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("proj/s.jsonl");
+        let mut f = SessionFile::open(&p).unwrap();
+        f.append(&json!({"type":"session","id":"s","version":CURRENT_VERSION}), true).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir.path().join("proj")), 0o700);
+        assert_eq!(mode(&p), 0o600);
+        assert_eq!(mode(&lock_path(&p)), 0o600);
+    }
 
     #[test]
     fn lenient_read_reports_skipped_lines_and_the_intact_prefix() {

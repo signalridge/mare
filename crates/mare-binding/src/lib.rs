@@ -11,6 +11,7 @@ pub mod headtail;
 pub mod http;
 pub mod image;
 pub mod job;
+pub mod mcp;
 pub mod net_unix;
 pub mod netauth;
 pub mod netproxy;
