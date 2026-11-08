@@ -40,8 +40,22 @@ pub struct Host {
 #[derive(Clone)]
 struct ReloadInfo {
     load_init: bool,
-    project_trusted: bool,
+    /// changes when the user trusts the project mid-session ([`Host::answer_trust`])
+    project_trusted: std::cell::Cell<bool>,
+    no_user_plugins: bool,
     cli: serde_json::Value,
+}
+
+/// The answer to the trust overlay (SPEC §3.3 part four, after Codex
+/// `onboarding/trust_directory.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrustChoice {
+    /// "Trust and load": saved, the project's protected resources load now
+    Trust,
+    /// "Don't trust": saved, nothing loads
+    DontTrust,
+    /// "Not now" (or Esc): nothing saved, nothing loads, asked again next time
+    NotNow,
 }
 
 impl Host {
@@ -158,8 +172,12 @@ return problems
         }
         // Host lives on the single-threaded actor runtime; Arc (not Rc) so frontends can share it
         // the same way across modes. It is intentionally !Send.
-        let reload =
-            ReloadInfo { load_init: opts.load_init, project_trusted: opts.project_trusted, cli: opts.config.clone() };
+        let reload = ReloadInfo {
+            load_init: opts.load_init,
+            project_trusted: std::cell::Cell::new(opts.project_trusted),
+            no_user_plugins: opts.no_user_plugins,
+            cli: opts.config.clone(),
+        };
         #[allow(clippy::arc_with_non_send_sync)]
         let host = Arc::new(Self { kernel, ui, mode: opts.mode, cwd: opts.cwd, root, reload });
         host.install_config_runtime()?;
@@ -353,7 +371,7 @@ return problems
             mare.set(k, Value::Nil)?;
         }
         mare.set("_warnings", lua.create_table()?)?;
-        let new = evaluate_config(&lua, &mare, &self.cwd, self.reload.project_trusted, &self.reload.cli).await?;
+        let new = evaluate_config(&lua, &mare, &self.cwd, self.reload.project_trusted.get(), &self.reload.cli).await?;
         self.kernel.set_config(new.clone());
         let mut changed = vec![];
         let keys: std::collections::BTreeSet<&String> = old
@@ -401,6 +419,75 @@ return problems
         }
         let warnings: Vec<String> = mare.get::<Option<Vec<String>>>("_warnings")?.unwrap_or_default();
         Ok(serde_json::json!({ "changed": changed, "reloaded": reloaded, "warnings": warnings }))
+    }
+
+    /// Apply the answer to the trust overlay. `Trust` saves the decision and loads the project's
+    /// protected resources into the running session: init.lua again with the project's
+    /// `.mare/init.lua` (plugins whose options changed reload), `.mare/plugins` (added, or
+    /// replacing a same-named plugin), and the context plugin again (project skills, prompt
+    /// templates, SYSTEM.md / APPEND_SYSTEM.md). The permission preset keeps the untrusted start
+    /// for this session (SPEC §5.9). Emits `trust/changed {trusted, saved}`.
+    pub async fn answer_trust(self: &Arc<Self>, choice: TrustChoice) -> Result<()> {
+        let lua = self.lua().clone();
+        let mare: Table = lua.globals().get("mare")?;
+        let args: Option<Table> = mare.get("args")?;
+        match choice {
+            TrustChoice::NotNow => {}
+            TrustChoice::DontTrust => {
+                mare_config::trust::set(&self.cwd, false)?;
+                if let Some(a) = &args {
+                    a.set("trust", "untrusted")?;
+                }
+            }
+            TrustChoice::Trust => {
+                mare_config::trust::set(&self.cwd, true)?;
+                if self.reload.no_user_plugins {
+                    // --no-plugins / --clean: nothing project-level loads this session
+                } else {
+                    self.reload.project_trusted.set(true);
+                    mare.set("trusted", true)?;
+                    if let Some(a) = &args {
+                        a.set("trust", "trusted")?;
+                    }
+                    if self.reload.load_init
+                        && let Err(e) = self.reload_config().await
+                    {
+                        self.kernel.add_problem(format!("project config: {e:#}"));
+                    }
+                    let srcs = loader::dir_sources(
+                        &self.cwd.join(".mare").join("plugins"),
+                        mare_kernel::Origin::Project,
+                        None,
+                    );
+                    let mut defs = vec![];
+                    for src in &srcs {
+                        match self.kernel.load_def(src) {
+                            Ok(d) => defs.push(d),
+                            Err(e) => self.kernel.add_problem(format!("{e}")),
+                        }
+                    }
+                    for name in self.kernel.merge_defs(defs) {
+                        if let Err(e) = self.kernel.reload(Some(&name)).await {
+                            self.kernel.add_problem(format!("{e}"));
+                        }
+                    }
+                    self.kernel.start().await?;
+                    if self.kernel.def_names().iter().any(|n| n == "context")
+                        && let Err(e) = self.kernel.reload(Some("context")).await
+                    {
+                        self.kernel.add_problem(format!("{e}"));
+                    }
+                }
+            }
+        }
+        let trusted = choice == TrustChoice::Trust && !self.reload.no_user_plugins;
+        self.kernel
+            .emit_json(
+                "trust/changed",
+                serde_json::json!({ "trusted": trusted, "saved": choice != TrustChoice::NotNow }),
+            )
+            .await;
+        Ok(())
     }
 
     /// Call `service:method(...)` with the root ctx as caller.

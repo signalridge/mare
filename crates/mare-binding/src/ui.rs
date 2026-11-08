@@ -529,14 +529,37 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                 let tab = t.get::<Option<usize>>("tab")?.unwrap_or(1).saturating_sub(1);
                 let kind = t.get::<Option<String>>("kind")?.unwrap_or_else(|| "list".into());
                 let filter: String = t.get::<Option<String>>("filter")?.unwrap_or_default();
-                let (tx, rx) = oneshot::channel();
-                if !s.send(UiCmd::Select { title, items, selected, filter, tabs, tab, kind, reply: tx }) {
-                    return Ok((None, None));
+                // keys = { {key="w", label="write to file"}, ... } (or plain "w")
+                let mut keys = vec![];
+                if let Some(list) = t.get::<Option<Table>>("keys")? {
+                    for v in list.sequence_values::<Value>() {
+                        let (k, label) = match v? {
+                            Value::String(s) => (s.to_str()?.to_string(), String::new()),
+                            Value::Table(it) => (
+                                it.get::<Option<String>>("key")?.unwrap_or_default(),
+                                it.get::<Option<String>>("label")?.unwrap_or_default(),
+                            ),
+                            _ => continue,
+                        };
+                        if let Some(c) = k.chars().next().filter(|_| k.chars().count() == 1) {
+                            keys.push((c, label));
+                        }
+                    }
                 }
-                // -> index (1-based), tab (1-based)
+                // body = "text" | { "line", ... }: explanatory lines above the options
+                let body: Vec<String> = match t.get::<Value>("body")? {
+                    Value::String(b) => b.to_str()?.lines().map(str::to_string).collect(),
+                    Value::Table(l) => l.sequence_values::<String>().collect::<mlua::Result<_>>()?,
+                    _ => vec![],
+                };
+                let (tx, rx) = oneshot::channel();
+                if !s.send(UiCmd::Select { title, items, selected, filter, tabs, tab, kind, keys, body, reply: tx }) {
+                    return Ok((None, None, None));
+                }
+                // -> index (1-based), tab (1-based), key (when an extra key chose the item)
                 Ok(match rx.await.ok().flatten() {
-                    Some(r) => (Some(r.index + 1), Some(r.tab + 1)),
-                    None => (None, None),
+                    Some(r) => (Some(r.index + 1), Some(r.tab + 1), r.key.map(|c| c.to_string())),
+                    None => (None, None, None),
                 })
             }
         })?,

@@ -75,6 +75,7 @@ mare.options = mare.options or {
   ambiwidth = { type = "string", desc = "width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single|double, like Vim (default single)" },
   markdown = { type = "table", desc = "Markdown rendering: { glyphs = { bullet1 = \"•\", rule = \"─\", … }, code_line_numbers = false }" },
   images_protocol = { type = "string", desc = "terminal image protocol: kitty|iterm2|sixel|none (default: detected)" },
+  copy = { type = "table", desc = "/copy (SPEC §6.5.2): { always_full = true } skips the code-block picker and copies the whole response" },
   flavor = { type = "string", default = "auto", desc = "theme flavor: auto (OSC 11 background query)|dark|light" },
   logo = { desc = "startup logo on a new session: true (pixel logo) | false | \"compact\" (one line)" },
   terminal_caps = { type = "table", desc = "terminal capability overrides { { match = { TERM_PROGRAM = \"…\" }, caps = { sync = false, … } }, … }; ui/caps listeners may also adjust them" },

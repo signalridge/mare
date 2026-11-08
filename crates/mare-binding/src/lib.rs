@@ -1,6 +1,7 @@
 //! Primitives exposed to Lua as `mare.*` (Yazi `yazi-binding` style). Each module installs
 //! itself into the `mare` table; `mare-plugin` assembles the runtime.
 
+pub mod clipboard;
 pub mod codec;
 pub mod crashguard;
 pub mod danger;

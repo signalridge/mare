@@ -135,6 +135,8 @@ pub struct SelectTab {
 pub struct SelectReply {
     pub index: usize,
     pub tab: usize,
+    /// one of the select's extra `keys` pressed on the item, instead of Enter
+    pub key: Option<char>,
 }
 
 pub enum UiCmd {
@@ -184,6 +186,12 @@ pub enum UiCmd {
         tab: usize,
         /// "list" | "confirm" (centered dialog with [Y]es [N]o buttons)
         kind: String,
+        /// extra action keys `(key, label)`: pressed (while not searching) they return the
+        /// highlighted item with that key (e.g. `w` = write to file in /copy's picker)
+        keys: Vec<(char, String)>,
+        /// explanatory lines shown above the options (e.g. the trust overlay's directory and
+        /// resources)
+        body: Vec<String>,
         reply: oneshot::Sender<Option<SelectReply>>,
     },
     Input {
@@ -270,6 +278,9 @@ pub struct UiShared {
 pub struct UiHooks {
     pub render: fn(&Node, usize, &Theme) -> Vec<Line>,
     pub normalize_key: fn(&str) -> String,
+    /// OSC 52 through the TUI's single write exit (SPEC §6.5.2): false when the text is over the
+    /// cap; only used while the TUI owns the terminal
+    pub osc52: fn(&str) -> bool,
 }
 
 impl UiShared {
@@ -304,6 +315,10 @@ impl UiShared {
             Some(h) => (h.render)(node, width, &theme),
             None => vec![],
         }
+    }
+    /// OSC 52 through the write exit; `None` when no TUI layer is attached.
+    pub fn osc52(&self, text: &str) -> Option<bool> {
+        self.hooks.get().map(|h| (h.osc52)(text))
     }
     /// Canonical key name ("<C-t>" → "ctrl+t") via the injected normalizer.
     pub fn normalize_key(&self, k: &str) -> String {

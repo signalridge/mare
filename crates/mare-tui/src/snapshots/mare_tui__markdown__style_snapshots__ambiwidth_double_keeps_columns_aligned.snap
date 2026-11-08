@@ -1,5 +1,6 @@
 ---
 source: crates/mare-tui/src/markdown.rs
+assertion_line: 1313
 expression: describe(&lines)
 ---
 |• one|
@@ -12,4 +13,4 @@ expression: describe(&lines)
 |▎ ⚠ Warning|
   ⟶ "▎ "=#f0d38f "⚠ Warning"=#f0d38f,b
 |▎ wide icons|
-  ⟶ "▎ "=#f0d38f "wide icons"=#9a9cc0
+  ⟶ "▎ "=#f0d38f "wide icons"=#b2b4d4

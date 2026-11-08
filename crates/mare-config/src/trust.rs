@@ -1,7 +1,6 @@
 //! Project trust: a project's `.mare/plugins` (and `.mare/init.lua`) only load after the
 //! user trusted the directory once. Decisions live in `~/.local/state/mare/trust.json`.
 
-use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 
 use anyhow::Result;
@@ -59,15 +58,29 @@ pub fn protected_resources(cwd: &Path) -> Vec<std::path::PathBuf> {
             out.push(p);
         }
     }
+    // `.agents/skills` up to the git root (to the filesystem root outside a repo), never the
+    // user-level `~/.agents/skills` (pi package-manager.ts:507-520, :2665-2668)
+    let canon = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let user_skills = home_dir().map(|h| canon(&h.join(".agents").join("skills")));
     let mut d = Some(cwd);
     while let Some(dir) = d {
         let p = dir.join(".agents").join("skills");
-        if p.is_dir() {
+        if p.is_dir() && user_skills.as_ref() != Some(&canon(&p)) {
             out.push(p);
+        }
+        if dir.join(".git").exists() {
+            break;
         }
         d = dir.parent();
     }
     out
+}
+
+fn home_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|h| !h.is_empty())
+        .map(std::path::PathBuf::from)
 }
 
 /// Where a trust decision came from.
@@ -79,6 +92,9 @@ pub enum Source {
     Saved,
     /// asked now (interactive) and saved
     Asked,
+    /// protected resources exist, nothing is saved and the TUI will ask (an overlay after the
+    /// first frame, SPEC §3.3 part four): untrusted until answered
+    Pending,
     /// protected resources exist but nobody could be asked (headless, no terminal): untrusted
     Undecided,
     /// no protected resources and nothing saved: no decision needed
@@ -98,7 +114,7 @@ impl Trust {
     pub fn state(&self) -> &'static str {
         match (self.trusted, self.source) {
             (true, _) => "trusted",
-            (false, Source::Undecided) => "undecided",
+            (false, Source::Undecided | Source::Pending) => "undecided",
             (false, Source::NotNeeded) => "none",
             (false, _) => "untrusted",
         }
@@ -107,8 +123,10 @@ impl Trust {
 
 /// Resolve trust for `cwd` (pi security.md order): a command-line `--approve` / `--no-approve`
 /// first; otherwise, when protected resources exist, the nearest saved decision; otherwise the
-/// global default, which is to ask (interactive terminals only — elsewhere nothing protected
-/// loads). Plugins can't take part: they load only after this decision.
+/// global default, which is to ask. Asking never happens here: `interactive` (the TUI) gives
+/// [`Source::Pending`] and the TUI shows the trust overlay after its first frame (after Codex
+/// `onboarding/trust_directory.rs`); elsewhere nothing protected loads ([`Source::Undecided`]).
+/// Plugins can't take part: project plugins load only after this decision.
 pub fn resolve_with(cwd: &Path, interactive: bool, cli: Option<bool>) -> Trust {
     if let Some(t) = cli {
         return Trust { trusted: t, source: Source::Cli };
@@ -116,25 +134,32 @@ pub fn resolve_with(cwd: &Path, interactive: bool, cli: Option<bool>) -> Trust {
     if let Some(d) = decision(cwd) {
         return Trust { trusted: d, source: Source::Saved };
     }
-    let protected = protected_resources(cwd);
-    if protected.is_empty() {
+    if protected_resources(cwd).is_empty() {
         return Trust { trusted: false, source: Source::NotNeeded };
     }
-    if !interactive || !std::io::stdin().is_terminal() {
-        return Trust { trusted: false, source: Source::Undecided };
+    Trust { trusted: false, source: if interactive { Source::Pending } else { Source::Undecided } }
+}
+
+/// The protected resources in `cwd`, counted by category for the trust overlay:
+/// `(category, count)` — plugins and skills count their entries, the others count files.
+pub fn summarize(cwd: &Path) -> Vec<(&'static str, usize)> {
+    let entries = |p: &Path| std::fs::read_dir(p).map(|d| d.flatten().count()).unwrap_or(0).max(1);
+    let mut cats: Vec<(&'static str, usize)> = vec![];
+    let mut add = |name: &'static str, n: usize| match cats.iter_mut().find(|(c, _)| *c == name) {
+        Some((_, c)) => *c += n,
+        None => cats.push((name, n)),
+    };
+    for p in protected_resources(cwd) {
+        let leaf = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        match leaf {
+            "plugins" => add("plugins", entries(&p)),
+            "skills" => add("skills", entries(&p)),
+            "prompts" => add("prompt templates", entries(&p)),
+            "init.lua" => add("project config (init.lua)", 1),
+            _ => add("system prompt files", 1),
+        }
     }
-    let names: Vec<String> = protected.iter().map(|p| p.strip_prefix(cwd).unwrap_or(p).display().to_string()).collect();
-    eprint!(
-        "\x1b[1m{}\x1b[0m contains project resources ({}).\nTrust this folder and load them? [y/N] ",
-        cwd.display(),
-        names.join(", ")
-    );
-    let _ = std::io::stderr().flush();
-    let mut line = String::new();
-    let _ = std::io::stdin().lock().read_line(&mut line);
-    let yes = matches!(line.trim().to_lowercase().as_str(), "y" | "yes");
-    let _ = set(cwd, yes);
-    Trust { trusted: yes, source: Source::Asked }
+    cats
 }
 
 /// [`resolve_with`] without a command-line override; just the answer.
@@ -177,8 +202,31 @@ mod tests {
         assert_eq!(protected_resources(&other).len(), 2);
         let t = resolve_with(&other, false, None);
         assert_eq!((t.trusted, t.state()), (false, "undecided"), "protected resources, nobody to ask");
+        let t = resolve_with(&other, true, None);
+        assert_eq!((t.trusted, t.source), (false, Source::Pending), "the TUI asks after its first frame");
+        let sum = summarize(&other);
+        assert!(sum.contains(&("prompt templates", 1)) && sum.iter().any(|(c, _)| *c == "skills"), "{sum:?}");
         let plain = root.path().join("plain");
         std::fs::create_dir_all(&plain).unwrap();
         assert_eq!(resolve_with(&plain, false, None).state(), "none", "nothing protected, nothing saved");
+    }
+
+    /// A git repo under the user's home: neither the user-level `~/.agents/skills` nor an
+    /// `.agents/skills` above the git root makes it a project that needs a trust decision.
+    #[test]
+    fn user_level_skills_and_dirs_above_the_git_root_are_not_project_resources() {
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: no other test in this binary reads HOME
+        unsafe { std::env::set_var("HOME", home.path()) };
+        std::fs::create_dir_all(home.path().join(".agents/skills")).unwrap();
+        let above = home.path().join("work");
+        std::fs::create_dir_all(above.join(".agents/skills")).unwrap();
+        let repo = above.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        assert!(protected_resources(&repo.join("src")).is_empty(), "{:?}", protected_resources(&repo.join("src")));
+        // inside the repo, project skills still count
+        std::fs::create_dir_all(repo.join(".agents/skills")).unwrap();
+        assert_eq!(protected_resources(&repo.join("src")).len(), 1);
     }
 }

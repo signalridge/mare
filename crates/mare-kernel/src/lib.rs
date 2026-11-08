@@ -455,6 +455,24 @@ return setmetatable({}, {
         self.st().defs = out;
     }
 
+    /// Add definitions to the running set (a later source of the same name replaces the current
+    /// definition, as in [`Self::set_defs`]). Returns the names that replaced a definition; the
+    /// caller reloads those ([`Self::reload`]) and starts the new ones ([`Self::start`] skips
+    /// active plugins). Used when a project becomes trusted mid-session (SPEC §3.3 part four).
+    pub fn merge_defs(&self, defs: Vec<PluginDef>) -> Vec<String> {
+        let mut st = self.st();
+        let mut replaced = vec![];
+        for d in defs {
+            if let Some(pos) = st.defs.iter().position(|x| x.name == d.name) {
+                replaced.push(d.name.clone());
+                st.defs[pos] = d;
+            } else {
+                st.defs.push(d);
+            }
+        }
+        replaced
+    }
+
     pub fn def_names(&self) -> Vec<String> {
         self.st().defs.iter().map(|d| d.name.clone()).collect()
     }

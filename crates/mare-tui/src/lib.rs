@@ -21,6 +21,7 @@ pub fn hooks() -> mare_shared::ui::UiHooks {
     mare_shared::ui::UiHooks {
         render: |node, width, theme| render::render_node(node, width, theme, 0),
         normalize_key: keys::normalize_key,
+        osc52: |text| out::osc52(text).is_some(),
     }
 }
 pub mod capture;
