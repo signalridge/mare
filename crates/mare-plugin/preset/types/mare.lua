@@ -147,6 +147,22 @@ function ui.Gauge(frac, width) end
 function ui.icon(name) end
 ---@return "nerd"|"unicode"|"ascii"
 function ui.detect_icons() end
+--- Terminal color depth: "truecolor" | "256" | "16" (env MARE_COLOR overrides).
+---@return "truecolor"|"256"|"16"
+function ui.color_depth() end
+--- Startup logo component (SPEC §6.3.2). Replace `bitmap` (rows; "x" = pixel) or the methods.
+---@class mare.ui.Logo
+---@field bitmap string[]
+---@field min_width integer narrower terminals get the one-line form
+ui.Logo = {}
+---@return mare.Node[] text rows of the half-block logo (body MareLogo, shadow MareLogoShadow)
+function ui.Logo:lines() end
+---@param info {version: string, cwd: string, model?: string}
+---@return mare.Node
+function ui.Logo:render(info) end
+---@param info {version: string, cwd: string, model?: string}
+---@return mare.Node
+function ui.Logo:compact(info) end
 ---@return string
 function ui.icon_set() end
 ---@param name "nerd"|"unicode"|"ascii"
@@ -522,6 +538,8 @@ function LlmService:base_url(provider, default) end
 ---@field display? mare.Node
 ---@field max_line_chars? integer
 ---@field no_truncate? boolean
+---@field error_code? "tool_timeout"|string set by the tools service (e.g. the call hit its timeout)
+---@field cancelled? boolean the call was cancelled (Esc, or its plugin was reloaded)
 
 ---@class mare.ToolsService
 local ToolsService = {}
@@ -611,6 +629,28 @@ function AgentService:notify(text, opts) end
 ---@field started integer epoch ms
 ---@field ended integer|nil
 ---@field handle mare.Job|table
+
+--- The built-in permissions plugin (SPEC §5.9). Presets read-only / auto / full-access; "custom"
+--- when the session's sandbox matches no preset. Emits `permission/changed {preset, label}`.
+---@class mare.PermissionsService
+local PermissionsService = {}
+---@return "read-only"|"auto"|"full-access"|"custom"
+function PermissionsService:preset() end
+--- Switch preset (`confirm` asks before the first switch to full access).
+---@param name "read-only"|"auto"|"full-access"|"yolo"
+---@param opts? {confirm?: boolean}
+---@return string|nil preset, string? err
+function PermissionsService:set(name, opts) end
+---@return string[]
+function PermissionsService:presets() end
+--- Effective rules: init.lua `rules`, persisted ("always allow") and session rules.
+---@return table[]
+function PermissionsService:rules() end
+--- The vote this plugin casts for a call (for UIs and tests).
+---@param call table
+---@param info? {side_effect?: string, unconfined?: boolean}
+---@return {decision: "allow"|"ask"|"deny", reason?: string, sandbox?: any, amendment?: table}
+function PermissionsService:check(call, info) end
 
 ---@class mare.JobsService
 local JobsService = {}
@@ -786,7 +826,10 @@ function Ctx:bail(event, ...) end
 --- Security dispatch (SPEC §3.6): every listener votes — nil / true / "allow", "ask",
 --- false / "deny", or `{decision, reason, sandbox?}` / `{block = reason}` / `{ask = reason}` —
 --- and the strictest wins (deny > ask > allow). Errors, timeouts, disconnects and unrecognised
---- votes count as deny. Used for `tool/before` and `tool/approval`.
+--- votes count as deny. Used for `tool/before`, `tool/approval` and `net/approval`.
+--- Approval votes may also say "allow_session" / "allow_amend" (allow-class; `amendment` = a
+--- rule to persist) or "abort" (deny + end the turn). Result: `{decision, grant?, abort?,
+--- amendment?, reason?, sandbox?, reasons}` — `decision` stays "allow"|"ask"|"deny".
 ---@async
 ---@param event string
 ---@return {decision: "allow"|"ask"|"deny", reason?: string, reasons: {plugin: string, decision: string, reason?: string}[], sandbox?: any, block?: string}
@@ -1235,6 +1278,22 @@ function mare.text.hashline_anchor(path, line) end
 ---@param line string
 ---@return string
 function mare.text.hashline_hash(line) end
+--- POSIX-shell word splitting (nil when quoting is malformed) and whether the command uses
+--- compound syntax outside quotes (`;` `&` `|` `<` `>` newline, `$(…)`, backticks). Command rules
+--- must never match a compound command by its first words.
+---@param cmd string
+---@return string[]|nil argv, boolean compound
+function mare.text.shell_split(cmd) end
+--- Parse a shell command into plain-word segments joined by `&&` `||` `;` `|` (SPEC §5.9 part
+--- five). `analyzable = false` (with `reason`) for substitutions, expansions, subshells,
+--- redirections other than fixed sinks (`/dev/null`, `2>&1`), `eval`, nested shells beyond one
+--- `bash -c '…'` level, syntax errors, unknown syntax or an exhausted budget. `script` is the
+--- inner script of a `bash -lc '…'` / `pwsh -Command '…'` wrapper. PowerShell uses a
+--- conservative lexer (plain words, `|`, `;` only).
+---@param cmd string
+---@param opts? {shell?: "bash"|"powershell", budget_ms?: integer, max_nodes?: integer}
+---@return {analyzable: boolean, reason?: string, segments: {argv: string[], op?: "&&"|"||"|";"|"|"}[], script?: string}
+function mare.text.shell_parse(cmd, opts) end
 
 mare.task = {}
 ---@param fn async fun(...): any
@@ -1624,14 +1683,21 @@ function mare.reload_config() end
 --   headless end, SIGTERM/SIGHUP — listeners are awaited), session/start {id, path, resumed},
 -- session/new {id, path}, session/loaded, session/changed {id, path, reason =
 --   "resume"|"new"|"fork"} (path = the session JSONL file, fixed before its first write),
--- agent/start {text, continue?, notification?}, agent/turn-start {turn},
+-- agent/start {text, continue?, notification?, turn_id}, agent/turn-start {turn},
 -- agent/turn-end {message, results, usage}, agent/stream (chunked), agent/message,
 -- agent/tool-start {call = {id, name, arguments}}, agent/tool-update, agent/tool-end,
 -- agent/end {messages, error}, agent/error {error},
 -- agent/turn-stopping (bail: return a message to keep the loop going),
 -- tool/before (policy: (call, {side_effect, idempotent, unconfined}) — vote deny/ask/allow;
 --   an allow/ask vote may carry `sandbox` = the per-call policy), tool/approval (policy, same
---   args: answers an "ask"; without listeners the TUI asks, headless denies),
+--   args + the tool/before verdict: answers an "ask" with allow | allow_session | allow_amend
+--   (+ amendment) | deny | abort; without listeners the TUI asks, headless denies; an RPC host
+--   with capabilities.approvals answers via approval.request),
+-- tool/approval-result {call, info, decision, amendment?, source = "policy"|"user"|"none"}
+--   (what was decided — the permissions plugin caches allow_session / persists amendments),
+-- net/approval (policy {host, port}: a sandboxed command wants a host outside the network
+--   allow list; nobody listening = refused; allow_session / allow_amend are cached per
+--   session and host:port in core), net/approval-result {host, port, decision},
 -- agent/tool-state (bail {call_id, name, state = "prepared"|"started"|"completed", side_effect,
 --   idempotent} -> true | {error}; the session stores it durably),
 -- request/prepare {model} (before the first request of each prompt: refresh what it needs),
@@ -1640,7 +1706,7 @@ function mare.reload_config() end
 -- input/transform / context/transform / request/build / context/system (waterfall),
 -- llm/model-changed, model/changed {model, ref, provider, id}, llm/retry, usage/changed,
 -- compact/start, compact/end, ui/resize,
--- ui/wait-start / ui/wait-end {kind = "select"|"input"|"confirm"|"sudo"|..., title} (waiting for
+-- ui/wait-start / ui/wait-end {kind = "select"|"input"|"confirm"|"approval"|"sudo"|..., title} (callers pass `wait_kind` to name it) (waiting for
 --   the user; emitted around mare.ui.select/input/confirm whoever implements them — other waits
 --   such as approvals or sudo prompts emit them with their own kind),
 -- jobs/changed {job = {id, kind, label, description, status = "running"|"completed"|"failed"|
@@ -1697,10 +1763,15 @@ function Pty:kill() end
 function Pty:try_wait() end
 ---@return integer|nil
 function Pty:pid() end
+--- What the sandbox actually enforces for this terminal (nil when unconfined).
+---@return mare.SandboxReport|nil
+function Pty:sandbox() end
 
 mare.pty = {}
---- Run a program in a pseudo-terminal (interactive tools).
----@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, cols?: integer, rows?: integer}
+--- Run a program in a pseudo-terminal (interactive tools). Inside a confined tool call (or with
+--- `sandbox`) the program is confined like `mare.proc`: Seatbelt / bubblewrap wrap it inside the
+--- PTY; on Windows the sandbox runner owns the ConPTY and bridges it; Landlock refuses.
+---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, cols?: integer, rows?: integer, sandbox?: mare.SandboxSpec}
 ---@return mare.Pty
 function mare.pty.spawn(opts) end
 

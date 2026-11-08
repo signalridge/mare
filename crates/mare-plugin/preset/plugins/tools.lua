@@ -125,6 +125,28 @@ return {
 			local d = registry[name]
 			return d ~= nil and d.readonly == true
 		end
+		--- concurrency_safe(call) -> bool: may this call overlap other safe calls (dsh
+		--- isConcurrencySafe)? A tool may decide per call from its arguments with
+		--- `concurrency_safe = function(args) -> bool` (or a boolean); the default is `readonly`.
+		--- An error in the predicate counts as unsafe (the call runs alone).
+		function tools.concurrency_safe(_, _, call)
+			local d = registry[call.name]
+			if not d then
+				return false
+			end
+			local f = d.concurrency_safe
+			if type(f) == "function" then
+				local args = call.arguments
+				if type(args) == "string" then
+					args = mare.json.decode(args) or {}
+				end
+				local ok, v = pcall(f, args or {})
+				return ok and v == true
+			elseif type(f) == "boolean" then
+				return f
+			end
+			return d.readonly == true
+		end
 		--- side_effect(name) -> side_effect, idempotent, unconfined
 		function tools.side_effect(_, _, name)
 			local d = registry[name]
@@ -317,28 +339,33 @@ return {
 				sandbox = opts and opts.sandbox,
 				unconfined = def.unconfined,
 			}
-			local done, ok, res = mare.task.timeout(timeout, function()
-				-- a tool that ignores its token still ends when the token is cancelled
-				local which, a, b = mare.task.select(function()
-					return mare.exec.run(ectx, function()
-						return pcall(def.execute, args, tctx)
-					end)
-				end, function()
-					tok:wait()
-					-- cooperative tools (bash: kill the job, return the output so far) get a
-					-- moment to finish on their own before the call is cut off
-					mare.task.sleep(cfg.cancel_grace_ms)
+			-- dsh timeout-policy: on timeout the call's token is cancelled first, so cooperative tools
+			-- (bash: kill the job, return the output so far) stop on their own within the grace
+			-- period; a tool that ignores its token is cut off after that
+			local timed_out = false
+			local which, ok, res = mare.task.select(function()
+				return mare.exec.run(ectx, function()
+					return pcall(def.execute, args, tctx)
 				end)
-				if which == 2 then
-					return true, { content = "Tool call cancelled", is_error = true, cancelled = true }
+			end, function()
+				if mare.task.sleep(timeout, tok) then
+					timed_out = true
+					tok:cancel()
 				end
-				return a, b
+				mare.task.sleep(cfg.cancel_grace_ms)
 			end)
 			if running then
 				running[tok] = nil
 			end
-			if not done then
-				return { content = ("Tool timed out after %d ms"):format(timeout), is_error = true }
+			if which == 2 then
+				if timed_out then
+					return {
+						content = ("Tool timed out after %d ms"):format(timeout),
+						is_error = true,
+						error_code = "tool_timeout",
+					}
+				end
+				return { content = "Tool call cancelled", is_error = true, cancelled = true }
 			end
 			if not ok then
 				res = { content = tostring(res), is_error = true }
@@ -346,6 +373,11 @@ return {
 				res = { content = res }
 			end
 			res = res or { content = "" }
+			if timed_out then
+				-- stopped by its own token after the timeout: still a timeout to the caller
+				res.is_error = true
+				res.error_code = "tool_timeout"
+			end
 			-- refusals recorded by the core policy layer: reliable evidence for targeted hints
 			if ectx.denials then
 				res.sandbox_denials = ectx.denials
@@ -717,7 +749,15 @@ return {
 				content = text,
 				max_line_chars = search and cfg.max_line_chars or nil,
 				is_error = (r.code ~= nil and r.code ~= 0) or r.failed == true,
-				details = { code = r.code, output = out, job_id = r.job_id },
+				details = {
+					code = r.code,
+					output = out,
+					job_id = r.job_id,
+					-- reliable sandbox evidence (seatbelt/bwrap refusal, proxy-denied host) for the
+					-- permissions layer's targeted hints; nil for ordinary failures
+					sandbox_denials = r.denial and { r.denial } or nil,
+					sandbox = r.sandbox,
+				},
 			}
 		end
 
@@ -765,6 +805,8 @@ return {
 				code = r.code,
 				notes = notes,
 				failed = r.timed_out or r.cancelled,
+				denial = r.denial,
+				sandbox = r.sandbox,
 			}, spill)
 		end
 
@@ -841,6 +883,11 @@ return {
 				}
 			end
 			local r = h:read({ max_bytes = cfg.bash_read_bytes })
+			local denial, report
+			if h.sandbox_denied then
+				denial = h:sandbox_denied(r.text or "")
+				report = h:sandbox()
+			end
 			local notes = {}
 			if job.kill_reason then
 				notes[#notes + 1] = ("[stopped: %s]"):format(job.kill_reason)
@@ -852,6 +899,8 @@ return {
 				notes = notes,
 				failed = job.kill_reason ~= nil or (st.code == nil and st.signal ~= nil),
 				job_id = job.id,
+				denial = denial,
+				sandbox = report,
 			}, spill)
 		end
 

@@ -1,6 +1,7 @@
 -- faux: scripted provider for tests and offline demos.
 -- Script via env MARE_FAUX_SCRIPT (path to a JSON array of assistant turns) or config
--- [plugins.provider-faux] script = [...]. Each turn: {text=, thinking=, tool_calls={{name=, arguments={}}}}.
+-- [plugins.provider-faux] script = [...]. Each turn: {text=, thinking=, tool_calls={{name=, arguments={}}},
+-- error=, retryable=, kind=, delay_ms= (pause per 8-byte chunk), stop= (stop_reason override)}.
 -- Without a script it echoes the last user message.
 return {
 	name = "provider-faux",
@@ -44,6 +45,8 @@ return {
 					efforts = { "low", "medium", "high" },
 					cost = { input = 1, output = 2 },
 				},
+				-- a second model, for tests that switch models
+				{ id = "echo2", name = "Faux Echo 2", context_window = 100000, max_output = 4096 },
 			},
 			stream = function(req, sink)
 				turn = turn + 1
@@ -63,6 +66,9 @@ return {
 						local chunk = string.sub(step.text, i, i + 7)
 						sink({ type = "text_delta", delta = chunk })
 						i = i + 8
+						if step.delay_ms then -- tests: a slow stream (abort / steer mid-turn)
+							mare.task.sleep(step.delay_ms, req.cancel)
+						end
 						if req.cancel and req.cancel:is_cancelled() then
 							error("aborted")
 						end
@@ -84,7 +90,7 @@ return {
 				return {
 					role = "assistant",
 					content = content,
-					stop_reason = (#(step.tool_calls or {}) > 0) and "tool_use" or "stop",
+					stop_reason = step.stop or ((#(step.tool_calls or {}) > 0) and "tool_use" or "stop"),
 					usage = {
 						input = input_tokens,
 						output = mare.text.tokens(step.text or ""),

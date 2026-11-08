@@ -183,13 +183,17 @@ return {
 			return m
 		end
 
-		function llm.set_model(self, caller, ref)
+		--- set_model(ref, opts?) — opts.save = false: this session only (restored on resume), the
+		--- default in state.json stays as it is
+		function llm.set_model(self, caller, ref, opts)
 			local m = self:resolve(caller, ref)
 			if not m then
 				error("unknown model: " .. tostring(ref))
 			end
 			state.model = m.ref
-			save_state("model", m.ref)
+			if not (opts and opts.save == false) then
+				save_state("model", m.ref)
+			end
 			ctx:emit("llm/model-changed", { model = m, effort = self:effort(caller) })
 			-- user-facing event for per-model settings: mare.on("model/changed", fn) (SPEC §9.1)
 			ctx:emit("model/changed", { model = m, ref = m.ref, provider = m.provider, id = m.id })
@@ -220,12 +224,14 @@ return {
 		function llm.raw_effort(_, _)
 			return state.effort
 		end
-		function llm.set_effort(self, caller, e)
+		function llm.set_effort(self, caller, e, opts)
 			if not EFFORT_INDEX[e] then
 				error("unknown effort: " .. tostring(e))
 			end
 			state.effort = e
-			save_state("effort", e)
+			if not (opts and opts.save == false) then
+				save_state("effort", e)
+			end
 			ctx:emit("llm/model-changed", { model = self:current(caller), effort = self:effort(caller) })
 		end
 
@@ -253,10 +259,25 @@ return {
 			if req.effort == nil then
 				req.effort = self:clamp_effort(caller, model, state.effort)
 			end
+			-- text streamed so far in the current attempt: an aborted / failed response keeps it,
+			-- marked interrupted (dsh interruptedBlocks). Thinking and partial tool calls are not
+			-- kept (unsigned thinking / cut-off arguments can't be replayed).
+			local partial = {}
+			local function partial_content()
+				local out = {}
+				for _, b in ipairs(partial) do
+					if b.text ~= "" then
+						out[#out + 1] = { type = "text", text = b.text }
+					end
+				end
+				return out
+			end
 			local function failed(res, kind)
+				local content = partial_content()
 				return {
 					role = "assistant",
-					content = {},
+					content = content,
+					interrupted = #content > 0 or nil,
 					stop_reason = "error",
 					error = err_text(res),
 					error_kind = kind or (type(res) == "table" and res.kind) or nil,
@@ -265,9 +286,11 @@ return {
 				}
 			end
 			local function aborted()
+				local content = partial_content()
 				return {
 					role = "assistant",
-					content = {},
+					content = content,
+					interrupted = #content > 0 or nil,
 					stop_reason = "aborted",
 					model = model.id,
 					provider = model.provider,
@@ -278,8 +301,17 @@ return {
 				-- Codex/dsh: a dropped stream is retried from scratch as long as no tool call was
 				-- emitted yet; the partial text is discarded (listeners get llm/retry {reset=true}).
 				local emitted, tool_emitted = false, false
+				partial = {}
 				local function wrapped(ev)
 					emitted = true
+					if ev.type == "text_delta" then
+						local last = partial[#partial]
+						if not last or last.id ~= ev.id then
+							last = { id = ev.id, text = "" }
+							partial[#partial + 1] = last
+						end
+						last.text = last.text .. (ev.delta or "")
+					end
 					if ev.type == "tool_call_start" or ev.type == "tool_call_delta" then
 						tool_emitted = true
 					end
@@ -293,6 +325,10 @@ return {
 					ok, res = false, { message = "empty response from model", retryable = true }
 				end
 				if ok then
+					if res.stop_reason == "aborted" and #(res.content or {}) == 0 then
+						res.content = partial_content()
+						res.interrupted = #res.content > 0 or nil
+					end
 					res.model = res.model or model.id
 					res.provider = res.provider or model.provider
 					return res

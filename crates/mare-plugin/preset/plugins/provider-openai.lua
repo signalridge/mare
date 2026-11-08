@@ -27,6 +27,7 @@ function M.convert_messages(messages, model_id)
 					content[#content + 1] = {
 						type = "input_image",
 						image_url = ("data:%s;base64,%s"):format(b.mime or "image/png", b.data),
+						detail = b.detail or "auto",
 					}
 				end
 			end
@@ -66,16 +67,27 @@ function M.convert_messages(messages, model_id)
 				end
 			end
 		elseif m.role == "tool_result" then
-			local parts = {}
+			local parts, items, has_image = {}, {}, false
 			for _, b in ipairs(m.content) do
 				if b.type == "text" then
 					parts[#parts + 1] = b.text
+					items[#items + 1] = { type = "input_text", text = b.text }
+				elseif b.type == "image" then
+					has_image = true
+					items[#items + 1] = {
+						type = "input_image",
+						image_url = ("data:%s;base64,%s"):format(b.mime or "image/png", b.data),
+						detail = b.detail or "auto",
+					}
 				end
 			end
 			input[#input + 1] = {
 				type = "function_call_output", -- retyped below for custom calls
 				call_id = m.tool_call_id,
-				output = table.concat(parts, "\n"),
+				-- images go back as content items (Codex FunctionCallOutputPayload, pi
+				-- openai-responses-shared); text-only outputs stay a plain string
+				output = has_image and items or table.concat(parts, "\n"),
+				text_output = table.concat(parts, "\n"),
 			}
 		end
 	end
@@ -117,6 +129,11 @@ function M.normalize(items)
 			local kind = calls[it.call_id]
 			if kind then
 				it.type = CALL_TYPES[kind]
+				-- custom (freeform) tool outputs are plain text
+				if it.type == "custom_tool_call_output" and type(it.output) == "table" then
+					it.output = it.text_output or ""
+				end
+				it.text_output = nil
 				out[#out + 1] = it
 			end -- orphan output: dropped
 		else
@@ -188,10 +205,38 @@ function M.parse_rate_limits(h)
 	return snap
 end
 
+-- errors that won't go away by retrying (Codex sse/responses.rs, api_bridge.rs)
+local FATAL_HINTS = {
+	insufficient_quota = "quota exceeded — check your plan and billing",
+	usage_not_included = "this model is not included in your plan",
+}
+local FATAL = {
+	insufficient_quota = true,
+	usage_not_included = true,
+	cyber_policy = true,
+	invalid_prompt = true,
+	bio_policy = true,
+}
+
+--- `try again in 1.5s` / `try again in 300ms` in a rate-limit message → ms (Codex try_parse_retry_after)
+function M.retry_after_from_text(message)
+	local v, unit = string.match(string.lower(tostring(message or "")), "try again in%s*(%d+%.?%d*)%s*(m?s)")
+	if not v then
+		v, unit = string.match(string.lower(tostring(message or "")), "try again in%s*(%d+%.?%d*)%s*(seconds?)")
+	end
+	v = tonumber(v)
+	if not v then
+		return nil
+	end
+	return unit == "ms" and math.floor(v) or math.floor(v * 1000)
+end
+
 --- Structured error from an API error message/code (overflow vs retryable vs fatal).
-function M.classify(message, code, status)
+--- `err` is the decoded API error object when there is one ({type, code, plan_type, resets_at}).
+function M.classify(message, code, status, err)
 	local m = string.lower(tostring(message or ""))
 	code = code and tostring(code) or ""
+	local etype = err and err.type and tostring(err.type) or ""
 	if
 		code == "context_length_exceeded"
 		or m:find("context window", 1, true)
@@ -200,6 +245,34 @@ function M.classify(message, code, status)
 		or m:find("prompt is too long", 1, true)
 	then
 		return { message = message, retryable = false, kind = "context_overflow", status = status }
+	end
+	if etype == "usage_limit_reached" or code == "usage_limit_reached" then
+		-- subscription limit: retrying can't help before the reset (Codex UsageLimitReached)
+		local resets_at = err and tonumber(err.resets_at)
+		local msg = "usage limit reached" .. (err and err.plan_type and (" (" .. err.plan_type .. " plan)") or "")
+		if resets_at then
+			msg = msg .. "; resets at " .. os.date("%Y-%m-%d %H:%M", resets_at)
+		end
+		return {
+			message = msg,
+			retryable = false,
+			kind = "usage_limit",
+			status = status,
+			code = "usage_limit_reached",
+			plan_type = err and err.plan_type,
+			resets_at = resets_at,
+		}
+	end
+	local fatal = FATAL[code] or FATAL[etype]
+	if fatal then
+		local hint = FATAL_HINTS[code ~= "" and code or etype]
+		return {
+			message = hint and (tostring(message) .. " (" .. hint .. ")") or message,
+			retryable = false,
+			kind = "fatal",
+			status = status,
+			code = code ~= "" and code or etype,
+		}
 	end
 	local retryable = (status ~= nil and (status == 429 or status >= 500))
 		or code == "rate_limit_exceeded"
@@ -211,7 +284,11 @@ function M.classify(message, code, status)
 		or m:find("overloaded", 1, true) ~= nil
 		or m:find("try again", 1, true) ~= nil
 		or m:find("server error", 1, true) ~= nil
-	return { message = message, retryable = retryable, status = status, code = code ~= "" and code or nil }
+	local e = { message = message, retryable = retryable, status = status, code = code ~= "" and code or nil }
+	if retryable then
+		e.retry_after_ms = M.retry_after_from_text(message)
+	end
+	return e
 end
 
 --- Streaming state machine: feed SSE events, get the final assistant message.
@@ -296,21 +373,33 @@ function M.new_parser(sink)
 				reasoning = u.output_tokens_details and u.output_tokens_details.reasoning_tokens or 0,
 			}
 			if t == "response.incomplete" then
-				P.stop = "length"
+				-- max_output_tokens → a normal "length" stop (the agent fails the truncated tool
+				-- calls); any other reason (content filter, …) is an error naming it (Codex)
+				local reason = r.incomplete_details and r.incomplete_details.reason or "unknown"
+				P.incomplete_reason = reason
+				if reason == "max_output_tokens" then
+					P.stop = "length"
+				else
+					P.error = "Incomplete response returned, reason: " .. tostring(reason)
+					P.error_code = "incomplete"
+					P.error_obj = { code = "incomplete", reason = reason }
+				end
 			end
 		elseif t == "response.failed" then
 			local r = d.response or {}
 			P.error = (r.error and r.error.message) or "response failed"
 			P.error_code = r.error and r.error.code
+			P.error_obj = r.error
 		elseif t == "error" then
 			P.error = d.message or (d.error and d.error.message) or ev.data
 			P.error_code = d.code or (d.error and d.error.code)
+			P.error_obj = d.error or d
 		end
 	end
 
 	function P.finish()
 		if P.error then
-			error(M.classify(P.error, P.error_code))
+			error(M.classify(P.error, P.error_code, nil, P.error_obj))
 		end
 		if not P.completed then
 			-- Codex: a stream that ends without response.completed was cut off; retry it
@@ -509,6 +598,12 @@ return {
 				false
 		end
 
+		-- x-codex-turn-state token of the running turn (reset when a new prompt starts)
+		local turn_state
+		ctx:on("agent/start", function()
+			turn_state = nil
+		end)
+
 		local function stream(req, sink, retried_auth)
 			local url, headers, codex = endpoint()
 			local model = req.model
@@ -529,7 +624,20 @@ return {
 			end
 			if req.session_id and req.cache ~= false then
 				body.prompt_cache_key = req.session_id
-				headers["session_id"] = req.session_id
+			end
+			-- Codex build_session_headers + responses.rs: session-id / thread-id, the request id,
+			-- the sticky-routing token of this turn and the sub-agent kind
+			if req.session_id then
+				headers["session-id"] = req.session_id
+				headers["thread-id"] = req.session_id
+				headers["x-client-request-id"] = req.session_id
+			end
+			if turn_state then
+				headers["x-codex-turn-state"] = turn_state
+			end
+			local subagent = req.subagent or (mare.mode == "child" and "collab_spawn" or nil)
+			if subagent then
+				headers["x-openai-subagent"] = subagent
 			end
 			local tools = M.convert_tools(req.tools, function(name)
 				return ctx.tools and ctx.tools:get(name)
@@ -574,10 +682,21 @@ return {
 					msg = tostring(j.detail)
 				end
 				local retry_after = tonumber(resp.headers["retry-after"] or "")
-				local e =
-					M.classify(("OpenAI %d: %s"):format(resp.status, msg), j and j.error and j.error.code, resp.status)
-				e.retry_after_ms = retry_after and retry_after * 1000
+				local e = M.classify(
+					("OpenAI %d: %s"):format(resp.status, msg),
+					j and j.error and j.error.code,
+					resp.status,
+					j and j.error
+				)
+				if retry_after then
+					e.retry_after_ms = retry_after * 1000
+				end
 				error(e)
+			end
+			-- sticky routing (Codex x-codex-turn-state): replayed on every request of this turn
+			local ts = resp.headers and resp.headers["x-codex-turn-state"]
+			if ts and ts ~= "" then
+				turn_state = ts
 			end
 			local limits = M.parse_rate_limits(resp.headers or {})
 			if limits then

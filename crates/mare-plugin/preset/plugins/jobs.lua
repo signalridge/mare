@@ -18,6 +18,7 @@ return {
 	config = {
 		buffer_bytes = 1024 * 1024, -- ring buffer per job
 		max_running = 8, -- concurrent jobs per agent
+		max_jobs = 64, -- jobs kept in total; finished ones beyond this are pruned, least recently used first (Codex)
 		wait_timeout_ms = 30000, -- job_output wait default
 		max_wait_ms = 600000, -- job_output wait cap
 		read_max_bytes = 50 * 1024, -- job_output returns at most this much per call
@@ -158,6 +159,37 @@ return {
 			notify(job)
 		end
 
+		-- keep at most cfg.max_jobs: drop finished jobs, least recently used first (running jobs are
+		-- bounded by max_running and never pruned) — Codex unified_exec prune_processes_if_needed
+		local function prune()
+			local excess = #order - cfg.max_jobs
+			if excess <= 0 then
+				return
+			end
+			local finished = {}
+			for _, id in ipairs(order) do
+				local j = jobs[id]
+				if j and j.status ~= "running" then
+					finished[#finished + 1] = j
+				end
+			end
+			table.sort(finished, function(a, b)
+				return (a.used or a.ended or a.started) < (b.used or b.ended or b.started)
+			end)
+			local drop = {}
+			for i = 1, math.min(excess, #finished) do
+				drop[finished[i].id] = true
+				jobs[finished[i].id] = nil
+			end
+			local kept = {}
+			for _, id in ipairs(order) do
+				if not drop[id] then
+					kept[#kept + 1] = id
+				end
+			end
+			order = kept
+		end
+
 		local service = {}
 
 		--- track(spec) -> job: register anything with the handle interface as a job.
@@ -178,6 +210,7 @@ return {
 			}
 			jobs[job.id] = job
 			order[#order + 1] = job.id
+			prune()
 			record({ event = "start", id = job.id, kind = kind, description = job.description })
 			changed(job)
 			ctx:spawn(function()
@@ -221,6 +254,7 @@ return {
 		function service.get(_, _, id, owner)
 			local j = jobs[id]
 			if j and (owner == nil or j.owner == owner) then
+				j.used = now() -- recency for pruning
 				return j
 			end
 			return nil

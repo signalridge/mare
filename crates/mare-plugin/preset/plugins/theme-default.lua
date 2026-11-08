@@ -1,5 +1,5 @@
--- theme-default: assigns the named styles (Neovim highlight-group style). Restrained palette:
--- default fg + grays + one accent. Override any style in init.lua:
+-- theme-default: assigns the named styles (Neovim highlight-group style). Restrained palette on
+-- a tuned Catppuccin base (Mocha = dark, Latte = light; SPEC §6.3.2): grays + accent + accent2. Override any style in init.lua:
 --   mare.ui.style("MareAccent", { fg = "#7aa2f7" })
 --   mare.setup { theme = { MareToolName = { fg = "#7aa2f7", bold = true }, MareDim = "#5c6370" } }
 -- A theme package is just a plugin like this one (plus optional component overrides).
@@ -32,7 +32,7 @@ local function palette(p)
 		MareToolGutter = { fg = p.dim },
 		MareHeading = { fg = p.accent, bold = true },
 		MareLink = { fg = p.blue },
-		MareInlineCode = { fg = p.purple },
+		MareInlineCode = { fg = p.accent2 },
 		MareCodeBlock = { bg = p.code_bg },
 		MareQuote = { fg = p.muted },
 		MareDiffAdd = { bg = p.add_bg },
@@ -50,13 +50,15 @@ local function palette(p)
 		MareHint = { fg = p.dim },
 		-- interface shell (SPEC §6.3.1, lazygit activeBorderColor / searchingActiveBorderColor …)
 		MareBorderActive = { fg = p.accent, bold = true },
-		MareBorderSearch = { fg = p.cyan, bold = true },
+		MareBorderSearch = { fg = p.accent2, bold = true },
 		MareTitle = { fg = p.accent, bold = true },
 		MareSelectionInactive = { bold = true },
 		MareKeyHint = { fg = p.accent },
-		MareModeSafe = { fg = p.on_color, bg = p.green, bold = true },
+		-- permission preset capsules (SPEC §5.9): READ / AUTO / FULL / CUSTOM
+		MareModeReadOnly = { fg = p.on_color, bg = p.green, bold = true },
 		MareModeAuto = { fg = p.on_color, bg = p.blue, bold = true },
-		MareModeYolo = { fg = "#ffffff", bg = p.alarm, bold = true },
+		MareModeFull = { fg = p.on_color, bg = p.red, bold = true },
+		MareModeCustom = { fg = p.on_color, bg = p.yellow, bold = true },
 		MareNotifyInfo = { fg = p.green, bold = true },
 		MareNotifyWarn = { fg = p.yellow, bold = true },
 		MareNotifyError = { fg = p.red, bold = true },
@@ -66,70 +68,119 @@ local function palette(p)
 		MareFileCode = { fg = p.accent },
 		MareFileDoc = { fg = p.text },
 		MareFileConfig = { fg = p.yellow },
-		MareFileMedia = { fg = p.purple },
+		MareFileMedia = { fg = p.accent2 },
 		MareFileArchive = { fg = p.red },
 		MareFileDefault = {},
+		-- startup logo (SPEC §6.3.2): body accent, drop shadow accent2; a cell whose halves differ
+		-- is drawn as ▀ with fg = upper color, bg = lower color
+		MareLogo = { fg = p.accent },
+		MareLogoShadow = { fg = p.accent2 },
+		MareLogoBodyOverShadow = { fg = p.accent, bg = p.accent2 },
+		MareLogoShadowOverBody = { fg = p.accent2, bg = p.accent },
+		MarePrompt = { fg = p.accent, bold = true },
+		MareMark = { fg = p.accent },
 	}
 end
 
-local FLAVORS = {
-	dark = palette({
-		accent = "#d7875f",
-		muted = "#8a8a8a",
-		dim = "#6c6c6c",
-		subtle = "#4e4e4e",
-		border = "#5f5f5f",
-		text = "#d0d0d0",
-		red = "#e06c75",
-		yellow = "#e5c07b",
-		green = "#98c379",
-		blue = "#61afef",
-		cyan = "#56b6c2",
-		purple = "#c6a0f6",
-		alarm = "#d73a49",
-		on_color = "#1c1c1c",
-		code_bg = "#262626",
-		add_bg = "#1f3a26",
-		del_bg = "#452125",
-		add_word = "#2e5c3a",
-		del_word = "#6e3036",
-		selection = "#3a3a3a",
-	}),
-	light = palette({
-		accent = "#b5532a",
-		muted = "#6a6a6a",
-		dim = "#8a8a8a",
-		subtle = "#b8b8b8",
-		border = "#a8a8a8",
-		text = "#303030",
-		red = "#c0392b",
-		yellow = "#9a6a00",
-		green = "#2e7d32",
-		blue = "#1f6fc5",
-		cyan = "#00838f",
-		purple = "#7b4bb7",
-		alarm = "#c62828",
+-- SPEC §6.3.2 palette "薄暮": Catppuccin gray skeleton, mare's own accent (blue-violet) and
+-- accent2 (pink-orange). Local backgrounds below are the fallback values computed against the
+-- Catppuccin backgrounds #1e1e2e / #eff1f5; with a measured background they are re-blended.
+local COLORS = {
+	dark = {
+		accent = "#a0a4ff",
+		accent2 = "#ffa38f",
+		text = "#cdd6f4",
+		muted = "#9a9cc0",
+		dim = "#6f7194",
+		subtle = "#585b70",
+		border = "#51517e",
+		selection = "#2e2e47",
+		code_bg = "#181825",
+		green = "#9cd8b0",
+		yellow = "#f0d38f",
+		red = "#f57fa0",
+		blue = "#85c1f5",
+		add_bg = "#323c43",
+		del_bg = "#402e40",
+		add_word = "#465a58",
+		del_word = "#633d52",
+		on_color = "#141626",
+	},
+	light = {
+		accent = "#5558d6",
+		accent2 = "#d8604c",
+		text = "#4c4f69",
+		muted = "#6c6f85",
+		dim = "#9ca0b0",
+		subtle = "#bcc0cc",
+		border = "#c4c5e3",
+		selection = "#dddff1",
+		code_bg = "#e5e7eb",
+		green = "#2f8a5c",
+		yellow = "#a0780f",
+		red = "#c8406a",
+		blue = "#2675c4",
+		add_bg = "#d0e1dd",
+		del_bg = "#e9d5df",
+		add_word = "#b2d0c4",
+		del_word = "#e3b8c9",
 		on_color = "#ffffff",
-		code_bg = "#f0f0f0",
-		add_bg = "#dcf5e0",
-		del_bg = "#fbe0e0",
-		add_word = "#a8e0b0",
-		del_word = "#f3b0b0",
-		selection = "#dcdcdc",
-	}),
+	},
 }
+
+-- local backgrounds blended from the real terminal background (OSC 11 → ui/background {r,g,b}):
+-- the terminal background and body text color are never set (MareText stays empty)
+local function hex(c)
+	return ("#%02x%02x%02x"):format(c[1], c[2], c[3])
+end
+local function rgb(h)
+	return { tonumber(h:sub(2, 3), 16), tonumber(h:sub(4, 5), 16), tonumber(h:sub(6, 7), 16) }
+end
+local function mix(a, b, t) -- a + (b - a) * t
+	return {
+		math.floor(a[1] + (b[1] - a[1]) * t + 0.5),
+		math.floor(a[2] + (b[2] - a[2]) * t + 0.5),
+		math.floor(a[3] + (b[3] - a[3]) * t + 0.5),
+	}
+end
+
+--- blend(colors, bg) -> colors with diff / selection / code backgrounds derived from bg
+--- (16% green/red for diff lines, 32% for changed words, 12% accent for selection, bg darkened
+--- 20% (dark) / 4% (light) for code blocks); replace this function in a theme package
+local function blend(c, bg, flavor)
+	local out = {}
+	for k, v in pairs(c) do
+		out[k] = v
+	end
+	local g, r = rgb(c.green), rgb(c.red)
+	out.add_bg, out.del_bg = hex(mix(bg, g, 0.16)), hex(mix(bg, r, 0.16))
+	out.add_word, out.del_word = hex(mix(bg, g, 0.32)), hex(mix(bg, r, 0.32))
+	out.selection = hex(mix(bg, rgb(c.accent), 0.12))
+	out.code_bg = hex(mix(bg, { 0, 0, 0 }, flavor == "light" and 0.04 or 0.20))
+	return out
+end
+
+local FLAVORS = { dark = palette(COLORS.dark), light = palette(COLORS.light) }
 
 return {
 	name = "theme-default",
 	config = {
 		-- flavor packages can add sets here: mare.plugin("theme-default", { flavors = { ... } })
 		flavors = nil,
+		-- derive local backgrounds from the real terminal background when it is known
+		blend_background = true,
 	},
 	apply = function(ctx, cfg)
 		local set = mare.ui.theme_style
 		local flavors = cfg.flavors or FLAVORS
+		local bg = nil -- {r,g,b} from ui/background
 		local function apply(name)
-			for sname, spec in pairs(flavors[name] or flavors.dark) do
+			local styles = flavors[name] or flavors.dark
+			-- built-in flavors: recompute local backgrounds from the measured terminal background
+			if bg and cfg.blend_background and not cfg.flavors and COLORS[name] then
+				styles = palette(blend(COLORS[name], bg, name))
+			end
+			for sname, spec in pairs(styles) do
 				set(sname, spec)
 			end
 			for sname, spec in pairs(mare.config.theme or {}) do
@@ -155,9 +206,11 @@ return {
 		apply(current())
 		ctx:on("ui/background", function(ev)
 			detected = ev and ev.dark == false and "light" or "dark"
-			if wanted() == "auto" then
-				apply(current())
+			if ev and ev.r and ev.g and ev.b then
+				bg = { ev.r, ev.g, ev.b }
 			end
+			-- re-apply even for a fixed flavor: the blended backgrounds follow the real background
+			apply(current())
 		end)
 		ctx:on("option/changed", function(ev)
 			-- mare.o.theme = { MareX = ... } takes effect on the next frame (SPEC §9.1)

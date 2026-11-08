@@ -11,7 +11,9 @@ return {
 		on_input = true,
 		only_unfocused = true,
 		min_turn_ms = 5000,
-		protocol = "auto", -- "auto" | "osc9" | "osc777" | "osc99"
+		-- "auto" | "osc9" | "osc777" | "osc99" | "native" (desktop notification; "auto" picks it on
+		-- Windows outside Windows Terminal, where OSC notifications don't show)
+		protocol = "auto",
 		dedupe_ms = 10000,
 	},
 	apply = function(ctx, cfg)

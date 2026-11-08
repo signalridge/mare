@@ -1,9 +1,12 @@
 -- session: session tree persisted as JSONL (every entry has id + parent). Resume, fork, clone,
 -- tree navigation. Entries:
---   {type="session", version=1, id, cwd, created}                 header (first line)
+--   {type="session", version=2, id, cwd, created, parent_session?}                 header (first line)
 --   {type="message", id, parent, message}
 --   {type="compaction", id, parent, summary, first_kept, tokens_before}
---   {type="name", name}   {type="leaf", target}   {type="model", model, effort}
+--   {type="name", name}   {type="leaf", target}   {type="model", model, effort, at}
+--   {type="branch_summary", id, parent, from_id, summary, files}         abandoned-branch summary (pi)
+--   {type="custom", kind="agent/queue", data={steer, follow}}          queued inputs (dsh inbox)
+--   {type="prune", targets={[entry id]=content}}  shrunk old tool outputs (dsh tool-result pruner)
 --   {type="custom", kind, data}                                     plugin records (session:record)
 
 return {
@@ -28,9 +31,17 @@ return {
 		}
 		local disabled = mare.args and mare.args.no_session or mare.mode == "child"
 		local dir = mare.store.dir(mare.cwd)
+		local restoring_model = false -- resume sets the model: not a new model record
 
 		local function new_id()
-			return string.sub(mare.crypto.random_hex(4), 1, 8)
+			-- 8 hex chars; retried on a collision with a loaded entry (pi generateId)
+			for _ = 1, 16 do
+				local id = string.sub(mare.crypto.random_hex(4), 1, 8)
+				if not S.entries[id] then
+					return id
+				end
+			end
+			return mare.crypto.random_hex(8)
 		end
 
 		local function reset()
@@ -42,6 +53,10 @@ return {
 			S.msg_count = 0
 			S.preview = nil
 			S.sandbox_mode = nil
+			S.model_recs = {}
+			S.prunes = {} -- entry id -> replacement content (pruned tool outputs)
+			S.queue = nil
+			S.parent_session = nil
 			S.id = mare.crypto.uuid()
 			S.ids = setmetatable({}, { __mode = "k" })
 			-- the file is created on the first write, but its path is fixed now so session events
@@ -64,10 +79,14 @@ return {
 			end
 			S.path = S.planned
 			S.file = mare.store.open(S.path)
-			S.file:append(
-				{ type = "session", version = 2, id = S.id, cwd = mare.cwd, created = mare.task.now() },
-				{ sync = true }
-			)
+			S.file:append({
+				type = "session",
+				version = 2,
+				id = S.id,
+				cwd = mare.cwd,
+				created = mare.task.now(),
+				parent_session = S.parent_session,
+			}, { sync = true })
 			for _, e in ipairs(S.list) do
 				S.file:append(e, { sync = e.type == "message" })
 			end
@@ -161,8 +180,30 @@ return {
 			for i = start, #path do
 				local e = path[i]
 				if e.type == "message" then
-					S.ids[e.message] = e.id
-					msgs[#msgs + 1] = e.message
+					local m = e.message
+					local pruned = S.prunes[e.id]
+					if pruned then
+						m = table.copy(m)
+						m.content = pruned
+						m.pruned = true
+					end
+					S.ids[m] = e.id
+					msgs[#msgs + 1] = m
+				elseif e.type == "branch_summary" then
+					local m = {
+						role = "user",
+						branch_summary = true,
+						content = {
+							{
+								type = "text",
+								text = "The user explored a different conversation branch before returning here. Summary of that branch:\n\n<summary>\n"
+									.. tostring(e.summary)
+									.. "\n</summary>",
+							},
+						},
+					}
+					S.ids[m] = e.id
+					msgs[#msgs + 1] = m
 				end
 			end
 			return msgs
@@ -199,6 +240,7 @@ return {
 			for _, e in ipairs(entries) do
 				if e.type == "session" then
 					S.id = e.id or S.id
+					S.parent_session = e.parent_session
 				elseif e.type == "label" then
 					S.labels[e.target] = e.label ~= "" and e.label or nil
 				elseif e.type == "name" then
@@ -207,6 +249,14 @@ return {
 					S.leaf = e.target
 				elseif e.type == "custom" and e.kind == "sandbox/mode" then
 					S.sandbox_mode = e.data
+				elseif e.type == "custom" and e.kind == "agent/queue" then
+					S.queue = e.data
+				elseif e.type == "model" then
+					S.model_recs[#S.model_recs + 1] = e
+				elseif e.type == "prune" then
+					for id, c in pairs(e.targets or {}) do
+						S.prunes[id] = c
+					end
 				elseif e.type == "tool_state" and e.call_id then
 					S.tool_states[e.call_id] =
 						{ state = e.state, side_effect = e.side_effect, idempotent = e.idempotent }
@@ -280,6 +330,7 @@ return {
 			S.partial = tail.partial
 			if tail.header and tail.header.id then
 				S.id = tail.header.id
+				S.parent_session = tail.header.parent_session
 			end
 			S.msg_count = known and known.messages or 0
 			S.preview = known and known.preview or nil
@@ -329,6 +380,41 @@ return {
 			ctx.agent:set_tool_states(S.tool_states)
 			if S.sandbox_mode or sandbox_base ~= nil then
 				sandbox_apply(S.sandbox_mode)
+			end
+			-- the model / effort this branch last used (pi getSessionContextSettings): the latest model
+			-- record made on the leaf's path. This session only — the saved default is untouched,
+			-- and an explicit --model on the command line wins.
+			if ctx.llm then
+				local on_path = {}
+				for _, e in ipairs(path_to(S.leaf)) do
+					on_path[e.id] = true
+				end
+				local rec
+				for i = #S.model_recs, 1, -1 do
+					local m = S.model_recs[i]
+					if m.at == nil or on_path[m.at] then
+						rec = m
+						break
+					end
+				end
+				local src = mare.config_sources and (mare.config_sources() or {}).model
+				if rec and not (src and src.layer == "cli") then
+					restoring_model = true
+					if rec.model then
+						pcall(ctx.llm.set_model, ctx.llm, rec.model, { save = false })
+					end
+					if rec.effort then
+						pcall(ctx.llm.set_effort, ctx.llm, rec.effort, { save = false })
+					end
+					restoring_model = false
+				end
+			end
+			-- inputs queued when the process stopped (dsh inbox) run as follow-ups
+			if S.queue and ((#(S.queue.steer or {}) + #(S.queue.follow or {})) > 0) then
+				ctx.agent:set_queued(S.queue)
+				if mare.ui.connected() then
+					ui.notify("Restored queued messages from the last run — they run after your next prompt", "info")
+				end
 			end
 			local msgs = context_for(S.leaf)
 			ctx.agent:set_messages(msgs)
@@ -590,7 +676,52 @@ return {
 			if S.sandbox_mode then
 				add({ type = "custom", kind = "sandbox/mode", data = S.sandbox_mode, timestamp = mare.task.now() })
 			end
+			-- prunes of messages that are still in the context (kept after the cut)
+			local live = {}
+			local any = false
+			for _, e in ipairs(path_to(id)) do
+				if S.prunes[e.id] then
+					live[e.id] = S.prunes[e.id]
+					any = true
+				end
+			end
+			if any then
+				add({ type = "prune", targets = live, timestamp = mare.task.now() })
+			end
+			-- ... and the model / effort and the name, so a tail read still restores them
+			local m = ctx.llm and ctx.llm:current()
+			if m then
+				add({ type = "model", model = m.ref, effort = ctx.llm:effort(), at = id })
+			end
+			if S.name then
+				add({ type = "name", name = S.name })
+			end
 			return context_for(id)
+		end
+		--- append_prune(map) -> new context | nil, err: replace the content of some messages (by
+		--- message table) in the model's view, e.g. oversized old tool outputs cut to head/tail
+		--- (dsh compaction-tool-result-pruner). Stored history is untouched; the prune entry is
+		--- applied whenever the context is rebuilt.
+		function session.append_prune(_, _, map)
+			local targets, n = {}, 0
+			for msg, content in pairs(map) do
+				local id = S.ids[msg]
+				if id then
+					targets[id] = content
+					n = n + 1
+				end
+			end
+			if n == 0 then
+				return context_for(S.leaf)
+			end
+			local ok, err = add({ type = "prune", targets = targets, timestamp = mare.task.now() })
+			if not ok then
+				return nil, "session write failed: " .. tostring(err)
+			end
+			for id, c in pairs(targets) do
+				S.prunes[id] = c
+			end
+			return context_for(S.leaf)
 		end
 		--- set_sandbox_mode(spec) -> policy | nil (unconfined): switch this session's sandbox policy
 		--- (`mare.proc.sandbox.set_current` spec). Logged in the session, effective from the next
@@ -636,7 +767,9 @@ return {
 			ensure_full()
 			local path = path_to(keep_all and S.leaf or (S.entries[before_id] and S.entries[before_id].parent))
 			local old_name = S.name
+			local parent_id = S.id
 			reset()
+			S.parent_session = parent_id
 			for _, e in ipairs(path) do
 				local c = table.copy(e)
 				add(c, false)
@@ -694,14 +827,25 @@ return {
 					end
 				end
 			end
+			-- the index follows the session from its first message (not only at agent/end), so a
+			-- crash mid-run still leaves it resumable from /resume
+			if ev.message.role == "user" and not ev.message.notification then
+				index_update()
+			end
 			return true
 		end)
 		ctx:on("agent/end", function()
 			index_update()
 		end)
+		-- queued inputs (steer / follow-up) are logged so a crash doesn't lose them (dsh inbox);
+		-- written only once the session file exists
+		ctx:on("agent/queue", function(q)
+			S.queue = q
+			add({ type = "custom", kind = "agent/queue", data = q, timestamp = mare.task.now() }, S.file ~= nil)
+		end)
 		ctx:on("llm/model-changed", function(ev)
-			if S.file and ev.model then
-				add({ type = "model", model = ev.model.ref, effort = ev.effort })
+			if S.file and ev.model and not restoring_model then
+				add({ type = "model", model = ev.model.ref, effort = ev.effort, at = S.leaf })
 			end
 		end)
 
@@ -923,8 +1067,11 @@ return {
 				if cancelled then
 					break
 				end
-				if mare.store.file_contains(s.path, query) then
-					hits[#hits + 1] = s
+				local snip = mare.store.search(s.path, query)
+				if snip then
+					local h = table.copy(s)
+					h.preview = snip -- the match in context, shown in the picker
+					hits[#hits + 1] = h
 				end
 				mare.ui.working(
 					("Searching sessions for %q"):format(query),
@@ -1055,7 +1202,7 @@ return {
 				.. "and what failed, so the new branch can benefit. Preserve exact file paths and error messages. Output only the summary."
 
 			--- pi branch_summary: carry a short summary of the abandoned branch onto the new one
-			local function summarize_branch(msgs)
+			local function summarize_branch(msgs, from_id)
 				if not ctx.llm then
 					return
 				end
@@ -1110,18 +1257,37 @@ return {
 				if summary == "" then
 					return
 				end
-				ctx.agent:append({
-					role = "user",
-					branch_summary = true,
-					content = {
-						{
-							type = "text",
-							text = "The user explored a different conversation branch before returning here. Summary of that branch:\n\n<summary>\n"
-								.. summary
-								.. "\n</summary>",
-						},
-					},
+				-- its own entry (pi branch_summary): where it came from and the files it touched
+				local files, seen = {}, {}
+				for _, m in ipairs(msgs) do
+					for _, b in ipairs(m.content or {}) do
+						if b.type == "tool_call" then
+							for _, f in ipairs(touched_paths(b)) do
+								if not seen[f] then
+									seen[f] = true
+									files[#files + 1] = f
+								end
+							end
+						end
+					end
+				end
+				local id = new_id()
+				local ok, err = add({
+					type = "branch_summary",
+					id = id,
+					parent = S.leaf,
+					from_id = from_id,
+					summary = summary,
+					files = files,
+					timestamp = mare.task.now(),
 				})
+				if not ok then
+					S.entries[id] = nil
+					ui.notify("Branch summary not saved: " .. tostring(err), "warning")
+					return
+				end
+				S.leaf = id
+				ctx.agent:set_messages(context_for(S.leaf))
 			end
 
 			local function user_text(m)
@@ -1308,10 +1474,11 @@ return {
 								abandoned[#abandoned + 1] = x.message
 							end
 						end
+						local from_leaf = S.leaf
 						session.set_leaf(session, ctx, e.parent)
 						ui.set_editor(user_text(e.message))
 						if #abandoned > 0 and cfg.branch_summary ~= false then
-							summarize_branch(abandoned)
+							summarize_branch(abandoned, from_leaf)
 						end
 					end)
 				end,

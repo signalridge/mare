@@ -100,7 +100,7 @@ function ui.Thinking:render(text, secs)
 		return r.compact(text, secs)
 	end
 	return ui.Line({
-		ui.Span("✻ "):hl("MareThinking"),
+		ui.Span("◇ "):hl("MareThinking"),
 		ui.Span(("Thought for %.1fs"):format(secs)):hl("MareThinking"),
 	})
 end
@@ -110,7 +110,7 @@ function ui.Thinking:expanded(text, secs)
 	if r and r.expanded then
 		return r.expanded(text, secs)
 	end
-	return ui.Lines({ ui.Line({ ui.Span("✻ Thinking"):hl("MareThinking") }), ui.Indent("  ", ui.Markdown(text)) })
+	return ui.Lines({ ui.Line({ ui.Span("◇ Thinking"):hl("MareThinking") }), ui.Indent("  ", ui.Markdown(text)) })
 end
 
 ui.Notice = {}
@@ -294,7 +294,7 @@ end
 -- editor decoration
 ---------------------------------------------------------------------------
 ui.Editor = {
-	prompt = "> ",
+	prompt = "❯ ", -- SPEC §6.3.2 (accent); mare.o.prompt overrides
 	placeholder = "Ask mare anything… (@ files, / commands)",
 	busy_placeholder = "Queue a message… (ctrl+s to steer now · esc to interrupt)",
 	border = "MareBorder",
@@ -340,7 +340,9 @@ do
 		local w = function(...)
 			local a = ...
 			local title = type(a) == "table" and (a.title or a.prompt) or a
-			local info = { kind = kind, title = title ~= nil and tostring(title) or nil }
+			-- callers can name what they wait for (`wait_kind = "approval"`, "sudo", …)
+			local k = type(a) == "table" and a.wait_kind or kind
+			local info = { kind = k, title = title ~= nil and tostring(title) or nil }
 			depth = depth + 1
 			if depth == 1 then
 				hook("start", info)
@@ -447,6 +449,146 @@ function ui.detect_icons()
 		return "ascii"
 	end
 	return "unicode"
+end
+
+--- Terminal color depth: "truecolor" | "256" | "16" (MARE_COLOR overrides). Used e.g. by the
+--- logo, which needs real colors for its accent / accent2 drop shadow.
+function ui.color_depth()
+	local env = mare.env or function()
+		return nil
+	end
+	local forced = env("MARE_COLOR")
+	if forced == "truecolor" or forced == "256" or forced == "16" then
+		return forced
+	end
+	local ct = env("COLORTERM") or ""
+	if ct == "truecolor" or ct == "24bit" then
+		return "truecolor"
+	end
+	local term = env("TERM") or ""
+	if term:find("256", 1, true) then
+		return "256"
+	end
+	local prog = env("TERM_PROGRAM")
+	if prog == "Apple_Terminal" then
+		return "256"
+	elseif prog and prog ~= "" then
+		return "truecolor"
+	end
+	if term == "" or term == "dumb" or term == "linux" or term == "vt100" or term == "ansi" or term == "xterm" then
+		return "16"
+	end
+	return "256"
+end
+
+---------------------------------------------------------------------------
+-- startup logo (SPEC §6.3.2): pixel letters, drop shadow in the second accent color. Replace
+-- `ui.Logo.bitmap` with your own (rows of "x" = pixel, anything else = empty), or override
+-- `ui.Logo:render` / `ui.Logo:compact` entirely.
+---------------------------------------------------------------------------
+ui.Logo = {
+	bitmap = {
+		".xxxx...xxxx.. .xxxxxxx.. xx.xxxx. .xxxxxxx..",
+		"xxxxxx.xxxxxx. xxxxxxxxx. xxxxxxxx xxxxxxxxx.",
+		"xx..xxxxx..xx. ......xxx. xxx...xx xx.....xx.",
+		"xx...xx....xx. .xxxxxxxx. xx...... xx.....xx.",
+		"xx...xx....xx. xxxxxxxxx. xx...... xxxxxxxxx.",
+		"xx...xx....xx. xx....xxx. xx...... xxxxxxxxx.",
+		"xx...xx....xx. xx....xxx. xx...... xx........",
+		"xx...xx....xx. xxxxxxxxx. xx...... xx.....xx.",
+		"xx...xx....xx. .xxxxx.xxx xx...... xxxxxxxxx.",
+		"xx...xx....xx. ........xx xx...... .xxxxxxx..",
+	},
+	min_width = 52,
+}
+
+local LOGO_STYLE =
+	{ b = "MareLogo", s = "MareLogoShadow", bs = "MareLogoBodyOverShadow", sb = "MareLogoShadowOverBody" }
+
+--- the bitmap as text rows: two pixel rows per row with ▀ ▄ █; the shadow is the body shifted one
+--- pixel right and down, kept only where it lands on empty pixels (clipped to the bitmap height)
+function ui.Logo:lines()
+	local rows, h, w = self.bitmap, #self.bitmap, 0
+	for _, r in ipairs(rows) do
+		w = math.max(w, #r)
+	end
+	local function body(r, c)
+		local row = rows[r]
+		return row ~= nil and c >= 1 and c <= #row and row:sub(c, c) == "x"
+	end
+	local function px(r, c) -- nil | "b" | "s"
+		if r > h then
+			return nil
+		end
+		if body(r, c) then
+			return "b"
+		end
+		if body(r - 1, c - 1) then
+			return "s"
+		end
+		return nil
+	end
+	local out = {}
+	for t = 1, h, 2 do
+		local spans, cur_style, buf = {}, false, {}
+		local function flush()
+			if #buf > 0 then
+				local sp = ui.Span(table.concat(buf))
+				spans[#spans + 1] = cur_style and sp:hl(cur_style) or sp
+				buf = {}
+			end
+		end
+		for c = 1, w + 1 do
+			local up, lo = px(t, c), px(t + 1, c)
+			local ch, st
+			if not up and not lo then
+				ch, st = " ", nil
+			elseif up == lo then
+				ch, st = "█", LOGO_STYLE[up]
+			elseif up and not lo then
+				ch, st = "▀", LOGO_STYLE[up]
+			elseif lo and not up then
+				ch, st = "▄", LOGO_STYLE[lo]
+			else
+				ch, st = "▀", LOGO_STYLE[up .. lo]
+			end
+			if st ~= cur_style then
+				flush()
+				cur_style = st
+			end
+			buf[#buf + 1] = ch
+		end
+		flush()
+		out[#out + 1] = ui.Line(spans)
+	end
+	return out
+end
+
+--- one-line form: narrow terminals, 16 colors, ascii icons, resumed sessions, logo = "compact"
+--- info = { version, cwd, model }
+function ui.Logo:compact(info)
+	return ui.Line({
+		ui.Span("◆ "):hl("MareMark"),
+		ui.Span("mare"):bold(),
+		ui.Span(" " .. info.version):hl("MareDim"),
+		ui.Span("  " .. info.cwd):hl("MareMuted"),
+		ui.Span("  " .. (info.model or "no model — /login")):hl("MareDim"),
+	})
+end
+
+--- full form: the pixel logo, then `mare <version>  <cwd>`, then model and key hints
+function ui.Logo:render(info)
+	local items = self:lines()
+	items[#items + 1] = ui.Gap()
+	items[#items + 1] = ui.Line({
+		ui.Span("mare"):bold(),
+		ui.Span(" " .. info.version):hl("MareDim"),
+		ui.Span("  " .. info.cwd):hl("MareMuted"),
+	})
+	items[#items + 1] = ui.Line({
+		ui.Span((info.model or "no model configured — /login") .. "   /help · ! bash · ctrl+o"):hl("MareDim"),
+	})
+	return ui.Lines(items)
 end
 
 --- File-type styles (Yazi filetype): first matching rule wins; `dir` for paths ending in "/".

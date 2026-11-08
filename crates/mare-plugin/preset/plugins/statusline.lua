@@ -7,7 +7,7 @@
 return {
 	name = "statusline",
 	inject = { "ui", "llm" },
-	optional = { "usage", "session", "status" },
+	optional = { "usage", "session", "status", "permissions" },
 	config = {
 		command = nil, -- string (run via the shell) or argv table
 		command_timeout_ms = 1000,
@@ -49,10 +49,18 @@ return {
 
 		-- Yazi-style status bar (SPEC §6.3.1): left = permission mode capsule, workflow marker,
 		-- background jobs; right = model + effort, context gauge, git branch
-		local mode = rawget(mare.config, "permission") -- set by a permissions plugin, if any
+		-- permission preset (SPEC §5.9): from the permissions plugin; without one (disabled or not
+		-- replaced) everything runs with full access, and the capsule says so
+		local mode = ctx.permissions and ctx.permissions:preset() or "full-access"
 		local workflow = false
 		local jobs_running = {}
-		local MODE_STYLE = { safe = "MareModeSafe", auto = "MareModeAuto", yolo = "MareModeYolo" }
+		local MODE_STYLE = {
+			["read-only"] = "MareModeReadOnly",
+			auto = "MareModeAuto",
+			["full-access"] = "MareModeFull",
+			custom = "MareModeCustom",
+		}
+		local MODE_TEXT = { ["read-only"] = "READ", auto = "AUTO", ["full-access"] = "FULL", custom = "CUSTOM" }
 
 		ctx.ui:status("left", {
 			align = "left",
@@ -60,7 +68,10 @@ return {
 			render = function()
 				local segs = {}
 				if mode then
-					segs[#segs + 1] = { text = string.upper(mode), style = MODE_STYLE[mode] or "MareModeAuto" }
+					segs[#segs + 1] = {
+						text = MODE_TEXT[mode] or string.upper(mode),
+						style = MODE_STYLE[mode] or "MareModeCustom",
+					}
 				end
 				if workflow then
 					segs[#segs + 1] = { text = ui.icon("workflow") .. " workflow", style = "MareAccent" }
@@ -117,12 +128,17 @@ return {
 			mode = type(ev) == "table" and (ev.preset or ev.mode) or ev
 			ctx.ui:invalidate("left")
 		end)
-		ctx:on("option/changed", function(ev)
-			if ev.name == "permission" then
-				mode = ev.value
-				ctx.ui:invalidate("left")
-			end
-		end)
+		if not ctx.permissions then
+			-- disabled or removed in init.lua: say so once per launch (SPEC §5.9)
+			ctx:on("app/ready", function()
+				if ui.connected() then
+					ui.notify(
+						"Permissions are off: commands run with full access (no sandbox, no approvals)",
+						"warning"
+					)
+				end
+			end)
+		end
 		ctx:on("workflow/changed", function(ev)
 			workflow = type(ev) == "table" and ev.enabled == true
 			ctx.ui:invalidate("left")

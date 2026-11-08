@@ -82,6 +82,17 @@ return {
 		auto = true,
 		reserve_tokens = 16384, -- headroom kept free for the next response
 		keep_recent_tokens = 20000, -- recent context kept verbatim
+		-- the summary request itself must fit the window: conversation beyond this budget is
+		-- dropped oldest-first (Codex remove_first_item), and again on a context overflow
+		summary_overhead_tokens = 6000, -- system prompt + instructions + previous summary room
+		summary_retries = 4,
+		-- dsh compaction-tool-result-pruner: before summarizing, old tool outputs larger than
+		-- this are cut to head + tail; if that alone frees enough room, no summary is written
+		prune_tool_result_chars = 4000,
+		prune_keep_chars = 1500,
+		-- a failed auto-compaction is retried only after a backoff (doubling up to the max)
+		failure_backoff_ms = 30000,
+		failure_backoff_max_ms = 600000,
 	},
 	apply = function(ctx, cfg)
 		local busy = false
@@ -253,7 +264,7 @@ return {
 				return nil, "compaction cancelled"
 			end
 			if res.stop_reason == "error" then
-				return nil, res.error or "summarization failed"
+				return nil, res.error or "summarization failed", res.error_kind
 			end
 			if res.stop_reason == "length" then
 				return nil, "summary hit the token cap and is incomplete"
@@ -266,7 +277,109 @@ return {
 			return text
 		end
 
+		--- Summarize `history` within the model's window: serialize newest-first until the
+		--- budget is reached (older messages are dropped with a note), and on a context overflow
+		--- drop more of the oldest and retry (Codex compact.rs remove_first_item).
+		local function summarize_fit(history, prompt, previous)
+			local model = ctx.llm:current()
+			local window = model and model.context_window or 128000
+			local budget = window
+				- cfg.reserve_tokens
+				- cfg.summary_overhead_tokens
+				- (previous and mare.text.tokens(previous) or 0)
+			budget = math.max(budget, 2000)
+			local first = 1
+			local acc = 0
+			for i = #history, 1, -1 do
+				acc = acc + msg_tokens(history[i])
+				if acc > budget then
+					first = i + 1
+					break
+				end
+			end
+			for attempt = 0, cfg.summary_retries do
+				local slice = {}
+				for i = first, #history do
+					slice[#slice + 1] = history[i]
+				end
+				local conv = serialize(slice)
+				if first > 1 then
+					conv = ("[%d earlier messages omitted: they did not fit the summary request]\n\n"):format(first - 1)
+						.. conv
+				end
+				local s, err, kind = summarize(conv, prompt, previous)
+				if s or kind ~= "context_overflow" or attempt == cfg.summary_retries then
+					return s, err
+				end
+				-- drop the oldest fifth (at least one message) and try again
+				first = math.min(#history, first + math.max(1, (#history - first + 1) // 5))
+			end
+		end
+
+		--- dsh tool-result pruner: old (not recently kept) tool outputs above the threshold become
+		--- head + tail. Returns {[message] = new content} (empty when nothing qualifies).
+		local function prune_candidates(msgs, keep_from)
+			local out, n = {}, 0
+			for i = 1, keep_from - 1 do
+				local m = msgs[i]
+				if m.role == "tool_result" and not m.pruned then
+					local t = text_of(m)
+					if #t > cfg.prune_tool_result_chars then
+						local k = cfg.prune_keep_chars
+						local head = string.sub(t, 1, k)
+						local tail = string.sub(t, -k)
+						out[m] = {
+							{
+								type = "text",
+								text = head
+									.. ("\n[… %d characters of old tool output pruned to save context …]\n"):format(
+										#t - 2 * k
+									)
+									.. tail,
+							},
+						}
+						n = n + 1
+					end
+				end
+			end
+			return out, n
+		end
+
 		local compact = {}
+
+		--- prune(threshold?) -> true when pruning brought the context under `threshold` tokens
+		function compact.prune(_, _, threshold)
+			local msgs = ctx.agent:messages()
+			local keep_from = cut_point(msgs) or #msgs + 1
+			local map, n = prune_candidates(msgs, keep_from)
+			if n == 0 then
+				return false
+			end
+			local before = estimate(msgs)
+			local new
+			if ctx.session and ctx.session.append_prune then
+				local err
+				new, err = ctx.session:append_prune(map)
+				if not new then
+					return false, err
+				end
+			else
+				new = {}
+				for _, m in ipairs(msgs) do
+					if map[m] then
+						local c = table.copy(m)
+						c.content, c.pruned = map[m], true
+						new[#new + 1] = c
+					else
+						new[#new + 1] = m
+					end
+				end
+			end
+			ctx.agent:set_messages(new)
+			local after = estimate(new)
+			ctx:emit("compact/pruned", { count = n, tokens_before = before, tokens_after = after })
+			return threshold == nil or after <= threshold
+		end
 
 		--- abort(): cancel a running compaction
 		function compact.abort(_, _)
@@ -323,23 +436,22 @@ return {
 				local focus = (instructions and instructions ~= "") and ("\n\nAdditional focus: " .. instructions) or ""
 				local s
 				if #history > 0 or prev then
-					local conv = serialize(history)
 					if prev then
 						local e
-						s, e = summarize(conv, UPDATE .. focus, prev.summary or text_of(prev))
+						s, e = summarize_fit(history, UPDATE .. focus, prev.summary or text_of(prev))
 						if not s then
 							return nil, e
 						end
 					else
 						local e
-						s, e = summarize(conv, SUMMARIZE .. focus)
+						s, e = summarize_fit(history, SUMMARIZE .. focus)
 						if not s then
 							return nil, e
 						end
 					end
 				end
 				if prefix then
-					local p, e = summarize(serialize(prefix), TURN_PREFIX)
+					local p, e = summarize_fit(prefix, TURN_PREFIX)
 					if not p then
 						return nil, e
 					end
@@ -422,9 +534,13 @@ return {
 		end
 		ctx:provide("compact", compact)
 
-		-- auto-compact before a request would overflow the window
+		-- after a failed auto-compaction, wait before trying again (doubling backoff)
+		local fail_backoff, retry_at = nil, 0
+
+		-- auto-compact before a request would overflow the window: prune old tool outputs first
+		-- (dsh), summarize only when that isn't enough
 		ctx:on("context/transform", function(msgs, model)
-			if cfg.auto and model and model.context_window then
+			if cfg.auto and model and model.context_window and mare.task.clock() >= retry_at then
 				local used = math.max(estimate(msgs), ctx.usage and ctx.usage:context_tokens() or 0)
 				if
 					used
@@ -432,9 +548,20 @@ return {
 						- cfg.reserve_tokens
 						- (model.max_output and math.min(model.max_output, 32000) or 0)
 				then
-					local ok = compact.run(compact, ctx)
+					local threshold = model.context_window
+						- cfg.reserve_tokens
+						- (model.max_output and math.min(model.max_output, 32000) or 0)
+					local ok = compact.prune(compact, ctx, threshold)
+					if not ok then
+						ok = compact.run(compact, ctx)
+					end
 					if ok then
+						fail_backoff, retry_at = nil, 0
 						msgs = table.copy(ctx.agent:messages())
+					else
+						fail_backoff =
+							math.min((fail_backoff or cfg.failure_backoff_ms / 2) * 2, cfg.failure_backoff_max_ms)
+						retry_at = mare.task.clock() + fail_backoff
 					end
 				end
 			end
@@ -459,7 +586,7 @@ return {
 			end
 			local id = mare.ui.push("info", {
 				node = ui.Line({
-					ui.Span("✻ "):hl("MareAccent"),
+					ui.Span("◆ "):hl("MareMark"),
 					ui.Span(
 						("Compacted conversation (%dk → %dk tokens)"):format(
 							ev.tokens_before // 1000,

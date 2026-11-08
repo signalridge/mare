@@ -187,7 +187,20 @@ return {
 		if not U.connected() then
 			return
 		end
-		U.Editor:apply()
+		-- prompt symbol (SPEC §6.3.2): ❯ in accent by default, mare.o.prompt overrides
+		local function apply_prompt()
+			local p = (mare.o or mare.config or {}).prompt
+			if type(p) == "string" and p ~= "" then
+				U.Editor.prompt = p:sub(-1) == " " and p or (p .. " ")
+			end
+			U.Editor:apply()
+		end
+		apply_prompt()
+		ctx:on("option/changed", function(ev)
+			if ev.name == "prompt" then
+				apply_prompt()
+			end
+		end)
 
 		---------------------------------------------------------------------------
 		-- transcript rendering
@@ -659,7 +672,10 @@ return {
 				if m.role == "user" then
 					if m.compaction then
 						push_done("info", {
-							node = ui.Line({ ui.Span("✻ Conversation compacted"):hl("MareDim") }),
+							node = ui.Line({
+								ui.Span("◆ "):hl("MareMark"),
+								ui.Span("Conversation compacted"):hl("MareDim"),
+							}),
 							expanded = ui.Markdown(m.summary or user_text(m)),
 						})
 					else
@@ -881,22 +897,32 @@ return {
 			if string.sub(cwd, 1, #home) == home then
 				cwd = "~" .. string.sub(cwd, #home + 1)
 			end
-			push_done("info", {
-				node = ui.Lines({
-					ui.Line({
-						ui.Span("✻ "):hl("MareAccent"),
-						ui.Span("mare"):bold(),
-						ui.Span(" " .. mare.version):hl("MareDim"),
-						ui.Span("  " .. cwd):hl("MareMuted"),
-					}),
-					ui.Line({
-						ui.Span(m and ("  " .. m.ref) or "  no model configured — /login to get started")
-							:hl("MareDim"),
-						ui.Span("   /help for help · ! for bash mode · ctrl+o transcript"):hl("MareSubtle"),
-					}),
-					ui.Gap(),
-				}),
-			})
+			local info = { version = mare.version, cwd = cwd, model = m and m.ref or nil }
+			-- SPEC §6.3.2: the pixel logo only opens a new, empty session (Neovim intro); resumed
+			-- sessions, narrow / 16-color terminals, ascii icons and logo = "compact" get one line
+			local o = mare.o or mare.config or {}
+			local args = mare.args or {}
+			local logo = o.logo
+			if logo == nil then
+				logo = true
+			end
+			local resumed = args.continue or args.resume ~= nil
+			local full = logo == true
+				and not resumed
+				and U.width() >= (ui.Logo.min_width or 52)
+				and ui.color_depth() ~= "16"
+				and (U.icon_set and U.icon_set() or "unicode") ~= "ascii"
+			local node
+			if logo == false then
+				node = nil
+			elseif full then
+				node = ui.Logo:render(info)
+			else
+				node = ui.Logo:compact(info)
+			end
+			if node then
+				push_done("info", { node = ui.Lines({ node, ui.Gap() }) })
+			end
 			redraw_status()
 		end
 		if U.connected() then

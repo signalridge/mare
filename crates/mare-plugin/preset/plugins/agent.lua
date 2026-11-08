@@ -6,6 +6,7 @@
 --   agent/turn-end {message, results}, agent/end {messages, error}, agent/error {error},
 --   agent/request-error {error, kind} (dsh), agent/notice {level, text}
 --   agent/steer {text} (the user interjected while the agent was busy)
+--   agent/queue {steer, follow} (queued inputs changed; the session persists them, dsh inbox)
 -- Hooks: waterfall input/transform(msg), context/transform(messages), request/build(req),
 --   tool/after(result, call); policy tool/before(call, info) and tool/approval(call, info)
 --   (SPEC §3.6: every listener votes, deny > ask > allow, failures deny);
@@ -18,7 +19,12 @@ return {
 	inject = { "llm", "tools" },
 	optional = { "context" },
 	provide = { "agent" },
-	config = { max_turns = 200 },
+	config = {
+		max_turns = 200,
+		-- concurrency-safe tool calls of one turn run in parallel, at most this many at once
+		-- (dsh tool-executor-native maxParallel); results are committed in the model's order
+		max_parallel = 10,
+	},
 	apply = function(ctx, cfg)
 		local A = {
 			messages = {},
@@ -223,19 +229,74 @@ return {
 			return true
 		end
 
-		--- approval for an `ask` verdict: tool/approval listeners vote (policy); without any,
-		--- an interactive UI asks the user; otherwise (headless, nobody to ask) it's denied.
-		local function approve(call, info, why)
+		--- approval for an `ask` verdict (SPEC §5.9). Decisions (Codex ReviewDecision):
+		---   allow (once) · allow_session · allow_amend (+ `amendment`, a rule the permissions
+		---   plugin persists) · deny · abort (deny and end the turn).
+		--- tool/approval listeners vote (policy; an RPC host answers via `approval.request`);
+		--- without any, an interactive UI asks the user; otherwise (headless) it's denied.
+		--- Returns {decision, reason?, amendment?, sandbox?, source}. Core only reports the
+		--- decision (`tool/approval-result`); caching allow_session / persisting amendments is the
+		--- permissions plugin's job.
+		local function approve_now(call, info, verdict)
 			if ctx:has_listeners("tool/approval") then
-				local v = ctx:policy("tool/approval", call, info)
-				return v.decision == "allow", v.reason, v.sandbox
+				local v = ctx:policy("tool/approval", call, info, verdict)
+				if v.decision == "allow" then
+					return {
+						decision = v.grant or "allow",
+						amendment = v.amendment,
+						sandbox = v.sandbox,
+						source = "policy",
+					}
+				end
+				return {
+					decision = v.abort and "abort" or "deny",
+					reason = v.reason or (v.decision == "ask" and "nobody approved the request" or nil),
+					source = "policy",
+				}
 			end
 			if mare.ui.connected() then
 				local what = info.unconfined and " (runs outside the local sandbox)" or ""
-				local ok = mare.ui.confirm(("Allow %s%s?%s"):format(call.name, what, why and ("\n" .. why) or ""))
-				return ok == true, ok and nil or "declined by the user"
+				local items = { "Allow once", "Allow for this session" }
+				local choices = { "allow", "allow_session" }
+				if verdict.amendment then
+					items[#items + 1] = "Allow and remember: " .. tostring(verdict.amendment.description or "this rule")
+					choices[#choices + 1] = "allow_amend"
+				end
+				items[#items + 1] = "Deny"
+				choices[#choices + 1] = "deny"
+				items[#items + 1] = "Deny and stop this turn"
+				choices[#choices + 1] = "abort"
+				local i = mare.ui.select({
+					wait_kind = "approval", -- ui/wait-start {kind = "approval"} (status, notify, herdr)
+					title = ("Allow %s%s?%s"):format(
+						call.name,
+						what,
+						verdict.reason and ("  " .. tostring(verdict.reason)) or ""
+					),
+					items = items,
+				})
+				local d = i and choices[i] or "deny"
+				return {
+					decision = d,
+					amendment = d == "allow_amend" and verdict.amendment or nil,
+					reason = (d == "deny" or d == "abort") and "declined by the user" or nil,
+					source = "user",
+				}
 			end
-			return false, "approval required but nobody can answer (headless)"
+			return { decision = "deny", reason = "approval required but nobody can answer (headless)", source = "none" }
+		end
+
+		-- one approval at a time: concurrent tool calls of a parallel group never stack prompts
+		local approval_tx, approval_rx = mare.task.channel()
+		approval_tx:send(true)
+		local function approve(call, info, verdict)
+			approval_rx:recv()
+			local ok, a = pcall(approve_now, call, info, verdict)
+			approval_tx:send(true)
+			if not ok then
+				return { decision = "deny", reason = tostring(a), source = "error" }
+			end
+			return a
 		end
 
 		local function run_tool(call, token)
@@ -248,15 +309,29 @@ return {
 			local verdict = ctx:policy("tool/before", call, info)
 			local sandbox = verdict.sandbox
 			if verdict.decision == "ask" then
-				local ok, why, sb = approve(call, info, verdict.reason)
-				if not ok then
+				local a = approve(call, info, verdict)
+				ctx:emit("tool/approval-result", {
+					call = call,
+					info = info,
+					decision = a.decision,
+					amendment = a.amendment,
+					source = a.source,
+				})
+				if a.decision == "abort" then
+					-- end the turn: the remaining calls report "Aborted", the loop stops
+					token:cancel()
+				end
+				if not (a.decision == "allow" or a.decision == "allow_session" or a.decision == "allow_amend") then
 					return {
-						content = "Tool call denied: " .. tostring(why or verdict.reason or "not approved"),
+						content = "Tool call denied: " .. tostring(a.reason or verdict.reason or "not approved"),
 						is_error = true,
 					}
 				end
-				sandbox = sb or sandbox
+				sandbox = a.sandbox or sandbox
 			elseif verdict.decision ~= "allow" then
+				if verdict.abort then
+					token:cancel()
+				end
 				return {
 					content = "Tool call blocked: " .. tostring(verdict.reason or verdict.block or "denied by policy"),
 					is_error = true,
@@ -302,10 +377,26 @@ return {
 			return res
 		end
 
+		--- queued inputs changed: listeners (the session) persist them so a crash doesn't lose
+		--- what the user typed while the agent was busy (dsh inbox)
+		local function queue_changed()
+			local function texts(q)
+				local out = {}
+				for _, e in ipairs(q) do
+					out[#out + 1] = type(e) == "table" and e.text or e
+				end
+				return out
+			end
+			ctx:emit("agent/queue", { steer = texts(A.steer), follow = texts(A.follow) })
+		end
+
 		local function drain(queue)
 			local out = {}
 			while #queue > 0 do
 				out[#out + 1] = table.remove(queue, 1)
+			end
+			if (queue == A.steer or queue == A.follow) and #out > 0 then
+				queue_changed()
 			end
 			return out
 		end
@@ -441,8 +532,14 @@ return {
 						goto continue
 					end
 				end
-				append(msg)
-				if msg.stop_reason == "length" then
+				-- an interrupted/failed response keeps what was streamed (marked interrupted, dsh);
+				-- one with nothing in it is not added to the history at all
+				local empty = #(msg.content or {}) == 0
+				if not (empty and (msg.stop_reason == "error" or msg.stop_reason == "aborted")) then
+					append(msg)
+				end
+				local truncated = msg.stop_reason == "length"
+				if truncated then
 					-- Codex: say so instead of silently stopping
 					local note = "Response truncated (max output tokens reached)."
 					ctx:emit("agent/notice", { level = "warning", text = note })
@@ -470,7 +567,13 @@ return {
 				-- in order (so writes — including to the same file — are serialized). Results keep the
 				-- original call order.
 				local function run_one(call)
-					if token:is_cancelled() then
+					if truncated then
+						-- pi failToolCallsFromTruncatedMessage: the arguments may be cut off mid-way
+						return {
+							content = "Not run: the response hit the output token limit, so this call's arguments may be incomplete. Retry with a smaller step.",
+							is_error = true,
+						}
+					elseif token:is_cancelled() then
 						return { content = "Aborted by user.", is_error = true }
 					elseif A.halt then
 						return { content = "Not run: " .. tostring(A.halt), is_error = true }
@@ -479,47 +582,74 @@ return {
 					end
 					return run_tool(call, token)
 				end
+				local function commit(k, res)
+					-- image blocks can't go in every provider's tool result: keep the text there and
+					-- attach the images in a user message right after this turn's results
+					local rm = result_message(calls[k], res)
+					local kept = {}
+					for _, b in ipairs(rm.content) do
+						if b.type == "image" then
+							images[#images + 1] = b
+						else
+							kept[#kept + 1] = b
+						end
+					end
+					rm.content = kept
+					append(rm)
+					results[k] = rm
+				end
+				-- dsh tool-executor-native: consecutive concurrency-safe calls (decided per call from its
+				-- arguments) overlap, at most cfg.max_parallel at a time; anything else is an exclusive
+				-- barrier and runs alone. Results are committed one by one in the model's order as soon as
+				-- every earlier call has finished.
+				local function safe(call)
+					if ctx.tools.concurrency_safe then
+						return ctx.tools:concurrency_safe(call)
+					end
+					return ctx.tools:readonly(call.name)
+				end
 				local i = 1
 				while i <= #calls do
 					local j = i
-					if ctx.tools:readonly(calls[i].name) then
-						while j + 1 <= #calls and ctx.tools:readonly(calls[j + 1].name) do
+					if not truncated and safe(calls[i]) then
+						while j + 1 <= #calls and safe(calls[j + 1]) do
 							j = j + 1
 						end
 					end
-					local batch = {}
-					if j > i then
-						-- tasks belong to the plugin's ctx: disposing the agent cancels them
-						local tasks = {}
-						for k = i, j do
-							local call = calls[k]
-							tasks[k] = ctx:spawn(function()
-								local ok, res = pcall(run_one, call)
-								batch[k] = ok and res or { content = "Tool error: " .. tostring(res), is_error = true }
+					if j == i then
+						commit(i, run_one(calls[i]))
+					else
+						local done_tx, done_rx = mare.task.channel()
+						local batch, next_launch, next_commit, running = {}, i, i, 0
+						local function launch()
+							local k = next_launch
+							next_launch = next_launch + 1
+							running = running + 1
+							-- tasks belong to the plugin's ctx: disposing the agent cancels them
+							ctx:spawn(function()
+								local ok, res = pcall(run_one, calls[k])
+								done_tx:send({
+									k = k,
+									res = ok and res or { content = "Tool error: " .. tostring(res), is_error = true },
+								})
 							end)
 						end
-						for k = i, j do
-							pcall(tasks[k].wait, tasks[k])
-							batch[k] = batch[k] or { content = "Aborted.", is_error = true }
+						local limit = math.max(1, tonumber(cfg.max_parallel) or 10)
+						while next_launch <= j and running < limit do
+							launch()
 						end
-					else
-						batch[i] = run_one(calls[i])
-					end
-					for k = i, j do
-						local rm = result_message(calls[k], batch[k])
-						-- image blocks can't go in every provider's tool result: keep the text there and
-						-- attach the images in a user message right after this turn's results
-						local kept = {}
-						for _, b in ipairs(rm.content) do
-							if b.type == "image" then
-								images[#images + 1] = b
-							else
-								kept[#kept + 1] = b
+						while next_commit <= j do
+							local d = done_rx:recv()
+							running = running - 1
+							batch[d.k] = d.res
+							while batch[next_commit] do
+								commit(next_commit, batch[next_commit])
+								next_commit = next_commit + 1
+							end
+							if next_launch <= j then
+								launch()
 							end
 						end
-						rm.content = kept
-						append(rm)
-						results[k] = rm
 					end
 					i = j + 1
 				end
@@ -570,6 +700,17 @@ return {
 				end
 				::continue::
 			end
+			if run_error == "aborted" then
+				-- Codex: a model-visible marker, so the next turn knows the previous one was cut off
+				-- (calls that didn't finish already carry "Aborted" results)
+				local m = text_msg(
+					"user",
+					"<turn_aborted>The user interrupted the previous turn. Anything not reported as done above did not complete.</turn_aborted>"
+				)
+				m.notification = true
+				m.turn_aborted = true
+				append(m)
+			end
 			new_msgs = A.run_msgs or {}
 			A.run_msgs = nil
 			return { text = last_text, messages = new_msgs, usage = usage, error = run_error }
@@ -591,6 +732,7 @@ return {
 			opts = opts or {}
 			if A.busy then
 				table.insert(A.follow, entry(text, opts))
+				queue_changed()
 				ctx:emit("agent/steer", { text = text })
 				return { queued = true }
 			end
@@ -600,7 +742,9 @@ return {
 			A.busy = true
 			A.run_id = A.run_id + 1
 			A.token = mare.task.token()
-			ctx:emit("agent/start", { text = text })
+			-- turn id (RPC `prompt` → turnId; every event of the run is tagged with it)
+			A.turn_id = opts.turn_id or mare.crypto.random_hex(8)
+			ctx:emit("agent/start", { text = text, turn_id = A.turn_id })
 			local ok, res = pcall(run, build_user(text, opts.images), opts)
 			A.busy = false
 			wake_if_noted()
@@ -616,6 +760,10 @@ return {
 		--- tool result, e.g. after a crash) — the loop can continue without a new prompt
 		function agent.interrupted(_, _)
 			local last = A.messages[#A.messages]
+			-- the user stopped that turn on purpose: nothing to continue
+			if last and last.turn_aborted then
+				return false
+			end
 			return last ~= nil and (last.role == "user" or last.role == "tool_result")
 		end
 
@@ -631,7 +779,8 @@ return {
 			A.busy = true
 			A.run_id = A.run_id + 1
 			A.token = mare.task.token()
-			ctx:emit("agent/start", { text = nil, continue = true })
+			A.turn_id = (opts and opts.turn_id) or mare.crypto.random_hex(8)
+			ctx:emit("agent/start", { text = nil, continue = true, turn_id = A.turn_id })
 			local ok, res = pcall(run, nil, opts or {})
 			A.busy = false
 			wake_if_noted()
@@ -650,9 +799,11 @@ return {
 			else
 				table.insert(A.follow, entry(text, opts))
 			end
+			queue_changed()
 		end
 		function agent.follow_up(_, _, text, opts)
 			table.insert(A.follow, entry(text, opts))
+			queue_changed()
 			if A.busy then
 				ctx:emit("agent/steer", { text = text })
 			end
@@ -666,7 +817,8 @@ return {
 			A.busy = true
 			A.run_id = A.run_id + 1
 			A.token = mare.task.token()
-			ctx:emit("agent/start", { text = nil, notification = true })
+			A.turn_id = mare.crypto.random_hex(8)
+			ctx:emit("agent/start", { text = nil, notification = true, turn_id = A.turn_id })
 			local ok, res = pcall(function()
 				return run(note_message(drain(A.notes)), {})
 			end)
@@ -713,6 +865,9 @@ return {
 			end
 			A.follow = {}
 			A.steer = {}
+			if #queued > 0 then
+				queue_changed()
+			end
 			if A.token then
 				A.token:cancel()
 			end
@@ -737,6 +892,16 @@ return {
 		end
 		function agent.set_session_id(_, _, id)
 			A.session_id = id
+		end
+		--- restore queued inputs (session resume after a crash): they run as follow-ups
+		function agent.set_queued(_, _, q)
+			A.steer, A.follow = {}, {}
+			for _, t in ipairs(q and q.steer or {}) do
+				A.follow[#A.follow + 1] = t
+			end
+			for _, t in ipairs(q and q.follow or {}) do
+				A.follow[#A.follow + 1] = t
+			end
 		end
 		function agent.queued(_, _)
 			return { steer = A.steer, follow = A.follow }
