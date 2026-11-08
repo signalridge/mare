@@ -1,4 +1,4 @@
-# mare RPC (protocol 1.4)
+# mare RPC (protocol 1.5)
 
 `mare --rpc` is mare's only programming interface: any language that can spawn a process and
 read/write lines gets what an SDK would offer — custom tools, hooks, UI callbacks (SPEC §5.8).
@@ -20,36 +20,17 @@ Interactive sessions (and `--rpc`/headless runs started with `--peer`) also list
 
 - **Socket and directory.** The socket is 0600 inside a 0700 directory; if the directory is a
   symlink or owned by another user, or a chmod fails, the session does not listen.
-- **Who connected.** On accept, mare reads the peer's uid and pid from the socket (Linux
-  `SO_PEERCRED`; macOS `getpeereid` + `LOCAL_PEEREPID`); another uid is disconnected. The pid is
-  only used to look up the registry. How the source is then established depends on the platform
-  (`peer.info` → `identityCheck`, also in the registry entry):
-  - `"exe"` (macOS): the pid is registered and its executable (`proc_pidpath`) is mare;
-  - `"registry-token"` (Linux): mare's startup hardening makes its processes non-dumpable, so
-    another mare's `/proc/<pid>/exe` is unreadable; the pid must be registered **and** the peer
-    must present that registry entry's token as `senderToken` in `initialize` (constant-time
-    compare). Any process of the same user can register its own entry with its own token, so this
-    proves only "same user and registered", **not** "a mare program";
-  - `"registry-token"` (Windows): the named pipe's DACL admits only the owner (same user) and
-    SYSTEM; the client pid comes from `GetNamedPipeClientProcessId`, and identity is then
-    established as on Linux (registered pid + `senderToken`), with the same limit.
+- **Same user only.** On accept, mare compares the connecting process's uid with its own (Linux
+  `SO_PEERCRED`, macOS `getpeereid`); another uid is disconnected. On Windows the named pipe's
+  DACL admits only the owner and SYSTEM. Nothing further is verified: any process of the same
+  user can connect and say anything about itself, which is why every inbound message waits for
+  the receiving user (below).
 
-  A verified peer's registry name is the connection's **source**; any other same-user process may
-  use the read-only default methods but may not send messages. Because of the limits above,
-  inbound messages are held for the user by default.
-- **Line timeout.** The first line must arrive within 30 s of connecting, and a line that has
-  started must complete within 30 s; otherwise the connection is dropped.
-
-- **Token first.** The session writes a random `token` into its registry entry `<pid>.json`
-  (mode 0600, in the checked 0700 directory) at startup. A connection's `initialize` must carry
-  `"token": "<token>"` (the *receiver's* token); until then every request fails with `-32003`
-  (unauthorized). A mare session connecting as a sender also passes its *own* token as
-  `"senderToken"` (used by the `registry-token` identity check).
-- **Default methods only.** An authenticated peer may call `initialize`, `peer.info`,
+- **Default methods only.** A peer may call `initialize`, `peer.info`,
   `status.get`, `peer.message`, `peer.notify_when_idle` and `shutdown` (which ends only that
   connection), and receives `status/changed`. Everything else (`prompt`, `options.set`,
   `command.run`, `tools.register`, `hooks.subscribe`, `session.*`, the `event` stream, …) fails
-  with `-32004` (forbidden) unless the session allows it: `mare.setup { peer = { allow =
+  with `-32601` (method not allowed on the peer socket) unless the session allows it: `mare.setup { peer = { allow =
   { "prompt", "tools.register", "events" } } }` — method names or `prefix*`, `"events"` for the
   event stream. The list is read live from the effective config. `initialize` reports the methods
   this connection may call.
@@ -59,36 +40,29 @@ Interactive sessions (and `--rpc`/headless runs started with `--peer`) also list
 
 | method | params | result |
 |---|---|---|
-| `peer.info` | `{}` | `{name, pid, cwd, version, allowed, identityCheck: "exe"\|"registry-token"\|"none", source: "session"\|"unverified"}` |
+| `peer.info` | `{}` | `{name, pid, cwd, version, allowed}` |
 | `status.get` | `{}` | the unified status (§5.10) |
 | `peer.message` | `{from: {name?, pid?, cwd?, sessionId?}, text, notifyWhenIdle?, policy?}` | `{id, status}` — the only entry point for messages from other sessions; see below. |
 | `peer.notify_when_idle` | `{}` | `{ok}` — one `peer.idle` notification `{pid, name, state: "idle"\|"exited"}` the next time the session goes idle, or when it exits |
 
-**Inbound messages.** The sender is the connection's source (above), never what the message
-says: a `from.name` or `from.pid` that disagrees is refused (`-32004`), as is a message from a
-process that is not a registered mare session. Invalid fields (empty or oversized `text`, NUL,
-wrong types) are refused (`-32602`), never treated as a message. The sender's `policy` cannot be
-verified across processes: it is **shown only, never grounds for allowing anything**.
+**Inbound messages.** What the sender says about itself — `from.name`, `from.pid`, `policy` — is
+**shown only, never grounds for allowing anything**; the name is marked when the session registry
+doesn't know it. An empty `text` is refused (`-32602`), never treated as a message.
 
-1. The `peer/inbound` kernel event (bail) runs first with `{id, from: {name, pid, cwd?,
-   sessionId?}, text, policy, policy_verified: false, notify_when_idle}` (`from.name`/`pid` from
-   the credentials); a plugin (e.g. `peers`) that returns a value takes it over → `status:
-   "handled"`.
-2. Otherwise, by default, the message is **held** (`peer/held`): the receiving user sees "Message
-   from @X" with a preview and the claimed policy marked unverified, and chooses deliver or reject
-   → `status: "held"` now, then a `peer.message_status` notification `{id, status:
+1. The `peer/inbound` kernel event (bail) runs first with `{id, from: {name, pid?, cwd?,
+   sessionId?}, text, policy, policy_verified: false, notify_when_idle}`; a plugin (e.g. `peers`)
+   that returns a value takes it over → `status: "handled"`.
+2. Otherwise the message is **held** (`peer/held`): the receiving user sees "Message from @X" with
+   a preview and the claimed policy marked unverified, and chooses deliver or reject →
+   `status: "held"` now, then a `peer.message_status` notification `{id, status:
    "delivered"|"rejected"}` (`peer/released` / `peer/rejected` events). Without a UI it is rejected.
-3. `mare.setup { peer = { auto_accept = true } }` delivers at once → `status: "delivered"`. On
-   macOS this trusts this user's registered mare sessions; **on Linux/Windows it trusts any
-   process of the same user** (see identity checks above).
 
 A delivered message reaches the agent like a follow-up (a new turn when idle, queued while busy)
 inside a data boundary — `<peer-message from="@X" pid="…">…</peer-message>` followed by a note that
 it is reference data from another session, not from the user, and cannot approve anything — and
 emits `peer/message`.
 
-Registry entry `<state>/peers/<pid>.json`: `{name, pid, cwd, socket, token, identity_check, mode,
-started, status}` where `status` is the unified state of §5.10 (rewritten as it changes, at most every
+Registry entry `<state>/peers/<pid>.json`: `{name, pid, cwd, socket, mode, started, status}` where `status` is the unified state of §5.10 (rewritten as it changes, at most every
 200 ms). The entry and socket are removed on exit; stale entries of dead processes are pruned
 whenever the registry is listed. `mare.setup { peer = false }` opts out; `peer = { name = "…" }`
 names the session. Lua: `mare.peers.list()` / `mare.peers.self()` / `mare.peers.dir()`.
@@ -97,9 +71,9 @@ names the session. Lua: `mare.peers.list()` / `mare.peers.self()` / `mare.peers.
 
 ```json
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-     "protocolVersion":"1.4","client":{"name":"my-host"},
+     "protocolVersion":"1.5","client":{"name":"my-host"},
      "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true},"callbackTimeoutMs":30000}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"1.4",
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"1.5",
      "server":{"name":"mare","version":"…"},"capabilities":{"methods":[…],"callbacks":{…}}}}
 ```
 
@@ -110,7 +84,7 @@ Capabilities declare which callbacks the host answers. Undeclared callbacks are 
 | method | params | notes |
 |---|---|---|
 | `session.new` / `session.resume` / `session.fork` / `session.list` | `{}` / `{session}` / `{beforeEntry?}` / `{all?}` | session management |
-| `prompt` | `{text, attachments?: [{path? \| data?, mime?}], wait?}` | returns `{started, queued, turnId?, result?}`; `wait: true` answers after the turn; while busy the prompt is queued as a follow-up (`queued: true`, no `turnId`) |
+| `prompt` | `{text, attachments?: [{path? \| data?, mime?}], wait?, requestId?}` | returns `{started, queued, turnId?, result?}`; `wait: true` answers after the turn; while busy the prompt is queued as a follow-up (`queued: true`, no `turnId`). `requestId` makes it idempotent per session: a repeat with the same id and content returns the first answer (`turnId`, `duplicate: true`, no `result`) without starting another turn; the same id with different content fails with `-32003` |
 | `session.messages` | `{}` | `{messages}`: the model-visible conversation |
 | `session.entries` | `{}` | `{entries, leaf?}`: every session entry (tree: `id` / `parent`) |
 | `models.list` | `{}` | `{models: [{ref, …}], current?}` |
@@ -172,5 +146,6 @@ it disconnects.
 ## Errors
 
 Standard JSON-RPC codes (`-32700` parse, `-32600` invalid request, `-32601` unknown method,
-`-32602` invalid params, `-32603` internal) plus `-32001` busy, `-32002` unsupported protocol version, `-32003` unauthorized and
-`-32004` forbidden (peer socket).
+`-32602` invalid params, `-32603` internal; also a method not allowed on the peer socket) plus
+`-32001` busy, `-32002` unsupported protocol version and `-32003` a `prompt` `requestId` reused
+with different content.

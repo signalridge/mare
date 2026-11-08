@@ -33,9 +33,15 @@ async fn reachable(url: &str) -> Result<u16, String> {
     client.get(url).send().await.map(|r| r.status().as_u16()).map_err(|e| e.to_string())
 }
 
-pub async fn run(cwd: &Path, trusted: bool) -> Result<i32> {
+pub async fn run(cwd: &Path, trusted: bool, fix: bool) -> Result<i32> {
     let mut r = Report { failures: 0 };
     println!("mare {} — doctor\n", env!("CARGO_PKG_VERSION"));
+
+    // directories and permissions: `--fix` only creates what's missing and tightens modes
+    // (dirs 0700, credential / session files 0600) — nothing else is ever changed (SPEC §5.1)
+    for (name, detail, ok) in fs_checks(fix) {
+        r.line(ok, name, &detail);
+    }
 
     // Windows: legacy conhost and Windows Terminal key forwarding (SPEC §2.2)
     if cfg!(windows) {
@@ -122,24 +128,40 @@ pub async fn run(cwd: &Path, trusted: bool) -> Result<i32> {
     let (ok, detail) = mare_binding::ossandbox::capability_summary();
     r.line(ok, "sandbox", &detail);
     r.line(true, "network rules", mare_binding::netauth::GUARANTEE);
+    // OSC 52 copy inside tmux needs `set-clipboard on` (SPEC §8.1, Codex clipboard_copy.rs)
+    if std::env::var_os("TMUX").is_some() {
+        let v = std::process::Command::new("tmux")
+            .args(["show", "-gv", "set-clipboard"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+        match v.as_deref() {
+            Some("on") | Some("external") => r.line(true, "tmux clipboard", "set-clipboard is on (OSC 52 copy works)"),
+            Some(other) => r.line(
+                false,
+                "tmux clipboard",
+                &format!("set-clipboard is {other:?}: copying from the live area won't reach the system clipboard — add `set -g set-clipboard on` to tmux.conf"),
+            ),
+            None => r.line(false, "tmux clipboard", "couldn't run `tmux show -gv set-clipboard`"),
+        }
+    }
 
-    // session integrity checkpoints (SPEC §3.6 part four): resuming compares only the anchor,
-    // so the prefix SHA-256 is recomputed here — the one place that reads whole histories
+    // session files (SPEC §3.6 part four): resuming trusts the checkpoint (length + mtime) and
+    // parses only what follows it, so a damaged older prefix shows up here — the one place that
+    // strictly parses every session in full
     {
-        let index = mare_shared::paths::session_index_file();
+        let root = mare_shared::paths::sessions_dir();
         let (mut checked, mut bad) = (0usize, vec![]);
-        for (path, c) in mare_store::index::all_checkpoints(&index) {
-            match mare_store::verify_checkpoint(&path, &c) {
-                Ok(Some(true)) => checked += 1,
-                Ok(Some(false)) => bad.push(path.display().to_string()),
-                Ok(None) => {}
+        for path in mare_store::index::session_files(&root) {
+            match mare_store::read_entries(&path) {
+                Ok(_) => checked += 1,
                 Err(e) => bad.push(format!("{}: {e}", path.display())),
             }
         }
         if bad.is_empty() {
-            r.line(true, "session checkpoints", &format!("{checked} verified"));
+            r.line(true, "session files", &format!("{checked} parsed"));
         } else {
-            r.line(false, "session checkpoints", &format!("changed since recorded: {}", bad.join(", ")));
+            r.line(false, "session files", &format!("damaged (view read-only or fork): {}", bad.join("; ")));
         }
     }
 
@@ -190,5 +212,78 @@ pub async fn run(cwd: &Path, trusted: bool) -> Result<i32> {
     } else {
         println!("{} check(s) failed", r.failures);
         Ok(1)
+    }
+}
+
+/// Directory and permission checks; with `fix`, create missing directories and set 0700 / 0600.
+fn fs_checks(fix: bool) -> Vec<(&'static str, String, bool)> {
+    use mare_shared::paths;
+    let mut out = vec![];
+    let mut missing = vec![];
+    for d in [paths::config_dir(), paths::state_dir(), paths::data_dir(), paths::sessions_dir(), paths::log_dir()] {
+        if !d.exists() {
+            if fix && std::fs::create_dir_all(&d).is_ok() {
+                set_mode(&d, 0o700);
+            } else {
+                missing.push(d.display().to_string());
+            }
+        }
+    }
+    out.push((
+        "directories",
+        if missing.is_empty() {
+            "present".into()
+        } else {
+            format!("missing: {} (mare doctor --fix creates them)", missing.join(", "))
+        },
+        missing.is_empty(),
+    ));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut loose = vec![];
+        let mut check = |p: std::path::PathBuf, want: u32| {
+            let Ok(m) = std::fs::metadata(&p) else { return };
+            if m.permissions().mode() & 0o077 != 0 {
+                if fix {
+                    set_mode(&p, want);
+                } else {
+                    loose.push(p.display().to_string());
+                }
+            }
+        };
+        check(paths::auth_file(), 0o600);
+        check(paths::sessions_dir(), 0o700);
+        check(paths::state_dir(), 0o700);
+        if let Ok(rd) = std::fs::read_dir(paths::sessions_dir()) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x == "jsonl") {
+                    check(p, 0o600);
+                }
+            }
+        }
+        out.push((
+            "permissions",
+            if loose.is_empty() {
+                "credentials and sessions are private".into()
+            } else {
+                format!("readable by group/others: {} (mare doctor --fix sets 0700 / 0600)", loose.join(", "))
+            },
+            loose.is_empty(),
+        ));
+    }
+    out
+}
+
+fn set_mode(p: &std::path::Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (p, mode);
     }
 }

@@ -231,3 +231,132 @@ async fn finished_jobs_beyond_the_cap_are_pruned_least_recently_used_first() {
     })
     .await
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn spawned_commands_lead_their_own_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        // setsid (Codex detach_from_tty): the shell is a session leader, so a terminal hangup or
+        // signal to mare's group doesn't reach it, and stop_tree's group signals cover its tree
+        let out: String = eval(
+            &h,
+            r#"local r = mare.proc.run({ cmd = "sh", args = { "-c", 'test "$(ps -o pgid= -p $$ | tr -d " ")" = "$$" && echo leader' } })
+               return r.stdout"#,
+        )
+        .await;
+        assert_eq!(out.trim(), "leader");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn spawned_commands_get_the_parent_death_signal() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        // PR_SET_PDEATHSIG (Codex process_group.rs): the child gets SIGTERM if mare dies
+        let out: String = eval(
+            &h,
+            r#"local r = mare.proc.run({ cmd = "python3", args = { "-c",
+                 "import ctypes;l=ctypes.CDLL(None);v=ctypes.c_int();l.prctl(2,ctypes.byref(v));print(v.value)" } })
+               return r.stdout"#,
+        )
+        .await;
+        assert_eq!(out.trim(), "15", "SIGTERM");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn command_output_is_decoded_not_mangled() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        // non-UTF-8 output is decoded (Codex guess: Windows-1252 smart quotes, not Cyrillic),
+        // UTF-8 stays whole (pi-rust output_decode)
+        let out: String = eval(
+            &h,
+            r#"local r = mare.proc.run({ cmd = "sh", args = { "-c", "printf '\\223test\\224\\n'; printf '\\344\\270\\255\\346\\226\\207\\n'" } })
+               return r.stdout"#,
+        )
+        .await;
+        assert_eq!(out, "\u{201c}test\u{201d}\n中文\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_shell_that_exits_with_background_children_returns_promptly() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        // the background sleep keeps the pipes open; run returns once the shell exits (pi bash.ts)
+        let (out, bg, ms): (String, bool, f64) = eval(
+            &h,
+            r#"local t0 = mare.task.clock()
+               local r = mare.proc.run({ cmd = "sh", args = { "-c", "sleep 30 & echo hi" } })
+               return r.stdout, r.background_left == true, mare.task.clock() - t0"#,
+        )
+        .await;
+        assert_eq!(out.trim(), "hi");
+        assert!(bg && ms < 5000.0, "background_left={bg} after {ms}ms");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_interrupt_is_sigint_before_the_hard_stop() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        // the command's INT handler runs (Codex: interrupt first, then terminate the group)
+        let out: String = eval(
+            &h,
+            r#"local tok = mare.task.token()
+               mare.task.spawn(function() mare.task.sleep(300); tok:cancel() end)
+               local r = mare.proc.run({ cmd = "sh", args = { "-c", "trap 'echo got-int; exit 0' INT; sleep 30 & wait" }, cancel = tok })
+               return r.stdout"#,
+        )
+        .await;
+        assert!(out.contains("got-int"), "{out}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stopping_a_pty_sends_the_interrupt_character_first() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        // a program that handles Ctrl+C itself gets to: \x03 arrives before any signal
+        let out: String = eval(
+            &h,
+            r#"local p = mare.pty.spawn({ cmd = "sh", args = { "-c", "trap 'echo got-ctrl-c; exit 0' INT; while :; do sleep 0.1; done" } })
+               mare.task.sleep(300)
+               p:stop({ grace_ms = 2000 })
+               local seen = ""
+               while true do
+                   local chunk = p:read()
+                   if not chunk then break end
+                   seen = seen .. chunk
+               end
+               return seen"#,
+        )
+        .await;
+        assert!(out.contains("got-ctrl-c"), "{out:?}");
+        h.shutdown().await;
+    })
+    .await
+}

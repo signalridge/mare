@@ -7,11 +7,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use crossterm::event::{
-    Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
-};
-use crossterm::{execute, terminal};
+use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::terminal;
 use futures_util::StreamExt;
 use tokio::sync::{mpsc, oneshot};
 
@@ -184,9 +181,24 @@ struct Completion {
 enum AppMsg {
     Completions(u64, Vec<CompletionItem>),
     SetEditor(String),
+    /// the `ui/caps` waterfall's result (plugins may add or override capabilities)
+    Caps(serde_json::Value),
+    /// a held commit came back from `ui/commit:before` (None: keep the original lines)
+    CommitReady(u64, Option<Vec<String>>),
+}
+
+/// Lines waiting for `ui/commit:before` before they go into scrollback (shown in the live area
+/// meanwhile, committed in order).
+struct HeldCommit {
+    id: u64,
+    lines: Vec<Line>,
+    ready: Option<Vec<Line>>,
 }
 
 struct App {
+    /// commits held for `ui/commit:before` (SPEC §6.4.1 extension points)
+    held: std::collections::VecDeque<HeldCommit>,
+    held_seq: u64,
     host: Arc<Host>,
     ui: Arc<UiShared>,
     blocks: Vec<Block>,
@@ -414,11 +426,8 @@ impl App {
             }
             UiCmd::Exit => self.quit = true,
             UiCmd::Title { text } => {
-                // OSC 2 sets the window title; control characters are stripped
-                let t: String = text.chars().filter(|c| !c.is_control()).collect();
-                let mut o = std::io::stdout();
-                let _ = write!(o, "\x1b]2;{t}\x07");
-                let _ = o.flush();
+                // OSC 2 from the write exit: the text is cleaned as a label (SPEC §6.5)
+                mare_tui::out::title(&text);
             }
             UiCmd::NotifyOs { text, protocol } => {
                 // Windows: a terminal that can't show OSC notifications (legacy conhost, anything
@@ -427,10 +436,7 @@ impl App {
                     return;
                 }
                 // OSC 9 / 777 / 99 with tmux & screen passthrough; BEL as a fallback nudge
-                let seq = mare_tui::term::notification_sequence("mare", &text, &protocol);
-                let mut o = std::io::stdout();
-                let _ = write!(o, "{seq}\x07");
-                let _ = o.flush();
+                mare_tui::out::notify("mare", &text, &protocol);
             }
         }
     }
@@ -677,13 +683,15 @@ impl App {
             return;
         }
         self.renderer.erase();
-        let _ = terminal::disable_raw_mode();
+        // every mode off and our kitty entry popped while the editor owns the terminal; an exit
+        // signal meanwhile writes no resets (SPEC §8.1, jcode app/commands.rs)
+        hand_off_terminal();
         let mut parts = editor.split_whitespace();
         let status = match parts.next() {
             Some(cmd) => std::process::Command::new(cmd).args(parts).arg(&path).status().ok(),
             None => None,
         };
-        let _ = terminal::enable_raw_mode();
+        take_back_terminal();
         self.renderer.invalidate();
         if status.is_some_and(|s| s.success())
             && let Ok(text) = std::fs::read_to_string(&path)
@@ -1144,7 +1152,7 @@ impl App {
     /// Ctrl+T: expanded transcript on the alternate screen. Non-blocking — the event loop keeps
     /// running (streaming, agent, plugins); content refreshes as blocks change.
     fn transcript_overlay(&mut self) {
-        let _ = execute!(std::io::stdout(), terminal::EnterAlternateScreen);
+        mare_tui::modes::set_alt_screen(true);
         let n = self.transcript_lines().len();
         self.transcript = Some(n.saturating_sub(self.height.saturating_sub(1)));
     }
@@ -1153,7 +1161,7 @@ impl App {
         self.transcript = None;
         self.transcript_src = None;
         *self.ui.transcript_title.write().unwrap() = None;
-        let _ = execute!(std::io::stdout(), terminal::LeaveAlternateScreen);
+        mare_tui::modes::set_alt_screen(false);
         self.renderer.invalidate();
     }
 
@@ -1187,14 +1195,163 @@ impl App {
             s.push_str(&line_to_ansi(l, self.width, color));
         }
         s.push_str("\x1b[?2026l");
-        let mut o = std::io::stdout();
-        let _ = o.write_all(s.as_bytes());
-        let _ = o.flush();
+        mare_tui::out::write(s.into_bytes());
     }
 
     // --------------------------------------------------------------
     // frame
     // --------------------------------------------------------------
+    /// One line about what the current frame contains (slow-frame ring, `/profile`).
+    fn frame_summary(&self) -> String {
+        format!(
+            "blocks {} (live {}), widgets {}, held commits {}, {}x{}{}",
+            self.blocks.len(),
+            self.blocks.len() - self.committed,
+            self.widgets.len(),
+            self.held.len(),
+            self.width,
+            self.height,
+            if self.transcript.is_some() { ", transcript open" } else { "" }
+        )
+    }
+
+    /// Commits pass `ui/commit:before` listeners (if any) before they reach scrollback.
+    fn route_commit(&mut self, commit: Vec<Line>) -> Vec<Line> {
+        if !commit.is_empty() {
+            let hooked = self.host.kernel.listener_count("ui/commit:before") > 0;
+            if hooked || !self.held.is_empty() {
+                self.held_seq += 1;
+                let id = self.held_seq;
+                let ready = if hooked { None } else { Some(commit.clone()) };
+                if hooked {
+                    let texts: Vec<String> = commit.iter().map(Line::plain).collect();
+                    let (h, tx) = (self.host.clone(), self.app_tx.clone());
+                    tokio::task::spawn_local(async move {
+                        let run = async {
+                            let lua = h.lua();
+                            let v = mare_shared::lua::json_to_lua(lua, &serde_json::json!({ "lines": texts })).ok()?;
+                            let out = h.kernel.waterfall("ui/commit:before", v, mlua::MultiValue::new()).await;
+                            let j = mare_shared::lua::lua_to_json(lua, out).ok()?;
+                            let lines = j.get("lines")?.as_array()?;
+                            Some(lines.iter().map(|l| l.as_str().unwrap_or_default().to_string()).collect::<Vec<_>>())
+                        };
+                        // a stuck listener can't hold scrollback hostage: originals after 2s
+                        let lines = tokio::time::timeout(Duration::from_secs(2), run).await.ok().flatten();
+                        let _ = tx.send(AppMsg::CommitReady(id, lines));
+                    });
+                }
+                self.held.push_back(HeldCommit { id, lines: commit, ready });
+            } else {
+                self.after_commit(&commit);
+                return commit;
+            }
+        }
+        let mut out = vec![];
+        while self.held.front().is_some_and(|h| h.ready.is_some()) {
+            out.extend(self.held.pop_front().and_then(|h| h.ready).unwrap_or_default());
+        }
+        if !out.is_empty() {
+            self.after_commit(&out);
+        }
+        out
+    }
+
+    /// `ui/commit:before` answered: unchanged lines keep their styles, rewritten or added ones
+    /// are untrusted text (SGR colors parsed, every other escape removed).
+    fn commit_ready(&mut self, id: u64, lines: Option<Vec<String>>) {
+        let Some(h) = self.held.iter_mut().find(|h| h.id == id) else { return };
+        h.ready = Some(match lines {
+            None => h.lines.clone(),
+            Some(texts) => texts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| match h.lines.get(i) {
+                    Some(l) if l.plain() == *t => l.clone(),
+                    _ => mare_shared::ansi::sgr_line(&mare_shared::ansi::sanitize(t, true), Style::default()),
+                })
+                .collect(),
+        });
+    }
+
+    fn after_commit(&self, lines: &[Line]) {
+        if self.host.kernel.listener_count("ui/commit:after") > 0 {
+            let texts: Vec<String> = lines.iter().map(Line::plain).collect();
+            self.emit("ui/commit:after", serde_json::json!({ "lines": texts }));
+        }
+    }
+
+    /// Everything still held, in order (exit: nothing may be lost).
+    fn drain_held(&mut self) -> Vec<Line> {
+        self.held.drain(..).flat_map(|h| h.ready.unwrap_or(h.lines)).collect()
+    }
+
+    /// Terminal capabilities: static table + probe answers + the user's `terminal_caps` entries,
+    /// stored for `mare.ui.caps()` and passed through the `ui/caps` waterfall (SPEC §6.4.1).
+    fn publish_caps(&mut self, probe: &mare_tui::term_input::Probe) {
+        let env = |k: &str| std::env::var(k).ok();
+        let mux = if env("ZELLIJ").is_some() {
+            "zellij"
+        } else if env("TMUX").is_some() {
+            "tmux"
+        } else if env("STY").is_some() {
+            "screen"
+        } else {
+            ""
+        };
+        let mut caps = serde_json::json!({
+            "sync": self.renderer.caps.sync,
+            "scroll_region": self.renderer.caps.scroll_region,
+            "position_known": self.renderer.scroll_insert_ready(),
+            "truecolor": self.renderer.color == ColorMode::TrueColor,
+            "grapheme": probe.grapheme.unwrap_or(false),
+            "kitty_keyboard": probe.kitty.is_some(),
+            "probed": probe.cursor_row.is_some() || probe.sync.is_some(),
+            "term": env("TERM").unwrap_or_default(),
+            "term_program": env("TERM_PROGRAM").unwrap_or_default(),
+            "multiplexer": mux,
+        });
+        // `terminal_caps = { { match = { TERM_PROGRAM = "…" }, caps = { sync = false } }, … }`
+        if let Some(entries) = self.host.kernel.config().get("terminal_caps").and_then(|v| v.as_array().cloned()) {
+            for e in entries {
+                let matches = e.get("match").and_then(|m| m.as_object()).is_none_or(|m| {
+                    m.iter().all(|(k, v)| env(k).is_some_and(|have| v.as_str().is_some_and(|want| have.contains(want))))
+                });
+                if let (true, Some(over)) = (matches, e.get("caps").and_then(|c| c.as_object())) {
+                    for (k, v) in over {
+                        caps[k] = v.clone();
+                    }
+                }
+            }
+        }
+        self.apply_caps(caps.clone());
+        if self.host.kernel.listener_count("ui/caps") > 0 {
+            let (h, tx) = (self.host.clone(), self.app_tx.clone());
+            tokio::task::spawn_local(async move {
+                let lua = h.lua();
+                let Ok(v) = mare_shared::lua::json_to_lua(lua, &caps) else { return };
+                let out = h.kernel.waterfall("ui/caps", v, mlua::MultiValue::new()).await;
+                if let Ok(j) = mare_shared::lua::lua_to_json(lua, out)
+                    && j.is_object()
+                {
+                    let _ = tx.send(AppMsg::Caps(j));
+                }
+            });
+        }
+    }
+
+    fn apply_caps(&mut self, caps: serde_json::Value) {
+        if let Some(b) = caps.get("sync").and_then(|v| v.as_bool()) {
+            self.renderer.caps.sync = b;
+        }
+        if let Some(b) = caps.get("scroll_region").and_then(|v| v.as_bool()) {
+            self.renderer.caps.scroll_region = b;
+        }
+        if let Some(b) = caps.get("truecolor").and_then(|v| v.as_bool()) {
+            self.renderer.color = if b { ColorMode::TrueColor } else { ColorMode::Ansi256 };
+        }
+        *self.ui.caps.write().unwrap() = caps;
+    }
+
     fn render(&mut self) {
         if self.transcript.is_some() {
             return self.render_transcript();
@@ -1240,8 +1397,15 @@ impl App {
             }
         }
 
+        // 1c. `ui/commit:before` may rewrite or append to the lines (held until it answers;
+        //     they stay visible in the live area meanwhile, and commits keep their order)
+        let commit = self.route_commit(commit);
+
         // 2. live area
         let mut live: Vec<Line> = vec![];
+        for h in &self.held {
+            live.extend(h.lines.iter().cloned());
+        }
         for i in self.committed..self.blocks.len() {
             let partial = self.blocks[i].partial;
             if i > 0 && partial == 0 {
@@ -1656,18 +1820,16 @@ impl App {
     }
 }
 
-/// OSC 11 background query: ask for the background color, fenced by a DA1 request that every
-/// terminal answers, and read the replies from stdin with a hard deadline (`select(2)`, which
-/// works on macOS ttys). Returns the background RGB. Runs once, before the event reader starts.
+/// Read the startup probe's replies (the query itself went out through the write exit, in
+/// order with the frames). Waits for the DA1 fence with a hard deadline (`select(2)`, which works
+/// on macOS ttys). Runs once, before the event reader starts.
 #[cfg(unix)]
-fn query_background() -> BgReply {
-    use std::io::Write as _;
-    let mut out = std::io::stdout();
-    if out.write_all(b"\x1b]11;?\x1b\\\x1b[c").and_then(|_| out.flush()).is_err() {
-        return (None, vec![]);
-    }
-    let deadline = Instant::now() + Duration::from_millis(150);
-    let mut buf: Vec<u8> = Vec::with_capacity(64);
+fn read_probe() -> ProbeReply {
+    // the query is queued behind earlier frames: make sure it is out before the deadline starts
+    mare_tui::out::wait_idle(Duration::from_millis(100));
+    // one batch, 100ms (Codex terminal_probe.rs)
+    let deadline = Instant::now() + Duration::from_millis(100);
+    let mut buf: Vec<u8> = Vec::with_capacity(128);
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -1684,7 +1846,7 @@ fn query_background() -> BgReply {
         if ready <= 0 {
             break;
         }
-        let mut chunk = [0u8; 256];
+        let mut chunk = [0u8; 512];
         // SAFETY: reading into a stack buffer of the given length
         let n = unsafe { libc::read(0, chunk.as_mut_ptr().cast(), chunk.len()) };
         if n <= 0 {
@@ -1692,19 +1854,19 @@ fn query_background() -> BgReply {
         }
         buf.extend_from_slice(&chunk[..n as usize]);
         // the DA1 reply (`ESC [ ? … c`) comes last: stop as soon as it arrived
-        if let Some(i) = buf.windows(3).position(|w| w == b"\x1b[?")
-            && buf[i..].contains(&b'c')
+        if let Some(i) = buf.windows(3).rposition(|w| w == b"\x1b[?")
+            && buf[i..].iter().skip(3).find(|b| (0x40..=0x7E).contains(*b)) == Some(&b'c')
         {
             break;
         }
     }
     let rgb = parse_osc11(&String::from_utf8_lossy(&buf));
-    (rgb, strip_replies(&buf))
+    (rgb, mare_tui::term_input::parse_probe(&buf), strip_replies(&buf))
 }
 
 #[cfg(not(unix))]
-fn query_background() -> BgReply {
-    (None, vec![])
+fn read_probe() -> ProbeReply {
+    (None, Default::default(), vec![])
 }
 
 /// Replay bytes typed during the background query as key presses (text, Enter, Tab, Backspace).
@@ -1714,8 +1876,8 @@ fn replay_keys(app: &mut App, bytes: &[u8]) {
     }
 }
 
-/// OSC 11 query result: background RGB (if the terminal answered) + keys typed meanwhile.
-type BgReply = (Option<[u8; 3]>, Vec<u8>);
+/// Probe result: background RGB (OSC 11), the capability answers, keys typed meanwhile.
+type ProbeReply = (Option<[u8; 3]>, mare_tui::term_input::Probe, Vec<u8>);
 
 /// Whether an OS notification goes to the desktop instead of the terminal (SPEC §6.8 / §2.2).
 fn native_notification(protocol: &str) -> bool {
@@ -1791,7 +1953,7 @@ fn handle_event(app: &mut App, ui: &UiShared, ev: Event) {
             app.height = nh as usize;
             ui.width.store(nw, Relaxed);
             ui.height.store(nh, Relaxed);
-            app.renderer.resize(nw as usize);
+            app.renderer.resize(nw as usize, nh as usize);
             app.emit("ui/resize", serde_json::json!({ "width": nw, "height": nh }));
         }
         _ => {}
@@ -1814,58 +1976,55 @@ fn suspend(app: &mut App, guard: &TermGuard) {
         app.height = h as usize;
         app.ui.width.store(w, std::sync::atomic::Ordering::Relaxed);
         app.ui.height.store(h, std::sync::atomic::Ordering::Relaxed);
-        app.renderer.resize(w as usize);
+        app.renderer.resize(w as usize, h as usize);
     }
     app.renderer.invalidate();
     app.emit("ui/resume", serde_json::json!({}));
 }
 
-struct TermGuard {
-    enhanced: bool,
-}
+/// Terminal modes for the TUI (`mare_tui::modes`: kitty keyboard owned and popped exactly
+/// once, handoff to editors and the shell, the exit reset list). Every byte goes through the
+/// single write exit.
+struct TermGuard;
 
 impl TermGuard {
     fn enter() -> Result<Self> {
         terminal::enable_raw_mode()?;
-        let mut out = std::io::stdout();
-        execute!(out, crossterm::event::EnableBracketedPaste, crossterm::event::EnableFocusChange)?;
-        // Kitty keyboard protocol: push unconditionally — terminals without it ignore the
-        // sequence (auto fallback). Querying support first would block startup for up to 2s on
-        // terminals that never answer.
-        let _ = execute!(out, PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
-        let enhanced = true;
+        mare_tui::modes::enter();
         // no terminal teardown in a panic hook: panics unwind, and one caught inside a Lua
         // callback (a plugin error) must leave the TUI running; a fatal one unwinds through
         // `drop` below, which restores the terminal
         crate::TUI_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
-        Ok(Self { enhanced })
+        Ok(Self)
+    }
+
+    /// The probe found the kitty keyboard protocol: push the flags (once).
+    fn enable_kitty(&self) {
+        mare_tui::modes::enable_kitty();
+    }
+
+    /// Hand the terminal back in its original state (exit, Ctrl+Z, external editor).
+    fn leave(&self) {
+        hand_off_terminal();
+    }
+
+    /// Back from a handoff: the same modes `enter` set up.
+    fn reenter(&self) {
+        take_back_terminal();
     }
 }
 
-impl TermGuard {
-    /// Hand the terminal back in its original state (exit, Ctrl+Z).
-    fn leave(&self) {
-        let mut out = std::io::stdout();
-        if self.enhanced {
-            let _ = execute!(out, PopKeyboardEnhancementFlags);
-        }
-        let _ = execute!(out, crossterm::event::DisableBracketedPaste, crossterm::event::DisableFocusChange);
-        let _ = terminal::disable_raw_mode();
-        let _ = out.write_all(b"\x1b[?25h");
-        let _ = out.flush();
-        crate::TUI_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
-    }
+/// Give the terminal to another program (or back to the shell): our modes off, raw mode off.
+fn hand_off_terminal() {
+    mare_tui::modes::leave();
+    let _ = terminal::disable_raw_mode();
+    crate::TUI_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+}
 
-    /// Back from a suspend: the same modes `enter` set up.
-    fn reenter(&self) {
-        let _ = terminal::enable_raw_mode();
-        crate::TUI_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
-        let mut out = std::io::stdout();
-        let _ = execute!(out, crossterm::event::EnableBracketedPaste, crossterm::event::EnableFocusChange);
-        if self.enhanced {
-            let _ = execute!(out, PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
-        }
-    }
+fn take_back_terminal() {
+    let _ = terminal::enable_raw_mode();
+    crate::TUI_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
+    mare_tui::modes::resume();
 }
 
 impl Drop for TermGuard {
@@ -1873,9 +2032,11 @@ impl Drop for TermGuard {
         self.leave();
         // a panic is unwinding out of the TUI: the hook stayed silent, report it now
         if std::thread::panicking()
-            && let Some(p) = crate::LAST_PANIC_REPORT.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+            && let Some(p) = crate::write_crash_report()
         {
             eprintln!("mare crashed; report saved to {}", p.display());
+            // Alacritty / WezTerm don't reset a leftover kitty keyboard mode on their own
+            eprintln!("if the terminal behaves oddly (keys, cursor), run `reset`");
         }
     }
 }
@@ -1952,7 +2113,10 @@ pub async fn run(
         attachments: vec![],
         image_counter: 0,
         app_tx,
+        held: Default::default(),
+        held_seq: 0,
     };
+    app.renderer.height = h as usize;
     mare_shared::profile::mark("app state");
     for p in host.kernel.problems() {
         app.push_notice((p, "warning".into(), Instant::now()));
@@ -1963,18 +2127,33 @@ pub async fn run(
     // created after the first frame: the terminal background query (OSC 11) must finish before
     // anything else reads the tty, and must not delay the first frame (SPEC §3.2.1, §6.3.1)
     let mut events: Option<EventStream> = None;
-    let mut bg_query: Option<tokio::task::JoinHandle<BgReply>> = None;
-    let mut tick = tokio::time::interval(Duration::from_millis(80));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut bg_query: Option<tokio::task::JoinHandle<ProbeReply>> = None;
+    // frame scheduling: ≤ 60 fps, input renders at once, backpressure from the write exit, the
+    // timed (animation) redraw slows when idle or unfocused (SPEC §6.4.1 / §6.7)
+    let mut sched = mare_tui::schedule::Schedule::new(Instant::now());
+    let mut anim_at = Instant::now();
+    let mut urgent = false;
     let mut dirty = true;
-    let mut last_draw = Instant::now() - Duration::from_secs(1);
     let mut ready_sent = false;
-    let mut last_activity = Instant::now();
     let mut gc_done = false;
     let mut hibernated = false;
     let perf = opts_perf.clone();
     let hibernate_after =
         Duration::from_millis(perf.get("hibernate_after_ms").and_then(|v| v.as_u64()).unwrap_or(600_000));
+    // width rules appended in init.lua (`char_widths`)
+    if let Some(list) = host.kernel.config().get("char_widths").and_then(|v| v.as_array().cloned()) {
+        let ranges = list
+            .iter()
+            .filter_map(|e| {
+                let w = e.get("width")?.as_u64()? as u8;
+                if let Some(c) = e.get("char").and_then(|c| c.as_str()).and_then(|c| c.chars().next()) {
+                    return Some((c as u32, c as u32, w));
+                }
+                Some((e.get("from")?.as_u64()? as u32, e.get("to")?.as_u64()? as u32, w))
+            })
+            .collect();
+        mare_shared::style::set_width_overrides(ranges);
+    }
     if let Some(n) = perf.get("highlight_cache").and_then(|v| v.as_u64()) {
         mare_tui::highlight::set_cache_capacity(n as usize);
     }
@@ -1990,58 +2169,83 @@ pub async fn run(
         app.handle_cmd(c);
     }
     loop {
-        if dirty {
-            let since = last_draw.elapsed();
-            if since >= Duration::from_millis(16) {
-                let t0 = Instant::now();
-                app.render();
-                if let Some(f) = frame_log.as_mut() {
-                    let _ = writeln!(f, "{}", t0.elapsed().as_micros());
+        // frames wait while the startup probe is in flight: its cursor-position reply must match
+        // the live-area row the cursor was on when the query was queued
+        if dirty && bg_query.is_none() && sched.can_draw(Instant::now(), urgent, mare_tui::out::busy()) {
+            let t0 = Instant::now();
+            app.render();
+            let took = t0.elapsed();
+            if let Some(f) = frame_log.as_mut() {
+                let _ = writeln!(f, "{}", took.as_micros());
+            }
+            if took > mare_tui::schedule::FRAME {
+                // slow-frame ring for /profile (jcode TUI_SLOW_FRAME)
+                mare_shared::profile::slow_frame(took, app.frame_summary());
+            }
+            sched.drawn(Instant::now());
+            dirty = false;
+            urgent = false;
+            if !ready_sent {
+                // first frame drawn: startup-to-input ends here (SPEC §3.2.1 phase 3)
+                ready_sent = true;
+                mare_shared::profile::mark("first frame");
+                // before any tool process can start: sudo prompts come back to the TUI's
+                // masked input box (SPEC §6.8); other sessions can reach this one (SPEC §5.11)
+                #[cfg(unix)]
+                {
+                    _askpass = crate::askpass::serve(host.clone())
+                        .map_err(|e| tracing::warn!("askpass unavailable: {e}"))
+                        .ok();
                 }
-                last_draw = Instant::now();
-                dirty = false;
-                if !ready_sent {
-                    // first frame drawn: startup-to-input ends here (SPEC §3.2.1 phase 3)
-                    ready_sent = true;
-                    mare_shared::profile::mark("first frame");
-                    // before any tool process can start: sudo prompts come back to the TUI's
-                    // masked input box (SPEC §6.8); other sessions can reach this one (SPEC §5.11)
-                    #[cfg(unix)]
-                    {
-                        _askpass = crate::askpass::serve(host.clone())
-                            .map_err(|e| tracing::warn!("askpass unavailable: {e}"))
-                            .ok();
-                    }
-                    crate::start_peer(&host);
-                    mare_shared::profile::mark("askpass + peer socket");
-                    if let Some(p) = initial_prompt.take() {
-                        let h2 = host.clone();
-                        tokio::task::spawn_local(async move { h2.submit(&p).await });
-                    }
-                    // phase 4: background work that doesn't affect the first request
-                    let h = host.clone();
+                crate::start_peer(&host);
+                mare_shared::profile::mark("askpass + peer socket");
+                if let Some(p) = initial_prompt.take() {
+                    let h2 = host.clone();
+                    tokio::task::spawn_local(async move { h2.submit(&p).await });
+                }
+                // phase 4: background work that doesn't affect the first request
+                let h = host.clone();
+                tokio::task::spawn_local(async move {
+                    // app/ready (session restore, welcome) runs after the input box is up
+                    h.emit_json("app/ready", serde_json::json!({})).await;
+                    tokio::task::yield_now().await;
+                    mare_shared::profile::mark("ui/ready");
+                    h.emit_json("ui/ready", serde_json::json!({})).await;
+                });
+                tokio::task::spawn_blocking(mare_tui::highlight::preload);
+                // flavor = "auto": ask the terminal for its background (dark / light theme) on a
+                // blocking thread — the loop keeps drawing; the key reader starts when it's done
+                // one probe after the first frame (never before it): OSC 11 background for
+                // flavor = "auto", DECRQM 2026/2027 + XTGETTCAP on known terminals, the kitty
+                // keyboard flags query, the cursor position; fenced by DA1. The query goes out
+                // through the write exit; replies are read on a blocking thread, and the key
+                // reader starts when it's done (keys typed meanwhile are replayed)
+                let flavor = host.kernel.config().get("flavor").and_then(|v| v.as_str()).map(str::to_string);
+                let osc11 = flavor.as_deref().unwrap_or("auto") == "auto";
+                // (Unix only: on Windows nothing reads the replies before the console event reader would
+                // turn them into keys)
+                if cfg!(unix)
+                    && std::env::var_os("MARE_NO_TERM_PROBE").is_none()
+                    && std::env::var_os("MARE_NO_OSC11").is_none()
+                {
+                    let wl = mare_tui::term_input::query_whitelisted(&|k| std::env::var(k).ok());
+                    mare_tui::out::write_own(mare_tui::term_input::probe_query(osc11, wl));
+                    bg_query = Some(tokio::task::spawn_blocking(read_probe));
+                } else {
+                    app.publish_caps(&Default::default());
+                    events = Some(EventStream::new());
+                }
+                if let Some(path) = startuptime.clone() {
+                    let exit_after = std::env::var_os("MARE_PROFILE_STARTUP_EXIT").is_some();
+                    let tx = ui.tx.read().unwrap().clone();
                     tokio::task::spawn_local(async move {
-                        // app/ready (session restore, welcome) runs after the input box is up
-                        h.emit_json("app/ready", serde_json::json!({})).await;
-                        tokio::task::yield_now().await;
-                        mare_shared::profile::mark("ui/ready");
-                        h.emit_json("ui/ready", serde_json::json!({})).await;
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        let _ = std::fs::write(&path, mare_shared::profile::render());
+                        // `mare --profile-startup`: measured, now leave
+                        if exit_after && let Some(tx) = tx {
+                            let _ = tx.send(UiCmd::Exit);
+                        }
                     });
-                    tokio::task::spawn_blocking(mare_tui::highlight::preload);
-                    // flavor = "auto": ask the terminal for its background (dark / light theme) on a
-                    // blocking thread — the loop keeps drawing; the key reader starts when it's done
-                    let flavor = host.kernel.config().get("flavor").and_then(|v| v.as_str()).map(str::to_string);
-                    if flavor.as_deref().unwrap_or("auto") == "auto" && std::env::var_os("MARE_NO_OSC11").is_none() {
-                        bg_query = Some(tokio::task::spawn_blocking(query_background));
-                    } else {
-                        events = Some(EventStream::new());
-                    }
-                    if let Some(path) = startuptime.clone() {
-                        tokio::task::spawn_local(async move {
-                            tokio::time::sleep(Duration::from_millis(50)).await;
-                            let _ = std::fs::write(&path, mare_shared::profile::render());
-                        });
-                    }
                 }
             }
         }
@@ -2056,7 +2260,8 @@ pub async fn run(
         }
         // idle housekeeping: one full Lua GC shortly after activity stops; hibernate (drop render
         // caches) after `perf.hibernate_after_ms` idle (SPEC §6.7, jcode SESSION_HIBERNATION)
-        let idle = last_activity.elapsed();
+        sched.set_focused(ui.focused.load(std::sync::atomic::Ordering::Relaxed));
+        let idle = sched.idle_for(Instant::now());
         if !gc_done && app.working.is_none() && idle > Duration::from_secs(3) {
             gc_done = true;
             let _ = host.lua().gc_collect();
@@ -2072,11 +2277,8 @@ pub async fn run(
             app.emit("ui/hibernate", serde_json::json!({}));
         }
         let animating = app.animating() || !app.notices.is_empty();
-        let redraw_in = if dirty {
-            Duration::from_millis(16).saturating_sub(last_draw.elapsed())
-        } else {
-            Duration::from_secs(3600)
-        };
+        let writer_busy = mare_tui::out::busy();
+        let redraw_in = sched.frame_delay(Instant::now());
         tokio::select! {
             // input first: typing must never wait behind streaming output (SPEC §6.8)
             biased;
@@ -2092,12 +2294,17 @@ pub async fn run(
                 loop {
                     match ev {
                         Some(Ok(Event::Key(k))) => {
-                            last_activity = Instant::now();
+                            let now = Instant::now();
+                            sched.activity(now);
+                            anim_at = anim_at.min(now + mare_tui::schedule::ANIMATE);
+                            urgent = true;
                             gc_done = false;
                             hibernated = false;
                             app.handle_key(k)
                         }
                         Some(Ok(other)) => handle_event(&mut app, &ui, other),
+                        // EOF or EIO on stdin: the terminal is gone (a hangup without SIGHUP) —
+                        // quit as on SIGHUP (no liveness polling, SPEC §6.4.1)
                         Some(Err(_)) | None => {
                             input_closed = true;
                             break;
@@ -2127,7 +2334,23 @@ pub async fn run(
                 }
             } => {
                 bg_query = None;
-                let (rgb, typed) = res.unwrap_or((None, vec![]));
+                let (rgb, probe, typed) = res.unwrap_or_default();
+                // the live area's absolute position (scroll-region insertion), sync output,
+                // truecolor, kitty keyboard (enabled only now that the terminal answered)
+                if let Some(row) = probe.cursor_row {
+                    app.renderer.anchor(row);
+                }
+                if probe.sync == Some(false) {
+                    app.renderer.caps.sync = false;
+                }
+                if probe.truecolor == Some(true) {
+                    app.renderer.color = ColorMode::TrueColor;
+                }
+                if probe.kitty.is_some() {
+                    guard.enable_kitty();
+                }
+                app.publish_caps(&probe);
+                dirty = true;
                 if let Some(rgb @ [r, g, b]) = rgb {
                     let h = host.clone();
                     // {dark, r, g, b}: themes pick a flavor and blend local backgrounds (SPEC §6.3.2)
@@ -2143,7 +2366,9 @@ pub async fn run(
                 events = Some(EventStream::new());
             }
             Some(cmd) = ui_rx.recv() => {
-                last_activity = Instant::now();
+                let now = Instant::now();
+                sched.activity(now);
+                anim_at = anim_at.min(now + mare_tui::schedule::ANIMATE);
                 gc_done = false;
                 app.handle_cmd(cmd);
                 while let Ok(c) = ui_rx.try_recv() {
@@ -2154,6 +2379,8 @@ pub async fn run(
             Some(msg) = app_rx.recv() => {
                 match msg {
                     AppMsg::SetEditor(text) => app.editor.set_text(&text),
+                    AppMsg::Caps(caps) => app.apply_caps(caps),
+                    AppMsg::CommitReady(id, lines) => app.commit_ready(id, lines),
                     AppMsg::Completions(seq, items) => {
                         if seq == app.completion_seq {
                             app.completion = if items.is_empty() { None } else { Some(Completion { items, selected: 0 }) };
@@ -2162,11 +2389,15 @@ pub async fn run(
                 }
                 dirty = true;
             }
-            _ = tick.tick(), if animating => {
+            _ = tokio::time::sleep_until(anim_at.into()), if animating => {
                 app.frame = app.frame.wrapping_add(1);
                 dirty = true;
+                let now = Instant::now();
+                anim_at = now + sched.animation_interval(now, app.working.is_some());
             }
-            _ = tokio::time::sleep(redraw_in), if dirty => {}
+            // backpressure: the previous frame is still being written — wait for the writer
+            _ = mare_tui::out::drained(), if dirty && writer_busy => {}
+            _ = tokio::time::sleep(redraw_in), if dirty && !writer_busy && bg_query.is_none() => {}
         }
     }
 
@@ -2182,7 +2413,7 @@ pub async fn run(
     {
         let theme = app.theme();
         let w = app.width;
-        let mut commit = vec![];
+        let mut commit = app.drain_held();
         while app.committed < app.blocks.len() {
             if app.committed > 0 {
                 commit.push(Line::empty());

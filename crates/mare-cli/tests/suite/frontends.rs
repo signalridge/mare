@@ -19,6 +19,14 @@ fn terminal_is_restored_after_quit_under_a_pty() {
     python_helper("pty_restore.py");
 }
 
+/// Kitty keyboard query-first with one pop, zero bytes while idle, hostile tool output filtered
+/// (real PTY; SPEC §6.4.1, §6.5, §8.1).
+#[cfg(unix)]
+#[test]
+fn terminal_kitty_idle_and_hostile_output_under_a_pty() {
+    python_helper("pty_terminal.py");
+}
+
 /// `mare acp` with a scripted faux model in a temp MARE_HOME.
 fn acp(script: Value) -> (std::process::Child, tempfile::TempDir) {
     let home = tempfile::tempdir().unwrap();
@@ -159,4 +167,106 @@ fn no_session_runs_are_marked_ephemeral_in_the_session_record() {
     // a normal run (its file is created on the first write) carries no ephemeral mark
     let rec = run(&[]);
     assert!(rec["data"].get("ephemeral").is_none(), "{rec}");
+}
+
+#[cfg(unix)]
+#[test]
+fn headless_sigint_cancels_the_turn_instead_of_hanging() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(
+        &script,
+        json!([{ "tool_calls": [{ "name": "bash", "arguments": { "command": "touch started; sleep 30" } }] }, { "text": "done" }])
+            .to_string(),
+    )
+    .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["-p", "--model", "faux/echo", "--no-session", "--yolo", "run it"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // signal only once the tool is running (startup of a debug build can be slow)
+    let t0 = std::time::Instant::now();
+    while !home.path().join("started").exists() {
+        assert!(t0.elapsed() < std::time::Duration::from_secs(30), "the command never started");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    let t0 = std::time::Instant::now();
+    let out = loop {
+        if child.try_wait().unwrap().is_some() {
+            break child.wait_with_output().unwrap();
+        }
+        assert!(t0.elapsed() < std::time::Duration::from_secs(15), "SIGINT didn't end the turn");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("cancelling the turn"), "status {:?}: {err}", out.status);
+}
+
+/// `mare doctor --fix` only creates missing directories and tightens permissions (SPEC §5.1).
+#[cfg(unix)]
+#[test]
+fn doctor_fix_creates_directories_and_tightens_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let auth = config.join("auth.json");
+    std::fs::write(&auth, "{}").unwrap();
+    std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let doctor = |fix: bool| {
+        let mut c = Command::new(mare_bin());
+        c.arg("doctor").env("MARE_HOME", home.path()).current_dir(home.path()).stdin(Stdio::null());
+        if fix {
+            c.arg("--fix");
+        }
+        String::from_utf8_lossy(&c.output().unwrap().stdout).to_string()
+    };
+    let before = doctor(false);
+    assert!(before.contains("readable by group/others") && before.contains("auth.json"), "{before}");
+    let _ = doctor(true);
+    assert_eq!(std::fs::metadata(&auth).unwrap().permissions().mode() & 0o777, 0o600);
+    let after = doctor(false);
+    assert!(after.contains("credentials and sessions are private"), "{after}");
+    assert!(!after.contains("directories") || !after.contains("missing:"), "{after}");
+}
+
+/// RPC `prompt` with a `requestId` is idempotent per session (SPEC §5.8): a repeat returns the
+/// original turn, the same id with different content is refused.
+#[test]
+fn prompt_request_ids_are_idempotent() {
+    let home = tempfile::tempdir().unwrap();
+    let faux = home.path().join("faux.json");
+    std::fs::write(&faux, json!([{ "text": "one" }, { "text": "two" }]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let first = c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": "r1" }), |_| json!(null));
+    let turn = first["result"]["turnId"].clone();
+    assert!(turn.is_string(), "{first}");
+    let again = c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": "r1" }), |_| json!(null));
+    assert_eq!(again["result"]["turnId"], turn, "{again}");
+    assert_eq!(again["result"]["duplicate"], true, "{again}");
+    let conflict = c.call("prompt", json!({ "text": "something else", "requestId": "r1" }), |_| json!(null));
+    assert_eq!(conflict["error"]["code"], -32003, "{conflict}");
+    // a new id starts a new turn
+    let other = c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": "r2" }), |_| json!(null));
+    assert_ne!(other["result"]["turnId"], turn, "{other}");
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
 }

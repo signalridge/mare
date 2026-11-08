@@ -8,6 +8,9 @@ Measures, in an isolated MARE_HOME with the scripted `faux` provider:
   4. per-frame render time p99 while streaming a long answer
   5. slow Lua callbacks (> 2ms) logged by the kernel
   6. slowest single plugin load (from --startuptime)
+  7. idle CPU over 10s (timed redraws slow down when nothing happens, SPEC §6.7)
+
+`--check` exits non-zero when a budget is exceeded (jcode scripts/check_startup_budget.sh).
 Modelled on jcode's scripts/bench_headless_memory.py.
 """
 
@@ -22,7 +25,9 @@ import sys
 import tempfile
 import time
 
-BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "target/release/mare")
+ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
+CHECK = "--check" in sys.argv[1:]
+BIN = os.path.abspath(ARGS[0] if ARGS else "target/release/mare")
 RUNS = int(os.environ.get("BENCH_RUNS", "10"))
 BUDGET = {
     "startup_ms": 30,
@@ -30,6 +35,8 @@ BUDGET = {
     "replay_rss_mb": 120,
     "frame_p99_ms": 16,
     "plugin_ms": 5,
+    # not a §6.7 row: a guard against wakeup regressions (an idle TUI should barely run)
+    "idle_cpu_ms": 100,
 }
 
 
@@ -149,6 +156,30 @@ def bench_startup(home):
     return statistics.median(times) if times else float("nan"), plugin_max
 
 
+def cpu_ms(pid):
+    """User + system CPU time of a process, in ms (ps TIME: [[dd-]hh:]mm:ss[.ss])."""
+    out = subprocess.run(["ps", "-o", "time=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    if not out:
+        return float("nan")
+    days, _, rest = out.rpartition("-")
+    parts = [float(p) for p in rest.split(":")]
+    secs = 0.0
+    for p in parts:
+        secs = secs * 60 + p
+    return (secs + (int(days) * 86400 if days else 0)) * 1000
+
+
+def bench_idle_cpu(home):
+    pid, fd = spawn([], {"MARE_HOME": home})
+    read_until(fd, INPUT_BOX, 10)
+    drain(fd, 2)
+    before = cpu_ms(pid)
+    drain(fd, 10)
+    used = cpu_ms(pid) - before
+    kill(pid, fd)
+    return used
+
+
 def bench_idle(home):
     pid, fd = spawn([], {"MARE_HOME": home})
     read_until(fd, INPUT_BOX, 10)
@@ -264,6 +295,7 @@ def main():
         idle = bench_idle(home)
         replay, resume_ms = bench_replay(home)
         p99, slow = bench_frames(home)
+        idle_cpu = bench_idle_cpu(home)
     finally:
         shutil.rmtree(home, ignore_errors=True)
     rows = [
@@ -293,6 +325,12 @@ def main():
         ),
         ("slow Lua callbacks (> 2ms)", f"{slow}", "logged", True),
         (
+            "idle CPU (10s, after 2s)",
+            f"{idle_cpu:.0f} ms",
+            f"≤ {BUDGET['idle_cpu_ms']} ms",
+            idle_cpu <= BUDGET["idle_cpu_ms"],
+        ),
+        (
             "slowest plugin load",
             f"{plugin_max:.2f} ms",
             f"≤ {BUDGET['plugin_ms']} ms",
@@ -302,6 +340,8 @@ def main():
     w = max(len(r[0]) for r in rows)
     for name, val, budget, ok in rows:
         print(f"{'✓' if ok else '✗'} {name:<{w}}  {val:<28} {budget}")
+    if CHECK and not all(r[3] for r in rows):
+        sys.exit("budget exceeded (SPEC §6.7)")
 
 
 if __name__ == "__main__":

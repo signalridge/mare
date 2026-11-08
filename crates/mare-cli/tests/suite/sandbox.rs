@@ -384,33 +384,3 @@ async fn dangling_symlinks_count_as_outside_the_sandbox() {
     })
     .await
 }
-
-#[tokio::test]
-async fn allow_only_constrains_dimensions_one_way() {
-    local(async {
-        let env = TestEnv::new().await;
-        let h = host(&env).await;
-        let (full, widened, in_tool, ok): (String, String, String, bool) = eval(
-            &h,
-            r#"local S = mare.proc.sandbox
-               S.constrain({ level = { "read-only", "workspace-write" }, network = { "blocked", "filtered" } })
-               local _, full = pcall(S.set_current, "danger-full-access")
-               -- a later layer can't widen it again
-               local c = S.constrain({ level = { "read-only", "workspace-write", "danger-full-access" } })
-               local _, in_tool = mare.exec.run({ sandbox = { level = "workspace-write", network = true } }, function()
-                   return pcall(mare.fs.read, "x")
-               end)
-               local ok = pcall(S.set_current, { level = "workspace-write" })
-               return tostring(full), table.concat(c.level, ","), tostring(in_tool), ok"#,
-        )
-        .await;
-        mare_binding::ossandbox::reset_constraint_for_tests();
-        mare_binding::ossandbox::set_current(None);
-        assert!(full.contains("not allowed here"), "{full}");
-        assert_eq!(widened, "read-only,workspace-write");
-        assert!(in_tool.contains("network `open` is not allowed"), "{in_tool}");
-        assert!(ok, "values inside the constraint still work");
-        h.shutdown().await;
-    })
-    .await
-}

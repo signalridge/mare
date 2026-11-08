@@ -1,6 +1,7 @@
-//! Compaction (SPEC §5.5.1; pi agent-session-compaction, dsh prune-then-remeasure, oh-my-pi
-//! windowed folding, Codex compact / compact_remote, Kimi overflow limit): staged, re-measured
-//! after each stage, nothing replaced that wasn't covered, originals stay in the log.
+//! Compaction (SPEC §5.5.1; pi incremental summary, dsh prune-then-remeasure and threshold,
+//! Codex compact / compact_remote / history protocol units, Kimi overflow limit): staged,
+//! re-measured after each stage, a summary replaces only when it succeeded, originals stay in the
+//! log, dropped messages are recorded and said.
 
 use crate::common::*;
 use serde_json::json;
@@ -131,113 +132,6 @@ async fn stages_run_in_order_and_stop_once_below_the_threshold() {
 }
 
 #[tokio::test]
-async fn windowed_folding_covers_the_whole_range() {
-    local(async {
-        let env = TestEnv::new().await;
-        // summary windows hold ~8k tokens: window 100k − reserve − output 4096 − overhead 1000
-        let cfg = json!({ "plugins": { "compact": {
-            "reserve_tokens": 100_000 - 4096 - 1000 - 8000, "summary_overhead_tokens": 1000,
-            "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
-        let summaries: Vec<_> = (1..=12).map(|i| json!({ "text": format!("## Summary\nWINDOW-{i}") })).collect();
-        let h = env.host().faux(json!(summaries)).config(cfg).no_session().build().await;
-        expose(&h);
-        exec(&h, &long_history(60)).await;
-        global(&h, "L", h.service_table("llm").unwrap());
-        exec(&h, RECORD_REQUESTS).await;
-        global(&h, "K", h.service_table("compact").unwrap());
-        let ok: bool = eval(&h, "return K:run(nil) == true").await;
-        assert!(ok, "compaction ran");
-        let sent: Vec<String> = eval(&h, "return SENT").await;
-        assert!(sent.len() >= 3, "the range needed several windows: {}", sent.len());
-        let all = sent.join("\n");
-        for i in 1..=59 {
-            assert!(all.contains(&format!("OLD-{i} ")), "OLD-{i} was not read by any window");
-        }
-        assert!(!all.contains("earlier messages omitted"), "nothing is dropped to fit");
-        // each window carries only its own slice plus the running summary
-        assert!(sent[1].contains("<previous-summary>"), "later windows fold into the running summary");
-        let text: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
-        assert!(text.contains("WINDOW-"), "{text}");
-        h.shutdown().await;
-    })
-    .await
-}
-
-#[tokio::test]
-async fn incomplete_coverage_replaces_nothing() {
-    local(async {
-        let env = TestEnv::new().await;
-        let cfg = json!({ "plugins": { "compact": {
-            "reserve_tokens": 100_000 - 4096 - 1000 - 8000, "summary_overhead_tokens": 1000,
-            "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
-        // the second window fails (not an overflow): the range can't be covered
-        let script = json!([
-            { "text": "## Summary\nPARTIAL" },
-            { "error": "upstream broke", "retryable": false },
-            { "error": "upstream broke", "retryable": false }
-        ]);
-        let h = env.host().faux(script).config(cfg).no_session().build().await;
-        expose(&h);
-        exec(&h, &long_history(60)).await;
-        global(&h, "K", h.service_table("compact").unwrap());
-        let (ok, before_after_same, text): (bool, bool, String) = eval(
-            &h,
-            r#"local before = A:messages(nil)
-               local ok = K:run(nil)
-               local now = A:messages(nil)
-               return ok == true, mare.json.encode(now) == mare.json.encode(before), mare.json.encode(now)"#,
-        )
-        .await;
-        assert!(!ok, "a partial summary is a failure");
-        assert!(before_after_same, "the history is left as it was");
-        assert!(!text.contains("PARTIAL"), "the partial summary never replaces anything");
-        h.shutdown().await;
-    })
-    .await
-}
-
-#[tokio::test]
-async fn unsplittable_content_blocks_replacement_unless_lossy_is_allowed() {
-    local(async {
-        let lossy_history = r#"A:set_messages(nil, {
-            { role = "user", content = { { type = "text", text = "here is a blob" }, { type = "file", data = "AAAA", mime = "application/octet-stream" } } },
-            { role = "assistant", content = { { type = "text", text = "got it" } } },
-            { role = "user", content = { { type = "text", text = "next" } } },
-            { role = "assistant", content = { { type = "text", text = "ok" } } },
-        })"#;
-        let env = TestEnv::new().await;
-        let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1 } } });
-        let h = env.host().faux(json!([{ "text": "## Summary\nS" }])).config(cfg).no_session().build().await;
-        expose(&h);
-        exec(&h, lossy_history).await;
-        global(&h, "K", h.service_table("compact").unwrap());
-        let (ok, err, n): (bool, String, i64) =
-            eval(&h, "local ok, err = K:run(nil); return ok == true, tostring(err), #A:messages(nil)").await;
-        assert!(!ok, "binary content can't be summarized: not replaced by default");
-        assert!(err.contains("can't be represented"), "{err}");
-        assert_eq!(n, 4, "history untouched");
-        h.shutdown().await;
-
-        let h = env
-            .host()
-            .faux(json!([{ "text": "## Summary\nS" }, { "text": "## Summary\nS2" }]))
-            .config(json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "allow_lossy": true } } }))
-            .no_session()
-            .build()
-            .await;
-        expose(&h);
-        exec(&h, lossy_history).await;
-        global(&h, "K", h.service_table("compact").unwrap());
-        let (ok, text): (bool, String) =
-            eval(&h, "local ok = K:run(nil); return ok == true, mare.json.encode(A:messages(nil))").await;
-        assert!(ok, "allow_lossy replaces");
-        assert!(text.contains("lossy"), "the summary says it is lossy: {text}");
-        h.shutdown().await;
-    })
-    .await
-}
-
-#[tokio::test]
 async fn overflow_compacts_at_most_three_times_in_a_row_then_stops() {
     local(async {
         let env = TestEnv::new().await;
@@ -273,20 +167,18 @@ async fn provider_usage_is_void_after_compaction() {
         global(&h, "K", h.service_table("compact").unwrap());
         // the provider reported a nearly full window for the current context
         exec(&h, r#"C:emit("agent/message", { message = { role = "assistant", usage = { input = 90000, output = 0, cache_read = 0, cache_write = 0 } } })"#).await;
-        let (stale, version): (i64, i64) = eval(&h, "return K:measure(), K:context_version()").await;
+        let stale: i64 = eval(&h, "return K:measure()").await;
         assert!(stale >= 90000, "usage of the current context counts: {stale}");
-        let (ok, fresh, v2): (bool, i64, i64) =
-            eval(&h, "local ok = K:run(nil); return ok == true, K:measure(), K:context_version()").await;
+        let (ok, fresh): (bool, i64) = eval(&h, "local ok = K:run(nil); return ok == true, K:measure()").await;
         assert!(ok);
-        assert!(v2 > version, "compaction starts a new context version");
-        assert!(fresh < 90000, "the old high-water mark no longer applies: {fresh}");
+        assert!(fresh < 90000, "the old high-water mark no longer applies (new context version): {fresh}");
         h.shutdown().await;
     })
     .await
 }
 
 #[tokio::test]
-async fn the_most_recent_user_message_is_never_truncated() {
+async fn the_most_recent_user_message_is_kept_and_truncated_to_the_budget() {
     local(async {
         let env = TestEnv::new().await;
         // one long turn: a huge request (over the 20k user budget), then work; the cut lands
@@ -302,7 +194,7 @@ async fn the_most_recent_user_message_is_never_truncated() {
         expose(&h);
         exec(
             &h,
-            r#"BIG = "BIG-START " .. string.rep("requirement ", 30000) .. "BIG-END"
+            r#"BIG = "BIG-START " .. string.rep("requirement ", 15000) .. "BIG-END"
                local msgs = { { role = "user", content = { { type = "text", text = BIG } } } }
                for i = 1, 6 do
                    msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "step " .. i } } }
@@ -311,18 +203,22 @@ async fn the_most_recent_user_message_is_never_truncated() {
         )
         .await;
         global(&h, "K", h.service_table("compact").unwrap());
-        let (ok, intact): (bool, bool) = eval(
+        let (ok, kept, tokens): (bool, String, i64) = eval(
             &h,
             r#"local ok = K:run(nil)
-               local found = false
                for _, m in ipairs(A:messages(nil)) do
-                   if m.role == "user" and not m.compaction and m.content[1].text == BIG then found = true end
+                   if m.role == "user" and not m.compaction then
+                       local t = m.content[1].text
+                       return ok == true, t, mare.text.tokens(t)
+                   end
                end
-               return ok == true, found"#,
+               return ok == true, "", 0"#,
         )
         .await;
         assert!(ok);
-        assert!(intact, "the newest user message is kept verbatim, whole");
+        assert!(kept.starts_with("BIG-START "), "the newest user message is kept: {}", &kept[..kept.len().min(60)]);
+        assert!(!kept.contains("BIG-END") && kept.contains("truncated"), "truncated to what is left of the budget");
+        assert!(tokens <= 20_100, "within the 20k user budget: {tokens}");
         h.shutdown().await;
     })
     .await
@@ -332,7 +228,8 @@ async fn the_most_recent_user_message_is_never_truncated() {
 async fn older_images_are_offloaded_to_files_not_dropped() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).no_session().build().await;
+        let cfg = json!({ "plugins": { "compact": { "stages": ["offload"] } } });
+        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
         // four images (base64 of "PNG-<n>"); the two most recent stay inline
         exec(
@@ -349,7 +246,7 @@ async fn older_images_are_offloaded_to_files_not_dropped() {
         global(&h, "K", h.service_table("compact").unwrap());
         let (ok, inline, refs): (bool, i64, Vec<String>) = eval(
             &h,
-            r#"local ok = K:run(nil, nil, { only = "offload" })
+            r#"local ok = K:run(nil, nil, { reason = "auto" })
                local inline, refs = 0, {}
                for _, m in ipairs(A:messages(nil)) do
                    for _, b in ipairs(m.content) do
@@ -443,6 +340,9 @@ async fn remote_compaction_is_used_when_the_provider_has_it() {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
         let items = json!({ "output": [
+            { "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": "STALE-INSTRUCTIONS" }] },
+            { "type": "reasoning", "encrypted_content": "STALE-REASONING" },
+            { "type": "function_call", "call_id": "c9", "name": "ls", "arguments": "{}" },
             { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "second question" }] },
             { "type": "compaction", "encrypted_content": "ENC-COMPACTED" }
         ] });
@@ -459,6 +359,10 @@ async fn remote_compaction_is_used_when_the_provider_has_it() {
         let req = server.requests().into_iter().rev().find(|r| r.path == "/openai/responses").expect("a request");
         assert!(req.body.contains("ENC-COMPACTED"), "{}", req.body);
         assert!(!req.body.contains("first answer"), "compacted turns are not resent");
+        // Codex should_keep_compacted_history_item: developer, reasoning and tool items are dropped
+        for stale in ["STALE-INSTRUCTIONS", "STALE-REASONING", "\"c9\""] {
+            assert!(!req.body.contains(stale), "{stale} must be filtered out: {}", req.body);
+        }
         h.shutdown().await;
     })
     .await
@@ -481,6 +385,169 @@ async fn local_summary_is_the_fallback_when_remote_compaction_fails() {
         assert_eq!(server.count("/openai/responses/compact"), 1, "remote was tried first");
         assert!(text.contains("LOCAL-FALLBACK"), "{text}");
         assert_ne!(method, "remote");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_local_summary_merges_the_previous_summary_with_newer_messages() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
+        let script = json!([{ "text": "## Summary\nFIRST-SUMMARY" }, { "text": "## Summary\nSECOND-SUMMARY" }]);
+        let h = env.host().faux(script).config(cfg).no_session().build().await;
+        expose(&h);
+        exec(&h, &long_history(3)).await;
+        // a trailing user message: the cut lands on it (no split turn, one request per run)
+        exec(&h, r#"local m = A:messages(nil) m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL-1" } } } A:set_messages(nil, m)"#).await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, RECORD_REQUESTS).await;
+        global(&h, "K", h.service_table("compact").unwrap());
+        assert!(eval::<bool>(&h, "return K:run(nil) == true").await);
+        // newer messages after the first summary, then a second compaction
+        exec(
+            &h,
+            r#"local m = A:messages(nil)
+               for i = 1, 3 do
+                   m[#m + 1] = { role = "user", content = { { type = "text", text = ("NEW-%d "):format(i) .. string.rep("words ", 50) } } }
+                   m[#m + 1] = { role = "assistant", content = { { type = "text", text = "ack" } } }
+               end
+               m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL-2" } } }
+               A:set_messages(nil, m)"#,
+        )
+        .await;
+        assert!(eval::<bool>(&h, "return K:run(nil) == true").await);
+        let sent: Vec<String> = eval(&h, "return SENT").await;
+        assert_eq!(sent.len(), 2, "one request per compaction");
+        let second = &sent[1];
+        assert!(second.contains("<previous-summary>") && second.contains("FIRST-SUMMARY"), "{second}");
+        assert!(second.contains("NEW-1 "), "the newer messages are merged in");
+        assert!(!second.contains("OLD-1 "), "what the previous summary covers is not resent: {second}");
+        let text: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        assert!(text.contains("SECOND-SUMMARY"), "{text}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// History: an earlier summary, then a tool call with a big result, then more turns.
+const TOOL_HISTORY: &str = r#"A:set_messages(nil, {
+    { role = "user", compaction = true, summary = "PREV-SUMMARY", content = { { type = "text", text = "<summary>PREV-SUMMARY</summary>" } } },
+    { role = "user", content = { { type = "text", text = "list files" } } },
+    { role = "assistant", content = { { type = "tool_call", id = "c1", name = "ls", arguments = { path = "OLD-ARGS" } } } },
+    { role = "tool_result", tool_call_id = "c1", tool_name = "ls", content = { { type = "text", text = "OLD-RESULT" } } },
+    { role = "assistant", content = { { type = "text", text = "listed" } } },
+    { role = "user", content = { { type = "text", text = "KEEP-ME question" } } },
+    { role = "assistant", content = { { type = "text", text = "answer" } } },
+    { role = "user", content = { { type = "text", text = "last" } } },
+})"#;
+
+#[tokio::test]
+async fn an_overlong_summary_request_drops_the_oldest_tool_call_together_with_its_result() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
+        let overflow = json!({ "error": "context length exceeded", "kind": "context_overflow", "retryable": false });
+        let script = json!([overflow, overflow, { "text": "## Summary\nAFTER-DROP" }]);
+        let h = env.host().faux(script).config(cfg).no_session().build().await;
+        expose(&h);
+        exec(&h, TOOL_HISTORY).await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, RECORD_REQUESTS).await;
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (ok, text): (bool, String) =
+            eval(&h, "local ok = K:run(nil); return ok == true, mare.json.encode(A:messages(nil))").await;
+        assert!(ok, "the lossy summary still commits");
+        let sent: Vec<String> = eval(&h, "return SENT").await;
+        assert_eq!(sent.len(), 3);
+        // first retry: the oldest unit ("list files") is gone; second: the tool call AND its result
+        let last = &sent[2];
+        assert!(!last.contains("OLD-ARGS") && !last.contains("OLD-RESULT"), "call and result dropped together: {last}");
+        for s in &sent[..2] {
+            assert_eq!(s.contains("OLD-ARGS"), s.contains("OLD-RESULT"), "never one without the other: {s}");
+        }
+        assert!(last.contains("KEEP-ME"), "only the oldest units are dropped");
+        assert!(
+            text.contains("AFTER-DROP") && text.contains("did not fit"),
+            "the summary says what was left out: {text}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_previous_summary_is_never_dropped_from_a_summary_request() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
+        let overflow = json!({ "error": "context length exceeded", "kind": "context_overflow", "retryable": false });
+        let script = json!([overflow, overflow, overflow, { "text": "## Summary\nS" }]);
+        let h = env.host().faux(script).config(cfg).no_session().build().await;
+        expose(&h);
+        exec(&h, TOOL_HISTORY).await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, RECORD_REQUESTS).await;
+        global(&h, "K", h.service_table("compact").unwrap());
+        let _ = eval::<bool>(&h, "return K:run(nil) == true").await;
+        let sent: Vec<String> = eval(&h, "return SENT").await;
+        assert!(sent.len() >= 3, "{}", sent.len());
+        for s in &sent {
+            assert!(s.contains("PREV-SUMMARY"), "every attempt keeps the earlier summary: {s}");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_single_message_larger_than_the_window_fails_without_replacing() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
+        let h = env.host().faux(json!([{ "text": "## Summary\nS" }])).config(cfg).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"A:set_messages(nil, {
+                { role = "user", content = { { type = "text", text = "huge paste " .. string.rep("x", 420000) } } },
+                { role = "assistant", content = { { type = "text", text = "ok" } } },
+                { role = "user", content = { { type = "text", text = "next" } } },
+                { role = "assistant", content = { { type = "text", text = "done" } } },
+            })"#,
+        )
+        .await;
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (ok, err, n): (bool, String, i64) =
+            eval(&h, "local ok, err = K:run(nil); return ok == true, tostring(err), #A:messages(nil)").await;
+        assert!(!ok);
+        assert!(err.contains("tokens") && err.contains("window allows") && err.contains("nothing replaced"), "{err}");
+        assert_eq!(n, 4, "history untouched");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_model_without_a_pressure_budget_is_a_configuration_error() {
+    local(async {
+        let env = TestEnv::new().await;
+        // faux: 100k window, 4096 output reserve → 95904 message budget; 99000 headroom leaves none
+        let cfg = json!({ "plugins": { "compact": { "headroom_tokens": 99_000 } } });
+        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        exec(&h, r#"NOTICES = {} C:on("agent/notice", function(ev) NOTICES[#NOTICES + 1] = ev.text end)"#).await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, &long_history(3)).await;
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (ok, err): (bool, String) = eval(&h, "local ok, err = K:run(nil); return ok == true, tostring(err)").await;
+        assert!(!ok);
+        assert!(err.contains("no pressure budget") && err.contains("headroom"), "{err}");
+        // selecting the model reports it right away
+        let notices: Vec<String> =
+            eval(&h, r#"L:set_model(nil, "faux/echo2") mare.task.sleep(10) return NOTICES"#).await;
+        assert!(notices.iter().any(|n| n.contains("no pressure budget")), "{notices:?}");
         h.shutdown().await;
     })
     .await

@@ -225,6 +225,8 @@ pub struct Resp {
     pub body: String,
     /// close the connection after this many body bytes (a stream cut mid-message)
     pub cut_after: Option<usize>,
+    /// after this many body bytes, go silent for the given time (an idle stream)
+    pub stall: Option<(usize, u64)>,
 }
 
 impl Resp {
@@ -234,6 +236,7 @@ impl Resp {
             headers: vec![("content-type".into(), "text/event-stream".into())],
             body: body.into(),
             cut_after: None,
+            stall: None,
         }
     }
     pub fn status(status: u16, body: impl Into<String>) -> Self {
@@ -242,6 +245,7 @@ impl Resp {
             headers: vec![("content-type".into(), "application/json".into())],
             body: body.into(),
             cut_after: None,
+            stall: None,
         }
     }
     pub fn header(mut self, k: &str, v: &str) -> Self {
@@ -250,6 +254,10 @@ impl Resp {
     }
     pub fn cut(mut self, after: usize) -> Self {
         self.cut_after = Some(after);
+        self
+    }
+    pub fn stall(mut self, after: usize, ms: u64) -> Self {
+        self.stall = Some((after, ms));
         self
     }
 }
@@ -362,6 +370,16 @@ async fn handle(mut sock: tokio::net::TcpStream, routes: Routes, requests: Arc<M
         Some(n) => &resp.body[..n.min(resp.body.len())],
         None => &resp.body[..],
     };
+    if let Some((after, ms)) = resp.stall {
+        let after = after.min(body.len());
+        out.push_str(&body[..after]);
+        let _ = sock.write_all(out.as_bytes()).await;
+        let _ = sock.flush().await;
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        let _ = sock.write_all(&body.as_bytes()[after..]).await;
+        let _ = sock.shutdown().await;
+        return;
+    }
     out.push_str(body);
     let _ = sock.write_all(out.as_bytes()).await;
     let _ = sock.shutdown().await;

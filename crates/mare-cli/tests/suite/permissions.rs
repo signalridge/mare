@@ -631,3 +631,81 @@ async fn read_only_without_network_control_asks_before_every_shell_command() {
     })
     .await
 }
+
+/// SPEC §5.9 part 5.5: a dangerous command asks even in full-access; the session approval cache
+/// can't pass it, an `allow` rule naming the exact command can; the list can be extended and
+/// built-ins turned off.
+#[tokio::test]
+async fn dangerous_commands_ask_in_every_preset() {
+    local(async {
+        let env = TestEnv::new().await;
+        let opts = json!({
+            "preset": "full-access",
+            "rules": [{ "argv": ["rm", "-rf", "build"], "decision": "allow" }],
+            "dangerous": { "rules": [["git", "push", "--force"]] },
+        });
+        let h = host(&env, true, opts, json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let (rm, cached, exact, git, plain): (String, String, String, String, String) = eval(
+            &h,
+            r#"
+            local c = BASH("cd /tmp && rm -rf dist")
+            local rm = VOTE(c)
+            C:emit("tool/approval-result", { call = c, decision = "allow_session" })
+            local cached = VOTE(BASH("cd /tmp && rm -rf dist")).decision
+            local exact = VOTE(BASH("rm -rf build")).decision
+            local git = VOTE(BASH("git push --force origin main")).decision
+            local plain = VOTE(BASH("rm -r dist")).decision
+            return rm.decision .. "|" .. tostring(rm.reason), cached, exact, git, plain
+            "#,
+        )
+        .await;
+        assert!(rm.starts_with("ask|") && rm.contains("forced_rm"), "{rm}");
+        assert_eq!(cached, "ask", "the session cache never passes a dangerous command");
+        assert_eq!(exact, "allow", "an allow rule naming the exact command passes it");
+        assert_eq!(git, "ask", "an added rule");
+        assert_eq!(plain, "allow", "not dangerous: full-access allows");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn dangerous_builtins_can_be_turned_off() {
+    local(async {
+        let env = TestEnv::new().await;
+        let opts = json!({ "preset": "full-access", "dangerous": { "disable": ["forced_rm"] } });
+        let h = host(&env, true, opts, json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let d: String = eval(&h, r#"return VOTE(BASH("rm -rf dist")).decision"#).await;
+        assert_eq!(d, "allow");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Headless with nobody to answer: a dangerous command is denied even with --yolo.
+#[tokio::test]
+async fn headless_denies_dangerous_commands_even_in_full_access() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.cwd.join("dist")).unwrap();
+        let script = json!([
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": "rm -rf dist" } }] },
+            { "text": "done" }
+        ]);
+        let b = env
+            .host()
+            .faux(script)
+            .config(json!({ "plugins": { "permissions": { "enabled": true } } }))
+            .args(json!({ "no_session": true, "permission": "full-access" }));
+        let h = b.build().await;
+        expose(&h);
+        h.prompt("clean up", json!({})).await.unwrap();
+        let results = tool_results(&h).await;
+        assert!(results.contains("denied"), "{results}");
+        assert!(env.cwd.join("dist").exists(), "the directory survived");
+        h.shutdown().await;
+    })
+    .await
+}

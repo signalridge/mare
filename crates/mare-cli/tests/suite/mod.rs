@@ -6,6 +6,7 @@ mod compaction;
 mod config;
 mod frontends;
 mod kernel;
+mod live;
 mod net;
 mod peers;
 mod permissions;

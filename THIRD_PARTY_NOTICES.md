@@ -86,6 +86,42 @@ session over the runner's stdio). Copyright 2025 OpenAI, Apache-2.0 (see the fir
 `parse_plain_command_from_node`, double-quoted / raw string handling, `bash -lc` script
 extraction). Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
 
+## OpenAI Codex — dangerous-command rules and secret redaction (Apache License 2.0)
+
+`crates/mare-binding/src/danger.rs` ports Codex's
+`codex-rs/shell-command/src/command_safety/is_dangerous_command.rs` (forced `rm` through
+`sudo` / `env` / `trap` / shell wrappers up to 8 levels, literal commands anywhere in a script via
+`parse_shell_lc_literal_commands` / `parse_literal_command_from_node`) and the force-delete rules of
+`windows_dangerous_commands.rs` (`has_force_delete_cmdlet`, `del /f`, `rd /s /q`). The token
+patterns in `crates/mare-shared/src/redact.rs` (`sk-…`, `AKIA…`, `Bearer …`) come from
+`codex-rs/secrets/src/sanitizer.rs`. Copyright 2025 OpenAI, Apache-2.0 (see the first Codex
+section).
+
+## Kimi Code — log redaction (MIT License)
+
+`crates/mare-shared/src/redact.rs` translates the key-name set and raw secret patterns of Kimi
+Code's `packages/agent-core-v2/src/_base/log/formatter.ts` (`REDACTED_KEYS`,
+`RAW_SECRET_PATTERNS`, key normalization).
+
+    MIT License
+
+    Copyright (c) 2026 Moonshot AI
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+    and associated documentation files (the "Software"), to deal in the Software without
+    restriction, including without limitation the rights to use, copy, modify, merge, publish,
+    distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all copies or
+    substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+    BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+    NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+    DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 ## OpenAI Codex — model-alignment behaviour (Apache License 2.0)
 
 Copyright 2025 OpenAI, licensed under the Apache License, Version 2.0 (see the first Codex section).
@@ -144,25 +180,36 @@ the code comments:
 
 - **pi** (`earendil-works/pi-mono`, MIT): the summary prompts are *verbatim* or near-verbatim from
   `packages/coding-agent/src/core/compaction/compaction.ts` (`SUMMARIZATION_PROMPT`, the update
-  prompt, the turn-prefix prompt, the system prompt), plus the conversation serialization, the
-  cumulative read/modified file lists, the split-turn handling and the cut-point rules.
+  prompt, the turn-prefix prompt, the system prompt), the incremental summary (previous summary +
+  newer messages merged with the update prompt), the cumulative read/modified file lists, the
+  split-turn handling and the cut-point rules.
 - **OpenAI Codex** (`openai/codex`, Apache-2.0, see the first Codex section): the remote compaction
   call and replay (`codex-api/src/endpoint/compact.rs`, `core/src/compact_remote.rs`: `/responses/compact`
-  request shape, developer items dropped from the compacted history), the recent-user-message budget
-  and order (`core/src/compact.rs` `COMPACT_USER_MESSAGE_MAX_TOKENS`, `build_compacted_history`: user
-  messages first, summary last), the 0.9 × window trigger cap and the long-session warning.
+  request shape; `should_keep_compacted_history_item`: only user / assistant messages and compaction
+  items of the compacted history are kept; `trim_function_call_history_to_fit_context_window`: the
+  newest tool outputs are rewritten to a fixed note while the input exceeds the window), the
+  recent-user-message budget, order and truncation of the one that doesn't fit (`core/src/compact.rs`
+  `COMPACT_USER_MESSAGE_MAX_TOKENS`, `build_compacted_history`: user messages first, summary last),
+  and dropping the oldest protocol units when a summary request is too long (`compact.rs`
+  `ContextWindowExceeded` handling, `context_manager/history.rs` `remove_first_item` /
+  `remove_corresponding_for`: a tool call and its results go together).
 - **DeepSeek Harness** (`deepseek-ai/deepseek-harness`, MIT, license text in the dsh section above):
   `packages/compaction/compaction-tool-result-pruner` (head/tail defaults 8192 / 4096 / 1024 code
   points and the "tool result middle pruned" marker), `compaction-image-offload` (oldest input-message
-  images first, assistant output untouched), prune-then-remeasure, the prefix-replay summary request
-  and the "summary longer than its input" check.
+  images first, assistant output untouched), prune-then-remeasure, the threshold
+  (`compaction-basic`: min(0.8 × window, window − output reserve − headroom 65536)) and its
+  configuration checks (message / pressure budget ≤ 0, retained tokens below the threshold), the
+  prefix-replay summary request and the "summary longer than its input" check.
+- **DeepSeek Harness** `packages/guard/repeat-tool-reminder` (MIT): `repeat-guard.lua` — thresholds
+  3 / 5 / 8, the gentle and detailed reminder texts (*verbatim*), canonical arguments, reset on a user
+  message, advisory only (never refuses).
 - **Kimi Code** (`MoonshotAI/kimi-code`, MIT): the context-recovery footer
   (`packages/agent-core-v2/src/agent/fullCompaction/context-recovery-footer.md`, adapted to mare's
   session log), the image placeholder wording (`contextProjector/mediaProjection.ts`), at most 3
   consecutive overflow compactions, the live todo list appended to the summary, and discarding a
   summary when the history changed meanwhile.
-- **oh-my-pi** (`can1357/oh-my-pi`): design reference only (windowed folding, hysteresis band, pruning
-  after the cache boundary); no code copied.
+- **oh-my-pi** (`can1357/oh-my-pi`): design reference only (pruning after the cache boundary); no
+  code copied.
 
     MIT License
     Copyright (c) 2025 Mario Zechner
@@ -207,3 +254,77 @@ verbatim copy (constants and rules are taken from the sources as noted in the mo
   `terminal/terminal-bash/src/sanitize.ts` (MIT), Kimi Code `tui/utils/shell-output.ts` (MIT,
   Copyright (c) 2026 Moonshot AI) and Codex `ansi-escape` / `terminal_hyperlinks.rs`.
 - `crates/mare-shared/src/profile.rs` (slow-frame ring) — jcode `TUI_SLOW_FRAME`.
+
+## Provider error handling and streaming boundaries (SPEC §8.1 part one)
+
+`crates/mare-plugin/preset/plugins/llm.lua` (shared error classifier, retry policy, history
+conversion), `provider-anthropic.lua`, `provider-openai-compat.lua`, `provider-google.lua`,
+`provider-openai.lua`, and `crates/mare-binding/src/{http.rs,crashguard.rs,filelock.rs,proxyenv.rs}`:
+
+- **pi** (`packages/ai/src/utils/retry.ts`, `provider-retry.ts`, `api/transform-messages.ts`,
+  `auth/resolve.ts`; `packages/durable`), Copyright (c) 2025 Mario Zechner, MIT: the ordered error
+  classifier and its wording lists (translated), Retry-After parsing and failing past the limit,
+  the history conversion on a model switch, refresh under a lock with a re-check inside it, the
+  request crash guard.
+- **Kimi Code** (`packages/agent-core-v2/src/kosong/provider/bases/tool-call-id.ts`,
+  `chat-completions-stream.ts`, `anthropic.ts`, `errors.ts`), Copyright (c) 2026 Moonshot AI, MIT:
+  tool call id normalization (translated), buffering of compat tool-call arguments, stop-reason
+  mapping, retryable statuses and quota codes.
+- **jcode** (`crates/jcode-base/src/provider/stream_timeout.rs`,
+  `crates/jcode-provider-core/src/transport.rs`), Copyright (c) 2025 Jeremy Huang, MIT: idle budget
+  per effort, header timeout, fresh connections after transport failures.
+- **Codex** (`codex-rs/http-client/src/custom_ca.rs`, `login/src/auth/manager.rs`,
+  `login/src/auth/external_bearer.rs`, `codex-api/src/sse/responses.rs`), Copyright 2025 OpenAI,
+  Apache-2.0 (see the first Codex section): custom CA precedence and hints, refresh-token failure
+  messages, key-helper refresh, retry-after from rate-limit text.
+- **DeepSeek Harness** (`llm-retry`, `llm-deepseek/src/adapter.ts`, `sse.ts`, `translate.ts`,
+  `util/http-proxy`), MIT: transport wrapping that never wraps a user cancel, heartbeat-aware idle
+  watchdog, malformed typed streams, strict tool blocks, child-process proxy variables.
+
+
+## Tools, shell and session boundaries (SPEC §8.1 part three) — DeepSeek Harness, Codex, pi-rust, pi, jcode
+
+- `crates/mare-binding/src/subenv.rs` translates DeepSeek Harness
+  `subprocess/subprocess/src/index.ts` (`SENSITIVE_ENV_PATTERN`, `scrubbedParentEnv`). MIT License,
+  Copyright (c) DeepSeek (see the DeepSeek Harness section).
+- The persistent bash shell in `crates/mare-plugin/preset/plugins/tools.lua` (`run_persistent`:
+  nonce markers around `eval -- $'…'`, exit code in the end marker, "reset, don't repair") follows
+  DeepSeek Harness `shell/tool-bash-persistent/src/index.ts`. MIT License, same notice.
+- `crates/mare-binding/src/platform.rs` `isolate` ports Codex `utils/pty/src/process_group.rs`
+  (`set_parent_death_signal`, `detach_from_tty`). Copyright 2025 OpenAI, Apache-2.0 (see the first
+  Codex section).
+- `crates/mare-binding/src/outdecode.rs` is ported from pi-rust
+  `crates/rpi-tools/src/output_decode.rs`. Its non-Windows encoding guess (`guess_encoding`) ports Codex
+  `protocol/src/exec_output.rs` (`detect_encoding`, `looks_like_windows_1252_punctuation`;
+  Apache-2.0).
+
+```
+MIT License
+
+Copyright (c) 2025 Mario Zechner (https://github.com/earendil-works/pi)
+Copyright (c) 2026 pi-rust contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+- Behaviour only (no code copied): pi `bash-executor.ts` `sanitizeBinaryOutput` and `bash.ts`
+  (don't wait for pipes held by background children); pi `ansi.ts` `splitIncompleteAnsiSuffix`
+  (the head/tail cut in `crates/mare-binding/src/headtail.rs`); jcode `edit.rs` (the
+  "only whitespace differs" hint); Codex `session_resume.rs` / `cwd_prompt.rs` (`resume_cwd`); dsh
+  fs (binary refusal with type and size, file-identity keys).

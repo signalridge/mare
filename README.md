@@ -33,7 +33,7 @@ Ctrl+G edits in `$EDITOR`, Ctrl+V pastes an image.
 ```lua
 mare.setup { model = "openai/gpt-6.1-terra", effort = "xhigh" }
 mare.plugin("tools", { bash_timeout_ms = 120000 })
-mare.packages { { "signalridge/mare-plugins", only = { "mcp", "todo" } } }
+mare.packages { { "signalridge/mare-plugins", only = { "todo" } } }
 
 mare.tool.command {
   name = "grep",

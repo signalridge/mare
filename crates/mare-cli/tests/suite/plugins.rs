@@ -160,3 +160,58 @@ async fn large_file_reads_do_not_block_timers() {
     })
     .await
 }
+
+/// The builtin `mcp` plugin: a stdio server's tools are registered as `mcp__<server>__<tool>`
+/// (unconfined) and calls go through `tools/call`.
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_servers_tools_are_registered_and_callable() {
+    local(async {
+        let env = TestEnv::new().await;
+        let server = env.home.path().join("fake_mcp.py");
+        std::fs::write(
+            &server,
+            r#"import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m:
+        continue
+    if m["method"] == "initialize":
+        r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake"}}
+    elif m["method"] == "tools/list":
+        r = {"tools": [{"name": "echo", "description": "echo back", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}]}
+    elif m["method"] == "tools/call":
+        r = {"content": [{"type": "text", "text": "echo: " + m["params"]["arguments"]["text"]}]}
+    else:
+        r = None
+    out = {"jsonrpc": "2.0", "id": m["id"]}
+    if r is None:
+        out["error"] = {"code": -32601, "message": "nope"}
+    else:
+        out["result"] = r
+    print(json.dumps(out), flush=True)
+"#,
+        )
+        .unwrap();
+        let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": { "command": "python3", "args": [server.to_string_lossy()] } } } } });
+        let h = env.host().config(cfg).no_session().build().await;
+        expose(&h);
+        wait_until(15, "the MCP tool to be registered", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__echo') ~= nil").await }
+        })
+        .await;
+        let (unconfined, out): (bool, String) = eval(
+            &h,
+            r#"local _, _, unconfined = T:side_effect(nil, "mcp__fake__echo")
+               local r = T:execute(nil, { id = "m1", name = "mcp__fake__echo", arguments = { text = "hi" } }, {})
+               local c = type(r.content) == "table" and r.content[1].text or r.content
+               return unconfined, c"#,
+        )
+        .await;
+        assert!(unconfined, "MCP tools run outside the local sandbox");
+        assert_eq!(out, "echo: hi");
+        h.shutdown().await;
+    })
+    .await
+}

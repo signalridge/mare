@@ -31,6 +31,21 @@ shear:
     cargo shear
 
 # performance budgets (SPEC §6.7): startup, RSS, frame p99, plugin load — not run in CI
-bench:
+# `just bench --check` fails when a §6.7 budget is exceeded
+bench *args:
     cargo build --release --features faux
-    python3 scripts/bench.py target/release/mare
+    python3 scripts/bench.py target/release/mare {{args}}
+
+# end-to-end tests against a real model (SPEC §8): opencode Go `crouton-alpha-free` (override
+# with MARE_LIVE_MODEL). The key comes from gopass into the environment only; never in CI.
+live *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    MARE_LIVE_OPENCODE_KEY="$(gopass show --password opencode-go/api_key)"
+    export MARE_LIVE_OPENCODE_KEY
+    filter='test(/suite::live::/)'
+    if command -v cargo-nextest >/dev/null; then
+        cargo nextest run -p mare-cli --run-ignored only --no-capture -E "$filter" {{args}}
+    else
+        cargo test -p mare-cli --test all -- --ignored --nocapture live:: {{args}}
+    fi

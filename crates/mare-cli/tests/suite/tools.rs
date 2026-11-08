@@ -506,3 +506,154 @@ async fn tools_get_the_call_id_as_an_idempotency_key() {
     })
     .await
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_runs_in_one_persistent_shell_that_resets_on_exit() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.cwd.join("sub")).unwrap();
+        let h = host(&env).await;
+        // cwd, exported variables and functions carry over (dsh tool-bash-persistent)
+        let r = call(&h, "bash", json!({ "command": "cd sub && export E2_X=kept && f() { echo fn; }" })).await;
+        let t = text(&r);
+        assert!(t.contains("working directory is now") && t.contains("[Command finished with exit code 0]"), "{t}");
+        let r = call(&h, "bash", json!({ "command": "pwd -P; echo $E2_X; f" })).await;
+        let t = text(&r);
+        assert!(t.contains("/sub") && t.contains("kept") && t.contains("fn"), "{t}");
+        // a non-zero status reports it and keeps the shell
+        let r = call(&h, "bash", json!({ "command": "false" })).await;
+        assert!(text(&r).contains("[Command finished with exit code 1]") && r["is_error"] == true, "{r}");
+        // an explicit workdir runs in a temporary shell and leaves the persistent one alone
+        let r = call(&h, "bash", json!({ "command": "pwd -P", "workdir": "/" })).await;
+        assert_eq!(text(&r).lines().next().unwrap_or(""), "/", "{r}");
+        let r = call(&h, "bash", json!({ "command": "echo ${E2_X:-gone}" })).await;
+        assert!(text(&r).contains("kept"), "{r}");
+        // exit: reset, not repaired; the model is told; the next call starts fresh
+        let r = call(&h, "bash", json!({ "command": "exit 3" })).await;
+        let t = text(&r);
+        assert!(t.contains("[shell exited: code 3]") && t.contains("was reset"), "{t}");
+        let r = call(&h, "bash", json!({ "command": "echo ${E2_X:-fresh}" })).await;
+        assert!(text(&r).contains("fresh"), "{r}");
+        // the directory disappears: back to the starting one, and the model is told
+        std::fs::remove_dir(env.cwd.join("sub")).unwrap();
+        let r = call(&h, "bash", json!({ "command": "pwd -P" })).await;
+        let t = text(&r);
+        assert!(t.contains("no longer exists") && !t.lines().next().unwrap_or("").ends_with("/sub"), "{t}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn spawned_commands_never_inherit_credential_shaped_variables() {
+    local(async {
+        let env = TestEnv::new().await;
+        // SAFETY: env-dependent tests hold TestEnv's global lock
+        unsafe {
+            std::env::set_var("E2_TEST_TOKEN", "leak");
+            std::env::set_var("E2_PLAIN", "kept");
+        }
+        let h = host(&env).await;
+        let r = call(&h, "bash", json!({ "command": "echo \"${E2_TEST_TOKEN:-scrubbed} $E2_PLAIN\"" })).await;
+        assert!(text(&r).contains("scrubbed kept"), "{r}");
+        // an explicitly forwarded credential still arrives
+        let v: String = eval(
+            &h,
+            r#"local r = mare.proc.run({ cmd = "sh", args = { "-c", "echo ${E2_TEST_TOKEN:-none}" },
+                 env = { E2_TEST_TOKEN = "given" } }); return r.stdout"#,
+        )
+        .await;
+        assert_eq!(v.trim(), "given");
+        let v: String = eval(&h, "return mare.proc.env().E2_TEST_TOKEN or 'absent'").await;
+        assert_eq!(v, "absent");
+        unsafe {
+            std::env::remove_var("E2_TEST_TOKEN");
+            std::env::remove_var("E2_PLAIN");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn long_output_says_which_lines_are_shown_and_where_the_rest_is() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let r = call(&h, "bash", json!({ "command": "seq 1 5000" })).await;
+        let t = text(&r);
+        assert!(t.contains("[output truncated: showing lines 1-1000 and "), "{t}");
+        let file = t.split("full output").nth(1).and_then(|s| s.split(": ").nth(1)).and_then(|s| s.split(']').next());
+        let file = file.expect("names the full-output file");
+        assert_eq!(std::fs::read_to_string(file).unwrap().lines().count(), 5000);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn binary_files_and_binary_output_are_refused_or_cleaned_with_a_note() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("blob.bin"), b"\x7fELF\x02\x01\x01\0\0\0junk").unwrap();
+        let h = host(&env).await;
+        let r = call(&h, "read", json!({ "path": "blob.bin" })).await;
+        assert!(
+            r["is_error"] == true && text(&r).contains("ELF executable") && r["error_code"] == "binary_file",
+            "{r}"
+        );
+        let r = call(&h, "bash", json!({ "command": "printf 'a\\000b\\001c\\n'" })).await;
+        let t = text(&r);
+        assert!(t.contains("binary data") && t.contains("abc") && !t.contains('\0'), "{t:?}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_read_through_a_symlink_counts_as_read_for_its_real_path() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("real.txt"), "one\n").unwrap();
+        std::os::unix::fs::symlink(env.cwd.join("real.txt"), env.cwd.join("link.txt")).unwrap();
+        let h = host(&env).await;
+        call(&h, "read", json!({ "path": "link.txt" })).await;
+        // keyed by file identity, not by the spelling of the path (dsh fs)
+        let r = call(&h, "edit", json!({ "path": "real.txt", "old_string": "one", "new_string": "two" })).await;
+        assert!(r["is_error"] != true, "{r}");
+        // and the record follows the file through the atomic replace: a second edit needs no re-read
+        let r = call(&h, "edit", json!({ "path": "link.txt", "old_string": "two", "new_string": "three" })).await;
+        assert!(r["is_error"] != true, "{r}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("real.txt")).unwrap(), "three\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// SPEC §8.1 "命令在等输入": stdin is empty (a reader gets EOF, the shell's control channel is
+/// untouched), and a silent command comes back as "still running" with a hint when its output
+/// ends like a question.
+#[cfg(unix)]
+#[tokio::test]
+async fn commands_waiting_for_input_get_empty_stdin_and_a_stall_hint() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().config(json!({ "plugins": { "tools": { "stall_ms": 600 } } })).build().await;
+        expose(&h);
+        let r = call(&h, "bash", json!({ "command": "read x; echo rc=$?" })).await;
+        assert!(text(&r).contains("rc=1"), "a stdin read gets EOF: {r}");
+        let r = call(&h, "bash", json!({ "command": "echo still-works" })).await;
+        assert!(text(&r).contains("still-works"), "the shell's control channel survived: {r}");
+        let r = call(&h, "bash", json!({ "command": "printf 'Overwrite? [y/N] '; sleep 30" })).await;
+        let t = text(&r);
+        assert!(t.contains("no output for") && t.contains("background job"), "{t}");
+        assert!(t.contains("waiting for input") && t.contains("stdin is empty"), "{t}");
+        h.shutdown().await;
+    })
+    .await
+}

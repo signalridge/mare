@@ -76,8 +76,33 @@ async fn state_transitions_drive_coalesced_hooks_and_exit_always_fires() {
         assert!(seen.iter().any(|s| s.starts_with("working|bash: sleep 0.4")), "{seen:?}");
         assert!(seen.iter().any(|s| s == "blocked|waiting: Password"), "{seen:?}");
 
+        // coalescing, deterministically: a burst of changes inside one throttle window (150ms)
+        // runs the hook at most for the first change and the final state (a timing-only check
+        // of "fewer runs than changes" depends on machine load)
+        let before = runs(&hook_out).len();
+        expose(&h);
+        let burst: i64 = eval(
+            &h,
+            r#"local n0 = #mare._seen
+               for i = 1, 10 do
+                 C:emit("ui/wait-start", { kind = "input", title = "burst " .. i })
+                 C:emit("ui/wait-end", {})
+               end
+               return #mare._seen - n0"#,
+        )
+        .await;
+        assert!(burst >= 10, "the burst produced {burst} status changes");
+        // the burst ends where it started (idle): after the throttle window nothing new may reach
+        // the hook — not ten runs, and not a repeat of the idle it already has
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let after = runs(&hook_out).len();
+        assert_eq!(
+            after,
+            before,
+            "hooks are coalesced and skip unchanged states: {} runs for {burst} changes",
+            after - before
+        );
         let runs = runs(&hook_out);
-        assert!(runs.len() < seen.len(), "hooks are coalesced: {} runs for {} changes", runs.len(), seen.len());
         for (env_state, v) in &runs {
             assert_eq!(env_state, v["state"].as_str().unwrap(), "MARE_STATE matches stdin");
         }

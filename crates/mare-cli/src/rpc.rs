@@ -55,12 +55,8 @@ struct Conn {
     closed: Cell<bool>,
     /// the session's own frontend (stdio `--rpc`); peer socket connections are secondary
     primary: bool,
-    /// peer connections must present the session token in `initialize` first (SPEC §5.11)
-    authed: Cell<bool>,
     /// pending `peer.notify_when_idle` requests: one `peer.idle` on the next idle (or exit)
     idle_waiters: Cell<u32>,
-    /// peer connections: who connected, from the socket's credentials (SPEC §5.11)
-    source: RefCell<Option<mare_binding::peers::PeerSource>>,
     /// event notifications: per-connection sequence number, current session / turn ids
     seq: Cell<u64>,
     session_id: RefCell<Option<String>>,
@@ -244,18 +240,23 @@ fn attachments(list: &[proto::Attachment], cwd: &std::path::Path) -> Result<(Str
     Ok((text, images))
 }
 
+/// `prompt` requests seen per (session id, request id): the content (to detect a conflicting
+/// reuse) and the answer a repeat gets. Bounded; cleared when full.
+type PromptRequests = HashMap<(String, String), (String, J)>;
+thread_local! {
+    static PROMPT_REQUESTS: RefCell<PromptRequests> = RefCell::new(HashMap::new());
+}
+const PROMPT_REQUESTS_MAX: usize = 4096;
+
 /// Handle one host → mare request. Errors become JSON-RPC errors.
 async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Result<J, (i64, String)> {
     let host = &conn.host;
     let internal = |e: anyhow::Error| (codes::INTERNAL_ERROR, e.to_string());
     let invalid = |e: String| (codes::INVALID_PARAMS, e);
-    // peer socket (SPEC §5.11): token first, then only allowed methods
-    if !conn.authed.get() && method != methods::INITIALIZE {
-        return Err((codes::UNAUTHORIZED, "present the session token in `initialize` first".into()));
-    }
+    // peer socket (SPEC §5.11): only the default methods unless the session allows more
     if !conn.allowed(method) {
         return Err((
-            codes::FORBIDDEN,
+            codes::METHOD_NOT_FOUND,
             format!(
                 "`{method}` is not allowed on the peer socket (the session can allow it: peer = {{ allow = {{ \"{method}\" }} }})"
             ),
@@ -264,19 +265,6 @@ async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Result<J, (i64,
     match method {
         methods::INITIALIZE => {
             let ip: proto::InitializeParams = params(p).map_err(invalid)?;
-            if !conn.authed.get() {
-                let ok = match (ip.token.as_deref(), mare_binding::peers::self_token()) {
-                    (Some(t), Some(expected)) => mare_binding::peers::token_matches(t, &expected),
-                    _ => false,
-                };
-                if !ok {
-                    return Err((codes::UNAUTHORIZED, "missing or wrong peer token".into()));
-                }
-                conn.authed.set(true);
-                // a registered pid whose executable was unreadable: its own registry token decides
-                let src = conn.source.borrow_mut().take();
-                *conn.source.borrow_mut() = src.map(|s| s.confirm(ip.sender_token.as_deref()));
-            }
             if let Some(v) = &ip.protocol_version
                 && !proto::compatible(v)
             {
@@ -336,17 +324,62 @@ async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Result<J, (i64,
         }
         methods::PROMPT => {
             let pp: proto::PromptParams = params_req(p).map_err(invalid)?;
+            // idempotency (SPEC §5.8): the same `requestId` in the same session returns the first
+            // answer's turn instead of starting another turn
+            let dedupe_key = match pp.request_id.as_deref().filter(|r| !r.is_empty()) {
+                Some(rid) => {
+                    let sid = call_service(host, "session", "info", vec![])
+                        .await
+                        .ok()
+                        .and_then(|i| i.get("id").and_then(J::as_str).map(str::to_string))
+                        .unwrap_or_default();
+                    let content = serde_json::to_string(&json!({ "text": pp.text, "attachments": pp.attachments }))
+                        .unwrap_or_default();
+                    let key = (sid, rid.to_string());
+                    if let Some((prev_content, prev)) = PROMPT_REQUESTS.with(|m| m.borrow().get(&key).cloned()) {
+                        if prev_content != content {
+                            return Err((
+                                codes::REQUEST_ID_CONFLICT,
+                                format!("requestId {rid:?} was already used for a different prompt"),
+                            ));
+                        }
+                        return Ok(prev);
+                    }
+                    Some((key, content))
+                }
+                None => None,
+            };
+            let remember = |v: &J| {
+                if let Some((key, content)) = &dedupe_key {
+                    let mut first = v.clone();
+                    // a repeat reports the original turn, not its (already delivered) result
+                    if let Some(o) = first.as_object_mut() {
+                        o.remove("result");
+                        o.insert("duplicate".into(), J::Bool(true));
+                    }
+                    PROMPT_REQUESTS.with(|m| {
+                        let mut m = m.borrow_mut();
+                        if m.len() >= PROMPT_REQUESTS_MAX {
+                            m.clear();
+                        }
+                        m.insert(key.clone(), (content.clone(), first));
+                    });
+                }
+            };
             let (extra, images) = attachments(&pp.attachments, &host.cwd).map_err(internal)?;
             let text = format!("{}{extra}", pp.text);
             if host.is_busy().await {
                 host.follow_up(&text).await.map_err(internal)?;
-                return Ok(
-                    serde_json::to_value(proto::PromptResult { queued: true, ..Default::default() }).unwrap_or(J::Null)
-                );
+                let v =
+                    serde_json::to_value(proto::PromptResult { queued: true, ..Default::default() }).unwrap_or(J::Null);
+                remember(&v);
+                return Ok(v);
             }
             // the agent tags every event of this run with the turn id (`agent/start`)
             let turn_id = new_turn_id();
             let opts = json!({ "images": images, "turn_id": turn_id });
+            // record before running: a retry while this turn is still going is a duplicate too
+            remember(&json!({ "started": true, "queued": false, "turnId": turn_id }));
             if pp.wait {
                 let r = host.prompt(&text, opts).await.map_err(internal)?;
                 return Ok(json!({ "started": true, "queued": false, "result": r, "turnId": turn_id }));
@@ -456,12 +489,6 @@ async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Result<J, (i64,
                 cwd: host.cwd.to_string_lossy().into_owned(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 allowed: ALL_METHODS.iter().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect(),
-                identity_check: mare_binding::peers::identity_check().into(),
-                source: match conn.source.borrow().as_ref() {
-                    Some(src) if src.session().is_some() => "session".into(),
-                    Some(_) => "unverified".into(),
-                    None => "primary".into(),
-                },
             };
             Ok(serde_json::to_value(info).unwrap_or(J::Null))
         }
@@ -488,51 +515,41 @@ fn display_str(s: Option<&str>, max: usize) -> Option<String> {
     (!s.trim().is_empty()).then_some(s)
 }
 
-/// Longest `peer.message` text accepted.
-const PEER_MESSAGE_MAX: usize = 64 * 1024;
-
-/// `peer.message` (SPEC §5.11). The source is what the socket's credentials established (a
-/// registered mare session); a message whose self-reported `from` disagrees, or from a process
-/// that isn't a registered mare session, is refused. The sender's `policy` can't be verified
-/// across processes, so it is shown only, never grounds for allowing anything. A plugin may take
-/// the message over (`peer/inbound` bail, e.g. the `peers` plugin); otherwise core holds it until
-/// the receiving user confirms ("from @X"), unless the session set `peer = { auto_accept = true }`.
-/// Delivered messages queue like a follow-up inside a data boundary — reference information,
-/// never an approval.
+/// `peer.message` (SPEC §5.11). The socket admits only the same OS user (0600 / uid check /
+/// pipe DACL), which doesn't prove the sender is a trusted mare session: the source is the
+/// sender's self-reported name, shown together with whether the registry knows it — a hint, never
+/// grounds for allowing anything. So is the self-reported `policy`. A plugin may take the message
+/// over (`peer/inbound` bail, e.g. the `peers` plugin); otherwise every inbound message is held
+/// until the receiving user confirms ("from @X"). Delivered messages queue like a follow-up inside
+/// a data boundary — reference information, never an approval.
 async fn inbound_message(
     conn: &Rc<Conn>,
     mp: proto::PeerMessageParams,
 ) -> Result<proto::PeerMessageResult, (i64, String)> {
     let host = conn.host.clone();
-    let forbidden = |m: String| (codes::FORBIDDEN, m);
     // invalid fields are refused, never treated as a normal message
-    if mp.text.trim().is_empty() || mp.text.len() > PEER_MESSAGE_MAX || mp.text.contains('\0') {
-        return Err((codes::INVALID_PARAMS, format!("`text` must be 1..{PEER_MESSAGE_MAX} bytes without NUL")));
+    if mp.text.trim().is_empty() {
+        return Err((codes::INVALID_PARAMS, "`text` must not be empty".into()));
     }
-    let src = conn.source.borrow().clone();
-    let (name, pid) = match &src {
-        Some(mare_binding::peers::PeerSource::Session { name, pid }) => (name.clone(), Some(*pid)),
-        Some(other) => {
-            let why = other.reason();
-            return Err(forbidden(format!("peer.message needs a registered mare session as sender ({why})")));
-        }
+    let (name, pid) = if conn.primary {
         // the session's own stdio frontend
-        None => ("rpc".to_string(), None),
+        ("rpc".to_string(), None)
+    } else {
+        let claimed = display_str(mp.from.name.as_deref(), 64);
+        let registered = claimed.as_ref().is_some_and(|n| {
+            mare_binding::peers::list().iter().any(|e| e.get("name").and_then(J::as_str) == Some(n.as_str()))
+        });
+        let name = match claimed {
+            Some(n) if registered => n,
+            Some(n) => format!("{n} (not in the session registry)"),
+            None => "unknown".to_string(),
+        };
+        (name, mp.from.pid)
     };
-    if let (Some(claimed), Some(actual)) = (mp.from.pid, pid)
-        && claimed != actual
-    {
-        return Err(forbidden(format!("`from.pid` {claimed} is not the connecting process ({actual})")));
-    }
-    if let Some(claimed) = mp.from.name.as_deref()
-        && claimed != name
-    {
-        return Err(forbidden(format!("`from.name` {claimed:?} is not the connecting session (@{name})")));
-    }
     let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
     let payload = serde_json::json!({
         "id": id,
-        // established from the socket credentials, not from the message
+        // self-reported by the sender (display only)
         "from": { "name": name, "pid": pid, "cwd": mp.from.cwd, "sessionId": mp.from.session_id },
         "text": mp.text,
         // self-reported, display only
@@ -545,11 +562,6 @@ async fn inbound_message(
         return Ok(result("handled"));
     }
     let text = data_boundary(&name, pid, &mp.text);
-    let auto = host.kernel.config().get("peer").and_then(|p| p.get("auto_accept")).and_then(J::as_bool) == Some(true);
-    if auto {
-        deliver_inbound(&host, &text, &payload).await;
-        return Ok(result("delivered"));
-    }
     host.emit_json("peer/held", payload.clone()).await;
     // ask the receiving user without blocking this request; the sender learns the outcome from a
     // `peer.message_status` notification
@@ -1076,48 +1088,23 @@ pub async fn serve<R, W>(
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    serve_inner(host, reader, writer, primary, stop, None).await
+    serve_inner(host, reader, writer, primary, stop).await
 }
 
-/// A peer socket connection (SPEC §5.11): secondary, token first, default methods only; `source`
-/// is who connected according to the socket's credentials.
-pub async fn serve_peer<R, W>(host: Arc<Host>, reader: R, writer: W, source: mare_binding::peers::PeerSource)
+/// A peer socket connection (SPEC §5.11): secondary, default methods only (the socket already
+/// admitted only the same OS user).
+pub async fn serve_peer<R, W>(host: Arc<Host>, reader: R, writer: W)
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    serve_inner(host, reader, writer, false, std::future::pending(), Some(source)).await
+    serve_inner(host, reader, writer, false, std::future::pending()).await
 }
 
-/// A peer connection must send its first line within this long of connecting, and complete any
-/// line it has started within this long (Claude Code 2.1.243); otherwise it is dropped.
-const PEER_LINE_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// `PEER_LINE_TIMEOUT`, overridable with `MARE_PEER_LINE_TIMEOUT_MS` (tests).
-fn peer_line_timeout() -> Duration {
-    std::env::var("MARE_PEER_LINE_TIMEOUT_MS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .map(Duration::from_millis)
-        .unwrap_or(PEER_LINE_TIMEOUT)
-}
-
-/// Read one line (without the trailing newline). Peer connections: the first line has a deadline;
-/// later an idle connection may wait freely (for notifications), but a started line must complete
-/// within `PEER_LINE_TIMEOUT`. `None` = closed, error or timed out.
-async fn next_line<R: AsyncRead + Unpin>(r: &mut BufReader<R>, peer: bool, first: bool) -> Option<String> {
+/// Read one line (without the trailing newline). `None` = closed or error.
+async fn next_line<R: AsyncRead + Unpin>(r: &mut BufReader<R>) -> Option<String> {
     let mut buf = Vec::new();
-    if peer && !first {
-        // wait without a deadline for the next line to start
-        if r.fill_buf().await.ok()?.is_empty() {
-            return None;
-        }
-    }
-    let n = if peer {
-        tokio::time::timeout(peer_line_timeout(), r.read_until(b'\n', &mut buf)).await.ok()?.ok()?
-    } else {
-        r.read_until(b'\n', &mut buf).await.ok()?
-    };
+    let n = r.read_until(b'\n', &mut buf).await.ok()?;
     if n == 0 {
         return None;
     }
@@ -1133,7 +1120,6 @@ async fn serve_inner<R, W>(
     writer: W,
     primary: bool,
     stop: impl std::future::Future<Output = ()>,
-    source: Option<mare_binding::peers::PeerSource>,
 ) where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -1167,9 +1153,7 @@ async fn serve_inner<R, W>(
         shutdown: Cell::new(false),
         closed: Cell::new(false),
         primary,
-        authed: Cell::new(primary),
         idle_waiters: Cell::new(0),
-        source: RefCell::new(source),
         seq: Cell::new(0),
         session_id: RefCell::new(None),
         turn_id: RefCell::new(None),
@@ -1182,9 +1166,6 @@ async fn serve_inner<R, W>(
     let events = tokio::task::spawn_local(async move {
         while let Some(ev) = tap_rx.recv().await {
             if ev.name == methods::STATUS_CHANGED {
-                if !ev_conn.authed.get() {
-                    continue; // nothing reaches an unauthenticated peer connection
-                }
                 ev_conn.notify(methods::STATUS_CHANGED, ev.payload.clone());
                 if ev.payload.get("state").and_then(J::as_str) == Some("idle") {
                     fire_idle(&ev_conn, "idle");
@@ -1228,10 +1209,9 @@ async fn serve_inner<R, W>(
     let term = stop;
     tokio::pin!(term);
     let mut signaled = false;
-    let mut first = true;
     loop {
         let line = tokio::select! {
-            r = next_line(&mut reader, !primary, first) => match r {
+            r = next_line(&mut reader) => match r {
                 Some(l) => l,
                 None => break,
             },
@@ -1240,7 +1220,6 @@ async fn serve_inner<R, W>(
                 break;
             }
         };
-        first = false;
         if line.trim().is_empty() {
             continue;
         }

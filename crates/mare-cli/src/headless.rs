@@ -64,10 +64,22 @@ pub async fn run(host: Arc<Host>, prompt: String, json: bool) -> Result<i32> {
         tokio::pin!(fut);
         let term = crate::signals::terminate();
         tokio::pin!(term);
+        // SIGINT (SPEC §8.1 part three): the first cancels the turn (it then ends as aborted),
+        // a second one exits right away
+        let mut interrupts = 0u32;
         loop {
             tokio::select! {
                 Some(ev) = rx.recv() => print(ev),
                 r = &mut fut => break r,
+                _ = tokio::signal::ctrl_c() => {
+                    interrupts += 1;
+                    if interrupts == 1 {
+                        eprintln!("mare: interrupted — cancelling the turn (interrupt again to exit)");
+                        let _ = host.abort().await;
+                    } else {
+                        break Err(anyhow::anyhow!("interrupted"));
+                    }
+                }
                 // SIGTERM/SIGHUP: stop the turn, then shut down normally (plugins get app/shutdown)
                 _ = &mut term => {
                     let _ = host.abort().await;

@@ -304,3 +304,100 @@ async fn parallel_safe_calls_respect_max_parallel_and_keep_model_order() {
     })
     .await
 }
+
+#[tokio::test]
+async fn a_paused_turn_continues_without_a_user_message() {
+    local(async {
+        let env = TestEnv::new().await;
+        // Anthropic pause_turn: the paused reply goes back as it is and the server continues; no
+        // user message is added in between (Kimi anthropic.ts:62-91)
+        let script = json!([{ "text": "searching", "stop": "paused" }, { "text": "found it" }]);
+        let h = env.host().faux(script).no_session().build().await;
+        let res = h.prompt("look it up", json!({})).await.unwrap();
+        assert_eq!(res["text"], "found it", "{res}");
+        let roles: Vec<&str> = res["messages"].as_array().unwrap().iter().filter_map(|m| m["role"].as_str()).collect();
+        assert_eq!(roles, ["user", "assistant", "assistant"], "{res}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_same_tool_call_repeated_gets_a_reminder_but_still_runs() {
+    local(async {
+        let env = TestEnv::new().await;
+        let ls = json!({ "tool_calls": [{ "name": "ls", "arguments": { "path": "." } }] });
+        let script = json!([ls, ls, ls, { "text": "done" }]);
+        let h = env.host().faux(script).no_session().build().await;
+        let res = h.prompt("look around", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        let msgs = serde_json::to_string(&res["messages"]).unwrap();
+        // dsh repeat-tool-reminder: advisory at the 3rd identical call, never a refusal
+        assert!(msgs.contains("You are repeating the exact same tool call"), "{msgs}");
+        let results = res["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "tool_result").count();
+        assert_eq!(results, 3, "every call still ran");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// SPEC §3.6 part four: a real `mare` killed while a model request is in flight; the resumed
+/// retry reuses the stable request id, so the crash guard counts the crash (the old fingerprint
+/// from the history tail changed once `aborted` was appended, and never accumulated).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_request_interrupted_by_a_crash_is_retried_with_the_same_id_and_counted() {
+    local(async {
+        let env = TestEnv::new().await;
+        let slow = env.cwd.join("slow.json");
+        std::fs::write(&slow, json!([{ "text": "x".repeat(40_000), "delay_ms": 10 }]).to_string()).unwrap();
+        let mut child = std::process::Command::new(mare_bin())
+            .args(["--yolo", "--model", "faux/echo", "-p", "go"])
+            .env("MARE_HOME", env.home.path())
+            .env("MARE_FAUX_SCRIPT", &slow)
+            .current_dir(&env.cwd)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // wait until the request marker is on disk and the crash guard marks it in flight
+        let guard = env.home.path().join("state/crash-guard.json");
+        let t0 = std::time::Instant::now();
+        let id = loop {
+            if let Ok(g) = std::fs::read_to_string(&guard)
+                && let Some(i) = g.find("\"req:")
+            {
+                break g[i + 5..].split('"').next().unwrap().to_string();
+            }
+            assert!(child.try_wait().unwrap().is_none(), "mare exited before the request was in flight");
+            assert!(t0.elapsed() < std::time::Duration::from_secs(30), "the request never got in flight");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        child.kill().unwrap(); // SIGKILL mid-request: no cleanup
+        child.wait().unwrap();
+
+        let h = env.host().faux(json!([{ "text": "recovered" }])).resume().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"local orig = mare.crash.begin
+               mare.crash.begin = function(fp) local n = orig(fp) FP, CRASHES = fp, n return n end"#,
+        )
+        .await;
+        let pending: String = eval(&h, "local p = A:pending_request(nil) return p and p.id or ''").await;
+        assert_eq!(pending, id, "resume picks up the interrupted request");
+        let res: String = eval(&h, "local r = A:continue(nil) return tostring(r.error)").await;
+        assert_eq!(res, "nil", "the retry succeeded");
+        let (fp, crashes): (String, i64) = eval(&h, "return FP, CRASHES").await;
+        assert_eq!(fp, format!("req:{id}"), "the retry reuses the request id");
+        assert_eq!(crashes, 1, "the crash counts toward the limit");
+        let path: String = eval(&h, "return S:info(nil).path").await;
+        h.shutdown().await;
+        let raw = std::fs::read_to_string(path).unwrap();
+        assert!(raw.contains(r#""kind":"agent/request-aborted""#), "the interrupted attempt is recorded");
+        assert!(raw.contains(r#""attempt":1"#), "the attempt count is persisted before the retry");
+        assert!(!raw.contains("xxxxxxxx"), "no streamed partial reply was written");
+    })
+    .await
+}

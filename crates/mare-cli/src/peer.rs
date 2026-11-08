@@ -44,37 +44,27 @@ fn current_status(host: &Host) -> J {
     get.call::<mlua::Value>(()).ok().and_then(|v| mare_shared::lua::lua_to_json(lua, v).ok()).unwrap_or(J::Null)
 }
 
-/// The connecting process: `None` (drop the connection) when it runs as another user; otherwise
-/// a registered mare session or "unverified" (SPEC §5.11: SO_PEERCRED / getpeereid + registry +
-/// executable path).
+/// Admit a connection only from the same OS user (SPEC §5.11): Unix compares the socket's
+/// peer uid (SO_PEERCRED / getpeereid); Windows relies on the pipe's DACL (owner and SYSTEM only).
+/// Nothing further is verified — every inbound message waits for the user's confirmation anyway.
 #[cfg(unix)]
-fn peer_source(stream: &tokio::net::UnixStream) -> Option<peers::PeerSource> {
-    let cred = match stream.peer_cred() {
-        Ok(c) => c,
+fn same_user(stream: &tokio::net::UnixStream) -> bool {
+    match stream.peer_cred() {
+        Ok(c) if c.uid() == unsafe { libc::geteuid() } => true,
+        Ok(c) => {
+            tracing::warn!("peer socket: refused uid {}", c.uid());
+            false
+        }
         Err(e) => {
             tracing::warn!("peer socket: no peer credentials: {e}");
-            return None;
+            false
         }
-    };
-    let me = unsafe { libc::geteuid() };
-    if cred.uid() != me {
-        tracing::warn!("peer socket: refused uid {} (not {me})", cred.uid());
-        return None;
     }
-    Some(peers::source_of(cred.pid().and_then(|p| u32::try_from(p).ok())))
 }
 
-/// Windows: the pipe's DACL admits only the owner (same user) and SYSTEM; the client's pid comes
-/// from GetNamedPipeClientProcessId and must be registered, then the peer presents that entry's
-/// token — the same "registry-token" check as Linux (SPEC §5.11).
-#[cfg(windows)]
-fn peer_source(stream: &mare_binding::platform::pipe::PipeStream) -> Option<peers::PeerSource> {
-    Some(peers::source_of(stream.client_pid()))
-}
-
-#[cfg(not(any(unix, windows)))]
-fn peer_source<S>(_stream: &S) -> Option<peers::PeerSource> {
-    Some(peers::PeerSource::Unverified("peer credentials are not checked on this platform".into()))
+#[cfg(not(unix))]
+fn same_user<S>(_stream: &S) -> bool {
+    true
 }
 
 /// Start serving and register this session. Returns `Ok(false)` when disabled by config.
@@ -93,10 +83,6 @@ pub fn start(host: &Arc<Host>) -> Result<bool> {
         "pid": pid,
         "cwd": host.cwd.to_string_lossy(),
         "socket": sock.to_string_lossy(),
-        // every peer connection presents this first (SPEC §5.11); the file is 0600
-        "token": peers::new_token(),
-        // how this session checks who connects (exe | registry-token | none)
-        "identity_check": peers::identity_check(),
         "mode": host.mode.as_str(),
         "started": std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -112,10 +98,11 @@ pub fn start(host: &Arc<Host>) -> Result<bool> {
         loop {
             match <Ipc as IpcBackend>::accept(&listener).await {
                 Ok(stream) => {
-                    // who connected, from the socket's credentials (never from what it says)
-                    let Some(source) = peer_source(&stream) else { continue };
+                    if !same_user(&stream) {
+                        continue;
+                    }
                     let (r, w) = tokio::io::split(stream);
-                    tokio::task::spawn_local(crate::rpc::serve_peer(h.clone(), r, w, source));
+                    tokio::task::spawn_local(crate::rpc::serve_peer(h.clone(), r, w));
                 }
                 Err(e) => {
                     tracing::warn!("peer socket accept: {e}");

@@ -535,9 +535,128 @@ async fn forking_a_session_that_is_still_being_written_is_refused() {
                local ok, e = pcall(S.load, S, nil, PATH); return ok, tostring(e)"#,
         )
         .await;
-        unsafe { std::env::remove_var("MARE_TEST_UNSTABLE_READ") };
         assert!(!ok && err.contains("being written"), "{err}");
+        // the read-only view still opens, marked unstable (SPEC §3.6 part four)
+        let (ok, err, unstable, readonly): (bool, String, bool, bool) = eval(
+            &h,
+            r#"mare.ui.select = function() return 2 end
+               local ok, e = pcall(S.load, S, nil, PATH)
+               local info = S:info(nil)
+               return ok, tostring(e), info.unstable == true, info.readonly == true"#,
+        )
+        .await;
+        unsafe { std::env::remove_var("MARE_TEST_UNSTABLE_READ") };
+        assert!(ok, "{err}");
+        assert!(unstable && readonly, "read-only view marked unstable");
         drop(lock);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_session_is_open_at_most_once_per_process() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        h.prompt("hello", json!({})).await.unwrap();
+        expose(&h);
+        let (second, reload, writes): (String, String, bool) = eval(
+            &h,
+            r#"local path = S:info(nil).path
+               -- a second open of the session this process holds is refused (in-process registry)
+               local ok, e = pcall(mare.store.open, path)
+               local second = ok and "opened" or tostring(e)
+               -- resuming the session that is open right now releases it first, then reopens
+               local rok, re = pcall(S.load, S, nil, path)
+               return second, rok and "ok" or tostring(re), S:info(nil).readonly ~= true"#,
+        )
+        .await;
+        assert!(second.contains("already open in this process"), "{second}");
+        assert_eq!(reload, "ok");
+        assert!(writes, "the session is writable again after the reload");
+        h.prompt("again", json!({})).await.unwrap();
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn retry_branches_at_the_last_user_message_and_sends_it_again() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "first answer" }, { "text": "second answer" }])).build().await;
+        h.prompt("hello", json!({})).await.unwrap();
+        expose(&h);
+        global(&h, "CM", h.service_table("commands").unwrap());
+        exec(&h, r#"CM:run(nil, "/retry")"#).await;
+        wait_until(5, "the retried answer", || {
+            let h = h.clone();
+            async move {
+                let n: i64 = eval(
+                    &h,
+                    r#"local n = 0
+                       for _, e in ipairs(S:entries(nil)) do
+                         if e.type == "message" and e.message.role == "assistant" then n = n + 1 end
+                       end
+                       return n"#,
+                )
+                .await;
+                n == 2 && !h.is_busy().await
+            }
+        })
+        .await;
+        let (path_users, last, tree_users): (i64, String, i64) = eval(
+            &h,
+            r#"local path, users = S:path_to(nil, nil), 0
+               for _, e in ipairs(path) do
+                 if e.type == "message" and e.message.role == "user" then users = users + 1 end
+               end
+               local tree = 0
+               for _, e in ipairs(S:entries(nil)) do
+                 if e.type == "message" and e.message.role == "user" then tree = tree + 1 end
+               end
+               local m = path[#path].message
+               return users, m.content[1].text, tree"#,
+        )
+        .await;
+        assert_eq!(path_users, 1, "the current path holds the message once");
+        assert_eq!(last, "second answer");
+        assert_eq!(tree_users, 2, "the old branch (with the first answer) is kept in the tree");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn resuming_a_session_from_another_directory_asks_and_never_switches_silently() {
+    local(async {
+        let env = TestEnv::new().await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = elsewhere.path().canonicalize().unwrap();
+        let path = env.write_session("2026-01-01T00-00-00_moved.jsonl", &[msg("m1", None, "user", "hello")]);
+        // the header says the session was recorded in `other`
+        let body = std::fs::read_to_string(&path).unwrap().replacen(
+            &serde_json::to_string(&env.cwd).unwrap(),
+            &serde_json::to_string(&other).unwrap(),
+            1,
+        );
+        std::fs::write(&path, body).unwrap();
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "PATH", path.to_string_lossy().to_string());
+        // the user picks "Use the session's directory": the shell starts there; the file keeps it
+        let (title, cwd): (String, String) = eval(
+            &h,
+            r#"mare.ui.connected = function() return true end
+               local seen
+               mare.ui.select = function(o) seen = o.title; return 1 end
+               S.load(S, nil, PATH)
+               return seen, T:cwd()"#,
+        )
+        .await;
+        assert!(title.contains("another directory"), "{title}");
+        assert_eq!(std::path::Path::new(&cwd).canonicalize().unwrap(), other);
         h.shutdown().await;
     })
     .await

@@ -90,6 +90,10 @@ struct Cli {
     /// Write startup timing to a file (like Neovim's --startuptime)
     #[arg(long, value_name = "FILE", global = true)]
     startuptime: Option<PathBuf>,
+    /// Start the TUI, quit once it is ready, and print how long each startup stage took
+    /// (jcode startup_profile.rs)
+    #[arg(long, global = true)]
+    profile_startup: bool,
     /// Working directory
     #[arg(short = 'C', long, global = true)]
     cwd: Option<PathBuf>,
@@ -116,7 +120,11 @@ enum Cmd {
     /// Create a default ~/.config/mare/init.lua and .luarc.json
     Init,
     /// Check config, credentials, connectivity and plugins
-    Doctor,
+    Doctor {
+        /// Safe fixes only: create missing directories, tighten permissions (0700 / 0600)
+        #[arg(long)]
+        fix: bool,
+    },
     /// sudo askpass helper (run by sudo through SUDO_ASKPASS while the TUI is open)
     #[command(hide = true)]
     Askpass { prompt: Option<String> },
@@ -166,6 +174,8 @@ enum PkgCmd {
     Sync,
     /// Update packages to their latest revision and rewrite mare.lock
     Upgrade { name: Option<String> },
+    /// Check every package out at the commit recorded in mare-lock.json (the lock is unchanged)
+    Restore,
     /// List declared packages
     List,
     /// Remove checkouts no longer declared
@@ -182,39 +192,74 @@ fn init_logging() {
     let _ = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(file).try_init();
 }
 
-/// Save a crash report (version, panic, backtrace, recent events) to the log directory.
+/// Prepare a crash report on panic (version, platform, panic, backtrace, recent events), redacted.
+/// It's only written when the panic actually ends mare ([`write_crash_report`], called by
+/// [`CrashGuard`] / the TUI's TermGuard): a panic mlua turns into a Lua error is recovered and
+/// leaves no report (SPEC §5.1 "日志和崩溃记录").
 fn install_crash_hook() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let bt = std::backtrace::Backtrace::force_capture();
-        let dir = mare_shared::paths::log_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        let stamp =
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let path = dir.join(format!("crash-{stamp}.txt"));
         let events = mare_kernel::recent_events().join("\n");
-        let report = format!(
+        let report = mare_shared::redact::redact_str(&format!(
             "mare {} crash\nos: {} {}\n\n{info}\n\nrecent events:\n{events}\n\nbacktrace:\n{bt}\n",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             std::env::consts::ARCH
-        );
-        let _ = std::fs::write(&path, report);
-        tracing::error!("panic: {info} (report: {})", path.display());
-        // panics are unwound (release `panic = "unwind"`): one inside a Lua callback becomes a
-        // plugin error and mare keeps running, so never write to the terminal while the TUI owns
-        // it — if the panic does end mare, TermGuard prints the report path after restoring it
-        *LAST_PANIC_REPORT.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.clone());
+        ));
+        tracing::error!("panic: {}", mare_shared::redact::redact_str(&info.to_string()));
+        *PENDING_REPORT.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
+        // never write to the terminal while the TUI owns it; if the panic ends mare, TermGuard
+        // prints the report path after restoring the terminal
         if !TUI_ACTIVE.load(std::sync::atomic::Ordering::SeqCst) {
             prev(info);
-            eprintln!("mare: panic; report saved to {}", path.display());
         }
     }));
 }
 
+/// The newest panic's report, not yet written (recovered panics never get written).
+static PENDING_REPORT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Write the pending crash report to `<state>/crashes/<time>/report.txt` (once); returns its path.
+pub(crate) fn write_crash_report() -> Option<std::path::PathBuf> {
+    let mut last = LAST_PANIC_REPORT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(report) = PENDING_REPORT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let stamp =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let dir = mare_shared::paths::state_dir().join("crashes").join(stamp.to_string());
+        if std::fs::create_dir_all(&dir).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+            }
+            let path = dir.join("report.txt");
+            if std::fs::write(&path, report).is_ok() {
+                *last = Some(path);
+            }
+        }
+    }
+    last.clone()
+}
+
+/// Dropped while the main thread unwinds out of `main` (a fatal panic outside the TUI): writes
+/// the crash report and says where it is.
+struct CrashGuard;
+
+impl Drop for CrashGuard {
+    fn drop(&mut self) {
+        if std::thread::panicking()
+            && !TUI_ACTIVE.load(std::sync::atomic::Ordering::SeqCst)
+            && let Some(p) = write_crash_report()
+        {
+            eprintln!("mare: crashed; report saved to {}", p.display());
+        }
+    }
+}
+
 /// Set while the TUI owns the terminal (raw mode): the panic hook stays silent then.
 pub(crate) static TUI_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The newest panic report, printed by the TUI after it restores the terminal on a fatal panic.
+/// The written crash report (the TUI prints it after restoring the terminal on a fatal panic).
 pub(crate) static LAST_PANIC_REPORT: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
 
 /// `@path` prompt arguments: text files are attached inline; anything else stays as written.
@@ -260,6 +305,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     init_logging();
     install_crash_hook();
+    let _crash = CrashGuard;
     // Actor model: the main Lua VM is owned by this single-threaded runtime; everything that
     // touches Lua runs on its LocalSet. Blocking work goes to the blocking pool.
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
@@ -290,6 +336,7 @@ async fn run(cli: Cli) -> Result<i32> {
                 match action {
                     PkgCmd::Sync => mare_pkg::sync(&cfg.value)?,
                     PkgCmd::Upgrade { name } => mare_pkg::upgrade(&cfg.value, name.as_deref())?,
+                    PkgCmd::Restore => mare_pkg::restore(&cfg.value)?,
                     PkgCmd::List => mare_pkg::list(&cfg.value)?,
                     PkgCmd::Clean => mare_pkg::remove_unused(&cfg.value)?,
                 }
@@ -310,9 +357,9 @@ async fn run(cli: Cli) -> Result<i32> {
                 }
                 return Ok(0);
             }
-            Cmd::Doctor => {
+            Cmd::Doctor { fix } => {
                 let trusted = mare_config::trust::decision(&cwd).unwrap_or(false);
-                return crate::doctor::run(&cwd, trusted).await;
+                return crate::doctor::run(&cwd, trusted, *fix).await;
             }
             Cmd::Sandbox { action } => {
                 let cfg = mare_plugin::config_load::load(&cwd, false).await?;
@@ -410,6 +457,18 @@ async fn run(cli: Cli) -> Result<i32> {
     };
 
     match mode {
+        Mode::Tui if cli.profile_startup => {
+            let file = std::env::temp_dir().join(format!("mare-profile-startup-{}.txt", std::process::id()));
+            // SAFETY: single-threaded here, before the TUI starts
+            unsafe { std::env::set_var("MARE_PROFILE_STARTUP_EXIT", "1") };
+            let code = crate::app::run(opts, None, Some(file.clone())).await?;
+            match std::fs::read_to_string(&file) {
+                Ok(t) => print!("{t}"),
+                Err(e) => eprintln!("mare: no startup profile written: {e}"),
+            }
+            let _ = std::fs::remove_file(&file);
+            Ok(code)
+        }
         Mode::Tui => {
             crate::app::run(opts, if prompt.is_empty() { None } else { Some(prompt) }, cli.startuptime.clone()).await
         }
