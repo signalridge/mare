@@ -41,7 +41,7 @@
 | 异步运行时 | tokio | 1.54 | |
 | 插件引擎 | mlua，Lua 5.5（`lua55`、`vendored`、`async`、`serde`、`macros`、`error-send`、`userdata-wrappers` feature，和 Yazi 一致） | 0.12 | 和 Yazi 同一个后端，绑定代码和异步集成方式可以直接照搬；async 和 coroutine 天然对接 |
 | 插件类型提示 | LuaLS 的 `---@meta` 类型定义文件 | — | 同 Yazi、Neovim；仓库里提供 `types/mare.lua` |
-| HTTP | reqwest（`rustls` 加系统证书 `rustls-native-certs`、`stream`、`json`） | 0.13 | 流式响应和 SSE；用系统和企业的根证书（照 Codex `http-client` 的 `rustls-tls-native-roots`，公司的 TLS 中间人代理下才能握手）；代理和 `NO_PROXY` 匹配直接用 reqwest 自带的 `NoProxy`（照 Codex `outbound_proxy.rs`，不自己写匹配器）；自定义 CA 先读 `MARE_CA_CERTIFICATE`、再读 `SSL_CERT_FILE`（照 Codex `custom_ca.rs`）；传给子进程的代理变量和默认不走代理的列表在代码里处理 |
+| HTTP | reqwest（`rustls`、`stream`、`json`；0.13 的 `rustls` 特性已经通过 `rustls-platform-verifier` 使用系统证书库，含企业 CA，所以不另加 `rustls-native-certs`） | 0.13 | 流式响应和 SSE；用系统和企业的根证书（照 Codex `http-client` 的 `rustls-tls-native-roots`，公司的 TLS 中间人代理下才能握手）；代理和 `NO_PROXY` 匹配直接用 reqwest 自带的 `NoProxy`（照 Codex `outbound_proxy.rs`，不自己写匹配器）；自定义 CA 先读 `MARE_CA_CERTIFICATE`、再读 `SSL_CERT_FILE`（照 Codex `custom_ca.rs`）；传给子进程的代理变量和默认不走代理的列表在代码里处理 |
 | 终端 | crossterm | 0.29 | 自己写行式渲染器（移植 pi-tui），不用 ratatui |
 | Markdown | pulldown-cmark（开启 GFM 表格、删除线、任务列表） | 0.13 | 快，事件流式解析，适合流式渲染 |
 | 代码高亮 | syntect（`fancy-regex`，纯 Rust） | 5.3 | 自带大量语法，体积可控；tree-sitter 质量更高，但每种语言都要单独打包 grammar |
@@ -50,7 +50,7 @@
 | 文件遍历 | ignore、globset | 0.4 | 遵守 .gitignore，用于 `@` 补全和 glob |
 | 正则 | regex | 1.13 | |
 | 序列化 | serde、serde_json | 1.0 | 配置本身是 Lua，不需要 TOML |
-| MCP | rmcp（官方 Rust SDK） | 3.0 | stdio、streamable HTTP、OAuth；Codex 在用（`codex-rs/Cargo.toml` 锁 `=3.0.0`），`codex-rmcp-client` 是 Apache 许可，可以移植 |
+| MCP | rmcp（官方 Rust SDK） | 3.9 | stdio、streamable HTTP、OAuth；Codex 在用（`codex-rs/Cargo.toml` 锁 `=3.0.0`），`codex-rmcp-client` 是 Apache 许可，可以移植 |
 | CLI | clap | 4.6 | |
 | 错误处理 | thiserror（库）、anyhow（二进制） | 2.0、1.0 | |
 | 日志 | tracing、tracing-subscriber | 0.1 | 写进 `~/.local/state/mare/log`，不打扰 TUI |
@@ -123,7 +123,7 @@ strip = false
 | 信号和挂起 | SIGTERM、SIGHUP、SIGTSTP | 控制台关闭事件和 `Ctrl+Break`；**不支持 `Ctrl+Z` 挂起**（什么都不做，并提示） | — |
 | 粘贴图片 | `Ctrl+V` | `Alt+V`（照 Kimi Code） | Kimi |
 | 通知 | OSC 9 / 777 / 99 | Windows Terminal 支持的序列，不支持时用系统通知 | — |
-| 配置目录 | 遵守 `XDG_CONFIG_HOME` / `XDG_STATE_HOME` / `XDG_DATA_HOME` / `XDG_CACHE_HOME`，没设时用 `~/.config/mare`、`~/.local/state/mare`、`~/.local/share/mare`、`~/.cache/mare` | 默认 `%USERPROFILE%\.config\mare` 等同样布局，方便和 dotfiles 共用；三个平台都可以用 `MARE_HOME` 整体覆盖 | — |
+| 配置目录 | 遵守 `XDG_CONFIG_HOME` / `XDG_STATE_HOME` / `XDG_DATA_HOME` / `XDG_CACHE_HOME`，没设时用 `~/.config/mare`、`~/.local/state/mare`、`~/.local/share/mare`、`~/.cache/mare`；**会话和索引放在 STATE**（`$XDG_STATE_HOME/mare/sessions`；XDG 规范把“重启后可以接着用的状态、操作历史”归为 STATE，Neovim 的 shada 也在这里），DATA 放已安装的包和运行时目录 | 默认 `%USERPROFILE%\.config\mare` 等同样布局，方便和 dotfiles 共用；三个平台都可以用 `MARE_HOME` 整体覆盖 | — |
 
 **Windows 的取舍：结合 pi、dsh、Codex 三者的长处**：
 
@@ -313,7 +313,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
    - **能保证的**：代理请求里的目标域名和端口在规则内；解析出的地址不是本机或内网；实际连接的就是检查过的地址；
    - **不能保证的**：透传的 HTTPS 隧道里，应用层真正访问的域名（比如共享 CDN 地址上的域前置）；要保证这一点需要 TLS 终止，有证书、隐私和兼容性代价，mare 不做；文档、`/permission` 和 `mare doctor` 里写明“域名规则限制的是连接目标，不是 HTTPS 里的应用域名”；
    - **不做 SNI 检查**：参考项目（Codex `network-proxy`、Cursor CLI）都不解析 SNI；两条代理路径（HTTP CONNECT、SOCKS）都用授权时返回的地址去连接，不再解析第二次；
-6. **传给子进程的环境变量**（照 dsh `subprocess/subprocess/src/index.ts` 的 `scrubbedParentEnv`，它对所有子进程默认生效）：继承父进程的环境，但**名字匹配 `KEY|PASSWORD|SECRET|TOKEN`（不分大小写）的一律去掉**；调用方显式传入的变量在过滤之后合并，所以有意转发的凭据照样能用；`[plugins.tools] env = { exclude = { ... }, include = { ... }, set = { ... } }` 可以调整（机制参考 Codex `protocol/src/shell_environment.rs` 的 `inherit` / `include_only` / `set`；注意 Codex 的配置默认 `inherit = all` 而且**不启用**默认排除，mare 不照这个默认值）；MCP server、子代理这类自己启动进程的地方同样用这一份过滤（dsh 让它们直接调用同一个函数，保证规则只有一处）；mise、direnv 激活出来的变量也过一遍；否则模型一句 `env | curl -d @- ...` 就能把密钥送出去，沙箱的文件和域名限制拦不住这条路；需要令牌的命令（比如 `gh`、`npm publish`）用 `include` 显式放行，或者让工具自己读凭据文件；
+6. **传给子进程的环境变量**（照 dsh `subprocess/subprocess/src/index.ts` 的 `scrubbedParentEnv`，它对所有子进程默认生效）：继承父进程的环境，但**名字匹配 `KEY|PASSWORD|SECRET|TOKEN`（不分大小写）的一律去掉**；调用方显式传入的变量在过滤之后合并，所以有意转发的凭据照样能用；`[plugins.tools] env = { exclude = { ... }, include = { ... }, set = { ... } }` 可以调整（机制参考 Codex `protocol/src/shell_environment.rs` 的 `inherit` / `include_only` / `set`；注意 Codex 的配置默认 `inherit = all` 而且**不启用**默认排除，mare 不照这个默认值）；MCP server、子代理这类自己启动进程的地方同样用这一份过滤（dsh 让它们直接调用同一个函数，保证规则只有一处）；mise、direnv 激活出来的变量也过一遍；否则模型一句 `env | curl -d @- ...` 就能把密钥送出去，沙箱的文件和域名限制拦不住这条路；需要令牌的命令（比如 `gh`、`npm publish`）用 `include` 显式放行，或者让工具自己读凭据文件；**从父进程继承来的 `MARE_*` 变量一律去掉**（照 dsh 去掉 `DSH_*`，`subprocess/src/index.ts:51`），宿主自己要给子进程的 `MARE_SESSION_ID`、`MARE_MODEL`、`MARE_EFFORT`、`MARE_CWD`、`MARE_PEER_SOCKET` 在过滤**之后**注入，所以总是本会话的值，不会混进外层 mare 的；
 7. **网络授权统一**：`mare.http` 和沙箱的网络代理共用一层按主机的网络授权（`mare.net` 只有 Unix socket 客户端，由策略层按 `unix_sockets` 列表检查）：每一跳（包括每次 HTTP 重定向）都重新检查域名和端口；先解析域名，检查解析结果不是本机或内网地址（除非规则明确放行），再**用检查过的地址去连接**（防 DNS 重绑定）；代理环境变量只是辅助，不能当作网络限制；Unix socket 是单独的一项能力，策略层和内核配置保持一致；
 8. **文件路径**：路径先解析成真实路径再检查；对“检查之后目录或符号链接被换掉”的竞态：Linux 上以写根目录为基准打开、不跟随符号链接（`openat2`），内核不支持时退回写入前复查；其他平台做不到时如实说明只防到“检查时刻”；
 9. **持久化顺序**：见第四部分。
@@ -389,7 +389,8 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
   2. 暂停这个插件接收新调用，取消它正在进行的工作，dispose 旧插件；
   3. 按依赖顺序切换到新定义，依赖它所提供服务的插件跟着重载；
   4. 切换失败时**尽力重新启用旧定义**（作为新实例重新 apply，运行时状态不保留），并标记失败；**已经取消的任务、已经产生的外部副作用不保证恢复**；
-  5. 重载期间到达的工具调用，等重载结束后再执行。
+  5. 重载期间到达的工具调用，等重载结束后再执行；
+  6. **重载之间要保留的状态放 `mare.g`**（照 WezTerm 的 `wezterm.GLOBAL`，`lua-api-crates/share-data/src/lib.rs:239`；Neovim 的 `vim.g`）：一张由内核持有的表，`/reload` 时保留，退出 mare 就清空（要跨重启请自己落盘）；只能存字符串、数字、布尔值和表（WezTerm 同样限制），读出的是副本；没有读改写的锁，多个插件写同一个键时后写的生效，建议按插件名分键（`mare.g["my-plugin"]`）。
 
 #### 六、第一次请求和数据新鲜度
 
@@ -458,6 +459,17 @@ mare.packages {
   - lock 条目记录 `rev`；用户在包目录里的本地修改不拦，`/pkg` 里标出“有本地修改”，`upgrade` 遇到冲突时停下提示；
 - **安全**：包是用户自己选择安装的，和用户同权限运行（第 3.6 节第一部分）；项目里声明的包（`.mare/init.lua`）只在信任的项目里安装和加载。
 
+**三点五、extras：官方可选插件（照 LazyVim 的 extras；源码 `LazyVim/lua/lazyvim/util/extras.lua`、`plugins/xtras.lua`、`config/init.lua`）**
+
+LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一批官方维护、按类别分好的可选插件配置（extras），用户在 `:LazyExtras` 面板里勾选，不用自己写声明。mare 对应：内置插件（打包进二进制）是核心层，插件仓库 `signalridge/mare-plugins` 里的插件就是 extras。
+
+- **目录**：插件仓库里每个插件的 `mare-pkg.toml` 除了上面的字段，再写 `category`（`agent`、`coding`、`lang`、`tools`、`integration`、`ui`）、一句话简介、启用后会装哪些包（必需和可选分开列，照 `:LazyExtras` 每项列出的插件）、`conflicts`（互斥的 extras，比如两个 `plan-mode` 实现）、`recommended`；extras 的名字写成 `类别.名字`（`lang.rust`、`agent.subagents`）；
+- **按项目推荐**（照 LazyVim 的 `recommended`：`util/extras.lua:43` 的 `wants({ ft, root })`，`plugins/extras/lang/rust.lua:12` 用 `root = { "Cargo.toml", "rust-project.json" }`）：`recommended = { root = { ... }, cmd = { ... } }`，`root` 是从当前目录往上找的项目标记文件，`cmd` 是 `PATH` 里有某个程序（mare 自己加的，LazyVim 用的是文件类型 `ft`，coding agent 没有“当前文件”）；也可以写成 Lua 函数；**只在面板里标成“推荐”，从不自动安装**；和已启用的 extra 冲突的不推荐（照 `util/extras.lua:118`）；
+- **`/pkg` 面板加一个 Extras 标签**（照 `:LazyExtras`，界面照第 6.3.1 节的列表风格）：分“已启用 / 推荐 / 可用”三栏，按键开关；每项显示简介、会装的包、冲突；开关后照常走自动安装和 lock；
+- **启用列表存在 `~/.config/mare/extras.json`**（照 LazyVim 的 `lazyvim.json`：放配置目录，能和 dotfiles 一起管理；不手写进 `init.lua`）：`{ version, extras = [...] }`；extras 改名或废弃时，插件仓库里的改名表在启动时自动迁移这份列表并写回（照 `plugins/xtras.lua` 处理 `renamed_extras` 和 `deprecated_extras`）；`init.lua` 里显式写的包声明照常有效，两者合并，`init.lua` 里 `enabled = false` 的优先；
+- **升级后显示一次更新说明**（照 LazyVim 的 `news`：`config/init.lua` 用 `lazyvim.json` 记录看过的版本）：mare 本身或已启用的 extras 升级后，下次启动在滚动历史里显示一次更新说明（mare 读运行时目录里的 `NEWS.md`，extras 读各自包里的 `NEWS.md`），看过的版本记在 `$XDG_STATE_HOME/mare/news.json`；`mare.o.news = false` 可以关；
+- **不照的部分**：LazyVim 的 extras 加载优先级表（`plugins/xtras.lua` 的 `prios`）不照，mare 按依赖拓扑排序；`vim.g.lazyvim_*` 式的全局开关不照，extras 的选项照常写在包声明的 `opts` 里。
+
 **四、项目信任**
 
 - 第一次在某个目录运行时询问是否信任，决定记在 `$XDG_STATE_HOME/mare/trust.json`（带 `version` 字段）；按目录记录，判断时从当前目录往上找，**用最近的一条已保存的决定**（照 pi `coding-agent/docs/security.md`：命令行的 `--approve` / `--no-approve` 优先，其次是插件，再其次是当前目录或父目录里最近的已保存决定，都没有就按全局默认，默认是询问）；
@@ -474,7 +486,7 @@ mare.packages {
 - **`/login [provider]` 和 `/logout`**：订阅类走 OAuth；API key 用掩码输入，写进 `auth.json`（0600），也可以在 `init.lua` 里写 `{ cmd = "..." }` 从密码管理器取；环境变量（`OPENAI_API_KEY`、`ANTHROPIC_API_KEY` 等）优先级最低，`mare doctor` 列出每个 provider 的凭据来源；
 - **不收集遥测**：mare 不发送任何使用数据；需要联网的只有 provider 请求、包管理和 `update-check` 插件的版本检查（可关）；文中提到的“后台队列”只用于本地的索引和日志；
 - **脱敏**：日志、会话文件里的审批记录、崩溃报告写入前都过同一个脱敏器：去掉 `Authorization`、`Cookie` 等请求头，URL 里的凭据和查询参数里像密钥的值，以及看起来像密钥的字符串（照 pi `core/bug-report.ts` 的 `redactUrl` / `redactJsonValue`，Claude Code 对 MCP 日志的凭据脱敏）；`tracing` 默认不记请求头和请求体；
-- **文件权限**：`$XDG_DATA_HOME/mare/sessions` 目录 0700、会话文件 0600；日志按大小轮转（默认单个 10 MB、保留 5 个），级别用 `MARE_LOG` 控制；
+- **文件权限**：`$XDG_STATE_HOME/mare/sessions` 目录 0700、会话文件 0600；日志按大小轮转（默认单个 10 MB、保留 5 个），级别用 `MARE_LOG` 控制；
 - **数据保留**：会话永久保留，`/delete` 或删文件手动清理（自动清理以后再做）；粘贴的图片存在会话目录下的 `attachments/` 里，随会话一起删除。
 
 ### 3.5 内置插件的分发、覆盖和类型定义（照 Yazi 和 Neovim 的惯例）
@@ -583,7 +595,7 @@ mare.packages {
 | headless 退出码 | `0` 正常完成；`1` 运行出错；`2` 参数或配置错误；`3` 需要审批但没人能回答（被拒绝）；`4` 到了 `--max-turns` 或 `--timeout` 的上限；`130` 被 SIGINT 中断；JSON 事件流的最后一行 `result` 里带同样的原因 | — |
 | `mare doctor` | 检查配置、登录状态、provider 连通性和插件加载错误；`mare doctor --fix` 建缺的 config、state、data、sessions、log 目录（0700），把 `auth.json` 和会话文件改成 0600、目录改成 0700（残留的锁和溢出文件启动时已经自动清理）；凭据文件对组或其他用户可读时提示 `chmod 600`（照 dsh `credentials-local`），**拒绝使用这样的凭据排在阶段 F**，目前只有 doctor 检查和 `--fix`；插件可以通过 `doctor` 事件补充自己的检查项（Kimi、jcode） |
 | `mare runtime`、`mare init` | 打印运行时目录；生成默认的 `init.lua` 和 `.luarc.json`（第 3.5 节） |
-| 注入环境变量 | 工具和 hook 运行时自动带上 `MARE_SESSION_ID`、`MARE_MODEL`、`MARE_EFFORT`、`MARE_CWD`（pi） |
+| 注入环境变量 | 工具和 hook 运行时自动带上 `MARE_SESSION_ID`、`MARE_MODEL`、`MARE_EFFORT`、`MARE_CWD`（pi）；会话开了 peer socket 时再带 `MARE_PEER_SOCKET`（第 5.11 节） |
 | 会话格式版本和迁移 | 会话文件带格式版本号；读到旧版本时按迁移链升级，迁移前留一份 `.v<N>.bak`（第 3.6 节第四部分） |
 | 崩溃安全的存储 | 模型请求和有副作用的工具调用之前，会话先落盘（追加写入加 fsync）；崩溃或被杀后用 `-c` 可以接着这一轮继续（dsh） |
 | 工作区目录列表 | 核心维护当前会话的工作区目录（默认只有 cwd），`@` 补全、项目信任和工具的路径提示都以它为准，供 `/add-dir` 使用（Kimi、Codex） |
@@ -608,6 +620,7 @@ mare.packages {
 | `usage`：token 和费用统计 | pi、dsh | 一 |
 | `statusline`：模型、effort、上下文用量、git 分支、费用 | — | 一 |
 | `commands`：`/model`、`/thinking`、`/reload`、`/hotkeys`、`/quit` 等基础命令 | pi | 一 |
+| `lua-console`：`/lua` 交互式 Lua 控制台，写插件和排错用。在**正在运行的** Lua 状态里执行（照 Neovim 的 `:lua`；WezTerm 的调试浮层 `wezterm-gui/src/overlay/debug.rs` 是新开一个 Lua 状态，不照它，因为看不到插件的实际状态），能访问 `mare` 的全部 API、服务和 `mare.g`；表达式的结果格式化后打印，多行输入；历史存在 `$XDG_STATE_HOME/mare/lua-history`（照 WezTerm 的 `repl-history`）；只在 TUI 里提供，headless、RPC 和 peer socket 都不暴露；执行出错只报告，不影响插件 | WezTerm、Neovim | 二 |
 | `/context`：按来源列出当前上下文的 token 占用（系统提示词、AGENTS.md、工具声明、skills、历史消息、上次 compaction 的摘要），数据来自 `compact` 服务的 `measure`，所以和 `compact` 同在阶段二（照 Claude Code 的 `/context`） | Claude Code | 二 |
 | 默认主题 | — | 一 |
 | `shell-mode`：输入框里 `!命令` 直接执行；`!!命令` 执行但不把输出放进上下文 | pi、Kimi、Codex、jcode | 一 |
@@ -1119,6 +1132,7 @@ end
   - 扣住、放行、拒绝都会通知发送方。
 - **命令**：`/peers` 查看本机的会话，可以给某个会话发消息，或者订阅它的空闲通知（不用 `/sessions` 这个名字，免得和续接会话混淆）。
 - **事件**：`peer/message`、`peer/held`、`peer/released`，其他插件可以监听。
+- **子进程给自己所在的会话发消息**（照 Yazi：`yazi-dds/src/lib.rs:11-19` 把实例 id 写进子进程的 `YAZI_PID`，`ya pub` 默认发给它，`yazi-cli/src/args.rs:131-138`）：会话开了 peer socket 时，工具和 hook 的子进程环境里带 `MARE_PEER_SOCKET`（这个会话的 socket 路径）；`mare peer send [--to <socket 或会话名>] <文本>`（或从 stdin 读）不带 `--to` 时就发给它，走普通的 `peer.message`，**照样扣住等用户确认**，来源标成“本会话的子进程”；只能发消息，不能执行动作（Yazi 的 `dds-exec` 默认允许别的实例执行动作，`preset/plugins/dds.lua:19-33`，mare 不照）；没有这个变量时报错退出，不去猜别的会话。
 
 ### 5.12 多代理编排：`workflow` 插件（插件仓库；照 dsh 的 `workflow`、`workflow-ptc`、`tool-workflow`，脚本语言换成 Lua；终端界面照 Kimi）
 
@@ -1532,7 +1546,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 
 **会话列表（`/resume`）**：pi 的 `/resume` 慢，因为 `PI/coding-agent/src/core/session-manager.ts` 的 `buildSessionInfo` 把每个会话文件的每一行都解析一遍（只为统计消息数、第一条消息和最后活动时间），还把所有消息文本留在内存里。Codex 快，因为 `CODEX/rollout/src/list.rs` 分页读取（固定条数、游标翻页）、每个文件只读开头 10 条记录、扫描文件数有上限、元数据另存一份。mare 照 Codex 做，但不用数据库：
 
-- **会话索引文件** `~/.local/share/mare/sessions/index.jsonl`：每个会话一行，包括 id、工作目录、标题、第一条用户消息的预览、最后活动时间、消息数、标签。每轮结束、改名、打标签时追加一行新记录（同一个 id 以最后一行为准），定期整理去重；
+- **会话索引文件** `~/.local/state/mare/sessions/index.jsonl`：每个会话一行，包括 id、工作目录、标题、第一条用户消息的预览、最后活动时间、消息数、标签。每轮结束、改名、打标签时追加一行新记录（同一个 id 以最后一行为准），定期整理去重；
 - **打开 `/resume` 时只读这一个索引文件**，第一页立刻显示，往下翻再加载；
 - **索引缺失或损坏时可以重建**：按文件名里的时间倒序扫描会话文件，每个文件只读开头的几条记录，再用反向读取拿最后几条，不读全文；
 - **按内容搜索只在输入关键词时才做**：在后台流式扫描、结果边扫边显示、可以随时取消，不预先把全部文本读进内存；
@@ -1643,7 +1657,26 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
     - **糖果**（`candy.txt`，推理）：判定最终答案是 15（codexradar 47 次作答里 43 次是 15，人工推导也是 15）；
     - **鹈鹕**（`pelican.txt`，“创建一个HTML，内容是SVG绘制一个鹈鹕骑自行车的2D动画”，工具链路）：判定工作目录里新建了一个 `.html` 文件，里面有 `<svg`，并且有动画（`<animate`、`@keyframes` 或 `requestAnimationFrame` 之一）；会话日志里每个工具调用都有配对的结果；退出码为 0；
   - 两题都检查：请求带了 `x-opencode-session`、同一会话内的值不变；流正常结束（收到终态事件）；用量被记录。不判作品好坏（codexradar 的鹈鹕评分靠模型评审，这里不做）；
-  - `just live` 只跑 `suite::live`（测试标为 ignored，默认的 `cargo test` 和 CI 都不跑）；会话头由 `provider/request` 钩子记录（只记会话头，不记认证头）；会话文件按会话 id 在临时 `MARE_HOME` 里找（headless 第一行输出时会话文件可能还没创建）；
+  - **复杂测试统一用 Harbor**（Terminal-Bench 团队的 agent 评估框架，`harborframework.com`）：下面的两道大题、工具调用用例和 Terminal-Bench 子集都写成 Harbor 的题目格式（`instruction.md`、`environment/`、`tests/` 验收脚本），自己的题放在 `evals/tasks/`；mare 只写一个 Harbor 适配器（把 Linux 版 mare 装进题目容器、headless 执行题面），统一用 `just eval` 跑（需要 Docker，不进 CI）；验收脚本在容器里读文件和 mare 的会话日志来判定；同一批题可以直接换成 Harbor 自带的 Claude Code、Codex 适配器跑出对照分数。不另写一套 Rust 的复杂测试；Rust 里的 `just live` 只保留上面的糖果和鹈鹕，作为不需要 Docker、几十秒跑完的冒烟测试（检查 provider、会话头、终态这些底层链路）；
+  - **两道大题**（同样原样取自 codexradar 题包；作品质量不判，只判能客观核对的部分；分数只报告、不作为失败条件，因为免费模型的能力会变）：
+    - **秦始皇**（`combined.txt`，复杂 SVG 加一道变体糖果题）：判定当前目录有 `result.svg`、能按 XML 解析、根元素是 `svg`；回答里给出变体题的答案 21（圆形 9 个加五角星 12 个，穷举验证；原版 15 用同一程序验证过）；
+    - **庞贝**（`pompeii-rp040.zip`，读图）：题包解压进临时目录；判定 `model_answer.json` 符合 `output_schema.json`、模型确实读了 `question.png`（会话日志里有读取这张图片的工具调用）；按 codexradar 公开的标准答案（`/data/pompeii-rp040-comparison.json` 的 `gold_edges`，15 条边，9 块碎片）算精确率、召回率和 F1 并打印；
+  - **工具调用**（照 dsh `apps/cli/tests/profiles/headless/tests/real-model.e2e.ts` 的做法：临时工作区，结果在 agent 外面读文件核对；场景参考 Codex `core/tests/suite` 的 `apply_patch_cli.rs`、`tool_parallelism.rs`、`shell_command.rs`、`unified_exec.rs`）：每个用例都检查会话日志里每个工具调用都有配对结果、退出码 0：
+    1. 读后改：`task.txt` 是 `value=before`，要求读、改成 `value=after`、再读一次；核对文件内容（照 dsh）；
+    2. 先读后改保护：要求不读直接改一个文件，判定第一次编辑被拒、模型读了以后再改成功；
+    3. 多处匹配：文件里同一行出现两次，要求只改第二处；判定出现过 `ambiguous_edit`、最后只改了第二处；
+    4. `apply_patch` 多文件：一次补丁新增、修改、删除各一个文件；核对三个文件的最终状态；
+    5. `cd` 延续：要求先 `cd sub` 建文件，再在下一次调用里不带路径写第二个文件；判定两个文件都在 `sub/`；
+    6. 并行只读：要求读三个文件、报告各自第一行；判定答案正确，且三个读取在同一条 assistant 消息里发出；
+    7. 长命令转后台：要求跑一个超过 `stall_ms` 的命令（比如 `sleep` 后写文件），判定收到任务 id、命令最终完成、文件存在；
+    8. 工具出错后恢复：要求读一个不存在的文件，再按报错改读正确的文件；判定最后答案正确；
+  - **Terminal-Bench 2.0 小子集**（`just eval` 的一组，数据集 `terminal-bench@2.0`）：和上面共用同一个 mare 适配器；先挑 5–10 道覆盖编译、调试、配置服务、文件处理的题，题目清单固定写在仓库里；报告每题通过与否、耗时和 token；同一批题也可以用 Harbor 自带的 Claude Code、Codex 适配器跑，横向对比；
+  - `just live`（冒烟测试）只跑 `suite::live`（测试标为 ignored，默认的 `cargo test` 和 CI 都不跑）；会话头由 `provider/request` 钩子记录（只记会话头，不记认证头）；会话文件按会话 id 在临时 `MARE_HOME` 里找（headless 第一行输出时会话文件可能还没创建）；
+- **TUI 端到端测试**（分三层；各参考项目的做法：Codex 和 pi 在同一进程里接虚拟终端，跟着单元测试进 CI；pi 另外起真实子进程只核对退出复原（`packages/tui/test/exit-restore.test.ts`）；lazygit 起真实进程用机器人按键（`pkg/integration`，`just e2e`）；Neovim 用 `screen.lua` 断言屏幕；没有项目用终端复用器做测试）：
+  - **主力：同一进程的虚拟终端**（照 Codex `tui/src/test_backend.rs` 的 `VT100Backend` 和 pi `packages/tui/test/virtual-terminal.ts`：渲染器的输出直接喂给 `vt100::Parser`，检查屏幕和滚动历史；模型用离线的 `provider-faux`，跟着 `cargo test` 在三平台跑）：输入、提交、流式输出、活动区溢出后提交进滚动历史（参考 Codex `vt100_live_commit.rs`、`vt100_history.rs`）、缩放前后、括号粘贴和大段粘贴、浮层（审批弹窗、`/tree`、`/resume`）、宽字符和 emoji 的列宽；屏幕用 `insta` 快照，只拍关键状态，比较屏幕文本而不是原始字节；
+  - **底线：真实进程**（照 pi `exit-restore.test.ts`，只做 3–4 条，用已有的 `portable-pty`）：退出后终端复原（键盘模式出栈、光标显示、括号粘贴和焦点上报关闭，按最后写出的字节核对）、挂断（关掉伪终端主端，mare 退出、会话已落盘）、`Ctrl+C` 两级取消；
+  - **本地：herdr 驱动**（`just tui-e2e`，不进 CI，类似 lazygit 的 `just e2e-tui`）：用 `herdr pane split` / `run` / `send-keys` / `send-text` / `wait-output` / `read` / `resize` / `close` 在真实终端里驱动 mare，模型用 `just live` 同一个真实模型，跑交互场景（审批、浮层、缩放、长输出、`/tree`），并核对 mare 报给 herdr 的状态（第 5.10 节）；没装 herdr 时跳过；
+  - 真实终端矩阵（Ghostty、kitty、WezTerm、iTerm2、Windows Terminal、tmux、Zellij）暂不做；
 - **TUI 只给关键状态做快照**（活动区、浮层、提交进滚动历史、缩放前后），其余靠手动跑；渲染器替换时用第 6.4.1 节的对比测试。
 - **CI**：macOS、Linux、Windows 三平台跑 `cargo test`（nextest）和 `cargo clippy`；不追求覆盖率。
 
