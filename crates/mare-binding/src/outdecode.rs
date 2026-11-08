@@ -210,9 +210,11 @@ fn parse_chcp(stdout: &[u8]) -> Option<u16> {
 /// IBM866 coerced to Windows-1252 when the high bytes are only CP1252 smart punctuation next to
 /// ASCII words (chardetng reads such snippets as Cyrillic).
 pub fn guess_encoding(bytes: &[u8]) -> &'static Encoding {
-    let mut detector = chardetng::EncodingDetector::new();
+    // chardetng 1.0: ISO-2022-JP and UTF-8 are opt-in; both allowed as 0.1 did (command output,
+    // not script-running web content)
+    let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Allow);
     detector.feed(bytes, true);
-    let (encoding, _) = detector.guess_assess(None, true);
+    let encoding = detector.guess(None, chardetng::Utf8Detection::Allow);
     if encoding == encoding_rs::IBM866 && looks_like_windows_1252_punctuation(bytes) {
         return encoding_rs::WINDOWS_1252;
     }

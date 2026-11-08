@@ -37,6 +37,7 @@ async-trait = "0.1"
 # reqwest's own proxy matcher (HTTP(S)_PROXY / NO_PROXY) for the sandbox proxy's upstream; already built via reqwest
 hyper-util = { version = "0.1.21", default-features = false, features = ["client-proxy"] }
 http = "1"
+httparse.workspace = true
 eventsource-stream.workspace = true
 bytes.workspace = true
 url.workspace = true
@@ -65,7 +66,7 @@ tracing.workspace = true
 anyhow.workspace = true
 dirs.workspace = true
 encoding_rs = "0.8.44"
-chardetng = "0.1.17" # Codex exec_output uses this API (guess_assess)
+chardetng = "1.0" # Codex exec_output detect_encoding; 1.0 API (guess with Utf8Detection)
 yaml-rust2.workspace = true
 
 [target.'cfg(windows)'.dependencies]

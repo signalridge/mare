@@ -115,6 +115,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 agent-client-protocol = { version = "5.0", features = ["stdio"] }
 tokio-util = "0.7"
 url = "2.5"
+# HTTP/1.x request-head parsing for the sandbox proxy (already built via hyper)
+httparse = "1.10"
 libc = "0.2"
 bytes = "1.12"
 sha2 = "0.11"

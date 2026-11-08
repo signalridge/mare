@@ -25,6 +25,10 @@ tokio-util.workspace = true
 # killing a timed-out git and its process group
 libc.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# killing a timed-out git and its children (ssh, git-remote-https): a Job Object
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 
