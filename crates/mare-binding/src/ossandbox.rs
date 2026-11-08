@@ -837,6 +837,12 @@ impl Prepared {
 
     /// The command to run in place of `cmd args…`, plus extra environment.
     pub fn wrap(&self, cmd: &str, args: &[String]) -> Wrapped {
+        self.wrap_with(cmd, args, None)
+    }
+
+    /// Like [`Prepared::wrap`]; `pty = Some((cols, rows))` asks the Windows runner to attach the
+    /// command to a ConPTY and bridge it (Unix wrappers run inside the caller's PTY as they are).
+    pub fn wrap_with(&self, cmd: &str, args: &[String], pty: Option<(u16, u16)>) -> Wrapped {
         let env = self.proxy.as_ref().map(ProxyHandle::env).unwrap_or_default();
         match self.backend {
             Backend::Bwrap => {
@@ -867,6 +873,7 @@ impl Prepared {
                     as_user: (self.backend == Backend::WinUser).then(|| {
                         if matches!(self.policy.network, Network::Open) { "online" } else { "offline" }.into()
                     }),
+                    pty,
                 };
                 let mut a = vec![crate::winsandbox::RUNNER_ARG.to_string()];
                 a.extend(ra.to_args());

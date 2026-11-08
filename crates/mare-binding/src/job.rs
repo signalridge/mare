@@ -36,8 +36,13 @@ struct Chunk {
     data: Vec<u8>,
 }
 
-/// Bounded byte ring of output chunks with absolute offsets.
+/// Bounded output of a job: the first half of the cap is a frozen head (the beginning of the
+/// output is kept — first errors survive), the rest is a ring holding the newest bytes; the middle
+/// is dropped (Codex `head_tail_buffer.rs`). Every chunk keeps its absolute offset.
 struct Ring {
+    head: Vec<Chunk>,
+    head_cap: usize,
+    head_size: usize,
     chunks: VecDeque<Chunk>,
     cap: usize,
     size: usize,
@@ -45,23 +50,46 @@ struct Ring {
     total: u64,
 }
 
+fn push_merged(chunks: &mut VecDeque<Chunk>, stream: Stream, off: u64, data: &[u8]) {
+    match chunks.back_mut() {
+        Some(last) if last.stream == stream && last.data.len() + data.len() <= MERGE => {
+            last.data.extend_from_slice(data)
+        }
+        _ => chunks.push_back(Chunk { stream, off, data: data.to_vec() }),
+    }
+}
+
 impl Ring {
     fn new(cap: usize) -> Self {
-        Self { chunks: VecDeque::new(), cap: cap.max(1), size: 0, total: 0 }
-    }
-
-    /// Offset of the oldest byte still held.
-    fn start(&self) -> u64 {
-        self.total - self.size as u64
-    }
-
-    fn push(&mut self, stream: Stream, data: &[u8]) {
-        match self.chunks.back_mut() {
-            Some(last) if last.stream == stream && last.data.len() + data.len() <= MERGE => {
-                last.data.extend_from_slice(data)
-            }
-            _ => self.chunks.push_back(Chunk { stream, off: self.total, data: data.to_vec() }),
+        let cap = cap.max(1);
+        let head_cap = cap / 2;
+        Self {
+            head: Vec::new(),
+            head_cap,
+            head_size: 0,
+            chunks: VecDeque::new(),
+            cap: cap - head_cap,
+            size: 0,
+            total: 0,
         }
+    }
+
+    fn push(&mut self, stream: Stream, mut data: &[u8]) {
+        let room = self.head_cap - self.head_size;
+        if room > 0 {
+            let n = room.min(data.len());
+            match self.head.last_mut() {
+                Some(last) if last.stream == stream => last.data.extend_from_slice(&data[..n]),
+                _ => self.head.push(Chunk { stream, off: self.total, data: data[..n].to_vec() }),
+            }
+            self.head_size += n;
+            self.total += n as u64;
+            data = &data[n..];
+            if data.is_empty() {
+                return;
+            }
+        }
+        push_merged(&mut self.chunks, stream, self.total, data);
         self.total += data.len() as u64;
         self.size += data.len();
         while self.size > self.cap {
@@ -78,14 +106,14 @@ impl Ring {
         }
     }
 
-    /// Bytes from `offset` (clamped to what is held), at most `max`, optionally one stream only.
-    /// -> (bytes, next offset, bytes lost before the returned data)
+    /// Bytes from `offset`, at most `max`, optionally one stream only.
+    /// -> (bytes, next offset, bytes lost). Bytes lost before the first returned byte are only
+    /// counted; a gap crossed after some data (head → tail) is also marked inline.
     fn read(&self, offset: u64, max: usize, only: Option<Stream>) -> (Vec<u8>, u64, u64) {
-        let start = self.start();
-        let (from, dropped) = if offset < start { (start, start - offset) } else { (offset, 0) };
         let mut out = Vec::new();
-        let mut next = from.max(offset);
-        for c in &self.chunks {
+        let mut from = offset;
+        let mut dropped = 0u64;
+        for c in self.head.iter().chain(self.chunks.iter()) {
             let end = c.off + c.data.len() as u64;
             if end <= from {
                 continue;
@@ -93,14 +121,22 @@ impl Ring {
             if out.len() >= max {
                 break;
             }
-            let skip = from.saturating_sub(c.off) as usize;
-            let take = (c.data.len() - skip).min(max - out.len());
+            if c.off > from {
+                let gap = c.off - from;
+                dropped += gap;
+                if !out.is_empty() {
+                    out.extend_from_slice(super::headtail::marker(gap as usize).as_bytes());
+                }
+                from = c.off;
+            }
+            let skip = (from - c.off) as usize;
+            let take = (c.data.len() - skip).min(max.saturating_sub(out.len()));
             if only.is_none_or(|s| s == c.stream) {
                 out.extend_from_slice(&c.data[skip..skip + take]);
             }
-            next = c.off + (skip + take) as u64;
+            from = c.off + (skip + take) as u64;
         }
-        (out, next.max(from), dropped)
+        (out, from, dropped)
     }
 }
 
@@ -405,17 +441,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ring_offsets_and_drops() {
-        let mut r = Ring::new(10);
+    fn ring_keeps_head_and_tail() {
+        let mut r = Ring::new(10); // 5 head + 5 tail
         r.push(Stream::Out, b"hello ");
         r.push(Stream::Err, b"world!!");
         assert_eq!(r.total, 13);
-        assert_eq!(r.start(), 3);
+        // head, then the gap marked inline, then the newest bytes
         let (d, next, dropped) = r.read(0, 100, None);
-        assert_eq!((d.as_slice(), next, dropped), (&b"lo world!!"[..], 13, 3));
-        let (d, next, _) = r.read(5, 3, None);
-        assert_eq!((d.as_slice(), next), (&b" wo"[..], 8));
-        let (d, _, _) = r.read(3, 100, Some(Stream::Err));
-        assert_eq!(d, b"world!!");
+        let d = String::from_utf8(d).unwrap();
+        assert!(d.starts_with("hello") && d.ends_with("rld!!") && d.contains("3 bytes omitted"), "{d}");
+        assert_eq!((next, dropped), (13, 3));
+        // a cursor inside the dropped middle: counted, not marked
+        let (d, next, dropped) = r.read(6, 100, None);
+        assert_eq!((d.as_slice(), next, dropped), (&b"rld!!"[..], 13, 2));
+        let (d, _, _) = r.read(8, 100, Some(Stream::Err));
+        assert_eq!(d, b"rld!!");
     }
 }

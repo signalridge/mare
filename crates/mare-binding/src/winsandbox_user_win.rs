@@ -832,8 +832,14 @@ impl SelfTester for RealTester {
             outside_port.to_string(),
             inside_port.to_string(),
         ];
-        let inner =
-            RunnerArgs { mode: "workspace-write".into(), sids, cwd: ws.clone(), argv: test_argv, as_user: None };
+        let inner = RunnerArgs {
+            mode: "workspace-write".into(),
+            sids,
+            cwd: ws.clone(),
+            argv: test_argv,
+            as_user: None,
+            pty: None,
+        };
         let mut args = vec![crate::winsandbox::RUNNER_ARG.to_string()];
         args.extend(inner.to_args());
 

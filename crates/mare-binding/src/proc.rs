@@ -10,6 +10,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex as AsyncMutex;
 
+use super::headtail::HeadTail;
 use super::ossandbox::Prepared;
 use super::platform::{self, ProcessBackend, Signal};
 use super::task::opt_token;
@@ -190,16 +191,6 @@ impl UserData for Process {
     }
 }
 
-/// Keep the tail of output within `max` bytes (on a char boundary).
-fn push_capped(buf: &mut Vec<u8>, data: &[u8], max: usize, dropped: &mut usize) {
-    buf.extend_from_slice(data);
-    if buf.len() > max {
-        let cut = buf.len() - max;
-        buf.drain(..cut);
-        *dropped += cut;
-    }
-}
-
 pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
     let t = lua.create_table()?;
     let cwd2 = cwd.clone();
@@ -261,8 +252,8 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                 let merge = opts.get::<Option<String>>("stderr")?.as_deref() == Some("merge");
                 let mut out = child.stdout.take().unwrap();
                 let mut err = child.stderr.take().unwrap();
-                let (mut ob, mut eb) = (Vec::new(), Vec::new());
-                let mut dropped = 0usize;
+                // head + tail are kept, the middle is dropped (first errors survive long output)
+                let (mut ob, mut eb) = (HeadTail::new(max), HeadTail::new(max));
                 let (mut obuf, mut ebuf) = (vec![0u8; 16384], vec![0u8; 16384]);
                 let (mut o_done, mut e_done) = (false, false);
                 let deadline = timeout.map(|d| tokio::time::Instant::now() + d);
@@ -274,7 +265,7 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                         r = out.read(&mut obuf), if !o_done => {
                             let n = r.unwrap_or(0);
                             if n == 0 { o_done = true; continue; }
-                            push_capped(&mut ob, &obuf[..n], max, &mut dropped);
+                            ob.push(&obuf[..n]);
                             if let Some(f) = spill.as_mut() {
                                 let _ = f.write_all(&obuf[..n]).await;
                             }
@@ -286,7 +277,7 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                             let n = r.unwrap_or(0);
                             if n == 0 { e_done = true; continue; }
                             if merge {
-                                push_capped(&mut ob, &ebuf[..n], max, &mut dropped);
+                                ob.push(&ebuf[..n]);
                                 if let Some(f) = spill.as_mut() {
                                     let _ = f.write_all(&ebuf[..n]).await;
                                 }
@@ -294,7 +285,7 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                                     let _ = mare_shared::exec_ctx::call_in::<()>(&lua, ectx.clone(), f.clone(), lua.create_string(&ebuf[..n])?).await;
                                 }
                             } else {
-                                push_capped(&mut eb, &ebuf[..n], max, &mut dropped);
+                                eb.push(&ebuf[..n]);
                             }
                         }
                         _ = sleep_until(deadline) => {
@@ -334,6 +325,8 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                     let _ = f.flush().await;
                 }
                 let st = child.wait().await.map_err(rt_err)?;
+                let dropped = ob.omitted() + eb.omitted();
+                let (ob, eb) = (ob.finish(), eb.finish());
                 let t = status_table(&lua, st)?;
                 t.set("stdout", lua.create_string(&ob)?)?;
                 t.set("stderr", lua.create_string(&eb)?)?;

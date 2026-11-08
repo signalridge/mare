@@ -12,6 +12,9 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+shlex.workspace = true
+tree-sitter.workspace = true
+tree-sitter-bash.workspace = true
 dunce.workspace = true
 mare-shared.workspace = true
 mare-edit.workspace = true
@@ -60,6 +63,8 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_System_Pipes",
   "Win32_System_Rpc",
   "Win32_UI_Shell",
+  # native notification fallback (platform::notify_native): message-only window + tray balloon
+  "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -67,3 +72,7 @@ landlock = "0.4.7"
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[lib]
+# no doctests in this crate; skipping them saves a rustdoc compile per crate on `cargo test`
+doctest = false

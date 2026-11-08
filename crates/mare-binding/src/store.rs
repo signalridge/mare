@@ -191,6 +191,15 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 .map_err(rt_err)
         })?,
     )?;
+    // search(path, query) -> snippet | nil: first match in message text (case-insensitive)
+    t.set(
+        "search",
+        lua.create_async_function(|_, (p, q): (String, String)| async move {
+            tokio::task::spawn_blocking(move || mare_store::index::content_snippet(Path::new(&p), &q))
+                .await
+                .map_err(rt_err)
+        })?,
+    )?;
     t.set("root", mare_shared::paths::sessions_dir().to_string_lossy().into_owned())?;
     mare.set("store", t)?;
     Ok(())

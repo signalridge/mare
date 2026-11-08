@@ -1,5 +1,13 @@
 //! `mare.pty`: pseudo-terminal processes (interactive programs; SPEC §5.1, phase two).
-//! Reads happen on a blocking thread and arrive through a channel, so Lua awaits them.
+//! Reads happen on a blocking thread (or a task) and arrive through a channel, so Lua awaits them.
+//!
+//! Under a sandbox policy (a confined tool call, or an explicit `sandbox` option) the terminal's
+//! child is confined like `mare.proc` (SPEC §3.6 / §5.9):
+//! - Seatbelt / bubblewrap: the wrapper itself runs inside the PTY and execs the command;
+//! - Windows (restricted token / sandbox account): the console can't be shared with the confined
+//!   process, so the sandbox runner creates the ConPTY itself and bridges it over its stdio
+//!   ([`crate::ptybridge`]: raw output back, framed input + resizes in);
+//! - Landlock has no hook to run in a PTY child before exec: refused with a clear message.
 
 use std::io::{Read, Write};
 use std::sync::Mutex;
@@ -7,25 +15,87 @@ use std::sync::Mutex;
 use mlua::{Lua, Table, UserData, UserDataMethods, Value};
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
 
+use super::ossandbox::{Backend, Prepared};
 use super::platform::{self, PtyBackend};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use mare_shared::lua::rt_err;
 
+enum Inner {
+    Native {
+        master: Mutex<Box<dyn MasterPty + Send>>,
+        writer: Mutex<Box<dyn Write + Send>>,
+        child: Mutex<Box<dyn portable_pty::Child + Send + Sync>>,
+    },
+    /// sandbox runner owning the ConPTY: frames to its stdin, terminal output from its stdout
+    Bridged { input: mpsc::UnboundedSender<Vec<u8>>, child: Box<Mutex<tokio::process::Child>>, pid: Option<u32> },
+}
+
 pub struct Pty {
-    master: Mutex<Box<dyn MasterPty + Send>>,
-    writer: Mutex<Box<dyn Write + Send>>,
-    child: Mutex<Box<dyn portable_pty::Child + Send + Sync>>,
+    inner: Inner,
     rx: AsyncMutex<mpsc::UnboundedReceiver<Vec<u8>>>,
+    /// policy + network proxy: live as long as the terminal
+    _sandbox: Option<Prepared>,
+}
+
+impl Pty {
+    fn write(&self, data: &[u8]) -> mlua::Result<()> {
+        match &self.inner {
+            Inner::Native { writer, .. } => {
+                let mut w = writer.lock().unwrap();
+                w.write_all(data).map_err(rt_err)?;
+                w.flush().map_err(rt_err)
+            }
+            Inner::Bridged { input, .. } => {
+                input.send(crate::ptybridge::encode_data(data)).map_err(|_| rt_err("terminal closed"))
+            }
+        }
+    }
+
+    fn resize(&self, cols: u16, rows: u16) -> mlua::Result<()> {
+        match &self.inner {
+            Inner::Native { master, .. } => {
+                master.lock().unwrap().resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(rt_err)
+            }
+            Inner::Bridged { input, .. } => {
+                input.send(crate::ptybridge::encode_resize(cols, rows)).map_err(|_| rt_err("terminal closed"))
+            }
+        }
+    }
+
+    /// exit code once the process ended
+    fn try_wait(&self) -> mlua::Result<Option<u32>> {
+        match &self.inner {
+            Inner::Native { child, .. } => Ok(child.lock().unwrap().try_wait().map_err(rt_err)?.map(|s| s.exit_code())),
+            Inner::Bridged { child, .. } => {
+                Ok(child.lock().unwrap().try_wait().map_err(rt_err)?.map(|s| s.code().unwrap_or(1) as u32))
+            }
+        }
+    }
+
+    fn kill(&self) -> mlua::Result<()> {
+        match &self.inner {
+            Inner::Native { child, .. } => child.lock().unwrap().kill().map_err(rt_err),
+            Inner::Bridged { child, pid, .. } => {
+                // the runner and the confined command share one tree (job / process group)
+                platform::signal_tree(*pid, platform::Signal::Kill);
+                let _ = child.lock().unwrap().start_kill();
+                Ok(())
+            }
+        }
+    }
+
+    fn pid(&self) -> Option<u32> {
+        match &self.inner {
+            Inner::Native { child, .. } => child.lock().unwrap().process_id(),
+            Inner::Bridged { pid, .. } => *pid,
+        }
+    }
 }
 
 impl UserData for Pty {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("write", |_, this, data: mlua::LuaString| {
-            let mut w = this.writer.lock().unwrap();
-            w.write_all(&data.as_bytes()).map_err(rt_err)?;
-            w.flush().map_err(rt_err)
-        });
+        m.add_method("write", |_, this, data: mlua::LuaString| this.write(&data.as_bytes()));
         // read() -> next output chunk | nil when the process closed the terminal
         // (EOF on a pty master can lag behind the child's exit, so exit + drained buffer also ends)
         m.add_async_method("read", |lua, this, ()| async move {
@@ -39,9 +109,8 @@ impl UserData for Pty {
                         };
                     }
                     _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {
-                        let exited = this.child.lock().unwrap().try_wait().ok().flatten().is_some();
-                        if exited {
-                            // give the reader thread a moment to deliver the tail
+                        if this.try_wait().ok().flatten().is_some() {
+                            // give the reader a moment to deliver the tail
                             tokio::time::sleep(std::time::Duration::from_millis(30)).await;
                             return match rx.try_recv() {
                                 Ok(b) => Ok(Value::String(lua.create_string(&b)?)),
@@ -52,41 +121,63 @@ impl UserData for Pty {
                 }
             }
         });
-        m.add_method("resize", |_, this, (cols, rows): (u16, u16)| {
-            this.master.lock().unwrap().resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(rt_err)
-        });
-        m.add_method("kill", |_, this, ()| this.child.lock().unwrap().kill().map_err(rt_err));
+        m.add_method("resize", |_, this, (cols, rows): (u16, u16)| this.resize(cols, rows));
+        m.add_method("kill", |_, this, ()| this.kill());
         // try_wait() -> exit code | nil while running
-        m.add_method("try_wait", |_, this, ()| {
-            Ok(this.child.lock().unwrap().try_wait().map_err(rt_err)?.map(|s| s.exit_code()))
-        });
-        m.add_method("pid", |_, this, ()| Ok(this.child.lock().unwrap().process_id()));
+        m.add_method("try_wait", |_, this, ()| this.try_wait());
+        m.add_method("pid", |_, this, ()| Ok(this.pid()));
+        // sandbox() -> what the confinement actually enforces (nil when unconfined)
+        m.add_method("sandbox", |lua, this, ()| this._sandbox.as_ref().map(|p| p.report(lua)).transpose());
     }
 }
 
-/// spawn{cmd, args, cwd, env, cols=80, rows=24} -> Pty
-fn spawn(opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
-    let cmd: String = opts.get("cmd")?;
-    let args: Vec<String> = opts.get::<Option<Vec<String>>>("args")?.unwrap_or_default();
-    let cols = opts.get::<Option<u16>>("cols")?.unwrap_or(80);
-    let rows = opts.get::<Option<u16>>("rows")?.unwrap_or(24);
-    let pair = <platform::Pty as PtyBackend>::system()
-        .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
-        .map_err(rt_err)?;
-    let mut cb = CommandBuilder::new(&cmd);
-    cb.args(&args);
-    cb.cwd(opts.get::<Option<String>>("cwd")?.unwrap_or_else(|| default_cwd.to_string()));
-    if let Some(env) = opts.get::<Option<Table>>("env")? {
-        for p in env.pairs::<String, String>() {
-            let (k, v) = p?;
-            cb.env(k, v);
+struct Spec {
+    cmd: String,
+    args: Vec<String>,
+    cwd: String,
+    env: Vec<(String, String)>,
+    cols: u16,
+    rows: u16,
+}
+
+fn spec(opts: &Table, default_cwd: &str) -> mlua::Result<Spec> {
+    let mut env = vec![];
+    if let Some(t) = opts.get::<Option<Table>>("env")? {
+        for p in t.pairs::<String, String>() {
+            env.push(p?);
         }
+    }
+    Ok(Spec {
+        cmd: opts.get("cmd")?,
+        args: opts.get::<Option<Vec<String>>>("args")?.unwrap_or_default(),
+        cwd: opts.get::<Option<String>>("cwd")?.unwrap_or_else(|| default_cwd.to_string()),
+        env,
+        cols: opts.get::<Option<u16>>("cols")?.unwrap_or(80),
+        rows: opts.get::<Option<u16>>("rows")?.unwrap_or(24),
+    })
+}
+
+/// A PTY from the system (portable-pty: openpty / ConPTY) running `prog args…`; output goes to `tx`.
+fn spawn_native(
+    s: &Spec,
+    prog: &str,
+    args: &[String],
+    extra_env: &[(String, String)],
+    tx: mpsc::UnboundedSender<Vec<u8>>,
+) -> mlua::Result<Inner> {
+    let pair = <platform::Pty as PtyBackend>::system()
+        .openpty(PtySize { rows: s.rows, cols: s.cols, pixel_width: 0, pixel_height: 0 })
+        .map_err(rt_err)?;
+    let mut cb = CommandBuilder::new(prog);
+    cb.args(args);
+    cb.cwd(&s.cwd);
+    for (k, v) in s.env.iter().chain(extra_env) {
+        cb.env(k, v);
     }
     let child = pair.slave.spawn_command(cb).map_err(rt_err)?;
     drop(pair.slave);
     let mut reader = pair.master.try_clone_reader().map_err(rt_err)?;
     let writer = pair.master.take_writer().map_err(rt_err)?;
-    let (tx, rx) = mpsc::unbounded_channel();
     std::thread::Builder::new()
         .name("mare-pty".into())
         .spawn(move || {
@@ -103,24 +194,94 @@ fn spawn(opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
             }
         })
         .map_err(rt_err)?;
-    Ok(Pty {
-        master: Mutex::new(pair.master),
-        writer: Mutex::new(writer),
-        child: Mutex::new(child),
-        rx: AsyncMutex::new(rx),
-    })
+    Ok(Inner::Native { master: Mutex::new(pair.master), writer: Mutex::new(writer), child: Mutex::new(child) })
+}
+
+/// The Windows sandbox runner in PTY mode, on pipes: it owns the ConPTY (SPEC §2.2).
+fn spawn_bridged(s: &Spec, p: &Prepared, tx: mpsc::UnboundedSender<Vec<u8>>) -> mlua::Result<Inner> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let w = p.wrap_with(&s.cmd, &s.args, Some((s.cols, s.rows)));
+    let mut cmd = tokio::process::Command::new(&w.prog);
+    cmd.args(&w.args)
+        .current_dir(&s.cwd)
+        .envs(s.env.iter().cloned())
+        .envs(w.env.iter().cloned())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    <platform::Process as platform::ProcessBackend>::isolate(&mut cmd);
+    let mut child = platform::spawn(&mut cmd).map_err(|e| rt_err(format!("spawn {}: {e}", w.prog)))?;
+    let pid = child.id();
+    let (input, mut input_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let mut stdin = child.stdin.take().ok_or_else(|| rt_err("runner stdin"))?;
+    tokio::spawn(async move {
+        while let Some(frame) = input_rx.recv().await {
+            if stdin.write_all(&frame).await.is_err() || stdin.flush().await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut stdout = child.stdout.take().ok_or_else(|| rt_err("runner stdout"))?;
+    let out_tx = tx.clone();
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 8192];
+        loop {
+            match stdout.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if out_tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    // the runner's own diagnostics (sandbox failed to start) show up in the terminal output
+    if let Some(mut stderr) = child.stderr.take() {
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 4096];
+            while let Ok(n) = stderr.read(&mut buf).await {
+                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    Ok(Inner::Bridged { input, child: Box::new(Mutex::new(child)), pid })
+}
+
+/// spawn{cmd, args, cwd, env, cols=80, rows=24, sandbox?} -> Pty
+fn spawn(opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
+    let s = spec(&opts, default_cwd)?;
+    // the tool call's policy (or the caller's own `sandbox` option), exactly like mare.proc
+    let requested = crate::exec_ctx::spawn_sandbox(&opts, opts.get::<Value>("sandbox")?)?;
+    let sandbox = Prepared::new(&requested, std::path::Path::new(&s.cwd))?;
+    let (tx, rx) = mpsc::unbounded_channel();
+    let inner = match &sandbox {
+        None => spawn_native(&s, &s.cmd, &s.args, &[], tx)?,
+        Some(p) => match p.backend {
+            Backend::WinAcl | Backend::WinUser => spawn_bridged(&s, p, tx)?,
+            Backend::Landlock { .. } => {
+                return Err(rt_err(format!(
+                    "sandbox: a terminal (pty) can't be confined by Landlock under {} mode (it has no \
+                     pre-exec hook for PTY children); refused — use mare.proc, or bubblewrap",
+                    p.policy.level.as_str()
+                )));
+            }
+            // Seatbelt / bubblewrap: the wrapper runs in the PTY and execs the command confined
+            _ => {
+                let w = p.wrap(&s.cmd, &s.args);
+                spawn_native(&s, &w.prog, &w.args, &w.env, tx)?
+            }
+        },
+    };
+    Ok(Pty { inner, rx: AsyncMutex::new(rx), _sandbox: sandbox })
 }
 
 pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
     let t = lua.create_table()?;
-    t.set(
-        "spawn",
-        lua.create_function(move |lua, opts: Table| {
-            // a PTY can't be wrapped in the OS sandbox yet: refused inside a confined tool call
-            crate::exec_ctx::refuse_unconfinable(lua, "a terminal (pty)")?;
-            spawn(opts, &cwd)
-        })?,
-    )?;
+    t.set("spawn", lua.create_function(move |_, opts: Table| spawn(opts, &cwd))?)?;
     mare.set("pty", t)?;
     Ok(())
 }

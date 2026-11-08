@@ -70,6 +70,9 @@ pub struct RunnerArgs {
     pub argv: Vec<String>,
     /// enhanced tier: run the inner runner as this sandbox account ("offline" | "online")
     pub as_user: Option<String>,
+    /// PTY mode (`--pty <cols>x<rows>`): the runner attaches the command to a ConPTY it creates
+    /// and bridges it over its stdio (see [`crate::ptybridge`])
+    pub pty: Option<(u16, u16)>,
 }
 
 impl RunnerArgs {
@@ -79,6 +82,10 @@ impl RunnerArgs {
         if let Some(u) = &self.as_user {
             a.push("--as".into());
             a.push(u.clone());
+        }
+        if let Some((c, r)) = self.pty {
+            a.push("--pty".into());
+            a.push(format!("{c}x{r}"));
         }
         for s in &self.sids {
             a.push("--sid".into());
@@ -90,7 +97,7 @@ impl RunnerArgs {
     }
 
     pub fn parse(raw: &[String]) -> Result<Self, String> {
-        let (mut mode, mut cwd, mut sids, mut as_user) = (None, None, vec![], None);
+        let (mut mode, mut cwd, mut sids, mut as_user, mut pty) = (None, None, vec![], None, None);
         let mut it = raw.iter();
         loop {
             let Some(k) = it.next() else { return Err("missing `--` before the command".into()) };
@@ -103,6 +110,7 @@ impl RunnerArgs {
                 "--cwd" => cwd = Some(PathBuf::from(v)),
                 "--sid" => sids.push(v.clone()),
                 "--as" if v == "offline" || v == "online" => as_user = Some(v.clone()),
+                "--pty" => pty = Some(crate::ptybridge::parse_size(v).ok_or_else(|| format!("bad --pty size {v}"))?),
                 _ => return Err(format!("unknown argument {k}")),
             }
         }
@@ -118,7 +126,7 @@ impl RunnerArgs {
         if argv.is_empty() {
             return Err("missing command after --".into());
         }
-        Ok(Self { mode, sids, cwd: cwd.ok_or("missing --cwd")?, argv, as_user })
+        Ok(Self { mode, sids, cwd: cwd.ok_or("missing --cwd")?, argv, as_user, pty })
     }
 }
 
@@ -679,9 +687,12 @@ pub(crate) mod win {
     }
 
     /// The runner: start `a.argv` under the confined token on this process's stdio, wait, return
-    /// its exit code.
+    /// its exit code. With `--pty` the command gets a ConPTY instead ([`run_pty`]).
     pub fn run(a: &RunnerArgs) -> Result<i32, String> {
         let caps: Vec<LocalSid> = a.sids.iter().map(|s| LocalSid::parse(s)).collect::<Result<_, _>>()?;
+        if let Some(size) = a.pty {
+            return run_pty(a, &caps, size);
+        }
         unsafe {
             // Ctrl+C belongs to the confined child; the runner stays to mirror its exit code
             SetConsoleCtrlHandler(None, 1);
@@ -731,6 +742,185 @@ pub(crate) mod win {
             Ok(code as i32)
         }
     }
+
+    /// PTY mode (SPEC §2.2, after Codex `conpty/mod.rs` + `stdio_bridge.rs`): the confined
+    /// command can't attach to a console mare owns, so the runner creates the ConPTY, starts the
+    /// command on it under the confined token, and bridges it over its own stdio — framed input
+    /// and resizes in ([`crate::ptybridge`]), the terminal's raw output out.
+    fn run_pty(a: &RunnerArgs, caps: &[LocalSid], (cols, rows): (u16, u16)) -> Result<i32, String> {
+        use std::io::{Read, Write};
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::System::Console::{
+            COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole,
+        };
+        use windows_sys::Win32::System::Pipes::CreatePipe;
+        use windows_sys::Win32::System::Threading::{
+            DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList,
+            LPPROC_THREAD_ATTRIBUTE_LIST, STARTUPINFOEXW, UpdateProcThreadAttribute,
+        };
+        // winbase.h ProcThreadAttributeValue(22, FALSE, TRUE, FALSE)
+        const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x0002_0016;
+        let coord = |c: u16, r: u16| COORD { X: c.min(i16::MAX as u16) as i16, Y: r.min(i16::MAX as u16) as i16 };
+        unsafe {
+            SetConsoleCtrlHandler(None, 1);
+            // pipes: (pty input: we write, ConPTY reads) and (pty output: ConPTY writes, we read)
+            let (mut in_rd, mut in_wr, mut out_rd, mut out_wr): (HANDLE, HANDLE, HANDLE, HANDLE) =
+                (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+            if CreatePipe(&mut in_rd, &mut in_wr, std::ptr::null(), 0) == 0 {
+                return Err(last("CreatePipe (pty input)"));
+            }
+            if CreatePipe(&mut out_rd, &mut out_wr, std::ptr::null(), 0) == 0 {
+                CloseHandle(in_rd);
+                CloseHandle(in_wr);
+                return Err(last("CreatePipe (pty output)"));
+            }
+            let mut hpc: HPCON = std::mem::zeroed();
+            let hr = CreatePseudoConsole(coord(cols, rows), in_rd, out_wr, 0, &mut hpc);
+            // the ConPTY holds its own references now
+            CloseHandle(in_rd);
+            CloseHandle(out_wr);
+            if hr < 0 {
+                CloseHandle(in_wr);
+                CloseHandle(out_rd);
+                return Err(format!("CreatePseudoConsole failed: HRESULT {hr:#x}"));
+            }
+            let close_all = |hpc: HPCON| {
+                ClosePseudoConsole(hpc);
+            };
+            // attribute list carrying the pseudoconsole
+            let mut size = 0usize;
+            InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size);
+            let mut attr_buf = vec![0u8; size];
+            let attrs = attr_buf.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
+            if InitializeProcThreadAttributeList(attrs, 1, 0, &mut size) == 0 {
+                close_all(hpc);
+                CloseHandle(in_wr);
+                CloseHandle(out_rd);
+                return Err(last("InitializeProcThreadAttributeList"));
+            }
+            if UpdateProcThreadAttribute(
+                attrs,
+                0,
+                PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                hpc as *const c_void,
+                std::mem::size_of::<HPCON>(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            ) == 0
+            {
+                DeleteProcThreadAttributeList(attrs);
+                close_all(hpc);
+                CloseHandle(in_wr);
+                CloseHandle(out_rd);
+                return Err(last("UpdateProcThreadAttribute(PSEUDOCONSOLE)"));
+            }
+            let token = match restricted_token(caps) {
+                Ok(t) => t,
+                Err(e) => {
+                    DeleteProcThreadAttributeList(attrs);
+                    close_all(hpc);
+                    CloseHandle(in_wr);
+                    CloseHandle(out_rd);
+                    return Err(e);
+                }
+            };
+            let mut si: STARTUPINFOEXW = std::mem::zeroed();
+            si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+            let mut desktop = wide("winsta0\\default");
+            si.StartupInfo.lpDesktop = desktop.as_mut_ptr();
+            // no inherited stdio: the console is the pseudoconsole (Codex)
+            si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            si.StartupInfo.hStdInput = INVALID_HANDLE_VALUE;
+            si.StartupInfo.hStdOutput = INVALID_HANDLE_VALUE;
+            si.StartupInfo.hStdError = INVALID_HANDLE_VALUE;
+            si.lpAttributeList = attrs;
+            let mut cmdline = wide(argv_to_command_line(&a.argv));
+            let cwd = wide(&a.cwd);
+            let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+            let ok = CreateProcessAsUserW(
+                token,
+                std::ptr::null(),
+                cmdline.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                EXTENDED_STARTUPINFO_PRESENT,
+                std::ptr::null(),
+                cwd.as_ptr(),
+                &si.StartupInfo,
+                &mut pi,
+            );
+            CloseHandle(token);
+            DeleteProcThreadAttributeList(attrs);
+            if ok == 0 {
+                let e = last(&format!("starting {:?} confined on a ConPTY (CreateProcessAsUserW)", a.argv[0]));
+                close_all(hpc);
+                CloseHandle(in_wr);
+                CloseHandle(out_rd);
+                return Err(e);
+            }
+            CloseHandle(pi.hThread);
+
+            // bridge: terminal output → our stdout
+            let out_pipe = std::fs::File::from_raw_handle(out_rd as _);
+            let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+            std::thread::spawn(move || {
+                let mut out_pipe = out_pipe;
+                let mut stdout = std::io::stdout();
+                let mut buf = [0u8; 8192];
+                loop {
+                    match out_pipe.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if stdout.write_all(&buf[..n]).is_err() || stdout.flush().is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let _ = done_tx.send(());
+            });
+            // bridge: framed stdin → terminal input / resizes (the HPCON crosses as an integer)
+            let in_pipe = std::fs::File::from_raw_handle(in_wr as _);
+            let hpc_bits: usize = std::mem::transmute_copy(&hpc);
+            std::thread::spawn(move || {
+                let mut in_pipe = in_pipe;
+                let mut dec = crate::ptybridge::Decoder::default();
+                let mut stdin = std::io::stdin();
+                let mut buf = [0u8; 8192];
+                loop {
+                    let n = match stdin.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    let Ok(frames) = dec.push(&buf[..n]) else { break };
+                    for f in frames {
+                        match f {
+                            crate::ptybridge::Frame::Data(d) => {
+                                if in_pipe.write_all(&d).is_err() {
+                                    return;
+                                }
+                            }
+                            crate::ptybridge::Frame::Resize(c, r) => {
+                                let h: HPCON = std::mem::transmute_copy(&hpc_bits);
+                                ResizePseudoConsole(h, coord(c, r));
+                            }
+                        }
+                    }
+                }
+                // stdin closed: the terminal's input closes with it (dropping in_pipe)
+            });
+
+            WaitForSingleObject(pi.hProcess, INFINITE);
+            let mut code = 1u32;
+            GetExitCodeProcess(pi.hProcess, &mut code);
+            CloseHandle(pi.hProcess);
+            // closing the pseudoconsole ends its output stream; let the tail drain (bounded)
+            close_all(hpc);
+            let _ = done_rx.recv_timeout(std::time::Duration::from_secs(5));
+            Ok(code as i32)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -756,9 +946,10 @@ mod tests {
             cwd: PathBuf::from("C:\\w"),
             argv: vec!["bash.exe".into(), "-c".into(), "echo --mode x".into()],
             as_user: None,
+            pty: None,
         };
         assert_eq!(RunnerArgs::parse(&a.to_args()).unwrap(), a);
-        let b = RunnerArgs { as_user: Some("offline".into()), ..a.clone() };
+        let b = RunnerArgs { as_user: Some("offline".into()), pty: Some((120, 40)), ..a.clone() };
         assert_eq!(RunnerArgs::parse(&b.to_args()).unwrap(), b);
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert!(RunnerArgs::parse(&s(&["--mode", "read-only", "--cwd", "x", "--sid", "S-1", "--", "a"])).is_err());

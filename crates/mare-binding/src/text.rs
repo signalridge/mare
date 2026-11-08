@@ -149,6 +149,29 @@ fn fuzzy(query: &str, items: Vec<String>, limit: usize) -> Vec<String> {
     res.into_iter().map(|(s, _)| s).collect()
 }
 
+/// Shell metacharacters outside quotes that make a command more than one simple command
+/// (`$(` and backticks also count inside double quotes, where the shell still expands them).
+pub fn is_compound(cmd: &str) -> bool {
+    let (mut single, mut double, mut esc) = (false, false, false);
+    let b: Vec<char> = cmd.chars().collect();
+    for (i, &c) in b.iter().enumerate() {
+        if esc {
+            esc = false;
+            continue;
+        }
+        match c {
+            '\\' if !single => esc = true,
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            '`' if !single => return true,
+            '$' if !single && b.get(i + 1) == Some(&'(') => return true,
+            ';' | '&' | '|' | '<' | '>' | '\n' if !single && !double => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     let t = lua.create_table()?;
     t.set(
@@ -176,6 +199,46 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             info.set("shown_lines", r.shown_lines)?;
             info.set("omitted_lines", r.omitted_lines)?;
             Ok((r.text, info))
+        })?,
+    )?;
+    // shell_split(cmd) -> argv | nil, compound: POSIX-shell word splitting (nil when the quoting
+    // is malformed) plus whether the command uses compound syntax outside quotes (`;` `&` `|`
+    // `<` `>` newline, `$(…)` or backticks) — callers matching command rules must not treat a
+    // compound command as its first word
+    t.set("shell_split", lua.create_function(|_, cmd: String| Ok((shlex::split(&cmd), is_compound(&cmd))))?)?;
+    // shell_parse(cmd, {shell = "bash"|"powershell", budget_ms?, max_nodes?}) ->
+    //   {analyzable, reason?, segments = {{argv, op?}}, script?}: plain-word segments joined by
+    //   && || ; | (SPEC §5.9 part five); anything dynamic is not analyzable (see shellparse.rs)
+    t.set(
+        "shell_parse",
+        lua.create_function(|lua, (cmd, opts): (String, Option<mlua::Table>)| {
+            use crate::shellparse::{Budget, Shell, parse};
+            let get = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<f64>>(k).ok().flatten());
+            let shell = match opts.as_ref().and_then(|o| o.get::<Option<String>>("shell").ok().flatten()).as_deref() {
+                Some("powershell" | "pwsh") => Shell::PowerShell,
+                _ => Shell::Bash,
+            };
+            let mut budget = Budget::default();
+            if let Some(ms) = get("budget_ms") {
+                budget.time = std::time::Duration::from_millis(ms.max(1.0) as u64);
+            }
+            if let Some(n) = get("max_nodes") {
+                budget.max_nodes = n.max(1.0) as usize;
+            }
+            let p = parse(&cmd, shell, budget);
+            let out = lua.create_table()?;
+            out.set("analyzable", p.analyzable)?;
+            out.set("reason", p.reason)?;
+            out.set("script", p.script)?;
+            let segs = lua.create_table()?;
+            for s in p.segments {
+                let seg = lua.create_table()?;
+                seg.set("argv", s.argv)?;
+                seg.set("op", s.op)?;
+                segs.push(seg)?;
+            }
+            out.set("segments", segs)?;
+            Ok(out)
         })?,
     )?;
     t.set("tokens", lua.create_function(|_, s: String| Ok(s.chars().count().div_ceil(4)))?)?;
@@ -315,4 +378,20 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     t.set("split_lines", lua.create_function(|_, s: String| Ok(s.lines().map(str::to_string).collect::<Vec<_>>()))?)?;
     mare.set("text", t)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::is_compound;
+
+    #[test]
+    fn compound_detection() {
+        for c in ["git push; rm -rf /", "a && b", "a | b", "echo $(id)", "echo `id`", "x > f", "a\nb", "echo \"$(id)\""]
+        {
+            assert!(is_compound(c), "{c}");
+        }
+        for c in ["git push origin main", "echo 'a; b | c'", "echo \"a && b\"", "grep -r \\; ."] {
+            assert!(!is_compound(c), "{c}");
+        }
+    }
 }

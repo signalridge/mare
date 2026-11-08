@@ -1,0 +1,494 @@
+//! Parse a shell command into plain-word segments before matching permission rules (SPEC §5.9
+//! part five). Generic: it knows nothing about rules — it only says whether a command is
+//! *analyzable* (plain words joined by `&&`, `||`, `;`, `|`) and, if so, its segments.
+//!
+//! Bash follows Codex `codex-rs/shell-command/src/bash.rs` (tree-sitter-bash, word-only command
+//! sequences; Apache-2.0, see THIRD_PARTY_NOTICES.md), with a parse budget (time + node count, as
+//! in Kimi Code's tree-sitter-bash package) and one exception Codex makes for execpolicy: a
+//! redirection to a fixed sink (`/dev/null`, `2>&1`) doesn't change what the command can touch.
+//! Anything else — substitutions, expansions, subshells, other redirections, `eval`, syntax
+//! errors, unknown nodes, an exhausted budget — is *not analyzable* and falls back to approval.
+//!
+//! PowerShell: Codex asks PowerShell's own AST parser through a `pwsh` child process. mare
+//! instead uses a deliberately conservative lexer on every platform (no process spawn): only
+//! plain words joined by `|` / `;`; any `$`, backtick, bracket, redirection, `&`, comma, … makes
+//! the command not analyzable.
+
+use std::ops::ControlFlow;
+use std::time::{Duration, Instant};
+
+use tree_sitter::{Node, ParseOptions, Parser};
+
+/// One plain command of a sequence. `op` joins it to the previous segment (`None` for the first).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Segment {
+    pub argv: Vec<String>,
+    pub op: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Parsed {
+    pub analyzable: bool,
+    pub reason: Option<String>,
+    pub segments: Vec<Segment>,
+    /// the inner script when the command was a `bash -c '<script>'` style wrapper
+    pub script: Option<String>,
+}
+
+impl Parsed {
+    fn no(reason: impl Into<String>) -> Self {
+        Self { analyzable: false, reason: Some(reason.into()), segments: vec![], script: None }
+    }
+    fn yes(segments: Vec<Segment>) -> Self {
+        Self { analyzable: true, reason: None, segments, script: None }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Budget {
+    pub time: Duration,
+    pub max_nodes: usize,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self { time: Duration::from_millis(50), max_nodes: 5000 }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shell {
+    Bash,
+    PowerShell,
+}
+
+pub fn parse(command: &str, shell: Shell, budget: Budget) -> Parsed {
+    match shell {
+        Shell::Bash => parse_bash(command, budget, 0),
+        Shell::PowerShell => parse_powershell(command, 0),
+    }
+}
+
+// ---- bash ---------------------------------------------------------------------------------------
+
+const BASH_NAMES: &[&str] = &["bash", "sh", "zsh", "dash", "ksh"];
+
+fn shell_name(argv0: &str) -> String {
+    let base = argv0.rsplit(['/', '\\']).next().unwrap_or(argv0).to_ascii_lowercase();
+    base.strip_suffix(".exe").unwrap_or(&base).to_string()
+}
+
+fn parse_bash(src: &str, budget: Budget, depth: u8) -> Parsed {
+    let mut parser = Parser::new();
+    if parser.set_language(&tree_sitter_bash::LANGUAGE.into()).is_err() {
+        return Parsed::no("bash grammar unavailable");
+    }
+    let start = Instant::now();
+    let mut over = false;
+    let mut progress = |_: &tree_sitter::ParseState| {
+        if start.elapsed() > budget.time {
+            over = true;
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    let bytes = src.as_bytes();
+    let tree = parser.parse_with_options(
+        &mut |i, _| if i < bytes.len() { &bytes[i..] } else { &[] },
+        None,
+        Some(ParseOptions::new().progress_callback(&mut progress)),
+    );
+    let Some(tree) = tree else {
+        return Parsed::no(if over { "parse budget exceeded (time)" } else { "parse aborted" });
+    };
+    let root = tree.root_node();
+    if root.has_error() {
+        return Parsed::no("syntax error");
+    }
+
+    // walk: allow only word-only command sequences (Codex ALLOWED_KINDS) + fixed-sink redirects
+    const ALLOWED: &[&str] = &[
+        "program",
+        "list",
+        "pipeline",
+        "command",
+        "command_name",
+        "word",
+        "string",
+        "string_content",
+        "raw_string",
+        "number",
+        "concatenation",
+        "redirected_statement",
+        "comment",
+    ];
+    const OPS: &[&str] = &["&&", "||", ";", "|"];
+    let mut nodes = 0usize;
+    let mut stack = vec![root];
+    let mut commands: Vec<Node> = vec![];
+    let mut ops: Vec<(usize, String)> = vec![];
+    while let Some(node) = stack.pop() {
+        nodes += 1;
+        if nodes > budget.max_nodes {
+            return Parsed::no("parse budget exceeded (nodes)");
+        }
+        let kind = node.kind();
+        if node.is_named() {
+            if kind == "file_redirect" {
+                if !fixed_sink(node, src) {
+                    return Parsed::no("redirection");
+                }
+                continue; // validated; its children are the target, not a command
+            }
+            if !ALLOWED.contains(&kind) {
+                let backticks = kind == "command_substitution" && src[node.start_byte()..].starts_with('`');
+                return Parsed::no(if backticks { "backticks".into() } else { describe(kind) });
+            }
+            if kind == "command" {
+                commands.push(node);
+            }
+        } else if OPS.contains(&kind) {
+            ops.push((node.start_byte(), kind.to_string()));
+        } else if !(kind == "\"" || kind == "'" || kind == "\n" || kind.trim().is_empty()) {
+            return Parsed::no(describe(kind));
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    commands.sort_by_key(Node::start_byte);
+    ops.sort();
+
+    let mut segments = Vec::with_capacity(commands.len());
+    let mut prev_end = 0usize;
+    for (i, cmd) in commands.iter().enumerate() {
+        let Some(argv) = plain_words(*cmd, src) else {
+            return Parsed::no("non-literal word");
+        };
+        // the operator between the previous command and this one (a newline acts like `;`)
+        let op = if i == 0 {
+            None
+        } else {
+            Some(
+                ops.iter()
+                    .rev()
+                    .find(|(at, _)| *at >= prev_end && *at < cmd.start_byte())
+                    .map(|(_, o)| o.clone())
+                    .unwrap_or_else(|| ";".into()),
+            )
+        };
+        prev_end = cmd.end_byte();
+        segments.push(Segment { argv, op });
+    }
+    if segments.is_empty() {
+        return Parsed::no("no command");
+    }
+    for s in &segments {
+        let name = shell_name(&s.argv[0]);
+        if matches!(name.as_str(), "eval" | "exec" | "source" | ".") {
+            return Parsed::no(format!("`{name}` runs arbitrary code"));
+        }
+    }
+    // `bash -lc '<script>'`: parse the inner script once (only when it's the whole command)
+    if let Some(script) = nested_script(&segments) {
+        if segments.len() != 1 || depth > 0 {
+            return Parsed::no("nested shell");
+        }
+        let mut inner = parse_bash(&script, budget, depth + 1);
+        inner.script = Some(script);
+        return inner;
+    }
+    if segments.iter().any(|s| BASH_NAMES.contains(&shell_name(&s.argv[0]).as_str()) && s.argv.len() > 1) {
+        // a shell with arguments we don't understand (scripts, other flags)
+        return Parsed::no("nested shell");
+    }
+    Parsed::yes(segments)
+}
+
+fn nested_script(segments: &[Segment]) -> Option<String> {
+    segments.iter().find_map(|s| match s.argv.as_slice() {
+        [sh, flag, script]
+            if BASH_NAMES.contains(&shell_name(sh).as_str()) && matches!(flag.as_str(), "-c" | "-lc") =>
+        {
+            Some(script.clone())
+        }
+        _ => None,
+    })
+}
+
+/// `> /dev/null`, `2>/dev/null`, `&>/dev/null`, `2>&1`, `1>&2`: the redirection can't write
+/// anywhere meaningful, so it doesn't change what the command can touch (Codex keeps such
+/// commands matchable too).
+fn fixed_sink(node: Node, src: &str) -> bool {
+    let text = node.utf8_text(src.as_bytes()).unwrap_or("");
+    let t: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let target = t.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&');
+    let Some(rest) = target.strip_prefix(">>").or_else(|| target.strip_prefix('>')) else {
+        return false;
+    };
+    rest == "/dev/null" || matches!(rest, "&1" | "&2")
+}
+
+fn describe(kind: &str) -> String {
+    match kind {
+        "command_substitution" => "command substitution".into(),
+        "process_substitution" => "process substitution".into(),
+        "simple_expansion" | "expansion" => "variable expansion".into(),
+        "arithmetic_expansion" => "arithmetic expansion".into(),
+        "subshell" | "(" | ")" => "subshell".into(),
+        "variable_assignment" => "variable assignment".into(),
+        "heredoc_redirect" | "herestring_redirect" | "<<" | "<<<" => "here-document".into(),
+        "`" => "backticks".into(),
+        "&" => "background job".into(),
+        k if k.ends_with("_statement") || matches!(k, "function_definition" | "compound_statement") => {
+            "control flow".into()
+        }
+        k => format!("unsupported syntax: {k}"),
+    }
+}
+
+/// Port of Codex `parse_plain_command_from_node`: literal words only.
+fn plain_words(cmd: Node, src: &str) -> Option<Vec<String>> {
+    let mut words = vec![];
+    let mut cursor = cmd.walk();
+    for child in cmd.named_children(&mut cursor) {
+        match child.kind() {
+            "command_name" => {
+                let w = child.named_child(0)?;
+                if w.kind() != "word" {
+                    return None;
+                }
+                words.push(w.utf8_text(src.as_bytes()).ok()?.to_owned());
+            }
+            "file_redirect" => {} // validated as a fixed sink by the walk
+            _ => words.push(literal(child, src)?),
+        }
+    }
+    (!words.is_empty()).then_some(words)
+}
+
+fn literal(node: Node, src: &str) -> Option<String> {
+    match node.kind() {
+        "word" | "number" => {
+            let mut c = node.walk();
+            if node.named_children(&mut c).next().is_some() {
+                return None;
+            }
+            Some(node.utf8_text(src.as_bytes()).ok()?.to_owned())
+        }
+        "string" => {
+            let mut c = node.walk();
+            if node.named_children(&mut c).any(|p| p.kind() != "string_content") {
+                return None;
+            }
+            let raw = node.utf8_text(src.as_bytes()).ok()?;
+            Some(raw.strip_prefix('"')?.strip_suffix('"')?.to_string())
+        }
+        "raw_string" => {
+            let raw = node.utf8_text(src.as_bytes()).ok()?;
+            Some(raw.strip_prefix('\'')?.strip_suffix('\'')?.to_string())
+        }
+        "concatenation" => {
+            let mut out = String::new();
+            let mut c = node.walk();
+            for part in node.named_children(&mut c) {
+                out.push_str(&literal(part, src)?);
+            }
+            (!out.is_empty()).then_some(out)
+        }
+        _ => None,
+    }
+}
+
+// ---- PowerShell (conservative lexer) -----------------------------------------------------------
+
+const PWSH_NAMES: &[&str] = &["pwsh", "powershell"];
+
+fn parse_powershell(src: &str, depth: u8) -> Parsed {
+    let mut segments: Vec<Segment> = vec![];
+    let mut argv: Vec<String> = vec![];
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut pending_op: Option<String> = None;
+    let mut chars = src.chars().peekable();
+    let flush_word = |argv: &mut Vec<String>, word: &mut String, in_word: &mut bool| {
+        if *in_word {
+            argv.push(std::mem::take(word));
+            *in_word = false;
+        }
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                // single quotes: literal ('' is an escaped quote)
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('\'') if chars.peek() == Some(&'\'') => {
+                            chars.next();
+                            word.push('\'');
+                        }
+                        Some('\'') => break,
+                        Some(ch) => word.push(ch),
+                        None => return Parsed::no("syntax error"),
+                    }
+                }
+            }
+            '"' => {
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some('$' | '`') => return Parsed::no("variable expansion"),
+                        Some(ch) => word.push(ch),
+                        None => return Parsed::no("syntax error"),
+                    }
+                }
+            }
+            '|' | ';' | '\n' => {
+                if c == '|' && chars.peek() == Some(&'|') {
+                    return Parsed::no("unsupported syntax: ||");
+                }
+                flush_word(&mut argv, &mut word, &mut in_word);
+                if argv.is_empty() {
+                    if c == '\n' {
+                        continue;
+                    }
+                    return Parsed::no("syntax error");
+                }
+                segments.push(Segment { argv: std::mem::take(&mut argv), op: pending_op.take() });
+                pending_op = Some(if c == '|' { "|".into() } else { ";".into() });
+            }
+            c if c.is_whitespace() => flush_word(&mut argv, &mut word, &mut in_word),
+            '$' => return Parsed::no("variable expansion"),
+            '`' => return Parsed::no("escape or line continuation"),
+            '(' | ')' | '{' | '}' | '[' | ']' | '@' => return Parsed::no("subexpression"),
+            '<' | '>' => return Parsed::no("redirection"),
+            '&' => return Parsed::no("call operator or background job"),
+            ',' => return Parsed::no("array"),
+            '#' => return Parsed::no("comment"),
+            c => {
+                in_word = true;
+                word.push(c);
+            }
+        }
+    }
+    flush_word(&mut argv, &mut word, &mut in_word);
+    if !argv.is_empty() {
+        segments.push(Segment { argv, op: pending_op.take() });
+    } else if pending_op.is_some() {
+        return Parsed::no("syntax error");
+    }
+    if segments.is_empty() {
+        return Parsed::no("no command");
+    }
+    for s in &segments {
+        let name = shell_name(&s.argv[0]);
+        if matches!(name.as_str(), "invoke-expression" | "iex" | "invoke-command" | "icm" | "start-process") {
+            return Parsed::no(format!("`{name}` runs arbitrary code"));
+        }
+    }
+    // `pwsh -NoProfile -Command '<script>'`: parse the script once
+    if let Some(s) = segments.first().filter(|_| segments.len() == 1)
+        && PWSH_NAMES.contains(&shell_name(&s.argv[0]).as_str())
+    {
+        let pos = s.argv.iter().position(|a| matches!(a.to_ascii_lowercase().as_str(), "-command" | "-c"));
+        return match pos {
+            Some(i) if i + 2 == s.argv.len() && depth == 0 => {
+                let script = s.argv[i + 1].clone();
+                let mut inner = parse_powershell(&script, 1);
+                inner.script = Some(script);
+                inner
+            }
+            _ => Parsed::no("nested shell"),
+        };
+    }
+    if segments.iter().any(|s| PWSH_NAMES.contains(&shell_name(&s.argv[0]).as_str())) {
+        return Parsed::no("nested shell");
+    }
+    Parsed::yes(segments)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bash(s: &str) -> Parsed {
+        parse(s, Shell::Bash, Budget::default())
+    }
+    fn argvs(p: &Parsed) -> Vec<Vec<&str>> {
+        p.segments.iter().map(|s| s.argv.iter().map(String::as_str).collect()).collect()
+    }
+
+    #[test]
+    fn splits_plain_sequences_with_operators() {
+        let p = bash("git status && cargo test -p x; echo 'a b' | wc -l");
+        assert!(p.analyzable, "{p:?}");
+        assert_eq!(
+            argvs(&p),
+            vec![vec!["git", "status"], vec!["cargo", "test", "-p", "x"], vec!["echo", "a b"], vec!["wc", "-l"]]
+        );
+        let ops: Vec<_> = p.segments.iter().map(|s| s.op.as_deref()).collect();
+        assert_eq!(ops, vec![None, Some("&&"), Some(";"), Some("|")]);
+    }
+
+    #[test]
+    fn dynamic_constructs_are_not_analyzable() {
+        for (cmd, why) in [
+            ("echo $(whoami)", "command substitution"),
+            ("echo `whoami`", "backticks"),
+            ("echo hi > out.txt", "redirection"),
+            ("eval ls", "eval"),
+            ("echo $HOME", "variable expansion"),
+            ("(cd /tmp && ls)", "subshell"),
+            ("FOO=1 ls", "variable assignment"),
+            ("cat <(ls)", "process substitution"),
+            ("ls &&", "syntax error"),
+        ] {
+            let p = bash(cmd);
+            assert!(!p.analyzable, "{cmd} should not be analyzable");
+            assert!(p.reason.as_deref().unwrap_or("").contains(why), "{cmd}: {:?}", p.reason);
+        }
+    }
+
+    #[test]
+    fn fixed_sink_redirections_stay_analyzable() {
+        let p = bash("cargo build > /dev/null 2>&1 && ls 2>/dev/null");
+        assert!(p.analyzable, "{p:?}");
+        assert_eq!(argvs(&p), vec![vec!["cargo", "build"], vec!["ls"]]);
+    }
+
+    #[test]
+    fn nested_shell_script_is_parsed_once() {
+        let p = bash("bash -lc 'git status && git diff'");
+        assert!(p.analyzable, "{p:?}");
+        assert_eq!(p.script.as_deref(), Some("git status && git diff"));
+        assert_eq!(argvs(&p), vec![vec!["git", "status"], vec!["git", "diff"]]);
+        assert!(!bash("sh -c \"sh -c 'ls'\"").analyzable, "only one level");
+        assert!(!bash("ls && bash -c 'ls'").analyzable, "wrapper must be the whole command");
+    }
+
+    #[test]
+    fn budget_exhaustion_is_not_analyzable() {
+        let long = vec!["echo a"; 400].join(" && ");
+        let p = parse(&long, Shell::Bash, Budget { time: Duration::from_secs(5), max_nodes: 50 });
+        assert!(!p.analyzable && p.reason.as_deref().unwrap().contains("budget"), "{p:?}");
+    }
+
+    #[test]
+    fn powershell_plain_pipelines_and_rejections() {
+        let p = parse("Get-ChildItem -Recurse | Select-String foo; git status", Shell::PowerShell, Budget::default());
+        assert!(p.analyzable, "{p:?}");
+        assert_eq!(
+            argvs(&p),
+            vec![vec!["Get-ChildItem", "-Recurse"], vec!["Select-String", "foo"], vec!["git", "status"]]
+        );
+        let w = parse("pwsh -NoProfile -Command 'git log -1'", Shell::PowerShell, Budget::default());
+        assert_eq!(argvs(&w), vec![vec!["git", "log", "-1"]]);
+        for cmd in ["echo $env:PATH", "ls > out.txt", "& foo", "iex 'x'", "(Get-Date)"] {
+            assert!(!parse(cmd, Shell::PowerShell, Budget::default()).analyzable, "{cmd}");
+        }
+    }
+}
