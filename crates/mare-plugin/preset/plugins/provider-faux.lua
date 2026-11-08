@@ -63,9 +63,19 @@ return {
 					-- stream in small chunks
 					local i = 1
 					while i <= #step.text do
-						local chunk = string.sub(step.text, i, i + 7)
+						-- ~8 bytes, never splitting a UTF-8 character (deltas are valid UTF-8, like
+						-- real providers'): end before a continuation byte (0x80–0xBF)
+						local j = math.min(i + 7, #step.text)
+						while
+							j < #step.text
+							and (string.byte(step.text, j + 1) or 0) >= 0x80
+							and (string.byte(step.text, j + 1) or 0) < 0xC0
+						do
+							j = j + 1
+						end
+						local chunk = string.sub(step.text, i, j)
 						sink({ type = "text_delta", delta = chunk })
-						i = i + 8
+						i = j + 1
 						if step.delay_ms then -- tests: a slow stream (abort / steer mid-turn)
 							mare.task.sleep(step.delay_ms, req.cancel)
 						end

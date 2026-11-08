@@ -270,48 +270,7 @@ return {
 			end,
 		})
 
-		-- /copy: copy the last assistant message to the clipboard (Kimi /copy, Claude Code)
-		local function last_assistant_text()
-			local agent = ctx:service("agent")
-			if not agent then
-				return nil
-			end
-			local msgs = agent.messages(agent, ctx)
-			for i = #msgs, 1, -1 do
-				if msgs[i].role == "assistant" then
-					local t = ctx.llm:text_of(msgs[i])
-					if t ~= "" then
-						return t
-					end
-				end
-			end
-			return nil
-		end
-		reg("copy", {
-			description = "Copy the last response to the clipboard",
-			run = function()
-				local text = last_assistant_text()
-				if not text then
-					ui.notify("Nothing to copy yet", "warning")
-					return
-				end
-				ctx:spawn(function()
-					local cmds = { { "pbcopy" }, { "wl-copy" }, { "xclip", "-selection", "clipboard" } }
-					for _, c in ipairs(cmds) do
-						if mare.proc.which(c[1]) then
-							local args = {}
-							for i = 2, #c do
-								args[#args + 1] = c[i]
-							end
-							mare.proc.run({ cmd = c[1], args = args, input = text })
-							ui.notify(("Copied %d characters"):format(#text), "success")
-							return
-						end
-					end
-					ui.notify("No clipboard tool found (pbcopy, wl-copy or xclip)", "warning")
-				end)
-			end,
-		})
+		-- /copy lives in the built-in `copy` plugin (SPEC §6.5.2)
 
 		-- /export [path]: the conversation as Markdown (Kimi /export-md, Claude Code /export)
 		reg("export", {

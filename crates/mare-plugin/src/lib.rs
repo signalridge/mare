@@ -84,6 +84,7 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     ui::install(lua, &mare, ui_table, env.ui.clone())?;
     lua.load(&*ui_components()).set_name("@preset/ui_components.lua").call::<()>(mare.clone())?;
     image::install(lua, &mare, env.cwd.clone())?;
+    mare_binding::clipboard::install(lua, &mare, env.ui.clone())?;
     pty::install(lua, &mare, env.cwd.to_string_lossy().into_owned())?;
     sandbox::install(lua, &mare)?;
     workspace::install(lua, &mare, env.cwd.clone())?;

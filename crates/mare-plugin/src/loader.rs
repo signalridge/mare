@@ -33,6 +33,7 @@ macro_rules! builtins {
             "lua-console",
             "ui",
             "images",
+            "copy",
             "usage",
             "statusline",
             "file-ref",

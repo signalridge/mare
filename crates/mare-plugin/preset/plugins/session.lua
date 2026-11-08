@@ -1762,15 +1762,22 @@ return {
 								) .. lab,
 							}
 						end
-						local i = ui.select({
+						local i, _, key = ui.select({
 							title = "Session tree — pick a message to branch from (its text goes to the editor)",
 							items = items,
 							selected = #items,
+							keys = { { key = "y", label = "copy message" } },
 						})
 						if not i then
 							return
 						end
 						local e = list[i]
+						-- `y`: copy that message instead of branching (the copy plugin, SPEC §6.5.2;
+						-- pi tree-selector.ts:1226)
+						if key == "y" then
+							ctx:emit("copy/request", { text = user_text(e.message), kind = "user", from = "tree" })
+							return
+						end
 						-- the part of the current branch we are leaving (not shared with the new position)
 						local keep = {}
 						for _, x in ipairs(path_to(e.parent)) do

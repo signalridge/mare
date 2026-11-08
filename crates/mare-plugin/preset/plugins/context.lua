@@ -505,9 +505,13 @@ return {
 				elseif type(p.network) == "table" then
 					lines[#lines + 1] = "Network access is limited to allowed domains."
 				end
-				lines[#lines + 1] = "Don't give up on a necessary change just because of the sandbox: call the tool "
-					.. "normally first, and only if it is denied, request the needed permission as the denial "
-					.. "message describes."
+				-- SPEC §5.9 part three: deny first, then request (dsh bash-sandbox; Codex on_request.md)
+				lines[#lines + 1] = "Commands run inside this sandbox. Reading files, and writing inside the "
+					.. "writable directories, never need extra permission: just run the command. Don't request "
+					.. "permissions in advance. Only after the sandbox denies a command the task needs, retry that "
+					.. "exact command with sandbox_permissions set to the narrowest scope the denial names "
+					.. '(network:<host> or write:<path>; "all" only if nothing narrower works) and a '
+					.. "justification. Don't give up on a necessary change because of the sandbox."
 				return table.concat(lines, "\n")
 			end,
 		})

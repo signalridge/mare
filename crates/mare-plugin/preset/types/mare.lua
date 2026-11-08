@@ -237,8 +237,11 @@ function ui.notify(text, level) end
 ---@async
 --- Items may carry a `preview` node (shown in a pane next to the list); `tabs` gives tabbed
 --- views (switch with Tab or [ ]); `kind = "confirm"` draws a centered [Y]es [N]o dialog.
----@param t {title?: string, items?: (string|{label: string, detail?: string, preview?: mare.Node})[], selected?: integer, filter?: string, tabs?: {name: string, items: (string|{label: string, detail?: string, preview?: mare.Node})[], selected?: integer}[], tab?: integer, kind?: "list"|"confirm"}
----@return integer|nil index, integer|nil tab
+--- `body` (a string or a list of lines) is shown above the options (e.g. the trust overlay).
+--- `keys` adds action keys (shown in the hint bar): pressed while not searching they return the
+--- highlighted item plus that key (e.g. `w` = write to file in /copy's picker).
+---@param t {title?: string, items?: (string|{label: string, detail?: string, preview?: mare.Node})[], selected?: integer, filter?: string, tabs?: {name: string, items: (string|{label: string, detail?: string, preview?: mare.Node})[], selected?: integer}[], tab?: integer, kind?: "list"|"confirm", keys?: (string|{key: string, label?: string})[], body?: string|string[]}
+---@return integer|nil index, integer|nil tab, string|nil key
 function ui.select(t) end
 ---@async
 ---@param t {title?: string, placeholder?: string, secret?: boolean}
@@ -1388,6 +1391,51 @@ function mare.http.request(opts) end
 ---@param headers table<string,string>
 ---@return integer|nil
 function mare.http.retry_after(headers) end
+
+--- The system clipboard (SPEC §6.5.2; Codex clipboard_copy.rs): over SSH tmux's clipboard
+--- (`tmux load-buffer -w -`) or OSC 52; locally the native clipboard, then PowerShell on WSL, then
+--- the terminal. OSC 52 goes through the single write exit (or `/dev/tty` without a TUI) and is
+--- capped at `max_osc52_bytes`; it can't be confirmed, so `verified = false` — never say "copied".
+mare.clipboard = {}
+---@type integer
+mare.clipboard.max_osc52_bytes = 100000
+---@async
+---@param text string
+---@return {ok: boolean, method?: "native"|"tmux"|"osc52"|"wsl", verified?: boolean, bytes: integer, error?: string}
+function mare.clipboard.copy(text) end
+
+---@class CopyService
+--- The built-in `copy` plugin's service (SPEC §6.5.2), replaceable as a whole.
+local CopyService = {}
+--- Copy the Nth-last response (default 1): a code-block picker when it has code blocks.
+---@async
+---@param n? integer
+function CopyService:last(n) end
+--- Copy text, reporting the clipboard path used; emits `copy/done`.
+---@async
+---@param text string
+---@param target? string what was copied, for the notice
+---@return {ok: boolean, method?: string, verified?: boolean, bytes: integer, error?: string}
+function CopyService:text(text, target) end
+--- Write text to mare-copy-<time>.<ext> in the working directory; returns the path.
+---@param text string
+---@param lang? string
+---@return string|nil
+function CopyService:write(text, lang) end
+--- Markdown source of the Nth-last response (1 = last), or nil.
+---@param n? integer
+---@return string|nil
+function CopyService:response(n) end
+--- Fenced code blocks of a Markdown text, in order.
+---@param md string
+---@return {lang: string, code: string, first: string}[]
+function CopyService:blocks(md) end
+--- Re-pad every GFM table so its columns line up (keeps alignment markers).
+---@param md string
+---@return string
+function CopyService:align_tables(md) end
+-- events: copy/request {text, kind?, from?} (asks the copy plugin to copy text: Ctrl+T `y`, /tree
+-- `y`), copy/done {method = "native"|"tmux"|"osc52"|"wsl"|"file", bytes, target, ok, verified}
 
 --- Requests that crash mare (SPEC §3.6 part four; core, survives restarts, bounded to 64 entries —
 --- only ended entries are evicted, never a request still recovering).

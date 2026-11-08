@@ -123,11 +123,11 @@ local COLORS = {
 		accent = "#a0a4ff",
 		accent2 = "#ffa38f",
 		text = "#cdd6f4",
-		muted = "#9a9cc0",
-		dim = "#6f7194",
-		subtle = "#585b70",
-		border = "#51517e",
-		selection = "#2e2e47",
+		muted = "#b2b4d4",
+		dim = "#8f91b1",
+		subtle = "#707388",
+		border = "#707199",
+		selection = "#3f4062",
 		code_bg = "#181825",
 		green = "#9cd8b0",
 		yellow = "#f0d38f",
@@ -143,11 +143,11 @@ local COLORS = {
 		accent = "#5558d6",
 		accent2 = "#d8604c",
 		text = "#4c4f69",
-		muted = "#6c6f85",
-		dim = "#9ca0b0",
-		subtle = "#bcc0cc",
-		border = "#c4c5e3",
-		selection = "#dddff1",
+		muted = "#585b6f",
+		dim = "#656879",
+		subtle = "#828493",
+		border = "#82839c",
+		selection = "#cdcfee",
 		code_bg = "#e5e7eb",
 		green = "#2f8a5c",
 		yellow = "#a0780f",
@@ -178,9 +178,70 @@ local function mix(a, b, t) -- a + (b - a) * t
 end
 
 --- blend(colors, bg) -> colors with diff / selection / code backgrounds derived from bg
---- (16% green/red for diff lines, 32% for changed words, 12% accent for selection, bg darkened
---- 20% (dark) / 4% (light) for code blocks); replace this function in a theme package
-local RATIOS = { diff = 0.16, word = 0.32, selection = 0.12, code_dark = 0.20, code_light = 0.04 }
+--- (16% green/red for diff lines, 32% for changed words, 25% (dark) / 22% (light) accent for
+--- selection, bg darkened 20% (dark) / 4% (light) for code blocks), and the gray foregrounds
+--- raised to their contrast floors against bg (SPEC §6.3.2); replace this function in a theme
+--- package
+local RATIOS = {
+	diff = 0.16,
+	word = 0.32,
+	selection_dark = 0.25,
+	selection_light = 0.22,
+	code_dark = 0.20,
+	code_light = 0.04,
+}
+
+-- WCAG 2 contrast floors of the gray foregrounds against the background (SPEC §6.3.2); the
+-- order text > muted > dim > subtle is kept
+local FLOORS = {
+	dark = { muted = 7, dim = 4.5, subtle = 3, border = 3 },
+	light = { muted = 5.5, dim = 4.5, subtle = 3, border = 3 },
+}
+
+local function luminance(c)
+	local function ch(v)
+		v = v / 255
+		return v <= 0.03928 and v / 12.92 or ((v + 0.055) / 1.055) ^ 2.4
+	end
+	return 0.2126 * ch(c[1]) + 0.7152 * ch(c[2]) + 0.0722 * ch(c[3])
+end
+local function contrast(a, b)
+	local la, lb = luminance(a), luminance(b)
+	if la < lb then
+		la, lb = lb, la
+	end
+	return (la + 0.05) / (lb + 0.05)
+end
+--- the same hue moved toward white (dark background) or black (light) just far enough to reach
+--- `floor` against bg; unchanged when it already does
+local function reach(c, bg, floor, toward)
+	if contrast(c, bg) >= floor then
+		return c
+	end
+	for i = 1, 50 do
+		local m = mix(c, toward, i / 50)
+		if contrast(m, bg) >= floor then
+			return m
+		end
+	end
+	return toward
+end
+local function enforce(out, bg, flavor)
+	local floors = FLOORS[flavor] or FLOORS.dark
+	local toward = flavor == "light" and { 0, 0, 0 } or { 255, 255, 255 }
+	local prev = 1
+	-- subtle → dim → muted: each at least its floor and above the previous level
+	for _, k in ipairs({ "subtle", "dim", "muted" }) do
+		if out[k] then
+			local c = reach(rgb(out[k]), bg, math.max(floors[k], prev + 0.05), toward)
+			out[k] = hex(c)
+			prev = contrast(c, bg)
+		end
+	end
+	if out.border then
+		out.border = hex(reach(rgb(out.border), bg, floors.border, toward))
+	end
+end
 
 local function blend(c, bg, flavor, ratios)
 	ratios = ratios or RATIOS
@@ -191,8 +252,11 @@ local function blend(c, bg, flavor, ratios)
 	local g, r = rgb(c.green), rgb(c.red)
 	out.add_bg, out.del_bg = hex(mix(bg, g, ratios.diff)), hex(mix(bg, r, ratios.diff))
 	out.add_word, out.del_word = hex(mix(bg, g, ratios.word)), hex(mix(bg, r, ratios.word))
-	out.selection = hex(mix(bg, rgb(c.accent), ratios.selection))
+	local sel = flavor == "light" and (ratios.selection_light or ratios.selection)
+		or (ratios.selection_dark or ratios.selection)
+	out.selection = hex(mix(bg, rgb(c.accent), sel))
 	out.code_bg = hex(mix(bg, { 0, 0, 0 }, flavor == "light" and ratios.code_light or ratios.code_dark))
+	enforce(out, bg, flavor)
 	return out
 end
 

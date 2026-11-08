@@ -1272,10 +1272,21 @@ return {
 					props.sandbox_permissions = props.sandbox_permissions
 						or {
 							type = "string",
-							description = 'Only when the command needs more than the sandbox allows: "network", "network:<host>", "write:<path>" or "all". Asks the user; requires justification.',
+							-- wording after dsh sandboxPermissionsDescription ("the narrowest wider mode
+							-- for a one-shot retry of the exact command the sandbox just denied") and
+							-- Codex's shell spec (default `use_default`; escalate only after a sandbox failure)
+							description = "Leave unset: commands run in the sandbox. Set it only to retry the exact "
+								.. "command the sandbox just denied, with the narrowest access that suffices: "
+								.. '"network:<host>", "write:<path>", or "network"; "all" (no sandbox) only when '
+								.. "nothing narrower works. Reading files and writing inside the workspace never need "
+								.. "it. The retry asks the user for approval.",
 						}
 					props.justification = props.justification
-						or { type = "string", description = "One sentence: why the extra access is needed." }
+						or {
+							type = "string",
+							description = "Only together with sandbox_permissions: one short question for the user, "
+								.. 'e.g. "Allow downloading packages from pypi.org?". Omit otherwise.',
+						}
 				end
 			end
 		end
