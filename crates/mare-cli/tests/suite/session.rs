@@ -3,7 +3,7 @@
 //! (pi agent-session-branching / tree-navigation, Codex compact_resume_fork).
 
 use crate::common::*;
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[tokio::test]
 async fn set_leaf_branches_in_place_and_fork_copies_the_path() {
@@ -108,34 +108,167 @@ async fn interrupted_turn_continues_without_a_new_prompt() {
     .await
 }
 
+// --- crash windows (SPEC §3.6 part 4, §8): a real `mare` process is killed (SIGKILL) at each
+// persistence window, then resumed with `-c`; the verdicts must be in the session file itself.
+
+/// Test-only user plugin: an external tool `effect` (declared idempotent — which must not
+/// matter), a read-only `peek`, and park points that write `ready` and sleep at one window.
 #[cfg(unix)]
-#[tokio::test]
-async fn crash_mid_tool_resumes_as_outcome_unknown_not_replayed() {
-    local(async {
-        let env = TestEnv::new().await;
-        let call = |id: &str, name: &str| json!({ "type": "tool_call", "id": id, "name": name, "arguments": {} });
-        env.write_session(
-            "2026-01-01T00-00-00_crash.jsonl",
-            &[
-                msg("u1", None, "user", "deploy"),
-                json!({ "type": "message", "id": "a1", "parent": "u1",
-                        "message": { "role": "assistant", "content": [call("c1", "bash"), call("c2", "read")] } }),
-                json!({ "type": "tool_state", "call_id": "c1", "name": "bash", "state": "started",
-                        "side_effect": "external", "idempotent": false }),
-                json!({ "type": "tool_state", "call_id": "c2", "name": "read", "state": "started",
-                        "side_effect": "read", "idempotent": true }),
-            ],
-        );
-        let h = env.host().resume().build().await;
-        expose(&h);
-        exec(&h, r#"C:on("request/build", function(req) SEEN = mare.json.encode(req.messages) end)"#).await;
-        h.prompt("what happened?", json!({})).await.unwrap();
-        let seen: String = eval(&h, "return SEEN").await;
-        assert!(seen.contains("outcome_unknown: this call may or may not have completed"), "{seen}");
-        assert!(seen.contains("interrupted: this call did not finish"), "{seen}");
-        h.shutdown().await;
-    })
-    .await
+const FAULT_PLUGIN: &str = r#"
+return {
+  name = "fault",
+  inject = { "tools" },
+  apply = function(ctx)
+    local window, dir = mare.env("FAULT_WINDOW"), mare.env("FAULT_DIR")
+    local function park(tag)
+      if tag ~= window then return end
+      mare.fs.write(dir .. "/ready", tag)
+      while true do mare.task.sleep(1000) end
+    end
+    local function obj() return { type = "object", properties = {} } end
+    ctx.tools:register("effect", { description = "side effect", parameters = obj(),
+      side_effect = "external", idempotent = true,
+      execute = function()
+        local prev = mare.fs.read(dir .. "/effects") or ""
+        mare.fs.write(dir .. "/effects", prev .. "x")
+        park("effect")
+        return "effect ok"
+      end })
+    ctx.tools:register("peek", { description = "read", parameters = obj(), side_effect = "read",
+      readonly = true, execute = function() return "peeked" end })
+    ctx:on("tool/before", function(call) if call.name == "effect" then park("prepared") end end)
+    ctx:on("agent/tool-start", function(ev) if ev.call.name == "effect" then park("started") end end)
+    ctx:on("agent/message", function(ev)
+      local m = ev.message
+      if m.role == "tool_result" and m.tool_name == "effect" then park("result") end
+    end)
+  end,
+}
+"#;
+
+/// Run `mare` until it parks at `window`, kill -9 it, resume with `-c`, and return the tool
+/// results persisted in the session file (call id -> texts) plus how often `effect` ran.
+#[cfg(unix)]
+fn crash_and_resume(window: &str) -> (std::collections::HashMap<String, Vec<String>>, String) {
+    use std::process::{Command, Stdio};
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let cwd = std::fs::canonicalize(work.path()).unwrap();
+    let dir = cwd.join(".fault");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
+    std::fs::write(home.path().join("config/plugins/fault.lua"), FAULT_PLUGIN).unwrap();
+    let script = |name: &str, v: Value| {
+        let p = dir.join(name);
+        std::fs::write(&p, v.to_string()).unwrap();
+        p
+    };
+    let first =
+        script("s1.json", json!([{ "tool_calls": [{ "name": "effect" }, { "name": "peek" }] }, { "text": "done" }]));
+    let second = script("s2.json", json!([{ "text": "ok" }]));
+    let run = |args: &[&str], faux: &std::path::Path, window: Option<&str>| {
+        let mut c = Command::new(mare_bin());
+        c.args(["--yolo", "--model", "faux/echo"])
+            .args(args)
+            .env("MARE_HOME", home.path())
+            .env("MARE_FAUX_SCRIPT", faux)
+            .env("FAULT_DIR", &dir)
+            .env_remove("FAULT_WINDOW")
+            .current_dir(&cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        if let Some(w) = window {
+            c.env("FAULT_WINDOW", w);
+        }
+        c
+    };
+    let mut child = run(&["-p", "go"], &first, Some(window)).spawn().unwrap();
+    let ready = dir.join("ready");
+    let t0 = std::time::Instant::now();
+    while !ready.exists() {
+        if let Some(st) = child.try_wait().unwrap() {
+            panic!("mare exited ({st}) before parking at {window}");
+        }
+        assert!(t0.elapsed() < std::time::Duration::from_secs(30), "never parked at {window}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    child.kill().unwrap(); // SIGKILL: no cleanup, no flush
+    child.wait().unwrap();
+    let out = run(&["-c", "-p", "what happened?"], &second, None).output().unwrap();
+    assert!(out.status.success(), "resume failed: {}", String::from_utf8_lossy(&out.stderr));
+
+    let mut results: std::collections::HashMap<String, Vec<String>> = Default::default();
+    let mut files = vec![];
+    let mut stack = vec![home.path().join("state/sessions")];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "jsonl") && !p.ends_with("index.jsonl") {
+                files.push(p);
+            }
+        }
+    }
+    for f in files {
+        for line in std::fs::read_to_string(&f).unwrap().lines() {
+            let Ok(e) = serde_json::from_str::<Value>(line) else { continue };
+            let m = &e["message"];
+            if e["type"] == "message" && m["role"] == "tool_result" {
+                let text =
+                    m["content"].as_array().map(|a| a.iter().filter_map(|b| b["text"].as_str()).collect::<String>());
+                results
+                    .entry(m["tool_call_id"].as_str().unwrap_or("").to_string())
+                    .or_default()
+                    .push(text.unwrap_or_default());
+            }
+        }
+    }
+    let effects = std::fs::read_to_string(dir.join("effects")).unwrap_or_default();
+    (results, effects)
+}
+
+#[cfg(unix)]
+fn only(results: &std::collections::HashMap<String, Vec<String>>, id: &str) -> String {
+    let v = results.get(id).unwrap_or_else(|| panic!("no persisted result for {id}: {results:?}"));
+    assert_eq!(v.len(), 1, "exactly one result per call in the session file: {results:?}");
+    v[0].clone()
+}
+
+#[cfg(unix)]
+#[test]
+fn killed_after_prepared_resumes_as_never_started() {
+    let (r, effects) = crash_and_resume("prepared");
+    assert!(only(&r, "call_1_1").starts_with("interrupted: this call never started"), "{r:?}");
+    assert!(only(&r, "call_1_2").starts_with("interrupted:"), "{r:?}");
+    assert_eq!(effects, "", "nothing ran, nothing replayed");
+}
+
+#[cfg(unix)]
+#[test]
+fn killed_after_started_resumes_as_outcome_unknown_even_if_idempotent() {
+    let (r, effects) = crash_and_resume("started");
+    assert!(only(&r, "call_1_1").starts_with("outcome_unknown:"), "{r:?}");
+    assert!(only(&r, "call_1_2").starts_with("interrupted:"), "read-only call: {r:?}");
+    assert_eq!(effects, "", "never auto-replayed");
+}
+
+#[cfg(unix)]
+#[test]
+fn killed_after_the_side_effect_resumes_as_outcome_unknown_not_replayed() {
+    let (r, effects) = crash_and_resume("effect");
+    assert!(only(&r, "call_1_1").starts_with("outcome_unknown:"), "{r:?}");
+    assert_eq!(effects, "x", "the effect happened once and was not replayed");
+}
+
+#[cfg(unix)]
+#[test]
+fn killed_after_the_result_keeps_the_result() {
+    let (r, effects) = crash_and_resume("result");
+    assert_eq!(only(&r, "call_1_1"), "effect ok", "a persisted result is the completion: {r:?}");
+    assert!(only(&r, "call_1_2").starts_with("interrupted:"), "{r:?}");
+    assert_eq!(effects, "x");
 }
 
 #[cfg(unix)]
@@ -156,6 +289,60 @@ async fn failed_session_write_blocks_side_effecting_tools() {
         assert!(res["error"].as_str().unwrap_or("").contains("session write failed"), "{res}");
         assert!(!marker.exists(), "a tool with side effects ran although the session could not be persisted");
         h.shutdown().await;
+    })
+    .await
+}
+
+/// A persistence fault stops every tool — read-only ones too — and is cleared only after the
+/// records that failed are written again, in order (SPEC §3.6 part 4); a later successful write
+/// alone doesn't clear it.
+#[tokio::test]
+async fn persistence_fault_stops_all_tools_until_missing_records_are_rewritten() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "ls", "arguments": { "path": "." } }] },
+            { "tool_calls": [{ "name": "ls", "arguments": { "path": "." } }] },
+            { "text": "recovered" }
+        ]);
+        let h = env.host().faux(script).build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"FAIL = true
+            local function fail() if FAIL then return { error = "disk full" } end end
+            C:on("agent/persist", fail, { priority = 1000 })
+            C:on("agent/tool-state", fail, { priority = 1000 })"#,
+        )
+        .await;
+        let res = h.prompt("first", json!({})).await.unwrap();
+        assert!(res["error"].as_str().unwrap_or("").contains("can't be saved"), "{res}");
+        exec(&h, "FAIL = false").await;
+        let res = h.prompt("second", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        let path: String = eval(&h, "return S:info(nil).path").await;
+        h.shutdown().await;
+        let msgs: Vec<Value> = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|e| e["type"] == "message")
+            .map(|e| e["message"].clone())
+            .collect();
+        let text = |m: &Value| {
+            m["content"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|b| b["text"].as_str()).collect::<String>())
+                .unwrap_or_default()
+        };
+        let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        // the failed records came back first, in their original order, then the new ones
+        assert_eq!(&roles[..4], ["user", "assistant", "tool_result", "user"], "{roles:?}");
+        assert_eq!(text(&msgs[0]), "first");
+        assert!(text(&msgs[2]).starts_with("Not run: the session can't be saved"), "read-only ls was stopped too");
+        assert_eq!(text(&msgs[3]), "second");
+        let second_ls = msgs.iter().filter(|m| m["role"] == "tool_result").nth(1).expect("second ls result");
+        assert!(!text(second_ls).starts_with("Not run"), "tools run again after recovery: {}", text(second_ls));
     })
     .await
 }
@@ -262,6 +449,59 @@ async fn branch_summary_entry_is_part_of_the_resumed_context() {
         h.continue_turn().await.unwrap();
         let last: String = eval(&h, "return LAST").await;
         assert!(last.contains("BRANCH-MARKER"), "{last}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn damaged_session_is_not_resumed_writable_and_left_untouched() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "2026-01-01T00-00-00_damaged.jsonl",
+            &[msg("m1", None, "user", "hello"), msg("m2", Some("m1"), "assistant", "hi")],
+        );
+        // a bad line in the middle (not a torn tail): never skipped, migrated or rewritten
+        let mut body = std::fs::read_to_string(&path).unwrap();
+        let second = body.find('\n').unwrap() + 1;
+        body.insert_str(second, "{\"type\":\"message\",\"id\":\"half\n");
+        std::fs::write(&path, &body).unwrap();
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "PATH", path.to_string_lossy().to_string());
+        let (ok, err): (bool, String) =
+            eval(&h, "local ok, e = pcall(S.load, S, nil, PATH); return ok, tostring(e)").await;
+        assert!(!ok);
+        assert!(err.contains("damaged") && err.contains("read-only"), "headless offers fork / read-only: {err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body, "file bytes unchanged");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn session_locked_by_another_holder_is_not_resumed_writable() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("2026-01-01T00-00-00_locked.jsonl", &[msg("m1", None, "user", "hello")]);
+        let body = std::fs::read_to_string(&path).unwrap();
+        // stands in for another mare process holding the session (the lock is <session>.lock)
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(mare_store::lock_path(&path))
+            .unwrap();
+        lock.try_lock().unwrap();
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "PATH", path.to_string_lossy().to_string());
+        let (ok, err): (bool, String) =
+            eval(&h, "local ok, e = pcall(S.load, S, nil, PATH); return ok, tostring(e)").await;
+        assert!(!ok && err.contains("another mare process"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        drop(lock);
         h.shutdown().await;
     })
     .await

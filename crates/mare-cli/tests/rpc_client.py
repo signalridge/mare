@@ -83,7 +83,7 @@ class Client:
             if self.on_hook:
                 value = self.on_hook(msg["params"])
             else:
-                value = {"block": "denied by host"} if call.get("name") == "bash" else None
+                value = {"decision": "deny", "reason": "denied by host"} if call.get("name") == "bash" else None
             self.send({"id": msg["id"], "result": {"value": value}})
         elif method == "approval.request":
             self.approvals.append(msg["params"])

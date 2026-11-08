@@ -1,6 +1,7 @@
 //! Windows sandbox, default tier (SPEC §2.2 / §5.9): a confined command can write inside the
 //! workspace and its private temp directory but not elsewhere in the user's profile; PowerShell
-//! pipelines work under the restricted token (default DACL); the report is honest (`partial`).
+//! pipelines work under the restricted token (default DACL); a restricted network isn't controlled
+//! there, so the permissions plugin accepts it by default and reports `partial` / PARTIAL.
 //!
 //! Needs real Windows — Wine does not enforce restricted tokens or ACLs — so it runs on the
 //! `windows-latest` CI job (or locally with MARE_WIN_SANDBOX_TEST=1 on Windows).
@@ -41,7 +42,7 @@ async fn inner() {
         &h,
         r#"
         local function run(args)
-            return mare.proc.run({ cmd = "cmd.exe", args = args, cwd = CWD, sandbox = "workspace-write", timeout_ms = 60000 })
+            return mare.proc.run({ cmd = "cmd.exe", args = args, cwd = CWD, sandbox = { level = "workspace-write", network = true }, timeout_ms = 60000 })
         end
         local inside = run({ "/c", "echo in> inside.txt" })
         local outside = run({ "/c", "echo out> " .. OUTSIDE })
@@ -49,7 +50,7 @@ async fn inner() {
         local ps = mare.proc.run({
             cmd = "powershell.exe",
             args = { "-NoProfile", "-NonInteractive", "-Command", "1..3 | ForEach-Object { $_ * 2 } | Out-String" },
-            cwd = CWD, sandbox = "workspace-write", timeout_ms = 120000,
+            cwd = CWD, sandbox = { level = "workspace-write", network = true }, timeout_ms = 120000,
         })
         return inside.sandbox.mechanism, inside.sandbox.enforcement, inside.code, outside.code, temp.code,
             ps.stdout, inside.sandbox_failed or outside.sandbox_failed or ps.sandbox_failed
@@ -58,7 +59,8 @@ async fn inner() {
     .await;
     assert_eq!(failed, None, "the sandbox failed to start");
     assert_eq!(mech, "windows-acl");
-    assert_eq!(enforcement, "partial", "reads and the network are not controlled by the default tier");
+    // open network + writes: everything this policy requires is enforced by the default tier
+    assert_eq!(enforcement, "full", "writes are enforced; nothing else was required");
     assert_eq!(inside_code, 0, "a write inside the workspace must succeed");
     assert!(cwd.join("inside.txt").exists());
     assert_ne!(outside_code, 0, "a write outside the workspace must fail");
@@ -75,7 +77,7 @@ async fn inner() {
     let (seen, mech): (String, String) = eval(
         &h,
         r#"
-        local p = mare.pty.spawn({ cmd = "cmd.exe", cols = 100, rows = 30, sandbox = "workspace-write" })
+        local p = mare.pty.spawn({ cmd = "cmd.exe", cols = 100, rows = 30, sandbox = { level = "workspace-write", network = true } })
         p:resize(120, 40)
         p:write("echo ok> in-pty.txt\r\n")
         p:write("echo x> " .. PTY_OUTSIDE .. "\r\n")
@@ -96,4 +98,38 @@ async fn inner() {
     assert!(cwd.join("in-pty.txt").exists(), "input didn't reach the confined program: {seen:?}");
     assert!(!pty_outside.exists(), "the confined terminal wrote outside the workspace: {seen:?}");
     h.shutdown().await;
+}
+
+#[tokio::test]
+async fn default_tier_runs_restricted_network_as_partial_via_permissions() {
+    if std::env::var("CI").is_err() && std::env::var("MARE_WIN_SANDBOX_TEST").is_err() {
+        eprintln!("skipped: set MARE_WIN_SANDBOX_TEST=1 to run on a local Windows machine");
+        return;
+    }
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_SANDBOX_HELPER", mare_bin());
+        let mut b = env.host().config(serde_json::json!({ "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        let mech: String = eval(&h, "return mare.proc.sandbox.capabilities().mechanism").await;
+        if mech != "windows-acl" {
+            // the enhanced tier is set up on this machine: the network is controlled (full)
+            return h.shutdown().await;
+        }
+        expose(&h);
+        global(&h, "P", h.service_table("permissions").unwrap());
+        let (code, enforcement, label): (i64, String, String) = eval(
+            &h,
+            r#"local label
+               C:on("permission/changed", function(ev) label = ev.label end)
+               P:set(nil, "read-only")
+               local r = mare.proc.run({ cmd = "cmd.exe", args = { "/c", "exit 0" }, sandbox = "current", timeout_ms = 60000 })
+               return r.code, r.sandbox.enforcement, tostring(label)"#,
+        )
+        .await;
+        assert_eq!((code, enforcement.as_str(), label.as_str()), (0, "partial", "PARTIAL"));
+        h.shutdown().await;
+    })
+    .await
 }

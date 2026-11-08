@@ -78,7 +78,7 @@ struct Cli {
     /// (interactive sessions always do unless `peer = false`; SPEC §5.11)
     #[arg(long)]
     peer: bool,
-    /// Override config values: --set plugins.tools.edit_mode=hashline
+    /// Override config values: --set plugins.tools.edit_mode=replace
     #[arg(long = "set", value_name = "KEY=VALUE", global = true)]
     set: Vec<String>,
     /// Skip packages, user and project plugins (builtins only)
@@ -201,10 +201,21 @@ fn install_crash_hook() {
         );
         let _ = std::fs::write(&path, report);
         tracing::error!("panic: {info} (report: {})", path.display());
-        prev(info);
-        eprintln!("mare crashed; report saved to {}", path.display());
+        // panics are unwound (release `panic = "unwind"`): one inside a Lua callback becomes a
+        // plugin error and mare keeps running, so never write to the terminal while the TUI owns
+        // it — if the panic does end mare, TermGuard prints the report path after restoring it
+        *LAST_PANIC_REPORT.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.clone());
+        if !TUI_ACTIVE.load(std::sync::atomic::Ordering::SeqCst) {
+            prev(info);
+            eprintln!("mare: panic; report saved to {}", path.display());
+        }
     }));
 }
+
+/// Set while the TUI owns the terminal (raw mode): the panic hook stays silent then.
+pub(crate) static TUI_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The newest panic report, printed by the TUI after it restores the terminal on a fatal panic.
+pub(crate) static LAST_PANIC_REPORT: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
 
 /// `@path` prompt arguments: text files are attached inline; anything else stays as written.
 fn expand_attachments(args: &[String], cwd: &std::path::Path) -> String {

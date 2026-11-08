@@ -128,3 +128,27 @@ async fn theme_blends_local_backgrounds_from_terminal_background() {
     })
     .await
 }
+
+/// palette keys are extendable (`colors` option) and `theme/palette` can adjust them (SPEC §1)
+#[tokio::test]
+async fn theme_palette_is_extendable_and_hookable() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .config(serde_json::json!({ "plugins": { "theme-default": { "colors": { "dark": { "accent2": "#123456" } } } } }))
+            .no_session()
+            .build()
+            .await;
+        let code: String =
+            eval(&h, r#"return tostring((mare.ui.style("MareInlineCode") or {}).fg)"#).await;
+        assert_eq!(code.to_lowercase(), "#123456", "colors option overrides a palette key");
+        expose(&h);
+        exec(&h, r##"C:on("theme/palette", function(c) c.accent = "#abcdef"; return c end)"##).await;
+        h.emit_json("ui/background", serde_json::json!({ "dark": true, "r": 0, "g": 0, "b": 0 })).await;
+        let accent: String = eval(&h, r#"return tostring((mare.ui.style("MareAccent") or {}).fg)"#).await;
+        assert_eq!(accent.to_lowercase(), "#abcdef", "theme/palette hook applied");
+        h.shutdown().await;
+    })
+    .await
+}

@@ -33,14 +33,25 @@ async fn session_record(host: &Host) -> headless::SessionRecord {
     rec
 }
 
+/// extra public event names from the `public_events` option (SPEC §1 "能增补")
+pub(crate) fn public_extra(host: &Host) -> Vec<String> {
+    host.kernel
+        .config()
+        .get("public_events")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
 pub async fn run(host: Arc<Host>, prompt: String, json: bool) -> Result<i32> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     if json {
         write_line("session", serde_json::to_value(session_record(&host).await)?);
         host.kernel.add_tap(tx);
     }
+    let extra = public_extra(&host);
     let print = |ev: mare_kernel::TapEvent| {
-        if headless::is_public(&ev.name) {
+        if headless::is_public_with(&ev.name, &extra) {
             write_line(&ev.name, ev.payload);
         }
     };

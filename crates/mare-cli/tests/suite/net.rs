@@ -130,3 +130,93 @@ async fn wait_events_wrap_outermost_ui_prompts_including_replacements() {
     })
     .await
 }
+
+/// HTTP server on 127.0.0.1: `/redirect` answers 302 to `location`, anything else 200 "ok";
+/// records each request's Host header.
+fn http_server(location: String) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::Read;
+    let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = srv.local_addr().unwrap().port();
+    let hosts = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let seen = hosts.clone();
+    std::thread::spawn(move || {
+        for mut s in srv.incoming().flatten() {
+            let mut b = [0u8; 4096];
+            let n = s.read(&mut b).unwrap_or(0);
+            let req = String::from_utf8_lossy(&b[..n]).to_string();
+            let host = req.lines().find_map(|l| l.strip_prefix("host: ").or(l.strip_prefix("Host: "))).unwrap_or("");
+            seen.lock().unwrap().push(host.to_string());
+            let resp = if req.starts_with("GET /redirect") {
+                format!("HTTP/1.1 302 Found\r\nlocation: {location}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            } else {
+                "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok".to_string()
+            };
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    (port, hosts)
+}
+
+fn fake_dns(names: &[&str]) {
+    let ip: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+    mare_binding::netauth::set_resolver_override(Some(names.iter().map(|n| (n.to_string(), vec![ip])).collect()));
+}
+
+/// `mare.http.request` from inside a tool call with this sandbox `network` table (Lua source).
+const IN_TOOL: &str = r#"
+    local function in_tool(network, url)
+        local ctx = { sandbox = { level = "workspace-write", network = network } }
+        local ok, r = mare.exec.run(ctx, function()
+            return pcall(function() return mare.http.request({ url = url }):text() end)
+        end)
+        return ok, tostring(r), ctx.denials and ctx.denials[1] and ctx.denials[1].host or ""
+    end
+"#;
+
+#[tokio::test]
+async fn http_redirects_are_reauthorized_every_hop() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let (port, _) = http_server("http://evil.test/steal".into());
+        fake_dns(&["good.test", "evil.test"]);
+        global(&h, "URL", format!("http://good.test:{port}/redirect"));
+        let (ok, err, denied): (bool, String, String) =
+            eval(&h, &format!(r#"{IN_TOOL} return in_tool({{ allow = {{ "good.test" }}, allow_local = true }}, URL)"#))
+                .await;
+        mare_binding::netauth::set_resolver_override(None);
+        assert!(!ok && err.contains("evil.test") && err.contains("not in the network allow list"), "{err}");
+        assert_eq!(denied, "evil.test", "the refused hop is recorded as evidence");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn http_names_resolving_to_private_addresses_are_blocked_and_connections_pinned() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let (port, hosts) = http_server(String::new());
+        fake_dns(&["rebind.test"]);
+        global(&h, "URL", format!("http://rebind.test:{port}/"));
+        let (blocked, err, ok, body): (bool, String, bool, String) = eval(
+            &h,
+            &format!(
+                r#"{IN_TOOL}
+                   local b, e = in_tool({{ allow = {{ "rebind.test" }} }}, URL)
+                   local ok, body = in_tool({{ allow = {{ "rebind.test" }}, allow_local = true }}, URL)
+                   return not b, e, ok, body"#
+            ),
+        )
+        .await;
+        mare_binding::netauth::set_resolver_override(None);
+        assert!(blocked && err.contains("resolves to a local/private address"), "{err}");
+        // rebind.test only exists in the authorization layer's resolution: reaching the server
+        // proves the connection used the checked address (no second, unchecked lookup)
+        assert!(ok && body == "ok", "{body}");
+        assert_eq!(hosts.lock().unwrap().as_slice(), [format!("rebind.test:{port}")]);
+        h.shutdown().await;
+    })
+    .await
+}

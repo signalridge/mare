@@ -187,3 +187,32 @@ async fn cycles_inner() {
     assert!(!k.is_active("a") && !k.is_active("b"));
     assert!(k.problems().iter().any(|p| p.contains("circular")));
 }
+
+#[tokio::test]
+async fn held_service_reference_falls_back_after_provider_dispose() {
+    tokio::task::LocalSet::new().run_until(fallback_inner()).await
+}
+
+async fn fallback_inner() {
+    let k = kernel();
+    let defs = vec![
+        k.load_def(&src_at("svc-a", Origin::Builtin, r#"return { name = "svc-a", provide = {"svc"}, apply = function(ctx) ctx:provide("svc", { who = function() return "a" end }) end }"#)).unwrap(),
+        k.load_def(&src_at("svc-b", Origin::User, r#"return { name = "svc-b", provide = {"svc"}, apply = function(ctx) ctx:provide("svc", { who = function() return "b" end }) end }"#)).unwrap(),
+        // the consumer keeps its reference (and a bare method reference) from apply time
+        k.load_def(&src_at("holder", Origin::User, r#"return { name = "holder", inject = {"svc"}, apply = function(ctx)
+            mare._held = ctx.svc
+            mare._who = ctx.svc.who
+          end }"#)).unwrap(),
+    ];
+    k.set_defs(defs);
+    k.start().await.unwrap();
+    let lua = k.lua().clone();
+    let call = || -> (String, String) { lua.load("return mare._held:who(), mare._who(mare._held)").eval().unwrap() };
+    assert_eq!(call(), ("b".into(), "b".into()));
+    // the provider the holder was given goes away: the same references now reach the next one
+    k.dispose_plugin("svc-b").await;
+    assert_eq!(call(), ("a".into(), "a".into()));
+    k.dispose_plugin("svc-a").await;
+    let err = lua.load("return mare._held:who()").eval::<String>().unwrap_err().to_string();
+    assert!(err.contains("no longer available"), "{err}");
+}

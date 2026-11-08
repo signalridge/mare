@@ -9,11 +9,10 @@ async fn tool_call_edits_file_and_session_resumes_with_same_context() {
     local(async {
         let env = TestEnv::new().await;
         std::fs::write(env.cwd.join("hello.txt"), "hello\nworld\n").unwrap();
-        let world = mare_edit::hashline::line_hash("world");
         let script = json!([
             { "text": "Reading.", "tool_calls": [{ "name": "read", "arguments": { "path": "hello.txt" } }] },
             { "tool_calls": [{ "name": "edit", "arguments": { "path": "hello.txt",
-                "edits": [{ "op": "replace", "start": format!("2:{world}"), "lines": ["mare"] }] } }] },
+                "old_string": "world", "new_string": "mare" } }] },
             { "text": "Changed world to mare." }
         ]);
         let h = env.host().faux(script.clone()).build().await;

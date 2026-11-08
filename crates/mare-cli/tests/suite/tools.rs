@@ -29,7 +29,7 @@ async fn host(env: &TestEnv) -> std::sync::Arc<mare_host::Host> {
 }
 
 #[tokio::test]
-async fn read_returns_anchored_lines_with_offset_and_limit() {
+async fn read_returns_plain_lines_with_offset_and_limit() {
     local(async {
         let env = TestEnv::new().await;
         let body: String = (1..=50).map(|i| format!("line {i}\n")).collect();
@@ -37,10 +37,8 @@ async fn read_returns_anchored_lines_with_offset_and_limit() {
         let h = host(&env).await;
         let r = call(&h, "read", json!({ "path": "f.txt", "offset": 10, "limit": 3 })).await;
         let t = text(&r);
-        let lines: Vec<&str> = t.lines().filter(|l| l.contains('|')).collect();
-        assert_eq!(lines.len(), 3, "{t}");
-        let hash = mare_edit::hashline::line_hash("line 10");
-        assert!(lines[0].starts_with(&format!("10:{hash}|line 10")), "{t}");
+        assert!(t.starts_with("line 10\nline 11\nline 12\n"), "{t}");
+        assert!(t.contains("continue with offset=13"), "{t}");
         h.shutdown().await;
     })
     .await
@@ -73,6 +71,7 @@ async fn replace_edit_rejects_missing_and_ambiguous_text() {
         let env = TestEnv::new().await;
         std::fs::write(env.cwd.join("e.txt"), "a\nb\na\n").unwrap();
         let h = host(&env).await;
+        call(&h, "read", json!({ "path": "e.txt" })).await;
         let missing = call(&h, "edit", json!({ "path": "e.txt", "old_string": "zzz", "new_string": "y" })).await;
         let ambiguous = call(&h, "edit", json!({ "path": "e.txt", "old_string": "a", "new_string": "y" })).await;
         let no_file = call(&h, "edit", json!({ "path": "nope.txt", "old_string": "a", "new_string": "y" })).await;
@@ -87,11 +86,110 @@ async fn replace_edit_rejects_missing_and_ambiguous_text() {
     .await
 }
 
+// --- read before edit (SPEC §5.4) --------------------------------------------------------------
+
+#[tokio::test]
+async fn edit_without_a_prior_read_is_refused() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("g.txt"), "one\n").unwrap();
+        let h = host(&env).await;
+        let r = call(&h, "edit", json!({ "path": "g.txt", "old_string": "one", "new_string": "two" })).await;
+        assert_eq!(r["is_error"], true, "{r}");
+        assert!(text(&r).contains("not_observed"), "{r}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("g.txt")).unwrap(), "one\n");
+        // after reading, the same edit goes through; a second edit needs no re-read
+        call(&h, "read", json!({ "path": "g.txt" })).await;
+        let ok = call(&h, "edit", json!({ "path": "g.txt", "old_string": "one", "new_string": "two" })).await;
+        assert!(ok["is_error"] != true, "{ok}");
+        let again = call(&h, "edit", json!({ "path": "g.txt", "old_string": "two", "new_string": "three" })).await;
+        assert!(again["is_error"] != true, "{again}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("g.txt")).unwrap(), "three\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn edit_after_the_file_changed_on_disk_is_refused() {
+    local(async {
+        let env = TestEnv::new().await;
+        let f = env.cwd.join("c.txt");
+        std::fs::write(&f, "v1\n").unwrap();
+        let h = host(&env).await;
+        call(&h, "read", json!({ "path": "c.txt" })).await;
+        std::fs::write(&f, "v2 by someone else\n").unwrap();
+        let r = call(&h, "edit", json!({ "path": "c.txt", "old_string": "v2", "new_string": "x" })).await;
+        assert_eq!(r["is_error"], true, "{r}");
+        assert!(text(&r).contains("changed since you read it"), "{r}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "v2 by someone else\n");
+        // overwriting with write is guarded the same way
+        let w = call(&h, "write", json!({ "path": "c.txt", "content": "mine\n" })).await;
+        assert_eq!(w["is_error"], true, "{w}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn apply_patch_respects_the_read_guard() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("p.txt"), "alpha\nbeta\n").unwrap();
+        let h = host(&env).await;
+        let patch = "*** Begin Patch\n*** Update File: p.txt\n@@\n alpha\n-beta\n+gamma\n*** End Patch";
+        let refused = call(&h, "apply_patch", json!({ "input": patch })).await;
+        assert_eq!(refused["is_error"], true, "{refused}");
+        assert!(text(&refused).contains("not_observed"), "{refused}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("p.txt")).unwrap(), "alpha\nbeta\n");
+        call(&h, "read", json!({ "path": "p.txt" })).await;
+        let ok = call(&h, "apply_patch", json!({ "input": patch })).await;
+        assert!(ok["is_error"] != true, "{ok}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("p.txt")).unwrap(), "alpha\ngamma\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn edits_are_atomic_and_keep_crlf_and_permissions() {
+    local(async {
+        let env = TestEnv::new().await;
+        let f = env.cwd.join("w.txt");
+        std::fs::write(&f, "a\r\nb\r\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
+        }
+        let h = host(&env).await;
+        call(&h, "read", json!({ "path": "w.txt" })).await;
+        let r = call(&h, "edit", json!({ "path": "w.txt", "old_string": "b", "new_string": "B" })).await;
+        assert!(r["is_error"] != true, "{r}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "a\r\nB\r\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o640);
+        }
+        // replaced by rename: no temp files left behind next to the target
+        let stray: Vec<_> = std::fs::read_dir(&env.cwd)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(stray.is_empty(), "{stray:?}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn write_creates_parent_directories() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
+        // a new file needs no prior read
         let r = call(&h, "write", json!({ "path": "deep/er/new.txt", "content": "hi\n" })).await;
         assert!(r["is_error"] != true, "{r}");
         assert_eq!(std::fs::read_to_string(env.cwd.join("deep/er/new.txt")).unwrap(), "hi\n");
@@ -231,6 +329,154 @@ async fn tool_timeout_cancels_the_call_and_reports_tool_timeout() {
             assert_eq!(r["is_error"], true, "{r}");
         }
         assert!(eval::<bool>(&h, "return POLITE_SAW_CANCEL == true").await, "the token was not cancelled on timeout");
+        h.shutdown().await;
+    })
+    .await
+}
+
+// --- apply_patch: preflight, ordered commit, per-file outcomes (SPEC §5.4, dsh tool-fs/patch) ---
+
+#[tokio::test]
+async fn apply_patch_preflight_collects_every_problem_and_writes_nothing() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("a.txt"), "one\n").unwrap();
+        std::fs::write(env.cwd.join("b.txt"), "two\n").unwrap();
+        std::fs::write(env.cwd.join("c.txt"), "three\n").unwrap();
+        let h = host(&env).await;
+        call(&h, "read", json!({ "path": "a.txt" })).await;
+        // b.txt was never read and c.txt changed on disk after its read: two refusals, and the
+        // first (valid) file must not be written either
+        call(&h, "read", json!({ "path": "c.txt" })).await;
+        std::fs::write(env.cwd.join("c.txt"), "three!\n").unwrap();
+        let patch = "*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+ONE\n*** Update File: b.txt\n@@\n-two\n+TWO\n*** Update File: c.txt\n@@\n-three!\n+THREE\n*** End Patch";
+        let r = call(&h, "apply_patch", json!({ "input": patch })).await;
+        assert_eq!(r["is_error"], true, "{r}");
+        let t = text(&r);
+        assert!(t.contains("rejected before any change (2 problems)"), "{t}");
+        assert!(t.contains("b.txt") && t.contains("c.txt") && t.contains("No files were modified"), "{t}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("a.txt")).unwrap(), "one\n");
+        // a hunk that doesn't match is refused the same way
+        let bad = "*** Begin Patch\n*** Update File: a.txt\n@@\n-nope\n+X\n*** End Patch";
+        let r = call(&h, "apply_patch", json!({ "input": bad })).await;
+        assert!(text(&r).contains("rejected before any change"), "{r}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn apply_patch_stops_at_the_first_failed_file_without_rollback() {
+    use std::os::unix::fs::PermissionsExt;
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("a.txt"), "one\n").unwrap();
+        std::fs::create_dir(env.cwd.join("sub")).unwrap();
+        std::fs::write(env.cwd.join("sub/b.txt"), "two\n").unwrap();
+        std::fs::write(env.cwd.join("c.txt"), "three\n").unwrap();
+        let h = host(&env).await;
+        for f in ["a.txt", "sub/b.txt", "c.txt"] {
+            call(&h, "read", json!({ "path": f })).await;
+        }
+        // a real write failure on the second file: its directory turns read-only after preflight
+        let sub = env.cwd.join("sub");
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if std::fs::write(sub.join("probe"), "").is_ok() {
+            // running as root: permissions don't stop writes
+            std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+            h.shutdown().await;
+            return;
+        }
+        let patch = "*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+ONE\n*** Update File: sub/b.txt\n@@\n-two\n+TWO\n*** Update File: c.txt\n@@\n-three\n+THREE\n*** End Patch";
+        let r = call(&h, "apply_patch", json!({ "input": patch })).await;
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(r["is_error"], true, "{r}");
+        assert!(text(&r).contains("Patch stopped at file 2 of 3"), "{r}");
+        let statuses: Vec<&str> =
+            r["details"]["outcomes"].as_array().unwrap().iter().map(|o| o["status"].as_str().unwrap()).collect();
+        assert_eq!(statuses, ["completed", "failed", "skipped"], "{r}");
+        assert_eq!(r["details"]["exact"], true, "a clean failure leaves the effect known");
+        // no rollback: the first file stays written, the rest untouched
+        assert_eq!(std::fs::read_to_string(env.cwd.join("a.txt")).unwrap(), "ONE\n");
+        assert_eq!(std::fs::read_to_string(sub.join("b.txt")).unwrap(), "two\n");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("c.txt")).unwrap(), "three\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn edits_that_change_nothing_are_errors() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("n.txt"), "same\n").unwrap();
+        let h = host(&env).await;
+        call(&h, "read", json!({ "path": "n.txt" })).await;
+        let patch = "*** Begin Patch\n*** Update File: n.txt\n@@\n-same\n+same\n*** End Patch";
+        let r = call(&h, "apply_patch", json!({ "input": patch })).await;
+        assert_eq!(r["is_error"], true, "{r}");
+        assert!(text(&r).contains("changes nothing"), "{r}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn concurrent_edits_of_one_file_are_queued() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("q.txt"), "a\nb\n").unwrap();
+        let h = host(&env).await;
+        call(&h, "read", json!({ "path": "q.txt" })).await;
+        // two edits started together: without the queue the second would see a stale version
+        let both: String = eval(
+            &h,
+            r#"local res = {}
+               local function go(i, old, new)
+                 return mare.task.spawn(function()
+                   res[i] = T:execute(nil, { id = "c" .. i, name = "edit",
+                     arguments = { path = "q.txt", old_string = old, new_string = new } }, {})
+                 end)
+               end
+               local t1, t2 = go(1, "a", "A"), go(2, "b", "B")
+               t1:wait(); t2:wait()
+               return tostring(res[1].is_error) .. "," .. tostring(res[2].is_error)"#,
+        )
+        .await;
+        assert_eq!(both, "nil,nil", "{both}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("q.txt")).unwrap(), "A\nB\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn apply_patch_write_error_that_changed_the_file_is_unknown_and_inexact() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("a.txt"), "one\n").unwrap();
+        std::fs::write(env.cwd.join("u.txt"), "unchanged line\n").unwrap();
+        std::fs::write(env.cwd.join("c.txt"), "three\n").unwrap();
+        // the write of u.txt changes the file, then errors (dsh execute.ts: I/O error + the file
+        // no longer matches its pre-write version → unknown)
+        env.set_var("MARE_TEST_FS_FAULT", "write-then-eio:u.txt");
+        let h = host(&env).await;
+        for f in ["a.txt", "u.txt", "c.txt"] {
+            call(&h, "read", json!({ "path": f })).await;
+        }
+        exec(&h, r#"INEXACT = nil; C:on("fs/changes-inexact", function(ev) INEXACT = ev end)"#).await;
+        let patch = "*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+ONE\n*** Update File: u.txt\n@@\n-unchanged line\n+a much longer replacement line\n*** Update File: c.txt\n@@\n-three\n+THREE\n*** End Patch";
+        let r = call(&h, "apply_patch", json!({ "input": patch })).await;
+        assert_eq!(r["is_error"], true, "{r}");
+        let statuses: Vec<&str> =
+            r["details"]["outcomes"].as_array().unwrap().iter().map(|o| o["status"].as_str().unwrap()).collect();
+        assert_eq!(statuses, ["completed", "unknown", "skipped"], "{r}");
+        assert_eq!(r["details"]["exact"], false, "{r}");
+        assert!(text(&r).contains("read it again before retrying"), "{r}");
+        let ev: String = eval(&h, r#"return INEXACT and (INEXACT.tool .. " " .. table.concat(INEXACT.paths, ",")) or "none""#).await;
+        assert!(ev.starts_with("apply_patch ") && ev.ends_with("u.txt") && !ev.contains(','), "{ev}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("c.txt")).unwrap(), "three\n", "skipped stays untouched");
         h.shutdown().await;
     })
     .await

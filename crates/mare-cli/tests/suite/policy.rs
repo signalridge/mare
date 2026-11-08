@@ -102,10 +102,10 @@ async fn approval_decisions_fold_into_the_three_way_vote() {
         expose(&h);
         let (d1, g1, a1, d2, ab2): (String, String, String, String, bool) = eval(
             &h,
-            r#"local off = C:on("tool/approval", function() return { decision = "allow_amend", amendment = { rule = "git push" } } end)
+            r#"local off = C:on("tool/approval", function() return { decision = "allow", grant = "allow_amend", amendment = { rule = "git push" } } end)
                local v1 = C:policy("tool/approval", { name = "x" })
                off()
-               C:on("tool/approval", function() return "abort" end)
+               C:on("tool/approval", function() return { decision = "deny", abort = true } end)
                local v2 = C:policy("tool/approval", { name = "x" })
                return v1.decision, v1.grant, v1.amendment.rule, v2.decision, v2.abort == true"#,
         )
@@ -136,7 +136,8 @@ async fn approval_abort_ends_the_turn_and_allow_session_runs_the_tool() {
             r#"RESULTS = {}
                C:on("tool/before", function() return "ask" end)
                C:on("tool/approval", function(call)
-                   return call.arguments.command:find("one") and "allow_session" or "abort"
+                   if call.arguments.command:find("one") then return { decision = "allow", grant = "allow_session" } end
+                   return { decision = "deny", abort = true }
                end)
                C:on("tool/approval-result", function(e) RESULTS[#RESULTS + 1] = e.decision end)"#,
         )
@@ -162,7 +163,7 @@ async fn unknown_host_asks_net_approval_once_per_session() {
         exec(
             &h,
             r#"ASKED, OUTCOMES = {}, {}
-               C:on("net/approval", function(req) ASKED[#ASKED + 1] = req.host .. ":" .. req.port; return "allow_session" end)
+               C:on("net/approval", function(req) ASKED[#ASKED + 1] = req.host .. ":" .. req.port; return { decision = "allow", grant = "allow_session" } end)
                C:on("net/approval-result", function(e) OUTCOMES[#OUTCOMES + 1] = e.decision end)"#,
         )
         .await;
@@ -178,6 +179,149 @@ async fn unknown_host_asks_net_approval_once_per_session() {
         assert_eq!(outcomes, ["allow_session"]);
         // a deny-listed / local host is never offered for approval
         assert!(proxy.denied().iter().all(|(h, _)| h != "localhost"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Run a Lua snippet with a fresh host and return its results (policy rule tests).
+async fn policy_eval<T: mlua::FromLuaMulti>(code: &str) -> T {
+    let env = TestEnv::new().await;
+    let h = env.host().no_session().build().await;
+    expose(&h);
+    let v = eval::<T>(&h, code).await;
+    h.shutdown().await;
+    v
+}
+
+#[tokio::test]
+async fn policy_stops_at_the_first_deny() {
+    local(async {
+        let (d, later_ran): (String, bool) = policy_eval(
+            r#"LATER = false
+               C:on("tool/before", function() return "deny" end)
+               C:on("tool/before", function() LATER = true return "allow" end)
+               return C:policy("tool/before", { name = "x" }).decision, LATER"#,
+        )
+        .await;
+        assert_eq!(d, "deny");
+        assert!(!later_ran, "listeners after a deny don't run (and can't override it)");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn unknown_decisions_and_extra_fields_are_invalid_votes() {
+    local(async {
+        let (unknown, extra, legacy): (String, String, String) = policy_eval(
+            r#"local off = C:on("tool/before", function() return { decision = "maybe" } end)
+               local a = C:policy("tool/before", { name = "x" }).decision
+               off()
+               off = C:on("tool/before", function() return { decision = "allow", note = "hi" } end)
+               local b = C:policy("tool/before", { name = "x" }).decision
+               off()
+               -- approval vocabulary goes in `grant` / `abort`, never in `decision`
+               C:on("tool/before", function() return "allow_session" end)
+               return a, b, C:policy("tool/before", { name = "x" }).decision"#,
+        )
+        .await;
+        assert_eq!((unknown.as_str(), extra.as_str(), legacy.as_str()), ("deny", "deny", "deny"));
+    })
+    .await
+}
+
+#[tokio::test]
+async fn argument_rewrites_chain_and_are_dropped_on_deny() {
+    local(async {
+        let (seen, final_cmd, denied_args): (String, String, bool) = policy_eval(
+            r#"local off1 = C:on("tool/before", function(call)
+                   return { decision = "allow", arguments = { command = call.arguments.command .. " --dry-run" } }
+               end)
+               SEEN = nil
+               local off2 = C:on("tool/before", function(call)
+                   SEEN = call.arguments.command
+                   return { decision = "allow", arguments = { command = call.arguments.command .. " -v" } }
+               end)
+               local v = C:policy("tool/before", { name = "bash", arguments = { command = "make" } })
+               local off3 = C:on("tool/before", function() return "deny" end)
+               local d = C:policy("tool/before", { name = "bash", arguments = { command = "make" } })
+               return SEEN, v.arguments.command, d.arguments ~= nil"#,
+        )
+        .await;
+        assert_eq!(seen, "make --dry-run", "the second listener sees the first rewrite");
+        assert_eq!(final_cmd, "make --dry-run -v");
+        assert!(!denied_args, "a denied call carries no rewrite");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn rewritten_arguments_are_validated_against_the_schema() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([{ "tool_calls": [{ "name": "echo", "arguments": { "text": "hi" } }] }, { "text": "done" }]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"T:register(C, "echo", {
+                   description = "x",
+                   parameters = { type = "object", properties = { text = { type = "string" } }, required = { "text" } },
+                   execute = function(a) return "ran:" .. a.text end,
+               })
+               -- the rewrite drops the required field
+               C:on("tool/before", function() return { decision = "allow", arguments = { other = 1 } } end)"#,
+        )
+        .await;
+        h.prompt("go", json!({})).await.unwrap();
+        let out = tool_results(&h).await;
+        assert!(out.contains("Invalid arguments") && !out.contains("ran:"), "{out}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_stateful_policy_slot_has_one_decider() {
+    local(async {
+        let (d, second_ran): (String, bool) = policy_eval(
+            r#"SECOND = false
+               C:on("tool/before", function() return "allow" end, { slot = "fs-observation" })
+               C:on("tool/before", function() SECOND = true return "deny" end, { slot = "fs-observation" })
+               return C:policy("tool/before", { name = "x" }).decision, SECOND"#,
+        )
+        .await;
+        assert_eq!(d, "allow", "the first registered listener of the slot decides");
+        assert!(!second_ran);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn nobody_to_answer_is_unavailable_and_recorded() {
+    local(async {
+        let env = TestEnv::new().await;
+        let marker = env.cwd.join("ran");
+        let script = json!([
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": format!("touch {}", marker.display()) } }] },
+            { "text": "done" }
+        ]);
+        // headless: no UI and no approval listener can answer the `ask`
+        let h = env.host().faux(script).build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"RESULTS = {}
+               C:on("tool/before", function() return "ask" end)
+               C:on("tool/approval-result", function(e) RESULTS[#RESULTS + 1] = e.decision end)"#,
+        )
+        .await;
+        h.prompt("go", json!({})).await.unwrap();
+        assert!(!marker.exists(), "unavailable counts as deny");
+        let results: Vec<String> = eval(&h, "return RESULTS").await;
+        assert_eq!(results, ["unavailable"]);
+        let recorded: i64 = eval(&h, r#"return #S:records(C, "approval/unavailable")"#).await;
+        assert_eq!(recorded, 1, "what was asked and the outcome are recorded in the session");
         h.shutdown().await;
     })
     .await

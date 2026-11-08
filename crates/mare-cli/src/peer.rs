@@ -1,7 +1,9 @@
 //! Peer sessions (SPEC §5.11, core part): serve the bidirectional RPC of §5.8 on a local socket
 //! `<state>/peers/<pid>.sock` (mode 0600, any number of clients, each with its own ctx) and keep a
-//! registry entry `<state>/peers/<pid>.json` with name, pid, cwd, socket and the unified status
-//! (§5.10). Both are removed on `app/shutdown`, which every exit path goes through.
+//! registry entry `<state>/peers/<pid>.json` (0600) with name, pid, cwd, socket, a random token
+//! and the unified status (§5.10). Both are removed on `app/shutdown`, which every exit path goes
+//! through. Peer connections are least-privilege: they present the token, then may only call the
+//! default peer methods unless the session allows more (`peer = { allow = {...} }`, see rpc.rs).
 //!
 //! Interactive TUI sessions register by default; headless and `--rpc` only with `--peer`.
 //! `mare.setup { peer = false }` disables it; `peer = { name = "..." }` names the session.
@@ -42,6 +44,31 @@ fn current_status(host: &Host) -> J {
     get.call::<mlua::Value>(()).ok().and_then(|v| mare_shared::lua::lua_to_json(lua, v).ok()).unwrap_or(J::Null)
 }
 
+/// The connecting process: `None` (drop the connection) when it runs as another user; otherwise
+/// a registered mare session or "unverified" (SPEC §5.11: SO_PEERCRED / getpeereid + registry +
+/// executable path).
+#[cfg(unix)]
+fn peer_source(stream: &tokio::net::UnixStream) -> Option<peers::PeerSource> {
+    let cred = match stream.peer_cred() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("peer socket: no peer credentials: {e}");
+            return None;
+        }
+    };
+    let me = unsafe { libc::geteuid() };
+    if cred.uid() != me {
+        tracing::warn!("peer socket: refused uid {} (not {me})", cred.uid());
+        return None;
+    }
+    Some(peers::source_of(cred.pid().and_then(|p| u32::try_from(p).ok())))
+}
+
+#[cfg(not(unix))]
+fn peer_source<S>(_stream: &S) -> Option<peers::PeerSource> {
+    Some(peers::PeerSource::Unverified("peer credentials are not checked on this platform".into()))
+}
+
 /// Start serving and register this session. Returns `Ok(false)` when disabled by config.
 pub fn start(host: &Arc<Host>) -> Result<bool> {
     let Some(opt) = option(host) else { return Ok(false) };
@@ -49,6 +76,8 @@ pub fn start(host: &Arc<Host>) -> Result<bool> {
     // drop entries of sessions that are gone before adding ours
     let _ = peers::list();
     let sock = peers::socket_path(pid);
+    // 0700 real directory owned by us, socket 0600; any failure (chmod included) = don't listen
+    peers::ensure_dir()?;
     let listener = <Ipc as IpcBackend>::bind(&sock, 0o600)?;
 
     let entry = Rc::new(RefCell::new(json!({
@@ -56,6 +85,10 @@ pub fn start(host: &Arc<Host>) -> Result<bool> {
         "pid": pid,
         "cwd": host.cwd.to_string_lossy(),
         "socket": sock.to_string_lossy(),
+        // every peer connection presents this first (SPEC §5.11); the file is 0600
+        "token": peers::new_token(),
+        // how this session checks who connects (exe | registry-token | none)
+        "identity_check": peers::identity_check(),
         "mode": host.mode.as_str(),
         "started": std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -71,8 +104,10 @@ pub fn start(host: &Arc<Host>) -> Result<bool> {
         loop {
             match <Ipc as IpcBackend>::accept(&listener).await {
                 Ok(stream) => {
+                    // who connected, from the socket's credentials (never from what it says)
+                    let Some(source) = peer_source(&stream) else { continue };
                     let (r, w) = tokio::io::split(stream);
-                    tokio::task::spawn_local(crate::rpc::serve(h.clone(), r, w, false, std::future::pending()));
+                    tokio::task::spawn_local(crate::rpc::serve_peer(h.clone(), r, w, source));
                 }
                 Err(e) => {
                     tracing::warn!("peer socket accept: {e}");

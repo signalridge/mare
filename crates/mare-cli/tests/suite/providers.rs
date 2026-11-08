@@ -350,3 +350,127 @@ async fn openai_incomplete_response_reports_its_reason() {
     })
     .await
 }
+
+/// extension points (SPEC §1): configured headers, `provider/request` rewrites the wire request,
+/// `provider/transport` can take it over (the WebSocket transport plugs in here), and
+/// `provider/event` sees raw stream events
+#[tokio::test]
+async fn openai_request_transport_and_event_hooks() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/openai", vec![Resp::sse(fixture("openai-responses.sse"))]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "provider-openai": { "headers": { "x-org": "acme" } } } }),
+        )
+        .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            EVENTS = 0
+            C:on("provider/request", function(w) w.headers["x-hooked"] = "1"; return w end)
+            C:on("provider/event", function(ev) EVENTS = EVENTS + 1 end)
+            "#,
+        )
+        .await;
+        openai_call(&h).await.unwrap();
+        let req = &server.requests()[0];
+        assert_eq!(req.header("x-org"), Some("acme"));
+        assert_eq!(req.header("x-hooked"), Some("1"));
+        assert!(eval::<i64>(&h, "return EVENTS").await > 0, "provider/event saw the stream");
+        // a transport plugin answers instead of HTTP (replays the recorded stream, text marked)
+        global(&h, "SSE", fixture("openai-responses.sse"));
+        exec(
+            &h,
+            r#"
+            C:on("provider/transport", function(t)
+                VIA_TRANSPORT = t.request and t.request.headers["x-hooked"] == "1"
+                local evs = {}
+                for block in (SSE .. "\n\n"):gmatch("(.-)\n\n") do
+                    local data = block:match("data: ([^\n]*)")
+                    if data then evs[#evs + 1] = { data = data } end
+                end
+                local i = 0
+                return { ok = true, status = 200, headers = {}, next_event = function() i = i + 1; return evs[i] end }
+            end)
+            "#,
+        )
+        .await;
+        let res = openai_call(&h).await.unwrap();
+        assert!(res.to_string().contains("Reading it now."), "{res}");
+        assert!(eval::<bool>(&h, "return VIA_TRANSPORT == true").await, "transport got the rewritten request");
+        assert_eq!(server.requests().len(), 1, "the transport took the request; no HTTP call");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// One SSE event of the Responses API.
+fn responses_event(data: Value) -> String {
+    format!("event: {}\ndata: {data}\n\n", data["type"].as_str().unwrap())
+}
+
+/// A plain completed text answer (Responses API).
+fn responses_text(text: &str) -> String {
+    responses_event(json!({ "type": "response.output_item.done", "item": {
+        "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": text }] } }))
+        + &responses_event(json!({ "type": "response.completed", "response": { "usage": {} } }))
+}
+
+/// A response cut off at the output limit stays "length" even though it holds a tool call, and
+/// the call never runs (SPEC §3.6): its arguments may be incomplete.
+#[tokio::test]
+async fn truncated_response_with_a_tool_call_never_runs_it() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let marker = env.cwd.join("written");
+        let args = json!({ "path": marker, "content": "x" }).to_string();
+        let truncated = responses_event(json!({ "type": "response.output_item.done", "item": {
+                "type": "function_call", "call_id": "call_w", "name": "write", "arguments": args } }))
+            + &responses_event(json!({ "type": "response.incomplete", "response": {
+                "incomplete_details": { "reason": "max_output_tokens" }, "usage": {} } }));
+        server.route("/openai", vec![Resp::sse(truncated), Resp::sse(responses_text("ok"))]);
+        let h = provider_host(&mut env, &server, json!({ "model": "openai/gpt-6.1-terra" })).await;
+        h.prompt("write it", json!({})).await.unwrap();
+        assert!(!marker.exists(), "a tool call from a truncated response ran");
+        let next = server.requests().pop().unwrap().json().to_string();
+        assert!(next.contains("output token limit"), "the model must learn why: {next}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Tool arguments that aren't valid JSON are never run as `{}`: the parse error goes back to the
+/// model as the call's result (openai-compat, chat completions).
+#[tokio::test]
+async fn unparseable_tool_arguments_return_an_error_to_the_model() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let chunk = |delta: Value, finish: Value| {
+            format!(
+                "data: {}\n\n",
+                json!({ "id": "c1", "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }] })
+            )
+        };
+        let bad = chunk(
+            json!({ "tool_calls": [{ "index": 0, "id": "call_b", "type": "function",
+                    "function": { "name": "ls", "arguments": "{\"path\": " } }] }),
+            Value::Null,
+        ) + &chunk(json!({}), json!("tool_calls"))
+            + "data: [DONE]\n\n";
+        let done = chunk(json!({ "content": "ok" }), json!("stop")) + "data: [DONE]\n\n";
+        server.route("/compat", vec![Resp::sse(bad), Resp::sse(done)]);
+        let h = provider_host(&mut env, &server, json!({ "model": "deepseek/deepseek-reasoner" })).await;
+        h.prompt("list", json!({})).await.unwrap();
+        let next = server.requests().pop().unwrap().json().to_string();
+        assert!(next.contains("arguments are not valid JSON"), "{next}");
+        assert!(next.contains(r#"{\"path\": "#), "the raw arguments are replayed, not {{}}: {next}");
+        h.shutdown().await;
+    })
+    .await
+}

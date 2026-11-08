@@ -229,3 +229,188 @@ async fn seatbelt_network_goes_through_the_domain_filtering_proxy() {
     })
     .await
 }
+
+#[tokio::test]
+async fn missing_capabilities_refuse_unless_explicitly_accepted() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        // a backend that declares only some dimensions (SPEC §8): no net_proxy, no fs_read
+        env.set_var("MARE_SANDBOX_CAPS", "fs_write,net_block,unix_socket");
+        let h = host(&env).await;
+        if mechanism(&h).await == "none" {
+            return h.shutdown().await;
+        }
+        let (filtered, reads, exec_ok, exec_why): (String, String, bool, String) = eval(
+            &h,
+            r#"local net = { allow = { "example.com" } }
+               local _, a = pcall(mare.proc.run, { cmd = "true", sandbox = { network = net } })
+               local _, b = pcall(mare.proc.run, { cmd = "true", sandbox = { restrict_read = true } })
+               local ok, why = mare.proc.sandbox.check("exec", "true", { network = net })
+               return tostring(a), tostring(b), ok, tostring(why)"#,
+        )
+        .await;
+        assert!(filtered.contains("SANDBOX_INSUFFICIENT") && filtered.contains("net_proxy"), "{filtered}");
+        assert!(reads.contains("SANDBOX_INSUFFICIENT") && reads.contains("fs_read"), "{reads}");
+        assert!(!exec_ok && exec_why.contains("net_proxy"), "the exec pre-check matches like a spawn: {exec_why}");
+        // the user accepts the weaker policy explicitly: it runs, reported as partial
+        let (code, enforcement, unavailable, enforced): (i64, String, String, String) = eval(
+            &h,
+            r#"local r = mare.proc.run({ cmd = "true",
+                   sandbox = { network = { allow = { "example.com" } }, accept_partial = { "network" } } })
+               return r.code, r.sandbox.enforcement, table.concat(r.sandbox.unavailable, ","),
+                   table.concat(r.sandbox.enforced, ",")"#,
+        )
+        .await;
+        assert_eq!((code, enforcement.as_str(), unavailable.as_str()), (0, "partial", "net_proxy"));
+        assert!(enforced.contains("fs_write") && enforced.contains("unix_socket"), "{enforced}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn unix_sockets_follow_one_list_in_policy_and_kernel() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dunce::canonicalize(dir.path()).unwrap().join("d.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || {
+            for s in listener.incoming().flatten() {
+                drop(s);
+            }
+        });
+        global(&h, "SOCK", sock.to_string_lossy().to_string());
+        // policy layer: a restricted network reaches only the listed sockets
+        let (unlisted, listed, open): (bool, bool, bool) = eval(
+            &h,
+            r#"local S = mare.proc.sandbox
+               return S.check("network", "unix:" .. SOCK, { network = false }),
+                   S.check("network", "unix:" .. SOCK, { network = false, unix_sockets = { SOCK } }),
+                   S.check("network", "unix:" .. SOCK, { network = true })"#,
+        )
+        .await;
+        assert!(!unlisted && listed && open);
+        // kernel: the same list — an unlisted socket is unreachable, a listed one works (seatbelt);
+        // Linux backends' seccomp filter blocks every AF_UNIX socket (stricter than the list)
+        let mech = mechanism(&h).await;
+        if mech == "bwrap" || mech.starts_with("landlock") {
+            let blocked: String = eval(
+                &h,
+                r#"local py = "import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); print('ok')"
+                   local a = mare.proc.run({ cmd = "python3", args = { "-c", py, SOCK }, sandbox = { network = false } })
+                   return a.stdout .. "|" .. tostring(a.code)"#,
+            )
+            .await;
+            assert!(!blocked.starts_with("ok"), "an unlisted unix socket was reachable: {blocked}");
+        }
+        if mech == "seatbelt" {
+            let (blocked, allowed): (String, String) = eval(
+                &h,
+                r#"local py = "import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); print('ok')"
+                   local a = mare.proc.run({ cmd = "python3", args = { "-c", py, SOCK }, sandbox = { network = false } })
+                   local b = mare.proc.run({ cmd = "python3", args = { "-c", py, SOCK },
+                       sandbox = { network = false, unix_sockets = { SOCK } } })
+                   return a.stdout .. "|" .. tostring(a.code), b.stdout"#,
+            )
+            .await;
+            assert!(!blocked.starts_with("ok"), "an unlisted unix socket was reachable: {blocked}");
+            assert_eq!(allowed.trim(), "ok");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_tools_own_policy_combines_per_dimension_with_the_context() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        if mechanism(&h).await == "none" {
+            return h.shutdown().await;
+        }
+        let (level, network, disjoint): (String, String, String) = eval(
+            &h,
+            r#"-- context: workspace writes, network blocked; the tool asks for read-only + open network
+               local ctx = { sandbox = { level = "workspace-write", network = false } }
+               local r = mare.exec.run(ctx, function()
+                   return mare.proc.run({ cmd = "true", sandbox = { level = "read-only", network = true } })
+               end)
+               local ctx2 = { sandbox = { level = "workspace-write", network = { allow = { "a.example" } } } }
+               local r2 = mare.exec.run(ctx2, function()
+                   return mare.proc.run({ cmd = "true", sandbox = { level = "workspace-write",
+                       network = { allow = { "b.example" } } } })
+               end)
+               return r.sandbox.level, r.sandbox.network, r2.sandbox.network"#,
+        )
+        .await;
+        assert_eq!(
+            (level.as_str(), network.as_str()),
+            ("read-only", "blocked"),
+            "each dimension takes the stricter side"
+        );
+        // disjoint host lists: nothing both allow — the network ends up blocked, not refused
+        assert_eq!(disjoint, "blocked");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn dangling_symlinks_count_as_outside_the_sandbox() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let target = dunce::canonicalize(outside.path()).unwrap().join("created-through-link");
+        std::os::unix::fs::symlink(&target, env.cwd.join("link")).unwrap();
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        let (checked, wrote): (bool, String) = eval(
+            &h,
+            r#"local pol = { level = "workspace-write" }
+               local c = mare.proc.sandbox.check("write", CWD .. "/link", pol)
+               local _, err = mare.exec.run({ cwd = CWD, sandbox = pol }, function()
+                   return pcall(mare.fs.write, CWD .. "/link", "x")
+               end)
+               return c, tostring(err)"#,
+        )
+        .await;
+        assert!(!checked, "a dangling link inside the workspace is not writable");
+        assert!(wrote.contains("denied"), "{wrote}");
+        assert!(!target.exists());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn allow_only_constrains_dimensions_one_way() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let (full, widened, in_tool, ok): (String, String, String, bool) = eval(
+            &h,
+            r#"local S = mare.proc.sandbox
+               S.constrain({ level = { "read-only", "workspace-write" }, network = { "blocked", "filtered" } })
+               local _, full = pcall(S.set_current, "danger-full-access")
+               -- a later layer can't widen it again
+               local c = S.constrain({ level = { "read-only", "workspace-write", "danger-full-access" } })
+               local _, in_tool = mare.exec.run({ sandbox = { level = "workspace-write", network = true } }, function()
+                   return pcall(mare.fs.read, "x")
+               end)
+               local ok = pcall(S.set_current, { level = "workspace-write" })
+               return tostring(full), table.concat(c.level, ","), tostring(in_tool), ok"#,
+        )
+        .await;
+        mare_binding::ossandbox::reset_constraint_for_tests();
+        mare_binding::ossandbox::set_current(None);
+        assert!(full.contains("not allowed here"), "{full}");
+        assert_eq!(widened, "read-only,workspace-write");
+        assert!(in_tool.contains("network `open` is not allowed"), "{in_tool}");
+        assert!(ok, "values inside the constraint still work");
+        h.shutdown().await;
+    })
+    .await
+}

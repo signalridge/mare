@@ -118,6 +118,10 @@ pub async fn run(cwd: &Path, trusted: bool) -> Result<i32> {
         }
     }
 
+    // sandbox: the backend and the capability dimensions probed on this host (SPEC §5.9)
+    let (ok, detail) = mare_binding::ossandbox::capability_summary();
+    r.line(ok, "sandbox", &detail);
+
     // runtime dir
     match mare_plugin::runtime::ensure() {
         Ok(d) => r.line(true, "runtime", &d.display().to_string()),
