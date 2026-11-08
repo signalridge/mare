@@ -8,6 +8,9 @@
 //! * compaction takes the lock exclusively and non-blocking (skips when busy), writes a temp
 //!   file, fsyncs and renames
 //! * readers tolerate a torn last line (another process may be mid-write)
+//! * integrity checkpoints (SPEC §3.6) are separate lines `{checkpoint: <session path>, dev,
+//!   ino, len, hash}` (no `id`, so session readers ignore them); the last one per path wins and
+//!   compaction keeps it
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
@@ -92,40 +95,73 @@ pub fn read(index: &Path) -> Vec<Value> {
     out.into_iter().map(|(_, v)| v).collect()
 }
 
-/// Rewrite the index with one line per live session. Returns false when another process holds
-/// the lock (skipped, never waits).
+/// Record a session's integrity checkpoint (one short O_APPEND line).
+pub fn append_checkpoint(index: &Path, session: &Path, c: &crate::Checkpoint) -> Result<()> {
+    append(
+        index,
+        &serde_json::json!({ "checkpoint": session.to_string_lossy(), "dev": c.dev, "ino": c.ino, "len": c.len, "hash": c.hash }),
+    )
+}
+
+/// The latest checkpoint per session path.
+fn checkpoints(index: &Path) -> HashMap<String, Value> {
+    let mut out = HashMap::new();
+    for v in read_raw(index) {
+        if let Some(p) = v.get("checkpoint").and_then(Value::as_str) {
+            out.insert(p.to_string(), v);
+        }
+    }
+    out
+}
+
+/// The latest integrity checkpoint recorded for a session file.
+pub fn read_checkpoint(index: &Path, session: &Path) -> Option<crate::Checkpoint> {
+    let v = checkpoints(index).remove(session.to_string_lossy().as_ref())?;
+    Some(crate::Checkpoint {
+        dev: v.get("dev")?.as_u64()?,
+        ino: v.get("ino")?.as_u64()?,
+        len: v.get("len")?.as_u64()?,
+        hash: v.get("hash")?.as_str()?.to_string(),
+    })
+}
+
+/// Rewrite the index with one line per live session (and the latest checkpoint per session
+/// file that still exists). Returns false when another process holds the lock (skipped, never
+/// waits).
 pub fn compact(index: &Path) -> Result<bool> {
     let lock = open_lock(index)?;
     if lock.try_lock().is_err() {
         return Ok(false);
     }
     let live = read(index);
-    let r = write_all(index, &live);
+    let cps: Vec<Value> =
+        checkpoints(index).into_iter().filter(|(p, _)| Path::new(p).exists()).map(|(_, v)| v).collect();
+    let r = write_all(index, &live, &cps);
     let _ = lock.unlock();
     r.map(|_| true)
 }
 
-fn write_all(index: &Path, entries: &[Value]) -> Result<()> {
+fn write_all(index: &Path, entries: &[Value], checkpoints: &[Value]) -> Result<()> {
     let tmp = index.with_extension(format!("jsonl.tmp-{}", std::process::id()));
     {
         let mut f = File::create(&tmp)?;
         let mut buf = String::new();
         // oldest first, so appends keep "last line wins" semantics
-        for e in entries.iter().rev() {
+        for e in entries.iter().rev().chain(checkpoints) {
             buf.push_str(&serde_json::to_string(e)?);
             buf.push('\n');
         }
         f.write_all(buf.as_bytes())?;
         f.sync_all()?;
     }
-    mare_shared::paths::rename_retry(&tmp, index)?;
+    mare_shared::paths::replace_durable(&tmp, index)?;
     Ok(())
 }
 
 /// Number of raw lines vs live entries — compaction is worthwhile when the ratio is high.
 pub fn needs_compaction(index: &Path) -> bool {
     let raw = read_raw(index).len();
-    raw > 200 && raw > read(index).len() * 3
+    raw > 200 && raw > (read(index).len() + checkpoints(index).len()) * 3
 }
 
 fn text_of(msg: &Value) -> Option<String> {
@@ -203,7 +239,10 @@ pub fn rebuild(root: &Path, index: &Path) -> Result<Option<usize>> {
         let ub = b.get("updated").and_then(Value::as_f64).unwrap_or(0.0);
         ub.partial_cmp(&ua).unwrap_or(std::cmp::Ordering::Equal)
     });
-    let r = write_all(index, &entries);
+    // checkpoints are not derivable from session files: keep the ones still valid (a session
+    // without one is fully scanned on its next open — slower, never wrong)
+    let cps: Vec<Value> = checkpoints(index).into_values().collect();
+    let r = write_all(index, &entries, &cps);
     let _ = lock.unlock();
     r.map(|_| Some(entries.len()))
 }
@@ -295,6 +334,25 @@ mod tests {
             super::append(Path::new(&path), &json!({ "id": format!("{who}-{i}"), "updated": i, "preview": preview }))
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn checkpoints_survive_index_compaction_and_rebuild() {
+        let dir = tempfile::tempdir().unwrap();
+        let idx = dir.path().join("index.jsonl");
+        let sess = dir.path().join("s.jsonl");
+        std::fs::write(&sess, "{}\n").unwrap();
+        let c1 = crate::Checkpoint { dev: 1, ino: 2, len: 3, hash: "aa".into() };
+        let c2 = crate::Checkpoint { dev: 1, ino: 2, len: 9, hash: "bb".into() };
+        super::append_checkpoint(&idx, &sess, &c1).unwrap();
+        super::append(&idx, &json!({"id":"x","updated":1})).unwrap();
+        super::append_checkpoint(&idx, &sess, &c2).unwrap();
+        assert_eq!(super::read_checkpoint(&idx, &sess), Some(c2.clone()), "last one wins");
+        assert_eq!(super::read(&idx).len(), 1, "checkpoint lines are not sessions");
+        assert!(super::compact(&idx).unwrap());
+        assert_eq!(super::read_checkpoint(&idx, &sess), Some(c2.clone()));
+        super::rebuild(&dir.path().join("none"), &idx).unwrap();
+        assert_eq!(super::read_checkpoint(&idx, &sess), Some(c2));
     }
 
     #[test]

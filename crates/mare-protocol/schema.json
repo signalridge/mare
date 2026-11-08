@@ -1,6 +1,6 @@
 {
   "$comment": "mare RPC protocol — JSON-RPC 2.0, one message per line on stdin/stdout (mare --rpc)",
-  "protocolVersion": "1.3",
+  "protocolVersion": "1.4",
   "envelope": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Message",
@@ -119,6 +119,20 @@
             "format": "uint64",
             "minimum": 0,
             "default": null
+          },
+          "token": {
+            "description": "Peer socket only: the session's random token from its registry entry `<pid>.json`\n(SPEC §5.11). Required before any other method on a peer connection.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "senderToken": {
+            "description": "Peer socket only, from a mare session: the sender's *own* registry token (from its\n`<pid>.json`). Proves the connecting pid is that registered session when its executable\ncan't be inspected (Linux non-dumpable processes; Windows later).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "$defs": {
@@ -1024,6 +1038,275 @@
           "models"
         ]
       }
+    },
+    "peer.info": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerInfo",
+        "description": "`peer.info` result.",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "version": {
+            "description": "mare version",
+            "type": "string"
+          },
+          "allowed": {
+            "description": "methods this connection may call (default set + the session's `peer.allow`)",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "identityCheck": {
+            "description": "how this platform establishes a peer's identity: \"exe\" (macOS: registered pid whose\nexecutable is mare), \"registry-token\" (Linux: registered pid + that entry's token — proves\nonly \"same user and registered\"), \"none\" (Windows for now: all peers unverified)",
+            "type": "string"
+          },
+          "source": {
+            "description": "this connection's sender identity: \"session\" (verified as above) or \"unverified\"",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "pid",
+          "cwd",
+          "version",
+          "allowed",
+          "identityCheck",
+          "source"
+        ]
+      }
+    },
+    "status.get": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "StatusParams",
+        "description": "`status/changed` (mare → host): the unified agent state of SPEC §5.10.",
+        "type": "object",
+        "properties": {
+          "state": {
+            "description": "idle | working | blocked",
+            "type": "string"
+          },
+          "message": {
+            "description": "what it is doing or waiting for (\"bash: cargo test\", \"waiting: Allow git push?\")",
+            "type": "string",
+            "default": ""
+          },
+          "session": {
+            "$ref": "#/$defs/StatusSession",
+            "default": {
+              "id": null,
+              "path": null,
+              "resume": null
+            }
+          },
+          "cwd": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "pid": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "default": null
+          },
+          "seq": {
+            "description": "strictly increasing; drop updates with a lower seq than the last one seen",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "state",
+          "seq"
+        ],
+        "$defs": {
+          "StatusSession": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "path": {
+                "description": "the session JSONL file",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "resume": {
+                "description": "argv that resumes this session, e.g. [\"mare\", \"-r\", \"<id>\"]",
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                },
+                "default": null
+              }
+            }
+          }
+        }
+      }
+    },
+    "peer.message": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerMessageParams",
+        "description": "`peer.message` params: a message from another session. The sender is established from the\nsocket's credentials (a registered mare session); a `from` that disagrees is refused. `policy`\nis self-reported: shown only, never grounds for allowing anything. Held until the receiving\nuser confirms unless the session set `peer.auto_accept`; a plugin can take it over via the\n`peer/inbound` event. Never an approval.",
+        "type": "object",
+        "properties": {
+          "from": {
+            "$ref": "#/$defs/PeerRef",
+            "default": {
+              "name": null,
+              "pid": null,
+              "cwd": null,
+              "sessionId": null
+            }
+          },
+          "text": {
+            "type": "string"
+          },
+          "notifyWhenIdle": {
+            "description": "also send one `peer.idle` notification on this connection the next time the receiver goes idle",
+            "type": "boolean",
+            "default": false
+          },
+          "policy": {
+            "description": "the sender's policy as it reports it (display only until identities can be verified)"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "$defs": {
+          "PeerRef": {
+            "description": "The sender of a `peer.message` as it describes itself; `name` / `pid`, when given, must match\nthe connecting session or the message is refused.",
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "pid": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint32",
+                "minimum": 0,
+                "default": null
+              },
+              "cwd": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "sessionId": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              }
+            }
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerMessageResult",
+        "description": "`peer.message` result.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "description": "id of this message (repeated in `peer.message_status`)",
+            "type": "string"
+          },
+          "status": {
+            "description": "\"held\" (waiting for the receiving user; the outcome follows as `peer.message_status`),\n\"delivered\" (`peer.auto_accept`), or \"handled\" (a plugin took it over via `peer/inbound`)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ]
+      }
+    },
+    "peer.notify_when_idle": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "OkResult",
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      }
     }
   },
   "notifications": {
@@ -1177,6 +1460,53 @@
           }
         }
       }
+    },
+    "peer.idle": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "PeerIdleParams",
+      "description": "`peer.idle` notification (mare → peer).",
+      "type": "object",
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "state": {
+          "description": "\"idle\" | \"exited\"",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pid",
+        "state"
+      ]
+    },
+    "peer.message_status": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "PeerMessageStatus",
+      "description": "`peer.message_status` notification (mare → peer): the receiving user's decision on a held\nmessage.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "status": {
+          "description": "\"delivered\" | \"rejected\"",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "status"
+      ]
     }
   },
   "callbacks": {
@@ -1658,6 +1988,8 @@
     "invalidParams": -32602,
     "internalError": -32603,
     "busy": -32001,
-    "unsupportedVersion": -32002
+    "unsupportedVersion": -32002,
+    "unauthorized": -32003,
+    "forbidden": -32004
   }
 }

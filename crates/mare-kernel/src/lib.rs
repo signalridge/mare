@@ -83,6 +83,8 @@ pub struct PluginDef {
     pub name: String,
     pub source: PluginSource,
     pub table: Table,
+    /// the plugin's isolated environment; modules it `require`s from its `lua/` dir run in it
+    pub env: Table,
     pub inject: Vec<String>,
     pub optional: Vec<String>,
     pub provide: Vec<String>,
@@ -95,6 +97,9 @@ struct Listener {
     func: Function,
     /// policy dispatch: a listener that hasn't answered within this counts as `deny`
     timeout: Option<std::time::Duration>,
+    /// policy dispatch: stateful checks hold one decision slot; only the first registered
+    /// listener of a slot decides (`ctx:on(ev, f, {slot = "fs-observation"})`, SPEC §3.2)
+    slot: Option<String>,
 }
 
 struct ServiceEntry {
@@ -149,7 +154,8 @@ pub struct KernelInner {
 
 #[derive(Default)]
 struct Modules {
-    dirs: Vec<(String, PathBuf)>,
+    /// (plugin, `lua/` dir, the plugin's environment) — modules load into their owner's env
+    dirs: Vec<(String, PathBuf, mlua::RegistryKey)>,
     owner: HashMap<String, String>,
 }
 
@@ -157,43 +163,62 @@ struct Modules {
 pub struct Kernel(pub Arc<KernelInner>);
 
 const PRELUDE: &str = r#"
--- service proxies are cached per (impl, caller ctx); bound methods are memoized per proxy
+-- Service references resolve on every access and every call (SPEC §3.2): a proxy is bound to
+-- (service name, caller ctx), not to one implementation, so when the provider is disposed or
+-- shadowed, the next call goes to whoever provides the service now. Proxies are cached per
+-- (caller, name); bound methods are memoized per method name.
+local resolve -- set by the kernel: name -> current implementation (or nil)
 local cache = setmetatable({}, { __mode = "k" })
-local function make_proxy(impl, caller)
+local NOCALLER = {}
+local function current(name)
+  local impl = resolve(name)
+  if impl == nil then error(("service `%s` is no longer available"):format(name), 3) end
+  return impl
+end
+local function make_proxy(name, caller)
+  local impl = resolve(name)
   if type(impl) ~= "table" then return impl end
-  local by_impl = cache[impl]
-  if not by_impl then
-    by_impl = setmetatable({}, { __mode = "k" })
-    cache[impl] = by_impl
+  local key = caller == nil and NOCALLER or caller
+  local by_caller = cache[key]
+  if not by_caller then
+    by_caller = {}
+    cache[key] = by_caller
   end
-  local p = by_impl[caller]
+  local p = by_caller[name]
   if p then return p end
   local bound = {}
   p = setmetatable({}, {
     __index = function(_, k)
-      local v = impl[k]
-      if type(v) == "function" then
-        local b = bound[k]
-        if not b or b.fn ~= v then
-          b = { fn = v, w = function(_, ...) return v(impl, caller, ...) end }
-          bound[k] = b
+      local v = current(name)[k]
+      if type(v) ~= "function" then return v end
+      local b = bound[k]
+      if not b then
+        -- resolved again at call time: a method reference kept across a provider change
+        -- still reaches the live implementation
+        b = function(_, ...)
+          local cur = current(name)
+          local fn = cur[k]
+          if type(fn) ~= "function" then
+            error(("service `%s` has no method `%s`"):format(name, tostring(k)), 2)
+          end
+          return fn(cur, caller, ...)
         end
-        return b.w
+        bound[k] = b
       end
-      return v
+      return b
     end,
-    __newindex = function(_, k, v) impl[k] = v end,
-    __tostring = function() return "service proxy" end,
+    __newindex = function(_, k, v) current(name)[k] = v end,
+    __tostring = function() return "service proxy: " .. name end,
   })
-  by_impl[caller] = p
+  by_caller[name] = p
   return p
 end
-return make_proxy
+return make_proxy, function(f) resolve = f end
 "#;
 
 impl Kernel {
     pub fn new(lua: Lua, config: serde_json::Value) -> mlua::Result<Self> {
-        let make_proxy: Function = lua.load(PRELUDE).set_name("@kernel/prelude").eval()?;
+        let (make_proxy, set_resolver): (Function, Function) = lua.load(PRELUDE).set_name("@kernel/prelude").eval()?;
         // !Send by design (actor model: one thread owns the VM); Arc for Weak back-references.
         #[allow(clippy::arc_with_non_send_sync)]
         let k = Self(Arc::new(KernelInner {
@@ -205,6 +230,11 @@ impl Kernel {
             reloading: tokio::sync::watch::channel(0).0,
         }));
         k.install_searcher()?;
+        // proxies look up the current provider through this on every access (SPEC §3.2)
+        let w = k.weak();
+        set_resolver.call::<()>(k.lua().create_function(move |_, name: String| {
+            Ok(Self::from_weak(&w).and_then(|k| k.service(&name)).unwrap_or(Value::Nil))
+        })?)?;
         Ok(k)
     }
 
@@ -217,18 +247,26 @@ impl Kernel {
         let searcher = lua.create_function(move |lua, name: String| {
             let Some(k) = Self::from_weak(&w) else { return Ok(mlua::MultiValue::new()) };
             let rel = name.replace('.', "/");
-            let dirs = k.0.modules.lock().unwrap().dirs.clone();
+            let dirs: Vec<(String, PathBuf, Option<Table>)> = {
+                let m = k.0.modules.lock().unwrap();
+                m.dirs.iter().map(|(p, d, env)| (p.clone(), d.clone(), lua.registry_value::<Table>(env).ok())).collect()
+            };
             let mut tried = String::new();
-            for (plugin, dir) in dirs {
+            for (plugin, dir, env) in dirs {
                 for cand in [dir.join(format!("{rel}.lua")), dir.join(&rel).join("init.lua")] {
                     if cand.is_file() {
                         let code = compile_cached(lua, &cand, &format!("@{}", cand.display()))
                             .map_err(|e| mlua::Error::runtime(format!("loading module {name}: {e}")))?;
-                        let f = lua
+                        // the module runs in its plugin's isolated env (globals it sets stay
+                        // with the plugin, reads fall back to _G) — like the plugin's init.lua
+                        let mut chunk = lua
                             .load(&code[..])
                             .set_mode(mlua::chunk::ChunkMode::Binary)
-                            .set_name(format!("@{}", cand.display()))
-                            .into_function()?;
+                            .set_name(format!("@{}", cand.display()));
+                        if let Some(env) = env {
+                            chunk = chunk.set_environment(env);
+                        }
+                        let f = chunk.into_function()?;
                         k.0.modules.lock().unwrap().owner.insert(name.clone(), plugin.clone());
                         return Ok(mlua::MultiValue::from_vec(vec![
                             Value::Function(f),
@@ -247,17 +285,18 @@ impl Kernel {
         Ok(())
     }
 
-    /// Register a directory plugin's `lua/` folder for `require`.
-    fn add_module_dir(&self, plugin: &str, src: &PluginSource) {
-        let Some(p) = &src.path else { return };
+    /// Register a directory plugin's `lua/` folder for `require` (with the plugin's env).
+    fn add_module_dir(&self, d: &PluginDef) {
+        let Some(p) = &d.source.path else { return };
         if !p.is_dir() {
             return;
         }
         let dir = p.join("lua");
         if dir.is_dir() {
+            let Ok(env) = self.lua().create_registry_value(d.env.clone()) else { return };
             let mut m = self.0.modules.lock().unwrap();
-            m.dirs.retain(|(n, _)| n != plugin);
-            m.dirs.push((plugin.to_string(), dir));
+            m.dirs.retain(|(n, _, _)| n != &d.name);
+            m.dirs.push((d.name.clone(), dir, env));
         }
     }
 
@@ -269,7 +308,7 @@ impl Kernel {
             for n in &names {
                 m.owner.remove(n);
             }
-            m.dirs.retain(|(n, _)| n != plugin);
+            m.dirs.retain(|(n, _, _)| n != plugin);
             names
         };
         if names.is_empty() {
@@ -332,7 +371,7 @@ impl Kernel {
             .load(&code[..])
             .set_mode(mode)
             .set_name(src.chunk_name())
-            .set_environment(env)
+            .set_environment(env.clone())
             .eval()
             .map_err(|e| anyhow::anyhow!("loading plugin {}: {e}", src.name_hint))?;
         let name: String = table.get::<Option<String>>("name")?.unwrap_or_else(|| src.name_hint.clone());
@@ -346,7 +385,7 @@ impl Kernel {
         let inject = list("inject")?;
         let optional = list("optional")?;
         let provide = list("provide")?;
-        Ok(PluginDef { name, source: src.clone(), table, inject, optional, provide })
+        Ok(PluginDef { name, source: src.clone(), table, env, inject, optional, provide })
     }
 
     /// Register definitions; a later definition with the same name replaces an earlier one.
@@ -538,7 +577,7 @@ impl Kernel {
             st.order.push(d.name.clone());
             id
         };
-        self.add_module_dir(&d.name, &d.source);
+        self.add_module_dir(d);
         let ctx = self.lua().create_userdata(Ctx { id, kernel: self.weak() })?;
         let apply: Option<Function> = d.table.get("apply")?;
         let t0 = std::time::Instant::now();
@@ -641,10 +680,16 @@ impl Kernel {
         let _ = rx.wait_for(|n| *n == 0).await;
     }
 
-    /// Hot reload (SPEC §3.6 part 5): dispose the targets (cancelling their tasks and tool
-    /// calls), load the new definitions — a definition that fails to load or apply rolls back
-    /// to the previous one — then re-apply dependents in order; one failure doesn't stop the
-    /// rest. Tool calls arriving meanwhile wait ([`Self::reload_barrier`]).
+    /// Hot reload (SPEC §3.6 part 5), in two steps:
+    /// 1. **prepare** — load and validate every target's new definition while the old ones keep
+    ///    running. If a requested plugin's new definition fails (load error, missing provider,
+    ///    dependency cycle), nothing is changed and the error is returned; in a full reload a
+    ///    plugin whose new definition fails simply keeps running on its old one.
+    /// 2. **switch** — dispose the targets (cancelling their tasks and tool calls) in reverse
+    ///    activation order, apply the new definitions in dependency order; a plugin whose new
+    ///    `apply` fails gets its old definition re-applied as a fresh instance, best effort (its
+    ///    runtime state and external side effects are not restored). One failure doesn't stop
+    ///    the rest. Tool calls arriving meanwhile wait ([`Self::reload_barrier`]).
     pub async fn reload(&self, name: Option<&str>) -> anyhow::Result<Vec<String>> {
         self.0.reloading.send_modify(|n| *n += 1);
         struct Done<'a>(&'a tokio::sync::watch::Sender<u32>);
@@ -658,7 +703,7 @@ impl Kernel {
     }
 
     async fn reload_inner(&self, name: Option<&str>) -> anyhow::Result<Vec<String>> {
-        let targets: Vec<String> = match name {
+        let mut targets: Vec<String> = match name {
             None => self.st().defs.iter().map(|d| d.name.clone()).collect(),
             Some(n) => {
                 if !self.st().defs.iter().any(|d| d.name == n) {
@@ -669,56 +714,85 @@ impl Kernel {
                 v
             }
         };
-        // dispose in reverse activation order
-        let order = self.st().order.clone();
-        for n in order.iter().rev() {
+        // 1. prepare: new definitions are loaded and validated before anything is disposed
+        let defs = self.st().defs.clone();
+        let old_defs: HashMap<String, PluginDef> = defs.iter().map(|d| (d.name.clone(), d.clone())).collect();
+        let mut new_defs = Vec::with_capacity(defs.len());
+        let mut kept: Vec<String> = vec![];
+        for d in &defs {
+            if !targets.contains(&d.name) {
+                new_defs.push(d.clone());
+                continue;
+            }
+            match self.load_def(&d.source).and_then(|nd| {
+                if nd.name != d.name {
+                    anyhow::bail!("plugin {} renamed itself to `{}` on reload", d.name, nd.name);
+                }
+                if let Value::Function(_) | Value::Nil = nd.table.get::<Value>("apply")? {
+                    Ok(nd)
+                } else {
+                    anyhow::bail!("plugin {}: `apply` must be a function", d.name)
+                }
+            }) {
+                Ok(nd) => new_defs.push(nd),
+                Err(e) => {
+                    if name == Some(d.name.as_str()) {
+                        // the requested plugin can't be prepared: leave everything as it is
+                        anyhow::bail!("reload of {} aborted, nothing changed: {e}", d.name);
+                    }
+                    self.st().problems.push(format!("{e} (keeping the running definition)"));
+                    kept.push(d.name.clone());
+                    new_defs.push(d.clone());
+                }
+            }
+        }
+        let (order, failed) = Self::resolve_partial(&new_defs);
+        if let Some(n) = name
+            && let Some((_, e)) = failed.iter().find(|(i, _)| new_defs[*i].name == n)
+        {
+            anyhow::bail!("reload of {n} aborted, nothing changed: {e}");
+        }
+        // plugins whose new definition failed to prepare keep running untouched
+        targets.retain(|t| !kept.contains(t));
+        for (i, e) in &failed {
+            self.st().problems.push(format!("plugin {} not started: {e}", new_defs[*i].name));
+        }
+
+        // 2. switch: dispose the targets, then apply the prepared definitions in order
+        let active_order = self.st().order.clone();
+        for n in active_order.iter().rev() {
             if targets.contains(n) {
                 self.dispose_plugin(n).await;
             }
         }
-        // re-evaluate sources
-        let defs = self.st().defs.clone();
-        let old_defs: HashMap<String, _> = defs.iter().map(|d| (d.name.clone(), d.clone())).collect();
-        let mut new_defs = Vec::with_capacity(defs.len());
-        for d in defs {
-            if targets.contains(&d.name) {
-                match self.load_def(&d.source) {
-                    Ok(nd) => new_defs.push(nd),
-                    Err(e) => {
-                        self.st().problems.push(format!("{e}"));
-                        new_defs.push(d);
-                    }
-                }
-            } else {
-                new_defs.push(d);
-            }
-        }
         self.st().defs = new_defs.clone();
-        let (order, failed) = Self::resolve_partial(&new_defs);
-        for (i, e) in failed {
-            self.st().problems.push(format!("plugin {} not started: {e}", new_defs[i].name));
-        }
         let mut applied = vec![];
         for i in order {
             let d = &new_defs[i];
-            if targets.contains(&d.name) {
-                match self.apply(d).await {
-                    Ok(()) => applied.push(d.name.clone()),
-                    Err(e) => {
-                        self.st().problems.push(format!("plugin {} failed: {e}", d.name));
-                        // roll back to the previous definition so the plugin keeps working
-                        if let Some(old) = old_defs.get(&d.name)
-                            && old.table.to_pointer() != d.table.to_pointer()
-                        {
-                            self.dispose_plugin(&d.name).await;
-                            match self.apply(old).await {
-                                Ok(()) => {
-                                    if let Some(slot) = self.st().defs.iter_mut().find(|x| x.name == d.name) {
-                                        *slot = old.clone();
-                                    }
-                                    applied.push(d.name.clone());
+            if !targets.contains(&d.name) {
+                continue;
+            }
+            match self.apply(d).await {
+                Ok(()) => applied.push(d.name.clone()),
+                Err(e) => {
+                    self.st().problems.push(format!("plugin {} failed: {e}", d.name));
+                    // best effort: the old definition as a fresh instance (no state restored)
+                    if let Some(old) = old_defs.get(&d.name)
+                        && old.table.to_pointer() != d.table.to_pointer()
+                    {
+                        self.dispose_plugin(&d.name).await;
+                        match self.apply(old).await {
+                            Ok(()) => {
+                                if let Some(slot) = self.st().defs.iter_mut().find(|x| x.name == d.name) {
+                                    *slot = old.clone();
                                 }
-                                Err(e) => self.st().problems.push(format!("plugin {} rollback failed: {e}", d.name)),
+                                self.st()
+                                    .problems
+                                    .push(format!("plugin {} re-enabled on its previous definition", d.name));
+                                applied.push(d.name.clone());
+                            }
+                            Err(e) => {
+                                self.st().problems.push(format!("plugin {} could not be re-enabled: {e}", d.name))
                             }
                         }
                     }
@@ -768,9 +842,11 @@ impl Kernel {
     }
 
     /// Service proxy bound to a caller ctx (methods receive `(impl, caller, ...)`).
+    /// The proxy resolves the provider on every access and call, so it keeps working across
+    /// provider changes and falls back to the next provider when the current one is disposed.
     pub fn service_proxy(&self, name: &str, caller: Value) -> mlua::Result<Value> {
         match self.service(name) {
-            Some(v) => self.0.make_proxy.call((v, caller)),
+            Some(_) => self.0.make_proxy.call((name, caller)),
             None => Ok(Value::Nil),
         }
     }
@@ -798,10 +874,34 @@ impl Kernel {
         let id = st.next_id;
         st.next_id += 1;
         let v = st.listeners.entry(event.to_string()).or_default();
-        v.push(Listener { id, ctx, priority, func, timeout });
+        v.push(Listener { id, ctx, priority, func, timeout, slot: None });
         // higher priority first; stable for equal priorities (registration order)
         v.sort_by_key(|l| std::cmp::Reverse(l.priority));
         Ok(id)
+    }
+
+    /// Put a listener in a policy decision slot (first registered listener of a slot decides).
+    pub fn set_listener_slot(&self, id: u64, slot: &str) {
+        let mut st = self.st();
+        for v in st.listeners.values_mut() {
+            if let Some(l) = v.iter_mut().find(|l| l.id == id) {
+                l.slot = Some(slot.to_string());
+            }
+        }
+    }
+
+    /// Listener ids that lose their decision slot to an earlier registered listener.
+    fn slot_losers(&self, event: &str) -> HashSet<u64> {
+        let st = self.st();
+        let mut first: HashMap<&str, u64> = HashMap::new();
+        let Some(v) = st.listeners.get(event) else { return HashSet::new() };
+        for l in v {
+            if let Some(s) = &l.slot {
+                let e = first.entry(s.as_str()).or_insert(l.id);
+                *e = (*e).min(l.id);
+            }
+        }
+        v.iter().filter(|l| l.slot.as_deref().is_some_and(|s| first[s] != l.id)).map(|l| l.id).collect()
     }
 
     pub fn off(&self, id: u64) {
@@ -916,25 +1016,29 @@ impl Kernel {
         Value::Nil
     }
 
-    /// Security dispatch (SPEC §3.2 / §3.6): every listener runs and votes; the result is the
-    /// strictest vote, `deny` > `ask` > `allow`. Fail-closed: a listener that errors, times out
-    /// (`on(..., {timeout_ms})`), disconnects or returns something unrecognised votes `deny`.
-    /// A listener votes with nil (no objection), `true`/`"allow"`, `false`/`"deny"`, `"ask"`,
-    /// or a table `{decision = ..., reason = ..., amendment = ...}`, `{block = reason}` (deny),
-    /// `{ask = reason}`. Approval decisions (SPEC §5.9, Codex ReviewDecision): `"allow"` (once),
-    /// `"allow_session"`, `"allow_amend"` (allow + a rule to persist, in `amendment`) — all
-    /// allow-class — and `"abort"` (deny and end the turn). Returns
-    /// `{decision = "allow"|"ask"|"deny", grant?, abort?, amendment?, reason?, reasons}`: `grant` is
-    /// the strongest allow-class vote when allowed; `abort = true` when a deny came from `abort`
-    /// (`block = reason` too when denied, for bail-era callers).
+    /// Security dispatch (SPEC §3.2 `policy`, §3.6 part three). Rules (oh-my-pi `runner.ts`,
+    /// Codex `permission_request.rs`, pi `tool_call`):
+    /// * listeners run in order (priority, then registration); the **first `deny` stops** the
+    ///   dispatch and is final; otherwise the result folds `ask` > `allow`;
+    /// * an error, timeout (`on(..., {timeout_ms})`), cancellation or invalid vote is a `deny`;
+    /// * a vote is `nil` (no objection), `"allow"`, `"deny"`, `"ask"`, or a table with exactly
+    ///   these fields ([`parse_vote`], Cursor-style strict validation — unknown decisions or
+    ///   fields make the vote invalid): `decision` (required) · `reason` · `grant` (with allow:
+    ///   `"allow"|"allow_session"|"allow_amend"`, SPEC §3.6 approval decisions) · `abort` (with
+    ///   deny: end the turn) · `unavailable` (with deny: nobody could answer) · `amendment` ·
+    ///   `sandbox` · `arguments` (rewritten tool arguments);
+    /// * argument rewrites chain in order (the next listener sees the rewritten call) and are
+    ///   dropped when the call is denied; the caller re-validates them against the schema;
+    /// * stateful checks occupy one decision slot (`{slot = name}`): only the first registered
+    ///   listener of a slot runs (dsh `fs-observation-policy`).
+    ///
+    /// Returns `{decision, reason?, reasons, grant?, abort?, unavailable?, amendment?, sandbox?,
+    /// arguments?, block?}` (`block` = the deny reason, for older callers).
     pub async fn policy(&self, event: &str, args: MultiValue) -> mlua::Result<Table> {
         record_event(event);
         self.tap(event, &args);
-        let rank = |d: &str| match d {
-            "deny" => 2,
-            "ask" => 1,
-            _ => 0,
-        };
+        let lua = self.lua().clone();
+        let mut args: Vec<Value> = args.into_vec();
         let mut decision = "allow";
         let mut reason: Option<String> = None;
         let grank = |g: &str| match g {
@@ -944,18 +1048,20 @@ impl Kernel {
         };
         let mut grant = "allow";
         let mut abort = false;
+        let mut unavailable = false;
         let mut amendment = Value::Nil;
         // an `ask` vote may propose an amendment (a rule the approval dialog can offer to keep)
         let mut ask_amendment = Value::Nil;
         // a vote may carry a per-call sandbox (e.g. an approved escalation); the last one wins
         let mut sandbox = Value::Nil;
-        let lua = self.lua().clone();
+        let mut rewritten: Option<Value> = None;
         let reasons = lua.create_table()?;
+        let losers = self.slot_losers(event);
         for (id, f, plugin) in self.listeners(event) {
-            if !self.alive(event, id) {
+            if losers.contains(&id) || !self.alive(event, id) {
                 continue;
             }
-            let call = f.call_async::<Value>(args.clone());
+            let call = f.call_async::<Value>(MultiValue::from_vec(args.clone()));
             let r = match self.listener_timeout(event, id) {
                 Some(d) => match tokio::time::timeout(d, call).await {
                     Ok(r) => r,
@@ -963,82 +1069,104 @@ impl Kernel {
                 },
                 None => call.await,
             };
-            if let Ok(Value::Table(t)) = &r
-                && let Ok(sb) = t.get::<Value>("sandbox")
-                && !sb.is_nil()
-            {
-                sandbox = sb;
-            }
-            let vote_amendment = match &r {
-                Ok(Value::Table(t)) => t.get::<Value>("amendment").unwrap_or(Value::Nil),
-                _ => Value::Nil,
-            };
-            let (raw, why): (&str, Option<String>) = match r {
-                Ok(v) => match parse_vote(&v) {
-                    Some(x) => x,
-                    None => ("deny", Some(format!("invalid policy result from {plugin}"))),
-                },
+            let vote = match r {
+                Ok(v) => parse_vote(&v)
+                    .unwrap_or_else(|why| Vote::deny(format!("invalid policy result from {plugin}: {why}"))),
                 Err(e) => {
                     self.report(event, &plugin, &e);
-                    ("deny", Some(format!("policy check by {plugin} failed: {e}")))
+                    Vote::deny(format!("policy check by {plugin} failed: {e}"))
                 }
             };
-            // fold the approval decisions into the three-way vote
-            let d = match raw {
-                "allow_session" | "allow_amend" => {
-                    if grank(raw) > grank(grant) {
-                        grant = raw;
-                        if !vote_amendment.is_nil() {
-                            amendment = vote_amendment;
-                        }
-                    }
-                    "allow"
-                }
-                "abort" => {
-                    abort = true;
-                    "deny"
-                }
-                "ask" => {
-                    if ask_amendment.is_nil() && !vote_amendment.is_nil() {
-                        ask_amendment = vote_amendment;
-                    }
-                    "ask"
-                }
-                d => d,
-            };
-            if why.is_some() || d != "allow" {
+            if vote.decision != "allow" || vote.reason.is_some() {
                 let e = lua.create_table()?;
                 e.set("plugin", plugin.clone())?;
-                e.set("decision", raw)?;
-                e.set("reason", why.clone())?;
+                e.set("decision", vote.decision)?;
+                e.set("reason", vote.reason.clone())?;
                 reasons.push(e)?;
             }
-            if rank(d) > rank(decision) {
-                decision = d;
-                reason = why;
-            } else if rank(d) == rank(decision) && reason.is_none() {
-                reason = why;
+            if vote.decision == "deny" {
+                // the first deny is final: later listeners can't turn it into an allow
+                decision = "deny";
+                reason = vote.reason;
+                abort = vote.abort;
+                unavailable = vote.unavailable;
+                break;
+            }
+            if let Some(sb) = vote.sandbox {
+                sandbox = sb;
+            }
+            if let Some(a) = vote.arguments {
+                // chained: the next listener sees the rewritten call
+                match args.first() {
+                    Some(Value::Table(call)) => {
+                        let copy = lua.create_table()?;
+                        for pair in call.pairs::<Value, Value>() {
+                            let (k, v) = pair?;
+                            copy.raw_set(k, v)?;
+                        }
+                        copy.raw_set("arguments", a.clone())?;
+                        args[0] = Value::Table(copy);
+                        rewritten = Some(a);
+                    }
+                    _ => {
+                        decision = "deny";
+                        reason = Some(format!("invalid policy result from {plugin}: `arguments` on a non-call event"));
+                        break;
+                    }
+                }
+            }
+            match vote.decision {
+                "ask" => {
+                    if decision == "allow" {
+                        decision = "ask";
+                        reason = vote.reason;
+                    } else if reason.is_none() {
+                        reason = vote.reason;
+                    }
+                    if ask_amendment.is_nil()
+                        && let Some(a) = vote.amendment
+                    {
+                        ask_amendment = a;
+                    }
+                }
+                _ => {
+                    if grank(vote.grant) > grank(grant) {
+                        grant = vote.grant;
+                        if let Some(a) = vote.amendment {
+                            amendment = a;
+                        }
+                    }
+                    if decision == "allow" && reason.is_none() {
+                        reason = vote.reason;
+                    }
+                }
             }
         }
         let out = lua.create_table()?;
         out.set("decision", decision)?;
         out.set("reason", reason.clone())?;
         out.set("reasons", reasons)?;
-        if decision != "deny" {
-            out.set("sandbox", sandbox)?;
-        }
-        if decision == "allow" {
-            out.set("grant", grant)?;
-            out.set("amendment", amendment)?;
-        }
-        if decision == "ask" {
-            out.set("amendment", ask_amendment)?;
-        }
-        if decision == "deny" && abort {
-            out.set("abort", true)?;
-        }
-        if decision == "deny" {
-            out.set("block", reason.unwrap_or_else(|| "denied by policy".into()))?;
+        match decision {
+            "deny" => {
+                if abort {
+                    out.set("abort", true)?;
+                }
+                if unavailable {
+                    out.set("unavailable", true)?;
+                }
+                out.set("block", reason.unwrap_or_else(|| "denied by policy".into()))?;
+            }
+            d => {
+                out.set("sandbox", sandbox)?;
+                // rewrites apply only to calls that aren't denied
+                out.set("arguments", rewritten.unwrap_or(Value::Nil))?;
+                if d == "allow" {
+                    out.set("grant", grant)?;
+                    out.set("amendment", amendment)?;
+                } else {
+                    out.set("amendment", ask_amendment)?;
+                }
+            }
         }
         Ok(out)
     }
@@ -1254,6 +1382,9 @@ impl UserData for Ctx {
                 .and_then(|o| o.get::<Option<f64>>("timeout_ms").ok().flatten())
                 .map(|ms| std::time::Duration::from_millis(ms.max(0.0) as u64));
             let id = k.on_with(this.id, &event, func, prio, timeout)?;
+            if let Some(slot) = opts.as_ref().and_then(|o| o.get::<Option<String>>("slot").ok().flatten()) {
+                k.set_listener_slot(id, &slot);
+            }
             let w = k.weak();
             lua.create_function(move |_, ()| {
                 if let Some(k) = Kernel::from_weak(&w) {
@@ -1417,48 +1548,87 @@ pub fn lua_serde_check(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
-/// One policy vote: `(decision, reason)`; `None` = unrecognised (counted as deny).
-fn parse_vote(v: &Value) -> Option<(&'static str, Option<String>)> {
-    let norm = |s: &str| match s {
-        "allow" => Some("allow"),
-        "allow_session" => Some("allow_session"),
-        "allow_amend" => Some("allow_amend"),
-        "ask" => Some("ask"),
-        "deny" => Some("deny"),
-        "abort" => Some("abort"),
-        _ => None,
-    };
-    let text = |v: Value| match v {
-        Value::String(s) => s.to_str().ok().map(|s| s.to_string()),
-        Value::Nil => None,
-        Value::Boolean(_) => None,
-        other => Some(format!("{other:?}")),
+/// One validated policy vote (SPEC §3.2).
+struct Vote {
+    decision: &'static str,
+    reason: Option<String>,
+    grant: &'static str,
+    abort: bool,
+    unavailable: bool,
+    amendment: Option<Value>,
+    sandbox: Option<Value>,
+    arguments: Option<Value>,
+}
+
+impl Vote {
+    fn of(decision: &'static str) -> Self {
+        Self {
+            decision,
+            reason: None,
+            grant: "allow",
+            abort: false,
+            unavailable: false,
+            amendment: None,
+            sandbox: None,
+            arguments: None,
+        }
+    }
+    fn deny(reason: String) -> Self {
+        Self { reason: Some(reason), ..Self::of("deny") }
+    }
+}
+
+/// Strict vote validation (Cursor CLI hook output): `nil` (no objection), one of the strings
+/// `"allow" | "deny" | "ask"`, or a table whose fields are all known and well-typed. Anything
+/// else — an unknown decision, an unknown field, a wrong type — is invalid (`Err(why)`), which
+/// the dispatcher counts as `deny`.
+fn parse_vote(v: &Value) -> Result<Vote, String> {
+    let decision = |s: &str| match s {
+        "allow" => Ok("allow"),
+        "deny" => Ok("deny"),
+        "ask" => Ok("ask"),
+        other => Err(format!("unknown decision `{other}` (allow, deny or ask)")),
     };
     match v {
-        Value::Nil | Value::Boolean(true) => Some(("allow", None)),
-        Value::Boolean(false) => Some(("deny", None)),
-        Value::String(s) => norm(&s.to_str().ok()?).map(|d| (d, None)),
+        Value::Nil => Ok(Vote::of("allow")),
+        Value::String(s) => decision(&s.to_string_lossy()).map(Vote::of),
         Value::Table(t) => {
-            let reason = text(t.get::<Value>("reason").ok()?);
-            if let Ok(Value::String(d)) = t.get::<Value>("decision") {
-                return norm(&d.to_str().ok()?).map(|d| (d, reason));
+            let mut vote = None::<Vote>;
+            let mut fields: Vec<(String, Value)> = vec![];
+            for pair in t.clone().pairs::<Value, Value>() {
+                let (k, val) = pair.map_err(|e| e.to_string())?;
+                let Value::String(k) = k else { return Err("non-string field".into()) };
+                fields.push((k.to_string_lossy(), val));
             }
-            for k in ["block", "deny"] {
-                match t.get::<Value>(k).ok()? {
-                    Value::Nil | Value::Boolean(false) => {}
-                    other => return Some(("deny", text(other).or(reason))),
+            if let Some((_, d)) = fields.iter().find(|(k, _)| k == "decision") {
+                let Value::String(d) = d else { return Err("`decision` must be a string".into()) };
+                vote = Some(Vote::of(decision(&d.to_string_lossy())?));
+            }
+            let mut vote = vote.ok_or("missing `decision`")?;
+            for (k, val) in fields {
+                match (k.as_str(), val) {
+                    ("decision", _) => {}
+                    ("reason", Value::String(s)) => vote.reason = Some(s.to_string_lossy()),
+                    ("reason", Value::Nil) => {}
+                    ("grant", Value::String(g)) if vote.decision == "allow" => {
+                        vote.grant = match &*g.to_string_lossy() {
+                            "allow" => "allow",
+                            "allow_session" => "allow_session",
+                            "allow_amend" => "allow_amend",
+                            other => return Err(format!("unknown grant `{other}`")),
+                        }
+                    }
+                    ("abort", Value::Boolean(b)) if vote.decision == "deny" => vote.abort = b,
+                    ("unavailable", Value::Boolean(b)) if vote.decision == "deny" => vote.unavailable = b,
+                    ("amendment", a @ Value::Table(_)) => vote.amendment = Some(a),
+                    ("sandbox", sb @ (Value::Table(_) | Value::String(_))) => vote.sandbox = Some(sb),
+                    ("arguments", a @ Value::Table(_)) => vote.arguments = Some(a),
+                    (k, val) => return Err(format!("field `{k}` ({}) not allowed here", val.type_name())),
                 }
             }
-            match t.get::<Value>("ask").ok()? {
-                Value::Nil | Value::Boolean(false) => {}
-                other => return Some(("ask", text(other).or(reason))),
-            }
-            if t.get::<Option<bool>>("allow").ok()? == Some(true) {
-                return Some(("allow", reason));
-            }
-            None
+            Ok(vote)
         }
-        _ => None,
+        other => Err(format!("a {} is not a vote", other.type_name())),
     }
 }
 

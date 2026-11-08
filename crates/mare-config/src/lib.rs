@@ -69,13 +69,14 @@ mare.options = mare.options or {
   perf = { type = "table", desc = "cache sizes / hibernation { highlight_cache, hibernate_after_ms }" },
   models = { type = "table", desc = "per-model overrides" },
   providers = { type = "table", desc = "provider overrides { base_url, api_key }" },
-  peer = { desc = "peer socket + registry (SPEC §5.11): false disables, { name = \"...\" } names the session" },
+  peer = { desc = "peer socket + registry (SPEC §5.11): false disables; { name = \"...\", allow = { \"prompt\", \"events\", ... }, auto_accept = true } names the session, opens methods beyond the peer defaults, delivers inbound messages without asking (on Linux/Windows this trusts any process of the same user)" },
   border = { type = "string", default = "rounded", desc = "panel/popup borders: rounded|single|double|thick|hidden" },
   icons = { type = "string", desc = "icon set: nerd|unicode|ascii (default: auto-detect)" },
   flavor = { type = "string", default = "auto", desc = "theme flavor: auto (OSC 11 background query)|dark|light" },
   logo = { desc = "startup logo on a new session: true (pixel logo) | false | \"compact\" (one line)" },
   prompt = { type = "string", default = "❯", desc = "input prompt symbol" },
   permission = { type = "string", desc = "permission preset: read-only|auto|full-access (default: the permissions plugin's `preset`)" },
+  public_events = { type = "table", desc = "extra event names (or prefix*) added to the public headless/RPC event stream" },
 }
 -- structural keys written by config functions (not user-facing options)
 local STRUCT = {

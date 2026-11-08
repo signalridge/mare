@@ -22,7 +22,7 @@ use serde_json::Value;
 pub mod headless;
 
 /// Current protocol version (`major.minor`).
-pub const PROTOCOL_VERSION: &str = "1.3";
+pub const PROTOCOL_VERSION: &str = "1.4";
 
 /// Default timeout for callbacks into the host.
 pub const DEFAULT_CALLBACK_TIMEOUT_MS: u64 = 30_000;
@@ -77,6 +77,10 @@ pub mod codes {
     pub const BUSY: i64 = -32001;
     /// unsupported protocol major version
     pub const UNSUPPORTED_VERSION: i64 = -32002;
+    /// peer socket: the connection has not presented the session's token (SPEC §5.11)
+    pub const UNAUTHORIZED: i64 = -32003;
+    /// peer socket: the method is not allowed on this connection (`mare.o.peer.allow`)
+    pub const FORBIDDEN: i64 = -32004;
 }
 
 impl Message {
@@ -141,12 +145,24 @@ pub mod methods {
     pub const SESSION_ENTRIES: &str = "session.entries";
     /// available models and the current one (pi `get_available_models`)
     pub const MODELS_LIST: &str = "models.list";
+    /// peer socket (SPEC §5.11): who this session is
+    pub const PEER_INFO: &str = "peer.info";
+    /// peer socket: the unified status (SPEC §5.10), read-only
+    pub const STATUS_GET: &str = "status.get";
+    /// peer socket: the only entry point for messages from other sessions
+    pub const PEER_MESSAGE: &str = "peer.message";
+    /// peer socket: one `peer.idle` notification the next time this session goes idle (or exits)
+    pub const PEER_NOTIFY_WHEN_IDLE: &str = "peer.notify_when_idle";
 
     /// mare → host notifications
     pub const EVENT: &str = "event";
     pub const UI_NOTIFY: &str = "ui.notify";
     /// the unified agent state changed (sent to every connection, unaffected by events.subscribe)
     pub const STATUS_CHANGED: &str = "status/changed";
+    /// peer socket: the session went idle (or exited) after `peer.notify_when_idle`
+    pub const PEER_IDLE: &str = "peer.idle";
+    /// peer socket: the receiving user's decision on a held `peer.message`
+    pub const PEER_MESSAGE_STATUS: &str = "peer.message_status";
 
     /// mare → host requests (callbacks)
     pub const TOOL_CALL: &str = "tool.call";
@@ -176,6 +192,15 @@ pub struct InitializeParams {
     /// Timeout for callbacks into the host (default 30000).
     #[serde(default)]
     pub callback_timeout_ms: Option<u64>,
+    /// Peer socket only: the session's random token from its registry entry `<pid>.json`
+    /// (SPEC §5.11). Required before any other method on a peer connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    /// Peer socket only, from a mare session: the sender's *own* registry token (from its
+    /// `<pid>.json`). Proves the connecting pid is that registered session when its executable
+    /// can't be inspected (Linux non-dumpable processes; Windows later).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_token: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -367,6 +392,95 @@ pub struct OkResult {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// peer socket (SPEC §5.11)
+// ---------------------------------------------------------------------------
+
+/// `peer.info` result.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerInfo {
+    pub name: String,
+    pub pid: u32,
+    pub cwd: String,
+    /// mare version
+    pub version: String,
+    /// methods this connection may call (default set + the session's `peer.allow`)
+    pub allowed: Vec<String>,
+    /// how this platform establishes a peer's identity: "exe" (macOS: registered pid whose
+    /// executable is mare), "registry-token" (Linux: registered pid + that entry's token — proves
+    /// only "same user and registered"), "none" (Windows for now: all peers unverified)
+    pub identity_check: String,
+    /// this connection's sender identity: "session" (verified as above) or "unverified"
+    pub source: String,
+}
+
+/// The sender of a `peer.message` as it describes itself; `name` / `pid`, when given, must match
+/// the connecting session or the message is refused.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerRef {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// `peer.message` params: a message from another session. The sender is established from the
+/// socket's credentials (a registered mare session); a `from` that disagrees is refused. `policy`
+/// is self-reported: shown only, never grounds for allowing anything. Held until the receiving
+/// user confirms unless the session set `peer.auto_accept`; a plugin can take it over via the
+/// `peer/inbound` event. Never an approval.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerMessageParams {
+    #[serde(default)]
+    pub from: PeerRef,
+    pub text: String,
+    /// also send one `peer.idle` notification on this connection the next time the receiver goes idle
+    #[serde(default)]
+    pub notify_when_idle: bool,
+    /// the sender's policy as it reports it (display only until identities can be verified)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<Value>,
+}
+
+/// `peer.message` result.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerMessageResult {
+    /// id of this message (repeated in `peer.message_status`)
+    pub id: String,
+    /// "held" (waiting for the receiving user; the outcome follows as `peer.message_status`),
+    /// "delivered" (`peer.auto_accept`), or "handled" (a plugin took it over via `peer/inbound`)
+    pub status: String,
+}
+
+/// `peer.message_status` notification (mare → peer): the receiving user's decision on a held
+/// message.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerMessageStatus {
+    pub id: String,
+    /// "delivered" | "rejected"
+    pub status: String,
+}
+
+/// `peer.idle` notification (mare → peer).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerIdleParams {
+    pub pid: u32,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// "idle" | "exited"
+    pub state: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -760,11 +874,17 @@ pub fn schema() -> Value {
             SESSION_MESSAGES: m(s::<EmptyParams>(), s::<SessionMessagesResult>()),
             SESSION_ENTRIES: m(s::<EmptyParams>(), s::<SessionEntriesResult>()),
             MODELS_LIST: m(s::<EmptyParams>(), s::<ModelsListResult>()),
+            PEER_INFO: m(s::<EmptyParams>(), s::<PeerInfo>()),
+            STATUS_GET: m(s::<EmptyParams>(), s::<StatusParams>()),
+            PEER_MESSAGE: m(s::<PeerMessageParams>(), s::<PeerMessageResult>()),
+            PEER_NOTIFY_WHEN_IDLE: m(s::<EmptyParams>(), s::<OkResult>()),
         },
         "notifications": {
             EVENT: s::<EventParams>(),
             UI_NOTIFY: s::<UiNotifyParams>(),
             STATUS_CHANGED: s::<StatusParams>(),
+            PEER_IDLE: s::<PeerIdleParams>(),
+            PEER_MESSAGE_STATUS: s::<PeerMessageStatus>(),
         },
         "callbacks": {
             TOOL_CALL: m(s::<ToolCallParams>(), s::<ToolCallResult>()),
@@ -790,6 +910,8 @@ pub fn schema() -> Value {
             "internalError": codes::INTERNAL_ERROR,
             "busy": codes::BUSY,
             "unsupportedVersion": codes::UNSUPPORTED_VERSION,
+            "unauthorized": codes::UNAUTHORIZED,
+            "forbidden": codes::FORBIDDEN,
         },
     })
 }

@@ -19,3 +19,5 @@ pub fn hooks() -> mare_shared::ui::UiHooks {
         normalize_key: keys::normalize_key,
     }
 }
+pub mod term_input;
+pub mod termdetect;

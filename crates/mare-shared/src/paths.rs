@@ -89,6 +89,19 @@ pub fn expand(p: &str) -> PathBuf {
 /// `rename(from, to)` that tolerates Windows' "file in use" errors (SPEC §2.2): an open file
 /// (an editor, an indexer, antivirus) blocks replacing it for a moment, so the temp-file +
 /// rename writes retry for up to ~1 s. Unix renames are atomic and never retried.
+/// Durable file replacement (SPEC §3.6; dsh, Kimi): `tmp` must already be written and
+/// fsynced; rename it over `to` (retrying Windows sharing violations), then fsync the directory
+/// so the rename itself survives a crash (Unix; Windows has no directory fsync).
+pub fn replace_durable(tmp: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    rename_retry(tmp, to)?;
+    #[cfg(unix)]
+    if let Some(dir) = to.parent() {
+        let dir = if dir.as_os_str().is_empty() { std::path::Path::new(".") } else { dir };
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
 pub fn rename_retry(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
     let mut delay = 10u64;
     let mut waited = 0u64;

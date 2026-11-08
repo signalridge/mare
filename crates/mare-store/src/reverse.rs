@@ -88,14 +88,26 @@ pub struct Tail {
 
 /// Read backwards until the most recent `compaction` entry *and* the message it keeps from
 /// (`first_kept`) have been seen. Without a compaction the whole file is read.
+///
+/// Lock-free and frozen (SPEC §3.6, Codex `reverse_jsonl_scanner.rs`): the end offset is taken
+/// once at the start, and an entry after the last '\n' (still being written, or torn) never
+/// counts. Strict like [`crate::read_entries`]: any complete line that does not parse within the
+/// region read is [`crate::CORRUPT`].
 pub fn read_from_compaction(path: &Path) -> Result<Tail> {
     let mut lines = ReverseLines::open(path)?;
+    // drop an unterminated final entry: back the frozen end up to just after the last '\n'
+    lines.pos = complete_end(&mut lines.file, lines.pos)?;
     let mut out: Vec<Value> = Vec::new();
     let mut need: Option<String> = None;
     let mut found_compaction = false;
     let mut stopped = false;
     for raw in lines.by_ref() {
-        let Ok(v) = serde_json::from_slice::<Value>(&raw) else { continue };
+        if raw.iter().all(|b| b.is_ascii_whitespace()) {
+            continue;
+        }
+        let Ok(v) = serde_json::from_slice::<Value>(&raw) else {
+            anyhow::bail!("{}: a line of {} does not parse", crate::CORRUPT, path.display());
+        };
         let is_compaction = v.get("type").and_then(Value::as_str) == Some("compaction");
         let id = v.get("id").and_then(Value::as_str).map(str::to_string);
         if !found_compaction && is_compaction {
@@ -122,7 +134,25 @@ pub fn read_from_compaction(path: &Path) -> Result<Tail> {
     Ok(Tail { entries: out, partial })
 }
 
-/// The last `n` parseable entries (file order).
+/// Offset just after the last '\n' at or before `end` (0 when there is none).
+fn complete_end(file: &mut File, end: u64) -> Result<u64> {
+    let mut pos = end;
+    let mut buf = vec![0u8; 4096];
+    while pos > 0 {
+        let start = pos.saturating_sub(buf.len() as u64);
+        let n = (pos - start) as usize;
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut buf[..n])?;
+        if let Some(i) = buf[..n].iter().rposition(|&b| b == b'\n') {
+            return Ok(start + i as u64 + 1);
+        }
+        pos = start;
+    }
+    Ok(0)
+}
+
+/// The last `n` parseable entries (file order). Lenient — index previews only, never used to
+/// load a session for writing.
 pub fn read_tail(path: &Path, n: usize) -> Result<Vec<Value>> {
     let mut out = Vec::with_capacity(n);
     for raw in ReverseLines::open(path)? {
@@ -137,7 +167,7 @@ pub fn read_tail(path: &Path, n: usize) -> Result<Vec<Value>> {
     Ok(out)
 }
 
-/// The first `n` parseable entries.
+/// The first `n` parseable entries. Lenient — index previews only.
 pub fn read_head(path: &Path, n: usize, max_bytes: usize) -> Result<Vec<Value>> {
     use std::io::BufRead;
     let f = File::open(path)?;

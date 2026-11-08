@@ -12,6 +12,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+serde_json.workspace = true
 nucleo-matcher.workspace = true
 mare-shared.workspace = true
 crossterm.workspace = true

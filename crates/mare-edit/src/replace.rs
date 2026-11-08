@@ -91,6 +91,14 @@ fn splice(content: &str, ranges: &[(usize, usize)], new: &str) -> String {
 }
 
 pub fn replace(content: &str, old: &str, new: &str, replace_all: bool) -> Result<String, ReplaceError> {
+    // a UTF-8 BOM never takes part in matching and is kept as it was (dsh, pi)
+    if let Some(rest) = content.strip_prefix('\u{feff}') {
+        return replace_inner(rest, old, new, replace_all).map(|s| format!("\u{feff}{s}"));
+    }
+    replace_inner(content, old, new, replace_all)
+}
+
+fn replace_inner(content: &str, old: &str, new: &str, replace_all: bool) -> Result<String, ReplaceError> {
     if old.is_empty() {
         return Err(ReplaceError::EmptyOld);
     }
@@ -155,6 +163,11 @@ mod tests {
         let c = "let s = \u{201C}hi\u{201D};   \nnext\n";
         let r = replace(c, "let s = \"hi\";\nnext", "let s = \"yo\";\nnext", false).unwrap();
         assert_eq!(r, "let s = \"yo\";\nnext\n");
+    }
+
+    #[test]
+    fn bom_preserved_and_ignored() {
+        assert_eq!(replace("\u{feff}a\nb\n", "a", "A", false).unwrap(), "\u{feff}A\nb\n");
     }
 
     #[test]

@@ -44,6 +44,16 @@ pub fn is_public(name: &str) -> bool {
     PUBLIC_EVENTS.contains(&name)
 }
 
+/// [`is_public`] plus extra names configured by plugins / init.lua (`public_events`, exact names
+/// or `prefix*`): the whitelist is extendable (SPEC §1).
+pub fn is_public_with(name: &str, extra: &[String]) -> bool {
+    is_public(name)
+        || extra.iter().any(|p| match p.strip_suffix('*') {
+            Some(prefix) => name.starts_with(prefix),
+            None => p == name,
+        })
+}
+
 /// One line of the stream.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Line {
@@ -82,4 +92,16 @@ pub struct Settled {
     pub usage: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn public_events_are_extendable() {
+        let extra = vec!["myplugin/done".to_string(), "workflow/*".to_string()];
+        assert!(super::is_public_with("agent/end", &extra));
+        assert!(super::is_public_with("myplugin/done", &extra));
+        assert!(super::is_public_with("workflow/phase", &extra));
+        assert!(!super::is_public_with("kernel/reloaded", &extra));
+    }
 }

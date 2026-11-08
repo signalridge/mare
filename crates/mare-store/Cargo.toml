@@ -14,8 +14,13 @@ workspace = true
 [dependencies]
 dunce.workspace = true
 anyhow.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 mare-shared.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 tempfile.workspace = true

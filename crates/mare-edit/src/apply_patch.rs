@@ -364,6 +364,11 @@ fn compute_replacements(
 }
 
 fn derive_update(original: &str, path: &Path, chunks: &[UpdateChunk]) -> Result<String, PatchError> {
+    // a UTF-8 BOM is not part of the first line: match without it, put it back (dsh, pi)
+    let (bom, original) = match original.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest),
+        None => ("", original),
+    };
     let crlf = original.contains("\r\n");
     let mut lines: Vec<String> = original.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_string()).collect();
     if lines.last().is_some_and(String::is_empty) {
@@ -375,7 +380,8 @@ fn derive_update(original: &str, path: &Path, chunks: &[UpdateChunk]) -> Result<
         lines.splice(*start..end, new.iter().cloned());
     }
     let nl = if crlf { "\r\n" } else { "\n" };
-    let mut s = lines.join(nl);
+    let mut s = String::from(bom);
+    s.push_str(&lines.join(nl));
     if !lines.is_empty() {
         s.push_str(nl);
     }
@@ -606,6 +612,14 @@ mod tests {
         let p = wrap("*** Update File: f.py\n@@ def a():\n-    x = 1\n+    x = 2\n@@ def b():\n-    x = 1\n+    x = 3");
         apply_patch(&p, dir.path()).unwrap();
         assert_eq!(fs::read_to_string(&f).unwrap(), "def a():\n    x = 2\n\ndef b():\n    x = 3\n");
+    }
+
+    #[test]
+    fn bom_is_kept_and_ignored_for_matching() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("f"), "\u{feff}a\r\nb\r\n").unwrap();
+        let ch = compute_changes("*** Begin Patch\n*** Update File: f\n@@\n-a\n+A\n*** End Patch", dir.path()).unwrap();
+        assert_eq!(ch[0].new.as_deref(), Some("\u{feff}A\r\nb\r\n"));
     }
 
     #[test]
