@@ -40,7 +40,6 @@ mare.tool.command {
   description = "Search file contents with ripgrep.",
   command = { "rg", "--line-number", "--no-heading", "--max-columns=500", "{pattern}", "{path}" },
   params = { pattern = { type = "string", required = true }, path = { type = "string", default = "." } },
-  anchors = true,
 }
 
 -- the UI is Lua components: override, wrap, restyle, rebind
