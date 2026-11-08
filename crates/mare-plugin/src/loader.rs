@@ -5,71 +5,72 @@ use std::path::{Path, PathBuf};
 
 use mare_kernel::{Origin, PluginSource};
 
-/// Built-in plugins, embedded into the binary (Yazi `plugin_preset!` style). Debug builds read
-/// them from `<repo>/plugins` instead so `/reload` picks up edits without rebuilding.
-pub const BUILTINS: &[(&str, &str)] = mare_macro::plugin_preset![
-    "theme-default",
-    "llm",
-    "provider-openai",
-    "provider-anthropic",
-    "provider-openai-compat",
-    "provider-google",
-    "session",
-    "context",
-    "tools",
-    "tools-apply-patch",
-    "jobs",
-    "agent",
-    "permissions",
-    "commands",
-    "review",
-    "ui",
-    "usage",
-    "statusline",
-    "file-ref",
-    "compact",
-    "shell-mode",
-    "status",
-    "notify",
-    "profile",
-    "user-config",
-];
+/// The built-in plugins, listed once. Release builds embed their sources and precompiled
+/// bytecode (Yazi `plugin_preset!` style); debug builds read `preset/plugins/*.lua` live, so
+/// editing one never recompiles anything — `/reload` picks it up.
+macro_rules! builtins {
+    ($($m:ident)::+) => {
+        $($m)::+![
+            "theme-default",
+            "llm",
+            "provider-openai",
+            "provider-anthropic",
+            "provider-openai-compat",
+            "provider-google",
+            "session",
+            "context",
+            "tools",
+            "tools-apply-patch",
+            "jobs",
+            "agent",
+            "permissions",
+            "commands",
+            "review",
+            "ui",
+            "usage",
+            "statusline",
+            "file-ref",
+            "compact",
+            "shell-mode",
+            "status",
+            "notify",
+            "profile",
+            "user-config",
+        ]
+    };
+}
 
-/// The same plugins precompiled to Lua 5.5 bytecode at build time (what mare actually loads).
-pub const BUILTIN_BYTECODE: &[(&str, &[u8])] = mare_macro::plugin_bytecode![
-    "theme-default",
-    "llm",
-    "provider-openai",
-    "provider-anthropic",
-    "provider-openai-compat",
-    "provider-google",
-    "session",
-    "context",
-    "tools",
-    "tools-apply-patch",
-    "jobs",
-    "agent",
-    "permissions",
-    "commands",
-    "review",
-    "ui",
-    "usage",
-    "statusline",
-    "file-ref",
-    "compact",
-    "shell-mode",
-    "status",
-    "notify",
-    "profile",
-    "user-config",
-];
+/// Names of the built-in plugins (load order).
+pub const BUILTIN_NAMES: &[&str] = builtins!(mare_macro::plugin_names);
+
+/// Embedded sources (release builds; extracted to the runtime dir for reading and copying).
+#[cfg(not(debug_assertions))]
+pub const BUILTINS: &[(&str, &str)] = builtins!(mare_macro::plugin_preset);
+
+/// The same plugins precompiled to Lua 5.5 bytecode at build time (what release mare loads).
+#[cfg(not(debug_assertions))]
+pub const BUILTIN_BYTECODE: &[(&str, &[u8])] = builtins!(mare_macro::plugin_bytecode);
 
 /// The scripted `faux` provider: tests, debug builds and `just bench` only (SPEC §3.5.1) —
 /// release builds without the `faux` feature don't ship it.
-#[cfg(any(debug_assertions, feature = "faux"))]
+#[cfg(all(not(debug_assertions), feature = "faux"))]
 const FAUX: &[(&str, &[u8])] = mare_macro::plugin_bytecode!["provider-faux"];
-#[cfg(not(any(debug_assertions, feature = "faux")))]
+#[cfg(all(not(debug_assertions), not(feature = "faux")))]
 const FAUX: &[(&str, &[u8])] = &[];
+
+/// Source of a built-in plugin as text (runtime-dir extraction).
+pub fn builtin_text(name: &str) -> Option<std::borrow::Cow<'static, str>> {
+    #[cfg(debug_assertions)]
+    {
+        std::fs::read_to_string(Path::new(mare_macro::preset_dir!()).join("plugins").join(format!("{name}.lua")))
+            .ok()
+            .map(std::borrow::Cow::Owned)
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        BUILTINS.iter().find(|(n, _)| *n == name).map(|(_, c)| std::borrow::Cow::Borrowed(*c))
+    }
+}
 
 /// Core builtins kept by `mare.builtins.profile = "minimal"` (plus the provider of the
 /// configured model).
@@ -111,19 +112,36 @@ pub fn builtin_enabled(name: &str, cfg: &serde_json::Value) -> bool {
 }
 
 pub fn builtin_sources() -> Vec<PluginSource> {
-    // MARE_DEV_PLUGINS=<dir> loads builtins from disk in any build; debug builds default to the
-    // source tree.
-    let dev = std::env::var("MARE_DEV_PLUGINS").ok().map(PathBuf::from).or_else(|| {
-        if cfg!(debug_assertions) { Some(PathBuf::from(concat!(mare_macro::preset_dir!(), "/plugins"))) } else { None }
-    });
-    BUILTIN_BYTECODE
-        .iter()
-        .chain(FAUX.iter())
-        .map(|(name, code)| {
-            let path = dev.as_ref().map(|d| d.join(format!("{name}.lua"))).filter(|p| p.exists());
-            PluginSource { name_hint: name.to_string(), origin: Origin::Builtin, path, code: Some(code) }
-        })
-        .collect()
+    // debug builds: the live source tree (no embedded copy exists)
+    #[cfg(debug_assertions)]
+    {
+        let dir = std::env::var("MARE_DEV_PLUGINS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(concat!(mare_macro::preset_dir!(), "/plugins")));
+        BUILTIN_NAMES
+            .iter()
+            .chain(std::iter::once(&"provider-faux"))
+            .map(|name| PluginSource {
+                name_hint: name.to_string(),
+                origin: Origin::Builtin,
+                path: Some(dir.join(format!("{name}.lua"))),
+                code: None,
+            })
+            .collect()
+    }
+    // release builds: embedded bytecode; MARE_DEV_PLUGINS=<dir> overrides with files on disk
+    #[cfg(not(debug_assertions))]
+    {
+        let dev = std::env::var("MARE_DEV_PLUGINS").ok().map(PathBuf::from);
+        BUILTIN_BYTECODE
+            .iter()
+            .chain(FAUX.iter())
+            .map(|(name, code)| {
+                let path = dev.as_ref().map(|d| d.join(format!("{name}.lua"))).filter(|p| p.exists());
+                PluginSource { name_hint: name.to_string(), origin: Origin::Builtin, path, code: Some(code) }
+            })
+            .collect()
+    }
 }
 
 /// Plugins in a directory: `name.lua` files or `name/init.lua` directories.

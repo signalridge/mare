@@ -14,6 +14,9 @@ autotests = false
 [[bin]]
 name = "mare"
 path = "src/main.rs"
+# unit-testable logic lives in library crates (mare-tui term_input/termdetect, …); the binary's own
+# test harness would only cost an extra link on every `cargo test`
+test = false
 
 [[test]]
 name = "all"

@@ -20,7 +20,7 @@ debug = false
 [profile.release]
 codegen-units = 1
 lto           = true
-panic         = "abort"   # the panic hook writes a crash report first
+panic         = "unwind"  # mlua turns panics in Rust callbacks into Lua errors (plugin isolation, SPEC §3.6); abort would kill the process
 strip         = true
 
 [profile.dev-opt]

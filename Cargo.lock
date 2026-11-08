@@ -1832,8 +1832,6 @@ dependencies = [
 name = "mare-edit"
 version = "0.1.0"
 dependencies = [
- "serde",
- "serde_json",
  "similar 3.2.1",
  "tempfile",
  "thiserror 2.0.21",
@@ -1932,8 +1930,11 @@ dependencies = [
  "anyhow",
  "dunce",
  "mare-shared",
+ "serde",
  "serde_json",
+ "sha2",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1944,6 +1945,7 @@ dependencies = [
  "mare-shared",
  "nucleo-matcher",
  "pulldown-cmark",
+ "serde_json",
  "similar 3.2.1",
  "syntect",
  "unicode-segmentation",

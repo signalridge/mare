@@ -13,9 +13,15 @@ use mlua::{Lua, Table};
 
 pub use mare_shared::ui::Mode;
 
-pub const UI_PRELUDE: &str = mare_macro::preset!("ui_prelude.lua");
-pub const UI_COMPONENTS: &str = mare_macro::preset!("ui_components.lua");
-pub const TYPES: &str = mare_macro::preset!("types/mare.lua");
+pub fn ui_prelude() -> std::borrow::Cow<'static, str> {
+    mare_macro::preset_text!("ui_prelude.lua")
+}
+pub fn ui_components() -> std::borrow::Cow<'static, str> {
+    mare_macro::preset_text!("ui_components.lua")
+}
+pub fn types_text() -> std::borrow::Cow<'static, str> {
+    mare_macro::preset_text!("types/mare.lua")
+}
 
 pub struct Env {
     pub cwd: PathBuf,
@@ -65,9 +71,9 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     codec::install(lua, &mare)?;
     text::install(lua, &mare, env.cwd.clone())?;
     store::install(lua, &mare)?;
-    let ui_table: Table = lua.load(UI_PRELUDE).set_name("@preset/ui_prelude.lua").eval()?;
+    let ui_table: Table = lua.load(&*ui_prelude()).set_name("@preset/ui_prelude.lua").eval()?;
     ui::install(lua, &mare, ui_table, env.ui.clone())?;
-    lua.load(UI_COMPONENTS).set_name("@preset/ui_components.lua").call::<()>(mare.clone())?;
+    lua.load(&*ui_components()).set_name("@preset/ui_components.lua").call::<()>(mare.clone())?;
     image::install(lua, &mare, env.cwd.clone())?;
     pty::install(lua, &mare, env.cwd.to_string_lossy().into_owned())?;
     sandbox::install(lua, &mare)?;

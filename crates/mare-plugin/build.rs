@@ -4,6 +4,12 @@
 use std::path::Path;
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    // debug builds read the preset live from the source tree (no embedded copy): don't compile
+    // bytecode and don't watch the Lua files, so editing them never triggers a rebuild
+    if std::env::var("PROFILE").as_deref() == Ok("debug") {
+        return;
+    }
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/plugins");
     println!("cargo:rerun-if-changed={}", dir.display());
     let out = Path::new(&std::env::var("OUT_DIR").unwrap()).join("bytecode");

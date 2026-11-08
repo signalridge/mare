@@ -22,3 +22,5 @@ anyhow.workspace = true
 [lib]
 # no doctests in this crate; skipping them saves a rustdoc compile per crate on `cargo test`
 doctest = false
+# no unit tests in src/: skip building an empty test harness on `cargo test`
+test = false

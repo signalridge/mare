@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use crate::loader::BUILTINS;
-use crate::{TYPES, UI_COMPONENTS, UI_PRELUDE};
+use crate::loader::{BUILTIN_NAMES, builtin_text};
+use crate::{types_text, ui_components, ui_prelude};
 
 pub fn dir() -> PathBuf {
     mare_shared::paths::data_dir().join("runtime")
@@ -41,12 +41,14 @@ pub fn ensure() -> Result<PathBuf> {
     if std::fs::read_to_string(&stamp).ok().as_deref().map(str::trim) == Some(version) {
         return Ok(dir);
     }
-    for (name, code) in BUILTINS {
-        write_ro(&dir.join("plugins").join(format!("{name}.lua")), code)?;
+    for name in BUILTIN_NAMES {
+        if let Some(code) = builtin_text(name) {
+            write_ro(&dir.join("plugins").join(format!("{name}.lua")), &code)?;
+        }
     }
-    write_ro(&dir.join("lua/ui_components.lua"), UI_COMPONENTS)?;
-    write_ro(&dir.join("lua/ui_prelude.lua"), UI_PRELUDE)?;
-    write_ro(&dir.join("types/mare.lua"), TYPES)?;
+    write_ro(&dir.join("lua/ui_components.lua"), &ui_components())?;
+    write_ro(&dir.join("lua/ui_prelude.lua"), &ui_prelude())?;
+    write_ro(&dir.join("types/mare.lua"), &types_text())?;
     std::fs::write(&stamp, version)?;
     Ok(dir)
 }
@@ -71,7 +73,6 @@ mare.setup {
 --   description = "Search file contents with ripgrep.",
 --   command = { "rg", "--line-number", "--no-heading", "--max-columns=500", "{pattern}", "{path}" },
 --   params = { pattern = { type = "string", required = true }, path = { type = "string", default = "." } },
---   anchors = true,
 -- }
 
 -- UI: styles, components, keys
