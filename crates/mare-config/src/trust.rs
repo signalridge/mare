@@ -23,7 +23,7 @@ fn save(t: &serde_json::Map<String, serde_json::Value>) -> Result<()> {
 }
 
 fn key(cwd: &Path) -> String {
-    std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().into_owned()
+    dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().into_owned()
 }
 
 /// Recorded decision for a directory (or its nearest recorded ancestor).

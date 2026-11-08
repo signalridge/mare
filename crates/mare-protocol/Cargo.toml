@@ -1,0 +1,17 @@
+[package]
+name         = "mare-protocol"
+description  = "mare RPC protocol: JSON-RPC 2.0 types, versioning and JSON Schema export"
+version.workspace      = true
+edition.workspace      = true
+license.workspace      = true
+authors.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true

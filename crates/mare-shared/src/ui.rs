@@ -71,6 +71,32 @@ pub enum Node {
         tail: bool,
         child: Box<Self>,
     },
+    /// A bordered panel (SPEC §6.3.1): title embedded in the top border, footer (`3 of 42`) at
+    /// the right of the bottom border; `border_style` is a named style (focus / search colors are
+    /// chosen by the Lua component), the charset comes from the theme unless `border` is set.
+    Block {
+        title: Vec<Span>,
+        footer: Option<String>,
+        border_style: String,
+        border: Option<String>,
+        child: Box<Self>,
+    },
+    /// A virtually scrolled list: only `height` rows around `selected` are drawn; selection is a
+    /// full-width background when `focused`, bold otherwise. Inside a Block it adds a scrollbar.
+    List {
+        items: Vec<Line>,
+        selected: Option<usize>,
+        focused: bool,
+        height: usize,
+    },
+    /// Two panes side by side (list + preview, lazygit); stacked when narrower than `stack_below`.
+    Split {
+        left: Box<Self>,
+        right: Box<Self>,
+        /// share of the width for the left pane (0..1)
+        ratio: f32,
+        stack_below: usize,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -85,6 +111,22 @@ pub struct BlockPatch {
 pub struct SelectItem {
     pub label: String,
     pub detail: Option<String>,
+    /// shown in a preview pane next to the list (multi-pane overlays, SPEC §6.3.1)
+    pub preview: Option<Node>,
+}
+
+/// One tab of a tabbed select (`Running │ All`): its own items and selection.
+pub struct SelectTab {
+    pub name: String,
+    pub items: Vec<SelectItem>,
+    pub selected: usize,
+}
+
+/// What a select returns: the chosen item (0-based) and the tab it was in.
+#[derive(Clone, Copy, Debug)]
+pub struct SelectReply {
+    pub index: usize,
+    pub tab: usize,
 }
 
 pub enum UiCmd {
@@ -127,7 +169,14 @@ pub enum UiCmd {
         title: String,
         items: Vec<SelectItem>,
         selected: usize,
-        reply: oneshot::Sender<Option<usize>>,
+        /// initial filter text (`/model son` opens the picker already filtered)
+        filter: String,
+        /// tabbed views (empty = no tabs; then `items` is the list)
+        tabs: Vec<SelectTab>,
+        tab: usize,
+        /// "list" | "confirm" (centered dialog with [Y]es [N]o buttons)
+        kind: String,
+        reply: oneshot::Sender<Option<SelectReply>>,
     },
     Input {
         title: String,
@@ -136,6 +185,12 @@ pub enum UiCmd {
         reply: oneshot::Sender<Option<String>>,
     },
     Overlay {
+        title: String,
+        node: Node,
+    },
+    /// full-screen transcript viewer with plugin-supplied content (e.g. a sub-session file);
+    /// sending the same title again refreshes it in place, keeping the scroll position
+    TranscriptView {
         title: String,
         node: Node,
     },
@@ -151,6 +206,11 @@ pub enum UiCmd {
     EditorHint {
         text: String,
     },
+    /// Frontend display flag (`show_thinking`, `expand_all`, …) set from Lua.
+    Flag {
+        name: String,
+        value: bool,
+    },
     Bind {
         key: String,
         action: String,
@@ -164,6 +224,12 @@ pub enum UiCmd {
     },
     /// desktop notification via OSC 9 (falls back to BEL)
     NotifyOs {
+        text: String,
+        /// "auto" | "osc9" | "osc777" | "osc99"
+        protocol: String,
+    },
+    /// terminal window title (OSC 0/2)
+    Title {
         text: String,
     },
     Clear,
@@ -179,6 +245,11 @@ pub struct UiShared {
     pub keymap: RwLock<HashMap<String, String>>,
     /// terminal focus (tracked via focus-change reporting)
     pub focused: AtomicBool,
+    /// messages waiting in the agent's queue (set by the ui plugin): with an empty input, ↑ edits
+    /// the last queued message and Enter offers send-now / steer / interrupt (SPEC §6.8)
+    pub queued: std::sync::atomic::AtomicUsize,
+    /// title of the plugin-supplied transcript view while it is open (`mare.ui.transcript_title`)
+    pub transcript_title: RwLock<Option<String>>,
     /// injected by the layer that owns the renderer (mare-host → mare-tui), so lower crates
     /// can render nodes / normalize keys without depending on the TUI
     pub hooks: std::sync::OnceLock<UiHooks>,
@@ -201,6 +272,8 @@ impl UiShared {
             next_id: AtomicU64::new(1),
             keymap: RwLock::new(HashMap::new()),
             focused: AtomicBool::new(true),
+            queued: std::sync::atomic::AtomicUsize::new(0),
+            transcript_title: RwLock::new(None),
             hooks: std::sync::OnceLock::new(),
         })
     }

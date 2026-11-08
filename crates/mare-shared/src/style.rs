@@ -70,6 +70,27 @@ pub struct Style {
     pub underline: bool,
     pub strike: bool,
     pub reverse: bool,
+    /// OSC 8 hyperlink target (interned id from [`link_id`]; 0 = none)
+    pub link: u32,
+}
+
+static LINKS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Intern a hyperlink URL for [`Style::link`]. Ids are stable for the process lifetime.
+pub fn link_id(url: &str) -> u32 {
+    let mut v = LINKS.lock().unwrap();
+    if let Some(i) = v.iter().rposition(|u| u == url) {
+        return i as u32 + 1;
+    }
+    v.push(url.to_string());
+    v.len() as u32
+}
+
+fn link_url(id: u32) -> Option<String> {
+    if id == 0 {
+        return None;
+    }
+    LINKS.lock().unwrap().get(id as usize - 1).cloned()
 }
 
 impl Style {
@@ -83,7 +104,12 @@ impl Style {
             underline: false,
             strike: false,
             reverse: false,
+            link: 0,
         }
+    }
+    pub fn link(mut self, url: &str) -> Self {
+        self.link = link_id(url);
+        self
     }
     pub fn fg(mut self, c: Color) -> Self {
         self.fg = Some(c);
@@ -131,6 +157,9 @@ impl Style {
         self.underline |= other.underline;
         self.strike |= other.strike;
         self.reverse |= other.reverse;
+        if other.link != 0 {
+            self.link = other.link;
+        }
         self
     }
 }
@@ -501,6 +530,10 @@ pub fn sanitize(s: &str) -> String {
 pub struct Theme {
     /// Named styles (Neovim highlight-group style): `MareAccent`, `MareToolName`, ...
     pub styles: HashMap<String, Style>,
+    /// border charset for panels and popups: rounded | single | double | thick | hidden
+    pub border: String,
+    /// icon set: nerd | unicode | ascii
+    pub icons: String,
 }
 
 /// Short slot names used by the core renderers → named styles.
@@ -525,6 +558,8 @@ const ALIASES: &[(&str, &str)] = &[
     ("diff_del_bg", "MareDiffDelete"),
     ("diff_add_fg", "MareDiffAddText"),
     ("diff_del_fg", "MareDiffDeleteText"),
+    ("diff_add_word", "MareDiffAddWord"),
+    ("diff_del_word", "MareDiffDeleteWord"),
     ("selection_bg", "MareSelection"),
 ];
 
@@ -567,6 +602,8 @@ impl Default for Theme {
         set("MareDiffDelete", Style::new().bg(rgb(0x45, 0x21, 0x25)));
         set("MareDiffAddText", fg(rgb(0x98, 0xc3, 0x79)));
         set("MareDiffDeleteText", fg(rgb(0xe0, 0x6c, 0x75)));
+        set("MareDiffAddWord", Style::new().bg(rgb(0x2e, 0x5c, 0x3a)));
+        set("MareDiffDeleteWord", Style::new().bg(rgb(0x6e, 0x30, 0x36)));
         set("MareSelection", Style::new().bg(rgb(0x3a, 0x3a, 0x3a)));
         set("MareSpinner", fg(rgb(0xd7, 0x87, 0x5f)));
         set("MareStatus", fg(rgb(0x8a, 0x8a, 0x8a)));
@@ -574,7 +611,20 @@ impl Default for Theme {
         set("MarePopupTitle", fg(rgb(0xd7, 0x87, 0x5f)).bold());
         set("MarePopupSelected", fg(rgb(0xd7, 0x87, 0x5f)).bold());
         set("MareHint", fg(rgb(0x6c, 0x6c, 0x6c)));
-        Self { styles }
+        // interface shell (SPEC §6.3.1, after lazygit / Yazi)
+        set("MareBorderActive", fg(rgb(0xd7, 0x87, 0x5f)).bold());
+        set("MareBorderSearch", fg(rgb(0x56, 0xb6, 0xc2)).bold());
+        set("MareTitle", fg(rgb(0xd7, 0x87, 0x5f)).bold());
+        set("MareSelectionInactive", Style::new().bold());
+        set("MareKeyHint", fg(rgb(0xd7, 0x87, 0x5f)));
+        set("MareModeSafe", fg(rgb(0x1c, 0x1c, 0x1c)).bg(rgb(0x98, 0xc3, 0x79)).bold());
+        set("MareModeAuto", fg(rgb(0x1c, 0x1c, 0x1c)).bg(rgb(0x61, 0xaf, 0xef)).bold());
+        set("MareModeYolo", fg(rgb(0xff, 0xff, 0xff)).bg(rgb(0xd7, 0x3a, 0x49)).bold());
+        set("MareNotifyInfo", fg(rgb(0x98, 0xc3, 0x79)).bold());
+        set("MareNotifyWarn", fg(rgb(0xe5, 0xc0, 0x7b)).bold());
+        set("MareNotifyError", fg(rgb(0xe0, 0x6c, 0x75)).bold());
+        set("MareScrollbar", fg(rgb(0x8a, 0x8a, 0x8a)));
+        Self { styles, border: "rounded".into(), icons: "unicode".into() }
     }
 }
 
@@ -736,6 +786,18 @@ pub fn line_to_ansi(line: &Line, width: usize, mode: ColorMode) -> String {
             continue;
         }
         if last != Some(span.style) {
+            let prev_link = last.map_or(0, |l| l.link);
+            if prev_link != span.style.link {
+                // OSC 8 hyperlinks: close the previous target, open the new one
+                if prev_link != 0 {
+                    out.push_str("\x1b]8;;\x1b\\");
+                }
+                if let Some(url) = link_url(span.style.link) {
+                    out.push_str("\x1b]8;;");
+                    out.extend(url.chars().filter(|c| !c.is_control()));
+                    out.push_str("\x1b\\");
+                }
+            }
             out.push_str(&style_sgr(span.style, mode));
             last = Some(span.style);
         }
@@ -745,6 +807,9 @@ pub fn line_to_ansi(line: &Line, width: usize, mode: ColorMode) -> String {
         } else {
             out.push_str(&span.text);
         }
+    }
+    if last.is_some_and(|l| l.link != 0) {
+        out.push_str("\x1b]8;;\x1b\\");
     }
     if let Some(bg) = line.fill_bg {
         let w = line.width();
@@ -790,6 +855,14 @@ mod tests {
     fn truncate() {
         assert_eq!(truncate_str("hello world", 6, "…"), "hello…");
         assert_eq!(truncate_str("中文中文", 5, "…"), "中文…");
+    }
+
+    #[test]
+    fn osc8_links() {
+        let l = Line::new(vec![Span::raw("see "), Span::styled("docs", Style::new().link("https://x.dev"))]);
+        let a = line_to_ansi(&l, 80, ColorMode::TrueColor);
+        assert!(a.contains("\x1b]8;;https://x.dev\x1b\\"), "{a:?}");
+        assert!(a.contains("docs\x1b]8;;\x1b\\"), "{a:?}");
     }
 
     #[test]

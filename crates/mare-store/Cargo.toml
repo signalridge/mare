@@ -12,8 +12,10 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+dunce.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
+mare-shared.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

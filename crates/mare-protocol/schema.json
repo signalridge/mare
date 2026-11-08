@@ -1,0 +1,1315 @@
+{
+  "$comment": "mare RPC protocol — JSON-RPC 2.0, one message per line on stdin/stdout (mare --rpc)",
+  "callbacks": {
+    "hook.call": {
+      "params": {
+        "$defs": {
+          "HookMode": {
+            "oneOf": [
+              {
+                "const": "emit",
+                "description": "notification: the result is ignored",
+                "type": "string"
+              },
+              {
+                "const": "bail",
+                "description": "first non-null result wins (e.g. `tool/before` → `{\"block\": \"reason\"}`)",
+                "type": "string"
+              },
+              {
+                "const": "waterfall",
+                "description": "the result replaces the value (e.g. `request/build`, `context/transform`)",
+                "type": "string"
+              },
+              {
+                "const": "policy",
+                "description": "security vote (SPEC §3.6): every listener votes, deny > ask > allow; `{\"decision\":\n\"allow\"|\"ask\"|\"deny\", \"reason\": …}` (or `{\"block\": reason}`). A host that times out,\ndisconnects or answers invalidly votes deny. Used by `tool/before` and `tool/approval`.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "`hook.call` (mare → host)",
+        "properties": {
+          "args": {
+            "description": "the event arguments (for waterfall: the current value first)",
+            "items": true,
+            "type": "array"
+          },
+          "event": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/$defs/HookMode"
+          }
+        },
+        "required": [
+          "event",
+          "mode",
+          "args"
+        ],
+        "title": "HookCallParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "`hook.call` result: `null`/absent `value` = don't intervene",
+        "properties": {
+          "value": {
+            "default": null
+          }
+        },
+        "title": "HookCallResult",
+        "type": "object"
+      }
+    },
+    "tool.call": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "`tool.call` (mare → host)",
+        "properties": {
+          "arguments": {
+            "default": null
+          },
+          "callId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "callId"
+        ],
+        "title": "ToolCallParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "`tool.call` result (host → mare)",
+        "properties": {
+          "content": {
+            "default": null,
+            "description": "text, or content blocks (`[{\"type\": \"text\", \"text\": ...}]`)"
+          },
+          "isError": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "title": "ToolCallResult",
+        "type": "object"
+      }
+    },
+    "ui.confirm": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "default": {
+            "default": null,
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "prompt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "title": "UiConfirmParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "confirmed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "confirmed"
+        ],
+        "title": "UiConfirmResult",
+        "type": "object"
+      }
+    },
+    "ui.input": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "placeholder": {
+            "default": "",
+            "type": "string"
+          },
+          "secret": {
+            "default": false,
+            "type": "boolean"
+          },
+          "title": {
+            "default": "",
+            "type": "string"
+          }
+        },
+        "title": "UiInputParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "text": {
+            "default": null,
+            "description": "null when cancelled",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "UiInputResult",
+        "type": "object"
+      }
+    },
+    "ui.select": {
+      "params": {
+        "$defs": {
+          "UiSelectItem": {
+            "properties": {
+              "detail": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/UiSelectItem"
+            },
+            "type": "array"
+          },
+          "selected": {
+            "default": 0,
+            "description": "0-based preselected index",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": {
+            "default": "",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "UiSelectParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "0-based index, or null when cancelled",
+        "properties": {
+          "index": {
+            "default": null,
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "UiSelectResult",
+        "type": "object"
+      }
+    }
+  },
+  "envelope": {
+    "$defs": {
+      "RequestId": {
+        "anyOf": [
+          {
+            "format": "int64",
+            "type": "integer"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "Request id: number or string."
+      },
+      "RpcError": {
+        "properties": {
+          "code": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "data": true,
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Any incoming line: request (method + id), notification (method, no id) or response (id +\nresult/error).",
+    "properties": {
+      "error": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RpcError"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "id": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RequestId"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "jsonrpc": {
+        "type": "string"
+      },
+      "method": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "params": true,
+      "result": true
+    },
+    "required": [
+      "jsonrpc"
+    ],
+    "title": "Message",
+    "type": "object"
+  },
+  "errors": {
+    "busy": -32001,
+    "internalError": -32603,
+    "invalidParams": -32602,
+    "invalidRequest": -32600,
+    "methodNotFound": -32601,
+    "parseError": -32700,
+    "unsupportedVersion": -32002
+  },
+  "methods": {
+    "abort": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "OkResult",
+        "type": "object"
+      }
+    },
+    "command.run": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "text": {
+            "description": "e.g. `/compact focus on the parser`",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "CommandRunParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "OkResult",
+        "type": "object"
+      }
+    },
+    "compact": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "instructions": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "CompactParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "OkResult",
+        "type": "object"
+      }
+    },
+    "events.subscribe": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "`events.subscribe`: event-name patterns (`agent/*`, `agent/tool-end`). Default: everything.",
+        "properties": {
+          "exclude": {
+            "default": null,
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "include": {
+            "default": null,
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "title": "EventsSubscribeParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "OkResult",
+        "type": "object"
+      }
+    },
+    "follow_up": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "TextParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "OkResult",
+        "type": "object"
+      }
+    },
+    "hooks.subscribe": {
+      "params": {
+        "$defs": {
+          "HookMode": {
+            "oneOf": [
+              {
+                "const": "emit",
+                "description": "notification: the result is ignored",
+                "type": "string"
+              },
+              {
+                "const": "bail",
+                "description": "first non-null result wins (e.g. `tool/before` → `{\"block\": \"reason\"}`)",
+                "type": "string"
+              },
+              {
+                "const": "waterfall",
+                "description": "the result replaces the value (e.g. `request/build`, `context/transform`)",
+                "type": "string"
+              },
+              {
+                "const": "policy",
+                "description": "security vote (SPEC §3.6): every listener votes, deny > ask > allow; `{\"decision\":\n\"allow\"|\"ask\"|\"deny\", \"reason\": …}` (or `{\"block\": reason}`). A host that times out,\ndisconnects or answers invalidly votes deny. Used by `tool/before` and `tool/approval`.",
+                "type": "string"
+              }
+            ]
+          },
+          "HookSpec": {
+            "properties": {
+              "event": {
+                "description": "kernel event, e.g. `tool/before`, `request/build`, `agent/turn-stopping`",
+                "type": "string"
+              },
+              "mode": {
+                "$ref": "#/$defs/HookMode",
+                "default": "bail"
+              },
+              "priority": {
+                "default": 0,
+                "description": "listeners with higher priority run first",
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "event"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "hooks": {
+            "items": {
+              "$ref": "#/$defs/HookSpec"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "hooks"
+        ],
+        "title": "HooksSubscribeParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "OkResult",
+        "type": "object"
+      }
+    },
+    "initialize": {
+      "params": {
+        "$defs": {
+          "ClientCapabilities": {
+            "properties": {
+              "hooks": {
+                "default": false,
+                "description": "host answers `hook.call` for hooks it subscribes",
+                "type": "boolean"
+              },
+              "tools": {
+                "default": false,
+                "description": "host answers `tool.call` for tools it registers",
+                "type": "boolean"
+              },
+              "ui": {
+                "default": false,
+                "description": "host answers `ui.select` / `ui.input` / `ui.confirm` and shows `ui.notify`",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "ClientInfo": {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "callbackTimeoutMs": {
+            "default": null,
+            "description": "Timeout for callbacks into the host (default 30000).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "capabilities": {
+            "$ref": "#/$defs/ClientCapabilities",
+            "default": {
+              "hooks": false,
+              "tools": false,
+              "ui": false
+            },
+            "description": "Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply)."
+          },
+          "client": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ClientInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "protocolVersion": {
+            "default": null,
+            "description": "Protocol version the host speaks (`major.minor`); the major version must match.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "InitializeParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "ClientCapabilities": {
+            "properties": {
+              "hooks": {
+                "default": false,
+                "description": "host answers `hook.call` for hooks it subscribes",
+                "type": "boolean"
+              },
+              "tools": {
+                "default": false,
+                "description": "host answers `tool.call` for tools it registers",
+                "type": "boolean"
+              },
+              "ui": {
+                "default": false,
+                "description": "host answers `ui.select` / `ui.input` / `ui.confirm` and shows `ui.notify`",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "ServerCapabilities": {
+            "properties": {
+              "callbacks": {
+                "$ref": "#/$defs/ClientCapabilities",
+                "description": "callbacks the server will use (subset of what the host declared)"
+              },
+              "methods": {
+                "description": "host → mare methods implemented by this server",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "methods",
+              "callbacks"
+            ],
+            "type": "object"
+          },
+          "ServerInfo": {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "capabilities": {
+            "$ref": "#/$defs/ServerCapabilities"
+          },
+          "protocolVersion": {
+            "type": "string"
+          },
+          "server": {
+            "$ref": "#/$defs/ServerInfo"
+          }
+        },
+        "required": [
+          "protocolVersion",
+          "server",
+          "capabilities"
+        ],
+        "title": "InitializeResult",
+        "type": "object"
+      }
+    },
+    "options.get": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "keys": {
+            "default": null,
+            "description": "option names (default: all)",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "title": "OptionsGetParams",
+        "type": "object"
+      },
+      "result": {
+        "type": "object"
+      }
+    },
+    "options.set": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "values": {
+            "additionalProperties": true,
+            "description": "name → value (e.g. `{\"model\": \"openai/gpt-6.1-terra\", \"effort\": \"high\"}`)",
+            "type": "object"
+          }
+        },
+        "required": [
+          "values"
+        ],
+        "title": "OptionsSetParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "OkResult",
+        "type": "object"
+      }
+    },
+    "prompt": {
+      "params": {
+        "$defs": {
+          "Attachment": {
+            "description": "A file (text is inlined into the prompt) or an image (path or base64 data).",
+            "properties": {
+              "data": {
+                "default": null,
+                "description": "base64 image data (with `mime`)",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "mime": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "attachments": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/Attachment"
+            },
+            "type": "array"
+          },
+          "text": {
+            "type": "string"
+          },
+          "wait": {
+            "default": false,
+            "description": "respond only when the run finished (result in `PromptResult.result`); otherwise respond\nimmediately and follow progress through `event` notifications",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "PromptParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "queued": {
+            "default": false,
+            "description": "the agent was busy: the message was queued as a follow-up",
+            "type": "boolean"
+          },
+          "result": {
+            "description": "with `wait`: `{text, messages, usage, error?}` of the finished run"
+          },
+          "started": {
+            "default": false,
+            "description": "a new run started",
+            "type": "boolean"
+          }
+        },
+        "title": "PromptResult",
+        "type": "object"
+      }
+    },
+    "session.fork": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "beforeEntry": {
+            "default": null,
+            "description": "fork the path before this entry id (default: copy the whole current path)",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "SessionForkParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Session description (`session.new` / `resume` / `fork` results, `session.list` items carry\nwhatever the session index records).",
+        "properties": {
+          "id": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "SessionInfo",
+        "type": "object"
+      }
+    },
+    "session.list": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "all": {
+            "default": false,
+            "description": "every project instead of the current working directory",
+            "type": "boolean"
+          }
+        },
+        "title": "SessionListParams",
+        "type": "object"
+      },
+      "result": {
+        "items": {
+          "type": "object"
+        },
+        "type": "array"
+      }
+    },
+    "session.new": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SessionNewParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Session description (`session.new` / `resume` / `fork` results, `session.list` items carry\nwhatever the session index records).",
+        "properties": {
+          "id": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "SessionInfo",
+        "type": "object"
+      }
+    },
+    "session.resume": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "description": "session file path, or a session id (prefix)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "SessionResumeParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Session description (`session.new` / `resume` / `fork` results, `session.list` items carry\nwhatever the session index records).",
+        "properties": {
+          "id": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "SessionInfo",
+        "type": "object"
+      }
+    },
+    "shutdown": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "OkResult",
+        "type": "object"
+      }
+    },
+    "state.get": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "type": "object"
+      }
+    },
+    "steer": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "TextParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "OkResult",
+        "type": "object"
+      }
+    },
+    "tools.register": {
+      "params": {
+        "$defs": {
+          "ToolSpec": {
+            "description": "A tool implemented by the host; equal to built-in tools (same truncation, timeout, display).",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "parameters": {
+                "default": null,
+                "description": "JSON Schema of the arguments"
+              },
+              "readonly": {
+                "default": false,
+                "description": "no side effects: may run in parallel with other read-only calls",
+                "type": "boolean"
+              },
+              "snippet": {
+                "default": null,
+                "description": "one line for the system prompt's tool list",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "description"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "tools": {
+            "items": {
+              "$ref": "#/$defs/ToolSpec"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tools"
+        ],
+        "title": "ToolsRegisterParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "OkResult",
+        "type": "object"
+      }
+    }
+  },
+  "notifications": {
+    "event": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "`event` notification params — exactly one `mare -p --json` line.",
+      "properties": {
+        "data": {
+          "default": null
+        },
+        "type": {
+          "description": "kernel event name, e.g. `agent/start`, `agent/stream`, `agent/tool-end`, `agent/end`",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "EventParams",
+      "type": "object"
+    },
+    "status/changed": {
+      "$defs": {
+        "StatusSession": {
+          "properties": {
+            "id": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "default": null,
+              "description": "the session JSONL file",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "resume": {
+              "default": null,
+              "description": "argv that resumes this session, e.g. [\"mare\", \"-r\", \"<id>\"]",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "`status/changed` (mare → host): the unified agent state of SPEC §5.10.",
+      "properties": {
+        "cwd": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "default": "",
+          "description": "what it is doing or waiting for (\"bash: cargo test\", \"waiting: Allow git push?\")",
+          "type": "string"
+        },
+        "model": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pid": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "seq": {
+          "description": "strictly increasing; drop updates with a lower seq than the last one seen",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "$ref": "#/$defs/StatusSession",
+          "default": {
+            "id": null,
+            "path": null,
+            "resume": null
+          }
+        },
+        "state": {
+          "description": "idle | working | blocked",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "seq"
+      ],
+      "title": "StatusParams",
+      "type": "object"
+    },
+    "ui.notify": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "level": {
+          "default": null,
+          "description": "info | success | warning | error",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "UiNotifyParams",
+      "type": "object"
+    }
+  },
+  "protocolVersion": "1.2"
+}

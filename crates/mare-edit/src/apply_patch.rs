@@ -154,8 +154,8 @@ pub fn parse_patch(text: &str) -> Result<Vec<Hunk>, PatchError> {
             let mut chunks = Vec::new();
             while i < body.len() {
                 let l = body[i];
-                if l.trim().is_empty() && chunks.is_empty() && !l.starts_with(' ') {
-                    // tolerate blank line(s) directly after the header
+                if l.trim().is_empty() {
+                    // Codex: skip blank lines separating chunks (and directly after the header)
                     i += 1;
                     continue;
                 }
@@ -390,31 +390,60 @@ fn read(path: &Path, what: &str) -> Result<String, PatchError> {
 }
 
 /// Dry-run: parse the patch and compute every file's old/new contents without writing.
+///
+/// Hunks apply in order against an in-memory view of the files (Codex applies them one by one on
+/// disk), so a later hunk sees the effect of an earlier one on the same path.
 pub fn compute_changes(text: &str, cwd: &Path) -> Result<Vec<FileChange>, PatchError> {
     let hunks = parse_patch(text)?;
     if hunks.is_empty() {
         return Err(PatchError::Invalid("patch contains no file operations".into()));
     }
+    // path -> current contents (None = deleted by an earlier hunk)
+    let mut view: std::collections::HashMap<PathBuf, Option<String>> = std::collections::HashMap::new();
+    let current =
+        |view: &std::collections::HashMap<PathBuf, Option<String>>, abs: &Path, what: &str| match view.get(abs) {
+            Some(Some(s)) => Ok(s.clone()),
+            Some(None) => Err(PatchError::Io {
+                context: format!("failed to read file to {what} {}", abs.display()),
+                source: std::io::Error::from(std::io::ErrorKind::NotFound),
+            }),
+            None => read(abs, what),
+        };
     let mut out = Vec::new();
     for h in hunks {
         match h {
             Hunk::Add { path, contents } => {
                 let abs = resolve(cwd, &path);
-                let old = std::fs::read_to_string(&abs).ok();
+                let old = match view.get(&abs) {
+                    Some(v) => v.clone(),
+                    None => std::fs::read_to_string(&abs).ok(),
+                };
+                view.insert(abs.clone(), Some(contents.clone()));
                 out.push(FileChange { path: abs, move_to: None, kind: ChangeKind::Add, old, new: Some(contents) });
             }
             Hunk::Delete { path } => {
                 let abs = resolve(cwd, &path);
-                let old = read(&abs, "delete")?;
+                let old = current(&view, &abs, "delete")?;
+                view.insert(abs.clone(), None);
                 out.push(FileChange { path: abs, move_to: None, kind: ChangeKind::Delete, old: Some(old), new: None });
             }
             Hunk::Update { path, move_to, chunks } => {
                 let abs = resolve(cwd, &path);
-                let old = read(&abs, "update")?;
+                let old = current(&view, &abs, "update")?;
                 let new = derive_update(&old, &path, &chunks)?;
+                let dest = move_to.map(|m| resolve(cwd, &m));
+                match &dest {
+                    Some(d) if d != &abs => {
+                        view.insert(abs.clone(), None);
+                        view.insert(d.clone(), Some(new.clone()));
+                    }
+                    _ => {
+                        view.insert(abs.clone(), Some(new.clone()));
+                    }
+                }
                 out.push(FileChange {
                     path: abs,
-                    move_to: move_to.map(|m| resolve(cwd, &m)),
+                    move_to: dest,
                     kind: ChangeKind::Update,
                     old: Some(old),
                     new: Some(new),
@@ -491,6 +520,28 @@ mod tests {
     }
 
     #[test]
+    fn later_hunks_see_earlier_ones() {
+        // Codex applies hunks one after another; two updates of one file must both land
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        let p = wrap(
+            "*** Update File: a.txt\n@@\n-one\n+ONE\n*** Update File: a.txt\n@@\n-three\n+THREE\n\
+             *** Add File: b.txt\n+x\n*** Update File: b.txt\n@@\n-x\n+y",
+        );
+        apply_patch(&p, dir.path()).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "ONE\ntwo\nTHREE\n");
+        assert_eq!(fs::read_to_string(dir.path().join("b.txt")).unwrap(), "y\n");
+    }
+
+    #[test]
+    fn blank_line_between_chunks_after_eof_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "a\nb\n").unwrap();
+        let p = wrap("*** Update File: a.txt\n@@\n-b\n+B\n*** End of File\n\n@@\n-a\n+A");
+        assert!(parse_patch(&p).is_ok());
+    }
+
+    #[test]
     fn parse_all_kinds() {
         let p = wrap(
             "*** Add File: a.txt\n+x\n+y\n*** Delete File: d.txt\n*** Update File: u.py\n*** Move to: v.py\n@@ def f():\n-    pass\n+    return 1",
@@ -555,6 +606,19 @@ mod tests {
         let p = wrap("*** Update File: f.py\n@@ def a():\n-    x = 1\n+    x = 2\n@@ def b():\n-    x = 1\n+    x = 3");
         apply_patch(&p, dir.path()).unwrap();
         assert_eq!(fs::read_to_string(&f).unwrap(), "def a():\n    x = 2\n\ndef b():\n    x = 3\n");
+    }
+
+    #[test]
+    fn line_endings_preserved() {
+        // CRLF stays CRLF (the patch itself is LF), LF files stay LF
+        let dir = tempfile::tempdir().unwrap();
+        let (w, u) = (dir.path().join("w.txt"), dir.path().join("u.txt"));
+        fs::write(&w, "a\r\nb\r\nc\r\n").unwrap();
+        fs::write(&u, "a\nb\nc\n").unwrap();
+        let p = wrap("*** Update File: w.txt\n@@\n a\n-b\n+B\n*** Update File: u.txt\n@@\n a\n-b\n+B");
+        apply_patch(&p, dir.path()).unwrap();
+        assert_eq!(fs::read_to_string(&w).unwrap(), "a\r\nB\r\nc\r\n");
+        assert_eq!(fs::read_to_string(&u).unwrap(), "a\nB\nc\n");
     }
 
     #[test]

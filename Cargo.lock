@@ -748,6 +748,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "enumflags2"
+version = "0.7.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1027f7680c853e056ebcec683615fb6fbbc07dbaa13b4d5d9442b146ded4ecef"
+dependencies = [
+ "enumflags2_derive",
+]
+
+[[package]]
+name = "enumflags2_derive"
+version = "0.7.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67c78a4d8fdf9953a5c9d458f9efe940fd97a0cab0941c075a813ac594733827"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1602,6 +1622,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "landlock"
+version = "0.4.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4cca98e95f35b29d469dade6724c6f96cec9236640f745a0e99b0334ec320ab1"
+dependencies = [
+ "enumflags2",
+ "libc",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1704,11 +1735,13 @@ dependencies = [
  "base64",
  "bytes",
  "dirs",
+ "dunce",
  "eventsource-stream",
  "futures-util",
  "globset",
  "ignore",
  "image",
+ "landlock",
  "libc",
  "mare-edit",
  "mare-shared",
@@ -1723,12 +1756,14 @@ dependencies = [
  "serde_json",
  "sha2",
  "similar",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
  "url",
  "uuid",
  "which",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1739,7 +1774,9 @@ dependencies = [
  "anyhow",
  "clap",
  "crossterm",
+ "dunce",
  "futures-util",
+ "libc",
  "mare-binding",
  "mare-config",
  "mare-edit",
@@ -1747,13 +1784,18 @@ dependencies = [
  "mare-kernel",
  "mare-pkg",
  "mare-plugin",
+ "mare-protocol",
  "mare-shared",
+ "mare-store",
  "mare-tui",
  "mimalloc",
  "mlua",
+ "nucleo-matcher",
  "reqwest",
+ "serde",
  "serde_json",
  "tempfile",
+ "tikv-jemallocator",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -1765,6 +1807,7 @@ name = "mare-config"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dunce",
  "mare-shared",
  "serde_json",
  "tempfile",
@@ -1822,6 +1865,7 @@ dependencies = [
  "mare-shared",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -1844,6 +1888,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mare-protocol"
+version = "0.1.0"
+dependencies = [
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mare-shared"
 version = "0.1.0"
 dependencies = [
@@ -1861,6 +1914,8 @@ name = "mare-store"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dunce",
+ "mare-shared",
  "serde_json",
  "tempfile",
 ]
@@ -1871,6 +1926,7 @@ version = "0.1.0"
 dependencies = [
  "crossterm",
  "mare-shared",
+ "nucleo-matcher",
  "pulldown-cmark",
  "similar",
  "syntect",
@@ -2717,8 +2773,21 @@ checksum = "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e"
 dependencies = [
  "dyn-clone",
  "ref-cast",
+ "schemars_derive",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "schemars_derive"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1c3a92094fa7d61aa124645844facb6b554dfc797136d0f5fd1f890e2bffc69"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde_derive_internals",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -2790,6 +2859,17 @@ name = "serde_derive"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
+name = "serde_derive_internals"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f852137cce035d6a4df67ccce505ff6b3e9fd3a10e3e52b24dc71e650bb1a9bd"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3155,6 +3235,26 @@ dependencies = [
  "quick-error",
  "weezl",
  "zune-jpeg",
+]
+
+[[package]]
+name = "tikv-jemalloc-sys"
+version = "0.7.1+5.3.1-0-g81034ce1f1373e37dc865038e1bc8eeecf559ce8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a2825c78386b4ae0314074867860ba9577875de945f05992c38815cbec327f0"
+dependencies = [
+ "cc",
+ "libc",
+]
+
+[[package]]
+name = "tikv-jemallocator"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "249f09e49ab1609436f34c776e84231bead18d6a955f119f939bdc1d847561bd"
+dependencies = [
+ "libc",
+ "tikv-jemalloc-sys",
 ]
 
 [[package]]

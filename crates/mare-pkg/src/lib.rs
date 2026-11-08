@@ -124,14 +124,33 @@ fn git(dir: Option<&Path>, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn ensure_clone(s: &PackageSpec) -> Result<PathBuf> {
+/// Clone if missing; if the checkout's `origin` is not the configured URL (the source changed in
+/// init.lua), repoint it and fetch. Returns (dir, source_changed).
+fn ensure_clone(s: &PackageSpec) -> Result<(PathBuf, bool)> {
     let dir = checkout_dir(&s.name);
     if !dir.join(".git").exists() {
         std::fs::create_dir_all(dir.parent().unwrap())?;
         println!("  cloning {} …", s.url);
         git(None, &["clone", "--quiet", &s.url, &dir.to_string_lossy()])?;
+        return Ok((dir, false));
     }
-    Ok(dir)
+    let origin = git(Some(&dir), &["remote", "get-url", "origin"]).unwrap_or_default();
+    if origin != s.url {
+        println!("  source changed: {origin} → {}", s.url);
+        if git(Some(&dir), &["remote", "set-url", "origin", &s.url]).is_err() {
+            git(Some(&dir), &["remote", "add", "origin", &s.url])?;
+        }
+        git(Some(&dir), &["fetch", "--quiet", "--tags", "--force", "origin"])?;
+        let _ = git(Some(&dir), &["remote", "set-head", "origin", "--auto"]);
+        return Ok((dir, true));
+    }
+    Ok((dir, false))
+}
+
+/// The default branch tip of `origin` (after `remote set-head --auto`).
+fn origin_head(dir: &Path) -> Result<String> {
+    let _ = git(Some(dir), &["remote", "set-head", "origin", "--auto"]);
+    git(Some(dir), &["rev-parse", "refs/remotes/origin/HEAD"])
 }
 
 fn checkout(dir: &Path, rev: &str) -> Result<String> {
@@ -145,13 +164,15 @@ pub fn sync(cfg: &serde_json::Value) -> Result<()> {
     let specs = specs(cfg);
     for s in &specs {
         println!("● {}", s.name);
-        let dir = ensure_clone(s)?;
+        let (dir, changed) = ensure_clone(s)?;
+        // a lock entry (or the local HEAD) from another source must never be reused
         let target = match (lock.packages.get(&s.name), &s.rev) {
-            (Some(e), _) if e.url == s.url => e.commit.clone(),
+            (Some(e), _) if e.url == s.url && !changed => e.commit.clone(),
             (_, Some(rev)) => {
                 let _ = git(Some(&dir), &["fetch", "--quiet", "--tags", "origin"]);
                 rev.clone()
             }
+            _ if changed || lock.packages.get(&s.name).is_some_and(|e| e.url != s.url) => origin_head(&dir)?,
             _ => git(Some(&dir), &["rev-parse", "HEAD"])?,
         };
         let commit = match checkout(&dir, &target) {
@@ -176,12 +197,11 @@ pub fn upgrade(cfg: &serde_json::Value, only: Option<&str>) -> Result<()> {
             continue;
         }
         println!("● {}", s.name);
-        let dir = ensure_clone(&s)?;
+        let (dir, _changed) = ensure_clone(&s)?;
         git(Some(&dir), &["fetch", "--quiet", "--tags", "origin"])?;
         let target = match &s.rev {
             Some(r) => r.clone(),
-            None => git(Some(&dir), &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
-                .unwrap_or_else(|_| "origin/main".into()),
+            None => origin_head(&dir)?,
         };
         let old = lock.packages.get(&s.name).map(|e| e.commit.clone());
         let commit = checkout(&dir, &target)?;

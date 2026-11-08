@@ -1,0 +1,190 @@
+//! Reading session files from the end (idea adapted from Codex
+//! `codex-rs/rollout/src/reverse_jsonl_scanner.rs`, Apache-2.0 — see THIRD_PARTY_NOTICES.md).
+//!
+//! Resuming a long session only needs the entries from the latest compaction onward (plus the
+//! messages it keeps), so we scan backwards in fixed-size chunks and stop early instead of
+//! parsing the whole file.
+
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
+use anyhow::Result;
+use serde_json::Value;
+
+const CHUNK: usize = 64 * 1024;
+
+/// Yields complete lines from the end of a file towards the start.
+pub struct ReverseLines {
+    file: File,
+    pos: u64,
+    /// bytes of a line that started before the current chunk
+    carry: Vec<u8>,
+    pending: Vec<Vec<u8>>,
+    done: bool,
+}
+
+impl ReverseLines {
+    pub fn open(path: &Path) -> Result<Self> {
+        let file = File::open(path)?;
+        let pos = file.metadata()?.len();
+        Ok(Self { file, pos, carry: Vec::new(), pending: Vec::new(), done: false })
+    }
+
+    /// Byte offset of the start of the region not yet returned.
+    pub fn position(&self) -> u64 {
+        self.pos
+    }
+
+    fn fill(&mut self) -> Result<()> {
+        while self.pending.is_empty() && !self.done {
+            if self.pos == 0 {
+                self.done = true;
+                if !self.carry.is_empty() {
+                    self.pending.push(std::mem::take(&mut self.carry));
+                }
+                break;
+            }
+            let start = self.pos.saturating_sub(CHUNK as u64);
+            let len = (self.pos - start) as usize;
+            let mut buf = vec![0u8; len];
+            self.file.seek(SeekFrom::Start(start))?;
+            self.file.read_exact(&mut buf)?;
+            self.pos = start;
+            buf.extend_from_slice(&self.carry);
+            self.carry.clear();
+            let mut parts: Vec<&[u8]> = buf.split(|&b| b == b'\n').collect();
+            // the first piece may continue in the previous chunk
+            let first = parts.remove(0).to_vec();
+            self.carry = first;
+            for p in parts.into_iter().rev() {
+                if !p.is_empty() {
+                    self.pending.push(p.to_vec());
+                }
+            }
+            self.pending.reverse();
+        }
+        Ok(())
+    }
+}
+
+impl Iterator for ReverseLines {
+    type Item = Vec<u8>;
+    fn next(&mut self) -> Option<Vec<u8>> {
+        if self.pending.is_empty() {
+            self.fill().ok()?;
+        }
+        self.pending.pop()
+    }
+}
+
+/// Result of a tail read.
+pub struct Tail {
+    /// entries in file order
+    pub entries: Vec<Value>,
+    /// true when the read stopped before the start of the file
+    pub partial: bool,
+}
+
+/// Read backwards until the most recent `compaction` entry *and* the message it keeps from
+/// (`first_kept`) have been seen. Without a compaction the whole file is read.
+pub fn read_from_compaction(path: &Path) -> Result<Tail> {
+    let mut lines = ReverseLines::open(path)?;
+    let mut out: Vec<Value> = Vec::new();
+    let mut need: Option<String> = None;
+    let mut found_compaction = false;
+    let mut stopped = false;
+    for raw in lines.by_ref() {
+        let Ok(v) = serde_json::from_slice::<Value>(&raw) else { continue };
+        let is_compaction = v.get("type").and_then(Value::as_str) == Some("compaction");
+        let id = v.get("id").and_then(Value::as_str).map(str::to_string);
+        if !found_compaction && is_compaction {
+            found_compaction = true;
+            need = v.get("first_kept").and_then(Value::as_str).map(str::to_string);
+            out.push(v);
+            if need.is_none() {
+                stopped = true;
+                break;
+            }
+            continue;
+        }
+        out.push(v);
+        if found_compaction && need.is_some() && id == need {
+            stopped = true;
+            break;
+        }
+    }
+    // partial = earlier records exist that were not returned: either unread bytes before the
+    // current chunk, or lines already buffered from the chunk (a file smaller than one chunk
+    // is read in one go, so position() is 0 even though the scan stopped early)
+    let partial = stopped && (lines.position() > 0 || !lines.pending.is_empty());
+    out.reverse();
+    Ok(Tail { entries: out, partial })
+}
+
+/// The last `n` parseable entries (file order).
+pub fn read_tail(path: &Path, n: usize) -> Result<Vec<Value>> {
+    let mut out = Vec::with_capacity(n);
+    for raw in ReverseLines::open(path)? {
+        if let Ok(v) = serde_json::from_slice::<Value>(&raw) {
+            out.push(v);
+            if out.len() >= n {
+                break;
+            }
+        }
+    }
+    out.reverse();
+    Ok(out)
+}
+
+/// The first `n` parseable entries.
+pub fn read_head(path: &Path, n: usize, max_bytes: usize) -> Result<Vec<Value>> {
+    use std::io::BufRead;
+    let f = File::open(path)?;
+    let mut r = std::io::BufReader::new(f);
+    let mut out = Vec::new();
+    let mut used = 0usize;
+    let mut line = String::new();
+    while out.len() < n && used < max_bytes {
+        line.clear();
+        let k = r.read_line(&mut line)?;
+        if k == 0 {
+            break;
+        }
+        used += k;
+        if let Ok(v) = serde_json::from_str::<Value>(&line) {
+            out.push(v);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::io::Write;
+
+    #[test]
+    fn stops_at_compaction_and_first_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("s.jsonl");
+        let mut f = std::io::BufWriter::new(File::create(&p).unwrap());
+        writeln!(f, "{}", json!({"type":"session","id":"s"})).unwrap();
+        // lots of old history (> one chunk)
+        for i in 0..3000 {
+            writeln!(f, "{}", json!({"type":"message","id":format!("m{i}"),"message":{"pad":"x".repeat(40)}})).unwrap();
+        }
+        writeln!(f, "{}", json!({"type":"compaction","id":"c1","first_kept":"m2990"})).unwrap();
+        writeln!(f, "{}", json!({"type":"message","id":"n1"})).unwrap();
+        drop(f);
+        let t = read_from_compaction(&p).unwrap();
+        assert!(t.partial);
+        let ids: Vec<&str> = t.entries.iter().filter_map(|e| e["id"].as_str()).collect();
+        assert_eq!(ids.first(), Some(&"m2990"));
+        assert_eq!(ids.last(), Some(&"n1"));
+        assert_eq!(t.entries.len(), 10 + 1 + 1);
+        assert_eq!(read_tail(&p, 2).unwrap()[1]["id"], "n1");
+        assert_eq!(read_head(&p, 2, 1 << 20).unwrap()[0]["type"], "session");
+    }
+}

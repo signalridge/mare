@@ -1,0 +1,688 @@
+//! mare RPC protocol (SPEC §5.8): JSON-RPC 2.0 over JSONL on stdin/stdout (`mare --rpc`).
+//!
+//! All wire types live here (Codex `app-server-protocol` style) and the JSON Schema of the whole
+//! protocol is generated from them ([`schema`]); a snapshot test fails when the protocol changes
+//! silently. Versioning: [`PROTOCOL_VERSION`] is `major.minor`; only backward-compatible changes
+//! (new optional fields, new methods/events) bump the minor version — removals or renames need a
+//! new major version. Field names are camelCase on the wire.
+//!
+//! Directions:
+//! * host → mare requests: [`methods`] (`initialize`, `session.*`, `prompt`, …)
+//! * mare → host notifications: `event` ([`EventParams`], identical to `mare -p --json` lines)
+//!   `ui.notify` and `status/changed` ([`StatusParams`], the unified agent state, SPEC §5.10)
+//! * mare → host requests (callbacks): `tool.call`, `hook.call`, `ui.select`, `ui.input`,
+//!   `ui.confirm` — only sent when the host declared the capability in `initialize`.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Current protocol version (`major.minor`).
+pub const PROTOCOL_VERSION: &str = "1.2";
+
+/// Default timeout for callbacks into the host.
+pub const DEFAULT_CALLBACK_TIMEOUT_MS: u64 = 30_000;
+
+pub const JSONRPC: &str = "2.0";
+
+// ---------------------------------------------------------------------------
+// JSON-RPC envelopes
+// ---------------------------------------------------------------------------
+
+/// Request id: number or string.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum RequestId {
+    Number(i64),
+    String(String),
+}
+
+/// Any incoming line: request (method + id), notification (method, no id) or response (id +
+/// result/error).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Message {
+    pub jsonrpc: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<RequestId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<RpcError>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+}
+
+/// Standard JSON-RPC error codes (+ mare-specific ones in the -32000 range).
+pub mod codes {
+    pub const PARSE_ERROR: i64 = -32700;
+    pub const INVALID_REQUEST: i64 = -32600;
+    pub const METHOD_NOT_FOUND: i64 = -32601;
+    pub const INVALID_PARAMS: i64 = -32602;
+    pub const INTERNAL_ERROR: i64 = -32603;
+    /// the agent is busy and the request can't be queued
+    pub const BUSY: i64 = -32001;
+    /// unsupported protocol major version
+    pub const UNSUPPORTED_VERSION: i64 = -32002;
+}
+
+impl Message {
+    pub fn request(id: RequestId, method: &str, params: Value) -> Self {
+        Self {
+            jsonrpc: JSONRPC.into(),
+            id: Some(id),
+            method: Some(method.into()),
+            params: Some(params),
+            result: None,
+            error: None,
+        }
+    }
+    pub fn notification(method: &str, params: Value) -> Self {
+        Self {
+            jsonrpc: JSONRPC.into(),
+            id: None,
+            method: Some(method.into()),
+            params: Some(params),
+            result: None,
+            error: None,
+        }
+    }
+    pub fn response(id: RequestId, result: Value) -> Self {
+        Self { jsonrpc: JSONRPC.into(), id: Some(id), method: None, params: None, result: Some(result), error: None }
+    }
+    pub fn error(id: Option<RequestId>, code: i64, message: impl Into<String>) -> Self {
+        Self {
+            jsonrpc: JSONRPC.into(),
+            id,
+            method: None,
+            params: None,
+            result: None,
+            error: Some(RpcError { code, message: message.into(), data: None }),
+        }
+    }
+}
+
+/// Method names (host → mare requests).
+pub mod methods {
+    pub const INITIALIZE: &str = "initialize";
+    pub const SESSION_NEW: &str = "session.new";
+    pub const SESSION_RESUME: &str = "session.resume";
+    pub const SESSION_FORK: &str = "session.fork";
+    pub const SESSION_LIST: &str = "session.list";
+    pub const PROMPT: &str = "prompt";
+    pub const STEER: &str = "steer";
+    pub const FOLLOW_UP: &str = "follow_up";
+    pub const ABORT: &str = "abort";
+    pub const OPTIONS_GET: &str = "options.get";
+    pub const OPTIONS_SET: &str = "options.set";
+    pub const COMMAND_RUN: &str = "command.run";
+    pub const STATE_GET: &str = "state.get";
+    pub const COMPACT: &str = "compact";
+    pub const SHUTDOWN: &str = "shutdown";
+    pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
+    pub const TOOLS_REGISTER: &str = "tools.register";
+    pub const HOOKS_SUBSCRIBE: &str = "hooks.subscribe";
+
+    /// mare → host notifications
+    pub const EVENT: &str = "event";
+    pub const UI_NOTIFY: &str = "ui.notify";
+    /// the unified agent state changed (sent to every connection, unaffected by events.subscribe)
+    pub const STATUS_CHANGED: &str = "status/changed";
+
+    /// mare → host requests (callbacks)
+    pub const TOOL_CALL: &str = "tool.call";
+    pub const HOOK_CALL: &str = "hook.call";
+    pub const UI_SELECT: &str = "ui.select";
+    pub const UI_INPUT: &str = "ui.input";
+    pub const UI_CONFIRM: &str = "ui.confirm";
+}
+
+// ---------------------------------------------------------------------------
+// initialize
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InitializeParams {
+    /// Protocol version the host speaks (`major.minor`); the major version must match.
+    #[serde(default)]
+    pub protocol_version: Option<String>,
+    #[serde(default)]
+    pub client: Option<ClientInfo>,
+    /// Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply).
+    #[serde(default)]
+    pub capabilities: ClientCapabilities,
+    /// Timeout for callbacks into the host (default 30000).
+    #[serde(default)]
+    pub callback_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientInfo {
+    pub name: String,
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientCapabilities {
+    /// host answers `tool.call` for tools it registers
+    #[serde(default)]
+    pub tools: bool,
+    /// host answers `hook.call` for hooks it subscribes
+    #[serde(default)]
+    pub hooks: bool,
+    /// host answers `ui.select` / `ui.input` / `ui.confirm` and shows `ui.notify`
+    #[serde(default)]
+    pub ui: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InitializeResult {
+    pub protocol_version: String,
+    pub server: ServerInfo,
+    pub capabilities: ServerCapabilities,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerInfo {
+    pub name: String,
+    pub version: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerCapabilities {
+    /// host → mare methods implemented by this server
+    pub methods: Vec<String>,
+    /// callbacks the server will use (subset of what the host declared)
+    pub callbacks: ClientCapabilities,
+}
+
+// ---------------------------------------------------------------------------
+// sessions
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionNewParams {}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionResumeParams {
+    /// session file path, or a session id (prefix)
+    pub session: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionForkParams {
+    /// fork the path before this entry id (default: copy the whole current path)
+    #[serde(default)]
+    pub before_entry: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionListParams {
+    /// every project instead of the current working directory
+    #[serde(default)]
+    pub all: bool,
+}
+
+/// Session description (`session.new` / `resume` / `fork` results, `session.list` items carry
+/// whatever the session index records).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionInfo {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// prompting
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptParams {
+    pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    /// respond only when the run finished (result in `PromptResult.result`); otherwise respond
+    /// immediately and follow progress through `event` notifications
+    #[serde(default)]
+    pub wait: bool,
+}
+
+/// A file (text is inlined into the prompt) or an image (path or base64 data).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    #[serde(default)]
+    pub path: Option<String>,
+    /// base64 image data (with `mime`)
+    #[serde(default)]
+    pub data: Option<String>,
+    #[serde(default)]
+    pub mime: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptResult {
+    /// a new run started
+    #[serde(default)]
+    pub started: bool,
+    /// the agent was busy: the message was queued as a follow-up
+    #[serde(default)]
+    pub queued: bool,
+    /// with `wait`: `{text, messages, usage, error?}` of the finished run
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TextParams {
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EmptyParams {}
+
+// ---------------------------------------------------------------------------
+// options / commands / state / compaction
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OptionsGetParams {
+    /// option names (default: all)
+    #[serde(default)]
+    pub keys: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OptionsSetParams {
+    /// name → value (e.g. `{"model": "openai/gpt-6.1-terra", "effort": "high"}`)
+    pub values: serde_json::Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandRunParams {
+    /// e.g. `/compact focus on the parser`
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactParams {
+    #[serde(default)]
+    pub instructions: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OkResult {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// events
+// ---------------------------------------------------------------------------
+
+/// `events.subscribe`: event-name patterns (`agent/*`, `agent/tool-end`). Default: everything.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EventsSubscribeParams {
+    #[serde(default)]
+    pub include: Option<Vec<String>>,
+    #[serde(default)]
+    pub exclude: Option<Vec<String>>,
+}
+
+/// `event` notification params — exactly one `mare -p --json` line.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct EventParams {
+    /// kernel event name, e.g. `agent/start`, `agent/stream`, `agent/tool-end`, `agent/end`
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub data: Value,
+}
+
+// ---------------------------------------------------------------------------
+// host tools / hooks
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolsRegisterParams {
+    pub tools: Vec<ToolSpec>,
+}
+
+/// A tool implemented by the host; equal to built-in tools (same truncation, timeout, display).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    /// JSON Schema of the arguments
+    #[serde(default)]
+    pub parameters: Value,
+    /// no side effects: may run in parallel with other read-only calls
+    #[serde(default)]
+    pub readonly: bool,
+    /// one line for the system prompt's tool list
+    #[serde(default)]
+    pub snippet: Option<String>,
+}
+
+/// `tool.call` (mare → host)
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCallParams {
+    pub name: String,
+    pub call_id: String,
+    #[serde(default)]
+    pub arguments: Value,
+}
+
+/// `tool.call` result (host → mare)
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCallResult {
+    /// text, or content blocks (`[{"type": "text", "text": ...}]`)
+    #[serde(default)]
+    pub content: Value,
+    #[serde(default)]
+    pub is_error: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum HookMode {
+    /// notification: the result is ignored
+    Emit,
+    /// first non-null result wins (e.g. `tool/before` → `{"block": "reason"}`)
+    #[default]
+    Bail,
+    /// the result replaces the value (e.g. `request/build`, `context/transform`)
+    Waterfall,
+    /// security vote (SPEC §3.6): every listener votes, deny > ask > allow; `{"decision":
+    /// "allow"|"ask"|"deny", "reason": …}` (or `{"block": reason}`). A host that times out,
+    /// disconnects or answers invalidly votes deny. Used by `tool/before` and `tool/approval`.
+    Policy,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HooksSubscribeParams {
+    pub hooks: Vec<HookSpec>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HookSpec {
+    /// kernel event, e.g. `tool/before`, `request/build`, `agent/turn-stopping`
+    pub event: String,
+    #[serde(default)]
+    pub mode: HookMode,
+    /// listeners with higher priority run first
+    #[serde(default)]
+    pub priority: i64,
+}
+
+/// `hook.call` (mare → host)
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HookCallParams {
+    pub event: String,
+    pub mode: HookMode,
+    /// the event arguments (for waterfall: the current value first)
+    pub args: Vec<Value>,
+}
+
+/// `hook.call` result: `null`/absent `value` = don't intervene
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HookCallResult {
+    #[serde(default)]
+    pub value: Option<Value>,
+}
+
+// ---------------------------------------------------------------------------
+// UI callbacks
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiSelectParams {
+    #[serde(default)]
+    pub title: String,
+    pub items: Vec<UiSelectItem>,
+    /// 0-based preselected index
+    #[serde(default)]
+    pub selected: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiSelectItem {
+    pub label: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+/// 0-based index, or null when cancelled
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiSelectResult {
+    #[serde(default)]
+    pub index: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiInputParams {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub placeholder: String,
+    #[serde(default)]
+    pub secret: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiInputResult {
+    /// null when cancelled
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiConfirmParams {
+    pub prompt: String,
+    #[serde(default)]
+    pub default: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiConfirmResult {
+    pub confirmed: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiNotifyParams {
+    pub text: String,
+    /// info | success | warning | error
+    #[serde(default)]
+    pub level: Option<String>,
+}
+
+/// `status/changed` (mare → host): the unified agent state of SPEC §5.10.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusParams {
+    /// idle | working | blocked
+    pub state: String,
+    /// what it is doing or waiting for ("bash: cargo test", "waiting: Allow git push?")
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub session: StatusSession,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub pid: Option<u32>,
+    /// strictly increasing; drop updates with a lower seq than the last one seen
+    pub seq: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusSession {
+    #[serde(default)]
+    pub id: Option<String>,
+    /// the session JSONL file
+    #[serde(default)]
+    pub path: Option<String>,
+    /// argv that resumes this session, e.g. ["mare", "-r", "<id>"]
+    #[serde(default)]
+    pub resume: Option<Vec<String>>,
+}
+
+// ---------------------------------------------------------------------------
+// schema
+// ---------------------------------------------------------------------------
+
+/// Is a host's protocol version compatible (same major)?
+pub fn compatible(version: &str) -> bool {
+    let major = |v: &str| v.split('.').next().unwrap_or("").to_string();
+    major(version) == major(PROTOCOL_VERSION)
+}
+
+fn s<T: JsonSchema>() -> Value {
+    serde_json::to_value(schemars::schema_for!(T)).unwrap_or(Value::Null)
+}
+
+/// The whole protocol as one JSON document: version, host→mare methods (params/result),
+/// mare→host notifications and callbacks. Printed by `mare rpc schema`.
+pub fn schema() -> Value {
+    use methods::*;
+    let m = |params: Value, result: Value| serde_json::json!({ "params": params, "result": result });
+    serde_json::json!({
+        "$comment": "mare RPC protocol — JSON-RPC 2.0, one message per line on stdin/stdout (mare --rpc)",
+        "protocolVersion": PROTOCOL_VERSION,
+        "envelope": s::<Message>(),
+        "methods": {
+            INITIALIZE: m(s::<InitializeParams>(), s::<InitializeResult>()),
+            SESSION_NEW: m(s::<SessionNewParams>(), s::<SessionInfo>()),
+            SESSION_RESUME: m(s::<SessionResumeParams>(), s::<SessionInfo>()),
+            SESSION_FORK: m(s::<SessionForkParams>(), s::<SessionInfo>()),
+            SESSION_LIST: m(s::<SessionListParams>(), serde_json::json!({ "type": "array", "items": { "type": "object" } })),
+            PROMPT: m(s::<PromptParams>(), s::<PromptResult>()),
+            STEER: m(s::<TextParams>(), s::<OkResult>()),
+            FOLLOW_UP: m(s::<TextParams>(), s::<OkResult>()),
+            ABORT: m(s::<EmptyParams>(), s::<OkResult>()),
+            OPTIONS_GET: m(s::<OptionsGetParams>(), serde_json::json!({ "type": "object" })),
+            OPTIONS_SET: m(s::<OptionsSetParams>(), s::<OkResult>()),
+            COMMAND_RUN: m(s::<CommandRunParams>(), s::<OkResult>()),
+            STATE_GET: m(s::<EmptyParams>(), serde_json::json!({ "type": "object" })),
+            COMPACT: m(s::<CompactParams>(), s::<OkResult>()),
+            SHUTDOWN: m(s::<EmptyParams>(), s::<OkResult>()),
+            EVENTS_SUBSCRIBE: m(s::<EventsSubscribeParams>(), s::<OkResult>()),
+            TOOLS_REGISTER: m(s::<ToolsRegisterParams>(), s::<OkResult>()),
+            HOOKS_SUBSCRIBE: m(s::<HooksSubscribeParams>(), s::<OkResult>()),
+        },
+        "notifications": {
+            EVENT: s::<EventParams>(),
+            UI_NOTIFY: s::<UiNotifyParams>(),
+            STATUS_CHANGED: s::<StatusParams>(),
+        },
+        "callbacks": {
+            TOOL_CALL: m(s::<ToolCallParams>(), s::<ToolCallResult>()),
+            HOOK_CALL: m(s::<HookCallParams>(), s::<HookCallResult>()),
+            UI_SELECT: m(s::<UiSelectParams>(), s::<UiSelectResult>()),
+            UI_INPUT: m(s::<UiInputParams>(), s::<UiInputResult>()),
+            UI_CONFIRM: m(s::<UiConfirmParams>(), s::<UiConfirmResult>()),
+        },
+        "errors": {
+            "parseError": codes::PARSE_ERROR,
+            "invalidRequest": codes::INVALID_REQUEST,
+            "methodNotFound": codes::METHOD_NOT_FOUND,
+            "invalidParams": codes::INVALID_PARAMS,
+            "internalError": codes::INTERNAL_ERROR,
+            "busy": codes::BUSY,
+            "unsupportedVersion": codes::UNSUPPORTED_VERSION,
+        },
+    })
+}
+
+/// Pretty-printed schema text (stable key order via serde_json's BTreeMap-backed maps).
+pub fn schema_text() -> String {
+    let mut s = serde_json::to_string_pretty(&schema()).unwrap_or_default();
+    s.push('\n');
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Snapshot: the protocol must not change silently. After an intentional (backward
+    /// compatible) change run `UPDATE_SCHEMA=1 cargo test -p mare-protocol` and bump the minor
+    /// version.
+    #[test]
+    fn schema_snapshot() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("schema.json");
+        let now = schema_text();
+        if std::env::var_os("UPDATE_SCHEMA").is_some() {
+            std::fs::write(&path, &now).unwrap();
+        }
+        // compare values, not text: key order depends on serde_json's `preserve_order`, which
+        // feature unification may switch on in workspace builds
+        let snap: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_default()).unwrap_or_default();
+        assert!(snap == schema(), "protocol schema changed — review, bump PROTOCOL_VERSION, then UPDATE_SCHEMA=1");
+    }
+
+    #[test]
+    fn envelopes_roundtrip() {
+        let line = r#"{"jsonrpc":"2.0","id":7,"method":"prompt","params":{"text":"hi"}}"#;
+        let m: Message = serde_json::from_str(line).unwrap();
+        assert_eq!(m.id, Some(RequestId::Number(7)));
+        let p: PromptParams = serde_json::from_value(m.params.unwrap()).unwrap();
+        assert_eq!(p.text, "hi");
+        assert!(compatible("1.4") && !compatible("2.0"));
+    }
+}

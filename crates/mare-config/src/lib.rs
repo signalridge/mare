@@ -15,11 +15,13 @@ use serde_json::{Map, Value};
 #[derive(Clone, Debug)]
 pub struct Config {
     pub value: Value,
+    /// config warnings (unknown options, wrong types) with did-you-mean hints
+    pub warnings: Vec<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { value: Value::Object(Map::new()) }
+        Self { value: Value::Object(Map::new()), warnings: vec![] }
     }
 }
 
@@ -44,26 +46,162 @@ end
 "#;
 
 /// Config API installed into every VM (config VM and host VM). `C` is the table that collects
-/// settings (in the host VM it is the live `mare.config`).
+/// settings (in the host VM it is the live `mare.config`). SPEC §9.1: option registry (`mare.o`,
+/// Neovim `vim.o` style) with sources (`/config`, Neovim `:verbose set`), did-you-mean warnings,
+/// lazy.nvim-style deep merge for plugin opts, `mare.builtins` (§3.5.1) and `mare.on`.
 pub const CONFIG_API: &str = r#"
 local mare, C = ...
+mare._sources = mare._sources or {}
+mare._warnings = mare._warnings or {}
+mare._layer = mare._layer or "user"
+mare._plugin_defaults = mare._plugin_defaults or {}
+mare._pending_on = mare._pending_on or {}
+
+--- Core options: name -> { type, default, desc }. Plugins' options live in their `config` (opts).
+mare.options = mare.options or {
+  model = { type = "string", desc = "model as provider/id" },
+  effort = { type = "string", default = "medium", desc = "reasoning effort: off|minimal|low|medium|high|xhigh" },
+  theme = { type = "table", desc = "named style overrides { MareX = spec }" },
+  notify = { type = "string", default = "unfocused", desc = "terminal notifications: always|unfocused|never" },
+  scroll_lines = { type = "number", default = 3, desc = "lines per scroll step in the transcript" },
+  editor = { type = "string", desc = "editor for Ctrl+G (default $VISUAL / $EDITOR)" },
+  keys = { type = "table", desc = "key -> action shorthand" },
+  perf = { type = "table", desc = "cache sizes / hibernation { highlight_cache, hibernate_after_ms }" },
+  models = { type = "table", desc = "per-model overrides" },
+  providers = { type = "table", desc = "provider overrides { base_url, api_key }" },
+  peer = { desc = "peer socket + registry (SPEC §5.11): false disables, { name = \"...\" } names the session" },
+  border = { type = "string", default = "rounded", desc = "panel/popup borders: rounded|single|double|thick|hidden" },
+  icons = { type = "string", desc = "icon set: nerd|unicode|ascii (default: auto-detect)" },
+  flavor = { type = "string", default = "auto", desc = "theme flavor: auto (OSC 11 background query)|dark|light" },
+}
+-- structural keys written by config functions (not user-facing options)
+local STRUCT = {
+  plugins = true, packages = true, tool_commands = true, tools_disabled = true, tools_enabled = true,
+  builtins = true, tool_descriptions = true, prompt_sections = true, prompt_removed = true,
+  command_aliases = true,
+}
+
+--- optimal string alignment distance (Levenshtein + adjacent transpositions, so `modle` → `model` is 1)
+local function lev(a, b)
+  if a == b then return 0 end
+  local la, lb = #a, #b
+  if la == 0 then return lb end
+  if lb == 0 then return la end
+  local d = {}
+  for i = 0, la do d[i] = { [0] = i } end
+  for j = 0, lb do d[0][j] = j end
+  for i = 1, la do
+    local ca = a:byte(i)
+    for j = 1, lb do
+      local cb = b:byte(j)
+      local v = math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + ((ca == cb) and 0 or 1))
+      if i > 1 and j > 1 and ca == b:byte(j - 1) and a:byte(i - 1) == cb then
+        v = math.min(v, d[i - 2][j - 2] + 1)
+      end
+      d[i][j] = v
+    end
+  end
+  return d[la][lb]
+end
+
+--- closest name in `names` (a set or list) or nil
+function mare._closest(name, names)
+  local best, bd = nil, math.huge
+  for k, v in pairs(names) do
+    local cand = type(k) == "string" and k or v
+    if type(cand) == "string" then
+      local d = lev(name, cand)
+      if d < bd or (d == bd and cand < best) then best, bd = cand, d end -- deterministic ties
+    end
+  end
+  if best and bd <= math.max(2, #name // 3) then return best end
+  return nil
+end
+
+local function where()
+  return mare._where and mare._where() or nil
+end
+
+local function warn(msg)
+  local at = where()
+  if at then msg = msg .. " (" .. at .. ")" end
+  table.insert(mare._warnings, msg)
+  if mare.log then pcall(mare.log, "warn", "config: " .. msg) end
+end
+mare._warn = warn
+
+local function luatype(v)
+  local t = type(v)
+  if t == "number" then return "number" end
+  return t
+end
+
+local function check_option(name, value)
+  local o = mare.options[name]
+  if not o then
+    if STRUCT[name] then return true end
+    local near = mare._closest(name, mare.options)
+    warn(("unknown option `%s`%s"):format(name, near and (" — did you mean `" .. near .. "`?") or ""))
+    return false
+  end
+  if value ~= nil and o.type and luatype(value) ~= o.type then
+    warn(("option `%s` expects a %s, got %s"):format(name, o.type, luatype(value)))
+  end
+  return true
+end
+
+local function record(key, layer, at)
+  mare._sources[key] = { layer = layer or mare._layer, where = at }
+end
+
+--- lazy.nvim opts merge: tables merge recursively, lists (and non-tables) replace
+local function is_list(t) return type(t) == "table" and (#t > 0 or next(t) == nil) end
 local function merge(dst, src)
   for k, v in pairs(src) do
-    if type(v) == "table" and type(dst[k]) == "table" and #v == 0 and next(v) ~= nil then
+    if type(v) == "table" and not is_list(v) and type(dst[k]) == "table" and not is_list(dst[k]) then
       merge(dst[k], v)
     else
       dst[k] = v
     end
   end
 end
+mare._merge = merge
+
 --- mare.setup { model = ..., effort = ..., keys = {...}, theme = {...}, models = {...} }
-function mare.setup(t) merge(C, t) end
---- mare.plugin(name, overrides): override a plugin's default config
+function mare.setup(t)
+  local at = where()
+  for k, v in pairs(t) do
+    check_option(k, v)
+    record(k, nil, at)
+  end
+  merge(C, t)
+end
+
+--- mare.plugin(name, opts): deep-merge over the plugin's default opts
 function mare.plugin(name, t)
+  local at = where()
+  local defaults = mare._plugin_defaults[name]
+  if next(mare._plugin_defaults) ~= nil and defaults == nil then
+    local near = mare._closest(name, mare._plugin_defaults)
+    warn(("unknown plugin `%s`%s"):format(name, near and (" — did you mean `" .. near .. "`?") or ""))
+  elseif defaults then
+    for k, v in pairs(t or {}) do
+      if k ~= "enabled" and defaults[k] == nil and next(defaults) ~= nil then
+        local near = mare._closest(k, defaults)
+        warn(("plugin `%s` has no option `%s`%s"):format(name, k, near and (" — did you mean `" .. near .. "`?") or ""))
+      elseif defaults[k] ~= nil and v ~= nil and luatype(defaults[k]) ~= luatype(v) then
+        warn(("plugin `%s` option `%s` expects a %s, got %s"):format(name, k, luatype(defaults[k]), luatype(v)))
+      end
+    end
+  end
   C.plugins = C.plugins or {}
   C.plugins[name] = C.plugins[name] or {}
   merge(C.plugins[name], t or {})
+  for k in pairs(t or {}) do
+    record("plugins." .. name .. "." .. k, nil, at)
+  end
 end
+
 --- mare.packages { { "owner/repo", only = {...}, rev = "v1" }, ... }
 function mare.packages(list)
   C.packages = C.packages or {}
@@ -77,10 +215,77 @@ function mare.packages(list)
     table.insert(C.packages, e)
   end
 end
+
+--- mare.o.<name>: read (value, falling back to the default) / write (takes effect immediately)
+mare.o = setmetatable({}, {
+  __index = function(_, name)
+    if C[name] ~= nil then return C[name] end
+    local o = mare.options[name]
+    return o and o.default or nil
+  end,
+  __newindex = function(_, name, value)
+    check_option(name, value)
+    C[name] = value
+    record(name, mare._layer_runtime or nil, where())
+    if mare._option_changed then mare._option_changed(name, value) end
+  end,
+})
+
+--- mare.builtins.disable { ... } / enable { ... } / mare.builtins.profile = "minimal"
+local builtins_api = {
+  disable = function(names)
+    C.builtins = C.builtins or {}
+    C.builtins.disabled = C.builtins.disabled or {}
+    for _, n in ipairs(names) do table.insert(C.builtins.disabled, n) end
+  end,
+  enable = function(names)
+    C.builtins = C.builtins or {}
+    C.builtins.enabled = C.builtins.enabled or {}
+    for _, n in ipairs(names) do table.insert(C.builtins.enabled, n) end
+  end,
+}
+mare.builtins = setmetatable({}, {
+  __index = function(_, k)
+    if builtins_api[k] then return builtins_api[k] end
+    return C.builtins and C.builtins[k] or nil
+  end,
+  __newindex = function(_, k, v)
+    if k ~= "profile" then
+      warn(("mare.builtins has no field `%s` (did you mean `profile`?)"):format(k))
+    end
+    C.builtins = C.builtins or {}
+    C.builtins[k] = v
+    record("builtins." .. k, nil, where())
+  end,
+})
+
+--- mare.on(event, fn): subscribe from init.lua (e.g. "model/changed" for per-model options);
+--- registered on the host once the kernel exists
+function mare.on(event, fn)
+  if mare._on_now then return mare._on_now(event, fn) end
+  table.insert(mare._pending_on, { event, fn })
+end
+
 -- Feature-specific config functions (mare.tool.command, mare.model, …) are not defined
 -- here: plugins declare them in their `config_api` field and the core installs them
 -- (see install_plugin_config_api), so the kernel stays free of feature knowledge.
 "#;
+
+/// Core option names (keep in sync with the registry in `CONFIG_API`), used for the
+/// `MARE_<NAME>` environment layer.
+pub const CORE_OPTIONS: &[&str] = &["model", "effort", "notify", "scroll_lines", "editor"];
+
+/// Environment layer: `MARE_<OPTION>` for core options (value parsed as JSON, else string).
+pub fn env_overrides() -> Vec<(String, Value)> {
+    CORE_OPTIONS
+        .iter()
+        .filter_map(|name| {
+            let v = std::env::var(format!("MARE_{}", name.to_uppercase())).ok()?;
+            let value = serde_json::from_str(&v).unwrap_or(Value::String(v));
+            Some((name.to_string(), value))
+        })
+        .collect()
+}
 
 pub fn user_init() -> PathBuf {
     mare_shared::paths::config_dir().join("init.lua")
@@ -93,12 +298,18 @@ pub fn state_file() -> PathBuf {
 impl Config {
     /// Fill unset keys from state.json (runtime choices persisted by plugins, e.g. `/model`).
     /// Generic: whatever top-level keys plugins stored there; explicit init.lua values win.
-    pub fn apply_state_defaults(&mut self) {
-        let Some(serde_json::Value::Object(state)) = read_state() else { return };
+    /// Returns the keys taken from state.json (for `/config` sources).
+    pub fn apply_state_defaults(&mut self) -> Vec<String> {
+        let Some(serde_json::Value::Object(state)) = read_state() else { return vec![] };
         let obj = self.value.as_object_mut().unwrap();
+        let mut taken = vec![];
         for (key, v) in state {
-            obj.entry(key).or_insert(v);
+            if !obj.contains_key(&key) {
+                taken.push(key.clone());
+                obj.insert(key, v);
+            }
         }
+        taken
     }
 
     pub fn get_str(&self, key: &str) -> Option<&str> {

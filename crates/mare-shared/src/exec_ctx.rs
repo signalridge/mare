@@ -1,0 +1,118 @@
+//! Tool execution context (SPEC §3.6 part 2): every model-initiated tool call runs in a Lua
+//! thread tagged with a context; threads spawned from it (`mare.task.spawn`, `ctx:spawn`,
+//! `coroutine.create/wrap`) inherit the tag. Core primitives (`mare.fs`, `mare.proc`,
+//! `mare.http`, `mare.net`, …) look the tag up for the *calling* thread and enforce the sandbox
+//! policy, so no tool implementation can bypass it. Code outside tool calls has no tag and is
+//! unrestricted (plugins are trusted; the model is not).
+//!
+//! The tag is a Lua table `{ tool, call_id, sandbox?, unconfined? }` stored in a weak-keyed
+//! registry table (thread → ctx), so finished coroutines drop out with the GC.
+
+use mlua::{Function, Lua, MultiValue, Table, Thread, Value};
+
+const REGISTRY_KEY: &str = "mare.exec_ctx";
+
+fn registry(lua: &Lua) -> mlua::Result<Table> {
+    if let Ok(t) = lua.named_registry_value::<Table>(REGISTRY_KEY) {
+        return Ok(t);
+    }
+    let t = lua.create_table()?;
+    let mt = lua.create_table()?;
+    mt.set("__mode", "k")?;
+    t.set_metatable(Some(mt))?;
+    lua.set_named_registry_value(REGISTRY_KEY, t.clone())?;
+    Ok(t)
+}
+
+/// The context of the thread calling into Rust right now (call this synchronously at the
+/// start of a callback, before any `.await`).
+pub fn current(lua: &Lua) -> Option<Table> {
+    let reg = registry(lua).ok()?;
+    reg.get::<Option<Table>>(lua.current_thread()).ok().flatten()
+}
+
+/// Tag `thread` with `ctx` (`None` removes the tag).
+pub fn bind(lua: &Lua, thread: &Thread, ctx: Option<Table>) -> mlua::Result<()> {
+    registry(lua)?.set(thread.clone(), ctx)
+}
+
+/// A new thread running `f` that inherits the caller's context (if any).
+pub fn inherit_thread(lua: &Lua, f: Function) -> mlua::Result<Thread> {
+    let th = lua.create_thread(f)?;
+    if let Some(c) = current(lua) {
+        bind(lua, &th, Some(c))?;
+    }
+    Ok(th)
+}
+
+/// Run `f(args…)` in a fresh thread tagged with `ctx`. A caller that already runs inside a
+/// context keeps it: nested calls can never drop the tag (only tools-service code enters one).
+pub async fn run_in(lua: &Lua, ctx: Table, f: Function, args: MultiValue) -> mlua::Result<MultiValue> {
+    let ctx = current(lua).unwrap_or(ctx);
+    let th = lua.create_thread(f)?;
+    bind(lua, &th, Some(ctx))?;
+    let r = th.clone().into_async::<MultiValue>(args)?.await;
+    let _ = bind(lua, &th, None);
+    r
+}
+
+/// `coroutine.create` / `coroutine.wrap` that propagate the caller's context to the new
+/// coroutine (installed over the stdlib versions).
+pub fn install_coroutine_inheritance(lua: &Lua) -> mlua::Result<()> {
+    let co: Table = lua.globals().get("coroutine")?;
+    let create: Function = co.get("create")?;
+    let wrap_resume: Function = co.get("resume")?;
+    co.set(
+        "create",
+        lua.create_function(move |lua, f: Function| {
+            let th: Thread = create.call(f)?;
+            if let Some(c) = current(lua) {
+                bind(lua, &th, Some(c))?;
+            }
+            Ok(th)
+        })?,
+    )?;
+    // wrap(f) = a function resuming a (context-inheriting) coroutine, re-raising its errors
+    let wrap = lua
+        .load(
+            r#"local create, resume = ...
+            return function(f)
+              local co = create(f)
+              return function(...)
+                local r = table.pack(resume(co, ...))
+                if not r[1] then error(r[2], 2) end
+                return table.unpack(r, 2, r.n)
+              end
+            end"#,
+        )
+        .set_name("=coroutine.wrap")
+        .call::<Function>((co.get::<Function>("create")?, wrap_resume))?;
+    co.set("wrap", wrap)?;
+    Ok(())
+}
+
+/// Field accessor used by bindings: `ctx.<k>` as a Lua value.
+pub fn field(ctx: &Table, k: &str) -> Value {
+    ctx.get::<Value>(k).unwrap_or(Value::Nil)
+}
+
+/// Call `f` from Rust on behalf of Lua code that ran in `ctx` (captured synchronously when
+/// that code called into Rust): the callback stays inside the same tool execution context.
+/// Use for callbacks a primitive invokes later (`mare.task.timeout/select`, output handlers…).
+pub async fn call_in<R: mlua::FromLuaMulti>(
+    lua: &Lua,
+    ctx: Option<Table>,
+    f: Function,
+    args: impl mlua::IntoLuaMulti,
+) -> mlua::Result<R> {
+    match ctx {
+        None => f.call_async::<R>(args).await,
+        Some(c) => {
+            let th = lua.create_thread(f)?;
+            bind(lua, &th, Some(c))?;
+            let r = th.clone().into_async::<R>(args)?.await;
+            let _ = bind(lua, &th, None);
+            r
+        }
+    }
+}
