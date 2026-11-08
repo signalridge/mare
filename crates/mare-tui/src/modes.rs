@@ -85,11 +85,14 @@ pub fn leave() {
     let alt = IN_ALT.swap(false, Ordering::SeqCst);
     crate::out::write_own(leave_bytes(pushed, alt));
     crate::out::wait_idle(std::time::Duration::from_secs(1));
+    // the other program (or the parent shell) writes to the terminal again, not into the capture
+    crate::capture::pause();
 }
 
 /// Back from a handoff: every mode as before (kitty re-pushed if the terminal supports it).
 pub fn resume() {
     HANDED_OFF.store(false, Ordering::SeqCst);
+    crate::capture::resume();
     let kitty = KITTY_SUPPORTED.load(Ordering::SeqCst) && !KITTY_PUSHED.swap(true, Ordering::SeqCst);
     crate::out::write_own(enter_bytes(kitty));
 }

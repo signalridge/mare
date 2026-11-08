@@ -22,5 +22,12 @@ pub fn hooks() -> mare_shared::ui::UiHooks {
         normalize_key: keys::normalize_key,
     }
 }
+pub mod capture;
+pub mod keyconflict;
+pub mod paste;
+pub mod reflow;
+pub mod search;
+pub mod stream;
 pub mod term_input;
 pub mod termdetect;
+pub mod winprobe;

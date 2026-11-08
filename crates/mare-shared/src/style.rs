@@ -278,9 +278,69 @@ pub fn grapheme_width(g: &str) -> usize {
     {
         return *w as usize;
     }
-    // Emoji presentation selectors / ZWJ sequences: UnicodeWidthStr handles most.
-    let w = UnicodeWidthStr::width(g);
-    w.min(2)
+    cluster_width(g)
+}
+
+/// Width of one grapheme cluster, after pi `packages/tui/src/utils.ts` `graphemeWidth` (MIT —
+/// see THIRD_PARTY_NOTICES.md; SPEC §8.1 part two 字符宽度): RGI emoji and regional indicators
+/// take 2 cells; combining marks are zero width; Indic spacing marks, a consonant after a
+/// virama, half/full-width forms and the Thai/Lao AM vowels add cells the way terminals draw them.
+fn cluster_width(g: &str) -> usize {
+    use unicode_properties::{GeneralCategoryGroup, UnicodeEmoji, UnicodeGeneralCategory};
+    let b = g.as_bytes();
+    if b.len() == 1 && (0x20..=0x7e).contains(&b[0]) {
+        return 1;
+    }
+    let is_mark = |c: char| c.general_category_group() == GeneralCategoryGroup::Mark;
+    let spacing_mark = |c: char| {
+        (c.general_category() == unicode_properties::GeneralCategory::SpacingMark
+            && !matches!(c, '\u{1734}' | '\u{302E}' | '\u{302F}'))
+            || matches!(c, '\u{065F}' | '\u{0F7F}' | '\u{102B}' | '\u{102C}' | '\u{1031}' | '\u{1033}'..='\u{1035}' | '\u{1038}' | '\u{103A}'..='\u{103E}')
+    };
+    let non_printing = |c: char| {
+        matches!(c.general_category_group(), GeneralCategoryGroup::Mark | GeneralCategoryGroup::Other)
+            || matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}' | '\u{200B}'..='\u{200F}')
+    };
+    // marks some terminals give a cell even without a base character
+    if g.chars().all(spacing_mark) {
+        return g.chars().count();
+    }
+    if g.chars().all(non_printing) {
+        return 0;
+    }
+    // emoji: a pictograph with emoji presentation, or turned into one by VS16 / a ZWJ sequence
+    let mut it = g.chars();
+    let first = it.next().unwrap_or(' ');
+    let emoji_seq =
+        g.contains('\u{FE0F}') || g.contains('\u{200D}') || g.chars().any(|c| matches!(c, '\u{1F3FB}'..='\u{1F3FF}'));
+    if (first.is_emoji_char() && (emoji_seq || UnicodeWidthStr::width(first.encode_utf8(&mut [0; 4]) as &str) == 2))
+        || ('\u{1F1E6}'..='\u{1F1FF}').contains(&first)
+    {
+        return 2;
+    }
+    let base_idx = g.char_indices().find(|(_, c)| !non_printing(*c)).map(|(i, _)| i).unwrap_or(0);
+    let base = &g[base_idx..];
+    let mut chars = base.chars();
+    let Some(bc) = chars.next() else { return 0 };
+    let mut w = unicode_width::UnicodeWidthChar::width(bc).unwrap_or(0);
+    let mut follows_mark = false;
+    for c in chars {
+        if spacing_mark(c) {
+            w += 1;
+            follows_mark = false;
+        } else if is_mark(c) {
+            follows_mark = true;
+        } else if !non_printing(c) {
+            let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+            if follows_mark || ('\u{FF00}'..='\u{FFEF}').contains(&c) {
+                w += cw;
+            } else if matches!(c, '\u{0E33}' | '\u{0EB3}') {
+                w += 1;
+            }
+            follows_mark = false;
+        }
+    }
+    w
 }
 
 /// Truncate `s` to at most `max` cells, appending `ellipsis` if it was cut.
@@ -818,6 +878,24 @@ pub fn line_to_ansi(line: &Line, width: usize, mode: ColorMode) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grapheme_widths_follow_terminal_rules() {
+        use unicode_segmentation::UnicodeSegmentation;
+        let w = |s: &str| s.graphemes(true).map(grapheme_width).sum::<usize>();
+        assert_eq!(w("abc"), 3);
+        assert_eq!(w("中文"), 4);
+        assert_eq!(w("👍"), 2, "emoji");
+        assert_eq!(w("👍🏽"), 2, "emoji + skin tone is one 2-cell cluster");
+        assert_eq!(w("👨‍👩‍👧"), 2, "ZWJ family");
+        assert_eq!(w("❤️"), 2, "VS16 makes it emoji presentation");
+        assert_eq!(w("🇯🇵"), 2, "a flag");
+        assert_eq!(w("🇯"), 2, "a lone regional indicator during streaming stays 2");
+        assert_eq!(w("e\u{301}"), 1, "combining acute: zero width");
+        assert_eq!(w("\u{200B}"), 0, "zero-width space");
+        assert_eq!(w("คำ"), 2, "Thai AM vowel takes a cell");
+        assert_eq!(w("क्षि"), 3, "Devanagari: the consonant after virama and the spacing vowel sign add cells");
+    }
 
     #[test]
     fn widths() {

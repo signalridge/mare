@@ -638,6 +638,18 @@ impl StreamingMarkdown {
         self.cache.len()
     }
 
+    /// Rows the first `src` bytes render to at `width` (resize: committed rows from the
+    /// committed source position).
+    pub fn rows_for(&self, src: usize, width: usize, theme: &Theme) -> usize {
+        let src = src.min(self.text.len());
+        if src == 0 { 0 } else { render_markdown(&self.text[..src], width, theme).len() }
+    }
+
+    /// Source bytes covered by [`StreamingMarkdown::stable_lines`] (completed top-level blocks).
+    pub fn stable_src(&self) -> usize {
+        self.cache_src_len
+    }
+
     pub fn render(&mut self, width: usize, theme: &Theme) -> Vec<Line> {
         let split = stable_split(&self.text);
         if width != self.cache_width || split < self.cache_src_len {

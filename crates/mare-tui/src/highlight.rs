@@ -131,24 +131,30 @@ fn plain_lines(code: &str, theme: &Theme) -> Vec<Line> {
 }
 
 /// Highlight a code snippet into lines. Background colors from the syntect theme are dropped.
-/// Highlighting is cached by (content hash, language) in a bounded LRU (SPEC §6.7): streaming
-/// re-renders the same code block every frame, and syntect is the expensive part.
-static CACHE: std::sync::Mutex<Option<HlCache>> = std::sync::Mutex::new(None);
-static CACHE_CAP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(256);
+/// Highlighting is cached by (content hash, language) in a bounded LRU (SPEC §6.7, jcode
+/// `jcode-tui-markdown/src/lib.rs:198`: 256 blocks): streaming re-renders the same code block
+/// every frame, and syntect is the expensive part. A full cache evicts only its least recently
+/// used entry — never everything at once.
+static CACHE: std::sync::Mutex<Option<lru::LruCache<u64, std::sync::Arc<Vec<Line>>>>> = std::sync::Mutex::new(None);
+static CACHE_CAP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(DEFAULT_CACHE_CAP);
+/// Default highlight cache size (code blocks); `perf.highlight_cache` overrides it.
+pub const DEFAULT_CACHE_CAP: usize = 256;
 
-struct HlCache {
-    map: std::collections::HashMap<u64, (u64, Vec<Line>)>,
-    tick: u64,
+fn cache_cap() -> std::num::NonZeroUsize {
+    std::num::NonZeroUsize::new(CACHE_CAP.load(std::sync::atomic::Ordering::Relaxed).max(1)).unwrap()
 }
 
 /// Set the LRU capacity (blocks); configurable from init.lua via `perf.highlight_cache`.
 pub fn set_cache_capacity(n: usize) {
     CACHE_CAP.store(n.max(1), std::sync::atomic::Ordering::Relaxed);
+    if let Some(c) = CACHE.lock().unwrap().as_mut() {
+        c.resize(cache_cap());
+    }
 }
 
-/// Drop all cached highlights (session hibernation).
-pub fn clear_cache() {
-    *CACHE.lock().unwrap() = None;
+/// Entries currently cached (tests, `/profile`).
+pub fn cache_len() -> usize {
+    CACHE.lock().unwrap().as_ref().map_or(0, |c| c.len())
 }
 
 pub fn highlight(code: &str, lang: &str, theme: &Theme) -> Vec<Line> {
@@ -157,29 +163,13 @@ pub fn highlight(code: &str, lang: &str, theme: &Theme) -> Vec<Line> {
     code.hash(&mut h);
     lang.hash(&mut h);
     let key = h.finish();
-    {
-        let mut g = CACHE.lock().unwrap();
-        let c = g.get_or_insert_with(|| HlCache { map: Default::default(), tick: 0 });
-        c.tick += 1;
-        let tick = c.tick;
-        if let Some(e) = c.map.get_mut(&key) {
-            e.0 = tick;
-            return e.1.clone();
-        }
+    if let Some(hit) = CACHE.lock().unwrap().as_mut().and_then(|c| c.get(&key).cloned()) {
+        // callers restyle / wrap the lines, so they get their own copy of the shared result
+        return hit.as_ref().clone();
     }
     let lines = highlight_uncached(code, lang, theme);
     let mut g = CACHE.lock().unwrap();
-    let c = g.get_or_insert_with(|| HlCache { map: Default::default(), tick: 0 });
-    let cap = CACHE_CAP.load(std::sync::atomic::Ordering::Relaxed);
-    if c.map.len() >= cap {
-        // evict the least recently used quarter
-        let mut ticks: Vec<u64> = c.map.values().map(|v| v.0).collect();
-        ticks.sort_unstable();
-        let cut = ticks[ticks.len() / 4];
-        c.map.retain(|_, v| v.0 > cut);
-    }
-    let tick = c.tick;
-    c.map.insert(key, (tick, lines.clone()));
+    g.get_or_insert_with(|| lru::LruCache::new(cache_cap())).put(key, std::sync::Arc::new(lines.clone()));
     lines
 }
 

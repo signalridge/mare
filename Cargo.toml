@@ -32,6 +32,7 @@ lto           = false
 strip         = false
 
 [workspace.dependencies]
+lru = "0.19"
 shlex = "2"
 # command parsing for permission rules (SPEC §5.9 part five, Codex shell-command)
 tree-sitter = { version = "0.27", default-features = false, features = ["std"] }
@@ -58,6 +59,7 @@ crossterm = { version = "0.29", features = ["event-stream", "bracketed-paste"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["simd"] }
 syntect = { version = "5.3", default-features = false, features = ["regex-fancy", "parsing", "dump-load", "default-syntaxes"] }
 unicode-width = "0.2"
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category", "emoji"] }
 unicode-segmentation = "1.13"
 similar = "3.2"
 ignore = "0.4"

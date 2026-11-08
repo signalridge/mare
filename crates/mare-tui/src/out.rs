@@ -52,7 +52,7 @@ fn exit() -> &'static Exit {
         std::thread::Builder::new()
             .name("mare-tty-writer".into())
             .spawn(move || {
-                let mut out = std::io::stdout();
+                let mut stdout = std::io::stdout();
                 while let Ok(Msg::Bytes(b, origin)) = rx.recv() {
                     let (b, n) = guard(&b, origin);
                     note_dropped(n);
@@ -66,8 +66,15 @@ fn exit() -> &'static Exit {
                         }
                     };
                     if !captured {
-                        let _ = out.write_all(&b);
-                        let _ = out.flush();
+                        // while external output is captured, fd 1 is a pipe: write to the
+                        // saved terminal fd instead (crate::capture)
+                        match crate::capture::tty_fd() {
+                            Some(fd) => write_fd(fd, &b),
+                            None => {
+                                let _ = stdout.write_all(&b);
+                                let _ = stdout.flush();
+                            }
+                        }
                     }
                     let e = EXIT.get().expect("writer started after init");
                     if e.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
@@ -79,6 +86,26 @@ fn exit() -> &'static Exit {
         Exit { tx: Mutex::new(tx), pending: AtomicUsize::new(0), notify: tokio::sync::Notify::new() }
     })
 }
+
+/// Write all of `b` to a raw fd (the saved terminal while output is captured; Unix only —
+/// [`crate::capture::tty_fd`] is always `None` elsewhere).
+#[cfg(unix)]
+fn write_fd(fd: i32, mut b: &[u8]) {
+    while !b.is_empty() {
+        // SAFETY: `fd` is the dup of the terminal owned by crate::capture
+        let n = unsafe { libc::write(fd, b.as_ptr().cast(), b.len()) };
+        if n < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return;
+        }
+        b = &b[n as usize..];
+    }
+}
+
+#[cfg(not(unix))]
+fn write_fd(_fd: i32, _b: &[u8]) {}
 
 /// Queue a rendered frame for the terminal (in order). Empty input writes nothing.
 pub fn write(bytes: Vec<u8>) {

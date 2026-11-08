@@ -2,6 +2,7 @@
 
 pub mod ansi;
 pub mod exec_ctx;
+pub mod logfile;
 pub mod lua;
 pub mod paths;
 pub mod profile;

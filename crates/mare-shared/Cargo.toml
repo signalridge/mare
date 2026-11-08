@@ -12,10 +12,12 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+file-rotate = "0.8"
 mlua.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 unicode-width.workspace = true
+unicode-properties.workspace = true
 unicode-segmentation.workspace = true
 dirs.workspace = true
 tracing.workspace = true
@@ -24,3 +26,6 @@ regex.workspace = true
 [lib]
 # no doctests in this crate; skipping them saves a rustdoc compile per crate on `cargo test`
 doctest = false
+
+[dev-dependencies]
+tempfile.workspace = true
