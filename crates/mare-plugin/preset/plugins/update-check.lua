@@ -1,0 +1,97 @@
+-- update-check (SPEC §3.3.1, §5.1 builtin table): at most once a day, after the first frame, ask
+-- GitHub releases whether a newer mare exists and say so in one line. Never installs anything.
+-- The only data sent is the request itself (no identifiers beyond the generic `mare/<version>`
+-- user agent). Off with `mare.o.update_check = false` (or `[plugins.update-check] enabled = false`).
+-- After pi / Kimi / Codex: a background version check, quiet on failure.
+
+return {
+	name = "update-check",
+	optional = { "ui" },
+	provide = { "update-check" },
+	config = {
+		enabled = true,
+		url = "https://api.github.com/repos/signalridge/mare/releases/latest",
+		interval_hours = 24,
+		timeout_ms = 5000,
+	},
+	apply = function(ctx, cfg)
+		local state_path = mare.paths.state .. "/state.json"
+		local function load_state()
+			return mare.json.decode(mare.fs.read(state_path) or "") or {}
+		end
+		local function save(key, value)
+			local cur = load_state()
+			cur[key] = value
+			pcall(mare.fs.write, state_path, mare.json.encode(cur, { pretty = true }))
+		end
+		local function enabled()
+			local o = mare.o or mare.config or {}
+			return cfg.enabled ~= false and o.update_check ~= false
+		end
+		--- "1.2.10" > "1.2.9"; a leading "v" and pre-release suffixes are ignored
+		local function newer(a, b)
+			local function parts(v)
+				local out = {}
+				for n in tostring(v):gsub("^v", ""):gsub("[-+].*$", ""):gmatch("%d+") do
+					out[#out + 1] = tonumber(n)
+				end
+				return out
+			end
+			local x, y = parts(a), parts(b)
+			for i = 1, math.max(#x, #y) do
+				local p, q = x[i] or 0, y[i] or 0
+				if p ~= q then
+					return p > q
+				end
+			end
+			return false
+		end
+
+		local svc = {}
+		--- check() -> {latest, current, newer} | nil, reason. Makes no request when disabled.
+		function svc.check()
+			if not enabled() then
+				return nil, "disabled"
+			end
+			local ok, r = pcall(mare.http.request, {
+				method = "GET",
+				url = cfg.url,
+				headers = { accept = "application/vnd.github+json" },
+				timeout_ms = cfg.timeout_ms,
+			})
+			if not ok or not r.ok then
+				return nil, ok and ("HTTP " .. tostring(r.status)) or tostring(r)
+			end
+			local body = mare.json.decode(r:text() or "")
+			local tag = type(body) == "table" and body.tag_name
+			if type(tag) ~= "string" then
+				return nil, "no tag_name"
+			end
+			save("update_check_at", os.time())
+			local res = { latest = tag, current = mare.version, newer = newer(tag, mare.version) }
+			if res.newer then
+				ctx:emit("update-check/available", res)
+			end
+			return res
+		end
+		ctx:provide("update-check", svc)
+
+		-- automatically: interactive sessions only, after the UI is up, at most every interval
+		ctx:on("ui/ready", function()
+			-- not from development builds (tests, `cargo run`), like Codex skipping dev versions
+			if mare.mode ~= "tui" or mare.debug_build or not enabled() then
+				return
+			end
+			local last = load_state().update_check_at or 0
+			if os.time() - last < cfg.interval_hours * 3600 then
+				return
+			end
+			ctx:spawn(function()
+				local res = svc.check()
+				if res and res.newer and mare.ui.connected() then
+					mare.ui.notify(("mare %s is available (you have %s)"):format(res.latest, res.current), "info")
+				end
+			end)
+		end)
+	end,
+}

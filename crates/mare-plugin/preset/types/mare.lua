@@ -859,6 +859,17 @@ function ContextService:system_prompt(model, agent) end
 function ContextService:files() end
 ---@return {name: string, description: string, path: string}[]
 function ContextService:skills() end
+--- Prompt templates (`<config dir>/prompts/*.md`, plus `.mare/prompts/*.md` in a trusted
+--- project; option `prompt_dirs`), each registered as `/name` unless a command with that name
+--- exists (pi prompt-templates.md).
+---@return {name: string, path: string}[]
+function ContextService:templates() end
+--- Fill a template: `$1`…, `$@` / `$ARGUMENTS`, `${1:-default}`, `${@:-default}`, `${@:N}`,
+--- `${@:N:L}`; `args` is split shell-style.
+---@param body string
+---@param args? string
+---@return string
+function ContextService:expand_template(body, args) end
 function ContextService:invalidate() end
 
 ---@class mare.CommandsService
@@ -1075,6 +1086,9 @@ mare.arch = ""
 ---@type table
 mare.config = {}
 ---@type table
+--- `mare.args.trust`: "trusted" | "untrusted" | "undecided" (protected project resources were
+--- skipped because nobody could be asked) | "none" (nothing protected, nothing saved). Context
+--- labels a project's AGENTS.md "from an untrusted project" when untrusted or undecided.
 mare.args = {}
 ---@type {config: string, state: string, data: string, auth: string, sessions: string, packages: string}
 mare.paths = {}
@@ -1253,7 +1267,7 @@ function mare.fs.realpath(p) end
 ---@return boolean
 function mare.fs.exists(p) end
 ---@param p string
----@return {kind: "file"|"dir"|"other", size: integer, mtime: number}|nil
+---@return {kind: "file"|"dir"|"other", size: integer, mtime: number, mode?: integer}|nil `mode`: Unix permission bits (absent on Windows)
 function mare.fs.stat(p) end
 ---@param p string
 function mare.fs.mkdir(p) end
@@ -1383,6 +1397,58 @@ mare.lock = {}
 ---@param opts? {timeout_ms?: number, cancel?: mare.Token}
 ---@return mare.FileLockGuard
 function mare.lock.file(path, opts) end
+
+--- MCP client (SPEC §2, official Rust SDK rmcp): stdio and streamable HTTP, OAuth via `oauth_begin`.
+---@class mare.McpClient
+local McpClient = {}
+--- Server info from `initialize` (wire form: `serverInfo`, `capabilities`, `protocolVersion`).
+---@return table
+function McpClient:info() end
+--- Every tool, all pages, in MCP wire form ({name, description?, inputSchema, annotations?}).
+---@async
+---@return table[]
+function McpClient:tools() end
+--- `tools/call`; the `CallToolResult` in wire form ({content, structuredContent?, isError?}).
+---@async
+---@param name string
+---@param args? table
+---@param opts? {timeout_ms?: number}
+---@return table
+function McpClient:call(name, args, opts) end
+---@async
+function McpClient:close() end
+---@class mare.McpOAuthLogin
+---@field url string open this in a browser
+local McpOAuthLogin = {}
+--- Wait for the loopback redirect and store the tokens (0600, `<state>/mcp-oauth/<key>.json`).
+---@async
+---@param timeout_ms? number default 300000
+function McpOAuthLogin:finish(timeout_ms) end
+--- true in development builds (debug assertions on)
+---@type boolean
+mare.debug_build = false
+mare.mcp = {}
+--- stdio: `{command, args?, env?, cwd?, env_include?, env_exclude?}` (scrubbed parent env, then
+--- `env`); HTTP: `{url, headers?, bearer_token?, oauth? = key}`; `timeout_ms` bounds startup.
+---@async
+---@param spec table
+---@return mare.McpClient
+function mare.mcp.connect(spec) end
+---@async
+---@param url string
+---@param key string credential name (the server's name)
+---@return mare.McpOAuthLogin
+function mare.mcp.oauth_begin(url, key) end
+--- Forget stored OAuth tokens; true when something was removed.
+---@param key string
+---@return boolean
+function mare.mcp.logout(key) end
+
+--- `update-check` service (builtin plugin): one request to GitHub releases, none when disabled.
+---@class UpdateCheckService
+local UpdateCheckService = {}
+---@return {latest: string, current: string, newer: boolean}|nil, string|nil reason
+function UpdateCheckService.check() end
 ---@async
 ---@param opts {port: integer, path?: string, host?: string, timeout_ms?: number, cancel?: mare.Token}
 ---@return {path: string, query: table<string,string>}|nil, string|nil err

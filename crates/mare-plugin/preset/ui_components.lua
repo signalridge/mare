@@ -448,6 +448,11 @@ function ui.detect_icons()
 	if not locale:find("UTF%-?8") and (env("TERM") or "") == "linux" then
 		return "ascii"
 	end
+	-- Terminal.app draws emoji one cell wide, so emoji-ish icons misalign columns there: use the
+	-- ASCII-safe set (SPEC §8.1 part two 字符宽度; jcode TERMINAL_CAPABILITIES §2)
+	if env("TERM_PROGRAM") == "Apple_Terminal" then
+		return "ascii"
+	end
 	return "unicode"
 end
 

@@ -37,6 +37,8 @@ macro_rules! builtins {
             "status",
             "notify",
             "profile",
+            "update-check",
+            "onboarding",
             "user-config",
         ]
     };

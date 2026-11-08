@@ -972,6 +972,17 @@ return {
 
 		--- auth.json helpers shared by providers (pi-style, mode 0600).
 		function llm.auth_get(_, _, key)
+			-- a credential file other users can read is refused, not used (dsh credentials-local)
+			local st = mare.fs.stat(mare.paths.auth)
+			if st and st.mode and st.mode & 63 ~= 0 then -- 63 = 0o077
+				error(
+					("%s is readable by other users (mode %o): refusing to use it — run `mare doctor --fix` (or chmod 600)"):format(
+						mare.paths.auth,
+						st.mode
+					),
+					0
+				)
+			end
 			local s = mare.fs.read(mare.paths.auth)
 			if not s then
 				return nil

@@ -780,7 +780,11 @@ return {
 			end
 			new_msgs = A.run_msgs or {}
 			A.run_msgs = nil
-			return { text = last_text, messages = new_msgs, usage = usage, error = run_error }
+			-- `error_kind` lets frontends map the outcome (headless exit code 4 for the turn limit)
+			local error_kind = run_error == "max turns exceeded" and "max_turns"
+				or run_error == "aborted" and "aborted"
+				or nil
+			return { text = last_text, messages = new_msgs, usage = usage, error = run_error, error_kind = error_kind }
 		end
 
 		--- steer(text, opts?) / follow_up(text, opts?) — opts.images: image blocks

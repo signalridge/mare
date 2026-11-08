@@ -67,6 +67,7 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     fs::install(lua, &mare, env.cwd.clone())?;
     http::install(lua, &mare)?;
     mare_binding::crashguard::install(lua, &mare)?;
+    mare_binding::mcp::install(lua, &mare)?;
     mare_binding::filelock::install(lua, &mare)?;
     net_unix::install(lua, &mare)?;
     peers::install(lua, &mare)?;
@@ -83,6 +84,8 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     exec_ctx::install(lua, &mare)?;
 
     mare.set("version", env!("CARGO_PKG_VERSION"))?;
+    // development builds (tests, `cargo run`) — e.g. no automatic update check from them
+    mare.set("debug_build", cfg!(debug_assertions))?;
     mare.set("cwd", env.cwd.to_string_lossy().into_owned())?;
     mare.set("mode", env.mode.as_str())?;
     mare.set("pid", std::process::id())?;

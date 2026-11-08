@@ -1631,12 +1631,26 @@ return {
 			local pwd = mare.os == "windows" and "$( (pwd -W 2>/dev/null || pwd -P) )" or "$(pwd -P 2>/dev/null)"
 			-- stdin is empty (SPEC §8.1): a command that reads it gets EOF instead of eating the
 			-- shell's control channel or hanging
-			local line = ("printf '%%s\\n' %s; eval -- %s </dev/null; __mare_s=$?; printf '%%s%%s:%%s\\n' %s \"$__mare_s\" \"%s\"\n"):format(
-				bash_quote(START),
-				bash_quote(a.command),
-				bash_quote(END),
-				pwd
-			)
+			-- the session's MARE_* values are re-exported before every command: the shell outlives
+			-- /model, /effort and session switches, and children must see this session's current
+			-- values (SPEC §3.6 part two.6: injected after the scrub, never inherited)
+			local exports = {}
+			local penv = tools.process_env(tools, nil)
+			for _, k in ipairs({ "MARE_SESSION_ID", "MARE_MODEL", "MARE_EFFORT", "MARE_CWD", "MARE_PEER_SOCKET" }) do
+				if penv[k] ~= nil then
+					exports[#exports + 1] = ("export %s=%s; "):format(k, bash_quote(tostring(penv[k])))
+				else
+					exports[#exports + 1] = ("unset %s; "):format(k)
+				end
+			end
+			-- exports are prepended after formatting: their values may contain `%`
+			local line = table.concat(exports)
+				.. ("printf '%%s\\n' %s; eval -- %s </dev/null; __mare_s=$?; printf '%%s%%s:%%s\\n' %s \"$__mare_s\" \"%s\"\n"):format(
+					bash_quote(START),
+					bash_quote(a.command),
+					bash_quote(END),
+					pwd
+				)
 			if not pcall(h.write, h, line) then
 				reset_shell()
 				return {

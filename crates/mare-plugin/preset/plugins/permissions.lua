@@ -542,6 +542,21 @@ return {
 			if path then
 				local abs = mare.fs.resolve(path)
 				local st = mare.fs.stat(abs)
+				-- a worktree/submodule `.git` is a pointer file: `write:.git` grants the gitdir it
+				-- names (where git actually writes), not the workspace around it
+				if st and st.kind ~= "dir" and abs:match("/%.git$") then
+					local ptr = mare.fs.read(abs)
+					local gd = ptr and ptr:match("^%s*gitdir:%s*(.-)%s*$")
+					if gd and gd ~= "" then
+						if not gd:match("^/") and not gd:match("^%a:[/\\]") then
+							gd = (abs:match("^(.*)/[^/]*$") or ".") .. "/" .. gd
+						end
+						local gst = mare.fs.stat(gd)
+						if gst and gst.kind == "dir" then
+							return { write = { mare.fs.realpath(gd) or mare.fs.resolve(gd) } }
+						end
+					end
+				end
 				if st and st.kind ~= "dir" then
 					abs = abs:match("^(.*)/[^/]*$") or abs
 					st = mare.fs.stat(abs)
@@ -940,13 +955,24 @@ return {
 			-- `like` decides only the approval behaviour; the sandbox is always the preset's own
 			-- effective policy (the session's current one) — never switched off by a vote
 			local preset = LIKE[P.preset] or P.preset
+			-- every automatic allow (full-access, a matching rule, this session's approvals) goes
+			-- into /permission log with its basis (SPEC §5.9 part 5.5)
+			local function auto_allow(basis, sandbox, extra)
+				local d = { tool = call.name, command = args.command, basis = basis }
+				for k, v in pairs(extra or {}) do
+					d[k] = v
+				end
+				record("auto", d)
+				return { decision = "allow", sandbox = sandbox }
+			end
 			if preset == "full-access" then
-				return { decision = "allow" }
+				return auto_allow("full-access")
 			end
 
 			-- escalation request (sandbox_permissions + justification travel together)
 			local scope, why = args.sandbox_permissions, args.justification
 			local sandbox, needs, request = nil, false, nil
+			local reused_scope = nil -- a request fully inside an approved scope (logged below)
 			if scope ~= nil or why ~= nil then
 				if type(scope) ~= "string" or scope == "" then
 					return {
@@ -967,6 +993,9 @@ return {
 					-- otherwise only the part outside it is asked about
 					request = inc_remainder(inc, inc_union(P.approved.session, P.approved.turn))
 					needs = request ~= nil
+					if not needs then
+						reused_scope = scope
+					end
 				end
 			end
 
@@ -1050,10 +1079,10 @@ return {
 						sandbox = s
 					end
 				end
-				return { decision = "allow", sandbox = sandbox }
+				return auto_allow("rule", sandbox, { rule = rule.description or rule.argv or rule.tool })
 			end
 			if P.session_cache[key] then
-				return { decision = "allow", sandbox = sandbox }
+				return auto_allow("session approval", sandbox)
 			end
 			if rule and rule.decision == "prompt" then
 				return ask("a rule asks before this command")
@@ -1072,6 +1101,9 @@ return {
 					sandbox = base and writes_widened(base) or nil
 				end
 				return ask()
+			end
+			if reused_scope then
+				return auto_allow("approved scope", sandbox, { scope = reused_scope })
 			end
 			return { decision = "allow", sandbox = sandbox }
 		end
@@ -1325,7 +1357,12 @@ return {
 			local lines = {}
 			local recs = {}
 			if ctx.session then
-				for _, kind in ipairs({ "permission/preset", "permission/request", "permission/result" }) do
+				for _, kind in ipairs({
+					"permission/preset",
+					"permission/request",
+					"permission/result",
+					"permission/auto",
+				}) do
 					for _, r in ipairs(ctx.session:records(kind) or {}) do
 						recs[#recs + 1] = { kind = kind, data = r }
 					end
@@ -1342,6 +1379,13 @@ return {
 						ui.Span(d.scope and ("  " .. d.scope) or ""):hl("MareMuted"),
 						ui.Span(d.result and ("  " .. d.result) or ""):hl("MareWarning"),
 					})
+				elseif r.kind == "permission/auto" then
+					lines[#lines + 1] = ui.Line({
+						ui.Span("auto    "):hl("MareDim"),
+						ui.Span(tostring(d.command or d.tool)),
+						ui.Span("  allowed: " .. tostring(d.basis)):hl("MareSuccess"),
+						ui.Span(d.scope and ("  " .. d.scope) or ""):hl("MareMuted"),
+					})
 				else
 					lines[#lines + 1] = ui.Line({
 						ui.Span("result  "):hl("MareDim"),
@@ -1351,7 +1395,7 @@ return {
 				end
 			end
 			if #lines == 0 then
-				lines[1] = ui.Line({ ui.Span("No permission requests in this session"):hl("MareDim") })
+				lines[1] = ui.Line({ ui.Span("No permission decisions in this session"):hl("MareDim") })
 			end
 			mare.ui.overlay("Permission log", ui.Lines(lines))
 		end
