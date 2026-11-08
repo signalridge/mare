@@ -136,6 +136,9 @@ async fn serve(tx: mpsc::UnboundedSender<Req>) -> agent_client_protocol::Result<
                 let (utx, mut urx) = mpsc::unbounded_channel::<J>();
                 let (rtx, mut rrx) = oneshot::channel();
                 let _ = tx_prompt.send(Req::Prompt { session: session.clone(), text, updates: utx, reply: rtx });
+                // the connection dispatches incoming messages one handler at a time: run the turn in
+                // its own task so `session/cancel` (and other requests) are handled meanwhile
+                tokio::spawn(async move {
                 let stop = loop {
                     tokio::select! {
                         Some(u) = urx.recv() => {
@@ -168,6 +171,8 @@ async fn serve(tx: mpsc::UnboundedSender<Req>) -> agent_client_protocol::Result<
                     _ => StopReason::EndTurn,
                 };
                 responder.respond(PromptResponse::new(reason))
+                });
+                Ok(())
             },
             agent_client_protocol::on_receive_request!(),
         )

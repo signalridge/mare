@@ -1,0 +1,21 @@
+//! Feature suites. Unix-only suites gate themselves with `#![cfg(unix)]`; the Windows sandbox
+//! suite with `#![cfg(windows)]`.
+
+mod agent;
+mod compaction;
+mod config;
+mod frontends;
+mod kernel;
+mod net;
+mod peers;
+mod permissions;
+mod plugins;
+mod policy;
+mod process;
+mod providers;
+mod render;
+mod sandbox;
+mod session;
+mod status;
+mod tools;
+mod win_sandbox;

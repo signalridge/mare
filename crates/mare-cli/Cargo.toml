@@ -8,9 +8,16 @@ authors.workspace      = true
 repository.workspace   = true
 rust-version.workspace = true
 
+# one integration-test binary (tests/all.rs + tests/suite/*): one link instead of one per file
+autotests = false
+
 [[bin]]
 name = "mare"
 path = "src/main.rs"
+
+[[test]]
+name = "all"
+path = "tests/all.rs"
 
 [features]
 # allocator: chosen by measurement (`just bench`), see SPEC §6.7
@@ -55,4 +62,5 @@ reqwest.workspace = true
 [dev-dependencies]
 mare-store.workspace = true
 tempfile.workspace = true
+insta.workspace = true
 mare-edit.workspace = true

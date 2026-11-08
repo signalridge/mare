@@ -159,6 +159,8 @@ async fn handle(stream: tokio::net::UnixStream, host: &Host, token: &str) -> any
         t.set("title", format!("sudo — {prompt}"))?;
         t.set("placeholder", "password (not shown to the model)")?;
         t.set("secret", true)?;
+        // ui/wait-start {kind = "sudo"} (status: blocked, notify, terminal multiplexers)
+        t.set("wait_kind", "sudo")?;
         f.call_async::<Option<String>>(t).await
     };
     let answer = tokio::time::timeout(ANSWER_TIMEOUT, ask).await.ok().and_then(|r| r.ok()).flatten();

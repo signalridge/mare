@@ -1,0 +1,231 @@
+//! OS sandbox primitive (SPEC §5.9): path checks, levels and escalation, refusal without a
+//! backend, structured denials, terminals under a policy and (seatbelt) the network proxy.
+#![cfg(unix)]
+
+use std::sync::Arc;
+
+use crate::common::*;
+use mare_host::Host;
+
+async fn mechanism(h: &Host) -> String {
+    eval(h, "return mare.proc.sandbox.capabilities().mechanism").await
+}
+
+async fn host(env: &TestEnv) -> Arc<Host> {
+    env.host().no_session().build().await
+}
+
+#[tokio::test]
+async fn path_checks_share_the_spawn_policy_rules() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let (w_in, w_out, why, net_ok, net_bad): (bool, bool, String, bool, bool) = eval(
+            &h,
+            r#"local S = mare.proc.sandbox
+               local pol = { level = "workspace-write", network = { allow = { "*.crates.io" } } }
+               local a = S.check("write", "sub/new.txt", pol)
+               local b, why = S.check("write", "/etc/mare-x", pol)
+               return a, b, why, S.check("network", "static.crates.io", pol), S.check("network", "evil.com", pol)"#,
+        )
+        .await;
+        assert!(w_in && !w_out && why.contains("outside the writable roots"), "{why}");
+        assert!(net_ok && !net_bad);
+        let bare: String = eval(
+            &h,
+            r#"local ok, e = pcall(mare.proc.sandbox.policy, { network = { allow = { "*" } } }) return tostring(e)"#,
+        )
+        .await;
+        assert!(bare.contains("bare `*`"), "{bare}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn escalation_is_upward_only_and_extra_roots_are_validated() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let (same, up, down, level, marker, bad_root): (bool, bool, String, String, String, String) = eval(
+            &h,
+            r#"local S = mare.proc.sandbox
+               local same = S.escalate("workspace-write", "workspace-write", "rebuild")
+               local up = S.escalate("workspace-write", "danger-full-access", "push the release tag")
+               local _, down = S.escalate("workspace-write", "read-only", "x")
+               local cur = S.set_current({ level = "workspace-write", network = false })
+               local again = S.set_current(S.current())          -- round trip
+               assert(again.level == cur.level and #again.roots == #cur.roots)
+               local level = S.current().level
+               S.set_current(nil)
+               local ok, e = pcall(S.set_current, { writable = { "/definitely/missing/dir" } })
+               return not same.needs_approval, up.needs_approval, down, level, cur.marker, tostring(e)"#,
+        )
+        .await;
+        assert!(same && up && down.contains("not strictly wider"), "{down}");
+        assert_eq!(level, "workspace-write");
+        assert_eq!(marker, "[sandbox: file access denied under workspace-write mode]");
+        assert!(bad_root.contains("SANDBOX_INVALID_ROOT"), "{bad_root}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn without_a_backend_confined_commands_are_refused() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_SANDBOX_BACKEND", "none");
+        let h = host(&env).await;
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        let (refused, ran): (String, bool) = eval(
+            &h,
+            r#"local ok, e = pcall(mare.proc.run, { cmd = "touch", args = { CWD .. "/unconfined" }, sandbox = "workspace-write" })
+               return tostring(e), mare.fs.exists(CWD .. "/unconfined")"#,
+        )
+        .await;
+        assert!(refused.contains("SANDBOX_UNAVAILABLE") && !ran, "{refused}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn writes_outside_the_workspace_are_structured_denials() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        if mechanism(&h).await == "none" {
+            return h.shutdown().await;
+        }
+        let (code, denied, marker, enforcement, plain): (i64, String, String, String, bool) = eval(
+            &h,
+            r#"local a = mare.proc.run({ cmd = "sh", args = { "-c", "echo hi > in-any.txt" }, sandbox = "workspace-write" })
+               local b = mare.proc.run({ cmd = "sh", args = { "-c", "echo x > /usr/mare-sbx-x" }, sandbox = "workspace-write" })
+               local c = mare.proc.run({ cmd = "sh", args = { "-c", "ls /nope" }, sandbox = "workspace-write" })
+               return a.code, tostring(b.sandbox_denied), tostring(b.sandbox_marker), a.sandbox.enforcement, c.sandbox_denied == nil"#,
+        )
+        .await;
+        assert_eq!(code, 0);
+        assert!(!std::path::Path::new("/usr/mare-sbx-x").exists());
+        assert_eq!((denied.as_str(), marker.as_str()), ("write", "[sandbox: file access denied under workspace-write mode]"));
+        assert!(enforcement == "full" || enforcement == "partial");
+        assert!(plain, "an ordinary failure is not a sandbox denial");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_terminal_under_a_policy_is_confined_or_refused() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let mech = mechanism(&h).await;
+        if mech == "none" {
+            return h.shutdown().await;
+        }
+        let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let out = dunce::canonicalize(outside.path()).unwrap().join("pty-escape.txt");
+        global(&h, "OUTSIDE", out.to_string_lossy().to_string());
+        let (ok, msg): (bool, String) = eval(
+            &h,
+            r#"local ok, p = pcall(mare.pty.spawn, { cmd = "sh", args = { "-c", "echo ok > in-pty.txt; echo x > " .. OUTSIDE .. "; echo done" },
+                   sandbox = "workspace-write" })
+               if not ok then return false, tostring(p) end
+               local seen = ""
+               while true do
+                   local chunk = p:read()
+                   if not chunk then break end
+                   seen = seen .. chunk
+               end
+               return true, seen"#,
+        )
+        .await;
+        if mech.starts_with("landlock") {
+            assert!(!ok && msg.contains("can't be confined by Landlock"), "{msg}");
+        } else {
+            assert!(ok && msg.contains("done"), "{msg}");
+            assert!(env.cwd.join("in-pty.txt").exists(), "pty child couldn't write inside the workspace: {msg}");
+            assert!(!out.exists(), "pty child escaped the sandbox: {msg}");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn seatbelt_reports_start_failures_and_denied_paths() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        if mechanism(&h).await != "seatbelt" {
+            return h.shutdown().await;
+        }
+        let (failed, no_denial): (String, bool) = eval(
+            &h,
+            r#"local r = mare.proc.run({ cmd = "true", sandbox = { profile = "(version 1)(this-is-not-sbpl)" } })
+               return tostring(r.sandbox_marker), r.sandbox_denied == nil"#,
+        )
+        .await;
+        assert!(failed.starts_with("[sandbox: failed to start (seatbelt)"), "{failed}");
+        assert!(no_denial, "a failed start is not a denial");
+        let outside = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(format!(".mare-sbx-{}", std::process::id()));
+        global(&h, "OUTSIDE", outside.to_string_lossy().to_string());
+        let (denied, path, enforced): (String, String, String) = eval(
+            &h,
+            r#"local b = mare.proc.run({ cmd = "touch", args = { OUTSIDE }, sandbox = { level = "workspace-write" } })
+               return tostring(b.sandbox_denied), tostring(b.denial and b.denial.path), table.concat(b.sandbox.enforced, ",")"#,
+        )
+        .await;
+        let leaked = outside.exists();
+        let _ = std::fs::remove_file(&outside);
+        assert!(!leaked, "write escaped the sandbox");
+        assert_eq!((denied.as_str(), path.as_str()), ("write", outside.to_str().unwrap()));
+        assert!(enforced.contains("write"), "{enforced}");
+        let (code, report): (i64, bool) =
+            eval(&h, r#"local r = mare.proc.run({ cmd = "true", sandbox = { level = "full-access" } }) return r.code, r.sandbox == nil"#).await;
+        assert!(code == 0 && report, "an explicit opt-out runs unsandboxed and reports nothing");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn seatbelt_network_goes_through_the_domain_filtering_proxy() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        if mechanism(&h).await != "seatbelt" {
+            return h.shutdown().await;
+        }
+        let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = srv.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for mut s in srv.incoming().flatten() {
+                let mut b = [0u8; 1024];
+                let _ = s.read(&mut b);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok");
+            }
+        });
+        global(&h, "URL", format!("http://127.0.0.1:{port}/"));
+        let (blocked, host_, allowed, bypass): (String, String, String, String) = eval(
+            &h,
+            r#"local net = { allow = { "127.0.0.1" } }
+               local a = mare.proc.run({ cmd = "curl", args = { "-s", "-f", URL }, sandbox = { network = net } })
+               net.allow_local = true
+               local b = mare.proc.run({ cmd = "curl", args = { "-s", "-f", URL }, sandbox = { network = net } })
+               -- going around the proxy hits seatbelt itself
+               local c = mare.proc.run({ cmd = "curl", args = { "-s", "-S", "--noproxy", "*", URL }, sandbox = { network = false } })
+               return tostring(a.sandbox_denied), tostring(a.denial and a.denial.host), b.stdout,
+                   tostring(c.sandbox_denied) .. ":" .. tostring(c.denial and c.denial.host)"#,
+        )
+        .await;
+        assert_eq!((blocked.as_str(), host_.as_str()), ("network", "127.0.0.1"), "local addresses need allow_local");
+        assert_eq!(allowed, "ok");
+        assert_eq!(bypass, "network:127.0.0.1");
+        h.shutdown().await;
+    })
+    .await
+}

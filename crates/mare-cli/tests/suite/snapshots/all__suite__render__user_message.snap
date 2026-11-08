@@ -1,0 +1,5 @@
+---
+source: crates/mare-cli/tests/suite/render.rs
+expression: "render(& env, 60, \"\",\nr#\"ui.UserMessage:render(\"fix the failing test in src/lib.rs\")\"#).await"
+---
+> fix the failing test in src/lib.rs

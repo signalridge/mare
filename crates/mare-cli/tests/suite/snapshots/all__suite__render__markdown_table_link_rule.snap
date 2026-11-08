@@ -1,0 +1,14 @@
+---
+source: crates/mare-cli/tests/suite/render.rs
+expression: "render(& env, 60, \"\",\nr#\"ui.Markdown(\"| tool | calls |\\n|---|---:|\\n| read | 12 |\\n| bash | 3 |\\n\\nSee [the spec](https://example.com/spec).\\n\\n---\\n\\ndone\")\"#).await"
+---
+tool │ calls
+─────┼──────
+read │    12
+bash │     3
+
+See the spec (https://example.com/spec).
+
+────────────────────────────────────────────────────────────
+
+done

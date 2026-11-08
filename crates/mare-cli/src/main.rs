@@ -10,6 +10,7 @@ mod app;
 #[cfg(unix)]
 mod askpass;
 mod doctor;
+mod hardening;
 mod headless;
 mod peer;
 mod rpc;
@@ -67,6 +68,12 @@ struct Cli {
     /// Do not persist this session
     #[arg(long)]
     no_session: bool,
+    /// Permission preset for this session: read-only | auto | full-access (SPEC §5.9)
+    #[arg(long, value_parser = ["read-only", "auto", "full-access"])]
+    permission: Option<String>,
+    /// Shorthand for --permission full-access
+    #[arg(long, conflicts_with = "permission")]
+    yolo: bool,
     /// Headless / --rpc: also serve RPC on this session's peer socket and register it
     /// (interactive sessions always do unless `peer = false`; SPEC §5.11)
     #[arg(long)]
@@ -236,6 +243,8 @@ fn main() -> Result<()> {
         let args: Vec<String> = std::env::args().skip(2).collect();
         std::process::exit(mare_binding::winsandbox_user::selftest_main(&args));
     }
+    // before any thread exists: no core dumps / debugger attach / LD_* or DYLD_* injection
+    hardening::apply();
     mare_shared::profile::start();
     let cli = Cli::parse();
     init_logging();
@@ -376,6 +385,7 @@ async fn run(cli: Cli) -> Result<i32> {
         "continue": cli.continue_,
         "resume": cli.resume,
         "no_session": cli.no_session,
+        "permission": if cli.yolo { Some("full-access".to_string()) } else { cli.permission.clone() },
         "prompt": prompt,
     });
     let opts = HostOptions {

@@ -1,0 +1,214 @@
+//! Processes and background jobs (SPEC §5.7, §8 #5): bounded waits, complete spill files, whole
+//! process trees cleaned up, the job ring buffer, background notifications and the
+//! foreground-timeout → background hand-off (dsh jobs, pi bash-executor tests).
+#![cfg(unix)]
+
+use crate::common::*;
+use serde_json::json;
+
+#[tokio::test]
+async fn wait_honours_the_deadline_after_streams_close() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let (timed_out, ms): (bool, f64) = eval(
+            &h,
+            r#"local t0 = mare.task.clock()
+               local r = mare.proc.run({ cmd = "sh", args = { "-c", "exec >&- 2>&-; sleep 30" }, timeout_ms = 300 })
+               return r.timed_out, mare.task.clock() - t0"#,
+        )
+        .await;
+        assert!(timed_out && ms < 5000.0, "{ms}ms");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn spill_file_holds_the_complete_output() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let spill = env.cwd.join("spill.log");
+        global(&h, "SPILL", spill.to_string_lossy().to_string());
+        let (dropped, in_mem): (i64, usize) = eval(
+            &h,
+            r#"local r = mare.proc.run({ cmd = "sh", args = { "-c", "seq 1 50000" }, max_output = 1000, spill = SPILL })
+               return r.dropped, #r.stdout"#,
+        )
+        .await;
+        assert!(dropped > 0 && in_mem <= 1000);
+        assert_eq!(std::fs::read_to_string(&spill).unwrap().lines().count(), 50000);
+        h.shutdown().await;
+    })
+    .await
+}
+
+fn alive(pid: &str) -> bool {
+    std::process::Command::new("kill").args(["-0", pid]).status().is_ok_and(|s| s.success())
+}
+
+/// Start `snippet` (Lua) where `TREE(name)` is a shell command that leaves a grandchild running and
+/// records its pid; assert every named grandchild dies.
+async fn assert_trees_die(snippet: &str, names: &[&str]) {
+    let env = TestEnv::new().await;
+    let h = env.host().no_session().build().await;
+    let dir = env.cwd.to_string_lossy().to_string();
+    global(&h, "DIR", dir);
+    exec(&h, r#"function TREE(name) return "sleep 120 & echo $! > " .. DIR .. "/" .. name .. ".pid; wait" end"#).await;
+    exec(&h, snippet).await;
+    for name in names {
+        let pidfile = env.cwd.join(format!("{name}.pid"));
+        wait_until(3, &format!("{name}: grandchild pid"), || {
+            let p = pidfile.clone();
+            async move { std::fs::read_to_string(&p).is_ok_and(|s| !s.trim().is_empty()) }
+        })
+        .await;
+        let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_string();
+        wait_until(3, &format!("{name}: grandchild {pid} to exit"), || {
+            let pid = pid.clone();
+            async move { !alive(&pid) }
+        })
+        .await;
+    }
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn timeout_and_cancel_end_the_whole_process_tree() {
+    local(assert_trees_die(
+        r#"local a = mare.proc.run({ cmd = "sh", args = { "-c", TREE("timeout") }, timeout_ms = 300 })
+           local tok = mare.task.token()
+           mare.task.spawn(function() mare.task.sleep(300); tok:cancel() end)
+           local b = mare.proc.run({ cmd = "sh", args = { "-c", TREE("cancel") }, cancel = tok })
+           assert(a.timed_out and b.cancelled)"#,
+        &["timeout", "cancel"],
+    ))
+    .await
+}
+
+#[tokio::test]
+async fn job_kill_and_dropped_handle_end_the_whole_process_tree() {
+    local(assert_trees_die(
+        r#"J = mare.proc.start({ cmd = "sh", args = { "-c", TREE("kill") } })
+           local d = mare.proc.start({ cmd = "sh", args = { "-c", TREE("drop") } })
+           mare.task.sleep(200)
+           J:kill("KILL")
+           d = nil
+           collectgarbage("collect"); collectgarbage("collect")"#,
+        &["kill", "drop"],
+    ))
+    .await
+}
+
+#[tokio::test]
+async fn job_ring_buffer_keeps_head_and_tail_and_reports_dropped_bytes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let (dropped, text, peek, done): (i64, String, String, bool) = eval(
+            &h,
+            r#"local j = mare.proc.start({ cmd = "sh", args = { "-c", "printf 'FIRST'; seq 1 2000; printf 'LAST'" }, buffer_bytes = 100 })
+               local st = j:wait({ timeout_ms = 5000 })
+               assert(st.state == "exited" and st.code == 0)
+               local r = j:read({ max_bytes = 1000 })
+               local p = j:read_at(0, { max_bytes = 5 })
+               return r.dropped, r.text, p.text, j:read().done"#,
+        )
+        .await;
+        // head + tail survive (first errors aren't lost), the dropped middle is counted and marked
+        assert!(dropped > 0, "dropped={dropped}");
+        assert!(text.starts_with("FIRST") && text.ends_with("LAST"), "{text}");
+        assert!(text.contains("bytes omitted"), "{text}");
+        assert_eq!(peek, "FIRST", "read_at(0) peeks the kept head");
+        assert!(done);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn background_job_completion_wakes_the_idle_agent() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "bash", "arguments": {
+                "description": "Print a greeting later", "command": "sleep 0.3; echo hello-from-job",
+                "run_in_background": true } }] },
+            { "text": "started" },
+            { "text": "noted" }
+        ]);
+        let h = env.host().faux(script).build().await;
+        expose(&h);
+        let res = h.prompt("go", json!({})).await.unwrap();
+        assert!(res.to_string().contains("Started background job bash-"), "{res}");
+        wait_until(8, "the completion notification and the wake-up turn", || {
+            let h = h.clone();
+            async move {
+                eval::<bool>(
+                    &h,
+                    r#"local seen = false
+                       local m = A:messages(nil)
+                       for _, x in ipairs(m) do
+                         if x.notification and x.content[1].text:find("hello-from-job", 1, true) then seen = true end
+                       end
+                       return seen and not A:busy(nil) and m[#m].role == "assistant""#,
+                )
+                .await
+            }
+        })
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn foreground_timeout_moves_the_command_to_the_background() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": "echo early; sleep 1; echo late", "timeout_ms": 200 } }] },
+            { "tool_calls": [{ "name": "job_list", "arguments": {} }] },
+            { "text": "listed" }
+        ]);
+        let h = env.host().faux(script).build().await;
+        expose(&h);
+        let res = h.prompt("slow", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        let t = tool_results(&h).await;
+        assert!(t.contains("[still running after 200ms; moved to background job bash-"), "{t}");
+        assert!(t.contains("early"), "output so far is attached: {t}");
+        assert!(t.contains("[bash] running"), "job_list shows it: {t}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn finished_jobs_beyond_the_cap_are_pruned_least_recently_used_first() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().config(json!({ "plugins": { "jobs": { "max_jobs": 2 } } })).build().await;
+        global(&h, "J", h.service_table("jobs").unwrap());
+        global(&h, "C", mare_kernel::root_ctx(&h.kernel).unwrap());
+        let (kept, first_gone, recent_kept): (i64, bool, bool) = eval(
+            &h,
+            r#"local function run(i)
+                 local j = assert(J:start(C, { kind = "bash", description = "j" .. i, cmd = "true" }))
+                 j.handle:wait({ timeout_ms = 5000 })
+                 mare.task.sleep(20) -- let the job's finish bookkeeping run
+                 return j
+               end
+               local a, b = run(1), run(2)
+               J:get(C, a.id) -- a used more recently than b
+               local c = run(3)
+               return #J:list(C), J:get(C, b.id) == nil, J:get(C, a.id) ~= nil"#,
+        )
+        .await;
+        assert_eq!(kept, 2);
+        assert!(first_gone && recent_kept, "LRU: the least recently used finished job goes first");
+        h.shutdown().await;
+    })
+    .await
+}

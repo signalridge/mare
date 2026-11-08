@@ -1,32 +1,53 @@
-//! Headless mode: `mare -p "prompt"` prints the final text; `--json` streams every event
-//! as one JSON object per line (pi-style json mode).
+//! Headless mode: `mare -p "prompt"` prints the final text; `--json` streams the public event
+//! contract (`mare_protocol::headless`): a `session` record first, the public agent events one
+//! per line (pi json mode / Codex `exec --json`), `turn.failed` on failure and `settled` last.
+//! Internal plugin events are not forwarded.
 
 use std::io::Write;
 use std::sync::Arc;
 
 use anyhow::Result;
+use mare_protocol::headless;
+use serde_json::{Value, json};
 
 use mare_host::Host;
+
+fn write_line(kind: &str, data: Value) {
+    let line = json!({ "type": kind, "data": data });
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+}
+
+/// The `session` record: id and file of the session the run writes (what `mare -r` takes).
+async fn session_record(host: &Host) -> headless::SessionRecord {
+    let mut rec = headless::SessionRecord { cwd: host.cwd().to_string_lossy().into_owned(), ..Default::default() };
+    if let Some(s) = host.service_table("session")
+        && let Ok(info) = s.get::<mlua::Function>("info")
+        && let Ok(mlua::Value::Table(t)) = info.call_async::<mlua::Value>((s, mlua::Value::Nil)).await
+    {
+        rec.id = t.get::<Option<String>>("id").ok().flatten();
+        rec.path = t.get::<Option<String>>("path").ok().flatten();
+    }
+    rec.model = host.state().await.get("model").and_then(|m| m.as_str()).map(str::to_string);
+    rec
+}
 
 pub async fn run(host: Arc<Host>, prompt: String, json: bool) -> Result<i32> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     if json {
+        write_line("session", serde_json::to_value(session_record(&host).await)?);
         host.kernel.add_tap(tx);
     }
     let print = |ev: mare_kernel::TapEvent| {
-        let line = serde_json::json!({ "type": ev.name, "data": ev.payload });
-        let mut out = std::io::stdout().lock();
-        let _ = writeln!(out, "{line}");
-        let _ = out.flush();
+        if headless::is_public(&ev.name) {
+            write_line(&ev.name, ev.payload);
+        }
     };
     let res = {
         // empty prompt + -c: continue the interrupted turn instead of starting a new one
         let fut = async {
-            if prompt.trim().is_empty() {
-                host.continue_turn().await
-            } else {
-                host.prompt(&prompt, serde_json::json!({})).await
-            }
+            if prompt.trim().is_empty() { host.continue_turn().await } else { host.prompt(&prompt, json!({})).await }
         };
         tokio::pin!(fut);
         let term = crate::signals::terminate();
@@ -51,26 +72,25 @@ pub async fn run(host: Arc<Host>, prompt: String, json: bool) -> Result<i32> {
         print(ev);
     }
     drop(host);
-    let code = match res {
+    let (settled, code) = match &res {
         Ok(v) => {
-            let err = v.get("error").and_then(|e| e.as_str()).map(str::to_string);
-            if !json {
-                let text = v.get("text").and_then(|t| t.as_str()).unwrap_or("");
-                println!("{text}");
-            } else {
-                println!("{}", serde_json::json!({ "type": "result", "data": v }));
-            }
-            if let Some(e) = err {
-                eprintln!("mare: {e}");
-                1
-            } else {
-                0
-            }
+            let error = v.get("error").and_then(|e| e.as_str()).map(str::to_string);
+            let text = v.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
+            let code = i32::from(error.is_some());
+            (headless::Settled { text, usage: v.get("usage").cloned(), error }, code)
         }
-        Err(e) => {
-            eprintln!("mare: {e:#}");
-            1
-        }
+        Err(e) => (headless::Settled { error: Some(format!("{e:#}")), ..Default::default() }, 1),
     };
+    if json {
+        if let Some(e) = &settled.error {
+            write_line("turn.failed", serde_json::to_value(headless::TurnFailed { error: e.clone() })?);
+        }
+        write_line("settled", serde_json::to_value(&settled)?);
+    } else if res.is_ok() {
+        println!("{}", settled.text);
+    }
+    if let Some(e) = &settled.error {
+        eprintln!("mare: {e}");
+    }
     Ok(code)
 }

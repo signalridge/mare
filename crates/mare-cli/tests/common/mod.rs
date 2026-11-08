@@ -1,0 +1,451 @@
+//! Shared test support (after Codex `core/tests/common`): a per-test environment with its own
+//! MARE_HOME and workspace, a Host builder, Lua helpers and a tiny scripted HTTP/SSE server.
+//!
+//! MARE_HOME (and a few MARE_* / API-key variables) are process-wide. `cargo nextest` runs every
+//! test in its own process; under plain `cargo test` the [`TestEnv`] lock serializes tests that
+//! touch the environment, so both runners stay correct.
+#![allow(dead_code)]
+
+use std::fmt::Write as _;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use mare_host::{Host, HostOptions};
+use mare_shared::ui::Mode;
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+/// Lua is !Send: everything touching the VM runs on a LocalSet (actor model).
+pub async fn local<F: Future>(f: F) -> F::Output {
+    tokio::task::LocalSet::new().run_until(f).await
+}
+
+fn env_lock() -> Arc<tokio::sync::Mutex<()>> {
+    static LOCK: OnceLock<Arc<tokio::sync::Mutex<()>>> = OnceLock::new();
+    LOCK.get_or_init(Default::default).clone()
+}
+
+/// A temp MARE_HOME + workspace, holding the process-wide environment lock for its lifetime.
+pub struct TestEnv {
+    pub home: tempfile::TempDir,
+    pub work: tempfile::TempDir,
+    /// canonical workspace path (the host's cwd)
+    pub cwd: PathBuf,
+    vars: Vec<String>,
+    _lock: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl TestEnv {
+    pub async fn new() -> Self {
+        let lock = env_lock().lock_owned().await;
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let cwd = dunce::canonicalize(work.path()).unwrap();
+        let mut env = Self { home, work, cwd, vars: vec![], _lock: lock };
+        let h = env.home.path().to_path_buf();
+        env.set_var("MARE_HOME", h);
+        env
+    }
+
+    /// Set an environment variable for this test only (removed on drop).
+    pub fn set_var(&mut self, k: &str, v: impl AsRef<std::ffi::OsStr>) {
+        // SAFETY: tests touching the environment hold the global lock (or run in their own process)
+        unsafe { std::env::set_var(k, v) };
+        self.vars.push(k.to_string());
+    }
+
+    pub fn host(&self) -> HostBuilder {
+        HostBuilder {
+            opts: HostOptions {
+                cwd: self.cwd.clone(),
+                mode: Mode::Print,
+                // the built-in permissions plugin is off unless a test turns it on (suite::permissions)
+                config: json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": false } } }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({}),
+                no_user_plugins: true,
+            },
+        }
+    }
+
+    /// `~/.config/mare` of this test (init.lua, plugins/)
+    pub fn config_dir(&self) -> PathBuf {
+        self.home.path().join("config")
+    }
+
+    /// Write a session file for this workspace (first line: the header) and return its path.
+    pub fn write_session(&self, name: &str, entries: &[Value]) -> PathBuf {
+        let dir = self.home.path().join("state/sessions").join(mare_store::cwd_slug(&self.cwd));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut out = json!({ "type": "session", "version": 2, "id": "s1", "cwd": self.cwd }).to_string();
+        out.push('\n');
+        for e in entries {
+            out.push_str(&e.to_string());
+            out.push('\n');
+        }
+        let p = dir.join(name);
+        std::fs::write(&p, out).unwrap();
+        p
+    }
+}
+
+impl Drop for TestEnv {
+    fn drop(&mut self) {
+        for k in &self.vars {
+            unsafe { std::env::remove_var(k) };
+        }
+    }
+}
+
+pub struct HostBuilder {
+    pub opts: HostOptions,
+}
+
+impl HostBuilder {
+    /// Merge into the config (objects merge recursively).
+    pub fn config(mut self, v: Value) -> Self {
+        merge(&mut self.opts.config, v);
+        self
+    }
+    /// Scripted faux model: each entry is one assistant turn (`text`, `thinking`, `tool_calls`,
+    /// `error`/`retryable`/`kind`, `delay_ms`).
+    pub fn faux(self, script: Value) -> Self {
+        self.config(json!({ "model": "faux/echo", "plugins": { "provider-faux": { "script": script } } }))
+    }
+    pub fn args(mut self, v: Value) -> Self {
+        self.opts.args = v;
+        self
+    }
+    pub fn no_session(self) -> Self {
+        self.args(json!({ "no_session": true }))
+    }
+    pub fn resume(self) -> Self {
+        self.args(json!({ "continue": true }))
+    }
+    /// Load ~/.config/mare/init.lua (+ user plugins); the config passed in is the CLI layer.
+    pub fn user_config(mut self, project_trusted: bool) -> Self {
+        self.opts.load_init = true;
+        self.opts.no_user_plugins = false;
+        self.opts.project_trusted = project_trusted;
+        self.opts.config = json!({});
+        self
+    }
+    pub fn user_plugins(mut self) -> Self {
+        self.opts.no_user_plugins = false;
+        self
+    }
+    pub async fn build(self) -> Arc<Host> {
+        let h = Host::new(self.opts).await.unwrap();
+        assert!(h.kernel.problems().is_empty(), "plugin problems: {:?}", h.kernel.problems());
+        h
+    }
+}
+
+pub fn merge(a: &mut Value, b: Value) {
+    match (a, b) {
+        (Value::Object(a), Value::Object(b)) => {
+            for (k, v) in b {
+                merge(a.entry(k).or_insert(Value::Null), v);
+            }
+        }
+        (a, b) => *a = b,
+    }
+}
+
+pub async fn eval<T: mlua::FromLuaMulti>(h: &Host, code: &str) -> T {
+    h.lua().load(code).set_name("=test").eval_async::<T>().await.unwrap()
+}
+
+pub async fn exec(h: &Host, code: &str) {
+    h.lua().load(code).set_name("=test").exec_async().await.unwrap()
+}
+
+pub fn global(h: &Host, name: &str, v: impl mlua::IntoLua) {
+    h.lua().globals().set(name, v).unwrap();
+}
+
+/// Expose `S`ession, `A`gent, `T`ools and a root `C`tx to Lua snippets.
+pub fn expose(h: &Host) {
+    for (name, svc) in [("S", "session"), ("A", "agent"), ("T", "tools")] {
+        global(h, name, h.service_table(svc).unwrap());
+    }
+    global(h, "C", mare_kernel::root_ctx(&h.kernel).unwrap());
+}
+
+/// Poll `f` every 20ms until it returns true (panics with `what` after `secs`).
+pub async fn wait_until<F, Fut>(secs: u64, what: &str, mut f: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    let t0 = std::time::Instant::now();
+    while !f().await {
+        assert!(t0.elapsed() < Duration::from_secs(secs), "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// All text blocks of all tool results in the agent's context, joined.
+pub async fn tool_results(h: &Host) -> String {
+    eval(
+        h,
+        r#"local out = {}
+           for _, m in ipairs(A:messages(nil)) do
+             if m.role == "tool_result" then
+               for _, b in ipairs(m.content) do out[#out + 1] = b.text or "" end
+             end
+           end
+           return table.concat(out, "\n---\n")"#,
+    )
+    .await
+}
+
+pub fn fixture(name: &str) -> String {
+    std::fs::read_to_string(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+pub fn msg(id: &str, parent: Option<&str>, role: &str, text: &str) -> Value {
+    json!({ "type": "message", "id": id, "parent": parent,
+            "message": { "role": role, "content": [{ "type": "text", "text": text }] } })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Scripted HTTP server (no external crates): routes by path prefix to a queue of responses;
+// the last response of a queue repeats. Records every request.
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct Resp {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+    /// close the connection after this many body bytes (a stream cut mid-message)
+    pub cut_after: Option<usize>,
+}
+
+impl Resp {
+    pub fn sse(body: impl Into<String>) -> Self {
+        Self {
+            status: 200,
+            headers: vec![("content-type".into(), "text/event-stream".into())],
+            body: body.into(),
+            cut_after: None,
+        }
+    }
+    pub fn status(status: u16, body: impl Into<String>) -> Self {
+        Self {
+            status,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: body.into(),
+            cut_after: None,
+        }
+    }
+    pub fn header(mut self, k: &str, v: &str) -> Self {
+        self.headers.push((k.into(), v.into()));
+        self
+    }
+    pub fn cut(mut self, after: usize) -> Self {
+        self.cut_after = Some(after);
+        self
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub path: String,
+    pub body: String,
+    /// request header lines, names lowercased
+    pub headers: Vec<(String, String)>,
+}
+
+impl Request {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+    pub fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or(Value::Null)
+    }
+}
+
+type Routes = Arc<Mutex<Vec<(String, Vec<Resp>)>>>;
+
+pub struct MockServer {
+    pub base: String,
+    routes: Routes,
+    requests: Arc<Mutex<Vec<Request>>>,
+}
+
+impl MockServer {
+    pub async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let routes: Routes = Arc::default();
+        let requests: Arc<Mutex<Vec<Request>>> = Arc::default();
+        let (r, q) = (routes.clone(), requests.clone());
+        tokio::spawn(async move {
+            while let Ok((sock, _)) = listener.accept().await {
+                tokio::spawn(handle(sock, r.clone(), q.clone()));
+            }
+        });
+        Self { base, routes, requests }
+    }
+
+    /// Responses for requests whose path starts with `prefix`, served in order.
+    pub fn route(&self, prefix: &str, responses: Vec<Resp>) {
+        self.routes.lock().unwrap().push((prefix.to_string(), responses));
+    }
+
+    pub fn requests(&self) -> Vec<Request> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    pub fn count(&self, prefix: &str) -> usize {
+        self.requests().iter().filter(|r| r.path.starts_with(prefix)).count()
+    }
+}
+
+async fn handle(mut sock: tokio::net::TcpStream, routes: Routes, requests: Arc<Mutex<Vec<Request>>>) {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 8192];
+    let (head_end, len) = loop {
+        let Ok(n) = sock.read(&mut tmp).await else { return };
+        if n == 0 {
+            return;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
+            let len = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()))
+                .unwrap_or(0);
+            break (i + 4, len);
+        }
+    };
+    while buf.len() < head_end + len {
+        let Ok(n) = sock.read(&mut tmp).await else { break };
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+    let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+    let body = String::from_utf8_lossy(&buf[head_end..]).to_string();
+    let headers = head
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_string())))
+        .collect();
+    requests.lock().unwrap().push(Request { path: path.clone(), body, headers });
+    let resp = {
+        let mut r = routes.lock().unwrap();
+        match r.iter_mut().find(|(p, _)| path.starts_with(p.as_str())) {
+            Some((_, q)) if q.len() > 1 => q.remove(0),
+            Some((_, q)) if !q.is_empty() => q[0].clone(),
+            _ => Resp::status(404, "{}"),
+        }
+    };
+    let mut out = format!("HTTP/1.1 {} X\r\nconnection: close\r\n", resp.status);
+    for (k, v) in &resp.headers {
+        let _ = write!(out, "{k}: {v}\r\n");
+    }
+    if resp.cut_after.is_none() && resp.status != 200 {
+        let _ = write!(out, "content-length: {}\r\n", resp.body.len());
+    }
+    out.push_str("\r\n");
+    let body = match resp.cut_after {
+        Some(n) => &resp.body[..n.min(resp.body.len())],
+        None => &resp.body[..],
+    };
+    out.push_str(body);
+    let _ = sock.write_all(out.as_bytes()).await;
+    let _ = sock.shutdown().await;
+}
+
+/// Path helper for tests that build paths under the workspace.
+pub fn p(base: &Path, rel: &str) -> String {
+    base.join(rel).to_string_lossy().to_string()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Line-delimited JSON-RPC client for subprocess tests (`mare --rpc`, peer sockets, `mare acp`)
+// ---------------------------------------------------------------------------------------------
+
+pub struct LineRpc<R: std::io::BufRead, W: std::io::Write> {
+    pub r: R,
+    pub w: W,
+    pub next: u64,
+}
+
+impl<R: std::io::BufRead, W: std::io::Write> LineRpc<R, W> {
+    pub fn new(r: R, w: W) -> Self {
+        Self { r, w, next: 0 }
+    }
+    pub fn send(&mut self, v: Value) {
+        writeln!(self.w, "{v}").unwrap();
+        self.w.flush().unwrap();
+    }
+    pub fn read(&mut self) -> Value {
+        let mut line = String::new();
+        assert!(self.r.read_line(&mut line).unwrap() > 0, "connection closed");
+        serde_json::from_str(&line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"))
+    }
+    /// Send a request without waiting; returns its id.
+    pub fn request(&mut self, method: &str, params: Value) -> u64 {
+        self.next += 1;
+        let id = self.next;
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        id
+    }
+    pub fn notify(&mut self, method: &str, params: Value) {
+        self.send(json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+    }
+    /// Read until the response to `id`; `on_call` answers server → client requests meanwhile.
+    pub fn wait(&mut self, id: u64, mut on_call: impl FnMut(&Value) -> Value) -> Value {
+        loop {
+            let m = self.read();
+            if m.get("method").is_some() {
+                if let Some(cid) = m.get("id") {
+                    let result = on_call(&m);
+                    self.send(json!({ "jsonrpc": "2.0", "id": cid, "result": result }));
+                }
+                continue;
+            }
+            if m["id"] == id {
+                return m;
+            }
+        }
+    }
+    pub fn call(&mut self, method: &str, params: Value, on_call: impl FnMut(&Value) -> Value) -> Value {
+        let id = self.request(method, params);
+        self.wait(id, on_call)
+    }
+}
+
+/// The `mare` binary under test.
+pub fn mare_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_mare")
+}
+
+/// Run a stdlib-only Python helper from tests/ against the binary (skipped without python3).
+pub fn python_helper(script: &str) {
+    let path = format!("{}/tests/{script}", env!("CARGO_MANIFEST_DIR"));
+    let out = match std::process::Command::new("python3").arg(&path).arg(mare_bin()).output() {
+        Ok(o) => o,
+        Err(_) => {
+            eprintln!("python3 not found: skipping {script}");
+            return;
+        }
+    };
+    assert!(
+        out.status.success(),
+        "{script} failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

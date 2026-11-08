@@ -55,6 +55,10 @@ struct Conn {
     closed: Cell<bool>,
     /// the session's own frontend (stdio `--rpc`); peer socket connections are secondary
     primary: bool,
+    /// event notifications: per-connection sequence number, current session / turn ids
+    seq: Cell<u64>,
+    session_id: RefCell<Option<String>>,
+    turn_id: RefCell<Option<String>>,
 }
 
 impl Conn {
@@ -104,8 +108,10 @@ impl Conn {
             return false;
         }
         match &*self.include.borrow() {
+            // explicit include patterns may opt into internal events
             Some(inc) => inc.iter().any(m),
-            None => true,
+            // default: the same public event contract as `mare --json` (SPEC §5.1)
+            None => proto::headless::is_public(event),
         }
     }
 }
@@ -183,8 +189,17 @@ async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Result<J, (i64,
             // a peer connection never takes over the session's UI
             let mut caps = ip.capabilities.clone();
             caps.ui &= conn.primary;
+            caps.approvals &= conn.primary;
             if caps.ui {
                 forward_ui(conn).map_err(|e| internal(e.into()))?;
+            }
+            if caps.approvals {
+                subscribe_approvals(conn).map_err(|e| internal(e.into()))?;
+            }
+            if let Ok(info) = call_service(host, "session", "info", vec![]).await
+                && let Some(id) = info.get("id").and_then(|v| v.as_str())
+            {
+                *conn.session_id.borrow_mut() = Some(id.to_string());
             }
             *conn.caps.borrow_mut() = caps;
             let methods: Vec<String> = [
@@ -206,6 +221,9 @@ async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Result<J, (i64,
                 methods::EVENTS_SUBSCRIBE,
                 methods::TOOLS_REGISTER,
                 methods::HOOKS_SUBSCRIBE,
+                methods::SESSION_MESSAGES,
+                methods::SESSION_ENTRIES,
+                methods::MODELS_LIST,
             ]
             .iter()
             .map(|s| s.to_string())
@@ -250,16 +268,18 @@ async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Result<J, (i64,
                     serde_json::to_value(proto::PromptResult { queued: true, ..Default::default() }).unwrap_or(J::Null)
                 );
             }
-            let opts = json!({ "images": images });
+            // the agent tags every event of this run with the turn id (`agent/start`)
+            let turn_id = new_turn_id();
+            let opts = json!({ "images": images, "turn_id": turn_id });
             if pp.wait {
                 let r = host.prompt(&text, opts).await.map_err(internal)?;
-                return Ok(json!({ "started": true, "queued": false, "result": r }));
+                return Ok(json!({ "started": true, "queued": false, "result": r, "turnId": turn_id }));
             }
             let h = host.clone();
             tokio::task::spawn_local(async move {
                 let _ = h.prompt(&text, opts).await;
             });
-            Ok(json!({ "started": true, "queued": false }))
+            Ok(json!({ "started": true, "queued": false, "turnId": turn_id }))
         }
         methods::STEER => {
             let tp: proto::TextParams = params_req(p).map_err(invalid)?;
@@ -293,6 +313,34 @@ async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Result<J, (i64,
             Ok(ok())
         }
         methods::STATE_GET => Ok(host.state().await),
+        methods::SESSION_MESSAGES => {
+            let m = call_service(host, "agent", "messages", vec![]).await.map_err(internal)?;
+            let messages = match m {
+                J::Array(a) => a,
+                _ => vec![],
+            };
+            Ok(serde_json::to_value(proto::SessionMessagesResult { messages }).unwrap_or(J::Null))
+        }
+        methods::SESSION_ENTRIES => {
+            let e = call_service(host, "session", "entries", vec![]).await.map_err(internal)?;
+            let leaf = call_service(host, "session", "leaf", vec![]).await.map_err(internal)?;
+            let entries = match e {
+                J::Array(a) => a,
+                _ => vec![],
+            };
+            let leaf = leaf.as_str().map(str::to_string);
+            Ok(serde_json::to_value(proto::SessionEntriesResult { entries, leaf }).unwrap_or(J::Null))
+        }
+        methods::MODELS_LIST => {
+            let m = call_service(host, "llm", "models", vec![]).await.map_err(internal)?;
+            let cur = call_service(host, "llm", "current", vec![]).await.unwrap_or(J::Null);
+            let models = match m {
+                J::Array(a) => a,
+                _ => vec![],
+            };
+            let current = cur.get("ref").and_then(|v| v.as_str()).map(str::to_string);
+            Ok(serde_json::to_value(proto::ModelsListResult { models, current }).unwrap_or(J::Null))
+        }
         methods::COMPACT => {
             let cp: proto::CompactParams = params(p).map_err(invalid)?;
             let r = call_service(host, "compact", "run", vec![cp.instructions.map(J::String).unwrap_or(J::Null)])
@@ -556,6 +604,87 @@ fn subscribe_hook(conn: &Rc<Conn>, h: proto::HookSpec) -> mlua::Result<()> {
     Ok(())
 }
 
+fn new_turn_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros()).unwrap_or(0);
+    format!("{:x}{:x}", t as u64, N.fetch_add(1, Ordering::Relaxed))
+}
+
+/// The host answers approvals (`capabilities.approvals`, primary connection): a `tool/approval`
+/// and a `net/approval` policy listener on the connection ctx forward to `approval.request`.
+/// Fail-closed: no answer / invalid answer / disconnect = deny (SPEC §3.6).
+fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
+    let lua = conn.host.lua();
+    for (event, kind) in [("tool/approval", "tool"), ("net/approval", "network")] {
+        let weak = Rc::downgrade(conn);
+        let f = lua.create_async_function(move |lua, args: MultiValue| {
+            let weak = weak.clone();
+            async move {
+                let vote = |d: &str, reason: Option<String>, amendment: Option<J>| -> mlua::Result<Value> {
+                    let t = lua.create_table()?;
+                    t.set("decision", d)?;
+                    t.set("reason", reason)?;
+                    if let Some(a) = amendment {
+                        t.set("amendment", json_to_lua(&lua, &a)?)?;
+                    }
+                    Ok(Value::Table(t))
+                };
+                let Some(conn) = weak.upgrade() else {
+                    return vote("deny", Some("RPC host disconnected".into()), None);
+                };
+                let mut a: Vec<J> = args.into_iter().map(|v| lua_to_json(&lua, v).unwrap_or(J::Null)).collect();
+                a.resize(3, J::Null);
+                let s = |v: &J, k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
+                let params = if kind == "tool" {
+                    // (call, info, verdict)
+                    let (call, info, verdict) = (&a[0], &a[1], &a[2]);
+                    let args = call.get("arguments").cloned().unwrap_or(J::Null);
+                    proto::ApprovalRequestParams {
+                        kind: kind.into(),
+                        call_id: s(call, "id"),
+                        tool: s(call, "name"),
+                        command: s(&args, "command"),
+                        diff: s(&args, "patch").or_else(|| s(&args, "input")).or_else(|| s(&args, "diff")),
+                        arguments: args,
+                        cwd: conn.host.cwd.to_string_lossy().into(),
+                        reason: s(verdict, "reason"),
+                        side_effect: s(info, "side_effect"),
+                        unconfined: info.get("unconfined").and_then(|v| v.as_bool()).unwrap_or(false),
+                        proposed_amendment: verdict.get("amendment").cloned().filter(|v| !v.is_null()),
+                        host: None,
+                    }
+                } else {
+                    // ({host, port, reason?})
+                    let req = &a[0];
+                    let host = match (s(req, "host"), req.get("port").and_then(|p| p.as_u64())) {
+                        (Some(h), Some(p)) => Some(format!("{h}:{p}")),
+                        (h, _) => h,
+                    };
+                    proto::ApprovalRequestParams {
+                        kind: kind.into(),
+                        host,
+                        cwd: conn.host.cwd.to_string_lossy().into(),
+                        reason: s(req, "reason"),
+                        ..Default::default()
+                    }
+                };
+                let Some(v) =
+                    conn.call(methods::APPROVAL_REQUEST, serde_json::to_value(params).unwrap_or(J::Null)).await
+                else {
+                    return vote("deny", Some("RPC host: no answer to approval.request".into()), None);
+                };
+                match serde_json::from_value::<proto::ApprovalRequestResult>(v) {
+                    Ok(r) => vote(r.decision.as_str(), r.reason, r.amendment),
+                    Err(e) => vote("deny", Some(format!("RPC host: invalid approval answer: {e}")), None),
+                }
+            }
+        })?;
+        conn.host.kernel.on(conn.ctx_id, event, f, 0)?;
+    }
+    Ok(())
+}
+
 /// Forward mare.ui.select / input / confirm / notify to the host (restored on disconnect).
 fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
     if !conn.saved_ui.borrow().is_empty() {
@@ -706,6 +835,9 @@ pub async fn serve<R, W>(
         shutdown: Cell::new(false),
         closed: Cell::new(false),
         primary,
+        seq: Cell::new(0),
+        session_id: RefCell::new(None),
+        turn_id: RefCell::new(None),
     });
 
     // event stream → `event` notifications (same shape as `mare -p --json`)
@@ -717,8 +849,33 @@ pub async fn serve<R, W>(
             if ev.name == methods::STATUS_CHANGED {
                 ev_conn.notify(methods::STATUS_CHANGED, ev.payload.clone());
             }
+            // track the ids every event is tagged with
+            match ev.name.as_str() {
+                "session/changed" | "session/start" => {
+                    if let Some(id) = ev.payload.get("id").and_then(|v| v.as_str()) {
+                        *ev_conn.session_id.borrow_mut() = Some(id.to_string());
+                    }
+                }
+                "agent/start" => {
+                    *ev_conn.turn_id.borrow_mut() =
+                        ev.payload.get("turn_id").and_then(|v| v.as_str()).map(str::to_string);
+                }
+                _ => {}
+            }
             if ev_conn.wants(&ev.name) {
-                ev_conn.notify(methods::EVENT, json!({ "type": ev.name, "data": ev.payload }));
+                let seq = ev_conn.seq.get() + 1;
+                ev_conn.seq.set(seq);
+                let p = proto::EventParams {
+                    kind: ev.name.clone(),
+                    data: ev.payload.clone(),
+                    session_id: ev_conn.session_id.borrow().clone(),
+                    turn_id: ev_conn.turn_id.borrow().clone(),
+                    seq,
+                };
+                ev_conn.notify(methods::EVENT, serde_json::to_value(p).unwrap_or(J::Null));
+            }
+            if ev.name == "agent/end" {
+                *ev_conn.turn_id.borrow_mut() = None;
             }
         }
     });

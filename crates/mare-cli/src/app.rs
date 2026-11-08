@@ -80,7 +80,7 @@ impl Block {
                 if self.finished && !show {
                     let secs = self.ended.unwrap_or_else(Instant::now).duration_since(self.started).as_secs().max(1);
                     return vec![Line::new(vec![
-                        Span::styled("✻ ", style),
+                        Span::styled("◇ ", style),
                         Span::styled(format!("Thought for {secs}s"), style),
                         Span::styled("  (ctrl+o to expand)", theme.fg("dim")),
                     ])];
@@ -90,7 +90,7 @@ impl Block {
                 if !show && lines.len() > 6 {
                     lines = lines.split_off(lines.len() - 6);
                 }
-                prefix_lines(lines, Span::styled("✻ ", style), Span::raw("  "))
+                prefix_lines(lines, Span::styled("◇ ", style), Span::raw("  "))
             }
             _ => {
                 let inner = md.render(width.saturating_sub(2), theme);
@@ -418,6 +418,11 @@ impl App {
                 let _ = o.flush();
             }
             UiCmd::NotifyOs { text, protocol } => {
+                // Windows: a terminal that can't show OSC notifications (legacy conhost, anything
+                // but Windows Terminal) gets a native balloon/toast instead; "native" forces it
+                if native_notification(&protocol) && mare_binding::platform::notify_native("mare", &text) {
+                    return;
+                }
                 // OSC 9 / 777 / 99 with tmux & screen passthrough; BEL as a fallback nudge
                 let seq = mare_tui::term::notification_sequence("mare", &text, &protocol);
                 let mut o = std::io::stdout();
@@ -1650,9 +1655,9 @@ impl App {
 
 /// OSC 11 background query: ask for the background color, fenced by a DA1 request that every
 /// terminal answers, and read the replies from stdin with a hard deadline (`select(2)`, which
-/// works on macOS ttys). `Some(true)` = dark. Runs once, before the event reader starts.
+/// works on macOS ttys). Returns the background RGB. Runs once, before the event reader starts.
 #[cfg(unix)]
-fn query_background() -> (Option<bool>, Vec<u8>) {
+fn query_background() -> BgReply {
     use std::io::Write as _;
     let mut out = std::io::stdout();
     if out.write_all(b"\x1b]11;?\x1b\\\x1b[c").and_then(|_| out.flush()).is_err() {
@@ -1690,12 +1695,12 @@ fn query_background() -> (Option<bool>, Vec<u8>) {
             break;
         }
     }
-    let dark = parse_osc11(&String::from_utf8_lossy(&buf));
-    (dark, strip_replies(&buf))
+    let rgb = parse_osc11(&String::from_utf8_lossy(&buf));
+    (rgb, strip_replies(&buf))
 }
 
 #[cfg(not(unix))]
-fn query_background() -> (Option<bool>, Vec<u8>) {
+fn query_background() -> BgReply {
     (None, vec![])
 }
 
@@ -1824,17 +1829,36 @@ fn decode_keys(bytes: &[u8]) -> Vec<KeyEvent> {
     out
 }
 
-/// `ESC ] 11 ; rgb:RRRR/GGGG/BBBB` → dark (relative luminance < 0.5)?
+/// `ESC ] 11 ; rgb:RRRR/GGGG/BBBB` (1–4 hex digits per channel) → background RGB (0–255).
 #[cfg(any(unix, test))]
-fn parse_osc11(reply: &str) -> Option<bool> {
+fn parse_osc11(reply: &str) -> Option<[u8; 3]> {
     let rgb = reply.split("rgb:").nth(1)?;
     let mut parts = rgb.split('/').map(|p| {
         let hex: String = p.chars().take_while(char::is_ascii_hexdigit).collect();
         let max = (1u32 << (4 * hex.len().clamp(1, 4))) - 1;
-        u32::from_str_radix(&hex, 16).ok().map(|v| v as f32 / max as f32)
+        u32::from_str_radix(&hex, 16).ok().map(|v| (v as f32 / max as f32 * 255.0).round() as u8)
     });
-    let (r, g, b) = (parts.next()??, parts.next()??, parts.next()??);
-    Some(0.2126 * r + 0.7152 * g + 0.0722 * b < 0.5)
+    Some([parts.next()??, parts.next()??, parts.next()??])
+}
+
+/// OSC 11 query result: background RGB (if the terminal answered) + keys typed meanwhile.
+type BgReply = (Option<[u8; 3]>, Vec<u8>);
+
+/// Dark background? (relative luminance < 0.5)
+fn is_dark([r, g, b]: [u8; 3]) -> bool {
+    (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) / 255.0 < 0.5
+}
+
+/// Whether an OS notification goes to the desktop instead of the terminal (SPEC §6.8 / §2.2).
+fn native_notification(protocol: &str) -> bool {
+    match protocol {
+        "native" => true,
+        "auto" | "" => {
+            cfg!(windows)
+                && crate::terminal::detect(&|k| std::env::var(k).ok()) != crate::terminal::TermKind::WindowsTerminal
+        }
+        _ => false,
+    }
 }
 
 /// Notification icon for the theme's icon set (`mare.o.icons`).
@@ -2006,10 +2030,11 @@ pub async fn run(
         }
     };
     // sudo prompts come back to the TUI's masked input box (SPEC §6.8)
+    mare_shared::profile::mark("host ready");
+    // askpass (sudo prompts) and the peer socket write files and bind sockets — tens of ms on
+    // macOS — so they start right after the first frame (below), not before it (SPEC §3.2.1)
     #[cfg(unix)]
-    let _askpass = crate::askpass::serve(host.clone()).map_err(|e| tracing::warn!("askpass unavailable: {e}")).ok();
-    // other sessions can reach this one over its peer socket (SPEC §5.11; `peer = false` opts out)
-    crate::start_peer(&host);
+    let mut _askpass: Option<crate::askpass::Guard> = None;
     // keymap comes entirely from Lua (mare.keymap.set — defaults included); later changes
     // arrive as UiCmd::Bind / Unbind
     let keymap = ui.keymap.read().unwrap().clone();
@@ -2048,7 +2073,7 @@ pub async fn run(
         expand_all: false,
         transcript: None,
         transcript_src: None,
-        editor_prompt: "> ".into(),
+        editor_prompt: "❯ ".into(),
         editor_placeholder: None,
         editor_busy_placeholder: None,
         editor_border: None,
@@ -2056,18 +2081,17 @@ pub async fn run(
         image_counter: 0,
         app_tx,
     };
+    mare_shared::profile::mark("app state");
     for p in host.kernel.problems() {
         app.push_notice((p, "warning".into(), Instant::now()));
     }
-    if let Some(p) = initial_prompt {
-        let h2 = host.clone();
-        tokio::task::spawn_local(async move { h2.submit(&p).await });
-    }
+    // submitted after askpass is set up (first frame): tool processes must inherit SUDO_ASKPASS
+    let mut initial_prompt = initial_prompt;
 
     // created after the first frame: the terminal background query (OSC 11) must finish before
     // anything else reads the tty, and must not delay the first frame (SPEC §3.2.1, §6.3.1)
     let mut events: Option<EventStream> = None;
-    let mut bg_query: Option<tokio::task::JoinHandle<(Option<bool>, Vec<u8>)>> = None;
+    let mut bg_query: Option<tokio::task::JoinHandle<BgReply>> = None;
     let mut tick = tokio::time::interval(Duration::from_millis(80));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut dirty = true;
@@ -2108,6 +2132,20 @@ pub async fn run(
                     // first frame drawn: startup-to-input ends here (SPEC §3.2.1 phase 3)
                     ready_sent = true;
                     mare_shared::profile::mark("first frame");
+                    // before any tool process can start: sudo prompts come back to the TUI's
+                    // masked input box (SPEC §6.8); other sessions can reach this one (SPEC §5.11)
+                    #[cfg(unix)]
+                    {
+                        _askpass = crate::askpass::serve(host.clone())
+                            .map_err(|e| tracing::warn!("askpass unavailable: {e}"))
+                            .ok();
+                    }
+                    crate::start_peer(&host);
+                    mare_shared::profile::mark("askpass + peer socket");
+                    if let Some(p) = initial_prompt.take() {
+                        let h2 = host.clone();
+                        tokio::task::spawn_local(async move { h2.submit(&p).await });
+                    }
                     // phase 4: background work that doesn't affect the first request
                     let h = host.clone();
                     tokio::task::spawn_local(async move {
@@ -2217,11 +2255,13 @@ pub async fn run(
                 }
             } => {
                 bg_query = None;
-                let (dark, typed) = res.unwrap_or((None, vec![]));
-                if let Some(dark) = dark {
+                let (rgb, typed) = res.unwrap_or((None, vec![]));
+                if let Some(rgb @ [r, g, b]) = rgb {
                     let h = host.clone();
+                    // {dark, r, g, b}: themes pick a flavor and blend local backgrounds (SPEC §6.3.2)
+                    let ev = serde_json::json!({ "dark": is_dark(rgb), "r": r, "g": g, "b": b });
                     tokio::task::spawn_local(async move {
-                        h.emit_json("ui/background", serde_json::json!({ "dark": dark })).await;
+                        h.emit_json("ui/background", ev).await;
                     });
                 }
                 if !typed.is_empty() {
@@ -2323,9 +2363,11 @@ mod tests {
 
     #[test]
     fn osc11_luminance() {
-        assert_eq!(parse_osc11("\x1b]11;rgb:1c1c/1c1c/1c1c\x1b\\\x1b[?62;c"), Some(true));
-        assert_eq!(parse_osc11("\x1b]11;rgb:ffff/ffff/f0f0\x07"), Some(false));
-        assert_eq!(parse_osc11("\x1b]11;rgb:fa/fa/fa\x07"), Some(false));
+        assert_eq!(parse_osc11("\x1b]11;rgb:1c1c/1c1c/1c1c\x1b\\\x1b[?62;c"), Some([28, 28, 28]));
+        assert!(super::is_dark([28, 28, 28]));
+        assert_eq!(parse_osc11("\x1b]11;rgb:ffff/ffff/f0f0\x07"), Some([255, 255, 240]));
+        assert!(!super::is_dark([255, 255, 240]));
+        assert_eq!(parse_osc11("\x1b]11;rgb:fa/fa/fa\x07"), Some([250, 250, 250]));
         assert_eq!(parse_osc11("\x1b[?1;2c"), None, "DA1 only: terminal has no OSC 11");
     }
 }

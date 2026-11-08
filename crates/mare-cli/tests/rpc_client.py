@@ -4,7 +4,9 @@
 usage: rpc_client.py path/to/mare
 
 Drives the scripted faux provider through: initialize -> host tool registration -> hook
-interception (tool/before blocks `bash`) -> prompt (wait) -> prompt + abort -> state -> shutdown.
+interception (tool/before blocks `bash`) -> prompt (wait, turnId-tagged events) -> history and
+models -> prompt + abort -> state -> shutdown; disconnect during a policy hook; and
+`approval.request` (allow_session runs the call, abort ends the turn).
 """
 
 import json
@@ -38,7 +40,10 @@ class Client:
         self.tool_calls = []
         self.hook_calls = []
         self.statuses = []
-        self.on_tool = None  # (msg) -> result dict, or None to not answer
+        self.on_tool = None
+        self.approvals = []
+        self.on_hook = None  # (params) -> hook value
+        self.on_approval = None  # (params) -> decision  # (msg) -> result dict, or None to not answer
 
     def send(self, msg):
         msg["jsonrpc"] = "2.0"
@@ -75,8 +80,15 @@ class Client:
         elif method == "hook.call":
             self.hook_calls.append(msg["params"])
             call = msg["params"]["args"][0]
-            value = {"block": "denied by host"} if call.get("name") == "bash" else None
+            if self.on_hook:
+                value = self.on_hook(msg["params"])
+            else:
+                value = {"block": "denied by host"} if call.get("name") == "bash" else None
             self.send({"id": msg["id"], "result": {"value": value}})
+        elif method == "approval.request":
+            self.approvals.append(msg["params"])
+            decision = self.on_approval(msg["params"]) if self.on_approval else "deny"
+            self.send({"id": msg["id"], "result": {"decision": decision}})
         elif method in ("ui.select", "ui.input", "ui.confirm"):
             self.send({"id": msg["id"], "result": {}})
         return None
@@ -118,12 +130,12 @@ def main():
         env = dict(
             os.environ, MARE_HOME=os.path.join(tmp, "home"), MARE_FAUX_SCRIPT=script
         )
-        c = Client([mare, "--rpc", "--model", "faux/echo", "--no-session"], env, work)
+        c = Client([mare, "--rpc", "--yolo", "--model", "faux/echo", "--no-session"], env, work)
 
         init = c.call(
             "initialize",
             {
-                "protocolVersion": "1.1",
+                "protocolVersion": "1.3",
                 "client": {"name": "rpc_client.py"},
                 "capabilities": {"tools": True, "hooks": True, "ui": True},
                 "callbackTimeoutMs": 10000,
@@ -172,6 +184,18 @@ def main():
         dump = json.dumps(result.get("messages", []))
         assert "42" in dump and "denied by host" in dump, dump
         assert any(e["type"] == "agent/tool-end" for e in c.events), "no tool-end event"
+        # every event of the run carries the prompt's turnId; seq strictly increases
+        turn = r["turnId"]
+        run_events = [e for e in c.events if e.get("turnId") == turn]
+        assert any(e["type"] == "agent/start" for e in run_events), c.events[:3]
+        eseq = [e["seq"] for e in c.events]
+        assert eseq == sorted(eseq) and len(set(eseq)) == len(eseq), eseq
+        # history and models
+        msgs = c.call("session.messages")["messages"]
+        assert any(m.get("role") == "assistant" for m in msgs), msgs
+        assert "entries" in c.call("session.entries")
+        models = c.call("models.list")
+        assert any(m.get("ref") == "faux/echo" for m in models["models"]), models
         # unified state (SPEC §5.10): working while the turn ran, idle after, seq increasing
         c.wait_status("idle")
         states = [s["state"] for s in c.statuses]
@@ -207,7 +231,7 @@ def main():
                 ],
                 f,
             )
-        c = Client([mare, "--rpc", "--model", "faux/echo", "--no-session"], env, work)
+        c = Client([mare, "--rpc", "--yolo", "--model", "faux/echo", "--no-session"], env, work)
         c.call(
             "initialize",
             {"protocolVersion": "1.2", "capabilities": {"hooks": True}, "callbackTimeoutMs": 60000},
@@ -222,6 +246,37 @@ def main():
         code = c.p.wait(timeout=20)
         assert code == 0, f"exit code {code}"
         assert not os.path.exists(marker), "tool ran although its policy hook disconnected"
+
+        # 4. approvals over RPC: tool/before asks, the host answers approval.request —
+        #    allow_session runs the first call, abort refuses the second and ends the turn
+        one, two = os.path.join(work, "one"), os.path.join(work, "two")
+        with open(script, "w") as f:
+            json.dump(
+                [
+                    {"tool_calls": [{"name": "bash", "arguments": {"command": f"touch {one}"}}]},
+                    {"tool_calls": [{"name": "bash", "arguments": {"command": f"touch {two}"}}]},
+                    {"text": "never reached"},
+                ],
+                f,
+            )
+        c = Client([mare, "--rpc", "--yolo", "--model", "faux/echo", "--no-session"], env, work)
+        init = c.call(
+            "initialize",
+            {"protocolVersion": "1.3", "capabilities": {"hooks": True, "approvals": True}},
+        )
+        assert init["capabilities"]["callbacks"]["approvals"], init
+        c.call("hooks.subscribe", {"hooks": [{"event": "tool/before", "mode": "policy"}]})
+        c.on_hook = lambda params: {"decision": "ask", "reason": "needs approval"}
+        c.on_approval = lambda p: "allow_session" if p["command"].endswith("one") else "abort"
+        r = c.call("prompt", {"text": "go", "wait": True})
+        assert os.path.exists(one) and not os.path.exists(two), r
+        assert r["result"].get("error") == "aborted", r
+        first = c.approvals[0]
+        assert first["kind"] == "tool" and first["tool"] == "bash" and first["cwd"], first
+        assert first["reason"] == "needs approval", first
+        assert c.call("shutdown")["ok"]
+        c.p.stdin.close()
+        assert c.p.wait(timeout=20) == 0
     print("rpc_client: ok")
 
 

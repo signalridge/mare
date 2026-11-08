@@ -23,14 +23,16 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@nextest
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      # one process per test (MARE_HOME is process-wide); profile in .config/nextest.toml
+      - run: cargo nextest run --workspace --profile ci
       # the restricted-token + ACL sandbox (default tier) only means something on real Windows:
       # writes inside the workspace / private temp succeed, outside fail, PowerShell pipelines work
       - name: Windows sandbox (default tier)
         if: runner.os == 'Windows'
-        run: cargo test -p mare-cli --test win_sandbox -- --nocapture
+        run: cargo nextest run -p mare-cli --profile ci --no-capture -E 'test(/suite::win_sandbox::/)'
       # enhanced tier (SPEC §2.2): GitHub's Windows runners are elevated, so setup runs
       # non-interactively; `status --require-full` fails unless the in-sandbox self-test passes
       # (canary unreadable, writes outside roots fail, only the proxy range is reachable)
@@ -42,9 +44,6 @@ jobs:
           ./target/debug/mare.exe sandbox setup
           ./target/debug/mare.exe sandbox status --require-full
           ./target/debug/mare.exe sandbox setup --remove
-      - name: RPC protocol client (stdlib Python)
-        if: runner.os != 'Windows'
-        run: python3 crates/mare-cli/tests/rpc_client.py target/debug/mare
   lua:
     name: stylua
     runs-on: ubuntu-latest

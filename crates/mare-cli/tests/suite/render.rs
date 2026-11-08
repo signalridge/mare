@@ -1,0 +1,130 @@
+//! Render snapshots of the Lua UI components through the real renderer (Codex tui insta
+//! snapshots): layout regressions show up as reviewable `.snap` diffs. Plain text (styles are
+//! named and themeable, so they're not part of the snapshot). Update: `cargo insta review` or
+//! `INSTA_UPDATE=always cargo test -p mare-cli --test all render::`.
+
+use crate::common::*;
+
+/// Render a Lua expression producing a node at `width` columns (inside a fresh host).
+async fn render(env: &TestEnv, width: usize, setup: &str, expr: &str) -> String {
+    let h = env.host().no_session().build().await;
+    exec(&h, setup).await;
+    let out: String = eval(&h, &format!("return mare.ui.render_text({expr}, {width})")).await;
+    h.shutdown().await;
+    out.lines().map(str::trim_end).collect::<Vec<_>>().join("\n")
+}
+
+macro_rules! snap {
+    ($name:ident, $width:expr, $setup:expr, $expr:expr) => {
+        #[tokio::test]
+        async fn $name() {
+            local(async {
+                let env = TestEnv::new().await;
+                insta::assert_snapshot!(render(&env, $width, $setup, $expr).await);
+            })
+            .await
+        }
+    };
+}
+
+const CALL: &str = r#"CALL = { id = "c1", name = "probe", arguments = { command = "cargo test" } }
+TEXT = "running 6 tests\ntest a ... ok\ntest b ... ok\ntest c ... ok\ntest d ... ok\ntest result: ok"
+RESULT = { content = { { type = "text", text = TEXT } } }
+INFO = { summary = "Probe(cargo test)", text = TEXT }"#;
+
+snap!(user_message, 60, "", r#"ui.UserMessage:render("fix the failing test in src/lib.rs")"#);
+snap!(tool_call_compact, 60, CALL, "ui.ToolCall:render(CALL, RESULT, false, INFO)");
+snap!(tool_call_expanded, 60, CALL, "ui.ToolCall:render(CALL, RESULT, true, INFO)");
+snap!(
+    word_diff,
+    60,
+    "",
+    r#"ui.Diff({ path = "src/a.rs", old = "let x = 1;\nlet y = 2;\n", new = "let x = 10;\nlet y = 2;\n" })"#
+);
+snap!(
+    markdown_table_link_rule,
+    60,
+    "",
+    r#"ui.Markdown("| tool | calls |\n|---|---:|\n| read | 12 |\n| bash | 3 |\n\nSee [the spec](https://example.com/spec).\n\n---\n\ndone")"#
+);
+snap!(
+    block_list_with_footer,
+    40,
+    "",
+    r#"ui.Block(ui.List({ "alpha", "beta", "gamma", "delta", "epsilon" }, { selected = 2, height = 3, focused = true }),
+         { title = "Models", footer = "2 of 5" })"#
+);
+snap!(
+    split_side_by_side,
+    100,
+    "",
+    r#"ui.Split(ui.List({ "one", "two" }, { selected = 1 }), ui.Paragraph("preview of one"))"#
+);
+snap!(
+    split_stacks_when_narrow,
+    60,
+    "",
+    r#"ui.Split(ui.List({ "one", "two" }, { selected = 1 }), ui.Paragraph("preview of one"))"#
+);
+snap!(
+    status_segments_nerd_font,
+    60,
+    r#"ui.set_icons("nerd")"#,
+    r#"ui.Line(ui.Segments({ { text = "auto", style = "MareModeAuto" }, { text = "opus" } }, "left"))"#
+);
+snap!(
+    status_segments_ascii,
+    60,
+    r#"ui.set_icons("ascii")"#,
+    r#"ui.Line(ui.Segments({ { text = "auto", style = "MareModeAuto" }, { text = "opus" } }, "left"))"#
+);
+
+// SPEC §6.3.2 brand: pixel logo (body + one-pixel drop shadow) and its one-line fallback
+const INFO_BRAND: &str = r#"BRAND = { version = "0.1.0", cwd = "~/src/mare", model = "openai/gpt-x" }"#;
+snap!(logo_full, 60, INFO_BRAND, "ui.Logo:render(BRAND)");
+snap!(logo_compact, 60, INFO_BRAND, "ui.Logo:compact(BRAND)");
+
+/// accent2 replaces the former cyan/purple uses (search border, inline code) in both flavors
+#[tokio::test]
+async fn theme_accent2_drives_search_border_and_inline_code() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let (search, code, logo_shadow): (String, String, String) = eval(
+            &h,
+            r#"local function fg(n) local s = mare.ui.style(n) or {}; return tostring(s.fg) end
+               return fg("MareBorderSearch"), fg("MareInlineCode"), fg("MareLogoShadow")"#,
+        )
+        .await;
+        h.shutdown().await;
+        assert_eq!(search.to_lowercase(), "#ffa38f", "dark accent2");
+        assert_eq!(code.to_lowercase(), "#ffa38f");
+        assert_eq!(logo_shadow.to_lowercase(), "#ffa38f");
+    })
+    .await
+}
+
+/// local backgrounds follow the real terminal background (OSC 11 → ui/background {r,g,b});
+/// the terminal background and body text color are never set (MareText stays empty)
+#[tokio::test]
+async fn theme_blends_local_backgrounds_from_terminal_background() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        h.emit_json("ui/background", serde_json::json!({ "dark": true, "r": 0, "g": 0, "b": 0 })).await;
+        let (add, sel, code, text): (String, String, String, bool) = eval(
+            &h,
+            r#"local function bg(n) local s = mare.ui.style(n) or {}; return tostring(s.bg) end
+               local t = mare.ui.style("MareText") or {}
+               return bg("MareDiffAdd"), bg("MareSelection"), bg("MareCodeBlock"), t.fg == nil and t.bg == nil"#,
+        )
+        .await;
+        h.shutdown().await;
+        // black mixed with 16% green #9cd8b0, 12% accent #a0a4ff, darkened 20%
+        assert_eq!(add.to_lowercase(), "#19231c");
+        assert_eq!(sel.to_lowercase(), "#13141f");
+        assert_eq!(code.to_lowercase(), "#000000");
+        assert!(text, "MareText must not set colors");
+    })
+    .await
+}

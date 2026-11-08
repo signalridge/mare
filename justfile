@@ -13,8 +13,9 @@ lint:
     cargo clippy --workspace --all-targets -- -D warnings
     stylua --check crates/mare-plugin/preset
 
-test:
-    cargo test --workspace
+# nextest when installed (a process per test, parallel); plain cargo test otherwise
+test *args:
+    if command -v cargo-nextest >/dev/null; then cargo nextest run --workspace {{args}}; else cargo test --workspace {{args}}; fi
 
 check: lint test
 
