@@ -26,7 +26,10 @@ pub struct Env {
 }
 
 pub fn new_lua() -> mlua::Result<Lua> {
-    Ok(Lua::new())
+    let lua = Lua::new();
+    // Lua 5.5 generational GC: short-lived tables (events, stream chunks) die young (SPEC §6.7)
+    lua.gc_set_mode(mlua::state::GcMode::Generational(Default::default()));
+    Ok(lua)
 }
 
 pub use mare_shared::lua::isolated_env;
@@ -54,8 +57,11 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     use mare_binding::*;
     task::install(lua, &mare)?;
     proc::install(lua, &mare, env.cwd.to_string_lossy().into_owned())?;
+    job::install(lua, &mare, env.cwd.to_string_lossy().into_owned())?;
     fs::install(lua, &mare, env.cwd.clone())?;
     http::install(lua, &mare)?;
+    net_unix::install(lua, &mare)?;
+    peers::install(lua, &mare)?;
     codec::install(lua, &mare)?;
     text::install(lua, &mare, env.cwd.clone())?;
     store::install(lua, &mare)?;
@@ -66,10 +72,12 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     pty::install(lua, &mare, env.cwd.to_string_lossy().into_owned())?;
     sandbox::install(lua, &mare)?;
     workspace::install(lua, &mare, env.cwd.clone())?;
+    exec_ctx::install(lua, &mare)?;
 
     mare.set("version", env!("CARGO_PKG_VERSION"))?;
     mare.set("cwd", env.cwd.to_string_lossy().into_owned())?;
     mare.set("mode", env.mode.as_str())?;
+    mare.set("pid", std::process::id())?;
     mare.set("os", std::env::consts::OS)?;
     mare.set("arch", std::env::consts::ARCH)?;
     let config = match mare_shared::lua::json_to_lua(lua, &env.config)? {
@@ -134,6 +142,30 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     )
     .set_name("@core/table")
     .exec()?;
+    // mare._where(): "file:line" of the nearest caller outside the core prelude (for `/config`
+    // sources, Neovim `:verbose set` style). The debug library isn't loaded, so ask mlua.
+    mare.set(
+        "_where",
+        lua.create_function(|lua, ()| {
+            for level in 1..32 {
+                let found = lua.inspect_stack(level, |d| {
+                    let src = d.source();
+                    let s = src.source.as_deref().unwrap_or("");
+                    if s.starts_with('@') && !s.starts_with("@core/") && !s.starts_with("@preset/") {
+                        Some(format!("{}:{}", &s[1..], d.current_line().unwrap_or(0)))
+                    } else {
+                        None
+                    }
+                });
+                match found {
+                    Some(Some(w)) => return Ok(Some(w)),
+                    Some(None) => continue,
+                    None => break,
+                }
+            }
+            Ok(None)
+        })?,
+    )?;
     lua.load(mare_config::CONFIG_API).set_name("@core/config_api").call::<()>((mare.clone(), config))?;
     lua.globals().set("mare", mare.clone())?;
     lua.globals().set("ui", mare.get::<Table>("ui")?)?;

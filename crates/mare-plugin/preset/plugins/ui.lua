@@ -10,18 +10,38 @@ return {
 	name = "ui",
 	provide = { "ui" },
 	optional = { "agent", "tools", "llm", "session" },
-	config = {},
-	apply = function(ctx)
+	config = {
+		-- compact view (Ctrl+O toggles): lines of command / output shown per tool call
+		preview_lines = 2,
+		-- an exploration group keeps this many merged lines; older ones become "N earlier"
+		group_lines = 4,
+		working_interval_ms = 250, -- status "Thinking/Responding" refresh while streaming
+		tool_update_interval_ms = 100, -- live tool output refresh
+		double_esc_ms = 600, -- Esc Esc window (undo the last prompt when idle)
+		-- rows the widget area may use (render's max_height): this share of the terminal height,
+		-- minus the input box and status bar
+		widget_area_ratio = 0.5,
+		widget_reserved_rows = 4,
+	},
+	apply = function(ctx, cfg)
 		local U = mare.ui
+		U.ToolCall.preview_lines = cfg.preview_lines
 		local widgets = {} -- id -> def
 
 		local service = {}
 
-		--- widget(id, {slot="above-editor"|"below-editor", order=, render=function(width) -> node})
+		--- rows currently available to the widget area (re-evaluated on every draw / resize)
+		local function widget_max_height()
+			local h = U.height()
+			return math.max(1, math.floor(h * cfg.widget_area_ratio) - cfg.widget_reserved_rows)
+		end
+
+		--- widget(id, {slot="above-editor"|"below-editor", order=,
+		---              render=function(width, max_height) -> node})
 		function service.widget(_, caller, id, def)
 			widgets[id] = def
 			def.draw = function()
-				local ok, node = pcall(def.render, U.width())
+				local ok, node = pcall(def.render, U.width(), widget_max_height())
 				if ok then
 					U.set_widget(id, def.slot, node, def.order)
 				else
@@ -45,7 +65,7 @@ return {
 				U.set_status("right", "right", right, 0)
 			end
 		end
-		U.Status._redraw = redraw_status
+		U.Status.set_redraw(redraw_status)
 
 		--- status(id, {align="left"|"right", order=, render=function() -> node}) — a Status child
 		local status_ids = {}
@@ -80,7 +100,7 @@ return {
 		function service.key(_, caller, key, fn, desc)
 			local h = mare.keymap.set("editor", key, fn, { desc = desc })
 			caller:on_dispose(function()
-				mare.keymap._remove(h)
+				mare.keymap.remove(h)
 			end)
 		end
 
@@ -95,8 +115,7 @@ return {
 			local prev = U.style(name)
 			U.style(name, spec)
 			caller:on_dispose(function()
-				(U._raw_style or U.style)(name, prev)
-				U._style_overrides[name] = nil
+				U.reset_style(name, prev)
 			end)
 		end
 
@@ -126,11 +145,29 @@ return {
 			redraw_status()
 		end
 		ctx:on("ui/resize", redraw_all)
+
+		-- interface shell options (SPEC §6.3.1): border charset and icon set
+		local function apply_shell()
+			local o = mare.o or mare.config or {}
+			U.set_border(o.border or "rounded")
+			local icons = o.icons
+			if icons == nil or icons == "auto" then
+				icons = U.detect_icons()
+			end
+			U.set_icons(icons)
+			redraw_all()
+		end
+		apply_shell()
+		ctx:on("option/changed", function(ev)
+			if ev.name == "border" or ev.name == "icons" then
+				apply_shell()
+			end
+		end)
 		ctx:on("kernel/reloaded", redraw_all)
 
 		-- Lua functions bound with mare.keymap.set
 		ctx:on("key/press", function(ev)
-			local fn = mare.keymap._fns[ev.action]
+			local fn = mare.keymap.callback(ev.action)
 			if fn then
 				local ok, err = pcall(fn)
 				if not ok then
@@ -170,10 +207,68 @@ return {
 		end
 
 		local tool_node -- forward declaration (defined below)
+		local result_text -- forward declaration (defined below)
 
-		-- Consecutive successful read-only tool calls (read, ls, grep, …) collapse into one group
-		-- in scrollback ("● Read 3 files"); the expanded view (Ctrl+T) keeps every call.
-		local group = nil -- { id, items = { {call, res} } }
+		-- Exploration grouping (Codex tui/src/exec_cell/render.rs + shell-command parse_command.rs):
+		-- each call is classified Read / ListFiles / Search / Unknown; consecutive non-Unknown calls
+		-- form one group shown as "Exploring" while running and "Explored" when done. Ctrl+T keeps
+		-- every call.
+		local function first_arg(words, from)
+			for i = from or 2, #words do
+				local w = words[i]
+				if not string.find(w, "^%-") then
+					return w, i
+				end
+			end
+			return nil
+		end
+		local function classify(call)
+			local a = call.arguments or {}
+			local n = call.name
+			if n == "read" then
+				return "Read", a.path
+			elseif n == "ls" then
+				return "ListFiles", a.path or "."
+			elseif n == "grep" or n == "search" or n == "rg" then
+				return "Search", a.pattern or a.query
+			elseif n == "find" or n == "glob" or n == "fd" then
+				return "ListFiles", a.pattern or a.path
+			elseif n ~= "bash" then
+				return "Unknown"
+			end
+			local cmd = a.command or ""
+			-- ignore a leading `cd dir &&` and anything after a pipe into head/tail/wc
+			cmd = string.gsub(cmd, "^%s*cd%s+[^;&|]+%s*&&%s*", "")
+			cmd = string.gsub(cmd, "%s*|%s*(head|tail|wc)[^|]*$", "")
+			if string.find(cmd, "[;&|><`$]") then
+				return "Unknown"
+			end
+			local words = {}
+			for w in string.gmatch(cmd, "%S+") do
+				words[#words + 1] = (string.gsub(w, "^['\"](.*)['\"]$", "%1"))
+			end
+			local p = words[1]
+			if not p then
+				return "Unknown"
+			end
+			if p == "cat" or p == "head" or p == "tail" or p == "less" or p == "bat" or p == "nl" then
+				return "Read", words[#words]
+			elseif p == "sed" and table.find(words, "-n") then
+				return "Read", words[#words]
+			elseif p == "ls" or p == "tree" or p == "eza" or p == "exa" or p == "fd" or p == "find" then
+				return "ListFiles", first_arg(words) or "."
+			elseif p == "rg" and table.find(words, "--files") then
+				return "ListFiles", first_arg(words) or "."
+			elseif p == "rg" or p == "grep" or p == "ag" or p == "ack" then
+				local q, i = first_arg(words)
+				return "Search", q and (q .. ((words[(i or 0) + 1] and (" in " .. words[i + 1])) or "")) or nil
+			elseif p == "git" and words[2] == "grep" then
+				return "Search", first_arg(words, 3)
+			end
+			return "Unknown"
+		end
+
+		local group = nil -- { id, items = { {call, res, kind, label} } }
 		local function close_group()
 			if group then
 				U.finish(group.id)
@@ -188,35 +283,86 @@ return {
 				end
 				return ui.Lines(nodes)
 			end
-			local counts, order, names = {}, {}, {}
+			local running = false
 			for _, it in ipairs(group.items) do
-				local n = it.call.name
-				if not counts[n] then
-					order[#order + 1] = n
-					counts[n] = 0
-				end
-				counts[n] = counts[n] + 1
-				local a = it.call.arguments or {}
-				local label = a.path or a.pattern or a.query
-				if label then
-					names[#names + 1] = tostring(label)
+				if not it.res then
+					running = true
 				end
 			end
-			local parts = {}
-			for _, n in ipairs(order) do
-				local c = counts[n]
-				if n == "read" then
-					parts[#parts + 1] = ("Read %d file%s"):format(c, c > 1 and "s" or "")
-				elseif n == "ls" then
-					parts[#parts + 1] = ("Listed %d director%s"):format(c, c > 1 and "ies" or "y")
+			-- merge consecutive calls of the same kind into one line ("Read a.rs, b.rs")
+			local lines, prev = {}, nil
+			local verbs = { Read = "Read", ListFiles = "List", Search = "Search" }
+			for _, it in ipairs(group.items) do
+				local label = it.label and tostring(it.label) or it.call.name
+				if prev and prev.kind == it.kind and it.kind == "Read" then
+					prev.labels[#prev.labels + 1] = label
 				else
-					parts[#parts + 1] = ("%s ×%d"):format(n, c)
+					prev = { kind = it.kind, labels = { label } }
+					lines[#lines + 1] = prev
 				end
 			end
-			return ui.Lines({
-				ui.Line({ ui.Span("● "):hl("MareToolOk"), ui.Span(table.concat(parts, ", ")):hl("MareToolName") }),
-				U.ToolCall:body(ui.Paragraph(ui.Line({ ui.Span(table.concat(names, ", ")):hl("MareToolResult") }))),
-			})
+			local body = {}
+			local hidden = math.max(0, #lines - cfg.group_lines)
+			if hidden > 0 then
+				local rest = {}
+				for i = hidden + 1, #lines do
+					rest[#rest + 1] = lines[i]
+				end
+				lines = rest
+			end
+			for i, l in ipairs(lines) do
+				body[#body + 1] = ui.Line({
+					ui.Span(i == 1 and "  └ " or "    "):hl("MareToolGutter"),
+					ui.Span(verbs[l.kind] .. " "):hl("MareToolName"),
+					ui.Span(table.concat(l.labels, ", ")):hl("MareToolArgs"),
+				})
+			end
+			local head = running and ui.Spinner({ ui.Span("Exploring"):hl("MareToolName") })
+				or ui.Line({ ui.Span("● "):hl("MareToolOk"), ui.Span("Explored"):hl("MareToolName") })
+			if hidden > 0 then
+				table.insert(body, 1, ui.Line({ ui.Span(("    … %d earlier"):format(hidden)):hl("MareDim") }))
+			end
+			table.insert(body, 1, head)
+			return ui.Lines(body)
+		end
+
+		--- single command (Codex): "Running cmd" → "Ran cmd", wrapped lines prefixed "  │ ",
+		--- output clipped to 5 lines with a "… +N lines" hint (ctrl+t shows everything)
+		local function bash_node(call, res, expanded, live)
+			local cmd = (call.arguments or {}).command or ""
+			local cmd_lines = {}
+			for l in string.gmatch(cmd .. "\n", "(.-)\n") do
+				cmd_lines[#cmd_lines + 1] = l
+			end
+			local state = res == nil and "running" or (res.is_error and "error" or "ok")
+			local head_spans =
+				{ ui.Span(state == "running" and "Running " or "Ran "):hl("MareToolName"), ui.Span(cmd_lines[1] or "") }
+			local out = {}
+			out[1] = state == "running" and ui.Spinner(head_spans)
+				or ui.Line({
+					ui.Span("● "):hl(state == "error" and "MareToolError" or "MareToolOk"),
+					table.unpack(head_spans),
+				})
+			local max_cmd = expanded and #cmd_lines or math.min(#cmd_lines, cfg.preview_lines)
+			for i = 2, max_cmd do
+				out[#out + 1] = ui.Line({ ui.Span("  │ "):hl("MareToolGutter"), ui.Span(cmd_lines[i]) })
+			end
+			if max_cmd < #cmd_lines then
+				out[#out + 1] = ui.Line({
+					ui.Span("  │ "):hl("MareToolGutter"),
+					ui.Span(("… %d more lines (ctrl+o to expand)"):format(#cmd_lines - max_cmd)):hl("MareDim"),
+				})
+			end
+			local text = live or (res and result_text(res)) or ""
+			text = string.gsub(mare.text.sanitize(text), "%s+$", "")
+			if text ~= "" then
+				local para =
+					ui.Paragraph(ui.Line({ ui.Span(text):hl(state == "error" and "MareError" or "MareToolResult") }))
+				out[#out + 1] = U.ToolCall:body(expanded and para or ui.Clip(para, cfg.preview_lines, live ~= nil))
+			elseif res then
+				out[#out + 1] = U.ToolCall:body(ui.Line({ ui.Span("(no output)"):hl("MareDim") }))
+			end
+			return ui.Lines(out)
 		end
 
 		local function push_done(kind, t)
@@ -245,7 +391,7 @@ return {
 			if not cur.text then
 				return
 			end
-			local r = U._renderers["message:assistant"]
+			local r = U.get_renderer("message:assistant")
 			local render = (r and r.compact) or U.AssistantMessage.render
 			if render then
 				local ok, node = pcall(render, U.AssistantMessage, cur.text.text)
@@ -285,7 +431,7 @@ return {
 			return ("%s(%s)"):format(call.name, mare.text.trunc_width(args, 60))
 		end
 
-		local function result_text(res)
+		result_text = function(res)
 			if type(res.content) == "string" then
 				return res.content
 			end
@@ -321,6 +467,10 @@ return {
 			local m = ev.message
 			if m.role == "user" and m.shell then
 				-- `!cmd` output: already shown by shell-mode
+			elseif m.role == "user" and m.notification then
+				-- e.g. a finished background job: first line only, as a notice
+				local first = string.match(user_text(m) or "", "^[^\n]*") or ""
+				push_done("info", { node = U.Notice:render(first, "info") })
 			elseif m.role == "user" then
 				push_user(user_text(m))
 			elseif m.role == "assistant" then
@@ -366,7 +516,7 @@ return {
 				cur.out_chars = cur.out_chars + #(ev.delta or "")
 			end
 			local now = mare.task.clock()
-			if now - cur.last_working > 250 then
+			if now - cur.last_working > cfg.working_interval_ms then
 				cur.last_working = now
 				working(cur.thinking and "Thinking" or "Responding")
 			end
@@ -374,10 +524,22 @@ return {
 
 		ctx:on("agent/tool-start", function(ev)
 			local call = ev.call
-			if not (ctx.tools and ctx.tools:readonly(call.name)) then
-				close_group()
+			local kind, label = classify(call)
+			if kind ~= "Unknown" then
+				-- joins (or starts) the exploration group; no separate block
+				local item = { call = call, kind = kind, label = label }
+				if not group then
+					group = { id = U.push("tool", {}), items = {} }
+				end
+				table.insert(group.items, item)
+				U.update(group.id, { node = group_node(false) })
+				cur.tools[call.id] = { id = group.id, call = call, last = 0, item = item }
+				working("Exploring")
+				return
 			end
-			local id = U.push("tool", { node = tool_node(call, nil, false) })
+			close_group()
+			local node = call.name == "bash" and bash_node(call, nil, false) or tool_node(call, nil, false)
+			local id = U.push("tool", { node = node })
 			cur.tools[call.id] = { id = id, call = call, last = 0 }
 			working("Running " .. call.name)
 		end)
@@ -387,14 +549,19 @@ return {
 			if not t or not ev.partial or not ev.partial.output then
 				return
 			end
-			-- live output at most ~10 times per second
+			-- live output throttled (default ~10 times per second)
 			local now = mare.task.clock()
-			if now - t.last < 100 then
+			if now - t.last < cfg.tool_update_interval_ms then
 				return
 			end
 			t.last = now
+			if t.item then
+				return -- exploration calls show no live output
+			end
 			local out = string.gsub(mare.text.sanitize(ev.partial.output), "%s+$", "")
-			U.update(t.id, { node = tool_node(t.call, nil, false, out) })
+			local node = t.call.name == "bash" and bash_node(t.call, nil, false, out)
+				or tool_node(t.call, nil, false, out)
+			U.update(t.id, { node = node })
 		end)
 
 		ctx:on("agent/tool-end", function(ev)
@@ -404,14 +571,14 @@ return {
 				return
 			end
 			cur.tools[call.id] = nil
-			if ctx.tools and ctx.tools:readonly(call.name) and not res.is_error then
-				if group then
-					U.remove(t.id)
-				else
-					group = { id = t.id, items = {} }
+			if t.item then
+				t.item.res = res
+				if group and group.id == t.id then
+					U.update(group.id, { node = group_node(false), expanded = group_node(true) })
 				end
-				table.insert(group.items, { call = call, res = res })
-				U.update(group.id, { node = group_node(false), expanded = group_node(true) })
+			elseif call.name == "bash" then
+				U.update(t.id, { node = bash_node(call, res, false), expanded = bash_node(call, res, true) })
+				U.finish(t.id)
 			else
 				U.update(t.id, { node = tool_node(call, res, false), expanded = tool_node(call, res, true) })
 				U.finish(t.id)
@@ -469,7 +636,26 @@ return {
 				or (ev.navigated and "Moved to branch" or "Resumed session")
 			push_done("info", { node = ui.Line({ ui.Span("⎯ " .. title .. " ⎯"):hl("MareDim") }) })
 			local pending = {}
-			for _, m in ipairs(ev.messages or {}) do
+			-- render only the most recent messages (SPEC §3.2.1); start at a user message so
+			-- tool results never lose their calls; older ones stay in the session / Ctrl+T
+			local all_msgs = ev.messages or {}
+			local first = 1
+			local limit = 30
+			if #all_msgs > limit then
+				first = #all_msgs - limit + 1
+				while first > 1 and all_msgs[first].role ~= "user" do
+					first = first - 1
+				end
+				push_done("info", {
+					node = ui.Line({
+						ui.Span(("… %d earlier messages (/tree to browse)"):format(first - 1)):hl("MareDim"),
+					}),
+				})
+			end
+			for idx, m in ipairs(all_msgs) do
+				if idx < first then
+					goto continue
+				end
 				if m.role == "user" then
 					if m.compaction then
 						push_done("info", {
@@ -494,6 +680,7 @@ return {
 					local res = { content = m.content, is_error = m.is_error, details = m.details }
 					push_done("tool", { node = tool_node(call, res, false), expanded = tool_node(call, res, true) })
 				end
+				::continue::
 			end
 		end)
 
@@ -504,14 +691,118 @@ return {
 		---------------------------------------------------------------------------
 		-- input routing (runs after commands, priority -100)
 		---------------------------------------------------------------------------
-		local function queued(label, text)
-			push_done("info", {
-				node = ui.Line({
-					ui.Span("  ↳ " .. label .. ": "):hl("MareDim"),
-					ui.Span(mare.text.trunc_width(text, 60)):hl("MareMuted"),
-				}),
-			})
+		-- Queued messages (Claude Code / Kimi): Enter while the agent works queues the message; it is
+		-- shown above the input until the agent takes it, then appears in the transcript as a
+		-- normal user message. Ctrl+S (input/steer) injects it into the running turn instead.
+		local function queue_items()
+			local q = ctx.agent and ctx.agent:queued() or { steer = {}, follow = {} }
+			local out = {}
+			for _, kind in ipairs({ "steer", "follow" }) do
+				for _, e in ipairs(q[kind] or {}) do
+					out[#out + 1] = { kind = kind, text = type(e) == "table" and e.text or e }
+				end
+			end
+			return out
 		end
+		service.widget(service, ctx, "queued-messages", {
+			slot = "above-editor",
+			order = -10,
+			render = function(width)
+				local items = queue_items()
+				if #items == 0 then
+					return nil
+				end
+				local lines = {}
+				for _, it in ipairs(items) do
+					local text = string.gsub(it.text or "", "%s+", " ")
+					lines[#lines + 1] = ui.Line({
+						ui.Span("  ↳ "):hl("MareDim"),
+						ui.Span(mare.text.trunc_width(text, math.max(10, width - 24))):hl("MareMuted"),
+						ui.Span(it.kind == "steer" and "  (steering)" or "  (queued)"):hl("MareDim"),
+					})
+				end
+				return ui.Lines(lines)
+			end,
+		})
+		local function refresh_queue()
+			service.invalidate(service, ctx, "queued-messages")
+			if U.set_queued then
+				U.set_queued(#queue_items())
+			end
+		end
+
+		--- remove and return the newest queued message (follow-ups first, then steers)
+		local function pop_queued()
+			local q = ctx.agent and ctx.agent:queued()
+			if not q then
+				return nil
+			end
+			for _, kind in ipairs({ "follow", "steer" }) do
+				local list = q[kind]
+				if list and #list > 0 then
+					local e = table.remove(list)
+					return type(e) == "table" and e or { text = e }
+				end
+			end
+		end
+
+		-- ↑ on an empty input: edit the newest queued message in place (Enter re-queues it)
+		ctx:on("input/queue-edit", function()
+			local e = pop_queued()
+			if e then
+				U.set_editor(e.text or "")
+			end
+			refresh_queue()
+		end)
+
+		-- Enter on an empty input while messages wait: send now / steer / interrupt and send
+		ctx:on("input/queue-menu", function()
+			ctx:spawn(function()
+				local i = U.select({
+					title = "Queued messages",
+					items = {
+						{ label = "Steer now", detail = "inject them into the running turn" },
+						{ label = "Interrupt and send", detail = "stop the current turn, then send them" },
+						{ label = "Keep queued", detail = "send when the turn finishes" },
+					},
+				})
+				if not i or i == 3 or not ctx.agent then
+					return
+				end
+				local q = ctx.agent:queued()
+				local all = {}
+				for _, kind in ipairs({ "steer", "follow" }) do
+					while q[kind] and #q[kind] > 0 do
+						local e = table.remove(q[kind], 1)
+						all[#all + 1] = type(e) == "table" and e or { text = e }
+					end
+				end
+				if i == 1 then
+					for _, e in ipairs(all) do
+						ctx.agent:steer(e.text, { images = e.images })
+					end
+				else
+					local texts, images = {}, {}
+					for _, e in ipairs(all) do
+						texts[#texts + 1] = e.text
+						for _, img in ipairs(e.images or {}) do
+							images[#images + 1] = img
+						end
+					end
+					ctx.agent:abort()
+					-- abort puts queued text back in the editor; we already took it out
+					U.set_editor("")
+					while ctx.agent:busy() do
+						mare.task.sleep(20)
+					end
+					ctx.agent:prompt(table.concat(texts, "\n\n"), { images = images })
+				end
+				refresh_queue()
+			end)
+		end)
+		ctx:on("agent/message", refresh_queue)
+		ctx:on("agent/end", refresh_queue)
+		ctx:on("agent/start", refresh_queue)
 
 		ctx:on("input/submit", function(ev)
 			if ev.handled or not ctx.agent then
@@ -522,8 +813,8 @@ return {
 				return
 			end
 			if ctx.agent:busy() then
-				ctx.agent:steer(text, { images = ev.images })
-				queued("queued", text)
+				ctx.agent:follow_up(text, { images = ev.images })
+				refresh_queue()
 				return
 			end
 			ctx:spawn(function()
@@ -531,13 +822,14 @@ return {
 			end)
 		end, { priority = -100 })
 
-		ctx:on("input/follow-up", function(ev)
-			if not ctx.agent then
+		-- steer: inject into the running turn (delivered after the current tool calls)
+		ctx:on("input/steer", function(ev)
+			if not ctx.agent or not ev.text or string.match(ev.text, "^%s*$") then
 				return
 			end
 			if ctx.agent:busy() then
-				ctx.agent:follow_up(ev.text, { images = ev.images })
-				queued("follow-up", ev.text)
+				ctx.agent:steer(ev.text, { images = ev.images })
+				refresh_queue()
 			else
 				ctx:spawn(function()
 					ctx.agent:prompt(ev.text, { images = ev.images })
@@ -545,14 +837,44 @@ return {
 			end
 		end)
 
-		ctx:on("key/interrupt", function()
-			if ctx.agent and ctx.agent:busy() then
-				ctx.agent:abort()
+		-- kept for compatibility (Alt+Enter): same as Enter while busy — queue
+		ctx:on("input/follow-up", function(ev)
+			if not ctx.agent then
+				return
+			end
+			if ctx.agent:busy() then
+				ctx.agent:follow_up(ev.text, { images = ev.images })
+				refresh_queue()
+			else
+				ctx:spawn(function()
+					ctx.agent:prompt(ev.text, { images = ev.images })
+				end)
 			end
 		end)
 
-		-- welcome line
-		ctx:on("app/ready", function()
+		-- Esc: interrupt while working; pressed twice quickly while idle, open /undo (Kimi's undo
+		-- selector, Claude Code's double-Esc rewind)
+		local last_esc = 0
+		ctx:on("key/interrupt", function()
+			if ctx.agent and ctx.agent:busy() then
+				ctx.agent:abort()
+				last_esc = 0
+				return
+			end
+			local now = mare.task.clock()
+			if now - last_esc < cfg.double_esc_ms then
+				last_esc = 0
+				if ctx.commands then
+					ctx.commands:run("/undo")
+				end
+			else
+				last_esc = now
+			end
+		end)
+
+		-- welcome line: local data only, so it goes into the very first frame when the UI is
+		-- already attached (SPEC §6.7: nothing visible should arrive after the first frame)
+		local function welcome()
 			local m = ctx.llm and ctx.llm:current()
 			local home = mare.fs.home or "~"
 			local cwd = mare.cwd
@@ -570,12 +892,17 @@ return {
 					ui.Line({
 						ui.Span(m and ("  " .. m.ref) or "  no model configured — /login to get started")
 							:hl("MareDim"),
-						ui.Span("   /help for commands · ctrl+t transcript"):hl("MareSubtle"),
+						ui.Span("   /help for help · ! for bash mode · ctrl+o transcript"):hl("MareSubtle"),
 					}),
 					ui.Gap(),
 				}),
 			})
 			redraw_status()
-		end, { priority = 50 })
+		end
+		if U.connected() then
+			welcome()
+		else
+			ctx:on("app/ready", welcome, { priority = 50 })
+		end
 	end,
 }

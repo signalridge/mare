@@ -5,8 +5,13 @@
 --   agent/tool-start {call}, agent/tool-update {call, partial}, agent/tool-end {call, result},
 --   agent/turn-end {message, results}, agent/end {messages, error}, agent/error {error},
 --   agent/request-error {error, kind} (dsh), agent/notice {level, text}
+--   agent/steer {text} (the user interjected while the agent was busy)
 -- Hooks: waterfall input/transform(msg), context/transform(messages), request/build(req),
---   tool/after(result, call); bail tool/before(call) -> {block="reason"}
+--   tool/after(result, call); policy tool/before(call, info) and tool/approval(call, info)
+--   (SPEC §3.6: every listener votes, deny > ask > allow, failures deny);
+--   info = {side_effect, idempotent, unconfined}. bail agent/persist {message} and
+--   agent/tool-state {call_id, name, state = "prepared"|"started"|"completed", side_effect,
+--   idempotent} -> true | {error} (the session stores them).
 
 return {
 	name = "agent",
@@ -19,9 +24,14 @@ return {
 			messages = {},
 			steer = {},
 			follow = {},
+			notes = {}, -- notifications (e.g. finished background jobs) for the next step
 			busy = false,
 			token = nil,
 			run_id = 0,
+			-- call id -> {state, side_effect, idempotent} (this run, or restored on resume)
+			tool_states = {},
+			-- set when a session write failed: conversation goes on, side effects stop (§3.6)
+			persist_error = nil,
 		}
 
 		local function text_msg(role, text)
@@ -29,6 +39,18 @@ return {
 		end
 
 		local function append(msg)
+			-- persistence barrier (SPEC §3.6): whoever stores the session confirms each message.
+			-- A failed write doesn't stop pure conversation, but no side-effecting tool runs
+			-- until writes work again (checked in run_tool).
+			local r = ctx:bail("agent/persist", { message = msg })
+			if type(r) == "table" and r.error then
+				if not A.persist_error then
+					ctx:emit("agent/notice", { level = "error", text = tostring(r.error) })
+				end
+				A.persist_error = tostring(r.error)
+			elseif r == true then
+				A.persist_error = nil
+			end
 			table.insert(A.messages, msg)
 			if A.run_msgs then
 				-- messages of the current run, tracked by identity (robust to mid-run compaction)
@@ -37,39 +59,72 @@ return {
 			ctx:emit("agent/message", { message = msg })
 		end
 
-		local INTERRUPTED = "Interrupted: the tool call did not complete."
+		local apply_truncation_policy -- defined below (needs ctx.llm)
+		local wake_if_noted -- defined below (needs run)
 
-		--- pi transform-messages: every tool call needs a result, or the API rejects the request
-		--- (e.g. after a crash mid-tool). Synthesize "interrupted" results for orphans (request
-		--- copy only; stored history is untouched).
+		--- Result text for a call that has no result (crash or kill mid-run), by its recorded state
+		--- (SPEC §3.6): never auto-replayed; side-effecting non-idempotent calls that had
+		--- started are `outcome_unknown` — the model must check the real state first.
+		local function orphan_text(call)
+			local st = A.tool_states[call.id]
+			local se, idem = "external", false
+			if st and st.side_effect then
+				se, idem = st.side_effect, st.idempotent == true
+			elseif ctx.tools.side_effect then
+				se, idem = ctx.tools:side_effect(call.name)
+			end
+			local started = st == nil or st.state == "started" -- unknown (older session): assume it ran
+			if st and st.state == "prepared" then
+				return "interrupted: this call never started; it is safe to run it again if still needed."
+			end
+			if started and se ~= "read" and not idem then
+				return "outcome_unknown: this call may or may not have completed; check the actual state before re-running it."
+			end
+			return "interrupted: this call did not finish; it is safe to run it again."
+		end
+
+		--- Every tool call needs a result, or the API rejects the request (e.g. after a crash
+		--- mid-tool): missing results become "aborted" (Codex ensure_call_outputs_present) and
+		--- results without a matching call are dropped (remove_orphan_outputs). Request copy only;
+		--- stored history is untouched.
 		local function repair_orphans(history)
-			local have = {}
+			local have, calls = {}, {}
 			for _, m in ipairs(history) do
 				if m.role == "tool_result" and m.tool_call_id then
 					have[m.tool_call_id] = true
+				elseif m.role == "assistant" then
+					for _, b in ipairs(m.content or {}) do
+						if b.type == "tool_call" then
+							calls[b.id] = true
+						end
+					end
 				end
 			end
 			local out, changed = {}, false
 			local i = 1
 			while i <= #history do
 				local m = history[i]
-				out[#out + 1] = m
-				if m.role == "assistant" then
-					-- keep the results that directly follow, then add the missing ones
-					while history[i + 1] and history[i + 1].role == "tool_result" do
-						i = i + 1
-						out[#out + 1] = history[i]
-					end
-					for _, b in ipairs(m.content or {}) do
-						if b.type == "tool_call" and not have[b.id] then
-							changed = true
-							out[#out + 1] = {
-								role = "tool_result",
-								tool_call_id = b.id,
-								tool_name = b.name,
-								content = { { type = "text", text = INTERRUPTED } },
-								is_error = true,
-							}
+				if m.role == "tool_result" and not calls[m.tool_call_id] then
+					changed = true -- orphan output: dropped
+				else
+					out[#out + 1] = m
+					if m.role == "assistant" then
+						-- keep the results that directly follow, then add the missing ones
+						while history[i + 1] and history[i + 1].role == "tool_result" do
+							i = i + 1
+							out[#out + 1] = history[i]
+						end
+						for _, b in ipairs(m.content or {}) do
+							if b.type == "tool_call" and not have[b.id] then
+								changed = true
+								out[#out + 1] = {
+									role = "tool_result",
+									tool_call_id = b.id,
+									tool_name = b.name,
+									content = { { type = "text", text = orphan_text(b) } },
+									is_error = true,
+								}
+							end
 						end
 					end
 				end
@@ -115,15 +170,123 @@ return {
 			end
 		end
 
-		local function run_tool(call, token)
-			local blocked = ctx:bail("tool/before", call)
-			if blocked and blocked.block then
-				return { content = "Tool call blocked: " .. tostring(blocked.block), is_error = true }
+		--- Model-specific output budget (Codex models.json truncation_policy): GPT models use a
+		--- token budget (e.g. 10000 tokens ≈ 4 bytes/token); others keep the tools plugin's
+		--- 2000 lines / 50KB. Keeps head and tail like the generic truncation.
+		apply_truncation_policy = function(res)
+			local m = ctx.llm and ctx.llm:current()
+			local pol = m and m.truncation
+			if not pol or not pol.limit or res.no_truncate then
+				return res
 			end
-			ctx:emit("agent/tool-start", { call = call })
+			local max_bytes = pol.mode == "tokens" and pol.limit * 4 or pol.limit
+			local function cut(text)
+				if #text <= max_bytes then
+					return text
+				end
+				local t, info = mare.text.truncate(text, { max_lines = 1e9, max_bytes = max_bytes, keep = "middle" })
+				return t
+					.. ("\n[output truncated to the model's %d-%s budget: %d of %d lines shown]"):format(
+						pol.limit,
+						pol.mode == "tokens" and "token" or "byte",
+						info.shown_lines,
+						info.total_lines
+					)
+			end
+			if type(res.content) == "string" then
+				res.content = cut(res.content)
+			elseif type(res.content) == "table" then
+				for _, b in ipairs(res.content) do
+					if type(b) == "table" and b.type == "text" and type(b.text) == "string" then
+						b.text = cut(b.text)
+					end
+				end
+			end
+			return res
+		end
+
+		--- record a tool call state durably (prepared → started → completed); nil, err on failure
+		local function tool_state(call, state, info)
+			local st = A.tool_states[call.id] or {}
+			st.state, st.side_effect, st.idempotent = state, info.side_effect, info.idempotent
+			A.tool_states[call.id] = st
+			local r = ctx:bail("agent/tool-state", {
+				call_id = call.id,
+				name = call.name,
+				state = state,
+				side_effect = info.side_effect,
+				idempotent = info.idempotent,
+			})
+			if type(r) == "table" and r.error then
+				return nil, tostring(r.error)
+			end
+			return true
+		end
+
+		--- approval for an `ask` verdict: tool/approval listeners vote (policy); without any,
+		--- an interactive UI asks the user; otherwise (headless, nobody to ask) it's denied.
+		local function approve(call, info, why)
+			if ctx:has_listeners("tool/approval") then
+				local v = ctx:policy("tool/approval", call, info)
+				return v.decision == "allow", v.reason, v.sandbox
+			end
+			if mare.ui.connected() then
+				local what = info.unconfined and " (runs outside the local sandbox)" or ""
+				local ok = mare.ui.confirm(("Allow %s%s?%s"):format(call.name, what, why and ("\n" .. why) or ""))
+				return ok == true, ok and nil or "declined by the user"
+			end
+			return false, "approval required but nobody can answer (headless)"
+		end
+
+		local function run_tool(call, token)
+			local se, idem, unconfined = "external", false, false
+			if ctx.tools.side_effect then
+				se, idem, unconfined = ctx.tools:side_effect(call.name)
+			end
+			local info = { side_effect = se, idempotent = idem, unconfined = unconfined }
+			tool_state(call, "prepared", info)
+			local verdict = ctx:policy("tool/before", call, info)
+			local sandbox = verdict.sandbox
+			if verdict.decision == "ask" then
+				local ok, why, sb = approve(call, info, verdict.reason)
+				if not ok then
+					return {
+						content = "Tool call denied: " .. tostring(why or verdict.reason or "not approved"),
+						is_error = true,
+					}
+				end
+				sandbox = sb or sandbox
+			elseif verdict.decision ~= "allow" then
+				return {
+					content = "Tool call blocked: " .. tostring(verdict.reason or verdict.block or "denied by policy"),
+					is_error = true,
+				}
+			end
+			-- side effects need a durable record first: crash recovery must know the call started
+			if se ~= "read" then
+				local ok, err = true, A.persist_error
+				if not err then
+					ok, err = tool_state(call, "started", info)
+				end
+				if not ok or err then
+					A.halt = err
+					return {
+						content = "Not run: the session can't be saved ("
+							.. tostring(err)
+							.. "); fix it before tools with side effects run.",
+						is_error = true,
+					}
+				end
+			else
+				tool_state(call, "started", info)
+			end
+			-- a plugin reload in progress finishes first (the tool may be being replaced)
+			ctx:reload_barrier()
+			ctx:emit("agent/tool-start", { call = call, info = info })
 			local ok, res = pcall(function()
 				return ctx.tools:execute(call, {
 					cancel = token,
+					sandbox = sandbox,
 					on_update = function(partial)
 						ctx:emit("agent/tool-update", { call = call, partial = partial })
 					end,
@@ -133,6 +296,8 @@ return {
 				res = { content = "Tool error: " .. tostring(res), is_error = true }
 			end
 			res = ctx:waterfall("tool/after", res, call) or res
+			res = apply_truncation_policy(res)
+			tool_state(call, "completed", info)
 			ctx:emit("agent/tool-end", { call = call, result = res })
 			return res
 		end
@@ -161,6 +326,13 @@ return {
 			return build_user(e)
 		end
 
+		--- one user message carrying notifications (not user input: no input/transform)
+		local function note_message(notes)
+			local msg = text_msg("user", table.concat(notes, "\n\n"))
+			msg.notification = true
+			return msg
+		end
+
 		--- Run the loop until the model stops and the follow-up queue is empty.
 		local function run(first_user, opts)
 			local new_msgs = {}
@@ -168,9 +340,23 @@ return {
 			local last_text, run_error = "", nil
 			local token = A.token
 			A.run_msgs = {}
-			append(first_user)
+			A.halt = nil
+			if first_user then
+				append(first_user)
+			end
+			-- notifications that waited for this prompt go in before the first request
+			if #A.notes > 0 then
+				append(note_message(drain(A.notes)))
+			end
 			local turns = 0
 			local overflow_retried = false
+			-- freshness before the first request (SPEC §3.6 part 6): listeners refresh what the
+			-- request depends on (instruction files, skills, MCP servers marked `direct` — each
+			-- with its own cap, e.g. 10 s). Later updates wait for the next prompt.
+			ctx:emit("request/prepare", { model = ctx.llm:current() })
+			-- the tool list is fixed for the whole prompt (SPEC §5.5): a change takes effect at
+			-- the next prompt — one provider cache invalidation, recorded in /profile
+			local tool_defs, tool_defs_model = nil, nil
 			while true do
 				turns = turns + 1
 				if turns > cfg.max_turns then
@@ -185,7 +371,21 @@ return {
 					model = model,
 					system = system,
 					messages = history,
-					tools = ctx.tools:definitions(model, opts.tools),
+					tools = (function()
+						if not tool_defs or tool_defs_model ~= (model and model.ref) then
+							tool_defs, tool_defs_model = ctx.tools:definitions(model, opts.tools), model and model.ref
+							local names = {}
+							for _, d in ipairs(tool_defs or {}) do
+								names[#names + 1] = d.name or ""
+							end
+							local sig = table.concat(names, ",")
+							if A.tools_sig and A.tools_sig ~= sig then
+								ctx:profile_mark("prompt cache invalidated: tool list changed")
+							end
+							A.tools_sig = sig
+						end
+						return tool_defs
+					end)(),
 					cancel = token,
 					session_id = A.session_id,
 				}
@@ -272,6 +472,8 @@ return {
 				local function run_one(call)
 					if token:is_cancelled() then
 						return { content = "Aborted by user.", is_error = true }
+					elseif A.halt then
+						return { content = "Not run: " .. tostring(A.halt), is_error = true }
 					elseif #A.steer > 0 then
 						return { content = "Skipped: the user sent a new message.", is_error = true }
 					end
@@ -329,6 +531,11 @@ return {
 					append(note)
 				end
 				ctx:emit("agent/turn-end", { message = msg, results = results, usage = msg.usage })
+				if A.halt then
+					run_error = A.halt
+					ctx:emit("agent/error", { error = run_error })
+					break
+				end
 				if token:is_cancelled() then
 					run_error = "aborted"
 					break
@@ -337,7 +544,12 @@ return {
 				for _, s in ipairs(steered) do
 					append(build_queued(s))
 				end
-				if #calls == 0 and #steered == 0 then
+				-- notifications that arrived meanwhile join this step as one message
+				local noted = #A.notes > 0
+				if noted then
+					append(note_message(drain(A.notes)))
+				end
+				if #calls == 0 and #steered == 0 and not noted then
 					local follow = drain(A.follow)
 					if #follow == 0 then
 						-- agent/turn-stopping (bail): a listener may keep the loop going (goal / Ralph loop)
@@ -379,6 +591,7 @@ return {
 			opts = opts or {}
 			if A.busy then
 				table.insert(A.follow, entry(text, opts))
+				ctx:emit("agent/steer", { text = text })
 				return { queued = true }
 			end
 			if opts.messages then
@@ -390,6 +603,38 @@ return {
 			ctx:emit("agent/start", { text = text })
 			local ok, res = pcall(run, build_user(text, opts.images), opts)
 			A.busy = false
+			wake_if_noted()
+			if not ok then
+				res = { text = "", messages = {}, usage = {}, error = tostring(res) }
+				ctx:emit("agent/error", { error = res.error })
+			end
+			ctx:emit("agent/end", res)
+			return res
+		end
+
+		--- interrupted(): true when the context ends mid-turn (last message is a user message or a
+		--- tool result, e.g. after a crash) — the loop can continue without a new prompt
+		function agent.interrupted(_, _)
+			local last = A.messages[#A.messages]
+			return last ~= nil and (last.role == "user" or last.role == "tool_result")
+		end
+
+		--- continue(): resume an interrupted turn from the existing context (pi agentLoopContinue);
+		--- unfinished tool calls get synthesized "aborted" results by the request normalization
+		function agent.continue(self, caller, opts)
+			if A.busy then
+				return { error = "busy" }
+			end
+			if not self.interrupted(self, caller) then
+				return { error = "nothing to continue" }
+			end
+			A.busy = true
+			A.run_id = A.run_id + 1
+			A.token = mare.task.token()
+			ctx:emit("agent/start", { text = nil, continue = true })
+			local ok, res = pcall(run, nil, opts or {})
+			A.busy = false
+			wake_if_noted()
 			if not ok then
 				res = { text = "", messages = {}, usage = {}, error = tostring(res) }
 				ctx:emit("agent/error", { error = res.error })
@@ -401,12 +646,56 @@ return {
 		function agent.steer(_, _, text, opts)
 			if A.busy then
 				table.insert(A.steer, entry(text, opts))
+				ctx:emit("agent/steer", { text = text })
 			else
 				table.insert(A.follow, entry(text, opts))
 			end
 		end
 		function agent.follow_up(_, _, text, opts)
 			table.insert(A.follow, entry(text, opts))
+			if A.busy then
+				ctx:emit("agent/steer", { text = text })
+			end
+		end
+
+		--- Run the queued notifications as a new turn (the agent was idle).
+		local function run_notes()
+			if A.busy or #A.notes == 0 then
+				return
+			end
+			A.busy = true
+			A.run_id = A.run_id + 1
+			A.token = mare.task.token()
+			ctx:emit("agent/start", { text = nil, notification = true })
+			local ok, res = pcall(function()
+				return run(note_message(drain(A.notes)), {})
+			end)
+			A.busy = false
+			if not ok then
+				res = { text = "", messages = {}, usage = {}, error = tostring(res) }
+				ctx:emit("agent/error", { error = res.error })
+			end
+			ctx:emit("agent/end", res)
+			wake_if_noted()
+		end
+		wake_if_noted = function()
+			if not A.busy and A.wake and #A.notes > 0 then
+				A.wake = false
+				ctx:spawn(run_notes)
+			end
+		end
+
+		--- notify(text, {wake=bool}): deliver a notification to the model. While busy it joins the
+		--- next step (several notifications share one message); when idle and wake = true it
+		--- starts a new turn, otherwise it waits for the next prompt.
+		function agent.notify(_, _, text, opts)
+			table.insert(A.notes, text)
+			if opts and opts.wake then
+				A.wake = true
+			end
+			if not A.busy then
+				wake_if_noted()
+			end
 		end
 		--- append a message to the context without running the model (e.g. `!cmd` output)
 		function agent.append(_, _, msg)
@@ -441,6 +730,10 @@ return {
 		function agent.set_messages(_, _, msgs)
 			A.messages = msgs or {}
 			ctx:emit("agent/messages-replaced", { messages = A.messages })
+		end
+		--- restore recorded tool call states (session resume): orphan calls get their outcome
+		function agent.set_tool_states(_, _, states)
+			A.tool_states = states or {}
 		end
 		function agent.set_session_id(_, _, id)
 			A.session_id = id
@@ -485,6 +778,9 @@ return {
 		ctx:on("frontend/abort", function()
 			agent.abort(agent, ctx)
 			return true
+		end)
+		ctx:on("frontend/continue", function(req)
+			return agent.continue(agent, ctx, req and req.opts)
 		end)
 		ctx:on("frontend/busy", function()
 			return agent.busy(agent, ctx)

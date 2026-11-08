@@ -263,6 +263,9 @@ return {
 
 		local efforts = { "off", "minimal", "low", "medium", "high", "xhigh" }
 		llm:register_provider({
+			warm_url = function()
+				return (cfg.base_url or "https://generativelanguage.googleapis.com")
+			end,
 			name = "google",
 			login = function()
 				local key = ui.input({ title = "Gemini API key", secret = true })

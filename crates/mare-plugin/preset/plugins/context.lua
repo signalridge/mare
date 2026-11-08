@@ -39,7 +39,11 @@ return {
 	provide = { "context" },
 	optional = { "tools", "commands" },
 	config = {
-		files = { "AGENTS.md", "CLAUDE.md" },
+		-- per directory, the first existing name wins: AGENTS.override.md (local override, Codex),
+		-- then AGENTS.md, then CLAUDE.md
+		files = { "AGENTS.override.md", "AGENTS.md", "CLAUDE.md" },
+		project_root_markers = { ".git" }, -- Codex default; {} = only the cwd
+		project_doc_max_bytes = 32 * 1024, -- Codex DEFAULT_PROJECT_DOC_MAX_BYTES
 		skill_dirs = { "~/.config/mare/skills", "~/.agents/skills", ".mare/skills", ".agents/skills" },
 		append = nil, -- extra text appended to the system prompt
 		system = nil, -- replace the preamble entirely
@@ -48,32 +52,98 @@ return {
 	apply = function(ctx, cfg)
 		local cache = nil
 
+		--- Codex core/src/agents_md.rs: the user-level file (config dir) plus every instruction
+		--- file from the project root (nearest ancestor with a root marker, default `.git`) down
+		--- to the cwd, in that order; never past the project root; the project part is capped at
+		--- `project_doc_max_bytes`. Each entry: {path, content, scope = "user"|"project"}.
 		local function read_context_files()
 			local out, seen = {}, {}
-			local function add_dir(dir)
-				-- first matching name per directory wins (AGENTS.md preferred over CLAUDE.md)
+			local budget = cfg.project_doc_max_bytes or 32 * 1024
+			local function add_dir(dir, scope)
 				for _, name in ipairs(cfg.files) do
 					local p = dir .. "/" .. name
 					local s = mare.fs.read(p)
 					if s and not seen[p] then
 						seen[p] = true
-						out[#out + 1] = { path = p, content = s }
-						break
+						if scope == "project" then
+							if budget <= 0 then
+								return
+							end
+							if #s > budget then
+								s = string.sub(s, 1, budget)
+									.. "\n[truncated: project instructions exceed the size limit]"
+							end
+							budget = budget - #s
+						end
+						out[#out + 1] = { path = p, content = s, scope = scope }
+						return
 					end
 				end
 			end
-			add_dir(mare.paths.config)
-			local dirs = {}
+			add_dir(mare.paths.config, "user")
+			-- ancestors of cwd up to (and including) the project root
+			local chain, root = {}, nil
 			local d = mare.cwd
 			while d and d ~= "" do
-				table.insert(dirs, 1, d)
+				table.insert(chain, 1, d)
+				for _, m in ipairs(cfg.project_root_markers or {}) do
+					if mare.fs.exists(d .. "/" .. m) then
+						root = d
+					end
+				end
+				if root then
+					break
+				end
 				d = string.match(d, "^(.*)/[^/]+$")
 			end
-			for _, dir in ipairs(dirs) do
-				add_dir(dir)
+			if not root then
+				chain = { mare.cwd } -- no marker found: only the cwd (Codex)
+			end
+			for _, dir in ipairs(chain) do
+				add_dir(dir, "project")
 			end
 			return out
 		end
+
+		--- Freshness stamp of everything the system prompt is built from (SPEC §3.6 part 6):
+		--- instruction-file candidates and every SKILL.md, by mtime + size. Checked before the
+		--- first request of each prompt — cheap stats, no reads when nothing changed.
+		local function freshness_stamp()
+			local parts = {}
+			local function stat(p)
+				local st = mare.fs.stat(p)
+				parts[#parts + 1] = st and (p .. "@" .. st.mtime .. ":" .. st.size) or ""
+			end
+			local d = mare.cwd
+			local dirs = { mare.paths.config }
+			while d and d ~= "" do
+				dirs[#dirs + 1] = d
+				local root = false
+				for _, m in ipairs(cfg.project_root_markers or {}) do
+					root = root or mare.fs.exists(d .. "/" .. m)
+				end
+				if root then
+					break
+				end
+				d = string.match(d, "^(.*)/[^/]+$")
+			end
+			for _, dir in ipairs(dirs) do
+				for _, name in ipairs(cfg.files) do
+					stat(dir .. "/" .. name)
+				end
+			end
+			for _, dir in ipairs(cfg.skill_dirs) do
+				local root = mare.fs.resolve(dir)
+				for _, e in ipairs(mare.fs.list(root)) do
+					if e.kind == "dir" then
+						stat(root .. "/" .. e.name .. "/SKILL.md")
+					end
+				end
+			end
+			return table.concat(parts, "|")
+		end
+
+		local warned = {} -- SKILL.md paths already reported as unreadable
 
 		local function load_skills()
 			local skills, seen = {}, {}
@@ -83,7 +153,19 @@ return {
 				local root = mare.fs.resolve(dir)
 				for _, e in ipairs((project and not mare.trusted) and {} or mare.fs.list(root)) do
 					local p = root .. "/" .. e.name .. "/SKILL.md"
-					local s = e.kind == "dir" and mare.fs.read(p)
+					local s, err
+					if e.kind == "dir" then
+						s, err = mare.fs.read(p)
+						-- a dir without SKILL.md isn't a skill; an unreadable SKILL.md is skipped
+						-- with a notice (SPEC §3.6) — once per path, not on every rescan
+						if not s and mare.fs.exists(p) and not warned[p] then
+							warned[p] = true
+							ctx:log("warn", "skipping skill " .. p .. ": " .. tostring(err))
+							if mare.ui.connected() then
+								mare.ui.notify("Skipped skill " .. e.name .. ": " .. tostring(err), "warning")
+							end
+						end
+					end
 					if s then
 						local fm = frontmatter(s)
 						local name = fm.name or e.name
@@ -130,9 +212,28 @@ return {
 			end)
 		end
 
+		local removed = {} -- name -> count of active removals
+
+		--- remove(name): hide a section in every scope (global and agent-specific) until the
+		--- caller is disposed — sections registered later under that name stay hidden too.
+		function context.remove(_, caller, name)
+			removed[name] = (removed[name] or 0) + 1
+			cache = nil
+			caller:on_dispose(function()
+				removed[name] = (removed[name] or 1) - 1
+				if removed[name] <= 0 then
+					removed[name] = nil
+				end
+				cache = nil
+			end)
+		end
+
 		local function assemble(model, agent)
 			local chosen = {}
 			for name, list in pairs(sections) do
+				if removed[name] then
+					goto continue
+				end
 				local pick
 				for i = #list, 1, -1 do
 					local d = list[i]
@@ -161,6 +262,7 @@ return {
 						chosen[#chosen + 1] = { name = name, order = pick.order, text = text, raw = pick.raw }
 					end
 				end
+				::continue::
 			end
 			table.sort(chosen, function(x, y)
 				if x.order ~= y.order then
@@ -238,14 +340,31 @@ return {
 				if #files == 0 then
 					return nil
 				end
-				local s = { "Project-specific instructions and guidelines:" }
+				-- user-level and project-level instructions are separated like Codex
+				-- (AGENTS_MD_SEPARATOR "--- project-doc ---")
+				local user, project = {}, {}
 				for _, f in ipairs(files) do
-					s[#s + 1] = ('<project_instructions path="%s">\n%s\n</project_instructions>'):format(
+					local block = ('<project_instructions path="%s">\n%s\n</project_instructions>'):format(
 						f.path,
 						f.content
 					)
+					if f.scope == "user" then
+						user[#user + 1] = block
+					else
+						project[#project + 1] = block
+					end
 				end
-				return table.concat(s, "\n\n")
+				local parts = { "Project-specific instructions and guidelines:" }
+				if #user > 0 then
+					parts[#parts + 1] = table.concat(user, "\n\n")
+				end
+				if #user > 0 and #project > 0 then
+					parts[#parts + 1] = "--- project-doc ---"
+				end
+				if #project > 0 then
+					parts[#parts + 1] = table.concat(project, "\n\n")
+				end
+				return table.concat(parts, "\n\n")
 			end,
 		})
 		context.section(context, ctx, {
@@ -280,6 +399,25 @@ return {
 			end,
 		})
 		-- runtime facts last, so everything above stays a stable cacheable prefix
+		-- OS and shell (SPEC §2.2), so commands follow the platform's conventions
+		context.section(context, ctx, {
+			name = "environment",
+			order = 10001,
+			text = function()
+				local names = { macos = "macOS", linux = "Linux", windows = "Windows" }
+				local lines = { "OS: " .. (names[mare.os] or mare.os) }
+				local sh = ctx.tools and ctx.tools:shell()
+				if sh then
+					local kind = sh.kind == "wsl" and "bash (legacy WSL launcher)" or sh.kind
+					lines[#lines + 1] = ("Shell for commands: %s (%s)"):format(kind, sh.path)
+					if mare.os == "windows" and sh.kind ~= "wsl" then
+						lines[#lines + 1] = "Commands run in Git Bash: use POSIX syntax and forward slashes;"
+							.. " Windows paths like C:\\x are /c/x there."
+					end
+				end
+				return table.concat(lines, "\n")
+			end,
+		})
 		context.section(context, ctx, {
 			name = "cwd",
 			order = 10000,
@@ -294,6 +432,33 @@ return {
 					return mare.cwd
 				end
 				return mare.cwd .. "\n\nAdditional workspace directories:\n" .. table.concat(extra, "\n")
+			end,
+		})
+		-- sandbox (SPEC §5.9, dsh): the current level and writable roots, plus the nudge dsh found
+		-- necessary — without it models often skip a needed change instead of trying the tool
+		context.section(context, ctx, {
+			name = "sandbox",
+			order = 10010,
+			text = function()
+				local p = mare.proc.sandbox.current()
+				if not p then
+					return nil
+				end
+				local lines = { "Sandbox mode: " .. p.level }
+				if p.level == "workspace-write" then
+					lines[#lines + 1] = "Writable directories: " .. table.concat(p.roots, ", ")
+				elseif p.level == "read-only" then
+					lines[#lines + 1] = "No file writes are allowed."
+				end
+				if p.network == false then
+					lines[#lines + 1] = "Network access is blocked."
+				elseif type(p.network) == "table" then
+					lines[#lines + 1] = "Network access is limited to allowed domains."
+				end
+				lines[#lines + 1] = "Don't give up on a necessary change just because of the sandbox: call the tool "
+					.. "normally first, and only if it is denied, request the needed permission as the denial "
+					.. "message describes."
+				return table.concat(lines, "\n")
 			end,
 		})
 
@@ -322,7 +487,22 @@ return {
 		ctx:on("workspace/changed", function()
 			cache = nil
 		end)
+		-- before the first request of a prompt: rebuild only if an instruction file or skill
+		-- changed; the provider's prompt cache is invalidated once, and /profile records it.
+		-- Mid-prompt changes wait for the next prompt (the prompt is built once per prompt).
+		local stamp = nil
+		ctx:on("request/prepare", function()
+			local now = freshness_stamp()
+			if stamp and now ~= stamp then
+				cache = nil
+				ctx:profile_mark("prompt cache invalidated: instruction files or skills changed")
+			end
+			stamp = now
+		end)
 		ctx:on("session/changed", function()
+			cache = nil
+		end)
+		ctx:on("sandbox/changed", function()
 			cache = nil
 		end)
 		ctx:provide("context", context)

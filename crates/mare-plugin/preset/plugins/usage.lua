@@ -78,6 +78,11 @@ return {
 		end)
 
 		if ctx.commands then
+			if ctx.commands.alias then
+				ctx:on("app/ready", function()
+					ctx.commands:alias("cost", "usage") -- Claude Code /cost
+				end)
+			end
 			ctx.commands:register("usage", {
 				description = "Token usage and cost for this session",
 				run = function()

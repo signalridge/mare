@@ -382,7 +382,13 @@ return {
 			end
 			local new
 			if ctx.session then
-				new = ctx.session:append_compaction(full, kept[1], tokens_before, files)
+				local werr
+				new, werr = ctx.session:append_compaction(full, kept[1], tokens_before, files)
+				if not new then
+					-- not persisted: keep the current context, report the failure
+					ctx:emit("compact/end", { error = werr })
+					return nil, werr
+				end
 			else
 				new = {
 					{

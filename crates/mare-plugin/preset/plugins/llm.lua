@@ -191,6 +191,8 @@ return {
 			state.model = m.ref
 			save_state("model", m.ref)
 			ctx:emit("llm/model-changed", { model = m, effort = self:effort(caller) })
+			-- user-facing event for per-model settings: mare.on("model/changed", fn) (SPEC §9.1)
+			ctx:emit("model/changed", { model = m, ref = m.ref, provider = m.provider, id = m.id })
 			return m
 		end
 
@@ -414,6 +416,32 @@ return {
 			end
 			return llm.auth_get(llm, nil, name) ~= nil
 		end
+
+		-- ui/ready: warm the current provider's connection (DNS + TLS into the shared pool) so the
+		-- first request saves a round trip; never on the startup path (SPEC §3.2.1, §6.7)
+		ctx:on("ui/ready", function()
+			local m = llm.current(llm, ctx)
+			local p = m and providers[m.provider]
+			local url = p and p.warm_url and p.warm_url()
+			if url then
+				pcall(mare.http.request, { method = "HEAD", url = url, timeout_ms = 5000 })
+			end
+		end)
+
+		-- mare.o.model / mare.o.effort = ... take effect immediately (SPEC §9.1)
+		ctx:on("option/changed", function(ev)
+			if ev.name == "model" and type(ev.value) == "string" and ev.value ~= state.model then
+				local ok, err = pcall(llm.set_model, llm, ctx, ev.value)
+				if not ok then
+					ctx:log("warn", "mare.o.model: " .. tostring(err))
+				end
+			elseif ev.name == "effort" and type(ev.value) == "string" and ev.value ~= state.effort then
+				local ok, err = pcall(llm.set_effort, llm, ctx, ev.value)
+				if not ok then
+					ctx:log("warn", "mare.o.effort: " .. tostring(err))
+				end
+			end
+		end)
 
 		ctx:provide("llm", llm)
 	end,

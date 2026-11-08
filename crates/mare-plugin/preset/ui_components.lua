@@ -25,6 +25,22 @@ function ui.style(name, spec)
 	end
 	return raw_style(name, spec)
 end
+--- theme_style(name, spec): set a theme default; unlike style() it is not recorded as an
+--- explicit override, so it never wins over the user's mare.ui.style calls
+ui.theme_style = raw_style
+--- style_overrides() -> { name = spec }: explicit mare.ui.style calls, replayed over themes
+function ui.style_overrides()
+	local out = {}
+	for k, v in pairs(ui._style_overrides) do
+		out[k] = v
+	end
+	return out
+end
+--- reset_style(name, spec): drop the explicit override of name and restore spec as its default
+function ui.reset_style(name, spec)
+	ui._style_overrides[name] = nil
+	raw_style(name, spec)
+end
 
 ---------------------------------------------------------------------------
 -- renderer registry: "tool:<name>", "message:user", "message:assistant", "message:thinking"
@@ -37,6 +53,10 @@ ui._renderers = setmetatable({}, {
 		return st and st[#st] or nil
 	end,
 })
+--- get_renderer(kind) -> the topmost renderer registered for kind, or nil
+function ui.get_renderer(kind)
+	return ui._renderers[kind]
+end
 --- renderer(kind, { compact = fn, expanded = fn }) -> remove()
 function ui.renderer(kind, r)
 	local st = ui._renderer_stacks[kind] or {}
@@ -102,13 +122,26 @@ end
 ---------------------------------------------------------------------------
 -- tool calls: "● Name(args)" header + "⎿ result" body
 ---------------------------------------------------------------------------
-ui.ToolCall = {}
+ui.ToolCall = { preview_lines = 2 }
 
 --- header(summary, state) — state: "running" | "ok" | "error"
+--- tools whose summary argument is a path (colored by file type)
+ui.ToolCall.file_tools = { read = true, edit = true, write = true, update = true, create = true, ls = true }
+
 function ui.ToolCall:header(summary, state)
 	local name, rest = string.match(summary, "^([%w_%-%.:]+)(%(.*)$")
 	local label = name and { ui.Span(name):hl("MareToolName"), ui.Span(rest):hl("MareToolArgs") }
 		or { ui.Span(summary):hl("MareToolName") }
+	-- file tools: the path in the file-type color (same as completion, SPEC §6.3.1)
+	local path = name and ui.ToolCall.file_tools[string.lower(name)] and string.match(rest, "^%(([^%s()]+)%)$")
+	if path then
+		label = {
+			ui.Span(name):hl("MareToolName"),
+			ui.Span("("):hl("MareToolArgs"),
+			ui.Span(path):hl(ui.filetype_style(path)),
+			ui.Span(")"):hl("MareToolArgs"),
+		}
+	end
 	if state == "running" then
 		return ui.Spinner(label)
 	end
@@ -134,7 +167,7 @@ function ui.ToolCall:result_text(text, is_error, expanded)
 	if expanded then
 		return node
 	end
-	return ui.Clip(node, 5)
+	return ui.Clip(node, self.preview_lines or 2)
 end
 
 --- render(call, result, expanded, ctx) → full node. ctx = { summary, tool (definition) }
@@ -145,7 +178,13 @@ function ui.ToolCall:render(call, result, expanded, info)
 		if info.live then
 			return ui.Lines({
 				head,
-				self:body(ui.Clip(ui.Paragraph(ui.Line({ ui.Span(info.live):hl("MareToolResult") })), 5, true)),
+				self:body(
+					ui.Clip(
+						ui.Paragraph(ui.Line({ ui.Span(info.live):hl("MareToolResult") })),
+						self.preview_lines or 2,
+						true
+					)
+				),
 			})
 		end
 		return head
@@ -189,6 +228,12 @@ function ui.Status:children_add(fn, order, side)
 		ui.Status._redraw()
 	end
 	return self._inc
+end
+
+--- Status.set_redraw(fn): the function that pushes the rendered status bar to the core
+--- (installed by the ui plugin; a replacement UI plugin installs its own)
+function ui.Status.set_redraw(fn)
+	ui.Status._redraw = fn
 end
 
 function ui.Status:children_remove(id, side)
@@ -251,7 +296,7 @@ end
 ui.Editor = {
 	prompt = "> ",
 	placeholder = "Ask mare anything… (@ files, / commands)",
-	busy_placeholder = "Steer the agent… (alt+enter: queue follow-up)",
+	busy_placeholder = "Queue a message… (ctrl+s to steer now · esc to interrupt)",
 	border = "MareBorder",
 }
 --- push the current decoration to the core (call after changing fields)
@@ -270,13 +315,246 @@ end
 ---------------------------------------------------------------------------
 --- confirm(prompt, default?) -> boolean
 function ui.confirm(prompt, default)
-	local i = ui.select({ title = prompt, items = { "Yes", "No" }, selected = default == false and 2 or 1 })
+	-- centered dialog with [Y]es [N]o (Yazi confirm); y / n answer directly
+	local i =
+		ui.select({ title = prompt, kind = "confirm", items = { "Yes", "No" }, selected = default == false and 2 or 1 })
 	return i == 1
+end
+
+-- "waiting for the user" around select/input/confirm, whoever implements them: the functions
+-- live behind a metatable so replacements (init.lua, RPC forwarding) are wrapped too. The host
+-- installs ui._wait_hook, which emits the public `ui/wait-start` / `ui/wait-end` events
+-- ({kind, title}); nested calls (confirm → select) report only the outermost one.
+do
+	local WAIT = { select = true, input = true, confirm = true }
+	local impl, cache = {}, {}
+	local wrapped = setmetatable({}, { __mode = "k" }) -- wrapper -> implementation
+	local depth = 0
+	local function hook(phase, info)
+		local h = rawget(ui, "_wait_hook")
+		if h then
+			pcall(h, phase, info)
+		end
+	end
+	local function wrap(kind, f)
+		local w = function(...)
+			local a = ...
+			local title = type(a) == "table" and (a.title or a.prompt) or a
+			local info = { kind = kind, title = title ~= nil and tostring(title) or nil }
+			depth = depth + 1
+			if depth == 1 then
+				hook("start", info)
+			end
+			local res = table.pack(pcall(f, ...))
+			depth = depth - 1
+			if depth == 0 then
+				hook("end", info)
+			end
+			if not res[1] then
+				error(res[2], 0)
+			end
+			return table.unpack(res, 2, res.n)
+		end
+		wrapped[w] = f
+		return w
+	end
+	for k in pairs(WAIT) do
+		impl[k] = rawget(ui, k)
+		rawset(ui, k, nil)
+	end
+	setmetatable(ui, {
+		__index = function(_, k)
+			if WAIT[k] and impl[k] then
+				cache[k] = cache[k] or wrap(k, impl[k])
+				return cache[k]
+			end
+		end,
+		__newindex = function(t, k, v)
+			if WAIT[k] then
+				-- restoring a value read earlier hands back our own wrapper: unwrap it
+				impl[k] = wrapped[v] or v
+				cache[k] = nil
+			else
+				rawset(t, k, v)
+			end
+		end,
+	})
+end
+
+---------------------------------------------------------------------------
+-- interface shell (SPEC §6.3.1, after Yazi / lazygit): icons, file-type colors, status bar
+-- segments with Powerline caps. All overridable: replace ui.icons[set][name], ui.filetypes, or
+-- ui.Segments itself.
+---------------------------------------------------------------------------
+ui.icons = {
+	nerd = {
+		file = "\u{f15b}",
+		dir = "\u{f07b}",
+		command = "\u{f120}",
+		branch = "\u{e0a0}",
+		model = "\u{f2db}",
+		jobs = "\u{f013}",
+		workflow = "\u{f0e8}",
+		info = "\u{f05a}",
+		warn = "\u{f071}",
+		error = "\u{f057}",
+		sep_left = "\u{e0b6}",
+		sep_right = "\u{e0b4}",
+	},
+	unicode = {
+		file = "▪",
+		dir = "▸",
+		command = "›",
+		branch = "⎇",
+		model = "◆",
+		jobs = "⚙",
+		workflow = "⇶",
+		info = "ℹ",
+		warn = "⚠",
+		error = "✖",
+	},
+	ascii = {
+		file = "-",
+		dir = "+",
+		command = ">",
+		branch = "@",
+		model = "*",
+		jobs = "&",
+		workflow = "=",
+		info = "i",
+		warn = "!",
+		error = "x",
+	},
+}
+
+--- icon(name) -> glyph for the active icon set (mare.o.icons), "" if unknown
+function ui.icon(name)
+	local set = ui.icons[ui.icon_set and ui.icon_set() or "unicode"] or ui.icons.unicode
+	return set[name] or ""
+end
+
+--- Detect the icon set: nerd fonts in terminals that usually ship them configured, unicode
+--- with a UTF-8 locale, ascii otherwise (lazygit nerdFontsVersion / Yazi icon).
+function ui.detect_icons()
+	local env = mare.env or function()
+		return nil
+	end
+	if env("MARE_NERD_FONT") == "1" or env("NERD_FONT") == "1" then
+		return "nerd"
+	end
+	local locale = (env("LC_ALL") or env("LC_CTYPE") or env("LANG") or ""):upper()
+	if not locale:find("UTF%-?8") and (env("TERM") or "") == "linux" then
+		return "ascii"
+	end
+	return "unicode"
+end
+
+--- File-type styles (Yazi filetype): first matching rule wins; `dir` for paths ending in "/".
+ui.filetypes = {
+	{ pattern = "/$", style = "MareFileDir" },
+	{
+		pattern = "%.([%w]+)$",
+		ext = {
+			rs = "MareFileCode",
+			lua = "MareFileCode",
+			py = "MareFileCode",
+			ts = "MareFileCode",
+			tsx = "MareFileCode",
+			js = "MareFileCode",
+			go = "MareFileCode",
+			c = "MareFileCode",
+			h = "MareFileCode",
+			cpp = "MareFileCode",
+			java = "MareFileCode",
+			rb = "MareFileCode",
+			sh = "MareFileCode",
+			zig = "MareFileCode",
+			md = "MareFileDoc",
+			txt = "MareFileDoc",
+			rst = "MareFileDoc",
+			toml = "MareFileConfig",
+			json = "MareFileConfig",
+			yaml = "MareFileConfig",
+			yml = "MareFileConfig",
+			lock = "MareFileConfig",
+			ini = "MareFileConfig",
+			png = "MareFileMedia",
+			jpg = "MareFileMedia",
+			jpeg = "MareFileMedia",
+			gif = "MareFileMedia",
+			svg = "MareFileMedia",
+			webp = "MareFileMedia",
+			zip = "MareFileArchive",
+			gz = "MareFileArchive",
+			tar = "MareFileArchive",
+			xz = "MareFileArchive",
+		},
+	},
+}
+
+--- filetype_style(path) -> named style for a path (completion, read/edit summaries)
+function ui.filetype_style(path)
+	path = tostring(path or "")
+	for _, rule in ipairs(ui.filetypes) do
+		local m = string.match(path, rule.pattern)
+		if m then
+			if rule.ext then
+				local st = rule.ext[string.lower(m)]
+				if st then
+					return st
+				end
+			else
+				return rule.style
+			end
+		end
+	end
+	return "MareFileDefault"
+end
+
+--- file_icon(path) -> icon for a path (dir vs file)
+function ui.file_icon(path)
+	return ui.icon(string.sub(tostring(path or ""), -1) == "/" and "dir" or "file")
+end
+
+--- Segments(list, side) -> spans: Yazi-style status capsules. list = { {text=, style=} }; with a
+--- Nerd Font each segment gets Powerline half-circle caps, otherwise padding + background.
+function ui.Segments(list, side)
+	local spans = {}
+	local caps = ui.icon_set and ui.icon_set() == "nerd"
+	local prev_bg = nil
+	for _, seg in ipairs(list) do
+		if seg.text and seg.text ~= "" then
+			local spec = seg.style and ui.style(seg.style) or {}
+			if #spans > 0 then
+				-- capsules sit apart; plain text segments get a quiet separator
+				spans[#spans + 1] = (spec.bg or prev_bg) and ui.Span(" ") or ui.Span(" · "):hl("MareSubtle")
+			end
+			prev_bg = spec.bg
+			if spec.bg and caps then
+				spans[#spans + 1] = ui.Span(ui.icon("sep_left")):fg(spec.bg)
+				spans[#spans + 1] = ui.Span(seg.text):hl(seg.style)
+				spans[#spans + 1] = ui.Span(ui.icon("sep_right")):fg(spec.bg)
+			elseif spec.bg then
+				spans[#spans + 1] = ui.Span(" " .. seg.text .. " "):hl(seg.style)
+			else
+				spans[#spans + 1] = ui.Span(seg.text):hl(seg.style or "MareStatus")
+			end
+		end
+	end
+	return spans
+end
+
+--- Gauge(fraction, width) -> "▰▰▰▱▱" (context usage bar)
+function ui.Gauge(frac, width)
+	width = width or 8
+	local n = math.max(0, math.min(width, math.floor((frac or 0) * width + 0.5)))
+	return string.rep("▰", n) .. string.rep("▱", width - n)
 end
 
 ---------------------------------------------------------------------------
 -- keymaps (vim.keymap-style). Actions are core action names ("transcript", "interrupt",
--- "follow-up", "complete", "newline", "clear-or-quit", "quit-if-empty", "quit", "redraw")
+-- "follow-up", "complete", "newline", "clear-or-quit", "quit-if-empty", "quit", "redraw",
+-- "suspend", "steer", "history-search", "external-editor", "paste-image")
 -- or Lua functions.
 ---------------------------------------------------------------------------
 mare.keymap = { _maps = {}, _fns = {}, _n = 0 }
@@ -295,8 +573,33 @@ end
 --- set(mode, key, action, opts) -> handle. mode: "editor". key: "<C-t>" or "ctrl+t".
 --- Bindings stack per key: removing one (keymap.del or its owner being disposed) restores the
 --- previous binding.
+--- Key sequences (which-key, SPEC §6.3.1): "<C-x>g", "<C-x> g" or "ctrl+x g" → "ctrl+x g".
+--- The core shows the continuations after the first key.
+local function normalize_seq(key)
+	local tokens = {}
+	if string.find(key, " ", 1, true) then
+		for part in string.gmatch(key, "%S+") do
+			tokens[#tokens + 1] = part
+		end
+	elseif string.find(key, "^<[^>]+>.") then
+		local rest = key
+		while rest ~= "" do
+			local t = string.match(rest, "^<[^>]+>") or string.sub(rest, 1, 1)
+			tokens[#tokens + 1] = t
+			rest = string.sub(rest, #t + 1)
+		end
+	end
+	if #tokens < 2 then
+		return ui.normalize_key(key)
+	end
+	for i, t in ipairs(tokens) do
+		tokens[i] = ui.normalize_key(t)
+	end
+	return table.concat(tokens, " ")
+end
+
 function mare.keymap.set(mode, key, action, opts)
-	key = ui.normalize_key(key)
+	key = normalize_seq(key)
 	local id = action
 	if type(action) == "function" then
 		mare.keymap._n = mare.keymap._n + 1
@@ -312,12 +615,17 @@ function mare.keymap.set(mode, key, action, opts)
 	mare.keymap._maps[key] = st
 	table.insert(st, entry)
 	ui.bind(key, id)
-	return { key = key, entry = entry }
+	local handle = { key = key, entry = entry }
+	-- bindings from init.lua are tracked so /reload config can drop them before re-running it
+	if rawget(mare, "_in_config") and rawget(mare, "_config_keymaps") then
+		table.insert(mare._config_keymaps, handle)
+	end
+	return handle
 end
 
 --- del(mode, key): remove the current (topmost) binding of key; the previous one comes back.
 function mare.keymap.del(_, key)
-	key = ui.normalize_key(key)
+	key = normalize_seq(key)
 	local st = mare.keymap._maps[key]
 	if st and #st > 0 then
 		local e = table.remove(st)
@@ -326,8 +634,8 @@ function mare.keymap.del(_, key)
 	rebind(key)
 end
 
---- remove a specific binding (returned by set) — used for plugin-scoped keys
-function mare.keymap._remove(handle)
+--- remove(handle): remove a specific binding returned by set (plugin-scoped keys)
+function mare.keymap.remove(handle)
 	local st = mare.keymap._maps[handle.key]
 	if not st then
 		return
@@ -338,6 +646,13 @@ function mare.keymap._remove(handle)
 		mare.keymap._fns[handle.entry.action] = nil
 	end
 	rebind(handle.key)
+end
+
+mare.keymap._remove = mare.keymap.remove
+
+--- callback(action_id) -> the Lua function bound under that action id (from set), or nil
+function mare.keymap.callback(id)
+	return mare.keymap._fns[id]
 end
 
 --- list() -> { {key, mode, desc} } (active bindings)
@@ -357,16 +672,33 @@ end
 
 -- default bindings go through the same API, so they can be changed or deleted
 local defaults = {
-	{ "<Esc>", "interrupt", "interrupt the agent" },
+	{ "<Esc>", "interrupt", "interrupt the agent · twice when idle: undo a prompt" },
+	{ "<C-c>", "clear-or-quit", "interrupt / clear input · twice to exit" },
+	{ "<C-d>", "quit-if-empty", "exit when the input is empty" },
+	{ "<C-o>", "toggle-expand", "toggle compact / expanded tool output and thinking" },
 	{ "<C-t>", "transcript", "expanded transcript" },
-	{ "<C-c>", "clear-or-quit", "clear input / quit" },
-	{ "<C-d>", "quit-if-empty", "quit when input is empty" },
-	{ "<C-l>", "redraw", "redraw" },
-	{ "<M-CR>", "follow-up", "queue a follow-up message" },
-	{ "<Tab>", "complete", "complete @file or /command" },
+	{ "<C-s>", "steer", "send the input into the running turn" },
+	{ "<M-CR>", "follow-up", "queue the input as a follow-up" },
+	{ "<C-r>", "history-search", "search input history (the review plugin takes Ctrl+R; ↑ then Ctrl+R searches)" },
 	{ "<C-g>", "external-editor", "edit the input in $EDITOR" },
-	{ "<C-v>", "paste-image", "attach an image from the clipboard" },
+	{ "<C-v>", "paste-image", "paste an image from the clipboard" },
+	{ "<Tab>", "complete", "complete @file or /command" },
+	{ "<C-l>", "redraw", "redraw the screen" },
+	{ "<C-z>", "suspend", "suspend mare (resume with fg)" },
 }
+-- Windows (SPEC §2.2): the terminal owns Ctrl+V (text paste), so images paste with Alt+V
+-- (like Kimi Code); Ctrl+Z can't suspend there and only explains why
+if mare.os == "windows" then
+	-- Windows Terminal binds Alt+Enter to fullscreen unless forwarded (mare doctor explains)
+	table.insert(defaults, { "<C-q>", "follow-up", "queue the input as a follow-up" })
+	for _, d in ipairs(defaults) do
+		if d[2] == "paste-image" then
+			d[1] = "<M-v>"
+		elseif d[2] == "suspend" then
+			d[3] = "suspend is not supported on Windows"
+		end
+	end
+end
 for _, d in ipairs(defaults) do
 	mare.keymap.set("editor", d[1], d[2], { desc = d[3] })
 end

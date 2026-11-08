@@ -112,6 +112,54 @@ function ui.Spinner(label) end
 ---@param tail? boolean
 ---@return mare.Node
 function ui.Clip(child, max, tail) end
+--- Bordered panel (SPEC §6.3.1): title in the top border, footer (`3 of 42`) in the bottom one.
+--- `border_style` is a named style (MareBorder / MareBorderActive / MareBorderSearch); the
+--- charset follows `mare.o.border` unless `border` is given.
+---@param child mare.Node
+---@param opts? {title?: string|(mare.Span|string)[], footer?: string, border_style?: string, border?: "rounded"|"single"|"double"|"thick"|"hidden"}
+---@return mare.Node
+function ui.Block(child, opts) end
+--- Virtually scrolled list: only `height` rows around `selected` (1-based) are drawn; inside a
+--- Block it gets a scrollbar. Selection = full-width MareSelection when focused, bold otherwise.
+---@param items (mare.Node|string)[]
+---@param opts? {selected?: integer, focused?: boolean, height?: integer}
+---@return mare.Node
+function ui.List(items, opts) end
+--- Two panes (list + preview); stacked when narrower than `stack_below` (default 84) columns.
+---@param left mare.Node
+---@param right mare.Node
+---@param opts? {ratio?: number, stack_below?: integer}
+---@return mare.Node
+function ui.Split(left, right, opts) end
+--- Status capsules (Yazi): Powerline caps with a Nerd Font, padded background otherwise.
+---@param list {text: string, style?: string}[]
+---@param side? "left"|"right"
+---@return mare.Span[]
+function ui.Segments(list, side) end
+---@param frac number 0..1
+---@param width? integer
+---@return string
+function ui.Gauge(frac, width) end
+--- Glyph for the active icon set (`mare.o.icons`): file, dir, command, branch, model, jobs,
+--- workflow, info, warn, error, sep_left, sep_right. Sets live in `ui.icons[set][name]`.
+---@param name string
+---@return string
+function ui.icon(name) end
+---@return "nerd"|"unicode"|"ascii"
+function ui.detect_icons() end
+---@return string
+function ui.icon_set() end
+---@param name "nerd"|"unicode"|"ascii"
+function ui.set_icons(name) end
+---@param name "rounded"|"single"|"double"|"thick"|"hidden"
+function ui.set_border(name) end
+--- Named style for a path by file type (Yazi filetype; rules in `ui.filetypes`).
+---@param path string
+---@return string
+function ui.filetype_style(path) end
+---@param path string
+---@return string
+function ui.file_icon(path) end
 ---@param items {text: string, done?: boolean, active?: boolean}[]
 ---@return mare.Node
 function ui.Checklist(items) end
@@ -158,8 +206,10 @@ function ui.working(label, detail) end
 ---@param level? "info"|"success"|"warning"|"error"
 function ui.notify(text, level) end
 ---@async
----@param t {title?: string, items: (string|{label: string, detail?: string})[], selected?: integer}
----@return integer|nil index
+--- Items may carry a `preview` node (shown in a pane next to the list); `tabs` gives tabbed
+--- views (switch with Tab or [ ]); `kind = "confirm"` draws a centered [Y]es [N]o dialog.
+---@param t {title?: string, items?: (string|{label: string, detail?: string, preview?: mare.Node})[], selected?: integer, filter?: string, tabs?: {name: string, items: (string|{label: string, detail?: string, preview?: mare.Node})[], selected?: integer}[], tab?: integer, kind?: "list"|"confirm"}
+---@return integer|nil index, integer|nil tab
 function ui.select(t) end
 ---@async
 ---@param t {title?: string, placeholder?: string, secret?: boolean}
@@ -168,8 +218,25 @@ function ui.input(t) end
 ---@param title string
 ---@param node mare.Node
 function ui.overlay(title, node) end
+--- Full-screen transcript view (Ctrl+T style) showing `node`. Calling it again with the same
+--- title while open refreshes it in place (keeps the scroll position, follows the end).
+---@param title string
+---@param node mare.Node
+function ui.transcript(title, node) end
+--- Title of the plugin transcript view while it's open, else nil.
+---@return string|nil
+function ui.transcript_title() end
 ---@param text string
 function ui.set_editor(text) end
+--- Frontend display switch: "show_thinking" (full thinking instead of "Thought for N s"),
+--- "expand_all" (the Ctrl+O compact/expanded view).
+---@param name string
+---@param value boolean
+function ui.flag(name, value) end
+--- How many messages wait in the agent queue (with an empty input, ↑ emits `input/queue-edit`
+--- and Enter emits `input/queue-menu`).
+---@param n integer
+function ui.set_queued(n) end
 ---@param text string
 function ui.editor_hint(text) end
 ---@param key string e.g. "ctrl+x"
@@ -211,10 +278,85 @@ function Task:abort() end
 ---@return boolean
 function Task:done() end
 
+---@class mare.JobStatus
+---@field state "running"|"exited"
+---@field code integer|nil
+---@field signal integer|nil
+---@field success boolean|nil
+---@field elapsed_ms integer
+---@field bytes integer total output bytes produced
+---@field unread integer bytes after the read cursor
+---@field timed_out boolean|nil (wait only)
+---@field cancelled boolean|nil (wait only)
+
+--- A process started with mare.proc.start: output lives in a bounded ring buffer in Rust.
+---@class mare.ShellConfig
+---@field path string
+---@field args string[] arguments before the command
+---@field transport "argv"|"stdin" stdin: pass the command as `input` (legacy WSL launcher)
+---@field kind "bash"|"zsh"|"sh"|"wsl"|"powershell"
+
+--- Resolve the shell for commands. Unix: `shell_path`, $SHELL (bash/zsh), /bin/bash, bash, sh.
+--- Windows (pi's order): `shell_path` → %ProgramFiles%\Git\bin\bash.exe →
+--- %ProgramFiles(x86)%\Git\bin\bash.exe → bash.exe on PATH; the error lists every location checked.
+---@param opts? {shell_path?: string}
+---@return mare.ShellConfig|nil, string? err
+function mare.proc.shell(opts) end
+--- PowerShell 7 (pwsh) or Windows PowerShell with `-NoProfile -NonInteractive -ExecutionPolicy
+--- Bypass -Command`; Windows only.
+---@return mare.ShellConfig|nil, string? err
+function mare.proc.powershell() end
+--- `C:\x\y` → `/mnt/c/x/y` (default WSL mount root only); nil for other paths.
+---@param p string
+---@return string|nil
+function mare.proc.wsl_path(p) end
+--- `/mnt/c/x/y` → `C:\x\y`; nil outside `/mnt/<drive>`.
+---@param p string
+---@return string|nil
+function mare.proc.windows_path(p) end
+
+---@class mare.Job
+local Job = {}
+---@return integer|nil
+function Job:pid() end
+---@return mare.JobStatus
+function Job:status() end
+--- New output since the last read (moves the cursor). `dropped`: bytes pushed out of the ring
+--- before they were read; `done`: the process exited and everything was read.
+---@param opts? {max_bytes?: integer, stream?: "stdout"|"stderr"}
+---@return {text: string, dropped: integer, offset: integer, done: boolean}
+function Job:read(opts) end
+--- Output from an absolute offset; does not move the cursor (dsh readAt).
+---@param offset integer
+---@param opts? {max_bytes?: integer, stream?: "stdout"|"stderr"}
+---@return {text: string, next: integer, dropped: integer}
+function Job:read_at(offset, opts) end
+---@param n? integer bytes (default 4096)
+---@return string
+function Job:tail(n) end
+---@async
+---@param opts? {timeout_ms?: number, cancel?: mare.Token}
+---@return mare.JobStatus
+function Job:wait(opts) end
+--- Signal the whole process group.
+---@param sig? "TERM"|"KILL"|"INT"|"HUP"
+function Job:kill(sig) end
+---@async
+---@param data string
+function Job:write(data) end
+---@async
+function Job:close_stdin() end
+
 ---@class mare.Process
 local Process = {}
 ---@return integer|nil
 function Process:pid() end
+---@return mare.SandboxReport|nil
+function Process:sandbox() end
+--- Structured denial for this process given its output (nil when the sandbox did not refuse).
+---@param output? string
+---@return mare.SandboxDenial|nil
+function Process:sandbox_denied(output) end
 ---@async
 ---@param data string
 function Process:write(data) end
@@ -292,6 +434,9 @@ function Regex:split(s) end
 ---@field efforts? string[]
 ---@field cost? {input?: number, output?: number, cache_read?: number, cache_write?: number} USD per million tokens
 ---@field edit_tool? "apply_patch"|"hashline"|"replace"
+---@field reasoning_summary? boolean accepts `reasoning.summary` (OpenAI Responses)
+---@field verbosity? "low"|"medium"|"high" default `text.verbosity`; omitted when nil
+---@field truncation? {mode: "tokens"|"bytes", limit: integer} tool-output budget (Codex truncation_policy)
 
 ---@class mare.Message
 ---@field role "user"|"assistant"|"tool_result"
@@ -406,12 +551,18 @@ function ToolsService:edit_mode(model) end
 ---@return boolean
 function ToolsService:readonly(name) end
 ---@param name string
+---@return "read"|"write"|"external" side_effect, boolean idempotent, boolean unconfined
+function ToolsService:side_effect(name) end
+---@param name string
 function ToolsService:disable(name) end
 ---@param name string
 function ToolsService:enable(name) end
 ---@param cmd string
----@return string shell, string[] args
+---@return string shell, string[] args, string? input stdin for shells that read the script there
 function ToolsService:shell_command(cmd) end
+--- The shell model commands run in (Windows: Git Bash, SPEC §2.2).
+---@return mare.ShellConfig|nil, string? err
+function ToolsService:shell() end
 ---@return table<string, string> MARE_* environment for child processes
 function ToolsService:process_env() end
 
@@ -434,15 +585,93 @@ function AgentService:busy() end
 function AgentService:messages() end
 ---@param msgs mare.Message[]
 function AgentService:set_messages(msgs) end
+--- Restore recorded tool call states on resume: `{ [call_id] = {state, side_effect, idempotent} }`.
+---@param states table
+function AgentService:set_tool_states(states) end
 ---@param msg mare.Message
 function AgentService:append(msg) end
 ---@return table
 function AgentService:state() end
 
+--- notify(text, {wake}): a notification for the model (e.g. a finished background job). While
+--- busy it joins the next step; when idle and wake = true it starts a new turn.
+---@param text string
+---@param opts? {wake?: boolean}
+function AgentService:notify(text, opts) end
+
+---@class mare.JobInfo
+---@field id string "<kind>-<16 hex>"
+---@field kind string
+---@field description string|nil
+---@field label string short display label (label > description > kind)
+---@field owner string
+---@field status "running"|"completed"|"failed"|"killed"|"interrupted"
+---@field code integer|nil
+---@field background boolean
+---@field started integer epoch ms
+---@field ended integer|nil
+---@field handle mare.Job|table
+
+---@class mare.JobsService
+local JobsService = {}
+---@param spec {kind?: string, description?: string, cmd: string, args?: string[], cwd?: string, env?: table, spill?: string, sandbox?: table, owner?: string, background?: boolean}
+---@return mare.JobInfo|nil, string? err
+function JobsService:start(spec) end
+--- Track anything with the mare.Job interface (sub-agents, terminals) as a job.
+---@param spec {kind: string, description?: string, handle: table, owner?: string, background?: boolean}
+---@return mare.JobInfo
+function JobsService:track(spec) end
+---@param id string
+---@param owner? string
+---@return mare.JobInfo|nil
+function JobsService:get(id, owner) end
+---@param owner? string
+---@return mare.JobInfo[]
+function JobsService:list(owner) end
+---@param id string
+function JobsService:background(id) end
+---@param id string
+---@param reason? string
+---@param opts? {silent?: boolean}
+---@return boolean
+function JobsService:kill(id, reason, opts) end
+--- New output with a trailing "[status: ...]" line (consumes it).
+---@param id string
+---@return string|nil
+function JobsService:read(id) end
+
 ---@class mare.SessionService
 local SessionService = {}
+--- A plugin's own record ({type="custom", kind, data}); outside the message tree.
+---@param kind string
+---@param data table
+---@return boolean|nil, string? err
+function SessionService:record(kind, data) end
+---@param kind string
+---@return table[]
+function SessionService:records(kind) end
+--- Switch this session's sandbox policy: logged in the session, effective from the next call,
+--- restored on resume (emits `sandbox/changed {policy}`).
+---@param spec mare.SandboxSpec|nil
+---@return mare.SandboxPolicy|nil
+function SessionService:set_sandbox_mode(spec) end
 ---@return {id: string, path?: string, name?: string, leaf?: string, count: integer}
 function SessionService:info() end
+--- A sub-session (e.g. a sub-agent conversation): `<session dir>/agents/<run_id>/<seq>-<label>.jsonl`
+--- in the normal session format, locked for writing like any session. The header records
+--- `parent_session`, `run_id`, `label`, `meta`. Closed when the caller is disposed.
+---@param spec {run_id: string, seq?: integer, label?: string, meta?: table}
+---@return {path: string, id: string, append: fun(entry: table, opts?: {sync?: boolean}), close: fun()}
+function SessionService:child(spec) end
+--- Sub-session files, newest run first.
+---@param run_id? string
+---@return {path: string, run_id: string, name: string}[]
+function SessionService:children(run_id) end
+--- Open any session file — including one still being written — in the transcript view;
+--- refreshed live while open.
+---@param path string
+---@param title? string
+function SessionService:open_transcript(path, title) end
 ---@return table[]
 function SessionService:entries() end
 ---@param leaf? string
@@ -467,6 +696,10 @@ function SessionService:list(all) end
 local ContextService = {}
 ---@param def mare.PromptSection
 function ContextService:section(def) end
+--- Hide a section by name in every scope (global and agent-specific) until the caller is
+--- disposed; sections registered under that name later stay hidden too.
+---@param name string
+function ContextService:remove(name) end
 ---@param model? mare.Model
 ---@param agent? string
 ---@return string
@@ -482,6 +715,10 @@ local CommandsService = {}
 ---@param name string
 ---@param def {description?: string, run: fun(args: string), complete?: fun(prefix: string): table[]}
 function CommandsService:register(name, def) end
+--- Register an alias: `/name` runs `/target`; aliases are hidden from /help listings and completion.
+---@param name string
+---@param target string
+function CommandsService:alias(name, target) end
 ---@param line string "/name args"
 ---@return boolean handled
 function CommandsService:run(line) end
@@ -505,7 +742,8 @@ function UsageService:context_tokens() end
 ---@class mare.UiService
 local UiService = {}
 ---@param id string
----@param def {slot?: "above-editor"|"below-editor", order?: integer, render: fun(width: integer): mare.Node}
+--- `render(width, max_height)`: max_height = rows the widget area may currently use.
+---@param def {slot?: "above-editor"|"below-editor", order?: integer, render: fun(width: integer, max_height: integer): mare.Node}
 function UiService:widget(id, def) end
 ---@param id string
 ---@param def {align?: "left"|"right", order?: integer, render: fun(width: integer): mare.Node}
@@ -525,6 +763,7 @@ function UiService:key(key, fn, desc) end
 ---@field tools mare.ToolsService
 ---@field agent mare.AgentService
 ---@field session mare.SessionService
+---@field jobs mare.JobsService
 ---@field context mare.ContextService
 ---@field commands mare.CommandsService
 ---@field compact mare.CompactService
@@ -534,7 +773,7 @@ function UiService:key(key, fn, desc) end
 local Ctx = {}
 ---@param event string
 ---@param fn fun(...): any
----@param opts? {priority?: integer}
+---@param opts? {priority?: integer, timeout_ms?: integer} timeout_ms: for policy events, a listener that hasn't answered by then votes deny
 ---@return fun() unsubscribe
 function Ctx:on(event, fn, opts) end
 ---@async
@@ -544,6 +783,23 @@ function Ctx:emit(event, ...) end
 ---@param event string
 ---@return any first non-nil listener result
 function Ctx:bail(event, ...) end
+--- Security dispatch (SPEC §3.6): every listener votes — nil / true / "allow", "ask",
+--- false / "deny", or `{decision, reason, sandbox?}` / `{block = reason}` / `{ask = reason}` —
+--- and the strictest wins (deny > ask > allow). Errors, timeouts, disconnects and unrecognised
+--- votes count as deny. Used for `tool/before` and `tool/approval`.
+---@async
+---@param event string
+---@return {decision: "allow"|"ask"|"deny", reason?: string, reasons: {plugin: string, decision: string, reason?: string}[], sandbox?: any, block?: string}
+function Ctx:policy(event, ...) end
+---@param event string
+---@return boolean
+function Ctx:has_listeners(event) end
+--- Wait until no plugin reload is in progress.
+---@async
+function Ctx:reload_barrier() end
+--- Add a point to the /profile timeline.
+---@param label string
+function Ctx:profile_mark(label) end
 ---@async
 ---@param event string
 ---@param value any
@@ -581,12 +837,27 @@ function Ctx:problems() end
 ---@field parameters table|fun(model: table, mode: string): table JSON schema
 ---@field execute async fun(args: table, tctx: {cancel: mare.Token, update?: fun(partial: table), cwd: string}): table|string
 ---@field readonly? boolean no side effects: consecutive read-only calls run in parallel
+---@field side_effect? "read"|"write"|"external" SPEC §3.6 (default: "read" when readonly, else "external"); write = local files only, external = anything beyond them (shell, network, git push)
+---@field idempotent? boolean safe to run twice (default: true only for read); a side-effecting non-idempotent call that crashed mid-way resumes as outcome_unknown, never replayed
+---@field unconfined? boolean runs outside this process (MCP, RPC host): the local sandbox can't confine it; the permissions layer requires approval under safe/auto
 ---@field snippet? string one line for the system prompt's tool list
 ---@field guidelines? string[] rules added to the system prompt
 ---@field summary? fun(args: table): string e.g. "Read(src/main.rs)"
 ---@field render? fun(args: table, result: table, expanded: boolean): mare.Node
 ---@field enabled? fun(model: table, edit_mode: string): boolean
 ---@field timeout_ms? number
+---@field freeform? {description?: string, syntax?: "lark"|"regex", definition: string} grammar form; providers that support custom tools (OpenAI Responses) declare it instead of `parameters`, the raw input arrives as `args.input`
+
+---@class mare.RateLimitWindow
+---@field used_percent number
+---@field window_minutes? number
+---@field reset_at? number unix seconds
+
+---@class mare.RateLimits event `llm/rate-limits`: {provider: string, limits: mare.RateLimits}
+---@field primary? mare.RateLimitWindow
+---@field secondary? mare.RateLimitWindow
+---@field credits? string
+---@field reached? string
 
 ---@class mare.PluginDef
 ---@field name string
@@ -604,6 +875,9 @@ mare.version = ""
 mare.cwd = ""
 ---@type "tui"|"print"|"json"|"rpc"|"acp"|"child"
 mare.mode = "tui"
+--- process id of this mare
+---@type integer
+mare.pid = 0
 ---@type string
 mare.os = ""
 ---@type string
@@ -633,14 +907,104 @@ function mare.log(level, msg) end
 ---@return string
 function mare.date(fmt, ms) end
 
+--- OS sandbox for a spawned process (SPEC §5.9, after dsh). Levels on one ladder:
+--- read-only → workspace-write → danger-full-access (`full-access` is an alias; it and `false`
+--- mean unsandboxed). `"current"` = the session's current policy. read-only: no writes, network
+--- blocked unless set; workspace-write: cwd + `writable` + temp dirs, network open unless set.
+--- `writable` dirs must be existing absolute physical directories (no symlinks) — re-checked at
+--- every spawn (`SANDBOX_INVALID_ROOT`). A table `network` filters by domain through a local proxy
+--- (`*.example.com` = subdomains, `**.example.com` = apex too; bare `*` is rejected; local and
+--- private addresses need `allow_local`). Backends: Seatbelt (macOS), bubblewrap then Landlock
+--- (Linux); none usable → error `SANDBOX_UNAVAILABLE`, never an unconfined run.
+---@alias mare.SandboxLevel "read-only"|"workspace-write"|"danger-full-access"|"full-access"
+---@class mare.SandboxNetwork
+---@field allow? string[]
+---@field deny? string[]
+---@field default? "deny"|"allow"
+---@field allow_local? boolean
+---@class mare.SandboxPolicy
+---@field level? mare.SandboxLevel default "workspace-write"
+---@field cwd? string workspace root (default: the call's cwd)
+---@field writable? string[] extra writable dirs (absolute, `~` expanded)
+---@field roots? string[] (normalized output) every effective writable root
+---@field readable? string[] extra readable dirs (matters with restrict_read)
+---@field restrict_read? boolean only system roots + writable + readable are readable
+---@field network? boolean|mare.SandboxNetwork
+---@field profile? string raw seatbelt profile (macOS)
+---@field marker? string (normalized output) the denial marker for this level
+---@alias mare.SandboxSpec boolean|mare.SandboxLevel|"current"|mare.SandboxPolicy
+--- What a sandbox actually enforces here (`unavailable` lists restrictions that did not apply;
+--- `enforcement` is "partial" whenever anything is unavailable).
+---@class mare.SandboxReport
+---@field level mare.SandboxLevel
+---@field mechanism "seatbelt"|"bwrap"|"landlock"|"windows-acl"|"none"
+---@field reads? string Windows default tier: "not controlled"
+---@field network_control? string Windows default tier with a non-open network: not enforced (no WFP filters)
+---@field enforcement "full"|"partial"
+---@field network "open"|"blocked"|"filtered"
+---@field proxy? string
+---@field enforced string[]
+---@field unavailable string[]
+--- Only set when the sandbox itself refused (never for ordinary failures).
+---@class mare.SandboxDenial
+---@field sandbox_denied "write"|"read"|"network"|"unavailable"
+---@field path? string
+---@field host? string
+---@field marker? string e.g. "[sandbox: file access denied under workspace-write mode]"
+
 mare.proc = {}
----@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, clear_env?: boolean, stdin?: boolean, stderr?: "pipe"|"merge", sandbox?: {write?: string[], network?: boolean, profile?: string}}
+---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, clear_env?: boolean, stdin?: boolean, stderr?: "pipe"|"merge", sandbox?: mare.SandboxSpec}
 ---@return mare.Process
 function mare.proc.spawn(opts) end
 ---@async
----@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, input?: string, timeout_ms?: number, cancel?: mare.Token, on_output?: fun(chunk: string), max_output?: integer, stderr?: "pipe"|"merge", sandbox?: table}
----@return {code: integer|nil, signal: integer|nil, success: boolean, stdout: string, stderr: string, timed_out: boolean, cancelled: boolean, dropped: integer}
+---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, input?: string, timeout_ms?: number, cancel?: mare.Token, on_output?: fun(chunk: string), max_output?: integer, stderr?: "pipe"|"merge", sandbox?: mare.SandboxSpec}
+--- `sandbox_failed`/`sandbox_marker` "[sandbox: failed to start (...)]" = the sandbox itself could not
+--- start (not a denial); `sandbox_denied`/`denial`/`sandbox_marker` = the sandbox refused the command.
+---@return {code: integer|nil, signal: integer|nil, success: boolean, stdout: string, stderr: string, timed_out: boolean, cancelled: boolean, dropped: integer, sandbox?: mare.SandboxReport, sandbox_denied?: "write"|"read"|"network", denial?: mare.SandboxDenial, sandbox_failed?: string, sandbox_marker?: string}
 function mare.proc.run(opts) end
+mare.proc.sandbox = {}
+--- Same rules as a sandboxed spawn. Inside a tool call core already enforces the current policy
+--- on mare.fs/proc/http/net (SPEC §3.6); this is for asking ahead.
+---@param op "write"|"read"|"network"|"exec"
+---@param target string path, host (or URL) for "network"
+---@param policy? mare.SandboxSpec nil = the current policy
+---@param cwd? string
+---@return boolean allowed, string|nil reason, mare.SandboxDenial|nil denial
+function mare.proc.sandbox.check(op, target, policy, cwd) end
+--- Normalized policy (resolved roots), nil when the spec means unsandboxed.
+---@param spec mare.SandboxSpec
+---@param cwd? string
+---@return mare.SandboxPolicy|nil
+function mare.proc.sandbox.policy(spec, cwd) end
+--- The session's current policy (enforced inside tool calls), nil = unconfined.
+---@return mare.SandboxPolicy|nil
+function mare.proc.sandbox.current() end
+--- Replace the current policy (takes effect from the next call); errors on an invalid spec.
+--- Prefer `ctx.session:set_sandbox_mode(spec)`, which also logs it in the session.
+---@param spec mare.SandboxSpec|nil
+---@param cwd? string
+---@return mare.SandboxPolicy|nil
+function mare.proc.sandbox.set_current(spec, cwd) end
+--- Judge a one-call escalation (`sandbox_permissions` + `justification`): repeating the current
+--- level passes; only strictly wider levels are valid and they need the user's approval.
+---@param current? mare.SandboxLevel default: the current policy's level
+---@param sandbox_permissions? mare.SandboxLevel
+---@param justification? string
+---@return {level: mare.SandboxLevel, needs_approval: boolean}|nil, string|nil err
+function mare.proc.sandbox.escalate(current, sandbox_permissions, justification) end
+--- "[sandbox: file access denied under <level> mode]"
+---@param level mare.SandboxLevel
+---@return string
+function mare.proc.sandbox.marker(level) end
+---@type mare.SandboxLevel[]
+mare.proc.sandbox.levels = {}
+---@return {platform: string, mechanism: "seatbelt"|"bwrap"|"landlock"|"windows-acl"|"none", enforcement: "full"|"partial"|"none", levels: mare.SandboxLevel[], network_filter: boolean, network_block: boolean, restrict_read: boolean}
+function mare.proc.sandbox.capabilities() end
+--- Start a long-running process whose output goes to a bounded ring buffer (SPEC §5.7).
+--- `spill` additionally receives the complete output.
+---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, clear_env?: boolean, stdin?: boolean, input?: string, sandbox?: table, buffer_bytes?: integer, spill?: string} `input`: written to stdin, then stdin is closed
+---@return mare.Job
+function mare.proc.start(opts) end
 ---@param url string
 function mare.proc.open(url) end
 ---@param name string
@@ -685,6 +1049,75 @@ function mare.fs.list(p) end
 ---@param opts? {hidden?: boolean, gitignore?: boolean, max_depth?: integer, limit?: integer, glob?: string|string[], dirs?: boolean}
 ---@return string[]
 function mare.fs.walk(dir, opts) end
+
+---@class mare.UnixConn
+local UnixConn = {}
+--- Write one line ("\n" appended if missing). Default timeout 5000ms.
+---@async
+---@param line string
+---@param opts? {timeout_ms?: integer}
+---@return true|nil ok, string? err
+function UnixConn:write_line(line, opts) end
+--- Read one line (without the newline). err is "timeout", "eof" or an I/O error.
+---@async
+---@param opts? {timeout_ms?: integer}
+---@return string|nil line, string? err
+function UnixConn:read_line(opts) end
+---@async
+function UnixConn:close() end
+
+--- Generic line-oriented Unix socket client. Failures return `nil, err`, never raise.
+mare.net = {}
+mare.net.unix = {}
+---@async
+---@param path string
+---@param opts? {timeout_ms?: integer}
+---@return mare.UnixConn|nil conn, string? err
+function mare.net.unix.connect(path, opts) end
+--- One connection, one line out, one line back; `timeout_ms` bounds the whole exchange.
+---@async
+---@param path string
+---@param line string
+---@param opts? {timeout_ms?: integer}
+---@return string|nil response, string? err
+function mare.net.unix.request(path, line, opts) end
+
+---@class mare.UnixServer
+local UnixServer = {}
+---@return string
+function UnixServer:path() end
+--- Stop accepting and remove the socket file (also happens when the server is collected).
+function UnixServer:close() end
+
+--- Listen on a Unix socket: `handler(conn)` runs (async) once per accepted connection, so
+--- several clients can be connected at once. A stale socket file is replaced; one that still
+--- answers is refused ("already in use"). The file mode defaults to 0600.
+---@param path string
+---@param handler async fun(conn: mare.UnixConn)
+---@param opts? {mode?: integer}
+---@return mare.UnixServer|nil server, string? err
+function mare.net.unix.listen(path, handler, opts) end
+
+-- Peer sessions (SPEC §5.11): sessions serving RPC on <state>/peers/<pid>.sock register here.
+---@class mare.PeerEntry
+---@field name string "<cwd basename>-<short id>" unless `peer = { name = ... }`
+---@field pid integer
+---@field cwd string
+---@field socket string path of the session's RPC socket (same protocol as `mare --rpc`)
+---@field mode string tui|print|json|rpc
+---@field started integer epoch ms
+---@field status mare.Status|nil unified status (§5.10), kept current
+mare.peers = {}
+--- Registered sessions on this machine (this one included); dead ones are pruned.
+---@return mare.PeerEntry[]
+function mare.peers.list() end
+--- This session's entry, or nil when it isn't registered (headless/--rpc without --peer,
+--- or `peer = false`).
+---@return mare.PeerEntry|nil
+function mare.peers.self() end
+--- The registry directory.
+---@return string
+function mare.peers.dir() end
 
 mare.http = {}
 ---@async
@@ -837,7 +1270,7 @@ mare.store = {}
 ---@type string
 mare.store.root = ""
 ---@param path string
----@return {append: fun(self, entry: table), path: fun(self): string}
+---@return {append: fun(self, entry: table, opts?: {sync?: boolean}), flush: fun(self): boolean, path: fun(self): string}
 function mare.store.open(path) end
 ---@param path string
 ---@return table[]
@@ -848,6 +1281,32 @@ function mare.store.list(dir) end
 ---@param cwd string
 ---@return string
 function mare.store.dir(cwd) end
+--- Reverse read back to the latest compaction (and the message it keeps from).
+---@async
+---@param path string
+---@return {entries: table[], partial: boolean, header?: table}
+function mare.store.read_from_compaction(path) end
+---@async
+---@param path string
+---@param n integer
+---@return table[] last n entries
+function mare.store.read_tail(path, n) end
+--- Append one short line to the session index (multi-process safe).
+---@async
+---@param entry {id: string, path?: string, cwd?: string, title?: string, preview?: string, updated?: number, messages?: integer, labels?: string[], deleted?: boolean}
+function mare.store.index_append(entry) end
+--- Sessions from the index, newest first (rebuilt from files if missing).
+---@async
+---@return {id: string, path: string, cwd?: string, title?: string, preview?: string, updated?: number, messages?: integer, labels?: string[]}[]
+function mare.store.index_read() end
+---@async
+---@return integer|nil count, nil when another process holds the lock
+function mare.store.index_rebuild() end
+---@async
+---@param path string
+---@param query string
+---@return boolean
+function mare.store.file_contains(path, query) end
 
 mare.agent = {}
 --- Run an independent agent loop in a new VM + thread.
@@ -881,13 +1340,64 @@ mare.ui = ui
 ---@field theme? table<mare.StyleName, string|mare.Style>
 ---@field keys? table<string, string|false> key → action shorthand
 ---@field models? table<string, table> per-model overrides, e.g. ["openai/gpt-6.1-terra"] = { context_window = 921000 }
+---@field notify? "always"|"unfocused"|"never"
+---@field scroll_lines? integer
+---@field editor? string external editor for Ctrl+G (default $VISUAL/$EDITOR)
 
+--- Layers, lowest first: defaults < state.json < user init.lua < project .mare/init.lua
+--- < env `MARE_<NAME>` < CLI `--set name=value`. Unknown names / wrong types only warn
+--- (did-you-mean), they never fail; `/config` shows each value with its source and file:line.
 ---@param opts mare.SetupOpts
 function mare.setup(opts) end
---- Override a plugin's default config.
+--- Override a plugin's default config (lazy.nvim merge: tables merge recursively, lists replace).
 ---@param name string
 ---@param overrides table
 function mare.plugin(name, overrides) end
+
+---@class mare.OptionInfo
+---@field type string
+---@field default any
+---@field desc string
+--- Registry of core options (name → type/default/description).
+---@type table<string, mare.OptionInfo>
+mare.options = {}
+--- Core options, Neovim `vim.o` style: reads fall back to the default; writes are checked
+--- and take effect immediately (an `option/changed` event is emitted).
+---@type mare.SetupOpts
+mare.o = {}
+
+---@class mare.builtins
+---@field profile? "minimal" only agent, llm, the current provider, tools, session, context, ui, statusline, commands, theme-default
+mare.builtins = {}
+--- Don't load these built-in plugins (a user plugin of the same name may replace them).
+---@param names string[]
+function mare.builtins.disable(names) end
+---@param names string[]
+function mare.builtins.enable(names) end
+
+--- Subscribe to a kernel event from init.lua, e.g. `mare.on("model/changed", function(e) ... end)`.
+--- Handlers are dropped and re-registered on `/reload config`.
+---@param event string
+---@param fn fun(payload: any): any
+function mare.on(event, fn) end
+
+mare.prompt = {}
+---@class mare.PromptSection
+---@field name string
+---@field text string|fun(): string?
+---@field order? integer
+--- Add (or replace) a system-prompt section.
+---@param def mare.PromptSection
+function mare.prompt.section(def) end
+--- Remove a system-prompt section by name (global and agent-specific variants).
+---@param name string
+function mare.prompt.remove(name) end
+
+mare.command = {}
+--- `/short` runs `/target ...`.
+---@param short string
+---@param target string
+function mare.command.alias(short, target) end
 ---@class mare.PackageSpec
 ---@field [1] string "owner/repo" or a git URL
 ---@field only? string[] plugin names to load from the package
@@ -913,6 +1423,10 @@ mare.tool = {}
 --- Register a tool that runs a command template (SPEC §5.6).
 ---@param def mare.CommandTool
 function mare.tool.command(def) end
+--- Override the model-facing description of a tool.
+---@param name string
+---@param text string
+function mare.tool.describe(name, text) end
 mare.tools = {}
 ---@param names string[]
 function mare.tools.disable(names) end
@@ -950,6 +1464,17 @@ function mare.provider(name, opts) end
 function ui.style(name, spec) end
 ---@return mare.StyleName[]
 function ui.styles() end
+--- Set a theme default (not recorded as an explicit override; themes use this).
+---@param name string
+---@param spec table
+function ui.theme_style(name, spec) end
+--- Explicit `mare.ui.style` calls, which win over any theme.
+---@return table<string, table>
+function ui.style_overrides() end
+--- Drop the explicit override of `name` and restore `spec` as its default.
+---@param name string
+---@param spec? table
+function ui.reset_style(name, spec) end
 ---@param prompt string
 ---@param default? boolean
 ---@return boolean
@@ -960,6 +1485,10 @@ function ui.editor_config(t) end
 ---@param kind string
 ---@param r mare.Renderer
 function ui.renderer(kind, r) end
+--- The topmost renderer registered for `kind`, or nil.
+---@param kind string
+---@return {compact?: function, expanded?: function}?
+function ui.get_renderer(kind) end
 
 ---@class mare.Renderer
 ---@field compact? function (call, result) or (text) → mare.Node
@@ -1030,6 +1559,9 @@ function ui.Status:children_add(fn, order, side) end
 function ui.Status:children_remove(id, side) end
 ---@return mare.Line left, mare.Line right
 function ui.Status:render() end
+--- Install the function that pushes the rendered status bar to the core (UI plugins).
+---@param fn fun()
+function ui.Status.set_redraw(fn) end
 
 ---@class mare.ui.Editor
 ---@field prompt string
@@ -1039,7 +1571,7 @@ function ui.Status:render() end
 ui.Editor = {}
 function ui.Editor:apply() end
 
----@alias mare.KeyAction "interrupt"|"transcript"|"clear-or-quit"|"quit-if-empty"|"quit"|"redraw"|"follow-up"|"complete"|"newline"|string|fun()
+---@alias mare.KeyAction "interrupt"|"transcript"|"clear-or-quit"|"quit-if-empty"|"quit"|"redraw"|"suspend"|"steer"|"history-search"|"external-editor"|"paste-image"|"follow-up"|"complete"|"newline"|string|fun()
 mare.keymap = {}
 --- Bind a key. mode: "editor". key: "<C-t>", "<M-CR>", "ctrl+t", ...
 ---@param mode string
@@ -1052,15 +1584,92 @@ function mare.keymap.set(mode, key, action, opts) end
 function mare.keymap.del(mode, key) end
 ---@return {key: string, mode: string, desc: string}[]
 function mare.keymap.list() end
+--- Tool execution context (SPEC §3.6). The tools service runs every tool call through
+--- `run`; inside it every mare.fs / proc / http / net / store call (also from tasks and
+--- coroutines it starts) is checked by core against the sandbox policy.
+mare.exec = {}
+--- Run `fn(...)` tagged with `ctx` (an outer context is never replaced).
+---@async
+---@param ctx {tool: string, call_id?: string, cwd?: string, sandbox?: any, unconfined?: boolean}
+---@param fn async fun(...): ...
+function mare.exec.run(ctx, fn, ...) end
+--- The calling code's context (nil outside tool calls). `denials` lists refusals so far.
+---@return {tool: string, call_id?: string, denials?: {sandbox_denied: string, path?: string, host?: string, op: string}[]}|nil
+function mare.exec.current() end
+--- Raise if `op` ("write"|"read"|"network") on `target` is refused for the calling code.
+---@param op string
+---@param target string
+function mare.exec.check(op, target) end
 
--- Events (ctx:on): app/ready, app/shutdown, session/start, session/new, session/loaded,
--- session/changed, agent/start, agent/turn-start, agent/turn-end, agent/stream (chunked),
--- agent/message, agent/tool-start, agent/tool-update, agent/tool-end, agent/end, agent/error,
+--- Remove a specific binding returned by `set`.
+---@param handle {key: string, entry: table}
+function mare.keymap.remove(handle) end
+--- The Lua function bound under an action id (from `set`), or nil.
+---@param id string
+---@return function?
+function mare.keymap.callback(id) end
+
+--- Where each effective config value came from: `{ [key] = {layer, file?, line?} }`.
+---@return table<string, {layer: string, file?: string, line?: integer}>
+function mare.config_sources() end
+--- Config warnings (unknown names, wrong types) with file:line.
+---@return string[]
+function mare.config_warnings() end
+--- Re-run init.lua and reload plugins whose options changed (`/reload config`).
+---@return {changed: string[], reloaded: string[], warnings: string[]}
+function mare.reload_config() end
+
+-- Events (ctx:on): app/ready, app/shutdown (every clean exit: /quit, Ctrl+D, double Ctrl+C,
+--   headless end, SIGTERM/SIGHUP — listeners are awaited), session/start {id, path, resumed},
+-- session/new {id, path}, session/loaded, session/changed {id, path, reason =
+--   "resume"|"new"|"fork"} (path = the session JSONL file, fixed before its first write),
+-- agent/start {text, continue?, notification?}, agent/turn-start {turn},
+-- agent/turn-end {message, results, usage}, agent/stream (chunked), agent/message,
+-- agent/tool-start {call = {id, name, arguments}}, agent/tool-update, agent/tool-end,
+-- agent/end {messages, error}, agent/error {error},
 -- agent/turn-stopping (bail: return a message to keep the loop going),
--- tool/before (bail), tool/after (waterfall), workspace/changed, input/submit, input/follow-up, input/complete (bail),
+-- tool/before (policy: (call, {side_effect, idempotent, unconfined}) — vote deny/ask/allow;
+--   an allow/ask vote may carry `sandbox` = the per-call policy), tool/approval (policy, same
+--   args: answers an "ask"; without listeners the TUI asks, headless denies),
+-- agent/tool-state (bail {call_id, name, state = "prepared"|"started"|"completed", side_effect,
+--   idempotent} -> true | {error}; the session stores it durably),
+-- request/prepare {model} (before the first request of each prompt: refresh what it needs),
+-- tool/after (waterfall; result.sandbox_denials = refusals recorded by the core policy layer),
+-- workspace/changed, input/submit, input/follow-up, input/complete (bail),
 -- input/transform / context/transform / request/build / context/system (waterfall),
--- llm/model-changed, llm/retry, usage/changed, compact/start, compact/end, ui/resize,
+-- llm/model-changed, model/changed {model, ref, provider, id}, llm/retry, usage/changed,
+-- compact/start, compact/end, ui/resize,
+-- ui/wait-start / ui/wait-end {kind = "select"|"input"|"confirm"|"sudo"|..., title} (waiting for
+--   the user; emitted around mare.ui.select/input/confirm whoever implements them — other waits
+--   such as approvals or sudo prompts emit them with their own kind),
+-- jobs/changed {job = {id, kind, label, description, status = "running"|"completed"|"failed"|
+--   "killed"|"interrupted", background}},
+-- status/changed / status/session / status/exit {mare.Status} (the unified state, SPEC §5.10),
 -- key/<action>, key/press, kernel/reloaded, kernel/error.
+
+--- The unified agent state (status builtin, SPEC §5.10).
+---@class mare.Status
+---@field state "idle"|"working"|"blocked"
+---@field message string what it is doing ("bash: cargo test") or waiting for ("waiting: …")
+---@field session {id?: string, path?: string, resume?: string[]} resume = {"mare", "-r", id}
+---@field cwd string
+---@field model? string
+---@field pid integer
+---@field seq integer strictly increasing
+
+---@class StatusService
+local StatusService = {}
+---@return mare.Status
+function StatusService:get() end
+
+mare.status = {}
+--- Run a command when the unified state changes ("status"), on session start/resume/fork/switch
+--- ("session") and on exit ("exit", awaited with a timeout). The state goes to stdin as JSON and
+--- into MARE_STATE, MARE_MESSAGE, MARE_SESSION_ID, MARE_SESSION_PATH, MARE_CWD, MARE_MODEL.
+--- "status" runs are coalesced (at most one per throttle_ms, latest state wins) and skipped when
+--- state and message are unchanged; a run is killed after timeout_ms; failures are only logged.
+---@param def {on?: ("status"|"session"|"exit")[], cmd: string[]|fun(s: mare.Status): string[], throttle_ms?: integer, timeout_ms?: integer}
+function mare.status.hook(def) end
 
 -- context service: system-prompt sections (dsh-style)
 ---@class mare.PromptSection
@@ -1116,11 +1725,16 @@ function mare.image.clipboard(opts) end
 ---@return boolean
 function mare.image.is_image(path) end
 
---- Desktop notification (OSC 9, BEL fallback); returns false when suppressed.
+--- Desktop notification (OSC 9 / 777 / kitty 99, tmux & screen passthrough, BEL fallback);
+--- returns false when suppressed.
 ---@param text string
----@param opts? {only_unfocused?: boolean}
+---@param opts? {only_unfocused?: boolean, protocol?: "auto"|"osc9"|"osc777"|"osc99"}
 ---@return boolean
 function ui.notify_os(text, opts) end
+--- Set the terminal window title (OSC 2); no-op without a TUI.
+---@param text string
+---@return boolean sent
+function ui.set_title(text) end
 ---@return boolean
 function ui.focused() end
 

@@ -36,7 +36,12 @@ return {
 			local q = string.sub(tok, 2)
 			local items = {}
 			for _, p in ipairs(mare.text.fuzzy(q, all_files(), cfg.limit)) do
-				items[#items + 1] = { label = "@" .. p, insert = "@" .. p .. (string.sub(p, -1) == "/" and "" or " ") }
+				items[#items + 1] = {
+					label = "@" .. p,
+					insert = "@" .. p .. (string.sub(p, -1) == "/" and "" or " "),
+					icon = ui.file_icon(p),
+					style = ui.filetype_style(p),
+				}
 			end
 			return items
 		end)

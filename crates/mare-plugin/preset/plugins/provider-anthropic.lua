@@ -210,7 +210,13 @@ end
 return {
 	name = "provider-anthropic",
 	inject = { "llm" },
-	config = { base_url = "https://api.anthropic.com" },
+	config = {
+		base_url = "https://api.anthropic.com",
+		-- thinking budget per effort (non-adaptive models) and the room kept for the answer
+		thinking_budgets = BUDGETS,
+		answer_headroom = 8192,
+		default_max_output = 32000,
+	},
 	M = M,
 	apply = function(ctx, cfg)
 		local llm = ctx.llm
@@ -228,7 +234,7 @@ return {
 				})
 			end
 			local model = req.model
-			local max_tokens = req.max_tokens or model.max_output or 32000
+			local max_tokens = req.max_tokens or model.max_output or cfg.default_max_output
 			local body = {
 				model = model.id,
 				max_tokens = max_tokens,
@@ -254,9 +260,10 @@ return {
 					body.thinking = { type = "adaptive" }
 					body.output_config = { effort = ADAPTIVE[req.effort] or "high" }
 				else
-					local budget = BUDGETS[req.effort] or BUDGETS.medium
+					local budgets = cfg.thinking_budgets or BUDGETS
+					local budget = budgets[req.effort] or budgets.medium
 					if max_tokens <= budget then
-						body.max_tokens = budget + 8192
+						body.max_tokens = budget + cfg.answer_headroom
 					end
 					body.thinking = { type = "enabled", budget_tokens = budget }
 				end
@@ -302,6 +309,9 @@ return {
 
 		local efforts = { "off", "low", "medium", "high", "xhigh" }
 		llm:register_provider({
+			warm_url = function()
+				return (cfg.base_url or "https://api.anthropic.com")
+			end,
 			name = "anthropic",
 			login = function()
 				local key = ui.input({ title = "Anthropic API key", secret = true })

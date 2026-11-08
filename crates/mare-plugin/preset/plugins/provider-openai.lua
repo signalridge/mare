@@ -48,6 +48,14 @@ function M.convert_messages(messages, model_id)
 						role = "assistant",
 						content = { { type = "output_text", text = b.text, annotations = mare.json.array() } },
 					}
+				elseif b.type == "tool_call" and b.custom then
+					-- freeform (custom) tool call: raw input, no JSON (Codex custom_tool_call)
+					input[#input + 1] = {
+						type = "custom_tool_call",
+						call_id = b.id,
+						name = b.name,
+						input = (b.arguments or {}).input or "",
+					}
 				elseif b.type == "tool_call" then
 					input[#input + 1] = {
 						type = "function_call",
@@ -64,20 +72,120 @@ function M.convert_messages(messages, model_id)
 					parts[#parts + 1] = b.text
 				end
 			end
-			input[#input + 1] =
-				{ type = "function_call_output", call_id = m.tool_call_id, output = table.concat(parts, "\n") }
+			input[#input + 1] = {
+				type = "function_call_output", -- retyped below for custom calls
+				call_id = m.tool_call_id,
+				output = table.concat(parts, "\n"),
+			}
 		end
 	end
-	return input
+	return M.normalize(input)
 end
 
-function M.convert_tools(tools)
+local CALL_TYPES = { function_call = "function_call_output", custom_tool_call = "custom_tool_call_output" }
+local OUTPUT_TYPES = { function_call_output = true, custom_tool_call_output = true }
+-- server-issued item id prefixes that may be sent back (Codex prepare_response_items_for_request
+-- drops ids that aren't server-prefixed)
+local SERVER_ID_PREFIXES = { "rs_", "msg_", "fc_", "ctc_" }
+
+--- Codex context_manager/normalize.rs: every call gets an output (missing → "aborted"),
+--- outputs without a matching call are dropped, outputs take the call's kind, and non-server
+--- item ids are stripped.
+function M.normalize(items)
+	local calls, outputs = {}, {}
+	for _, it in ipairs(items) do
+		if CALL_TYPES[it.type] then
+			calls[it.call_id] = it.type
+		elseif OUTPUT_TYPES[it.type] then
+			outputs[it.call_id] = true
+		end
+	end
 	local out = {}
-	for _, t in ipairs(tools or {}) do
-		out[#out + 1] =
-			{ type = "function", name = t.name, description = t.description, parameters = t.parameters, strict = false }
+	for _, it in ipairs(items) do
+		if it.id then
+			local keep = false
+			for _, pre in ipairs(SERVER_ID_PREFIXES) do
+				if string.sub(it.id, 1, #pre) == pre then
+					keep = true
+				end
+			end
+			if not keep then
+				it.id = nil
+			end
+		end
+		if OUTPUT_TYPES[it.type] then
+			local kind = calls[it.call_id]
+			if kind then
+				it.type = CALL_TYPES[kind]
+				out[#out + 1] = it
+			end -- orphan output: dropped
+		else
+			out[#out + 1] = it
+			if CALL_TYPES[it.type] and not outputs[it.call_id] then
+				out[#out + 1] = { type = CALL_TYPES[it.type], call_id = it.call_id, output = "aborted" }
+			end
+		end
 	end
 	return out
+end
+
+--- lookup(name) -> tool definition (for its `freeform` grammar, if any). Responses supports
+--- custom tools, so grammar tools are declared as `type = "custom"` (Codex apply_patch_spec.rs).
+function M.convert_tools(tools, lookup)
+	local out = {}
+	for _, t in ipairs(tools or {}) do
+		local def = lookup and lookup(t.name)
+		local ff = def and def.freeform
+		if ff then
+			out[#out + 1] = {
+				type = "custom",
+				name = t.name,
+				description = ff.description or t.description,
+				format = { type = "grammar", syntax = ff.syntax or "lark", definition = ff.definition },
+			}
+		else
+			out[#out + 1] = {
+				type = "function",
+				name = t.name,
+				description = t.description,
+				parameters = t.parameters,
+				strict = false,
+			}
+		end
+	end
+	return out
+end
+
+--- Codex codex-api/src/rate_limits.rs: x-codex-{primary,secondary}-{used-percent,window-minutes,
+--- reset-at}, credits, limit-name, rate-limit-reached-type.
+function M.parse_rate_limits(h)
+	local function num(k)
+		return tonumber(h[k] or "")
+	end
+	local function window(which)
+		local used = num(("x-codex-%s-used-percent"):format(which))
+		if not used then
+			return nil
+		end
+		return {
+			used_percent = used,
+			window_minutes = num(("x-codex-%s-window-minutes"):format(which)),
+			reset_at = num(("x-codex-%s-reset-at"):format(which)),
+		}
+	end
+	local snap = {
+		primary = window("primary"),
+		secondary = window("secondary"),
+		credits = h["x-codex-credits-balance"] or h["x-codex-credits"],
+		has_credits = h["x-codex-credits-has-credits"],
+		unlimited = h["x-codex-credits-unlimited"],
+		limit_name = h["x-codex-limit-name"],
+		reached = h["x-codex-rate-limit-reached-type"],
+	}
+	if not snap.primary and not snap.secondary and not snap.reached and not snap.credits then
+		return nil
+	end
+	return snap
 end
 
 --- Structured error from an API error message/code (overflow vs retryable vs fatal).
@@ -121,7 +229,7 @@ function M.new_parser(sink)
 		local t = d.type or ev.event
 		if t == "response.output_item.added" then
 			local item = d.item or {}
-			if item.type == "function_call" then
+			if item.type == "function_call" or item.type == "custom_tool_call" then
 				P.tools[item.id or item.call_id] = { id = item.call_id, name = item.name, args = "" }
 				sink({ type = "tool_call_start", id = item.call_id, name = item.name })
 			end
@@ -133,7 +241,7 @@ function M.new_parser(sink)
 			sink({ type = "thinking_delta", delta = "\n\n" })
 		elseif t == "response.refusal.delta" then
 			sink({ type = "text_delta", delta = d.delta })
-		elseif t == "response.function_call_arguments.delta" then
+		elseif t == "response.function_call_arguments.delta" or t == "response.custom_tool_call_input.delta" then
 			local tc = P.tools[d.item_id]
 			if tc then
 				tc.args = tc.args .. (d.delta or "")
@@ -163,6 +271,16 @@ function M.new_parser(sink)
 			elseif item.type == "function_call" then
 				local args = mare.json.decode(item.arguments or "") or {}
 				table.insert(P.content, { type = "tool_call", id = item.call_id, name = item.name, arguments = args })
+				P.stop = "tool_use"
+			elseif item.type == "custom_tool_call" then
+				-- freeform input arrives raw; tools see it as arguments.input
+				table.insert(P.content, {
+					type = "tool_call",
+					id = item.call_id,
+					name = item.name,
+					arguments = { input = item.input or "" },
+					custom = true,
+				})
 				P.stop = "tool_use"
 			end
 		elseif t == "response.completed" or t == "response.incomplete" then
@@ -227,7 +345,7 @@ return {
 	config = {
 		base_url = nil, -- API-key endpoint override (default https://api.openai.com/v1)
 		codex_base_url = "https://chatgpt.com/backend-api",
-		verbosity = "low",
+		verbosity = nil, -- override the model default (low|medium|high)
 		stream_idle_timeout_ms = 300000,
 		originator = "mare",
 	},
@@ -403,18 +521,27 @@ return {
 				tool_choice = "auto",
 				parallel_tool_calls = true,
 				include = { "reasoning.encrypted_content" },
-				text = { verbosity = cfg.verbosity },
 			}
+			-- Codex client.rs: verbosity only for models that support it (model default unless
+			-- configured); reasoning.summary only when the model supports summaries; no service_tier
+			if model.verbosity then
+				body.text = { verbosity = cfg.verbosity or model.verbosity }
+			end
 			if req.session_id and req.cache ~= false then
 				body.prompt_cache_key = req.session_id
 				headers["session_id"] = req.session_id
 			end
-			local tools = M.convert_tools(req.tools)
+			local tools = M.convert_tools(req.tools, function(name)
+				return ctx.tools and ctx.tools:get(name)
+			end)
 			if #tools > 0 then
 				body.tools = tools
 			end
 			if model.reasoning and req.effort then
-				body.reasoning = { effort = EFFORT_MAP[req.effort] or req.effort, summary = "auto" }
+				body.reasoning = { effort = EFFORT_MAP[req.effort] or req.effort }
+				if model.reasoning_summary then
+					body.reasoning.summary = cfg.reasoning_summary or "auto"
+				end
 			end
 			if not codex and req.max_tokens then
 				body.max_output_tokens = req.max_tokens
@@ -452,6 +579,10 @@ return {
 				e.retry_after_ms = retry_after and retry_after * 1000
 				error(e)
 			end
+			local limits = M.parse_rate_limits(resp.headers or {})
+			if limits then
+				ctx:emit("llm/rate-limits", { provider = "openai", limits = limits })
+			end
 			local P = M.new_parser(sink)
 			local idle = cfg.stream_idle_timeout_ms or 300000
 			while true do
@@ -473,6 +604,9 @@ return {
 		end
 
 		llm:register_provider({
+			warm_url = function()
+				return (cfg.base_url or "https://api.openai.com/v1")
+			end,
 			name = "openai",
 			login = login,
 			login_label = "ChatGPT subscription or API key",
@@ -495,6 +629,10 @@ return {
 					context_window = 921000,
 					max_output = 128000,
 					reasoning = true,
+					-- Codex models.json: summaries + verbosity supported, token-based output truncation
+					reasoning_summary = true,
+					verbosity = "low",
+					truncation = { mode = "tokens", limit = 10000 },
 					efforts = { "off", "low", "medium", "high", "xhigh" },
 					edit_tool = "apply_patch",
 					cost = { input = 1, output = 5, cache_read = 0.05, cache_write = 1.25 },
@@ -505,6 +643,10 @@ return {
 					context_window = 500000,
 					max_output = 128000,
 					reasoning = true,
+					-- Codex models.json: summaries + verbosity supported, token-based output truncation
+					reasoning_summary = true,
+					verbosity = "low",
+					truncation = { mode = "tokens", limit = 10000 },
 					efforts = { "low", "medium", "high", "xhigh" },
 					edit_tool = "apply_patch",
 					cost = { input = 2, output = 10, cache_read = 0.1, cache_write = 2.5 },
@@ -515,6 +657,10 @@ return {
 					context_window = 272000,
 					max_output = 128000,
 					reasoning = true,
+					-- Codex models.json: summaries + verbosity supported, token-based output truncation
+					reasoning_summary = true,
+					verbosity = "low",
+					truncation = { mode = "tokens", limit = 10000 },
 					efforts = { "minimal", "low", "medium", "high" },
 					edit_tool = "apply_patch",
 					cost = { input = 0.1, output = 0.5, cache_read = 0.01, cache_write = 0.125 },
@@ -525,6 +671,10 @@ return {
 					context_window = 400000,
 					max_output = 128000,
 					reasoning = true,
+					-- Codex models.json: summaries + verbosity supported, token-based output truncation
+					reasoning_summary = true,
+					verbosity = "low",
+					truncation = { mode = "tokens", limit = 10000 },
 					efforts = { "low", "medium", "high", "xhigh" },
 					edit_tool = "apply_patch",
 					cost = { input = 2, output = 12, cache_read = 0.2, cache_write = 2.5 },
@@ -535,6 +685,10 @@ return {
 					context_window = 400000,
 					max_output = 128000,
 					reasoning = true,
+					-- Codex models.json: summaries + verbosity supported, token-based output truncation
+					reasoning_summary = true,
+					verbosity = "low",
+					truncation = { mode = "tokens", limit = 10000 },
 					efforts = { "low", "medium", "high", "xhigh" },
 					edit_tool = "apply_patch",
 					cost = { input = 4, output = 20, cache_read = 0.4, cache_write = 5 },
@@ -545,6 +699,10 @@ return {
 					context_window = 400000,
 					max_output = 128000,
 					reasoning = true,
+					-- Codex models.json: summaries + verbosity supported, token-based output truncation
+					reasoning_summary = true,
+					verbosity = "low",
+					truncation = { mode = "tokens", limit = 10000 },
 					efforts = { "minimal", "low", "medium", "high" },
 					edit_tool = "apply_patch",
 					cost = { input = 0.2, output = 1.2, cache_read = 0.02, cache_write = 0.25 },

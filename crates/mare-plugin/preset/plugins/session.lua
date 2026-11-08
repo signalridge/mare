@@ -4,13 +4,17 @@
 --   {type="message", id, parent, message}
 --   {type="compaction", id, parent, summary, first_kept, tokens_before}
 --   {type="name", name}   {type="leaf", target}   {type="model", model, effort}
+--   {type="custom", kind, data}                                     plugin records (session:record)
 
 return {
 	name = "session",
 	inject = { "agent" },
 	optional = { "commands", "llm" },
 	provide = { "session" },
-	config = { branch_summary = true },
+	config = {
+		branch_summary = true,
+		transcript_poll_ms = 500, -- live refresh of an open sub-session transcript
+	},
 	apply = function(ctx, cfg)
 		local S = {
 			file = nil, -- store handle (created lazily on first message)
@@ -32,35 +36,78 @@ return {
 		local function reset()
 			S.file, S.path, S.entries, S.list, S.leaf, S.name = nil, nil, {}, {}, nil, nil
 			S.labels = {}
+			S.tool_states = {}
+			S.readonly = nil
+			S.partial = false
+			S.msg_count = 0
+			S.preview = nil
+			S.sandbox_mode = nil
 			S.id = mare.crypto.uuid()
 			S.ids = setmetatable({}, { __mode = "k" })
+			-- the file is created on the first write, but its path is fixed now so session events
+			-- can report it (e.g. for terminal multiplexers that offer `mare -r <id>`)
+			S.planned = ("%s/%s_%s.jsonl"):format(dir, mare.date("%Y-%m-%dT%H-%M-%S"), string.sub(S.id, -8))
 			ctx.agent:set_session_id(S.id)
 		end
 
+		--- session/changed {id, path, reason}: reason = "start"|"resume"|"new"|"fork"
+		local function changed(reason)
+			ctx:emit("session/changed", { id = S.id, path = S.path or S.planned, reason = reason })
+		end
+
 		local function ensure_file()
+			if S.readonly then
+				error("session is open read-only (another process is writing it)", 0)
+			end
 			if S.file or disabled then
 				return
 			end
-			local stamp = mare.date("%Y-%m-%dT%H-%M-%S")
-			S.path = ("%s/%s_%s.jsonl"):format(dir, stamp, string.sub(S.id, -8))
+			S.path = S.planned
 			S.file = mare.store.open(S.path)
-			S.file:append({ type = "session", version = 2, id = S.id, cwd = mare.cwd, created = mare.task.now() })
+			S.file:append(
+				{ type = "session", version = 2, id = S.id, cwd = mare.cwd, created = mare.task.now() },
+				{ sync = true }
+			)
 			for _, e in ipairs(S.list) do
-				S.file:append(e)
+				S.file:append(e, { sync = e.type == "message" })
 			end
 		end
+
+		--- add(entry, persist) -> true | nil, err. Each entry is written exactly once: the first
+		--- write creates the file with the header + earlier (unpersisted) entries, then appends this one.
+		-- file snapshots for /rewind "restore files and session": the content each file had
+		-- before the first edit after a given user prompt (in memory, this process only)
+		local turn_id = nil -- id of the latest user prompt
+		local snapshots = {} -- { {turn = id, path = abs, content = string|false} } in order
+		local snapped = {} -- turn .. "\0" .. path -> true
 
 		local function add(entry, persist)
 			if entry.id then
 				S.entries[entry.id] = entry
 			end
-			table.insert(S.list, entry)
+			if entry.type == "message" and entry.message and entry.message.role == "user" then
+				turn_id = entry.id
+			end
 			if persist ~= false then
-				ensure_file()
-				if S.file then
-					S.file:append(entry)
+				local ok, err = pcall(ensure_file)
+				if not ok then
+					table.insert(S.list, entry)
+					return nil, err
 				end
 			end
+			table.insert(S.list, entry)
+			if persist ~= false and S.file then
+				-- group commit (SPEC §6.7): messages are fsynced before the model request /
+				-- tool run that follows them; leaf/model/name/label entries are flushed lazily
+				local durable = entry.type == "message"
+					or entry.type == "compaction"
+					or (entry.type == "tool_state" and entry.state == "started")
+				local ok, err = pcall(S.file.append, S.file, entry, { sync = durable })
+				if not ok then
+					return nil, err
+				end
+			end
+			return true
 		end
 
 		--- Path of entries from root to `leaf`.
@@ -121,10 +168,34 @@ return {
 			return msgs
 		end
 
-		local function load_file(path)
-			local entries = mare.store.read(path)
-			reset()
-			S.path = path
+		--- One line in the session index (what /resume reads; never the session files).
+		local function index_update(extra)
+			if disabled or not S.path then
+				return
+			end
+			local labels = {}
+			for _, l in pairs(S.labels) do
+				labels[#labels + 1] = l
+			end
+			local e = {
+				id = S.id,
+				path = S.path,
+				cwd = mare.cwd,
+				title = S.name,
+				preview = S.preview,
+				updated = mare.task.now(),
+				messages = S.msg_count,
+				labels = #labels > 0 and labels or nil,
+			}
+			for k, v in pairs(extra or {}) do
+				e[k] = v
+			end
+			ctx:spawn(function()
+				pcall(mare.store.index_append, e)
+			end)
+		end
+
+		local function apply_entries(entries)
 			for _, e in ipairs(entries) do
 				if e.type == "session" then
 					S.id = e.id or S.id
@@ -134,29 +205,315 @@ return {
 					S.name = e.name
 				elseif e.type == "leaf" then
 					S.leaf = e.target
+				elseif e.type == "custom" and e.kind == "sandbox/mode" then
+					S.sandbox_mode = e.data
+				elseif e.type == "tool_state" and e.call_id then
+					S.tool_states[e.call_id] =
+						{ state = e.state, side_effect = e.side_effect, idempotent = e.idempotent }
 				elseif e.id then
 					S.entries[e.id] = e
 					S.leaf = e.id
 				end
 				table.insert(S.list, e)
 			end
-			S.file = mare.store.open(path)
+		end
+
+		--- Load the whole file (older history skipped by the tail read) — for /tree, /fork, /undo.
+		local function ensure_full()
+			if not S.partial or not S.path then
+				return
+			end
+			local leaf = S.leaf
+			S.entries, S.list = {}, {}
+			apply_entries(mare.store.read(S.path))
+			S.leaf = leaf
+			S.partial = false
+		end
+
+		--- true when the loaded (partial) entries contain the leaf's whole context: walking
+		--- parents from the leaf reaches a compaction whose first kept entry is present, without
+		--- hitting a missing ancestor
+		local function tail_covers_leaf()
+			local cur = S.leaf and S.entries[S.leaf]
+			local guard = 0
+			while cur and guard < 1000000 do
+				if cur.type == "compaction" then
+					return cur.first_kept == nil or S.entries[cur.first_kept] ~= nil
+				end
+				if not cur.parent then
+					return true -- reached the root
+				end
+				cur = S.entries[cur.parent]
+				guard = guard + 1
+			end
+			return S.leaf == nil
+		end
+
+		-- Sandbox level per session (SPEC §5.9): a switch is written to the session log, applies
+		-- from the next call and comes back on resume; a session without one uses the policy that
+		-- was current before any session switched (the permissions plugin's default).
+		local sandbox_base -- false = unconfined; nil = not captured yet
+		local function sandbox_apply(mode)
+			if sandbox_base == nil then
+				sandbox_base = mare.proc.sandbox.current() or false
+			end
+			local target = mode or sandbox_base or nil
+			local ok, pol = pcall(mare.proc.sandbox.set_current, target)
+			if not ok then
+				-- e.g. an extra root that no longer exists: fall back to the default, and say so
+				ctx:log("warn", "sandbox mode not restored: " .. tostring(pol))
+				pcall(mare.proc.sandbox.set_current, sandbox_base or nil)
+				pol = mare.proc.sandbox.current()
+			end
+			ctx:emit("sandbox/changed", { policy = pol })
+			return pol
+		end
+
+		local session_fork_all -- defined with the service below (fork of a locked session)
+		local function load_file(path, known)
+			-- read backwards to the latest compaction only (SPEC §3.2.1): long sessions resume
+			-- without parsing their whole history
+			local tail = mare.store.read_from_compaction(path)
+			local entries = tail.entries
+			reset()
+			S.path = path
+			S.partial = tail.partial
+			if tail.header and tail.header.id then
+				S.id = tail.header.id
+			end
+			S.msg_count = known and known.messages or 0
+			S.preview = known and known.preview or nil
+			if not known then
+				for _, e in ipairs(entries) do
+					if e.type == "message" then
+						S.msg_count = S.msg_count + 1
+					end
+				end
+			end
+			apply_entries(entries)
+			-- The tail stops at the most recent compaction in *file order*, which need not be on
+			-- the current leaf's path (e.g. a compaction on another branch). Check that the leaf's
+			-- ancestry is complete back to a compaction on its own path (and that compaction's
+			-- first kept entry); otherwise read the whole file.
+			if S.partial and not tail_covers_leaf() then
+				S.entries, S.list = {}, {}
+				apply_entries(mare.store.read(path))
+				S.partial = false
+			end
+			-- one writer per session (SPEC §3.6): the file is locked while open
+			local opened, f = pcall(mare.store.open, path)
+			local fork_it = false
+			if opened then
+				S.file = f
+			elseif tostring(f):find("session locked", 1, true) then
+				local hint = "this session is open in another mare process"
+				if not mare.ui.connected() then
+					error(hint .. ": fork it (/fork) or view it read-only from the TUI", 0)
+				end
+				local i = ui.select({
+					title = hint,
+					items = {
+						{ label = "Fork into a new session", detail = "continue here with a copy" },
+						{ label = "View read-only", detail = "nothing is written; tools with side effects won't run" },
+					},
+				})
+				if i == 1 then
+					fork_it = true
+				else
+					S.readonly = true
+				end
+			else
+				error(f, 0)
+			end
 			ctx.agent:set_session_id(S.id)
+			ctx.agent:set_tool_states(S.tool_states)
+			if S.sandbox_mode or sandbox_base ~= nil then
+				sandbox_apply(S.sandbox_mode)
+			end
 			local msgs = context_for(S.leaf)
 			ctx.agent:set_messages(msgs)
-			ctx:emit("session/changed", { id = S.id, path = path })
+			changed("resume")
 			ctx:emit("session/loaded", { messages = msgs, path = path, name = S.name })
+			if ctx.agent:interrupted() and mare.ui.connected() then
+				ui.notify("The last turn was interrupted — /continue resumes it from here", "warning")
+			end
+			if fork_it then
+				return session_fork_all()
+			end
 			return msgs
 		end
 
 		local session = {}
+		--- child(spec) -> handle: a sub-session (e.g. a sub-agent's conversation, SPEC §5.1/§5.12)
+		--- stored as `<session dir>/agents/<run_id>/<seq>-<label>.jsonl` in the normal session
+		--- format, written and locked through the same store. spec = {run_id, seq, label, meta?}.
+		--- handle: {path, id, append(entry, opts), close()} — `append` takes ordinary entries
+		--- (e.g. {type="message", message=...}); ids/parents are filled in.
+		function session.child(_, caller, spec)
+			assert(type(spec) == "table" and spec.run_id, "session:child needs run_id")
+			local label = tostring(spec.label or "agent"):gsub("[^%w%-_.]", "-")
+			local path = ("%s/agents/%s/%03d-%s.jsonl"):format(dir, spec.run_id, tonumber(spec.seq) or 0, label)
+			local file = mare.store.open(path)
+			local id = mare.crypto.uuid()
+			file:append({
+				type = "session",
+				version = 2,
+				id = id,
+				cwd = mare.cwd,
+				created = mare.task.now(),
+				parent_session = S.id,
+				run_id = spec.run_id,
+				label = spec.label,
+				meta = spec.meta,
+			}, { sync = true })
+			local last
+			local h = { path = path, id = id }
+			function h.append(entry, opts)
+				entry.id = entry.id or mare.crypto.random_hex(8)
+				entry.parent = entry.parent == nil and last or entry.parent
+				entry.timestamp = entry.timestamp or mare.task.now()
+				last = entry.id
+				return file:append(entry, { sync = (opts and opts.sync) or entry.type == "message" })
+			end
+			function h.close()
+				if file then
+					file:flush()
+					file = nil
+				end
+			end
+			caller:on_dispose(h.close)
+			return h
+		end
+
+		--- children(run_id?) -> { {path, run_id, name} } sub-session files (newest run first)
+		function session.children(_, _, run_id)
+			local out = {}
+			local root = dir .. "/agents"
+			local runs = run_id and { { name = run_id, kind = "dir" } } or mare.fs.list(root)
+			for _, r in ipairs(runs or {}) do
+				if r.kind == "dir" then
+					for _, f in ipairs(mare.fs.list(root .. "/" .. r.name) or {}) do
+						if f.name:match("%.jsonl$") then
+							out[#out + 1] =
+								{ path = root .. "/" .. r.name .. "/" .. f.name, run_id = r.name, name = f.name }
+						end
+					end
+				end
+			end
+			table.sort(out, function(a, b)
+				return a.path > b.path
+			end)
+			return out
+		end
+
+		-- render a session file's entries as one node (messages, tool calls with their results)
+		local function transcript_node(entries)
+			local items, results = {}, {}
+			for _, e in ipairs(entries) do
+				local m = e.type == "message" and e.message
+				if m and m.role == "tool_result" then
+					results[m.tool_call_id or ""] = m
+				end
+			end
+			local function text_of(content)
+				if type(content) == "string" then
+					return content
+				end
+				local parts = {}
+				for _, b in ipairs(content or {}) do
+					if b.type == "text" then
+						parts[#parts + 1] = b.text
+					end
+				end
+				return table.concat(parts, "\n")
+			end
+			for _, e in ipairs(entries) do
+				local m = e.type == "message" and e.message
+				if m and m.role == "user" then
+					items[#items + 1] = ui.UserMessage:render(text_of(m.content))
+					items[#items + 1] = ui.Gap(1)
+				elseif m and m.role == "assistant" then
+					local t = text_of(m.content)
+					if t ~= "" then
+						items[#items + 1] = ui.Markdown(t)
+						items[#items + 1] = ui.Gap(1)
+					end
+					for _, b in ipairs(m.content or {}) do
+						if b.type == "tool_call" then
+							local arg = ""
+							for _, v in pairs(b.arguments or {}) do
+								if type(v) == "string" then
+									arg = v:gsub("\n.*", "…")
+									break
+								end
+							end
+							local r = results[b.id or ""]
+							local state = r == nil and "running" or (r.is_error and "error" or "ok")
+							items[#items + 1] = ui.ToolCall:header(b.name .. (arg ~= "" and (" " .. arg) or ""), state)
+							if r then
+								items[#items + 1] = ui.ToolCall:body(ui.Clip(ui.Paragraph(text_of(r.content)), 6, true))
+							end
+						end
+					end
+				elseif e.type == "compaction" then
+					items[#items + 1] = ui.Notice:render("(earlier conversation compacted)", "info")
+				end
+			end
+			if #items == 0 then
+				items[1] = ui.Line({ ui.Span("(empty)"):hl("MareDim") })
+			end
+			return ui.Lines(items)
+		end
+
+		--- open_transcript(path, title?): show any session file — including one still being
+		--- written (a running sub-agent) — in the full-screen transcript view, refreshed while open
+		function session.open_transcript(_, _, path, title)
+			title = title or (path:match("([^/]+)%.jsonl$") or path)
+			local function show()
+				local ok, entries = pcall(mare.store.read, path)
+				ui.transcript(title, transcript_node(ok and entries or {}))
+			end
+			show()
+			ctx:spawn(function()
+				local last = mare.fs.stat(path)
+				while true do
+					mare.task.sleep(cfg.transcript_poll_ms)
+					if ui.transcript_title() ~= title then
+						return
+					end
+					local st = mare.fs.stat(path)
+					if st and (not last or st.size ~= last.size or st.mtime ~= last.mtime) then
+						last = st
+						show()
+					end
+				end
+			end)
+		end
+
 		function session.info(_, _)
 			return { id = S.id, path = S.path, name = S.name, leaf = S.leaf, count = #S.list }
 		end
+		--- files edited by tools in this session: { {path, old (string|false), new (string|false)} }
+		--- old = content before the first edit, new = content now (Ctrl+R "session" scope)
+		function session.file_changes(_, _)
+			local out, seen = {}, {}
+			for _, snap in ipairs(snapshots) do
+				if not seen[snap.path] then
+					seen[snap.path] = true
+					local now = mare.fs.read(snap.path) or false
+					if now ~= snap.content then
+						out[#out + 1] = { path = snap.path, old = snap.content, new = now }
+					end
+				end
+			end
+			return out
+		end
 		function session.entries(_, _)
+			ensure_full()
 			return S.list
 		end
 		function session.path_to(_, _, leaf)
+			ensure_full()
 			return path_to(leaf or S.leaf)
 		end
 		function session.leaf(_, _)
@@ -187,9 +544,12 @@ return {
 		end
 		function session.new(_, _)
 			reset()
+			if sandbox_base ~= nil then
+				sandbox_apply(nil)
+			end
 			ctx.agent:set_messages({})
-			ctx:emit("session/changed", { id = S.id })
-			ctx:emit("session/new", { id = S.id })
+			changed("new")
+			ctx:emit("session/new", { id = S.id, path = S.planned })
 		end
 		--- Move the leaf (tree navigation). Rebuilds the agent context.
 		function session.set_leaf(_, _, id)
@@ -200,9 +560,11 @@ return {
 			ctx:emit("session/loaded", { messages = msgs, path = S.path, name = S.name, navigated = true })
 		end
 		--- Record a compaction; returns the new context.
+		--- append_compaction(...) -> new context | nil, err. The compaction is committed in memory
+		--- (leaf moved) only after it was durably written.
 		function session.append_compaction(_, _, summary, first_kept_msg, tokens_before, details)
 			local id = new_id()
-			add({
+			local ok, err = add({
 				type = "compaction",
 				id = id,
 				parent = S.leaf,
@@ -212,16 +574,66 @@ return {
 				tokens_before = tokens_before,
 				timestamp = mare.task.now(),
 			})
+			if not ok then
+				-- roll back: the entry is not on disk, so nothing may reference it
+				S.entries[id] = nil
+				for i = #S.list, 1, -1 do
+					if S.list[i].id == id then
+						table.remove(S.list, i)
+						break
+					end
+				end
+				return nil, "session write failed: " .. tostring(err)
+			end
 			S.leaf = id
+			-- resume reads from the latest compaction: repeat the sandbox mode after it
+			if S.sandbox_mode then
+				add({ type = "custom", kind = "sandbox/mode", data = S.sandbox_mode, timestamp = mare.task.now() })
+			end
 			return context_for(id)
+		end
+		--- set_sandbox_mode(spec) -> policy | nil (unconfined): switch this session's sandbox policy
+		--- (`mare.proc.sandbox.set_current` spec). Logged in the session, effective from the next
+		--- call, restored on resume. Errors on an invalid spec (e.g. a bad extra root).
+		function session.set_sandbox_mode(_, _, spec)
+			if sandbox_base == nil then
+				sandbox_base = mare.proc.sandbox.current() or false
+			end
+			local pol = mare.proc.sandbox.set_current(spec)
+			S.sandbox_mode = pol or { level = "danger-full-access" }
+			add(
+				{ type = "custom", kind = "sandbox/mode", data = S.sandbox_mode, timestamp = mare.task.now() },
+				S.file ~= nil
+			)
+			ctx:emit("sandbox/changed", { policy = pol })
+			return pol
 		end
 		function session.set_name(_, _, name)
 			S.name = name
+			index_update({ title = name })
 			add({ type = "name", name = name })
 			ctx:emit("session/named", { name = name })
 		end
+		--- record(kind, data) -> true | nil, err: a plugin's own entry ({type="custom", kind, data}),
+		--- outside the message tree (no id, the leaf does not move). Written only once the session
+		--- file exists, so recording alone never creates a session.
+		function session.record(_, _, kind, data)
+			local e = { type = "custom", kind = kind, data = data, timestamp = mare.task.now() }
+			return add(e, S.file ~= nil)
+		end
+		--- records(kind) -> data list of this kind among the loaded entries (file order)
+		function session.records(_, _, kind)
+			local out = {}
+			for _, e in ipairs(S.list) do
+				if e.type == "custom" and e.kind == kind then
+					out[#out + 1] = e.data
+				end
+			end
+			return out
+		end
 		--- Fork: new session containing the path up to (excluding) `before_id`.
 		function session.fork(_, _, before_id, keep_all)
+			ensure_full()
 			local path = path_to(keep_all and S.leaf or (S.entries[before_id] and S.entries[before_id].parent))
 			local old_name = S.name
 			reset()
@@ -237,18 +649,55 @@ return {
 			ensure_file()
 			local msgs = context_for(S.leaf)
 			ctx.agent:set_messages(msgs)
-			ctx:emit("session/changed", { id = S.id })
+			changed("fork")
 			ctx:emit("session/loaded", { messages = msgs, path = S.path, name = S.name })
 			return msgs
 		end
+		session_fork_all = function()
+			return session.fork(session, ctx, nil, true)
+		end
 
 		-- persist every agent message on the current branch
-		ctx:on("agent/message", function(ev)
+		-- persistence barrier (SPEC §5.1): the agent asks before acting on a message (model
+		-- request / tool run) and stops when the write fails — notifications can't fail
+		ctx:on("agent/tool-state", function(ev)
+			S.tool_states[ev.call_id] = { state = ev.state, side_effect = ev.side_effect, idempotent = ev.idempotent }
+			local ok, err = add({
+				type = "tool_state",
+				call_id = ev.call_id,
+				name = ev.name,
+				state = ev.state,
+				side_effect = ev.side_effect,
+				idempotent = ev.idempotent,
+				timestamp = mare.task.now(),
+			})
+			if not ok then
+				return { error = "session write failed: " .. tostring(err) }
+			end
+			return true
+		end)
+		ctx:on("agent/persist", function(ev)
 			local id = new_id()
 			local e = { type = "message", id = id, parent = S.leaf, message = ev.message }
 			S.ids[ev.message] = id
-			add(e)
+			local ok, err = add(e)
+			if not ok then
+				return { error = "session write failed: " .. tostring(err) }
+			end
 			S.leaf = id
+			S.msg_count = S.msg_count + 1
+			if not S.preview and ev.message.role == "user" and not ev.message.compaction then
+				for _, b in ipairs(ev.message.content or {}) do
+					if b.type == "text" then
+						S.preview = b.text
+						break
+					end
+				end
+			end
+			return true
+		end)
+		ctx:on("agent/end", function()
+			index_update()
 		end)
 		ctx:on("llm/model-changed", function(ev)
 			if S.file and ev.model then
@@ -266,54 +715,262 @@ return {
 			if mare.fs.exists(arg) then
 				return mare.fs.resolve(arg)
 			end
-			for _, s in ipairs(session.list(session, ctx, true)) do
-				if s.header and s.header.id and string.sub(s.header.id, 1, #arg) == arg then
+			for _, s in ipairs(mare.store.index_read()) do
+				if s.id and string.sub(s.id, 1, #arg) == arg then
 					return s.path
 				end
-				if string.find(s.path, arg, 1, true) then
+				if s.path and string.find(s.path, arg, 1, true) then
 					return s.path
 				end
 			end
 			return nil
 		end
 
-		local function pick_session(all)
-			local list = session.list(session, ctx, all)
-			if #list == 0 then
-				ui.notify("No sessions found")
+		--- "just now", "5m ago", "3h ago", "2d ago", else a date (Claude Code / Kimi pickers)
+		local function relative_time(ms)
+			local d = (mare.task.now() - ms) / 1000
+			if d < 60 then
+				return "just now"
+			elseif d < 3600 then
+				return ("%dm ago"):format(d // 60)
+			elseif d < 86400 then
+				return ("%dh ago"):format(d // 3600)
+			elseif d < 7 * 86400 then
+				return ("%dd ago"):format(d // 86400)
+			end
+			return mare.date("%Y-%m-%d", ms)
+		end
+
+		--- /resume picker: reads only the session index (one small file), never session files
+		--- (SPEC §6.7; Codex rollout/list.rs idea without SQLite).
+		local function index_list(all)
+			local out = {}
+			for _, e in ipairs(mare.store.index_read()) do
+				if (all or e.cwd == mare.cwd) and e.path ~= S.path then
+					out[#out + 1] = e
+				end
+			end
+			return out
+		end
+
+		--- "Today" / "Yesterday" / "N days ago" (Cursor's /resume grouping)
+		local function day_group(ms)
+			local function day(t)
+				return mare.date("%Y-%m-%d", t)
+			end
+			local now = mare.task.now()
+			if day(ms) == day(now) then
+				return "Today"
+			elseif day(ms) == day(now - 86400000) then
+				return "Yesterday"
+			end
+			local d = math.max(2, math.floor((now - ms) / 86400000))
+			return d < 30 and (d .. " days ago") or mare.date("%Y-%m", ms)
+		end
+
+		local function delete_session(s)
+			if
+				not ui.confirm(
+					("Delete session %q? This cannot be undone."):format(s.title or s.preview or s.id),
+					false
+				)
+			then
 				return
 			end
-			local items = {}
-			for i, s in ipairs(list) do
-				local entries = nil
-				local title = s.header and s.header.id and string.sub(s.header.id, 1, 8) or "?"
-				-- first user message as the label (cheap scan)
-				entries = mare.store.read(s.path)
-				local name, first
-				for _, e in ipairs(entries) do
-					if e.type == "name" then
-						name = e.name
-					end
-					if not first and e.type == "message" and e.message.role == "user" then
-						for _, b in ipairs(e.message.content) do
-							if b.type == "text" then
-								first = b.text
-								break
-							end
-						end
-					end
-				end
-				local label = name or (first and string.gsub(first, "%s+", " ")) or "(empty)"
-				items[i] = {
-					label = mare.text.trunc_width(label, 70),
-					detail = mare.date("%m-%d %H:%M", s.mtime) .. "  " .. title,
-				}
+			mare.fs.remove(s.path)
+			mare.store.index_rebuild()
+			ui.notify("Deleted session " .. string.sub(s.id or "?", -8))
+		end
+
+		--- the picker: grouped by day; the first rows toggle workspace/all and delete mode.
+		--- `toggle` = function(all) re-opens with the other scope (nil: no toggle row).
+		-- preview pane for a session row (multi-pane overlay, SPEC §6.3.1)
+		local function session_preview(s)
+			local meta = function(k, v)
+				return ui.Line({ ui.Span(("%-9s"):format(k)):hl("MareDim"), ui.Span(tostring(v or "")) })
 			end
-			local i = ui.select({ title = all and "Resume session (all projects)" or "Resume session", items = items })
-			if i then
-				load_file(list[i].path)
+			local items = {
+				ui.Line({ ui.Span(s.title or s.preview or "(empty)"):hl("MareTitle") }),
+				ui.Gap(1),
+				meta("updated", relative_time(s.updated or 0)),
+				meta("messages", s.messages or "?"),
+				meta("id", string.sub(s.id or "?", -12)),
+			}
+			if s.cwd then
+				items[#items + 1] = meta("cwd", s.cwd)
+			end
+			if s.labels then
+				items[#items + 1] = meta("labels", table.concat(s.labels, ", "))
+			end
+			if s.preview and s.preview ~= s.title then
+				items[#items + 1] = ui.Gap(1)
+				items[#items + 1] = ui.Paragraph(ui.Line({ ui.Span(s.preview):hl("MareMuted") }))
+			end
+			return ui.Lines(items)
+		end
+
+		local function pick_from(list, title, all, toggle, deleting)
+			-- one tab per scope (this workspace │ all) when the caller can switch scope
+			local function build(l, show_cwd)
+				local items, map = {}, {}
+				local function row(item, action)
+					items[#items + 1] = item
+					map[#items] = action
+				end
+				if #l > 0 then
+					row({
+						label = deleting and "← Back to resuming" or "✕ Delete a session…",
+						detail = deleting and "" or "pick one, then confirm",
+					}, { delete_mode = true })
+				end
+				local group = nil
+				for _, s in ipairs(l) do
+					local g = day_group(s.updated or 0)
+					if g ~= group then
+						group = g
+						row({ label = "── " .. g .. " ──" }, { header = true })
+					end
+					local label = s.title or s.preview or "(empty)"
+					local detail = relative_time(s.updated or 0)
+					if s.messages then
+						detail = detail .. " · " .. s.messages .. " msgs"
+					end
+					if s.labels then
+						detail = detail .. " · " .. table.concat(s.labels, ", ")
+					end
+					if show_cwd and s.cwd then
+						detail = detail .. " · " .. s.cwd
+					end
+					row({
+						label = (deleting and "✕ " or "  ") .. mare.text.trunc_width(label, 62),
+						detail = detail .. " · " .. string.sub(s.id or "?", -8),
+						preview = session_preview(s),
+					}, { session = s })
+				end
+				return items, map
+			end
+			local maps, i, tab
+			if toggle then
+				local here = all and index_list(false) or list
+				local everywhere = all and list or index_list(true)
+				local hi, hm = build(here, false)
+				local ai, am = build(everywhere, true)
+				if #here == 0 and #everywhere == 0 then
+					ui.notify("No sessions found")
+					return
+				end
+				maps = { hm, am }
+				i, tab = ui.select({
+					title = deleting and (title .. " — choose one to delete") or title,
+					tabs = {
+						{ name = "This workspace", items = hi, selected = #hi > 1 and 3 or 1 },
+						{ name = "All", items = ai, selected = #ai > 1 and 3 or 1 },
+					},
+					tab = all and 2 or 1,
+				})
+			else
+				if #list == 0 then
+					ui.notify("No sessions found")
+					return
+				end
+				local items, map = build(list, all)
+				maps = { map }
+				i, tab = ui.select({
+					title = deleting and (title .. " — choose one to delete") or title,
+					items = items,
+					selected = 3,
+				})
+			end
+			local a = i and maps[tab or 1] and maps[tab or 1][i]
+			local scope_all = toggle and tab == 2 or all
+			if not a then
+				return
+			elseif a.header then
+				return pick_from(
+					scope_all and (toggle and index_list(true) or list) or list,
+					title,
+					scope_all,
+					toggle,
+					deleting
+				)
+			elseif a.delete_mode then
+				if toggle then
+					return pick_from(index_list(scope_all), title, scope_all, toggle, not deleting)
+				end
+				return pick_from(list, title, all, toggle, not deleting)
+			elseif deleting then
+				delete_session(a.session)
+				if toggle then
+					return toggle(scope_all)
+				end
+			else
+				load_file(a.session.path, a.session)
 			end
 		end
+
+		local function pick_session(all)
+			pick_from(index_list(all), "Resume session", all, pick_session)
+		end
+
+		--- /resume search <text>: streamed, cancellable (Esc) content search across sessions
+		local function search_sessions(query)
+			local list = index_list(true)
+			local hits, cancelled = {}, false
+			local off = ctx:on("key/interrupt", function()
+				cancelled = true
+			end)
+			for i, s in ipairs(list) do
+				if cancelled then
+					break
+				end
+				if mare.store.file_contains(s.path, query) then
+					hits[#hits + 1] = s
+				end
+				mare.ui.working(
+					("Searching sessions for %q"):format(query),
+					("%d/%d · %d found · esc to stop"):format(i, #list, #hits)
+				)
+			end
+			off()
+			mare.ui.working(nil)
+			pick_from(hits, ("Sessions containing %q%s"):format(query, cancelled and " (stopped)" or ""), true)
+		end
+
+		--- paths a tool call may modify (edit / write / apply_patch / anything with a path arg)
+		local function touched_paths(call)
+			local a = call.arguments or {}
+			local out = {}
+			for _, k in ipairs({ "path", "file_path" }) do
+				if type(a[k]) == "string" then
+					out[#out + 1] = a[k]
+				end
+			end
+			local patch = a.input or a.patch
+			if type(patch) == "string" then
+				for _, p in string.gmatch(patch, "%*%*%* (%a+) File: ([^\n]+)") do
+					out[#out + 1] = (string.gsub(p, "%s+$", ""))
+				end
+				for p in string.gmatch(patch, "%*%*%* Move to: ([^\n]+)") do
+					out[#out + 1] = (string.gsub(p, "%s+$", ""))
+				end
+			end
+			return out
+		end
+		ctx:on("tool/before", function(call)
+			if not turn_id or not call or call.name == "read" or call.name == "grep" or call.name == "ls" then
+				return nil
+			end
+			for _, p in ipairs(touched_paths(call)) do
+				local abs = mare.fs.resolve(p)
+				local key = turn_id .. "\0" .. abs
+				if not snapped[key] then
+					snapped[key] = true
+					local content = mare.fs.read(abs)
+					snapshots[#snapshots + 1] = { turn = turn_id, path = abs, content = content or false }
+				end
+			end
+			return nil
+		end, { priority = 1000 })
 
 		-- startup: --continue / --resume
 		ctx:on("app/ready", function()
@@ -333,12 +990,17 @@ return {
 					end)
 				end
 			end
-			ctx:emit("session/start", { id = S.id, path = S.path, resumed = S.path ~= nil })
+			ctx:emit("session/start", { id = S.id, path = S.path or S.planned, resumed = S.path ~= nil })
 		end)
 
 		if ctx.commands then
 			local reg = function(n, d)
 				ctx.commands:register(n, d)
+			end
+			local alias = function(n, target)
+				if ctx.commands.alias then
+					ctx.commands:alias(n, target)
+				end
 			end
 			reg("new", {
 				description = "Start a new session",
@@ -351,9 +1013,14 @@ return {
 				end,
 			})
 			reg("resume", {
-				description = "Resume a session (/resume all for every project)",
+				description = "Resume a session (/resume all · /resume search <text>)",
 				run = function(args)
 					ctx:spawn(function()
+						local q = string.match(args, "^search%s+(.+)$")
+						if q then
+							search_sessions(q)
+							return
+						end
 						if args ~= "" and args ~= "all" then
 							local p = resolve_resume(args)
 							if p then
@@ -367,6 +1034,10 @@ return {
 					end)
 				end,
 			})
+			alias("clear", "new") -- Claude Code /clear, Kimi /new (alias /clear)
+			alias("sessions", "resume") -- Kimi /sessions
+			alias("title", "name") -- Kimi /title
+			alias("rename", "name") -- Claude Code / Kimi /rename
 			reg("name", {
 				description = "Name this session (/name <title>)",
 				run = function(args)
@@ -482,9 +1153,119 @@ return {
 				return d
 			end
 
+			-- /undo [count] (alias /rewind): go back to before one of your recent prompts and put
+			-- its text in the editor (Kimi /undo, Claude Code rewind / double-Esc). Files are not
+			-- reverted. Prompts before the last compaction cannot be undone.
+			--- restore files edited at or after prompt `e` to their content before that prompt
+			local function restore_files(e)
+				-- turns from e onwards on the current branch
+				local after, seen = {}, false
+				for _, x in ipairs(path_to(S.leaf)) do
+					if x == e then
+						seen = true
+					end
+					if seen and x.type == "message" and x.message.role == "user" then
+						after[x.id] = true
+					end
+				end
+				local restored, first = 0, {}
+				for _, snap in ipairs(snapshots) do
+					if after[snap.turn] and not first[snap.path] then
+						first[snap.path] = true
+						if snap.content == false then
+							mare.fs.remove(snap.path)
+						else
+							mare.fs.write(snap.path, snap.content)
+						end
+						restored = restored + 1
+					end
+				end
+				return restored
+			end
+
+			local function rewind_to(e)
+				local mode = "session"
+				local has_files = false
+				for _, snap in ipairs(snapshots) do
+					if snap.turn then
+						has_files = true
+						break
+					end
+				end
+				if has_files then
+					local i = ui.select({
+						title = "Rewind",
+						items = {
+							{ label = "Restore files and session", detail = "undo file edits made since that prompt" },
+							{ label = "Session only", detail = "keep files as they are" },
+						},
+					})
+					if not i then
+						return
+					end
+					mode = i == 1 and "files" or "session"
+				end
+				if mode == "files" then
+					local n = restore_files(e)
+					ui.notify(("Restored %d file%s"):format(n, n == 1 and "" or "s"))
+				end
+				session.set_leaf(session, ctx, e.parent)
+				ui.set_editor(user_text(e.message))
+			end
+			reg("undo", {
+				description = "Undo recent prompts (/undo [count]); the prompt goes back to the editor",
+				run = function(args)
+					ensure_full()
+					ctx:spawn(function()
+						if ctx.agent and ctx.agent:busy() then
+							ui.notify("Wait for the current turn to finish (Esc to interrupt)", "warning")
+							return
+						end
+						local list = {}
+						for _, e in ipairs(path_to(S.leaf)) do
+							if
+								e.type == "message"
+								and e.message.role == "user"
+								and not e.message.compaction
+								and not string.find(user_text(e.message), "^<bash command=")
+							then
+								list[#list + 1] = e
+							elseif e.type == "compaction" then
+								list = {}
+							end
+						end
+						if #list == 0 then
+							ui.notify("Nothing to undo")
+							return
+						end
+						local n = tonumber(args)
+						if n then
+							rewind_to(list[math.max(1, #list - math.floor(n) + 1)])
+							return
+						end
+						local items = {}
+						for i = #list, 1, -1 do
+							items[#items + 1] = {
+								label = mare.text.trunc_width(
+									(string.gsub(user_text(list[i].message), "%s+", " ")),
+									70
+								),
+								detail = (#list - i + 1) .. " back",
+							}
+						end
+						local i = ui.select({ title = "Undo to before which prompt?", items = items })
+						if i then
+							rewind_to(list[#list - i + 1])
+						end
+					end)
+				end,
+			})
+			alias("rewind", "undo")
+
 			reg("tree", {
 				description = "Navigate the session tree (branch from any earlier message)",
 				run = function()
+					ensure_full()
 					ctx:spawn(function()
 						local list = user_entries()
 						if #list == 0 then
@@ -538,6 +1319,7 @@ return {
 			reg("fork", {
 				description = "Fork into a new session from an earlier message",
 				run = function()
+					ensure_full()
 					ctx:spawn(function()
 						local path = path_to(S.leaf)
 						local list = {}
@@ -567,6 +1349,7 @@ return {
 			reg("clone", {
 				description = "Duplicate this session into a new one",
 				run = function()
+					ensure_full()
 					session.fork(session, ctx, nil, true)
 					ui.notify("Cloned session")
 				end,
@@ -580,6 +1363,7 @@ return {
 					end
 					S.labels[S.leaf] = args ~= "" and args or nil
 					add({ type = "label", target = S.leaf, label = args })
+					index_update()
 					ui.notify(args ~= "" and ("Labeled: " .. args) or "Label cleared")
 				end,
 			})
@@ -593,6 +1377,7 @@ return {
 					local adir = dir .. "/archive"
 					mare.fs.mkdir(adir)
 					local name = string.match(S.path, "([^/]+)$")
+					index_update({ deleted = true, archived = adir .. "/" .. name })
 					mare.fs.rename(S.path, adir .. "/" .. name)
 					if ctx.agent:busy() then
 						ctx.agent:abort()
@@ -617,11 +1402,23 @@ return {
 						if ctx.agent:busy() then
 							ctx.agent:abort()
 						end
+						index_update({ deleted = true })
 						S.file = nil
 						mare.fs.remove(p)
 						session.new(session, ctx)
 						ui.clear()
 						ui.notify("Deleted session")
+					end)
+				end,
+			})
+			reg("continue", {
+				description = "Continue an interrupted turn (after a crash or kill)",
+				run = function()
+					ctx:spawn(function()
+						local res = ctx.agent:continue()
+						if res and res.error == "nothing to continue" then
+							ui.notify("Nothing to continue: the last turn completed", "info")
+						end
 					end)
 				end,
 			})

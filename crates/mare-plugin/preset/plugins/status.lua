@@ -1,0 +1,351 @@
+-- status: one agent state for everything that reports it — status line, notifications, terminal
+-- title, RPC `status/changed`, and external tools via shell hooks (SPEC §5.10). Built only from
+-- public events: agent/*, ui/wait-*, jobs/changed, session/*, model/changed.
+--
+--   state = { state = "idle"|"working"|"blocked", message, session = { id, path, resume },
+--             cwd, model, pid, seq }
+--
+-- Events (emit): status/changed {state…}, status/session {state…}, status/exit {state…}
+--
+-- init.lua:
+--   mare.status.hook { on = { "status", "session", "exit" }, cmd = { … } | function(s) -> argv,
+--                      throttle_ms = 200, timeout_ms = 2000 }
+-- The command runs in the background with the state as JSON on stdin and MARE_STATE,
+-- MARE_MESSAGE, MARE_SESSION_ID, MARE_SESSION_PATH, MARE_CWD, MARE_MODEL in its environment.
+
+local function summarize(call)
+	if type(call) ~= "table" then
+		return nil
+	end
+	local a = type(call.arguments) == "table" and call.arguments or {}
+	local detail = a.description or a.command or a.path or a.file_path or a.pattern or a.query or a.url
+	if detail == nil then
+		for _, v in pairs(a) do
+			if type(v) == "string" then
+				detail = v
+				break
+			end
+		end
+	end
+	local name = call.name or "tool"
+	if type(detail) ~= "string" or detail == "" then
+		return name
+	end
+	return name .. ": " .. detail
+end
+
+local function one_line(s, max)
+	s = tostring(s or ""):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
+	if #s > max then
+		s = s:sub(1, max - 1) .. "…"
+	end
+	return s
+end
+
+return {
+	name = "status",
+	provide = { "status" },
+	optional = { "llm" },
+	config_api = {
+		--- mare.status.hook { on = {...}, cmd = argv | fn(state) -> argv, throttle_ms, timeout_ms }
+		["status.hook"] = function(C, def)
+			assert(type(def) == "table" and def.cmd, "mare.status.hook needs `cmd`")
+			-- copy: the caller's table stays untouched (a function `cmd` survives config layering)
+			local entry = {}
+			for k, v in pairs(def) do
+				entry[k] = v
+			end
+			C.status_hooks = C.status_hooks or {}
+			table.insert(C.status_hooks, entry)
+		end,
+	},
+	config = {
+		throttle_ms = 200, -- default per-hook coalescing window
+		timeout_ms = 2000, -- default per-hook command timeout (the process is killed after it)
+		exit_timeout_ms = 3000, -- how long shutdown waits for `exit` hooks in total
+		message_max = 120, -- message length cap
+		title = true, -- set the terminal title (OSC 2) from the state
+		title_format = "%s — mare", -- %s = "working: …" / "waiting: …" / project name
+	},
+	apply = function(ctx, cfg)
+		local turn = false
+		local tool -- current tool call summary
+		local waits = {} -- stack of {kind, title}
+		local jobs = {} -- id -> label (running only)
+		local session = { id = nil, path = nil }
+		local model
+		local seq = 0
+		local cur -- last published state
+		local exited = false
+
+		local function next_seq()
+			-- strictly increasing; epoch-based so it also orders across restarts
+			local now = math.floor(mare.task.now() * 1000000)
+			seq = math.max(seq + 1, now)
+			return seq
+		end
+
+		local function job_summary()
+			local n, label = 0, nil
+			for _, l in pairs(jobs) do
+				n = n + 1
+				label = label or l
+			end
+			if n == 0 then
+				return nil
+			end
+			return n == 1 and ("background: " .. tostring(label)) or ("%d background jobs"):format(n)
+		end
+
+		local function compute()
+			local state, message
+			if #waits > 0 then
+				local w = waits[#waits]
+				state = "blocked"
+				message = "waiting: " .. tostring((w.title ~= nil and w.title ~= "") and w.title or w.kind or "input")
+			elseif turn or next(jobs) then
+				state = "working"
+				message = (turn and (tool or "thinking")) or job_summary()
+			else
+				state = "idle"
+				message = ""
+			end
+			message = one_line(message, cfg.message_max)
+			local s = {
+				state = state,
+				message = message,
+				session = {
+					id = session.id,
+					path = session.path,
+					resume = session.id and { "mare", "-r", session.id } or nil,
+				},
+				cwd = mare.cwd,
+				model = model,
+				pid = mare.pid,
+			}
+			return s
+		end
+
+		-------------------------------------------------------------------------
+		-- shell hooks
+		-------------------------------------------------------------------------
+		local hook_state = setmetatable({}, { __mode = "k" }) -- def -> {last, timer, pending, key}
+
+		local function hooks_for(kind)
+			local out = {}
+			for _, h in ipairs((mare.config and mare.config.status_hooks) or {}) do
+				local on = h.on or { "status" }
+				for _, k in ipairs(type(on) == "table" and on or { on }) do
+					if k == kind or (kind == "status" and k == "changed") then
+						out[#out + 1] = h
+						break
+					end
+				end
+			end
+			return out
+		end
+
+		local function run_hook(h, s)
+			local argv = h.cmd
+			if type(argv) == "function" then
+				local ok, r = pcall(argv, s)
+				if not ok then
+					ctx:log("warn", "status hook: " .. tostring(r))
+					return
+				end
+				argv = r
+			end
+			if type(argv) ~= "table" or not argv[1] then
+				return
+			end
+			local args = {}
+			for i = 2, #argv do
+				args[#args + 1] = tostring(argv[i])
+			end
+			local r = mare.proc.run({
+				cmd = tostring(argv[1]),
+				args = args,
+				input = mare.json.encode(s),
+				timeout_ms = h.timeout_ms or cfg.timeout_ms,
+				env = {
+					MARE_STATE = s.state,
+					MARE_MESSAGE = s.message or "",
+					MARE_SESSION_ID = s.session.id or "",
+					MARE_SESSION_PATH = s.session.path or "",
+					MARE_CWD = s.cwd or "",
+					MARE_MODEL = s.model or "",
+				},
+			})
+			if r.timed_out then
+				ctx:log("warn", "status hook timed out: " .. tostring(argv[1]))
+			elseif r.code ~= 0 then
+				ctx:log("warn", ("status hook %s exited %s: %s"):format(argv[1], tostring(r.code), r.stderr or ""))
+			end
+		end
+
+		--- fire a hook kind; "status" hooks are throttled + coalesced (only the latest state runs)
+		--- and skipped when state and message didn't change
+		local function fire(kind, s)
+			for _, h in ipairs(hooks_for(kind)) do
+				if kind ~= "status" then
+					ctx:spawn(run_hook, h, s)
+				else
+					local st = hook_state[h] or { last = -math.huge }
+					hook_state[h] = st
+					local key = s.state .. "\0" .. (s.message or "")
+					if key ~= st.key then
+						st.key = key
+						st.pending = s
+						if not st.timer then
+							st.timer = true
+							ctx:spawn(function()
+								local wait = (st.last + (h.throttle_ms or cfg.throttle_ms)) - mare.task.clock()
+								if wait > 0 then
+									mare.task.sleep(wait)
+								end
+								local latest = st.pending
+								st.pending, st.timer, st.last = nil, nil, mare.task.clock()
+								if latest then
+									run_hook(h, latest)
+								end
+							end)
+						end
+					end
+				end
+			end
+		end
+
+		-------------------------------------------------------------------------
+		-- publishing
+		-------------------------------------------------------------------------
+		local function set_title(s)
+			if not cfg.title or mare.mode ~= "tui" or not mare.ui.set_title then
+				return
+			end
+			local label
+			if s.state == "idle" then
+				label = (mare.cwd or ""):match("([^/]+)/*$") or "mare"
+			else
+				label = s.message ~= "" and s.message or s.state
+			end
+			pcall(mare.ui.set_title, cfg.title_format:format(label))
+		end
+
+		local function publish()
+			if exited then
+				return
+			end
+			local s = compute()
+			if cur and cur.state == s.state and cur.message == s.message and cur.model == s.model then
+				return
+			end
+			s.seq = next_seq()
+			cur = s
+			set_title(s)
+			ctx:emit("status/changed", s)
+			fire("status", s)
+		end
+
+		local function publish_session()
+			local s = compute()
+			s.seq = next_seq()
+			cur = s
+			ctx:emit("status/session", s)
+			fire("session", s)
+		end
+
+		-------------------------------------------------------------------------
+		-- inputs
+		-------------------------------------------------------------------------
+		ctx:on("agent/start", function()
+			turn, tool = true, nil
+			publish()
+		end)
+		ctx:on("agent/tool-start", function(ev)
+			tool = summarize(ev and ev.call)
+			publish()
+		end)
+		ctx:on("agent/tool-end", function()
+			tool = nil
+			publish()
+		end)
+		ctx:on("agent/end", function()
+			turn, tool = false, nil
+			publish()
+		end)
+		ctx:on("ui/wait-start", function(ev)
+			table.insert(waits, { kind = ev and ev.kind, title = ev and ev.title })
+			publish()
+		end)
+		ctx:on("ui/wait-end", function()
+			table.remove(waits)
+			publish()
+		end)
+		ctx:on("jobs/changed", function(ev)
+			local job = ev and ev.job
+			if not job or not job.id then
+				return
+			end
+			-- foreground commands only run inside a turn, so counting every running job is right
+			if job.status == "running" then
+				jobs[job.id] = job.label or job.description or job.kind or job.id
+			else
+				jobs[job.id] = nil
+			end
+			publish()
+		end)
+		local function on_session(ev)
+			if ev and ev.id then
+				session.id, session.path = ev.id, ev.path or session.path
+				publish_session()
+			end
+		end
+		ctx:on("session/start", on_session)
+		ctx:on("session/changed", on_session)
+		ctx:on("model/changed", function(ev)
+			model = ev and ev.ref or model
+			publish()
+		end)
+
+		-- `exit` always fires on a clean shutdown (Host::shutdown emits app/shutdown on /quit,
+		-- Ctrl+D, double Ctrl+C, headless end, SIGTERM/SIGHUP) and shutdown waits for the hooks
+		ctx:on("app/shutdown", function()
+			if exited then
+				return
+			end
+			local s = compute()
+			s.state, s.message = "idle", ""
+			s.seq = next_seq()
+			exited = true
+			ctx:emit("status/exit", s)
+			local tasks = {}
+			for _, h in ipairs(hooks_for("exit")) do
+				tasks[#tasks + 1] = ctx:spawn(run_hook, h, s)
+			end
+			if #tasks > 0 then
+				mare.task.timeout(cfg.exit_timeout_ms, function()
+					for _, t in ipairs(tasks) do
+						pcall(t.wait, t)
+					end
+				end)
+			end
+		end)
+
+		if ctx.llm then
+			local ok, m = pcall(function()
+				return ctx.llm:current()
+			end)
+			if ok and type(m) == "table" then
+				model = m.ref
+			end
+		end
+
+		ctx:provide("status", {
+			--- get() -> the current state
+			get = function()
+				return cur or compute()
+			end,
+		})
+		publish()
+	end,
+}

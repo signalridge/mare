@@ -44,16 +44,30 @@ pub struct PluginSource {
     pub name_hint: String,
     pub origin: Origin,
     pub path: Option<PathBuf>,
-    pub code: Option<&'static str>,
+    /// embedded code: Lua source or precompiled bytecode
+    pub code: Option<&'static [u8]>,
 }
 
 impl PluginSource {
+    pub fn file(&self) -> Option<PathBuf> {
+        self.path.as_ref().map(|p| if p.is_dir() { p.join("init.lua") } else { p.clone() })
+    }
+
+    /// Source text (embedded bytecode yields an empty string; use `bytes` to load).
     pub fn read(&self) -> anyhow::Result<String> {
-        if let Some(p) = &self.path {
-            let p = if p.is_dir() { p.join("init.lua") } else { p.clone() };
+        if let Some(p) = self.file() {
             return Ok(std::fs::read_to_string(&p)?);
         }
-        Ok(self.code.unwrap_or("").to_string())
+        Ok(self.code.and_then(|c| std::str::from_utf8(c).ok()).unwrap_or("").to_string())
+    }
+
+    /// Loadable chunk: on-disk plugins go through the bytecode cache (Neovim `vim.loader`
+    /// style: ~/.cache/mare/luac, keyed by path, valid for the same mtime + size + mare version).
+    pub fn bytes(&self, lua: &Lua) -> anyhow::Result<Vec<u8>> {
+        match self.file() {
+            Some(path) => compile_cached(lua, &path, &self.chunk_name()),
+            None => Ok(self.code.unwrap_or(b"").to_vec()),
+        }
     }
     pub fn chunk_name(&self) -> String {
         match &self.path {
@@ -79,6 +93,8 @@ struct Listener {
     ctx: u64,
     priority: i64,
     func: Function,
+    /// policy dispatch: a listener that hasn't answered within this counts as `deny`
+    timeout: Option<std::time::Duration>,
 }
 
 struct ServiceEntry {
@@ -121,9 +137,20 @@ struct State {
 
 pub struct KernelInner {
     lua: Lua,
+    /// plugin implementation modules (two-layer plugins, SPEC §3.2.1): `<plugin>/lua/` dirs
+    /// searched by `require`, and which plugin owns each loaded module (cleared on dispose)
+    modules: Mutex<Modules>,
     state: Mutex<State>,
     config: Mutex<serde_json::Value>,
     make_proxy: Function,
+    /// number of reloads in progress: tool calls wait until it drops to 0 (SPEC §3.6)
+    reloading: tokio::sync::watch::Sender<u32>,
+}
+
+#[derive(Default)]
+struct Modules {
+    dirs: Vec<(String, PathBuf)>,
+    owner: HashMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -169,12 +196,92 @@ impl Kernel {
         let make_proxy: Function = lua.load(PRELUDE).set_name("@kernel/prelude").eval()?;
         // !Send by design (actor model: one thread owns the VM); Arc for Weak back-references.
         #[allow(clippy::arc_with_non_send_sync)]
-        Ok(Self(Arc::new(KernelInner {
+        let k = Self(Arc::new(KernelInner {
             lua,
+            modules: Mutex::new(Modules::default()),
             state: Mutex::new(State { next_id: 1, ..Default::default() }),
             config: Mutex::new(config),
             make_proxy,
-        })))
+            reloading: tokio::sync::watch::channel(0).0,
+        }));
+        k.install_searcher()?;
+        Ok(k)
+    }
+
+    /// `require("review.run")` looks in every registered `<plugin>/lua/` dir (Neovim `lua/`
+    /// layout), loading through the bytecode cache; the module is recorded as owned by that
+    /// plugin so dispose / `/reload` can drop it from `package.loaded`.
+    fn install_searcher(&self) -> mlua::Result<()> {
+        let lua = self.lua();
+        let w = self.weak();
+        let searcher = lua.create_function(move |lua, name: String| {
+            let Some(k) = Self::from_weak(&w) else { return Ok(mlua::MultiValue::new()) };
+            let rel = name.replace('.', "/");
+            let dirs = k.0.modules.lock().unwrap().dirs.clone();
+            let mut tried = String::new();
+            for (plugin, dir) in dirs {
+                for cand in [dir.join(format!("{rel}.lua")), dir.join(&rel).join("init.lua")] {
+                    if cand.is_file() {
+                        let code = compile_cached(lua, &cand, &format!("@{}", cand.display()))
+                            .map_err(|e| mlua::Error::runtime(format!("loading module {name}: {e}")))?;
+                        let f = lua
+                            .load(&code[..])
+                            .set_mode(mlua::chunk::ChunkMode::Binary)
+                            .set_name(format!("@{}", cand.display()))
+                            .into_function()?;
+                        k.0.modules.lock().unwrap().owner.insert(name.clone(), plugin.clone());
+                        return Ok(mlua::MultiValue::from_vec(vec![
+                            Value::Function(f),
+                            Value::String(lua.create_string(cand.to_string_lossy().as_bytes())?),
+                        ]));
+                    }
+                    let _ = std::fmt::Write::write_fmt(&mut tried, format_args!("\n\tno file '{}'", cand.display()));
+                }
+            }
+            Ok(mlua::MultiValue::from_vec(vec![Value::String(lua.create_string(&tried)?)]))
+        })?;
+        let package: Table = lua.globals().get("package")?;
+        let searchers: Table = package.get("searchers")?;
+        // after the preload searcher, before the default file searchers
+        lua.load("local s, f = ...; table.insert(s, 2, f)").call::<()>((searchers, searcher))?;
+        Ok(())
+    }
+
+    /// Register a directory plugin's `lua/` folder for `require`.
+    fn add_module_dir(&self, plugin: &str, src: &PluginSource) {
+        let Some(p) = &src.path else { return };
+        if !p.is_dir() {
+            return;
+        }
+        let dir = p.join("lua");
+        if dir.is_dir() {
+            let mut m = self.0.modules.lock().unwrap();
+            m.dirs.retain(|(n, _)| n != plugin);
+            m.dirs.push((plugin.to_string(), dir));
+        }
+    }
+
+    /// Drop a plugin's modules from `package.loaded` (lazy.nvim `deactivate`).
+    fn unload_modules(&self, plugin: &str) {
+        let names: Vec<String> = {
+            let mut m = self.0.modules.lock().unwrap();
+            let names: Vec<String> = m.owner.iter().filter(|(_, p)| *p == plugin).map(|(n, _)| n.clone()).collect();
+            for n in &names {
+                m.owner.remove(n);
+            }
+            m.dirs.retain(|(n, _)| n != plugin);
+            names
+        };
+        if names.is_empty() {
+            return;
+        }
+        if let Ok(package) = self.lua().globals().get::<Table>("package")
+            && let Ok(loaded) = package.get::<Table>("loaded")
+        {
+            for n in names {
+                let _ = loaded.set(n, Value::Nil);
+            }
+        }
     }
 
     pub fn lua(&self) -> &Lua {
@@ -215,12 +322,15 @@ impl Kernel {
 
     /// Evaluate a plugin source into a definition.
     pub fn load_def(&self, src: &PluginSource) -> anyhow::Result<PluginDef> {
-        let code = src.read()?;
         let lua = self.lua();
+        let code = src.bytes(lua).map_err(|e| anyhow::anyhow!("loading plugin {}: {e}", src.name_hint))?;
         // every plugin runs in its own environment table (globals isolated, reads fall back to _G)
         let env = mare_shared::lua::isolated_env(lua)?;
+        let mode =
+            if code.starts_with(b"\x1bLua") { mlua::chunk::ChunkMode::Binary } else { mlua::chunk::ChunkMode::Text };
         let table: Table = lua
-            .load(&code)
+            .load(&code[..])
+            .set_mode(mode)
             .set_name(src.chunk_name())
             .set_environment(env)
             .eval()
@@ -386,13 +496,13 @@ impl Kernel {
         let defaults: Value = d.table.get("config")?;
         let user = self.config().get("plugins").and_then(|p| p.get(&d.name)).cloned();
         let mut merged = match &defaults {
-            Value::Table(_) => lua_to_json(lua, defaults.clone())?,
+            Value::Table(_) => mare_shared::lua::config_to_json(lua, defaults.clone())?,
             _ => serde_json::Value::Object(Default::default()),
         };
         if let Some(u) = user {
             merge_json(&mut merged, u);
         }
-        match json_to_lua(lua, &merged)? {
+        match mare_shared::lua::config_to_lua(lua, &merged)? {
             Value::Table(t) => Ok(t),
             _ => lua.create_table(),
         }
@@ -428,11 +538,20 @@ impl Kernel {
             st.order.push(d.name.clone());
             id
         };
+        self.add_module_dir(&d.name, &d.source);
         let ctx = self.lua().create_userdata(Ctx { id, kernel: self.weak() })?;
         let apply: Option<Function> = d.table.get("apply")?;
-        if let Some(apply) = apply
-            && let Err(e) = apply.call_async::<()>((ctx, cfg)).await
-        {
+        let t0 = std::time::Instant::now();
+        let res = match apply {
+            Some(apply) => apply.call_async::<()>((ctx, cfg)).await,
+            None => Ok(()),
+        };
+        let took = t0.elapsed();
+        mare_shared::profile::record(&format!("plugin {} ({})", d.name, d.source.origin.as_str()), took);
+        if took > std::time::Duration::from_millis(5) {
+            tracing::warn!("plugin {} took {:.1}ms to load (budget 5ms)", d.name, took.as_secs_f64() * 1000.0);
+        }
+        if let Err(e) = res {
             self.dispose_ctx(id).await;
             return Err(anyhow::anyhow!("{e}"));
         }
@@ -495,6 +614,12 @@ impl Kernel {
             v.retain(|s| s.ctx != id);
         }
         st.ctxs.remove(&id);
+        let unload = st.active.get(&plugin) == Some(&id);
+        drop(st);
+        if unload {
+            self.unload_modules(&plugin);
+        }
+        let mut st = self.st();
         if st.active.get(&plugin) == Some(&id) {
             st.active.remove(&plugin);
             st.order.retain(|n| n != &plugin);
@@ -510,7 +635,29 @@ impl Kernel {
     }
 
     /// Reload one plugin (and its dependents) or everything. Re-reads sources from disk.
+    /// Resolves once no reload is in progress (tool calls arriving during a reload run after it).
+    pub async fn reload_barrier(&self) {
+        let mut rx = self.0.reloading.subscribe();
+        let _ = rx.wait_for(|n| *n == 0).await;
+    }
+
+    /// Hot reload (SPEC §3.6 part 5): dispose the targets (cancelling their tasks and tool
+    /// calls), load the new definitions — a definition that fails to load or apply rolls back
+    /// to the previous one — then re-apply dependents in order; one failure doesn't stop the
+    /// rest. Tool calls arriving meanwhile wait ([`Self::reload_barrier`]).
     pub async fn reload(&self, name: Option<&str>) -> anyhow::Result<Vec<String>> {
+        self.0.reloading.send_modify(|n| *n += 1);
+        struct Done<'a>(&'a tokio::sync::watch::Sender<u32>);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.send_modify(|n| *n = n.saturating_sub(1));
+            }
+        }
+        let _done = Done(&self.0.reloading);
+        self.reload_inner(name).await
+    }
+
+    async fn reload_inner(&self, name: Option<&str>) -> anyhow::Result<Vec<String>> {
         let targets: Vec<String> = match name {
             None => self.st().defs.iter().map(|d| d.name.clone()).collect(),
             Some(n) => {
@@ -531,6 +678,7 @@ impl Kernel {
         }
         // re-evaluate sources
         let defs = self.st().defs.clone();
+        let old_defs: HashMap<String, _> = defs.iter().map(|d| (d.name.clone(), d.clone())).collect();
         let mut new_defs = Vec::with_capacity(defs.len());
         for d in defs {
             if targets.contains(&d.name) {
@@ -556,7 +704,24 @@ impl Kernel {
             if targets.contains(&d.name) {
                 match self.apply(d).await {
                     Ok(()) => applied.push(d.name.clone()),
-                    Err(e) => self.st().problems.push(format!("plugin {} failed: {e}", d.name)),
+                    Err(e) => {
+                        self.st().problems.push(format!("plugin {} failed: {e}", d.name));
+                        // roll back to the previous definition so the plugin keeps working
+                        if let Some(old) = old_defs.get(&d.name)
+                            && old.table.to_pointer() != d.table.to_pointer()
+                        {
+                            self.dispose_plugin(&d.name).await;
+                            match self.apply(old).await {
+                                Ok(()) => {
+                                    if let Some(slot) = self.st().defs.iter_mut().find(|x| x.name == d.name) {
+                                        *slot = old.clone();
+                                    }
+                                    applied.push(d.name.clone());
+                                }
+                                Err(e) => self.st().problems.push(format!("plugin {} rollback failed: {e}", d.name)),
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -615,12 +780,25 @@ impl Kernel {
     // ------------------------------------------------------------------
 
     pub fn on(&self, ctx: u64, event: &str, func: Function, priority: i64) -> mlua::Result<u64> {
+        self.on_with(ctx, event, func, priority, None)
+    }
+
+    /// `on` with a policy timeout (SPEC §3.6: a policy listener that doesn't answer in time
+    /// denies).
+    pub fn on_with(
+        &self,
+        ctx: u64,
+        event: &str,
+        func: Function,
+        priority: i64,
+        timeout: Option<std::time::Duration>,
+    ) -> mlua::Result<u64> {
         self.ctx_live(ctx)?;
         let mut st = self.st();
         let id = st.next_id;
         st.next_id += 1;
         let v = st.listeners.entry(event.to_string()).or_default();
-        v.push(Listener { id, ctx, priority, func });
+        v.push(Listener { id, ctx, priority, func, timeout });
         // higher priority first; stable for equal priorities (registration order)
         v.sort_by_key(|l| std::cmp::Reverse(l.priority));
         Ok(id)
@@ -645,6 +823,10 @@ impl Kernel {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    fn listener_timeout(&self, event: &str, id: u64) -> Option<std::time::Duration> {
+        self.st().listeners.get(event).and_then(|v| v.iter().find(|l| l.id == id)).and_then(|l| l.timeout)
     }
 
     fn alive(&self, event: &str, id: u64) -> bool {
@@ -681,6 +863,11 @@ impl Kernel {
     fn report(&self, event: &str, plugin: &str, e: &mlua::Error) {
         let msg = format!("[{plugin}] listener for `{event}` failed: {e}");
         tracing::warn!("{msg}");
+        // a callback aborted by the watchdog marks its plugin as errored (shown by /status,
+        // doctor and the UI's kernel/error notice)
+        if e.to_string().contains("watchdog:") {
+            self.st().problems.push(format!("plugin {plugin} errored: aborted by the watchdog in `{event}`"));
+        }
         if event != "kernel/error" {
             let lua = self.lua();
             if let Ok(t) = lua.create_table() {
@@ -704,9 +891,11 @@ impl Kernel {
             if !self.alive(event, id) {
                 continue;
             }
+            let t0 = std::time::Instant::now();
             if let Err(e) = f.call_async::<()>(args.clone()).await {
                 self.report(event, &plugin, &e);
             }
+            slow_callback(event, &plugin, t0);
         }
     }
 
@@ -725,6 +914,82 @@ impl Kernel {
             }
         }
         Value::Nil
+    }
+
+    /// Security dispatch (SPEC §3.2 / §3.6): every listener runs and votes; the result is the
+    /// strictest vote, `deny` > `ask` > `allow`. Fail-closed: a listener that errors, times out
+    /// (`on(..., {timeout_ms})`), disconnects or returns something unrecognised votes `deny`.
+    /// A listener votes with nil (no objection), `true`/`"allow"`, `false`/`"deny"`, `"ask"`,
+    /// or a table `{decision = "allow"|"ask"|"deny", reason = ...}`, `{block = reason}` (deny),
+    /// `{ask = reason}`. Returns `{decision, reason?, reasons = {{plugin, decision, reason}}}`
+    /// (`block = reason` too when denied, for bail-era callers).
+    pub async fn policy(&self, event: &str, args: MultiValue) -> mlua::Result<Table> {
+        record_event(event);
+        self.tap(event, &args);
+        let rank = |d: &str| match d {
+            "deny" => 2,
+            "ask" => 1,
+            _ => 0,
+        };
+        let mut decision = "allow";
+        let mut reason: Option<String> = None;
+        // a vote may carry a per-call sandbox (e.g. an approved escalation); the last one wins
+        let mut sandbox = Value::Nil;
+        let lua = self.lua().clone();
+        let reasons = lua.create_table()?;
+        for (id, f, plugin) in self.listeners(event) {
+            if !self.alive(event, id) {
+                continue;
+            }
+            let call = f.call_async::<Value>(args.clone());
+            let r = match self.listener_timeout(event, id) {
+                Some(d) => match tokio::time::timeout(d, call).await {
+                    Ok(r) => r,
+                    Err(_) => Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis()))),
+                },
+                None => call.await,
+            };
+            if let Ok(Value::Table(t)) = &r
+                && let Ok(sb) = t.get::<Value>("sandbox")
+                && !sb.is_nil()
+            {
+                sandbox = sb;
+            }
+            let (d, why): (&str, Option<String>) = match r {
+                Ok(v) => match parse_vote(&v) {
+                    Some(x) => x,
+                    None => ("deny", Some(format!("invalid policy result from {plugin}"))),
+                },
+                Err(e) => {
+                    self.report(event, &plugin, &e);
+                    ("deny", Some(format!("policy check by {plugin} failed: {e}")))
+                }
+            };
+            if why.is_some() || d != "allow" {
+                let e = lua.create_table()?;
+                e.set("plugin", plugin.clone())?;
+                e.set("decision", d)?;
+                e.set("reason", why.clone())?;
+                reasons.push(e)?;
+            }
+            if rank(d) > rank(decision) {
+                decision = d;
+                reason = why;
+            } else if rank(d) == rank(decision) && reason.is_none() {
+                reason = why;
+            }
+        }
+        let out = lua.create_table()?;
+        out.set("decision", decision)?;
+        out.set("reason", reason.clone())?;
+        out.set("reasons", reasons)?;
+        if decision != "deny" {
+            out.set("sandbox", sandbox)?;
+        }
+        if decision == "deny" {
+            out.set("block", reason.unwrap_or_else(|| "denied by policy".into()))?;
+        }
+        Ok(out)
     }
 
     /// Each listener receives the current value (plus extra args) and may return a replacement.
@@ -826,6 +1091,57 @@ impl Kernel {
 // recent event names, for crash reports
 static RECENT: Mutex<std::collections::VecDeque<String>> = Mutex::new(std::collections::VecDeque::new());
 
+/// SPEC §6.7: a single Lua callback over 2ms is logged (wall time; awaits included).
+fn slow_callback(event: &str, plugin: &str, t0: std::time::Instant) {
+    let took = t0.elapsed();
+    if took > std::time::Duration::from_millis(2) {
+        tracing::debug!("slow callback: [{plugin}] {event} took {:.1}ms", took.as_secs_f64() * 1000.0);
+    }
+}
+
+/// Compile a Lua file through the bytecode cache (Neovim `vim.loader` style): entries live in
+/// ~/.cache/mare/luac keyed by path and are valid for the same mtime + size + mare version.
+pub fn compile_cached(lua: &Lua, path: &std::path::Path, chunk_name: &str) -> anyhow::Result<Vec<u8>> {
+    let meta = std::fs::metadata(path)?;
+    let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    let stamp = format!(
+        "mare-luac {} {} {}\n",
+        env!("CARGO_PKG_VERSION"),
+        mtime.map(|d| d.as_nanos()).unwrap_or(0),
+        meta.len()
+    );
+    let cache = mare_shared::paths::cache_dir()
+        .join("luac")
+        .join(format!("{:016x}.luac", fnv(path.to_string_lossy().as_bytes())));
+    if let Ok(data) = std::fs::read(&cache)
+        && data.starts_with(stamp.as_bytes())
+    {
+        return Ok(data[stamp.len()..].to_vec());
+    }
+    let src = std::fs::read_to_string(path)?;
+    let f = lua.load(&src).set_name(chunk_name).into_function().map_err(|e| anyhow::anyhow!("{e}"))?;
+    let code = f.dump(false);
+    if let Some(d) = cache.parent() {
+        let _ = std::fs::create_dir_all(d);
+        let mut out = stamp.into_bytes();
+        out.extend_from_slice(&code);
+        let tmp = cache.with_extension(format!("tmp{}", std::process::id()));
+        if std::fs::write(&tmp, &out).is_ok() {
+            let _ = std::fs::rename(&tmp, &cache);
+        }
+    }
+    Ok(code)
+}
+
+fn fnv(b: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for x in b {
+        h ^= *x as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
 fn record_event(name: &str) {
     if let Ok(mut r) = RECENT.lock() {
         if r.len() >= 50 {
@@ -881,8 +1197,12 @@ impl UserData for Ctx {
         // ctx:on(event, fn [, {priority = n}]) -> unsubscribe()
         m.add_method("on", |lua, this, (event, func, opts): (String, Function, Option<Table>)| {
             let k = this.k()?;
-            let prio = opts.and_then(|o| o.get::<Option<i64>>("priority").ok().flatten()).unwrap_or(0);
-            let id = k.on(this.id, &event, func, prio)?;
+            let prio = opts.as_ref().and_then(|o| o.get::<Option<i64>>("priority").ok().flatten()).unwrap_or(0);
+            let timeout = opts
+                .as_ref()
+                .and_then(|o| o.get::<Option<f64>>("timeout_ms").ok().flatten())
+                .map(|ms| std::time::Duration::from_millis(ms.max(0.0) as u64));
+            let id = k.on_with(this.id, &event, func, prio, timeout)?;
             let w = k.weak();
             lua.create_function(move |_, ()| {
                 if let Some(k) = Kernel::from_weak(&w) {
@@ -899,6 +1219,17 @@ impl UserData for Ctx {
         m.add_async_method("bail", |lua, this, (event, rest): (String, MultiValue)| async move {
             let k = this.k()?;
             Ok(k.bail(&event, args_from(&lua, rest)).await)
+        });
+        // ctx:reload_barrier(): wait until no plugin reload is in progress
+        m.add_async_method("reload_barrier", |_, this, ()| async move {
+            this.k()?.reload_barrier().await;
+            Ok(())
+        });
+        m.add_method("has_listeners", |_, this, event: String| Ok(this.k()?.listener_count(&event) > 0));
+        // ctx:policy(event, ...) -> {decision, reason, reasons} (fail-closed security dispatch)
+        m.add_async_method("policy", |lua, this, (event, rest): (String, MultiValue)| async move {
+            let k = this.k()?;
+            k.policy(&event, args_from(&lua, rest)).await
         });
         m.add_async_method("waterfall", |_, this, (event, value, rest): (String, Value, MultiValue)| async move {
             let k = this.k()?;
@@ -919,8 +1250,20 @@ impl UserData for Ctx {
         m.add_method("spawn", |lua, this, (f, args): (Function, MultiValue)| {
             let k = this.k()?;
             let plugin = k.ctx_plugin(this.id).unwrap_or_default();
+            // a task spawned inside a tool call keeps its execution context (SPEC §3.6)
+            let inherited = match mare_shared::exec_ctx::current(lua) {
+                Some(_) => Some(mare_shared::exec_ctx::inherit_thread(lua, f.clone())?),
+                None => None,
+            };
             let h = tokio::task::spawn_local(async move {
-                if let Err(e) = f.call_async::<()>(args).await {
+                let r = match inherited {
+                    Some(th) => match th.into_async::<()>(args) {
+                        Ok(fut) => fut.await,
+                        Err(e) => Err(e),
+                    },
+                    None => f.call_async::<()>(args).await,
+                };
+                if let Err(e) = r {
                     tracing::warn!("task of {plugin} failed: {e}");
                 }
             });
@@ -960,6 +1303,23 @@ impl UserData for Ctx {
             Ok(t)
         });
         m.add_method("problems", |_, this, ()| Ok(this.k()?.problems()));
+        // profile() -> { {at=ms, took=ms, label=}, ... } startup timeline + plugin load times
+        // ctx:profile_mark(label): add a point to the /profile timeline (e.g. a cache invalidation)
+        m.add_method("profile_mark", |_, _, label: String| {
+            mare_shared::profile::mark(&label);
+            Ok(())
+        });
+        m.add_method("profile", |lua, _, ()| {
+            let t = lua.create_table()?;
+            for (i, e) in mare_shared::profile::entries().into_iter().enumerate() {
+                let r = lua.create_table()?;
+                r.set("at", e.at.as_secs_f64() * 1000.0)?;
+                r.set("took", e.took.as_secs_f64() * 1000.0)?;
+                r.set("label", e.label)?;
+                t.set(i + 1, r)?;
+            }
+            Ok(t)
+        });
         m.add_meta_function(MetaMethod::Index, |lua, (ud, key): (AnyUserData, String)| {
             let this = ud.borrow::<Self>()?;
             let k = this.k()?;
@@ -1006,6 +1366,48 @@ pub fn lua_serde_check(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+/// One policy vote: `(decision, reason)`; `None` = unrecognised (counted as deny).
+fn parse_vote(v: &Value) -> Option<(&'static str, Option<String>)> {
+    let norm = |s: &str| match s {
+        "allow" => Some("allow"),
+        "ask" => Some("ask"),
+        "deny" => Some("deny"),
+        _ => None,
+    };
+    let text = |v: Value| match v {
+        Value::String(s) => s.to_str().ok().map(|s| s.to_string()),
+        Value::Nil => None,
+        Value::Boolean(_) => None,
+        other => Some(format!("{other:?}")),
+    };
+    match v {
+        Value::Nil | Value::Boolean(true) => Some(("allow", None)),
+        Value::Boolean(false) => Some(("deny", None)),
+        Value::String(s) => norm(&s.to_str().ok()?).map(|d| (d, None)),
+        Value::Table(t) => {
+            let reason = text(t.get::<Value>("reason").ok()?);
+            if let Ok(Value::String(d)) = t.get::<Value>("decision") {
+                return norm(&d.to_str().ok()?).map(|d| (d, reason));
+            }
+            for k in ["block", "deny"] {
+                match t.get::<Value>(k).ok()? {
+                    Value::Nil | Value::Boolean(false) => {}
+                    other => return Some(("deny", text(other).or(reason))),
+                }
+            }
+            match t.get::<Value>("ask").ok()? {
+                Value::Nil | Value::Boolean(false) => {}
+                other => return Some(("ask", text(other).or(reason))),
+            }
+            if t.get::<Option<bool>>("allow").ok()? == Some(true) {
+                return Some(("allow", reason));
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 /// Watchdog for the main VM: a runaway plugin callback (e.g. an infinite loop) would freeze
 /// the single-threaded runtime. The runtime stamps `progress` from a tick task (which can only
 /// run while Lua is yielded); the instruction hook aborts the running Lua code when the stamp
@@ -1031,8 +1433,8 @@ pub fn install_watchdog(
         if now - since > limit.as_millis() as u64 {
             *stall = None;
             return Err(mlua::Error::runtime(format!(
-                "watchdog: Lua code ran for more than {}s without yielding (aborted)",
-                limit.as_secs()
+                "watchdog: Lua code ran for more than {}ms without yielding (aborted)",
+                limit.as_millis()
             )));
         }
         Ok(mlua::VmState::Continue)

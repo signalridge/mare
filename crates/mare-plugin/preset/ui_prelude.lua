@@ -124,6 +124,30 @@ function ui.Clip(child, max, tail)
 	return { type = "clip", child = child, max = max, tail = tail }
 end
 
+--- ui.Block(child, {title=string|spans, footer=, border_style="MareBorder", border=}) — a
+--- bordered panel with the title in the top border (SPEC §6.3.1)
+function ui.Block(child, opts)
+	opts = opts or {}
+	return {
+		type = "block",
+		child = child,
+		title = opts.title,
+		footer = opts.footer,
+		border_style = opts.border_style,
+		border = opts.border,
+	}
+end
+--- ui.List(items, {selected=1-based, focused=true, height=}) — virtually scrolled list
+function ui.List(items, opts)
+	opts = opts or {}
+	return { type = "list", items = items, selected = opts.selected, focused = opts.focused, height = opts.height }
+end
+--- ui.Split(left, right, {ratio=0.4, stack_below=84}) — list + preview panes, stacked when narrow
+function ui.Split(left, right, opts)
+	opts = opts or {}
+	return { type = "split", left = left, right = right, ratio = opts.ratio, stack_below = opts.stack_below }
+end
+
 --- Checkbox list for todos / plans: items = { {text=, done=bool, active=bool} }
 function ui.Checklist(items)
 	local out = {}

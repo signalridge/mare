@@ -1,9 +1,21 @@
--- statusline: model · effort · context usage · git branch · cost
+-- statusline: mode capsule · workflow · jobs | model · effort · context gauge · git branch · cost
+--
+-- External command (Claude Code `statusLine`): mare.plugin("statusline", { command = "~/bin/sl" })
+-- runs the command with a JSON object on stdin — session_id, transcript_path, cwd, width, model
+-- {id, name, ref}, context {used, window, percent}, cost — and shows its first output line.
+-- It reruns after each turn / model change, with a timeout; failures keep the last output.
 return {
 	name = "statusline",
 	inject = { "ui", "llm" },
-	optional = { "usage" },
-	apply = function(ctx)
+	optional = { "usage", "session", "status" },
+	config = {
+		command = nil, -- string (run via the shell) or argv table
+		command_timeout_ms = 1000,
+		-- replace the built-in segments instead of adding the command's output to them
+		command_replaces = false,
+		gauge_width = 6, -- context usage bar cells
+	},
+	apply = function(ctx, cfg)
 		local function git_branch()
 			local dir = mare.cwd
 			while dir and dir ~= "" do
@@ -35,48 +47,93 @@ return {
 			return tostring(n)
 		end
 
-		ctx.ui:status("model", {
+		-- Yazi-style status bar (SPEC §6.3.1): left = permission mode capsule, workflow marker,
+		-- background jobs; right = model + effort, context gauge, git branch
+		local mode = rawget(mare.config, "permission") -- set by a permissions plugin, if any
+		local workflow = false
+		local jobs_running = {}
+		local MODE_STYLE = { safe = "MareModeSafe", auto = "MareModeAuto", yolo = "MareModeYolo" }
+
+		ctx.ui:status("left", {
 			align = "left",
 			order = 0,
 			render = function()
-				local m = ctx.llm:current()
-				if not m then
-					return ui.Line({ ui.Span("no model · /login"):hl("MareWarning") })
+				local segs = {}
+				if mode then
+					segs[#segs + 1] = { text = string.upper(mode), style = MODE_STYLE[mode] or "MareModeAuto" }
 				end
-				local spans = { ui.Span(m.name or m.id):hl("MareMuted") }
-				local e = ctx.llm:effort()
-				if m.reasoning and e then
-					spans[#spans + 1] = ui.Span(" " .. e):hl("MareDim")
+				if workflow then
+					segs[#segs + 1] = { text = ui.icon("workflow") .. " workflow", style = "MareAccent" }
 				end
-				return ui.Line(spans)
-			end,
-		})
-
-		ctx.ui:status("context", {
-			align = "left",
-			order = 10,
-			render = function()
-				local m = ctx.llm:current()
-				local used = ctx.usage and ctx.usage:context_tokens() or 0
-				if not m or not m.context_window or used == 0 then
+				local n = 0
+				for _ in pairs(jobs_running) do
+					n = n + 1
+				end
+				if n > 0 then
+					segs[#segs + 1] = { text = ui.icon("jobs") .. " " .. n, style = "MareStatus" }
+				end
+				if #segs == 0 then
 					return nil
 				end
-				local pct = math.floor(used * 100 / m.context_window + 0.5)
-				local color = pct >= 85 and "MareError" or (pct >= 65 and "MareWarning" or "MareStatusDim")
-				return ui.Line({ ui.Span(("%s/%s (%d%%)"):format(fmt_k(used), fmt_k(m.context_window), pct)):hl(color) })
+				return ui.Line(ui.Segments(segs, "left"))
 			end,
 		})
 
-		ctx.ui:status("git", {
+		ctx.ui:status("right", {
 			align = "right",
 			order = 0,
 			render = function()
-				if not branch then
-					return nil
+				local segs = {}
+				local m = ctx.llm:current()
+				if not m then
+					segs[#segs + 1] = { text = "no model · /login", style = "MareWarning" }
+				else
+					local e = ctx.llm:effort()
+					local text = (m.name or m.id) .. ((m.reasoning and e) and (" " .. e) or "")
+					segs[#segs + 1] = { text = text, style = "MareMuted" }
+					local used = ctx.usage and ctx.usage:context_tokens() or 0
+					if m.context_window and used > 0 then
+						local frac = used / m.context_window
+						local pct = math.floor(frac * 100 + 0.5)
+						local color = pct >= 85 and "MareError" or (pct >= 65 and "MareWarning" or "MareStatusDim")
+						segs[#segs + 1] = {
+							text = ("%s %s/%s %d%%"):format(
+								ui.Gauge(frac, cfg.gauge_width),
+								fmt_k(used),
+								fmt_k(m.context_window),
+								pct
+							),
+							style = color,
+						}
+					end
 				end
-				return ui.Line({ ui.Span(" " .. branch):hl("MareDim") })
+				if branch then
+					segs[#segs + 1] = { text = ui.icon("branch") .. " " .. branch, style = "MareDim" }
+				end
+				return ui.Line(ui.Segments(segs, "right"))
 			end,
 		})
+		ctx:on("permission/changed", function(ev)
+			mode = type(ev) == "table" and (ev.preset or ev.mode) or ev
+			ctx.ui:invalidate("left")
+		end)
+		ctx:on("option/changed", function(ev)
+			if ev.name == "permission" then
+				mode = ev.value
+				ctx.ui:invalidate("left")
+			end
+		end)
+		ctx:on("workflow/changed", function(ev)
+			workflow = type(ev) == "table" and ev.enabled == true
+			ctx.ui:invalidate("left")
+		end)
+		ctx:on("jobs/changed", function(ev)
+			local j = ev and ev.job
+			if j and j.id then
+				jobs_running[j.id] = j.status == "running" and true or nil
+				ctx.ui:invalidate("left")
+			end
+		end)
 
 		ctx.ui:status("cost", {
 			align = "right",
@@ -90,19 +147,143 @@ return {
 			end,
 		})
 
+		-- subscription quota (Codex rate_limits.rs headers): remaining % per window, the weekly one
+		-- labelled "wk", the short one by its hours
+		local limits
+		local function window_label(w)
+			local m = w.window_minutes
+			if not m then
+				return nil
+			end
+			if m >= 7 * 24 * 60 - 60 then
+				return "wk"
+			end
+			if m >= 24 * 60 then
+				return ("%dd"):format(math.floor(m / 1440 + 0.5))
+			end
+			return ("%dh"):format(math.max(1, math.floor(m / 60 + 0.5)))
+		end
+		ctx.ui:status("quota", {
+			align = "right",
+			order = 5,
+			render = function()
+				if not limits then
+					return nil
+				end
+				local parts = {}
+				for _, key in ipairs({ "primary", "secondary" }) do
+					local w = limits[key]
+					if w and w.used_percent then
+						local left = math.max(0, 100 - w.used_percent)
+						local label = window_label(w)
+						parts[#parts + 1] = ("%s%d%%"):format(label and (label .. " ") or "", math.floor(left + 0.5))
+					end
+				end
+				if #parts == 0 then
+					return nil
+				end
+				local low = false
+				for _, key in ipairs({ "primary", "secondary" }) do
+					local w = limits[key]
+					if w and w.used_percent and w.used_percent >= 90 then
+						low = true
+					end
+				end
+				return ui.Line({
+					ui.Span(table.concat(parts, " · ") .. " left"):hl(low and "MareWarning" or "MareDim"),
+				})
+			end,
+		})
+		ctx:on("llm/rate-limits", function(ev)
+			limits = ev and ev.limits
+			ctx.ui:invalidate("quota")
+		end)
+
+		local external = nil -- last output line of the external command
+		local running = false
+		local function run_external()
+			if not cfg.command or running then
+				return
+			end
+			running = true
+			ctx:spawn(function()
+				local m = ctx.llm:current()
+				local used = ctx.usage and ctx.usage:context_tokens() or 0
+				local window = m and m.context_window or nil
+				local info = ctx.session and ctx.session:info() or {}
+				local totals = ctx.usage and ctx.usage:totals() or {}
+				local payload = mare.json.encode({
+					session_id = info.id,
+					transcript_path = info.path,
+					cwd = mare.cwd,
+					width = mare.ui.width and mare.ui.width() or nil,
+					model = m and { id = m.id, name = m.name, ref = m.ref } or nil,
+					context = {
+						used = used,
+						window = window,
+						percent = window and window > 0 and math.floor(used * 100 / window) or nil,
+					},
+					cost = totals.cost,
+					git_branch = branch,
+					-- the unified agent state (SPEC §5.10): state, message, session, seq
+					status = ctx.status and ctx.status:get() or nil,
+				})
+				local cmd, args
+				if type(cfg.command) == "table" then
+					cmd, args = cfg.command[1], { table.unpack(cfg.command, 2) }
+				else
+					cmd, args = "sh", { "-c", cfg.command }
+				end
+				local ok, r = pcall(mare.proc.run, {
+					cmd = cmd,
+					args = args,
+					input = payload,
+					timeout_ms = cfg.command_timeout_ms,
+					max_output = 4096,
+				})
+				running = false
+				if ok and r and not r.timed_out and r.code == 0 then
+					local line = string.match(r.stdout or "", "^([^\n]*)") or ""
+					external = mare.text.sanitize(line)
+					ctx.ui:invalidate("external")
+				end
+			end)
+		end
+		if cfg.command then
+			ctx.ui:status("external", {
+				align = "left",
+				order = 100,
+				render = function()
+					if not external or external == "" then
+						return nil
+					end
+					return ui.Line({ ui.Span(external):hl("MareStatus") })
+				end,
+			})
+			if cfg.command_replaces then
+				for _, id in ipairs({ "left", "right", "cost", "quota" }) do
+					ctx.ui:status(id, { render = function() end })
+				end
+			end
+			ctx:on("app/ready", run_external)
+		end
+
 		local function refresh()
-			for _, id in ipairs({ "model", "context", "cost" }) do
+			for _, id in ipairs({ "right", "cost" }) do
 				ctx.ui:invalidate(id)
 			end
+			run_external()
 		end
 		ctx:on("llm/model-changed", refresh)
 		ctx:on("llm/providers-changed", refresh)
 		ctx:on("usage/changed", refresh)
+		ctx:on("status/changed", run_external)
 		ctx:on("agent/end", function()
+			run_external()
 			local b = git_branch()
 			if b ~= branch then
 				branch = b
-				ctx.ui:invalidate("git")
+				ctx.ui:invalidate("right")
 			end
 		end)
 	end,

@@ -2,14 +2,18 @@
 -- sees it on the next turn); `!!cmd` runs it without adding anything to the context.
 -- Uses the same shell, prelude and MARE_* environment as the bash tool.
 
-local MAX_CONTEXT_LINES = 2000
-local MAX_CONTEXT_BYTES = 50 * 1024
-
 return {
 	name = "shell-mode",
 	inject = { "tools" },
 	optional = { "agent" },
-	config = { timeout_ms = 600000 },
+	config = {
+		timeout_ms = 600000,
+		-- what the model sees of the output (middle-truncated beyond this)
+		context_max_lines = 2000,
+		context_max_bytes = 50 * 1024,
+		-- collapsed transcript preview; the expanded view (Ctrl+O) always shows everything
+		preview_lines = 5,
+	},
 	apply = function(ctx, cfg)
 		local U = mare.ui
 
@@ -18,24 +22,38 @@ return {
 				io.stderr:write(out, "\n")
 				return
 			end
-			local label = (private and "Shell!(" or "Shell(") .. (string.gsub(cmd, "\n.*", " …")) .. ")"
-			local state = (code == 0) and "ok" or "error"
+			-- Claude Code bash mode: the command shows as "! cmd", output hangs below it
+			local head = ui.Paragraph(
+				ui.Line({
+					ui.Span(private and "!! " or "! "):hl(code == 0 and "MareAccent" or "MareError"),
+					ui.Span(cmd):hl("MareToolName"),
+					ui.Span(private and "  (not added to context)" or ""):hl("MareDim"),
+				}),
+				{ ui.Span("  ") }
+			)
 			local text = string.gsub(out, "%s+$", "")
 			if text == "" then
 				text = "(no output)"
 			end
 			local function node(expanded)
-				local body = U.ToolCall:result_text(text, code ~= 0, expanded)
-				return ui.Lines({ U.ToolCall:header(label, state), U.ToolCall:body(body) })
+				local body = U.ToolCall:result_text(text, code ~= 0, true)
+				if not expanded then
+					body = ui.Clip(body, cfg.preview_lines)
+				end
+				return ui.Lines({ head, U.ToolCall:body(body) })
 			end
 			U.finish(U.push("tool", { node = node(false), expanded = node(true) }))
 		end
 
 		local function run(cmd)
-			local prog, args = ctx.tools:shell_command(cmd)
+			local ok, prog, args, input = pcall(ctx.tools.shell_command, ctx.tools, cmd)
+			if not ok then
+				return tostring(prog), -1
+			end
 			local r = mare.proc.run({
 				cmd = prog,
 				args = args,
+				input = input,
 				stderr = "merge",
 				timeout_ms = cfg.timeout_ms,
 				env = ctx.tools:process_env(),
@@ -76,7 +94,7 @@ return {
 				end
 				local body = mare.text.truncate(
 					out,
-					{ max_lines = MAX_CONTEXT_LINES, max_bytes = MAX_CONTEXT_BYTES, keep = "middle" }
+					{ max_lines = cfg.context_max_lines, max_bytes = cfg.context_max_bytes, keep = "middle" }
 				)
 				local xml = ('<bash command="%s" exit_code="%d">\n%s\n</bash>'):format(
 					(string.gsub(cmd, '"', "&quot;")),
