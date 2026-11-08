@@ -7,7 +7,10 @@ pub mod frame;
 pub mod highlight;
 pub mod keys;
 pub mod markdown;
+pub mod modes;
+pub mod out;
 pub mod render;
+pub mod schedule;
 pub use mare_shared::style;
 pub mod term;
 

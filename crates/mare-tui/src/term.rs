@@ -1,191 +1,454 @@
-//! Main-screen renderer: finished content is written into the terminal's native scrollback;
-//! the live area at the bottom is diff-redrawn inside synchronized-output brackets (CSI 2026).
+//! Main-screen renderer (SPEC §6.4.1). Finished content goes into the terminal's native
+//! scrollback exactly once; the live area at the bottom is diff-redrawn.
+//!
+//! - **Scrollback insertion** (Codex `insert_history.rs`): once the live area's absolute
+//!   position is known, committed lines are written into a scroll region (DECSTBM) above the live
+//!   area, so the top rows scroll into history and the live area is not repainted. Without a
+//!   known position (before the cursor-position reply, after a resize), inside Zellij (which
+//!   doesn't reflow scroll regions; Codex `ZellijRaw`) or when the live area fills the screen,
+//!   the commit is written at the live area's top and the live area is repainted below it.
+//! - **Active-area diff** (OpenTUI `renderer.zig`): rows are compared whole, then cell by cell;
+//!   unchanged rows are skipped, a changed row rewrites only its changed run (adjacent same-style
+//!   cells merged into one SGR run); no change at all writes zero bytes — not even the
+//!   synchronized-output brackets.
+//! - Every erase (`ESC [ J`, `ESC [ K`) follows an explicit SGR reset, so a leftover background
+//!   can't paint the cleared cells (jcode TERMINAL_CAPABILITIES §1).
+//! - Frames are built as bytes by [`Renderer::frame`] (pure: tests read them) and sent to the
+//!   single write exit ([`crate::out`]).
 
-use std::io::Write;
+use std::fmt::Write as _;
 
-use super::style::{ColorMode, Line, line_to_ansi};
+use unicode_segmentation::UnicodeSegmentation;
+
+use super::style::{ColorMode, Line, Span, Style, grapheme_width, line_to_ansi};
+
+/// What the renderer may use from the terminal (SPEC §6.4.1 capability detection).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenderCaps {
+    /// synchronized output (CSI ? 2026)
+    pub sync: bool,
+    /// DECSTBM scroll regions can be used for scrollback insertion (false inside Zellij)
+    pub scroll_region: bool,
+}
+
+impl Default for RenderCaps {
+    fn default() -> Self {
+        Self { sync: true, scroll_region: std::env::var_os("ZELLIJ").is_none() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Cell {
+    text: String,
+    width: usize,
+    style: Style,
+}
+
+/// One row as cells (graphemes with their width and style), fill background expanded.
+fn cells_of(line: &Line, width: usize) -> Vec<Cell> {
+    let mut out: Vec<Cell> = vec![];
+    let mut used = 0;
+    'spans: for span in &line.spans {
+        for g in span.text.graphemes(true) {
+            if g.chars().any(|c| c.is_control()) {
+                continue; // dropped by line_to_ansi's final check too
+            }
+            let w = grapheme_width(g);
+            if w == 0 {
+                if let Some(last) = out.last_mut() {
+                    last.text.push_str(g);
+                }
+                continue;
+            }
+            if used + w > width {
+                break 'spans;
+            }
+            used += w;
+            out.push(Cell { text: g.to_string(), width: w, style: span.style });
+        }
+    }
+    if let Some(bg) = line.fill_bg {
+        let mut st = Style::new();
+        st.bg = Some(bg);
+        while used < width {
+            out.push(Cell { text: " ".into(), width: 1, style: st });
+            used += 1;
+        }
+    }
+    out
+}
+
+fn cells_width(cells: &[Cell]) -> usize {
+    cells.iter().map(|c| c.width).sum()
+}
+
+/// SGR + text for a run of cells; adjacent same-style cells become one span (one SGR run).
+fn cells_ansi(cells: &[Cell], mode: ColorMode) -> String {
+    let mut line = Line::empty();
+    for c in cells {
+        line.push(Span::styled(c.text.clone(), c.style));
+    }
+    let w = cells_width(cells);
+    let mut s = line_to_ansi(&line, w.max(1), mode);
+    s.push_str("\x1b[0m");
+    s
+}
 
 pub struct Renderer {
-    prev: Vec<String>,
-    prev_widths: Vec<usize>,
+    prev: Vec<Vec<Cell>>,
     /// row (within the live area) where the terminal cursor currently sits
     cursor_row: usize,
+    /// where the visible cursor is parked (None: hidden)
+    cursor: Option<(usize, usize)>,
+    cursor_visible: bool,
+    /// absolute screen row (1-based) of the live area's top, when known
+    top: Option<usize>,
     pub color: ColorMode,
     pub width: usize,
-    out: std::io::Stdout,
+    pub height: usize,
+    pub caps: RenderCaps,
 }
 
 impl Renderer {
     pub fn new(width: usize) -> Self {
         Self {
             prev: vec![],
-            prev_widths: vec![],
             cursor_row: 0,
+            cursor: None,
+            cursor_visible: true,
+            top: None,
             color: ColorMode::detect(),
             width,
-            out: std::io::stdout(),
+            height: 24,
+            caps: RenderCaps::default(),
         }
     }
 
-    /// Width changed: the previous live area may have re-wrapped; compute how many physical
-    /// rows it occupies now so we can move back to its top.
-    pub fn resize(&mut self, width: usize) {
-        if width == self.width {
-            return;
+    /// The cursor-position reply arrived (row is 1-based): the live area's top is
+    /// `row - cursor_row` as of when the query was queued (no frame is drawn in between).
+    pub fn anchor(&mut self, cursor_abs_row: usize) {
+        self.top = cursor_abs_row.checked_sub(self.cursor_row).filter(|t| *t >= 1);
+    }
+
+    /// Row of the live area the cursor is on now (to correlate a cursor-position query).
+    pub fn cursor_row(&self) -> usize {
+        self.cursor_row
+    }
+
+    /// Whether committed lines will go through a scroll region (tests, `/profile`).
+    pub fn scroll_insert_ready(&self) -> bool {
+        self.caps.scroll_region && self.top.is_some()
+    }
+
+    /// Width or height changed: the previous live area may have re-wrapped; compute how many
+    /// physical rows it occupies now so we can move back to its top and clear it.
+    pub fn resize(&mut self, width: usize, height: usize) {
+        crate::out::write(self.resize_bytes(width, height));
+    }
+
+    pub fn resize_bytes(&mut self, width: usize, height: usize) -> Vec<u8> {
+        let changed_w = width != self.width;
+        self.height = height.max(1);
+        if !changed_w {
+            // the terminal keeps content anchored in its own way: position unknown now
+            self.top = None;
+            return vec![];
         }
-        let old_cursor_rows: usize = self.prev_widths[..self.cursor_row.min(self.prev_widths.len())]
+        let old_cursor_rows: usize = self.prev[..self.cursor_row.min(self.prev.len())]
             .iter()
-            .map(|w| w.max(&1).div_ceil(width.max(1)))
+            .map(|r| cells_width(r).max(1).div_ceil(width.max(1)))
             .sum();
-        let mut s = String::from("\x1b[?2026h");
-        if old_cursor_rows > 0 {
-            let _ = std::fmt::Write::write_fmt(&mut s, format_args!("\x1b[{old_cursor_rows}A"));
+        let mut s = String::new();
+        if self.caps.sync {
+            s.push_str("\x1b[?2026h");
         }
-        s.push_str("\r\x1b[J\x1b[?2026l");
-        let _ = self.out.write_all(s.as_bytes());
-        let _ = self.out.flush();
+        if old_cursor_rows > 0 {
+            let _ = write!(s, "\x1b[{old_cursor_rows}A");
+        }
+        s.push_str("\r\x1b[0m\x1b[J");
+        if self.caps.sync {
+            s.push_str("\x1b[?2026l");
+        }
         self.prev.clear();
-        self.prev_widths.clear();
         self.cursor_row = 0;
+        self.cursor = None;
+        self.top = None;
         self.width = width;
+        s.into_bytes()
     }
 
     /// Forget the live area (after leaving the alternate screen or clearing the screen).
     pub fn invalidate(&mut self) {
         self.prev.clear();
-        self.prev_widths.clear();
         self.cursor_row = 0;
+        self.cursor = None;
+        self.top = None;
     }
 
     /// Erase the live area entirely (used before exit / when handing the terminal to others).
     pub fn erase(&mut self) {
         let mut s = String::new();
         if self.cursor_row > 0 {
-            let _ = std::fmt::Write::write_fmt(&mut s, format_args!("\x1b[{}A", self.cursor_row));
+            let _ = write!(s, "\x1b[{}A", self.cursor_row);
         }
-        s.push_str("\r\x1b[J");
-        let _ = self.out.write_all(s.as_bytes());
-        let _ = self.out.flush();
+        s.push_str("\r\x1b[0m\x1b[J");
+        let top = self.top;
         self.invalidate();
+        // the cursor is back at the live area's top: its absolute row is unchanged
+        self.top = top;
+        crate::out::write(s.into_bytes());
     }
 
     pub fn clear_screen(&mut self) {
-        let _ = self.out.write_all(b"\x1b[2J\x1b[H");
-        let _ = self.out.flush();
         self.invalidate();
+        // cursor home: the live area starts at the first row
+        self.top = Some(1);
+        crate::out::write(b"\x1b[2J\x1b[H".to_vec());
     }
 
-    /// Draw one frame. `commit` lines go to scrollback above the live area; `lines` is the new
-    /// live area; `cursor` = (row, col) to park the real cursor (for IME), or None to hide it.
+    /// Draw one frame (see [`Renderer::frame`]).
     pub fn draw(&mut self, commit: &[Line], lines: &[Line], cursor: Option<(usize, usize)>) {
+        let b = self.frame(commit, lines, cursor);
+        crate::out::write(b);
+    }
+
+    /// Build one frame. `commit` lines go to scrollback above the live area; `lines` is the new
+    /// live area; `cursor` = (row, col) to park the real cursor (for IME), or None to hide it.
+    /// Returns the bytes to write — empty when nothing changed.
+    pub fn frame(&mut self, commit: &[Line], lines: &[Line], cursor: Option<(usize, usize)>) -> Vec<u8> {
         let w = self.width.max(1);
-        let ansi: Vec<String> = lines.iter().map(|l| line_to_ansi(l, w, self.color)).collect();
-        if commit.is_empty() && ansi == self.prev && cursor.map(|c| c.0) == Some(self.cursor_row) {
-            // nothing changed except maybe the cursor column
-            if let Some((_, col)) = cursor {
-                let s = format!("\r\x1b[{}G\x1b[?25h", col + 1);
-                let _ = self.out.write_all(s.as_bytes());
-                let _ = self.out.flush();
-            }
-            return;
+        let new: Vec<Vec<Cell>> = lines.iter().map(|l| cells_of(l, w)).collect();
+        if commit.is_empty() && new == self.prev && cursor == self.cursor {
+            return vec![];
         }
         let mut s = String::with_capacity(4096);
-        s.push_str("\x1b[?2026h\x1b[?25l");
-        // go to the top of the live area
-        if self.cursor_row > 0 {
-            let _ = std::fmt::Write::write_fmt(&mut s, format_args!("\x1b[{}A", self.cursor_row));
+        if self.caps.sync {
+            s.push_str("\x1b[?2026h");
         }
-        s.push('\r');
-        let mut first_changed = 0;
+        if self.cursor_visible {
+            s.push_str("\x1b[?25l");
+            self.cursor_visible = false;
+        }
+        let mut at = self.cursor_row; // the live-area row the cursor is on
+        let h = self.height.max(1);
+        let old_len = self.prev.len();
+
+        // 1. commit into scrollback
         if !commit.is_empty() {
-            s.push_str("\x1b[J");
-            for l in commit {
-                s.push_str(&line_to_ansi(l, w, self.color));
-                s.push_str("\r\n");
-            }
-            self.prev.clear();
-        } else {
-            while first_changed < ansi.len()
-                && first_changed < self.prev.len()
-                && ansi[first_changed] == self.prev[first_changed]
-            {
-                first_changed += 1;
-            }
-            if first_changed > 0 {
-                let _ = std::fmt::Write::write_fmt(&mut s, format_args!("\x1b[{first_changed}B"));
-            }
-        }
-        s.push_str("\x1b[J");
-        for (i, a) in ansi.iter().enumerate().skip(first_changed) {
-            if i > first_changed {
-                s.push_str("\r\n");
-            }
-            s.push_str(a);
-        }
-        // when nothing was printed in this pass (pure shrink), we are at row first_changed
-        // physical row of the cursor after printing (on a pure shrink we stay at first_changed)
-        let row = if ansi.len() > first_changed { ansi.len() - 1 } else { first_changed };
-        match cursor {
-            Some((crow, ccol)) => {
-                if row > crow {
-                    let _ = std::fmt::Write::write_fmt(&mut s, format_args!("\x1b[{}A", row - crow));
-                } else if crow > row {
-                    let _ = std::fmt::Write::write_fmt(&mut s, format_args!("\x1b[{}B", crow - row));
+            let region_end = self.top.filter(|_| self.caps.scroll_region && old_len > 0).and_then(|t| t.checked_sub(1));
+            match region_end {
+                Some(r) if r >= 1 => {
+                    // DECSTBM: rows 1..=r scroll, the live area below them stays as it is
+                    s.push_str("\x1b7");
+                    let _ = write!(s, "\x1b[1;{r}r\x1b[{r};1H");
+                    for l in commit {
+                        s.push_str("\r\n");
+                        s.push_str(&line_to_ansi(l, w, self.color));
+                        s.push_str("\x1b[0m");
+                    }
+                    s.push_str("\x1b[r\x1b8");
                 }
-                let _ = std::fmt::Write::write_fmt(&mut s, format_args!("\r\x1b[{}G\x1b[?25h", ccol + 1));
-                self.cursor_row = crow;
-            }
-            None => {
-                self.cursor_row = row;
+                _ => {
+                    // at the live area's top: commit, then repaint the live area below it
+                    if at > 0 {
+                        let _ = write!(s, "\x1b[{at}A");
+                    }
+                    s.push_str("\r\x1b[0m\x1b[J");
+                    for l in commit {
+                        s.push_str(&line_to_ansi(l, w, self.color));
+                        s.push_str("\x1b[0m\r\n");
+                    }
+                    at = 0;
+                    if let Some(t) = self.top {
+                        // the live area now starts `commit.len()` rows lower (minus any scroll)
+                        let bottom = t + commit.len(); // row the cursor is on now
+                        self.top = if bottom > h { Some(h) } else { Some(bottom) };
+                    }
+                    self.prev.clear();
+                }
             }
         }
-        s.push_str("\x1b[?2026l");
-        let _ = self.out.write_all(s.as_bytes());
-        let _ = self.out.flush();
-        self.prev_widths = lines.iter().map(|l| l.width().min(w)).collect();
-        self.prev = ansi;
+
+        // 2. diff the live area
+        let move_to = |s: &mut String, at: &mut usize, row: usize| {
+            if row < *at {
+                let _ = write!(s, "\x1b[{}A", *at - row);
+            } else if row > *at {
+                let _ = write!(s, "\x1b[{}B", row - *at);
+            }
+            *at = row;
+        };
+        let have = self.prev.len();
+        for (i, row) in new.iter().enumerate() {
+            if i < have {
+                let old = &self.prev[i];
+                if old == row {
+                    continue;
+                }
+                // first differing cell; with equal widths also trim the common suffix
+                let fc = old.iter().zip(row.iter()).take_while(|(a, b)| a == b).count();
+                let (ow, nw) = (cells_width(old), cells_width(row));
+                let mut end = row.len();
+                if ow == nw {
+                    let common = old.iter().rev().zip(row.iter().rev()).take_while(|(a, b)| a == b).count();
+                    end = (row.len() - common).max(fc);
+                }
+                move_to(&mut s, &mut at, i);
+                let col = cells_width(&row[..fc]);
+                let _ = write!(s, "\r\x1b[{}G", col + 1);
+                if fc < end {
+                    s.push_str(&cells_ansi(&row[fc..end], self.color));
+                }
+                if nw < ow {
+                    s.push_str("\x1b[0m\x1b[K");
+                }
+            } else {
+                // a new row below the old live area: newline from the last row (may scroll)
+                if have == 0 && i == 0 {
+                    move_to(&mut s, &mut at, 0);
+                    s.push('\r');
+                } else {
+                    move_to(&mut s, &mut at, i - 1);
+                    s.push_str("\r\n");
+                    at = i;
+                    if let Some(t) = self.top
+                        && t + i > h
+                    {
+                        // the screen scrolled one row: the live area's top moved up
+                        self.top = (t > 1).then(|| t - 1);
+                    }
+                }
+                s.push_str(&cells_ansi(row, self.color));
+            }
+        }
+        if new.len() < have {
+            // shrink: clear the rows that are gone
+            if new.is_empty() {
+                move_to(&mut s, &mut at, 0);
+                s.push_str("\r\x1b[0m\x1b[J");
+            } else {
+                move_to(&mut s, &mut at, new.len() - 1);
+                s.push_str("\r\n\x1b[0m\x1b[J");
+                at = new.len();
+                // the cursor sits one row below the area now; step back up for accounting
+                s.push_str("\x1b[1A");
+                at = at.saturating_sub(1);
+            }
+        }
+        // 3. park the cursor
+        if let Some((crow, ccol)) = cursor {
+            let crow = crow.min(new.len().saturating_sub(1));
+            move_to(&mut s, &mut at, crow);
+            let _ = write!(s, "\r\x1b[{}G\x1b[?25h", ccol + 1);
+            self.cursor_visible = true;
+        }
+        if self.caps.sync {
+            s.push_str("\x1b[?2026l");
+        }
+        self.cursor_row = at;
+        self.cursor = cursor;
+        self.prev = new;
+        s.into_bytes()
     }
 }
 
-/// Desktop-notification escape sequence (SPEC §6.8): OSC 9 (iTerm2, WezTerm, Ghostty, …),
-/// OSC 777 (urxvt, foot, VTE terminals), kitty's OSC 99. `protocol` = "auto" | "osc9" |
-/// "osc777" | "osc99". Inside tmux / GNU screen the sequence is wrapped in a DCS passthrough.
-pub fn notification_sequence(title: &str, body: &str, protocol: &str) -> String {
-    let clean = |s: &str| s.chars().filter(|c| !c.is_control() && *c != ';').collect::<String>();
-    let (title, body) = (clean(title), clean(body));
-    let proto = match protocol {
-        "auto" | "" => detect_notification_protocol(),
-        p => p,
-    };
-    let seq = match proto {
-        "osc777" => format!("\x1b]777;notify;{title};{body}\x1b\\"),
-        "osc99" => format!("\x1b]99;i=1:d=0;{title}\x1b\\\x1b]99;i=1:d=1:p=body;{body}\x1b\\"),
-        _ => format!("\x1b]9;{title}: {body}\x07"),
-    };
-    passthrough(&seq)
-}
+// Notifications moved to the single write exit; kept here for existing callers.
+pub use crate::out::notification_sequence;
 
-fn detect_notification_protocol() -> &'static str {
-    let term = std::env::var("TERM").unwrap_or_default();
-    let prog = std::env::var("TERM_PROGRAM").unwrap_or_default();
-    if std::env::var_os("KITTY_WINDOW_ID").is_some() || term.contains("kitty") {
-        "osc99"
-    } else if std::env::var_os("VTE_VERSION").is_some() || term.contains("rxvt") || term.starts_with("foot") {
-        "osc777"
-    } else {
-        let _ = prog;
-        "osc9"
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(width: usize, height: usize) -> Renderer {
+        let mut r = Renderer::new(width);
+        r.height = height;
+        r.color = ColorMode::TrueColor;
+        r.caps = RenderCaps { sync: true, scroll_region: true };
+        r
     }
-}
+    fn lines(v: &[&str]) -> Vec<Line> {
+        v.iter().map(|s| Line::raw(*s)).collect()
+    }
+    fn s(b: Vec<u8>) -> String {
+        String::from_utf8(b).unwrap()
+    }
 
-/// Wrap an escape sequence so tmux / screen forward it to the outer terminal.
-fn passthrough(seq: &str) -> String {
-    if std::env::var_os("TMUX").is_some() {
-        // tmux: DCS tmux; <seq with every ESC doubled> ST (needs `allow-passthrough on`)
-        format!("\x1bPtmux;{}\x1b\\", seq.replace('\x1b', "\x1b\x1b"))
-    } else if std::env::var("TERM").is_ok_and(|t| t.starts_with("screen")) {
-        format!("\x1bP{seq}\x1b\\")
-    } else {
-        seq.to_string()
+    #[test]
+    fn no_change_writes_zero_bytes() {
+        let mut t = r(20, 10);
+        assert!(!t.frame(&[], &lines(&["a", "b"]), Some((1, 1))).is_empty());
+        assert!(t.frame(&[], &lines(&["a", "b"]), Some((1, 1))).is_empty(), "not even 2026");
+    }
+
+    #[test]
+    fn a_changed_row_rewrites_only_its_changed_run() {
+        let mut t = r(20, 10);
+        t.frame(&[], &lines(&["status: idle  12s", "> hello"]), None);
+        let out = s(t.frame(&[], &lines(&["status: busy  12s", "> hello"]), None));
+        // row 1 untouched, row 0 rewritten from column 9 ("idle" → "busy") only
+        assert!(out.contains("\x1b[9G"), "{out:?}");
+        assert!(out.contains("busy") && !out.contains("status") && !out.contains("hello"), "{out:?}");
+    }
+
+    #[test]
+    fn commits_go_through_a_scroll_region_once_the_position_is_known() {
+        let mut t = r(20, 10);
+        t.frame(&[], &lines(&["live 1", "live 2"]), None);
+        assert!(!t.scroll_insert_ready());
+        t.anchor(9 + t.cursor_row()); // live area at rows 9..=10
+        let out = s(t.frame(&lines(&["done A", "done B"]), &lines(&["live 1", "live 2"]), None));
+        assert!(out.contains("\x1b7\x1b[1;8r\x1b[8;1H\r\n"), "{out:?}");
+        assert!(out.contains("done A") && out.contains("done B") && out.contains("\x1b[r\x1b8"), "{out:?}");
+        assert!(!out.contains("live"), "the live area is not repainted: {out:?}");
+    }
+
+    #[test]
+    fn without_a_position_or_in_zellij_commits_repaint_below() {
+        let mut t = r(20, 10);
+        t.frame(&[], &lines(&["live"]), None);
+        let out = s(t.frame(&lines(&["done"]), &lines(&["live"]), None));
+        assert!(!out.contains("\x1b[1;") && out.contains("done") && out.contains("live"), "{out:?}");
+        let mut z = r(20, 10);
+        z.caps.scroll_region = false;
+        z.frame(&[], &lines(&["live"]), None);
+        z.anchor(10);
+        let out = s(z.frame(&lines(&["done"]), &lines(&["live"]), None));
+        assert!(!out.contains('r') || !out.contains("\x1b[1;"), "{out:?}");
+    }
+
+    #[test]
+    fn without_sync_the_cursor_is_hidden_while_drawing() {
+        let mut t = r(20, 10);
+        t.caps.sync = false;
+        let out = s(t.frame(&[], &lines(&["a"]), Some((0, 0))));
+        assert!(out.starts_with("\x1b[?25l") && out.ends_with("\x1b[?25h") && !out.contains("2026"), "{out:?}");
+    }
+
+    #[test]
+    fn every_erase_follows_an_sgr_reset() {
+        let mut t = r(20, 10);
+        let bg = |txt: &str| {
+            let mut st = Style::new();
+            st.bg = Some(crate::style::Color::Rgb(40, 40, 40));
+            Line::styled(txt, st).with_fill(crate::style::Color::Rgb(40, 40, 40))
+        };
+        let mut out = String::new();
+        out += &s(t.frame(&[], &[bg("a long highlighted row"), bg("x")], None));
+        out += &s(t.frame(&lines(&["done"]), &lines(&["short"]), None));
+        out += &s(t.frame(&[], &[], None));
+        for (i, _) in out.match_indices("\x1b[J").chain(out.match_indices("\x1b[K")) {
+            assert!(out[..i].ends_with("\x1b[0m"), "erase without reset at {i}: {out:?}");
+        }
+        t.resize_bytes(10, 10);
+    }
+
+    #[test]
+    fn rows_grow_and_shrink() {
+        let mut t = r(20, 10);
+        t.frame(&[], &lines(&["a"]), None);
+        let grow = s(t.frame(&[], &lines(&["a", "b", "c"]), None));
+        assert_eq!(grow.matches("\r\n").count(), 2, "{grow:?}");
+        let shrink = s(t.frame(&[], &lines(&["a"]), None));
+        assert!(shrink.contains("\x1b[J"), "{shrink:?}");
     }
 }

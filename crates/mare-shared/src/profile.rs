@@ -48,3 +48,33 @@ pub fn render() -> String {
     }
     out
 }
+
+/// Slow frames (over 16ms), newest last; a fixed ring of [`SLOW_FRAMES`] (jcode
+/// `TUI_SLOW_FRAME`). Each entry: ms since start, frame time in ms, what the frame was doing.
+pub const SLOW_FRAMES: usize = 128;
+static SLOW: Mutex<std::collections::VecDeque<(u64, f64, String)>> = Mutex::new(std::collections::VecDeque::new());
+
+pub fn slow_frame(took: Duration, what: String) {
+    let mut q = SLOW.lock().unwrap_or_else(|e| e.into_inner());
+    if q.len() == SLOW_FRAMES {
+        q.pop_front();
+    }
+    q.push_back((since_start().as_millis() as u64, took.as_secs_f64() * 1000.0, what));
+}
+
+pub fn slow_frames() -> Vec<(u64, f64, String)> {
+    SLOW.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn slow_frame_ring_keeps_the_newest_128() {
+        for i in 0..(super::SLOW_FRAMES + 5) {
+            super::slow_frame(std::time::Duration::from_millis(20), format!("f{i}"));
+        }
+        let v = super::slow_frames();
+        assert_eq!(v.len(), super::SLOW_FRAMES);
+        assert_eq!(v.last().unwrap().2, format!("f{}", super::SLOW_FRAMES + 4));
+    }
+}

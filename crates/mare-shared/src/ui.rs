@@ -250,6 +250,8 @@ pub struct UiShared {
     pub queued: std::sync::atomic::AtomicUsize,
     /// title of the plugin-supplied transcript view while it is open (`mare.ui.transcript_title`)
     pub transcript_title: RwLock<Option<String>>,
+    /// terminal capabilities (static table + startup probe + `ui/caps` listeners): `mare.ui.caps()`
+    pub caps: RwLock<serde_json::Value>,
     /// injected by the layer that owns the renderer (mare-host → mare-tui), so lower crates
     /// can render nodes / normalize keys without depending on the TUI
     pub hooks: std::sync::OnceLock<UiHooks>,
@@ -274,6 +276,7 @@ impl UiShared {
             focused: AtomicBool::new(true),
             queued: std::sync::atomic::AtomicUsize::new(0),
             transcript_title: RwLock::new(None),
+            caps: RwLock::new(serde_json::Value::Object(Default::default())),
             hooks: std::sync::OnceLock::new(),
         })
     }

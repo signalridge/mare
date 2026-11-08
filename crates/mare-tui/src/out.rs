@@ -1,0 +1,463 @@
+//! The single write exit to the terminal (SPEC §6.5): every byte mare writes to the tty goes
+//! through here, in order, on one writer thread.
+//!
+//! - **the final check runs here, on every write** ([`guard`]): frames ([`write`]) may carry only
+//!   the sequence classes the renderer emits (SGR, cursor movement, erase, scroll region, sync /
+//!   cursor / paste modes, save/restore cursor, OSC 8 links to http/https); mare's own control
+//!   writes ([`write_own`]: modes, the startup probe, title, notifications, OSC 52) additionally
+//!   their OSC / DCS / query forms, with payloads checked as untrusted (no control bytes).
+//!   Anything else — a stray control byte, an OSC 52 or title hidden in a frame, an unknown
+//!   sequence — is dropped and counted ([`dropped`]), never written;
+//! - title (OSC 2), desktop notifications (OSC 9 / 777 / 99) and clipboard (OSC 52) are built
+//!   only by the functions below, which clean their content (labels: no escapes, controls,
+//!   bidi), cap OSC 52 at 100 KB (Codex `clipboard_copy.rs`) and add tmux / screen passthrough;
+//! - the writer thread keeps the event loop off blocking tty writes and gives backpressure: the
+//!   loop draws the next frame only when the previous one is out ([`busy`], [`drained`]), so a
+//!   slow terminal gets fewer, larger frames instead of an ever-growing queue (OpenTUI renderer).
+
+use std::io::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// Max OSC 52 payload (before base64), Codex `clipboard_copy.rs`.
+pub const OSC52_MAX: usize = 100 * 1024;
+
+/// Who built the bytes: the renderer (frames) or mare's own control writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Frame,
+    Own,
+}
+
+enum Msg {
+    Bytes(Vec<u8>, Origin),
+}
+
+struct Exit {
+    tx: Mutex<Sender<Msg>>,
+    pending: AtomicUsize,
+    notify: tokio::sync::Notify,
+}
+
+static EXIT: OnceLock<Exit> = OnceLock::new();
+
+/// Test / headless seam: when set, bytes are captured here instead of written to stdout.
+static CAPTURE: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
+fn exit() -> &'static Exit {
+    EXIT.get_or_init(|| {
+        let (tx, rx) = channel::<Msg>();
+        std::thread::Builder::new()
+            .name("mare-tty-writer".into())
+            .spawn(move || {
+                let mut out = std::io::stdout();
+                while let Ok(Msg::Bytes(b, origin)) = rx.recv() {
+                    let (b, n) = guard(&b, origin);
+                    note_dropped(n);
+                    let captured = {
+                        let mut c = CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(buf) = c.as_mut() {
+                            buf.extend_from_slice(&b);
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if !captured {
+                        let _ = out.write_all(&b);
+                        let _ = out.flush();
+                    }
+                    let e = EXIT.get().expect("writer started after init");
+                    if e.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
+                        e.notify.notify_waiters();
+                    }
+                }
+            })
+            .expect("spawn tty writer");
+        Exit { tx: Mutex::new(tx), pending: AtomicUsize::new(0), notify: tokio::sync::Notify::new() }
+    })
+}
+
+/// Queue a rendered frame for the terminal (in order). Empty input writes nothing.
+pub fn write(bytes: Vec<u8>) {
+    send(bytes, Origin::Frame);
+}
+
+/// Queue one of mare's own control writes (modes, the probe; title / notify / OSC 52 use this).
+pub fn write_own(bytes: Vec<u8>) {
+    send(bytes, Origin::Own);
+}
+
+fn send(bytes: Vec<u8>, origin: Origin) {
+    if bytes.is_empty() {
+        return;
+    }
+    let e = exit();
+    e.pending.fetch_add(1, Ordering::AcqRel);
+    if e.tx.lock().unwrap_or_else(|p| p.into_inner()).send(Msg::Bytes(bytes, origin)).is_err() {
+        e.pending.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+// ---- the final check ---------------------------------------------------------------------------
+
+static DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn note_dropped(n: usize) {
+    if n == 0 {
+        return;
+    }
+    let total = DROPPED.fetch_add(n as u64, Ordering::Relaxed);
+    // log the first occurrence and then every 1000th, never per frame
+    if total == 0 || total / 1000 != (total + n as u64) / 1000 {
+        tracing::warn!("write exit dropped {n} disallowed control byte(s)/sequence(s) (total {})", total + n as u64);
+    }
+}
+
+/// Control bytes / sequences the final check dropped so far (`/profile`, tests).
+pub fn dropped() -> u64 {
+    DROPPED.load(Ordering::Relaxed)
+}
+
+/// CSI final bytes the renderer uses: SGR, cursor position/movement, erase, scroll, insert /
+/// delete, scroll region, set/reset mode (2026 sync, ?25 cursor, …).
+const FRAME_CSI: &[u8] = b"mHfABCDEFGJKSTLMPX@rhl";
+/// Extra CSI finals for mare's own writes: kitty push/pop/query (u), DECRQM ($p), CPR (n), DA (c).
+const OWN_CSI: &[u8] = b"upnc";
+/// OSC numbers mare writes itself: title, link, notifications, OSC 11 query, clipboard, kitty.
+const OWN_OSC: &[u32] = &[2, 8, 9, 11, 52, 99, 777];
+
+fn is_ctl(c: char) -> bool {
+    c.is_control()
+}
+
+/// The final check (SPEC §6.5): returns the bytes that may reach the terminal and how many
+/// disallowed items were dropped. Pure; see the module docs for what each origin may carry.
+pub fn guard(b: &[u8], origin: Origin) -> (Vec<u8>, usize) {
+    let own = origin == Origin::Own;
+    let mut out = Vec::with_capacity(b.len());
+    let mut dropped = 0usize;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == 0x1b {
+            let Some(&k) = b.get(i + 1) else {
+                dropped += 1;
+                break;
+            };
+            match k {
+                b'[' => {
+                    let mut j = i + 2;
+                    while j < b.len() && (0x30..=0x3f).contains(&b[j]) {
+                        j += 1;
+                    }
+                    while j < b.len() && (0x20..=0x2f).contains(&b[j]) {
+                        j += 1;
+                    }
+                    let Some(&f) = b.get(j) else {
+                        dropped += 1;
+                        break;
+                    };
+                    let ok = (0x40..=0x7e).contains(&f) && (FRAME_CSI.contains(&f) || (own && OWN_CSI.contains(&f)));
+                    if ok {
+                        out.extend_from_slice(&b[i..=j]);
+                    } else {
+                        dropped += 1;
+                    }
+                    i = j + 1;
+                }
+                b']' => {
+                    // OSC: payload up to BEL or ST
+                    let mut j = i + 2;
+                    let mut end = None;
+                    while j < b.len() {
+                        if b[j] == 0x07 {
+                            end = Some((j, j + 1));
+                            break;
+                        }
+                        if b[j] == 0x1b && b.get(j + 1) == Some(&b'\\') {
+                            end = Some((j, j + 2));
+                            break;
+                        }
+                        j += 1;
+                    }
+                    let Some((pend, next)) = end else {
+                        dropped += 1;
+                        break;
+                    };
+                    let body = String::from_utf8_lossy(&b[i + 2..pend]);
+                    let num: Option<u32> = body.split(';').next().and_then(|n| n.parse().ok());
+                    let clean = !body.chars().any(is_ctl);
+                    let ok = clean
+                        && match num {
+                            Some(8) => {
+                                // OSC 8 ; params ; uri — empty uri closes the link
+                                let uri = body.splitn(3, ';').nth(2).unwrap_or("");
+                                uri.is_empty() || uri.starts_with("http://") || uri.starts_with("https://")
+                            }
+                            Some(n) => own && OWN_OSC.contains(&n),
+                            None => false,
+                        };
+                    if ok {
+                        out.extend_from_slice(&b[i..next]);
+                    } else {
+                        dropped += 1;
+                    }
+                    i = next;
+                }
+                b'P' if own => {
+                    // DCS (own writes only): tmux / screen passthrough of an own sequence, or an
+                    // XTGETTCAP query (`+q` hex)
+                    let mut j = i + 2;
+                    while j < b.len() {
+                        // inside tmux passthrough ESCs are doubled: skip the pairs
+                        if b[j] == 0x1b && b.get(j + 1) == Some(&0x1b) {
+                            j += 2;
+                        } else if b[j] == 0x1b && b.get(j + 1) == Some(&b'\\') {
+                            break;
+                        } else {
+                            j += 1;
+                        }
+                    }
+                    if j >= b.len() {
+                        dropped += 1;
+                        break;
+                    }
+                    let body = &b[i + 2..j];
+                    let ok = if let Some(inner) = body.strip_prefix(b"tmux;") {
+                        let un = String::from_utf8_lossy(inner).replace("\x1b\x1b", "\x1b");
+                        guard(un.as_bytes(), Origin::Own).1 == 0
+                    } else if let Some(hex) = body.strip_prefix(b"+q") {
+                        hex.iter().all(|c| c.is_ascii_hexdigit() || *c == b';')
+                    } else {
+                        guard(body, Origin::Own).1 == 0
+                    };
+                    if ok {
+                        out.extend_from_slice(&b[i..j + 2]);
+                    } else {
+                        dropped += 1;
+                    }
+                    i = j + 2;
+                }
+                b'7' | b'8' => {
+                    out.extend_from_slice(&b[i..i + 2]);
+                    i += 2;
+                }
+                _ => {
+                    // any other ESC sequence (DCS / APC / PM / SOS in frames, two-byte escapes):
+                    // drop it up to its terminator
+                    dropped += 1;
+                    let mut j = i + 2;
+                    if matches!(k, b'P' | b'_' | b'^' | b'X') {
+                        while j < b.len() && !(b[j] == 0x1b && b.get(j + 1) == Some(&b'\\')) {
+                            j += 1;
+                        }
+                        j = (j + 2).min(b.len());
+                    }
+                    i = j;
+                }
+            }
+            continue;
+        }
+        if c < 0x20 {
+            if matches!(c, b'\r' | b'\n' | b'\t') {
+                out.push(c);
+            } else {
+                dropped += 1;
+            }
+            i += 1;
+            continue;
+        }
+        if c == 0x7f {
+            dropped += 1;
+            i += 1;
+            continue;
+        }
+        // C1 controls encoded as UTF-8 (U+0080..U+009F)
+        if c == 0xc2 && b.get(i + 1).is_some_and(|n| (0x80..=0x9f).contains(n)) {
+            dropped += 1;
+            i += 2;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    (out, dropped)
+}
+
+/// A previous write is still in flight (the terminal is slow to drain): don't draw yet.
+pub fn busy() -> bool {
+    EXIT.get().is_some_and(|e| e.pending.load(Ordering::Acquire) > 0)
+}
+
+/// Resolves when the queue is empty (backpressure wakeup for the event loop).
+pub async fn drained() {
+    let e = exit();
+    loop {
+        let n = e.notify.notified();
+        if e.pending.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        n.await;
+    }
+}
+
+/// Block until everything queued has been written, or `timeout` passes. Used before code that
+/// writes to the tty outside this exit (crossterm mode switches on enter/leave, suspend, exit).
+pub fn wait_idle(timeout: Duration) {
+    let Some(e) = EXIT.get() else { return };
+    let end = Instant::now() + timeout;
+    while e.pending.load(Ordering::Acquire) > 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_micros(200));
+    }
+}
+
+/// Tests that capture the exit's output or flip global terminal state hold this (jcode
+/// `docs/TUI_TEST_FLAKINESS.md`: global render state is serialized in tests).
+pub fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Capture output instead of writing it (tests). Returns what was captured since the last call.
+pub fn capture(on: bool) -> Vec<u8> {
+    wait_idle(Duration::from_secs(2));
+    let mut c = CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
+    let prev = c.take().unwrap_or_default();
+    if on {
+        *c = Some(vec![]);
+    }
+    prev
+}
+
+// ---- mare's own control sequences -------------------------------------------------------------
+
+/// Window title (OSC 2) from a cleaned label.
+pub fn title(text: &str) {
+    let t = mare_shared::ansi::label(text, 120);
+    write_own(format!("\x1b]2;{t}\x07").into_bytes());
+}
+
+/// Desktop notification (OSC 9 / 777 / 99 per `protocol`), plus a BEL nudge.
+pub fn notify(title: &str, body: &str, protocol: &str) {
+    let seq = notification_sequence(title, body, protocol);
+    write_own(format!("{seq}\x07").into_bytes());
+}
+
+/// Copy to the system clipboard via OSC 52 — only on an explicit user copy. `None` when the text
+/// is over [`OSC52_MAX`] (the caller falls back to a clipboard command or says so).
+pub fn osc52(text: &str) -> Option<()> {
+    if text.len() > OSC52_MAX {
+        return None;
+    }
+    let b64 = base64_encode(text.as_bytes());
+    write_own(passthrough(&format!("\x1b]52;c;{b64}\x07")).into_bytes());
+    Some(())
+}
+
+/// Desktop-notification escape sequence (SPEC §6.8): OSC 9 (iTerm2, WezTerm, Ghostty, …),
+/// OSC 777 (urxvt, foot, VTE terminals), kitty's OSC 99. `protocol` = "auto" | "osc9" |
+/// "osc777" | "osc99". Inside tmux / GNU screen the sequence is wrapped in a DCS passthrough.
+pub fn notification_sequence(title: &str, body: &str, protocol: &str) -> String {
+    let clean = |s: &str| mare_shared::ansi::label(s, 200).replace(';', ",");
+    let (title, body) = (clean(title), clean(body));
+    let proto = match protocol {
+        "auto" | "" => detect_notification_protocol(),
+        p => p,
+    };
+    let seq = match proto {
+        "osc777" => format!("\x1b]777;notify;{title};{body}\x1b\\"),
+        "osc99" => format!("\x1b]99;i=1:d=0;{title}\x1b\\\x1b]99;i=1:d=1:p=body;{body}\x1b\\"),
+        _ => format!("\x1b]9;{title}: {body}\x07"),
+    };
+    passthrough(&seq)
+}
+
+fn detect_notification_protocol() -> &'static str {
+    let term = std::env::var("TERM").unwrap_or_default();
+    if std::env::var_os("KITTY_WINDOW_ID").is_some() || term.contains("kitty") {
+        "osc99"
+    } else if std::env::var_os("VTE_VERSION").is_some() || term.contains("rxvt") || term.starts_with("foot") {
+        "osc777"
+    } else {
+        "osc9"
+    }
+}
+
+/// Wrap an escape sequence so tmux / screen forward it to the outer terminal.
+pub fn passthrough(seq: &str) -> String {
+    if std::env::var_os("TMUX").is_some() {
+        // tmux: DCS tmux; <seq with every ESC doubled> ST (needs `allow-passthrough on`)
+        format!("\x1bPtmux;{}\x1b\\", seq.replace('\x1b', "\x1b\x1b"))
+    } else if std::env::var("TERM").is_ok_and(|t| t.starts_with("screen")) {
+        format!("\x1bP{seq}\x1b\\")
+    } else {
+        seq.to_string()
+    }
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn g(b: &str, o: Origin) -> (String, usize) {
+        let (out, n) = guard(b.as_bytes(), o);
+        (String::from_utf8(out).unwrap(), n)
+    }
+
+    #[test]
+    fn frames_keep_render_sequences_and_drop_everything_else() {
+        let frame = "\x1b[?2026h\x1b[1;8r\x1b7\x1b[8;1H\x1b[31mhi\x1b[0m\x1b[K\x1b8\x1b]8;;https://x.test\x1b\\l\x1b]8;;\x1b\\\r\n\x1b[?2026l";
+        assert_eq!(g(frame, Origin::Frame), (frame.to_string(), 0));
+        // OSC 52, a title, a non-http link, DCS, a bare BEL, C1 and DEL never leave a frame
+        let (out, n) = g(
+            "a\x1b]52;c;ZXZpbA==\x07b\x1b]2;pwned\x07c\x1b]8;;javascript:x\x1b\\d\x1bPq\x1b\\e\x07f\u{9b}2Jg\x7f",
+            Origin::Frame,
+        );
+        // the C1 CSI introducer is dropped, its parameters stay plain text
+        assert_eq!((out.as_str(), n), ("abcdef2Jg", 7));
+    }
+
+    #[test]
+    fn own_writes_allow_their_sequences_with_clean_payloads_only() {
+        for ok in [
+            "\x1b]2;mare\x07",
+            "\x1b[>1u\x1b[?u\x1b[6n\x1b[c\x1b[?2026$p",
+            "\x1bP+q524742\x1b\\",
+            "\x1bPtmux;\x1b\x1b]9;done\x07\x1b\\",
+            "\x1b]11;?\x1b\\",
+        ] {
+            assert_eq!(g(ok, Origin::Own), (ok.to_string(), 0), "{ok:?}");
+        }
+        // a control byte inside an own payload is still untrusted content
+        assert_eq!(g("\x1b]2;a\u{9b}b\x07", Origin::Own).1, 1);
+        assert_eq!(g("\x1bPtmux;\x1b\x1b]2;x\x1b\x1bPq\x1b\x1b\\\x1b\\", Origin::Own).1, 1);
+        // frames can't use own-only forms
+        assert_eq!(g("\x1b[6n", Origin::Frame).1, 1);
+    }
+
+    #[test]
+    fn own_sequences_carry_only_cleaned_content() {
+        let s = notification_sequence("mare", "done\x1b]52;c;ZXZpbA==\x07 \u{202E}x", "osc9");
+        assert_eq!(s.matches('\x1b').count(), 1, "{s:?}");
+        assert!(s.contains("done x"), "{s:?}");
+        assert_eq!(base64_encode(b"hi!"), "aGkh");
+        assert_eq!(base64_encode(b"h"), "aA==");
+        assert!(osc52(&"x".repeat(OSC52_MAX + 1)).is_none());
+    }
+}

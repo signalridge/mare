@@ -107,8 +107,10 @@ impl Style {
             link: 0,
         }
     }
+    /// Hyperlink target (OSC 8). Only validated http/https URLs become links; anything else
+    /// stays plain text (SPEC §6.5).
     pub fn link(mut self, url: &str) -> Self {
-        self.link = link_id(url);
+        self.link = if crate::ansi::valid_link(url) { link_id(url) } else { 0 };
         self
     }
     pub fn fg(mut self, c: Color) -> Self {
@@ -249,9 +251,32 @@ pub fn str_width(s: &str) -> usize {
     s.graphemes(true).map(grapheme_width).sum()
 }
 
+/// Width overrides `(first code point, last code point, width)` from the `char_widths` option
+/// (SPEC §6.4.1: width rules can be appended in init.lua). Checked by the first char of a
+/// grapheme; empty by default (no cost).
+static WIDTH_OVERRIDES: std::sync::RwLock<Vec<(u32, u32, u8)>> = std::sync::RwLock::new(Vec::new());
+static HAS_WIDTH_OVERRIDES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_width_overrides(mut ranges: Vec<(u32, u32, u8)>) {
+    ranges.retain(|(a, b, w)| a <= b && *w <= 2);
+    HAS_WIDTH_OVERRIDES.store(!ranges.is_empty(), std::sync::atomic::Ordering::Release);
+    *WIDTH_OVERRIDES.write().unwrap_or_else(|e| e.into_inner()) = ranges;
+}
+
 pub fn grapheme_width(g: &str) -> usize {
     if g == "\t" {
         return 4;
+    }
+    if HAS_WIDTH_OVERRIDES.load(std::sync::atomic::Ordering::Acquire)
+        && let Some(c) = g.chars().next()
+        && let Some((_, _, w)) = WIDTH_OVERRIDES
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .rev()
+            .find(|(a, b, _)| (*a..=*b).contains(&(c as u32)))
+    {
+        return *w as usize;
     }
     // Emoji presentation selectors / ZWJ sequences: UnicodeWidthStr handles most.
     let w = UnicodeWidthStr::width(g);
@@ -479,46 +504,9 @@ pub fn expand_tabs(s: &str) -> String {
 
 /// Strip ANSI escape sequences and control chars from untrusted text (tool output).
 pub fn sanitize(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\x1b' => {
-                // CSI / OSC / single-char escapes
-                match chars.peek() {
-                    Some('[') => {
-                        chars.next();
-                        for c2 in chars.by_ref() {
-                            if ('@'..='~').contains(&c2) {
-                                break;
-                            }
-                        }
-                    }
-                    Some(']') => {
-                        chars.next();
-                        while let Some(c2) = chars.next() {
-                            if c2 == '\x07' {
-                                break;
-                            }
-                            if c2 == '\x1b' && chars.peek() == Some(&'\\') {
-                                chars.next();
-                                break;
-                            }
-                        }
-                    }
-                    Some(_) => {
-                        chars.next();
-                    }
-                    None => {}
-                }
-            }
-            '\r' => {}
-            '\t' | '\n' => out.push(c),
-            c if c.is_control() => {}
-            c => out.push(c),
-        }
-    }
-    out
+    // the trust-boundary filter (SPEC §6.5): every escape sequence, C1 and C0 control removed,
+    // `\r\n` / lone `\r` → `\n`
+    crate::ansi::sanitize(s, false)
 }
 
 // ---------------------------------------------------------------------------
@@ -803,9 +791,10 @@ pub fn line_to_ansi(line: &Line, width: usize, mode: ColorMode) -> String {
             out.push_str(&style_sgr(span.style, mode));
             last = Some(span.style);
         }
-        // control characters would desync the renderer's row accounting
+        // span text is plain text: control characters are never encoded (spans are cleaned
+        // when they're built; the counted final check runs at the write exit, mare_tui::out)
         if span.text.chars().any(|c| c.is_control()) {
-            out.extend(span.text.chars().map(|c| if c.is_control() { ' ' } else { c }));
+            out.extend(span.text.chars().filter(|c| !c.is_control()));
         } else {
             out.push_str(&span.text);
         }
@@ -865,6 +854,15 @@ mod tests {
         let a = line_to_ansi(&l, 80, ColorMode::TrueColor);
         assert!(a.contains("\x1b]8;;https://x.dev\x1b\\"), "{a:?}");
         assert!(a.contains("docs\x1b]8;;\x1b\\"), "{a:?}");
+    }
+
+    #[test]
+    fn width_overrides_apply_and_reset() {
+        assert_eq!(str_width("⚡"), 2);
+        set_width_overrides(vec![(0x26A1, 0x26A1, 1)]);
+        assert_eq!(str_width("⚡x"), 2);
+        set_width_overrides(vec![]);
+        assert_eq!(str_width("⚡"), 2);
     }
 
     #[test]

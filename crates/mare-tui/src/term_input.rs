@@ -3,27 +3,134 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-/// Keys typed while the query ran are in the same buffer as the replies: drop the OSC 11 reply
-/// (`ESC ] … BEL|ST`) and the DA1 reply (`ESC [ ? … c`), keep the rest for replay.
+/// Keys typed while the startup probe ran are in the same buffer as the terminal's replies:
+/// drop every reply — OSC (`ESC ] … BEL|ST`), DCS (`ESC P … ST`, XTGETTCAP), the CSI replies
+/// `ESC [ ? … c` (DA1), `ESC [ ? … $ y` (DECRPM), `ESC [ ? … u` (kitty keyboard flags) and the
+/// cursor-position report `ESC [ row ; col R` — and keep the rest for replay.
 pub fn strip_replies(buf: &[u8]) -> Vec<u8> {
+    let st_end = |i: usize| -> usize {
+        buf[i..]
+            .iter()
+            .position(|&b| b == 0x07)
+            .map(|p| i + p + 1)
+            .into_iter()
+            .chain(buf[i..].windows(2).position(|w| w == b"\x1b\\").map(|p| i + p + 2))
+            .min()
+            .unwrap_or(buf.len())
+    };
     let mut out = Vec::with_capacity(buf.len());
     let mut i = 0;
     while i < buf.len() {
-        if buf[i..].starts_with(b"\x1b]") {
-            let end = buf[i..]
-                .iter()
-                .position(|&b| b == 0x07)
-                .map(|p| i + p + 1)
-                .or_else(|| buf[i..].windows(2).position(|w| w == b"\x1b\\").map(|p| i + p + 2));
-            i = end.unwrap_or(buf.len());
-        } else if buf[i..].starts_with(b"\x1b[?") {
-            i = buf[i..].iter().position(|&b| b == b'c').map(|p| i + p + 1).unwrap_or(buf.len());
+        if buf[i..].starts_with(b"\x1b]") || buf[i..].starts_with(b"\x1bP") {
+            i = st_end(i);
+        } else if buf[i..].starts_with(b"\x1b[") {
+            // a CSI: parameters up to the final byte
+            let fin = buf[i + 2..].iter().position(|b| (0x40..=0x7E).contains(b)).map(|p| i + 2 + p);
+            match fin {
+                Some(f) => {
+                    let params = &buf[i + 2..f];
+                    let reply = (params.first() == Some(&b'?') && matches!(buf[f], b'c' | b'y' | b'u'))
+                        || (buf[f] == b'R'
+                            && params.contains(&b';')
+                            && params.iter().all(|b| b.is_ascii_digit() || *b == b';'));
+                    if !reply {
+                        out.extend_from_slice(&buf[i..=f]);
+                    }
+                    i = f + 1;
+                }
+                None => {
+                    out.extend_from_slice(&buf[i..]);
+                    i = buf.len();
+                }
+            }
         } else {
             out.push(buf[i]);
             i += 1;
         }
     }
     out
+}
+
+/// What the startup probe learned (SPEC §6.4.1 capability detection, Bubble Tea `termcap.go`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Probe {
+    /// DECRPM for mode 2026 (synchronized output): Some(supported)
+    pub sync: Option<bool>,
+    /// DECRPM for mode 2027 (grapheme-cluster widths)
+    pub grapheme: Option<bool>,
+    /// XTGETTCAP `RGB` / `Tc` answered as valid
+    pub truecolor: Option<bool>,
+    /// kitty keyboard protocol flags (answer to `CSI ? u`)
+    pub kitty: Option<u32>,
+    /// cursor row (1-based) from the cursor-position report
+    pub cursor_row: Option<usize>,
+}
+
+/// Terminals known to answer DECRQM / XTGETTCAP cleanly (others may echo unknown queries).
+pub fn query_whitelisted(var: &dyn Fn(&str) -> Option<String>) -> bool {
+    let term = var("TERM").unwrap_or_default();
+    let prog = var("TERM_PROGRAM").unwrap_or_default().to_ascii_lowercase();
+    var("KITTY_WINDOW_ID").is_some()
+        || var("WT_SESSION").is_some()
+        || ["kitty", "ghostty", "foot", "alacritty", "contour", "rio", "wezterm"].iter().any(|t| term.contains(t))
+        || ["ghostty", "wezterm", "iterm.app", "vscode", "rio", "tabby", "contour"].contains(&prog.as_str())
+}
+
+/// The probe sequence. Everything is fenced by DA1 (`ESC [ c`), which every terminal answers.
+pub fn probe_query(osc11: bool, whitelisted: bool) -> Vec<u8> {
+    let mut q = Vec::new();
+    if osc11 {
+        q.extend_from_slice(b"\x1b]11;?\x1b\\");
+    }
+    if whitelisted {
+        // DECRQM 2026 / 2027; XTGETTCAP RGB (hex 524742) and Tc (hex 5463)
+        q.extend_from_slice(b"\x1b[?2026$p\x1b[?2027$p\x1bP+q524742\x1b\\\x1bP+q5463\x1b\\");
+    }
+    // kitty keyboard flags query, cursor position report, DA1 fence
+    q.extend_from_slice(b"\x1b[?u\x1b[6n\x1b[c");
+    q
+}
+
+/// Parse the probe replies (any order, mixed with typed keys).
+pub fn parse_probe(buf: &[u8]) -> Probe {
+    let s = String::from_utf8_lossy(buf);
+    let mut p = Probe::default();
+    // CSI replies
+    let mut rest: &str = &s;
+    while let Some(i) = rest.find("\x1b[") {
+        rest = &rest[i + 2..];
+        let Some(f) = rest.find(|c: char| ('\x40'..='\x7e').contains(&c)) else { break };
+        let (params, fin) = (&rest[..f], rest.as_bytes()[f]);
+        match fin {
+            b'y' if params.starts_with('?') && params.ends_with('$') => {
+                let mut it = params[1..params.len() - 1].split(';');
+                let (mode, ps) = (it.next().unwrap_or(""), it.next().and_then(|v| v.parse::<u8>().ok()));
+                let ok = ps.map(|v| (1..=3).contains(&v));
+                match mode {
+                    "2026" => p.sync = ok,
+                    "2027" => p.grapheme = ok,
+                    _ => {}
+                }
+            }
+            b'u' if params.starts_with('?') => p.kitty = params[1..].parse().ok(),
+            b'R' => {
+                if let Some((r, _)) = params.split_once(';') {
+                    p.cursor_row = r.parse().ok();
+                }
+            }
+            _ => {}
+        }
+        rest = &rest[f + 1..];
+    }
+    // XTGETTCAP: DCS 1 + r <hex name> = <hex value> ST (valid) / DCS 0 + r … ST (invalid)
+    for name in ["524742", "5463"] {
+        if s.contains(&format!("\x1bP1+r{name}")) {
+            p.truecolor = Some(true);
+        } else if p.truecolor.is_none() && s.contains(&format!("\x1bP0+r{name}")) {
+            p.truecolor = Some(false);
+        }
+    }
+    p
 }
 
 /// Raw terminal input bytes → key events, for keys typed while the startup background query
@@ -159,6 +266,25 @@ mod tests {
                 (KeyCode::Enter, KeyModifiers::NONE),
             ]
         );
+    }
+
+    #[test]
+    fn probe_replies_are_parsed_and_stripped_from_typed_keys() {
+        let buf = b"h\x1b[?2026;2$y\x1b[?2027;0$y\x1bP1+r524742=382F382F38\x1b\\i\x1b[?1u\x1b[12;1R\x1b[D\x1b[?62;22c";
+        let p = parse_probe(buf);
+        assert_eq!(
+            p,
+            Probe {
+                sync: Some(true),
+                grapheme: Some(false),
+                truecolor: Some(true),
+                kitty: Some(1),
+                cursor_row: Some(12)
+            }
+        );
+        // typed `h`, `i` and the Left arrow survive; every reply is gone
+        assert_eq!(strip_replies(buf), b"hi\x1b[D");
+        assert_eq!(parse_probe(b"\x1b[3;7R\x1b[?62c").kitty, None, "no kitty answer: legacy keys");
     }
 
     #[test]
