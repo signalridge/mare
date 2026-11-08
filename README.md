@@ -14,6 +14,7 @@ mare --rpc                   # JSON-RPC 2.0 over stdin/stdout (docs/rpc.md)
 mare rpc schema              # JSON Schema of the RPC protocol
 mare acp                     # Agent Client Protocol server
 mare -c / mare -r            # continue the last session / pick one
+mare --permission read-only  # permission preset: read-only | auto (default) | full-access (--yolo)
 mare pkg sync|upgrade|list   # packages declared in init.lua
 mare init | runtime | doctor # default config · runtime dir · health checks
 ```

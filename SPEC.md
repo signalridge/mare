@@ -10,8 +10,14 @@
 - 快：单个二进制，启动和交互都没有 Node 冷启动的开销。
 - 插件强：除了原语以外，所有功能都是插件，包括 agent loop、provider、工具和 compaction；用户插件可以替换其中任何一个。
 - 自用够用：覆盖 pi 和 dsh 里 harness 的基础功能，provider 覆盖 pi-ai 的基础协议。
-- 核心精简（pi / dsh 风格）：只做必要的东西。命令风险分级、权限弹窗、长期记忆、embedding 这类功能不进核心，也不做内置插件；真的需要时再自己写插件。
+- 核心精简（pi / dsh 风格）：只做必要的东西。命令风险分级、长期记忆、embedding 这类功能不进核心，也不做内置插件；真的需要时再自己写插件。**例外是权限**：mare 不只自己用，别人装上第一次跑就是完全放开太危险，所以权限插件随二进制内置、默认启用（第 5.9 节）；Rust 核心里仍然没有权限逻辑，只提供沙箱原语和 `tool/before` 这些公开接口。
 - UI 好看：精简的是功能，不是观感。渲染质量是硬要求（见第 6.3 节）。
+- **每个核心功能都要留好扩展点**（硬要求）。新加或修改任何核心功能，都按下面五条检查，并在 SPEC 对应章节写明它的扩展点：
+  1. **能替换**：功能做成服务、事件或组件；用户插件可以整个换掉，也可以包一层，只改一部分行为。内置插件只用公开接口，不走内部捷径，第三方插件能做到内置插件能做的一切。
+  2. **能接入**：关键步骤前后都发事件或 hook，比如审批前后、渲染提交前后、请求发出前、命令解析后。插件可以观察、修改、拦截。
+  3. **能增补**：表格类的数据都允许插件追加或覆盖，比如终端能力表、按键冲突表、预设、配色、logo 位图、命令解析规则、provider 的传输方式。
+  4. **格式能演进**：会话记录、配置、RPC 消息都带版本号；读到不认识的字段时原样保留，不报错、不丢弃；新增字段不破坏旧插件。
+  5. **类型和文档同步**：扩展点写进 LuaLS 类型定义（`preset/types/mare.lua`）；RPC 的变化写进 `docs/rpc.md`。
 
 **非目标**
 - 不做 Web UI，不做 client/server，是单进程。
@@ -273,7 +279,7 @@ return {
 
 - 每一次工具调用都在一个**工具执行上下文**里运行（核心为它打上标记，并且沿着这次调用派生出来的 task 传递下去）；
 - 在这个上下文里，`mare.fs`、`mare.proc`、`mare.http`、`mare.net` 的**每一次调用**都由核心按当前的沙箱策略检查（写哪个路径、读哪个路径、连哪个域名、要不要启动进程），不依赖工具插件自觉调用检查接口；任何插件注册的工具都绕不过去。插件在工具调用之外自己做的事不受限制；
-- 进程外工具（MCP、RPC 宿主的工具）在声明时标记为 `unconfined`。在 `safe` 和 `auto` 预设下，调用它们一律需要审批；审批弹窗和状态里写明“这个工具不受本机沙箱约束”；
+- 进程外工具（MCP、RPC 宿主的工具）在声明时标记为 `unconfined`。在 `read-only` 和 `auto` 预设下，调用它们一律需要审批；审批弹窗和状态里写明“这个工具不受本机沙箱约束”；
 - **做不到所选的策略就拒绝执行**，并在状态和工具结果里写明是哪一项限制没有生效（照 dsh）。
 
 #### 三、hook 分成两类
@@ -284,6 +290,8 @@ return {
 | 策略类 | `tool/before`、审批、RPC 宿主的 `canUseTool` 回调 | **一律按拒绝处理**（fail-closed） |
 
 策略类事件用第 3.2 节的 `policy` 分发：所有监听者都执行，**任意一个拒绝就拒绝**，结果按 `deny` > `ask` > `allow` 汇总。
+
+审批的决定照 Codex 的 `ReviewDecision` 分五种：`allow`（只允许这一次）、`allow_session`（这个会话里同一类调用都允许）、`allow_amend`（允许，并附上一条要持久化的规则 `amendment`）、`deny`（拒绝）、`abort`（拒绝并结束当前这一轮）。前三种在汇总时都算 `allow`，结果里用 `grant` 标明是哪一种；`abort` 算 `deny`，结果里带 `abort = true`。核心只负责传递和上报（`tool/approval-result`、`net/approval-result` 事件），会话内的缓存和规则的持久化由权限插件做；网络主机的会话内缓存在核心里（照 Codex `network_approval.rs` 的 `HostApprovalKey`）。被拒绝的调用绝不自动重跑。
 
 #### 四、工具调用的状态和崩溃恢复
 
@@ -385,6 +393,7 @@ return {
 | `provider-google` | Generative AI | API key | **内置** | 二 |
 
 - Codex 订阅和 OpenAI API key 共用 Responses API 的请求格式，只是请求地址、认证方式和几个请求头不同，所以合成一个插件、两种认证方式（参考 pi-ai 的 `openai-responses.ts` 和 `openai-codex-responses.ts`）；
+- **传输优先用 WebSocket 长连接**（照 `CODEX/codex-api/src/endpoint/responses_websocket.rs`，jcode 的 `docs/OPENAI_WEBSOCKET.md`）：会话开始时建立并预热一条 Responses WebSocket，之后每轮复用，不用每轮重新握手；连接断开时自动重连，连不上或服务端不支持时退回 HTTP 流式；`[plugins.provider-openai] transport = "auto" | "websocket" | "http"`，默认 `auto`；
 - **GPT 系照 Codex 对齐的细节**（参考 `CODEX/core/src/client.rs`、`CODEX/codex-api/src/rate_limits.rs`、`CODEX/core/src/context_manager/normalize.rs`）：
   - `reasoning.summary`、`text.verbosity` 由模型元数据决定，不写死；不发 `service_tier`（不做 `/fast`）；
   - 发请求前清理历史：没有输出的调用补一条 `aborted` 结果，删掉找不到对应调用的输出，去掉不该回传的 item id；
@@ -413,12 +422,14 @@ return {
 | 包管理和项目信任 | 第 3.3 节 |
 | TUI | 渲染器、组件、输入框、弹窗、组件区、主题机制、快捷键分发和配置（`/hotkeys`） |
 | 会话存储格式 | JSONL 会话树（id 和 parent），支持追加、读取、分叉 |
-| 运行模式 | 交互式 TUI、headless（`mare -p`）、JSON 事件流输出；RPC 模式和 ACP 服务（第二阶段） |
+| 运行模式 | 交互式 TUI、headless（`mare -p`）、JSON 事件流输出；RPC 模式和 ACP 服务（第二阶段）。JSON 事件流（`mare --json`）是稳定的公开契约：第一行是 `session` 记录（`id`、`path`、`cwd`、`model`，调用方据此 `mare -r` 续接）；中间只输出公开事件白名单里的事件（agent 的开始/轮次/流式/消息/工具开始更新结束/结束/错误、审批结果、重试、压缩、后台任务、统一状态、会话切换、模型和用量变化，清单和类型定义在 `mare-protocol` 的 `headless` 模块，`mare rpc schema` 一并导出），插件内部事件不外泄；失败时先输出结构化的 `turn.failed {error}`；最后一行固定是 `settled {text, usage, error}`（照 pi 的 `agent_settled` 和 Codex `exec --json` 的 turn/item 事件） |
 | agent 运行器原语 | 在新的 Lua VM 和 task 里跑一个独立的 agent loop，支持等待、取消、事件流。子代理、workflow、团队都建在它上面 |
 | 子会话存储 | 子代理的对话存成会话目录下 `agents/` 里的子会话，格式和普通会话相同，共用读写、flock 和索引；正在写入的子会话也能被 transcript 浮层实时打开（第 5.12 节） |
 | 白名单 Lua VM | 一个独立的 Lua VM，只开放指定的函数，给 codemode 用 |
 | 进程沙箱选项 | `mare.proc.spawn` 支持 macOS seatbelt 配置（第二阶段） |
 | 终端输入：Kitty 键盘协议 | 在 Ghostty、kitty、WezTerm 里启用增强的键盘协议，Shift+Enter 等组合键可用；不支持的终端自动退回（pi） |
+| 终端能力表和自动降级 | 照 jcode 的 `docs/TERMINAL_CAPABILITIES.md`：按终端记录是否支持真彩色、256 色、emoji 宽度、Kitty 键盘协议、bracketed paste、同步输出，以及已知的怪毛病（比如 macOS Terminal.app 在 Tahoe 之前不支持真彩色、emoji 只占 1 格）；启动时先查表，再用运行时查询（DA1、OSC 11、`CSI ? u`）核对，结果决定颜色、图标和键盘协议的降级；`mare doctor` 报告当前终端的情况 |
+| 按键冲突提示 | 照 jcode 的 `docs/KEYMAP_CONFLICTS.md`：已知会被终端或系统抢走的组合键写成表（比如 Ghostty 的 `Ctrl+Tab`、macOS 的 `Cmd+Space`），用户绑定的键和表冲突时，启动时提示一次，`mare doctor` 和 `?` 按键菜单里标出来，给出改绑或改终端配置的办法 |
 | 图片输入原语 | 读取剪贴板里的图片、识别拖入的图片路径、缩放和编码；输入框里显示为附件标签（pi、dsh、Kimi、Codex） |
 | 外部编辑器 | 暂停 TUI，用 `$EDITOR` 打开当前输入，保存退出后回填（pi、Kimi、Codex），默认绑定 Ctrl+G |
 | 终端通知原语 | 发送 OSC 9 或响铃；跟踪终端是否失焦，可以设成只在失焦时通知（Codex、Kimi） |
@@ -481,7 +492,7 @@ return {
 | `spill`：超长输出存成文件、按需读取 | dsh | fs |
 | `image-offload` | dsh | 事件 |
 | `turn-changes`、`undo`：每轮改动摘要和撤销（基于 git 快照） | dsh、Codewhale | proc |
-| `permissions`：沙箱加审批两层，预设 `safe` / `auto` / `yolo`，照 dsh 和 Codex，设计见第 5.9 节（插件仓库第一批） | dsh、Codex | 进程沙箱选项、`tool/before`（bail）、`ui.confirm`、RPC 回调 |
+| `permissions`：沙箱加审批两层，预设 `read-only` / `auto` / `full-access`，照 dsh 和 Codex，设计见第 5.9 节（内置插件，默认启用） | dsh、Codex | 进程沙箱选项、`tool/before`（bail）、`ui.confirm`、RPC 回调 |
 | `session-title`：自动标题 | dsh | llm |
 | `session-export`：`/export`、`/copy`、`/import` | pi | fs |
 | `session-search` | dsh | store |
@@ -497,6 +508,7 @@ return {
 | `compact-remote`：用 OpenAI provider 时，先调用 `/responses/compact` 做服务端压缩，失败再交回内置的本地摘要（参考 `CODEX/core/src/compact_remote.rs`、`CODEX/codex-api/src/endpoint/compact.rs`）；作为插件覆盖内置的 `compact` 服务 | Codex | http/sse |
 | `terminal`：照 dsh 的 `terminal/terminal`（服务）、`terminal/terminal-bash`（后端）、`experimental/tool-terminal`（工具）。会话只属于创建它的 agent。六个工具：`terminal_open`、`terminal_send`（写入文字，可以带回车；等到输出稳定再返回，或者转成后台任务）、`terminal_read`（分页读取已有输出，不发送输入）、`terminal_signal`、`terminal_close`、`terminal_list`。用来操作 REPL、调试器这类交互式程序 | dsh | proc（PTY） |
 | `review`：`/review` 开一个只读的一次性会话，审查当前改动或某个提交 | Codex、jcode | agent 运行器原语 |
+| `terminal-image`：在终端里显示图片和 Mermaid 流程图（kitty、iTerm2、sixel 协议，不支持时只显示路径），插件仓库以后再做 | jcode（`jcode-terminal-image`、`jcode-tui-mermaid`） | 终端能力表、组件 `render` |
 | `diff`：`/diff` 显示整个工作区的 git diff（含未跟踪文件） | Codex | proc |
 | `init-agents-md`：`/init` 分析代码库，生成 AGENTS.md | Kimi、Codex | llm |
 | `ralph`：照 dsh 的 `tool-ralph`，做成一个工具，参数是固定的目标和最大轮数（默认 256）。每轮新开一个不继承任何上下文的子 agent，它只能看到目标、当前轮次和上一轮的结构化交接报告（状态是继续、完成或受阻，加上摘要、证据、下一步、受阻原因，大小有上限），工作区本身就是跨轮次的记忆；状态为完成、受阻，或者达到轮数上限时停止。用一段固定的 workflow 脚本实现，模型只提供数据，改不了循环本身；只在用户明确要求时使用 | dsh | agent 运行器原语、`workflow` 插件 |
@@ -609,7 +621,8 @@ mare.tool.command {
 |---|---|
 | `initialize` | 握手：交换协议版本和能力列表；宿主声明自己支持哪些回调（工具、hook、界面） |
 | `session.new` / `session.resume` / `session.fork` / `session.list` | 会话管理 |
-| `prompt` | 发送一条消息，支持附件（文件、图片） |
+| `prompt` | 发送一条消息，支持附件（文件、图片）；返回这一轮的 `turnId` |
+| `session.messages` / `session.entries` / `models.list` | 读取当前对话、会话的全部条目（树）和当前叶子、可用模型 |
 | `steer` / `follow_up` / `abort` | 插话、排队、中断 |
 | `options.get` / `options.set` | 读写选项（相当于 `mare.o.xxx`），包括模型和 effort |
 | `command.run` | 执行斜杠命令 |
@@ -617,7 +630,7 @@ mare.tool.command {
 | `compact` | 触发上下文压缩 |
 | `shutdown` | 正常退出 |
 
-**二、mare 推送给宿主的通知**：事件流，格式和 headless 模式的 JSON 事件完全一致，包括会话和轮次的开始与结束、流式文本、reasoning 摘要、工具调用的开始、更新和结束、后台任务、用量、错误。宿主可以用 `events.subscribe` 只订阅自己关心的事件类型。
+**二、mare 推送给宿主的通知**：事件流，格式和 headless 模式的 JSON 事件完全一致，包括会话和轮次的开始与结束、流式文本、reasoning 摘要、工具调用的开始、更新和结束、后台任务、用量、错误。宿主可以用 `events.subscribe` 只订阅自己关心的事件类型。每条事件都带 `sessionId`、`turnId`（和 `prompt` 返回的一致）和按连接严格递增的 `seq`。
 
 **三、mare 回调宿主（这是 SDK 能力的关键）**
 
@@ -625,6 +638,7 @@ mare.tool.command {
 |---|---|---|
 | `tools.register`（宿主调用）加 `tool.call`（mare 回调） | 宿主用自己的语言定义工具：先注册名字、描述和 schema，模型调用时 mare 转发给宿主执行、等结果。和内置工具完全平等 | Claude Agent SDK 的自定义工具 |
 | `hooks.subscribe`（宿主调用）加 `hook.call`（mare 回调） | 宿主订阅内核的事件（比如 `tool/before`、`request/build`、`agent/turn-stopping`），mare 按插件内核同样的规则等待宿主的结果：bail 是第一个返回值生效，waterfall 是依次改写 | Claude Agent SDK 的 hooks |
+| `approval.request`（mare 回调） | 工具调用或网络主机需要审批时发给宿主（宿主在 `initialize` 声明 `capabilities.approvals`，只限主连接）：带调用 id、工具、命令或 diff、主机、工作目录、理由；宿主回答上面五种决定之一；超时、断连、无效回答都算拒绝 | Codex 的 `item/*/requestApproval`、dsh 的 `approval/request` |
 | `ui.select` / `ui.input` / `ui.confirm` / `ui.notify`（mare 回调） | 插件或 agent 需要交互时，转发给宿主显示 | pi 的 `rpc-extension-ui`、Kimi 的 reverse-rpc |
 
 - 回调都有超时（默认 30 秒，可以用选项调整）；宿主没响应、或者没有声明支持某种回调时，按默认行为处理：工具返回错误，hook 视为不干预，界面类调用取消；
@@ -639,9 +653,9 @@ mare.tool.command {
 
 **五、测试**：一个最小的 Python 示例客户端放进测试目录，覆盖启动、发消息、收事件、注册工具并被调用、hook 拦截、中断这几步，同时当作集成测试。
 
-### 5.9 权限插件 `permissions`（插件仓库第一批，两层：沙箱加审批；沙箱实现照 dsh，功能照 dsh 和 Cursor CLI）
+### 5.9 权限插件 `permissions`（内置插件，默认启用；两层：沙箱加审批；沙箱实现照 dsh，功能照 dsh 和 Cursor CLI）
 
-核心不内置权限（第 1 节的约束不变）：不装这个插件时，mare 的行为等于 `yolo`。插件只用公开接口实现：进程沙箱选项（核心原语）、`tool/before`（bail）、`ui.confirm`、RPC 回调、会话记录。原来单独的 `sandbox` 插件并进这里。
+Rust 核心里没有权限逻辑，权限是一个 Lua 插件，但**随二进制内置、默认启用**，默认预设 `auto`（第 1 节的例外）。可以在 `init.lua` 里禁用或替换；禁用后 mare 的行为等于 `full-access`，状态栏胶囊显示 `FULL`，每次启动提示一次。插件只用公开接口实现：进程沙箱选项（核心原语）、`tool/before`（bail）、`ui.confirm`、RPC 回调、会话记录。原来单独的 `sandbox` 插件并进这里。
 
 #### 一、两层
 
@@ -656,15 +670,19 @@ mare.tool.command {
    - **网络**：dsh 的沙箱只管文件，不管网络。网络按域名放行的功能照 Cursor CLI 的 `sandbox.json`，实现参考 Codex 的 `network-proxy`（见第四部分）；
 2. **审批**（dsh 的 `user-approval`；Codex 的 `approval_policy`）：只在越出沙箱时问你。
 
-#### 二、三个预设（照 dsh 的 `permission-presets`，档位名对应 dsh 的 `read-only` / `workspace-write` / `danger-full-access`）
+#### 二、三个预设（照 dsh 的 `permission-presets`；名字照 Codex 的 `approval-presets`：`read-only` / `auto` / `full-access`，对应 dsh 的 `read-only` / `workspace-write` / `danger-full-access`）
 
 | 预设 | 沙箱 | 什么时候问 |
 |---|---|---|
-| `safe` | 只能读 | 任何写操作都要问 |
-| `auto`（插件的默认值） | 只能写工作区目录和临时目录，可以联网（网络可以单独关掉，照 Codex 的 `network_access`） | 只在模型申请越出沙箱时问 |
-| `yolo` | 不限制 | 从不问（等于 Codex 的 `--yolo`、Claude Code 的 `--dangerously-skip-permissions`；就是你现在在 Codex 里的用法） |
+| `read-only`（胶囊 `READ`） | 只能读 | 写文件、联网都要问 |
+| `auto`（默认值，胶囊 `AUTO`） | 只能写工作区目录和临时目录，可以联网（网络可以单独关掉，照 Codex 的 `network_access`） | 只在模型申请越出沙箱时问 |
+| `full-access`（胶囊 `FULL`） | 不限制 | 从不问（等于 Codex 的 `full-access`、Claude Code 的 `--dangerously-skip-permissions`） |
 
-切换：`/permission` 选择，命令行 `--permission <预设>` 和 `--yolo`，会话里 `/yolo`，RPC `options.set`（照 Cursor CLI：权限和模式切换分开，`Shift+Tab` 留给 plan 模式插件）；连续批准三次同类申请时，提示要不要切到更宽松的预设（照 Cursor CLI）；审批弹窗里可以直接把某个 MCP 工具加进白名单（照 Cursor CLI）；状态栏显示当前预设的徽标（照 Kimi Code）。不使用 `auto` 以外容易混淆的名字：`read-only` 会让人误以为完全不能写，`plan` 会和 plan 模式重名。
+- **`custom`**（照 dsh）：用户在 `init.lua` 里单独调了沙箱或审批、和三个预设都对不上时，胶囊显示 `CUSTOM`，`/permission` 里标出当前不属于任何预设；可以从 `custom` 切到预设，但不能选择 `custom`。
+- **不信任的项目默认 `read-only`**：在没有被信任的目录里（第 3.3 节的项目信任），会话的初始预设是 `read-only`，不管配置的默认值是什么；信任之后下一个会话按配置的默认值。防止陌生仓库里的内容诱导 agent 改文件。
+- **首次使用说明**：第一次启动时用一行提示当前预设和 `/permission` 的用法；第一次切到 `full-access` 时确认一次。
+
+切换：`/permission` 选择，命令行 `--permission <预设>`，`--yolo` 是 `--permission full-access` 的简写（会话里 `/yolo` 同理），RPC `options.set`（照 Cursor CLI：权限和模式切换分开，`Shift+Tab` 留给 plan 模式插件）；连续批准三次同类申请时，提示要不要切到更宽松的预设（照 Cursor CLI）；审批弹窗里可以直接把某个 MCP 工具加进白名单（照 Cursor CLI）；状态栏显示当前预设的徽标（照 Kimi Code）。预设名不用 `safe`（只读不等于没有风险）和 `yolo`（俚语，给别人用不够清楚），也不用 `plan`（会和 plan 模式重名）。
 
 #### 二点五、告诉模型当前的沙箱（照 dsh 的 `sandbox-policy`）
 
@@ -678,8 +696,8 @@ mare.tool.command {
 - **被拒绝时的标记**（照 dsh）：工具结果里写 `[sandbox: file access denied under <档位> mode]`，只有当前组合支持越出沙箱时，才附上申请的提示；
 - **执行之后的提示要有证据**：只有拿到可靠的拒绝证据时（核心策略层记录的被拒路径、网络代理记录的被拒域名），才在结果里给出针对性的提示，附上被拒的路径或者域名；拿不到证据的失败（比如命令自己报了 permission denied），只说明“可能和沙箱有关，原因不确定”。不在每次失败后都提示，避免模型养成一上来就申请 `all` 的习惯（Cursor CLI 的教训）；
 - **绝不自动重试**：被拒之后由模型决定是否申请、重跑；重跑之前提醒模型“这条命令可能已经执行了一部分，先检查实际状态”；
-- 弹窗显示命令、申请的范围、理由、工作目录。选项：`y` 允许这一次 / `a` 这个会话里同一类调用不再问 / `A` 以后都不问 / `n` 拒绝，可以附一句原因，原因会交给模型；
-- 谁来回答：TUI 弹窗 → RPC 宿主（`ui.confirm` 回调）→ 都没有时拒绝（照 dsh：没人能回答就拒绝）；回调超时、断连、返回无效结果都按拒绝处理（第 3.6 节第三部分）；headless 模式下默认拒绝，除非用 `--permission yolo`；
+- 弹窗显示命令、申请的范围、理由、工作目录。选项：`y` 允许这一次 / `a` 这个会话里同一类调用不再问 / `A` 以后都不问 / `n` 拒绝，可以附一句原因，原因会交给模型；还可以“拒绝并结束这一轮”。这几个选项对应核心的审批决定 `allow` / `allow_session` / `allow_amend` / `deny` / `abort`（第 3.6 节第三部分）；
+- 谁来回答：TUI 弹窗 → RPC 宿主（`ui.confirm` 回调）→ 都没有时拒绝（照 dsh：没人能回答就拒绝）；回调超时、断连、返回无效结果都按拒绝处理（第 3.6 节第三部分）；headless 模式下默认拒绝，除非用 `--permission full-access`（或 `--yolo`）；
 - 等待审批时发终端通知（照 Codex、Kimi、Claude Code）；连续批准三次同类申请时，提示要不要切到更宽松的预设（照 Cursor CLI）。
 
 #### 四、沙箱的细节配置
@@ -702,7 +720,7 @@ mare.plugin("permissions", {
 ```
 
 - **网络的实现照 Codex 的 `CODEX/network-proxy`**：mare 在本机起一个 HTTP 加 SOCKS5 代理，沙箱里的命令只能连到这个代理，代理按域名白名单放行；域名支持 `*.example.com` 这种通配符，但不允许单独写 `*`；指向本机或内网的域名默认也拦下；
-- **只读路径**：工作区以外默认可以读（照 dsh 的 `fs-sandbox`：读不受限制），`readable` 用于 `safe` 预设或者以后收紧读权限时显式放行；
+- **只读路径**：工作区以外默认可以读（照 dsh 的 `fs-sandbox`：读不受限制），`readable` 用于 `read-only` 预设或者以后收紧读权限时显式放行；
 - **执行情况如实报告**（照 dsh）：如果某一项限制在当前平台上没能真正生效（比如网络过滤不可用），在状态栏和工具结果里写明，不假装已经生效。
 
 #### 五、命令授权规则（可选，默认为空）
@@ -717,7 +735,12 @@ mare.plugin("permissions", {
   justification = "..." }
 ```
 
-- **只匹配简单命令**：带管道、`&&`、`;`、`$()`、反引号、重定向等 shell 复合语法的命令，**不能套用授权规则**，每次都按正常流程判断；
+- **命令先解析再匹配**（照 Codex 的 `CODEX/shell-command/src`：`bash.rs` 用 tree-sitter-bash，`powershell.rs` 加 `command_safety/powershell_parser.rs` 处理 PowerShell，`parse_command.rs`、`command_safety/is_safe_command.rs`）：
+  - 用 Rust 的 `tree-sitter` 和 `tree-sitter-bash` 把命令解析成语法树，**限制解析时间和节点数**（照 Kimi 的 `packages/tree-sitter-bash`：超出预算就中止）；解析中止、语法有错、或者遇到不认识的节点时，一律当作“无法分析”，按正常流程判断，**绝不猜**；
+  - 只由普通单词组成的命令，用 `&&`、`||`、`;`、`|` 连起来时，拆成一串简单命令，**每一段都匹配上规则**才算匹配（`cd x && rm -rf y` 不会因为 `cd` 被允许就放行）；
+  - 含 `$()`、反引号、进程替换、子 shell、变量展开、重定向（只有写进 `/dev/null` 这类固定目标的例外，照 Codex）、`eval` 和 `sh -c` 这类再解释一层的，**不能套用授权规则**，每次都按正常流程判断；
+  - `bash -lc "..."`、`sh -c "..."` 先取出里面的脚本再解析（照 Codex 的 `extract_bash_command`）；Windows 上 PowerShell 命令走 PowerShell 的解析器；
+  - 解析结果同时给审批弹窗用：把命令拆成几段显示，标出哪一段没有匹配上规则；
 - **`allow` 只放宽规则里写的范围**（比如 `git push` 只放开网络），不默认让命令完全脱离沙箱；确实需要 `all` 时要在规则里写明；
 - 批准弹窗里选“以后都不问”时，生成的规则记录：可执行文件和参数、工作目录、范围、有效期；
 - 有些命令即使匹配也可能执行别的程序（比如 `git` 会运行 hooks、读取 `-c` 配置），规则里可以用 `deny_args = { "-c", "--exec" }` 排除这类参数；
@@ -730,6 +753,7 @@ mare.plugin("permissions", {
 - 每一次越出沙箱的申请和结果都写进会话，`/permission log` 查看；
 - 每个会话可以单独切换预设，切换结果在重启和续接后保留（照 dsh 的 `sandbox-policy`）；
 - 预设、可写和只读目录、网络白名单、前缀规则都能在 `init.lua` 里配置；两层都可以换成自己的实现。
+- **实现接口**（`crates/mare-plugin/preset/plugins/permissions.lua`）：服务 `permissions`（`preset()`、`set(name, {confirm})`、`presets()`、`rules()`、`check(call, info)`），事件 `permission/changed {preset, label}`；选项 `mare.o.permission`（RPC `options.set` 同样生效）；命令行 `--permission <预设>` / `--yolo`；shell 工具的申请参数 `sandbox_permissions`（`network`、`network:<域名>`、`write:<路径>`、`all`，或者 dsh 的档位名）加 `justification`；“以后都不问”的规则存在 `~/.local/state/mare/permissions.json`，其中 `{ tool = "<名字>", decision = "allow" }` 用来把不受沙箱约束的工具（MCP、RPC 宿主的工具）加进白名单；命令解析用核心原语 `mare.text.shell_parse(cmd, {shell = "bash"|"powershell", budget_ms, max_nodes})`，返回 `{analyzable, reason, segments = {{argv, op}}, script}`：bash 用 tree-sitter-bash，带时间和节点数预算；PowerShell 在各平台都用一个保守的词法分析（只接受普通单词和 `|`、`;`，不像 Codex 那样启动 pwsh 子进程调用它的 AST 解析器），无法分析就走正常审批；`mare.text.shell_split` 保留，只做 POSIX 分词。
 
 ### 5.10 通用状态报告和回调（内置插件 `status`）
 
@@ -810,7 +834,7 @@ end
   - `peer_list()`：列出本机其他 mare 会话，显示名字、工作目录、忙还是闲；
   - `peer_send(to, message, notify_when_idle?)`：给另一个会话发消息；`notify_when_idle = true` 时，对方下一次变成空闲，就通知回来（一次性）。
 - **收到消息时**：作为一条排队消息交给 agent，明确标出“来自会话 X”。对方正忙时先排队，等它空下来再处理；**这类消息只是参考信息，不能代替用户批准任何操作**（照 Claude Code 的规则）。
-- **安全**：发送方的权限比接收方宽松时（比如发送方是 `yolo`，接收方是 `safe`），消息先扣住，在接收方的界面上请用户确认后才交给 agent；扣住、放行、拒绝都会通知发送方。
+- **安全**：发送方的权限比接收方宽松时（比如发送方是 `full-access`，接收方是 `read-only`），消息先扣住，在接收方的界面上请用户确认后才交给 agent；扣住、放行、拒绝都会通知发送方。
 - **命令**：`/peers` 查看本机的会话，可以给某个会话发消息，或者订阅它的空闲通知（不用 `/sessions` 这个名字，免得和续接会话混淆）。
 - **事件**：`peer/message`、`peer/held`、`peer/released`，其他插件可以监听。
 
@@ -1009,13 +1033,13 @@ ctx:on("agent/progress", function(ev) update(state, ev); ctx.ui:invalidate("suba
 
 分工：对话内容照 Claude Code 和 Kimi Code，保持无边框、安静；**浮层、面板、选择列表、状态栏、通知、确认框这些“界面外壳”照 Yazi 和 lazygit**，做得精致、统一、信息清楚。
 
-- **边框**：所有浮层统一用圆角边框，标题嵌在上边框里（`╭─ Agents ─────╮`）。有焦点的面板边框用强调色加粗，没有焦点的用暗灰；在面板里搜索时，边框换成青色（照 lazygit 的 `activeBorderColor`、`inactiveBorderColor`、`searchingActiveBorderColor`）。边框样式可选 rounded、single、double、thick、hidden（照 lazygit 的 `border` 和 Yazi 的 `border_set`）。
+- **边框**：所有浮层统一用圆角边框，标题嵌在上边框里（`╭─ Agents ─────╮`）。有焦点的面板边框用强调色加粗，没有焦点的用暗灰；在面板里搜索时，边框换成撞色 `accent2`（照 lazygit 的 `activeBorderColor`、`inactiveBorderColor`、`searchingActiveBorderColor`）。边框样式可选 rounded、single、double、thick、hidden（照 lazygit 的 `border` 和 Yazi 的 `border_set`）。
 - **列表**：选中行整行加背景色，面板失去焦点时只加粗（照 lazygit 的 `selectedLineBgColor`、`inactiveViewSelectedLineBgColor`）。下边框右侧显示 `3 of 42`（照 lazygit 的 list footer），内容超出时右边框上显示细滚动条。`/` 在列表里搜索，匹配的部分高亮。
 - **多面板浮层**（Agents、`/resume`、`/config`、`/model`）：左边列表，右边预览，照 lazygit 的主面板加侧面板。同一个面板里的几个视图放成标签，标签名嵌在边框标题里，比如 `Running │ All`，用 `[` `]` 或 `Tab` 切换（照 lazygit）。终端宽度小于 84 列时，左右布局自动改成上下布局（照 lazygit 的 `portraitMode`）。
 - **按键提示行**：浮层打开时，状态栏换成当前上下文的按键提示，比如 `Enter 打开 │ x 取消 │ / 搜索 │ ? 全部按键`，按键用强调色（照 lazygit 的 options bar 和 `optionsTextColor`）。按 `?` 弹出当前上下文的全部按键列表，可以搜索，选中直接执行（照 lazygit 的 keybindings 菜单和 Yazi 的 help）。
 - **which-key**：按下前缀键（比如 leader）后，在输入框上方弹出接下来能按的键和说明（照 Yazi 的 `which`）。
 - **状态栏**：照 Yazi 的 status 组件。
-  - **左边是模式胶囊**，显示当前权限预设：safe、auto、yolo 各一种颜色，yolo 用醒目的红色，作用类似 Yazi 的 normal、select、unset 模式块。后面依次跟 workflow 标记和后台任务数。
+  - **左边是模式胶囊**，显示当前权限预设：`READ`、`AUTO`、`FULL`、`CUSTOM` 各一种颜色，`FULL` 用醒目的红色，作用类似 Yazi 的 normal、select、unset 模式块。后面依次跟 workflow 标记和后台任务数。
   - **右边**是模型和 effort、上下文用量（带一个小进度条）、git 分支。
   - **分段之间**用 Powerline 半圆分隔符 ``（照 Yazi 的 `sep_left`、`sep_right`）。没有 Nerd Font 时，退回到空格加背景色。
 - **通知**：圆角卡片，显示在活动区右侧，标题按级别着色，带图标（info 绿、warn 黄、error 红），几秒后自动消失，可以叠放好几条（照 Yazi 的 `notify`）。
@@ -1023,8 +1047,61 @@ ctx:on("agent/progress", function(ev) update(state, ev); ctx.ui:invalidate("suba
 - **补全弹窗**：`@` 文件补全和 `/` 命令补全都用圆角弹窗，每项前面带图标，区分文件、目录和命令（照 Yazi 的 `cmp`）。文件名按类型着色（照 Yazi 的 `filetype`），`read`、`edit` 工具摘要里的路径也用同样的颜色。
 - **图标**：`mare.o.icons = "nerd" | "unicode" | "ascii"`，默认值自动检测（照 lazygit 的 `nerdFontsVersion` 和 Yazi 的 `icon`）。
 - **主题包（flavor）**：主题包的结构照 Yazi 的 flavor，一个包里有 dark 和 light 两套，启动时用 OSC 11 查询终端背景色，自动选择其中一套。内置一套默认主题，其余主题通过包管理安装。
-- **新增的命名样式**（第 6.6 节）：`MareBorder`、`MareBorderActive`、`MareBorderSearch`、`MareTitle`、`MareSelection`、`MareSelectionInactive`、`MareKeyHint`、`MareModeSafe`、`MareModeAuto`、`MareModeYolo`、`MareNotifyInfo`、`MareNotifyWarn`、`MareNotifyError`、`MareScrollbar`。
+- **新增的命名样式**（第 6.6 节）：`MareBorder`、`MareBorderActive`、`MareBorderSearch`、`MareTitle`、`MareSelection`、`MareSelectionInactive`、`MareKeyHint`、`MareModeReadOnly`、`MareModeAuto`、`MareModeFull`、`MareModeCustom`、`MareNotifyInfo`、`MareNotifyWarn`、`MareNotifyError`、`MareScrollbar`。
 - **都是 Lua 组件**：边框、标签、列表、按键提示行、状态栏分段都是默认 `ui` 插件里的 Lua 组件，可以覆盖、包装和替换（第 6.6 节）。核心只负责“怎么画”：边框字符集、浮层合成、列表的虚拟滚动。
+
+### 6.3.2 品牌：默认配色、启动 logo、提示符
+
+默认外观不和 Claude Code 撞（它的标志色是橙色，标记符号是 `✻`）。这些都只是默认值，用户可以用主题包、命名样式和 `mare.o` 改掉。
+
+**默认配色「薄暮」：灰色骨架用 Catppuccin，主色和撞色是 mare 自己的**（Mocha 对应 dark，Latte 对应 light，照 Yazi flavor 一包两套，按 OSC 11 自动选择，第 6.3.1 节）。主色是蓝紫，撞色是粉橙，像黄昏的海面；边框和选中行带一点主色的色调，整套颜色更统一；状态色重新调过，和主色搭配。
+
+**不设置终端背景色和正文颜色**：主屏幕模式下背景和正文用终端自己的（`MareText` 保持为空），配色只管强调色、灰色、边框和几处局部底色。
+
+局部底色（代码块、选中行、diff 行和改动的词）不写死：启动时 OSC 11 查到终端背景色后，按下表的比例混进**实际的背景色**算出来，换任何终端背景都不会有色差；背景色变化时（`ui/background`）重新计算；查询不到时用表里的值（按 Catppuccin 的背景色 `#1e1e2e` / `#eff1f5` 算好的）。`theme-default` 插件的取值：
+
+| 键 | dark | light | 用在哪 |
+|---|---|---|---|
+| `accent` 主色 | `#a0a4ff` | `#5558d6` | 标记、spinner、标题、有焦点的边框、按键提示、提示符 |
+| `accent2` 撞色 | `#ffa38f` | `#d8604c` | logo 阴影、行内代码、搜索时的边框（替代原来的 `cyan`、`purple`） |
+| `text` | `#cdd6f4` | `#4c4f69` | 只用于需要明确前景色的地方，正文用终端默认色 |
+| `muted` | `#9a9cc0` | `#6c6f85` | |
+| `dim` | `#6f7194` | `#9ca0b0` | |
+| `subtle` | `#585b70` | `#bcc0cc` | |
+| `border` | `#51517e` | `#c4c5e3` | 没有焦点的边框 |
+| `green` / `yellow` / `red` / `blue` | `#9cd8b0` / `#f0d38f` / `#f57fa0` / `#85c1f5` | `#2f8a5c` / `#a0780f` / `#c8406a` / `#2675c4` | 状态色；模式胶囊 READ 绿、AUTO 蓝、FULL 红、CUSTOM 黄 |
+| `on_color` | `#141626` | `#ffffff` | 胶囊上的文字 |
+| `selection` | `#2e2e47` | `#dddff1` | 选中行：背景色混入 12% 的 `accent` |
+| `code_bg` | `#181825` | `#e5e7eb` | 代码块：背景色变暗，dark 20%、light 4% |
+| `add_bg` / `del_bg` | `#323c43` / `#402e40` | `#d0e1dd` / `#e9d5df` | diff 行：混入 16% 的 `green` / `red` |
+| `add_word` / `del_word` | `#465a58` / `#633d52` | `#b2d0c4` / `#e3b8c9` | diff 改动的词：混入 32% |
+
+**启动 logo：像素字，撞色错位阴影**（画法照 slipway 的 wordmark：方块像素拼字，主体一个颜色，右下错开一格的阴影用另一个颜色；启动时机照 Neovim 的 intro）。
+
+- 只在新开的空会话里显示，作为历史区的第一条（主屏幕模式，不清屏，开始对话后自然滚上去）；`--continue`、`/resume` 恢复的会话不显示，只有一行欢迎信息。
+- 字形是 10×N 的像素位图（`x` 是像素），每两行像素用半块字符 `▀` `▄` `█` 画成一行终端字符，整体 5 行高、约 47 列宽；主体用 `accent`，阴影是主体向右下各偏移一格、落在空白处的像素，用 `accent2`；一个字符格上下两半颜色不同时，用前景色加背景色画 `▀`。
+- logo 下面一行写 `mare 版本  当前目录`，再下一行灰色写模型和 `/help · ! bash · ctrl+o`。
+- 终端宽度不足 52 列、不支持 truecolor 和 256 色、或者 `mare.o.icons = "ascii"` 时，退回只显示一行文字。
+- `mare.o.logo = true | false | "compact"`，默认 `true`；logo 是 `ui` 插件里的 Lua 组件，位图是 Lua 里的字符串表，可以替换成自己画的。
+- 默认位图（m、a、r、e，字母之间空一列）：
+
+```
+.xxxx...xxxx.. .xxxxxxx.. xx.xxxx. .xxxxxxx..
+xxxxxx.xxxxxx. xxxxxxxxx. xxxxxxxx xxxxxxxxx.
+xx..xxxxx..xx. ......xxx. xxx...xx xx.....xx.
+xx...xx....xx. .xxxxxxxx. xx...... xx.....xx.
+xx...xx....xx. xxxxxxxxx. xx...... xxxxxxxxx.
+xx...xx....xx. xx....xxx. xx...... xxxxxxxxx.
+xx...xx....xx. xx....xxx. xx...... xx........
+xx...xx....xx. xxxxxxxxx. xx...... xx.....xx.
+xx...xx....xx. .xxxxx.xxx xx...... xxxxxxxxx.
+xx...xx....xx. ........xx xx...... .xxxxxxx..
+```
+
+**提示符和标记**：
+
+- 输入框提示符用 `❯`，颜色 `accent`；`mare.o.prompt` 可改。
+- 不用 Claude 的 `✻`：欢迎行和“已压缩”提示前面的标记改成 `◆`（`accent`），思考块改成 `◇ Thinking`（`dim`，斜体；`∴` 也是 Claude 用的，同样不用）。消息的 `●` 和工具结果的 `⎿` 保持不变（第 6.3 节）。
 
 ### 6.4 参考
 
@@ -1032,15 +1109,43 @@ ctx:on("agent/progress", function(ev) update(state, ev); ctx.ui:invalidate("suba
 
 | 方面 | 参考 |
 |---|---|
-| 渲染器、组件模型、浮层合成、输入框、Markdown、选择列表 | Kimi Code 的 `packages/pi-tui`（`tui.ts`、`tui-main-screen.ts`、`components/`、`editor-component.ts`） |
+| 渲染器（各家分工见第 6.4.1 节） | 组件模型、浮层合成、输入框照 Kimi 的 pi-tui；写进滚动历史、流式 Markdown、缩放重建照 Codex TUI；差量算法照 Bubble Tea v2 和 OpenTUI；外部输出、选区复制照 OpenTUI；测试方法照 jcode |
 | 视觉和每类消息的具体展示 | 三者并列：Kimi Code 的 `apps/kimi-code/src/tui`（`components/`、`theme/`）；jcode 的 `jcode-tui-markdown`、`jcode-tui-tool-display`、`jcode-tui-style`、`jcode-tui-anim`；Claude Code（闭源，只能看实际效果） |
 | Rust 里的终端细节（按键解析、bracketed paste、同步输出） | pi_agent_rust（同样在移植 pi 的 TUI）、jcode 的 `jcode-tui-core` |
 | 暴露给 Lua 的 UI API | Yazi（组件树：`ui.Line`、`ui.Span`、`ui.Paragraph` 等） |
 | 界面外壳：浮层、面板、列表、状态栏、通知、确认框、按键提示、主题包（第 6.3.1 节） | Yazi 和 lazygit |
 
+### 6.4.1 渲染器：各家取所长
+
+调查了六个渲染器（Kimi 的 pi-tui、Codex TUI、OpenTUI、Bubble Tea v2、Ink、jcode）和 mare 现在的实现之后，按下面分工。Codex TUI 和 mare 最接近：同样是 Rust、同样在主屏幕内联运行，所以内联模式的核心机制以它为主。jcode 只有全屏模式，内联部分没有可参考的。
+
+| 环节 | 主参考 | 次要参考 | 要点 |
+|---|---|---|---|
+| 组件模型、浮层合成、输入框、粘贴 | Kimi `packages/pi-tui`（`tui.ts:1095-1165` 浮层合成、`editor-component.ts`、`paste-burst.ts`、`stdin-buffer.ts`） | — | 组件 `render(width) -> 行`；浮层在差量计算之前合成进行列表，每段用样式重置隔开；按引用复用处理过的行，宽度变化时整体失效；bracketed paste 优先，终端不发粘贴标记时才用粘贴连发判断 |
+| 写进滚动历史 | Codex `tui/src/insert_history.rs`（`:116-250`，`SetScrollRegion :336`） | Bubble Tea `cursed_renderer.go:757-813`（先滚屏再插行）、Ink `<Static>`（`ink.tsx:1152-1161`） | 在活动区上方设一个滚动区域（DECSTBM），把定稿的行写进去，让最上面的行自然滚进终端历史；历史只写一次、永不重画；Zellij 这类不按滚动区域处理折行的终端，退回 Codex 的 `ZellijRaw` 写法；整个过程在一次同步输出里完成 |
+| 活动区差量 | OpenTUI `native/src/renderer.zig:2372-2418`（先整行比较再逐格比较，相邻同样式合并） | Bubble Tea / ultraviolet（每行哈希，ECH、REP、EL 选最短序列）、Ink `log-update.ts:273-297`（没变的行只移光标） | 取代现在“从第一个变化的行起全部重写”的做法：没变的行跳过，变了的行只写变化的那段；画面没有变化时一个字节都不输出，连同步输出的开头也不发 |
+| 流式 Markdown | Codex `markdown_stream.rs:87-96`、`streaming/controller.rs`（`:332`、`:392`）、`streaming/render.rs`、`streaming/chunking.rs:85-108` | mare 现有的 `stable_split` | 只提交以换行结束的内容；只重新渲染最后一个顶层块，已提交的行只追加不修改；表格整块压着，结束后才提交；输出速度分“平滑”（每帧一行）和“追赶”（一次放完），两者之间有回差，不来回跳 |
+| 宽度和换行 | Codex `width.rs`、`wrapping.rs:49-90` | OpenTUI `native/src/terminal.zig:700-870`（按终端选宽度规则，环境变量可强制）、pi-tui `utils.ts:174-237`（按字素簇算宽度） | 宽度规则按终端选（wcwidth / 按字素簇），默认用保守的规则；只有网址的行不折断，方便终端识别链接 |
+| 窗口缩放 | Codex `app/resize_reflow.rs`、`transcript_reflow.rs`（75ms 防抖）、`resize_reflow_cap.rs`（按终端限制重放行数） | Ink `ink.tsx:127-170`（不用 `CSI 3J`） | 以内存里的完整记录为准，缩放后按新宽度重建；**默认不用 `CSI 3J`**（它会清掉终端里不属于 mare 的历史，Codex 和 pi-tui 都这样做，Ink 特意避开了），只清屏幕可见部分并重放最近的内容；`mare.o.resize_replay = "visible" | "full"`，`full` 才清整个历史，干净但会清掉别的内容 |
+| 外部输出 | OpenTUI `renderer.ts:2640`、`:2736`、`:908`（`capture-stdout`） | Codex `tui/terminal_stderr.rs`、`tui.rs:679-705`（运行外部程序前后暂停） | 截获的输出切成行：`\r` 重置当前行（spinner 不会越积越多），`\n` 提交；每帧最多提交 8 行，大量输出时不会卡成一大帧；运行要接管终端的外部程序（编辑器等）前后暂停渲染 |
+| 选区和复制 | OpenTUI `renderer.ts:3684-3740`、`:4104`，`lib/clipboard.ts`，`native/src/terminal.zig` 的 OSC 52（在 tmux、screen 里加 DCS 透传） | — | 见第 6.5 节；默认不抢鼠标 |
+| 帧调度 | OpenTUI `renderer.ts:797`、`:1493`、`:1542` | pi-tui `tui.ts:346`、`:896`，Codex `frame_rate_limiter.rs` | 平时最多 60 帧，输入立刻渲染；输出端处理不过来时等它空闲再画，不靠固定轮询 |
+| 终端能力探测 | Bubble Tea `tea.go:968-990`、`termcap.go`（只对白名单终端用 DECRQM 查询 2026 同步输出和 2027 字素宽度，用 XTGETTCAP 确认真彩色） | jcode `jcode-tui-style/src/color.rs:94-134`（环境变量判断）、`docs/TERMINAL_CAPABILITIES.md` | 静态能力表加运行时查询核对（第 5.1 节的终端能力表）；不支持同步输出时，画之前隐藏光标、画完再显示；Kitty 键盘协议先查询再启用，压栈和出栈用一个所有权标记保证只出栈一次（jcode `jcode-tui/src/tui/mod.rs:139-160`），现在是不查询直接启用 |
+| 测试 | jcode `jcode-tui-markdown/src/render_core_adapter_tests.rs`、`docs/RENDER_PARITY_ACCEPTANCE_CRITERIA.md` | — | 解析和换行做成不依赖终端的纯函数（宽度通过一个 trait 传入）；换渲染器时用分层对比（文字、行结构、各宽度下的换行、样式）对照新旧输出，固定随机种子，只列出前几个失败 |
+| 缓存 | jcode（教训：缓存要有上限，满了按 LRU 淘汰，不要一次清空，命中时不要整份复制） | — | 代码块高亮、Markdown 渲染结果都按内容哈希缓存；`Ctrl+T` 完整记录浮层要缓存渲染结果，现在每帧都把所有内容重新渲染一遍 |
+
+**扩展点**（第 1 节的要求）：组件、浮层、提示行都是可以替换的 Lua 组件；渲染器在提交进滚动历史前后发 `ui/commit:before`、`ui/commit:after`，插件可以改写或追加要提交的行；外部输出截获发 `ui/external_output`；能力探测结果通过 `mare.ui.caps()` 读取，插件可以通过 `ui/caps` 事件补充或覆盖；宽度规则、能力表、按键冲突表都可以在 `init.lua` 里追加。
+
 ### 6.5 布局（阶段一）
 
 已结束的内容进入滚动历史；底部活动区从上到下依次是：正在输出的消息、组件区、输入框、状态栏（模型、effort、上下文用量、git 分支）。
+
+渲染细节（照 OpenTUI 的 `split-footer` 模式，`~/ghq/github.com/sst/opentui/packages/core/src/renderer.ts`）：
+
+- **截获外部输出并重放**（照 OpenTUI 的 `capture-stdout`）：渲染期间其他代码直接写到 stdout、stderr 的内容（子进程、日志、panic 信息），先排进队列，在下一帧把它们输出到活动区上方、写进滚动历史，再重画活动区，不会把活动区搅乱；
+- **活动区选区和 OSC 52 复制**：滚动历史里的内容用终端原生的选择和复制；活动区在不断重画，原生选区会被冲掉，所以活动区（正在输出的消息、浮层里的文本）支持鼠标拖选，复制时用 OSC 52 写进剪贴板（ssh 远程也能复制到本机），终端不支持 OSC 52 时退回系统剪贴板命令；默认不抢鼠标，按住修饰键或进入选择模式时才启用；
+- **窗口缩放后重放**：已经提交的行在终端缩放后会被硬换行切碎；mare 以内存里的完整记录为准（照 Codex 的 `resize_reflow.rs`，75ms 防抖，重放行数按终端设上限），缩放后清掉屏幕上可见的那部分，按新宽度重新输出；默认不用 `CSI 3J`，更早的滚动历史保持原样（`mare.o.resize_replay`，见第 6.4.1 节）；
+- **完整记录浮层可以搜索**：滚动历史里放的是精简版，展开的内容不在里面，终端原生搜索找不到；`Ctrl+T` 的完整记录浮层里用 `/` 搜索，`n` / `N` 跳到下一个、上一个匹配，匹配处高亮（和第 6.3.1 节列表搜索一样）。
 
 ### 6.6 可定制性：对标 Yazi 和 Neovim
 
@@ -1334,27 +1439,31 @@ end
 | **内置插件打包、运行时目录、类型定义** | `YAZI/yazi-macro/src/asset.rs`（`plugin_preset!`）、`YAZI/yazi-plugin/preset`、`YAZI/.luarc.json` | Neovim `runtime/lua/vim/_meta`（LuaLS 类型定义） |
 | **包管理** | `YAZI/yazi-cli/src/package`（`ya pkg`）、`~/ghq/github.com/folke/lazy.nvim/lua/lazy/manage`（git、lock、checker） | `~/ghq/github.com/wezterm/wezterm/lua-api-crates/plugin` |
 | **项目信任** | `PI/coding-agent/src/core/project-trust.ts` | — |
-| **agent loop**：steer 和 follow-up 队列、abort | `PI/agent/src/agent-loop.ts`、`PI/agent/src/agent.ts` | `DSH/core/agent-loop` |
-| **会话树和存储格式** | `PI/coding-agent/src/core/session-manager.ts`、`PI/coding-agent/docs/session-format.md`；Rust 写法看 `~/ghq/github.com/Dicklesworthstone/pi_agent_rust/src/session.rs`（pi 的 JSONL 会话树的 Rust 版）和 `CODEX/rollout/src`（`recorder.rs`、`reverse_jsonl_scanner.rs` 从文件末尾快速读取、`list.rs`、`search.rs`） | `DSH/session/session-persistence-jsonl` |
-| **compaction** | `PI/coding-agent/src/core/compaction`（`compaction.ts`、`branch-summarization.ts`） | `DSH/compaction/compaction-basic`、`DSH/compaction/compaction-tool-result-pruner` |
+| **agent loop**：steer 和 follow-up 队列、abort（三家并列，取各自所长） | pi：`PI/agent/src/agent-loop.ts`、`agent.ts`（最小循环、steer 和 follow-up 队列）；dsh：`DSH/core/agent-loop/src`（`agent.ts`、`inbox.ts`、`assistant-stream.ts`：循环本身是插件，执行器可替换，取消时保留已流出的文本）；Codex：`CODEX/core/src/session`（`turn.rs`、`input_queue.rs`、`turn_context.rs`：Rust 的轮次结构、插话排队和中断） | — |
+| **会话树和存储格式**（三家并列，取各自所长） | pi：`PI/coding-agent/src/core/session-manager.ts`、`docs/session-format.md`（树形结构、`/tree` 和 `/fork`），Rust 写法看 `~/ghq/github.com/Dicklesworthstone/pi_agent_rust/src/session.rs`；dsh：`DSH/session`（`session-persistence-jsonl`；`session-checkpoint-policy`：模型请求和有副作用的工具调用之前先落盘，崩溃后从记录恢复，中断的工具标为结果未知，第 3.6 节就是照它；`session-projection`：从事件日志派生 todo、统计等当前状态；`session-format-v*-to-v*`：格式版本迁移）；Codex：落盘、恢复和并发写见下面的“会话落盘”一行（以 Codex 为主） | — |
+| **compaction**（三家并列，取各自所长） | pi：`PI/coding-agent/src/core/compaction`（`compaction.ts`、`branch-summarization.ts`：结构化摘要、分支摘要）；dsh：`DSH/compaction`（`compaction-basic`；`compaction-tool-result-pruner`：先修剪超大工具结果，往往不用摘要就够了；`compaction-image-offload`：旧图片换成文件路径）；Codex：`CODEX/core/src`（`compact.rs`、`compact_token_budget.rs`；`compact_remote.rs`、`compact_remote_v2.rs`：OpenAI 服务端压缩，用 Codex 订阅或 Responses API 时优先用它） | — |
 | **系统提示词、AGENTS.md、skills** | `PI/coding-agent/src/core/system-prompt.ts`、`resource-loader.ts`、`skills.ts` | `DSH/context/agent-instructions`、`DSH/skill` |
 | **`@` 文件引用** | `DSH/context/file-reference` | — |
 | **provider 抽象和模型目录** | `PI/ai/src`（`types.ts`、`model-catalog.ts`、`models.ts`） | — |
-| **Responses API（API key 和 Codex 订阅）** | `PI/ai/src/api/openai-responses.ts`、`openai-codex-responses.ts`、`openai-responses-shared.ts` | `CODEX/codex-api` |
+| **Responses API（API key 和 Codex 订阅）** | `CODEX/codex-api`（官方实现，请求格式以它为准） | `PI/ai/src/api/openai-responses.ts`、`openai-codex-responses.ts`、`openai-responses-shared.ts`（TypeScript 的同一套实现，对照着看） |
 | **Codex OAuth 登录** | `PI/ai/src/auth/oauth/openai-codex.ts`、`callback-server.ts` | `CODEX/login/src`（`pkce.rs`、`server.rs`，Rust 实现） |
 | **Anthropic / Chat Completions / Google** | `PI/ai/src/api/anthropic-messages.ts`、`openai-completions.ts`、`google-generative-ai.ts` | — |
 | **请求重试** | `PI/ai/src/utils/retry.ts`、`provider-retry.ts` | `DSH/llm/llm-retry` |
 | **用量统计** | `DSH/llm/token-meter` | `PI/coding-agent/src/core/cache-stats.ts` |
-| **工具：read、write、bash、截断** | `PI/coding-agent/src/core/tools`（`read.ts`、`write.ts`、`bash.ts`、`truncate.ts`） | — |
+| **工具：read、write、bash、截断、执行器**（三家并列，取各自所长） | pi：`PI/coding-agent/src/core/tools`（`read.ts`、`write.ts`、`bash.ts`、`truncate.ts`：工具描述和截断规则）；dsh：`DSH/core/tools/src`（`pipeline.ts`、`batch.ts`、`executor.ts`）、`DSH/core/tool-executor-native`（并行安全的调用可以重叠，独占调用作为屏障，结果按模型给出的顺序返回）、`DSH/fs`（`tool-fs`、`tool-str-replace-editor`）；Codex：`CODEX/core/src/tools`（`orchestrator.rs`、`parallel.rs`、`approvals.rs`、`handlers/shell.rs`）、`CODEX/core/src/unified_exec`（Rust 的 PTY、进程组、超时后结束进程、输出流式回传） | — |
 | **hashline edit** | `OMP/coding-agent/src/edit`（`hashline-compact.md`、`normalize.ts`、`auto-repair.ts`） | `OMP/tui/src/tools/hashline-format.ts` |
 | **apply_patch** | `CODEX/apply-patch/src`（`parser.rs`、`streaming_parser.rs`、`seek_sequence.rs`） | — |
 | **工具超时** | `DSH/guard/timeout-policy` | — |
-| **headless 和 JSON 事件流** | `PI/coding-agent/src/modes/print-mode.ts`、`json-event.ts`、`PI/coding-agent/docs/json.md` | — |
-| **RPC 模式** | `PI/coding-agent/src/modes/rpc`、`PI/coding-agent/docs/rpc.md` | — |
+| **命令执行和进程管理**：PTY、进程组、超时后结束整个进程树、输出边跑边回传、长输出只留头尾 | `CODEX/core/src/unified_exec`（`process_manager.rs`、`process.rs`、`async_watcher.rs`、`head_tail_buffer.rs`）、`CODEX/core/src/exec.rs`、`CODEX/process-hardening/src` | `PI/coding-agent/src/core/tools/bash.ts`、`DSH/core/tool-executor-native` |
+| **会话落盘**：追加写、崩溃后恢复、多个进程同时写、按时间列出和搜索 | `CODEX/rollout/src`（`recorder.rs`、`reverse_jsonl_scanner.rs`、`session_index.rs`、`list.rs`、`search.rs`、`compression.rs`）、`CODEX/core/src/session/rollout_reconstruction.rs`。会话的树形结构仍然照 pi，崩溃检查点照 dsh 的 `session-checkpoint-policy`（第 3.6 节） | `DSH/session/session-persistence-jsonl` |
+| **审批流程**：执行前请用户批准、批准结果在会话内缓存（“这次会话都允许”）、命令前缀规则、网络访问单独审批 | `CODEX/core/src/tools/approvals.rs`、`network_approval.rs`、`CODEX/execpolicy/src`（`policy.rs`、`rule.rs`、`decision.rs`、`amend.rs`：批准后把规则追加进策略）、`CODEX/core/src/exec_policy.rs` | `DSH/interaction`（`user-approval`、`permission-presets`）、`DSH/sandbox/sandbox-policy` |
+| **命令解析**（前缀规则匹配、审批弹窗分段显示） | `CODEX/shell-command/src`（`bash.rs`、`powershell.rs`、`parse_command.rs`、`command_safety/`） | `KIMI/packages/tree-sitter-bash`（解析预算、失败即“无法分析”） |
+| **headless 和 JSON 事件流**（三家并列，取各自所长） | pi：`PI/coding-agent/src/modes/print-mode.ts`、`json-event.ts`、`docs/json.md`；dsh：`DSH/sdk/protocol/src`（事件和通知的类型定义）；Codex：`CODEX/exec/src`（`event_processor_with_jsonl_output.rs`、`exec_events.rs`：`codex exec --json` 的事件格式） | — |
+| **RPC 模式**（三家并列，取各自所长） | pi：`PI/coding-agent/src/modes/rpc`、`docs/rpc.md`（命令集）；dsh：`DSH/sdk/protocol/src`（`transport.ts`、`types.ts`：按换行分帧的 JSON-RPC 2.0）、`DSH/sdk/server/src`；Codex：`CODEX/app-server-protocol/src/protocol`、`CODEX/app-server/src`（线程和轮次的协议设计、审批请求走 RPC 回到客户端） | — |
 | **ACP 服务** | `DSH/acp/acp` | — |
 | **agent 运行器原语**（给子代理用） | `DSH/subagent/subagent`、`subagent-spawn-in-process`、`subagent-fork-in-process` | — |
 | **workflow 多代理编排** | 机制：`DSH/workflow/workflow`、`workflow-ptc`、`tool-workflow`、`DSH/client/ui-workflow-run`（记录和展示）；面板：`KIMI/apps/kimi-code/src/tui/components/messages/agent-swarm-progress.ts`、`agent-swarm-progress-estimator.ts`、`agent-group.ts`、`background-agent-status.ts` | — |
-| **TUI 渲染器和组件模型** | `KIMI/packages/pi-tui/src`（Kimi Code 自己维护的 fork：`tui.ts`、`tui-main-screen.ts`、`components/`、`editor-component.ts`、`paste-burst.ts`、`keys.ts`） | jcode 的 `jcode-tui-render` |
+| **TUI 渲染器和组件模型** | 各家分工见第 6.4.1 节：组件模型和浮层照 `KIMI/packages/pi-tui/src`；写进滚动历史、流式 Markdown、缩放重建照 `CODEX/tui/src`（`insert_history.rs`、`markdown_stream.rs`、`streaming/`、`app/resize_reflow.rs`）；差量、外部输出、选区照 `~/ghq/github.com/sst/opentui/packages`（`core/src/renderer.ts`、`native/src/renderer.zig`） | Bubble Tea v2（`~/ghq/github.com/charmbracelet/bubbletea` 的 `cursed_renderer.go`、`termcap.go`）、Ink（`~/ghq/github.com/vadimdemedes/ink/src`）、jcode 的 `jcode-render-core` 和对比测试 |
 | **视觉和每类消息的展示**（三者并列） | `KIMI/apps/kimi-code/src/tui`（`components/messages`、`components/editor`、`components/dialogs`、`theme/`）；jcode 的 `crates/jcode-tui-markdown`、`jcode-tui-tool-display`、`jcode-tui-style`、`jcode-tui-anim`；Claude Code（只看实际效果） | — |
 | **快捷键和主题** | `KIMI/docs/en/reference/keyboard.md`、`KIMI/apps/kimi-code/src/tui/theme`；jcode 的 `jcode-tui-core`（keybind）、`jcode-tui-style`；Claude Code 的快捷键 | — |
 | **UX：交互流程**（斜杠命令、会话选择、模型选择、插话和排队、中断、`!` 命令、粘贴、通知、`Ctrl+T`、长任务的进度显示） | `KIMI/docs/en/guides/interaction.md`、`KIMI/docs/en/guides/sessions.md`、`KIMI/docs/en/reference/slash-commands.md`、`KIMI/apps/kimi-code/src/tui`（`commands/`、`controllers/`、`components/`）；jcode 的 `jcode-tui`、`jcode-tui-session-picker`、`jcode-tui-tool-display`、`jcode-tui-usage-overlay`；Claude Code（看实际使用效果和官方文档） | — |
@@ -1369,10 +1478,13 @@ end
 - Lua 5.5 而不是 Luau：Luau 主要用在 Roblox 和游戏里，开发工具领域几乎没有先例；Yazi（Lua 5.5）、WezTerm（Lua 5.4）、Neovim（LuaJIT）都用标准 Lua，生态、资料和可参考的代码都更多。Luau 的三个优势在 mare 里用处不大：类型用 LuaLS 的类型定义代替；自用不需要给插件做沙箱，只有 codemode 需要，单独开一个白名单 VM 就行；插件只做调度，用不上它的性能。
 - Lua 5.5 而不是 LuaJIT：LuaJIT 的纯计算更快，但停在 Lua 5.1 语法，没有 64 位整数和 `<close>`；插件只做调度，热路径都在 Rust 原语里，性能差距用不上。
 - 不兼容 pi：自用，API 按自己顺手的方式设计。
+- 核心部分（agent loop、会话、compaction、工具、headless、RPC）不只照 pi，pi、dsh、Codex 三家并列，取各自所长：pi 的循环精简、会话树独有；dsh 的插件化循环、崩溃检查点、先修剪工具结果再摘要；Codex 是同语言（Rust）的生产级实现。Responses API、命令执行和进程管理、会话落盘、审批流程这四块以 Codex 为主（第 10.1 节）。
 - 配置用 Lua 而不是 TOML：配置和插件同一种语言，能写条件和函数；程序运行时改的设置写进单独的 state.json，`init.lua` 只归用户（和 chezmoi）管理。
 - 不做 Web：单进程，TUI 只是事件总线的一个订阅者，headless 模式几乎不需要额外成本。
 - 主屏幕而不是全屏：保留终端原生的搜索、滚动和复制；弹窗和组件区足够承载插件 UI（以前的 pi 扩展都是在这个模式下做的）；折叠展开用“历史放精简版、`Ctrl+T` 看展开版”。
+- 默认配色「薄暮」：灰色骨架用成熟的 Catppuccin，主色（蓝紫）和撞色（粉橙）是 mare 自己的，不和 Claude 的橙色撞；启动 logo 照 slipway 的像素字和错位阴影（第 6.3.2 节）。
 - 对话内容照 Claude Code、Kimi Code（无边框、安静），界面外壳照 Yazi 和 lazygit（圆角边框、焦点高亮、按键提示行、模式胶囊、通知卡片）：前者保证长时间阅读不累，后者保证弹窗和面板好看、操作一目了然。
 - 视觉和 UX 以 Claude Code、Kimi Code 为主，jcode 和 Codex 的展示细节可以借鉴，不参考 pi；渲染器移植 Kimi Code 维护的 pi-tui fork（`@moonshot-ai/pi-tui`），不用 ratatui。
 - 多代理编排做 workflow（脚本编排），不单独做 swarm 工具：swarm 只能“一个模板配 N 个 item”单层扇出，workflow 能做多阶段、反驳验证和循环，而且 mare 的编排脚本天然就是 Lua；机制、工具接口、记录全部照 dsh；另外加了 `/workflow on|off` 开关，默认关闭，不靠关键词触发；单层扇出用 workflow 的 `parallel` 写，不做 `/swarm` 命令，只借用 Kimi 的进度面板。
-- 核心照 pi / dsh 的风格精简：内置 5 个工具，grep、find 等由用户自己注册（第 5.6 节）、没有权限系统、没有风险分级、配置不做 schema 校验、token 存文件不接钥匙串。省下的精力放在 UI 的渲染质量上。
+- 权限插件内置并默认启用，预设名照 Codex（`read-only` / `auto` / `full-access`），不信任的项目默认只读：mare 不只自己用，默认完全放开对别人不安全；`safe` 会被误解成没有风险，`yolo` 是俚语。
+- 核心照 pi / dsh 的风格精简：内置 5 个工具，grep、find 等由用户自己注册（第 5.6 节）、Rust 核心里没有权限逻辑、没有风险分级、配置不做 schema 校验、token 存文件不接钥匙串。省下的精力放在 UI 的渲染质量上。

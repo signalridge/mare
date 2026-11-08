@@ -40,6 +40,15 @@ and the session listing approach of `codex-rs/rollout/src/list.rs` (bounded head
 separate metadata) for `crates/mare-store/src/index.rs`. Copyright 2025 OpenAI, Apache-2.0
 (see the notice above).
 
+## OpenAI Codex — command output and process hardening (Apache License 2.0)
+
+`crates/mare-binding/src/headtail.rs` and the head-retaining job buffer in
+`crates/mare-binding/src/job.rs` adapt Codex's `codex-rs/core/src/unified_exec/head_tail_buffer.rs`
+(keep the beginning and the end of long output, drop the middle, mark the omission).
+`crates/mare-cli/src/hardening.rs` follows `codex-rs/process-hardening/src/lib.rs` (no core
+dumps, PR_SET_DUMPABLE / PT_DENY_ATTACH, scrubbing `LD_*` / `DYLD_*`). Copyright 2025 OpenAI,
+Apache-2.0 (see the first Codex section).
+
 ## OpenAI Codex — process sandbox and network proxy (Apache License 2.0)
 
 `crates/mare-binding/src/ossandbox.rs` follows Codex's `codex-rs/sandboxing` (sandbox levels
@@ -63,6 +72,19 @@ credentials, persisted capability SIDs per writable root (`cap.rs`), deny-read A
 (`deny_read_acl.rs`), WFP provider/sublayer/filters limiting the offline account to the local
 proxy (`wfp.rs`, `wfp_setup.rs`) and running commands as the sandbox user (`process.rs`).
 Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
+
+`crates/mare-binding/src/ptybridge.rs` and the PTY mode of the Windows sandbox runner
+(`winsandbox.rs`, `run_pty`) adapt Codex's `codex-rs/windows-sandbox-rs/src/conpty/mod.rs` (the
+runner creates the ConPTY and starts the confined command with
+`PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE`, std handles invalid) and `stdio_bridge.rs` (forwarding the
+session over the runner's stdio). Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
+
+## OpenAI Codex — shell command parsing (Apache License 2.0)
+
+`crates/mare-binding/src/shellparse.rs` adapts Codex's `codex-rs/shell-command/src/bash.rs`
+(tree-sitter-bash word-only command sequences: allowed node kinds and operator tokens,
+`parse_plain_command_from_node`, double-quoted / raw string handling, `bash -lc` script
+extraction). Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
 
 ## OpenAI Codex — model-alignment behaviour (Apache License 2.0)
 

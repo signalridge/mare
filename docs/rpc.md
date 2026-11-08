@@ -1,4 +1,4 @@
-# mare RPC (protocol 1.1)
+# mare RPC (protocol 1.3)
 
 `mare --rpc` is mare's only programming interface: any language that can spawn a process and
 read/write lines gets what an SDK would offer — custom tools, hooks, UI callbacks (SPEC §5.8).
@@ -31,9 +31,9 @@ opts out; `peer = { name = "…" }` names the session. Lua: `mare.peers.list()` 
 
 ```json
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-     "protocolVersion":"1.1","client":{"name":"my-host"},
-     "capabilities":{"tools":true,"hooks":true,"ui":true},"callbackTimeoutMs":30000}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"1.1",
+     "protocolVersion":"1.3","client":{"name":"my-host"},
+     "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true},"callbackTimeoutMs":30000}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"1.3",
      "server":{"name":"mare","version":"…"},"capabilities":{"methods":[…],"callbacks":{…}}}}
 ```
 
@@ -44,7 +44,10 @@ Capabilities declare which callbacks the host answers. Undeclared callbacks are 
 | method | params | notes |
 |---|---|---|
 | `session.new` / `session.resume` / `session.fork` / `session.list` | `{}` / `{session}` / `{beforeEntry?}` / `{all?}` | session management |
-| `prompt` | `{text, attachments?: [{path? \| data?, mime?}], wait?}` | `wait: true` answers after the turn; while busy the prompt is queued as a follow-up (`queued: true`) |
+| `prompt` | `{text, attachments?: [{path? \| data?, mime?}], wait?}` | returns `{started, queued, turnId?, result?}`; `wait: true` answers after the turn; while busy the prompt is queued as a follow-up (`queued: true`, no `turnId`) |
+| `session.messages` | `{}` | `{messages}`: the model-visible conversation |
+| `session.entries` | `{}` | `{entries, leaf?}`: every session entry (tree: `id` / `parent`) |
+| `models.list` | `{}` | `{models: [{ref, …}], current?}` |
 | `steer` / `follow_up` | `{text}` | inject into the running turn / queue for after it |
 | `abort` | `{}` | interrupt; a pending `tool.call` is cancelled |
 | `options.get` / `options.set` | `{keys?}` / `{values: {model: "…", effort: "…"}}` | same as `mare.o.<name>` |
@@ -58,8 +61,11 @@ Capabilities declare which callbacks the host answers. Undeclared callbacks are 
 
 ## mare → host
 
-- `event` notification `{type, data}`: the same events as `mare --json` (session/turn start and
-  end, text deltas, reasoning summaries, tool start/update/end, jobs, usage, errors).
+- `event` notification `{type, data, sessionId?, turnId?, seq}`: `turnId` matches the `prompt`
+  result of the run the event belongs to; `seq` strictly increases per connection. By default only the public events of `mare --json`
+  (`mare_protocol::headless::PUBLIC_EVENTS`: turn start/end, text deltas, reasoning summaries, tool
+  start/update/end, jobs, usage, errors); `events.subscribe { include = [...] }` can also opt into
+  internal kernel events by name or `prefix*`.
 - `ui.notify` notification `{text, …}`.
 - `status/changed` notification: the unified agent state (SPEC §5.10) `{state: "idle"|"working"|"blocked",
   message, session: {id, path, resume}, cwd, model, pid, seq}`; sent to every connection regardless of
@@ -69,10 +75,20 @@ Capabilities declare which callbacks the host answers. Undeclared callbacks are 
 | callback | params | result |
 |---|---|---|
 | `tool.call` | `{name, callId, arguments}` | `{content, isError?}` |
-| `hook.call` | `{event, mode, args}` | `{value?}`: absent/null = don't intervene; bail: first non-null wins (e.g. `tool/before` → `{"block": "reason"}`); waterfall: replaces the value; policy: `{"decision": "allow"\|"ask"\|"deny", "reason"}` — a timeout, disconnect or invalid answer counts as deny |
+| `approval.request` | `{kind: "tool"\|"network", callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?}` | `{decision: "allow"\|"allow_session"\|"allow_amend"\|"deny"\|"abort", amendment?, reason?}` — sent when the host declared `capabilities.approvals` (primary connection only) |
+| `hook.call` | `{event, mode, args}` | `{value?}`: absent/null = don't intervene; bail: first non-null wins (e.g. `tool/before` → `{"block": "reason"}`); waterfall: replaces the value; policy: `{"decision": "allow"\|"allow_session"\|"allow_amend"\|"ask"\|"deny"\|"abort", "reason", "amendment"?}` — a timeout, disconnect or invalid answer counts as deny |
 | `ui.select` | `{title, items: [{label, detail?}], selected?}` | `{index}` (null = cancelled) |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}` (null = cancelled) |
 | `ui.confirm` | `{prompt, default?}` | `{confirmed}` |
+
+**Approvals.** When a tool call needs approval (a `tool/before` vote of `ask`) or a sandboxed
+command wants a host outside the network allow list, mare sends `approval.request`. Decisions
+(Codex `ReviewDecision`): `allow` runs it once; `allow_session` and `allow_amend` (with an
+`amendment`, a rule for the permissions plugin to persist) run it and are reported as
+`tool/approval-result` / `net/approval-result` events for the permissions plugin to cache —
+core keeps only the per-session network host cache; `deny` refuses; `abort` refuses and ends the
+current turn. No answer, an invalid answer or a disconnect counts as `deny`. A denied call is
+never re-run automatically.
 
 Each request runs in its own task, so a long `prompt` never blocks callbacks. Callbacks time out
 after `callbackTimeoutMs` (default 30 s): tools then return an error, hooks count as "no
