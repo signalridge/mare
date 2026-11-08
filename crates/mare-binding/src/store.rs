@@ -7,42 +7,84 @@ use mlua::{Lua, Table, UserData, UserDataMethods, Value};
 use mare_shared::lua::{json_to_lua, lua_to_json, rt_err};
 use mare_store::{SessionFile, list_sessions, read_entries};
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// A session file with group commit: non-sync appends are fsynced by a flusher ~50ms later.
+/// A session file. Appends are plain O_APPEND writes; fsync happens only at the semantic
+/// boundaries the session plugin marks with `sync = true` (before a model call, before a
+/// side-effecting tool, at each step start — SPEC §3.6, dsh session-checkpoint-policy), at an
+/// explicit `flush()`, and on close. No timer-based group commit.
 pub struct LuaSessionFile {
     file: Arc<Mutex<SessionFile>>,
-    flush_scheduled: Arc<AtomicBool>,
 }
 
 impl UserData for LuaSessionFile {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        // append(entry, {sync = false}) — sync fsyncs now (messages before a model request /
-        // tool run); otherwise the write is flushed by the group-commit timer
+        // append(entry, {sync = false}) — sync fsyncs now (the semantic boundaries of SPEC §3.6:
+        // before a model call, before a side-effecting tool, at each step start); otherwise a
+        // plain write, made durable by the next sync / flush
         m.add_method("append", |lua, this, (v, opts): (Value, Option<Table>)| {
             let j = lua_to_json(lua, v)?;
-            let sync = opts.and_then(|o| o.get::<Option<bool>>("sync").ok().flatten()).unwrap_or(false);
-            this.file.lock().unwrap().append(&j, sync).map_err(rt_err)?;
-            if !sync && !this.flush_scheduled.swap(true, Ordering::AcqRel) {
-                let file = this.file.clone();
-                let flag = this.flush_scheduled.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    flag.store(false, Ordering::Release);
-                    let _ = tokio::task::spawn_blocking(move || file.lock().unwrap().flush()).await;
-                });
-            }
-            Ok(())
+            this.write(vec![j], opts)
+        });
+        // append_batch({entry, ...}, {sync}) — several entries as one write (one fsync with
+        // sync); a failed write or fsync truncates the file back to before the batch
+        m.add_method("append_batch", |lua, this, (list, opts): (Table, Option<Table>)| {
+            let entries = list
+                .sequence_values::<Value>()
+                .map(|v| v.and_then(|v| lua_to_json(lua, v)))
+                .collect::<mlua::Result<Vec<_>>>()?;
+            this.write(entries, opts)
         });
         m.add_method("flush", |_, this, ()| this.file.lock().unwrap().flush().map_err(rt_err));
+        // checkpoint(): fsync and record an integrity checkpoint in the session index (SPEC
+        // §3.6) — after a compaction; a clean close records one automatically
+        m.add_async_method("checkpoint", |_, this, ()| {
+            let file = this.file.clone();
+            async move {
+                tokio::task::spawn_blocking(move || record_checkpoint(&mut file.lock().unwrap()))
+                    .await
+                    .map_err(rt_err)?
+                    .map_err(rt_err)
+            }
+        });
+        // stats() -> {scanned_from, checkpoint_mismatch, torn_bytes}: how open validated the file
+        m.add_method("stats", |lua, this, ()| {
+            let st = this.file.lock().unwrap().stats();
+            let t = lua.create_table()?;
+            t.set("scanned_from", st.scanned_from)?;
+            t.set("checkpoint_mismatch", st.checkpoint_mismatch)?;
+            t.set("torn_bytes", st.torn_bytes)?;
+            Ok(t)
+        });
         m.add_method("path", |_, this, ()| Ok(this.file.lock().unwrap().path().to_string_lossy().into_owned()));
     }
 }
 
+impl LuaSessionFile {
+    fn write(&self, entries: Vec<serde_json::Value>, opts: Option<Table>) -> mlua::Result<()> {
+        let sync = opts.and_then(|o| o.get::<Option<bool>>("sync").ok().flatten()).unwrap_or(false);
+        self.file.lock().unwrap().append_batch(&entries, sync).map_err(rt_err)
+    }
+}
+
+/// fsync, then record the file's integrity checkpoint in the session index.
+fn record_checkpoint(f: &mut SessionFile) -> anyhow::Result<bool> {
+    match f.checkpoint()? {
+        Some(c) => {
+            mare_store::index::append_checkpoint(&index_path(), f.path(), &c)?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
 impl Drop for LuaSessionFile {
+    // a clean close: flush and record an integrity checkpoint (a crash records none, so the
+    // next open validates everything after the previous checkpoint)
     fn drop(&mut self) {
-        if let Ok(mut f) = self.file.lock() {
+        if let Ok(mut f) = self.file.lock()
+            && record_checkpoint(&mut f).is_err()
+        {
             let _ = f.flush();
         }
     }
@@ -54,37 +96,57 @@ fn index_path() -> PathBuf {
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let t = lua.create_table()?;
+    // open(path) -> handle: lock (`<path>.lock`, inode re-checked) → validate (from the last
+    // checkpoint when it matches) → migrate → append (a torn tail is cut first). Errors carry
+    // mare_store::LOCKED / CORRUPT; the file is untouched on either.
     t.set(
         "open",
         lua.create_function(|lua, p: String| {
             crate::exec_ctx::check(lua, "write", &p)?;
+            // a matching checkpoint lets open validate only what was appended after it
+            let cp = mare_store::index::read_checkpoint(&index_path(), Path::new(&p));
             Ok(LuaSessionFile {
-                file: Arc::new(Mutex::new(SessionFile::open(Path::new(&p)).map_err(rt_err)?)),
-                flush_scheduled: Arc::new(AtomicBool::new(false)),
+                file: Arc::new(Mutex::new(SessionFile::open_with(Path::new(&p), cp.as_ref()).map_err(rt_err)?)),
             })
         })?,
     )?;
-    // read(path) -> entries (async: parsing runs on the blocking pool)
+    // read(path, {lenient?}) -> entries[, skipped, intact] (async: parsing runs on the blocking pool).
+    // `intact`: entries before the first bad line (what a fork of a damaged file may copy).
+    // Lock-free with a frozen end; an unterminated final entry never counts. Strict by default: a damaged file (a bad line that isn't a torn tail) is an error carrying
+    // mare_store::CORRUPT. `lenient = true` (read-only views of a damaged file) skips bad lines
+    // and also returns how many. Never migrates or rewrites the file.
     t.set(
         "read",
-        lua.create_async_function(|lua, p: String| async move {
-            let entries = tokio::task::spawn_blocking(move || read_entries(Path::new(&p)))
-                .await
-                .map_err(rt_err)?
-                .map_err(rt_err)?;
-            json_to_lua(&lua, &serde_json::Value::Array(entries))
+        lua.create_async_function(|lua, (p, opts): (String, Option<Table>)| async move {
+            let lenient = opts.and_then(|o| o.get::<Option<bool>>("lenient").ok().flatten()).unwrap_or(false);
+            let (entries, skipped, intact) = tokio::task::spawn_blocking(move || {
+                if lenient {
+                    mare_store::read_entries_lenient(Path::new(&p))
+                } else {
+                    read_entries(Path::new(&p)).map(|e| {
+                        let n = e.len();
+                        (e, 0, n)
+                    })
+                }
+            })
+            .await
+            .map_err(rt_err)?
+            .map_err(rt_err)?;
+            Ok((json_to_lua(&lua, &serde_json::Value::Array(entries))?, skipped, intact))
         })?,
     )?;
     // list(dir) -> { {path, header, mtime, size} } newest first
     t.set(
         "list",
-        lua.create_function(|lua, p: String| {
+        // async: reads the header of every session file in the dir (SPEC §3.6 part five)
+        lua.create_async_function(|lua, p: String| async move {
+            let sessions = tokio::task::spawn_blocking(move || list_sessions(Path::new(&p))).await.map_err(rt_err)?;
             let out = lua.create_table()?;
-            for (i, s) in list_sessions(Path::new(&p)).into_iter().enumerate() {
+            for (i, s) in sessions.into_iter().enumerate() {
                 let e = lua.create_table()?;
                 e.set("path", s.path.to_string_lossy().into_owned())?;
                 if let Some(h) = &s.header {
-                    e.set("header", json_to_lua(lua, h)?)?;
+                    e.set("header", json_to_lua(&lua, h)?)?;
                 }
                 let ms = s.modified.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
                 e.set("mtime", ms)?;
@@ -103,12 +165,13 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         })?,
     )?;
     // read_from_compaction(path) -> {entries, partial}: reverse read back to the latest
-    // compaction (and the message it keeps from); `partial` = older history not loaded
+    // compaction (and the message it keeps from); `partial` = older history not loaded.
+    // Strict (CORRUPT on a bad line in the region read), lock-free, frozen end, read-only.
     t.set(
         "read_from_compaction",
         lua.create_async_function(|lua, p: String| async move {
+            // read-only: no migration here (writers migrate under the lock in `open`)
             let (tail, header) = tokio::task::spawn_blocking(move || {
-                mare_store::migrate(Path::new(&p)).map_err(|e| rt_err(format!("migrating session: {e}")))?;
                 let tail = mare_store::reverse::read_from_compaction(Path::new(&p))?;
                 let header = mare_store::read_header(Path::new(&p));
                 anyhow::Ok((tail, header))

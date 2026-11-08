@@ -5,205 +5,18 @@
 //! One loopback port speaks both HTTP proxy (CONNECT + absolute-form requests) and SOCKS5
 //! (sniffed by the first byte). The seatbelt profile lets the sandboxed process connect only to
 //! this port; `HTTP(S)_PROXY`/`ALL_PROXY` point there. Every refusal is recorded so the caller
-//! can report a structured `sandbox_denied = "network"` with the host.
+//! can report a structured `sandbox_denied = "network"` with the host. The host decision itself
+//! (rules, approval, resolved-address checks, pinning) is the shared [`crate::netauth`] layer —
+//! the same one `mare.http` uses (SPEC §3.6 part 2.5).
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use crate::netauth::normalize_host;
+pub use crate::netauth::{NetAsk, NetPolicy, is_non_public, set_approver};
+
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 
-use mlua::{Lua, Table};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-
-/// A sandboxed process wants a host that the allow list doesn't cover: ask whoever approves
-/// network access (SPEC §5.9 network approval, Codex `network_approval.rs`). The host installs
-/// the receiving end ([`set_approver`]) and answers `true` (allowed) / `false`.
-pub struct NetAsk {
-    pub host: String,
-    pub port: u16,
-    pub reply: tokio::sync::oneshot::Sender<bool>,
-}
-
-static APPROVER: std::sync::OnceLock<Mutex<Option<tokio::sync::mpsc::UnboundedSender<NetAsk>>>> =
-    std::sync::OnceLock::new();
-
-/// Install (or remove) the network approver. Without one, hosts outside the allow list are refused.
-pub fn set_approver(tx: Option<tokio::sync::mpsc::UnboundedSender<NetAsk>>) {
-    *APPROVER.get_or_init(|| Mutex::new(None)).lock().unwrap() = tx;
-}
-
-/// Ask the approver about `host:port`; `false` when there is none or it doesn't answer.
-async fn ask_approver(host: &str, port: u16) -> bool {
-    let tx = APPROVER.get().and_then(|m| m.lock().unwrap().clone());
-    let Some(tx) = tx else { return false };
-    let (reply, rx) = tokio::sync::oneshot::channel();
-    if tx.send(NetAsk { host: host.to_string(), port, reply }).is_err() {
-        return false;
-    }
-    rx.await.unwrap_or(false)
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct NetPolicy {
-    allow: Vec<String>,
-    deny: Vec<String>,
-    default_allow: bool,
-    allow_local: bool,
-}
-
-fn normalize_host(h: &str) -> String {
-    let h = h.trim();
-    let h = h.strip_prefix('[').and_then(|x| x.split(']').next()).unwrap_or(h);
-    h.trim_end_matches('.').to_ascii_lowercase()
-}
-
-/// `example.com` exact; `*.example.com` subdomains only; `**.example.com` apex + subdomains.
-fn matches(pattern: &str, host: &str) -> bool {
-    if let Some(d) = pattern.strip_prefix("**.") {
-        host == d || host.ends_with(&format!(".{d}"))
-    } else if let Some(d) = pattern.strip_prefix("*.") {
-        host.ends_with(&format!(".{d}"))
-    } else {
-        host == pattern
-    }
-}
-
-fn validate(pattern: &str) -> Result<String, String> {
-    let p = normalize_host(pattern);
-    let core = p.trim_start_matches("**.").trim_start_matches("*.");
-    if p.is_empty() || core.is_empty() || core.contains('*') || p == "*" || p == "**" {
-        return Err(format!("invalid domain pattern `{pattern}` (a bare `*` is not allowed; use `*.example.com`)"));
-    }
-    Ok(p)
-}
-
-pub fn is_non_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => non_public_v4(v4),
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return non_public_v4(v4);
-            }
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || v6.is_unique_local()
-                || v6.is_unicast_link_local()
-        }
-    }
-}
-
-fn non_public_v4(ip: Ipv4Addr) -> bool {
-    let cidr = |base: [u8; 4], prefix: u32| {
-        let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) };
-        (u32::from(ip) & mask) == (u32::from(Ipv4Addr::from(base)) & mask)
-    };
-    ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || ip.is_broadcast()
-        || cidr([0, 0, 0, 0], 8)
-        || cidr([100, 64, 0, 0], 10)
-        || cidr([192, 0, 0, 0], 24)
-        || cidr([192, 0, 2, 0], 24)
-        || cidr([198, 18, 0, 0], 15)
-        || cidr([198, 51, 100, 0], 24)
-        || cidr([203, 0, 113, 0], 24)
-        || cidr([240, 0, 0, 0], 4)
-}
-
-impl NetPolicy {
-    pub fn deny_all() -> Self {
-        Self::default()
-    }
-
-    pub fn is_deny_all(&self) -> bool {
-        !self.default_allow && self.allow.is_empty()
-    }
-
-    pub fn from_lua(t: &Table) -> Result<Self, String> {
-        let list = |k: &str| -> Result<Vec<String>, String> {
-            t.get::<Option<Vec<String>>>(k)
-                .map_err(|e| e.to_string())?
-                .unwrap_or_default()
-                .iter()
-                .map(|p| validate(p))
-                .collect()
-        };
-        let default = t.get::<Option<String>>("default").map_err(|e| e.to_string())?;
-        let default_allow = match default.as_deref() {
-            None | Some("deny") => false,
-            Some("allow") => true,
-            Some(o) => return Err(format!("default must be \"allow\" or \"deny\", got `{o}`")),
-        };
-        Ok(Self {
-            allow: list("allow")?,
-            deny: list("deny")?,
-            default_allow,
-            allow_local: t.get::<Option<bool>>("allow_local").map_err(|e| e.to_string())?.unwrap_or(false),
-        })
-    }
-
-    pub fn to_lua(&self, lua: &Lua) -> mlua::Result<Table> {
-        let t = lua.create_table()?;
-        t.set("allow", self.allow.clone())?;
-        t.set("deny", self.deny.clone())?;
-        t.set("default", if self.default_allow { "allow" } else { "deny" })?;
-        t.set("allow_local", self.allow_local)?;
-        Ok(t)
-    }
-
-    /// Name-only decision (no DNS): `Err(reason)` when refused.
-    pub fn check_host(&self, host: &str) -> Result<(), String> {
-        let h = normalize_host(host);
-        if self.deny.iter().any(|p| matches(p, &h)) {
-            return Err(format!("{h} is in the network deny list"));
-        }
-        if let Ok(ip) = h.parse::<IpAddr>()
-            && is_non_public(ip)
-            && !self.allow_local
-        {
-            return Err(format!("{h} is a local/private address (set allow_local = true)"));
-        }
-        if h == "localhost" && !self.allow_local {
-            return Err("localhost is blocked (set allow_local = true)".into());
-        }
-        if self.default_allow || self.allow.iter().any(|p| matches(p, &h)) {
-            Ok(())
-        } else {
-            Err(format!("{h} is not in the network allow list"))
-        }
-    }
-
-    /// Refused only because the allow list doesn't cover it (approvable).
-    fn not_listed(&self, host: &str) -> bool {
-        let h = normalize_host(host);
-        let local = h == "localhost" || h.parse::<IpAddr>().is_ok_and(is_non_public);
-        !self.default_allow
-            && !local
-            && !self.deny.iter().any(|p| matches(p, &h))
-            && !self.allow.iter().any(|p| matches(p, &h))
-    }
-
-    /// Full decision for a connection: name rules, then resolved addresses (a public name that
-    /// resolves to a private address is still local — DNS rebinding / SSRF).
-    async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
-        if let Err(e) = self.check_host(host) {
-            // only an allow-list miss can be approved; deny-listed and local hosts stay refused
-            if !(self.not_listed(host) && ask_approver(&normalize_host(host), port).await) {
-                return Err(e);
-            }
-        }
-        let h = normalize_host(host);
-        let addrs: Vec<SocketAddr> =
-            tokio::net::lookup_host((h.as_str(), port)).await.map_err(|e| format!("resolve {h}: {e}"))?.collect();
-        if !self.allow_local && addrs.iter().any(|a| is_non_public(a.ip())) {
-            return Err(format!("{h} resolves to a local/private address (set allow_local = true)"));
-        }
-        Ok(addrs)
-    }
-}
 
 /// A running proxy; stops when the last handle drops.
 pub struct ProxyHandle {
@@ -333,7 +146,7 @@ async fn http(sock: TcpStream, policy: &NetPolicy, denied: &Denied) -> std::io::
             Some(format!("{method} {path} {version}")),
         )
     };
-    let addrs = match policy.resolve(&host, port).await {
+    let addrs = match policy.authorize(&host, port).await {
         Ok(a) => a,
         Err(reason) => {
             record(denied, &host, &reason);
@@ -419,7 +232,7 @@ async fn socks5(mut sock: TcpStream, policy: &NetPolicy, denied: &Denied) -> std
         // only CONNECT
         return sock.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await;
     }
-    let addrs = match policy.resolve(&host, port).await {
+    let addrs = match policy.authorize(&host, port).await {
         Ok(a) => a,
         Err(reason) => {
             record(denied, &host, &reason);
@@ -433,34 +246,4 @@ async fn socks5(mut sock: TcpStream, policy: &NetPolicy, denied: &Denied) -> std
     sock.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
     tokio::io::copy_bidirectional(&mut sock, &mut up).await?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn pol(allow: &[&str], local: bool) -> NetPolicy {
-        NetPolicy {
-            allow: allow.iter().map(|p| validate(p).unwrap()).collect(),
-            deny: vec![validate("bad.example.com").unwrap()],
-            default_allow: false,
-            allow_local: local,
-        }
-    }
-
-    #[test]
-    fn host_rules() {
-        let p = pol(&["github.com", "*.crates.io", "**.npmjs.org"], false);
-        assert!(p.check_host("GitHub.com.").is_ok());
-        assert!(p.check_host("api.github.com").is_err());
-        assert!(p.check_host("static.crates.io").is_ok());
-        assert!(p.check_host("crates.io").is_err());
-        assert!(p.check_host("npmjs.org").is_ok() && p.check_host("registry.npmjs.org").is_ok());
-        assert!(p.check_host("127.0.0.1").is_err() && p.check_host("localhost").is_err());
-        assert!(p.check_host("10.1.2.3").is_err());
-        assert!(pol(&["*.example.com"], false).check_host("bad.example.com").is_err());
-        assert!(validate("*").is_err() && validate("**").is_err() && validate("*.").is_err());
-        let open = NetPolicy { default_allow: true, allow_local: true, ..Default::default() };
-        assert!(open.check_host("127.0.0.1").is_ok());
-    }
 }

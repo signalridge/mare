@@ -63,8 +63,14 @@ pub enum Shell {
 }
 
 pub fn parse(command: &str, shell: Shell, budget: Budget) -> Parsed {
+    parse_with(command, shell, budget, &[])
+}
+
+/// [`parse`] with extra fixed-sink redirect targets (besides `/dev/null`, `&1`, `&2`) that keep a
+/// command analyzable — an extension point for plugins (e.g. `/dev/stderr`, `NUL` on Windows).
+pub fn parse_with(command: &str, shell: Shell, budget: Budget, sinks: &[String]) -> Parsed {
     match shell {
-        Shell::Bash => parse_bash(command, budget, 0),
+        Shell::Bash => parse_bash(command, budget, 0, sinks),
         Shell::PowerShell => parse_powershell(command, 0),
     }
 }
@@ -78,7 +84,7 @@ fn shell_name(argv0: &str) -> String {
     base.strip_suffix(".exe").unwrap_or(&base).to_string()
 }
 
-fn parse_bash(src: &str, budget: Budget, depth: u8) -> Parsed {
+fn parse_bash(src: &str, budget: Budget, depth: u8, sinks: &[String]) -> Parsed {
     let mut parser = Parser::new();
     if parser.set_language(&tree_sitter_bash::LANGUAGE.into()).is_err() {
         return Parsed::no("bash grammar unavailable");
@@ -136,7 +142,7 @@ fn parse_bash(src: &str, budget: Budget, depth: u8) -> Parsed {
         let kind = node.kind();
         if node.is_named() {
             if kind == "file_redirect" {
-                if !fixed_sink(node, src) {
+                if !fixed_sink(node, src, sinks) {
                     return Parsed::no("redirection");
                 }
                 continue; // validated; its children are the target, not a command
@@ -196,7 +202,7 @@ fn parse_bash(src: &str, budget: Budget, depth: u8) -> Parsed {
         if segments.len() != 1 || depth > 0 {
             return Parsed::no("nested shell");
         }
-        let mut inner = parse_bash(&script, budget, depth + 1);
+        let mut inner = parse_bash(&script, budget, depth + 1, sinks);
         inner.script = Some(script);
         return inner;
     }
@@ -221,14 +227,14 @@ fn nested_script(segments: &[Segment]) -> Option<String> {
 /// `> /dev/null`, `2>/dev/null`, `&>/dev/null`, `2>&1`, `1>&2`: the redirection can't write
 /// anywhere meaningful, so it doesn't change what the command can touch (Codex keeps such
 /// commands matchable too).
-fn fixed_sink(node: Node, src: &str) -> bool {
+fn fixed_sink(node: Node, src: &str, extra: &[String]) -> bool {
     let text = node.utf8_text(src.as_bytes()).unwrap_or("");
     let t: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     let target = t.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&');
     let Some(rest) = target.strip_prefix(">>").or_else(|| target.strip_prefix('>')) else {
         return false;
     };
-    rest == "/dev/null" || matches!(rest, "&1" | "&2")
+    rest == "/dev/null" || matches!(rest, "&1" | "&2") || extra.iter().any(|e| e == rest)
 }
 
 fn describe(kind: &str) -> String {

@@ -273,14 +273,18 @@ impl Host {
     async fn ask_net(&self, host: &str, port: u16) -> mlua::Result<(String, String)> {
         // nobody listening: nobody approved it (an empty policy would otherwise mean allow)
         if self.kernel.listener_count("net/approval") == 0 {
-            return Ok(("deny".into(), String::new()));
+            // nobody can answer (SPEC §3.2): refused, reported as `unavailable`
+            return Ok(("unavailable".into(), String::new()));
         }
         let lua = self.lua();
         let req = lua.create_table()?;
         req.set("host", host)?;
         req.set("port", port)?;
         let v = self.kernel.policy("net/approval", MultiValue::from_vec(vec![Value::Table(req)])).await?;
-        let d: String = v.get("decision")?;
+        let mut d: String = v.get("decision")?;
+        if v.get::<Option<bool>>("unavailable")?.unwrap_or(false) {
+            d = "unavailable".into();
+        }
         Ok((d, v.get::<Option<String>>("grant")?.unwrap_or_else(|| "allow".into())))
     }
 

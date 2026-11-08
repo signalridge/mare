@@ -128,37 +128,148 @@ fn client() -> &'static reqwest::Client {
     })
 }
 
-/// request{url, method="GET", headers={}, body=string, json=table, form=table, timeout_ms, cancel}
-/// -> Response (status/ok/headers fields; read/text/json/next_event methods)
-async fn request(lua: Lua, opts: Table) -> mlua::Result<Response> {
-    let url: String = opts.get("url")?;
+/// The parts of a request that every hop re-sends (redirects are followed by hand when the
+/// network is restricted, so each hop can be re-authorized).
+struct Parts {
+    method: reqwest::Method,
+    headers: Vec<(String, String)>,
+    body: Option<Vec<u8>>,
+    timeout: Option<Duration>,
+}
+
+fn parts(lua: &Lua, opts: &Table) -> mlua::Result<Parts> {
     let method: String = opts.get::<Option<String>>("method")?.unwrap_or_else(|| "GET".into());
     let method = reqwest::Method::from_bytes(method.to_uppercase().as_bytes()).map_err(rt_err)?;
-    let mut rb = client().request(method, &url);
+    let mut headers = vec![];
     if let Some(h) = opts.get::<Option<Table>>("headers")? {
         for p in h.pairs::<String, String>() {
-            let (k, v) = p?;
-            rb = rb.header(k, v);
+            headers.push(p?);
         }
     }
+    let mut body = None;
     if let Some(v) = opts.get::<Option<Value>>("json")? {
-        let j = lua_to_json(&lua, v)?;
-        rb = rb.header("content-type", "application/json").body(serde_json::to_vec(&j).map_err(rt_err)?);
+        let j = lua_to_json(lua, v)?;
+        headers.push(("content-type".into(), "application/json".into()));
+        body = Some(serde_json::to_vec(&j).map_err(rt_err)?);
     } else if let Some(f) = opts.get::<Option<Table>>("form")? {
         let mut pairs = vec![];
         for p in f.pairs::<String, String>() {
             pairs.push(p?);
         }
-        let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(pairs).finish();
-        rb = rb.header("content-type", "application/x-www-form-urlencoded").body(body);
+        headers.push(("content-type".into(), "application/x-www-form-urlencoded".into()));
+        body = Some(url::form_urlencoded::Serializer::new(String::new()).extend_pairs(pairs).finish().into_bytes());
     } else if let Some(b) = opts.get::<Option<mlua::LuaString>>("body")? {
-        rb = rb.body(b.as_bytes().to_vec());
+        body = Some(b.as_bytes().to_vec());
     }
-    if let Some(ms) = opts.get::<Option<f64>>("timeout_ms")? {
-        rb = rb.timeout(Duration::from_millis(ms as u64));
+    let timeout = opts.get::<Option<f64>>("timeout_ms")?.map(|ms| Duration::from_millis(ms as u64));
+    Ok(Parts { method, headers, body, timeout })
+}
+
+fn builder(
+    c: &reqwest::Client,
+    p: &Parts,
+    url: &str,
+    method: reqwest::Method,
+    body: bool,
+    strip_credentials: bool,
+) -> reqwest::RequestBuilder {
+    let mut rb = c.request(method, url);
+    for (k, v) in &p.headers {
+        if strip_credentials
+            && matches!(k.to_ascii_lowercase().as_str(), "authorization" | "cookie" | "proxy-authorization")
+        {
+            continue;
+        }
+        rb = rb.header(k, v);
     }
+    if body && let Some(b) = &p.body {
+        rb = rb.body(b.clone());
+    }
+    if let Some(t) = p.timeout {
+        rb = rb.timeout(t);
+    }
+    rb
+}
+
+const MAX_REDIRECTS: usize = 10;
+
+/// A tool call with a restricted network (SPEC §3.6 part 2.5): every hop — the first request and
+/// each redirect — goes through the shared authorization layer ([`crate::netauth`]): host rules
+/// and approval, DNS, private/loopback check on every resolved address; the connection is then
+/// pinned to exactly the addresses that passed (`resolve_to_addrs`, no second lookup).
+async fn send_authorized(
+    lua: &Lua,
+    a: &crate::exec_ctx::Active,
+    np: &crate::netauth::NetPolicy,
+    p: &Parts,
+    url: &str,
+    tok: &Option<CancellationToken>,
+) -> mlua::Result<reqwest::Response> {
+    let mut url = url::Url::parse(url).map_err(|e| rt_err(format!("invalid url {url}: {e}")))?;
+    let mut method = p.method.clone();
+    let mut with_body = true;
+    let first_host = url.host_str().unwrap_or_default().to_string();
+    for _ in 0..=MAX_REDIRECTS {
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(rt_err(format!(
+                "sandbox: unsupported URL scheme `{}` under a restricted network",
+                url.scheme()
+            )));
+        }
+        let host = url.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']').to_string();
+        let port = url.port_or_known_default().unwrap_or(80);
+        let addrs = match np.authorize(&host, port).await {
+            Ok(a) => a,
+            Err(reason) => return Err(crate::exec_ctx::deny_network(lua, a, &host, &reason)),
+        };
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("mare/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(&host, &addrs)
+            .build()
+            .map_err(rt_err)?;
+        // credentials never follow a cross-host redirect
+        let rb = builder(&client, p, url.as_str(), method.clone(), with_body, host != first_host);
+        let resp = cancellable(tok, rb.send()).await?.map_err(|e| rt_err(format!("request failed: {e}")))?;
+        let status = resp.status();
+        if !status.is_redirection() {
+            return Ok(resp);
+        }
+        let Some(loc) = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()) else {
+            return Ok(resp);
+        };
+        url = url.join(loc).map_err(|e| rt_err(format!("bad redirect location {loc}: {e}")))?;
+        // 303 (and 301/302 for non-GET, as browsers do) switch to GET without a body
+        if status == reqwest::StatusCode::SEE_OTHER
+            || (matches!(status.as_u16(), 301 | 302)
+                && method != reqwest::Method::GET
+                && method != reqwest::Method::HEAD)
+        {
+            method = reqwest::Method::GET;
+            with_body = false;
+        }
+    }
+    Err(rt_err(format!("too many redirects (> {MAX_REDIRECTS})")))
+}
+
+/// request{url, method="GET", headers={}, body=string, json=table, form=table, timeout_ms, cancel}
+/// -> Response (status/ok/headers fields; read/text/json/next_event methods). `authz` = the
+/// calling tool's context when its network is restricted (checked per hop, pinned).
+async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) -> mlua::Result<Response> {
+    let url: String = opts.get("url")?;
+    let p = parts(&lua, &opts)?;
     let tok = opt_token(&Some(opts.clone()));
-    let resp = cancellable(&tok, rb.send()).await?.map_err(|e| rt_err(format!("request failed: {e}")))?;
+    let resp = match &authz {
+        Some(a) => {
+            let crate::ossandbox::Network::Proxy(np) = &a.policy.network else { unreachable!() };
+            send_authorized(&lua, a, np, &p, &url, &tok).await?
+        }
+        None => {
+            let rb = builder(client(), &p, &url, p.method.clone(), true, false);
+            cancellable(&tok, rb.send()).await?.map_err(|e| rt_err(format!("request failed: {e}")))?
+        }
+    };
     let status = resp.status().as_u16();
     let headers = resp
         .headers()
@@ -235,19 +346,15 @@ async fn listen_once(lua: Lua, opts: Table) -> mlua::Result<mlua::MultiValue> {
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let t = lua.create_table()?;
-    // inside a tool call the host is checked against the sandbox policy first (SPEC §3.6)
+    // inside a tool call with a restricted network, every hop is authorized and pinned by the
+    // shared network layer (SPEC §3.6 part 2.5); outside tool calls / with an open network the
+    // request goes out as asked. The context is captured before the first await.
     t.set(
         "request",
         lua.create_async_function(|lua, opts: Table| {
-            let url: mlua::Result<String> = opts.get("url");
-            let pre = url.and_then(|u| {
-                let host = url::Url::parse(&u).ok().and_then(|p| p.host_str().map(str::to_string)).unwrap_or(u);
-                crate::exec_ctx::check(&lua, "network", &host)
-            });
-            async move {
-                pre?;
-                request(lua, opts).await
-            }
+            let authz = crate::exec_ctx::active(&lua)
+                .map(|a| a.filter(|a| matches!(a.policy.network, crate::ossandbox::Network::Proxy(_))));
+            async move { request(lua, opts, authz?).await }
         })?,
     )?;
     t.set(

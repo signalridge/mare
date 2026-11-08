@@ -39,10 +39,15 @@ fn ctx_cwd(lua: &Lua, ctx: &Table) -> PathBuf {
 pub fn active(lua: &Lua) -> mlua::Result<Option<Active>> {
     let Some(ctx) = exec_ctx::current(lua) else { return Ok(None) };
     let cwd = ctx_cwd(lua, &ctx);
+    // `sandbox = false` in a context never means "off" (SPEC §5.9): a vote or tool can't switch
+    // the sandbox off by omission or `false`; only an explicit danger-full-access policy (an
+    // approved escalation, or the session's own preset) runs unconfined
     let policy = match exec_ctx::field(&ctx, "sandbox") {
-        Value::Nil => crate::ossandbox::current(),
+        Value::Nil | Value::Boolean(false) => crate::ossandbox::current(),
         spec => Policy::from_lua(&spec, &cwd)?,
     };
+    // admin constraints (allow_only) apply to whatever a tool call runs under
+    crate::ossandbox::check_constraint(policy.as_ref()).map_err(rt_err)?;
     Ok(policy.map(|policy| Active { ctx, policy, cwd }))
 }
 
@@ -87,6 +92,15 @@ pub fn check_with(lua: &Lua, a: &Active, op: &str, target: &str) -> mlua::Result
     }
 }
 
+/// Record a network refusal decided outside [`crate::ossandbox::Policy::check`] (the shared
+/// [`crate::netauth`] layer: a redirect hop, a name resolving to a private address) and return
+/// the error to raise — the same evidence trail as every other denial.
+pub fn deny_network(lua: &Lua, a: &Active, host: &str, reason: &str) -> mlua::Error {
+    let d = crate::ossandbox::Denial { kind: "network", path: None, host: Some(host.to_string()) };
+    record(lua, a, &d, "network");
+    rt_err(format!("sandbox: network access to {host} denied under {} mode: {reason}", a.policy.level.as_str()))
+}
+
 /// Check every path of a multi-path operation (rename, apply_patch) before touching any.
 pub fn check_all<'a>(lua: &Lua, op: &str, targets: impl IntoIterator<Item = &'a str>) -> mlua::Result<()> {
     for t in targets {
@@ -101,14 +115,15 @@ pub fn check_all<'a>(lua: &Lua, op: &str, targets: impl IntoIterator<Item = &'a 
 pub fn spawn_sandbox(t: &Table, requested: Value) -> mlua::Result<Value> {
     let Some(lua) = t.weak_lua().try_upgrade() else { return Ok(requested) };
     let Some(a) = active(&lua)? else { return Ok(requested) };
-    if let Value::Nil | Value::Boolean(false) = requested {
-    } else if let Some(own) = Policy::from_lua(&requested, &a.cwd)? {
-        // a stricter level requested by the tool itself is honored
-        if (own.level as u8) < (a.policy.level as u8) {
-            return Ok(Value::UserData(lua.create_userdata(PolicyUd(own))?));
-        }
-    }
-    Ok(Value::UserData(lua.create_userdata(PolicyUd(a.policy))?))
+    let policy = match requested {
+        Value::Nil | Value::Boolean(false) => a.policy,
+        req => match Policy::from_lua(&req, &a.cwd)? {
+            // the tool's own policy can only narrow the context's: per-dimension intersection
+            Some(own) => a.policy.intersect(&own),
+            None => a.policy,
+        },
+    };
+    Ok(Value::UserData(lua.create_userdata(PolicyUd(policy))?))
 }
 
 /// Refuse a primitive that can't be confined (e.g. a PTY) while a policy is active.

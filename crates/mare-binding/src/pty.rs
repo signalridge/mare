@@ -272,6 +272,16 @@ fn spawn(opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
             // Seatbelt / bubblewrap: the wrapper runs in the PTY and execs the command confined
             _ => {
                 let w = p.wrap(&s.cmd, &s.args);
+                if w.socket_block.any() {
+                    // the seccomp socket filter needs a pre-exec hook PTY children don't have:
+                    // the unix_socket dimension couldn't be enforced — refuse, don't weaken
+                    return Err(rt_err(format!(
+                        "{}: a terminal (pty) under {} with a restricted network can't block Unix sockets \
+                         (no pre-exec hook for PTY children); refused — use mare.proc",
+                        crate::ossandbox::SANDBOX_INSUFFICIENT,
+                        p.backend.name()
+                    )));
+                }
                 spawn_native(&s, &w.prog, &w.args, &w.env, tx)?
             }
         },

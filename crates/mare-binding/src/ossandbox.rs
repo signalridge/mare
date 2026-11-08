@@ -13,8 +13,13 @@
 //!   Low-integrity token with ACL grants ([`crate::winsandbox`], reported `partial`: reads and the
 //!   network are not controlled). No usable backend → `SANDBOX_UNAVAILABLE`, never an unconfined
 //!   run;
-//! - every call reports `enforcement = "full" | "partial"`; "the sandbox failed to start" and
-//!   "the sandbox denied the command" are distinct results.
+//! - capability matching (SPEC §3.6 part 2.4, §5.9 part one): a policy *requires* dimensions
+//!   (`fs_write`, `fs_read`, `net_block`, `net_proxy`, `unix_socket`); a backend *provides* some
+//!   ([`Backend::caps`]). A missing required dimension refuses the call with
+//!   `SANDBOX_INSUFFICIENT` naming it — unless the user explicitly accepted that weaker policy
+//!   (`accept_partial`), and only then does a call run and report `enforcement = "partial"`.
+//!   Proxy environment variables never count as `net_proxy`;
+//! - "the sandbox failed to start" and "the sandbox denied the command" are distinct results.
 //!
 //! Network-by-domain (not dsh's) is the local proxy in [`crate::netproxy`] (after Codex's
 //! network-proxy): `network` is `true` (open), `false` (blocked) or `{ allow, deny, default,
@@ -36,6 +41,84 @@ use mare_shared::lua::rt_err;
 pub const SANDBOX_UNAVAILABLE: &str = "SANDBOX_UNAVAILABLE";
 /// Error code prefix for a refused extra writable directory.
 pub const SANDBOX_INVALID_ROOT: &str = "SANDBOX_INVALID_ROOT";
+/// Error code prefix when the backend lacks a capability the call requires (SPEC §5.9).
+pub const SANDBOX_INSUFFICIENT: &str = "SANDBOX_INSUFFICIENT";
+
+/// Environment variable naming the sudo askpass socket (set by the TUI; always reachable from a
+/// sandbox so sudo prompts keep working — it is listed explicitly, never a blanket allow).
+pub const ASKPASS_SOCK_ENV: &str = "MARE_ASKPASS_SOCK";
+
+/// One capability dimension of a sandbox (SPEC §5.9 part one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Cap {
+    /// reads restricted to allowed roots
+    FsRead,
+    /// writes restricted to allowed roots
+    FsWrite,
+    /// network fully blocked by the kernel
+    NetBlock,
+    /// outbound connections only to mare's local proxy, enforced by the kernel
+    NetProxy,
+    /// Unix sockets restricted (only explicitly listed ones reachable)
+    UnixSocket,
+}
+
+impl Cap {
+    pub const ALL: [Self; 5] = [Self::FsRead, Self::FsWrite, Self::NetBlock, Self::NetProxy, Self::UnixSocket];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::FsRead => "fs_read",
+            Self::FsWrite => "fs_write",
+            Self::NetBlock => "net_block",
+            Self::NetProxy => "net_proxy",
+            Self::UnixSocket => "unix_socket",
+        }
+    }
+
+    fn why(self) -> &'static str {
+        match self {
+            Self::FsRead => "reads restricted to the allowed roots",
+            Self::FsWrite => "writes restricted to the writable roots",
+            Self::NetBlock => "the network blocked by the kernel",
+            Self::NetProxy => "connections forced through the filtering proxy (proxy variables alone don't count)",
+            Self::UnixSocket => "Unix sockets (local daemons) blocked except the listed ones",
+        }
+    }
+
+    /// `accept_partial` entries: capability names, plus the coarse groups "network" (net_block,
+    /// net_proxy, unix_socket), "read" and "write".
+    pub fn parse_accept(name: &str) -> Result<Vec<Self>, String> {
+        Ok(match name {
+            "network" => vec![Self::NetBlock, Self::NetProxy, Self::UnixSocket],
+            "read" | "fs_read" => vec![Self::FsRead],
+            "write" | "fs_write" => vec![Self::FsWrite],
+            "net_block" => vec![Self::NetBlock],
+            "net_proxy" => vec![Self::NetProxy],
+            "unix_socket" | "unix" => vec![Self::UnixSocket],
+            o => {
+                return Err(format!(
+                    "accept_partial: unknown capability `{o}` (fs_read, fs_write, net_block, net_proxy, unix_socket, \
+                     network)"
+                ));
+            }
+        })
+    }
+}
+
+/// `MARE_SANDBOX_CAPS=fs_write,net_block` replaces the probed backend's capabilities (tests: a
+/// backend that declares only some dimensions; debugging). Never widens what is enforced — it can
+/// only make matching refuse more.
+fn caps_override() -> Option<Vec<Cap>> {
+    let v = std::env::var("MARE_SANDBOX_CAPS").ok()?;
+    Some(
+        v.split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .flat_map(|n| Cap::parse_accept(n).unwrap_or_default())
+            .collect(),
+    )
+}
 
 /// Ordered: a wider level compares greater.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -133,6 +216,11 @@ pub struct Policy {
     pub network: Network,
     /// raw seatbelt profile override (macOS only)
     pub profile: Option<String>,
+    /// Unix sockets reachable while the network is restricted (canonical paths; the askpass
+    /// socket is added implicitly). Policy layer and kernel configuration use the same list.
+    pub unix_sockets: Vec<PathBuf>,
+    /// dimensions the user explicitly accepted as unenforced (`accept_partial`)
+    pub accept_partial: Vec<Cap>,
 }
 
 // ---- backends ----------------------------------------------------------------------------------
@@ -153,6 +241,21 @@ pub enum Backend {
 }
 
 impl Backend {
+    /// What this backend actually enforces on this host (SPEC §5.9 table, "implemented" cells):
+    /// each dimension is declared only when its mechanism is implemented here *and* a runtime
+    /// probe showed it works ([`probe_caps`], once per process) — never from the backend name
+    /// alone.
+    pub fn caps(self) -> Vec<Cap> {
+        if let Some(over) = caps_override() {
+            return over;
+        }
+        static CAPS: OnceLock<Vec<Cap>> = OnceLock::new();
+        if self != backend() {
+            return probe_caps(self);
+        }
+        CAPS.get_or_init(|| probe_caps(self)).clone()
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Seatbelt => "seatbelt",
@@ -173,6 +276,111 @@ pub fn backend() -> Backend {
     }
     static B: OnceLock<Backend> = OnceLock::new();
     *B.get_or_init(<crate::platform::Sandbox as crate::platform::SandboxBackend>::probe)
+}
+
+/// Probe each capability dimension of `b` on this host (SPEC §5.9 part one: capabilities come
+/// from probing). A dimension whose probe fails is simply not declared, so a policy requiring it
+/// is refused with `SANDBOX_INSUFFICIENT` instead of running weaker.
+pub fn probe_caps(b: Backend) -> Vec<Cap> {
+    use Cap::*;
+    #[allow(unused_mut)]
+    let mut caps = vec![];
+    match b {
+        Backend::None => {}
+        #[cfg(unix)]
+        Backend::Seatbelt => {
+            let ok = |profile: &str| {
+                std::process::Command::new(SEATBELT_EXEC)
+                    .args(["-p", profile, "/usr/bin/true"])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            };
+            // the write allowlist profile is what backend() probed already
+            caps.push(FsWrite);
+            if ok("(version 1)(allow default)(deny file-read* (subpath \"/private/var/empty\"))") {
+                caps.push(FsRead);
+            }
+            if ok("(version 1)(allow default)(deny network*)(allow network-outbound (remote ip \"localhost:9\"))") {
+                caps.extend([NetBlock, NetProxy]);
+            }
+            if ok(
+                "(version 1)(allow default)(deny network*)(allow network-outbound (remote unix-socket (path-literal \"/dev/null\")))",
+            ) {
+                caps.push(UnixSocket);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Backend::Bwrap => {
+            caps.push(FsWrite);
+            let mut args: Vec<&str> = BWRAP_BASE.to_vec();
+            args.extend(["--unshare-net", "--", "true"]);
+            if run_ok("bwrap", &args, SocketBlock::default()) {
+                caps.push(NetBlock);
+            }
+            // seccomp on bwrap itself (inherited by the command) blocks AF_UNIX
+            if run_ok("true", &[], SocketBlock { unix: true, inet: false }) {
+                caps.push(UnixSocket);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Backend::Landlock { .. } => {
+            caps.push(FsWrite);
+            // Landlock doesn't cover sockets here: seccomp on the socket families does
+            if run_ok("true", &[], SocketBlock { unix: true, inet: true }) {
+                caps.extend([NetBlock, UnixSocket]);
+            }
+        }
+        // restricted token + ACLs: writes only; no Unix-socket daemons to guard on Windows
+        Backend::WinAcl => caps.extend([FsWrite, UnixSocket]),
+        // sandbox account + deny-read ACLs + WFP: only reported after the in-sandbox self-test
+        // passed (crate::winsandbox_user::gate), which probes reads, writes and the network
+        Backend::WinUser => caps.extend([FsRead, FsWrite, NetBlock, NetProxy, UnixSocket]),
+        #[allow(unreachable_patterns)]
+        _ => {}
+    }
+    caps
+}
+
+/// Linux probe helper: run `prog args` with the seccomp socket filter (if any) applied in the
+/// child; true when it exits 0.
+#[cfg(target_os = "linux")]
+fn run_ok(prog: &str, args: &[&str], block: SocketBlock) -> bool {
+    use std::os::unix::process::CommandExt;
+    let mut c = std::process::Command::new(prog);
+    c.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if block.any() {
+        let Ok(f) = seccomp_filter(block) else { return false };
+        // SAFETY: only prctl syscalls in the child (filter built here)
+        unsafe {
+            c.pre_exec(move || child_restrict(None, Some(&f)));
+        }
+    }
+    c.status().is_ok_and(|s| s.success())
+}
+
+/// One line for `mare doctor` / `/permission`: the backend and the dimensions it enforces here.
+pub fn capability_summary() -> (bool, String) {
+    let b = backend();
+    if b == Backend::None {
+        return (false, format!("no sandbox backend usable — confined calls are refused ({SANDBOX_UNAVAILABLE})"));
+    }
+    let have = b.caps();
+    let missing: Vec<&str> = Cap::ALL.iter().filter(|c| !have.contains(c)).map(|c| c.name()).collect();
+    let mut s = format!("{}: {}", b.name(), have.iter().map(|c| c.name()).collect::<Vec<_>>().join(", "));
+    if !missing.is_empty() {
+        let _ = write!(
+            s,
+            "; not enforceable: {} (calls requiring them are refused unless accept_partial)",
+            missing.join(", ")
+        );
+    }
+    (true, s)
 }
 
 /// Unix probe: Seatbelt on macOS; bubblewrap, then Landlock on Linux.
@@ -274,6 +482,21 @@ pub fn resolve(p: &Path) -> PathBuf {
             _ => return lexical,
         }
     }
+}
+
+/// Whether `p` or one of its ancestors is a symlink whose target doesn't exist.
+pub fn dangling_link(p: &Path) -> bool {
+    let mut cur = Some(lexical(p));
+    while let Some(c) = cur {
+        if let Ok(m) = std::fs::symlink_metadata(&c)
+            && m.file_type().is_symlink()
+            && std::fs::metadata(&c).is_err()
+        {
+            return true;
+        }
+        cur = c.parent().map(Path::to_path_buf);
+    }
+    false
 }
 
 /// An explicit extra writable directory: must exist, be a directory, be absolute and be its own
@@ -379,7 +602,8 @@ impl Policy {
         let t = match v {
             Value::UserData(ud) if ud.is::<PolicyUd>() => return Ok(Some(ud.borrow::<PolicyUd>()?.0.clone())),
             Value::Nil | Value::Boolean(false) => return Ok(None),
-            Value::Boolean(true) => return Self::build(Level::WorkspaceWrite, cwd, None, &Value::Nil).map(Some),
+            // every dimension at its strictest default: files read-only, network restricted
+            Value::Boolean(true) => return Self::build(Level::ReadOnly, cwd, None, &Value::Nil).map(Some),
             Value::String(s) => {
                 let s = s.to_str()?;
                 if &*s == "current" {
@@ -393,9 +617,10 @@ impl Policy {
             Value::Table(t) => t,
             _ => return Err(rt_err("sandbox: expected false, a level string, \"current\" or a table")),
         };
+        // a missing dimension is its strictest value (SPEC §5.9 part one): files read-only
         let level = match t.get::<Option<String>>("level")? {
             Some(l) => Level::parse(&l)?,
-            None => Level::WorkspaceWrite,
+            None => Level::ReadOnly,
         };
         if level == Level::FullAccess {
             return Ok(None);
@@ -419,9 +644,11 @@ impl Policy {
         let mut extra_raw: Vec<PathBuf> = list("writable")?.iter().map(|p| expand_home(p)).collect();
         extra_raw.extend(legacy.iter().flatten().map(|p| expand(p, cwd)));
         let extra = dedup(extra_raw.iter().map(|p| validate_root(p)).collect::<Result<Vec<_>, _>>().map_err(rt_err)?);
+        // a missing field is the strictest value (SPEC §5.9 part one): no `network` = blocked,
+        // at every level — "not written" never means "open"
         let network = match net {
-            Value::Nil if level == Level::ReadOnly => Network::Proxy(NetPolicy::deny_all()),
-            Value::Nil | Value::Boolean(true) => Network::Open,
+            Value::Nil => Network::Proxy(NetPolicy::deny_all()),
+            Value::Boolean(true) => Network::Open,
             Value::Boolean(false) => Network::Proxy(NetPolicy::deny_all()),
             Value::Table(t) => {
                 Network::Proxy(NetPolicy::from_lua(t).map_err(|e| rt_err(format!("sandbox.network: {e}")))?)
@@ -444,9 +671,49 @@ impl Policy {
                 Some(t) => t.get("profile")?,
                 None => None,
             },
+            unix_sockets: dedup(list("unix_sockets")?.iter().map(|p| resolve(&expand(p, cwd))).collect()),
+            accept_partial: {
+                let mut v = vec![];
+                for n in list("accept_partial")? {
+                    v.extend(Cap::parse_accept(&n).map_err(rt_err)?);
+                }
+                v.sort();
+                v.dedup();
+                v
+            },
         };
         p.writable = p.compute_writable();
         Ok(p)
+    }
+
+    /// Dimensions this policy needs enforced (SPEC §5.9 part one).
+    pub fn required(&self) -> Vec<Cap> {
+        let mut v = vec![Cap::FsWrite];
+        if self.restrict_read {
+            v.push(Cap::FsRead);
+        }
+        if let Network::Proxy(np) = &self.network {
+            v.push(if np.is_deny_all() { Cap::NetBlock } else { Cap::NetProxy });
+            // a restricted network must not leak through local daemons' sockets
+            v.push(Cap::UnixSocket);
+        }
+        v
+    }
+
+    /// Required dimensions `backend` can't enforce.
+    pub fn missing(&self, backend: Backend) -> Vec<Cap> {
+        let have = backend.caps();
+        self.required().into_iter().filter(|c| !have.contains(c)).collect()
+    }
+
+    /// Unix sockets reachable under this policy's restricted network: the listed ones plus the
+    /// askpass socket (sudo prompts).
+    pub fn allowed_unix_sockets(&self) -> Vec<PathBuf> {
+        let mut v = self.unix_sockets.clone();
+        if let Some(a) = std::env::var_os(ASKPASS_SOCK_ENV).filter(|a| !a.is_empty()) {
+            v.push(resolve(Path::new(&a)));
+        }
+        dedup(v)
     }
 
     fn compute_writable(&self) -> Vec<PathBuf> {
@@ -478,14 +745,59 @@ impl Policy {
         if level == Level::FullAccess {
             return None;
         }
+        // only the file-write dimension changes: network, reads and sockets stay as they were
         let mut p = self.clone();
-        if level > p.level && matches!(&p.network, Network::Proxy(n) if n.is_deny_all()) {
-            // widening from read-only's default blocked network opens it, as a fresh policy would
-            p.network = Network::Open;
-        }
         p.level = level;
         p.writable = p.compute_writable();
         Some(p)
+    }
+
+    /// Intersection with another policy (SPEC §5.9 part one; Codex `policy_transforms.rs`): the
+    /// dimensions are independent and each takes what both sides allow — file writes only under
+    /// roots both grant, the network only where both open it, sockets both list. Used where a
+    /// policy may only narrow another (a tool's own policy inside a tool call, an approval
+    /// answer against the request). Never fails: what can't be matched is dropped.
+    pub fn intersect(&self, o: &Self) -> Self {
+        let within = |a: &[PathBuf], b: &[PathBuf]| -> Vec<PathBuf> {
+            let mut v: Vec<PathBuf> = a.iter().filter(|x| b.iter().any(|y| x.starts_with(y))).cloned().collect();
+            v.extend(b.iter().filter(|y| a.iter().any(|x| y.starts_with(x))).cloned());
+            dedup(v)
+        };
+        // a raw profile is opaque: keep this side's (the context's) when both set one
+        let profile = self.profile.clone().or(o.profile.clone());
+        let network = match (&self.network, &o.network) {
+            (Network::Open, n) | (n, Network::Open) => n.clone(),
+            (Network::Proxy(a), Network::Proxy(b)) => {
+                if a.is_deny_all() || b.is_deny_all() {
+                    Network::Proxy(NetPolicy::deny_all())
+                } else {
+                    Network::Proxy(a.intersect(b))
+                }
+            }
+        };
+        let level = self.level.min(o.level);
+        let mut p = self.clone();
+        p.level = level;
+        p.network = network;
+        p.profile = profile;
+        p.restrict_read = self.restrict_read || o.restrict_read;
+        p.readable = match (self.restrict_read, o.restrict_read) {
+            (true, true) => within(&self.readable, &o.readable),
+            (true, false) => self.readable.clone(),
+            (false, true) => o.readable.clone(),
+            (false, false) => dedup(self.readable.iter().chain(o.readable.iter()).cloned().collect()),
+        };
+        p.unix_sockets = self.unix_sockets.iter().filter(|s| o.unix_sockets.contains(s)).cloned().collect();
+        p.accept_partial = self.accept_partial.iter().filter(|c| o.accept_partial.contains(c)).copied().collect();
+        if level == Level::WorkspaceWrite {
+            let roots = within(&self.workspace_roots(), &o.workspace_roots());
+            p.root_writable = roots.contains(&p.root);
+            p.extra = roots.into_iter().filter(|r| *r != p.root).collect();
+        } else {
+            p.extra = vec![];
+        }
+        p.writable = p.compute_writable();
+        p
     }
 
     /// Re-check the extra roots right before a spawn (one swapped for a symlink is refused).
@@ -497,6 +809,11 @@ impl Policy {
     }
 
     pub fn can_write(&self, path: &Path) -> bool {
+        // a symlink whose target doesn't exist counts as outside the sandbox (oh-my-pi): writing
+        // through it would create the target wherever it points
+        if dangling_link(path) {
+            return false;
+        }
         let p = resolve(path);
         is_write_device(&p) || self.writable.iter().any(|r| p.starts_with(r))
     }
@@ -524,6 +841,10 @@ impl Policy {
                 self.level.as_str()
             ),
             "unavailable" => format!("[sandbox: unavailable — {SANDBOX_UNAVAILABLE}]"),
+            "insufficient" => format!(
+                "[sandbox: {SANDBOX_INSUFFICIENT} — {} not enforceable here]",
+                d.path.as_deref().unwrap_or("a required capability")
+            ),
             _ => self.level.marker(),
         }
     }
@@ -549,20 +870,36 @@ impl Policy {
             "network" => match &self.network {
                 Network::Open => Ok(()),
                 Network::Proxy(np) => {
-                    // Unix sockets reach local daemons: only allowed with an open network
+                    // Unix sockets reach local daemons: under a restricted network only the
+                    // explicitly listed ones — the same list the kernel profile allows
+                    if let Some(sock) = target.strip_prefix("unix:") {
+                        let p = resolve(&expand(sock, cwd));
+                        return if self.allowed_unix_sockets().contains(&p) {
+                            Ok(())
+                        } else {
+                            Err(Denial { kind: "network", path: None, host: Some(format!("unix:{}", p.display())) })
+                        };
+                    }
                     let host = host_of(target);
-                    if !target.starts_with("unix:") && np.check_host(&host).is_ok() {
+                    if np.check_host(&host).is_ok() {
                         Ok(())
                     } else {
                         Err(Denial { kind: "network", path: None, host: Some(host) })
                     }
                 }
             },
+            // the same matching a spawn does (SPEC §3.6 part 2.4)
             "exec" => {
-                if backend() == Backend::None {
-                    Err(Denial { kind: "unavailable", path: None, host: None })
-                } else {
+                let b = backend();
+                if b == Backend::None {
+                    return Err(Denial { kind: "unavailable", path: None, host: None });
+                }
+                let refused: Vec<&str> =
+                    self.missing(b).into_iter().filter(|c| !self.accept_partial.contains(c)).map(Cap::name).collect();
+                if refused.is_empty() {
                     Ok(())
+                } else {
+                    Err(Denial { kind: "insufficient", path: Some(refused.join(",")), host: None })
                 }
             }
             _ => Err(Denial { kind: "write", path: Some(target.to_string()), host: None }),
@@ -597,8 +934,12 @@ impl Policy {
             s.push_str(")\n(allow file-read-metadata)\n");
         }
         if let Network::Proxy(_) = self.network {
-            // unix sockets stay reachable: the sudo askpass helper talks to mare over one
-            s.push_str("(deny network*)\n(allow network* (remote unix-socket))\n");
+            // Unix sockets: only the listed ones (askpass included) — the policy layer allows
+            // exactly the same set (SPEC §5.9 "策略层和内核配置一致")
+            s.push_str("(deny network*)\n");
+            for sock in self.allowed_unix_sockets() {
+                let _ = writeln!(s, "(allow network-outbound (remote unix-socket (path-literal \"{}\")))", q(&sock));
+            }
             if let Some(port) = proxy_port {
                 let _ = writeln!(s, "(allow network-outbound (remote ip \"localhost:{port}\"))");
             }
@@ -642,35 +983,22 @@ impl Policy {
         rw
     }
 
-    /// What this policy enforces on this platform (SPEC §5.9 "如实报告").
+    /// What this policy enforces on this platform (SPEC §5.9 "如实报告"): every required
+    /// dimension is either `enforced` or `unavailable`; `partial` only when something required is
+    /// unavailable, which [`ensure_supported`] allows only for dimensions in `accept_partial`.
     pub fn report(&self, lua: &Lua, proxy: Option<&ProxyHandle>) -> mlua::Result<Table> {
         let t = lua.create_table()?;
         t.set("level", self.level.as_str())?;
         let enforced = lua.create_table()?;
         let unavailable = lua.create_table()?;
         let b = backend();
-        let put = |name: &str, on: bool| -> mlua::Result<()> {
-            if on { enforced.push(name) } else { unavailable.push(name) }
-        };
-        put("write", b != Backend::None)?;
-        if self.restrict_read {
-            put("read", matches!(b, Backend::Seatbelt | Backend::WinUser))?;
+        let missing = self.missing(b);
+        for c in self.required() {
+            if missing.contains(&c) { unavailable.push(c.name())? } else { enforced.push(c.name())? }
         }
         match &self.network {
             Network::Open => t.set("network", "open")?,
-            Network::Proxy(p) => {
-                t.set("network", if p.is_deny_all() { "blocked" } else { "filtered" })?;
-                let on = match b {
-                    Backend::Seatbelt => proxy.is_some(),
-                    // a fresh network namespace blocks everything; filtering relies on the proxy
-                    // env vars alone (a program may ignore them)
-                    Backend::Bwrap => p.is_deny_all(),
-                    // WFP: the offline account reaches only the proxy's loopback port range
-                    Backend::WinUser => proxy.is_some(),
-                    _ => false,
-                };
-                put("network", on)?;
-            }
+            Network::Proxy(p) => t.set("network", if p.is_deny_all() { "blocked" } else { "filtered" })?,
         }
         if let Some(p) = proxy {
             t.set("proxy", format!("127.0.0.1:{}", p.port()))?;
@@ -693,9 +1021,19 @@ impl Policy {
                 t.set("network_control", "WFP: loopback proxy ports only (self-test passed)")?;
             }
         }
-        let partial = unavailable.raw_len() > 0 || matches!(b, Backend::Landlock { partial: true } | Backend::WinAcl);
+        if b == (Backend::Landlock { partial: true }) {
+            // older ABI (< 3): truncate(2) isn't covered — still write-restricted otherwise
+            t.set("note", "landlock ABI < 3: file truncation is not restricted")?;
+        }
+        if !missing.is_empty() {
+            let acc = lua.create_table()?;
+            for c in &missing {
+                acc.push(c.name())?;
+            }
+            t.set("accepted_partial", acc)?;
+        }
         t.set("mechanism", b.name())?;
-        t.set("enforcement", if partial { "partial" } else { "full" })?;
+        t.set("enforcement", if missing.is_empty() { "full" } else { "partial" })?;
         t.set("enforced", enforced)?;
         t.set("unavailable", unavailable)?;
         Ok(t)
@@ -717,6 +1055,12 @@ impl Policy {
             Network::Proxy(p) if p.is_deny_all() => t.set("network", false)?,
             Network::Proxy(p) => t.set("network", p.to_lua(lua)?)?,
         }
+        if !self.unix_sockets.is_empty() {
+            t.set("unix_sockets", s(&self.unix_sockets))?;
+        }
+        if !self.accept_partial.is_empty() {
+            t.set("accept_partial", self.accept_partial.iter().map(|c| c.name()).collect::<Vec<_>>())?;
+        }
         t.set("marker", self.level.marker())?;
         Ok(t)
     }
@@ -737,6 +1081,72 @@ fn host_of(target: &str) -> String {
         Some((h, p)) if !h.contains(':') && p.chars().all(|c| c.is_ascii_digit()) => h.to_string(),
         _ => t.to_string(),
     }
+}
+
+// ---- admin constraints (SPEC §5.9 part one, Codex `config/src/constraint.rs`) ----------------------
+// `allow_only` limits the values a dimension may take. One-way: a later call can only narrow it,
+// so whatever loads first (project/organisation configuration) can't be widened by user
+// configuration or plugins. Enforced by core wherever a policy takes effect.
+
+#[derive(Clone, Debug, Default)]
+pub struct Constraint {
+    /// allowed file levels (`danger-full-access` = unconfined)
+    pub levels: Option<Vec<Level>>,
+    /// allowed network states: "blocked" | "filtered" | "open"
+    pub network: Option<Vec<String>>,
+}
+
+static CONSTRAINT: RwLock<Option<Constraint>> = RwLock::new(None);
+
+/// Narrow the process-wide constraint (never widens). Returns the effective one.
+pub fn constrain(c: Constraint) -> Constraint {
+    let mut g = CONSTRAINT.write().unwrap_or_else(|e| e.into_inner());
+    let merged = match g.take() {
+        None => c,
+        Some(old) => Constraint {
+            levels: match (old.levels, c.levels) {
+                (Some(a), Some(b)) => Some(a.into_iter().filter(|l| b.contains(l)).collect()),
+                (a, b) => a.or(b),
+            },
+            network: match (old.network, c.network) {
+                (Some(a), Some(b)) => Some(a.into_iter().filter(|n| b.contains(n)).collect()),
+                (a, b) => a.or(b),
+            },
+        },
+    };
+    *g = Some(merged.clone());
+    merged
+}
+
+#[doc(hidden)]
+pub fn reset_constraint_for_tests() {
+    *CONSTRAINT.write().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// `Err(reason)` when `policy` (`None` = unconfined) uses a value `allow_only` excludes.
+pub fn check_constraint(policy: Option<&Policy>) -> Result<(), String> {
+    let Some(c) = CONSTRAINT.read().ok().and_then(|g| g.clone()) else { return Ok(()) };
+    let level = policy.map_or(Level::FullAccess, |p| p.level);
+    if let Some(ls) = &c.levels
+        && !ls.contains(&level)
+    {
+        return Err(format!(
+            "sandbox: `{}` is not allowed here (allow_only: {})",
+            level.as_str(),
+            ls.iter().map(|l| l.as_str()).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    let net = match policy.map(|p| &p.network) {
+        None | Some(Network::Open) => "open",
+        Some(Network::Proxy(n)) if n.is_deny_all() => "blocked",
+        Some(Network::Proxy(_)) => "filtered",
+    };
+    if let Some(ns) = &c.network
+        && !ns.iter().any(|n| n == net)
+    {
+        return Err(format!("sandbox: network `{net}` is not allowed here (allow_only: {})", ns.join(", ")));
+    }
+    Ok(())
 }
 
 // ---- the session's current policy (SPEC §3.6 / §5.9) ---------------------------------------------
@@ -768,6 +1178,23 @@ pub fn check_current(op: &str, target: &str, cwd: &Path) -> Result<(), Denial> {
 
 // ---- spawning ------------------------------------------------------------------------------------
 
+/// Socket families a Linux child may not create (seccomp, applied right before exec; the bwrap
+/// process passes it on to everything it starts). Backs the `unix_socket` and — for Landlock —
+/// `net_block` dimensions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SocketBlock {
+    /// AF_UNIX (local daemons)
+    pub unix: bool,
+    /// AF_INET / AF_INET6
+    pub inet: bool,
+}
+
+impl SocketBlock {
+    pub fn any(self) -> bool {
+        self.unix || self.inet
+    }
+}
+
 /// How a command is wrapped for its backend.
 pub struct Wrapped {
     pub prog: String,
@@ -775,6 +1202,8 @@ pub struct Wrapped {
     pub env: Vec<(String, String)>,
     /// Landlock: writable paths, applied in the child right before exec
     pub landlock_rw: Option<Vec<PathBuf>>,
+    /// Linux: socket families blocked in the child (seccomp)
+    pub socket_block: SocketBlock,
 }
 
 /// A parsed policy plus the proxy serving it, owned by the spawned process.
@@ -796,6 +1225,7 @@ impl Prepared {
     }
 
     pub fn from_policy(policy: Policy, cwd: &Path) -> mlua::Result<Self> {
+        check_constraint(Some(&policy)).map_err(rt_err)?;
         let backend = ensure_supported(&policy)?;
         policy.revalidate().map_err(rt_err)?;
         let proxy = match &policy.network {
@@ -844,17 +1274,31 @@ impl Prepared {
     /// command to a ConPTY and bridge it (Unix wrappers run inside the caller's PTY as they are).
     pub fn wrap_with(&self, cmd: &str, args: &[String], pty: Option<(u16, u16)>) -> Wrapped {
         let env = self.proxy.as_ref().map(ProxyHandle::env).unwrap_or_default();
+        let restricted_net = matches!(self.policy.network, Network::Proxy(_));
+        let blocked_net = matches!(&self.policy.network, Network::Proxy(n) if n.is_deny_all());
         match self.backend {
             Backend::Bwrap => {
                 let mut a = self.policy.bwrap_args(&self.cwd);
                 a.push("--".into());
                 a.push(cmd.into());
                 a.extend(args.iter().cloned());
-                Wrapped { prog: "bwrap".into(), args: a, env, landlock_rw: None }
+                Wrapped {
+                    prog: "bwrap".into(),
+                    args: a,
+                    env,
+                    landlock_rw: None,
+                    // the network namespace handles inet; Unix sockets on the (read-only) host
+                    // filesystem are still reachable without seccomp
+                    socket_block: SocketBlock { unix: restricted_net, inet: false },
+                }
             }
-            Backend::Landlock { .. } => {
-                Wrapped { prog: cmd.into(), args: args.to_vec(), env, landlock_rw: Some(self.policy.landlock_rw()) }
-            }
+            Backend::Landlock { .. } => Wrapped {
+                prog: cmd.into(),
+                args: args.to_vec(),
+                env,
+                landlock_rw: Some(self.policy.landlock_rw()),
+                socket_block: SocketBlock { unix: restricted_net, inet: blocked_net },
+            },
             Backend::WinAcl | Backend::WinUser => {
                 let mut env = env;
                 if let Ok(t) = crate::winsandbox::session_temp_dir() {
@@ -882,6 +1326,7 @@ impl Prepared {
                     args: a,
                     env,
                     landlock_rw: None,
+                    socket_block: SocketBlock::default(),
                 }
             }
             // ensure_supported refused Backend::None; seatbelt is the remaining case
@@ -889,7 +1334,13 @@ impl Prepared {
                 let profile = self.policy.seatbelt(self.proxy.as_ref().map(ProxyHandle::port));
                 let mut a = vec!["-p".to_string(), profile, cmd.to_string()];
                 a.extend(args.iter().cloned());
-                Wrapped { prog: SEATBELT_EXEC.into(), args: a, env, landlock_rw: None }
+                Wrapped {
+                    prog: SEATBELT_EXEC.into(),
+                    args: a,
+                    env,
+                    landlock_rw: None,
+                    socket_block: SocketBlock::default(),
+                }
             }
         }
     }
@@ -947,17 +1398,104 @@ pub fn landlock_restrict(rw: &[PathBuf]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Fail when the platform can't enforce `policy` (never silently run unconfined).
-pub fn ensure_supported(_policy: &Policy) -> mlua::Result<Backend> {
-    match backend() {
-        Backend::None => Err(rt_err(format!(
+/// Classic-BPF seccomp program refusing (EPERM) `socket(2)` for the blocked families, plus
+/// `io_uring_setup` (io_uring can create sockets without the syscall) and syscalls of a foreign
+/// architecture / the x32 ABI (which would bypass the number check). Built in the parent;
+/// [`child_restrict`] only installs it.
+#[cfg(target_os = "linux")]
+pub fn seccomp_filter(b: SocketBlock) -> std::io::Result<Vec<libc::sock_filter>> {
+    #[cfg(target_arch = "x86_64")]
+    const ARCH: u32 = 0xC000_003E; // AUDIT_ARCH_X86_64
+    #[cfg(target_arch = "aarch64")]
+    const ARCH: u32 = 0xC000_00B7; // AUDIT_ARCH_AARCH64
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    return Err(std::io::Error::other("seccomp socket filter: unsupported architecture"));
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        const LD_W_ABS: u16 = 0x20; // BPF_LD | BPF_W | BPF_ABS
+        const JEQ_K: u16 = 0x15; // BPF_JMP | BPF_JEQ | BPF_K
+        const JGE_K: u16 = 0x35; // BPF_JMP | BPF_JGE | BPF_K
+        const RET_K: u16 = 0x06; // BPF_RET | BPF_K
+        const ALLOW: u32 = 0x7fff_0000; // SECCOMP_RET_ALLOW
+        const DENY: u32 = 0x0005_0000 | libc::EPERM as u32; // SECCOMP_RET_ERRNO | EPERM
+        let mut fams: Vec<u32> = vec![];
+        if b.unix {
+            fams.push(libc::AF_UNIX as u32);
+        }
+        if b.inet {
+            fams.extend([libc::AF_INET as u32, libc::AF_INET6 as u32]);
+        }
+        // labels: instruction indices of the two returns, known once the body length is
+        let body = 7 + fams.len();
+        let (allow_at, deny_at) = (body, body + 1);
+        let f = |code: u16, k: u32, jt: usize, jf: usize| libc::sock_filter { code, jt: jt as u8, jf: jf as u8, k };
+        let to = |target: usize, at: usize| target - (at + 1);
+        let mut p = vec![
+            f(LD_W_ABS, 4, 0, 0),                                         // 0: arch
+            f(JEQ_K, ARCH, 0, to(deny_at, 1)),                            // 1: foreign arch → deny
+            f(LD_W_ABS, 0, 0, 0),                                         // 2: syscall nr
+            f(JGE_K, 0x4000_0000, to(deny_at, 3), 0),                     // 3: x32 ABI → deny
+            f(JEQ_K, libc::SYS_io_uring_setup as u32, to(deny_at, 4), 0), // 4
+            f(JEQ_K, libc::SYS_socket as u32, 0, to(allow_at, 5)),        // 5: not socket → allow
+            f(LD_W_ABS, 16, 0, 0),                                        // 6: args[0] (family)
+        ];
+        for (i, fam) in fams.iter().enumerate() {
+            let at = 7 + i;
+            p.push(f(JEQ_K, *fam, to(deny_at, at), 0));
+        }
+        p.push(f(RET_K, ALLOW, 0, 0));
+        p.push(f(RET_K, DENY, 0, 0));
+        Ok(p)
+    }
+}
+
+/// In the child, right before exec: Landlock (when `rw` is given), then the seccomp socket
+/// filter (when given). Only syscalls — the filter is built in the parent.
+#[cfg(target_os = "linux")]
+pub fn child_restrict(rw: Option<&[PathBuf]>, filter: Option<&[libc::sock_filter]>) -> std::io::Result<()> {
+    if let Some(rw) = rw {
+        landlock_restrict(rw)?;
+    }
+    if let Some(f) = filter {
+        let prog = libc::sock_fprog { len: f.len() as u16, filter: f.as_ptr() as *mut libc::sock_filter };
+        // SAFETY: plain prctl calls on the current (child) process; `prog` outlives them
+        unsafe {
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &prog as *const libc::sock_fprog) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Match `policy` against the usable backend (SPEC §3.6 part 2.4): no backend →
+/// `SANDBOX_UNAVAILABLE`; a required dimension the backend can't enforce and the user didn't
+/// accept → `SANDBOX_INSUFFICIENT` naming it. Never silently runs with weaker constraints.
+pub fn ensure_supported(policy: &Policy) -> mlua::Result<Backend> {
+    let b = backend();
+    if b == Backend::None {
+        return Err(rt_err(format!(
             "{SANDBOX_UNAVAILABLE}: a confined sandbox level is requested but no sandbox backend is usable on this \
              host; refusing to run the command unconfined. Install bubblewrap or use a Landlock-enabled kernel \
              (Linux), make sure sandbox-exec works (macOS), or switch to danger-full-access{}",
             if cfg!(windows) { " (Windows: the restricted-token backend could not be used on this host)" } else { "" }
-        ))),
-        b => Ok(b),
+        )));
     }
+    let refused: Vec<Cap> = policy.missing(b).into_iter().filter(|c| !policy.accept_partial.contains(c)).collect();
+    if !refused.is_empty() {
+        let dims = refused.iter().map(|c| format!("{} ({})", c.name(), c.why())).collect::<Vec<_>>().join(", ");
+        return Err(rt_err(format!(
+            "{SANDBOX_INSUFFICIENT}: the {} sandbox can't enforce what this call requires: {dims}; refusing to run \
+             with weaker constraints. To run anyway with these left unenforced, accept them explicitly: \
+             mare.plugin(\"permissions\", {{ accept_partial = {{ {} }} }})",
+            b.name(),
+            refused.iter().map(|c| format!("\"{}\"", c.name())).collect::<Vec<_>>().join(", ")
+        )));
+    }
+    Ok(b)
 }
 
 /// A structured sandbox denial (only produced when the sandbox — not the program — refused).
@@ -1118,6 +1656,7 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
                         "write" => format!("{what} is outside the writable roots ({})", p.level.as_str()),
                         "read" => format!("{what} is not readable"),
                         "network" => format!("network access to {what} is not allowed"),
+                        "insufficient" => format!("{SANDBOX_INSUFFICIENT}: this backend can't enforce {what}"),
                         _ => format!("{SANDBOX_UNAVAILABLE}: no sandbox backend on this host"),
                     };
                     let dt = d.to_lua(lua)?;
@@ -1139,11 +1678,12 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
     t.set("current", lua.create_function(|lua, ()| current().map(|p| p.to_lua(lua)).transpose())?)?;
     // set_current(spec|nil, cwd?) -> normalized policy | nil; validates (errors on a bad root);
     // takes effect from the next call
-    let c3 = cwd_of;
+    let c3 = cwd_of.clone();
     t.set(
         "set_current",
         lua.create_function(move |lua, (spec, cwd): (Value, Option<String>)| {
             let p = Policy::from_lua(&spec, &c3(cwd))?;
+            check_constraint(p.as_ref()).map_err(rt_err)?;
             let out = p.as_ref().map(|p| p.to_lua(lua)).transpose()?;
             set_current(p);
             Ok(out)
@@ -1166,6 +1706,67 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
                 }
                 Err(e) => Ok((None, Some(e))),
             }
+        })?,
+    )?;
+    // intersect(a, b, cwd?) -> policy table | nil: per-dimension intersection (nil = the current
+    // policy; unconfined on both sides → nil). An approval answer narrows a request with this.
+    let c4 = cwd_of.clone();
+    t.set(
+        "intersect",
+        lua.create_function(move |lua, (a, b, cwd): (Value, Value, Option<String>)| {
+            let cwd = c4(cwd);
+            let side = |v: &Value| -> mlua::Result<Option<Policy>> {
+                match v {
+                    Value::Nil | Value::Boolean(false) => Ok(current()),
+                    v => Policy::from_lua(v, &cwd),
+                }
+            };
+            let p = match (side(&a)?, side(&b)?) {
+                (Some(x), Some(y)) => Some(x.intersect(&y)),
+                (x, y) => x.or(y),
+            };
+            p.map(|p| p.to_lua(lua)).transpose()
+        })?,
+    )?;
+    // within(path, roots) -> bool: `path` (resolved; a dangling symlink is outside) lies under
+    // one of `roots` — subset checks for approved write scopes
+    let c5 = cwd_of.clone();
+    t.set(
+        "within",
+        lua.create_function(move |_, (path, roots): (String, Vec<String>)| {
+            let cwd = c5(None);
+            let p = expand(&path, &cwd);
+            if dangling_link(&p) {
+                return Ok(false);
+            }
+            let p = resolve(&p);
+            Ok(roots.iter().any(|r| p.starts_with(resolve(&expand(r, &cwd)))))
+        })?,
+    )?;
+    // constrain{level = {...}, network = {"blocked"|"filtered"|"open", ...}} -> effective
+    // constraint; one-way (allow_only, SPEC §5.9 part one)
+    t.set(
+        "constrain",
+        lua.create_function(|lua, t: Table| {
+            let levels = match t.get::<Option<Vec<String>>>("level")? {
+                Some(v) => Some(v.iter().map(|l| Level::parse(l)).collect::<mlua::Result<Vec<_>>>()?),
+                None => None,
+            };
+            let network = t.get::<Option<Vec<String>>>("network")?;
+            if let Some(n) = &network
+                && let Some(bad) = n.iter().find(|x| !matches!(x.as_str(), "blocked" | "filtered" | "open"))
+            {
+                return Err(rt_err(format!("allow_only.network: unknown value `{bad}` (blocked, filtered, open)")));
+            }
+            let c = constrain(Constraint { levels, network });
+            let out = lua.create_table()?;
+            if let Some(l) = c.levels {
+                out.set("level", l.iter().map(|x| x.as_str()).collect::<Vec<_>>())?;
+            }
+            if let Some(n) = c.network {
+                out.set("network", n)?;
+            }
+            Ok(out)
         })?,
     )?;
     t.set("marker", lua.create_function(|_, level: String| Ok(Level::parse(&level)?.marker()))?)?;
@@ -1193,9 +1794,16 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
                 vec!["read-only", "workspace-write", "danger-full-access"]
             };
             c.set("levels", levels)?;
-            c.set("network_filter", b == Backend::Seatbelt)?;
-            c.set("network_block", matches!(b, Backend::Seatbelt | Backend::Bwrap))?;
-            c.set("restrict_read", b == Backend::Seatbelt)?;
+            // probed per dimension (SPEC §5.9 part one); the booleans below derive from them
+            let caps = b.caps();
+            c.set("caps", caps.iter().map(|x| x.name()).collect::<Vec<_>>())?;
+            c.set("missing", Cap::ALL.iter().filter(|x| !caps.contains(x)).map(|x| x.name()).collect::<Vec<_>>())?;
+            c.set("summary", capability_summary().1)?;
+            // MARE_SANDBOX_CAPS replaced the probed set (tests simulating another platform's tier)
+            c.set("simulated", caps_override().is_some())?;
+            c.set("network_filter", caps.contains(&Cap::NetProxy))?;
+            c.set("network_block", caps.contains(&Cap::NetBlock))?;
+            c.set("restrict_read", caps.contains(&Cap::FsRead))?;
             Ok(c)
         })?,
     )?;
@@ -1208,7 +1816,8 @@ mod tests {
     use super::*;
 
     fn ws(cwd: &Path, extra: &[&Path]) -> Policy {
-        let mut p = Policy::build(Level::WorkspaceWrite, cwd, None, &Value::Nil).unwrap();
+        // network open: these tests are about file roots (a missing network would be blocked)
+        let mut p = Policy::build(Level::WorkspaceWrite, cwd, None, &Value::Boolean(true)).unwrap();
         p.extra = extra.iter().map(|e| validate_root(e).unwrap()).collect();
         p.writable = p.compute_writable();
         p

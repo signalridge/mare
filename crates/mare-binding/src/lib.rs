@@ -9,6 +9,7 @@ pub mod http;
 pub mod image;
 pub mod job;
 pub mod net_unix;
+pub mod netauth;
 pub mod netproxy;
 pub mod ossandbox;
 pub mod peers;

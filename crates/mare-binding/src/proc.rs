@@ -63,14 +63,21 @@ pub(crate) fn build(o: &SpawnOpts, default_cwd: &str) -> mlua::Result<Command> {
             let mut c = Command::new(w.prog);
             c.args(w.args);
             #[cfg(target_os = "linux")]
-            if let Some(rw) = w.landlock_rw {
-                // restrict the child right before exec (read everywhere, write only under rw)
+            if w.landlock_rw.is_some() || w.socket_block.any() {
+                // restrict the child right before exec: Landlock (read everywhere, write only
+                // under rw) and the seccomp socket-family filter, both built here in the parent
+                let rw = w.landlock_rw;
+                let filter = if w.socket_block.any() {
+                    Some(super::ossandbox::seccomp_filter(w.socket_block).map_err(rt_err)?)
+                } else {
+                    None
+                };
                 unsafe {
-                    c.pre_exec(move || super::ossandbox::landlock_restrict(&rw));
+                    c.pre_exec(move || super::ossandbox::child_restrict(rw.as_deref(), filter.as_deref()));
                 }
             }
             #[cfg(not(target_os = "linux"))]
-            let _ = w.landlock_rw;
+            let _ = (w.landlock_rw, w.socket_block);
             c
         }
         None => {

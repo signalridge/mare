@@ -1,12 +1,12 @@
 //! `mare.text`: regex, truncation, token estimates, width, fuzzy match, and the heavy edit
-//! engines (hashline / replace / apply_patch) plus diffs.
+//! engines (replace / apply_patch) plus diffs.
 
 use std::path::PathBuf;
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 
-use mare_edit::{apply_patch, hashline, replace};
-use mare_shared::lua::{lua_to_json, nil_err, rt_err};
+use mare_edit::{apply_patch, replace};
+use mare_shared::lua::{nil_err, rt_err};
 
 pub struct Regex(regex::Regex);
 
@@ -206,13 +206,13 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     // `<` `>` newline, `$(…)` or backticks) — callers matching command rules must not treat a
     // compound command as its first word
     t.set("shell_split", lua.create_function(|_, cmd: String| Ok((shlex::split(&cmd), is_compound(&cmd))))?)?;
-    // shell_parse(cmd, {shell = "bash"|"powershell", budget_ms?, max_nodes?}) ->
+    // shell_parse(cmd, {shell = "bash"|"powershell", budget_ms?, max_nodes?, safe_sinks?}) ->
     //   {analyzable, reason?, segments = {{argv, op?}}, script?}: plain-word segments joined by
     //   && || ; | (SPEC §5.9 part five); anything dynamic is not analyzable (see shellparse.rs)
     t.set(
         "shell_parse",
         lua.create_function(|lua, (cmd, opts): (String, Option<mlua::Table>)| {
-            use crate::shellparse::{Budget, Shell, parse};
+            use crate::shellparse::{Budget, Shell, parse_with};
             let get = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<f64>>(k).ok().flatten());
             let shell = match opts.as_ref().and_then(|o| o.get::<Option<String>>("shell").ok().flatten()).as_deref() {
                 Some("powershell" | "pwsh") => Shell::PowerShell,
@@ -225,7 +225,12 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             if let Some(n) = get("max_nodes") {
                 budget.max_nodes = n.max(1.0) as usize;
             }
-            let p = parse(&cmd, shell, budget);
+            // extra fixed-sink redirect targets (plugin extension point, SPEC §5.9 part five)
+            let sinks: Vec<String> = opts
+                .as_ref()
+                .and_then(|o| o.get::<Option<Vec<String>>>("safe_sinks").ok().flatten())
+                .unwrap_or_default();
+            let p = parse_with(&cmd, shell, budget, &sinks);
             let out = lua.create_table()?;
             out.set("analyzable", p.analyzable)?;
             out.set("reason", p.reason)?;
@@ -254,41 +259,9 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             Ok(fuzzy(&q, items, limit.unwrap_or(50)))
         })?,
     )?;
-    t.set("hashline_hash", lua.create_function(|_, s: String| Ok(hashline::line_hash(&s)))?)?;
-    // hashline_anchor(path, line) -> "LINE:HASH" | nil  (for tools that report path:line results)
-    let c = cwd.clone();
-    t.set(
-        "hashline_anchor",
-        lua.create_function(move |_, (path, line): (String, usize)| {
-            let p = if std::path::Path::new(&path).is_absolute() { path.into() } else { c.join(&path) };
-            let Ok(content) = std::fs::read_to_string(&p) else { return Ok(None) };
-            Ok(content.lines().nth(line.saturating_sub(1)).map(|l| format!("{line}:{}", hashline::line_hash(l))))
-        })?,
-    )?;
-    t.set(
-        "hashline_render",
-        lua.create_function(|_, (s, start, limit): (String, Option<usize>, Option<usize>)| {
-            Ok(hashline::render(&s, start.unwrap_or(1), limit))
-        })?,
-    )?;
     // Heavy edit/diff work runs on the blocking pool so the single-threaded runtime (TUI,
     // streaming, agent loop) never stalls on large files. These are async: call them from
     // coroutines (tools, listeners, spawned tasks).
-    // hashline_apply(content, edits) -> new | nil, err
-    t.set(
-        "hashline_apply",
-        lua.create_async_function(|lua, (s, edits): (String, Value)| async move {
-            let j = lua_to_json(&lua, edits)?;
-            let edits: Vec<hashline::HashlineEdit> = match serde_json::from_value(j) {
-                Ok(e) => e,
-                Err(e) => return nil_err(&lua, format!("invalid edits: {e}")),
-            };
-            match tokio::task::spawn_blocking(move || hashline::apply(&s, &edits)).await.map_err(rt_err)? {
-                Ok(v) => Ok(MultiValue::from_vec(vec![Value::String(lua.create_string(&v)?)])),
-                Err(e) => nil_err(&lua, e),
-            }
-        })?,
-    )?;
     t.set(
         "replace",
         lua.create_async_function(|lua, (s, old, new, all): (String, String, String, Option<bool>)| async move {
