@@ -1,0 +1,168 @@
+//! Enforcement half of the tool execution context (SPEC §3.6 part 2; the tagging lives in
+//! [`mare_shared::exec_ctx`]). Primitives call [`check`] (fs, http, net, store, apply_patch) or
+//! [`spawn_sandbox`] (proc) with the *calling* thread's context: inside a tool call the
+//! effective sandbox policy is enforced by core, whatever the tool plugin does; outside one
+//! nothing is checked.
+//!
+//! Effective policy = the call's own `sandbox` spec (a per-call escalation decided before the
+//! call started) or else the session's current policy ([`crate::ossandbox::current`]).
+//! Every refusal is appended to `ctx.denials` — reliable evidence the permissions layer can
+//! build targeted hints on.
+
+use std::path::PathBuf;
+
+use mlua::{Lua, Table, Value};
+
+use crate::ossandbox::{Policy, PolicyUd};
+use mare_shared::exec_ctx;
+use mare_shared::lua::rt_err;
+
+pub struct Active {
+    pub ctx: Table,
+    pub policy: Policy,
+    pub cwd: PathBuf,
+}
+
+fn ctx_cwd(lua: &Lua, ctx: &Table) -> PathBuf {
+    if let Ok(Some(c)) = ctx.get::<Option<String>>("cwd") {
+        return PathBuf::from(c);
+    }
+    lua.globals()
+        .get::<Table>("mare")
+        .and_then(|m| m.get::<String>("cwd"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default())
+}
+
+/// The calling thread's context and its effective policy; `None` outside tool calls or when no
+/// sandbox applies (full access).
+pub fn active(lua: &Lua) -> mlua::Result<Option<Active>> {
+    let Some(ctx) = exec_ctx::current(lua) else { return Ok(None) };
+    let cwd = ctx_cwd(lua, &ctx);
+    let policy = match exec_ctx::field(&ctx, "sandbox") {
+        Value::Nil => crate::ossandbox::current(),
+        spec => Policy::from_lua(&spec, &cwd)?,
+    };
+    Ok(policy.map(|policy| Active { ctx, policy, cwd }))
+}
+
+fn record(lua: &Lua, a: &Active, d: &crate::ossandbox::Denial, op: &str) {
+    let Ok(t) = d.to_lua(lua) else { return };
+    let _ = t.set("op", op);
+    let list = match a.ctx.get::<Value>("denials") {
+        Ok(Value::Table(l)) => l,
+        _ => match lua.create_table() {
+            Ok(l) => {
+                let _ = a.ctx.set("denials", l.clone());
+                l
+            }
+            Err(_) => return,
+        },
+    };
+    let _ = list.push(t);
+}
+
+/// Check one operation for the calling thread. `op` = "write" | "read" | "network".
+pub fn check(lua: &Lua, op: &str, target: &str) -> mlua::Result<()> {
+    match active(lua)? {
+        Some(a) => check_with(lua, &a, op, target),
+        None => Ok(()),
+    }
+}
+
+/// Like [`check`] with a context captured earlier (use across `.await`: after a suspension
+/// the "current thread" is no longer the caller).
+pub fn check_with(lua: &Lua, a: &Active, op: &str, target: &str) -> mlua::Result<()> {
+    match a.policy.check(op, target, &a.cwd) {
+        Ok(()) => Ok(()),
+        Err(d) => {
+            record(lua, a, &d, op);
+            let what = d.path.clone().or(d.host.clone()).unwrap_or_default();
+            let msg = match op {
+                "network" => format!("sandbox: network access to {what} denied under {} mode", a.policy.level.as_str()),
+                _ => format!("sandbox: {op} {what} denied {}", a.policy.denied_marker()),
+            };
+            Err(rt_err(msg))
+        }
+    }
+}
+
+/// Check every path of a multi-path operation (rename, apply_patch) before touching any.
+pub fn check_all<'a>(lua: &Lua, op: &str, targets: impl IntoIterator<Item = &'a str>) -> mlua::Result<()> {
+    for t in targets {
+        check(lua, op, t)?;
+    }
+    Ok(())
+}
+
+/// The `sandbox` value a spawn actually uses. Inside a tool call with an effective policy the
+/// context's policy wins over whatever the caller asked for (a tool can't opt out with
+/// `sandbox = false`); otherwise the caller's own option stands.
+pub fn spawn_sandbox(t: &Table, requested: Value) -> mlua::Result<Value> {
+    let Some(lua) = t.weak_lua().try_upgrade() else { return Ok(requested) };
+    let Some(a) = active(&lua)? else { return Ok(requested) };
+    if let Value::Nil | Value::Boolean(false) = requested {
+    } else if let Some(own) = Policy::from_lua(&requested, &a.cwd)? {
+        // a stricter level requested by the tool itself is honored
+        if (own.level as u8) < (a.policy.level as u8) {
+            return Ok(Value::UserData(lua.create_userdata(PolicyUd(own))?));
+        }
+    }
+    Ok(Value::UserData(lua.create_userdata(PolicyUd(a.policy))?))
+}
+
+/// Refuse a primitive that can't be confined (e.g. a PTY) while a policy is active.
+pub fn refuse_unconfinable(lua: &Lua, what: &str) -> mlua::Result<()> {
+    match active(lua)? {
+        Some(a) => Err(rt_err(format!(
+            "sandbox: {what} can't be confined under {} mode; refused (the policy can't be enforced for it)",
+            a.policy.level.as_str()
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// `mare.exec`: `run(ctx, fn, ...)` runs `fn` in a fresh thread tagged with `ctx` (used by the
+/// tools service for every tool call), `current()`, `check(op, target)`; plus context
+/// inheritance for `coroutine.create/wrap` and checks on the raw stdlib escape hatches
+/// (`io.open`, `io.lines`, `io.output`, `os.remove`, `os.rename`; `io.popen` and
+/// `os.execute` are refused while a policy is active — they can't be confined).
+pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
+    let t = lua.create_table()?;
+    t.set(
+        "run",
+        lua.create_async_function(|lua, (ctx, f, args): (Table, mlua::Function, mlua::MultiValue)| {
+            // decided before the first await: an outer context is never replaced
+            let ctx = exec_ctx::current(&lua).unwrap_or(ctx);
+            let th = lua.create_thread(f);
+            async move {
+                let th = th?;
+                exec_ctx::bind(&lua, &th, Some(ctx))?;
+                let r = th.clone().into_async::<mlua::MultiValue>(args)?.await;
+                let _ = exec_ctx::bind(&lua, &th, None);
+                r
+            }
+        })?,
+    )?;
+    t.set("current", lua.create_function(|lua, ()| Ok(exec_ctx::current(lua)))?)?;
+    t.set("check", lua.create_function(|lua, (op, target): (String, String)| check(lua, &op, &target))?)?;
+    t.set("refuse_unconfinable", lua.create_function(|lua, what: String| refuse_unconfinable(lua, &what))?)?;
+    mare.set("exec", t.clone())?;
+    exec_ctx::install_coroutine_inheritance(lua)?;
+    lua.load(
+        r#"local exec = ...
+        local open, lines, output, remove, rename = io.open, io.lines, io.output, os.remove, os.rename
+        local popen, execute = io.popen, os.execute
+        local function mode_op(m) return (m and m:find("[wa+]")) and "write" or "read" end
+        rawset(io, "open", function(path, m) exec.check(mode_op(m), path) return open(path, m) end)
+        rawset(io, "lines", function(path, ...) if path then exec.check("read", path) end return lines(path, ...) end)
+        rawset(io, "output", function(f) if type(f) == "string" then exec.check("write", f) end return output(f) end)
+        rawset(os, "remove", function(path) exec.check("write", path) return remove(path) end)
+        rawset(os, "rename", function(a, b) exec.check("write", a) exec.check("write", b) return rename(a, b) end)
+        if popen then rawset(io, "popen", function(...) exec.refuse_unconfinable("io.popen") return popen(...) end) end
+        rawset(os, "execute", function(...) exec.refuse_unconfinable("os.execute") return execute(...) end)"#,
+    )
+    .set_name("=exec_ctx/stdlib")
+    .call::<()>(t)?;
+    Ok(())
+}

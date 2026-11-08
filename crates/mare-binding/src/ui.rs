@@ -9,7 +9,7 @@ use mlua::{Lua, Table, Value};
 use tokio::sync::oneshot;
 
 use mare_shared::style::{Color, Line, Span, Style, Theme};
-pub use mare_shared::ui::{BlockPatch, Node, SelectItem, UiCmd, UiHooks, UiShared};
+pub use mare_shared::ui::{BlockPatch, Node, SelectItem, SelectTab, UiCmd, UiHooks, UiShared};
 
 // ----------------------------------------------------------------------
 // Lua → Node conversion
@@ -164,6 +164,44 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
         }
         "gap" => Node::Gap(t.get::<Option<usize>>("n")?.unwrap_or(1)),
         "spinner" => Node::Spinner(Line::new(spans_from(theme, t.get("label")?)?)),
+        "block" => Node::Block {
+            title: match t.get::<Value>("title")? {
+                Value::String(s) => vec![Span::styled(s.to_str()?.to_string(), theme.style("MareTitle"))],
+                v => spans_from(theme, v)?,
+            },
+            footer: t.get("footer")?,
+            border_style: t.get::<Option<String>>("border_style")?.unwrap_or_else(|| "MareBorder".into()),
+            border: t.get("border")?,
+            child: Box::new(node_from(theme, t.get("child")?)?),
+        },
+        "list" => {
+            let mut items = vec![];
+            if let Some(list) = t.get::<Option<Table>>("items")? {
+                for v in list.sequence_values::<Value>() {
+                    items.push(match v? {
+                        Value::Table(it) if it.get::<Option<String>>("type")?.as_deref() == Some("line") => {
+                            line_from(theme, &it)?
+                        }
+                        Value::Table(it) => Line::new(spans_from(theme, Value::Table(it))?),
+                        Value::String(s) => Line::raw(s.to_str()?.to_string()),
+                        _ => Line::empty(),
+                    });
+                }
+            }
+            Node::List {
+                // Lua indices are 1-based
+                selected: t.get::<Option<usize>>("selected")?.and_then(|i| i.checked_sub(1)),
+                focused: t.get::<Option<bool>>("focused")?.unwrap_or(true),
+                height: t.get::<Option<usize>>("height")?.unwrap_or(items.len().max(1)),
+                items,
+            }
+        }
+        "split" => Node::Split {
+            left: Box::new(node_from(theme, t.get("left")?)?),
+            right: Box::new(node_from(theme, t.get("right")?)?),
+            ratio: t.get::<Option<f32>>("ratio")?.unwrap_or(0.4),
+            stack_below: t.get::<Option<usize>>("stack_below")?.unwrap_or(84),
+        },
         "clip" => Node::Clip {
             max: t.get::<Option<usize>>("max")?.unwrap_or(5),
             tail: t.get::<Option<bool>>("tail")?.unwrap_or(false),
@@ -317,17 +355,54 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
             Ok(())
         })?,
     )?;
-    // notify_os(text, {only_unfocused = false}) -> sent?
+    // notify_os(text, {only_unfocused = false, protocol = "auto"|"osc9"|"osc777"|"osc99"}) -> sent?
     let s = sh!();
     ui.set(
         "notify_os",
         lua.create_function(move |_, (text, opts): (String, Option<Table>)| {
-            let only_unfocused =
-                opts.and_then(|o| o.get::<Option<bool>>("only_unfocused").ok().flatten()).unwrap_or(false);
+            let get_b = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<bool>>(k).ok().flatten());
+            let only_unfocused = get_b("only_unfocused").unwrap_or(false);
             if only_unfocused && s.focused.load(Ordering::Relaxed) {
                 return Ok(false);
             }
-            Ok(s.send(UiCmd::NotifyOs { text }))
+            let protocol = opts
+                .as_ref()
+                .and_then(|o| o.get::<Option<String>>("protocol").ok().flatten())
+                .unwrap_or_else(|| "auto".into());
+            Ok(s.send(UiCmd::NotifyOs { text, protocol }))
+        })?,
+    )?;
+    // set_border(name) / set_icons(name): interface-shell theme fields (SPEC §6.3.1)
+    let s = sh!();
+    ui.set(
+        "set_border",
+        lua.create_function(move |_, name: String| {
+            s.theme.write().unwrap().border = name;
+            s.send(UiCmd::ThemeChanged);
+            Ok(())
+        })?,
+    )?;
+    let s = sh!();
+    ui.set(
+        "set_icons",
+        lua.create_function(move |_, name: String| {
+            s.theme.write().unwrap().icons = name;
+            s.send(UiCmd::ThemeChanged);
+            Ok(())
+        })?,
+    )?;
+    let s = sh!();
+    ui.set("icon_set", lua.create_function(move |_, ()| Ok(s.theme.read().unwrap().icons.clone()))?)?;
+    // set_title(text): terminal window title (OSC 2); no-op without a TUI
+    let s = sh!();
+    ui.set("set_title", lua.create_function(move |_, text: String| Ok(s.send(UiCmd::Title { text })))?)?;
+    let s = sh!();
+    // set_queued(n): how many messages wait in the agent queue (drives ↑ / Enter on empty input)
+    ui.set(
+        "set_queued",
+        lua.create_function(move |_, n: usize| {
+            s.queued.store(n, Ordering::Relaxed);
+            Ok(())
         })?,
     )?;
     let s = sh!();
@@ -351,25 +426,53 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
             let s = s.clone();
             async move {
                 let title: String = t.get::<Option<String>>("title")?.unwrap_or_default();
-                let selected = t.get::<Option<usize>>("selected")?.unwrap_or(1).saturating_sub(1);
-                let mut items = vec![];
-                if let Some(list) = t.get::<Option<Table>>("items")? {
-                    for v in list.sequence_values::<Value>() {
+                let theme = s.theme.read().unwrap().clone();
+                let parse_items = |list: Option<Table>| -> mlua::Result<Vec<SelectItem>> {
+                    let mut items = vec![];
+                    for v in list.into_iter().flat_map(|l| l.sequence_values::<Value>().collect::<Vec<_>>()) {
                         match v? {
-                            Value::String(s) => items.push(SelectItem { label: s.to_str()?.to_string(), detail: None }),
+                            Value::String(s) => {
+                                items.push(SelectItem { label: s.to_str()?.to_string(), detail: None, preview: None })
+                            }
                             Value::Table(it) => items.push(SelectItem {
                                 label: it.get::<Option<String>>("label")?.unwrap_or_default(),
                                 detail: it.get("detail")?,
+                                preview: match it.get::<Value>("preview")? {
+                                    Value::Nil => None,
+                                    v => Some(node_from(&theme, v)?),
+                                },
                             }),
                             _ => {}
                         }
                     }
+                    Ok(items)
+                };
+                let selected = t.get::<Option<usize>>("selected")?.unwrap_or(1).saturating_sub(1);
+                let items = parse_items(t.get("items")?)?;
+                // tabs = { {name=, items=, selected=}, ... }, tab = 1-based initial tab
+                let mut tabs = vec![];
+                if let Some(list) = t.get::<Option<Table>>("tabs")? {
+                    for v in list.sequence_values::<Table>() {
+                        let v = v?;
+                        tabs.push(SelectTab {
+                            name: v.get::<Option<String>>("name")?.unwrap_or_default(),
+                            items: parse_items(v.get("items")?)?,
+                            selected: v.get::<Option<usize>>("selected")?.unwrap_or(1).saturating_sub(1),
+                        });
+                    }
                 }
+                let tab = t.get::<Option<usize>>("tab")?.unwrap_or(1).saturating_sub(1);
+                let kind = t.get::<Option<String>>("kind")?.unwrap_or_else(|| "list".into());
+                let filter: String = t.get::<Option<String>>("filter")?.unwrap_or_default();
                 let (tx, rx) = oneshot::channel();
-                if !s.send(UiCmd::Select { title, items, selected, reply: tx }) {
-                    return Ok(None);
+                if !s.send(UiCmd::Select { title, items, selected, filter, tabs, tab, kind, reply: tx }) {
+                    return Ok((None, None));
                 }
-                Ok(rx.await.ok().flatten().map(|i| i + 1))
+                // -> index (1-based), tab (1-based)
+                Ok(match rx.await.ok().flatten() {
+                    Some(r) => (Some(r.index + 1), Some(r.tab + 1)),
+                    None => (None, None),
+                })
             }
         })?,
     )?;
@@ -404,11 +507,34 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
             Ok(())
         })?,
     )?;
+    // transcript(title, node): full-screen transcript view (Ctrl+T style) with this content;
+    // calling again with the same title while it's open refreshes it in place (live tailing)
+    let s = sh!();
+    ui.set(
+        "transcript",
+        lua.create_function(move |_, (title, v): (String, Value)| {
+            let theme = s.theme.read().unwrap().clone();
+            s.send(UiCmd::TranscriptView { title, node: node_from(&theme, v)? });
+            Ok(())
+        })?,
+    )?;
+    // transcript_title() -> title of the plugin transcript view while open, else nil
+    let s = sh!();
+    ui.set("transcript_title", lua.create_function(move |_, ()| Ok(s.transcript_title.read().unwrap().clone()))?)?;
     let s = sh!();
     ui.set(
         "set_editor",
         lua.create_function(move |_, text: String| {
             s.send(UiCmd::SetEditor { text });
+            Ok(())
+        })?,
+    )?;
+    let s = sh!();
+    // flag(name, value): frontend display switches (show_thinking, expand_all)
+    ui.set(
+        "flag",
+        lua.create_function(move |_, (name, value): (String, bool)| {
+            s.send(UiCmd::Flag { name, value });
             Ok(())
         })?,
     )?;

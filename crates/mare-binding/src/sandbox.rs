@@ -19,18 +19,22 @@ pub struct Sandbox {
     timeout: Duration,
 }
 
+/// Host functions exposed to the code-mode VM run in the execution context of whoever created
+/// the sandbox (a tool call stays confined through its code-mode callbacks — SPEC §3.6).
 fn bridge(parent: &Lua, child: &Lua, f: Function) -> mlua::Result<Function> {
+    let ectx = mare_shared::exec_ctx::current(parent);
     let parent = parent.clone();
     child.create_async_function(move |child, args: MultiValue| {
         let f = f.clone();
         let parent = parent.clone();
+        let ectx = ectx.clone();
         async move {
             let mut pargs = MultiValue::new();
             for a in args {
                 let j = lua_to_json(&child, a)?;
                 pargs.push_back(json_to_lua(&parent, &j)?);
             }
-            let res = f.call_async::<MultiValue>(pargs).await?;
+            let res = mare_shared::exec_ctx::call_in::<MultiValue>(&parent, ectx, f, pargs).await?;
             let mut out = MultiValue::new();
             for r in res {
                 let j = lua_to_json(&parent, r)?;

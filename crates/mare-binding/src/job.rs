@@ -1,0 +1,421 @@
+//! `mare.proc.start`: long-running processes whose output lands in a bounded ring buffer in Rust
+//! (SPEC §5.7, after dsh `jobs`). Output never streams into Lua chunk by chunk: Lua reads it with
+//! a consuming cursor (`read`, for the model) or by absolute offset (`read_at` / `tail`, for the UI).
+//! Every chunk records its absolute byte offset; bytes pushed out of the ring are reported as
+//! `dropped` by the next read that wanted them.
+
+use std::collections::{HashSet, VecDeque};
+use std::sync::{Arc, Mutex, Once};
+use std::time::{Duration, Instant};
+
+use mlua::{Lua, Table, UserData, UserDataMethods};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::ChildStdin;
+use tokio::sync::{Mutex as AsyncMutex, watch};
+
+use super::platform::{self, ProcessBackend, Signal};
+use super::proc::{build, kill_group, parse_opts, signal_num};
+use super::task::opt_token;
+use mare_shared::lua::rt_err;
+
+const DEFAULT_CAP: usize = 1024 * 1024;
+const DEFAULT_READ: usize = 50 * 1024;
+/// Small writes are merged into the previous chunk of the same stream up to this size.
+const MERGE: usize = 8 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stream {
+    Out,
+    Err,
+}
+
+struct Chunk {
+    stream: Stream,
+    /// absolute offset of `data[0]` in the job's combined output
+    off: u64,
+    data: Vec<u8>,
+}
+
+/// Bounded byte ring of output chunks with absolute offsets.
+struct Ring {
+    chunks: VecDeque<Chunk>,
+    cap: usize,
+    size: usize,
+    /// total bytes ever written (= offset one past the last byte)
+    total: u64,
+}
+
+impl Ring {
+    fn new(cap: usize) -> Self {
+        Self { chunks: VecDeque::new(), cap: cap.max(1), size: 0, total: 0 }
+    }
+
+    /// Offset of the oldest byte still held.
+    fn start(&self) -> u64 {
+        self.total - self.size as u64
+    }
+
+    fn push(&mut self, stream: Stream, data: &[u8]) {
+        match self.chunks.back_mut() {
+            Some(last) if last.stream == stream && last.data.len() + data.len() <= MERGE => {
+                last.data.extend_from_slice(data)
+            }
+            _ => self.chunks.push_back(Chunk { stream, off: self.total, data: data.to_vec() }),
+        }
+        self.total += data.len() as u64;
+        self.size += data.len();
+        while self.size > self.cap {
+            let over = self.size - self.cap;
+            let front = self.chunks.front_mut().expect("size > 0");
+            if front.data.len() <= over {
+                self.size -= front.data.len();
+                self.chunks.pop_front();
+            } else {
+                front.data.drain(..over);
+                front.off += over as u64;
+                self.size -= over;
+            }
+        }
+    }
+
+    /// Bytes from `offset` (clamped to what is held), at most `max`, optionally one stream only.
+    /// -> (bytes, next offset, bytes lost before the returned data)
+    fn read(&self, offset: u64, max: usize, only: Option<Stream>) -> (Vec<u8>, u64, u64) {
+        let start = self.start();
+        let (from, dropped) = if offset < start { (start, start - offset) } else { (offset, 0) };
+        let mut out = Vec::new();
+        let mut next = from.max(offset);
+        for c in &self.chunks {
+            let end = c.off + c.data.len() as u64;
+            if end <= from {
+                continue;
+            }
+            if out.len() >= max {
+                break;
+            }
+            let skip = from.saturating_sub(c.off) as usize;
+            let take = (c.data.len() - skip).min(max - out.len());
+            if only.is_none_or(|s| s == c.stream) {
+                out.extend_from_slice(&c.data[skip..skip + take]);
+            }
+            next = c.off + (skip + take) as u64;
+        }
+        (out, next.max(from), dropped)
+    }
+}
+
+#[derive(Clone, Default)]
+struct Exit {
+    code: Option<i32>,
+    signal: Option<i32>,
+}
+
+struct State {
+    ring: Ring,
+    cursor: u64,
+    exit: Option<Exit>,
+    ended: Option<Instant>,
+}
+
+pub struct Job {
+    pid: Option<u32>,
+    started: Instant,
+    state: Arc<Mutex<State>>,
+    exited: watch::Receiver<bool>,
+    stdin: AsyncMutex<Option<ChildStdin>>,
+    /// sandbox + network proxy: must live as long as the job (the proxy is the only reachable
+    /// endpoint for filtered network; dropping it fails closed and loses denial records)
+    sandbox: Option<super::ossandbox::Prepared>,
+}
+
+// ---- process groups still running, killed when mare exits --------------------------------
+static LIVE: Mutex<Option<HashSet<i32>>> = Mutex::new(None);
+static ATEXIT: Once = Once::new();
+
+extern "C" fn kill_live_groups() {
+    if let Ok(g) = LIVE.lock()
+        && let Some(set) = g.as_ref()
+    {
+        for pgid in set {
+            let _ = <platform::Process as ProcessBackend>::signal_tree(*pgid as u32, Signal::Kill);
+        }
+    }
+}
+
+fn track(pid: Option<u32>, live: bool) {
+    let Some(pid) = pid else { return };
+    ATEXIT.call_once(|| <platform::Process as ProcessBackend>::at_exit(kill_live_groups));
+    let mut g = LIVE.lock().unwrap();
+    let set = g.get_or_insert_with(HashSet::new);
+    if live {
+        set.insert(pid as i32);
+    } else {
+        set.remove(&(pid as i32));
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        // a job nobody holds any more can't be read or stopped: end it
+        if self.state.lock().unwrap().exit.is_none() {
+            kill_group(self.pid, Signal::Kill);
+        }
+    }
+}
+
+fn stream_arg(s: Option<String>) -> Option<Stream> {
+    match s.as_deref() {
+        Some("stdout") => Some(Stream::Out),
+        Some("stderr") => Some(Stream::Err),
+        _ => None,
+    }
+}
+
+impl Job {
+    fn status(&self, lua: &Lua) -> mlua::Result<Table> {
+        let st = self.state.lock().unwrap();
+        let t = lua.create_table()?;
+        match &st.exit {
+            None => t.set("state", "running")?,
+            Some(e) => {
+                t.set("state", "exited")?;
+                t.set("code", e.code)?;
+                t.set("signal", e.signal)?;
+                t.set("success", e.code == Some(0))?;
+            }
+        }
+        let end = st.ended.unwrap_or_else(Instant::now);
+        t.set("elapsed_ms", end.duration_since(self.started).as_millis() as u64)?;
+        t.set("bytes", st.ring.total)?;
+        t.set("unread", st.ring.total - st.cursor.min(st.ring.total))?;
+        t.set("pid", self.pid)?;
+        Ok(t)
+    }
+}
+
+impl UserData for Job {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("pid", |_, this, ()| Ok(this.pid));
+        m.add_method("status", |lua, this, ()| this.status(lua));
+        // sandbox() -> what was actually enforced; sandbox_denied(output?) -> real refusals only
+        m.add_method("sandbox", |lua, this, ()| this.sandbox.as_ref().map(|p| p.report(lua)).transpose());
+        m.add_method("sandbox_denied", |lua, this, output: Option<String>| {
+            let Some(p) = &this.sandbox else { return Ok(None) };
+            p.classify(output.as_deref().unwrap_or("")).map(|d| d.to_lua(lua)).transpose()
+        });
+        // read{max_bytes?, stream?} -> {text, dropped, offset, done}: everything after the cursor
+        // (consumed); `done` once the process exited and all output was read
+        m.add_method("read", |lua, this, o: Option<Table>| {
+            let max =
+                o.as_ref().and_then(|o| o.get::<Option<usize>>("max_bytes").ok().flatten()).unwrap_or(DEFAULT_READ);
+            let only = stream_arg(o.as_ref().and_then(|o| o.get("stream").ok().flatten()));
+            let mut st = this.state.lock().unwrap();
+            let (data, next, dropped) = st.ring.read(st.cursor, max, only);
+            let offset = st.cursor + dropped;
+            st.cursor = next;
+            let t = lua.create_table()?;
+            t.set("text", lua.create_string(&data)?)?;
+            t.set("dropped", dropped)?;
+            t.set("offset", offset)?;
+            t.set("done", st.exit.is_some() && st.cursor >= st.ring.total)?;
+            Ok(t)
+        });
+        // read_at(offset, {max_bytes?, stream?}) -> {text, next, dropped}: does not move the cursor
+        m.add_method("read_at", |lua, this, (offset, o): (u64, Option<Table>)| {
+            let max =
+                o.as_ref().and_then(|o| o.get::<Option<usize>>("max_bytes").ok().flatten()).unwrap_or(DEFAULT_READ);
+            let only = stream_arg(o.as_ref().and_then(|o| o.get("stream").ok().flatten()));
+            let st = this.state.lock().unwrap();
+            let (data, next, dropped) = st.ring.read(offset, max, only);
+            let t = lua.create_table()?;
+            t.set("text", lua.create_string(&data)?)?;
+            t.set("next", next)?;
+            t.set("dropped", dropped)?;
+            Ok(t)
+        });
+        // tail(n) -> last n bytes (live view)
+        m.add_method("tail", |lua, this, n: Option<usize>| {
+            let n = n.unwrap_or(4096);
+            let st = this.state.lock().unwrap();
+            let from = st.ring.total.saturating_sub(n as u64);
+            let (data, _, _) = st.ring.read(from, n, None);
+            lua.create_string(&data)
+        });
+        // wait{timeout_ms?, cancel?} -> status table + timed_out / cancelled
+        m.add_async_method("wait", |lua, this, o: Option<Table>| async move {
+            let timeout = o
+                .as_ref()
+                .and_then(|o| o.get::<Option<f64>>("timeout_ms").ok().flatten())
+                .map(|ms| Duration::from_millis(ms.max(0.0) as u64));
+            let token = opt_token(&o);
+            let mut rx = this.exited.clone();
+            let done = async {
+                let _ = rx.wait_for(|v| *v).await;
+            };
+            let mut timed_out = false;
+            let mut cancelled = false;
+            tokio::select! {
+                _ = done => {}
+                _ = async {
+                    match timeout {
+                        Some(d) => tokio::time::sleep(d).await,
+                        None => std::future::pending().await,
+                    }
+                } => timed_out = true,
+                _ = async {
+                    match &token {
+                        Some(t) => t.cancelled().await,
+                        None => std::future::pending().await,
+                    }
+                } => cancelled = true,
+            }
+            let t = this.status(&lua)?;
+            t.set("timed_out", timed_out)?;
+            t.set("cancelled", cancelled)?;
+            Ok(t)
+        });
+        // kill(signal?) — the whole process group; status turns "exited" once it really stopped
+        m.add_method("kill", |_, this, sig: Option<String>| {
+            kill_group(this.pid, signal_num(sig.as_deref().unwrap_or("TERM")));
+            Ok(())
+        });
+        m.add_async_method("write", |_, this, data: mlua::LuaString| async move {
+            let mut g = this.stdin.lock().await;
+            let w = g.as_mut().ok_or_else(|| rt_err("stdin is closed"))?;
+            w.write_all(&data.as_bytes()).await.map_err(rt_err)?;
+            w.flush().await.map_err(rt_err)?;
+            Ok(())
+        });
+        m.add_async_method("close_stdin", |_, this, ()| async move {
+            this.stdin.lock().await.take();
+            Ok(())
+        });
+    }
+}
+
+/// start{cmd, args, cwd, env, clear_env, stdin, input, sandbox, buffer_bytes, spill} -> Job
+/// `spill`: a file that receives the complete output (both streams) while the ring keeps the tail.
+/// `input`: written to stdin, which is then closed (e.g. the command for a shell that reads its
+/// script from stdin, like the legacy WSL launcher).
+fn start(opts: &Table, cwd: &str) -> mlua::Result<Job> {
+    let mut o = parse_opts(opts)?;
+    let input: Option<mlua::LuaString> = opts.get("input")?;
+    if input.is_some() {
+        o.stdin = true;
+    }
+    let cap = opts.get::<Option<usize>>("buffer_bytes")?.unwrap_or(DEFAULT_CAP);
+    let spill = match opts.get::<Option<String>>("spill")? {
+        Some(p) => {
+            let p = std::path::PathBuf::from(p);
+            if let Some(d) = p.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            Some(std::fs::File::create(&p).map_err(rt_err)?)
+        }
+        None => None,
+    };
+    let mut cmd = build(&o, cwd)?;
+    let sandbox = o.prepared.take();
+    let mut child = super::platform::spawn(&mut cmd).map_err(|e| rt_err(format!("spawn: {e}")))?;
+    let pid = child.id();
+    track(pid, true);
+    let state = Arc::new(Mutex::new(State { ring: Ring::new(cap), cursor: 0, exit: None, ended: None }));
+    let (tx, rx) = watch::channel(false);
+    let mut stdin = child.stdin.take();
+    if let (Some(inp), Some(mut w)) = (input, stdin.take()) {
+        let data = inp.as_bytes().to_vec();
+        tokio::spawn(async move {
+            let _ = w.write_all(&data).await;
+            // dropping `w` closes stdin: the shell sees EOF after the script
+        });
+    }
+    let mut out = child.stdout.take();
+    let mut err = child.stderr.take();
+    let st = state.clone();
+    tokio::spawn(async move {
+        let mut spill = spill.map(tokio::fs::File::from_std);
+        let (mut ob, mut eb) = (vec![0u8; 16384], vec![0u8; 16384]);
+        let mut status = None;
+        // after the process exits, children it left behind may keep the pipes open: drain what
+        // is buffered for a moment, then call the job finished
+        let mut grace: Option<tokio::time::Instant> = None;
+        loop {
+            if out.is_none() && err.is_none() && status.is_some() {
+                break;
+            }
+            tokio::select! {
+                r = async { out.as_mut().unwrap().read(&mut ob).await }, if out.is_some() => match r {
+                    Ok(n) if n > 0 => {
+                        st.lock().unwrap().ring.push(Stream::Out, &ob[..n]);
+                        if let Some(f) = spill.as_mut() {
+                            let _ = f.write_all(&ob[..n]).await;
+                        }
+                    }
+                    _ => out = None,
+                },
+                r = async { err.as_mut().unwrap().read(&mut eb).await }, if err.is_some() => match r {
+                    Ok(n) if n > 0 => {
+                        st.lock().unwrap().ring.push(Stream::Err, &eb[..n]);
+                        if let Some(f) = spill.as_mut() {
+                            let _ = f.write_all(&eb[..n]).await;
+                        }
+                    }
+                    _ => err = None,
+                },
+                s = child.wait(), if status.is_none() => {
+                    status = Some(s);
+                    grace = Some(tokio::time::Instant::now() + Duration::from_millis(250));
+                }
+                _ = async { tokio::time::sleep_until(grace.unwrap()).await }, if grace.is_some() => break,
+            }
+        }
+        if let Some(f) = spill.as_mut() {
+            let _ = f.flush().await;
+        }
+        let status = match status {
+            Some(s) => s,
+            None => child.wait().await,
+        };
+        let exit = match status {
+            Ok(s) => {
+                let signal = <platform::Process as ProcessBackend>::exit_signal(&s);
+                Exit { code: s.code(), signal }
+            }
+            Err(_) => Exit::default(),
+        };
+        {
+            let mut g = st.lock().unwrap();
+            g.exit = Some(exit);
+            g.ended = Some(Instant::now());
+        }
+        track(pid, false);
+        let _ = tx.send(true);
+    });
+    Ok(Job { pid, started: Instant::now(), state, exited: rx, stdin: AsyncMutex::new(stdin), sandbox })
+}
+
+pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
+    let proc: Table = mare.get("proc")?;
+    proc.set("start", lua.create_function(move |_, opts: Table| start(&opts, &cwd))?)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ring_offsets_and_drops() {
+        let mut r = Ring::new(10);
+        r.push(Stream::Out, b"hello ");
+        r.push(Stream::Err, b"world!!");
+        assert_eq!(r.total, 13);
+        assert_eq!(r.start(), 3);
+        let (d, next, dropped) = r.read(0, 100, None);
+        assert_eq!((d.as_slice(), next, dropped), (&b"lo world!!"[..], 13, 3));
+        let (d, next, _) = r.read(5, 3, None);
+        assert_eq!((d.as_slice(), next), (&b" wo"[..], 8));
+        let (d, _, _) = r.read(3, 100, Some(Stream::Err));
+        assert_eq!(d, b"world!!");
+    }
+}

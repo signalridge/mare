@@ -244,8 +244,26 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
         "apply_patch",
         lua.create_async_function(move |lua, (patch, o): (String, Option<Table>)| {
             let c = c.clone();
+            // captured before any await: the tool execution context of the caller (SPEC §3.6)
+            let active = crate::exec_ctx::active(&lua);
             async move {
                 let dry = o.and_then(|o| o.get::<Option<bool>>("dry_run").ok().flatten()).unwrap_or(false);
+                if let Some(a) = active?
+                    && !dry
+                {
+                    let (p2, c2) = (patch.clone(), c.clone());
+                    if let Ok(changes) = tokio::task::spawn_blocking(move || apply_patch::compute_changes(&p2, &c2))
+                        .await
+                        .map_err(rt_err)?
+                    {
+                        for ch in &changes {
+                            crate::exec_ctx::check_with(&lua, &a, "write", &ch.path.to_string_lossy())?;
+                            if let Some(m) = &ch.move_to {
+                                crate::exec_ctx::check_with(&lua, &a, "write", &m.to_string_lossy())?;
+                            }
+                        }
+                    }
+                }
                 let r = tokio::task::spawn_blocking(move || {
                     if dry { apply_patch::compute_changes(&patch, &c) } else { apply_patch::apply_patch(&patch, &c) }
                 })

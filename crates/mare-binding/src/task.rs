@@ -100,37 +100,49 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     // select(f1, f2, ...) -> index, results of the first function to finish; others are aborted
     t.set(
         "select",
-        lua.create_async_function(|_, fs: mlua::Variadic<Function>| async move {
-            if fs.is_empty() {
-                return Ok(MultiValue::new());
+        lua.create_async_function(|lua, fs: mlua::Variadic<Function>| {
+            let ectx = mare_shared::exec_ctx::current(&lua);
+            async move {
+                if fs.is_empty() {
+                    return Ok(MultiValue::new());
+                }
+                let handles: Vec<JoinHandle<mlua::Result<MultiValue>>> = fs
+                    .into_iter()
+                    .map(|f| {
+                        let (lua, ectx) = (lua.clone(), ectx.clone());
+                        tokio::task::spawn_local(async move {
+                            mare_shared::exec_ctx::call_in::<MultiValue>(&lua, ectx, f, ()).await
+                        })
+                    })
+                    .collect();
+                let (res, idx, rest) = select_all(handles).await;
+                for h in rest {
+                    h.abort();
+                }
+                let vals = res.map_err(|e| mlua::Error::runtime(e.to_string()))??;
+                let mut out = MultiValue::new();
+                out.push_back(Value::Integer(idx as i64 + 1));
+                out.extend(vals);
+                Ok(out)
             }
-            let handles: Vec<JoinHandle<mlua::Result<MultiValue>>> = fs
-                .into_iter()
-                .map(|f| tokio::task::spawn_local(async move { f.call_async::<MultiValue>(()).await }))
-                .collect();
-            let (res, idx, rest) = select_all(handles).await;
-            for h in rest {
-                h.abort();
-            }
-            let vals = res.map_err(|e| mlua::Error::runtime(e.to_string()))??;
-            let mut out = MultiValue::new();
-            out.push_back(Value::Integer(idx as i64 + 1));
-            out.extend(vals);
-            Ok(out)
         })?,
     )?;
     // timeout(ms, fn, ...) -> true, results | false
     t.set(
         "timeout",
-        lua.create_async_function(|_, (ms, f, args): (f64, Function, MultiValue)| async move {
-            match tokio::time::timeout(Duration::from_millis(ms as u64), f.call_async::<MultiValue>(args)).await {
-                Ok(r) => {
-                    let mut out = MultiValue::new();
-                    out.push_back(Value::Boolean(true));
-                    out.extend(r?);
-                    Ok(out)
+        lua.create_async_function(|lua, (ms, f, args): (f64, Function, MultiValue)| {
+            let ectx = mare_shared::exec_ctx::current(&lua);
+            async move {
+                let call = mare_shared::exec_ctx::call_in::<MultiValue>(&lua, ectx, f, args);
+                match tokio::time::timeout(Duration::from_millis(ms as u64), call).await {
+                    Ok(r) => {
+                        let mut out = MultiValue::new();
+                        out.push_back(Value::Boolean(true));
+                        out.extend(r?);
+                        Ok(out)
+                    }
+                    Err(_) => Ok(MultiValue::from_vec(vec![Value::Boolean(false)])),
                 }
-                Err(_) => Ok(MultiValue::from_vec(vec![Value::Boolean(false)])),
             }
         })?,
     )?;

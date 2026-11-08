@@ -235,8 +235,31 @@ async fn listen_once(lua: Lua, opts: Table) -> mlua::Result<mlua::MultiValue> {
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let t = lua.create_table()?;
-    t.set("request", lua.create_async_function(request)?)?;
-    t.set("listen_once", lua.create_async_function(listen_once)?)?;
+    // inside a tool call the host is checked against the sandbox policy first (SPEC §3.6)
+    t.set(
+        "request",
+        lua.create_async_function(|lua, opts: Table| {
+            let url: mlua::Result<String> = opts.get("url");
+            let pre = url.and_then(|u| {
+                let host = url::Url::parse(&u).ok().and_then(|p| p.host_str().map(str::to_string)).unwrap_or(u);
+                crate::exec_ctx::check(&lua, "network", &host)
+            });
+            async move {
+                pre?;
+                request(lua, opts).await
+            }
+        })?,
+    )?;
+    t.set(
+        "listen_once",
+        lua.create_async_function(|lua, opts: Table| {
+            let pre = crate::exec_ctx::check(&lua, "network", "localhost");
+            async move {
+                pre?;
+                listen_once(lua, opts).await
+            }
+        })?,
+    )?;
     t.set(
         "url_encode",
         lua.create_function(|_, s: String| Ok(url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>()))?,

@@ -1,5 +1,6 @@
 //! `mare.proc`: spawn processes with async stdio, signals, exit codes, open URLs.
-//! Optional macOS seatbelt sandbox via `sandbox = { write = {...}, network = false }`.
+//! Optional OS sandbox via `sandbox = { level, writable, readable, network, ... }` — see
+//! [`crate::ossandbox`] (SPEC §5.9).
 
 use std::process::Stdio;
 use std::time::Duration;
@@ -9,20 +10,25 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex as AsyncMutex;
 
+use super::ossandbox::Prepared;
+use super::platform::{self, ProcessBackend, Signal};
 use super::task::opt_token;
 use mare_shared::lua::rt_err;
 
-struct SpawnOpts {
+pub(crate) struct SpawnOpts {
     cmd: String,
     args: Vec<String>,
     cwd: Option<String>,
     env: Vec<(String, String)>,
     clear_env: bool,
-    stdin: bool,
-    sandbox: Option<Table>,
+    pub(crate) stdin: bool,
+    sandbox: Value,
+    /// set by [`build`]: the sandbox policy + network proxy; the caller keeps it alive for as
+    /// long as the process runs (`o.prepared.take()`)
+    pub(crate) prepared: std::cell::RefCell<Option<Prepared>>,
 }
 
-fn parse_opts(t: &Table) -> mlua::Result<SpawnOpts> {
+pub(crate) fn parse_opts(t: &Table) -> mlua::Result<SpawnOpts> {
     let cmd: String = t.get("cmd")?;
     let args: Vec<String> = t.get::<Option<Vec<String>>>("args")?.unwrap_or_default();
     let cwd: Option<String> = t.get("cwd")?;
@@ -39,41 +45,32 @@ fn parse_opts(t: &Table) -> mlua::Result<SpawnOpts> {
         env,
         clear_env: t.get::<Option<bool>>("clear_env")?.unwrap_or(false),
         stdin: t.get::<Option<bool>>("stdin")?.unwrap_or(false),
-        sandbox: t.get("sandbox")?,
+        // inside a tool call the core forces the context policy (SPEC §3.6)
+        sandbox: crate::exec_ctx::spawn_sandbox(t, t.get("sandbox")?)?,
+        prepared: Default::default(),
     })
 }
 
-/// Build a seatbelt profile: deny writes except listed paths (+ tmp), optionally deny network.
-pub fn seatbelt_profile(sb: &Table, cwd: &str) -> mlua::Result<String> {
-    if let Some(p) = sb.get::<Option<String>>("profile")? {
-        return Ok(p);
-    }
-    let mut writes: Vec<String> = sb.get::<Option<Vec<String>>>("write")?.unwrap_or_else(|| vec![cwd.to_string()]);
-    writes.extend(["/private/tmp".into(), "/private/var/folders".into(), "/dev".into()]);
-    let network = sb.get::<Option<bool>>("network")?.unwrap_or(true);
-    let mut p = String::from("(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write*\n");
-    for w in writes {
-        let w = std::fs::canonicalize(&w).map(|p| p.to_string_lossy().into_owned()).unwrap_or(w);
-        let _ = std::fmt::Write::write_fmt(&mut p, format_args!("  (subpath \"{}\")\n", w.replace('"', "\\\"")));
-    }
-    p.push_str(")\n");
-    if !network {
-        p.push_str("(deny network*)\n(allow network* (remote unix-socket))\n");
-    }
-    Ok(p)
-}
-
-fn build(o: &SpawnOpts, default_cwd: &str) -> mlua::Result<Command> {
+pub(crate) fn build(o: &SpawnOpts, default_cwd: &str) -> mlua::Result<Command> {
     let cwd = o.cwd.clone().unwrap_or_else(|| default_cwd.to_string());
-    let mut c = match &o.sandbox {
-        Some(sb) if cfg!(target_os = "macos") => {
-            let profile = seatbelt_profile(sb, &cwd)?;
-            let mut c = Command::new("/usr/bin/sandbox-exec");
-            c.arg("-p").arg(profile).arg(&o.cmd).args(&o.args);
+    let prepared = Prepared::new(&o.sandbox, std::path::Path::new(&cwd))?;
+    let mut extra_env = vec![];
+    let mut c = match &prepared {
+        Some(sb) => {
+            let w = sb.wrap(&o.cmd, &o.args);
+            extra_env = w.env;
+            let mut c = Command::new(w.prog);
+            c.args(w.args);
+            #[cfg(target_os = "linux")]
+            if let Some(rw) = w.landlock_rw {
+                // restrict the child right before exec (read everywhere, write only under rw)
+                unsafe {
+                    c.pre_exec(move || super::ossandbox::landlock_restrict(&rw));
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = w.landlock_rw;
             c
-        }
-        Some(_) => {
-            return Err(rt_err("process sandbox (seatbelt) is only available on macOS"));
         }
         None => {
             let mut c = Command::new(&o.cmd);
@@ -81,40 +78,29 @@ fn build(o: &SpawnOpts, default_cwd: &str) -> mlua::Result<Command> {
             c
         }
     };
+    *o.prepared.borrow_mut() = prepared;
     c.current_dir(&cwd);
     if o.clear_env {
         c.env_clear();
     }
-    for (k, v) in &o.env {
+    for (k, v) in o.env.iter().chain(extra_env.iter()) {
         c.env(k, v);
     }
     c.stdin(if o.stdin { Stdio::piped() } else { Stdio::null() });
     c.stdout(Stdio::piped());
     c.stderr(Stdio::piped());
     c.kill_on_drop(true);
-    #[cfg(unix)]
-    c.process_group(0);
+    <platform::Process as ProcessBackend>::isolate(&mut c);
     Ok(c)
 }
 
-fn signal_num(s: &str) -> i32 {
-    match s.trim_start_matches("SIG").to_ascii_uppercase().as_str() {
-        "KILL" => libc::SIGKILL,
-        "INT" => libc::SIGINT,
-        "HUP" => libc::SIGHUP,
-        "QUIT" => libc::SIGQUIT,
-        _ => libc::SIGTERM,
-    }
+pub(crate) fn signal_num(s: &str) -> Signal {
+    Signal::parse(s)
 }
 
-/// Signal the whole process group (bash children included).
-fn kill_group(pid: Option<u32>, sig: i32) {
-    #[cfg(unix)]
-    if let Some(pid) = pid {
-        unsafe {
-            libc::kill(-(pid as i32), sig);
-        }
-    }
+/// Signal the whole process tree (bash children included).
+pub(crate) fn kill_group(pid: Option<u32>, sig: Signal) {
+    platform::signal_tree(pid, sig);
 }
 
 pub struct Process {
@@ -123,16 +109,13 @@ pub struct Process {
     stdin: AsyncMutex<Option<ChildStdin>>,
     stdout: AsyncMutex<Option<BufReader<ChildStdout>>>,
     stderr: AsyncMutex<Option<BufReader<ChildStderr>>>,
+    sandbox: Option<Prepared>,
 }
 
-fn status_table(lua: &Lua, st: std::process::ExitStatus) -> mlua::Result<Table> {
+pub(crate) fn status_table(lua: &Lua, st: std::process::ExitStatus) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set("code", st.code())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        t.set("signal", st.signal())?;
-    }
+    t.set("signal", <platform::Process as ProcessBackend>::exit_signal(&st))?;
     t.set("success", st.success())?;
     Ok(t)
 }
@@ -140,6 +123,13 @@ fn status_table(lua: &Lua, st: std::process::ExitStatus) -> mlua::Result<Table> 
 impl UserData for Process {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("pid", |_, this, ()| Ok(this.pid));
+        // sandbox() -> what is enforced on this platform (nil when unsandboxed)
+        m.add_method("sandbox", |lua, this, ()| this.sandbox.as_ref().map(|p| p.report(lua)).transpose());
+        // sandbox_denied(output?) -> {sandbox_denied, path, host} | nil — only real sandbox refusals
+        m.add_method("sandbox_denied", |lua, this, output: Option<String>| {
+            let Some(p) = &this.sandbox else { return Ok(None) };
+            p.classify(output.as_deref().unwrap_or("")).map(|d| d.to_lua(lua)).transpose()
+        });
         m.add_async_method("write", |_, this, data: mlua::LuaString| async move {
             let mut g = this.stdin.lock().await;
             let w = g.as_mut().ok_or_else(|| rt_err("stdin is closed"))?;
@@ -217,8 +207,10 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
         "spawn",
         lua.create_function(move |_, opts: Table| {
             let o = parse_opts(&opts)?;
-            let mut child = build(&o, &cwd2)?.spawn().map_err(|e| rt_err(format!("spawn {}: {e}", o.cmd)))?;
+            let mut child =
+                platform::spawn(&mut build(&o, &cwd2)?).map_err(|e| rt_err(format!("spawn {}: {e}", o.cmd)))?;
             Ok(Process {
+                sandbox: o.prepared.take(),
                 pid: child.id(),
                 stdin: AsyncMutex::new(child.stdin.take()),
                 stdout: AsyncMutex::new(child.stdout.take().map(BufReader::new)),
@@ -236,14 +228,29 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
         lua.create_async_function(move |lua, opts: Table| {
             let cwd = cwd3.clone();
             async move {
+                let ectx = mare_shared::exec_ctx::current(&lua);
                 let o = parse_opts(&opts)?;
                 let input: Option<mlua::LuaString> = opts.get("input")?;
                 let timeout = opts.get::<Option<f64>>("timeout_ms")?.map(|ms| Duration::from_millis(ms as u64));
                 let on_output: Option<Function> = opts.get("on_output")?;
                 let max = opts.get::<Option<usize>>("max_output")?.unwrap_or(4 * 1024 * 1024);
+                // spill: stream the complete stdout(+merged stderr) to this file while reading, so a
+                // "full output" file is really complete even when the in-memory buffer drops data
+                let mut spill = match opts.get::<Option<String>>("spill")? {
+                    Some(p) => {
+                        let p = std::path::PathBuf::from(p);
+                        if let Some(d) = p.parent() {
+                            let _ = std::fs::create_dir_all(d);
+                        }
+                        Some(tokio::fs::File::create(&p).await.map_err(rt_err)?)
+                    }
+                    None => None,
+                };
                 let token = opt_token(&Some(opts.clone()));
-                let mut cmd = build(&SpawnOpts { stdin: input.is_some(), ..o }, &cwd)?;
-                let mut child = cmd.spawn().map_err(|e| rt_err(format!("spawn: {e}")))?;
+                let so = SpawnOpts { stdin: input.is_some(), ..o };
+                let mut cmd = build(&so, &cwd)?;
+                let sandbox = so.prepared.take();
+                let mut child = platform::spawn(&mut cmd).map_err(|e| rt_err(format!("spawn: {e}")))?;
                 let pid = child.id();
                 if let (Some(inp), Some(mut w)) = (input, child.stdin.take()) {
                     let data = inp.as_bytes().to_vec();
@@ -268,8 +275,11 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                             let n = r.unwrap_or(0);
                             if n == 0 { o_done = true; continue; }
                             push_capped(&mut ob, &obuf[..n], max, &mut dropped);
+                            if let Some(f) = spill.as_mut() {
+                                let _ = f.write_all(&obuf[..n]).await;
+                            }
                             if let Some(f) = &on_output {
-                                let _ = f.call_async::<()>(lua.create_string(&obuf[..n])?).await;
+                                let _ = mare_shared::exec_ctx::call_in::<()>(&lua, ectx.clone(), f.clone(), lua.create_string(&obuf[..n])?).await;
                             }
                         }
                         r = err.read(&mut ebuf), if !e_done => {
@@ -277,8 +287,11 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                             if n == 0 { e_done = true; continue; }
                             if merge {
                                 push_capped(&mut ob, &ebuf[..n], max, &mut dropped);
+                                if let Some(f) = spill.as_mut() {
+                                    let _ = f.write_all(&ebuf[..n]).await;
+                                }
                                 if let Some(f) = &on_output {
-                                    let _ = f.call_async::<()>(lua.create_string(&ebuf[..n])?).await;
+                                    let _ = mare_shared::exec_ctx::call_in::<()>(&lua, ectx.clone(), f.clone(), lua.create_string(&ebuf[..n])?).await;
                                 }
                             } else {
                                 push_capped(&mut eb, &ebuf[..n], max, &mut dropped);
@@ -286,21 +299,39 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                         }
                         _ = sleep_until(deadline) => {
                             timed_out = true;
-                            kill_group(pid, libc::SIGTERM);
+                            kill_group(pid, Signal::Term);
                             break;
                         }
                         _ = never.cancelled() => {
                             cancelled = true;
-                            kill_group(pid, libc::SIGTERM);
+                            kill_group(pid, Signal::Term);
                             break;
+                        }
+                    }
+                }
+                // Both streams may close while the process keeps running (e.g. `exec >&-`): the wait
+                // for exit must still honour the deadline and the cancellation token.
+                if !(timed_out || cancelled) {
+                    tokio::select! {
+                        _ = child.wait() => {}
+                        _ = sleep_until(deadline) => {
+                            timed_out = true;
+                            kill_group(pid, Signal::Term);
+                        }
+                        _ = never.cancelled() => {
+                            cancelled = true;
+                            kill_group(pid, Signal::Term);
                         }
                     }
                 }
                 if timed_out || cancelled {
                     // give it a moment, then SIGKILL the group
                     if tokio::time::timeout(Duration::from_millis(1500), child.wait()).await.is_err() {
-                        kill_group(pid, libc::SIGKILL);
+                        kill_group(pid, Signal::Kill);
                     }
+                }
+                if let Some(f) = spill.as_mut() {
+                    let _ = f.flush().await;
                 }
                 let st = child.wait().await.map_err(rt_err)?;
                 let t = status_table(&lua, st)?;
@@ -309,6 +340,24 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                 t.set("timed_out", timed_out)?;
                 t.set("cancelled", cancelled)?;
                 t.set("dropped", dropped)?;
+                if let Some(sb) = &sandbox {
+                    t.set("sandbox", sb.report(&lua)?)?;
+                    let stderr_text = String::from_utf8_lossy(&eb);
+                    if let Some(detail) = sb.start_failure(st.code(), &stderr_text) {
+                        // the sandbox itself failed to start: not a denial of the command
+                        t.set("sandbox_failed", detail.clone())?;
+                        t.set("sandbox_marker", format!("[sandbox: failed to start ({}): {detail}]", sb.backend.name()))?;
+                    } else if !st.success() || sb.proxy.as_ref().is_some_and(|p| !p.denied().is_empty()) {
+                        let text = format!("{stderr_text}\n{}", String::from_utf8_lossy(&ob));
+                        if let Some(d) = sb.classify(&text) {
+                            let dt = d.to_lua(&lua)?;
+                            dt.set("marker", sb.policy.denial_marker(&d))?;
+                            t.set("sandbox_denied", d.kind)?;
+                            t.set("sandbox_marker", sb.policy.denial_marker(&d))?;
+                            t.set("denial", dt)?;
+                        }
+                    }
+                }
                 Ok(t)
             }
         })?,
@@ -325,6 +374,8 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
         "which",
         lua.create_function(|_, name: String| Ok(which::which(name).ok().map(|p| p.to_string_lossy().into_owned())))?,
     )?;
+    super::ossandbox::install(lua, &t, cwd.clone())?;
+    super::shell::install(lua, &t)?;
     mare.set("proc", t)?;
     Ok(())
 }

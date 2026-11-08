@@ -5,7 +5,9 @@ use std::io::{Read, Write};
 use std::sync::Mutex;
 
 use mlua::{Lua, Table, UserData, UserDataMethods, Value};
-use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{CommandBuilder, MasterPty, PtySize};
+
+use super::platform::{self, PtyBackend};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use mare_shared::lua::rt_err;
@@ -68,7 +70,9 @@ fn spawn(opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
     let args: Vec<String> = opts.get::<Option<Vec<String>>>("args")?.unwrap_or_default();
     let cols = opts.get::<Option<u16>>("cols")?.unwrap_or(80);
     let rows = opts.get::<Option<u16>>("rows")?.unwrap_or(24);
-    let pair = native_pty_system().openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(rt_err)?;
+    let pair = <platform::Pty as PtyBackend>::system()
+        .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+        .map_err(rt_err)?;
     let mut cb = CommandBuilder::new(&cmd);
     cb.args(&args);
     cb.cwd(opts.get::<Option<String>>("cwd")?.unwrap_or_else(|| default_cwd.to_string()));
@@ -109,7 +113,14 @@ fn spawn(opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
 
 pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
     let t = lua.create_table()?;
-    t.set("spawn", lua.create_function(move |_, opts: Table| spawn(opts, &cwd))?)?;
+    t.set(
+        "spawn",
+        lua.create_function(move |lua, opts: Table| {
+            // a PTY can't be wrapped in the OS sandbox yet: refused inside a confined tool call
+            crate::exec_ctx::refuse_unconfinable(lua, "a terminal (pty)")?;
+            spawn(opts, &cwd)
+        })?,
+    )?;
     mare.set("pty", t)?;
     Ok(())
 }
