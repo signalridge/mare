@@ -174,6 +174,12 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
             Node::Indent { first, rest, child: Box::new(node_from(theme, t.get("child")?)?) }
         }
         "gap" => Node::Gap(t.get::<Option<usize>>("n")?.unwrap_or(1)),
+        "image" => Node::Image {
+            path: t.get("path")?,
+            bytes: t.get::<Option<mlua::LuaString>>("bytes")?.map(|b| b.as_bytes().to_vec().into()),
+            max_rows: t.get::<Option<usize>>("max_rows")?.unwrap_or(16),
+            max_cols: t.get::<Option<usize>>("max_cols")?.unwrap_or(80),
+        },
         "spinner" => Node::Spinner(Line::new(spans_from(theme, t.get("label")?)?)),
         "block" => Node::Block {
             title: match t.get::<Value>("title")? {
@@ -404,6 +410,39 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
     )?;
     let s = sh!();
     ui.set("icon_set", lua.create_function(move |_, ()| Ok(s.theme.read().unwrap().icons.clone()))?)?;
+    // set_markdown{glyphs, code_line_numbers} (SPEC §6.5.3) / set_ambiwidth("single"|"double")
+    let s = sh!();
+    ui.set(
+        "set_markdown",
+        lua.create_function(move |_, opts: Option<Table>| {
+            let mut glyphs = std::collections::HashMap::new();
+            let mut numbers = false;
+            if let Some(o) = opts {
+                if let Ok(Some(g)) = o.get::<Option<Table>>("glyphs") {
+                    for (k, v) in g.pairs::<String, String>().flatten() {
+                        glyphs.insert(k, v);
+                    }
+                }
+                numbers = o.get::<Option<bool>>("code_line_numbers").ok().flatten().unwrap_or(false);
+            }
+            {
+                let mut t = s.theme.write().unwrap();
+                t.md.glyphs = glyphs;
+                t.md.code_line_numbers = numbers;
+            }
+            s.send(UiCmd::ThemeChanged);
+            Ok(())
+        })?,
+    )?;
+    let s = sh!();
+    ui.set(
+        "set_ambiwidth",
+        lua.create_function(move |_, name: String| {
+            mare_shared::style::set_ambiwidth_double(name == "double");
+            s.send(UiCmd::ThemeChanged);
+            Ok(())
+        })?,
+    )?;
     // set_title(text): terminal window title (OSC 2); no-op without a TUI
     let s = sh!();
     ui.set("set_title", lua.create_function(move |_, text: String| Ok(s.send(UiCmd::Title { text })))?)?;

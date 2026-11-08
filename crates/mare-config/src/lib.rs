@@ -72,6 +72,9 @@ mare.options = mare.options or {
   peer = { desc = "peer socket + registry (SPEC §5.11): false disables; { name = \"...\", allow = { \"prompt\", \"events\", ... } } names the session and opens methods beyond the peer defaults; inbound messages always wait for the user" },
   border = { type = "string", default = "rounded", desc = "panel/popup borders: rounded|single|double|thick|hidden" },
   icons = { type = "string", desc = "icon set: nerd|unicode|ascii (default: auto-detect)" },
+  ambiwidth = { type = "string", desc = "width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single|double, like Vim (default single)" },
+  markdown = { type = "table", desc = "Markdown rendering: { glyphs = { bullet1 = \"•\", rule = \"─\", … }, code_line_numbers = false }" },
+  images_protocol = { type = "string", desc = "terminal image protocol: kitty|iterm2|sixel|none (default: detected)" },
   flavor = { type = "string", default = "auto", desc = "theme flavor: auto (OSC 11 background query)|dark|light" },
   logo = { desc = "startup logo on a new session: true (pixel logo) | false | \"compact\" (one line)" },
   terminal_caps = { type = "table", desc = "terminal capability overrides { { match = { TERM_PROGRAM = \"…\" }, caps = { sync = false, … } }, … }; ui/caps listeners may also adjust them" },
@@ -82,6 +85,7 @@ mare.options = mare.options or {
   prompt = { type = "string", default = "❯", desc = "input prompt symbol" },
   permission = { type = "string", desc = "permission preset: read-only|auto|full-access (default: the permissions plugin's `preset`)" },
   update_check = { type = "boolean", default = true, desc = "check GitHub releases for a newer mare (at most daily, interactive sessions; nothing else is sent)" },
+  news = { type = "boolean", default = true, desc = "after mare or an enabled extra is upgraded, show its NEWS.md once in the scrollback" },
   public_events = { type = "table", desc = "extra event names (or prefix*) added to the public headless/RPC event stream" },
 }
 -- structural keys written by config functions (not user-facing options)
@@ -212,17 +216,97 @@ function mare.plugin(name, t)
   end
 end
 
---- mare.packages { { "owner/repo", only = {...}, rev = "v1" }, ... }
+--- mare.packages { "owner/repo", { "owner/repo", only, version|tag|branch|commit, opts, config,
+---   enabled, dependencies }, "owner/repo:subdir", { dir = "~/code/x" }, { import = "packages" } }
+--- (SPEC §3.3, lazy.nvim spec): normalized here; versions, installing and the lock are Rust's.
+--- A package declared twice is merged (lazy.nvim): `opts` deep-merge, other fields: last wins.
+--- `opts = { <plugin> = {...} }` are defaults under that plugin's options (mare.plugin wins).
+local function merge_under(dst, src)
+  for k, v in pairs(src) do
+    if dst[k] == nil then
+      dst[k] = v
+    elseif type(v) == "table" and not is_list(v) and type(dst[k]) == "table" and not is_list(dst[k]) then
+      merge_under(dst[k], v)
+    end
+  end
+end
+local function find_pkg(name)
+  for _, e in ipairs(C.packages or {}) do
+    if e.name == name then return e end
+  end
+end
 function mare.packages(list)
   C.packages = C.packages or {}
   for _, p in ipairs(list) do
     if type(p) == "string" then p = { p } end
-    local e = {}
-    for k, v in pairs(p) do
-      if type(k) == "string" then e[k] = v end
+    if type(p) ~= "table" then
+      warn("mare.packages: each entry is a \"owner/repo\" string or a table")
+    elseif p.import then
+      -- lazy.nvim `import`: every lua/<import>/*.lua returns a list of declarations
+      local dir = mare.paths.config .. "/lua/" .. tostring(p.import):gsub("%.", "/")
+      local files = {}
+      for _, f in ipairs(mare.fs.list(dir) or {}) do
+        local n = type(f) == "table" and f.name or f
+        if type(n) == "string" and n:match("%.lua$") then files[#files + 1] = n end
+      end
+      table.sort(files)
+      for _, n in ipairs(files) do
+        local chunk, err = loadfile(dir .. "/" .. n)
+        local ok, decl = false, err
+        if chunk then ok, decl = pcall(chunk) end
+        if ok and type(decl) == "table" then
+          mare.packages(decl)
+        else
+          warn(("mare.packages import %s/%s: %s"):format(p.import, n, tostring(decl)))
+        end
+      end
+    else
+      local e = {}
+      for k, v in pairs(p) do
+        if type(k) == "string" then e[k] = v end
+      end
+      local name = p[1] or p.name
+      if not name and p.dir then name = tostring(p.dir):match("([^/]+)/*$") end
+      -- "owner/repo:subdir" (Yazi); URLs and git@host:… keep their colons
+      if type(name) == "string" and not e.subdir and not name:find("://") and not name:find("^git@") then
+        local repo, sub = name:match("^([^:]+):(.+)$")
+        if repo then name, e.subdir = repo, sub end
+      end
+      e.name = name
+      -- enabled may be a function (per machine / environment), decided now
+      if type(e.enabled) == "function" then
+        local ok, v = pcall(e.enabled, e)
+        e.enabled = ok and v ~= false and v ~= nil
+      end
+      -- dependencies: names (declared too when they aren't), loaded first
+      local deps = {}
+      for _, d in ipairs(e.dependencies or {}) do
+        local dn = type(d) == "string" and d or (type(d) == "table" and (d[1] or d.name)) or nil
+        if dn then
+          deps[#deps + 1] = (dn:match("^([^:]+):") and not dn:find("://")) and dn:match("^([^:]+)") or dn
+          if not find_pkg(deps[#deps]) then mare.packages({ d }) end
+        end
+      end
+      e.dependencies = #deps > 0 and deps or nil
+      if type(e.opts) == "table" then
+        C.plugins = C.plugins or {}
+        for plugin, o in pairs(e.opts) do
+          if type(o) == "table" then
+            C.plugins[plugin] = C.plugins[plugin] or {}
+            merge_under(C.plugins[plugin], o)
+          end
+        end
+      end
+      local prev = name and find_pkg(name)
+      if prev then
+        if type(prev.opts) == "table" and type(e.opts) == "table" then merge(prev.opts, e.opts); e.opts = nil end
+        for k, v in pairs(e) do prev[k] = v end
+      elseif name then
+        table.insert(C.packages, e)
+      else
+        warn("mare.packages: an entry without a name or dir")
+      end
     end
-    e.name = p[1] or p.name
-    table.insert(C.packages, e)
   end
 end
 

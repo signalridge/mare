@@ -178,7 +178,7 @@ async fn connect(spec: serde_json::Value) -> Result<McpClient, String> {
                 }
             }
             // the same client setup as mare.http: proxies, NO_PROXY, system + custom CAs
-            let http = crate::http::base_builder()?.default_headers(headers).build().map_err(|e| e.to_string())?;
+            let http = crate::http::build_client(crate::http::base_builder()?.default_headers(headers))?;
             let mut cfg = StreamableHttpClientTransportConfig::with_uri(url.clone());
             if let Some(t) = get("bearer_token") {
                 cfg = cfg.auth_header(t);

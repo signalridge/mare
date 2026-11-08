@@ -17,6 +17,7 @@ mare-shared.workspace = true
 mare-config.workspace = true
 mare-kernel.workspace = true
 mare-plugin.workspace = true
+mare-pkg.workspace = true
 mare-tui.workspace = true
 mlua.workspace = true
 tokio.workspace = true

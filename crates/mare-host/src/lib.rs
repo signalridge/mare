@@ -83,6 +83,21 @@ impl Host {
             opts.config.clone()
         };
         mare_shared::profile::record("init.lua", t_init.elapsed());
+        // packages (SPEC §3.3): extras.json renames, missing packages installed before plugins
+        // load (lazy.nvim install.missing; offline → skipped with a notice), load problems
+        let mut pkg_notices: Vec<String> = vec![];
+        if opts.load_init && !opts.no_user_plugins {
+            let c2 = config.clone();
+            pkg_notices = tokio::task::spawn_blocking(move || {
+                let mut n = mare_pkg::migrate_extras();
+                n.extend(mare_pkg::install_missing(&c2, &mut |name| tracing::info!("installed package {name}")));
+                n.extend(mare_pkg::problems(&c2));
+                n
+            })
+            .await
+            .unwrap_or_default();
+            mare_shared::profile::mark("packages");
+        }
         let kernel = Kernel::new(lua, config.clone())?;
         let sources = loader::discover(&config, &opts.cwd, opts.project_trusted, opts.no_user_plugins);
         let mut defs = Vec::new();
@@ -114,6 +129,33 @@ impl Host {
         let t_plugins = std::time::Instant::now();
         kernel.start().await.context("starting plugins")?;
         mare_shared::profile::record("plugins (all)", t_plugins.elapsed());
+        for n in pkg_notices {
+            kernel.add_problem(n);
+        }
+        // packages' `config = function(pkg, opts)` (lazy.nvim `config`): after their plugins load
+        if opts.load_init {
+            let run: mlua::Function = kernel
+                .lua()
+                .load(
+                    r#"
+local problems = {}
+for _, p in ipairs((mare.config and mare.config.packages) or {}) do
+  if type(p.config) == "function" and p.enabled ~= false then
+    local ok, err = pcall(p.config, { name = p.name, dir = p.dir, subdir = p.subdir }, p.opts or {})
+    if not ok then problems[#problems + 1] = ("package %s: config failed: %s"):format(tostring(p.name), tostring(err)) end
+  end
+end
+return problems
+"#,
+                )
+                .set_name("@core/package-config")
+                .into_function()?;
+            if let Ok(probs) = run.call_async::<Vec<String>>(()).await {
+                for p in probs {
+                    kernel.add_problem(p);
+                }
+            }
+        }
         // Host lives on the single-threaded actor runtime; Arc (not Rc) so frontends can share it
         // the same way across modes. It is intentionally !Send.
         let reload =

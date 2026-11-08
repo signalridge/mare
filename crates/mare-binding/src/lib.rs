@@ -26,6 +26,7 @@ pub mod ptybridge;
 pub mod sandbox;
 pub mod shell;
 pub mod shellparse;
+pub mod snapshot;
 pub mod store;
 pub mod subenv;
 pub mod task;

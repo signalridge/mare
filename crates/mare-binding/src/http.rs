@@ -231,17 +231,39 @@ fn custom_ca(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<reqwest::Certif
     Ok(certs)
 }
 
+/// Build a client with an error a user can act on: reqwest only says "builder error"; the cause
+/// (e.g. a Linux image without any CA certificates, found by the Harbor evals) is in the chain.
+pub(crate) fn build_client(b: reqwest::ClientBuilder) -> Result<reqwest::Client, String> {
+    b.build().map_err(|e| {
+        let mut msg = String::from("could not set up the HTTP client");
+        let mut src: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&e);
+        while let Some(c) = src {
+            msg.push_str(": ");
+            msg.push_str(&c.to_string());
+            src = c.source();
+        }
+        let custom = ["MARE_CA_CERTIFICATE", "SSL_CERT_FILE"]
+            .iter()
+            .any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()));
+        if !custom {
+            msg.push_str(
+                " (if this system has no CA certificates, install them — e.g. the ca-certificates \
+                 package — or point MARE_CA_CERTIFICATE / SSL_CERT_FILE to a PEM bundle)",
+            );
+        }
+        msg
+    })
+}
+
 fn client() -> mlua::Result<&'static reqwest::Client> {
     static C: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
-    C.get_or_init(|| base_builder().and_then(|b| b.build().map_err(|e| e.to_string())))
-        .as_ref()
-        .map_err(|e| rt_err(e.clone()))
+    C.get_or_init(|| base_builder().and_then(build_client)).as_ref().map_err(|e| rt_err(e.clone()))
 }
 
 /// A client that never reuses pooled connections: retries after a transport failure must not get
 /// the broken (HTTP/2) connection back from the pool (jcode `jcode-provider-core/src/lib.rs:866-882`).
 fn fresh_client() -> mlua::Result<reqwest::Client> {
-    base_builder().map_err(rt_err)?.pool_max_idle_per_host(0).build().map_err(rt_err)
+    build_client(base_builder().map_err(rt_err)?.pool_max_idle_per_host(0)).map_err(rt_err)
 }
 
 /// `Retry-After` (seconds or an HTTP date) and `retry-after-ms`, in milliseconds (pi
@@ -380,12 +402,10 @@ async fn send_authorized(
             Ok(a) => a,
             Err(reason) => return Err(crate::exec_ctx::deny_network(lua, a, &host, &reason)),
         };
-        let client = base_builder()
-            .map_err(rt_err)?
-            .redirect(reqwest::redirect::Policy::none())
-            .resolve_to_addrs(&host, &addrs)
-            .build()
-            .map_err(rt_err)?;
+        let client = build_client(
+            base_builder().map_err(rt_err)?.redirect(reqwest::redirect::Policy::none()).resolve_to_addrs(&host, &addrs),
+        )
+        .map_err(rt_err)?;
         // credentials never follow a cross-host redirect
         let rb = builder(&client, p, url.as_str(), method.clone(), with_body, host != first_host);
         let resp = send(rb, p, tok).await?;

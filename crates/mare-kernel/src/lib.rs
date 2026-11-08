@@ -230,12 +230,61 @@ impl Kernel {
             reloading: tokio::sync::watch::channel(0).0,
         }));
         k.install_searcher()?;
+        k.install_globals()?;
         // proxies look up the current provider through this on every access (SPEC §3.2)
         let w = k.weak();
         set_resolver.call::<()>(k.lua().create_function(move |_, name: String| {
             Ok(Self::from_weak(&w).and_then(|k| k.service(&name)).unwrap_or(Value::Nil))
         })?)?;
         Ok(k)
+    }
+
+    /// `mare.g` (SPEC §3.6 part five, hot reload item 6; WezTerm `wezterm.GLOBAL`, Neovim
+    /// `vim.g`): one table owned by the kernel for state that must survive `/reload` (plugins are
+    /// re-applied in the same Lua state, so the table lives on) and is gone when mare exits. Only
+    /// strings, numbers, booleans and tables (WezTerm's restriction); values are copied in and
+    /// reads return copies, so a plugin can't keep a live reference into another's state. No
+    /// read-modify-write lock: the last writer wins — key by plugin name.
+    fn install_globals(&self) -> mlua::Result<()> {
+        let lua = self.lua();
+        let Ok(mare) = lua.globals().get::<Table>("mare") else { return Ok(()) };
+        if mare.raw_get::<Value>("g")? != Value::Nil {
+            return Ok(());
+        }
+        let g: Table = lua
+            .load(
+                r#"
+local store = {}
+local function copy(v, seen, depth)
+  local t = type(v)
+  if t == "string" or t == "number" or t == "boolean" or t == "nil" then return v end
+  if t ~= "table" then error("mare.g only stores strings, numbers, booleans and tables (got " .. t .. ")", 3) end
+  if depth > 64 then error("mare.g: table nested too deeply", 3) end
+  if seen[v] then error("mare.g: tables with cycles can't be stored", 3) end
+  seen[v] = true
+  local out = {}
+  for k, x in pairs(v) do
+    local kt = type(k)
+    if kt ~= "string" and kt ~= "number" then error("mare.g: table keys must be strings or numbers", 3) end
+    out[k] = copy(x, seen, depth + 1)
+  end
+  seen[v] = nil
+  return out
+end
+return setmetatable({}, {
+  __index = function(_, k) return copy(store[k], {}, 0) end,
+  __newindex = function(_, k, v) store[k] = copy(v, {}, 0) end,
+  __pairs = function()
+    local snap = copy(store, {}, 0)
+    return next, snap, nil
+  end,
+  __metatable = false,
+})
+"#,
+            )
+            .set_name("@kernel/mare.g")
+            .eval()?;
+        mare.raw_set("g", g)
     }
 
     /// `require("review.run")` looks in every registered `<plugin>/lua/` dir (Neovim `lua/`
@@ -345,6 +394,12 @@ impl Kernel {
 
     pub fn problems(&self) -> Vec<String> {
         self.st().problems.clone()
+    }
+
+    /// Record a startup problem from outside the plugin system (e.g. a package that couldn't be
+    /// installed); shown with the plugin problems.
+    pub fn add_problem(&self, msg: String) {
+        self.st().problems.push(msg);
     }
 
     pub fn set_config(&self, t: serde_json::Value) {

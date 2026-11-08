@@ -42,12 +42,12 @@ fn source_change_moves_checkout() {
     repo(b.path(), "from_b.lua");
     let cfg = |url: &Path| serde_json::json!({ "packages": [{ "name": "me/pkg", "url": url.to_string_lossy() }] });
 
-    mare_pkg::sync(&cfg(a.path())).unwrap();
+    mare_pkg::sync(&cfg(a.path()), &mut |_| ()).unwrap();
     let pkg = mare_pkg::installed(&cfg(a.path())).remove(0);
     assert!(pkg.dir.join("plugins/from_a.lua").exists());
 
     // the config now points at B: upgrade must check out B and lock B
-    mare_pkg::upgrade(&cfg(b.path()), None).unwrap();
+    mare_pkg::upgrade(&cfg(b.path()), None, &mut |_| ()).unwrap();
     assert!(pkg.dir.join("plugins/from_b.lua").exists(), "still running the old repository's code");
     assert!(!pkg.dir.join("plugins/from_a.lua").exists());
     let lock = mare_pkg::read_lock().unwrap();
@@ -57,7 +57,7 @@ fn source_change_moves_checkout() {
     assert_eq!(e.commit, String::from_utf8_lossy(&head.stdout).trim());
 
     // and sync after a source change (no upgrade) also follows the new source
-    mare_pkg::sync(&cfg(a.path())).unwrap();
+    mare_pkg::sync(&cfg(a.path()), &mut |_| ()).unwrap();
     assert!(pkg.dir.join("plugins/from_a.lua").exists());
 }
 
@@ -73,21 +73,21 @@ fn sync_keeps_the_locked_commit_and_only_upgrade_advances_except_exact_pins() {
     repo(src.path(), "v1.lua");
     let url = src.path().to_string_lossy().to_string();
     let cfg = |rev: Option<&str>| serde_json::json!({ "packages": [{ "name": "me/p", "url": url, "rev": rev }] });
-    mare_pkg::sync(&cfg(None)).unwrap();
+    mare_pkg::sync(&cfg(None), &mut |_| ()).unwrap();
     let first = mare_pkg::read_lock().unwrap().packages["me/p"].commit.clone();
     let second = commit(src.path(), "v2.lua");
     // sync restores the lock; it never advances
-    mare_pkg::sync(&cfg(None)).unwrap();
+    mare_pkg::sync(&cfg(None), &mut |_| ()).unwrap();
     assert_eq!(mare_pkg::read_lock().unwrap().packages["me/p"].commit, first);
     // upgrade advances
-    mare_pkg::upgrade(&cfg(None), None).unwrap();
+    mare_pkg::upgrade(&cfg(None), None, &mut |_| ()).unwrap();
     assert_eq!(mare_pkg::read_lock().unwrap().packages["me/p"].commit, second);
     // rev = "=<commit>": sync checks it out (init.lua's rev wins, noted); upgrade skips it
     let pin = format!("={first}");
-    mare_pkg::sync(&cfg(Some(&pin))).unwrap();
+    mare_pkg::sync(&cfg(Some(&pin)), &mut |_| ()).unwrap();
     assert_eq!(mare_pkg::read_lock().unwrap().packages["me/p"].commit, first);
     commit(src.path(), "v3.lua");
-    mare_pkg::upgrade(&cfg(Some(&pin)), None).unwrap();
+    mare_pkg::upgrade(&cfg(Some(&pin)), None, &mut |_| ()).unwrap();
     assert_eq!(mare_pkg::read_lock().unwrap().packages["me/p"].commit, first, "exact pins never move");
 }
 
@@ -101,10 +101,10 @@ fn a_corrupt_lock_stops_every_command_and_is_left_untouched() {
     std::fs::write(&lock, "{ not json").unwrap();
     let cfg = serde_json::json!({ "packages": [] });
     for (what, r) in [
-        ("sync", mare_pkg::sync(&cfg)),
-        ("upgrade", mare_pkg::upgrade(&cfg, None)),
-        ("list", mare_pkg::list(&cfg)),
-        ("clean", mare_pkg::remove_unused(&cfg)),
+        ("sync", mare_pkg::sync(&cfg, &mut |_| ())),
+        ("upgrade", mare_pkg::upgrade(&cfg, None, &mut |_| ())),
+        ("list", mare_pkg::list(&cfg, &mut |_| ())),
+        ("clean", mare_pkg::remove_unused(&cfg, &mut |_| ())),
     ] {
         let e = r.expect_err(what).to_string();
         assert!(e.contains("corrupt"), "{what}: {e}");
@@ -123,15 +123,15 @@ fn local_changes_are_flagged_not_refused_and_restore_returns_to_the_lock() {
     let src = tempfile::tempdir().unwrap();
     repo(src.path(), "a.lua");
     let cfg = serde_json::json!({ "packages": [{ "name": "me/h", "url": src.path().to_string_lossy() }] });
-    mare_pkg::sync(&cfg).unwrap();
+    mare_pkg::sync(&cfg, &mut |_| ()).unwrap();
     let locked = mare_pkg::read_lock().unwrap().packages["me/h"].commit.clone();
     let dir = mare_pkg::installed(&cfg).remove(0).dir;
     // a locally edited checkout still syncs and loads (flagged only)
     std::fs::write(dir.join("plugins/a.lua"), "return { mine = true }\n").unwrap();
-    mare_pkg::sync(&cfg).expect("local changes are not refused");
+    mare_pkg::sync(&cfg, &mut |_| ()).expect("local changes are not refused");
     assert_eq!(std::fs::read_to_string(dir.join("plugins/a.lua")).unwrap(), "return { mine = true }\n");
     // restore leaves an edited checkout alone…
-    mare_pkg::restore(&cfg).unwrap();
+    mare_pkg::restore(&cfg, &mut |_| ()).unwrap();
     assert_eq!(std::fs::read_to_string(dir.join("plugins/a.lua")).unwrap(), "return { mine = true }\n");
     git(&dir, &["checkout", "--", "."]);
     // …and otherwise moves a checkout back to the locked commit, without touching the lock
@@ -139,7 +139,7 @@ fn local_changes_are_flagged_not_refused_and_restore_returns_to_the_lock() {
     git(&dir, &["fetch", "-q", "origin"]);
     git(&dir, &["checkout", "-q", "--detach", &newer]);
     let lock_before = std::fs::read_to_string(mare_shared::paths::lock_file()).unwrap();
-    mare_pkg::restore(&cfg).unwrap();
+    mare_pkg::restore(&cfg, &mut |_| ()).unwrap();
     let head = Command::new("git").current_dir(&dir).args(["rev-parse", "HEAD"]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), locked);
     assert_eq!(std::fs::read_to_string(mare_shared::paths::lock_file()).unwrap(), lock_before);

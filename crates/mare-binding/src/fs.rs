@@ -423,10 +423,19 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             let mode = opts.as_ref().and_then(|o| o.get::<Option<u32>>("mode").ok().flatten());
             // the roots the check was made against: the write is re-anchored to them
             let beneath: Beneath = crate::exec_ctx::active(&lua).ok().flatten().map(|a| a.policy.writable.clone());
+            // inside a tool call: back up the original first (SPEC §5.4.1 snapshot journal)
+            let snap = crate::snapshot::in_tool(&lua);
             async move {
                 denied?;
                 let r = tokio::task::spawn_blocking(move || {
-                    write_file(&path, &data, append, atomic, create_new, mode, &beneath)
+                    if let Some(call) = &snap {
+                        crate::snapshot::capture(&path, call.as_deref());
+                    }
+                    let r = write_file(&path, &data, append, atomic, create_new, mode, &beneath);
+                    if r.is_ok() && snap.is_some() {
+                        crate::snapshot::after(&path);
+                    }
+                    r
                 })
                 .await
                 .map_err(rt_err)?;
@@ -493,9 +502,15 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
         lua.create_async_function(move |lua, (p, recursive): (String, Option<bool>)| {
             let path = resolve(&c, &p);
             let checked = crate::exec_ctx::check(&lua, "write", &path.to_string_lossy());
+            let snap = crate::snapshot::in_tool(&lua);
             async move {
                 checked?;
                 tokio::task::spawn_blocking(move || {
+                    if let Some(call) = &snap
+                        && path.is_file()
+                    {
+                        crate::snapshot::capture(&path, call.as_deref());
+                    }
                     if path.is_dir() {
                         if recursive.unwrap_or(false) {
                             std::fs::remove_dir_all(&path)
@@ -518,7 +533,17 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
         lua.create_function(move |lua, (a, b): (String, String)| {
             let (a, b) = (resolve(&c, &a), resolve(&c, &b));
             crate::exec_ctx::check_all(lua, "write", [&*a.to_string_lossy(), &*b.to_string_lossy()])?;
-            std::fs::rename(a, b).map_err(rt_err)
+            let snap = crate::snapshot::in_tool(lua);
+            if let Some(call) = &snap {
+                crate::snapshot::capture(&a, call.as_deref());
+                crate::snapshot::capture(&b, call.as_deref());
+            }
+            std::fs::rename(&a, &b).map_err(rt_err)?;
+            if snap.is_some() {
+                crate::snapshot::after(&a);
+                crate::snapshot::after(&b);
+            }
+            Ok(())
         })?,
     )?;
     // identity(path) -> "dev:ino" (Windows "volume:index") | nil: one key per file however the path
