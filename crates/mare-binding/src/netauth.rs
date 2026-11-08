@@ -64,6 +64,12 @@ async fn ask_approver(host: &str, port: u16) -> bool {
     rx.await.unwrap_or(false)
 }
 
+/// What the network rules guarantee, said plainly (SPEC §3.6 part two.5; shown by `mare doctor`
+/// and `/permission caps`). After Codex network-proxy: no TLS termination, no SNI inspection.
+pub const GUARANTEE: &str = "domain rules limit the connection target (proxy CONNECT/SOCKS host, its resolved \
+addresses — never local/private unless allowed — and the address actually connected to); they do not \
+limit the application-level name inside a pass-through HTTPS tunnel (no TLS termination, no SNI check)";
+
 #[derive(Clone, Debug, Default)]
 pub struct NetPolicy {
     allow: Vec<String>,

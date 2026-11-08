@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use mlua::{Lua, Table, UserData, UserDataMethods, Value};
 
 use mare_shared::lua::{json_to_lua, lua_to_json, rt_err};
-use mare_store::{SessionFile, list_sessions, read_entries};
+use mare_store::{SessionFile, list_sessions};
 
 use std::sync::{Arc, Mutex};
 
@@ -53,6 +53,7 @@ impl UserData for LuaSessionFile {
             let t = lua.create_table()?;
             t.set("scanned_from", st.scanned_from)?;
             t.set("checkpoint_mismatch", st.checkpoint_mismatch)?;
+            t.set("hashed_bytes", st.hashed_bytes)?;
             t.set("torn_bytes", st.torn_bytes)?;
             Ok(t)
         });
@@ -110,7 +111,9 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             })
         })?,
     )?;
-    // read(path, {lenient?}) -> entries[, skipped, intact] (async: parsing runs on the blocking pool).
+    // read(path, {lenient?}) -> entries, skipped, intact, stable (async: parsing runs on the
+    // blocking pool). `stable = false`: the file kept changing across 3 stat-checked reads (a
+    // writer appending or rolling back) — show it as "being written", never fork from it.
     // `intact`: entries before the first bad line (what a fork of a damaged file may copy).
     // Lock-free with a frozen end; an unterminated final entry never counts. Strict by default: a damaged file (a bad line that isn't a torn tail) is an error carrying
     // mare_store::CORRUPT. `lenient = true` (read-only views of a damaged file) skips bad lines
@@ -119,20 +122,20 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         "read",
         lua.create_async_function(|lua, (p, opts): (String, Option<Table>)| async move {
             let lenient = opts.and_then(|o| o.get::<Option<bool>>("lenient").ok().flatten()).unwrap_or(false);
-            let (entries, skipped, intact) = tokio::task::spawn_blocking(move || {
+            let (entries, skipped, intact, stable) = tokio::task::spawn_blocking(move || {
                 if lenient {
-                    mare_store::read_entries_lenient(Path::new(&p))
+                    mare_store::read_entries_lenient_stable(Path::new(&p))
                 } else {
-                    read_entries(Path::new(&p)).map(|e| {
+                    mare_store::read_entries_stable(Path::new(&p)).map(|(e, stable)| {
                         let n = e.len();
-                        (e, 0, n)
+                        (e, 0, n, stable)
                     })
                 }
             })
             .await
             .map_err(rt_err)?
             .map_err(rt_err)?;
-            Ok((json_to_lua(&lua, &serde_json::Value::Array(entries))?, skipped, intact))
+            Ok((json_to_lua(&lua, &serde_json::Value::Array(entries))?, skipped, intact, stable))
         })?,
     )?;
     // list(dir) -> { {path, header, mtime, size} } newest first
@@ -185,6 +188,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             }
             t.set("entries", json_to_lua(&lua, &serde_json::Value::Array(tail.entries))?)?;
             t.set("partial", tail.partial)?;
+            t.set("stable", tail.stable)?;
             Ok(t)
         })?,
     )?;

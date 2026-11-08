@@ -75,7 +75,12 @@ impl Pty {
 
     fn kill(&self) -> mlua::Result<()> {
         match &self.inner {
-            Inner::Native { child, .. } => child.lock().unwrap().kill().map_err(rt_err),
+            Inner::Native { child, .. } => {
+                // the pty child leads its own session/group: end the whole tree, not just it
+                let mut c = child.lock().unwrap();
+                platform::signal_tree(c.process_id(), platform::Signal::Kill);
+                c.kill().or_else(|e| if matches!(c.try_wait(), Ok(Some(_))) { Ok(()) } else { Err(e) }).map_err(rt_err)
+            }
             Inner::Bridged { child, pid, .. } => {
                 // the runner and the confined command share one tree (job / process group)
                 platform::signal_tree(*pid, platform::Signal::Kill);
@@ -123,6 +128,43 @@ impl UserData for Pty {
         });
         m.add_method("resize", |_, this, (cols, rows): (u16, u16)| this.resize(cols, rows));
         m.add_method("kill", |_, this, ()| this.kill());
+        // stop{grace_ms?} -> {stopped, stop_unconfirmed}: SIGTERM the tree, wait grace_ms
+        // (default 3000), SIGKILL / end the job, then wait (bounded) for the exit and for the rest
+        // of the group (SPEC §3.6 part five). Unconfirmed: don't reuse this terminal.
+        m.add_async_method("stop", |lua, this, opts: Option<Table>| async move {
+            let grace = opts
+                .and_then(|o| o.get::<Option<f64>>("grace_ms").ok().flatten())
+                .map(|ms| std::time::Duration::from_millis(ms.max(0.0) as u64))
+                .unwrap_or(crate::proc::STOP_GRACE);
+            let pid = this.pid();
+            let exited = |this: &Self| matches!(this.try_wait(), Ok(Some(_)));
+            async fn until(d: std::time::Duration, mut f: impl FnMut() -> bool) -> bool {
+                let end = tokio::time::Instant::now() + d;
+                loop {
+                    if f() {
+                        return true;
+                    }
+                    if tokio::time::Instant::now() >= end {
+                        return false;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            }
+            platform::signal_tree(pid, platform::Signal::Term);
+            let mut done = until(grace, || exited(&this)).await;
+            if !done || platform::tree_alive(pid) {
+                let _ = this.kill();
+            }
+            if !done {
+                done = until(crate::proc::REAP_TIMEOUT, || exited(&this)).await;
+            }
+            let gone = until(crate::proc::REAP_TIMEOUT, || !platform::tree_alive(pid)).await;
+            let confirmed = done && gone;
+            let t = lua.create_table()?;
+            t.set("stopped", confirmed)?;
+            t.set("stop_unconfirmed", !confirmed)?;
+            Ok(t)
+        });
         // try_wait() -> exit code | nil while running
         m.add_method("try_wait", |_, this, ()| this.try_wait());
         m.add_method("pid", |_, this, ()| Ok(this.pid()));

@@ -258,11 +258,13 @@ pub fn source_of(pid: Option<u32>) -> PeerSource {
 /// - `"registry-token"` (Linux): mare processes are non-dumpable (startup hardening), so their
 ///   executable can't be read; the pid must be registered and the peer must present that entry's
 ///   token. Proves only "same user and registered", not "a mare program";
-/// - `"none"` (Windows, for now): no peer credentials; every peer is unverified.
+/// - `"registry-token"` also on Windows: the pid comes from GetNamedPipeClientProcessId (the pipe
+///   DACL admits only the same user), and the executable isn't checked;
+/// - `"none"` elsewhere: no peer credentials; every peer is unverified.
 pub fn identity_check() -> &'static str {
     if cfg!(target_os = "macos") {
         "exe"
-    } else if cfg!(unix) {
+    } else if cfg!(any(unix, windows)) {
         "registry-token"
     } else {
         "none"

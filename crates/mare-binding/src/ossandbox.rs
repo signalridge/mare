@@ -1100,6 +1100,7 @@ static CONSTRAINT: RwLock<Option<Constraint>> = RwLock::new(None);
 
 /// Narrow the process-wide constraint (never widens). Returns the effective one.
 pub fn constrain(c: Constraint) -> Constraint {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let mut g = CONSTRAINT.write().unwrap_or_else(|e| e.into_inner());
     let merged = match g.take() {
         None => c,
@@ -1161,11 +1162,21 @@ pub fn current() -> Option<Policy> {
     CURRENT.read().map(|g| g.clone()).unwrap_or_default()
 }
 
+/// Bumped on every change of the current policy or the constraint: approvals are bound to the
+/// policy generation they were given under (SPEC §3.2 snapshot re-check).
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The current policy generation (changes whenever `set_current` / `constrain` runs).
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Replace the current policy; takes effect from the next call.
 pub fn set_current(p: Option<Policy>) {
     if let Ok(mut g) = CURRENT.write() {
         *g = p;
     }
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Check against the current policy (always allowed when unconfined).
@@ -1674,6 +1685,8 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
             Policy::from_lua(&spec, &c2(cwd))?.map(|p| p.to_lua(lua)).transpose()
         })?,
     )?;
+    // generation() -> integer, changes whenever the current policy or constraint changes
+    t.set("generation", lua.create_function(|_, ()| Ok(generation()))?)?;
     // current() -> the session policy enforced inside tool calls | nil (unconfined)
     t.set("current", lua.create_function(|lua, ()| current().map(|p| p.to_lua(lua)).transpose())?)?;
     // set_current(spec|nil, cwd?) -> normalized policy | nil; validates (errors on a bad root);
@@ -1799,6 +1812,7 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
             c.set("caps", caps.iter().map(|x| x.name()).collect::<Vec<_>>())?;
             c.set("missing", Cap::ALL.iter().filter(|x| !caps.contains(x)).map(|x| x.name()).collect::<Vec<_>>())?;
             c.set("summary", capability_summary().1)?;
+            c.set("network_scope", crate::netauth::GUARANTEE)?;
             // MARE_SANDBOX_CAPS replaced the probed set (tests simulating another platform's tier)
             c.set("simulated", caps_override().is_some())?;
             c.set("network_filter", caps.contains(&Cap::NetProxy))?;

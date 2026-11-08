@@ -151,6 +151,8 @@ struct State {
     cursor: u64,
     exit: Option<Exit>,
     ended: Option<Instant>,
+    /// a hard stop couldn't confirm the tree ended (SPEC §3.6 part five): never reuse
+    stop_unconfirmed: bool,
 }
 
 pub struct Job {
@@ -211,6 +213,9 @@ impl Job {
     fn status(&self, lua: &Lua) -> mlua::Result<Table> {
         let st = self.state.lock().unwrap();
         let t = lua.create_table()?;
+        if st.stop_unconfirmed {
+            t.set("stop_unconfirmed", true)?;
+        }
         match &st.exit {
             None => t.set("state", "running")?,
             Some(e) => {
@@ -310,6 +315,40 @@ impl UserData for Job {
             t.set("cancelled", cancelled)?;
             Ok(t)
         });
+        // stop{grace_ms?} -> {stopped, stop_unconfirmed} — hard stop (SPEC §3.6 part five): SIGTERM
+        // the group, wait grace_ms (default 3000) for the exit, SIGKILL / end the job, then wait
+        // (bounded) for the reap and for the rest of the group. Unconfirmed → stop_unconfirmed.
+        m.add_async_method("stop", |lua, this, opts: Option<Table>| async move {
+            let grace = opts
+                .and_then(|o| o.get::<Option<f64>>("grace_ms").ok().flatten())
+                .map(|ms| Duration::from_millis(ms.max(0.0) as u64))
+                .unwrap_or(super::proc::STOP_GRACE);
+            let rx = this.exited.clone();
+            let wait_exit = |d: Duration| {
+                let mut rx = rx.clone();
+                async move { tokio::time::timeout(d, rx.wait_for(|v| *v)).await.is_ok() }
+            };
+            kill_group(this.pid, Signal::Term);
+            let mut exited = wait_exit(grace).await;
+            if !exited || crate::platform::tree_alive(this.pid) {
+                kill_group(this.pid, Signal::Kill);
+            }
+            if !exited {
+                exited = wait_exit(super::proc::REAP_TIMEOUT).await;
+            }
+            let deadline = tokio::time::Instant::now() + super::proc::REAP_TIMEOUT;
+            while crate::platform::tree_alive(this.pid) && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let confirmed = exited && !crate::platform::tree_alive(this.pid);
+            if !confirmed {
+                this.state.lock().unwrap().stop_unconfirmed = true;
+            }
+            let t = lua.create_table()?;
+            t.set("stopped", confirmed)?;
+            t.set("stop_unconfirmed", !confirmed)?;
+            Ok(t)
+        });
         // kill(signal?) — the whole process group; status turns "exited" once it really stopped
         m.add_method("kill", |_, this, sig: Option<String>| {
             kill_group(this.pid, signal_num(sig.as_deref().unwrap_or("TERM")));
@@ -355,7 +394,13 @@ fn start(opts: &Table, cwd: &str) -> mlua::Result<Job> {
     let mut child = super::platform::spawn(&mut cmd).map_err(|e| rt_err(format!("spawn: {e}")))?;
     let pid = child.id();
     track(pid, true);
-    let state = Arc::new(Mutex::new(State { ring: Ring::new(cap), cursor: 0, exit: None, ended: None }));
+    let state = Arc::new(Mutex::new(State {
+        ring: Ring::new(cap),
+        cursor: 0,
+        exit: None,
+        ended: None,
+        stop_unconfirmed: false,
+    }));
     let (tx, rx) = watch::channel(false);
     let mut stdin = child.stdin.take();
     if let (Some(inp), Some(mut w)) = (input, stdin.take()) {

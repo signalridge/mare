@@ -51,6 +51,8 @@ pub trait ProcessBackend {
     fn adopt(child: &tokio::process::Child) -> io::Result<()>;
     /// Signal the tree rooted at `pid` (bash children included).
     fn signal_tree(pid: u32, sig: Signal) -> io::Result<()>;
+    /// Whether any process of the tree started as `pid` is still alive (process group / job).
+    fn tree_alive(pid: u32) -> bool;
     /// Run `f` when the process exits normally (last-chance cleanup of live trees).
     fn at_exit(f: extern "C" fn());
     /// The signal that ended a process, if any.
@@ -138,6 +140,11 @@ impl ProcessBackend for Host {
             Signal::Quit => libc::SIGQUIT,
         };
         if unsafe { libc::kill(-(pid as i32), s) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    }
+    fn tree_alive(pid: u32) -> bool {
+        // signal 0 probes the group; EPERM still means a member exists
+        let ok = unsafe { libc::kill(-(pid as i32), 0) } == 0;
+        ok || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
     fn at_exit(f: extern "C" fn()) {
         unsafe {
@@ -261,16 +268,48 @@ mod win {
         resume(pid)
     }
 
-    /// End the whole tree. Without a job (not started through `spawn`), the root only.
+    /// Whether the job of `pid` still has active processes. `terminate` keeps the job handle until
+    /// the tree is gone (TerminateJobObject is asynchronous), so this can confirm the stop.
+    pub fn alive(pid: u32) -> bool {
+        use windows_sys::Win32::System::JobObjects::{
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation, QueryInformationJobObject,
+        };
+        let job = JOBS.lock().unwrap().as_ref().and_then(|m| m.get(&pid).copied());
+        let Some(j) = job else { return false };
+        unsafe {
+            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
+            let ok = QueryInformationJobObject(
+                j as HANDLE,
+                JobObjectBasicAccountingInformation,
+                &mut info as *mut _ as *mut core::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                std::ptr::null_mut(),
+            );
+            if ok == 0 {
+                return true; // can't tell: don't claim it stopped
+            }
+            if info.ActiveProcesses == 0 {
+                if let Some(h) = JOBS.lock().unwrap().as_mut().and_then(|m| m.remove(&pid)) {
+                    CloseHandle(h as HANDLE);
+                }
+                return false;
+            }
+            true
+        }
+    }
+
+    /// End the whole tree. Without a job (not started through `spawn`), the root only. The job
+    /// handle is kept (until [`alive`] sees it empty) so the stop can be confirmed.
     pub fn terminate(pid: u32) -> io::Result<()> {
-        let job = JOBS.lock().unwrap().as_mut().and_then(|m| m.remove(&pid));
+        let job = JOBS.lock().unwrap().as_ref().and_then(|m| m.get(&pid).copied());
         unsafe {
             match job {
                 Some(j) => {
-                    let j = j as HANDLE;
-                    let r = TerminateJobObject(j, 1);
-                    CloseHandle(j);
-                    if r == 0 { Err(last()) } else { Ok(()) }
+                    if TerminateJobObject(j as HANDLE, 1) == 0 {
+                        Err(last())
+                    } else {
+                        Ok(())
+                    }
                 }
                 None => {
                     let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
@@ -301,6 +340,9 @@ impl ProcessBackend for Host {
         // console control events can't reach CREATE_NO_WINDOW children: every stop request ends
         // the job (the tree), like SIGKILL on the process group
         win::terminate(pid)
+    }
+    fn tree_alive(pid: u32) -> bool {
+        win::alive(pid)
     }
     fn at_exit(_f: extern "C" fn()) {
         // nothing to do: KILL_ON_JOB_CLOSE ends live trees when mare's handles close at exit
@@ -361,6 +403,21 @@ pub mod pipe {
                 Self::Client(c) => Pin::new(c).poll_shutdown(cx),
                 Self::Server(s) => Pin::new(s).poll_shutdown(cx),
             }
+        }
+    }
+
+    impl PipeStream {
+        /// The connected client's process id (server side), for identifying a peer session
+        /// (SPEC §5.11; the counterpart of SO_PEERCRED). The pipe's DACL already limits
+        /// clients to the owner (same user) and SYSTEM.
+        pub fn client_pid(&self) -> Option<u32> {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
+            let Self::Server(s) = self else { return None };
+            let mut pid = 0u32;
+            // SAFETY: a valid pipe handle owned by `s`; `pid` is a properly sized out parameter
+            let ok = unsafe { GetNamedPipeClientProcessId(s.as_raw_handle() as _, &mut pid) };
+            (ok != 0 && pid != 0).then_some(pid)
         }
     }
 
@@ -588,6 +645,11 @@ pub fn signal_tree(pid: Option<u32>, sig: Signal) {
     if let Some(pid) = pid {
         let _ = <Process as ProcessBackend>::signal_tree(pid, sig);
     }
+}
+
+/// Whether the tree started as `pid` still has live processes.
+pub fn tree_alive(pid: Option<u32>) -> bool {
+    pid.is_some_and(<Process as ProcessBackend>::tree_alive)
 }
 
 #[cfg(all(test, windows))]

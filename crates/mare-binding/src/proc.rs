@@ -111,6 +111,39 @@ pub(crate) fn kill_group(pid: Option<u32>, sig: Signal) {
     platform::signal_tree(pid, sig);
 }
 
+/// Grace between the polite stop and SIGKILL / ending the job (dsh `stopGraceMs`, SPEC §3.6
+/// part five).
+pub(crate) const STOP_GRACE: Duration = Duration::from_secs(3);
+/// How long to wait for the reap and for leftovers of the group after SIGKILL.
+pub(crate) const REAP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Hard stop of a child process tree (SPEC §3.6 part five, after dsh ptc-runtime and Codex
+/// code-mode-host): SIGTERM the group, wait `grace` for the exit, SIGKILL the group, then wait
+/// (bounded) for the reap and for the rest of the group to disappear. Returns the exit status
+/// when it was reaped, and whether the stop is confirmed — `false` means `stop_unconfirmed`
+/// (not reaped, or group members left): callers report it and never reuse the resource.
+pub(crate) async fn stop_tree(
+    child: &mut Child,
+    pid: Option<u32>,
+    grace: Duration,
+) -> (Option<std::process::ExitStatus>, bool) {
+    kill_group(pid, Signal::Term);
+    let mut status = tokio::time::timeout(grace, child.wait()).await.ok().and_then(Result::ok);
+    // the leader may exit on SIGTERM while others in its group ignore it
+    if status.is_none() || platform::tree_alive(pid) {
+        kill_group(pid, Signal::Kill);
+    }
+    if status.is_none() {
+        status = tokio::time::timeout(REAP_TIMEOUT, child.wait()).await.ok().and_then(Result::ok);
+    }
+    let deadline = tokio::time::Instant::now() + REAP_TIMEOUT;
+    while platform::tree_alive(pid) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let confirmed = status.is_some() && !platform::tree_alive(pid);
+    (status, confirmed)
+}
+
 pub struct Process {
     pid: Option<u32>,
     child: AsyncMutex<Child>,
@@ -218,8 +251,8 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
         })?,
     )?;
 
-    // run{cmd, args, cwd, env, input, timeout_ms, cancel, on_output=fn(chunk), max_output}
-    //   -> {code, signal, stdout, stderr, timed_out, cancelled, dropped}
+    // run{cmd, args, cwd, env, input, timeout_ms, kill_grace_ms, cancel, on_output=fn(chunk), max_output}
+    //   -> {code, signal, stdout, stderr, timed_out, cancelled, stop_unconfirmed?, dropped}
     let cwd3 = cwd.clone();
     t.set(
         "run",
@@ -230,6 +263,11 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                 let o = parse_opts(&opts)?;
                 let input: Option<mlua::LuaString> = opts.get("input")?;
                 let timeout = opts.get::<Option<f64>>("timeout_ms")?.map(|ms| Duration::from_millis(ms as u64));
+                // stop: SIGTERM, then SIGKILL after `kill_grace_ms` (default 3s, SPEC §3.6 part five)
+                let grace = opts
+                    .get::<Option<f64>>("kill_grace_ms")?
+                    .map(|ms| Duration::from_millis(ms.max(0.0) as u64))
+                    .unwrap_or(STOP_GRACE);
                 let on_output: Option<Function> = opts.get("on_output")?;
                 let max = opts.get::<Option<usize>>("max_output")?.unwrap_or(4 * 1024 * 1024);
                 // spill: stream the complete stdout(+merged stderr) to this file while reading, so a
@@ -297,12 +335,10 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                         }
                         _ = sleep_until(deadline) => {
                             timed_out = true;
-                            kill_group(pid, Signal::Term);
                             break;
                         }
                         _ = never.cancelled() => {
                             cancelled = true;
-                            kill_group(pid, Signal::Term);
                             break;
                         }
                     }
@@ -312,26 +348,33 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                 if !(timed_out || cancelled) {
                     tokio::select! {
                         _ = child.wait() => {}
-                        _ = sleep_until(deadline) => {
-                            timed_out = true;
-                            kill_group(pid, Signal::Term);
-                        }
-                        _ = never.cancelled() => {
-                            cancelled = true;
-                            kill_group(pid, Signal::Term);
-                        }
+                        _ = sleep_until(deadline) => timed_out = true,
+                        _ = never.cancelled() => cancelled = true,
                     }
                 }
-                if timed_out || cancelled {
-                    // give it a moment, then SIGKILL the group
-                    if tokio::time::timeout(Duration::from_millis(1500), child.wait()).await.is_err() {
-                        kill_group(pid, Signal::Kill);
-                    }
-                }
+                // hard stop: SIGTERM → grace → SIGKILL → bounded reap (SPEC §3.6 part five)
+                let mut stop_unconfirmed = false;
+                let st = if timed_out || cancelled {
+                    let (st, confirmed) = stop_tree(&mut child, pid, grace).await;
+                    stop_unconfirmed = !confirmed;
+                    st
+                } else {
+                    Some(child.wait().await.map_err(rt_err)?)
+                };
                 if let Some(f) = spill.as_mut() {
                     let _ = f.flush().await;
                 }
-                let st = child.wait().await.map_err(rt_err)?;
+                // not reaped: report honestly instead of blocking forever on wait()
+                let Some(st) = st else {
+                    let t = lua.create_table()?;
+                    t.set("code", mlua::Value::Nil)?;
+                    t.set("stdout", lua.create_string(ob.finish())?)?;
+                    t.set("stderr", lua.create_string(eb.finish())?)?;
+                    t.set("timed_out", timed_out)?;
+                    t.set("cancelled", cancelled)?;
+                    t.set("stop_unconfirmed", true)?;
+                    return Ok(t);
+                };
                 let dropped = ob.omitted() + eb.omitted();
                 let (ob, eb) = (ob.finish(), eb.finish());
                 let t = status_table(&lua, st)?;
@@ -339,6 +382,9 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                 t.set("stderr", lua.create_string(&eb)?)?;
                 t.set("timed_out", timed_out)?;
                 t.set("cancelled", cancelled)?;
+                if stop_unconfirmed {
+                    t.set("stop_unconfirmed", true)?;
+                }
                 t.set("dropped", dropped)?;
                 if let Some(sb) = &sandbox {
                     t.set("sandbox", sb.report(&lua)?)?;
