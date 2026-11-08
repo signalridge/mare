@@ -113,9 +113,13 @@ function M.new_parser(sink)
 	end
 
 	function P.feed(ev)
-		local d = mare.json.decode(ev.data)
-		if not d then
+		local data = ev.data or ""
+		if not data:match("%S") then
 			return
+		end
+		local d = mare.json.decode(data)
+		if type(d) ~= "table" then
+			error({ message = "Google: malformed stream event", kind = "malformed_response" })
 		end
 		if d.error then
 			P.error = d.error.message or mare.json.encode(d.error)
@@ -148,8 +152,8 @@ function M.new_parser(sink)
 					end
 				end
 			end
-			if c.finishReason then
-				P.finish = c.finishReason
+			if type(c.finishReason) == "string" and c.finishReason ~= "" then
+				P.finish = c.finishReason -- Google's end signal (pi google-generative-ai.ts:277)
 			end
 		end
 		local u = d.usageMetadata
@@ -167,7 +171,10 @@ function M.new_parser(sink)
 
 	function P.finish_message()
 		if P.error then
-			error({ message = "Google: " .. P.error, retryable = false })
+			error({ message = "Google: " .. P.error })
+		end
+		if not P.finish then
+			error({ message = "Google: stream closed before finishReason", kind = "stream_closed" })
 		end
 		local has_tool = false
 		for _, b in ipairs(P.content) do
@@ -176,7 +183,10 @@ function M.new_parser(sink)
 			end
 		end
 		-- truncation wins over tool calls: an incomplete response never runs tools (SPEC §3.6)
-		local stop = P.finish == "MAX_TOKENS" and "length" or (has_tool and "tool_use" or "stop")
+		local FILTERED = { SAFETY = true, RECITATION = true, PROHIBITED_CONTENT = true, BLOCKLIST = true, SPII = true }
+		local stop = P.finish == "MAX_TOKENS" and "length"
+			or (FILTERED[P.finish] and "filtered")
+			or (has_tool and "tool_use" or "stop")
 		return { role = "assistant", content = P.content, usage = P.usage or {}, stop_reason = stop }
 	end
 
@@ -235,21 +245,24 @@ return {
 				json = body,
 				cancel = req.cancel,
 				headers = { ["x-goog-api-key"] = key, accept = "text/event-stream" },
+				fresh = req.fresh_connection,
+				idle_timeout_ms = req.idle_timeout_ms,
+				header_timeout_ms = req.header_timeout_ms,
 			})
 			if not ok then
-				error({ message = tostring(resp), retryable = true })
+				error({ message = tostring(resp) })
 			end
 			if not resp.ok then
-				local text = resp:text()
-				local j = mare.json.decode(text)
-				local msg = (j and j.error and j.error.message) or text
-				error({
-					message = ("Google %d: %s"):format(resp.status, msg),
-					status = resp.status,
-					retryable = resp.status == 429 or resp.status >= 500,
-					-- context overflow → agent compacts and retries (pi/dsh overflow recovery)
-					kind = OVERFLOW(msg) and "context_overflow" or nil,
-				})
+				error(llm:http_error("Google", resp, {
+					overflow = OVERFLOW,
+					map = function(err, api)
+						-- RESOURCE_EXHAUSTED is a rate limit unless the wording says billing / account
+						-- (decided by the shared classifier's limit words)
+						if api.status == "RESOURCE_EXHAUSTED" then
+							err.kind = "rate_limit"
+						end
+					end,
+				}))
 			end
 			local P = M.new_parser(sink)
 			while true do

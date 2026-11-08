@@ -21,6 +21,10 @@ return {
 	config = {
 		branch_summary = true,
 		transcript_poll_ms = 500, -- live refresh of an open sub-session transcript
+		-- resuming a session recorded in another directory (Codex resume_cwd / cwd_prompt.rs):
+		-- "ask" (TUI; headless uses the current one), "current", "session". "session" moves the
+		-- shell there (bash commands run in it); file tools keep the launch directory
+		resume_cwd = "ask",
 	},
 	apply = function(ctx, cfg)
 		local S = {
@@ -48,7 +52,20 @@ return {
 			return mare.crypto.random_hex(8)
 		end
 
+		--- release the open session file now (lock + in-process registry: a second open of the same
+		--- session in this process is refused while a handle is open — SPEC §3.6 part four)
+		local function close_file()
+			local f = S.file
+			S.file = nil
+			if f and f.close then
+				pcall(f.close, f)
+			end
+		end
+		ctx:on_dispose(close_file)
+
 		local function reset()
+			close_file()
+			S.unstable = nil
 			S.file, S.path, S.entries, S.list, S.leaf, S.name = nil, nil, {}, {}, nil, nil
 			S.labels = {}
 			S.tool_states = {}
@@ -61,6 +78,7 @@ return {
 			S.model_recs = {}
 			S.prunes = {} -- entry id -> replacement content (pruned tool outputs)
 			S.queue = nil
+			S.pending_request = nil -- the last request marker without a reply (SPEC §3.6 part four)
 			S.parent_session = nil
 			S.id = mare.crypto.uuid()
 			S.ids = setmetatable({}, { __mode = "k" })
@@ -279,6 +297,10 @@ return {
 					S.sandbox_mode = e.data
 				elseif e.type == "custom" and e.kind == "agent/queue" then
 					S.queue = e.data
+				elseif e.type == "custom" and e.kind == "agent/request" then
+					S.pending_request = e.data
+				elseif e.type == "custom" and e.kind == "agent/request-end" then
+					S.pending_request = nil
 				elseif e.type == "model" then
 					S.model_recs[#S.model_recs + 1] = e
 				elseif e.type == "prune" then
@@ -291,6 +313,9 @@ return {
 				elseif e.id then
 					S.entries[e.id] = e
 					S.leaf = e.id
+					if e.type == "message" and e.message and e.message.role == "assistant" then
+						S.pending_request = nil -- the request got its reply
+					end
 				end
 				table.insert(S.list, e)
 			end
@@ -353,16 +378,23 @@ return {
 			-- migrates an old format and repairs a torn tail under it — and only then read. A file
 			-- locked elsewhere or damaged (a bad line that isn't a torn tail) is left untouched; the
 			-- user chooses a read-only view or a fork.
+			-- resuming the session that is open right now: release it first (a second open in this
+			-- process is refused)
+			if S.file and S.path == path then
+				close_file()
+			end
 			local opened, f = pcall(mare.store.open, path)
 			local fork_it, readonly, lenient = false, false, false
 			if not opened then
 				local msg = tostring(f)
-				local locked = msg:find("session locked", 1, true) ~= nil
+				local here = msg:find("session is already open in this process", 1, true) ~= nil
+				local locked = here or msg:find("session locked", 1, true) ~= nil
 				local corrupt = msg:find("session file is corrupt", 1, true) ~= nil
 				if not (locked or corrupt) then
 					error(f, 0)
 				end
-				local hint = locked and "this session is open in another mare process"
+				local hint = here and "this session is already open in this mare process (e.g. by a sub-agent)"
+					or locked and "this session is open in another mare process"
 					or ("this session file is damaged and was left untouched (" .. msg .. ")")
 				if not mare.ui.connected() then
 					error(hint .. ": fork it (/fork) or view it read-only from the TUI", 0)
@@ -421,6 +453,55 @@ return {
 				S.id = tail.header.id
 				S.parent_session = tail.header.parent_session
 			end
+			-- the session was recorded somewhere else (SPEC §3.6 part four): never switch silently;
+			-- the recorded directory is kept in the file whatever is chosen
+			local rec = tail.header and tail.header.cwd
+			local last_to
+			for _, e in ipairs(tail.entries or {}) do
+				if e.type == "custom" and e.kind == "working-directory/change" and e.data then
+					last_to = e.data.to
+				end
+			end
+			S.resume_cwd = nil
+			if type(rec) == "string" and rec ~= mare.cwd and not readonly then
+				local st = mare.fs.stat(rec)
+				local exists = st and st.kind == "dir"
+				local mode = cfg.resume_cwd
+				if mode == "ask" and mare.ui.connected() then
+					local items = {}
+					if exists then
+						items[#items + 1] = { label = "Use the session's directory", detail = rec }
+					end
+					items[#items + 1] = { label = "Use the current directory", detail = mare.cwd }
+					items[#items + 1] = { label = "View read-only", detail = "nothing is written" }
+					local i = ui.select({
+						title = exists and "This session was recorded in another directory"
+							or ("This session's directory no longer exists: " .. rec),
+						items = items,
+					})
+					local pick = items[i or #items].label
+					if pick == "View read-only" then
+						readonly = true
+						if opened then
+							S.file = nil
+							opened = false
+							pcall(function()
+								f:close()
+							end)
+						end
+					elseif pick == "Use the session's directory" then
+						S.resume_cwd = rec
+					end
+				elseif mode == "session" and exists then
+					S.resume_cwd = rec
+				end
+			end
+			-- where the shell starts: the last recorded directory when resuming in the session's
+			-- own directory (or when it was chosen), otherwise the launch directory
+			S.shell_cwd = nil
+			if rec == mare.cwd or S.resume_cwd then
+				S.shell_cwd = last_to or S.resume_cwd
+			end
 			S.msg_count = known and known.messages or 0
 			S.preview = known and known.preview or nil
 			if not known then
@@ -450,8 +531,15 @@ return {
 					end
 				end
 			end
-			if not opened and not stable and mare.ui.connected() then
-				ui.notify("This session is being written right now — the read-only view may be incomplete", "warning")
+			if not opened and not stable then
+				-- the end still moved on the re-read: shown, but marked unstable (SPEC §3.6 part four)
+				S.unstable = true
+				if mare.ui.connected() then
+					ui.notify(
+						"Unstable: this session is being written right now — the read-only view may be incomplete",
+						"warning"
+					)
+				end
 			end
 			if opened then
 				S.file = f
@@ -500,8 +588,14 @@ return {
 			end
 			local msgs = context_for(S.leaf)
 			ctx.agent:set_messages(msgs)
+			-- a request that never got a reply (crash mid-request): the agent records `aborted`
+			-- and retries it with the same request id (SPEC §3.6 part four)
+			if S.pending_request and S.file and ctx.agent.set_pending_request then
+				ctx.agent:set_pending_request(S.pending_request)
+			end
+			S.pending_request = nil
 			changed("resume")
-			ctx:emit("session/loaded", { messages = msgs, path = path, name = S.name })
+			ctx:emit("session/loaded", { messages = msgs, path = path, name = S.name, shell_cwd = S.shell_cwd })
 			if ctx.agent:interrupted() and mare.ui.connected() then
 				ui.notify("The last turn was interrupted — /continue resumes it from here", "warning")
 			end
@@ -680,6 +774,9 @@ return {
 				leaf = S.leaf,
 				count = #S.list,
 				ephemeral = (mare.args and mare.args.no_session) and true or nil,
+				readonly = S.readonly or nil,
+				-- read-only view of a file whose end still moved on the re-read (SPEC §3.6 part four)
+				unstable = S.unstable or nil,
 			}
 		end
 		--- files edited by tools in this session: { {path, old (string|false), new (string|false)} }
@@ -1026,6 +1123,22 @@ return {
 		ctx:on("agent/end", function()
 			index_update()
 		end)
+		-- request markers (SPEC §3.6 part four): written before every model request (durably), so a
+		-- resume can tell a request that never got its reply; only markers, never partial replies
+		for _, kind in ipairs({ "agent/request", "agent/request-end", "agent/request-aborted" }) do
+			ctx:on(kind, function(ev)
+				local data = { request_id = ev.request_id, attempt = ev.attempt }
+				local ok, err = add(
+					{ type = "custom", kind = kind, data = data, timestamp = mare.task.now() },
+					S.file ~= nil,
+					ev.durable
+				)
+				if not ok and S.file then
+					return { error = "session write failed: " .. tostring(err) }
+				end
+				return true
+			end)
+		end
 		-- queued inputs (steer / follow-up) are logged so a crash doesn't lose them (dsh inbox);
 		-- written only once the session file exists
 		ctx:on("agent/queue", function(q)
@@ -1167,6 +1280,11 @@ return {
 					end
 					local label = s.title or s.preview or "(empty)"
 					local detail = relative_time(s.updated or 0)
+					-- typing filters on label + detail (Codex resume_picker: name and first message):
+					-- a named session shows its first message here so both can be searched
+					if s.title and s.preview and s.preview ~= s.title then
+						detail = mare.text.trunc_width(s.preview, 40) .. " · " .. detail
+					end
 					if s.messages then
 						detail = detail .. " · " .. s.messages .. " msgs"
 					end
@@ -1244,7 +1362,7 @@ return {
 		end
 
 		local function pick_session(all)
-			pick_from(index_list(all), "Resume session", all, pick_session)
+			pick_from(index_list(all), "Resume session (type to filter by name or first message)", all, pick_session)
 		end
 
 		--- /resume search <text>: streamed, cancellable (Esc) content search across sessions
@@ -1369,6 +1487,49 @@ return {
 							return
 						end
 						pick_session(args == "all")
+					end)
+				end,
+			})
+			-- /retry (SPEC §5.1): regenerate the last answer — branch the session tree at the last
+			-- user message on the current path and send it again; the old answer stays on its
+			-- branch (/tree). No reference has the command; it is the existing tree fork.
+			reg("retry", {
+				description = "Regenerate the last answer (the old one stays on its branch: /tree)",
+				run = function()
+					if ctx.agent:busy() then
+						ui.notify("A turn is running — stop it first (Esc), then /retry", "warning")
+						return
+					end
+					ensure_full()
+					local last
+					for _, e in ipairs(path_to(S.leaf)) do
+						local m = e.type == "message" and e.message
+						if
+							m
+							and m.role == "user"
+							and not m.compaction
+							and not m.turn_aborted
+							and not m.notification
+						then
+							last = e
+						end
+					end
+					if not last then
+						ui.notify("Nothing to retry")
+						return
+					end
+					local texts, images = {}, {}
+					for _, b in ipairs(last.message.content or {}) do
+						if b.type == "text" then
+							texts[#texts + 1] = b.text
+						elseif b.type == "image" then
+							images[#images + 1] = b
+						end
+					end
+					session.set_leaf(session, ctx, last.parent)
+					ctx:emit("session/retry", { from = last.id })
+					ctx:spawn(function()
+						ctx.agent:prompt(table.concat(texts, "\n"), { images = #images > 0 and images or nil })
 					end)
 				end,
 			})
@@ -1781,8 +1942,11 @@ return {
 							ctx.agent:abort()
 						end
 						index_update({ deleted = true })
-						S.file = nil
-						mare.fs.remove(p)
+						close_file()
+						-- the session, its lock and its migration backup (SPEC §3.6 part four)
+						for _, f in ipairs(mare.store.files(p)) do
+							pcall(mare.fs.remove, f)
+						end
 						session.new(session, ctx)
 						ui.clear()
 						ui.notify("Deleted session")

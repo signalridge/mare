@@ -22,7 +22,9 @@ macro_rules! builtins {
             "tools",
             "tools-apply-patch",
             "jobs",
+            "mcp",
             "agent",
+            "repeat-guard",
             "permissions",
             "commands",
             "review",
@@ -100,7 +102,8 @@ pub fn builtin_enabled(name: &str, cfg: &serde_json::Value) -> bool {
         // the provider of the configured model
         let prov = cfg.get("model").and_then(|m| m.as_str()).and_then(|m| m.split('/').next()).unwrap_or("openai");
         let want = match prov {
-            "openai" => "provider-openai",
+            // opencode Go speaks the Responses API through provider-openai (SPEC §5.1)
+            "openai" | "opencode-go" => "provider-openai",
             "anthropic" => "provider-anthropic",
             "google" => "provider-google",
             "faux" => "provider-faux",

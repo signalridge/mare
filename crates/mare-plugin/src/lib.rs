@@ -66,6 +66,8 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     job::install(lua, &mare, env.cwd.to_string_lossy().into_owned())?;
     fs::install(lua, &mare, env.cwd.clone())?;
     http::install(lua, &mare)?;
+    mare_binding::crashguard::install(lua, &mare)?;
+    mare_binding::filelock::install(lua, &mare)?;
     net_unix::install(lua, &mare)?;
     peers::install(lua, &mare)?;
     codec::install(lua, &mare)?;

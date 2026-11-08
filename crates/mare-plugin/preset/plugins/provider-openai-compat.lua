@@ -116,12 +116,15 @@ function M.new_parser(sink)
 	local P = { text = "", thinking = "", calls = {}, order = {}, usage = nil, finish = nil, error = nil }
 
 	function P.feed(ev)
-		if ev.data == "[DONE]" then
+		-- skip keep-alive `data:` lines and the [DONE] sentinel before parsing; anything else that
+		-- doesn't parse is a malformed stream (dsh sse.ts:14-17), not silently dropped
+		local data = ev.data or ""
+		if data == "[DONE]" or not data:match("%S") then
 			return
 		end
-		local d = mare.json.decode(ev.data)
-		if not d then
-			return
+		local d = mare.json.decode(data)
+		if type(d) ~= "table" then
+			error({ message = "malformed stream event: " .. data:sub(1, 120), kind = "malformed_response" })
 		end
 		if d.error then
 			P.error = d.error.message or mare.json.encode(d.error)
@@ -153,38 +156,52 @@ function M.new_parser(sink)
 			P.text = P.text .. delta.content
 			sink({ type = "text_delta", delta = delta.content })
 		end
+		-- real servers send arguments before the name, or no id at all (Kimi
+		-- chat-completions-stream.ts, MIT): buffer arguments until the name is known, synthesize an
+		-- id, take the name the first time only (never concatenate repeats)
 		for _, tc in ipairs(delta.tool_calls or {}) do
 			local idx = tc.index or #P.order
 			local cur = P.calls[idx]
 			if not cur then
-				cur = { id = tc.id or ("call_" .. idx), name = "", args = "" }
+				cur = { name = "", args = "" }
 				P.calls[idx] = cur
 				P.order[#P.order + 1] = idx
 			end
-			if tc.id then
+			if type(tc.id) == "string" and tc.id ~= "" and not cur.id then
 				cur.id = tc.id
 			end
 			local fn = tc["function"] or {}
-			if fn.name and fn.name ~= "" then
-				local started = cur.name ~= ""
-				cur.name = cur.name .. fn.name
-				if not started then
-					sink({ type = "tool_call_start", id = cur.id, name = cur.name })
+			if type(fn.name) == "string" and fn.name ~= "" and cur.name == "" then
+				cur.name = fn.name
+				cur.id = cur.id or ("call_" .. mare.crypto.random_hex(8))
+				sink({ type = "tool_call_start", id = cur.id, name = cur.name })
+				if cur.args ~= "" then
+					sink({ type = "tool_call_delta", id = cur.id, delta = cur.args })
 				end
 			end
-			if fn.arguments then
+			if type(fn.arguments) == "string" and fn.arguments ~= "" then
 				cur.args = cur.args .. fn.arguments
-				sink({ type = "tool_call_delta", id = cur.id, delta = fn.arguments })
+				if cur.name ~= "" then
+					sink({ type = "tool_call_delta", id = cur.id, delta = fn.arguments })
+				end
 			end
 		end
-		if c.finish_reason then
+		if type(c.finish_reason) == "string" and c.finish_reason ~= "" then
 			P.finish = c.finish_reason
 		end
 	end
 
 	function P.finish_message()
 		if P.error then
-			error({ message = P.error, retryable = false })
+			error({ message = P.error })
+		end
+		-- the end signal is a non-empty finish_reason, not [DONE] (pi openai-completions.ts:567,691)
+		if not P.finish then
+			error({ message = "stream closed before finish_reason", kind = "stream_closed" })
+		end
+		if P.finish == "network_error" then
+			-- pi openai-completions.ts:1579: the upstream connection dropped mid-answer
+			error({ message = "provider reported finish_reason network_error", kind = "transport" })
 		end
 		local content = {}
 		if P.thinking ~= "" then
@@ -195,6 +212,9 @@ function M.new_parser(sink)
 		end
 		for _, idx in ipairs(P.order) do
 			local c = P.calls[idx]
+			if c.name == "" then
+				error({ message = "tool call without a name", kind = "malformed_response" })
+			end
 			local args, perr = parse_args(c.args)
 			content[#content + 1] = {
 				type = "tool_call",
@@ -209,6 +229,8 @@ function M.new_parser(sink)
 		local stop = "stop"
 		if P.finish == "length" then
 			stop = "length"
+		elseif P.finish == "content_filter" then
+			stop = "filtered"
 		elseif #P.order > 0 then
 			stop = "tool_use"
 		end
@@ -343,6 +365,9 @@ return {
 				local tools = M.convert_tools(req.tools)
 				if #tools > 0 then
 					body.tools = tools
+					if req.tool_choice == "none" then
+						body.tool_choice = "none" -- summary requests (SPEC §5.5.1)
+					end
 				end
 				if req.max_tokens then
 					body.max_tokens = req.max_tokens
@@ -371,23 +396,25 @@ return {
 					headers = headers,
 					json = body,
 					cancel = req.cancel,
+					fresh = req.fresh_connection,
+					idle_timeout_ms = req.idle_timeout_ms,
+					header_timeout_ms = req.header_timeout_ms,
 				})
 				if not ok then
-					error({ message = tostring(resp), retryable = true })
+					error({ message = tostring(resp) })
 				end
 				if not resp.ok then
-					local text = resp:text()
-					local j = mare.json.decode(text)
-					local msg = (j and j.error and (j.error.message or mare.json.encode(j.error))) or text
-					local retry_after = tonumber(resp.headers["retry-after"] or "")
-					error({
-						message = ("%s %d: %s"):format(name, resp.status, msg),
-						status = resp.status,
-						retryable = resp.status == 429 or resp.status >= 500,
-						-- context overflow → agent compacts and retries (pi/dsh overflow recovery)
-						kind = OVERFLOW(msg) and "context_overflow" or nil,
-						retry_after_ms = retry_after and retry_after * 1000,
-					})
+					error(llm:http_error(name, resp, {
+						overflow = OVERFLOW,
+						map = function(err, api)
+							local code = err.code or ""
+							if code == "insufficient_quota" or code == "exceeded_current_quota_error" then
+								err.kind = "quota"
+							elseif code == "rate_limit_exceeded" then
+								err.kind = "rate_limit"
+							end
+						end,
+					}))
 				end
 				local P = M.new_parser(sink)
 				while true do
@@ -412,6 +439,8 @@ return {
 				default_model = ep.default_model,
 				default_context = ep.default_context or 128000,
 				default_max_output = ep.default_max_output or 16384,
+				-- Chat Completions ids: [A-Za-z0-9_-], at most 40 characters (OpenAI's limit)
+				tool_id_policy = { max = 40 },
 				is_configured = function()
 					return ep.no_key or ep.api_key ~= nil or llm:has_api_key(name, envs)
 				end,

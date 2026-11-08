@@ -84,6 +84,10 @@ function M.convert_messages(messages, no_cache)
 						input = setmetatable({}, nil)
 					end
 					blocks[#blocks + 1] = { type = "tool_use", id = clean_id(b.id), name = b.name, input = input }
+				elseif b.type == "provider_raw" and same and b.provider == "anthropic" then
+					-- server-side tool blocks (server_tool_use, web_search_tool_result, …) go back
+					-- verbatim, e.g. when continuing a `pause_turn` (jcode provider-anthropic:238-243)
+					blocks[#blocks + 1] = b.raw
 				end
 			end
 			push("assistant", blocks)
@@ -126,14 +130,36 @@ function M.convert_tools(tools)
 	return out
 end
 
+-- stop reasons (Kimi `anthropic.ts:62-91`, MIT): `pause_turn` → the turn continues as-is;
+-- `refusal` → filtered, not retried; anything unknown is "other" (never drop the whole reply)
+local STOPS = {
+	end_turn = "stop",
+	stop_sequence = "stop",
+	tool_use = "tool_use",
+	max_tokens = "length",
+	model_context_window_exceeded = "length",
+	pause_turn = "paused",
+	refusal = "filtered",
+}
+
+local function malformed(what)
+	-- typed stream: a malformed event is a protocol error, not retried (dsh sse.ts:14-17)
+	error({ message = "Anthropic: malformed stream: " .. what, kind = "malformed_response" })
+end
+
 function M.new_parser(sink)
-	local P =
-		{ blocks = {}, usage = { input = 0, output = 0, cache_read = 0, cache_write = 0 }, stop = "stop", error = nil }
+	local P = {
+		blocks = {},
+		usage = { input = 0, output = 0, cache_read = 0, cache_write = 0 },
+		stop = nil,
+		error = nil,
+		done = false,
+	}
 
 	function P.feed(ev)
 		local d = mare.json.decode(ev.data)
-		if not d then
-			return
+		if type(d) ~= "table" then
+			malformed("unparseable event data")
 		end
 		local t = d.type or ev.event
 		if t == "message_start" then
@@ -152,15 +178,23 @@ function M.new_parser(sink)
 			elseif cb.type == "redacted_thinking" then
 				b = { type = "thinking", text = "", redacted = true, signature = cb.data }
 			elseif cb.type == "tool_use" then
+				-- blocks are typed here: a tool call without id or name is a protocol error
+				-- (dsh translate.ts:57-60,123-134), never guessed
+				if type(cb.id) ~= "string" or cb.id == "" or type(cb.name) ~= "string" or cb.name == "" then
+					malformed("tool_use block without id or name")
+				end
 				b = { type = "tool_call", id = cb.id, name = cb.name, json = "" }
 				sink({ type = "tool_call_start", id = cb.id, name = cb.name })
+			elseif cb.type then
+				-- server-side tool blocks: kept raw for replay
+				b = { type = "provider_raw", provider = "anthropic", raw = cb, json = "" }
 			end
 			P.blocks[(d.index or 0) + 1] = b
 		elseif t == "content_block_delta" then
 			local b = P.blocks[(d.index or 0) + 1]
 			local delta = d.delta or {}
 			if not b then
-				return
+				malformed("delta before its content_block_start")
 			end
 			if delta.type == "text_delta" then
 				b.text = b.text .. delta.text
@@ -171,8 +205,10 @@ function M.new_parser(sink)
 			elseif delta.type == "signature_delta" then
 				b.signature = (b.signature or "") .. delta.signature
 			elseif delta.type == "input_json_delta" then
-				b.json = b.json .. delta.partial_json
-				sink({ type = "tool_call_delta", id = b.id, delta = delta.partial_json })
+				b.json = (b.json or "") .. delta.partial_json
+				if b.type == "tool_call" then
+					sink({ type = "tool_call_delta", id = b.id, delta = delta.partial_json })
+				end
 			end
 		elseif t == "content_block_stop" then
 			local b = P.blocks[(d.index or 0) + 1]
@@ -181,19 +217,23 @@ function M.new_parser(sink)
 				b.arguments, b.parse_error = args, perr
 				b.raw_arguments = perr and b.json or nil
 				b.json = nil
+			elseif b and b.type == "provider_raw" then
+				if b.json ~= "" then
+					b.raw.input = mare.json.decode(b.json) or b.raw.input
+				end
+				b.json = nil
 			end
 		elseif t == "message_delta" then
 			local sr = d.delta and d.delta.stop_reason
-			if sr == "tool_use" then
-				P.stop = "tool_use"
-			elseif sr == "max_tokens" then
-				P.stop = "length"
-			elseif sr == "refusal" then
-				P.stop = "stop"
+			if sr then
+				P.stop = STOPS[sr] or "other"
+				P.raw_stop = sr
 			end
 			if d.usage and d.usage.output_tokens then
 				P.usage.output = d.usage.output_tokens
 			end
+		elseif t == "message_stop" then
+			P.done = true -- Anthropic's end signal
 		elseif t == "error" then
 			P.error = d.error and d.error.message or ev.data
 			P.error_type = d.error and d.error.type
@@ -202,10 +242,20 @@ function M.new_parser(sink)
 
 	function P.finish()
 		if P.error then
+			local et = P.error_type
 			error({
 				message = "Anthropic: " .. P.error,
-				retryable = P.error_type == "overloaded_error" or P.error_type == "api_error",
+				kind = (et == "overloaded_error" and "overloaded")
+					or (et == "rate_limit_error" and "rate_limit")
+					or (et == "api_error" and "server")
+					or (et == "invalid_request_error" and "invalid")
+					or nil,
 			})
+		end
+		if not P.done then
+			-- no message_stop: the stream was cut, a half answer is never a success (Codex
+			-- protocol/src/error.rs:376, pi utils/retry.ts) — retryable
+			error({ message = "Anthropic: stream closed before message_stop", kind = "stream_closed" })
 		end
 		local keys = {}
 		for k in pairs(P.blocks) do
@@ -216,7 +266,14 @@ function M.new_parser(sink)
 		for _, k in ipairs(keys) do
 			content[#content + 1] = P.blocks[k]
 		end
-		return { role = "assistant", content = content, usage = P.usage, stop_reason = P.stop }
+		local msg = { role = "assistant", content = content, usage = P.usage, stop_reason = P.stop or "stop" }
+		if P.stop == "filtered" then
+			-- show the refusal (pi anthropic-messages.ts:1946-1949); there may be no text at all
+			msg.error = "the model declined to answer (refusal)"
+		elseif P.stop == "other" then
+			msg.raw_stop_reason = P.raw_stop
+		end
+		return msg
 	end
 
 	return P
@@ -269,6 +326,9 @@ return {
 			local tools = M.convert_tools(req.tools)
 			if #tools > 0 then
 				body.tools = tools
+				if req.tool_choice == "none" then
+					body.tool_choice = { type = "none" } -- summary requests (SPEC §5.5.1)
+				end
 			end
 			if model.reasoning and req.effort and req.effort ~= "off" then
 				if model.adaptive then
@@ -293,23 +353,29 @@ return {
 				},
 				json = body,
 				cancel = req.cancel,
+				fresh = req.fresh_connection,
+				idle_timeout_ms = req.idle_timeout_ms,
+				header_timeout_ms = req.header_timeout_ms,
 			})
 			if not ok then
-				error({ message = tostring(resp), retryable = true })
+				error({ message = tostring(resp) })
 			end
 			if not resp.ok then
-				local text = resp:text()
-				local j = mare.json.decode(text)
-				local msg = (j and j.error and j.error.message) or text
-				local retry_after = tonumber(resp.headers["retry-after"] or "")
-				error({
-					message = ("Anthropic %d: %s"):format(resp.status, msg),
-					status = resp.status,
-					retryable = resp.status == 429 or resp.status == 529 or resp.status >= 500,
-					-- context overflow → agent compacts and retries (pi/dsh overflow recovery)
-					kind = OVERFLOW(msg) and "context_overflow" or nil,
-					retry_after_ms = retry_after and retry_after * 1000,
-				})
+				error(llm:http_error("Anthropic", resp, {
+					overflow = OVERFLOW,
+					map = function(err, api)
+						local t = api.type
+						if t == "overloaded_error" then
+							err.kind = "overloaded"
+						elseif t == "rate_limit_error" then
+							err.kind = "rate_limit"
+						elseif t == "api_error" then
+							err.kind = "server"
+						elseif t == "authentication_error" or t == "permission_error" then
+							err.kind = "auth"
+						end
+					end,
+				}))
 			end
 			local P = M.new_parser(sink)
 			while true do
@@ -339,6 +405,8 @@ return {
 			default_context = 200000,
 			default_max_output = 32000,
 			default_reasoning = true,
+			-- Anthropic: ^[a-zA-Z0-9_-]+$, at most 64 characters
+			tool_id_policy = { max = 64 },
 			is_configured = function()
 				return llm:has_api_key("anthropic", { "ANTHROPIC_API_KEY" })
 			end,

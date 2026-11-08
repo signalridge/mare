@@ -13,6 +13,366 @@
 --   errors: error({message=, retryable=bool, status=}) (a plain string is non-retryable)
 
 local EFFORTS = { "off", "minimal", "low", "medium", "high", "xhigh" }
+
+-- ---- error classification (SPEC §8.1 part one) ------------------------------------------------
+-- One classifier for every provider, decided in order (pi `ai/src/utils/retry.ts:6-35`, MIT —
+-- translated): user cancel → non-retryable limits → retryable → context (compaction). Providers
+-- map their own error codes onto `kind`; anything unclassified falls back to the status and the
+-- message wording below.
+
+-- non-retryable account limits: structured codes or billing wording, never the bare word "quota"
+-- (a per-minute token quota is a rate limit; Kimi `kimi-errors.ts`, jcode `failover.rs:96-104` gets
+-- this wrong)
+local LIMIT_WORDS = {
+	"insufficient_quota",
+	"exceeded_current_quota_error",
+	"out of budget",
+	"quota exceeded",
+	"billing",
+	"credit balance",
+	"available balance",
+	"monthly usage limit reached",
+	"subscription_sharing_usage_limit_exceeded",
+	"subscription_sharing_workplace_individual_usage_limit_exceeded",
+	"goUsageLimitError",
+	"freeusagelimiterror",
+}
+local RETRY_WORDS = {
+	"overloaded",
+	"server_busy",
+	"servers are currently busy",
+	"currently experiencing high demand",
+	"model is at capacity",
+	"rate limit",
+	"rate_limit",
+	"ratelimit",
+	"too many requests",
+	"temporarily unavailable",
+	"service unavailable",
+	"server error",
+	"server_error",
+	"internal error",
+	"internal_error",
+	"provider returned error",
+	"upstream request failed",
+	"upstream_stream_read_error",
+	"stream was interrupted",
+	"http2 stream failed",
+	"http/2 stream failed",
+	"network error",
+	"network_error",
+	"connection error",
+	"connection refused",
+	"connection reset",
+	"connection lost",
+	"other side closed",
+	"fetch failed",
+}
+-- status codes as whole words only (pi #11057: not inside a request id or byte count)
+local RETRY_STATUS_WORDS = { "408", "409", "429", "500", "502", "503", "504", "520", "524", "529" }
+
+local FATAL_KINDS = {
+	quota = true,
+	usage_limit = true,
+	invalid = true,
+	refusal = true,
+	fatal = true,
+	auth = true,
+	malformed_response = true,
+	payload_too_large = true,
+	retry_delay_too_long = true,
+}
+local RETRY_KINDS = {
+	rate_limit = true,
+	overloaded = true,
+	server = true,
+	transport = true,
+	stream_closed = true,
+}
+
+local function has_word(m, w)
+	return m:find("%f[%w]" .. w .. "%f[%W]") ~= nil
+end
+
+local function status_kind(status)
+	if status == 429 then
+		return "rate_limit"
+	elseif status == 529 then
+		return "overloaded"
+	elseif status == 408 or status == 409 then
+		return "transport"
+	elseif status and status >= 500 then
+		return "server"
+	end
+end
+
+--- classify(err, cancelled) -> kind, retryable. `err` is a provider error table
+--- ({message, status, kind, code, should_retry}) or any other error value.
+local function classify(err, cancelled)
+	if cancelled then
+		return "aborted", false
+	end
+	local t = type(err) == "table" and err or { message = tostring(err) }
+	local m = string.lower(tostring(t.message or ""))
+	if t.kind == "context_overflow" then
+		return "context_overflow", false
+	end
+	-- the server says so (pi provider-retry.ts:20-23: `x-should-retry` overrides the status)
+	if t.should_retry == false then
+		return t.kind or "fatal", false
+	end
+	if t.should_retry == true then
+		return status_kind(t.status) or "server", true
+	end
+	if FATAL_KINDS[t.kind or ""] then
+		return t.kind, false
+	end
+	-- a per-minute / per-second quota is a rate limit, not an exhausted account (SPEC §8.1)
+	for _, w in ipairs({ "per minute", "per_minute", "perminute", "per second", "per_second" }) do
+		if m:find(w, 1, true) then
+			return "rate_limit", true
+		end
+	end
+	for _, w in ipairs(LIMIT_WORDS) do
+		if m:find(string.lower(w), 1, true) then
+			return "quota", false
+		end
+	end
+	if RETRY_KINDS[t.kind or ""] then
+		return t.kind, true
+	end
+	-- core primitives prefix their errors (mare.http): sending / reading / unparseable streams
+	if m:find("malformed_response:", 1, true) then
+		return "malformed_response", false
+	end
+	if m:find("transport:", 1, true) then
+		return "transport", true
+	end
+	local sk = status_kind(t.status)
+	if sk then
+		return sk, true
+	end
+	if t.status then
+		return t.kind or "invalid", false
+	end
+	if t.retryable == true then
+		return t.kind or "server", true
+	end
+	for _, w in ipairs(RETRY_WORDS) do
+		if m:find(w, 1, true) then
+			return (w:find("overload", 1, true) or w:find("capacity", 1, true) or w:find("busy", 1, true))
+					and "overloaded"
+				or ((w:find("rate", 1, true) or w:find("many", 1, true)) and "rate_limit" or "transport"),
+				true
+		end
+	end
+	for _, code in ipairs(RETRY_STATUS_WORDS) do
+		if has_word(m, code) then
+			return status_kind(tonumber(code)) or "server", true
+		end
+	end
+	return t.kind or "fatal", false
+end
+
+--- "try again in 1.5s" / "in 20ms" — only meaningful for rate limits (Codex `responses.rs:598`)
+local function retry_after_from_text(message)
+	local m = string.lower(tostring(message or ""))
+	local v, unit = m:match("try again in%s+([%d%.]+)%s*(m?s)")
+	v = tonumber(v)
+	if not v then
+		return nil
+	end
+	return unit == "ms" and math.floor(v) or math.floor(v * 1000)
+end
+
+-- ---- history conversion on a mid-session model / provider switch (SPEC §5.3.1) ---------------
+-- After pi `ai/src/api/transform-messages.ts` (MIT, translated) and Kimi `tool-call-id.ts` (MIT):
+-- runs on a copy of the history for every request; the session keeps the original.
+
+local function sanitize_id(id, max)
+	local s = string.gsub(tostring(id or ""), "[^%w_%-]", "_")
+	if max and #s > max then
+		s = s:sub(1, max)
+	end
+	return s
+end
+
+--- ids valid as-is keep their value; the rest are sanitized and made unique (`_2`, `_3`, …)
+local function id_map(messages, policy)
+	local raw, seen = {}, {}
+	local function add(id)
+		if id and not seen[id] then
+			seen[id] = true
+			raw[#raw + 1] = id
+		end
+	end
+	for _, m in ipairs(messages) do
+		if m.role == "assistant" then
+			for _, b in ipairs(m.content or {}) do
+				if b.type == "tool_call" then
+					add(b.id)
+				end
+			end
+		elseif m.role == "tool_result" then
+			add(m.tool_call_id)
+		end
+	end
+	local map, used = {}, {}
+	for _, id in ipairs(raw) do
+		local n = sanitize_id(id, policy.max)
+		if n == id and n ~= "" then
+			map[id], used[n] = n, true
+		end
+	end
+	for _, id in ipairs(raw) do
+		if not map[id] then
+			local base = sanitize_id(id, policy.max)
+			if base == "" then
+				base = "tool_call"
+			end
+			local cand, i = base, 1
+			while used[cand] do
+				i = i + 1
+				local suffix = "_" .. i
+				cand = (policy.max and base:sub(1, policy.max - #suffix) or base) .. suffix
+			end
+			map[id], used[cand] = cand, true
+		end
+	end
+	return map
+end
+
+local function args_text(a)
+	if type(a) ~= "table" then
+		return tostring(a or "")
+	end
+	local ok, s = pcall(mare.json.encode, a)
+	return ok and s or ""
+end
+
+--- transform_messages(messages, model, tools, id_policy) -> converted copy
+---   - thinking from another model → plain text, never its signature (OpenAI reasoning likewise);
+---     server-side raw blocks of another provider are dropped
+---   - tool call ids normalized for the target provider (calls and results together)
+---   - calls to tools that are no longer offered → "called X(args)" text, and their results → text
+---   - images → "Attachment: <path>" text when the model takes no images
+local function transform_messages(messages, model, tools, id_policy)
+	local offered
+	if tools then
+		offered = {}
+		for _, t in ipairs(tools) do
+			offered[t.name] = true
+		end
+	end
+	local no_images = model.images == false
+	local map = id_map(messages, id_policy or {})
+	local textified = {} -- tool call ids turned into text
+	local function image_text(b)
+		return {
+			type = "text",
+			text = b.path and ("Attachment: " .. b.path) or "(image omitted: model does not support images)",
+		}
+	end
+	local out = {}
+	for _, m in ipairs(messages) do
+		if m.role == "assistant" then
+			local same = (m.provider == nil or m.provider == model.provider) and (m.model == nil or m.model == model.id)
+			local content = {}
+			for _, b in ipairs(m.content or {}) do
+				if b.type == "thinking" then
+					if same then
+						content[#content + 1] = b
+					elseif b.text and b.text:match("%S") then
+						content[#content + 1] = { type = "text", text = b.text }
+					end
+				elseif b.type == "tool_call" then
+					if offered and not offered[b.name] then
+						textified[b.id] = b.name
+						content[#content + 1] = {
+							type = "text",
+							text = ("[called tool %s(%s) — no longer available]"):format(
+								b.name,
+								args_text(b.arguments)
+							),
+						}
+					else
+						local c = {}
+						for k, v in pairs(b) do
+							c[k] = v
+						end
+						c.id = map[b.id] or b.id
+						if not same then
+							c.signature = nil
+						end
+						content[#content + 1] = c
+					end
+				elseif b.type == "provider_raw" then
+					if same then
+						content[#content + 1] = b
+					end
+				else
+					content[#content + 1] = b
+				end
+			end
+			local c = {}
+			for k, v in pairs(m) do
+				c[k] = v
+			end
+			c.content = content
+			out[#out + 1] = c
+		elseif m.role == "tool_result" then
+			local name = textified[m.tool_call_id]
+			if name then
+				local parts = {}
+				for _, b in ipairs(m.content or {}) do
+					if b.type == "text" then
+						parts[#parts + 1] = b.text
+					elseif b.type == "image" then
+						parts[#parts + 1] = image_text(b).text
+					end
+				end
+				out[#out + 1] = {
+					role = "user",
+					content = {
+						{ type = "text", text = ("[result of %s]\n%s"):format(name, table.concat(parts, "\n")) },
+					},
+				}
+			else
+				local c = {}
+				for k, v in pairs(m) do
+					c[k] = v
+				end
+				c.tool_call_id = map[m.tool_call_id] or m.tool_call_id
+				if no_images then
+					local content = {}
+					for _, b in ipairs(m.content or {}) do
+						content[#content + 1] = b.type == "image" and image_text(b) or b
+					end
+					c.content = content
+				end
+				out[#out + 1] = c
+			end
+		elseif m.role == "user" and no_images then
+			local content = {}
+			for _, b in ipairs(m.content or {}) do
+				content[#content + 1] = b.type == "image" and image_text(b) or b
+			end
+			local c = {}
+			for k, v in pairs(m) do
+				c[k] = v
+			end
+			c.content = content
+			out[#out + 1] = c
+		else
+			out[#out + 1] = m
+		end
+	end
+	return out
+end
+
+-- idle budget multiplier per effort (jcode `provider/stream_timeout.rs:11-53`, MIT): high-effort
+-- turns think silently for minutes
+local IDLE_MULT = { high = 2, xhigh = 3, max = 4 }
 local EFFORT_INDEX = {}
 for i, e in ipairs(EFFORTS) do
 	EFFORT_INDEX[e] = i
@@ -43,7 +403,21 @@ return {
 		end,
 	},
 	provide = { "llm" },
-	config = { retries = 5, retry_base_ms = 1000, retry_max_ms = 60000 },
+	config = {
+		retries = 5,
+		retry_base_ms = 1000,
+		-- backoff cap; a server asking to wait longer than retry_after_max_ms fails at once
+		-- (pi provider-retry.ts:41-50, dsh llm-retry:224-231: clamping only hits the 429 again)
+		retry_max_ms = 60000,
+		retry_after_max_ms = 60000,
+		-- 529 / overloaded: retried, but fewer times (Anthropic usually recovers quickly)
+		overloaded_retries = 3,
+		-- no bytes at all for this long (heartbeats count) → transport error; scaled by effort.
+		-- The same budget bounds the wait for response headers (jcode transport.rs)
+		stream_idle_timeout_ms = 300000,
+		-- a request that crashed mare this many times is not sent again (SPEC §3.6 part four)
+		crash_limit = 3,
+	},
 	apply = function(ctx, cfg)
 		local providers = {}
 		local models = {}
@@ -235,14 +609,108 @@ return {
 			ctx:emit("llm/model-changed", { model = self:current(caller), effort = self:effort(caller) })
 		end
 
-		local function is_retryable(err)
-			return type(err) == "table" and err.retryable
+		llm.classify = function(_, _, err, cancelled)
+			return classify(err, cancelled)
+		end
+		llm.transform_messages = function(_, _, messages, model, tools, policy)
+			return transform_messages(messages, model, tools, policy)
+		end
+		llm.retry_after_from_text = function(_, _, message)
+			return retry_after_from_text(message)
+		end
+
+		--- http_error(label, resp, opts?) -> error table for a non-2xx provider response (SPEC §8.1
+		--- part one): the API's message / code / type, `Retry-After` (seconds, HTTP date,
+		--- retry-after-ms — parsed by mare.http), `x-should-retry`, context overflow, 413 (token
+		--- overflow vs request body too large, Kimi errors.ts:488-498), 401/403 → auth, other 4xx →
+		--- invalid. `opts.overflow(msg, code)` adds provider wording; `opts.map(err, api_err)` lets
+		--- the provider set `kind` from its own codes.
+		function llm.http_error(_, _, label, resp, opts)
+			opts = opts or {}
+			local text = resp:text()
+			local j = mare.json.decode(text)
+			local api = {}
+			if type(j) == "table" then
+				if type(j.error) == "table" then
+					api = j.error
+				elseif type(j[1]) == "table" and type(j[1].error) == "table" then
+					api = j[1].error -- Google returns an array
+				end
+			end
+			local msg = api.message
+				or (type(j) == "table" and type(j.error) == "string" and j.error)
+				or (type(j) == "table" and j.detail and tostring(j.detail))
+				or text
+			local code = api.code ~= nil and tostring(api.code) or nil
+			local status = resp.status
+			local err = {
+				message = ("%s %d: %s"):format(label, status, tostring(msg)),
+				status = status,
+				code = code,
+				type = api.type or api.status,
+				retry_after_ms = mare.http.retry_after(resp.headers or {}),
+			}
+			local xs = resp.headers and resp.headers["x-should-retry"]
+			if xs == "true" then
+				err.should_retry = true
+			elseif xs == "false" then
+				err.should_retry = false
+			end
+			local m = string.lower(tostring(msg))
+			local overflow = code == "context_length_exceeded"
+				or m:find("context window", 1, true)
+				or m:find("context_length_exceeded", 1, true)
+				or m:find("maximum context", 1, true)
+				or m:find("prompt is too long", 1, true)
+				or m:find("too many tokens", 1, true)
+				or (opts.overflow and opts.overflow(msg, code))
+			if overflow then
+				err.kind = "context_overflow"
+			elseif status == 413 then
+				-- a body that is too large (images, attachments) is not a context overflow:
+				-- compaction wouldn't help, dropping the attachments would
+				err.kind = "payload_too_large"
+				err.message = err.message
+					.. " (the request body is too large — remove large images or attachments and retry)"
+			elseif status == 401 or status == 403 then
+				err.kind = "auth"
+			end
+			if opts.map then
+				opts.map(err, api, j)
+			end
+			if not err.kind and status >= 400 and status < 500 and not status_kind(status) then
+				err.kind = "invalid"
+			end
+			return err
 		end
 		local function err_text(err)
 			if type(err) == "table" then
 				return err.message or mare.json.encode(err)
 			end
 			return tostring(err)
+		end
+
+		--- fingerprint(req) -> the crash-guard key of a request (SPEC §3.6 part four): the stable
+		--- request id when the caller has one (the agent generates it on the first submission and
+		--- reuses it across network and crash retries, so the count accumulates across a resume);
+		--- otherwise (one-off requests, e.g. summaries) session, model and the tail of the history.
+		function llm.fingerprint(_, _, req)
+			if type(req.request_id) == "string" and req.request_id ~= "" then
+				return "req:" .. req.request_id
+			end
+			local msgs = req.messages or {}
+			local tail = {}
+			for i = math.max(1, #msgs - 3), #msgs do
+				tail[#tail + 1] = msgs[i]
+			end
+			local ok, enc = pcall(mare.json.encode, tail)
+			local model = req.model or {}
+			return mare.crypto.sha256(table.concat({
+				tostring(req.session_id or ""),
+				tostring(model.ref or model.id or ""),
+				tostring(#msgs),
+				ok and enc or "",
+			}, "\0"))
 		end
 
 		--- Stream a completion with retries (only before any content arrived).
@@ -254,6 +722,22 @@ return {
 			local p = providers[model.provider]
 			if not p then
 				error("provider not available: " .. tostring(model.provider))
+			end
+			-- the provider sees a converted copy; the caller's (session's) history is untouched
+			do
+				local copy = {}
+				for k, v in pairs(req) do
+					copy[k] = v
+				end
+				copy.messages = transform_messages(req.messages or {}, model, req.tools, p.tool_id_policy)
+				-- every request of a session carries its id, auxiliary ones (summaries, titles)
+				-- included: providers key per-session headers on it (opencode Go `x-opencode-session`)
+				if copy.session_id == nil then
+					local S = ctx:inject("session")
+					local info = S and S.info and S:info()
+					copy.session_id = info and info.id or nil
+				end
+				req = copy
 			end
 			req.model = model
 			if req.effort == nil then
@@ -296,58 +780,153 @@ return {
 					provider = model.provider,
 				}
 			end
-			local attempt = 0
-			while true do
-				-- Codex/dsh: a dropped stream is retried from scratch as long as no tool call was
-				-- emitted yet; the partial text is discarded (listeners get llm/retry {reset=true}).
-				local emitted, tool_emitted = false, false
-				partial = {}
-				local function wrapped(ev)
-					emitted = true
-					if ev.type == "text_delta" then
-						local last = partial[#partial]
-						if not last or last.id ~= ev.id then
-							last = { id = ev.id, text = "" }
-							partial[#partial + 1] = last
+			-- idle watchdog and header timeout for every provider (SPEC §8.1 part one)
+			local idle = (cfg.stream_idle_timeout_ms or 300000) * (IDLE_MULT[req.effort or ""] or 1)
+			req.idle_timeout_ms = req.idle_timeout_ms or idle
+			req.header_timeout_ms = req.header_timeout_ms or idle
+			-- crash guard (core, SPEC §3.6 part four): durably mark this request in flight; a mark a
+			-- dead process left behind is one crash. Refuse to resend after crash_limit crashes.
+			local fp = llm.fingerprint(nil, nil, req)
+			local crashes = mare.crash.begin(fp)
+			if crashes >= (cfg.crash_limit or 3) then
+				local res = failed({
+					message = (
+						"this request crashed mare %d times in a row; it is not sent again automatically — "
+						.. "change the last message, /model or /compact, then retry"
+					):format(crashes),
+					kind = "crash_limit",
+				}, "crash_limit")
+				ctx:emit("llm/crash-limit", { crashes = crashes, fingerprint = fp })
+				return res
+			end
+			-- network retries and crash retries share one attempt count (SPEC §3.6 part four, pi
+			-- durable): a resumed request starts from the attempts it already used
+			local attempt, overloaded = math.max(0, math.floor(tonumber(req.attempt) or 0)), 0
+			local auth_refreshed = false
+			local function attempts()
+				while true do
+					-- nothing is committed before the provider's end signal: a failed attempt's partial
+					-- text and tool-call deltas are discarded and the UI is reset (jcode RetryRollback,
+					-- dsh transport-recovery.spec.ts:192-215)
+					local emitted = false
+					partial = {}
+					local function wrapped(ev)
+						emitted = true
+						if ev.type == "text_delta" then
+							local last = partial[#partial]
+							if not last or last.id ~= ev.id then
+								last = { id = ev.id, text = "" }
+								partial[#partial + 1] = last
+							end
+							last.text = last.text .. (ev.delta or "")
 						end
-						last.text = last.text .. (ev.delta or "")
+						if sink then
+							sink(ev)
+						end
 					end
-					if ev.type == "tool_call_start" or ev.type == "tool_call_delta" then
-						tool_emitted = true
+					local ok, res = pcall(p.stream, req, wrapped)
+					if
+						ok
+						and res
+						and #(res.content or {}) == 0
+						and res.stop_reason ~= "aborted"
+						and res.stop_reason ~= "filtered"
+						and res.stop_reason ~= "paused"
+					then
+						-- a clean end with no content is transient (dsh error.ts:42, Kimi errors.ts:152);
+						-- an empty answer the content filter produced is not (Kimi :217-221)
+						ok, res = false, { message = "empty response from model", kind = "server" }
 					end
-					if sink then
-						sink(ev)
+					if ok then
+						if res.stop_reason == "aborted" and #(res.content or {}) == 0 then
+							res.content = partial_content()
+							res.interrupted = #res.content > 0 or nil
+						end
+						res.model = res.model or model.id
+						res.provider = res.provider or model.provider
+						return res
 					end
-				end
-				local ok, res = pcall(p.stream, req, wrapped)
-				if ok and res and #(res.content or {}) == 0 and res.stop_reason ~= "aborted" then
-					-- an empty response is a transient failure (dsh)
-					ok, res = false, { message = "empty response from model", retryable = true }
-				end
-				if ok then
-					if res.stop_reason == "aborted" and #(res.content or {}) == 0 then
-						res.content = partial_content()
-						res.interrupted = #res.content > 0 or nil
+					local cancelled = req.cancel and req.cancel:is_cancelled()
+					local kind, retryable = classify(res, cancelled)
+					if kind == "aborted" then
+						return aborted()
 					end
-					res.model = res.model or model.id
-					res.provider = res.provider or model.provider
-					return res
-				end
-				if req.cancel and req.cancel:is_cancelled() then
-					return aborted()
-				end
-				attempt = attempt + 1
-				if tool_emitted or not is_retryable(res) or attempt > cfg.retries then
-					return failed(res)
-				end
-				local base = cfg.retry_base_ms * 2 ^ (attempt - 1)
-				local delay = math.min(res.retry_after_ms or base, cfg.retry_max_ms)
-				delay = delay + math.random() * math.min(delay * 0.25, 2000) -- jitter
-				ctx:emit("llm/retry", { attempt = attempt, delay_ms = delay, error = err_text(res), reset = emitted })
-				if not mare.task.sleep(delay, req.cancel) then
-					return aborted()
+					-- a key helper's key was rejected: run the helper again once (Codex
+					-- external_bearer: a 401 forces a refresh)
+					local kc = ((mare.config.providers or {})[model.provider] or {}).api_key
+					if kind == "auth" and not auth_refreshed and type(kc) == "table" and kc.cmd then
+						auth_refreshed = true
+						llm.invalidate_api_key(llm, nil, model.provider)
+						goto next_attempt
+					end
+					attempt = attempt + 1
+					if kind == "overloaded" then
+						overloaded = overloaded + 1
+					end
+					if
+						not retryable
+						or attempt > cfg.retries
+						or (kind == "overloaded" and overloaded > (cfg.overloaded_retries or 3))
+					then
+						return failed(res, kind)
+					end
+					local server_ms = type(res) == "table" and res.retry_after_ms or nil
+					if not server_ms and kind == "rate_limit" then
+						server_ms = retry_after_from_text(type(res) == "table" and res.message)
+					end
+					local delay
+					if server_ms then
+						if server_ms > (cfg.retry_after_max_ms or 60000) then
+							return failed({
+								message = ("the server asked to wait %ds before retrying (limit %ds): %s"):format(
+									math.ceil(server_ms / 1000),
+									math.ceil((cfg.retry_after_max_ms or 60000) / 1000),
+									err_text(res)
+								),
+								kind = "retry_delay_too_long",
+							}, "retry_delay_too_long")
+						end
+						delay = server_ms
+					else
+						-- exponential backoff with symmetric ±10% jitter, clamped at the cap (dsh
+						-- llm-retry:59-64, Codex codex-client/src/retry.rs)
+						local cap = cfg.retry_max_ms
+						local base = math.min(cfg.retry_base_ms * 2 ^ (attempt - 1), cap)
+						delay = math.min(base * (0.9 + math.random() * 0.2), cap)
+					end
+					-- a transport failure retries on a new connection, not a pooled one (jcode)
+					if kind == "transport" or kind == "stream_closed" then
+						req.fresh_connection = true
+					end
+					-- the caller records the new attempt (request marker) before it is sent
+					if req.on_attempt then
+						local okr, perr = pcall(req.on_attempt, attempt)
+						if not okr or perr == false then
+							return failed(
+								{ message = "session write failed before a retry", kind = "persist" },
+								"persist"
+							)
+						end
+					end
+					ctx:emit("llm/retry", {
+						attempt = attempt,
+						delay_ms = delay,
+						error = err_text(res),
+						kind = kind,
+						reset = emitted,
+					})
+					if not mare.task.sleep(delay, req.cancel) then
+						return aborted()
+					end
+					::next_attempt::
 				end
 			end
+			local ok, res = pcall(attempts)
+			pcall(mare.crash.finish, fp)
+			if not ok then
+				error(res, 0)
+			end
+			return res
 		end
 
 		--- Provider-side compaction (SPEC §5.5.1: OpenAI /responses/compact). Returns
@@ -356,18 +935,19 @@ return {
 			local model = req.model or self:current(caller)
 			local p = model and providers[model.provider]
 			if not (p and p.compact) or model.remote_compact == false then
-				return nil, "unsupported"
+				return nil, "unsupported", "unsupported"
 			end
 			req.model = model
 			if req.effort == nil then
 				req.effort = self:clamp_effort(caller, model, state.effort)
 			end
-			local ok, res, err = pcall(p.compact, req)
+			local ok, res, err, kind = pcall(p.compact, req)
 			if not ok then
-				return nil, type(res) == "table" and (res.message or mare.json.encode(res)) or tostring(res)
+				return nil, type(res) == "table" and (res.message or mare.json.encode(res)) or tostring(res), "server"
 			end
 			if not res then
-				return nil, err or "remote compaction failed"
+				-- kind: "cancelled" / "policy" stop compaction; anything else falls back to local
+				return nil, err or "remote compaction failed", kind or "server"
 			end
 			res.provider = model.provider
 			res.model = res.model or model.id
@@ -417,6 +997,11 @@ return {
 		end
 
 		local key_cache = {}
+		local key_locks = {}
+		--- invalidate_api_key(provider): the next api_key() runs the key helper again (after a 401)
+		function llm.invalidate_api_key(_, _, name)
+			key_cache[name] = nil
+		end
 		local function is_env_name(s)
 			return type(s) == "string" and string.match(s, "^[A-Z][A-Z0-9_]*$") ~= nil
 		end
@@ -426,17 +1011,54 @@ return {
 		function llm.api_key(_, _, name, envs)
 			local k = provider_cfg(name).api_key
 			if type(k) == "table" and k.cmd then
-				if key_cache[name] == nil then
-					local cmd = k.cmd
-					local r = mare.proc.run({ cmd = cmd[1], args = { table.unpack(cmd, 2) }, timeout_ms = 30000 })
-					local out = r.success and string.match(r.stdout or "", "^%s*(.-)%s*$") or ""
-					key_cache[name] = out ~= "" and out or false
-					if out == "" then
-						ctx:log("warn", ("api_key command for %s failed: %s"):format(name, r.stderr or ""))
-					end
+				-- key helper (apiKeyHelper; Codex login/src/auth/external_bearer.rs:28-70): one run at
+				-- a time (later callers wait for it), cached until `refresh_interval_ms` passes or the
+				-- helper's own `expires_at` (JSON output {key|token, expires_at}); a 401 drops the cache
+				-- (invalidate_api_key) so the next call runs it again
+				local l = key_locks[name]
+				if not l then
+					local tx, rx = mare.task.channel()
+					tx:send(true)
+					l = { tx = tx, rx = rx }
+					key_locks[name] = l
 				end
-				if key_cache[name] then
-					return key_cache[name]
+				l.rx:recv()
+				local ok, res = pcall(function()
+					local c = key_cache[name]
+					local now = mare.task.now()
+					if c and c.expires and now >= c.expires then
+						c = nil
+					end
+					if c == nil then
+						local cmd = k.cmd
+						local r = mare.proc.run({ cmd = cmd[1], args = { table.unpack(cmd, 2) }, timeout_ms = 30000 })
+						local out = r.success and string.match(r.stdout or "", "^%s*(.-)%s*$") or ""
+						local key, expires = out, nil
+						local j = out:sub(1, 1) == "{" and mare.json.decode(out) or nil
+						if type(j) == "table" then
+							key = j.key or j.token or j.access_token or ""
+							expires = tonumber(j.expires_at) and tonumber(j.expires_at) * 1000 or nil
+						end
+						if k.refresh_interval_ms then
+							local by = now + k.refresh_interval_ms
+							expires = expires and math.min(expires, by) or by
+						end
+						if key == "" then
+							ctx:log("warn", ("api_key command for %s failed: %s"):format(name, r.stderr or ""))
+							c = { key = false, expires = now + 5000 } -- don't hammer a broken helper
+						else
+							c = { key = key, expires = expires }
+						end
+						key_cache[name] = c
+					end
+					return c.key
+				end)
+				l.tx:send(true)
+				if not ok then
+					error(res, 0)
+				end
+				if res then
+					return res
 				end
 			elseif is_env_name(k) then
 				local v = mare.env(k)
@@ -460,7 +1082,7 @@ return {
 		function llm.has_api_key(_, _, name, envs)
 			local k = provider_cfg(name).api_key
 			if type(k) == "table" and k.cmd then
-				return key_cache[name] ~= false
+				return not (key_cache[name] and key_cache[name].key == false)
 			end
 			if is_env_name(k) then
 				if mare.env(k) then

@@ -204,8 +204,12 @@ return {
 									mare.task.sleep(wait)
 								end
 								local latest = st.pending
-								st.pending, st.timer, st.last = nil, nil, mare.task.clock()
-								if latest then
+								st.pending, st.timer = nil, nil
+								-- compare with what the hook last *received*: a burst that ends where it
+								-- started (idle → blocked → idle) delivers nothing new
+								local lkey = latest and (latest.state .. "\0" .. (latest.message or ""))
+								if latest and lkey ~= st.delivered then
+									st.delivered, st.last = lkey, mare.task.clock()
 									run_hook(h, latest)
 								end
 							end)

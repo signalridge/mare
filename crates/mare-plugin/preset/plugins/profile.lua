@@ -35,6 +35,20 @@ return {
 					)
 						:hl("MareHint"),
 				})
+				-- frames over 16ms (jcode TUI_SLOW_FRAME), newest first
+				local slow = ui.slow_frames and ui.slow_frames() or {}
+				if #slow > 0 then
+					lines[#lines + 1] = ui.Gap()
+					lines[#lines + 1] =
+						ui.Line({ ui.Span(("slow frames (> 16ms): %d"):format(#slow)):hl("MareAccent") })
+					for i = #slow, math.max(1, #slow - 19), -1 do
+						local f = slow[i]
+						lines[#lines + 1] = ui.Line({
+							ui.Span(("%9.1fs %6.1fms  "):format(f.at_ms / 1000, f.ms)):hl("MareMuted"),
+							ui.Span(f.what):hl("MareText"),
+						})
+					end
+				end
 				ui.overlay("Profile", ui.Lines(lines))
 			end,
 		})

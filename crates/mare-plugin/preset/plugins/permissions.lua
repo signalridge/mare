@@ -66,10 +66,14 @@ return {
 		-- Unix sockets reachable while the network is restricted (local daemons stay blocked
 		-- otherwise; the sudo askpass socket is always allowed)
 		unix_sockets = {},
-		-- admin constraint on what each dimension may take, e.g.
-		-- { level = { "read-only", "workspace-write" }, network = { "blocked", "filtered" } };
-		-- enforced by core, can only be narrowed later (presets/escalations outside it fail)
-		allow_only = nil,
+		-- dangerous commands (SPEC §5.9 part 5.5; Codex command_safety, ported into core): a hit
+		-- asks even in full-access, and headless (nobody to answer) denies it. Built-in rules:
+		-- "forced_rm" (rm -f / --force anywhere in the script, through sudo/env/trap/bash -c),
+		-- "windows_force_delete" (Remove-Item -Force, del /f, rd /s /q). `disable` turns
+		-- built-ins off by name; `rules` adds argv prefixes, e.g. { "git", "push", "--force" }.
+		-- Only an `allow` rule matching the exact command passes one without asking — never the
+		-- session's approval cache.
+		dangerous = { enabled = true, disable = {}, rules = {} },
 		rules = {},
 		-- untrusted projects (SPEC §3.3) start with this preset, whatever `preset` says
 		untrusted_preset = "read-only",
@@ -86,12 +90,6 @@ return {
 		parse = { safe_sinks = {}, deny_commands = {} },
 	},
 	apply = function(ctx, cfg)
-		-- admin constraints (allow_only, SPEC §5.9 part one): enforced by core and one-way — a
-		-- later layer can only narrow them, so user configuration can't exceed what the project or
-		-- organisation configuration loaded first allowed
-		if type(cfg.allow_only) == "table" then
-			mare.proc.sandbox.constrain(cfg.allow_only)
-		end
 		local rules_file = cfg.rules_file or (mare.paths.state .. "/permissions.json")
 		local state_path = mare.paths.state .. "/state.json"
 		local child = mare.mode == "child"
@@ -599,12 +597,16 @@ return {
 		---------------------------------------------------------------------------
 		-- rules
 		---------------------------------------------------------------------------
+		-- the directory the call runs in (bash: the carried-over shell directory, SPEC §8.1 part
+		-- three); set by the tool/before listener for the call being judged
+		local call_cwd
 		local function glob_ok(pattern)
 			if not pattern then
 				return true
 			end
+			local here = call_cwd or mare.cwd
 			local p = mare.fs.resolve((pattern:gsub("/%*%*$", "")))
-			return mare.cwd == p or string.sub(mare.cwd, 1, #p + 1) == p .. "/"
+			return here == p or string.sub(here, 1, #p + 1) == p .. "/"
 		end
 		local function argv_match(rule, argv)
 			if type(rule.argv) ~= "table" or #rule.argv == 0 or #argv < #rule.argv then
@@ -850,6 +852,50 @@ return {
 			return ""
 		end
 
+		--- the dangerous-command rule a shell command hits (built-in or added), or nil
+		local function dangerous_match(call, command)
+			local d = cfg.dangerous or {}
+			if d.enabled == false then
+				return nil
+			end
+			local name, cmds =
+				mare.text.dangerous(command, { shell = call.name == "powershell" and "powershell" or "bash" })
+			local off = {}
+			for _, n in ipairs(d.disable or {}) do
+				off[n] = true
+			end
+			if name and not off[name] then
+				return name
+			end
+			for _, rule in ipairs(d.rules or {}) do
+				local want = type(rule) == "table" and (rule.argv or rule) or nil
+				if type(want) == "table" and #want > 0 then
+					for _, argv in ipairs(cmds or {}) do
+						local hit = #argv >= #want
+						for i, w in ipairs(want) do
+							hit = hit and argv[i] == w
+						end
+						if hit then
+							return type(rule.name) == "string" and rule.name or table.concat(want, " ")
+						end
+					end
+				end
+			end
+		end
+		--- every segment is matched by an `allow` rule naming exactly that command (the whole argv)
+		local function exact_allow(sv)
+			if not (sv and sv.parsed and sv.parsed.analyzable and #sv.segs > 0) then
+				return false
+			end
+			for _, sg in ipairs(sv.segs) do
+				local r = sg.rule
+				if not (r and r.decision == "allow" and type(r.argv) == "table" and #r.argv == #sg.argv) then
+					return false
+				end
+			end
+			return true
+		end
+
 		local function vote(call, info)
 			local args = type(call.arguments) == "table" and call.arguments or {}
 			local sv, argv
@@ -876,6 +922,20 @@ return {
 					reason = "forbidden by a permission rule"
 						.. (rule.justification and (": " .. rule.justification) or ""),
 				}
+			end
+			-- dangerous commands: after forbidden rules (deny wins), before the preset — full-access still asks
+			local danger = SHELL_TOOLS[call.name]
+				and type(args.command) == "string"
+				and dangerous_match(call, args.command)
+			if danger and not exact_allow(sv) then
+				record("request", { tool = call.name, command = args.command, result = "dangerous", rule = danger })
+				local reason = ("%s%s · dangerous command (%s) — asks in every preset"):format(
+					source_tag(),
+					label_of(call, argv),
+					danger
+				)
+				local st = segments_text(sv)
+				return { decision = "ask", reason = st and (reason .. " · " .. st) or reason }
 			end
 			-- `like` decides only the approval behaviour; the sandbox is always the preset's own
 			-- effective policy (the session's current one) — never switched off by a vote
@@ -1019,7 +1079,9 @@ return {
 		-- the agent stores the last vote per call so the result handler knows the cache key
 		local pending = setmetatable({}, { __mode = "k" })
 		ctx:on("tool/before", function(call, info)
+			call_cwd = call.cwd
 			local v = vote(call, info or {})
+			call_cwd = nil
 			-- other plugins (org policy…) vote on the verdict: a policy event, so they can only
 			-- tighten it (allow → ask → deny); an error, timeout or invalid vote counts as deny
 			-- (SPEC §3.2: security-relevant extension points never use waterfall/bail)

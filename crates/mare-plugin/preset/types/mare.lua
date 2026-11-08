@@ -453,12 +453,19 @@ function Regex:split(s) end
 ---@field reasoning_summary? boolean accepts `reasoning.summary` (OpenAI Responses)
 ---@field verbosity? "low"|"medium"|"high" default `text.verbosity`; omitted when nil
 ---@field truncation? {mode: "tokens"|"bytes", limit: integer} tool-output budget (Codex truncation_policy)
+---@field images? boolean false: the model takes no images — they become "Attachment: <path>" text (SPEC §5.3.1)
 
 ---@class mare.Message
 ---@field role "user"|"assistant"|"tool_result"
 ---@field content table[]
 ---@field usage? {input?: integer, output?: integer, cache_read?: integer, cache_write?: integer}
----@field stop_reason? "stop"|"tool_use"|"length"|"error"|"aborted"
+--- `paused`: Anthropic pause_turn (the turn is sent back as it is, no user message); `filtered`:
+--- refusal / content filter (never retried); `other`: a stop reason mare doesn't know (`raw_stop_reason`)
+---@field stop_reason? "stop"|"tool_use"|"length"|"error"|"aborted"|"paused"|"filtered"|"other"
+--- set with stop_reason "error": aborted|context_overflow|quota|usage_limit|invalid|auth|refusal|
+--- malformed_response|payload_too_large|retry_delay_too_long|crash_limit|rate_limit|overloaded|server|
+--- transport|stream_closed (SPEC §8.1 part one)
+---@field error_kind? string
 ---@field tool_call_id? string
 ---@field tool_name? string
 ---@field is_error? boolean
@@ -471,6 +478,12 @@ function Regex:split(s) end
 ---@field login? async fun()
 ---@field login_label? string
 ---@field is_configured? fun(): boolean
+--- tool call id rules of this API: ids are sanitized to [A-Za-z0-9_-] and cut to `max` (made
+--- unique) before every request (SPEC §5.3.1, Kimi tool-call-id.ts)
+---@field tool_id_policy? {max?: integer}
+--- Errors: error({message=, kind=, status=, code=, retry_after_ms=, should_retry=}) — `kind` from
+--- the shared vocabulary (see mare.Message.error_kind); `llm:http_error` builds it from a response.
+--- The end signal is the provider's job: a stream that ends without it raises kind "stream_closed".
 --- Provider-side compaction (SPEC §5.5.1, e.g. OpenAI /responses/compact): returns the replacement
 --- history as provider-native items, replayed by the provider's own message conversion.
 ---@field compact? fun(req: {model: mare.Model, system: string, tools: table[], messages: mare.Message[], session_id?: string, cancel?: any}): ({items: table[], model: string}|nil), string|nil
@@ -506,17 +519,52 @@ function LlmService:set_effort(effort) end
 ---@return string|nil
 function LlmService:clamp_effort(model, effort) end
 ---@async
----@param req {model?: mare.Model, system?: string, messages: mare.Message[], tools?: table[], effort?: string, cancel?: mare.Token, cache?: boolean}
+--- Retries per SPEC §8.1 (shared classifier; Retry-After over `retry_after_max_ms` fails at once;
+--- overloaded at most `overloaded_retries`; ±10% jitter; transport retries on a fresh connection);
+--- every provider gets an idle watchdog (`stream_idle_timeout_ms` × effort: high ×2, xhigh ×3, max ×4)
+--- and the same budget for response headers. The provider sees a converted copy of the history
+--- (SPEC §5.3.1); a request that crashed mare `crash_limit` times is refused (error_kind crash_limit).
+---@param req {model?: mare.Model, system?: string, messages: mare.Message[], tools?: table[], effort?: string, cancel?: mare.Token, cache?: boolean, session_id?: string}
 ---@param sink? fun(ev: table)
 ---@return mare.Message
 function LlmService:stream(req, sink) end
+--- The shared error classifier (SPEC §8.1, after pi utils/retry.ts): user cancel → non-retryable
+--- limits → retryable → context overflow.
+---@param err any provider error table or message
+---@param cancelled? boolean
+---@return string kind, boolean retryable
+function LlmService:classify(err, cancelled) end
+--- An error table for a non-2xx provider response: message/code/type, Retry-After (seconds, HTTP
+--- date, retry-after-ms), x-should-retry, context overflow, 413 body too large, 401/403 auth.
+---@param label string e.g. "Anthropic"
+---@param resp mare.Response
+---@param opts? {overflow?: fun(msg: string, code?: string): boolean, map?: fun(err: table, api_err: table, body: any)}
+---@return table
+function LlmService:http_error(label, resp, opts) end
+--- The history as the target model will see it (never written back): other models' thinking → text
+--- (no signatures), tool ids normalized, calls to tools no longer offered → text, images → paths
+--- when the model takes none.
+---@param messages mare.Message[]
+---@param model mare.Model
+---@param tools? table[]
+---@param policy? {max?: integer}
+---@return mare.Message[]
+function LlmService:transform_messages(messages, model, tools, policy) end
+--- The crash-guard key of a request (session, model, tail of the history).
+---@param req table
+---@return string
+function LlmService:fingerprint(req) end
+--- Drop the cached key of a key helper (`api_key = {cmd=...}`): the next call runs it again.
+---@param provider string
+function LlmService:invalidate_api_key(provider) end
 ---@async
 ---@return mare.Message
 function LlmService:complete(req) end
---- Provider-side compaction; nil, "unsupported" when the model's provider has none.
+--- Provider-side compaction; nil, err, kind when it failed: kind "unsupported" / "server" /
+--- "transport" / "invalid" allow a local fallback, "cancelled" / "policy" stop the compaction.
 ---@async
 ---@param req {model?: mare.Model, system: string, tools: table[], messages: mare.Message[], session_id?: string, cancel?: any}
----@return {items: table[], model: string, provider: string}|nil, string|nil err
+---@return {items: table[], model: string, provider: string}|nil, string|nil err, string|nil kind
 function LlmService:compact_remote(req) end
 ---@param msg mare.Message
 ---@return string
@@ -652,6 +700,14 @@ function AgentService:set_messages(msgs) end
 --- Restore recorded tool call states on resume: `{ [call_id] = {state, side_effect, idempotent} }`.
 ---@param states table
 function AgentService:set_tool_states(states) end
+--- Resume found a request marker without a reply (SPEC §3.6 part four): records `aborted`, counts
+--- the attempt (persisted first) and retries with the same request id — TUI automatically after a
+--- backoff, other frontends on `continue`; past `request_retries` it stays interrupted.
+---@param rec {request_id: string, attempt: integer}
+function AgentService:set_pending_request(rec) end
+--- The interrupted request a resume will retry, if any.
+---@return {id: string, attempt: integer}|nil
+function AgentService:pending_request() end
 ---@param msg mare.Message
 function AgentService:append(msg) end
 ---@return table
@@ -749,7 +805,8 @@ function SessionService:records(kind) end
 ---@return mare.SandboxPolicy|nil
 function SessionService:set_sandbox_mode(spec) end
 --- `ephemeral`: `--no-session` — nothing is persisted, no resume, no crash recovery (SPEC §5.1)
----@return {id: string, path?: string, name?: string, leaf?: string, count: integer, ephemeral?: boolean}
+--- `readonly`: a read-only view; `unstable`: its end still moved on the re-read (SPEC §3.6)
+---@return {id: string, path?: string, name?: string, leaf?: string, count: integer, ephemeral?: boolean, readonly?: boolean, unstable?: boolean}
 function SessionService:info() end
 --- A sub-session (e.g. a sub-agent conversation): `<session dir>/agents/<run_id>/<seq>-<label>.jsonl`
 --- in the normal session format, locked for writing like any session. The header records
@@ -821,46 +878,29 @@ function CommandsService:list() end
 
 --- Staged compaction (SPEC §5.5.1): stages from `stages` (default prune, offload, remote, local),
 --- re-measured after each; auto runs stop once below the threshold, manual / overflow runs stop
---- after the first summary stage that succeeds.
+--- after the first summary stage that succeeds; a cancel, policy refusal or persistence failure
+--- stops at once. The local summary is incremental (previous summary + newer messages); a request
+--- that is still too long drops the oldest tool call/result units (recorded, never the previous
+--- summary). Threshold: min(0.8 × window, window − output reserve − headroom_tokens); a model whose
+--- budget is ≤ 0 is a configuration error (run returns it).
 ---@class mare.CompactService
 local CompactService = {}
 ---@async
 ---@param instructions? string extra focus for the summary
----@param opts? {cancel?: any, reason?: "auto"|"overflow"|"manual", only?: string, allow_lossy?: boolean}
+---@param opts? {cancel?: any, reason?: "auto"|"overflow"|"manual"}
 ---@return boolean|nil ok, string|nil reason
 function CompactService:run(instructions, opts) end
---- Only the prune stage; true when the context ends up under `threshold`.
----@async
----@param threshold? integer
----@return boolean
-function CompactService:prune(threshold) end
 --- Add a stage or replace a built-in one (removed when the calling plugin is disposed). The order
 --- comes from the `stages` option. `fn(state) -> changed, reason`; `opts.summary`: counts as a
---- summary stage (manual / overflow runs stop after it).
+--- summary stage (manual / overflow runs stop after it); set `state.stop = reason` to end the run.
 ---@param name string
 ---@param fn async fun(state: table): boolean, string|nil
 ---@param opts? {summary?: boolean}
 function CompactService:register_stage(name, fn, opts) end
----@return string[]
-function CompactService:stages() end
 --- Current usage: the larger of the local estimate and the provider-reported usage while that still
 --- belongs to the current context version.
 ---@return integer
 function CompactService:measure() end
----@param model? mare.Model
----@return integer
-function CompactService:threshold(model) end
---- Bumped whenever compaction changes the context (older provider usage no longer applies).
----@return integer
-function CompactService:context_version() end
----@return integer
-function CompactService:overflow_limit() end
---- Windowed summary of `msgs` with the compaction budget (branch summaries use it).
----@async
----@param msgs mare.Message[]
----@param opts? {prompt?: string, update?: string, system?: string, previous?: string, allow_lossy?: boolean}
----@return string|nil summary, string|nil err
-function CompactService:fold(msgs, opts) end
 function CompactService:abort() end
 
 ---@class mare.UsageService
@@ -1140,7 +1180,7 @@ function mare.proc.sandbox.policy(spec, cwd) end
 --- The session's current policy (enforced inside tool calls), nil = unconfined.
 ---@return mare.SandboxPolicy|nil
 function mare.proc.sandbox.current() end
---- Changes whenever the current policy or the admin constraint changes (approvals are bound to it).
+--- Changes whenever the current policy changes (approvals are bound to it).
 ---@return integer
 function mare.proc.sandbox.generation() end
 --- Replace the current policy (takes effect from the next call); errors on an invalid spec.
@@ -1161,12 +1201,6 @@ function mare.proc.sandbox.intersect(a, b, cwd) end
 ---@param roots string[]
 ---@return boolean
 function mare.proc.sandbox.within(path, roots) end
---- Admin constraint (`allow_only`, SPEC §5.9 part one): the values each dimension may take.
---- One-way — later calls only narrow it. Policies outside it fail where they take effect
---- (set_current, spawns, tool-call primitives).
----@param c {level?: mare.SandboxLevel[], network?: ("blocked"|"filtered"|"open")[]}
----@return {level?: mare.SandboxLevel[], network?: string[]} the effective constraint
-function mare.proc.sandbox.constrain(c) end
 --- Judge a one-call escalation (`sandbox_permissions` + `justification`): repeating the current
 --- level passes; only strictly wider levels are valid and they need the user's approval.
 ---@param current? mare.SandboxLevel default: the current policy's level
@@ -1293,9 +1327,6 @@ function mare.net.unix.listen(path, handler, opts) end
 ---@field pid integer
 ---@field cwd string
 ---@field socket string path of the session's peer socket (least-privilege RPC subset, docs/rpc.md)
----@field token string random token a peer presents in `initialize` (the entry file is 0600)
----@field identity_check "exe"|"registry-token"|"none" how this platform verifies who connects
----  (macOS: executable; Linux and Windows: registry token — proves only "same user and registered")
 ---@field mode string tui|print|json|rpc
 ---@field started integer epoch ms
 ---@field status mare.Status|nil unified status (§5.10), kept current
@@ -1313,9 +1344,45 @@ function mare.peers.dir() end
 
 mare.http = {}
 ---@async
----@param opts {url: string, method?: string, headers?: table<string,string>, body?: string, json?: any, form?: table<string,string>, timeout_ms?: number, cancel?: mare.Token}
+--- Failures read `transport: …` (retryable), `malformed_response: …` (an unparseable stream,
+--- including invalid UTF-8) or `aborted` (cancelled). `idle_timeout_ms`: no bytes at all for this
+--- long fails the read (heartbeat comments count as activity); `header_timeout_ms`: wait for the
+--- response headers; `fresh`: a new connection instead of a pooled one. Proxies come from
+--- HTTP(S)_PROXY / ALL_PROXY / NO_PROXY (SOCKS and PAC are a clear error); a custom CA bundle from
+--- MARE_CA_CERTIFICATE, else SSL_CERT_FILE.
+---@param opts {url: string, method?: string, headers?: table<string,string>, body?: string, json?: any, form?: table<string,string>, timeout_ms?: number, cancel?: mare.Token, idle_timeout_ms?: number, header_timeout_ms?: number, fresh?: boolean}
 ---@return mare.Response
 function mare.http.request(opts) end
+--- `retry-after-ms`, or `Retry-After` in seconds or as an HTTP date, in milliseconds.
+---@param headers table<string,string>
+---@return integer|nil
+function mare.http.retry_after(headers) end
+
+--- Requests that crash mare (SPEC §3.6 part four; core, survives restarts, bounded to 64 entries —
+--- only ended entries are evicted, never a request still recovering).
+mare.crash = {}
+--- Durably mark a request in flight (persisted before it returns); a mark a dead process left
+--- counts as one crash. The fingerprint is the stable request id (`llm` uses `"req:" .. id`).
+---@async
+---@param fingerprint string
+---@return integer crashes so far
+function mare.crash.begin(fingerprint) end
+--- The attempt ended normally: the entry ends (kept, evictable) and its count is cleared.
+---@async
+---@param fingerprint string
+function mare.crash.finish(fingerprint) end
+
+---@class mare.FileLockGuard
+local FileLockGuard = {}
+function FileLockGuard:release() end
+--- Cross-process locks (e.g. credential refreshes shared by sub-agents).
+mare.lock = {}
+--- Exclusive lock on `path` (created if missing); `cancel` / `timeout_ms` only end the wait.
+---@async
+---@param path string
+---@param opts? {timeout_ms?: number, cancel?: mare.Token}
+---@return mare.FileLockGuard
+function mare.lock.file(path, opts) end
 ---@async
 ---@param opts {port: integer, path?: string, host?: string, timeout_ms?: number, cancel?: mare.Token}
 ---@return {path: string, query: table<string,string>}|nil, string|nil err
@@ -1428,6 +1495,14 @@ function mare.text.shell_split(cmd) end
 ---@param opts? {shell?: "bash"|"powershell", budget_ms?: integer, max_nodes?: integer, safe_sinks?: string[]}
 ---@return {analyzable: boolean, reason?: string, segments: {argv: string[], op?: "&&"|"||"|";"|"|"}[], script?: string}
 function mare.text.shell_parse(cmd, opts) end
+--- Built-in dangerous-command rules (Codex command_safety; SPEC §5.9 part 5.5): the rule a
+--- command hits ("forced_rm": rm -f/--force anywhere, through sudo/env/trap/bash -c;
+--- "windows_force_delete": Remove-Item -Force, del /f, rd /s /q — on Windows or for PowerShell),
+--- or nil; plus every literal command in the script (argv lists) so plugins can add their own.
+---@param cmd string
+---@param opts? {shell?: "bash"|"powershell"}
+---@return string|nil rule, string[][] commands
+function mare.text.dangerous(cmd, opts) end
 
 mare.task = {}
 ---@param fn async fun(...): any
@@ -1465,23 +1540,24 @@ mare.store = {}
 mare.store.root = ""
 --- Open a session for writing (SPEC §3.6): a non-blocking flock on `<path>.lock` (re-checked
 --- against the inode at that path) first, then strict validation and migration of an old
---- format — all under the lock. Fails with "session locked by another process" or "session
---- file is corrupt" (file untouched). A torn final entry is cut before the first append. With
---- an integrity checkpoint in the session index, only its anchor (device, inode, length, mtime)
---- is compared; when it holds only the part after it is read and validated — the prefix SHA-256
---- is computed only by full scans (anchor mismatch, migration) and `mare doctor`. Appends are plain writes; `sync = true`
---- (semantic boundaries) fsyncs, and a failed write or fsync truncates back to before it.
---- `append_batch` writes several entries at once; `checkpoint()` records a checkpoint (also
---- done on a clean close).
+--- format (keeping `<path>.v<N>.bak`) — all under the lock. Fails with "session locked by
+--- another process", "session is already open in this process" (a second open here is refused
+--- until the first handle is closed) or "session file is corrupt" (file untouched). A torn final
+--- entry is cut before the first append. With a resume checkpoint in the session index (length
+--- + mtime), only the part after it is validated when it still holds — an optimization that
+--- assumes only mare appends; `mare doctor` parses every session in full. Appends are plain
+--- writes; `sync = true` (semantic boundaries) fsyncs, and a failed write or fsync truncates back
+--- to before it. `append_batch` writes several entries at once; `checkpoint()` records a
+--- checkpoint (also done on close); `close()` releases the session now.
 ---@param path string
----@return {append: fun(self, entry: table, opts?: {sync?: boolean}), append_batch: fun(self, entries: table[], opts?: {sync?: boolean}), flush: fun(self): boolean, path: fun(self): string, checkpoint: async fun(self): boolean, stats: fun(self): {scanned_from: integer, checkpoint_mismatch: boolean, torn_bytes: integer, hashed_bytes: integer}}
+---@return {append: fun(self, entry: table, opts?: {sync?: boolean}), append_batch: fun(self, entries: table[], opts?: {sync?: boolean}), flush: fun(self): boolean, close: fun(self), path: fun(self): string, checkpoint: async fun(self): boolean, stats: fun(self): {scanned_from: integer, checkpoint_mismatch: boolean, torn_bytes: integer}}
 function mare.store.open(path) end
 --- Read all entries, lock-free, up to the end as of the call; an unterminated final entry
 --- (still being written, or torn) never counts. Strict: any other unparseable line is an error
 --- ("session file is corrupt"). `lenient = true` (read-only views of a damaged file)
 --- skips bad lines and returns how many. Never migrates or rewrites the file. The file is
---- stat'ed before and after; if it changed it is read again (up to 3 times) — `stable = false`
---- means it kept changing: show it as "being written", never fork from it.
+--- stat'ed (inode, length, mtime) before and after; if it changed it is read once more —
+--- `stable = false` means it still changed: mark the read-only view unstable, never fork from it.
 ---@async
 ---@param path string
 ---@param opts? {lenient?: boolean}
@@ -1491,6 +1567,10 @@ function mare.store.read(path, opts) end
 ---@param dir string
 ---@return {path: string, header?: table, mtime: number, size: integer}[]
 function mare.store.list(dir) end
+--- Every file of a session: the session file, its lock file and its migration backup (delete).
+---@param path string
+---@return string[]
+function mare.store.files(path) end
 ---@param cwd string
 ---@return string
 function mare.store.dir(cwd) end
@@ -1660,7 +1740,10 @@ function mare.model(def) end
 
 ---@class mare.ProviderOpts
 ---@field base_url? string e.g. a proxy
----@field api_key? string|{cmd: string[]} "ENV_NAME", a literal key, or a command whose stdout is the key
+--- "ENV_NAME", a literal key, or a key helper: a command whose stdout is the key (or JSON
+--- {key|token, expires_at}); run one at a time, cached until `refresh_interval_ms` / `expires_at`,
+--- and run again after a 401
+---@field api_key? string|{cmd: string[], refresh_interval_ms?: integer}
 --- Configure a provider (endpoint / credentials).
 ---@param name string
 ---@param opts mare.ProviderOpts
@@ -1840,6 +1923,9 @@ function mare.reload_config() end
 -- agent/turn-end {message, results, usage}, agent/stream (chunked), agent/message,
 -- agent/tool-start {call = {id, name, arguments}}, agent/tool-update, agent/tool-end,
 -- agent/end {messages, error}, agent/error {error},
+-- agent/request / agent/request-end / agent/request-aborted (bail {request_id, attempt, durable}:
+--   the request markers the session stores, SPEC §3.6 part four), agent/request-resumed
+--   {request_id, attempt}, repeat-guard/reminder {tool, count},
 -- agent/turn-stopping (bail: return a message to keep the loop going),
 -- tool/before (policy: (call, {side_effect, idempotent, unconfined}) — vote deny/ask/allow;
 --   an allow/ask vote may carry `sandbox` = the per-call policy), tool/approval (policy, same
@@ -1872,10 +1958,10 @@ function mare.reload_config() end
 --   stream event; dispatched only while someone listens),
 -- theme/palette (waterfall: the palette of a flavor after blending, before styles are built;
 --   extra {flavor, background}),
--- compact/before (bail {reason, tokens, threshold, only}: false cancels, any other value = handled
+-- compact/before (bail {reason, tokens, threshold}: false cancels, any other value = handled
 --   by the plugin), compact/stage {stage, phase = "before"|"after", changed, reason, tokens_before,
 --   tokens_after}, compact/pruned / compact/offloaded {count, tokens_before, tokens_after},
---   compact/summary-error (waterfall {error, kind, window, messages} → return {summary = "..."} to
+--   compact/summary-error (waterfall {error, kind, messages} → return {summary = "..."} to
 --   substitute), compact/approaching {tokens, threshold}, compact/start, compact/end {summary,
 --   tokens_before, tokens_after, error, changed}, compact/after {reason, ok, error, tokens_before,
 --   tokens_after}, ui/resize,
@@ -1893,11 +1979,14 @@ function mare.reload_config() end
 --   such as approvals or sudo prompts emit them with their own kind),
 -- jobs/changed {job = {id, kind, label, description, status = "running"|"completed"|"failed"|
 --   "killed"|"interrupted", background}},
+-- mcp/ready {server, tools}, mcp/error {server, error}, mcp/exit {server} (builtin `mcp` plugin:
+--   stdio MCP servers from `mare.plugin("mcp", { servers = { name = { command, args?, env?, cwd? } } })`;
+--   their tools are registered as unconfined `mcp__<server>__<tool>`),
 -- peer/inbound {id, from = {name, pid, cwd?, sessionId?}, text, policy?, policy_verified = false,
---   notify_when_idle} (bail: a message from another session via the peer socket; `from.name` /
---   `from.pid` come from the socket credentials (a registered mare session), `policy` is
---   self-reported — display only. Return a value to take it over; otherwise core holds it for the
---   user unless `peer.auto_accept` — which on Linux/Windows trusts any process of the same user), peer/held, peer/released, peer/rejected, peer/message (same
+--   notify_when_idle} (bail: a message from another session via the peer socket; `from` and
+--   `policy` are self-reported — display only (the socket admits only the same OS user). Return a
+--   value to take it over; otherwise core holds it for the user), peer/held, peer/released,
+--   peer/rejected, peer/message (same
 --   payload; peer/message = handed to the agent inside a <peer-message> data boundary; SPEC §5.11),
 -- status/changed / status/session / status/exit {mare.Status} (the unified state, SPEC §5.10),
 -- key/<action>, key/press, kernel/reloaded, kernel/error.

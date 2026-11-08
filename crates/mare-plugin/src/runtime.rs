@@ -65,7 +65,7 @@ mare.setup {
 -- mare.plugin("tools", { bash_timeout_ms = 120000, edit_mode = "auto" })
 
 -- Packages (installed with `mare pkg sync`):
--- mare.packages { { "signalridge/mare-plugins", only = { "mcp", "todo" } } }
+-- mare.packages { { "signalridge/mare-plugins", only = { "todo" } } }
 
 -- Command tools (grep/find are not built in):
 -- mare.tool.command {

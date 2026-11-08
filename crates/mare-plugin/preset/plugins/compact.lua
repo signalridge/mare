@@ -1,10 +1,13 @@
 -- compact: staged context compaction (SPEC §5.5.1). Measure first, avoid model calls when
--- possible, never replace what wasn't covered, the original always stays in the session log.
+-- possible, never replace what wasn't summarized, the original always stays in the session log.
 --
 -- Translated from pi (packages/coding-agent/src/core/compaction, MIT; prompts verbatim), Codex
--- (core/src/compact.rs, compact_remote.rs, codex-api endpoint/compact.rs; Apache-2.0), DeepSeek
+-- (core/src/compact.rs, compact_remote.rs, context_manager/history.rs; Apache-2.0), DeepSeek
 -- Harness (packages/compaction/*, MIT) and Kimi Code (agent-core-v2 fullCompaction, MIT) — see
 -- THIRD_PARTY_NOTICES.md.
+--
+-- Threshold (dsh compaction-basic config.ts): min(0.8 × window, window − output reserve −
+-- headroom_tokens); a model whose message or pressure budget is ≤ 0 is a configuration error.
 --
 -- Stages (in `stages` order; re-measured after each, stop once below the threshold — dsh
 -- prune-then-remeasure):
@@ -13,11 +16,12 @@
 --   offload  older images → attachment files referenced by path (Kimi mediaProjection, dsh
 --            image-offload); persisted on its own, never undone
 --   remote   provider-side compaction (OpenAI /responses/compact, Codex compact_remote.rs)
---   local    structured summary (pi format) with windowed folding (oh-my-pi): the range is cut
---            into windows, each folded into the running summary; large messages are chunked,
---            never cut out of the middle; anything not covered → no replacement
--- The summary stages are one atomic replacement each: covered fully, checked, persisted, then
--- swapped in — otherwise nothing changes.
+--   local    structured summary, incremental (pi): previous summary + newer messages merged
+--            with the UPDATE prompt, so the input is bounded. A request that is still too long
+--            drops the oldest protocol units (a tool call with its results, Codex history.rs);
+--            the previous summary is never dropped; what was dropped is recorded and said.
+-- A summary stage is one atomic replacement: summarized, checked, persisted, then swapped in —
+-- otherwise nothing changes.
 
 -- pi compaction.ts: system prompt and the three prompts below (verbatim / near-verbatim)
 local SYSTEM = "You are a context summarization assistant. Your task is to read a conversation between a user "
@@ -90,10 +94,6 @@ Create a concise checkpoint of the user's request and the progress shown above. 
 
 Only summarize information explicitly present above. Do not infer or recreate later messages.]]
 
-local REPLAY = "Summarize the conversation above (it may begin with an earlier summary: merge it into ONE new "
-	.. "summary). Do not call tools. Use this EXACT format:\n\n"
-	.. FORMAT
-
 local REMOTE_PLACEHOLDER = "The earlier conversation was compacted by the model provider's server; its "
 	.. "content is only readable by that provider's models."
 
@@ -104,17 +104,15 @@ return {
 	provide = { "compact" },
 	config = {
 		auto = true,
-		-- trigger: min(0.9 × window, window − reserve − min(max output, 32000)) (Codex 0.9 cap +
-		-- pi reserve); or an explicit percent / token count, also per model (oh-my-pi
-		-- modelThresholds: { ["openai/gpt-6.1-terra"] = { percent = 80 } })
-		reserve_tokens = 16384,
+		-- trigger (dsh compaction-basic): min(threshold_ratio × window, window − output reserve −
+		-- headroom_tokens); or an explicit percent / token count, also per model:
+		-- model_thresholds = { ["openai/gpt-6.1-terra"] = { percent = 80, headroom_tokens = 32768 } }
+		threshold_ratio = 0.8,
+		headroom_tokens = 65536,
 		threshold_percent = nil,
 		threshold_tokens = nil,
 		model_thresholds = {},
-		-- after a summary the context should land at or below this share of the window
-		-- (oh-my-pi hysteresis band), so it doesn't trigger again right away
-		target_percent = 50,
-		keep_recent_tokens = 20000, -- recent context kept verbatim after a summary
+		keep_recent_tokens = 20000, -- recent context kept verbatim after a summary (dsh retain)
 		recent_user_tokens = 20000, -- older user messages kept verbatim (Codex / Kimi)
 		stages = { "prune", "offload", "remote", "local" },
 		-- prune: protect the most recent tokens; only worth it when it saves at least this much
@@ -126,24 +124,18 @@ return {
 		prune_head_chars = 4096,
 		prune_tail_chars = 1024,
 		offload_keep_images = 2, -- the most recent images stay inline
-		remote = true, -- use provider-side compaction when the provider has it
+		remote = true, -- the provider-side compaction stage (can also be removed from `stages`)
 		summary_model = nil, -- e.g. a cheaper model ref for local summaries
-		summary_overhead_tokens = 6000, -- system prompt + instructions room in a summary request
-		summary_retries = 4, -- window halvings on a context overflow
-		min_window_tokens = 1000,
-		allow_lossy = false, -- content that can't be split (binary attachments) blocks replacement
-		max_overflow_compactions = 3, -- consecutive overflow → compact → retry rounds (Kimi)
+		summary_max_tokens = nil, -- output cap of a summary request; default headroom (dsh)
 		failure_backoff_ms = 30000,
 		failure_backoff_max_ms = 600000,
-		warn_after_compactions = 3, -- Codex: long sessions lose accuracy
 	},
 	apply = function(ctx, cfg)
 		local busy = false
 		local token = nil -- cancellation for the running stage (Esc / abort)
 		local version = 0 -- context version: bumped whenever compaction changes the context
 		local usage_version = -1 -- the version the provider-reported usage belongs to
-		local compactions = 0 -- in this session (long-session hint)
-		local warned_long, warned_near = false, false
+		local warned_near = false
 
 		local function tokens(s)
 			return mare.text.tokens(s)
@@ -222,145 +214,78 @@ return {
 			end
 		end
 
-		local function threshold(model)
+		--- budgets(model) -> {limit, window, reserved, message, pressure} | nil, configuration error
+		--- (dsh compaction-basic config.ts:172-190)
+		local function budgets(model)
 			model = model or ctx.llm:current()
 			local window = model and model.context_window or 128000
+			local name = model and (model.ref or model.id) or "the model"
 			local per = model and cfg.model_thresholds and cfg.model_thresholds[model.ref or ""] or {}
+			local headroom = per.headroom_tokens or cfg.headroom_tokens
+			local reserved = model and model.max_output and math.min(model.max_output, 32000) or 0
+			local message = window - reserved
+			if message <= 0 then
+				return nil,
+					("compaction: %s reserves %d output tokens of its %d-token window, leaving no message budget; "):format(
+						name,
+						reserved,
+						window
+					) .. "configure a larger context_window or a smaller max_output for it"
+			end
+			local pressure = message - headroom
+			if pressure <= 0 then
+				return nil,
+					("compaction: %s reserves %d output tokens and %d headroom tokens of its %d-token window, "):format(
+						name,
+						reserved,
+						headroom,
+						window
+					) .. "leaving no pressure budget; lower compact.headroom_tokens (or the model's), or its max_output"
+			end
+			local limit
 			if per.tokens or cfg.threshold_tokens then
-				return per.tokens or cfg.threshold_tokens
+				limit = per.tokens or cfg.threshold_tokens
+			elseif per.percent or cfg.threshold_percent then
+				limit = math.floor(window * (per.percent or cfg.threshold_percent) / 100)
+			else
+				limit = math.floor(math.min(window * (per.ratio or cfg.threshold_ratio), pressure))
 			end
-			if per.percent or cfg.threshold_percent then
-				return math.floor(window * (per.percent or cfg.threshold_percent) / 100)
+			if cfg.keep_recent_tokens >= limit then
+				return nil,
+					("compaction: keep_recent_tokens (%d) must be below the compaction threshold (%d) for %s"):format(
+						cfg.keep_recent_tokens,
+						limit,
+						name
+					)
 			end
-			local out = model and model.max_output and math.min(model.max_output, 32000) or 0
-			return math.min(math.floor(0.9 * window), window - cfg.reserve_tokens - out)
+			return {
+				limit = limit,
+				window = window,
+				reserved = reserved,
+				message = message,
+				pressure = pressure,
+				headroom = headroom,
+			}
 		end
-		local function target(model)
-			model = model or ctx.llm:current()
-			local window = model and model.context_window or 128000
-			return math.min(threshold(model), math.floor(window * cfg.target_percent / 100))
-		end
-
-		-- ---- serialization (pi serializeConversation) -------------------------------------------
-
-		local function fmt_args(args)
-			local parts = {}
-			for k, v in pairs(args or {}) do
-				local s = type(v) == "string" and v or mare.json.encode(v)
-				parts[#parts + 1] = ("%s=%s"):format(k, s)
-			end
-			table.sort(parts)
-			return table.concat(parts, ", ")
-		end
-
-		--- message → text for a summary request, plus whether part of it can't be represented
-		--- (binary content: lossy). Nothing is truncated here — windows chunk instead.
-		local function serialize_one(m)
-			local lossy = false
-			local out = {}
-			local function blocks(tag)
-				for _, b in ipairs(m.content or {}) do
-					if b.type == "text" then
-						out[#out + 1] = tag .. b.text
-					elseif b.type == "image" then
-						-- offload runs before summaries; an inline image here couldn't be written
-						out[#out + 1] = tag .. "[image attachment (not readable by the summarizer)]"
-						lossy = true
-					elseif b.type == "tool_call" then
-						out[#out + 1] = ("[Assistant tool call]: %s(%s)"):format(b.name, fmt_args(b.arguments))
-					elseif b.type ~= "thinking" then
-						out[#out + 1] = tag .. ("[%s attachment (not readable by the summarizer)]"):format(b.type)
-						lossy = true
-					end
-				end
-			end
-			if m.role == "user" then
-				if m.compaction then
-					out[#out + 1] = "[Earlier summary]: " .. (m.summary or text_of(m))
-				else
-					blocks("[User]: ")
-				end
-			elseif m.role == "assistant" then
-				blocks("[Assistant]: ")
-			elseif m.role == "tool_result" then
-				blocks("[Tool result]: ")
-			end
-			return table.concat(out, "\n"), lossy
+		local function threshold(model)
+			local b, err = budgets(model)
+			return b and b.limit or nil, err
 		end
 
-		--- split text into pieces of at most `max` tokens on line boundaries (a single over-long
-		--- line is split on UTF-8 character boundaries): every byte lands in some piece
-		local function chunk_text(text, max)
-			if tokens(text) <= max then
-				return { text }
-			end
-			local pieces, cur, cur_t = {}, {}, 0
-			local function flush()
-				if #cur > 0 then
-					pieces[#pieces + 1] = table.concat(cur, "\n")
-					cur, cur_t = {}, 0
+		-- a model whose budgets don't work is a configuration error the moment it is selected
+		local function check_model(model)
+			local _, err = budgets(model)
+			if err then
+				ctx:emit("agent/notice", { level = "error", text = err })
+				if mare.ui.connected() then
+					ui.notify(err, "error")
 				end
 			end
-			for line in (text .. "\n"):gmatch("(.-)\n") do
-				local lt = tokens(line)
-				if lt > max then
-					flush()
-					-- ~3 bytes per token is conservative for the estimator; walk char boundaries
-					local step = math.max(1, max * 3)
-					local i, n = 1, #line
-					while i <= n do
-						local j = math.min(n, i + step - 1)
-						while j < n and (line:byte(j + 1) or 0) >= 0x80 and (line:byte(j + 1) or 0) < 0xC0 do
-							j = j - 1
-						end
-						if j < i then
-							j = math.min(n, i + step - 1)
-						end
-						pieces[#pieces + 1] = line:sub(i, j)
-						i = j + 1
-					end
-				else
-					if cur_t + lt > max then
-						flush()
-					end
-					cur[#cur + 1] = line
-					cur_t = cur_t + lt
-				end
-			end
-			flush()
-			return pieces
+			return err
 		end
-
-		--- messages → units {text, tokens, lossy}, each at most `max` tokens
-		local function units_of(msgs, max)
-			local units = {}
-			for _, m in ipairs(msgs) do
-				local t, lossy = serialize_one(m)
-				if t ~= "" then
-					for _, piece in ipairs(chunk_text(t, max)) do
-						units[#units + 1] = { text = piece, tokens = tokens(piece), lossy = lossy }
-					end
-				end
-			end
-			return units
-		end
-		local function resplit(units, from, max)
-			local out = {}
-			for i = 1, from - 1 do
-				out[#out + 1] = units[i]
-			end
-			for i = from, #units do
-				local u = units[i]
-				if u.tokens > max then
-					for _, piece in ipairs(chunk_text(u.text, max)) do
-						out[#out + 1] = { text = piece, tokens = tokens(piece), lossy = u.lossy }
-					end
-				else
-					out[#out + 1] = u
-				end
-			end
-			return out
-		end
+		ctx:on("llm/model-changed", function(ev)
+			check_model(ev and ev.model)
+		end)
 
 		-- ---- summary requests ---------------------------------------------------------------
 
@@ -376,7 +301,7 @@ return {
 			req.session_id = ctx.session and ctx.session:info().id or nil
 			local res = ctx.llm:complete(req)
 			if res.stop_reason == "aborted" then
-				return nil, "compaction cancelled"
+				return nil, "compaction cancelled", "cancelled"
 			end
 			if res.stop_reason == "error" then
 				return nil, res.error or "summarization failed", res.error_kind
@@ -399,115 +324,126 @@ return {
 			return text
 		end
 
-		local function window_budget(model, extra)
-			local window = model and model.context_window or 128000
-			local out = model and model.max_output and math.min(model.max_output, 32000) or 0
-			return math.max(window - cfg.reserve_tokens - out - cfg.summary_overhead_tokens - (extra or 0), 0)
+		--- protocol units (Codex context_manager/history.rs `remove_first_item` +
+		--- `remove_corresponding_for`): an assistant message with tool calls and the results of those
+		--- calls form one unit — dropped together, never apart
+		local function units_of(msgs)
+			local units, i = {}, 1
+			while i <= #msgs do
+				local m = msgs[i]
+				local u, j = { m }, i + 1
+				if m.role == "assistant" then
+					local ids = {}
+					for _, b in ipairs(m.content or {}) do
+						if b.type == "tool_call" and b.id then
+							ids[b.id] = true
+						end
+					end
+					while j <= #msgs and msgs[j].role == "tool_result" and ids[msgs[j].tool_call_id or ""] do
+						u[#u + 1] = msgs[j]
+						j = j + 1
+					end
+				end
+				units[#units + 1] = u
+				i = j
+			end
+			return units
 		end
-
-		--- Windowed folding (oh-my-pi): fold `msgs` into a summary window by window, each window
-		--- updating the previous result. On a context overflow the window budget halves and the
-		--- rest is re-planned (large messages keep being chunked). Returns the summary only when
-		--- every unit was read by some window. opts: {prompt, update?, previous?, system?}
-		local function fold(msgs, opts)
-			local model = summary_model()
-			local base = window_budget(model)
-			if base < cfg.min_window_tokens then
-				return nil, "the model's window is too small for a summary request"
-			end
-			local units = units_of(msgs, base)
-			local lossy = 0
+		--- flatten units into messages, checking call/result pairing first: a result whose call
+		--- isn't in the request is removed (the API rejects it)
+		local function flatten(units)
+			local out, calls = {}, {}
 			for _, u in ipairs(units) do
-				if u.lossy then
-					lossy = lossy + 1
-				end
-			end
-			if lossy > 0 and not cfg.allow_lossy and not opts.allow_lossy then
-				return nil,
-					("%d part(s) can't be represented in a summary (binary content); nothing replaced"):format(lossy),
-					"lossy"
-			end
-			local summary = opts.previous
-			local budget, halvings, i, windows = base, 0, 1, 0
-			while i <= #units do
-				local avail = budget - (summary and tokens(summary) or 0)
-				if avail < cfg.min_window_tokens then
-					return nil, "the running summary leaves no room for the next window"
-				end
-				if units[i].tokens > avail then
-					units = resplit(units, i, avail)
-				end
-				local parts, used, j = {}, 0, i
-				while j <= #units and used + units[j].tokens <= avail do
-					parts[#parts + 1] = units[j].text
-					used = used + units[j].tokens
-					j = j + 1
-				end
-				local text = "<conversation>\n" .. table.concat(parts, "\n\n") .. "\n</conversation>\n\n"
-				if summary then
-					text = text .. "<previous-summary>\n" .. summary .. "\n</previous-summary>\n\n"
-				end
-				local prompt = summary and (opts.update or UPDATE) or opts.prompt
-				local s, err, kind = request({
-					system = opts.system or SYSTEM,
-					messages = { { role = "user", content = { { type = "text", text = text .. prompt } } } },
-					tools = {},
-				}, used)
-				if not s then
-					if kind == "context_overflow" and halvings < cfg.summary_retries then
-						halvings = halvings + 1
-						budget = budget // 2
-						if budget < cfg.min_window_tokens then
-							return nil, "summary windows can't get small enough for the model"
+				for _, m in ipairs(u) do
+					if m.role == "assistant" then
+						for _, b in ipairs(m.content or {}) do
+							if b.type == "tool_call" and b.id then
+								calls[b.id] = true
+							end
+						end
+						out[#out + 1] = m
+					elseif m.role == "tool_result" then
+						if calls[m.tool_call_id or ""] then
+							out[#out + 1] = m
 						end
 					else
-						local alt = ctx:waterfall(
-							"compact/summary-error",
-							{ error = err, kind = kind, window = windows + 1, messages = msgs }
-						)
-						if type(alt) == "table" and type(alt.summary) == "string" and alt.summary:find("%S") then
-							return alt.summary, nil, nil, { windows = windows, lossy = lossy, substituted = true }
-						end
-						return nil, err, kind
+						out[#out + 1] = m
 					end
-				else
-					summary = s
-					windows = windows + 1
-					i = j
 				end
 			end
-			if not summary then
-				return nil, "nothing to summarize"
-			end
-			return summary, nil, nil, { windows = windows, lossy = lossy }
+			return out
 		end
 
-		--- Prefix replay (dsh): the summary request reuses the system prompt, tool declarations and
-		--- the messages still in the context, with the instruction appended as the last user
-		--- message, so the request prefix hits the prompt cache. Only when everything fits.
-		local function replay(msgs, focus)
+		--- Summarize `units` (pi incremental summary, dsh cache-friendly replay): the request replays
+		--- the current system prompt, tool declarations and the protected prefix (earlier summary,
+		--- preserved user messages) followed by the units, with the instruction as the last user
+		--- message; tool_choice = none (once more without tools if the model still calls one). Too
+		--- long → drop the oldest unit and retry (Codex compact.rs:310-316); `prefix` is never
+		--- dropped. Returns summary, dropped (units) | nil, err, kind.
+		local function summarize(prefix, units, instruction)
 			local model = summary_model()
-			local cur = ctx.llm:current()
-			if not (model and cur and model.ref == cur.ref) then
-				return nil, "summary model differs (no shared prefix)"
+			local b = budgets(model)
+			if not b then
+				return nil, select(2, budgets(model))
 			end
-			local system = ctx.context and ctx.context:system_prompt(model) or nil
-			local tools = ctx.tools and ctx.tools:definitions(model) or {}
-			local extra = tokens((system or "") .. mare.json.encode(tools))
-			local need = estimate(msgs)
-			if need > window_budget(model, extra) then
-				return nil, "too large for one request"
-			end
-			for _, m in ipairs(msgs) do
-				for _, b in ipairs(m.content or {}) do
-					if b.type ~= "text" and b.type ~= "tool_call" and b.type ~= "thinking" and b.type ~= "image" then
-						return nil, "content that can't be replayed"
+			local out_cap = math.min(cfg.summary_max_tokens or b.headroom, model.max_output or b.headroom)
+			local input_budget = b.window - out_cap
+			-- a single message larger than the window can't be summarized: fail, replace nothing
+			for _, u in ipairs(units) do
+				for _, m in ipairs(u) do
+					local t = msg_tokens(m)
+					if t > input_budget then
+						return nil,
+							("message %s is %d tokens; the summary model's window allows %d — nothing replaced"):format(
+								id_of(m) or ("(" .. m.role .. ")"),
+								t,
+								input_budget
+							),
+							"too_large"
 					end
 				end
 			end
-			local messages = table.copy(msgs)
-			messages[#messages + 1] = { role = "user", content = { { type = "text", text = REPLAY .. focus } } }
-			return request({ system = system, tools = tools, messages = messages }, need)
+			local system = ctx.context and ctx.context:system_prompt(model) or SYSTEM
+			local tools = ctx.tools and ctx.tools:definitions(model) or {}
+			local instr = { role = "user", content = { { type = "text", text = instruction } } }
+			local dropped, without_tools = {}, false
+			while true do
+				local msgs = table.copy(prefix)
+				for _, m in ipairs(flatten(units)) do
+					msgs[#msgs + 1] = m
+				end
+				msgs[#msgs + 1] = instr
+				local extra = tokens((system or "") .. mare.json.encode(tools))
+				local need = estimate(msgs) + extra
+				local s, err, kind
+				if need > input_budget then
+					kind = "context_overflow"
+					err = "the summary request is longer than the window"
+				else
+					s, err, kind = request({
+						system = system,
+						tools = tools,
+						tool_choice = "none",
+						max_tokens = out_cap,
+						messages = msgs,
+					}, need - extra)
+				end
+				if s then
+					return s, dropped
+				end
+				if kind == "tool_call" and #tools > 0 and not without_tools then
+					tools, without_tools = {}, true
+				elseif kind == "context_overflow" and #units > 0 then
+					dropped[#dropped + 1] = table.remove(units, 1)
+				else
+					local alt =
+						ctx:waterfall("compact/summary-error", { error = err, kind = kind, messages = flatten(units) })
+					if type(alt) == "table" and type(alt.summary) == "string" and alt.summary:find("%S") then
+						return alt.summary, dropped
+					end
+					return nil, err, kind
+				end
+			end
 		end
 
 		-- ---- cut points ----------------------------------------------------------------------
@@ -794,7 +730,6 @@ return {
 			end
 			ctx.agent:set_messages(new)
 			changed(new)
-			compactions = compactions + 1
 			return new
 		end
 
@@ -818,7 +753,8 @@ return {
 		end
 
 		--- remote: provider-side compaction (OpenAI /responses/compact). Replaces the whole
-		--- context with the provider's compacted history; falls back to local on any failure.
+		--- context with the provider's compacted history. Falls back to local only on errors that
+		--- allow it; a cancel or a policy refusal stops the compaction.
 		function stage_impl.remote(st)
 			if not cfg.remote or not ctx.llm.compact_remote then
 				return false, "disabled"
@@ -828,7 +764,7 @@ return {
 				return false, "nothing to compact"
 			end
 			local model = ctx.llm:current()
-			local res, err = ctx.llm:compact_remote({
+			local res, err, kind = ctx.llm:compact_remote({
 				model = model,
 				system = ctx.context and ctx.context:system_prompt(model) or "",
 				tools = ctx.tools and ctx.tools:definitions(model) or {},
@@ -837,10 +773,13 @@ return {
 				cancel = token,
 			})
 			if not res then
+				if kind == "cancelled" or kind == "policy" or token:is_cancelled() then
+					st.stop = err
+				end
 				return false, err
 			end
 			local size = tokens(mare.json.encode(res.items))
-			if size > threshold(model) then
+			if size > (threshold(model) or math.huge) then
 				return false, "the provider's compacted history is still too large"
 			end
 			local tokens_before = estimate(msgs)
@@ -861,22 +800,55 @@ return {
 				remote = { provider = res.provider, model = res.model, items = res.items },
 			})
 			if not new then
+				st.stop = cerr -- a persistence failure stops the compaction
 				return false, cerr
 			end
 			st.summary = text
 			return true
 		end
 
-		--- local: windowed structured summary of everything before the cut point
+		--- user messages of the summarized range kept verbatim, newest first (Codex compact.rs:
+		--- 641-665): while within `recent_user_tokens`; the one that doesn't fit is truncated to what
+		--- is left, older ones live on in the summary only
+		local function preserve_users(msgs, start, cut)
+			local preserved, remaining = {}, cfg.recent_user_tokens
+			for i = cut - 1, start, -1 do
+				local m = msgs[i]
+				if remaining <= 0 then
+					break
+				end
+				if m.role == "user" and not m.compaction and not m.preserved then
+					local t = msg_tokens(m)
+					if t <= remaining then
+						table.insert(preserved, 1, m)
+						remaining = remaining - t
+					else
+						local text = text_of(m)
+						local n = math.max(1, remaining * 3)
+						local cut_text = cp_head(text, n)
+						while #cut_text > 1 and tokens(cut_text) > remaining do
+							n = n * 3 // 4
+							cut_text = cp_head(text, n)
+						end
+						local c = table.copy(m)
+						c.content = {
+							{ type = "text", text = cut_text .. "\n[... truncated to fit the compacted context ...]" },
+						}
+						table.insert(preserved, 1, c)
+						break
+					end
+				end
+			end
+			return preserved
+		end
+
+		--- local: incremental structured summary of everything before the cut point
 		function stage_impl.local_(st)
 			local msgs = ctx.agent:messages()
 			if #msgs < 3 then
 				return false, "nothing to compact"
 			end
-			local model = ctx.llm:current()
-			-- keep enough recent context, but land in the hysteresis band
-			local keep = math.max(1, math.min(cfg.keep_recent_tokens, target(model) // 2))
-			local cut = cut_point(msgs, keep)
+			local cut = cut_point(msgs, cfg.keep_recent_tokens)
 			if not cut or cut <= 1 then
 				return false, "nothing to compact"
 			end
@@ -891,14 +863,14 @@ return {
 				return false, "nothing to compact"
 			end
 			local split = msgs[cut].role ~= "user"
-			local history_end, prefix = cut - 1, nil
+			local history_end, turn = cut - 1, nil
 			if split then
 				local ts = turn_start(msgs, cut)
 				if ts and ts >= start then
 					history_end = ts - 1
-					prefix = {}
+					turn = {}
 					for i = ts, cut - 1 do
-						prefix[#prefix + 1] = msgs[i]
+						turn[#turn + 1] = msgs[i]
 					end
 				end
 			end
@@ -906,7 +878,7 @@ return {
 			for i = start, history_end do
 				history[#history + 1] = msgs[i]
 			end
-			if #history == 0 and not prefix then
+			if #history == 0 and not turn and not prev then
 				return false, "nothing to compact"
 			end
 			-- images inside the summarized range are written out first (never silently dropped)
@@ -921,42 +893,42 @@ return {
 			local snapshot_len, snapshot_last = #msgs, msgs[#msgs]
 			local focus = (st.instructions and st.instructions ~= "") and ("\n\nAdditional focus: " .. st.instructions)
 				or ""
+			-- the protected prefix: preserved user messages and the earlier summary — replayed as is
+			-- (prompt cache) and never dropped
+			local prefix = {}
+			for i = 1, start - 1 do
+				prefix[#prefix + 1] = msgs[i]
+			end
 			ctx:emit("compact/start", { messages = cut - 1 })
-			local summary, err, info
-			-- single request with the cached prefix when there's no split turn and it all fits
-			if not prefix then
-				local range = {}
-				for i = 1, cut - 1 do
-					range[#range + 1] = msgs[i]
-				end
-				summary = replay(range, focus)
-			end
-			if not summary then
-				local e
-				if #history > 0 or prev then
-					summary, e, _, info = fold(history, {
-						prompt = SUMMARIZE .. focus,
-						update = UPDATE .. focus,
-						previous = prev and (prev.summary or text_of(prev)) or nil,
-						allow_lossy = st.allow_lossy,
-					})
-					if not summary then
-						return false, e
+			local prev_text = prev and (prev.summary or text_of(prev)) or nil
+			local instruction = SYSTEM
+				.. "\n\n"
+				.. (prev_text and ("<previous-summary>\n" .. prev_text .. "\n</previous-summary>\n\n" .. UPDATE) or SUMMARIZE)
+				.. focus
+			local units = units_of(history)
+			local total_units = #units
+			local summary, dropped, kind
+			if #units > 0 or prev then
+				summary, dropped, kind = summarize(prefix, units, instruction)
+				if not summary then
+					if kind == "cancelled" then
+						st.stop = dropped
 					end
-				end
-				if prefix then
-					local p
-					p, e = fold(prefix, { prompt = TURN_PREFIX, update = UPDATE, allow_lossy = st.allow_lossy })
-					if not p then
-						return false, e
-					end
-					summary = (summary and (summary .. "\n\n---\n\n") or "")
-						.. "**Turn context (split turn):**\n\n"
-						.. p
+					return false, dropped
 				end
 			end
+			if turn then
+				local p, e, k = summarize({}, units_of(turn), SYSTEM .. "\n\n" .. TURN_PREFIX)
+				if not p then
+					if k == "cancelled" then
+						st.stop = e
+					end
+					return false, e
+				end
+				summary = (summary and (summary .. "\n\n---\n\n") or "") .. "**Turn context (split turn):**\n\n" .. p
+			end
 			if not summary then
-				return false, err or "summarization failed"
+				return false, "summarization failed"
 			end
 			-- Kimi: the history changed while summarizing (e.g. the user stepped in) → discard
 			local now = ctx.agent:messages()
@@ -970,11 +942,31 @@ return {
 			end
 			local files = track_files(summarized, prev and prev.details)
 			local full = summary
-			if info and info.lossy and info.lossy > 0 then
+			-- lossy degradation (SPEC §5.5.1 part three): say which oldest messages were left out
+			local dropped_range
+			if dropped and #dropped > 0 then
+				local first, last = dropped[1][1], dropped[#dropped][#dropped[#dropped]]
+				local n = 0
+				for _, u in ipairs(dropped) do
+					n = n + #u
+				end
+				dropped_range =
+					{ from = id_of(first), to = id_of(last), messages = n, units = #dropped, of = total_units }
 				full = full
-					.. ("\n\n_Note: %d part(s) of the compacted history (binary content) could not be read; this summary is lossy there._"):format(
-						info.lossy
+					.. ("\n\n_Note: the earliest %d message(s)%s did not fit in the summary request and are not in this summary; the originals are in the session log — read them back with `read` or /tree._"):format(
+						n,
+						(dropped_range.from and dropped_range.to)
+								and (" (entries %s … %s)"):format(dropped_range.from, dropped_range.to)
+							or ""
 					)
+				if mare.ui.connected() then
+					ui.notify(
+						("Compaction: the earliest %d message(s) didn't fit and were left out of the summary (still in the session log)"):format(
+							n
+						),
+						"warning"
+					)
+				end
 			end
 			if #files.read_files > 0 then
 				full = full .. "\n\n<read-files>\n" .. table.concat(files.read_files, "\n") .. "\n</read-files>"
@@ -994,43 +986,23 @@ return {
 			end
 			full = full .. recovery_footer(summarized[1], summarized[#summarized])
 
-			-- user messages of the summarized range kept verbatim, newest first (Codex / Kimi): the
-			-- most recent one always (never truncated), older ones while within the budget
-			local preserved, budget = {}, cfg.recent_user_tokens
-			local last_user_kept = false
-			for i = #msgs, cut, -1 do
-				if msgs[i].role == "user" and not msgs[i].compaction and not msgs[i].preserved then
-					last_user_kept = true -- the newest user message is in the kept tail
-					break
-				end
-			end
-			for i = cut - 1, start, -1 do
-				local m = msgs[i]
-				if m.role == "user" and not m.compaction and not m.preserved then
-					local t = msg_tokens(m)
-					if not last_user_kept then
-						table.insert(preserved, 1, m)
-						budget = budget - t
-						last_user_kept = true
-					elseif t <= budget then
-						table.insert(preserved, 1, m)
-						budget = budget - t
-					else
-						break -- this and older ones live on in the summary only
-					end
-				end
-			end
+			-- user messages of the summarized range kept verbatim (Codex order: before the summary)
+			local preserved = preserve_users(msgs, start, cut)
 			local kept = {}
 			for i = cut, #msgs do
 				kept[#kept + 1] = msgs[i]
 			end
 			local tokens_before = estimate(msgs)
-			local new, cerr = commit(full, kept, tokens_before, files, {
+			local details = files
+			details.dropped = dropped_range
+			local new, cerr = commit(full, kept, tokens_before, details, {
 				method = "local",
 				range = { summarized[1], summarized[#summarized] },
 				preserved = preserved,
+				dropped = dropped_range,
 			})
 			if not new then
+				st.stop = cerr -- a persistence failure stops the compaction
 				return false, cerr
 			end
 			st.summary, st.split = full, split
@@ -1062,36 +1034,9 @@ return {
 				end)
 			end
 		end
-		function compact.stages(_, _)
-			return table.copy(cfg.stages)
-		end
+		--- measure() -> tokens the current context uses (provider-reported or estimated)
 		function compact.measure(_, _)
 			return measure()
-		end
-		function compact.threshold(_, _, model)
-			return threshold(model)
-		end
-		function compact.context_version(_, _)
-			return version
-		end
-		--- consecutive overflow → compact → retry rounds the agent allows (Kimi: 3)
-		function compact.overflow_limit(_, _)
-			return cfg.max_overflow_compactions
-		end
-		--- fold(msgs, opts) → summary | nil, err: windowed summary with the compaction budget
-		--- (branch summaries use it, SPEC §5.5.1 part four). opts: {prompt, system?, update?}
-		function compact.fold(_, _, msgs, opts)
-			opts = opts or {}
-			token = token or mare.task.token()
-			local s, err = fold(msgs, {
-				prompt = opts.prompt or SUMMARIZE,
-				update = opts.update,
-				system = opts.system,
-				previous = opts.previous,
-				allow_lossy = opts.allow_lossy,
-			})
-			token = nil
-			return s, err
 		end
 
 		--- abort(): cancel a running compaction
@@ -1102,10 +1047,10 @@ return {
 		end
 
 		--- run(instructions?, opts?) → true | nil, reason
-		--- opts: {cancel, reason = "auto"|"overflow"|"manual" (default manual), only = stage name,
-		---        allow_lossy}
+		--- opts: {cancel, reason = "auto"|"overflow"|"manual" (default manual)}
 		--- auto stops as soon as the context is below the threshold; manual / overflow continue
-		--- until a summary stage succeeds (an overflow means the estimate can't be trusted).
+		--- until a summary stage succeeds (an overflow means the estimate can't be trusted). A
+		--- cancel, a policy refusal or a persistence failure stops at once.
 		function compact.run(_, _, instructions, opts)
 			opts = opts or {}
 			if busy then
@@ -1113,10 +1058,12 @@ return {
 			end
 			local reason = opts.reason or "manual"
 			local model = ctx.llm:current()
-			local limit = threshold(model)
+			local limit, cerr = threshold(model)
+			if not limit then
+				return nil, cerr
+			end
 			local before = measure()
-			local handled =
-				ctx:bail("compact/before", { reason = reason, tokens = before, threshold = limit, only = opts.only })
+			local handled = ctx:bail("compact/before", { reason = reason, tokens = before, threshold = limit })
 			if handled == false then
 				return nil, "compaction cancelled by a plugin"
 			elseif handled ~= nil then
@@ -1128,13 +1075,11 @@ return {
 				reason = reason,
 				instructions = instructions,
 				over = before > limit,
-				force_prune = opts.only == "prune" or reason == "overflow",
-				allow_lossy = opts.allow_lossy,
+				force_prune = reason == "overflow",
 			}
-			local order = opts.only and { opts.only } or cfg.stages
 			local did, summarized, errs = false, false, {}
 			local ok, perr = pcall(function()
-				for _, name in ipairs(order) do
+				for _, name in ipairs(cfg.stages) do
 					local fn = stages[name]
 					if fn then
 						local tb = measure()
@@ -1161,7 +1106,7 @@ return {
 							errs[#errs + 1] = "cancelled"
 							break
 						end
-						if opts.only then
+						if st.stop then
 							break
 						end
 						if reason == "auto" and ta <= limit then
@@ -1180,9 +1125,7 @@ return {
 			end
 			local after = measure()
 			local success
-			if opts.only then
-				success = did
-			elseif reason == "auto" then
+			if reason == "auto" then
 				-- below the threshold, or a summary was written (what's left is the kept tail)
 				success = after <= limit or summarized
 			else
@@ -1204,26 +1147,10 @@ return {
 			if success then
 				warned_near = false
 			end
-			if success and compactions > cfg.warn_after_compactions and not warned_long and mare.ui.connected() then
-				warned_long = true
-				ui.notify(
-					"Long sessions with many compactions lose accuracy — consider starting a new session",
-					"info"
-				)
-			end
 			if not success then
 				return nil, err
 			end
 			return true
-		end
-
-		--- prune(threshold?) → true when pruning brought the context under `threshold`
-		function compact.prune(self, caller, limit)
-			local ok = compact.run(self, caller, nil, { only = "prune" })
-			if not ok then
-				return false
-			end
-			return limit == nil or measure() <= limit
 		end
 		ctx:provide("compact", compact)
 
@@ -1236,7 +1163,7 @@ return {
 			if cfg.auto and model and model.context_window then
 				local limit = threshold(model)
 				local used = measure(msgs)
-				if used > limit and mare.task.clock() >= retry_at then
+				if limit and used > limit and mare.task.clock() >= retry_at then
 					local ok = compact.run(compact, ctx, nil, { reason = "auto" })
 					if ok then
 						fail_backoff, retry_at = nil, 0
@@ -1246,7 +1173,7 @@ return {
 							math.min((fail_backoff or cfg.failure_backoff_ms / 2) * 2, cfg.failure_backoff_max_ms)
 						retry_at = mare.task.clock() + fail_backoff
 					end
-				elseif used > limit * 0.9 and not warned_near then
+				elseif limit and used > limit * 0.9 and not warned_near then
 					warned_near = true
 					ctx:emit("compact/approaching", { tokens = used, threshold = limit })
 					if mare.ui.connected() then
@@ -1260,7 +1187,7 @@ return {
 		end, { priority = 10 })
 
 		ctx:on("session/new", function()
-			compactions, warned_long, warned_near = 0, false, false
+			warned_near = false
 			version = version + 1
 		end)
 
@@ -1302,19 +1229,15 @@ return {
 		end)
 
 		if ctx.commands then
-			local ONLY = { prune = "prune", offload = "offload", ["local"] = "local", remote = "remote" }
 			ctx.commands:register("compact", {
-				description = "Compact the conversation (/compact [focus] | prune | offload | local | remote)",
+				description = "Compact the conversation (/compact [focus])",
 				run = function(args)
 					if ctx.agent:busy() then
 						ui.notify("Wait for the current run to finish", "warning")
 						return
 					end
-					local word, rest = (args or ""):match("^%s*(%S*)%s*(.-)%s*$")
-					local only = ONLY[word]
-					local focus = only and rest or args
 					ctx:spawn(function()
-						local ok, err = compact.run(compact, ctx, focus, { only = only })
+						local ok, err = compact.run(compact, ctx, args)
 						if not ok then
 							ui.notify("Compaction skipped: " .. tostring(err), "warning")
 						end
@@ -1323,5 +1246,12 @@ return {
 				end,
 			})
 		end
+		-- the configured model at startup: a budget that doesn't work is reported right away
+		ctx:spawn(function()
+			local okm, m = pcall(ctx.llm.current, ctx.llm)
+			if okm and m then
+				check_model(m)
+			end
+		end)
 	end,
 }

@@ -25,6 +25,59 @@ local EFFORT_MAP = { off = "none", minimal = "minimal", low = "low", medium = "m
 
 local M = {}
 
+--- Codex compact_remote.rs `trim_function_call_history_to_fit_context_window` (Apache-2.0):
+--- before /responses/compact, rewrite the newest tool outputs to a fixed note while the estimate
+--- (instructions + items) exceeds the window; stops at the first item that isn't a tool output.
+local TRUNCATED_OUTPUT = "Output exceeded the available model context and was truncated"
+function M.trim_outputs_to_window(input, instructions, model)
+	local window = model and model.context_window
+	if not window then
+		return input
+	end
+	local function est(x)
+		return mare.text.tokens(type(x) == "string" and x or mare.json.encode(x))
+	end
+	local sizes, total = {}, est(instructions or "")
+	for i, item in ipairs(input) do
+		sizes[i] = est(item)
+		total = total + sizes[i]
+	end
+	for i = #input, 1, -1 do
+		if total <= window then
+			break
+		end
+		local item = input[i]
+		if item.type ~= "function_call_output" and item.type ~= "custom_tool_call_output" then
+			break
+		end
+		local repl = table.copy(item)
+		repl.output = TRUNCATED_OUTPUT
+		total = total - sizes[i] + est(repl)
+		input[i] = repl
+	end
+	return input
+end
+
+--- Codex compact_remote.rs `should_keep_compacted_history_item`: of the server's compacted
+--- history keep user / assistant messages and compaction items; drop developer messages (stale
+--- instructions), reasoning, tool calls / outputs and anything unknown.
+function M.keep_compacted_items(items)
+	local out = {}
+	for _, item in ipairs(items) do
+		local t = item.type
+		local keep
+		if t == "message" or (t == nil and item.role) then
+			keep = item.role == "user" or item.role == "assistant"
+		else
+			keep = t == "compaction" or t == "compaction_summary" or t == "context_compaction"
+		end
+		if keep then
+			out[#out + 1] = item
+		end
+	end
+	return out
+end
+
 --- Convert mare messages to Responses `input` items.
 --- model_id: the request model. Encrypted reasoning is only replayed to the model that produced
 --- it (pi transform-messages: reasoning is dropped when the model changes).
@@ -318,12 +371,14 @@ function M.new_parser(sink)
 	local P = { content = {}, tools = {}, usage = nil, stop = "stop", text_idx = {}, error = nil }
 
 	function P.feed(ev)
-		if ev.data == "[DONE]" then
+		local data = ev.data or ""
+		if data == "[DONE]" or not data:match("%S") then
 			return
 		end
-		local d = mare.json.decode(ev.data)
-		if not d then
-			return
+		local d = mare.json.decode(data)
+		if type(d) ~= "table" then
+			-- typed stream: an unparseable event is a protocol error, not retried (dsh sse.ts:14-17)
+			error({ message = "OpenAI: malformed stream event", kind = "malformed_response" })
 		end
 		local t = d.type or ev.event
 		if t == "response.output_item.added" then
@@ -432,7 +487,7 @@ function M.new_parser(sink)
 		end
 		if not P.completed then
 			-- Codex: a stream that ends without response.completed was cut off; retry it
-			error({ message = "stream ended before response.completed", retryable = true })
+			error({ message = "stream ended before response.completed", kind = "stream_closed" })
 		end
 		local has_tool = false
 		for _, b in ipairs(P.content) do
@@ -464,6 +519,7 @@ return {
 	config = {
 		base_url = nil, -- API-key endpoint override (default https://api.openai.com/v1)
 		codex_base_url = "https://chatgpt.com/backend-api",
+		auth_base_url = AUTH_BASE,
 		verbosity = nil, -- override the model default (low|medium|high)
 		stream_idle_timeout_ms = 300000,
 		originator = "mare",
@@ -472,6 +528,17 @@ return {
 		-- "auto" | "http" | any name a transport plugin answers on `provider/transport`
 		-- (the WebSocket transport, SPEC §4, plugs in here)
 		transport = "auto",
+		-- request header carrying the session id on every request of a session (main and
+		-- auxiliary: compaction, summaries), for endpoints that require one; nil = none
+		session_header = nil,
+		-- opencode Go subscription (SPEC §5.1): the same Responses wire format with an API key,
+		-- plus a stable per-session `x-opencode-session` header (400 MissingSessionID without it)
+		opencode_go = {
+			base_url = "https://opencode.ai/inference/go/openai/v1",
+			session_header = "x-opencode-session",
+			-- request fields this endpoint rejects (dropped before sending; measured live)
+			drop_fields = {},
+		},
 	},
 	M = M,
 	apply = function(ctx, cfg)
@@ -487,16 +554,33 @@ return {
 			return llm:has_api_key("openai", { "OPENAI_API_KEY" })
 		end
 
-		local function token_request(form)
+		-- refresh failures the user must act on (Codex login/src/auth/manager.rs:185-190, 1383-1401)
+		local REFRESH_FAILED = {
+			refresh_token_expired = "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.",
+			refresh_token_reused = "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
+			refresh_token_invalidated = "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
+		}
+		local function token_request(form, timeout_ms)
 			local r = mare.http.request({
 				method = "POST",
-				url = AUTH_BASE .. "/oauth/token",
+				url = (cfg.auth_base_url or AUTH_BASE) .. "/oauth/token",
 				form = form,
-				timeout_ms = 30000,
+				timeout_ms = timeout_ms or 30000,
 			})
-			local body = r:json()
-			if not r.ok or not body or not body.access_token then
-				error("token request failed (" .. r.status .. "): " .. mare.json.encode(body or {}))
+			local text = r:text()
+			local body = mare.json.decode(text)
+			if not r.ok or type(body) ~= "table" or not body.access_token then
+				local code = type(body) == "table"
+					and (type(body.error) == "table" and body.error.code or body.error or body.code)
+				local known = code and REFRESH_FAILED[string.lower(tostring(code))]
+				if form.grant_type == "refresh_token" and r.status >= 400 and r.status < 500 then
+					error({
+						message = known
+							or "Your access token could not be refreshed. Please log out and sign in again.",
+						kind = "auth",
+					})
+				end
+				error("token request failed (" .. r.status .. "): " .. text:sub(1, 300))
 			end
 			local claims = decode_jwt(body.access_token) or {}
 			local acct = claims[JWT_CLAIM] and claims[JWT_CLAIM].chatgpt_account_id
@@ -509,25 +593,63 @@ return {
 			}
 		end
 
-		local function fresh_oauth(force)
+		--- A valid ChatGPT token, refreshed when needed (pi ai/src/auth/resolve.ts:102-156, Codex
+		--- manager.rs): refresh 5 minutes early; several mare processes (sub-agents) share auth.json,
+		--- so the refresh runs under a cross-process lock and re-checks inside it — another process
+		--- may have refreshed already (its token is used, the refresh token is not spent twice). A
+		--- cancel only ends the wait for the lock, never a refresh in flight (the server would have
+		--- rotated the token and the new one would be lost). The refresh itself has 15 s.
+		local EARLY_MS = 5 * 60 * 1000
+		local function fresh_oauth(force, cancel)
 			local a = oauth()
 			if not a then
 				return nil
 			end
-			if not force and a.expires and a.expires - 60000 > mare.task.now() then
+			local function valid(t)
+				return t and t.expires and t.expires - EARLY_MS > mare.task.now()
+			end
+			if not force and valid(a) then
 				return a
 			end
-			local n = token_request({ grant_type = "refresh_token", refresh_token = a.refresh, client_id = CLIENT_ID })
-			n.refresh = n.refresh or a.refresh
-			n.account_id = n.account_id or a.account_id
-			llm:auth_set("openai-codex", n)
-			return n
+			local guard = mare.lock.file(mare.paths.auth .. ".lock", { cancel = cancel, timeout_ms = 30000 })
+			local ok, res = pcall(function()
+				local d = oauth()
+				if not d then
+					return nil
+				end
+				if a.account_id and d.account_id and d.account_id ~= a.account_id then
+					-- Codex manager.rs:1715: logged out / into another account meanwhile
+					error({
+						message = "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.",
+						kind = "auth",
+					})
+				end
+				if d.access ~= a.access and valid(d) then
+					return d -- refreshed by another process while we waited
+				end
+				if not force and valid(d) then
+					return d
+				end
+				local n = token_request(
+					{ grant_type = "refresh_token", refresh_token = d.refresh, client_id = CLIENT_ID },
+					15000
+				)
+				n.refresh = n.refresh or d.refresh
+				n.account_id = n.account_id or d.account_id
+				llm:auth_set("openai-codex", n)
+				return n
+			end)
+			guard:release()
+			if not ok then
+				error(res, 0)
+			end
+			return res
 		end
 
 		local function login_codex()
 			local pk = mare.crypto.pkce()
 			local state = mare.crypto.random_hex(16)
-			local url = mare.http.build_url(AUTH_BASE .. "/oauth/authorize", {
+			local url = mare.http.build_url((cfg.auth_base_url or AUTH_BASE) .. "/oauth/authorize", {
 				response_type = "code",
 				client_id = CLIENT_ID,
 				redirect_uri = REDIRECT_URI,
@@ -604,7 +726,10 @@ return {
 			end
 		end
 
-		local function endpoint()
+		local function endpoint(prov)
+			if prov and prov.endpoint then
+				return prov.endpoint()
+			end
 			local o = oauth()
 			if o then
 				local a = fresh_oauth()
@@ -639,8 +764,15 @@ return {
 			turn_state = nil
 		end)
 
-		local function stream(req, sink, retried_auth)
-			local url, headers, codex = endpoint()
+		-- the provider this request goes to: OpenAI (API key or ChatGPT subscription) by default,
+		-- or another Responses endpoint registered below (opencode Go)
+		local OPENAI = { name = "openai", label = "OpenAI", codex_headers = true }
+		local function session_value(req)
+			return req.session_id
+		end
+
+		local function stream_for(prov, req, sink, retried_auth)
+			local url, headers, codex = endpoint(prov)
 			local model = req.model
 			local body = {
 				model = model.id,
@@ -648,7 +780,7 @@ return {
 				input = M.convert_messages(req.messages, model.id),
 				stream = true,
 				store = false,
-				tool_choice = "auto",
+				tool_choice = req.tool_choice == "none" and "none" or "auto",
 				parallel_tool_calls = true,
 				include = { "reasoning.encrypted_content" },
 			}
@@ -662,17 +794,24 @@ return {
 			end
 			-- Codex build_session_headers + responses.rs: session-id / thread-id, the request id,
 			-- the sticky-routing token of this turn and the sub-agent kind
-			if req.session_id then
-				headers["session-id"] = req.session_id
-				headers["thread-id"] = req.session_id
-				headers["x-client-request-id"] = req.session_id
+			if prov.codex_headers then
+				if req.session_id then
+					headers["session-id"] = req.session_id
+					headers["thread-id"] = req.session_id
+					headers["x-client-request-id"] = req.session_id
+				end
+				if turn_state then
+					headers["x-codex-turn-state"] = turn_state
+				end
+				local subagent = req.subagent or (mare.mode == "child" and "collab_spawn" or nil)
+				if subagent then
+					headers["x-openai-subagent"] = subagent
+				end
 			end
-			if turn_state then
-				headers["x-codex-turn-state"] = turn_state
-			end
-			local subagent = req.subagent or (mare.mode == "child" and "collab_spawn" or nil)
-			if subagent then
-				headers["x-openai-subagent"] = subagent
+			-- endpoints that want the session id in their own header (opencode Go)
+			local sh = prov.session_header or cfg.session_header
+			if sh and session_value(req) then
+				headers[sh] = session_value(req)
 			end
 			local tools = M.convert_tools(req.tools, function(name)
 				return ctx.tools and ctx.tools:get(name)
@@ -689,28 +828,37 @@ return {
 			if not codex and req.max_tokens then
 				body.max_output_tokens = req.max_tokens
 			end
+			for _, f in ipairs(prov.drop_fields or {}) do
+				body[f] = nil
+			end
 			for k, v in pairs(cfg.headers or {}) do
 				headers[k] = v
 			end
 			-- extension points (SPEC §1): rewrite the wire request (waterfall), then let a
 			-- transport plugin take it (bail → a response with :next_event()); default: HTTP SSE
-			local wire = { provider = "openai", url = url, headers = headers, body = body, model = model.id }
+			local wire = { provider = prov.name, url = url, headers = headers, body = body, model = model.id }
 			wire = ctx:waterfall("provider/request", wire) or wire
 			local ok, resp
 			local custom = ctx:bail(
 				"provider/transport",
-				{ provider = "openai", transport = cfg.transport, request = wire, cancel = req.cancel }
+				{ provider = prov.name, transport = cfg.transport, request = wire, cancel = req.cancel }
 			)
 			if custom ~= nil then
 				ok, resp = true, custom
 			else
-				ok, resp = pcall(
-					mare.http.request,
-					{ method = "POST", url = wire.url, headers = wire.headers, json = wire.body, cancel = req.cancel }
-				)
+				ok, resp = pcall(mare.http.request, {
+					method = "POST",
+					url = wire.url,
+					headers = wire.headers,
+					json = wire.body,
+					cancel = req.cancel,
+					fresh = req.fresh_connection,
+					idle_timeout_ms = req.idle_timeout_ms or cfg.stream_idle_timeout_ms,
+					header_timeout_ms = req.header_timeout_ms,
+				})
 			end
 			if not ok then
-				error({ message = tostring(resp), retryable = true })
+				error({ message = tostring(resp) })
 			end
 			if not resp.ok and resp.status == 401 and codex and not retried_auth then
 				-- Codex: on 401 re-read credentials from disk (another process may have rotated the
@@ -720,7 +868,7 @@ return {
 				if disk and ("Bearer " .. disk.access) == used then
 					pcall(fresh_oauth, true)
 				end
-				return stream(req, sink, true)
+				return stream_for(prov, req, sink, true)
 			end
 			if not resp.ok then
 				local text = resp:text()
@@ -732,15 +880,24 @@ return {
 				if j and j.detail then
 					msg = tostring(j.detail)
 				end
-				local retry_after = tonumber(resp.headers["retry-after"] or "")
 				local e = M.classify(
-					("OpenAI %d: %s"):format(resp.status, msg),
+					("%s %d: %s"):format(prov.label, resp.status, msg),
 					j and j.error and j.error.code,
 					resp.status,
 					j and j.error
 				)
-				if retry_after then
-					e.retry_after_ms = retry_after * 1000
+				-- Retry-After: seconds, HTTP date or retry-after-ms (parsed by mare.http)
+				e.retry_after_ms = mare.http.retry_after(resp.headers or {}) or e.retry_after_ms
+				local xs = resp.headers and resp.headers["x-should-retry"]
+				if xs == "true" then
+					e.should_retry = true
+				elseif xs == "false" then
+					e.should_retry = false
+				end
+				if not e.kind and resp.status == 413 then
+					e.kind = "payload_too_large"
+				elseif not e.kind and (resp.status == 401 or resp.status == 403) then
+					e.kind = "auth"
 				end
 				error(e)
 			end
@@ -751,32 +908,30 @@ return {
 			end
 			local limits = M.parse_rate_limits(resp.headers or {})
 			if limits then
-				ctx:emit("llm/rate-limits", { provider = "openai", limits = limits })
+				ctx:emit("llm/rate-limits", { provider = prov.name, limits = limits })
 			end
 			local P = M.new_parser(sink)
 			local hook_events = ctx:has_listeners("provider/event")
-			local idle = cfg.stream_idle_timeout_ms or 300000
 			while true do
-				-- Codex stream_idle_timeout: no event for too long → retryable failure
-				local done, ev = mare.task.timeout(idle, function()
-					return resp:next_event()
-				end)
-				if not done then
-					error({ message = ("stream idle for %ds"):format(idle // 1000), retryable = true })
-				end
+				-- the idle watchdog lives in mare.http (any byte counts, heartbeats included) and
+				-- raises a retryable `transport:` error (Codex stream_idle_timeout)
+				local ev = resp:next_event()
 				if not ev then
 					break
 				end
 				-- raw stream events for observers (SPEC §1 "能接入"); returning a table replaces it.
 				-- Only dispatched when someone listens: this runs per stream chunk
 				if hook_events then
-					ev = ctx:waterfall("provider/event", ev, { provider = "openai" }) or ev
+					ev = ctx:waterfall("provider/event", ev, { provider = prov.name }) or ev
 				end
 				P.feed(ev)
 			end
 			local msg = P.finish()
 			msg.subscription = codex or nil -- ChatGPT plan: no per-token cost
 			return msg
+		end
+		local function stream(req, sink)
+			return stream_for(OPENAI, req, sink)
 		end
 
 		--- /responses/compact (Codex endpoint/compact.rs + compact_remote.rs): the server compacts
@@ -786,10 +941,12 @@ return {
 			url = url .. "/compact"
 			headers["accept"] = "application/json"
 			local model = req.model
+			local instructions = req.system ~= "" and req.system or "You are a helpful assistant."
+			local input = M.trim_outputs_to_window(M.convert_messages(req.messages, model.id), instructions, model)
 			local body = {
 				model = model.id,
-				instructions = req.system ~= "" and req.system or "You are a helpful assistant.",
-				input = M.convert_messages(req.messages, model.id),
+				instructions = instructions,
+				input = input,
 				parallel_tool_calls = true,
 			}
 			local tools = M.convert_tools(req.tools or {}, function(name)
@@ -805,6 +962,9 @@ return {
 				body.prompt_cache_key = req.session_id
 				headers["session-id"] = req.session_id
 				headers["thread-id"] = req.session_id
+				if cfg.session_header then
+					headers[cfg.session_header] = req.session_id
+				end
 			end
 			if turn_state then
 				headers["x-codex-turn-state"] = turn_state
@@ -823,17 +983,24 @@ return {
 				cancel = req.cancel,
 			})
 			if not ok then
-				return nil, tostring(resp)
+				if req.cancel and req.cancel:is_cancelled() then
+					return nil, "cancelled", "cancelled"
+				end
+				local e = tostring(resp)
+				-- a network policy refusal stops compaction; it isn't a reason to try another way
+				local denied = e:find("not allowed", 1, true) or e:find("denied", 1, true)
+				return nil, e, denied and "policy" or "transport"
 			end
 			local text = resp:text()
 			if not resp.ok then
-				return nil, ("OpenAI compact %d: %s"):format(resp.status, text:sub(1, 300))
+				return nil, ("OpenAI compact %d: %s"):format(resp.status, text:sub(1, 300)), "server"
 			end
 			local j = mare.json.decode(text)
-			if type(j) ~= "table" or type(j.output) ~= "table" or #j.output == 0 then
-				return nil, "OpenAI compact returned no history"
+			local items = type(j) == "table" and type(j.output) == "table" and M.keep_compacted_items(j.output) or {}
+			if #items == 0 then
+				return nil, "OpenAI compact returned no usable history", "invalid"
 			end
-			return { items = j.output, model = model.id, subscription = codex or nil }
+			return { items = items, model = model.id, subscription = codex or nil }
 		end
 
 		llm:register_provider({
@@ -847,6 +1014,8 @@ return {
 			default_model = "gpt-6.1-terra",
 			default_context = 400000,
 			default_max_output = 128000,
+			-- Responses call ids: [A-Za-z0-9_-], at most 64 characters
+			tool_id_policy = { max = 64 },
 			default_reasoning = true,
 			is_configured = function()
 				return oauth() ~= nil or has_key()
@@ -940,6 +1109,64 @@ return {
 					efforts = { "minimal", "low", "medium", "high" },
 					edit_tool = "apply_patch",
 					cost = { input = 0.2, output = 1.2, cache_read = 0.02, cache_write = 0.25 },
+				},
+			},
+		})
+
+		-- opencode Go subscription (SPEC §5.1): Responses API with an API key; every request of a
+		-- session carries the same `x-opencode-session` (opencode docs console/go)
+		local og = cfg.opencode_go or {}
+		local OPENCODE = {
+			name = "opencode-go",
+			label = "opencode Go",
+			session_header = og.session_header or "x-opencode-session",
+			drop_fields = og.drop_fields or {},
+			endpoint = function()
+				local key = llm:api_key("opencode-go", { "OPENCODE_API_KEY" })
+				if not key then
+					error({
+						message = "opencode Go is not configured: run /login opencode-go or set OPENCODE_API_KEY",
+						retryable = false,
+						kind = "auth",
+					})
+				end
+				return llm:base_url("opencode-go", og.base_url or "https://opencode.ai/inference/go/openai/v1")
+					.. "/responses",
+					{ ["authorization"] = "Bearer " .. key, ["accept"] = "text/event-stream" },
+					false
+			end,
+		}
+		llm:register_provider({
+			name = "opencode-go",
+			login = function()
+				local key = ui.input({ title = "opencode Go API key", secret = true })
+				if key and key ~= "" then
+					llm:auth_set("opencode-go", { type = "api_key", key = key })
+				end
+			end,
+			login_label = "opencode Go subscription (API key)",
+			default_model = "crouton-alpha-free",
+			default_context = 1000000,
+			default_max_output = 32000,
+			tool_id_policy = { max = 64 },
+			default_reasoning = true,
+			is_configured = function()
+				return llm:has_api_key("opencode-go", { "OPENCODE_API_KEY" })
+			end,
+			auth_mode = function()
+				return llm:has_api_key("opencode-go", { "OPENCODE_API_KEY" }) and "api_key" or nil
+			end,
+			stream = function(req, sink)
+				return stream_for(OPENCODE, req, sink)
+			end,
+			models = {
+				{
+					id = "crouton-alpha-free",
+					name = "Crouton Alpha (free)",
+					context_window = 1000000,
+					max_output = 32000,
+					reasoning = true,
+					cost = { input = 0, output = 0, cache_read = 0, cache_write = 0 },
 				},
 			},
 		})

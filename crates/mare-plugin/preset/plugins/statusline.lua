@@ -74,7 +74,8 @@ return {
 							-- a restriction the backend can't enforce was accepted (Windows default tier)
 							and { text = "PARTIAL", style = "MareModeCustom" }
 						or {
-							text = MODE_TEXT[mode] or string.upper(mode),
+							-- no permissions plugin: a badge that can't be mistaken for a preset
+							text = ctx.permissions and (MODE_TEXT[mode] or string.upper(mode)) or "PERMISSIONS OFF",
 							style = MODE_STYLE[mode] or "MareModeCustom",
 						}
 				end
@@ -139,13 +140,14 @@ return {
 			ctx.ui:invalidate("left")
 		end)
 		if not ctx.permissions then
-			-- disabled or removed in init.lua: say so once per launch (SPEC §5.9)
+			-- disabled or removed in init.lua: a prominent warning on every launch (SPEC §5.9), in the
+			-- TUI and on stderr for headless / RPC runs
+			local WARN = "Permissions are off: commands run with full access (no sandbox, no approvals)"
 			ctx:on("app/ready", function()
 				if ui.connected() then
-					ui.notify(
-						"Permissions are off: commands run with full access (no sandbox, no approvals)",
-						"warning"
-					)
+					ui.notify(WARN, "error")
+				else
+					io.stderr:write("mare: warning: " .. WARN .. "\n")
 				end
 			end)
 		end

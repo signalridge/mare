@@ -239,6 +239,8 @@ return {
 				input = spec.input,
 				cwd = spec.cwd,
 				env = spec.env,
+				env_include = spec.env_include,
+				env_exclude = spec.env_exclude,
 				sandbox = spec.sandbox,
 				spill = spec.spill,
 				buffer_bytes = cfg.buffer_bytes,

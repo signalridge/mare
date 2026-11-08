@@ -52,6 +52,17 @@ return {
 		-- in for the model-facing bash tool (`!cmd` keeps using bash)
 		powershell = "auto", -- "auto" (on Windows) | true | false | "replace"
 		prelude = nil, -- string or list run before every shell command (bash tool, `!cmd`), e.g. 'eval "$(mise env -s bash)"'
+		-- environment for spawned commands (SPEC §3.6 part two.6, dsh scrubbedParentEnv): the parent
+		-- environment minus /KEY|PASSWORD|SECRET|TOKEN/i and MARE_* names. include: names to keep
+		-- anyway (e.g. "GH_TOKEN"); exclude: more names to drop; set: name -> value added after
+		env = { include = {}, exclude = {}, set = {} },
+		-- bash runs in one persistent shell per agent (SPEC §8.1 part three, dsh
+		-- shell/tool-bash-persistent): cwd, exported variables and functions carry over; "fresh":
+		-- a new shell for every call, starting in the session directory
+		shell_session = "persistent",
+		-- a command silent this long is returned as "still running" (moved to a background job,
+		-- Codex unified_exec yield; jcode stall hint, once per silence); 0 = only the timeout
+		stall_ms = 30000,
 	},
 	apply = function(ctx, cfg)
 		MAX_LINES, MAX_BYTES = cfg.max_lines, cfg.max_bytes
@@ -68,6 +79,10 @@ return {
 
 		local tools = {}
 		local def_seq = 0
+		-- the bash tool's carried-over working directory (see bash_with_cwd below)
+		local start_cwd = mare.cwd
+		local shell_cwd = mare.cwd
+		local pshell, reset_shell -- the persistent shell (see run_persistent below)
 		-- bumped whenever the effective permission policy may have changed (preset switch, rule
 		-- edits): approvals given under an older policy are void (SPEC §3.2)
 		local policy_gen = 0
@@ -284,7 +299,12 @@ return {
 				max_line_chars = line_chars or 0,
 			})
 			if info.truncated then
-				out = out .. ("\n[output truncated: %d of %d lines shown]"):format(info.shown_lines, info.total_lines)
+				-- say exactly which lines are shown (the bash notice adds the full-output file)
+				local h, t, n = info.head_lines or 0, info.tail_lines or 0, info.total_lines
+				local which = t > 0 and h > 0 and ("lines 1-%d and %d-%d"):format(h, n - t + 1, n)
+					or t > 0 and ("lines %d-%d"):format(n - t + 1, n)
+					or ("lines 1-%d"):format(h)
+				out = out .. ("\n[output truncated: showing %s of %d]"):format(which, n)
 			end
 			return out, info.truncated
 		end
@@ -487,7 +507,7 @@ return {
 				local snap = {
 					name = call.name,
 					arguments = clone(rewritten), -- what runs: never handed to listeners
-					cwd = mare.cwd,
+					cwd = def.uses_shell_cwd and shell_cwd or mare.cwd,
 					sandbox = requested,
 					policy_version = policy_version(),
 					tool_version = def._version,
@@ -499,6 +519,7 @@ return {
 					name = call.name,
 					arguments = clone(snap.arguments),
 					snapshot = snap.hash,
+					cwd = snap.cwd, -- permission rules with a `cwd` limit check this directory
 				}
 				local verdict = ctx:policy("tool/before", frozen, info)
 				local sandbox = verdict.sandbox
@@ -559,7 +580,7 @@ return {
 				local cur = {
 					name = call.name,
 					arguments = frozen.arguments, -- a listener that mutated the table changes the hash
-					cwd = mare.cwd,
+					cwd = def.uses_shell_cwd and shell_cwd or mare.cwd,
 					sandbox = requested,
 					policy_version = policy_version(),
 					tool_version = registry[call.name] and registry[call.name]._version,
@@ -744,8 +765,15 @@ return {
 			return { kind = "present", size = #data, mtime = st.mtime, hash = mare.crypto.sha256(data) }, data
 		end
 
+		-- records are keyed by the file's identity (device + inode; Windows volume + index), so a
+		-- symlink or another spelling of the same file finds them (SPEC §8.1 part three, dsh fs);
+		-- a file that doesn't exist yet is keyed by its resolved path. Computed at record time, so
+		-- an atomic replace (new inode) re-keys the record with the edit that caused it.
+		local function obs_key(path)
+			return mare.fs.identity(path) or ("path:" .. path)
+		end
 		local function record(path, obs)
-			observed[path] = obs
+			observed[obs_key(path)] = obs
 			ctx:emit("fs/observed", { path = path, observation = obs })
 		end
 
@@ -760,7 +788,7 @@ return {
 		end
 		--- observation(path) -> the recorded version or nil
 		function tools.observation(_, _, path)
-			return observed[mare.fs.resolve(path)]
+			return observed[obs_key(mare.fs.resolve(path))]
 		end
 
 		local function short_path(path)
@@ -773,7 +801,7 @@ return {
 		local function guard(path, verb, tool)
 			local cur, data = version_of(path)
 			if cfg.read_before_edit then
-				local prior = observed[path]
+				local prior = observed[obs_key(path)]
 				if verb == "edit" or cur then
 					if not prior then
 						return nil,
@@ -797,8 +825,10 @@ return {
 			end
 			local ev = verb == "edit" and "fs/edit-intent" or "fs/write-intent"
 			if ctx:has_listeners(ev) then
-				local v =
-					ctx:policy(ev, { path = path, tool = tool, exists = cur ~= nil, observation = observed[path] })
+				local v = ctx:policy(
+					ev,
+					{ path = path, tool = tool, exists = cur ~= nil, observation = observed[obs_key(path)] }
+				)
 				if v.decision ~= "allow" then
 					return nil, ("%s %s: %s"):format(tool, short_path(path), v.reason or "refused by policy")
 				end
@@ -819,7 +849,10 @@ return {
 						)
 				end
 			end
-			local ok, err = mare.fs.write(path, content, { atomic = true, create_new = cur.version == nil })
+			-- write through a symlink to its target: the atomic rename would otherwise replace the
+			-- link itself with a regular file and leave the real file unchanged
+			local target = (cur.version and mare.fs.identity(path)) and mare.fs.realpath(path) or path
+			local ok, err = mare.fs.write(target, content, { atomic = true, create_new = cur.version == nil })
 			if not ok then
 				if not cur.version and mare.fs.exists(path) then
 					return nil,
@@ -840,7 +873,9 @@ return {
 		function tools.with_file_lock(_, _, paths, fn)
 			local keys, seen = {}, {}
 			for _, p in ipairs(paths) do
-				local k = mare.fs.realpath(p)
+				-- the file's identity when it exists (two spellings of one file share a lock); a
+				-- file still to be created is keyed by its resolved path
+				local k = mare.fs.identity(p) or mare.fs.realpath(p)
 				if not seen[k] then
 					seen[k] = true
 					keys[#keys + 1] = k
@@ -939,11 +974,21 @@ return {
 						details = { image = true, lines = 0 },
 					}
 				end
+				-- binary files are refused with their type and size, before loading them (dsh)
+				local sn = mare.fs.sniff(path)
+				if sn.binary then
+					return {
+						content = ("Cannot read %s: it is a binary file (%s, %d bytes). Use a tool that understands this format."):format(
+							a.path,
+							sn.kind,
+							sn.size
+						),
+						is_error = true,
+						error_code = "binary_file",
+					}
+				end
 				local data = assert(mare.fs.read(path))
 				record(path, (version_of(path, data)))
-				if string.find(string.sub(data, 1, 8000), "\0", 1, true) then
-					return { content = ("Binary file (%d bytes): %s"):format(st.size, a.path) }
-				end
 				local offset = math.max(1, a.offset or 1)
 				local limit = a.limit or MAX_LINES
 				local lines = mare.text.split_lines(data)
@@ -1069,7 +1114,13 @@ return {
 					local old = cur.data
 					local new, e = mare.text.replace(old, a.old_string or "", a.new_string or "", a.replace_all)
 					if not new then
-						return { content = tostring(e), is_error = true }
+						local msg = tostring(e)
+						return {
+							content = msg,
+							is_error = true,
+							-- dsh FS_AMBIGUOUS_EDIT: callers can tell "several matches" from "not found"
+							error_code = string.find(msg, "^ambiguous_edit") and "ambiguous_edit" or "edit_not_found",
+						}
 					end
 					-- an edit that leaves the bytes unchanged is a mistake, not a success (oh-my-pi)
 					if new == old then
@@ -1118,7 +1169,23 @@ return {
 				pre = table.concat(pre, "\n")
 			end
 			if pre and pre ~= "" then
-				cmd = pre .. "\n" .. cmd
+				-- variables the prelude activates (mise, direnv) are scrubbed like the inherited ones
+				-- (SPEC §3.6 part two.6); explicitly kept / set names survive
+				local keep = {}
+				for _, n in ipairs((cfg.env or {}).include or {}) do
+					keep[#keep + 1] = n
+				end
+				for n in pairs((cfg.env or {}).set or {}) do
+					keep[#keep + 1] = n
+				end
+				local skip = #keep > 0 and ('case "$__mare_v" in %s) continue;; esac; '):format(table.concat(keep, "|"))
+					or ""
+				cmd = pre
+					.. "\nfor __mare_v in $(env | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do "
+					.. skip
+					.. 'case "$(printf %s "$__mare_v" | tr a-z A-Z)" in *KEY*|*PASSWORD*|*SECRET*|*TOKEN*) unset "$__mare_v";; esac; '
+					.. "done; unset __mare_v\n"
+					.. cmd
 			end
 			local sh, err = shell_config()
 			if not sh then
@@ -1149,22 +1216,62 @@ return {
 			if ok and st and st.session_id then
 				env.MARE_SESSION_ID = st.session_id
 			end
+			for k, v in pairs((cfg.env or {}).set or {}) do
+				env[k] = v
+			end
 			for k, v in pairs(extra or {}) do
 				env[k] = v
 			end
 			return env
 		end
+		--- env_policy() -> {env_include, env_exclude} for mare.proc.run / start / pty
+		function tools.env_policy(_, _)
+			local e = cfg.env or {}
+			return { env_include = e.include or {}, env_exclude = e.exclude or {} }
+		end
+		-- spill files carry the owning pid; files of processes that no longer exist are leftovers
+		-- of a crash and are removed at startup (SPEC §8.1 part three; mare's own — no reference
+		-- project cleans these up)
 		local function new_spill()
-			return ("%s/spill/bash-%s-%s.log"):format(
+			return ("%s/spill/bash-%d-%s-%s.log"):format(
 				mare.paths.state,
+				mare.pid or 0,
 				mare.date("%Y%m%d-%H%M%S"),
 				mare.crypto.random_hex(3)
 			)
 		end
+		local function clean_spill()
+			local dir = mare.paths.state .. "/spill"
+			local ok, entries = pcall(mare.fs.list, dir)
+			if not ok or type(entries) ~= "table" then
+				return
+			end
+			for _, e in ipairs(entries) do
+				local name = type(e) == "table" and e.name or e
+				local pid = type(name) == "string" and tonumber(string.match(name, "^%a+%-(%d+)%-"))
+				if pid and pid ~= mare.pid and not mare.proc.alive(pid) then
+					pcall(mare.fs.remove, dir .. "/" .. name)
+				end
+			end
+		end
+		ctx:spawn(clean_spill)
 
 		--- result of a bash run. r = {out, dropped, code, notes={...}, failed}
+		-- command output → model text; binary bytes (NUL) are reported, not passed on (pi
+		-- sanitizeBinaryOutput). `saw_binary` is read by the bash_result call that follows.
+		local saw_binary = false
+		local function clean_output(raw)
+			raw = raw or ""
+			saw_binary = string.find(raw, "\0", 1, true) ~= nil
+			return mare.text.sanitize(raw)
+		end
 		local function bash_result(a, r, spill)
 			local out = r.out
+			if saw_binary then
+				saw_binary = false
+				r.notes = r.notes or {}
+				table.insert(r.notes, 1, "[the output contained binary data; non-text bytes were removed]")
+			end
 			local parts = { out }
 			-- pi: when the output will be truncated, point the model at the complete output file
 			local _, nlines = string.gsub(out, "\n", "")
@@ -1229,7 +1336,10 @@ return {
 				spill = spill,
 				timeout_ms = math.min(a.timeout_ms or cfg.bash_timeout_ms, cfg.bash_max_timeout_ms),
 				cancel = t.cancel,
+				cwd = a._cwd,
 				env = tools.process_env(tools, ctx),
+				env_include = tools.env_policy(tools, ctx).env_include,
+				env_exclude = tools.env_policy(tools, ctx).env_exclude,
 				on_output = function(chunk)
 					tail = tail .. chunk
 					if #tail > 2 * cfg.live_tail_bytes then
@@ -1249,12 +1359,16 @@ return {
 			if r.cancelled then
 				notes[#notes + 1] = "[command aborted]"
 			end
+			if r.background_left then
+				-- the shell exited but something it started still holds the output (pi bash.ts)
+				notes[#notes + 1] = "[the command exited; background processes it started are still running]"
+			end
 			if r.stop_unconfirmed then
 				-- SPEC §3.6 part five: never claim the tree was cleaned up when it wasn't confirmed
 				notes[#notes + 1] = "[stop_unconfirmed: the process tree could not be confirmed stopped]"
 			end
 			return bash_result(a, {
-				out = mare.text.sanitize(r.stdout or ""),
+				out = clean_output(r.stdout or ""),
 				dropped = r.dropped,
 				code = r.code,
 				notes = notes,
@@ -1282,7 +1396,10 @@ return {
 				cmd = prog,
 				args = args,
 				input = input,
+				cwd = a._cwd,
 				env = tools.process_env(tools, ctx),
+				env_include = tools.env_policy(tools, ctx).env_include,
+				env_exclude = tools.env_policy(tools, ctx).env_exclude,
 				spill = spill,
 				background = a.run_in_background == true,
 			})
@@ -1318,7 +1435,7 @@ return {
 				J.kill(J, ctx, job.id, "cancelled")
 				local r = h:read({ max_bytes = cfg.bash_read_bytes })
 				return bash_result(a, {
-					out = mare.text.sanitize(r.text or ""),
+					out = clean_output(r.text or ""),
 					dropped = r.dropped,
 					notes = { "[command aborted]" },
 					failed = true,
@@ -1329,7 +1446,7 @@ return {
 				-- outlived the timeout: keep it running as a background job
 				J.background(J, ctx, job.id)
 				local r = h:read({ max_bytes = cfg.bash_read_bytes })
-				local out = mare.text.sanitize(r.text or "")
+				local out = clean_output(r.text or "")
 				return {
 					content = ("[still running after %dms; moved to background job %s]"):format(limit, job.id)
 						.. (out ~= "" and ("\n" .. out) or ""),
@@ -1347,7 +1464,7 @@ return {
 				notes[#notes + 1] = ("[stopped: %s]"):format(job.kill_reason)
 			end
 			return bash_result(a, {
-				out = mare.text.sanitize(r.text or ""),
+				out = clean_output(r.text or ""),
 				dropped = r.dropped,
 				code = st.code,
 				notes = notes,
@@ -1356,6 +1473,320 @@ return {
 				denial = denial,
 				sandbox = report,
 			}, spill)
+		end
+
+		---------------------------------------------------------------------------
+		-- the shell's working directory (SPEC §8.1 part three; user decision, after Claude Code;
+		-- design idea from pi_agent_rust's bash session, no code taken): a `cd` carries over to the
+		-- next bash call. Updated only when a foreground command exits 0; checked before every call
+		-- and, when the directory is gone, reset to the session's starting directory with a note to
+		-- the model (dsh working-directory ensure()); recorded as `working-directory/change` in the
+		-- session and restored on resume; background jobs keep the directory they started in; an
+		-- explicit `workdir` runs there without changing the carried-over directory (Codex).
+		---------------------------------------------------------------------------
+		local function set_shell_cwd(dir, reason)
+			if dir == shell_cwd then
+				return
+			end
+			local from = shell_cwd
+			shell_cwd = dir
+			if ctx.session then
+				pcall(
+					ctx.session.record,
+					ctx.session,
+					"working-directory/change",
+					{ from = from, to = dir, reason = reason }
+				)
+			end
+			ctx:emit("working-directory/change", { from = from, to = dir, reason = reason })
+		end
+		--- cwd() -> the directory the next bash command starts in
+		function tools.cwd(_, _)
+			return shell_cwd
+		end
+		--- the carried-over directory, or the starting one (with a note) when it no longer exists
+		local function ensure_shell_cwd()
+			local st = mare.fs.stat(shell_cwd)
+			if st and st.kind == "dir" then
+				return shell_cwd, nil
+			end
+			local gone = shell_cwd
+			set_shell_cwd(start_cwd, "missing")
+			return shell_cwd,
+				("[working directory %s no longer exists; this command ran in %s]"):format(gone, start_cwd)
+		end
+		ctx:on("session/loaded", function(ev)
+			reset_shell()
+			start_cwd = mare.cwd
+			shell_cwd = mare.cwd
+			-- the session plugin decides (resume_cwd): the last recorded shell directory, a chosen
+			-- session directory, or nil for the launch directory
+			if ev and type(ev.shell_cwd) == "string" then
+				shell_cwd = ev.shell_cwd
+			end
+		end)
+		-- tail reads stop at the newest compaction: write the directory again after one
+		ctx:on("compact/after", function()
+			if shell_cwd ~= start_cwd and ctx.session then
+				pcall(ctx.session.record, ctx.session, "working-directory/change", {
+					from = start_cwd,
+					to = shell_cwd,
+					reason = "compaction",
+				})
+			end
+		end)
+		-- One persistent shell (dsh shell/tool-bash-persistent, translated; MIT): commands are sent
+		-- on stdin wrapped in nonce markers — `printf START; eval -- $'cmd'; s=$?; printf END s:pwd`
+		-- — and run in order. exit, timeout, cancellation or a write failure: reset, never repair; the
+		-- next call starts fresh (in the last directory that still exists).
+		local SHELL_RESET = "The persistent bash shell was reset; the next bash call starts with a fresh environment."
+		--- the output ends like an interactive question (`[y/N]`, `password:`): stdin is empty, so it
+		--- will never get an answer — say so (SPEC §8.1 "命令在等输入")
+		local PROMPTS =
+			{ "%[[yY]/[nN]%]", "%([yY]es/[nN]o%)", "[Pp]assword[^\n]*:", "[Pp]assphrase[^\n]*:", "[Cc]ontinue%?" }
+		local function input_prompt_hint(out)
+			local tail = string.sub(string.gsub(out or "", "%s+$", ""), -200)
+			local last = string.match(tail, "([^\n]*)$") or ""
+			for _, p in ipairs(PROMPTS) do
+				if string.find(last, p) then
+					return "[the command seems to be waiting for input ("
+						.. mare.text.trunc_width(last, 60)
+						.. "); stdin is empty, so it won't get an answer — rerun it non-interactively (e.g. a --yes flag) or stop it]"
+				end
+			end
+		end
+		-- pshell = { h = job handle, policy = policy version it was started under }
+		local shell_tx, shell_rx = mare.task.channel()
+		shell_tx:send(true)
+		local function bash_quote(v)
+			return "$'" .. v:gsub("\\", "\\\\"):gsub("'", "\\'"):gsub("\r", "\\r"):gsub("\n", "\\n") .. "'"
+		end
+		function reset_shell(stop)
+			local old = pshell
+			pshell = nil
+			if old and stop ~= false then
+				pcall(old.h.stop, old.h, { grace_ms = 500 })
+			end
+		end
+		ctx:on("dispose", function()
+			reset_shell()
+		end)
+		local function start_shell(cwd)
+			local sh, err = shell_config()
+			if not sh then
+				return nil, err
+			end
+			-- the same program, reading its script from stdin (`-lc` → `-l`)
+			local args = {}
+			for _, a in ipairs(sh.args) do
+				local flags = string.match(a, "^%-(%a*)c$")
+				if flags then
+					if flags ~= "" then
+						args[#args + 1] = "-" .. flags
+					end
+				else
+					args[#args + 1] = a
+				end
+			end
+			local pol = tools.env_policy(tools, ctx)
+			local ok, h = pcall(mare.proc.start, {
+				cmd = sh.path,
+				args = args,
+				cwd = cwd,
+				stdin = true,
+				env = tools.process_env(tools, ctx),
+				env_include = pol.env_include,
+				env_exclude = pol.env_exclude,
+				buffer_bytes = 8 * 1024 * 1024,
+			})
+			if not ok then
+				return nil, tostring(h)
+			end
+			-- the prelude (and the scrub of what it activates) runs once, at the start
+			local _, pargs, input = tools.shell_command(tools, ctx, ":")
+			local script = input or (pargs and pargs[#pargs]) or ":"
+			pcall(h.write, h, script .. "\n")
+			pshell = { h = h, policy = policy_version() }
+			return pshell
+		end
+		--- run one command in the persistent shell: {out, code, notes, failed, job_id?}
+		local function run_persistent(a, t)
+			local base, note = ensure_shell_cwd()
+			if pshell and pshell.policy ~= policy_version() then
+				reset_shell()
+			end
+			local notes = {}
+			if note then
+				notes[#notes + 1] = note
+				reset_shell()
+			end
+			local fresh = pshell == nil
+			local s, err = pshell or start_shell(base)
+			if not s then
+				return { out = "Could not start the shell: " .. tostring(err), failed = true, notes = notes }
+			end
+			local h = s.h
+			local nonce = mare.crypto.random_hex(8)
+			local START, END = "__MARE_BASH_START_" .. nonce .. "__", "__MARE_BASH_END_" .. nonce .. ":"
+			local pwd = mare.os == "windows" and "$( (pwd -W 2>/dev/null || pwd -P) )" or "$(pwd -P 2>/dev/null)"
+			-- stdin is empty (SPEC §8.1): a command that reads it gets EOF instead of eating the
+			-- shell's control channel or hanging
+			local line = ("printf '%%s\\n' %s; eval -- %s </dev/null; __mare_s=$?; printf '%%s%%s:%%s\\n' %s \"$__mare_s\" \"%s\"\n"):format(
+				bash_quote(START),
+				bash_quote(a.command),
+				bash_quote(END),
+				pwd
+			)
+			if not pcall(h.write, h, line) then
+				reset_shell()
+				return {
+					out = "",
+					failed = true,
+					notes = { "[shell exited before the command could be sent]", SHELL_RESET },
+				}
+			end
+			local buf, last = {}, 0
+			local limit = math.min(a.timeout_ms or cfg.bash_timeout_ms, cfg.bash_max_timeout_ms)
+			local t0 = mare.task.clock()
+			local last_out = t0
+			while true do
+				local r = h:read({ max_bytes = 1024 * 1024 })
+				if r.text and r.text ~= "" then
+					buf[#buf + 1] = r.text
+					last_out = mare.task.clock()
+				end
+				local all = table.concat(buf)
+				local e = string.find(all, END, 1, true)
+				if e then
+					local code, dir = string.match(string.sub(all, e + #END), "^(%d+):([^\n]*)\n")
+					if code then
+						local sp = string.find(all, START, 1, true)
+						local out = string.sub(all, sp and (sp + #START) or 1, e - 1)
+						out = string.gsub(string.gsub(out, "^\r?\n", ""), "\r?\n$", "")
+						if dir and dir ~= "" then
+							if mare.os == "windows" then
+								dir = string.gsub(dir, "/", "\\")
+							end
+							if dir ~= shell_cwd then
+								set_shell_cwd(dir, "cd")
+								notes[#notes + 1] = ("[working directory is now %s]"):format(dir)
+							end
+						end
+						return { out = out, code = tonumber(code), notes = notes, fresh = fresh }
+					end
+				end
+				if t.update and mare.task.clock() - last > cfg.update_interval_ms then
+					last = mare.task.clock()
+					t.update({ output = string.sub(all, -cfg.live_tail_bytes) })
+				end
+				local st = h:wait({ timeout_ms = 50, cancel = t.cancel })
+				if st.state == "exited" then
+					reset_shell(false)
+					local rest = h:read({ max_bytes = 1024 * 1024 })
+					all = all .. (rest.text or "")
+					local sp = string.find(all, START, 1, true)
+					local out = sp and string.sub(all, sp + #START) or all
+					notes[#notes + 1] = st.signal and ("[shell killed by signal: %s]"):format(st.signal)
+						or ("[shell exited: code %s]"):format(tostring(st.code))
+					notes[#notes + 1] = SHELL_RESET
+					return { out = (string.gsub(out, "^\r?\n", "")), code = st.code, notes = notes, failed = true }
+				end
+				if st.cancelled or (t.cancel and t.cancel:is_cancelled()) then
+					reset_shell()
+					notes[#notes + 1] = "[command aborted]"
+					notes[#notes + 1] = SHELL_RESET
+					return { out = table.concat(buf), notes = notes, failed = true }
+				end
+				local now = mare.task.clock()
+				local stalled = cfg.stall_ms > 0 and now - last_out >= cfg.stall_ms
+				if now - t0 >= limit or stalled then
+					-- outlived its timeout, or silent for `stall_ms`: the shell keeps running as a
+					-- background job (SPEC §5.7 / §8.1) and the next call gets a fresh one
+					reset_shell(false)
+					local J = ctx:service("jobs")
+					local id
+					if J then
+						local job = J.track(J, ctx, {
+							kind = "bash",
+							description = mare.text.trunc_width((string.gsub(a.command, "%s+", " ")), 60),
+							handle = h,
+							background = true,
+						})
+						id = job and job.id
+					else
+						pcall(h.stop, h, { grace_ms = 500 })
+					end
+					if stalled and now - t0 < limit then
+						notes[#notes + 1] = id
+								and ("[no output for %ds; still running as background job %s — check it with job_output, or stop it with job_kill]"):format(
+									cfg.stall_ms // 1000,
+									id
+								)
+							or "[command produced no output and was stopped]"
+					else
+						notes[#notes + 1] = id
+								and ("[still running after %dms; moved to background job %s]"):format(limit, id)
+							or "[command timed out]"
+					end
+					local hint = input_prompt_hint(table.concat(buf))
+					if hint then
+						notes[#notes + 1] = hint
+					end
+					notes[#notes + 1] = SHELL_RESET
+					return { out = table.concat(buf), notes = notes, failed = id == nil, job_id = id }
+				end
+			end
+		end
+		--- the bash tool: persistent shell, or a temporary one for `workdir`, background jobs,
+		--- escalated sandboxes and `shell_session = "fresh"`
+		local function bash_with_cwd(a, t, runner)
+			local temp = cfg.shell_session ~= "persistent"
+				or a.run_in_background
+				or (a.workdir and a.workdir ~= "")
+				or a.sandbox_permissions ~= nil
+			if temp then
+				local a2 = {}
+				for k, v in pairs(a) do
+					a2[k] = v
+				end
+				local base = cfg.shell_session == "persistent" and ensure_shell_cwd() or start_cwd
+				if a.workdir and a.workdir ~= "" then
+					local w = a.workdir
+					if not string.match(w, "^/") and not string.match(w, "^%a:[/\\]") then
+						w = base .. "/" .. w
+					end
+					a2._cwd = mare.fs.resolve(w)
+				else
+					a2._cwd = base
+				end
+				return runner(a2, t)
+			end
+			shell_rx:recv()
+			local ok, r = pcall(run_persistent, a, t)
+			shell_tx:send(true)
+			if not ok then
+				error(r, 0)
+			end
+			local spill = new_spill()
+			local _, nlines = string.gsub(r.out or "", "\n", "")
+			if #(r.out or "") > MAX_BYTES or nlines > MAX_LINES then
+				pcall(mare.fs.write, spill, r.out)
+			end
+			local notes = r.notes or {}
+			if r.code then
+				notes[#notes + 1] = ("[Command finished with exit code %d]"):format(r.code)
+			end
+			local res = bash_result(a, {
+				out = clean_output(r.out or ""),
+				code = nil, -- the trailer above reports it
+				notes = notes,
+				failed = r.failed,
+				job_id = r.job_id,
+			}, spill)
+			res.is_error = res.is_error or (r.code ~= nil and r.code ~= 0)
+			res.details = res.details or {}
+			res.details.code = r.code
+			return res
 		end
 
 		-- PowerShell (SPEC §2.2): discovery and arguments after pi; jobs, background and timeout
@@ -1424,7 +1855,7 @@ return {
 		if cfg.powershell ~= "replace" or not ps_cfg then
 			tools.register(tools, ctx, "bash", {
 				-- SPEC §5.7: the short description comes before the command
-				param_order = { "description", "command", "timeout_ms", "run_in_background" },
+				param_order = { "description", "command", "workdir", "timeout_ms", "run_in_background" },
 				side_effect = "external",
 				idempotent = false,
 				snippet = "Execute bash commands (ls, rg, fd, etc.)",
@@ -1448,6 +1879,10 @@ return {
 							description = "What the command does, 5-10 words, verb first (e.g. 'Run the unit tests')",
 						},
 						command = { type = "string", description = "Shell command to execute" },
+						workdir = {
+							type = "string",
+							description = "Run in this directory instead of the current one (does not change it)",
+						},
 						timeout_ms = { type = "integer", description = "Timeout in milliseconds (default 120000)" },
 						run_in_background = {
 							type = "boolean",
@@ -1457,16 +1892,19 @@ return {
 					required = { "command" },
 				},
 				timeout_ms = 24 * 3600 * 1000, -- bash enforces its own timeout
+				uses_shell_cwd = true, -- the snapshot / permission checks use the carried-over directory
 				summary = function(a)
 					local c = string.gsub(a.command or "", "\n.*", " …")
 					return ("Bash(%s)"):format(c)
 				end,
 				execute = function(a, t)
-					local J = ctx:service("jobs")
-					if J then
-						return bash_job(J, a, t)
-					end
-					return bash_direct(a, t)
+					return bash_with_cwd(a, t, function(a2, t2)
+						local J = ctx:service("jobs")
+						if J then
+							return bash_job(J, a2, t2)
+						end
+						return bash_direct(a2, t2)
+					end)
 				end,
 				render = function(a, res, expanded)
 					local out = (res.details and res.details.output)
@@ -1596,7 +2034,8 @@ return {
 						env = tools.process_env(tools, ctx),
 						timeout_ms = def.timeout_ms or cfg.bash_timeout_ms,
 					})
-					local out = mare.text.sanitize(r.stdout or "")
+					local out = clean_output(r.stdout or "")
+					saw_binary = false -- no bash_result here to report it
 					if out == "" then
 						out = (r.code == 1) and "No results." or "(no output)"
 					end

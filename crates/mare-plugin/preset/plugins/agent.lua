@@ -14,6 +14,10 @@
 --   info = {side_effect, idempotent, unconfined}. bail agent/persist {message} and
 --   agent/tool-state {call_id, name, state = "prepared"|"started"|"completed", side_effect,
 --   idempotent} -> true | {error} (the session stores them).
+--   bail agent/request {request_id, attempt} before every model request (the request marker,
+--   SPEC §3.6 part four), agent/request-end {request_id} when it ended without a reply message,
+--   agent/request-aborted {request_id, attempt} when a resume finds a request that never got a
+--   reply. Only markers are stored — streamed partial replies are never written piecemeal.
 
 return {
 	name = "agent",
@@ -25,6 +29,13 @@ return {
 		-- concurrency-safe tool calls of one turn run in parallel, at most this many at once
 		-- (dsh tool-executor-native maxParallel); results are committed in the model's order
 		max_parallel = 10,
+		-- consecutive context overflow → compact → retry rounds (Kimi)
+		max_overflow_compactions = 3,
+		-- a request interrupted by a crash is retried on resume (SPEC §3.6 part four, pi durable):
+		-- attempts shared with network retries, backoff from 2 s doubling to 60 s
+		request_retries = 3,
+		request_retry_base_ms = 2000,
+		request_retry_max_ms = 60000,
 	},
 	apply = function(ctx, cfg)
 		local A = {
@@ -42,6 +53,9 @@ return {
 			-- that failed, in order) has been re-written durably
 			persist_error = nil,
 			pending = {},
+			-- a request a resume found without a reply: {id, attempt} — the next model request
+			-- reuses its id (crash count accumulates) and continues its attempt count
+			resume_request = nil,
 		}
 
 		local function text_msg(role, text)
@@ -53,8 +67,13 @@ return {
 		--- No listener (no session) counts as written.
 		local function write_record(rec, durable)
 			local r
+			durable = durable or rec.durable
 			if rec.kind == "message" then
 				r = ctx:bail("agent/persist", { message = rec.msg, durable = durable or nil })
+			elseif rec.kind == "request" or rec.kind == "request-end" or rec.kind == "request-aborted" then
+				local p = table.copy(rec.payload)
+				p.durable = durable or nil
+				r = ctx:bail("agent/" .. rec.kind, p)
 			else
 				local p = table.copy(rec.payload)
 				p.durable = durable or nil
@@ -136,7 +155,7 @@ return {
 			end
 			if (se or "external") ~= "read" then
 				-- idempotent or not: never replayed automatically
-				return "outcome_unknown: this call may or may not have completed; check the actual state before re-running it."
+				return "outcome_unknown: this call may or may not have completed, and processes it started may still be running; check the actual state before re-running it."
 			end
 			return "interrupted: this call did not finish; it is safe to run it again."
 		end
@@ -503,6 +522,23 @@ return {
 						ctx:emit("agent/stream", ev)
 					end
 				end
+				-- request marker (SPEC §3.6 part four): a stable id, generated on the first submission
+				-- and reused by network retries (llm) and crash retries (resume); written durably
+				-- before the request is sent. Only the marker — never streamed partial replies.
+				local rr = A.resume_request
+				A.resume_request = nil
+				local rid = rr and rr.id or mare.crypto.random_hex(12)
+				local attempt0 = rr and rr.attempt or 0
+				persist({ kind = "request", durable = true, payload = { request_id = rid, attempt = attempt0 } })
+				req.request_id, req.attempt = rid, attempt0
+				req.on_attempt = function(n)
+					-- no automatic retry during a persistence fault (SPEC §3.6 part four)
+					if A.persist_error then
+						return false
+					end
+					return persist({ kind = "request", durable = true, payload = { request_id = rid, attempt = n } })
+						== true
+				end
 				local msg = ctx.llm:stream(req, sink)
 				flush()
 				msg.timestamp = mare.task.now()
@@ -516,7 +552,7 @@ return {
 				-- (compact injects agent, so it's looked up at call time, not declared as a dependency)
 				local K = msg.stop_reason == "error" and msg.error_kind == "context_overflow" and ctx:inject("compact")
 				if K then
-					local max_rounds = K.overflow_limit and K:overflow_limit() or 3
+					local max_rounds = cfg.max_overflow_compactions or 3
 					if overflow_rounds < max_rounds then
 						overflow_rounds = overflow_rounds + 1
 						local ok = K:run(nil, { cancel = token, reason = "overflow" })
@@ -538,6 +574,9 @@ return {
 				local empty = #(msg.content or {}) == 0
 				if not (empty and (msg.stop_reason == "error" or msg.stop_reason == "aborted")) then
 					append(msg)
+				else
+					-- the request ended without a reply message: not a crash on the next resume
+					persist({ kind = "request-end", payload = { request_id = rid } })
 				end
 				local truncated = msg.stop_reason == "length"
 				if truncated then
@@ -556,6 +595,19 @@ return {
 				if msg.stop_reason == "aborted" or token:is_cancelled() then
 					run_error = "aborted"
 					break
+				end
+				if msg.stop_reason == "paused" then
+					-- Anthropic pause_turn (Kimi anthropic.ts:62-91, jcode provider-anthropic:384): send
+					-- the turn back as it is to let the server continue — no user message is added
+					goto continue
+				end
+				if msg.stop_reason == "filtered" then
+					-- refused / content-filtered: say so, never retried (pi anthropic-messages.ts:1946)
+					local note = tostring(msg.error or "the model declined to answer")
+					ctx:emit("agent/notice", { level = "warning", text = note })
+					if mare.ui.connected() then
+						mare.ui.notify(note, "warning")
+					end
 				end
 				local text = ctx.llm:text_of(msg)
 				if text ~= "" then
@@ -754,6 +806,11 @@ return {
 			if opts.messages then
 				A.messages = opts.messages
 			end
+			-- a new prompt abandons an interrupted request: it won't be retried, its crash mark ends
+			if A.resume_request then
+				pcall(mare.crash.finish, "req:" .. A.resume_request.id)
+				A.resume_request = nil
+			end
 			A.busy = true
 			A.run_id = A.run_id + 1
 			A.token = mare.task.token()
@@ -907,6 +964,49 @@ return {
 		end
 		function agent.set_session_id(_, _, id)
 			A.session_id = id
+		end
+		--- restore a request that never got a reply (session resume after a crash, SPEC §3.6 part
+		--- four): record `aborted`, count the attempt and persist it first, then retry with backoff
+		--- (TUI: automatically once idle; other frontends: on continue). Past `request_retries` it
+		--- stays "request interrupted" for the user. Half-written tool calls / thinking were never
+		--- stored, so nothing of it runs or is resent.
+		function agent.set_pending_request(self, caller, rec)
+			if type(rec) ~= "table" or type(rec.request_id) ~= "string" then
+				A.resume_request = nil
+				return
+			end
+			local attempt = math.floor(tonumber(rec.attempt) or 0) + 1
+			persist({
+				kind = "request-aborted",
+				durable = true,
+				payload = { request_id = rec.request_id, attempt = attempt - 1 },
+			})
+			if attempt > cfg.request_retries then
+				A.resume_request = nil
+				pcall(mare.crash.finish, "req:" .. rec.request_id)
+				ctx:emit("agent/notice", {
+					level = "warning",
+					text = ("the last request was interrupted %d times; not retried automatically — /continue or a new prompt"):format(
+						attempt - 1
+					),
+				})
+				return
+			end
+			persist({ kind = "request", durable = true, payload = { request_id = rec.request_id, attempt = attempt } })
+			A.resume_request = { id = rec.request_id, attempt = attempt }
+			ctx:emit("agent/request-resumed", { request_id = rec.request_id, attempt = attempt })
+			if mare.mode == "tui" then
+				local delay = math.min(cfg.request_retry_base_ms * 2 ^ (attempt - 1), cfg.request_retry_max_ms)
+				ctx:spawn(function()
+					mare.task.sleep(delay)
+					if A.resume_request and not A.busy and agent.interrupted(self, caller) then
+						agent.continue(self, caller)
+					end
+				end)
+			end
+		end
+		function agent.pending_request(_, _)
+			return A.resume_request
 		end
 		--- restore queued inputs (session resume after a crash): they run as follow-ups
 		function agent.set_queued(_, _, q)
