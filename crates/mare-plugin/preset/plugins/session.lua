@@ -117,8 +117,8 @@ return {
 
 		--- add(entry, persist) -> true | nil, err. Each entry is written exactly once: the first
 		--- write creates the file with the header + earlier (unpersisted) entries, then appends this one.
-		-- file snapshots for /rewind "restore files and session": the content each file had
-		-- before the first edit after a given user prompt (in memory, this process only)
+		-- in-memory record of each file's content before this session first edited it (the
+		-- "session" scope of the Ctrl+R review page); /rewind uses core's snapshot journal instead
 		local turn_id = nil -- id of the latest user prompt
 		local snapshots = {} -- { {turn = id, path = abs, content = string|false} } in order
 		local snapped = {} -- turn .. "\0" .. path -> true
@@ -1691,67 +1691,16 @@ return {
 				return d
 			end
 
-			-- /undo [count] (alias /rewind): go back to before one of your recent prompts and put
-			-- its text in the editor (Kimi /undo, Claude Code rewind / double-Esc). Files are not
-			-- reverted. Prompts before the last compaction cannot be undone.
-			--- restore files edited at or after prompt `e` to their content before that prompt
-			local function restore_files(e)
-				-- turns from e onwards on the current branch
-				local after, seen = {}, false
-				for _, x in ipairs(path_to(S.leaf)) do
-					if x == e then
-						seen = true
-					end
-					if seen and x.type == "message" and x.message.role == "user" then
-						after[x.id] = true
-					end
-				end
-				local restored, first = 0, {}
-				for _, snap in ipairs(snapshots) do
-					if after[snap.turn] and not first[snap.path] then
-						first[snap.path] = true
-						if snap.content == false then
-							mare.fs.remove(snap.path)
-						else
-							mare.fs.write(snap.path, snap.content)
-						end
-						restored = restored + 1
-					end
-				end
-				return restored
-			end
-
+			-- /undo [count]: rewind the conversation — go back to before one of your recent prompts
+			-- (a /tree branch: the original messages stay in the tree) and put its text back in the
+			-- editor (Kimi /undo, Claude Code rewind / double-Esc). Files are not touched: /rewind
+			-- (the `changes` plugin) restores files. Prompts before the last compaction can't be undone.
 			local function rewind_to(e)
-				local mode = "session"
-				local has_files = false
-				for _, snap in ipairs(snapshots) do
-					if snap.turn then
-						has_files = true
-						break
-					end
-				end
-				if has_files then
-					local i = ui.select({
-						title = "Rewind",
-						items = {
-							{ label = "Restore files and session", detail = "undo file edits made since that prompt" },
-							{ label = "Session only", detail = "keep files as they are" },
-						},
-					})
-					if not i then
-						return
-					end
-					mode = i == 1 and "files" or "session"
-				end
-				if mode == "files" then
-					local n = restore_files(e)
-					ui.notify(("Restored %d file%s"):format(n, n == 1 and "" or "s"))
-				end
 				session.set_leaf(session, ctx, e.parent)
 				ui.set_editor(user_text(e.message))
 			end
 			reg("undo", {
-				description = "Undo recent prompts (/undo [count]); the prompt goes back to the editor",
+				description = "Rewind the conversation to before your Nth-last prompt (/undo [N], default 1); files stay — /rewind restores them",
 				run = function(args)
 					ensure_full()
 					ctx:spawn(function()
@@ -1776,29 +1725,16 @@ return {
 							ui.notify("Nothing to undo")
 							return
 						end
-						local n = tonumber(args)
-						if n then
-							rewind_to(list[math.max(1, #list - math.floor(n) + 1)])
+						-- /undo [N]: fork at the Nth-last user message (default 1, SPEC §5.4.1)
+						local n = math.max(1, math.floor(tonumber(args) or 1))
+						if n > #list then
+							ui.notify(("Only %d prompt%s to undo"):format(#list, #list == 1 and "" or "s"), "warning")
 							return
 						end
-						local items = {}
-						for i = #list, 1, -1 do
-							items[#items + 1] = {
-								label = mare.text.trunc_width(
-									(string.gsub(user_text(list[i].message), "%s+", " ")),
-									70
-								),
-								detail = (#list - i + 1) .. " back",
-							}
-						end
-						local i = ui.select({ title = "Undo to before which prompt?", items = items })
-						if i then
-							rewind_to(list[#list - i + 1])
-						end
+						rewind_to(list[#list - n + 1])
 					end)
 				end,
 			})
-			alias("rewind", "undo")
 
 			reg("tree", {
 				description = "Navigate the session tree (branch from any earlier message)",

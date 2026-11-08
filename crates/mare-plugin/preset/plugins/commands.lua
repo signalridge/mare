@@ -84,6 +84,13 @@ return {
 			end
 			return true
 		end
+		--- local_only(line) -> true when the command must only run from the TUI's own input
+		--- (`def.local_only`, e.g. /lua): RPC `command.run` and peer connections refuse it
+		function commands.local_only(_, _, line)
+			local name = string.match(line or "", "^/([%w%-_:]+)")
+			local def = name and registry[name]
+			return def ~= nil and def.local_only == true
+		end
 		ctx:provide("commands", commands)
 
 		-- route input

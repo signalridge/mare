@@ -1216,6 +1216,12 @@ return {
 			if ok and st and st.session_id then
 				env.MARE_SESSION_ID = st.session_id
 			end
+			-- this session's peer socket, when it has one: `mare peer send` from a tool reaches
+			-- it (SPEC §5.11; injected after the env scrub like every MARE_* value)
+			local me = mare.peers and mare.peers.self()
+			if me and me.socket then
+				env.MARE_PEER_SOCKET = me.socket
+			end
 			for k, v in pairs((cfg.env or {}).set or {}) do
 				env[k] = v
 			end

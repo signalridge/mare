@@ -223,11 +223,15 @@ end
 
 --- lookup(name) -> tool definition (for its `freeform` grammar, if any). Responses supports
 --- custom tools, so grammar tools are declared as `type = "custom"` (Codex apply_patch_spec.rs).
-function M.convert_tools(tools, lookup)
+--- opts.custom = false: the endpoint rejects custom tools (opencode Go: "custom tools are not
+--- supported on this endpoint") — declare every tool as a function tool; freeform tools also
+--- define JSON `parameters` (apply_patch: `{input}`), like Codex's function-type apply_patch.
+function M.convert_tools(tools, lookup, opts)
+	local custom_ok = not (opts and opts.custom == false)
 	local out = {}
 	for _, t in ipairs(tools or {}) do
 		local def = lookup and lookup(t.name)
-		local ff = def and def.freeform
+		local ff = custom_ok and def and def.freeform
 		if ff then
 			out[#out + 1] = {
 				type = "custom",
@@ -815,7 +819,7 @@ return {
 			end
 			local tools = M.convert_tools(req.tools, function(name)
 				return ctx.tools and ctx.tools:get(name)
-			end)
+			end, { custom = prov.custom_tools ~= false })
 			if #tools > 0 then
 				body.tools = tools
 			end
@@ -1121,6 +1125,8 @@ return {
 			label = "opencode Go",
 			session_header = og.session_header or "x-opencode-session",
 			drop_fields = og.drop_fields or {},
+			-- the endpoint rejects `custom` (freeform) tools with a 400 (found by the Harbor evals)
+			custom_tools = og.custom_tools == true,
 			endpoint = function()
 				local key = llm:api_key("opencode-go", { "OPENCODE_API_KEY" })
 				if not key then

@@ -4,6 +4,7 @@
 
 pub mod config_load;
 pub mod loader;
+pub mod pkg_binding;
 pub mod runtime;
 
 use std::path::PathBuf;
@@ -18,6 +19,9 @@ pub fn ui_prelude() -> std::borrow::Cow<'static, str> {
 }
 pub fn ui_components() -> std::borrow::Cow<'static, str> {
     mare_macro::preset_text!("ui_components.lua")
+}
+pub fn news_text() -> std::borrow::Cow<'static, str> {
+    mare_macro::preset_text!("NEWS.md")
 }
 pub fn types_text() -> std::borrow::Cow<'static, str> {
     mare_macro::preset_text!("types/mare.lua")
@@ -67,6 +71,8 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     fs::install(lua, &mare, env.cwd.clone())?;
     http::install(lua, &mare)?;
     mare_binding::crashguard::install(lua, &mare)?;
+    mare_binding::snapshot::install(lua, &mare)?;
+    pkg_binding::install(lua, &mare)?;
     mare_binding::mcp::install(lua, &mare)?;
     mare_binding::filelock::install(lua, &mare)?;
     net_unix::install(lua, &mare)?;
@@ -104,6 +110,7 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     paths.set("auth", mare_shared::paths::auth_file().to_string_lossy().into_owned())?;
     paths.set("sessions", mare_shared::paths::sessions_dir().to_string_lossy().into_owned())?;
     paths.set("packages", mare_shared::paths::packages_dir().to_string_lossy().into_owned())?;
+    paths.set("runtime", runtime::dir().to_string_lossy().into_owned())?;
     mare.set("paths", paths)?;
     // mare.env: callable (`mare.env("HOME")`) plus helpers (`mare.env.hostname()`, ...)
     let envt = lua.create_table()?;

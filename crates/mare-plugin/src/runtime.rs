@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use crate::loader::{BUILTIN_NAMES, builtin_text};
-use crate::{types_text, ui_components, ui_prelude};
+use crate::{news_text, types_text, ui_components, ui_prelude};
 
 pub fn dir() -> PathBuf {
     mare_shared::paths::data_dir().join("runtime")
@@ -49,6 +49,7 @@ pub fn ensure() -> Result<PathBuf> {
     write_ro(&dir.join("lua/ui_components.lua"), &ui_components())?;
     write_ro(&dir.join("lua/ui_prelude.lua"), &ui_prelude())?;
     write_ro(&dir.join("types/mare.lua"), &types_text())?;
+    write_ro(&dir.join("NEWS.md"), &news_text())?;
     std::fs::write(&stamp, version)?;
     Ok(dir)
 }

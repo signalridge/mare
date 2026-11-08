@@ -169,6 +169,19 @@ function ui.icon_set() end
 function ui.set_icons(name) end
 ---@param name "rounded"|"single"|"double"|"thick"|"hidden"
 function ui.set_border(name) end
+--- Markdown rendering options (SPEC §6.5.3; the ui plugin applies `mare.o.markdown`): glyph
+--- overrides by key (bullet1/2/3, rule, quote, code_top, code_bottom, streaming, task_done,
+--- task_todo, table_rule, note, tip, important, warning, caution) and code line numbers.
+---@param opts {glyphs?: table<string, string>, code_line_numbers?: boolean}
+function ui.set_markdown(opts) end
+--- Width of East Asian ambiguous characters (`mare.o.ambiwidth`, like Vim's `ambiwidth`).
+---@param name "single"|"double"
+function ui.set_ambiwidth(name) end
+--- An image node (SPEC §6.5.1): the terminal's protocol (Kitty / iTerm2 / sixel) or a one-line
+--- placeholder; fitted into max_rows × max_cols cells (defaults 16 × 80).
+---@param opts {path?: string, bytes?: string, max_rows?: integer, max_cols?: integer}
+---@return table node
+function ui.image(opts) end
 --- Named style for a path by file type (Yazi filetype; rules in `ui.filetypes`).
 ---@param path string
 ---@return string
@@ -875,8 +888,12 @@ function ContextService:invalidate() end
 ---@class mare.CommandsService
 local CommandsService = {}
 ---@param name string
----@param def {description?: string, run: fun(args: string), complete?: fun(prefix: string): table[]}
+---@param def {description?: string, run: fun(args: string), complete?: fun(prefix: string): table[], local_only?: boolean}
+---`local_only`: only from the terminal UI's own input (e.g. /lua); RPC `command.run` and peer connections refuse it
 function CommandsService:register(name, def) end
+---@param line string
+---@return boolean local_only
+function CommandsService:local_only(line) end
 --- Register an alias: `/name` runs `/target`; aliases are hidden from /help listings and completion.
 ---@param name string
 ---@param target string
@@ -1758,14 +1775,97 @@ mare.command = {}
 ---@param short string
 ---@param target string
 function mare.command.alias(short, target) end
+--- A package declaration (SPEC §3.3, lazy.nvim spec). `"owner/repo"`, `"owner/repo:subdir"` or a
+--- table; with no version field the newest semver tag is used, else the default branch.
 ---@class mare.PackageSpec
----@field [1] string "owner/repo" or a git URL
----@field only? string[] plugin names to load from the package
----@field rev? string tag / branch / commit
+---@field [1]? string "owner/repo", "owner/repo:subdir" or a git URL
+---@field name? string same as [1]
+---@field url? string clone URL (default https://github.com/<owner/repo>.git)
+---@field only? string[] plugins of a monorepo to load
 ---@field subdir? string
----@field url? string
+---@field version? string semver range over the tags ("^1.2")
+---@field tag? string
+---@field branch? string
+---@field commit? string an exact commit (upgrade leaves it)
+---@field rev? string any revision; "=<commit>" is an exact pin
+---@field pin? boolean upgrade leaves it alone
+---@field opts? table<string, table> per plugin: defaults under that plugin's options (deep-merged; mare.plugin wins)
+---@field config? fun(pkg: {name: string, dir?: string, subdir?: string}, opts: table) runs after the package's plugins load
+---@field enabled? boolean|fun(spec: mare.PackageSpec): boolean false: neither installed nor loaded
+---@field dependencies? (string|mare.PackageSpec)[] loaded first (declared too)
+---@field dir? string a local directory (lazy.nvim `dir`): loaded from there, never installed
+---@field import? string `lua/<import>/*.lua` under the config dir, each returning declarations
 ---@param list (mare.PackageSpec|string)[]
 function mare.packages(list) end
+
+--- State that survives `/reload` and is gone when mare exits (SPEC §3.6 part five; WezTerm
+--- `wezterm.GLOBAL`, Neovim `vim.g`). Strings, numbers, booleans and tables only; reads return
+--- copies; no lock — key by plugin name (`mare.g["my-plugin"]`).
+---@type table<string, any>
+mare.g = {}
+
+--- File snapshot journal (SPEC §5.4.1): core backs files up before tools write, remove or
+--- rename them. The `changes` plugin points it at the session and starts turns.
+mare.snapshot = {}
+---@param opts {dir: string, cap_bytes?: integer}|nil nil turns it off
+function mare.snapshot.configure(opts) end
+---@param id string later captures belong to this turn
+function mare.snapshot.begin_turn(id) end
+---@return {turn: string, files: {path: string, before?: string|false, after?: string|false, missing?: boolean}[]}[]|nil
+function mare.snapshot.turns() end
+---@param hash string a backup's hash
+---@return string|nil content nil when trimmed
+function mare.snapshot.content(hash) end
+--- Restore files touched in `turn` or later to their content before it. Files changed outside
+--- mare since are `conflicts` (left alone unless `force`); links now are `refused`; trimmed
+--- backups are `missing`.
+---@async
+---@param turn string
+---@param opts? {force?: boolean}
+---@return {restored: string[], conflicts: string[], missing: string[], refused: string[], failed: {path: string, error: string}[]}
+function mare.snapshot.restore(turn, opts) end
+
+--- Package manager for `/pkg` (SPEC §3.3); the same operations as `mare pkg …`.
+mare.pkg = {}
+---@async
+---@return {name: string, url: string, dir: string, local: boolean, installed: boolean, commit?: string, dirty: boolean, problem?: string, constraint?: string}[]
+function mare.pkg.status() end
+---@async
+---@param action "sync"|"upgrade"|"restore"|"clean"
+---@param name? string upgrade only this package
+---@return {ok: boolean, log: string[], error?: string}
+function mare.pkg.run(action, name) end
+--- The extras catalog with `enabled` / `recommended` for this project (LazyVim extras).
+---@async
+---@return {name: string, plugin: string, category: string, description: string, required: string[], optional: string[], conflicts: string[], enabled: boolean, recommended: boolean, recommend_lua?: string, version?: string, news?: string}[]
+function mare.pkg.extras() end
+---@async
+---@param name string "category.name"
+---@param on boolean
+---@return true|nil ok
+---@return string? err a conflict with an enabled extra
+function mare.pkg.set_extra(name, on) end
+---@async
+---@return {ok: boolean, log: string[], error?: string}
+function mare.pkg.fetch_catalog() end
+---@return string text mare's NEWS.md
+function mare.pkg.mare_news() end
+---@type string
+mare.pkg.extras_repo = "signalridge/mare-plugins"
+
+---@class ChangesService
+local ChangesService = {}
+---@return {turn: string, label: string, shell: boolean, files: table[]}[]
+function ChangesService:turns() end
+---@param turn string
+---@param opts? {force?: boolean}
+function ChangesService:rewind(turn, opts) end
+
+---@class PkgService
+local PkgService = {}
+--- Show NEWS.md sections for mare / enabled extras whose version changed since last seen.
+---@return string[] titles shown
+function PkgService:news() end
 
 mare.tool = {}
 ---@class mare.CommandToolParam
@@ -2040,6 +2140,8 @@ function mare.reload_config() end
 --   {path, tool, exists, observation} (policy events before edit tools write — SPEC §5.4),
 -- fs/changes-inexact {tool, paths} (an edit's effect is uncertain — a write errored and the file
 --   changed: drop or recompute change summaries / diffs derived from these files),
+-- changes/rewound {turn, restored, conflicts, missing, refused, failed} (/rewind restored files)
+-- pkg/done {action, ok}; pkg/extra {name, enabled} (the /pkg panel)
 -- ui/wait-start / ui/wait-end {kind = "select"|"input"|"confirm"|"approval"|"sudo"|..., title} (callers pass `wait_kind` to name it) (waiting for
 --   the user; emitted around mare.ui.select/input/confirm whoever implements them — other waits
 --   such as approvals or sudo prompts emit them with their own kind),
@@ -2154,7 +2256,7 @@ function ui.set_title(text) end
 function ui.focused() end
 --- Terminal capabilities: static table + startup probe (DECRQM 2026/2027, XTGETTCAP, kitty
 --- keyboard, cursor position) + the `terminal_caps` option + `ui/caps` listeners.
----@return {sync: boolean, scroll_region: boolean, position_known: boolean, truecolor: boolean, grapheme: boolean, kitty_keyboard: boolean, probed: boolean, term: string, term_program: string, multiplexer: ""|"tmux"|"zellij"|"screen"}
+---@return {sync: boolean, scroll_region: boolean, position_known: boolean, truecolor: boolean, grapheme: boolean, kitty_keyboard: boolean, probed: boolean, term: string, term_program: string, multiplexer: ""|"tmux"|"zellij"|"screen", images: "kitty"|"iterm2"|"sixel"|"none", hyperlinks: boolean, xtversion: string, da1: integer[], cell_px?: integer[]}
 function ui.caps() end
 --- Frames that took longer than 16ms, newest last (128 kept): {at_ms, ms, what}.
 ---@return {at_ms: integer, ms: number, what: string}[]

@@ -174,6 +174,8 @@ return {
 					MARE_SESSION_PATH = s.session.path or "",
 					MARE_CWD = s.cwd or "",
 					MARE_MODEL = s.model or "",
+					-- hooks may `mare peer send` back to this session (SPEC §5.11)
+					MARE_PEER_SOCKET = (mare.peers and mare.peers.self() or {}).socket,
 				},
 			})
 			if r.timed_out then

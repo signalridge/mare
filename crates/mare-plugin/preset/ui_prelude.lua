@@ -101,6 +101,13 @@ ui.List = ui.Lines
 function ui.Markdown(text)
 	return { type = "markdown", text = text or "" }
 end
+
+--- ui.image{ path = "…" | bytes = "…", max_rows = 16, max_cols = 80 }: an image (SPEC §6.5.1) —
+--- the terminal's protocol (Kitty / iTerm2 / sixel) or a one-line placeholder
+function ui.image(opts)
+	opts = opts or {}
+	return { type = "image", path = opts.path, bytes = opts.bytes, max_rows = opts.max_rows, max_cols = opts.max_cols }
+end
 function ui.Code(code, lang)
 	return { type = "code", code = code or "", lang = lang or "" }
 end

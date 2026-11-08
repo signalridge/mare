@@ -155,11 +155,14 @@ return {
 				icons = U.detect_icons()
 			end
 			U.set_icons(icons)
+			-- Markdown glyphs / line numbers and ambiguous-width characters (SPEC §6.5.3)
+			U.set_markdown(o.markdown or {})
+			U.set_ambiwidth(o.ambiwidth or "single")
 			redraw_all()
 		end
 		apply_shell()
 		ctx:on("option/changed", function(ev)
-			if ev.name == "border" or ev.name == "icons" then
+			if ev.name == "border" or ev.name == "icons" or ev.name == "markdown" or ev.name == "ambiwidth" then
 				apply_shell()
 			end
 		end)
