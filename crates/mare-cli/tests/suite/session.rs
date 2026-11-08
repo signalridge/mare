@@ -506,3 +506,39 @@ async fn session_locked_by_another_holder_is_not_resumed_writable() {
     })
     .await
 }
+
+#[tokio::test]
+async fn forking_a_session_that_is_still_being_written_is_refused() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("2026-01-01T00-00-00_busy.jsonl", &[msg("m1", None, "user", "hello")]);
+        // another writer holds the session and keeps appending (a real process)
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(mare_store::lock_path(&path))
+            .unwrap();
+        lock.try_lock().unwrap();
+        // the file changes during every read (deterministic: a real background writer races the
+        // read and can look stable on a loaded machine)
+        // SAFETY: env-dependent tests are serialized by TestEnv's global lock
+        unsafe { std::env::set_var("MARE_TEST_UNSTABLE_READ", "2026-01-01T00-00-00_busy.jsonl") };
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "PATH", path.to_string_lossy().to_string());
+        // the user picks "Fork into a new session"
+        let (ok, err): (bool, String) = eval(
+            &h,
+            r#"mare.ui.connected = function() return true end
+               mare.ui.select = function() return 1 end
+               local ok, e = pcall(S.load, S, nil, PATH); return ok, tostring(e)"#,
+        )
+        .await;
+        unsafe { std::env::remove_var("MARE_TEST_UNSTABLE_READ") };
+        assert!(!ok && err.contains("being written"), "{err}");
+        drop(lock);
+        h.shutdown().await;
+    })
+    .await
+}

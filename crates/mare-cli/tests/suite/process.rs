@@ -88,6 +88,25 @@ async fn timeout_and_cancel_end_the_whole_process_tree() {
 }
 
 #[tokio::test]
+async fn trees_ignoring_sigterm_are_killed_after_the_grace_and_the_stop_is_confirmed() {
+    // SPEC §3.6 part five: SIGTERM → grace → SIGKILL the group → bounded reap; confirmed stops
+    // report no stop_unconfirmed, and job:stop / proc.run never block past the grace + reap
+    local(assert_trees_die(
+        r#"local stubborn = function(name) return "trap '' TERM; " .. TREE(name) end
+           local t0 = mare.task.clock()
+           local r = mare.proc.run({ cmd = "sh", args = { "-c", stubborn("run") }, timeout_ms = 200, kill_grace_ms = 300 })
+           assert(r.timed_out and not r.stop_unconfirmed, "run: " .. tostring(r.stop_unconfirmed))
+           local j = mare.proc.start({ cmd = "sh", args = { "-c", stubborn("job") } })
+           mare.task.sleep(200)
+           local s = j:stop({ grace_ms = 300 })
+           assert(s.stopped and not s.stop_unconfirmed and j:status().state == "exited", "job stop")
+           assert(mare.task.clock() - t0 < 5000, "stops are bounded")"#,
+        &["run", "job"],
+    ))
+    .await
+}
+
+#[tokio::test]
 async fn job_kill_and_dropped_handle_end_the_whole_process_tree() {
     local(assert_trees_die(
         r#"J = mare.proc.start({ cmd = "sh", args = { "-c", TREE("kill") } })

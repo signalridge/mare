@@ -61,9 +61,9 @@ uuid.workspace = true
 agent-client-protocol.workspace = true
 mlua.workspace = true
 reqwest.workspace = true
+mare-store.workspace = true
 
 [dev-dependencies]
-mare-store.workspace = true
 tempfile.workspace = true
 insta.workspace = true
 mare-edit.workspace = true

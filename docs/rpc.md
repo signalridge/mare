@@ -30,7 +30,9 @@ Interactive sessions (and `--rpc`/headless runs started with `--peer`) also list
     must present that registry entry's token as `senderToken` in `initialize` (constant-time
     compare). Any process of the same user can register its own entry with its own token, so this
     proves only "same user and registered", **not** "a mare program";
-  - `"none"` (Windows, for now): no peer credentials; every peer is unverified.
+  - `"registry-token"` (Windows): the named pipe's DACL admits only the owner (same user) and
+    SYSTEM; the client pid comes from `GetNamedPipeClientProcessId`, and identity is then
+    established as on Linux (registered pid + `senderToken`), with the same limit.
 
   A verified peer's registry name is the connection's **source**; any other same-user process may
   use the read-only default methods but may not send messages. Because of the limits above,
@@ -141,7 +143,7 @@ Capabilities declare which callbacks the host answers. Undeclared callbacks are 
 |---|---|---|
 | `tool.call` | `{name, callId, arguments}` | `{content, isError?}` |
 | `approval.request` | `{kind: "tool"\|"network", callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?}` | `{decision: "allow"\|"allow_session"\|"allow_amend"\|"deny"\|"abort", amendment?, reason?}` — sent when the host declared `capabilities.approvals` (primary connection only) |
-| `hook.call` | `{event, mode, args}` | `{value?}`: absent/null = don't intervene; bail: first non-null wins (e.g. `tool/before` → `{"block": "reason"}`); waterfall: replaces the value; policy: `{"decision": "allow"\|"ask"\|"deny", "reason"?, "grant"?: "allow"\|"allow_session"\|"allow_amend" (with allow), "abort"?: true (with deny), "amendment"?, "sandbox"?, "arguments"?}` — strict: an unknown decision or field, a timeout, disconnect or invalid answer counts as deny; the first deny stops the dispatch; `arguments` rewrites the tool call (re-validated, dropped if denied) |
+| `hook.call` | `{event, mode, args}` | `{value?}`: absent/null = don't intervene; bail: first non-null wins (e.g. `tool/before` → `{"block": "reason"}`); waterfall: replaces the value; policy: `{"decision": "allow"\|"ask"\|"deny", "reason"?, "grant"?: "allow"\|"allow_session"\|"allow_amend" (with allow), "abort"?: true (with deny), "amendment"?, "sandbox"?}` — strict: an unknown decision or field (including `arguments`), a timeout, disconnect or invalid answer counts as deny; the first deny stops the dispatch. Arguments are rewritten earlier, by `tool/rewrite` hooks (`{value: <new arguments>}` or null); a failed rewrite refuses the call |
 | `ui.select` | `{title, items: [{label, detail?}], selected?}` | `{index}` (null = cancelled) |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}` (null = cancelled) |
 | `ui.confirm` | `{prompt, default?}` | `{confirmed}` |

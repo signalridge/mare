@@ -290,7 +290,7 @@ async fn run(cli: Cli) -> Result<i32> {
                 match action {
                     PkgCmd::Sync => mare_pkg::sync(&cfg.value)?,
                     PkgCmd::Upgrade { name } => mare_pkg::upgrade(&cfg.value, name.as_deref())?,
-                    PkgCmd::List => mare_pkg::list(&cfg.value),
+                    PkgCmd::List => mare_pkg::list(&cfg.value)?,
                     PkgCmd::Clean => mare_pkg::remove_unused(&cfg.value)?,
                 }
                 return Ok(0);

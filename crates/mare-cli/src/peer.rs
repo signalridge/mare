@@ -64,7 +64,15 @@ fn peer_source(stream: &tokio::net::UnixStream) -> Option<peers::PeerSource> {
     Some(peers::source_of(cred.pid().and_then(|p| u32::try_from(p).ok())))
 }
 
-#[cfg(not(unix))]
+/// Windows: the pipe's DACL admits only the owner (same user) and SYSTEM; the client's pid comes
+/// from GetNamedPipeClientProcessId and must be registered, then the peer presents that entry's
+/// token — the same "registry-token" check as Linux (SPEC §5.11).
+#[cfg(windows)]
+fn peer_source(stream: &mare_binding::platform::pipe::PipeStream) -> Option<peers::PeerSource> {
+    Some(peers::source_of(stream.client_pid()))
+}
+
+#[cfg(not(any(unix, windows)))]
 fn peer_source<S>(_stream: &S) -> Option<peers::PeerSource> {
     Some(peers::PeerSource::Unverified("peer credentials are not checked on this platform".into()))
 }

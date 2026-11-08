@@ -358,32 +358,53 @@ async fn presets_rule_sources_and_verdicts_are_extendable() {
 }
 
 #[tokio::test]
-async fn parse_rules_and_parse_results_are_extendable() {
+async fn parse_rules_extend_and_parse_hooks_can_only_tighten() {
     local(async {
         let env = TestEnv::new().await;
         let opts = json!({
-            "rules": [ { "argv": ["git", "status"], "decision": "allow", "scope": "network" }, { "argv": ["xargs"], "decision": "allow", "scope": "network" } ],
+            "rules": [
+                { "argv": ["git", "status"], "decision": "allow", "scope": "network" },
+                { "argv": ["git", "log"], "decision": "allow", "scope": "network" },
+                { "argv": ["xargs"], "decision": "allow", "scope": "network" }
+            ],
             "parse": { "safe_sinks": ["/dev/stderr"], "deny_commands": ["xargs"] },
             "network": false,
         });
         let h = host(&env, true, opts, json!({ "no_session": true })).await;
         exec(&h, VOTE).await;
-        let (sink, denied, hooked): (String, String, String) = eval(
+        let (sink, denied, loosened, marked, reasoned): (String, String, String, String, String) = eval(
             &h,
             r#"
             local sink = VOTE(BASH("git status > /dev/stderr", "network", "x")).decision
             -- the network rule would cover this request, but xargs makes the command opaque
             local denied = VOTE(BASH("xargs curl example.com", "network", "fetch")).decision
-            -- a plugin hooks the parse result: treat `git status` segments as unknown
-            C:on("permission/parse", function(p) return { analyzable = false, reason = "hooked", segments = {} } end)
-            local hooked = VOTE(BASH("git status", "network", "x")).decision
-            return sink, denied, hooked
+            -- a plugin tries to replace an unanalyzable parse with plain segments: ignored
+            local off = C:on("permission/parse", function(p)
+              return { analyzable = true, segments = { { argv = { "git", "status" } } } }
+            end)
+            local loosened = VOTE(BASH("git status $(rm -rf ~)", "network", "x")).decision
+            off()
+            -- marking one segment unanalyzable tightens: its allow rule no longer applies
+            off = C:on("permission/parse", function(p)
+              p.segments[2].unanalyzable = true
+              p.segments[2].note = "reviewed: unsafe"
+              return p
+            end)
+            local marked = VOTE(BASH("git status && git log", "network", "x")).decision
+            off()
+            -- a deny reason refuses the command outright
+            off = C:on("permission/parse", function(p) return { deny_reasons = { "org: no git" } } end)
+            local reasoned = VOTE(BASH("git status", "network", "x")).decision
+            off()
+            return sink, denied, loosened, marked, reasoned
             "#,
         )
         .await;
         assert_eq!(sink, "allow", "an extra safe sink keeps the command matchable");
         assert_eq!(denied, "ask", "a deny_commands word makes the command not analyzable (no rule applies)");
-        assert_eq!(hooked, "ask", "the parse hook's result is used");
+        assert_eq!(loosened, "ask", "a plugin can't turn a not-analyzable command into splittable segments");
+        assert_eq!(marked, "ask", "a segment marked unanalyzable never matches its allow rule");
+        assert_eq!(reasoned, "deny", "a deny reason from a parse hook refuses the command");
         h.shutdown().await;
     })
     .await
@@ -574,6 +595,38 @@ async fn a_tier_without_network_control_runs_partial_unless_strict_is_configured
         .await;
         assert!(refused.contains("SANDBOX_INSUFFICIENT") && refused.contains("net_block"), "{refused}");
         assert_eq!(label, "READ");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn read_only_without_network_control_asks_before_every_shell_command() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        // Windows default tier: the network can't be blocked, accepted as partial by default
+        env.set_var("MARE_SANDBOX_CAPS", "fs_write,unix_socket");
+        let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
+        if eval::<String>(&h, "return mare.proc.sandbox.capabilities().mechanism").await == "none" {
+            return h.shutdown().await;
+        }
+        let (ro, reason, auto): (String, String, String) = eval(
+            &h,
+            &format!(
+                r#"{VOTE}
+                P:set(nil, "read-only")
+                local v = VOTE(BASH("ls"), {{ side_effect = "read" }})
+                P:set(nil, "auto")
+                local a = VOTE(BASH("ls"), {{ side_effect = "read" }})
+                return v.decision, tostring(v.reason), a.decision"#
+            ),
+        )
+        .await;
+        // read-only can't keep "no network" through the sandbox, so approval keeps it
+        assert_eq!(ro, "ask");
+        assert!(reason.contains("network is not controlled"), "{reason}");
+        // auto allows the network anyway: nothing to keep, no extra question
+        assert_eq!(auto, "allow");
         h.shutdown().await;
     })
     .await

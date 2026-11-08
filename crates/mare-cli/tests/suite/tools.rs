@@ -481,3 +481,28 @@ async fn apply_patch_write_error_that_changed_the_file_is_unknown_and_inexact() 
     })
     .await
 }
+
+#[tokio::test]
+async fn tools_get_the_call_id_as_an_idempotency_key() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let (id, key): (String, String) = eval(
+            &h,
+            r#"
+            T:register(C, "keyed", {
+                description = "x", parameters = { type = "object", properties = {} },
+                execute = function(_, tctx) return tctx.call_id .. "|" .. tctx.idempotency_key end,
+            })
+            local r = T:execute(nil, { id = "call-42", name = "keyed", arguments = {} }, {})
+            local text = type(r.content) == "string" and r.content or r.content[1].text
+            return text:match("^(.-)|"), text:match("|(.*)$")
+        "#,
+        )
+        .await;
+        // --no-session has no crash recovery: tools dedupe external effects on this key (dsh callId)
+        assert_eq!((id.as_str(), key.as_str()), ("call-42", "call-42"));
+        h.shutdown().await;
+    })
+    .await
+}

@@ -97,3 +97,74 @@ async fn state_transitions_drive_coalesced_hooks_and_exit_always_fires() {
     })
     .await
 }
+
+#[tokio::test]
+async fn waiting_for_an_approval_is_blocked_with_what_is_awaited() {
+    // SPEC §5.10: an approval dialog (ui/wait-start kind = "approval") makes the session blocked
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let (kinds, seen): (Vec<String>, Vec<String>) = eval(
+            &h,
+            r#"local kinds, seen = {}, {}
+               mare.on("ui/wait-start", function(w) table.insert(kinds, w.kind) end)
+               mare.on("status/changed", function(s) table.insert(seen, s.state .. "|" .. (s.message or "")) end)
+               mare.ui.select = function() mare.task.sleep(200) return 1 end
+               mare.ui.select({ wait_kind = "approval", title = "Allow bash: rm -rf build?", items = { "Allow once", "Deny" } })
+               mare.task.sleep(100)
+               return kinds, seen"#,
+        )
+        .await;
+        assert_eq!(kinds, ["approval"]);
+        let b = seen.iter().position(|s| s.starts_with("blocked|") && s.contains("Allow bash")).unwrap_or_else(|| panic!("{seen:?}"));
+        assert!(seen[b..].iter().any(|s| s.starts_with("idle")), "back to idle after the answer: {seen:?}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[test]
+fn rpc_frontends_receive_status_changes_in_order() {
+    // SPEC §5.8/§5.10: every connection gets status/changed; seq strictly increases
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(&script, json!([{ "text": "hi", "delay_ms": 50 }]).to_string()).unwrap();
+    let mut child = std::process::Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .current_dir(home.path())
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // a stuck session fails the test (closed stdout) instead of hanging it
+    let pid = child.id();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).status();
+    });
+    let mut rpc = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init =
+        rpc.call("initialize", json!({ "protocolVersion": "1.4", "client": { "name": "test" } }), |_| json!(null));
+    assert!(init["error"].is_null(), "{init}");
+    let id = rpc.request("prompt", json!({ "text": "go" }));
+    let (mut states, mut seqs, mut done) = (vec![], vec![], false);
+    while !(done && states.last().is_some_and(|s: &String| s == "idle")) {
+        let m = rpc.read();
+        if m["method"] == "status/changed" {
+            states.push(m["params"]["state"].as_str().unwrap_or("").to_string());
+            seqs.push(m["params"]["seq"].as_u64().unwrap_or(0));
+        } else if m["id"] == id {
+            assert!(m["error"].is_null(), "{m}");
+            done = true;
+        }
+        assert!(states.len() < 100, "no final idle: {states:?}");
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let w = states.iter().position(|s| s == "working").unwrap_or_else(|| panic!("{states:?}"));
+    assert!(states[w..].iter().any(|s| s == "idle"), "{states:?}");
+    assert!(seqs.windows(2).all(|p| p[1] > p[0]), "seq strictly increases: {seqs:?}");
+}

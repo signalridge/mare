@@ -121,6 +121,27 @@ pub async fn run(cwd: &Path, trusted: bool) -> Result<i32> {
     // sandbox: the backend and the capability dimensions probed on this host (SPEC §5.9)
     let (ok, detail) = mare_binding::ossandbox::capability_summary();
     r.line(ok, "sandbox", &detail);
+    r.line(true, "network rules", mare_binding::netauth::GUARANTEE);
+
+    // session integrity checkpoints (SPEC §3.6 part four): resuming compares only the anchor,
+    // so the prefix SHA-256 is recomputed here — the one place that reads whole histories
+    {
+        let index = mare_shared::paths::session_index_file();
+        let (mut checked, mut bad) = (0usize, vec![]);
+        for (path, c) in mare_store::index::all_checkpoints(&index) {
+            match mare_store::verify_checkpoint(&path, &c) {
+                Ok(Some(true)) => checked += 1,
+                Ok(Some(false)) => bad.push(path.display().to_string()),
+                Ok(None) => {}
+                Err(e) => bad.push(format!("{}: {e}", path.display())),
+            }
+        }
+        if bad.is_empty() {
+            r.line(true, "session checkpoints", &format!("{checked} verified"));
+        } else {
+            r.line(false, "session checkpoints", &format!("changed since recorded: {}", bad.join(", ")));
+        }
+    }
 
     // runtime dir
     match mare_plugin::runtime::ensure() {

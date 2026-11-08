@@ -131,3 +131,32 @@ fn headless_json_emits_one_event_per_line_in_turn_order() {
     assert_eq!(settled["text"], "done", "{settled}");
     assert!(!names.contains(&"turn.failed"));
 }
+
+#[cfg(unix)]
+#[test]
+fn no_session_runs_are_marked_ephemeral_in_the_session_record() {
+    let home = tempfile::tempdir().unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec!["--json", "--model", "faux/echo"];
+        args.extend_from_slice(extra);
+        args.push("hi");
+        let out = Command::new(mare_bin())
+            .args(&args)
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let first = String::from_utf8(out.stdout).unwrap().lines().next().unwrap().to_string();
+        serde_json::from_str::<Value>(&first).unwrap()
+    };
+    // --no-session: nothing persisted, no crash recovery — the caller is told up front
+    let rec = run(&["--no-session"]);
+    assert_eq!(rec["type"], "session");
+    assert_eq!(rec["data"]["ephemeral"], true, "{rec}");
+    assert!(rec["data"]["path"].is_null(), "{rec}");
+    // a normal run (its file is created on the first write) carries no ephemeral mark
+    let rec = run(&[]);
+    assert!(rec["data"].get("ephemeral").is_none(), "{rec}");
+}

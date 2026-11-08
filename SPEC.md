@@ -211,15 +211,16 @@ return {
     - **出错、超时、取消、返回值不合法，一律算 `deny`**（fail-closed，照 pi、oh-my-pi；**不学 Kimi 的 `runHook.ts` 和 Codex `pre_tool_use.rs` 把出错当放行**）；
     - 返回值格式严格：`decision` 只能是 `allow`、`deny`、`ask`；其余字段只能是 `grant`、`abort`、`unavailable`、`reason`、`amendment`、`sandbox`、`arguments`；不认识的值和字段一律按 `deny` 处理（照 Cursor CLI 的 hook 输出校验）。这是第 1 节“格式能演进：不认识的字段原样保留”的**例外**：安全投票里的未知字段不保留、不忽略，而是拒绝；
     - **改写和投票分成两个阶段**（顺序照 Codex：`hook_runtime.rs` 先改写 → `exec_policy.rs` → `orchestrator.rs` 审批；参数冻结照 dsh `core/tools/src/pipeline.ts`）：
-      1. **改写阶段**：`tool/rewrite` 事件，监听者按注册顺序依次改写参数（pi 依次传递；不学 Codex 按完成先后取最后一个）；改写完重新做 schema 校验，不通过就拒绝；
-      2. **冻结**：把改写后的参数、解析好的工作目录、要求的沙箱策略、当前策略的版本号、工具定义的版本，做成一份快照并算出哈希；之后的步骤都只看这份快照，参数深度冻结，谁也改不了；
+      1. **改写阶段**：`tool/rewrite` 事件，监听者按注册顺序依次改写参数（pi 依次传递；不学 Codex 按完成先后取最后一个）；改写的监听者出错、超时、返回值不是参数表，都拒绝这次调用；改写完重新做 schema 校验，不通过就拒绝；
+      2. **冻结**：把改写后的参数、解析好的工作目录、要求的沙箱策略、当前策略的版本号（`permission/changed` 的计数加 `mare.proc.sandbox.generation()`）、工具定义的版本，做成一份快照，键排序后算出哈希；之后的步骤都只看这份快照，参数深度冻结，谁也改不了；
       3. **投票阶段**：`tool/before` 的所有监听者对**同一份快照**投票，投票时**不能再改参数**（返回值里的 `arguments` 字段只在改写阶段有效，投票阶段出现就按 `deny`）；所以不会出现“A 检查了旧参数、B 改了新参数”的情况；
-      4. **审批绑定快照哈希**（Codex 的审批缓存按规范化命令、cwd、沙箱权限做键，`runtimes/shell.rs:129`）：审批弹窗显示的就是快照里的参数和 cwd；“本会话都允许”这类批准记的是快照的范围（命令前缀、路径、网络主机），不是“这个工具”；
-      5. **执行前再核对**：执行前比对快照哈希、cwd、策略版本、工具定义版本，任何一项变了（比如审批等待期间用户切了预设、插件重载换了工具定义），之前的投票和批准作废，从改写阶段重新走一遍；沙箱范围变宽的重试也要重新批准（不学 Codex 升级重试沿用之前的批准）；
+      4. **审批绑定快照哈希**（Codex 的审批缓存按规范化命令、cwd、沙箱权限做键，`runtimes/shell.rs:129`）：审批弹窗显示的就是快照里的参数和 cwd；“本会话都允许”这类批准记的是快照的范围（命令前缀、路径、网络主机），不是哈希，也不是“这个工具”；
+      5. **执行前再核对**：执行前比对快照哈希、cwd、策略版本、工具定义版本，也检查投票期间有没有人原地改了调用表；任何一项变了（比如审批等待期间用户切了预设、插件重载换了工具定义），之前的投票和批准作废，发 `tool/snapshot-void`，从改写阶段重新走一遍，最多 3 次，仍然不稳定就拒绝；沙箱范围变宽的重试也要重新批准（不学 Codex 升级重试沿用之前的批准）；
       6. 测试：前一个监听者允许、后一个监听者试图在投票阶段改路径或命令，必须被拒绝；审批等待期间切换预设，旧批准必须作废；
     - **有状态的策略只占一个决策位置**：如“先读后改”这类要记住状态的检查，同一个检查只由一个插件负责，先注册的生效（dsh 的 `fs-observation-policy` 单槽位）；
     - 需要用户回答、却没有人能回答（没有界面、RPC 宿主断开）时，结果是 `unavailable`，按 `deny` 处理，并把“问了什么、结果是什么”记进会话（dsh 的 `user-approval`）；
   - `waterfall`：依次改写，用于 `request/build`、`context/transform`。**和安全有关的扩展点一律用 `policy`，不用 `waterfall` 或 `bail`**：`waterfall` 里回调出错会保留之前的值、后面的回调可以把 deny 改回 allow，不满足 fail-closed。
+- **JSON 编码稳定**：Lua 表转 JSON 时对象的键一律排序（JSON schema 里带 `x-mare-order` 的 `properties` 按指定的顺序），相同内容得到相同的字节：会话记录、索引、快照哈希、provider 请求的前缀都依赖这一点（前缀字节不稳定会让 prompt cache 失效）；
 - **热重载**：`/reload [plugin]`，流程见第 3.6 节第五部分。只做启动时的静态依赖解析（拓扑排序，循环依赖直接报错），**不做**运行时响应式的服务替换。
 - **加载顺序**：内置插件（打包进二进制）→ 已安装的包（`~/.local/share/mare/packages/*`）→ `~/.config/mare/plugins/*` → 项目里的 `.mare/plugins/*`（只有信任的项目才加载，第 3.3 节）。同名插件后加载的覆盖先加载的。
 
@@ -293,6 +294,8 @@ return {
 
 #### 二、统一的执行管线（宿主强制，插件不能绕过）
 
+这条管线在宿主的 `tools:execute`（tools 服务）里完成：调用方（agent loop 或替换它的插件）只提供持久化钩子 `on_state(call, "prepared" | "started", info)`（失败就拒绝这次调用）和可选的审批回调；调用方传入的 `sandbox` 只能收窄投票结果。所以替换了 agent 的插件调用 `tools:execute`，同样要经过改写、投票、审批、执行前复查和受控执行。
+
 每一次工具调用，不管来自内置工具、插件工具、MCP 还是 RPC 宿主，都按同一条单向管线走：
 
 ```
@@ -305,13 +308,14 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
    - **参数 JSON 解析失败不能静默换成 `{}`**：不执行，把解析错误和原始参数作为这次调用的错误结果交给模型；截断响应里的调用，结果写明“参数可能不完整，未执行”；
 2. **调度**：标为并发安全的调用可以有限并行（默认最多 10 个，照 dsh 的 `maxParallel`）；没有声明、或有副作用的调用作为独占屏障；结果按模型给出的顺序提交；取消时每个没执行的调用都有明确的结果，并**写进会话历史**（不只补在发给模型的请求里）；
 3. **策略和审批**：见第三部分；
-4. **能力匹配**（第 5.9 节第一部分）：沙箱按维度建模：文件读、文件写、网络完全阻断、强制经代理、Unix socket、进程派生。每次执行前比较“这次调用要求的约束”和“后端实际能提供的能力”，**缺任何一项必需能力就拒绝执行**；`partial` 只在 `accept_partial` 生效时出现：要么是用户的显式配置（`mare.plugin("permissions", { accept_partial = { "network" } })`），要么是 **Windows 默认档的内置默认**（第 5.9 节第一部分，用户已经决定的例外）；内置默认不算用户显式接受，所以界面上始终标出 `PARTIAL` 和哪一项没生效，不能再声称原来的限制已实施。**`read-only` 预设（包括未信任项目）在网络不受控时**：既然“联网要问”无法由沙箱强制，就改由审批兜底：每一条 shell 命令都先询问，审批弹窗写明“网络不受控，这条命令可能联网”；`auto` 预设本来允许联网，不受影响（参考项目里没有对应做法，这是 mare 为了不让 read-only 的承诺落空而定的规则）；
+4. **能力匹配**（第 5.9 节第一部分）：沙箱按维度建模：文件读、文件写、网络完全阻断、强制经代理、Unix socket、进程派生。每次执行前比较“这次调用要求的约束”和“后端实际能提供的能力”，**缺任何一项必需能力就拒绝执行**；`partial` 只在 `accept_partial` 生效时出现：要么是用户的显式配置（`mare.plugin("permissions", { accept_partial = { "network" } })`），要么是 **Windows 默认档的内置默认**（第 5.9 节第一部分，用户已经决定的例外）；内置默认不算用户显式接受，所以界面上始终标出 `PARTIAL` 和哪一项没生效，不能再声称原来的限制已实施。**`read-only` 预设（包括未信任项目）在网络不受控时**：既然“联网要问”无法由沙箱强制，就改由审批兜底：每一条 shell 命令都先询问，审批弹窗写明“网络不受控，这条命令可能联网”；已经批准的范围（`allow` 规则、本会话允许）照常生效，不再重复询问（照 Codex 的会话审批缓存和 Claude Code 的允许规则；这些批准本来就是在同样的提示下给出的）；`auto` 预设本来允许联网，不受影响（参考项目里没有对应做法，这是 mare 为了不让 read-only 的承诺落空而定的规则）；
 5. **网络授权的保证范围**（如实区分，照 Codex `network-proxy`：它检查 CONNECT 和 SOCKS 请求的目标主机和解析出的地址，不解析 SNI，透传的隧道对它是不透明的）：
    - **能保证的**：代理请求里的目标域名和端口在规则内；解析出的地址不是本机或内网；实际连接的就是检查过的地址；
    - **不能保证的**：透传的 HTTPS 隧道里，应用层真正访问的域名（比如共享 CDN 地址上的域前置）；要保证这一点需要 TLS 终止，有证书、隐私和兼容性代价，mare 不做；文档、`/permission` 和 `mare doctor` 里写明“域名规则限制的是连接目标，不是 HTTPS 里的应用域名”；
+   - 这段说明的固定文字在 `mare doctor`（“network rules”一行）、`/permission caps` 和 `mare.proc.sandbox.capabilities().network_scope` 里显示；两条代理路径（HTTP CONNECT、SOCKS）都用授权时返回的地址去连接，不再解析第二次（避开 Codex 两次解析之间的竞态）；
    - **不做 SNI 检查**：参考项目（Codex `network-proxy`、Cursor CLI）都不解析 SNI，透传隧道保持不透明；照它们的做法，只把这一限制如实写进文档和 `/permission`；
    - 测试覆盖：共享 IP、代理隧道、域名解析到内网、经本机 daemon 的 Unix socket；
-6. **网络授权统一**：`mare.http`、沙箱的网络代理、`mare.net` 共用一层网络授权：每一跳（包括每次 HTTP 重定向）都重新检查域名和端口；先解析域名，检查解析结果不是本机或内网地址（除非规则明确放行），再**用检查过的地址去连接**（防 DNS 重绑定）；代理环境变量只是辅助，不能当作网络限制；Unix socket 是单独的一项能力，策略层和内核配置保持一致；
+6. **网络授权统一**：`mare.http` 和沙箱的网络代理共用一层按主机的网络授权（`mare.net` 只有 Unix socket 客户端，由策略层按 `unix_sockets` 列表检查）：每一跳（包括每次 HTTP 重定向）都重新检查域名和端口；先解析域名，检查解析结果不是本机或内网地址（除非规则明确放行），再**用检查过的地址去连接**（防 DNS 重绑定）；代理环境变量只是辅助，不能当作网络限制；Unix socket 是单独的一项能力，策略层和内核配置保持一致；
 7. **文件路径**：路径先解析成真实路径再检查；对“检查之后目录或符号链接被换掉”的竞态：Linux 上工具调用内的 `mare.fs` 写入以写根目录为基准，用 `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`；内核不支持时退回写入前复查；其他平台做不到时如实说明只防到“检查时刻”；
 8. **持久化顺序**：见第四部分。
 
@@ -350,9 +354,9 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
   - 写入方对**旁边的锁文件**（`<会话>.lock`）加非阻塞的独占 `flock`，不锁会话文件本身（迁移会用 rename 换掉会话文件）；加锁后**再检查一次锁文件的 inode 还是不是路径上的那个**，不是就重试（dsh）；
   - 顺序固定为：**取得锁 → 读取和校验 → 需要时迁移 → 持锁写入**；
   - **读取方从不取锁**（dsh、Codex）：只读查看和分叉打开文件时先记下当时的文件末尾位置，只读到这个位置为止（Codex 的 `reverse_jsonl_scanner.rs` 冻结末尾位置）；最后一条没有换行结尾的记录不算；**只读查看从不迁移和改写文件**（Kimi minidb 的 `recovery.ts`）；
-  - **和写入方截断的关系**：写入方只会截掉**自己这一批没写成功的字节**，截断位置是加锁时记下的上一次提交的末尾（dsh `index.ts:1413-1450`、Kimi minidb 的 `wal.ts` poison 偏移、pi_agent_rust `session.rs:1848-1866`），已经提交的内容永远不会被截掉；但读取方冻结的末尾可能落在一个随后被截掉的批次里，所以读取方**读之前和读之后各 stat 一次**：长度变小、inode 变了、或者读的过程中有变化，就丢掉这次结果重新读（dsh `generation.ts:264-280` 的 `readStableJsonlFile`、`storage.ts:164-180` 要求长度只增不减）；重试 3 次仍不稳定，只读查看照常显示但标明“正在写入，内容可能不完整”，**分叉拒绝执行**并提示稍后重试；
+  - **和写入方截断的关系**：写入方只会截掉**自己这一批没写成功的字节**，截断位置是加锁时记下的上一次提交的末尾（dsh `index.ts:1413-1450`、Kimi minidb 的 `wal.ts` poison 偏移、pi_agent_rust `session.rs:1848-1866`），已经提交的内容永远不会被截掉；但读取方冻结的末尾可能落在一个随后被截掉的批次里，所以读取方**读之前和读之后各 stat 一次**：长度变小、inode 变了、或者读的过程中有变化，就丢掉这次结果重新读（dsh `generation.ts:264-280` 的 `readStableJsonlFile`、`storage.ts:164-180` 要求长度只增不减）；重试 3 次仍不稳定，只读查看照常显示但标明“正在写入，内容可能不完整”，**分叉拒绝执行**并提示稍后重试；`mare.store.read` 返回第四个值 `stable`，`read_from_compaction` 返回 `stable` 字段；
   - 已经被别的进程打开时，提示用户选择“分叉成新会话”或“只读查看”；
-- **完整性检查点**（照 dsh 的 `generation.ts` 前缀摘要、Kimi minidb 的 `generation-loader.ts` 锚点）：每次正常关闭和每次 compaction 后，在索引里记下会话文件的设备号、inode、已校验的长度和这段前缀的 SHA-256；续接时**只比对锚点**（设备号、inode、长度、修改时间，读前读后各 stat 一次），都对得上就只解析检查点之后的部分（照 Kimi minidb `generation-loader.ts:126-135`：加载时只信锚点，不重新算内容哈希）；**前缀 SHA-256 只在迁移、`mare doctor` 和锚点对不上时计算**，因为算它必须把整个前缀重新读一遍（dsh `generation.ts:510-521` 就是整读），省不掉读历史的成本；锚点任何一项对不上（文件被换过、被外部改过）就完整扫描一遍，扫描通过之前不允许写入；
+- **完整性检查点**（照 dsh 的 `generation.ts` 前缀摘要、Kimi minidb 的 `generation-loader.ts` 锚点）：每次正常关闭和每次 compaction 后，在索引里记下会话文件的设备号、inode、已校验的长度和这段前缀的 SHA-256；续接时**只比对锚点**（设备号、inode、长度、修改时间，读前读后各 stat 一次），都对得上就只解析检查点之后的部分（照 Kimi minidb `generation-loader.ts:126-135`：加载时只信锚点，不重新算内容哈希）；**前缀 SHA-256 只在迁移、`mare doctor` 和锚点对不上时计算**，因为算它必须把整个前缀重新读一遍（dsh `generation.ts:510-521` 就是整读），省不掉读历史的成本；锚点任何一项对不上（文件被换过、被外部改过）就完整扫描一遍，扫描通过之前不允许写入。锚点比对规则：设备号和 inode 必须相同、文件不能比检查点短；长度相同时修改时间也必须相同（追加必然改修改时间，所以文件变长时不比）；锚点续接不计算哈希，之后记下的检查点不带哈希，直到下一次完整扫描（锚点不符、迁移）才重新带上；`mare doctor` 校验所有带哈希的检查点。写入方打开时同样读前读后各 stat 一次，3 次仍在变就拒绝打开，提示稍后再试；
 - **实现接口**：`mare.store.open(path)` 依次 取锁（`<会话>.jsonl.lock`，加锁后核对 dev 和 inode，最多重试 8 次）→ 校验（检查点全部对上时只校验其后部分）→ 迁移；失败时错误信息分别含 `session locked by another process`、`session file is corrupt`，文件不动。`mare.store.read(path, { lenient })` 不取锁、冻结末尾位置；严格模式遇到坏记录报错；`lenient = true` 只给“只读查看”用，跳过坏记录并返回跳过了几条，界面上明确提示（不学 pi 静默跳过）；分叉仍然只带第一条坏记录之前的内容。`append_batch` 一次写多条，`sync = true` 时 fsync，失败就截回写之前的长度。Windows 上设备号和 inode 用卷序列号加文件索引代替，**从已打开的句柄取**（`GetFileInformationByHandle`），不能按路径取（加锁后的核对要比较“锁住的句柄”和“路径现在指向的文件”）；取不到时只比较长度和前缀摘要。
 - **什么时候刷盘**（照 dsh 的 `session-checkpoint-policy`：在语义边界刷，不是每写一条就刷）：调用模型之前、有副作用的工具开始之前、每一步开始之前必须 fsync；同一时刻的多条记录合并成一批写；某一批写失败时把文件截回写之前的长度（dsh `index.ts:1413-1450`），进入落盘故障状态；**不学 Codex 只 flush 不 fsync**；
 - **替换文件**（迁移、索引、配置）一律：写临时文件 → fsync → rename → fsync 所在目录（dsh、Kimi）。
@@ -366,6 +370,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
   - **线程和 `spawn_blocking` 里的工作只承诺协作取消**：取消令牌在 `mare.*` 原语的调用点生效；已经开始的阻塞调用（比如一次大文件读取）跑完才停，mare 不能强行打断它；
   - **需要硬性时限的工作放进子进程**：shell 命令、MCP server、codemode 和 workflow 的脚本 VM（以后）、进程外的子代理；取消时先发协作的停止信号，等宽限期（默认 3 秒，dsh `stopGraceMs`），然后结束整个进程组（Unix 先 SIGTERM 再 SIGKILL，Windows 结束 Job Object）并等待回收；
   - **确认不了已经停下时如实报告**：进程没有回收、进程组里还有残留进程、线程里的工作还在跑，都标成 `stop_unconfirmed`（Codex `code-mode-host` 关闭超时时报告失败；dsh ACP 的不干净结束记为 `error` 而不是 `completed`），相关资源在确认停止前不复用；**不宣称“已经全部清理”**，外部副作用是否停止也无法保证；
+  - **实现**：`mare.proc.run` 超时或取消、`job:stop { grace_ms }`、`pty:stop { grace_ms }` 都按“SIGTERM 进程组 → 等宽限期（默认 3 秒，`kill_grace_ms`）→ SIGKILL / 结束 Job Object → 最多再等 2 秒回收、2 秒确认进程组为空”执行；没回收或进程组里还有成员就返回 `stop_unconfirmed = true`，后台任务保留在列表里不清理，bash 工具结果里写明；MCP、codemode、workflow 的脚本 VM、进程外子代理接入时走同一个实现；
 - **取消**：取消令牌只在 `mare.*` 原语的调用点生效，不配合的纯 Lua 计算靠看门狗兜底；
 - **模块环境**：插件入口和它 `require` 进来的子模块用**同一个插件环境**，子模块写的全局变量不会漏进共享的全局表；
 - **服务覆盖顺序**：同名服务按 `(来源, 加载顺序)` 排序，来源优先级 内置 < 已安装的包 < 用户目录 < 项目目录，同一来源里后加载的覆盖先加载的；**服务引用在每次调用时解析到当前的提供者**，提供者被撤销后自动回落到下一个，没有了就报“服务不可用”；
@@ -403,9 +408,9 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
   - `mare pkg sync`：安装缺的包，**按 lock 里的 commit 检出**，不前进到最新（lazy.nvim 的 `restore`、Yazi 的 `install` 都按锁定版本）；lock 里没有的包装最新并写进 lock；`init.lua` 里删掉的包从 lock 里移除；
   - `mare pkg upgrade [名字]`：拉到最新（或者 `rev` 指定的标签和分支的最新），成功后更新 lock；`rev = "=<commit>"` 这种精确锁定的跳过（Yazi 的 `=` 前缀）；
   - `init.lua` 里的 `rev` 和 lock 不一致时：`sync` 以 `init.lua` 为准检出并更新 lock，并提示一行；
-  - **lock 损坏**（解析不了）：所有 `mare pkg` 命令报错退出，不动任何文件，提示用 `mare pkg upgrade` 重建（照 Yazi `package.rs:27-30` 报错；**不学 lazy.nvim `lock.lua:55-65` 静默当成空**）；lock 文件不存在时当成空；
+  - **lock 损坏**（解析不了）：所有 `mare pkg` 命令报错退出，不动任何文件，提示修好它，或者删掉后用 `mare pkg upgrade` 重建（`upgrade` 本身遇到损坏的 lock 也报错，不会自动覆盖）（照 Yazi `package.rs:27-30` 报错；**不学 lazy.nvim `lock.lua:55-65` 静默当成空**）；lock 文件不存在时当成空；
   - 写 lock 一律原子替换（临时文件 + fsync + rename；lazy.nvim 和 Yazi 都是原地写，这一点不学）；
-  - 部署前校验包内容的哈希，对不上就拒绝（Yazi `hash.rs:44-53`）；
+  - lock 条目记录 `rev` 和 `hash`（检出的 commit 的 git tree id，也就是内容哈希）；部署前核对 HEAD 等于锁定的 commit、工作区没有本地修改或多余文件、tree id 和 lock 一致，任何一项不符就拒绝部署（照 Yazi `hash.rs:44-53` 的部署前校验）；
 - **项目信任**：第一次在某个目录运行时询问是否信任，不信任就不加载该项目的 `.mare/plugins` 和项目级 hook，决定记在 `~/.local/state/mare/trust.json`。
 
 ### 3.5 内置插件的分发、覆盖和类型定义（照 Yazi 和 Neovim 的惯例）
@@ -509,7 +514,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | 图片输入原语 | 读取剪贴板里的图片、识别拖入的图片路径、缩放和编码；输入框里显示为附件标签（pi、dsh、Kimi、Codex） |
 | 外部编辑器 | 暂停 TUI，用 `$EDITOR` 打开当前输入，保存退出后回填（pi、Kimi、Codex），默认绑定 Ctrl+G |
 | 终端通知原语 | 发送 OSC 9 或响铃；跟踪终端是否失焦，可以设成只在失焦时通知（Codex、Kimi） |
-| CLI 参数和管道输入 | `--model`、`--thinking`、`-c`（续接最近的会话）、`-r`（选择会话续接）、`--tools`、`--append-system-prompt`、`--no-session`（**不落盘、不能续接、没有崩溃恢复保证**：pi 和 Codex 的 `--ephemeral` 都只是不保存，dsh 的 `session-checkpoint-policy` README 写明不持久化时没有保证；mare 照 dsh 如实说明：启动时状态栏和 headless 的首行会话记录都标出 `ephemeral`，进程崩溃时正在执行的有副作用调用结果未知、无从查证；工具调用时把调用 id 作为幂等键传给工具（dsh 的 `exec.callId`），第 3.6 节第四部分的落盘顺序不适用，但其余管线不变）；管道输入作为提示，输出不是终端时自动切到 headless，`@文件` 作为附件（pi） |
+| CLI 参数和管道输入 | `--model`、`--thinking`、`-c`（续接最近的会话）、`-r`（选择会话续接）、`--tools`、`--append-system-prompt`、`--no-session`（**不落盘、不能续接、没有崩溃恢复保证**：pi 和 Codex 的 `--ephemeral` 都只是不保存，dsh 的 `session-checkpoint-policy` README 写明不持久化时没有保证；mare 照 dsh 如实说明：启动时状态栏和 headless 的首行会话记录都标出 `ephemeral`，进程崩溃时正在执行的有副作用调用结果未知、无从查证；所有运行模式下工具上下文都带 `call_id` 和 `idempotency_key`（同一个值，照 dsh 的 `exec.callId`），第 3.6 节第四部分的落盘顺序不适用，但其余管线不变）；管道输入作为提示，输出不是终端时自动切到 headless，`@文件` 作为附件（pi） |
 | `mare doctor` | 检查配置、登录状态、provider 连通性和插件加载错误；插件可以通过 `doctor` 事件补充自己的检查项（Kimi、jcode） |
 | `mare runtime`、`mare init` | 打印运行时目录；生成默认的 `init.lua` 和 `.luarc.json`（第 3.5 节） |
 | 注入环境变量 | 工具和 hook 运行时自动带上 `MARE_SESSION_ID`、`MARE_MODEL`、`MARE_EFFORT`、`MARE_CWD`（pi） |
@@ -935,7 +940,7 @@ mare.plugin("permissions", {
 #### 七、扩展点（第 1 节的要求）
 
 - **能替换**：整个插件可以在 `init.lua` 里关掉或换成同名插件；对外只通过服务 `permissions`（`preset`、`set`、`presets`、`describe`、`rules`、`add_rules`、`check`）和事件交互；核心不决定权限偏好，但强制执行插件给出的策略（第 3.6 节）；
-- **能接入**：`tool/before`（policy 分发，任何插件都能投票）→ `permission/parse`（**只能收紧和补充显示**：内置的 tree-sitter-bash 解析结果是唯一权威的，插件不能提供替代的解析，也**不能把“无法分析”改成可以拆段**；插件只能追加显示信息，或者把某一段标成“无法分析”、追加拒绝理由；照 Codex：解析器固定、插件不能提供解析，解析失败时 `used_complex_parsing = true` 关掉自动放行，`exec_policy.rs:845`；Kimi 和 Cursor CLI 解析失败一律询问）→ `permission/verdict`（**policy 投票**，不是 waterfall：参与者只能收紧结果，比如组织策略把 ask 改成 deny，不能把 deny 改成 allow；出错、超时、返回无效结果都算拒绝）→ `tool/approval`（审批投票）→ `tool/approval-result`（审批结果）；预设变化发 `permission/changed`；
+- **能接入**：`tool/before`（policy 分发，任何插件都能投票）→ `permission/parse`（**只能收紧和补充显示**：内置的 tree-sitter-bash 解析结果是唯一权威的，插件不能提供替代的解析，也**不能把“无法分析”改成可以拆段**；插件拿到的是内置解析结果的**副本**，只有收紧生效：`analyzable = false`、`segments[i].unanalyzable`、`deny_reasons`（直接拒绝），以及显示用的 `notes`、`segments[i].note`；其余改动和替代解析一律忽略；照 Codex：解析器固定、插件不能提供解析，解析失败时 `used_complex_parsing = true` 关掉自动放行，`exec_policy.rs:845`；Kimi 和 Cursor CLI 解析失败一律询问）→ `permission/verdict`（**policy 投票**，不是 waterfall：参与者只能收紧结果，比如组织策略把 ask 改成 deny，不能把 deny 改成 allow；出错、超时、返回无效结果都算拒绝）→ `tool/approval`（审批投票）→ `tool/approval-result`（审批结果）；预设变化发 `permission/changed`；
 - **能增补**：`presets = { 名字 = { like, level, label, desc, writable, readable, network } }` 追加或覆盖预设。**`like` 只决定审批行为**（什么时候问），**沙箱一律从这个预设展开后的有效策略计算**（`level`、`writable`、`readable`、`network`），不能因为 `like = "full-access"` 就关掉沙箱；`like = "full-access", level = "read-only"` 的含义是“不问，但仍然只读”；规则来源有 `rules` 选项、`permissions.json` 和其他插件通过 `add_rules` 提供的规则（插件卸载时一起撤销）；`parse = { safe_sinks, deny_commands }` 追加可以放行的重定向目标和必须当作“无法分析”的命令；
 - **格式能演进**：`permissions.json` 带 `version`，改写时保留不认识的顶层字段和规则字段；规则里不认识的 `decision` 一律按没匹配处理（不会因此放行）；
 - **类型和文档**：`PermissionsService`、`permission/*` 事件写在 `types/mare.lua`。
@@ -1014,7 +1019,7 @@ end
   - **接受连接时取对方的身份**：Linux 用 `SO_PEERCRED`、macOS 用 `getpeereid` 加 `getsockopt(SOL_LOCAL, LOCAL_PEEREPID)` 取对方的 uid 和 pid（tokio 的 `UnixStream::peer_cred`），uid 不一致就断开；pid 只用来查本机登记表。之后按平台确认来源（`peer.info` 的 `identityCheck`，登记文件里也有）：
     - macOS（`exe`）：pid 在登记表里，并且 `proc_pidpath` 查到的可执行文件是 mare（照 jcode `desktop_selfdev.rs`）；
     - Linux（`registry-token`）：mare 启动时的加固（`PR_SET_DUMPABLE=0`，照 Codex 的 `process-hardening`，保留不去掉）让别的进程读不到 `/proc/<pid>/exe`，所以改为：pid 在登记表里，并且对方在 `initialize` 里出示**它自己登记文件里的令牌**（`senderToken`，常数时间比较）。**这比可执行文件检查弱**：同一个用户的任何进程都能给自己写一份登记文件和令牌，所以只能证明“同一个用户、已登记”，**不能证明它是 mare 程序**；
-    - Windows（`none`，暂未实现；以后用 `GetNamedPipeClientProcessId` 取 pid，再按 Linux 的方式出示令牌）：一律算“来源未验证”；
+    - Windows（`registry-token`）：命名管道的 DACL 只允许所有者（同一用户）和 SYSTEM 连接；用 `GetNamedPipeClientProcessId` 取对方 pid，之后和 Linux 一样要求 pid 在登记表里并出示 `senderToken`，同样只能证明“同一个用户、已登记”；
     - 查不到、对不上、令牌不符都算“来源未验证”：只能调用只读的默认方法，不能发消息；确认过的会话名作为**来源**，消息里自带的 `from` 和它不一致就拒绝；
   - **令牌**：每个会话启动时生成随机令牌，写进登记文件（`<pid>.json`，0600），连接时出示，用常数时间比较（Codex `app-server-transport/src/transport/auth.rs:285`）。令牌和对端凭据**能防的**是别的系统用户和误连；**不能完全防的**是同一个用户下的其他进程：它们能读登记文件拿到令牌；可执行文件不是 mare 的会被上一条的检查挡住，但同一个用户运行的 mare 进程本身无法区分是否可信；
   - 一条连接 30 秒内没有发来完整的一行就断开（Claude Code 2.1.243）；
@@ -1519,7 +1524,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 **阶段一：MVP，基本对话和工具能跑通**
 1. 原语：proc、fs、http/sse、json、crypto、text、task、store、ui（基础部分）
 2. 插件内核：ctx、服务、inject、dispose、emit/bail/waterfall/**policy**、`/reload`；第 3.6 节的执行管线（终态校验、调度、策略投票、落盘顺序）
-3. 最基本的权限和沙箱：内置 `permissions` 插件的三个预设，macOS（Seatbelt）和 Linux（bubblewrap）的 `fs_write`、`net_block`，能力不足时拒绝；**最小审批界面**：活动区里一行“允许一次 / 拒绝”的确认（完整的弹窗和五种决定在阶段二）；没有交互能力（headless、没有 RPC 宿主）时需要审批的调用一律拒绝；项目信任在阶段二之前，**所有项目都按“未信任”处理**，初始预设 `read-only`
+3. 最基本的权限和沙箱：内置 `permissions` 插件的三个预设，macOS（Seatbelt）和 Linux（bubblewrap）的 `fs_write`、`net_block`，能力不足时拒绝；**最小审批界面**：活动区里一行“允许一次 / 拒绝”的确认（完整的弹窗和五种决定在阶段二）；没有交互能力（headless、没有 RPC 宿主）时需要审批的调用一律拒绝；未信任的项目从 `read-only` 开始，信任之后按配置的默认值（项目信任已经提前在阶段一实现）
 4. TUI：差量渲染器、提交到滚动历史、输入框、流式 Markdown、组件区、`invalidate` 加组件树缓存、状态栏、工具调用的精简版和展开版、`Ctrl+T` 浮层、Esc 中断、主题、快捷键配置
 5. 第 5.2 节标为“一”的内置插件
 6. headless：`mare -p`，输出最终文本或 JSON 事件流

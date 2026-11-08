@@ -220,3 +220,79 @@ async fn http_names_resolving_to_private_addresses_are_blocked_and_connections_p
     })
     .await
 }
+
+/// One CONNECT through the sandbox proxy (blocking, in a thread): returns the proxy's status line
+/// and, on success, what the upstream answered after `inner` was sent through the tunnel.
+fn connect_through(proxy: u16, target: &str, inner: &str) -> (String, String) {
+    use std::io::Read;
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", proxy)).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    write!(s, "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").unwrap();
+    let mut r = BufReader::new(s.try_clone().unwrap());
+    let mut status = String::new();
+    r.read_line(&mut status).unwrap();
+    if !status.contains(" 200 ") {
+        return (status, String::new());
+    }
+    loop {
+        let mut l = String::new();
+        if r.read_line(&mut l).unwrap_or(0) == 0 || l == "\r\n" {
+            break;
+        }
+    }
+    s.write_all(inner.as_bytes()).unwrap();
+    let mut body = String::new();
+    let _ = r.read_to_string(&mut body);
+    (status, body)
+}
+
+#[tokio::test]
+async fn proxy_guarantees_cover_the_connect_target_not_names_inside_the_tunnel() {
+    // SPEC §3.6 part two.5: guaranteed — the CONNECT target is in the rules, its resolved addresses
+    // aren't local/private (unless allow_local), and the connection goes to the checked address.
+    // Not guaranteed — the application-level name inside a pass-through tunnel (no SNI inspection;
+    // Codex network-proxy and Cursor don't either). Shared IP: rules are by name, not address.
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let (port, hosts) = http_server(String::new());
+        fake_dns(&["allowed.test", "other.test"]); // both names share 127.0.0.1
+        let policy_of = |src: &str| -> mare_binding::netauth::NetPolicy {
+            let lua = mlua::Lua::new();
+            let t: mlua::Table = lua.load(src).eval().unwrap();
+            mare_binding::netauth::NetPolicy::from_lua(&t).unwrap()
+        };
+        let local_ok = mare_binding::netproxy::ProxyHandle::start(policy_of(
+            r#"return { allow = { "allowed.test" }, allow_local = true }"#,
+        ))
+        .unwrap();
+        let strict =
+            mare_binding::netproxy::ProxyHandle::start(policy_of(r#"return { allow = { "allowed.test" } }"#)).unwrap();
+        let (p1, p2) = (local_ok.port(), strict.port());
+        let res = tokio::task::spawn_blocking(move || {
+            let inner = "GET / HTTP/1.1\r\nHost: other.test\r\nConnection: close\r\n\r\n";
+            (
+                // the allowed target passes; the name inside the tunnel isn't checked (documented limit)
+                connect_through(p1, &format!("allowed.test:{port}"), inner),
+                // same IP, different name: refused — the rule is about the target name
+                connect_through(p1, &format!("other.test:{port}"), inner),
+                // resolving to a private address without allow_local: refused
+                connect_through(p2, &format!("allowed.test:{port}"), inner),
+            )
+        })
+        .await
+        .unwrap();
+        mare_binding::netauth::set_resolver_override(None);
+        let ((s1, b1), (s2, _), (s3, _)) = res;
+        assert!(s1.contains(" 200 ") && b1.ends_with("ok"), "allowed target: {s1} {b1}");
+        // allowed.test exists only in the proxy's checked resolution: reaching the server proves the
+        // tunnel used the checked address; the tunnelled Host header is the unchecked inner name
+        assert_eq!(hosts.lock().unwrap().as_slice(), ["other.test"]);
+        assert!(s2.contains(" 403 "), "shared IP, other name: {s2}");
+        assert!(s3.contains(" 403 "), "private address without allow_local: {s3}");
+        let denied = strict.denied();
+        assert!(denied.iter().any(|(h, r)| h == "allowed.test" && r.contains("local/private")), "{denied:?}");
+        h.shutdown().await;
+    })
+    .await
+}

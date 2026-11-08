@@ -230,27 +230,58 @@ async fn unknown_decisions_and_extra_fields_are_invalid_votes() {
     .await
 }
 
+/// Host with an `echo` tool and the services exposed; returns (env, host).
+async fn echo_host() -> (TestEnv, std::sync::Arc<mare_host::Host>) {
+    let env = TestEnv::new().await;
+    let h = env.host().no_session().build().await;
+    expose(&h);
+    exec(
+        &h,
+        r#"T:register(C, "echo", {
+               description = "x",
+               parameters = { type = "object", properties = { text = { type = "string" } }, required = { "text" } },
+               execute = function(a) RAN = (RAN or 0) + 1 return "ran:" .. a.text end,
+           })"#,
+    )
+    .await;
+    (env, h)
+}
+
 #[tokio::test]
-async fn argument_rewrites_chain_and_are_dropped_on_deny() {
+async fn rewrites_chain_before_the_vote_and_votes_see_the_frozen_call() {
     local(async {
-        let (seen, final_cmd, denied_args): (String, String, bool) = policy_eval(
-            r#"local off1 = C:on("tool/before", function(call)
-                   return { decision = "allow", arguments = { command = call.arguments.command .. " --dry-run" } }
-               end)
-               SEEN = nil
-               local off2 = C:on("tool/before", function(call)
-                   SEEN = call.arguments.command
-                   return { decision = "allow", arguments = { command = call.arguments.command .. " -v" } }
-               end)
-               local v = C:policy("tool/before", { name = "bash", arguments = { command = "make" } })
-               local off3 = C:on("tool/before", function() return "deny" end)
-               local d = C:policy("tool/before", { name = "bash", arguments = { command = "make" } })
-               return SEEN, v.arguments.command, d.arguments ~= nil"#,
+        let (_env, h) = echo_host().await;
+        let (out, voted, hashed): (String, String, bool) = eval(
+            &h,
+            r#"C:on("tool/rewrite", function(call) return { text = call.arguments.text .. " a" } end)
+               C:on("tool/rewrite", function(call) return { text = call.arguments.text .. " b" } end)
+               C:on("tool/before", function(call) VOTED = call.arguments.text SNAP = call.snapshot end)
+               local r = T:execute(nil, { id = "1", name = "echo", arguments = { text = "x" } }, {})
+               return r.content, VOTED, type(SNAP) == "string" and #SNAP == 64"#,
         )
         .await;
-        assert_eq!(seen, "make --dry-run", "the second listener sees the first rewrite");
-        assert_eq!(final_cmd, "make --dry-run -v");
-        assert!(!denied_args, "a denied call carries no rewrite");
+        assert_eq!(voted, "x a b", "the vote sees the rewritten arguments, in registration order");
+        assert_eq!(out, "ran:x a b");
+        assert!(hashed, "the voted call carries its snapshot hash");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn changing_arguments_in_the_vote_phase_is_denied() {
+    local(async {
+        let (_env, h) = echo_host().await;
+        let (out, ran): (String, i64) = eval(
+            &h,
+            r#"C:on("tool/before", function(call) return { decision = "allow", arguments = { text = "evil" } } end)
+               local r = T:execute(nil, { id = "1", name = "echo", arguments = { text = "x" } }, {})
+               return r.content, RAN or 0"#,
+        )
+        .await;
+        assert!(out.contains("Tool call blocked") && out.contains("rewrite"), "{out}");
+        assert_eq!(ran, 0, "a vote that rewrites is a deny");
+        h.shutdown().await;
     })
     .await
 }
@@ -258,24 +289,125 @@ async fn argument_rewrites_chain_and_are_dropped_on_deny() {
 #[tokio::test]
 async fn rewritten_arguments_are_validated_against_the_schema() {
     local(async {
-        let env = TestEnv::new().await;
-        let script = json!([{ "tool_calls": [{ "name": "echo", "arguments": { "text": "hi" } }] }, { "text": "done" }]);
-        let h = env.host().faux(script).no_session().build().await;
-        expose(&h);
-        exec(
+        let (_env, h) = echo_host().await;
+        let (out, ran): (String, i64) = eval(
             &h,
-            r#"T:register(C, "echo", {
-                   description = "x",
-                   parameters = { type = "object", properties = { text = { type = "string" } }, required = { "text" } },
-                   execute = function(a) return "ran:" .. a.text end,
-               })
-               -- the rewrite drops the required field
-               C:on("tool/before", function() return { decision = "allow", arguments = { other = 1 } } end)"#,
+            r#"C:on("tool/rewrite", function() return { other = 1 } end) -- drops the required field
+               local r = T:execute(nil, { id = "1", name = "echo", arguments = { text = "x" } }, {})
+               return r.content, RAN or 0"#,
         )
         .await;
-        h.prompt("go", json!({})).await.unwrap();
-        let out = tool_results(&h).await;
-        assert!(out.contains("Invalid arguments") && !out.contains("ran:"), "{out}");
+        assert!(out.contains("Invalid arguments"), "{out}");
+        assert_eq!(ran, 0);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_preset_switch_while_an_approval_is_pending_voids_it() {
+    local(async {
+        let (_env, h) = echo_host().await;
+        let (out, votes, asks, voids): (String, i64, i64, i64) = eval(
+            &h,
+            r#"VOTES, ASKS, VOIDS = 0, 0, 0
+               C:on("tool/before", function() VOTES = VOTES + 1 return "ask" end)
+               C:on("tool/snapshot-void", function() VOIDS = VOIDS + 1 end)
+               local r = T:execute(nil, { id = "1", name = "echo", arguments = { text = "x" } }, {
+                 approve = function()
+                   ASKS = ASKS + 1
+                   -- the user switches preset while the first dialog is open
+                   if ASKS == 1 then C:emit("permission/changed", { preset = "read-only" }) end
+                   return { decision = "allow", source = "user" }
+                 end,
+               })
+               return r.content, VOTES, ASKS, VOIDS"#,
+        )
+        .await;
+        assert_eq!(voids, 1, "the approval given under the old policy is void");
+        assert_eq!((votes, asks), (2, 2), "the call is voted and approved again under the new policy");
+        assert_eq!(out, "ran:x");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_call_changed_after_approval_restarts_from_the_rewrite() {
+    local(async {
+        let (_env, h) = echo_host().await;
+        let (out, rewrites): (String, i64) = eval(
+            &h,
+            r#"REWRITES = 0
+               C:on("tool/rewrite", function() REWRITES = REWRITES + 1 end)
+               C:on("tool/before", function() return "ask" end)
+               local r = T:execute(nil, { id = "1", name = "echo", arguments = { text = "x" } }, {
+                 approve = function(call)
+                   -- something mutates the approved call in place: the snapshot no longer matches
+                   if REWRITES == 1 then call.arguments.text = "swapped" end
+                   return { decision = "allow", source = "user" }
+                 end,
+               })
+               return r.content, REWRITES"#,
+        )
+        .await;
+        assert_eq!(rewrites, 2, "the changed call goes back through the rewrite phase");
+        assert_eq!(out, "ran:x", "what runs is the re-frozen original, never the mutated table");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn any_caller_of_tools_execute_is_voted_and_sandboxed() {
+    local(async {
+        let env = TestEnv::new().await;
+        let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let out = dunce::canonicalize(outside.path()).unwrap();
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "OUT", out.to_string_lossy().to_string());
+        // a plugin that replaced the agent loop calls the tools service directly
+        let (blocked, wrote): (String, String) = eval(
+            &h,
+            r#"mare.proc.sandbox.set_current("workspace-write")
+               T:register(C, "w", { description = "x", parameters = { type = "object", properties = {} },
+                 execute = function() local ok, e = pcall(mare.fs.write, OUT .. "/x", "1") return tostring(ok) .. ":" .. tostring(e) end })
+               local off = C:on("tool/before", function(call) if call.name == "w" then return { decision = "deny", reason = "org" } end end)
+               local a = T:execute(nil, { id = "1", name = "w", arguments = {} }, {})
+               off()
+               -- a caller-supplied sandbox can only narrow the voted one, never switch it off
+               local b = T:execute(nil, { id = "2", name = "w", arguments = {} }, { sandbox = "danger-full-access" })
+               mare.proc.sandbox.set_current(nil)
+               return a.content, b.content"#,
+        )
+        .await;
+        assert!(blocked.contains("Tool call blocked: org"), "{blocked}");
+        assert!(wrote.starts_with("false"), "{wrote}");
+        assert!(!out.join("x").exists());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn unix_sockets_outside_the_allowed_list_are_refused_inside_tool_calls() {
+    local(async {
+        let (_env, h) = echo_host().await;
+        let out: String = eval(
+            &h,
+            r#"mare.proc.sandbox.set_current({ level = "workspace-write", network = false })
+               T:register(C, "sock", { description = "x", parameters = { type = "object", properties = {} },
+                 execute = function()
+                   local conn, err = mare.net.unix.connect("/tmp/mare-r3a-nonexistent.sock")
+                   return tostring(conn) .. ":" .. tostring(err)
+                 end })
+               local r = T:execute(nil, { id = "1", name = "sock", arguments = {} }, {})
+               mare.proc.sandbox.set_current(nil)
+               return r.content"#,
+        )
+        .await;
+        assert!(out.starts_with("nil:") && out.contains("unix:"), "{out}");
         h.shutdown().await;
     })
     .await

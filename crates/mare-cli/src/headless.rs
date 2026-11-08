@@ -28,6 +28,7 @@ async fn session_record(host: &Host) -> headless::SessionRecord {
     {
         rec.id = t.get::<Option<String>>("id").ok().flatten();
         rec.path = t.get::<Option<String>>("path").ok().flatten();
+        rec.ephemeral = t.get::<Option<bool>>("ephemeral").ok().flatten().unwrap_or(false);
     }
     rec.model = host.state().await.get("model").and_then(|m| m.as_str()).map(str::to_string);
     rec
