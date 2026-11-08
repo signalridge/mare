@@ -31,6 +31,17 @@ jobs:
       - name: Windows sandbox (default tier)
         if: runner.os == 'Windows'
         run: cargo test -p mare-cli --test win_sandbox -- --nocapture
+      # enhanced tier (SPEC §2.2): GitHub's Windows runners are elevated, so setup runs
+      # non-interactively; `status --require-full` fails unless the in-sandbox self-test passes
+      # (canary unreadable, writes outside roots fail, only the proxy range is reachable)
+      - name: Windows sandbox (enhanced tier)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build -p mare-cli
+          ./target/debug/mare.exe sandbox setup
+          ./target/debug/mare.exe sandbox status --require-full
+          ./target/debug/mare.exe sandbox setup --remove
       - name: RPC protocol client (stdlib Python)
         if: runner.os != 'Windows'
         run: python3 crates/mare-cli/tests/rpc_client.py target/debug/mare

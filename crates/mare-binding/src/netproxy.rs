@@ -203,7 +203,23 @@ impl ProxyHandle {
 
     /// Bind synchronously (callable from sync Lua functions); must run inside a tokio runtime.
     pub fn start(policy: NetPolicy) -> std::io::Result<Self> {
-        let std_listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        Self::start_in(policy, None)
+    }
+
+    /// Like [`Self::start`], binding inside `range` (inclusive) when given — the Windows enhanced
+    /// tier's WFP filters only let the sandbox account reach those loopback ports.
+    pub fn start_in(policy: NetPolicy, range: Option<(u16, u16)>) -> std::io::Result<Self> {
+        let std_listener = match range {
+            None => std::net::TcpListener::bind(("127.0.0.1", 0))?,
+            Some((lo, hi)) => {
+                (lo..=hi).find_map(|p| std::net::TcpListener::bind(("127.0.0.1", p)).ok()).ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::AddrInUse,
+                        format!("no free port in {lo}-{hi} for the sandbox proxy"),
+                    )
+                })?
+            }
+        };
         std_listener.set_nonblocking(true)?;
         let port = std_listener.local_addr()?.port();
         let listener = TcpListener::from_std(std_listener)?;

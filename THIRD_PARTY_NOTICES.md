@@ -56,6 +56,14 @@ create pipes), `process.rs` (`CreateProcessAsUserW` with an explicit `winsta0\de
 and `winutil.rs` (`quote_windows_arg` / `argv_to_command_line`). Copyright 2025 OpenAI,
 Apache-2.0 (see the first Codex section).
 
+`crates/mare-binding/src/winsandbox_user.rs` and `winsandbox_user_win.rs` (Windows enhanced
+sandbox tier, `mare sandbox setup`) adapt Codex's elevated path in
+`codex-rs/windows-sandbox-rs/src`: dedicated sandbox accounts and group, DPAPI-protected
+credentials, persisted capability SIDs per writable root (`cap.rs`), deny-read ACLs
+(`deny_read_acl.rs`), WFP provider/sublayer/filters limiting the offline account to the local
+proxy (`wfp.rs`, `wfp_setup.rs`) and running commands as the sandbox user (`process.rs`).
+Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
+
 ## OpenAI Codex — model-alignment behaviour (Apache License 2.0)
 
 Copyright 2025 OpenAI, licensed under the Apache License, Version 2.0 (see the first Codex section).

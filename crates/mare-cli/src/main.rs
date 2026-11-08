@@ -13,6 +13,7 @@ mod doctor;
 mod headless;
 mod peer;
 mod rpc;
+mod sandbox_cmd;
 mod signals;
 mod terminal;
 
@@ -117,6 +118,33 @@ enum Cmd {
         #[command(subcommand)]
         action: RpcCmd,
     },
+    /// Windows enhanced sandbox: install, remove or inspect (SPEC §2.2, §5.9)
+    Sandbox {
+        #[command(subcommand)]
+        action: SandboxCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum SandboxCmd {
+    /// Install the enhanced tier (elevates once): sandbox accounts, deny-read ACLs, WFP filters
+    Setup {
+        /// Undo everything setup installed
+        #[arg(long)]
+        remove: bool,
+        /// Extra path that sandboxed commands must not read (repeatable; also `sandbox.deny_read`)
+        #[arg(long = "deny-read", value_name = "PATH")]
+        deny_read: Vec<std::path::PathBuf>,
+        /// Don't apply the built-in deny-read list (credentials, browser profiles)
+        #[arg(long)]
+        no_default_deny_read: bool,
+    },
+    /// Show the installed setup and run the self-test
+    Status {
+        /// Exit non-zero unless the enhanced tier passes its self-test (for CI)
+        #[arg(long)]
+        require_full: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -203,6 +231,11 @@ fn main() -> Result<()> {
         let args: Vec<String> = std::env::args().skip(2).collect();
         std::process::exit(mare_binding::winsandbox::runner_main(&args));
     }
+    // `mare __sandbox-selftest …`: the enhanced tier's self-test, run inside the sandbox
+    if std::env::args().nth(1).as_deref() == Some(mare_binding::winsandbox_user::SELFTEST_ARG) {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(mare_binding::winsandbox_user::selftest_main(&args));
+    }
     mare_shared::profile::start();
     let cli = Cli::parse();
     init_logging();
@@ -260,6 +293,15 @@ async fn run(cli: Cli) -> Result<i32> {
             Cmd::Doctor => {
                 let trusted = mare_config::trust::decision(&cwd).unwrap_or(false);
                 return crate::doctor::run(&cwd, trusted).await;
+            }
+            Cmd::Sandbox { action } => {
+                let cfg = mare_plugin::config_load::load(&cwd, false).await?;
+                return Ok(match action {
+                    SandboxCmd::Setup { remove, deny_read, no_default_deny_read } => {
+                        crate::sandbox_cmd::setup(&cfg.value, *remove, deny_read, *no_default_deny_read)
+                    }
+                    SandboxCmd::Status { require_full } => crate::sandbox_cmd::status(*require_full),
+                });
             }
             Cmd::Rpc { action: RpcCmd::Schema } => {
                 print!("{}", mare_protocol::schema_text());

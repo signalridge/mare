@@ -68,12 +68,18 @@ pub struct RunnerArgs {
     pub sids: Vec<String>,
     pub cwd: PathBuf,
     pub argv: Vec<String>,
+    /// enhanced tier: run the inner runner as this sandbox account ("offline" | "online")
+    pub as_user: Option<String>,
 }
 
 impl RunnerArgs {
     /// Arguments after [`RUNNER_ARG`].
     pub fn to_args(&self) -> Vec<String> {
         let mut a = vec!["--mode".into(), self.mode.clone(), "--cwd".into(), self.cwd.to_string_lossy().into_owned()];
+        if let Some(u) = &self.as_user {
+            a.push("--as".into());
+            a.push(u.clone());
+        }
         for s in &self.sids {
             a.push("--sid".into());
             a.push(s.clone());
@@ -84,7 +90,7 @@ impl RunnerArgs {
     }
 
     pub fn parse(raw: &[String]) -> Result<Self, String> {
-        let (mut mode, mut cwd, mut sids) = (None, None, vec![]);
+        let (mut mode, mut cwd, mut sids, mut as_user) = (None, None, vec![], None);
         let mut it = raw.iter();
         loop {
             let Some(k) = it.next() else { return Err("missing `--` before the command".into()) };
@@ -96,6 +102,7 @@ impl RunnerArgs {
                 "--mode" => mode = Some(v.clone()),
                 "--cwd" => cwd = Some(PathBuf::from(v)),
                 "--sid" => sids.push(v.clone()),
+                "--as" if v == "offline" || v == "online" => as_user = Some(v.clone()),
                 _ => return Err(format!("unknown argument {k}")),
             }
         }
@@ -111,7 +118,7 @@ impl RunnerArgs {
         if argv.is_empty() {
             return Err("missing command after --".into());
         }
-        Ok(Self { mode, sids, cwd: cwd.ok_or("missing --cwd")?, argv })
+        Ok(Self { mode, sids, cwd: cwd.ok_or("missing --cwd")?, argv, as_user })
     }
 }
 
@@ -237,7 +244,11 @@ pub fn runner_main(raw: &[String]) -> i32 {
     };
     #[cfg(windows)]
     {
-        match win::run(&a) {
+        let r = match a.as_user.clone() {
+            Some(which) => crate::winsandbox_user::win::run_outer(&a, &which),
+            None => win::run(&a),
+        };
+        match r {
             Ok(code) => code,
             Err(e) => {
                 eprintln!("{RUNNER_SIGNATURE}{e}");
@@ -744,8 +755,11 @@ mod tests {
             sids: vec!["S-1-4-1-2".into(), "S-1-4-3-4-1".into()],
             cwd: PathBuf::from("C:\\w"),
             argv: vec!["bash.exe".into(), "-c".into(), "echo --mode x".into()],
+            as_user: None,
         };
         assert_eq!(RunnerArgs::parse(&a.to_args()).unwrap(), a);
+        let b = RunnerArgs { as_user: Some("offline".into()), ..a.clone() };
+        assert_eq!(RunnerArgs::parse(&b.to_args()).unwrap(), b);
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert!(RunnerArgs::parse(&s(&["--mode", "read-only", "--cwd", "x", "--sid", "S-1", "--", "a"])).is_err());
         assert!(RunnerArgs::parse(&s(&["--mode", "workspace-write", "--cwd", "x", "--", "a"])).is_err());

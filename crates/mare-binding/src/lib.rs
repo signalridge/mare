@@ -21,4 +21,5 @@ pub mod task;
 pub mod text;
 pub mod ui;
 pub mod winsandbox;
+pub mod winsandbox_user;
 pub mod workspace;

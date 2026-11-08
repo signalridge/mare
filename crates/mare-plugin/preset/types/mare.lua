@@ -937,8 +937,9 @@ function mare.date(fmt, ms) end
 --- `enforcement` is "partial" whenever anything is unavailable).
 ---@class mare.SandboxReport
 ---@field level mare.SandboxLevel
----@field mechanism "seatbelt"|"bwrap"|"landlock"|"windows-acl"|"none"
----@field reads? string Windows default tier: "not controlled"
+---@field mechanism "seatbelt"|"bwrap"|"landlock"|"windows-acl"|"windows-user"|"none"
+---@field reads? string Windows default tier: "not controlled"; enhanced tier: deny-read ACLs
+---@field enhanced? string Windows default tier: why the enhanced tier (`mare sandbox setup`) is not in use — not set up, or which self-test check failed
 ---@field network_control? string Windows default tier with a non-open network: not enforced (no WFP filters)
 ---@field enforcement "full"|"partial"
 ---@field network "open"|"blocked"|"filtered"
@@ -998,7 +999,7 @@ function mare.proc.sandbox.escalate(current, sandbox_permissions, justification)
 function mare.proc.sandbox.marker(level) end
 ---@type mare.SandboxLevel[]
 mare.proc.sandbox.levels = {}
----@return {platform: string, mechanism: "seatbelt"|"bwrap"|"landlock"|"windows-acl"|"none", enforcement: "full"|"partial"|"none", levels: mare.SandboxLevel[], network_filter: boolean, network_block: boolean, restrict_read: boolean}
+---@return {platform: string, mechanism: "seatbelt"|"bwrap"|"landlock"|"windows-acl"|"windows-user"|"none", enforcement: "full"|"partial"|"none", levels: mare.SandboxLevel[], network_filter: boolean, network_block: boolean, restrict_read: boolean}
 function mare.proc.sandbox.capabilities() end
 --- Start a long-running process whose output goes to a bounded ring buffer (SPEC §5.7).
 --- `spill` additionally receives the complete output.

@@ -100,13 +100,18 @@ impl SandboxBackend for Host {
     }
 }
 
-/// Windows: the restricted-token + ACL backend ([`crate::winsandbox`]) when the current token
+/// Windows: the enhanced tier ([`crate::winsandbox_user`]: sandbox accounts, deny-read ACLs,
+/// WFP) when `mare sandbox setup` installed it *and* its self-test passes in this process;
+/// else the restricted-token + ACL default tier ([`crate::winsandbox`]) when the current token
 /// can be restricted (it needs a logon SID); otherwise confined levels fail with
 /// `SANDBOX_UNAVAILABLE` instead of running unconfined.
 #[cfg(windows)]
 impl SandboxBackend for Host {
     fn probe() -> crate::ossandbox::Backend {
         if crate::winsandbox::win::probe() {
+            if matches!(crate::winsandbox_user::gate(), crate::winsandbox_user::Gate::Full(_)) {
+                return crate::ossandbox::Backend::WinUser;
+            }
             crate::ossandbox::Backend::WinAcl
         } else {
             crate::ossandbox::Backend::None

@@ -147,6 +147,8 @@ pub enum Backend {
     },
     /// Windows default tier: restricted token + ACL grants (writes only; partial)
     WinAcl,
+    /// Windows enhanced tier: sandbox account + deny-read ACLs + WFP, self-test passed (full)
+    WinUser,
     None,
 }
 
@@ -157,6 +159,7 @@ impl Backend {
             Self::Bwrap => "bwrap",
             Self::Landlock { .. } => "landlock",
             Self::WinAcl => "windows-acl",
+            Self::WinUser => "windows-user",
             Self::None => "none",
         }
     }
@@ -651,7 +654,7 @@ impl Policy {
         };
         put("write", b != Backend::None)?;
         if self.restrict_read {
-            put("read", b == Backend::Seatbelt)?;
+            put("read", matches!(b, Backend::Seatbelt | Backend::WinUser))?;
         }
         match &self.network {
             Network::Open => t.set("network", "open")?,
@@ -662,6 +665,8 @@ impl Policy {
                     // a fresh network namespace blocks everything; filtering relies on the proxy
                     // env vars alone (a program may ignore them)
                     Backend::Bwrap => p.is_deny_all(),
+                    // WFP: the offline account reaches only the proxy's loopback port range
+                    Backend::WinUser => proxy.is_some(),
                     _ => false,
                 };
                 put("network", on)?;
@@ -675,6 +680,17 @@ impl Policy {
             t.set("reads", "not controlled")?;
             if !matches!(self.network, Network::Open) {
                 t.set("network_control", "not controlled (no WFP filters; proxy variables only)")?;
+            }
+            // installed but untrustworthy enhanced tier: say why it isn't used
+            #[cfg(windows)]
+            if let Some(why) = crate::winsandbox_user::fallback_reason() {
+                t.set("enhanced", why)?;
+            }
+        }
+        if b == Backend::WinUser {
+            t.set("reads", "controlled (sandbox account + deny-read ACLs; self-test passed)")?;
+            if !matches!(self.network, Network::Open) {
+                t.set("network_control", "WFP: loopback proxy ports only (self-test passed)")?;
             }
         }
         let partial = unavailable.raw_len() > 0 || matches!(b, Backend::Landlock { partial: true } | Backend::WinAcl);
@@ -784,11 +800,13 @@ impl Prepared {
         policy.revalidate().map_err(rt_err)?;
         let proxy = match &policy.network {
             Network::Proxy(np) => {
-                Some(ProxyHandle::start(np.clone()).map_err(|e| rt_err(format!("sandbox proxy: {e}")))?)
+                let range = (backend == Backend::WinUser).then_some(crate::winsandbox_user::PROXY_PORT_RANGE);
+                Some(ProxyHandle::start_in(np.clone(), range).map_err(|e| rt_err(format!("sandbox proxy: {e}")))?)
             }
             Network::Open => None,
         };
-        let win_sids = if backend == Backend::WinAcl && policy.level == Level::WorkspaceWrite {
+        let win = matches!(backend, Backend::WinAcl | Backend::WinUser);
+        let win_sids = if win && policy.level == Level::WorkspaceWrite {
             let temp = crate::winsandbox::session_temp_dir()
                 .map_err(|e| rt_err(format!("{}{e}", crate::winsandbox::RUNNER_SIGNATURE)))?;
             crate::winsandbox::prepare_grants(&policy.workspace_roots(), &temp).map_err(|e| {
@@ -797,6 +815,23 @@ impl Prepared {
         } else {
             vec![]
         };
+        // enhanced tier: the sandbox accounts must also pass the normal access check
+        #[cfg(windows)]
+        if backend == Backend::WinUser
+            && let crate::winsandbox_user::Gate::Full(s) = crate::winsandbox_user::gate()
+        {
+            let mut writable = if policy.level == Level::WorkspaceWrite { policy.workspace_roots() } else { vec![] };
+            if policy.level == Level::WorkspaceWrite
+                && let Ok(t) = crate::winsandbox::session_temp_dir()
+            {
+                writable.push(t);
+            }
+            let mut readable = policy.readable.clone();
+            readable.push(cwd.to_path_buf());
+            crate::winsandbox_user::win::grant_group(&s.group_sid, &writable, &readable).map_err(|e| {
+                rt_err(format!("{}granting the sandbox accounts: {e}", crate::winsandbox::RUNNER_SIGNATURE))
+            })?;
+        }
         Ok(Self { policy, proxy, cwd: cwd.to_path_buf(), backend, win_sids })
     }
 
@@ -814,7 +849,7 @@ impl Prepared {
             Backend::Landlock { .. } => {
                 Wrapped { prog: cmd.into(), args: args.to_vec(), env, landlock_rw: Some(self.policy.landlock_rw()) }
             }
-            Backend::WinAcl => {
+            Backend::WinAcl | Backend::WinUser => {
                 let mut env = env;
                 if let Ok(t) = crate::winsandbox::session_temp_dir() {
                     let t = t.to_string_lossy().into_owned();
@@ -829,6 +864,9 @@ impl Prepared {
                     sids: self.win_sids.clone(),
                     cwd: self.cwd.clone(),
                     argv,
+                    as_user: (self.backend == Backend::WinUser).then(|| {
+                        if matches!(self.policy.network, Network::Open) { "online" } else { "offline" }.into()
+                    }),
                 };
                 let mut a = vec![crate::winsandbox::RUNNER_ARG.to_string()];
                 a.extend(ra.to_args());
@@ -862,7 +900,7 @@ impl Prepared {
         let sig = match self.backend {
             Backend::Seatbelt => "sandbox-exec: ",
             Backend::Bwrap => "bwrap: ",
-            Backend::WinAcl if code == Some(crate::winsandbox::RUNNER_FAILURE_EXIT) => {
+            Backend::WinAcl | Backend::WinUser if code == Some(crate::winsandbox::RUNNER_FAILURE_EXIT) => {
                 crate::winsandbox::RUNNER_SIGNATURE
             }
             _ => return None,
@@ -958,7 +996,7 @@ pub fn classify(
             || (matches!(backend, Backend::Landlock { .. }) && l.contains("permission denied"))
             // Windows: Win32 "Access is denied." (cmd, native tools), .NET/PowerShell
             // "Access to the path '…' is denied", msys/Git Bash "Permission denied"
-            || (backend == Backend::WinAcl
+            || (matches!(backend, Backend::WinAcl | Backend::WinUser)
                 && (l.contains("access is denied")
                     || (l.contains("access to the path") && l.contains("denied"))
                     || l.contains("unauthorizedaccess")
