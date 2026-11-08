@@ -6,16 +6,65 @@
 local PREAMBLE = "You are a coding assistant running inside mare, a coding agent harness. "
 	.. "Help users inspect files, run commands, and modify code."
 
+--- frontmatter(text) -> fields, body, warning?: SKILL.md and prompt templates share one real YAML
+--- parser (SPEC §5.5, Agent Skills spec): `>` / `|` blocks, quoted escapes, maps, comments.
+--- Unknown keys (tier, surface, …) are kept as they are.
 local function frontmatter(text)
-	local fm = string.match(text, "^%-%-%-\r?\n(.-)\r?\n%-%-%-")
-	local out = {}
-	if fm then
-		for line in string.gmatch(fm, "[^\n]+") do
-			local k, v = string.match(line, "^([%w_-]+):%s*(.-)%s*$")
-			if k then
-				out[k] = (string.gsub(v, "^[\"'](.*)[\"']$", "%1"))
-			end
+	return mare.text.frontmatter(text or "")
+end
+
+--- `s` with every invalid UTF-8 sequence replaced by U+FFFD (Codex from_utf8_lossy)
+local function lossy(s)
+	if utf8.len(s) then
+		return s
+	end
+	local out, i = {}, 1
+	while i <= #s do
+		local ok, bad = utf8.len(s, i)
+		if ok then
+			out[#out + 1] = s:sub(i)
+			break
 		end
+		out[#out + 1] = s:sub(i, bad - 1) .. "\u{FFFD}"
+		i = bad + 1
+	end
+	return table.concat(out)
+end
+
+--- the first `n` bytes of `s`, backed off so no UTF-8 sequence is split
+local function cut_bytes(s, n)
+	if #s <= n then
+		return s
+	end
+	local i = math.max(n, 0)
+	while i > 0 and ((s:byte(i + 1) or 0) & 0xC0) == 0x80 do
+		i = i - 1
+	end
+	return s:sub(1, i)
+end
+
+--- a one-line form of a (possibly multi-line YAML) description for menus
+local function one_line(s)
+	return (tostring(s or ""):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", ""))
+end
+
+-- Agent Skills spec limits (pi skills.ts MAX_NAME_LENGTH / MAX_DESCRIPTION_LENGTH)
+local MAX_NAME, MAX_DESCRIPTION, MAX_COMPATIBILITY = 64, 1024, 500
+
+--- pi skills.ts validateName: warnings only, the skill still loads
+local function name_problems(name)
+	local out = {}
+	if #name > MAX_NAME then
+		out[#out + 1] = ("name exceeds %d characters (%d)"):format(MAX_NAME, #name)
+	end
+	if not name:match("^[a-z0-9-]+$") then
+		out[#out + 1] = "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)"
+	end
+	if name:match("^%-") or name:match("%-$") then
+		out[#out + 1] = "name must not start or end with a hyphen"
+	end
+	if name:find("--", 1, true) then
+		out[#out + 1] = "name must not contain consecutive hyphens"
 	end
 	return out
 end
@@ -66,35 +115,59 @@ return {
 		-- files added when the model reads into those directories (Codex project_doc_max_bytes)
 		local doc_budget = cfg.project_doc_max_bytes or 32 * 1024
 		local included = {} -- path -> bytes: subdirectory files already added this session
-		local startup_files = {} -- path -> true: files in the system prompt
+		local startup_files = {} -- path / realpath / content -> true: files in the system prompt
+		local omitted_docs = {} -- startup files left out because the budget ran out
+		local TRUNCATED = "\n[truncated: instruction files exceed the size limit]"
+
+		local warned_docs = {}
+		--- one instruction file (pi resource-loader, Codex agents_md): BOM stripped, invalid UTF-8
+		--- replaced; nil when missing, blank, or unreadable — a read error is logged (once per
+		--- path), never silently turned into "no file"
+		local function read_doc(p)
+			local s, err = mare.fs.read(p)
+			if not s then
+				if mare.fs.exists(p) and not warned_docs[p] then
+					warned_docs[p] = true
+					ctx:log("warn", ("cannot read instruction file %s: %s"):format(p, tostring(err)))
+					if mare.ui.connected() then
+						mare.ui.notify(("Instruction file %s not loaded: %s"):format(p, tostring(err)), "warning")
+					end
+				end
+				return nil
+			end
+			if s:sub(1, 3) == "\239\187\191" then
+				s = s:sub(4)
+			end
+			if not s:find("%S") then
+				return nil
+			end
+			return lossy(s)
+		end
 
 		--- Codex core/src/agents_md.rs: the user-level file (config dir) plus every instruction
 		--- file from the project root (nearest ancestor with a root marker, default `.git`) down
 		--- to the cwd, in that order; never past the project root; the project part is capped at
 		--- `project_doc_max_bytes`. Each entry: {path, content, scope = "user"|"project"}.
 		local function read_context_files()
-			local out, seen = {}, {}
-			-- one cap for everything (SPEC §3.3: total 32 KiB), the user file included
+			omitted_docs = {}
+			-- one cap for everything (SPEC §3.3: total 32 KiB), the user file included; 0 = off
 			local budget = cfg.project_doc_max_bytes or 32 * 1024
-			local function add_dir(dir, scope)
+			local seen = {} -- realpath / content -> true: one file reached twice counts once
+			--- the first usable file of `dir` (AGENTS.override.md, AGENTS.md, CLAUDE.md)
+			local function pick(dir, scope)
 				for _, name in ipairs(cfg.files) do
 					local p = dir .. "/" .. name
-					local s = mare.fs.read(p)
-					if s and not seen[p] then
-						seen[p] = true
-						if budget <= 0 then
-							return
+					local s = read_doc(p)
+					if s then
+						local real = mare.fs.realpath(p)
+						if seen[real] or seen[s] then
+							return nil -- a symlink to, or a copy of, a file already loaded
 						end
-						if #s > budget then
-							s = string.sub(s, 1, budget) .. "\n[truncated: instruction files exceed the size limit]"
-						end
-						budget = budget - #s
-						out[#out + 1] = { path = p, content = s, scope = scope }
-						return
+						seen[real], seen[s] = true, true
+						return { path = p, content = s, scope = scope, real = real }
 					end
 				end
 			end
-			add_dir(mare.paths.config, "user")
 			-- ancestors of cwd up to (and including) the project root
 			local chain, root = {}, nil
 			local d = mare.cwd
@@ -113,18 +186,48 @@ return {
 			if not root then
 				chain = { mare.cwd } -- no marker found: only the cwd (Codex)
 			end
-			for _, dir in ipairs(chain) do
-				add_dir(dir, "project")
+			-- budget priority (SPEC §3.3, dsh agent-instructions): the user file, then the cwd's
+			-- file and outward — when the budget runs out the farthest (root) files go first
+			local by_priority = {}
+			by_priority[#by_priority + 1] = budget > 0 and pick(mare.paths.config, "user") or nil
+			for i = #chain, 1, -1 do
+				by_priority[#by_priority + 1] = budget > 0 and pick(chain[i], "project") or nil
+			end
+			local left = budget
+			for _, f in ipairs(by_priority) do
+				if left <= 0 then
+					f.omitted = true
+					omitted_docs[#omitted_docs + 1] = f.path
+				elseif #f.content > left then
+					f.content = cut_bytes(f.content, left) .. TRUNCATED
+					left = 0
+				else
+					left = left - #f.content
+				end
+			end
+			-- shown in reading order: the user file, then root → cwd
+			local out = {}
+			for _, f in ipairs(by_priority) do
+				if f.scope == "user" and not f.omitted then
+					out[#out + 1] = f
+				end
+			end
+			for i = #by_priority, 1, -1 do
+				local f = by_priority[i]
+				if f.scope == "project" and not f.omitted then
+					out[#out + 1] = f
+				end
 			end
 			-- what's left of the shared budget after subdirectory files already added this session
 			local used = 0
 			for _, n in pairs(included) do
 				used = used + n
 			end
-			doc_budget = budget - used
+			doc_budget = left - used
 			startup_files = {}
-			for _, f in ipairs(out) do
-				startup_files[f.path] = true
+			for _, f in ipairs(by_priority) do
+				startup_files[f.path], startup_files[f.real] = true, true
+				startup_files[f.content] = not f.omitted or nil
 			end
 			return out
 		end
@@ -171,10 +274,27 @@ return {
 			return table.concat(parts, "|")
 		end
 
-		local warned = {} -- SKILL.md paths already reported as unreadable
+		local warned = {} -- path .. message -> true: skill problems already logged
+		local skill_problems = {} -- {path, message, skipped?} of the latest scan (/skills, doctor)
+		local function problem(list, path, message, skipped)
+			list[#list + 1] = { path = path, message = message, skipped = skipped }
+			local key = path .. "\0" .. message
+			if not warned[key] then
+				warned[key] = true
+				ctx:log("warn", ("skill %s: %s"):format(path, message))
+			end
+		end
 
+		--- Agent Skills spec (agentskills.io; Claude Code, Codex, pi and Kimi share SKILL.md),
+		--- validated leniently like pi skills.ts:310-330: no `name` → the directory name; a name
+		--- off the spec is a warning; the name isn't compared with the directory; only a missing or
+		--- empty `description` skips the skill; the first of two same-named skills wins and the
+		--- collision is reported. Problems go to the log, /skills and `mare doctor` — never a
+		--- startup interruption. Every frontmatter key is kept (`frontmatter`), the spec's optional
+		--- ones also by name; `allowed-tools` is read but not enforced (experimental).
 		local function load_skills()
-			local skills, seen = {}, {}
+			-- scans can overlap (reads yield): each collects its own list, published at the end
+			local skills, seen, real_seen, probs = {}, {}, {}, {}
 			for _, dir in ipairs(cfg.skill_dirs) do
 				-- project-level skill dirs (relative paths) load only in trusted projects
 				local project = string.sub(dir, 1, 1) ~= "~" and string.sub(dir, 1, 1) ~= "/"
@@ -186,29 +306,61 @@ return {
 						s, err = mare.fs.read(p)
 						-- a dir without SKILL.md isn't a skill; an unreadable SKILL.md is skipped
 						-- with a notice (SPEC §3.6) — once per path, not on every rescan
-						if not s and mare.fs.exists(p) and not warned[p] then
-							warned[p] = true
-							ctx:log("warn", "skipping skill " .. p .. ": " .. tostring(err))
-							if mare.ui.connected() then
+						if not s and mare.fs.exists(p) then
+							if not warned[p] and mare.ui.connected() then
 								mare.ui.notify("Skipped skill " .. e.name .. ": " .. tostring(err), "warning")
 							end
+							problem(probs, p, "unreadable: " .. tostring(err), true)
+							warned[p] = true
 						end
 					end
-					if s then
-						local fm = frontmatter(s)
-						local name = fm.name or e.name
-						if not seen[name] then
-							seen[name] = true
+					local real = s and mare.fs.realpath(p)
+					if s and not real_seen[real] then
+						real_seen[real] = true -- the same file through a symlink: once, silently
+						local fm, _, warn = frontmatter(s)
+						if warn then
+							problem(probs, p, warn)
+						end
+						local name = (type(fm.name) == "string" and fm.name ~= "") and fm.name or e.name
+						local desc = type(fm.description) == "string" and fm.description:match("^%s*(.-)%s*$") or ""
+						for _, msg in ipairs(name_problems(name)) do
+							problem(probs, p, msg)
+						end
+						if #desc > MAX_DESCRIPTION then
+							problem(probs, p, ("description exceeds %d characters (%d)"):format(MAX_DESCRIPTION, #desc))
+						end
+						if type(fm.compatibility) == "string" and #fm.compatibility > MAX_COMPATIBILITY then
+							problem(probs, p, ("compatibility exceeds %d characters"):format(MAX_COMPATIBILITY))
+						end
+						if desc == "" then
+							problem(probs, p, "description is required; skill skipped", true)
+						elseif seen[name] then
+							problem(
+								probs,
+								p,
+								('name "%s" collides with %s; that one is used'):format(name, seen[name]),
+								true
+							)
+						else
+							seen[name] = p
+							local dmi = fm["disable-model-invocation"]
 							skills[#skills + 1] = {
 								name = name,
-								description = fm.description or "",
+								description = desc,
 								path = p,
-								model_invocation = fm["disable-model-invocation"] ~= "true",
+								model_invocation = dmi ~= true and dmi ~= "true",
+								license = fm.license,
+								compatibility = fm.compatibility,
+								metadata = fm.metadata,
+								allowed_tools = fm["allowed-tools"],
+								argument_hint = type(fm["argument-hint"]) == "string" and fm["argument-hint"] or nil,
+								frontmatter = fm,
 							}
 						end
 					end
 				end
 			end
+			skill_problems = probs
 			return skills
 		end
 
@@ -388,6 +540,11 @@ return {
 				if #files == 0 then
 					return nil
 				end
+				local omitted = #omitted_docs > 0
+						and ("\n\n[omitted: %s — instruction files exceed the size limit]"):format(
+							table.concat(omitted_docs, ", ")
+						)
+					or ""
 				-- user-level and project-level instructions are separated like Codex
 				-- (AGENTS_MD_SEPARATOR "--- project-doc ---")
 				local user, project = {}, {}
@@ -414,7 +571,7 @@ return {
 				if #project > 0 then
 					parts[#parts + 1] = table.concat(project, "\n\n")
 				end
-				return table.concat(parts, "\n\n")
+				return table.concat(parts, "\n\n") .. omitted
 			end,
 		})
 		context.section(context, ctx, {
@@ -494,19 +651,46 @@ return {
 				if not p then
 					return nil
 				end
-				local lines = { "Sandbox mode: " .. p.level }
-				if p.level == "workspace-write" then
-					lines[#lines + 1] = "Writable directories: " .. table.concat(p.roots, ", ")
-				elseif p.level == "read-only" then
-					lines[#lines + 1] = "No file writes are allowed."
+				-- what the current preset already allows, item by item (SPEC §5.9 parts 2.5 and three):
+				-- the model must not request what it already has (e.g. network under auto)
+				local lines = {}
+				local okp, P = pcall(ctx.inject, ctx, "permissions")
+				local preset = okp and P and P.preset and P:preset() or nil
+				lines[#lines + 1] = "Sandbox: "
+					.. p.level
+					.. (preset and (" (permission preset: " .. tostring(preset) .. ")") or "")
+				lines[#lines + 1] = "Already allowed without asking:"
+				lines[#lines + 1] = "- reading files"
+				if p.level == "danger-full-access" then
+					lines[#lines + 1] = "- writing anywhere"
+				elseif p.level == "workspace-write" then
+					lines[#lines + 1] = "- writing inside: " .. table.concat(p.roots or {}, ", ")
 				end
-				if p.network == false then
-					lines[#lines + 1] = "Network access is blocked."
-				elseif type(p.network) == "table" then
-					lines[#lines + 1] = "Network access is limited to allowed domains."
+				local net = p.network
+				if net == true then
+					lines[#lines + 1] = "- network access (open)"
+				elseif type(net) == "table" and net.default == "allow" then
+					lines[#lines + 1] = "- network access, except: " .. table.concat(net.deny or {}, ", ")
+				elseif type(net) == "table" and #(net.allow or {}) > 0 then
+					lines[#lines + 1] = "- network access to: " .. table.concat(net.allow, ", ")
+				end
+				lines[#lines + 1] = "Not allowed by this sandbox:"
+				if p.level == "read-only" then
+					lines[#lines + 1] = "- writing files"
+				elseif p.level == "workspace-write" then
+					lines[#lines + 1] = "- writing outside the directories above"
+				end
+				if net == false or net == nil then
+					lines[#lines + 1] = "- network access (blocked)"
+				elseif type(net) == "table" and net.default ~= "allow" then
+					lines[#lines + 1] = "- network access to other hosts"
+				end
+				if #lines > 0 and lines[#lines] == "Not allowed by this sandbox:" then
+					lines[#lines] = nil
 				end
 				-- SPEC §5.9 part three: deny first, then request (dsh bash-sandbox; Codex on_request.md)
-				lines[#lines + 1] = "Commands run inside this sandbox. Reading files, and writing inside the "
+				lines[#lines + 1] = "Commands run inside this sandbox. Never request what is already allowed above "
+					.. "(for example network access when it is open). Reading files, and writing inside the "
 					.. "writable directories, never need extra permission: just run the command. Don't request "
 					.. "permissions in advance. Only after the sandbox denies a command the task needs, retry that "
 					.. "exact command with sandbox_permissions set to the narrowest scope the denial names "
@@ -521,6 +705,12 @@ return {
 		end
 		function context.skills(_, _)
 			return load_skills()
+		end
+		--- skill_problems() -> {{path, message, skipped?}}: what the last skill scan warned about
+		--- or skipped (pi diagnostics), for /skills and `mare doctor`
+		function context.skill_problems(_, _)
+			load_skills()
+			return skill_problems
 		end
 		function context.invalidate(_, _)
 			cache = nil
@@ -554,6 +744,11 @@ return {
 			stamp = now
 		end)
 		ctx:on("session/changed", function()
+			cache = nil
+		end)
+		-- the sandbox section lists what the preset allows: a preset switch rebuilds the prompt
+		-- (once; the model must not keep asking for what it now has, or think it still has it)
+		ctx:on("permission/changed", function()
 			cache = nil
 		end)
 		ctx:on("sandbox/changed", function()
@@ -592,13 +787,18 @@ return {
 					if included[p] or startup_files[p] then
 						break
 					end
-					local text = mare.fs.read(p)
+					local text = read_doc(p)
+					local real = text and mare.fs.realpath(p)
+					if text and (included[real] or startup_files[real] or included[text] or startup_files[text]) then
+						included[p] = 0 -- the same file (symlink) or the same content: once
+						break
+					end
 					if text then
 						included[p] = 0
+						included[real], included[text] = 0, 0
 						if doc_budget > 0 then
 							if #text > doc_budget then
-								text = text:sub(1, doc_budget)
-									.. "\n[truncated: instruction files exceed the size limit]"
+								text = cut_bytes(text, doc_budget) .. TRUNCATED
 							end
 							doc_budget = doc_budget - #text
 							included[p] = #text
@@ -710,11 +910,16 @@ return {
 					goto continue
 				end
 				local text = mare.fs.read(tp.path) or ""
-				local fm = frontmatter(text)
-				local body = string.gsub(text, "^%-%-%-\r?\n.-\r?\n%-%-%-\r?\n?", "")
-				local desc = fm.description or (body:match("^%s*([^\n]+)") or tp.name)
+				local fm, body, warn = frontmatter(text)
+				if warn then
+					ctx:log("warn", ("prompt template %s: %s"):format(tp.path, warn))
+				end
+				local desc = type(fm.description) == "string" and fm.description ~= "" and fm.description
+					or (body:match("^%s*([^\n]+)") or tp.name)
 				ctx.commands:register(tp.name, {
-					description = mare.text.trunc_width(desc, 60),
+					description = mare.text.trunc_width(one_line(desc), 60),
+					-- Claude Code `argument-hint`: shown dim after the name in the `/` menu
+					args = type(fm["argument-hint"]) == "string" and fm["argument-hint"] or nil,
 					run = function(args)
 						if ctx.agent then
 							local filled = expand_template(body, args)
@@ -728,10 +933,10 @@ return {
 			end
 			for _, sk in ipairs(load_skills()) do
 				ctx.commands:register("skill:" .. sk.name, {
-					description = mare.text.trunc_width(sk.description, 60),
+					description = mare.text.trunc_width(one_line(sk.description), 60),
+					args = sk.argument_hint,
 					run = function(args)
-						local body = mare.fs.read(sk.path) or ""
-						body = string.gsub(body, "^%-%-%-\r?\n.-\r?\n%-%-%-\r?\n?", "")
+						local _, body = frontmatter(mare.fs.read(sk.path) or "")
 						local dir = string.match(sk.path, "^(.*)/[^/]+$")
 						local text = ('<skill name="%s" location="%s">\nReferences are relative to %s.\n\n%s\n</skill>'):format(
 							sk.name,
@@ -750,6 +955,44 @@ return {
 					end,
 				})
 			end
+			-- /skills also lists what the scan warned about or skipped (SPEC §5.5: warnings are
+			-- shown there and in doctor, never as a startup interruption)
+			local base = ctx.commands:get("skills")
+			if base then
+				ctx.commands:register("skills", {
+					description = base.description,
+					run = function(args)
+						local probs = context.skill_problems(context, ctx)
+						if #probs > 0 then
+							local lines = { ("Skill warnings (%d):"):format(#probs) }
+							for _, pr in ipairs(probs) do
+								lines[#lines + 1] = ("%s %s: %s"):format(
+									pr.skipped and "✗" or "!",
+									pr.path,
+									pr.message
+								)
+							end
+							ui.notify(table.concat(lines, "\n"), "warning")
+						end
+						return base.run(args)
+					end,
+				})
+			end
 		end
+		-- `mare doctor`: skills loaded, and every warning; fails only when a skill was dropped
+		ctx:on("doctor", function(checks)
+			local n = #load_skills()
+			local skipped, lines = 0, {}
+			for _, pr in ipairs(skill_problems) do
+				skipped = skipped + (pr.skipped and 1 or 0)
+				lines[#lines + 1] = pr.path .. ": " .. pr.message
+			end
+			checks[#checks + 1] = {
+				name = "skills",
+				ok = skipped == 0,
+				detail = ("%d loaded, %d skipped, %d warning(s)"):format(n, skipped, #skill_problems - skipped)
+					.. (#lines > 0 and ("; " .. table.concat(lines, "; ")) or ""),
+			}
+		end)
 	end,
 }

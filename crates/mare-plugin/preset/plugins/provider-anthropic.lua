@@ -147,7 +147,19 @@ local function malformed(what)
 	error({ message = "Anthropic: malformed stream: " .. what, kind = "malformed_response" })
 end
 
-function M.new_parser(sink)
+-- Anthropic error types → the shared kinds (HTTP errors and mid-stream `error` events alike)
+local ERROR_KINDS = {
+	overloaded_error = "overloaded",
+	rate_limit_error = "rate_limit",
+	api_error = "server",
+	authentication_error = "auth",
+	permission_error = "auth",
+	invalid_request_error = "invalid",
+}
+
+--- new_parser(sink, on_error?) — `on_error(api_err)` turns a mid-stream `error` event into the
+--- error raised (the provider passes llm:stream_error, the same mapping as HTTP errors).
+function M.new_parser(sink, on_error)
 	local P = {
 		blocks = {},
 		usage = { input = 0, output = 0, cache_read = 0, cache_write = 0 },
@@ -229,27 +241,35 @@ function M.new_parser(sink)
 				P.stop = STOPS[sr] or "other"
 				P.raw_stop = sr
 			end
-			if d.usage and d.usage.output_tokens then
-				P.usage.output = d.usage.output_tokens
+			-- each field only when present: proxies omit input / cache counts here, and the
+			-- values from message_start stand (pi anthropic-messages.ts:1096-1125, MIT)
+			local u = type(d.usage) == "table" and d.usage or {}
+			local function num(v)
+				return type(v) == "number" and v or nil
 			end
+			P.usage.input = num(u.input_tokens) or P.usage.input
+			P.usage.output = num(u.output_tokens) or P.usage.output
+			P.usage.cache_read = num(u.cache_read_input_tokens) or P.usage.cache_read
+			P.usage.cache_write = num(u.cache_creation_input_tokens) or P.usage.cache_write
+			local details = type(u.output_tokens_details) == "table" and u.output_tokens_details or {}
+			P.usage.reasoning = num(details.thinking_tokens) or P.usage.reasoning
 		elseif t == "message_stop" then
 			P.done = true -- Anthropic's end signal
 		elseif t == "error" then
-			P.error = d.error and d.error.message or ev.data
-			P.error_type = d.error and d.error.type
+			P.error = type(d.error) == "table" and d.error or { message = ev.data }
 		end
 	end
 
 	function P.finish()
 		if P.error then
-			local et = P.error_type
+			if on_error then
+				error(on_error(P.error))
+			end
+			local et = P.error.type
 			error({
-				message = "Anthropic: " .. P.error,
-				kind = (et == "overloaded_error" and "overloaded")
-					or (et == "rate_limit_error" and "rate_limit")
-					or (et == "api_error" and "server")
-					or (et == "invalid_request_error" and "invalid")
-					or nil,
+				message = "Anthropic: " .. tostring(P.error.message or mare.json.encode(P.error)),
+				kind = ERROR_KINDS[et],
+				type = et,
 			})
 		end
 		if not P.done then
@@ -288,6 +308,8 @@ return {
 		thinking_budgets = BUDGETS,
 		answer_headroom = 8192,
 		default_max_output = 32000,
+		headers = {}, -- extra request headers (SPEC §4 "能增补")
+		transport = "auto", -- "auto" | "http" | a transport plugin's name (`provider/transport`)
 	},
 	M = M,
 	apply = function(ctx, cfg)
@@ -343,49 +365,81 @@ return {
 					body.thinking = { type = "enabled", budget_tokens = budget }
 				end
 			end
-			local ok, resp = pcall(mare.http.request, {
-				method = "POST",
+			local headers = {
+				["x-api-key"] = key,
+				["anthropic-version"] = VERSION,
+				["accept"] = "text/event-stream",
+			}
+			-- extension points (SPEC §4 "能接入", like provider-openai): rewrite the wire request,
+			-- let a transport plugin take it (bail → a response with :next_event()), else HTTP SSE
+			for k, v in pairs(cfg.headers or {}) do
+				headers[k] = v
+			end
+			local wire = {
+				provider = "anthropic",
 				url = llm:base_url("anthropic", cfg.base_url) .. "/v1/messages",
-				headers = {
-					["x-api-key"] = key,
-					["anthropic-version"] = VERSION,
-					["accept"] = "text/event-stream",
-				},
-				json = body,
-				cancel = req.cancel,
-				fresh = req.fresh_connection,
-				idle_timeout_ms = req.idle_timeout_ms,
-				header_timeout_ms = req.header_timeout_ms,
-			})
+				headers = headers,
+				body = body,
+				model = model.id,
+			}
+			wire = ctx:waterfall("provider/request", wire) or wire
+			local custom = ctx:bail(
+				"provider/transport",
+				{ provider = "anthropic", transport = cfg.transport, request = wire, cancel = req.cancel }
+			)
+			local ok, resp
+			if custom ~= nil then
+				ok, resp = true, custom
+			else
+				ok, resp = pcall(mare.http.request, {
+					method = "POST",
+					url = wire.url,
+					headers = wire.headers,
+					json = wire.body,
+					cancel = req.cancel,
+					fresh = req.fresh_connection,
+					-- mare.provider{ proxy, connect_timeout_ms } (set by llm on provider/request)
+					proxy = wire.proxy,
+					connect_timeout_ms = wire.connect_timeout_ms,
+					idle_timeout_ms = req.idle_timeout_ms,
+					header_timeout_ms = req.header_timeout_ms,
+				})
+			end
 			if not ok then
 				error({ message = tostring(resp) })
 			end
+			local err_opts = {
+				overflow = OVERFLOW,
+				map = function(err, api)
+					-- the API's error type wins, except over a context overflow already detected
+					local kind = ERROR_KINDS[api.type]
+					if kind and not (kind == "invalid" and err.kind) then
+						err.kind = kind
+					end
+				end,
+			}
 			if not resp.ok then
-				error(llm:http_error("Anthropic", resp, {
-					overflow = OVERFLOW,
-					map = function(err, api)
-						local t = api.type
-						if t == "overloaded_error" then
-							err.kind = "overloaded"
-						elseif t == "rate_limit_error" then
-							err.kind = "rate_limit"
-						elseif t == "api_error" then
-							err.kind = "server"
-						elseif t == "authentication_error" or t == "permission_error" then
-							err.kind = "auth"
-						end
-					end,
-				}))
+				error(llm:http_error("Anthropic", resp, err_opts))
 			end
-			local P = M.new_parser(sink)
-			while true do
-				local ev = resp:next_event()
-				if not ev then
-					break
+			local P = M.new_parser(sink, function(e)
+				return llm:stream_error("Anthropic", e, err_opts)
+			end)
+			-- raw stream events for observers, only dispatched when someone listens (per chunk)
+			local hook_events = ctx:has_listeners("provider/event")
+			-- closed on every exit (end, error, cancel): the connection is released now, not at GC
+			return llm:with_response(resp, function()
+				while true do
+					local ev = resp:next_event()
+					if not ev then
+						break
+					end
+					if hook_events then
+						ev = ctx:waterfall("provider/event", ev, { provider = "anthropic" }) or ev
+					end
+					P.feed(ev)
 				end
-				P.feed(ev)
-			end
-			return P.finish()
+				return P.finish()
+			end)
 		end
 
 		local efforts = { "off", "low", "medium", "high", "xhigh" }
@@ -394,11 +448,38 @@ return {
 				return (cfg.base_url or "https://api.anthropic.com")
 			end,
 			name = "anthropic",
-			login = function()
-				local key = ui.input({ title = "Anthropic API key", secret = true })
-				if key and key ~= "" then
-					llm:auth_set("anthropic", { type = "api_key", key = key })
+			label = "Anthropic",
+			login = function(lio)
+				llm:login_api_key("anthropic", "Anthropic API key", lio)
+			end,
+			-- GET /v1/models (SPEC §3.3.2 model catalogue); limits and prices come from models.dev
+			list_models = function()
+				local key = api_key()
+				if not key then
+					return nil
 				end
+				local resp = mare.http.request({
+					method = "GET",
+					url = llm:base_url("anthropic", cfg.base_url) .. "/v1/models?limit=1000",
+					headers = { ["x-api-key"] = key, ["anthropic-version"] = VERSION, accept = "application/json" },
+					timeout_ms = 15000,
+				})
+				if not resp.ok then
+					error(("Anthropic GET /v1/models: HTTP %s"):format(tostring(resp.status)))
+				end
+				local j = resp:json() or {}
+				local out = {}
+				for _, m in ipairs(type(j.data) == "table" and j.data or {}) do
+					if type(m) == "table" and type(m.id) == "string" then
+						out[#out + 1] = {
+							id = m.id,
+							name = type(m.display_name) == "string" and m.display_name or nil,
+							context_window = tonumber(m.max_input_tokens),
+							max_output = tonumber(m.max_tokens),
+						}
+					end
+				end
+				return out
 			end,
 			login_label = "API key (console.anthropic.com)",
 			default_model = "claude-sonnet-5-5",

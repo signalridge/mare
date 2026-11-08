@@ -137,14 +137,17 @@ return {
 		local usage_version = -1 -- the version the provider-reported usage belongs to
 		local warned_near = false
 
+		-- one token estimate everywhere (SPEC §5.5.1): mare.text.tokens — bytes / 4 for text (Codex
+		-- approx_token_count), a constant per inline image instead of its base64 (pi
+		-- ESTIMATED_IMAGE_CHARS); /context's breakdown uses the same pieces
 		local function tokens(s)
 			return mare.text.tokens(s)
 		end
 		local function msg_tokens(m)
 			if m.remote and m.remote.items then
-				return tokens(mare.json.encode(m.remote.items))
+				return tokens(m.remote.items)
 			end
-			return tokens(mare.json.encode(m.content or {}))
+			return tokens(m.content or {})
 		end
 		local function estimate(msgs)
 			local n = 0
@@ -181,7 +184,9 @@ return {
 			if n >= len then
 				return s
 			end
-			return s:sub(utf8.offset(s, len - n + 1))
+			-- one value only: Lua 5.5's utf8.offset also returns the character's end position
+			local start = utf8.offset(s, len - n + 1)
+			return s:sub(start)
 		end
 		local function id_of(m)
 			return ctx.session and ctx.session:id_of(m) or nil
@@ -190,10 +195,41 @@ return {
 			return ctx.session and ctx.session:info().path or nil
 		end
 
+		--- what every request carries besides the messages: the system prompt and the tool
+		--- declarations (Codex history.rs estimate_token_count adds the base instructions). Cached
+		--- per model, system prompt and tool list; MCP servers with many tools weigh a lot here.
+		local overhead_cache = {}
+		local function overhead(model)
+			if not model then
+				local okm, m = pcall(ctx.llm.current, ctx.llm)
+				model = okm and m or nil
+			end
+			local system, defs = "", {}
+			if ctx.context then
+				local ok, sp = pcall(ctx.context.system_prompt, ctx.context, model)
+				system = ok and type(sp) == "string" and sp or ""
+			end
+			if ctx.tools then
+				local ok, d = pcall(ctx.tools.definitions, ctx.tools, model)
+				defs = ok and type(d) == "table" and d or {}
+			end
+			local names = {}
+			for i, d in ipairs(defs) do
+				names[i] = tostring(d.name)
+			end
+			local key = (model and model.ref or "") .. "|" .. #system .. "|" .. table.concat(names, ",")
+			if overhead_cache.key ~= key then
+				overhead_cache = { key = key, system = tokens(system), tools = #defs > 0 and tokens(defs) or 0 }
+			end
+			return overhead_cache.system + overhead_cache.tools, overhead_cache
+		end
+
 		--- usage = the larger of the provider-reported usage (only while it belongs to the current
-		--- context version) and the local estimate (oh-my-pi)
+		--- context version) and the local estimate (oh-my-pi): messages plus system prompt and
+		--- tool declarations — after a compaction the provider's number is void, and the estimate
+		--- alone must not leave those out
 		local function measure(msgs)
-			local used = estimate(msgs or ctx.agent:messages())
+			local used = estimate(msgs or ctx.agent:messages()) + overhead()
 			if ctx.usage and usage_version == version then
 				used = math.max(used, ctx.usage:context_tokens() or 0)
 			end
@@ -210,7 +246,7 @@ return {
 		local function changed(new)
 			version = version + 1 -- older usage is void until a request reports on this context
 			if ctx.usage then
-				ctx.usage:set_context(estimate(new))
+				ctx.usage:set_context(estimate(new) + overhead())
 			end
 		end
 
@@ -374,12 +410,43 @@ return {
 			return out
 		end
 
+		-- pi utils.ts TOOL_RESULT_MAX_CHARS: a summary request that doesn't fit first cuts each tool
+		-- result (in the request copy only) to this many characters, then drops oldest units
+		local SUMMARY_TOOL_RESULT_CHARS = 2000
+		local function trim_result(m)
+			if m.role ~= "tool_result" then
+				return m
+			end
+			local content, cut = {}, false
+			for i, b in ipairs(m.content or {}) do
+				if b.type == "text" and cp_len(b.text or "") > SUMMARY_TOOL_RESULT_CHARS then
+					content[i] = {
+						type = "text",
+						text = cp_head(b.text, SUMMARY_TOOL_RESULT_CHARS)
+							.. ("\n\n[... %d more characters truncated]"):format(
+								cp_len(b.text) - SUMMARY_TOOL_RESULT_CHARS
+							),
+					}
+					cut = true
+				else
+					content[i] = b
+				end
+			end
+			if not cut then
+				return m
+			end
+			local c = table.copy(m)
+			c.content = content
+			return c
+		end
+
 		--- Summarize `units` (pi incremental summary, dsh cache-friendly replay): the request replays
 		--- the current system prompt, tool declarations and the protected prefix (earlier summary,
 		--- preserved user messages) followed by the units, with the instruction as the last user
 		--- message; tool_choice = none (once more without tools if the model still calls one). Too
-		--- long → drop the oldest unit and retry (Codex compact.rs:310-316); `prefix` is never
-		--- dropped. Returns summary, dropped (units) | nil, err, kind.
+		--- long → cut every tool result to 2000 characters (pi), then drop the oldest unit and retry
+		--- (Codex compact.rs:310-316); `prefix` is never dropped. Returns summary, dropped (units) |
+		--- nil, err, kind.
 		local function summarize(prefix, units, instruction)
 			local model = summary_model()
 			local b = budgets(model)
@@ -391,7 +458,7 @@ return {
 			-- a single message larger than the window can't be summarized: fail, replace nothing
 			for _, u in ipairs(units) do
 				for _, m in ipairs(u) do
-					local t = msg_tokens(m)
+					local t = msg_tokens(trim_result(m))
 					if t > input_budget then
 						return nil,
 							("message %s is %d tokens; the summary model's window allows %d — nothing replaced"):format(
@@ -406,14 +473,14 @@ return {
 			local system = ctx.context and ctx.context:system_prompt(model) or SYSTEM
 			local tools = ctx.tools and ctx.tools:definitions(model) or {}
 			local instr = { role = "user", content = { { type = "text", text = instruction } } }
-			local dropped, without_tools = {}, false
+			local dropped, without_tools, trimmed = {}, false, false
 			while true do
 				local msgs = table.copy(prefix)
 				for _, m in ipairs(flatten(units)) do
-					msgs[#msgs + 1] = m
+					msgs[#msgs + 1] = trimmed and trim_result(m) or m
 				end
 				msgs[#msgs + 1] = instr
-				local extra = tokens((system or "") .. mare.json.encode(tools))
+				local extra = tokens(system or "") + (#tools > 0 and tokens(tools) or 0)
 				local need = estimate(msgs) + extra
 				local s, err, kind
 				if need > input_budget then
@@ -431,8 +498,16 @@ return {
 				if s then
 					return s, dropped
 				end
+				local trimmable = false
+				if kind == "context_overflow" and not trimmed then
+					for _, m in ipairs(flatten(units)) do
+						trimmable = trimmable or trim_result(m) ~= m
+					end
+				end
 				if kind == "tool_call" and #tools > 0 and not without_tools then
 					tools, without_tools = {}, true
+				elseif trimmable then
+					trimmed = true
 				elseif kind == "context_overflow" and #units > 0 then
 					dropped[#dropped + 1] = table.remove(units, 1)
 				else
@@ -545,6 +620,7 @@ return {
 		end
 
 		local stage_impl = {}
+		local PRUNE_MARK = "tool result middle pruned"
 
 		--- prune: old tool outputs above the size limit → head + tail + where the original is.
 		--- The most recent `prune_protect_tokens` stay; only done when it saves enough (it changes
@@ -569,30 +645,40 @@ return {
 				local map, n, saved, offset = {}, 0, 0, 0
 				for i = 1, protect_from - 1 do
 					local m = msgs[i]
-					local mt = msg_tokens(m)
-					offset = offset + mt
-					if not (skip_cached and offset <= cached) and m.role == "tool_result" and not m.pruned then
-						local t = text_of(m)
-						local len = cp_len(t)
-						if len > cfg.prune_tool_result_chars then
-							local id = id_of(m)
-							local where = id
-									and ("session log %s, entry %s"):format(session_path() or "(this session)", id)
-								or "the session log"
-							-- dsh PRUNE_MARKER, plus where the original is (SPEC §5.5.1)
-							local note = ("\n\n[... tool result middle pruned (%d characters; the full output is in %s) ...]\n\n"):format(
-								len - cfg.prune_head_chars - cfg.prune_tail_chars,
-								where
-							)
-							local repl = {
-								{
-									type = "text",
-									text = cp_head(t, cfg.prune_head_chars) .. note .. cp_tail(t, cfg.prune_tail_chars),
-								},
-							}
-							map[m] = repl
+					offset = offset + msg_tokens(m)
+					-- `m.pruned` only says the content was projected (prune or offload): a result whose
+					-- images were offloaded still has prunable text; text already pruned carries the
+					-- marker (dsh tool-result-pruner keeps the two apart)
+					if not (skip_cached and offset <= cached) and m.role == "tool_result" then
+						local content, gain = nil, 0
+						-- block by block: only text shrinks; images and other blocks stay as they are
+						-- (SPEC §5.5.1: images are never silently dropped)
+						for bi, b in ipairs(m.content or {}) do
+							local t = b.type == "text" and b.text or nil
+							local len = t and cp_len(t) or 0
+							if len > cfg.prune_tool_result_chars and not t:find(PRUNE_MARK, 1, true) then
+								local id = id_of(m)
+								local where = id
+										and ("session log %s, entry %s"):format(session_path() or "(this session)", id)
+									or "the session log"
+								-- dsh PRUNE_MARKER, plus where the original is (SPEC §5.5.1)
+								local note = ("\n\n[... %s (%d characters; the full output is in %s) ...]\n\n"):format(
+									PRUNE_MARK,
+									len - cfg.prune_head_chars - cfg.prune_tail_chars,
+									where
+								)
+								local text = cp_head(t, cfg.prune_head_chars)
+									.. note
+									.. cp_tail(t, cfg.prune_tail_chars)
+								content = content or table.copy(m.content)
+								content[bi] = { type = "text", text = text }
+								gain = gain + tokens(t) - tokens(text)
+							end
+						end
+						if content then
+							map[m] = content
 							n = n + 1
-							saved = saved + mt - tokens(repl[1].text)
+							saved = saved + gain
 						end
 					end
 				end
@@ -733,6 +819,23 @@ return {
 			return new
 		end
 
+		--- the model's part of a stored summary: what mare appended (dropped-range note, file lists,
+		--- todo list, recovery footer) and the compaction wrapper come off before it is reused as
+		--- <previous-summary> — otherwise each compaction carries them into the next and mare
+		--- appends them once more
+		local function strip_summary(text)
+			text = tostring(text or "")
+			if text:find("^The conversation history before this point was compacted") then
+				text = text:match("<summary>\n(.*)\n</summary>%s*$") or text
+			end
+			text = text:gsub("\n\n<recovery>\n.*$", "")
+			text = text:gsub("\n\n## Current Todo List\n.*$", "")
+			text = text:gsub("\n\n<modified%-files>\n.-\n</modified%-files>", "")
+			text = text:gsub("\n\n<read%-files>\n.-\n</read%-files>", "")
+			text = text:gsub("\n\n_Note: the earliest %d+ message%(s%).-/tree%._", "")
+			return text
+		end
+
 		--- Kimi context-recovery-footer.md (MIT), adapted to mare's session log
 		local function recovery_footer(first, last)
 			local a, b = first and id_of(first), last and id_of(last)
@@ -759,6 +862,11 @@ return {
 			if not cfg.remote or not ctx.llm.compact_remote then
 				return false, "disabled"
 			end
+			-- the provider's compaction takes no instructions: /compact <focus> goes to the local
+			-- summary, which does (pi compaction.ts customInstructions)
+			if st.instructions and st.instructions:find("%S") then
+				return false, "skipped: a focus needs the local summary"
+			end
 			local msgs = ctx.agent:messages()
 			if #msgs < 2 then
 				return false, "nothing to compact"
@@ -778,7 +886,7 @@ return {
 				end
 				return false, err
 			end
-			local size = tokens(mare.json.encode(res.items))
+			local size = tokens(res.items)
 			if size > (threshold(model) or math.huge) then
 				return false, "the provider's compacted history is still too large"
 			end
@@ -807,17 +915,30 @@ return {
 			return true
 		end
 
-		--- user messages of the summarized range kept verbatim, newest first (Codex compact.rs:
-		--- 641-665): while within `recent_user_tokens`; the one that doesn't fit is truncated to what
-		--- is left, older ones live on in the summary only
+		--- user messages kept verbatim, newest first (Codex compact.rs:641-665): while within
+		--- `recent_user_tokens`; the one that doesn't fit is truncated to what is left, older ones
+		--- live on in the summary only. Candidates are the user messages of the summarized range
+		--- and those an earlier compaction kept (Codex compact.rs:526-545 collects every user
+		--- message of the history), so a second compaction doesn't lose them.
 		local function preserve_users(msgs, start, cut)
-			local preserved, remaining = {}, cfg.recent_user_tokens
+			local cands = {}
 			for i = cut - 1, start, -1 do
 				local m = msgs[i]
+				if m.role == "user" and not m.compaction and not m.preserved then
+					cands[#cands + 1] = m
+				end
+			end
+			for i = start - 1, 1, -1 do
+				if msgs[i].preserved and msgs[i].role == "user" then
+					cands[#cands + 1] = msgs[i]
+				end
+			end
+			local preserved, remaining = {}, cfg.recent_user_tokens
+			for _, m in ipairs(cands) do
 				if remaining <= 0 then
 					break
 				end
-				if m.role == "user" and not m.compaction and not m.preserved then
+				do
 					local t = msg_tokens(m)
 					if t <= remaining then
 						table.insert(preserved, 1, m)
@@ -859,7 +980,9 @@ return {
 				end
 				start = start + 1
 			end
-			if cut <= start and not prev then
+			-- nothing new since the last summary (e.g. /compact twice): no model call, and the kept
+			-- user messages stay as they are (pi compaction.ts:901)
+			if cut <= start then
 				return false, "nothing to compact"
 			end
 			local split = msgs[cut].role ~= "user"
@@ -878,7 +1001,7 @@ return {
 			for i = start, history_end do
 				history[#history + 1] = msgs[i]
 			end
-			if #history == 0 and not turn and not prev then
+			if #history == 0 and not turn then
 				return false, "nothing to compact"
 			end
 			-- images inside the summarized range are written out first (never silently dropped)
@@ -893,14 +1016,18 @@ return {
 			local snapshot_len, snapshot_last = #msgs, msgs[#msgs]
 			local focus = (st.instructions and st.instructions ~= "") and ("\n\nAdditional focus: " .. st.instructions)
 				or ""
-			-- the protected prefix: preserved user messages and the earlier summary — replayed as is
-			-- (prompt cache) and never dropped
+			-- the protected prefix: preserved user messages — replayed as is (prompt cache) and never
+			-- dropped. The earlier summary goes in once, as <previous-summary> in the instruction (pi),
+			-- not also as the compaction message; a provider-side (remote) one is only readable as
+			-- that message, so it stays in the prefix and the request is a fresh summary
 			local prefix = {}
 			for i = 1, start - 1 do
-				prefix[#prefix + 1] = msgs[i]
+				if not msgs[i].compaction or msgs[i].remote then
+					prefix[#prefix + 1] = msgs[i]
+				end
 			end
 			ctx:emit("compact/start", { messages = cut - 1 })
-			local prev_text = prev and (prev.summary or text_of(prev)) or nil
+			local prev_text = prev and not prev.remote and strip_summary(prev.summary or text_of(prev)) or nil
 			local instruction = SYSTEM
 				.. "\n\n"
 				.. (prev_text and ("<previous-summary>\n" .. prev_text .. "\n</previous-summary>\n\n" .. UPDATE) or SUMMARIZE)
@@ -908,7 +1035,7 @@ return {
 			local units = units_of(history)
 			local total_units = #units
 			local summary, dropped, kind
-			if #units > 0 or prev then
+			if #units > 0 or (prev and prev.remote) then
 				summary, dropped, kind = summarize(prefix, units, instruction)
 				if not summary then
 					if kind == "cancelled" then
@@ -916,9 +1043,12 @@ return {
 					end
 					return false, dropped
 				end
+			elseif prev_text then
+				summary = prev_text -- only a split turn is new: the previous summary carries over as is
 			end
 			if turn then
-				local p, e, k = summarize({}, units_of(turn), SYSTEM .. "\n\n" .. TURN_PREFIX)
+				-- the /compact focus applies to the turn prefix too (pi compaction.ts:1079)
+				local p, e, k = summarize({}, units_of(turn), SYSTEM .. "\n\n" .. TURN_PREFIX .. focus)
 				if not p then
 					if k == "cancelled" then
 						st.stop = e
@@ -1034,8 +1164,63 @@ return {
 				end)
 			end
 		end
-		--- measure() -> tokens the current context uses (provider-reported or estimated)
-		function compact.measure(_, _)
+		--- the context split by source (SPEC §5.2 /context), with the same estimator and the same
+		--- pieces as measure() (system prompt and tools from `overhead`, an image =
+		--- mare.text.image_tokens), so /context's total and the compaction trigger agree:
+		--- {system, instructions, skills, tools, messages, tool_results, images, total}
+		local function breakdown()
+			local out =
+				{ system = 0, instructions = 0, skills = 0, tools = 0, messages = 0, tool_results = 0, images = 0 }
+			local okm, model = pcall(ctx.llm.current, ctx.llm)
+			model = okm and model or nil
+			local _, oh = overhead(model)
+			out.tools = oh.tools
+			if ctx.context then
+				local sys = oh.system
+				local okf, files = pcall(ctx.context.files, ctx.context)
+				for _, f in ipairs(okf and files or {}) do
+					out.instructions = out.instructions + tokens(f.content or "")
+				end
+				local oks, skills = pcall(ctx.context.skills, ctx.context)
+				for _, sk in ipairs(oks and skills or {}) do
+					out.skills = out.skills + tokens((sk.name or "") .. ": " .. (sk.description or ""))
+				end
+				out.system = math.max(0, sys - out.instructions - out.skills)
+			end
+			for _, m in ipairs(ctx.agent:messages()) do
+				local imgs = 0
+				for _, b in ipairs(m.content or {}) do
+					if b.type == "image" then
+						imgs = imgs + 1
+					end
+				end
+				-- exactly msg_tokens(m), split into its images and the rest
+				local all = msg_tokens(m)
+				local img = math.min(all, imgs * mare.text.image_tokens)
+				out.images = out.images + img
+				local n = all - img
+				if m.role == "tool_result" then
+					out.tool_results = out.tool_results + n
+				else
+					out.messages = out.messages + n
+				end
+			end
+			out.total = out.system
+				+ out.instructions
+				+ out.skills
+				+ out.tools
+				+ out.messages
+				+ out.tool_results
+				+ out.images
+			return out
+		end
+
+		--- measure(opts?) -> tokens the current context uses (provider-reported or estimated);
+		--- measure({ by_source = true }) -> the per-source breakdown (see `breakdown`)
+		function compact.measure(_, _, opts)
+			if type(opts) == "table" and opts.by_source then
+				return breakdown()
+			end
 			return measure()
 		end
 
@@ -1055,6 +1240,25 @@ return {
 			opts = opts or {}
 			if busy then
 				return nil, "already compacting"
+			end
+			-- summarize given messages without touching the context (/tree branch summaries, SPEC
+			-- §5.5.1 part four): the same budget and oldest-first protocol-unit dropping as the
+			-- local stage → summary, {dropped = n} | nil, err
+			if opts.summarize_only then
+				local units = units_of(opts.messages or {})
+				if #units == 0 then
+					return nil, "nothing to summarize"
+				end
+				busy = true
+				local ok, summary, dropped, kind = pcall(summarize, {}, units, instructions or "")
+				busy = false
+				if not ok then
+					return nil, tostring(summary)
+				end
+				if not summary then
+					return nil, dropped, kind
+				end
+				return summary, { dropped = #(dropped or {}) }
 			end
 			local reason = opts.reason or "manual"
 			local model = ctx.llm:current()
@@ -1229,6 +1433,42 @@ return {
 		end)
 
 		if ctx.commands then
+			-- /context (SPEC §5.2): where the context's tokens go, by source (local estimates)
+			ctx.commands:register("context", {
+				description = "Show what the context is made of (tokens by source)",
+				run = function()
+					local b = breakdown()
+					local okm, model = pcall(ctx.llm.current, ctx.llm)
+					local window = okm and model and model.context_window or nil
+					local rows = {
+						{ "System prompt", b.system },
+						{ "Instructions (AGENTS.md)", b.instructions },
+						{ "Skills", b.skills },
+						{ "Tool definitions", b.tools },
+						{ "Messages", b.messages },
+						{ "Tool results", b.tool_results },
+						{ "Images (estimated)", b.images },
+					}
+					local lines = {}
+					for _, row in ipairs(rows) do
+						local pct = b.total > 0 and math.floor(row[2] * 100 / b.total + 0.5) or 0
+						lines[#lines + 1] = ("%-26s %8d  %3d%%"):format(row[1], row[2], pct)
+					end
+					local total = ("%-26s %8d"):format("Total", b.total)
+					if window then
+						total = total .. ("  of %d (%d%%)"):format(window, math.floor(b.total * 100 / window + 0.5))
+					end
+					lines[#lines + 1] = total
+					local text = table.concat(lines, "\n")
+					ctx:emit("context/report", b)
+					if mare.ui.connected() then
+						ui.notify(text, "info")
+					else
+						print(text)
+					end
+					return b
+				end,
+			})
 			ctx.commands:register("compact", {
 				description = "Compact the conversation (/compact [focus])",
 				run = function(args)

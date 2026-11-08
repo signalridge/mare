@@ -33,6 +33,50 @@ end
 
 local M = {}
 
+--- One entry of GET /models, keeping what the endpoint says about the model (SPEC §3.3.2): the
+--- context window, output limit, input modalities, reasoning and price (OpenRouter's
+--- `architecture.input_modalities`, `supported_parameters`, `top_provider`, per-token `pricing`);
+--- anything missing is filled from models.dev, then conservative defaults, by the llm plugin.
+function M.listed_model(m)
+	local arch = type(m.architecture) == "table" and m.architecture or {}
+	local top = type(m.top_provider) == "table" and m.top_provider or {}
+	local out = {
+		id = m.id,
+		name = type(m.name) == "string" and m.name or nil,
+		context_window = tonumber(m.context_length or m.context_window or top.context_length),
+		max_output = tonumber(m.max_output_tokens or m.max_completion_tokens or top.max_completion_tokens),
+	}
+	local mods = arch.input_modalities or m.input_modalities
+	if type(mods) == "table" then
+		local inp = {}
+		for _, x in ipairs(mods) do
+			if x == "text" or x == "image" then
+				inp[#inp + 1] = x
+			end
+		end
+		out.input = #inp > 0 and inp or nil
+	end
+	if type(m.supported_parameters) == "table" then
+		out.reasoning = false
+		for _, p in ipairs(m.supported_parameters) do
+			if p == "reasoning" or p == "reasoning_effort" or p == "include_reasoning" then
+				out.reasoning = true
+			end
+		end
+	end
+	local pr = type(m.pricing) == "table" and m.pricing or nil
+	if pr and tonumber(pr.prompt) and tonumber(pr.completion) then
+		-- per token → per million tokens
+		out.cost = {
+			input = tonumber(pr.prompt) * 1e6,
+			output = tonumber(pr.completion) * 1e6,
+			cache_read = tonumber(pr.input_cache_read) and tonumber(pr.input_cache_read) * 1e6 or nil,
+			cache_write = tonumber(pr.input_cache_write) and tonumber(pr.input_cache_write) * 1e6 or nil,
+		}
+	end
+	return out
+end
+
 function M.convert_messages(system, messages, endpoint)
 	local out = {}
 	if system and system ~= "" then
@@ -112,8 +156,64 @@ function M.convert_tools(tools)
 	return out
 end
 
-function M.new_parser(sink)
-	local P = { text = "", thinking = "", calls = {}, order = {}, usage = nil, finish = nil, error = nil }
+--- Usage of a Chat Completions chunk (pi openai-completions.ts:1519-1551 parseChunkUsage, MIT —
+--- translated): cache reads from prompt_tokens_details.cached_tokens (OpenAI, OpenRouter),
+--- prompt_cache_hit_tokens (DeepSeek) or top-level cached_tokens (Kimi); cache writes from
+--- prompt_tokens_details.cache_write_tokens (OpenRouter), never subtracted from the reads; input
+--- clamped at 0; completion_tokens already includes the reasoning tokens.
+function M.parse_usage(u)
+	local details = type(u.prompt_tokens_details) == "table" and u.prompt_tokens_details or {}
+	local cached = tonumber(details.cached_tokens)
+		or tonumber(u.prompt_cache_hit_tokens)
+		or tonumber(u.cached_tokens)
+		or 0
+	local written = tonumber(details.cache_write_tokens) or 0
+	local cdetails = type(u.completion_tokens_details) == "table" and u.completion_tokens_details or {}
+	return {
+		input = math.max(0, (tonumber(u.prompt_tokens) or 0) - cached - written),
+		output = tonumber(u.completion_tokens) or 0,
+		cache_read = cached,
+		cache_write = written,
+		reasoning = tonumber(cdetails.reasoning_tokens) or 0,
+	}
+end
+
+--- new_parser(sink, on_error?) — `on_error(api_err)` turns a mid-stream `{"error": …}` into the
+--- error raised at the end (the provider passes llm:stream_error so code / type / status count).
+function M.new_parser(sink, on_error)
+	local P = { text = "", thinking = "", calls = {}, by_index = {}, by_id = {}, usage = nil, finish = nil }
+	P.order = P.calls -- calls in arrival order
+
+	--- The call a tool_calls delta continues (pi openai-completions.ts:488-509): by index, then
+	--- by id; a delta with neither continues the last call unless it names a new one.
+	local function call_for(tc, fn)
+		local id = type(tc.id) == "string" and tc.id ~= "" and tc.id or nil
+		local cur = tc.index ~= nil and P.by_index[tc.index] or nil
+		if not cur and id then
+			cur = P.by_id[id]
+		end
+		if not cur and tc.index == nil and not id then
+			local last = P.calls[#P.calls]
+			local names_new = type(fn.name) == "string" and fn.name ~= "" and last and last.name ~= ""
+			if last and not names_new then
+				cur = last
+			end
+		end
+		if not cur then
+			cur = { name = "", args = "" }
+			P.calls[#P.calls + 1] = cur
+		end
+		if tc.index ~= nil and not P.by_index[tc.index] then
+			P.by_index[tc.index] = cur
+		end
+		if id and not cur.id then
+			cur.id = id
+		end
+		if cur.id then
+			P.by_id[cur.id] = cur
+		end
+		return cur
+	end
 
 	function P.feed(ev)
 		-- skip keep-alive `data:` lines and the [DONE] sentinel before parsing; anything else that
@@ -127,20 +227,11 @@ function M.new_parser(sink)
 			error({ message = "malformed stream event: " .. data:sub(1, 120), kind = "malformed_response" })
 		end
 		if d.error then
-			P.error = d.error.message or mare.json.encode(d.error)
+			P.error = type(d.error) == "table" and d.error or { message = tostring(d.error) }
 			return
 		end
-		local u = d.usage
-		if u then
-			local cached = (u.prompt_tokens_details and u.prompt_tokens_details.cached_tokens)
-				or u.prompt_cache_hit_tokens
-				or 0
-			P.usage = {
-				input = (u.prompt_tokens or 0) - cached,
-				output = u.completion_tokens or 0,
-				cache_read = cached,
-				cache_write = 0,
-			}
+		if type(d.usage) == "table" then
+			P.usage = M.parse_usage(d.usage)
 		end
 		local c = d.choices and d.choices[1]
 		if not c then
@@ -160,17 +251,8 @@ function M.new_parser(sink)
 		-- chat-completions-stream.ts, MIT): buffer arguments until the name is known, synthesize an
 		-- id, take the name the first time only (never concatenate repeats)
 		for _, tc in ipairs(delta.tool_calls or {}) do
-			local idx = tc.index or #P.order
-			local cur = P.calls[idx]
-			if not cur then
-				cur = { name = "", args = "" }
-				P.calls[idx] = cur
-				P.order[#P.order + 1] = idx
-			end
-			if type(tc.id) == "string" and tc.id ~= "" and not cur.id then
-				cur.id = tc.id
-			end
 			local fn = tc["function"] or {}
+			local cur = call_for(tc, fn)
 			if type(fn.name) == "string" and fn.name ~= "" and cur.name == "" then
 				cur.name = fn.name
 				cur.id = cur.id or ("call_" .. mare.crypto.random_hex(8))
@@ -193,7 +275,10 @@ function M.new_parser(sink)
 
 	function P.finish_message()
 		if P.error then
-			error({ message = P.error })
+			if on_error then
+				error(on_error(P.error))
+			end
+			error({ message = P.error.message or mare.json.encode(P.error), code = P.error.code })
 		end
 		-- the end signal is a non-empty finish_reason, not [DONE] (pi openai-completions.ts:567,691)
 		if not P.finish then
@@ -210,8 +295,7 @@ function M.new_parser(sink)
 		if P.text ~= "" then
 			content[#content + 1] = { type = "text", text = P.text }
 		end
-		for _, idx in ipairs(P.order) do
-			local c = P.calls[idx]
+		for _, c in ipairs(P.calls) do
 			if c.name == "" then
 				error({ message = "tool call without a name", kind = "malformed_response" })
 			end
@@ -231,7 +315,7 @@ function M.new_parser(sink)
 			stop = "length"
 		elseif P.finish == "content_filter" then
 			stop = "filtered"
-		elseif #P.order > 0 then
+		elseif #P.calls > 0 then
 			stop = "tool_use"
 		end
 		return { role = "assistant", content = content, usage = P.usage or {}, stop_reason = stop }
@@ -246,6 +330,8 @@ return {
 	name = "provider-openai-compat",
 	inject = { "llm" },
 	config = {
+		headers = {}, -- extra request headers for every endpoint (SPEC §4 "能增补"); per-endpoint `headers` win
+		transport = "auto", -- "auto" | "http" | a transport plugin's name (`provider/transport`)
 		endpoints = {
 			deepseek = {
 				base_url = "https://api.deepseek.com",
@@ -337,7 +423,37 @@ return {
 	apply = function(ctx, cfg)
 		local llm = ctx.llm
 
+		-- mare.provider(name, { base_url = ..., api_key = ... }) with a name no builtin provider
+		-- has defines another Chat Completions endpoint (SPEC §3.3.2: two accounts of one service
+		-- are two provider names); `wire_api = "responses"` belongs to provider-openai
+		local endpoints = {}
 		for name, ep in pairs(cfg.endpoints) do
+			endpoints[name] = ep
+		end
+		local BUILTIN = { openai = true, ["opencode-go"] = true, anthropic = true, google = true, faux = true }
+		for name, pc in pairs(mare.config.providers or {}) do
+			if
+				type(pc) == "table"
+				and not endpoints[name]
+				and not BUILTIN[name]
+				and type(pc.base_url) == "string"
+				and (pc.wire_api == nil or pc.wire_api == "chat")
+			then
+				endpoints[name] = {
+					base_url = pc.base_url,
+					api_key_env = pc.api_key_env,
+					default_model = pc.default_model,
+					default_context = pc.default_context,
+					default_max_output = pc.default_max_output,
+					effort_param = pc.effort_param,
+					list_models = pc.list_models,
+					no_key = pc.no_key,
+					models = pc.models or {},
+				}
+			end
+		end
+
+		for name, ep in pairs(endpoints) do
 			local envs = ep.api_key_env and { ep.api_key_env } or {}
 			local function api_key()
 				return ep.api_key or llm:api_key(name, envs)
@@ -387,53 +503,91 @@ return {
 				if key then
 					headers.authorization = "Bearer " .. key
 				end
+				-- plugin-wide headers first, the endpoint's own win
+				for k, v in pairs(cfg.headers or {}) do
+					headers[k] = v
+				end
 				for k, v in pairs(ep.headers or {}) do
 					headers[k] = v
 				end
-				local ok, resp = pcall(mare.http.request, {
-					method = "POST",
+				-- extension points (SPEC §4 "能接入", like provider-openai): rewrite the wire request,
+				-- let a transport plugin take it (bail → a response with :next_event()), else HTTP SSE
+				local wire = {
+					provider = name,
 					url = llm:base_url(name, ep.base_url) .. "/chat/completions",
 					headers = headers,
-					json = body,
-					cancel = req.cancel,
-					fresh = req.fresh_connection,
-					idle_timeout_ms = req.idle_timeout_ms,
-					header_timeout_ms = req.header_timeout_ms,
-				})
+					body = body,
+					model = model.id,
+				}
+				wire = ctx:waterfall("provider/request", wire) or wire
+				local custom = ctx:bail(
+					"provider/transport",
+					{ provider = name, transport = cfg.transport, request = wire, cancel = req.cancel }
+				)
+				local ok, resp
+				if custom ~= nil then
+					ok, resp = true, custom
+				else
+					ok, resp = pcall(mare.http.request, {
+						method = "POST",
+						url = wire.url,
+						headers = wire.headers,
+						json = wire.body,
+						cancel = req.cancel,
+						fresh = req.fresh_connection,
+						-- mare.provider{ proxy, connect_timeout_ms } (set by llm on provider/request)
+						proxy = wire.proxy,
+						connect_timeout_ms = wire.connect_timeout_ms,
+						idle_timeout_ms = req.idle_timeout_ms,
+						header_timeout_ms = req.header_timeout_ms,
+					})
+				end
 				if not ok then
 					error({ message = tostring(resp) })
 				end
+				local err_opts = {
+					overflow = OVERFLOW,
+					map = function(err, api)
+						local code = err.code or ""
+						if code == "insufficient_quota" or code == "exceeded_current_quota_error" then
+							err.kind = "quota"
+						elseif code == "rate_limit_exceeded" then
+							err.kind = "rate_limit"
+						elseif code == "server_is_overloaded" or code == "slow_down" then
+							err.kind = "overloaded"
+						end
+					end,
+				}
 				if not resp.ok then
-					error(llm:http_error(name, resp, {
-						overflow = OVERFLOW,
-						map = function(err, api)
-							local code = err.code or ""
-							if code == "insufficient_quota" or code == "exceeded_current_quota_error" then
-								err.kind = "quota"
-							elseif code == "rate_limit_exceeded" then
-								err.kind = "rate_limit"
-							end
-						end,
-					}))
+					error(llm:http_error(name, resp, err_opts))
 				end
-				local P = M.new_parser(sink)
-				while true do
-					local ev = resp:next_event()
-					if not ev then
-						break
+				local P = M.new_parser(sink, function(e)
+					return llm:stream_error(name, e, err_opts)
+				end)
+				-- raw stream events for observers, only dispatched when someone listens (per chunk)
+				local hook_events = ctx:has_listeners("provider/event")
+				-- closed on every exit (end, error, cancel): the connection is released now, not at GC
+				return llm:with_response(resp, function()
+					while true do
+						local ev = resp:next_event()
+						if not ev then
+							break
+						end
+						if hook_events then
+							ev = ctx:waterfall("provider/event", ev, { provider = name }) or ev
+						end
+						P.feed(ev)
 					end
-					P.feed(ev)
-				end
-				return P.finish_message()
+					return P.finish_message()
+				end)
 			end
 
 			llm:register_provider({
 				name = name,
-				login = not ep.no_key and function()
-					local key = ui.input({ title = name .. " API key", secret = true })
-					if key and key ~= "" then
-						llm:auth_set(name, { type = "api_key", key = key })
-					end
+				-- a keyless endpoint (ollama) is no reason to skip the first-run guide
+				no_key = ep.no_key or nil,
+				login = not ep.no_key and function(lio)
+					llm:login_api_key(name, nil, lio)
 				end or nil,
 				login_label = "API key",
 				default_model = ep.default_model,
@@ -445,6 +599,41 @@ return {
 					return ep.no_key or ep.api_key ~= nil or llm:has_api_key(name, envs)
 				end,
 				stream = stream,
+				-- model catalogue (SPEC §4): GET {base}/models, cached on disk and refreshed in the
+				-- background by the llm plugin; `list_models = false` turns it off for an endpoint
+				list_models = ep.list_models ~= false and function()
+					local key = api_key()
+					if not key and not ep.no_key then
+						return nil -- not configured: keep the cache / static table
+					end
+					local headers = { accept = "application/json" }
+					if key then
+						headers.authorization = "Bearer " .. key
+					end
+					for k, v in pairs(cfg.headers or {}) do
+						headers[k] = v
+					end
+					for k, v in pairs(ep.headers or {}) do
+						headers[k] = v
+					end
+					local resp = mare.http.request({
+						method = "GET",
+						url = llm:base_url(name, ep.base_url) .. "/models",
+						headers = headers,
+						timeout_ms = 15000,
+					})
+					if not resp.ok then
+						error(("GET /models: HTTP %s"):format(tostring(resp.status)))
+					end
+					local j = resp:json() or {}
+					local out = {}
+					for _, m in ipairs(type(j.data) == "table" and j.data or {}) do
+						if type(m) == "table" and type(m.id) == "string" then
+							out[#out + 1] = M.listed_model(m)
+						end
+					end
+					return out
+				end or nil,
 				models = (function()
 					local t = {}
 					for i, m in ipairs(ep.models or {}) do

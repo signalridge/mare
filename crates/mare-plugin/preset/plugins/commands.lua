@@ -239,19 +239,29 @@ return {
 					return ui.Line({ ui.Span(("%-12s"):format(k)):hl("MareMuted"), tostring(v or "—") })
 				end
 				local dirs = mare.workspace and table.concat(mare.workspace.dirs(), ", ") or mare.cwd
-				ui.overlay(
-					"Status",
-					ui.Lines({
-						row("version", "mare " .. mare.version),
-						row("model", m and m.ref or "none (/login, /model)"),
-						row("effort", ctx.llm and ctx.llm:effort() or nil),
-						row("auth", p and p.auth_mode and p.auth_mode() or (p and "configured") or nil),
-						row("session", (s.name and (s.name .. "  ") or "") .. (s.id or "")),
-						row("file", s.path or "(not saved yet)"),
-						row("directory", dirs),
-						row("plugins", #ctx:plugins()),
-					})
-				)
+				local lines = {
+					row("version", "mare " .. mare.version),
+					row("model", m and m.ref or "none (/login, /model)"),
+					row("effort", ctx.llm and ctx.llm:effort() or nil),
+					row("auth", p and p.auth_mode and p.auth_mode() or (p and "configured") or nil),
+					row("session", (s.name and (s.name .. "  ") or "") .. (s.id or "")),
+					row("file", s.path or "(not saved yet)"),
+					row("directory", dirs),
+					row("plugins", #ctx:plugins()),
+				}
+				-- every provider's login: method, account (masked), OAuth expiry, and sources that
+				-- are set but overridden (SPEC §3.3.2; Codex login.rs:424-469)
+				if ctx.llm and ctx.llm.status_lines then
+					lines[#lines + 1] = ui.Gap()
+					lines[#lines + 1] = ui.Line({ ui.Span("Logins"):hl("MareTitle") })
+					for _, l in ipairs(ctx.llm:status_lines()) do
+						lines[#lines + 1] = ui.Line({
+							ui.Span(l.text)
+								:hl(l.warning and "MareWarning" or (l.logged_in and "MareText" or "MareMuted")),
+						})
+					end
+				end
+				ui.overlay("Status", ui.Lines(lines))
 			end,
 		})
 
@@ -507,7 +517,7 @@ return {
 				local models = ctx.llm:models()
 				local filter = nil
 				if args ~= "" then
-					-- an exact ref switches directly; anything else opens the picker filtered
+					-- an exact ref or an alias switches directly; anything else opens the picker filtered
 					for _, m in ipairs(models) do
 						if m.ref == args or m.id == args then
 							ctx.llm:set_model(m.ref)
@@ -515,9 +525,40 @@ return {
 							return
 						end
 					end
+					local target = ctx.llm.alias_target and ctx.llm:alias_target(args)
+					if target and ctx.llm:resolve(target) then
+						local m = ctx.llm:set_model(target)
+						ui.notify(("Model: %s (alias %s)"):format(m.ref, args))
+						return
+					end
 					filter = args
 				end
+				-- opening /model refreshes stale lists of the providers with credentials, in the
+				-- background (SPEC §3.3.2); the picker shows what is known now
+				if ctx.llm.refresh_catalog then
+					ctx:spawn(function()
+						ctx.llm:refresh_catalog({ configured = true, on_open = true })
+					end)
+				end
+				-- only providers with credentials are offered; the rest are one group marked
+				-- "needs login" (SPEC §3.3.2)
+				local usable = {}
+				local function can_use(prov)
+					if usable[prov] == nil then
+						local p = ctx.llm:provider(prov)
+						usable[prov] = not p or p.no_key == true or not p.is_configured or p.is_configured() == true
+					end
+					return usable[prov]
+				end
+				-- decided before sorting: the check may yield (a comparator can't)
+				for _, m in ipairs(models) do
+					can_use(m.provider)
+				end
 				table.sort(models, function(a, b)
+					local ua, ub = usable[a.provider], usable[b.provider]
+					if ua ~= ub then
+						return ua
+					end
 					if a.provider ~= b.provider then
 						return a.provider < b.provider
 					end
@@ -554,6 +595,10 @@ return {
 					if m.input then
 						pv[#pv + 1] = meta("input", type(m.input) == "table" and table.concat(m.input, ", ") or m.input)
 					end
+					if not can_use(m.provider) then
+						local p = ctx.llm:provider(m.provider)
+						parts = { p and p.login and ("needs login — /login " .. m.provider) or "not configured" }
+					end
 					items[i] = {
 						label = (is_cur and "✓ " or "  ") .. m.ref,
 						detail = table.concat(parts, " · "),
@@ -570,7 +615,17 @@ return {
 					filter = filter,
 				})
 				if i then
-					ctx.llm:set_model(models[i].ref)
+					local m = models[i]
+					local mp = ctx.llm:provider(m.provider)
+					if not can_use(m.provider) and mp and mp.login then
+						-- picking a model of a provider without credentials logs in first
+						local ok, err = pcall(ctx.llm.login, ctx.llm, m.provider)
+						if not ok then
+							ui.notify(("%s needs login: %s"):format(m.provider, tostring(err)), "error")
+							return
+						end
+					end
+					ctx.llm:set_model(m.ref)
 				end
 			end,
 		})
@@ -693,6 +748,18 @@ return {
 					return
 				end
 				local name = args ~= "" and args or nil
+				if not name and mare.reload then
+					-- full reload (SPEC §3.3): init.lua again, new packages installed and loaded,
+					-- removed ones unloaded, packages' config() again; reported by `reload/done`
+					-- (this plugin is reloaded too, so the new instance shows the summary)
+					ctx:spawn(function()
+						local ok, err = pcall(mare.reload)
+						if not ok then
+							ui.notify("Reload failed: " .. tostring(err), "error")
+						end
+					end)
+					return
+				end
 				ctx:spawn(function()
 					local ok, res = pcall(function()
 						return ctx:reload(name)
@@ -708,6 +775,23 @@ return {
 				end)
 			end,
 		})
+
+		ctx:on("reload/done", function(r)
+			local parts = { ("Reloaded %d plugin(s)"):format(#(r.reloaded or {})) }
+			if #(r.added or {}) > 0 then
+				parts[#parts + 1] = "started " .. table.concat(r.added, ", ")
+			end
+			if #(r.removed or {}) > 0 then
+				parts[#parts + 1] = "unloaded " .. table.concat(r.removed, ", ")
+			end
+			ui.notify(table.concat(parts, " · "), "success")
+			for _, n in ipairs(r.notices or {}) do
+				ui.notify(n, "warning")
+			end
+			for _, p in ipairs(ctx:problems()) do
+				ui.notify(p, "warning")
+			end
+		end)
 
 		reg("plugins", {
 			description = "List plugins",
@@ -770,16 +854,23 @@ return {
 					p = i and list[i]
 				end
 				if not p then
+					if args ~= "" then
+						ui.notify("No login for " .. args, "error")
+					end
 					return
 				end
 				ctx:spawn(function()
-					local ok, err = pcall(p.login)
+					-- llm.login: the provider's flow, then a catalogue refresh (SPEC §3.3.2)
+					local ok, err = pcall(ctx.llm.login, ctx.llm, p.name)
 					if ok then
 						ui.notify("Logged in to " .. p.name, "success")
 					else
-						ui.notify("Login failed: " .. tostring(err), "error")
+						ui.notify(
+							"Login failed: "
+								.. tostring(type(err) == "table" and (err.message or mare.json.encode(err)) or err),
+							"error"
+						)
 					end
-					ctx:emit("llm/providers-changed")
 				end)
 			end,
 		})
@@ -852,14 +943,63 @@ return {
 			end,
 		})
 
+		-- /logout [provider]: without one, a picker of the providers with stored credentials (pi);
+		-- every credential of the provider goes (`openai`: the API key and the ChatGPT login),
+		-- tokens revoked first (SPEC §3.3.2)
 		reg("logout", {
-			description = "Remove stored credentials (/logout provider)",
-			run = function(args)
-				if args == "" then
-					error("usage: /logout <provider>")
+			description = "Remove a provider's stored credentials (/logout [provider])",
+			complete = function(prefix)
+				local out = {}
+				for _, n in ipairs(ctx.llm:logged_in()) do
+					if n:find(prefix, 1, true) == 1 then
+						out[#out + 1] = { label = n, insert = n }
+					end
 				end
-				ctx.llm:auth_set(args, nil)
-				ui.notify("Logged out of " .. args)
+				return out
+			end,
+			run = function(args)
+				local name = args ~= "" and args or nil
+				if not name then
+					local list = ctx.llm:logged_in()
+					if #list == 0 then
+						ui.notify("Not logged in to any provider (nothing stored in auth.json)", "info")
+						return
+					end
+					local items = {}
+					for i, n in ipairs(list) do
+						local p = ctx.llm:provider(n)
+						items[i] = { label = n, detail = p and p.label or nil }
+					end
+					local i = ui.select({ title = "Log out of", items = items })
+					name = i and list[i]
+					if not name then
+						return
+					end
+				end
+				ctx:spawn(function()
+					local ok, res = pcall(ctx.llm.logout, ctx.llm, name)
+					if not ok then
+						ui.notify("Logout failed: " .. tostring(res), "error")
+						return
+					end
+					for _, w in ipairs(res.warnings) do
+						ui.notify(w, "warning")
+					end
+					if #res.removed == 0 then
+						ui.notify(name .. ": nothing stored to remove", "info")
+					else
+						ui.notify(("Logged out of %s (%s)"):format(name, table.concat(res.removed, ", ")), "success")
+					end
+					if #res.kept > 0 then
+						ui.notify(
+							("%s is still configured by %s — remove it there"):format(
+								name,
+								table.concat(res.kept, ", ")
+							),
+							"warning"
+						)
+					end
+				end)
 			end,
 		})
 	end,

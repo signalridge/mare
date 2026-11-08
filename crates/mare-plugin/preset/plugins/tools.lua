@@ -43,6 +43,13 @@ return {
 		max_bytes = MAX_BYTES,
 		max_line_chars = 500, -- search output: per-line cap (pi GREP_MAX_LINE_LENGTH)
 		image_max_dim = 2000, -- images read by `read` are downscaled to fit
+		-- files at or above this size are read by streaming the requested window (dsh tool-fs
+		-- readStreamMinSize); edit / apply_patch refuse larger files (dsh FS_TOO_LARGE)
+		read_stream_min_bytes = 10 * 1024 * 1024,
+		edit_max_bytes = 10 * 1024 * 1024,
+		-- the persistent shell keeps at most this much of one command's output in memory; the
+		-- rest goes to a spill file (dsh tool-bash-persistent caps its buffer)
+		shell_buffer_bytes = 1024 * 1024,
 		ls_limit = 500, -- default `ls` entry limit
 		live_tail_bytes = 4096, -- running-command output shown in the UI
 		update_interval_ms = 150, -- UI update throttle for running commands
@@ -79,6 +86,9 @@ return {
 
 		local tools = {}
 		local def_seq = 0
+		-- bumped whenever a tool is added or removed: the agent re-reads the declarations between
+		-- requests only when it changed (e.g. MCP tools loaded by tool_search, SPEC §5.5)
+		local generation = 0
 		-- the bash tool's carried-over working directory (see bash_with_cwd below)
 		local start_cwd = mare.cwd
 		local shell_cwd = mare.cwd
@@ -124,25 +134,40 @@ return {
 			end
 			table.insert(st, def)
 			def_seq = def_seq + 1
+			generation = generation + 1
 			def._version = def_seq -- the snapshot binds approvals to this exact definition
 			def._running = {} -- cancel tokens of calls in flight (cancelled when the owner goes away)
-			caller:on_dispose(function()
-				-- hot reload / unload (SPEC §3.6): calls of this definition still running are
-				-- cancelled, whoever started them
+			-- remove this definition (hot reload / unload, or the owner withdrawing one tool, e.g.
+			-- an MCP server's tools/list_changed): calls of it still running are cancelled
+			local function remove()
+				if def._removed then
+					return
+				end
+				def._removed = true
 				for tok in pairs(def._running or {}) do
 					tok:cancel()
 				end
+				local cur = stacks[name]
+				local i = cur and table.find(cur, def)
 				if i then
-					table.remove(st, i)
+					table.remove(cur, i)
 				end
-				if #st == 0 then
+				if cur and #cur == 0 then
 					stacks[name] = nil
 					local j = table.find(order, name)
 					if j then
 						table.remove(order, j)
 					end
 				end
-			end)
+				generation = generation + 1
+			end
+			caller:on_dispose(remove)
+			return remove
+		end
+
+		--- generation() -> number that changes whenever a tool is added or removed
+		function tools.generation(_, _)
+			return generation
 		end
 
 		function tools.get(_, _, name)
@@ -753,14 +778,19 @@ return {
 			observed = {}
 		end)
 
-		local function version_of(path, data)
+		--- version_of(path, data?, max_bytes?) -> version, data | nil, nil, err (err ends in
+		--- "(too_large)" when the file is over max_bytes)
+		local function version_of(path, data, max_bytes)
 			local st = mare.fs.stat(path)
 			if not st or st.kind ~= "file" then
 				return nil
 			end
-			data = data or mare.fs.read(path)
+			local err
 			if not data then
-				return nil
+				data, err = mare.fs.read(path, max_bytes and { max_bytes = max_bytes } or nil)
+			end
+			if not data then
+				return nil, nil, err
 			end
 			return { kind = "present", size = #data, mtime = st.mtime, hash = mare.crypto.sha256(data) }, data
 		end
@@ -799,7 +829,25 @@ return {
 		--- guard(path, verb, tool) -> current {version, data} | nil, error message. verb =
 		--- "edit" (must exist and be observed) | "write" (create, or overwrite an observed file)
 		local function guard(path, verb, tool)
-			local cur, data = version_of(path)
+			-- editing loads the whole file: bounded, and only UTF-8 text (dsh FS_TOO_LARGE /
+			-- FS_NOT_TEXT); a write that replaces the file needn't understand its old bytes
+			local cur, data, rerr = version_of(path, nil, verb == "edit" and cfg.edit_max_bytes or nil)
+			if rerr and string.find(tostring(rerr), "(too_large)", 1, true) then
+				return nil,
+					("%s %s: %s"):format(
+						tool,
+						short_path(path),
+						(string.gsub(tostring(rerr), "^cannot read [^:]*: ", ""))
+					)
+			end
+			if verb == "edit" and data and not utf8.len(data) then
+				return nil,
+					("%s %s: invalid UTF-8 text — %s only edits UTF-8 text files (not_text)"):format(
+						tool,
+						short_path(path),
+						tool
+					)
+			end
 			if cfg.read_before_edit then
 				local prior = observed[obs_key(path)]
 				if verb == "edit" or cur then
@@ -838,10 +886,17 @@ return {
 
 		--- commit(path, content, cur, tool) — atomic write; re-checks the version right before
 		--- writing, creates new files without clobbering, then records the new version
-		local function commit(path, content, cur, tool)
+		local function commit(path, content, cur, tool, opts)
 			if cur.version then
 				local st = mare.fs.stat(path)
-				if not st or st.size ~= cur.version.size or st.mtime ~= cur.version.mtime then
+				local stale = not st or st.size ~= cur.version.size or st.mtime ~= cur.version.mtime
+				if not stale then
+					-- same size and mtime isn't the same content (a same-size rewrite with the
+					-- mtime restored): compare the content hash too (dsh fsio.ts:77)
+					local now = mare.fs.read(path)
+					stale = not now or mare.crypto.sha256(now) ~= cur.version.hash
+				end
+				if stale then
 					return nil,
 						("%s %s: the file changed while editing — read it again (stale)"):format(
 							tool,
@@ -852,7 +907,15 @@ return {
 			-- write through a symlink to its target: the atomic rename would otherwise replace the
 			-- link itself with a regular file and leave the real file unchanged
 			local target = (cur.version and mare.fs.identity(path)) and mare.fs.realpath(path) or path
-			local ok, err = mare.fs.write(target, content, { atomic = true, create_new = cur.version == nil })
+			-- a file with other hard links is rewritten in place: an atomic rename would give this
+			-- name a new file and leave the other links with the old content
+			local st = cur.version and mare.fs.stat(target)
+			local linked = st and (st.nlink or 1) > 1
+			local ok, err = mare.fs.write(
+				target,
+				content,
+				{ atomic = not linked, create_new = cur.version == nil, mode = opts and opts.mode or nil }
+			)
 			if not ok then
 				if not cur.version and mare.fs.exists(path) then
 					return nil,
@@ -907,9 +970,10 @@ return {
 		function tools.fs_guard(_, _, path, verb, tool)
 			return guard(mare.fs.resolve(path), verb, tool)
 		end
-		--- fs_commit(path, content, cur, tool) -> true | nil, err — atomic, version-checked write
-		function tools.fs_commit(_, _, path, content, cur, tool)
-			return commit(mare.fs.resolve(path), content, cur, tool)
+		--- fs_commit(path, content, cur, tool, opts?) -> true | nil, err — atomic, version-checked
+		--- write; opts.mode sets the file mode (a moved file keeps its source's mode)
+		function tools.fs_commit(_, _, path, content, cur, tool, opts)
+			return commit(mare.fs.resolve(path), content, cur, tool, opts)
 		end
 
 		local function edit_result_display(path, old, new)
@@ -987,15 +1051,39 @@ return {
 						error_code = "binary_file",
 					}
 				end
-				local data = assert(mare.fs.read(path))
-				record(path, (version_of(path, data)))
 				local offset = math.max(1, a.offset or 1)
 				local limit = a.limit or MAX_LINES
-				local lines = mare.text.split_lines(data)
-				local total = #lines
-				local sel = {}
-				for i = offset, math.min(total, offset + limit - 1) do
-					sel[#sel + 1] = lines[i]
+				local not_text = {
+					content = ("Cannot read %s: invalid UTF-8 text. read shows UTF-8 text files only; convert it (e.g. iconv) or inspect it with a tool that knows its encoding."):format(
+						a.path
+					),
+					is_error = true,
+					error_code = "not_text",
+				}
+				local sel, total
+				if (st.size or 0) >= cfg.read_stream_min_bytes then
+					-- large file: stream it, keep only the window (dsh tool-fs read)
+					local w, werr = mare.fs.read_window(path, { offset = offset, limit = limit })
+					if not w then
+						if string.find(tostring(werr), "(not_text)", 1, true) then
+							return not_text
+						end
+						error(werr, 0)
+					end
+					record(path, { kind = "present", size = w.size, mtime = st.mtime, hash = w.hash })
+					sel, total = w.lines, w.total
+				else
+					local data = assert(mare.fs.read(path))
+					if not utf8.len(data) then
+						return not_text
+					end
+					record(path, (version_of(path, data)))
+					local lines = mare.text.split_lines(data)
+					total = #lines
+					sel = {}
+					for i = offset, math.min(total, offset + limit - 1) do
+						sel[#sel + 1] = lines[i]
+					end
 				end
 				local body = table.concat(sel, "\n")
 				-- head truncation by bytes too (pi: read keeps the beginning, continue with offset)
@@ -1204,7 +1292,24 @@ return {
 
 		--- process_env(extra?) -> env for spawned commands (MARE_* + non-interactive defaults)
 		function tools.process_env(_, _, extra)
-			local env = { TERM = "dumb", PAGER = "cat", GIT_PAGER = "cat", NO_COLOR = "1", MARE_CWD = mare.cwd }
+			local env = {
+				TERM = "dumb",
+				PAGER = "cat",
+				GIT_PAGER = "cat",
+				GH_PAGER = "cat",
+				NO_COLOR = "1",
+				MARE_CWD = mare.cwd,
+			}
+			-- a UTF-8 locale when the user's environment sets none (Codex UNIFIED_EXEC_ENV); never
+			-- overrides LANG / LC_ALL / LC_CTYPE the user set. macOS has no C.UTF-8 locale.
+			local function set_env(k)
+				local v = mare.env(k)
+				return v ~= nil and v ~= ""
+			end
+			if mare.os ~= "windows" and not (set_env("LANG") or set_env("LC_ALL") or set_env("LC_CTYPE")) then
+				local loc = mare.os == "macos" and "en_US.UTF-8" or "C.UTF-8"
+				env.LANG, env.LC_CTYPE = loc, loc
+			end
 			local m = ctx.llm and ctx.llm:current()
 			if m then
 				env.MARE_MODEL = m.ref
@@ -1264,17 +1369,15 @@ return {
 
 		--- result of a bash run. r = {out, dropped, code, notes={...}, failed}
 		-- command output → model text; binary bytes (NUL) are reported, not passed on (pi
-		-- sanitizeBinaryOutput). `saw_binary` is read by the bash_result call that follows.
-		local saw_binary = false
+		-- sanitizeBinaryOutput). Returns the cleaned text and whether binary bytes were seen;
+		-- bash_result reports the latter (r.binary).
 		local function clean_output(raw)
 			raw = raw or ""
-			saw_binary = string.find(raw, "\0", 1, true) ~= nil
-			return mare.text.sanitize(raw)
+			return mare.text.sanitize(raw), string.find(raw, "\0", 1, true) ~= nil
 		end
 		local function bash_result(a, r, spill)
 			local out = r.out
-			if saw_binary then
-				saw_binary = false
+			if r.binary then
 				r.notes = r.notes or {}
 				table.insert(r.notes, 1, "[the output contained binary data; non-text bytes were removed]")
 			end
@@ -1288,7 +1391,9 @@ return {
 					spill
 				)
 			elseif not r.keep_spill then
-				pcall(mare.fs.remove, spill)
+				-- mare's own file: never removed as a (sandbox-checked) tool write that would
+				-- read as a denial
+				pcall(mare.proc.spill_remove, spill)
 			end
 			for _, n in ipairs(r.notes or {}) do
 				parts[#parts + 1] = "\n" .. n
@@ -1334,13 +1439,15 @@ return {
 			-- the complete output streams to a spill file while the command runs (the in-memory
 			-- buffer keeps only the tail when output exceeds its cap)
 			local spill = new_spill()
+			local timeout_ms = math.min(a.timeout_ms or cfg.bash_timeout_ms, cfg.bash_max_timeout_ms)
+			local started = mare.task.clock()
 			local r = mare.proc.run({
 				cmd = prog,
 				args = args,
 				input = input,
 				stderr = "merge",
 				spill = spill,
-				timeout_ms = math.min(a.timeout_ms or cfg.bash_timeout_ms, cfg.bash_max_timeout_ms),
+				timeout_ms = timeout_ms,
 				cancel = t.cancel,
 				cwd = a._cwd,
 				env = tools.process_env(tools, ctx),
@@ -1360,7 +1467,11 @@ return {
 			})
 			local notes = {}
 			if r.timed_out then
-				notes[#notes + 1] = "[command timed out]"
+				-- pi bash.ts: say what the limit was and how long it ran
+				notes[#notes + 1] = ("[command timed out after %.1fs (timeout %.1fs)]"):format(
+					(mare.task.clock() - started) / 1000,
+					timeout_ms / 1000
+				)
 			end
 			if r.cancelled then
 				notes[#notes + 1] = "[command aborted]"
@@ -1373,8 +1484,10 @@ return {
 				-- SPEC §3.6 part five: never claim the tree was cleaned up when it wasn't confirmed
 				notes[#notes + 1] = "[stop_unconfirmed: the process tree could not be confirmed stopped]"
 			end
+			local out, binary = clean_output(r.stdout or "")
 			return bash_result(a, {
-				out = clean_output(r.stdout or ""),
+				out = out,
+				binary = binary,
 				dropped = r.dropped,
 				code = r.code,
 				notes = notes,
@@ -1440,8 +1553,10 @@ return {
 				-- the tool call itself was cancelled (Esc): the command goes with it
 				J.kill(J, ctx, job.id, "cancelled")
 				local r = h:read({ max_bytes = cfg.bash_read_bytes })
+				local out, binary = clean_output(r.text or "")
 				return bash_result(a, {
-					out = clean_output(r.text or ""),
+					out = out,
+					binary = binary,
 					dropped = r.dropped,
 					notes = { "[command aborted]" },
 					failed = true,
@@ -1469,8 +1584,10 @@ return {
 			if job.kill_reason then
 				notes[#notes + 1] = ("[stopped: %s]"):format(job.kill_reason)
 			end
+			local out, binary = clean_output(r.text or "")
 			return bash_result(a, {
-				out = clean_output(r.text or ""),
+				out = out,
+				binary = binary,
 				dropped = r.dropped,
 				code = st.code,
 				notes = notes,
@@ -1615,6 +1732,57 @@ return {
 			pshell = { h = h, policy = policy_version() }
 			return pshell
 		end
+		--- bounded output for the persistent shell (Codex HeadTailBuffer, adapted): the first and
+		--- last `cap/2` bytes stay in memory; once the output passes `cap`, all of it also streams
+		--- to a spill file, so nothing is lost and memory stays bounded however much is printed.
+		--- result() → {out, spill?, dropped?}
+		local function new_output_acc(cap)
+			local half = math.max(1, cap // 2)
+			local o = { head = "", tail = "", total = 0 }
+			function o:push(s)
+				if s == "" then
+					return
+				end
+				self.total = self.total + #s
+				if self.spill then
+					pcall(mare.proc.spill_write, self.spill, s, true)
+				end
+				if #self.head < half then
+					local take = string.sub(s, 1, half - #self.head)
+					self.head = self.head .. take
+					s = string.sub(s, #take + 1)
+				end
+				self.tail = self.tail .. s
+				if not self.spill and self.total > cap then
+					self.spill = new_spill()
+					pcall(mare.proc.spill_write, self.spill, self.head .. self.tail)
+				end
+				if #self.tail > cap then
+					self.tail = string.sub(self.tail, -half)
+				end
+			end
+			function o:tail_of(n)
+				local all = #self.head + #self.tail
+				if all == self.total then
+					return string.sub(self.head .. self.tail, -n)
+				end
+				return string.sub(self.tail, -n)
+			end
+			function o:result()
+				local kept = #self.head + #self.tail
+				if kept == self.total then
+					return { out = self.head .. self.tail, spill = self.spill }
+				end
+				local tail = string.sub(self.tail, -half)
+				local dropped = self.total - #self.head - #tail
+				return {
+					out = self.head .. ("\n[… %d bytes omitted …]\n"):format(dropped) .. tail,
+					spill = self.spill,
+					omitted = dropped,
+				}
+			end
+			return o
+		end
 		--- run one command in the persistent shell: {out, code, notes, failed, job_id?}
 		local function run_persistent(a, t)
 			local base, note = ensure_shell_cwd()
@@ -1665,24 +1833,60 @@ return {
 					notes = { "[shell exited before the command could be sent]", SHELL_RESET },
 				}
 			end
-			local buf, last = {}, 0
+			-- output is scanned incrementally: each read is searched for the next marker together
+			-- with a marker-length carry, never the whole output again; the body is kept bounded
+			local acc = new_output_acc(cfg.shell_buffer_bytes)
+			local phase, carry, trailer = "start", "", ""
+			local function feed(text)
+				if phase == "start" then
+					local win = carry .. text
+					local sp = string.find(win, START, 1, true)
+					if not sp then
+						carry = string.sub(win, -(#START - 1))
+						return
+					end
+					phase, carry, text = "body", "", string.sub(win, sp + #START)
+				end
+				if phase == "body" then
+					local win = carry .. text
+					local e = string.find(win, END, 1, true)
+					if not e then
+						local keep = math.min(#win, #END - 1)
+						acc:push(string.sub(win, 1, #win - keep))
+						carry = string.sub(win, #win - keep + 1)
+						return
+					end
+					acc:push(string.sub(win, 1, e - 1))
+					phase, carry, text = "trailer", "", string.sub(win, e + #END)
+				end
+				trailer = trailer .. text
+			end
+			--- what was produced so far (on exit, cancellation or timeout): the body plus any
+			--- unscanned carry
+			local function so_far()
+				if phase == "body" then
+					acc:push(carry)
+					carry = ""
+				end
+				local res = acc:result()
+				res.out = string.gsub(res.out, "^\r?\n", "")
+				return res
+			end
+			local last = 0
 			local limit = math.min(a.timeout_ms or cfg.bash_timeout_ms, cfg.bash_max_timeout_ms)
 			local t0 = mare.task.clock()
 			local last_out = t0
 			while true do
 				local r = h:read({ max_bytes = 1024 * 1024 })
 				if r.text and r.text ~= "" then
-					buf[#buf + 1] = r.text
+					feed(r.text)
 					last_out = mare.task.clock()
 				end
-				local all = table.concat(buf)
-				local e = string.find(all, END, 1, true)
-				if e then
-					local code, dir = string.match(string.sub(all, e + #END), "^(%d+):([^\n]*)\n")
+				if phase == "trailer" then
+					local code, dir = string.match(trailer, "^(%d+):([^\n]*)\n")
 					if code then
-						local sp = string.find(all, START, 1, true)
-						local out = string.sub(all, sp and (sp + #START) or 1, e - 1)
-						out = string.gsub(string.gsub(out, "^\r?\n", ""), "\r?\n$", "")
+						local res = so_far()
+						res.out = string.gsub(res.out, "\r?\n$", "")
 						if dir and dir ~= "" then
 							if mare.os == "windows" then
 								dir = string.gsub(dir, "/", "\\")
@@ -1692,30 +1896,38 @@ return {
 								notes[#notes + 1] = ("[working directory is now %s]"):format(dir)
 							end
 						end
-						return { out = out, code = tonumber(code), notes = notes, fresh = fresh }
+						res.code, res.notes, res.fresh = tonumber(code), notes, fresh
+						return res
 					end
 				end
 				if t.update and mare.task.clock() - last > cfg.update_interval_ms then
 					last = mare.task.clock()
-					t.update({ output = string.sub(all, -cfg.live_tail_bytes) })
+					t.update({ output = acc:tail_of(cfg.live_tail_bytes) })
 				end
 				local st = h:wait({ timeout_ms = 50, cancel = t.cancel })
 				if st.state == "exited" then
 					reset_shell(false)
 					local rest = h:read({ max_bytes = 1024 * 1024 })
-					all = all .. (rest.text or "")
-					local sp = string.find(all, START, 1, true)
-					local out = sp and string.sub(all, sp + #START) or all
+					feed(rest.text or "")
+					if phase == "start" then
+						-- the marker never came: show what there was
+						acc:push(carry)
+						carry = ""
+					end
+					local res = so_far()
 					notes[#notes + 1] = st.signal and ("[shell killed by signal: %s]"):format(st.signal)
 						or ("[shell exited: code %s]"):format(tostring(st.code))
 					notes[#notes + 1] = SHELL_RESET
-					return { out = (string.gsub(out, "^\r?\n", "")), code = st.code, notes = notes, failed = true }
+					res.code, res.notes, res.failed = st.code, notes, true
+					return res
 				end
 				if st.cancelled or (t.cancel and t.cancel:is_cancelled()) then
 					reset_shell()
 					notes[#notes + 1] = "[command aborted]"
 					notes[#notes + 1] = SHELL_RESET
-					return { out = table.concat(buf), notes = notes, failed = true }
+					local res = so_far()
+					res.notes, res.failed = notes, true
+					return res
 				end
 				local now = mare.task.clock()
 				local stalled = cfg.stall_ms > 0 and now - last_out >= cfg.stall_ms
@@ -1746,14 +1958,16 @@ return {
 					else
 						notes[#notes + 1] = id
 								and ("[still running after %dms; moved to background job %s]"):format(limit, id)
-							or "[command timed out]"
+							or ("[command timed out after %.1fs]"):format((now - t0) / 1000)
 					end
-					local hint = input_prompt_hint(table.concat(buf))
+					local res = so_far()
+					local hint = input_prompt_hint(res.out)
 					if hint then
 						notes[#notes + 1] = hint
 					end
 					notes[#notes + 1] = SHELL_RESET
-					return { out = table.concat(buf), notes = notes, failed = id == nil, job_id = id }
+					res.notes, res.failed, res.job_id = notes, id == nil, id
+					return res
 				end
 			end
 		end
@@ -1787,17 +2001,20 @@ return {
 			if not ok then
 				error(r, 0)
 			end
-			local spill = new_spill()
+			-- a flood already streamed to its own spill file (the complete output)
+			local spill = r.spill or new_spill()
 			local _, nlines = string.gsub(r.out or "", "\n", "")
-			if #(r.out or "") > MAX_BYTES or nlines > MAX_LINES then
-				pcall(mare.fs.write, spill, r.out)
+			if not r.spill and (#(r.out or "") > MAX_BYTES or nlines > MAX_LINES) then
+				pcall(mare.proc.spill_write, spill, r.out)
 			end
 			local notes = r.notes or {}
 			if r.code then
 				notes[#notes + 1] = ("[Command finished with exit code %d]"):format(r.code)
 			end
+			local out, binary = clean_output(r.out or "")
 			local res = bash_result(a, {
-				out = clean_output(r.out or ""),
+				out = out,
+				binary = binary,
 				code = nil, -- the trailer above reports it
 				notes = notes,
 				failed = r.failed,
@@ -2055,7 +2272,6 @@ return {
 						timeout_ms = def.timeout_ms or cfg.bash_timeout_ms,
 					})
 					local out = clean_output(r.stdout or "")
-					saw_binary = false -- no bash_result here to report it
 					if out == "" then
 						out = (r.code == 1) and "No results." or "(no output)"
 					end

@@ -14,6 +14,8 @@ return {
 		-- replace the built-in segments instead of adding the command's output to them
 		command_replaces = false,
 		gauge_width = 6, -- context usage bar cells
+		cwd_width = 24, -- working directory cells (longer paths keep their last components)
+		cwd_min_terminal_width = 100, -- the directory segment shows from this terminal width on
 	},
 	apply = function(ctx, cfg)
 		local function git_branch()
@@ -128,6 +130,11 @@ return {
 						}
 					end
 				end
+				-- the working directory, by the rule shared with the welcome line (`…/uxlab/repo`)
+				-- (only on wide terminals: the model, gauge and cost come first)
+				if ui.width() >= cfg.cwd_min_terminal_width then
+					segs[#segs + 1] = { text = ui.display_path(mare.cwd, cfg.cwd_width), style = "MareDim" }
+				end
 				if branch then
 					segs[#segs + 1] = { text = ui.icon("branch") .. " " .. branch, style = "MareDim" }
 				end
@@ -160,6 +167,30 @@ return {
 			if j and j.id then
 				jobs_running[j.id] = j.status == "running" and true or nil
 				ctx.ui:invalidate("left")
+			end
+		end)
+
+		-- peer methods explicitly opened with `mare.o.peer = { allow = {...} }` (SPEC §5.11): other
+		-- sessions can call them, so they're always visible
+		local function peer_allow()
+			local p = (mare.o and mare.o.peer) or (mare.config and mare.config.peer) or nil
+			local a = type(p) == "table" and p.allow or nil
+			return type(a) == "table" and #a > 0 and a or nil
+		end
+		ctx.ui:status("peer-allow", {
+			align = "right",
+			order = 15,
+			render = function()
+				local a = peer_allow()
+				if not a then
+					return nil
+				end
+				return ui.Line({ ui.Span("peer: " .. table.concat(a, ",")):hl("MareWarning") })
+			end,
+		})
+		ctx:on("option/changed", function(ev)
+			if type(ev) == "table" and ev.name == "peer" then
+				ctx.ui:invalidate("peer-allow")
 			end
 		end)
 

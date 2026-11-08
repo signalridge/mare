@@ -19,8 +19,9 @@ local function palette(p)
 		MareWarning = { fg = p.yellow },
 		MareSuccess = { fg = p.green },
 		MareInfo = { fg = p.blue },
-		MareUserMessage = { fg = p.muted },
-		MareUserPrompt = { fg = p.muted },
+		-- the user's message: a full-width bar in the selection color, default text color
+		MareUserMessage = { bg = p.selection },
+		MareUserPrompt = { fg = p.accent, bg = p.selection },
 		MareAssistantMarker = {},
 		MareThinking = { fg = p.dim, italic = true },
 		MareToolName = { bold = true },
@@ -80,7 +81,7 @@ local function palette(p)
 		MarePrompt = { fg = p.accent, bold = true },
 		MareMark = { fg = p.accent },
 		-- Markdown elements (SPEC §6.5.3)
-		["md.h1"] = { fg = p.accent, bold = true, underline = true },
+		["md.h1"] = { fg = p.accent, bold = true }, -- no underline: it read as a link (SPEC §6.5.3)
 		["md.h2"] = { fg = p.accent, bold = true },
 		["md.h3"] = { fg = p.text, bold = true },
 		["md.h4"] = { fg = p.muted, bold = true },

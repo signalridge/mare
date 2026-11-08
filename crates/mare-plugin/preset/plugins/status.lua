@@ -97,15 +97,38 @@ return {
 			return n == 1 and ("background: " .. tostring(label)) or ("%d background jobs"):format(n)
 		end
 
+		-- sub-agents (mare.agent: agent/child-start/end) and workflow runs (workflow/* events)
+		-- also mean working (SPEC §5.10, §5.12: message "workflow 3/7")
+		local children = {} -- id -> label
+		local workflows = {} -- run id -> {done, total, name}
+		local function child_summary()
+			local n, label = 0, nil
+			for _, l in pairs(children) do
+				n = n + 1
+				label = label or l
+			end
+			if n == 0 then
+				return nil
+			end
+			return n == 1 and ("sub-agent" .. (label and (": " .. label) or "")) or (n .. " sub-agents")
+		end
+		local function workflow_summary()
+			for _, w in pairs(workflows) do
+				if w.total and w.total > 0 then
+					return ("workflow %d/%d"):format(w.done or 0, w.total)
+				end
+				return "workflow" .. (w.name and (" " .. w.name) or "")
+			end
+		end
 		local function compute()
 			local state, message
 			if #waits > 0 then
 				local w = waits[#waits]
 				state = "blocked"
 				message = "waiting: " .. tostring((w.title ~= nil and w.title ~= "") and w.title or w.kind or "input")
-			elseif turn or next(jobs) then
+			elseif turn or next(jobs) or next(children) or next(workflows) then
 				state = "working"
-				message = (turn and (tool or "thinking")) or job_summary()
+				message = (turn and (tool or "thinking")) or workflow_summary() or child_summary() or job_summary()
 			else
 				state = "idle"
 				message = ""
@@ -285,6 +308,51 @@ return {
 		end)
 		ctx:on("ui/wait-end", function()
 			table.remove(waits)
+			publish()
+		end)
+		ctx:on("agent/child-start", function(ev)
+			if type(ev) == "table" and ev.id then
+				children[ev.id] = ev.label or false
+				publish()
+			end
+		end)
+		ctx:on("agent/child-end", function(ev)
+			if type(ev) == "table" and ev.id then
+				children[ev.id] = nil
+				publish()
+			end
+		end)
+		local function wf_key(ev)
+			return type(ev) == "table" and (ev.run_id or ev.id or "workflow") or "workflow"
+		end
+		ctx:on("workflow/start", function(ev)
+			local k = wf_key(ev)
+			workflows[k] = {
+				done = 0,
+				total = type(ev) == "table" and tonumber(ev.total) or nil,
+				name = type(ev) == "table" and ev.name or nil,
+			}
+			publish()
+		end)
+		ctx:on("workflow/agent-start", function(ev)
+			local w = workflows[wf_key(ev)]
+			if w and type(ev) == "table" and tonumber(ev.total) then
+				w.total = tonumber(ev.total)
+			end
+			publish()
+		end)
+		ctx:on("workflow/agent-end", function(ev)
+			local k = wf_key(ev)
+			local w = workflows[k] or { done = 0 }
+			workflows[k] = w
+			w.done = (w.done or 0) + 1
+			if type(ev) == "table" and tonumber(ev.total) then
+				w.total = tonumber(ev.total)
+			end
+			publish()
+		end)
+		ctx:on("workflow/end", function(ev)
+			workflows[wf_key(ev)] = nil
 			publish()
 		end)
 		ctx:on("jobs/changed", function(ev)

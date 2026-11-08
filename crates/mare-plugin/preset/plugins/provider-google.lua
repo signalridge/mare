@@ -99,8 +99,14 @@ function M.convert_tools(tools)
 	return { { functionDeclarations = decls } }
 end
 
-function M.new_parser(sink)
-	local P = { content = {}, usage = nil, finish = nil, n = 0 }
+-- fallback tool-call ids: name, time and a process-wide counter (pi google-generative-ai.ts:200,
+-- MIT — translated), so they are stable for the call and unique across chunks and turns
+local call_counter = 0
+
+--- new_parser(sink, on_error?) — `on_error(api_err)` turns a mid-stream `{"error": …}` into the
+--- error raised at the end (the provider passes llm:stream_error so code / status count).
+function M.new_parser(sink, on_error)
+	local P = { content = {}, usage = nil, finish = nil, ids = {} }
 
 	local function last_of(kind)
 		local b = P.content[#P.content]
@@ -122,16 +128,25 @@ function M.new_parser(sink)
 			error({ message = "Google: malformed stream event", kind = "malformed_response" })
 		end
 		if d.error then
-			P.error = d.error.message or mare.json.encode(d.error)
+			P.error = type(d.error) == "table" and d.error or { message = tostring(d.error) }
 			return
+		end
+		-- the prompt itself was blocked: no candidates, no finishReason
+		local pf = d.promptFeedback
+		if type(pf) == "table" and type(pf.blockReason) == "string" and pf.blockReason ~= "" then
+			P.blocked = pf.blockReason
 		end
 		local c = d.candidates and d.candidates[1]
 		if c then
 			for _, part in ipairs(c.content and c.content.parts or {}) do
 				if part.functionCall then
-					P.n = P.n + 1
 					local fc = part.functionCall
-					local id = fc.id or ("call_" .. P.n .. "_" .. mare.crypto.random_hex(3))
+					local id = type(fc.id) == "string" and fc.id ~= "" and fc.id or nil
+					if not id or P.ids[id] then
+						call_counter = call_counter + 1
+						id = ("%s_%d_%d"):format(fc.name or "call", math.floor(mare.task.now()), call_counter)
+					end
+					P.ids[id] = true
 					sink({ type = "tool_call_start", id = id, name = fc.name })
 					P.content[#P.content + 1] = {
 						type = "tool_call",
@@ -160,7 +175,7 @@ function M.new_parser(sink)
 		if u then
 			local cached = u.cachedContentTokenCount or 0
 			P.usage = {
-				input = (u.promptTokenCount or 0) - cached,
+				input = math.max(0, (u.promptTokenCount or 0) - cached),
 				output = (u.candidatesTokenCount or 0) + (u.thoughtsTokenCount or 0),
 				cache_read = cached,
 				cache_write = 0,
@@ -171,7 +186,17 @@ function M.new_parser(sink)
 
 	function P.finish_message()
 		if P.error then
-			error({ message = "Google: " .. P.error })
+			if on_error then
+				error(on_error(P.error))
+			end
+			error({ message = "Google: " .. (P.error.message or mare.json.encode(P.error)) })
+		end
+		if P.blocked and not P.finish then
+			-- retrying the same prompt is blocked again: a refusal, not a cut-off stream
+			error({
+				message = ("Google: the prompt was blocked (%s); rephrase the request"):format(P.blocked),
+				kind = "refusal",
+			})
 		end
 		if not P.finish then
 			error({ message = "Google: stream closed before finishReason", kind = "stream_closed" })
@@ -196,7 +221,11 @@ end
 return {
 	name = "provider-google",
 	inject = { "llm" },
-	config = { base_url = "https://generativelanguage.googleapis.com/v1beta" },
+	config = {
+		base_url = "https://generativelanguage.googleapis.com/v1beta",
+		headers = {}, -- extra request headers (SPEC §4 "能增补")
+		transport = "auto", -- "auto" | "http" | a transport plugin's name (`provider/transport`)
+	},
 	M = M,
 	apply = function(ctx, cfg)
 		local llm = ctx.llm
@@ -239,40 +268,85 @@ return {
 				llm:base_url("google", cfg.base_url),
 				model.id
 			)
-			local ok, resp = pcall(mare.http.request, {
-				method = "POST",
-				url = url,
-				json = body,
-				cancel = req.cancel,
-				headers = { ["x-goog-api-key"] = key, accept = "text/event-stream" },
-				fresh = req.fresh_connection,
-				idle_timeout_ms = req.idle_timeout_ms,
-				header_timeout_ms = req.header_timeout_ms,
-			})
+			local headers = { ["x-goog-api-key"] = key, accept = "text/event-stream" }
+			-- extension points (SPEC §4 "能接入", like provider-openai): rewrite the wire request,
+			-- let a transport plugin take it (bail → a response with :next_event()), else HTTP SSE
+			for k, v in pairs(cfg.headers or {}) do
+				headers[k] = v
+			end
+			local wire = { provider = "google", url = url, headers = headers, body = body, model = model.id }
+			wire = ctx:waterfall("provider/request", wire) or wire
+			local custom = ctx:bail(
+				"provider/transport",
+				{ provider = "google", transport = cfg.transport, request = wire, cancel = req.cancel }
+			)
+			local ok, resp
+			if custom ~= nil then
+				ok, resp = true, custom
+			else
+				ok, resp = pcall(mare.http.request, {
+					method = "POST",
+					url = wire.url,
+					headers = wire.headers,
+					json = wire.body,
+					cancel = req.cancel,
+					fresh = req.fresh_connection,
+					-- mare.provider{ proxy, connect_timeout_ms } (set by llm on provider/request)
+					proxy = wire.proxy,
+					connect_timeout_ms = wire.connect_timeout_ms,
+					idle_timeout_ms = req.idle_timeout_ms,
+					header_timeout_ms = req.header_timeout_ms,
+				})
+			end
 			if not ok then
 				error({ message = tostring(resp) })
 			end
+			local err_opts = {
+				overflow = OVERFLOW,
+				map = function(err, api)
+					-- RESOURCE_EXHAUSTED is a rate limit unless the wording says billing / account
+					-- (decided by the shared classifier's limit words)
+					if api.status == "RESOURCE_EXHAUSTED" then
+						err.kind = "rate_limit"
+					end
+				end,
+			}
 			if not resp.ok then
-				error(llm:http_error("Google", resp, {
-					overflow = OVERFLOW,
-					map = function(err, api)
-						-- RESOURCE_EXHAUSTED is a rate limit unless the wording says billing / account
-						-- (decided by the shared classifier's limit words)
-						if api.status == "RESOURCE_EXHAUSTED" then
-							err.kind = "rate_limit"
-						end
-					end,
-				}))
+				error(llm:http_error("Google", resp, err_opts))
 			end
-			local P = M.new_parser(sink)
-			while true do
-				local ev = resp:next_event()
-				if not ev then
-					break
+			local P = M.new_parser(sink, function(e)
+				return llm:stream_error("Google", e, err_opts)
+			end)
+			-- raw stream events for observers, only dispatched when someone listens (per chunk)
+			local hook_events = ctx:has_listeners("provider/event")
+			-- closed on every exit (end, error, cancel): the connection is released now, not at GC
+			return llm:with_response(resp, function()
+				local ctype = string.lower(tostring(resp.headers and resp.headers["content-type"] or ""))
+				if ctype:find("application/json", 1, true) then
+					-- a 200 with a plain JSON body (alt=sse ignored, e.g. by a proxy): the chunks as
+					-- one array, a single response, or an error object
+					local text = resp:text()
+					local j = mare.json.decode(text)
+					if type(j) ~= "table" then
+						error({ message = "Google: response is neither SSE nor JSON", kind = "malformed_response" })
+					end
+					for _, chunk in ipairs(j[1] ~= nil and j or { j }) do
+						P.feed({ event = "message", data = mare.json.encode(chunk) })
+					end
+					return P.finish_message()
 				end
-				P.feed(ev)
-			end
-			return P.finish_message()
+				while true do
+					local ev = resp:next_event()
+					if not ev then
+						break
+					end
+					if hook_events then
+						ev = ctx:waterfall("provider/event", ev, { provider = "google" }) or ev
+					end
+					P.feed(ev)
+				end
+				return P.finish_message()
+			end)
 		end
 
 		local efforts = { "off", "minimal", "low", "medium", "high", "xhigh" }
@@ -281,11 +355,45 @@ return {
 				return (cfg.base_url or "https://generativelanguage.googleapis.com")
 			end,
 			name = "google",
-			login = function()
-				local key = ui.input({ title = "Gemini API key", secret = true })
-				if key and key ~= "" then
-					llm:auth_set("google", { type = "api_key", key = key })
+			label = "Google",
+			login = function(lio)
+				llm:login_api_key("google", "Gemini API key", lio)
+			end,
+			-- GET {base}/models (SPEC §3.3.2 model catalogue): the generateContent models, with
+			-- their token limits and thinking support
+			list_models = function()
+				local key = api_key()
+				if not key then
+					return nil
 				end
+				local resp = mare.http.request({
+					method = "GET",
+					url = llm:base_url("google", cfg.base_url) .. "/models?pageSize=1000",
+					headers = { ["x-goog-api-key"] = key, accept = "application/json" },
+					timeout_ms = 15000,
+				})
+				if not resp.ok then
+					error(("Google GET /models: HTTP %s"):format(tostring(resp.status)))
+				end
+				local j = resp:json() or {}
+				local out = {}
+				for _, m in ipairs(type(j.models) == "table" and j.models or {}) do
+					local id = type(m) == "table" and type(m.name) == "string" and m.name:gsub("^models/", "")
+					local gen = false
+					for _, meth in ipairs(type(m) == "table" and m.supportedGenerationMethods or {}) do
+						gen = gen or meth == "generateContent"
+					end
+					if id and gen then
+						out[#out + 1] = {
+							id = id,
+							name = type(m.displayName) == "string" and m.displayName or nil,
+							context_window = tonumber(m.inputTokenLimit),
+							max_output = tonumber(m.outputTokenLimit),
+							reasoning = m.thinking == true or nil,
+						}
+					end
+				end
+				return out
 			end,
 			login_label = "API key (aistudio.google.com)",
 			default_model = "gemini-2.5-pro",

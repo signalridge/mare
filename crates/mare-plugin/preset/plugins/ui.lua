@@ -476,6 +476,7 @@ return {
 
 		ctx:on("agent/start", function()
 			cur.out_chars = 0
+			cur.started = mare.task.now()
 			working("Thinking")
 		end)
 
@@ -620,6 +621,22 @@ return {
 				end
 				if not shown then
 					push_done("error", { node = U.Notice:render(tostring(res.error), "error") })
+				end
+			end
+			-- a dim closing line per turn (Codex "Worked for 5s • 02:45", Claude Code "Crunched
+			-- for 4s"): "worked 4s · 1.2k tokens · 02:46", or "interrupted after 4s"
+			if cur.started then
+				local secs = (mare.task.now() - cur.started) / 1000
+				cur.started = nil
+				local node = U.TurnEnd:render({
+					secs = secs,
+					interrupted = res and res.error == "aborted",
+					failed = res and res.error and res.error ~= "aborted",
+					output_tokens = res and res.usage and res.usage.output or 0,
+					clock = os.date("%H:%M"),
+				})
+				if node then
+					push_done("info", { node = node })
 				end
 			end
 		end)
@@ -874,9 +891,15 @@ return {
 		-- Esc: interrupt while working; pressed twice quickly while idle, open /undo (Kimi's undo
 		-- selector, Claude Code's double-Esc rewind)
 		local last_esc = 0
-		ctx:on("key/interrupt", function()
+		ctx:on("key/interrupt", function(ev)
 			if ctx.agent and ctx.agent:busy() then
 				ctx.agent:abort()
+				last_esc = 0
+				return
+			end
+			-- only with an empty input (Codex app_backtrack.rs:150 composer_is_empty): Esc on a
+			-- draft never rewinds, and /undo would put the old prompt over it
+			if type(ev) == "table" and ev.editor_empty == false then
 				last_esc = 0
 				return
 			end
@@ -884,7 +907,7 @@ return {
 			if now - last_esc < cfg.double_esc_ms then
 				last_esc = 0
 				if ctx.commands then
-					ctx.commands:run("/undo")
+					ctx.commands:run("/undo 1") -- one step back (SPEC §5.4.1); /undo alone opens the picker
 				end
 			else
 				last_esc = now
@@ -895,11 +918,9 @@ return {
 		-- already attached (SPEC §6.7: nothing visible should arrive after the first frame)
 		local function welcome()
 			local m = ctx.llm and ctx.llm:current()
-			local home = mare.fs.home or "~"
-			local cwd = mare.cwd
-			if string.sub(cwd, 1, #home) == home then
-				cwd = "~" .. string.sub(cwd, #home + 1)
-			end
+			-- `~` and middle elision (`…/uxlab/repo`): the rule shared with the status bar and the
+			-- trust question; what's left of the line after `mare <version>  ` and the model
+			local cwd = U.display_path(mare.cwd, math.max(16, math.min(48, U.width() - 40)))
 			local info = { version = mare.version, cwd = cwd, model = m and m.ref or nil }
 			-- SPEC §6.3.2: the pixel logo only opens a new, empty session (Neovim intro); resumed
 			-- sessions, narrow / 16-color terminals, ascii icons and logo = "compact" get one line

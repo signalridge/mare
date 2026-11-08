@@ -68,7 +68,8 @@ return {
 		unix_sockets = {},
 		-- dangerous commands (SPEC §5.9 part 5.5; Codex command_safety, ported into core): a hit
 		-- asks even in full-access, and headless (nobody to answer) denies it. Built-in rules:
-		-- "forced_rm" (rm -f / --force anywhere in the script, through sudo/env/trap/bash -c),
+		-- "forced_rm" (rm -f / --force or find -delete anywhere in the script, through wrappers;
+		-- an unparsable script is word-scanned, failing closed),
 		-- "windows_force_delete" (Remove-Item -Force, del /f, rd /s /q). `disable` turns
 		-- built-ins off by name; `rules` adds argv prefixes, e.g. { "git", "push", "--force" }.
 		-- Only an `allow` rule matching the exact command passes one without asking — never the
@@ -91,7 +92,6 @@ return {
 	},
 	apply = function(ctx, cfg)
 		local rules_file = cfg.rules_file or (mare.paths.state .. "/permissions.json")
-		local state_path = mare.paths.state .. "/state.json"
 		local child = mare.mode == "child"
 
 		-- preset tables: built-ins < `presets` option
@@ -128,16 +128,18 @@ return {
 		---------------------------------------------------------------------------
 		-- small helpers
 		---------------------------------------------------------------------------
+		-- state.json through mare.state (locked, atomic; a corrupt file is never overwritten)
 		local function load_state()
-			return mare.json.decode(mare.fs.read(state_path) or "") or {}
+			return mare.state.read() or {}
 		end
 		local function save_state(key, value)
 			if child then
 				return
 			end
-			local cur = load_state()
-			cur[key] = value
-			pcall(mare.fs.write, state_path, mare.json.encode(cur, { pretty = true }))
+			local ok, err = pcall(mare.state.set, key, value)
+			if not ok then
+				ctx:log("warn", "state.json: " .. tostring(err))
+			end
 		end
 		-- rules file: { version = 1, rules = {...}, ... } — unknown top-level fields and unknown
 		-- rule fields are kept verbatim when rewriting (SPEC §1 "格式能演进")
@@ -641,12 +643,90 @@ return {
 			local p = mare.fs.resolve((pattern:gsub("/%*%*$", "")))
 			return here == p or string.sub(here, 1, #p + 1) == p .. "/"
 		end
+		-- argv[0] as rules see it (Codex execpolicy policy.rs:24-31, :137 and
+		-- is_dangerous_command.rs executable_name_lookup_key): basename, no backslash escapes,
+		-- case-folded where the file system is case-insensitive; known wrappers are peeled off so
+		-- `/usr/bin/git push`, `env git push`, `sudo -u x git push`, `command git push`, `g\it push`
+		-- and (macOS/Windows) `Git push` all match a `git push` rule
+		local FOLD = mare.os == "macos" or mare.os == "windows"
+		local function exe_key(w)
+			w = tostring(w or ""):gsub("\\", "")
+			w = w:match("([^/]+)$") or w
+			if mare.os == "windows" then
+				w = w:gsub("%.[eE][xX][eE]$", "")
+			end
+			return FOLD and w:lower() or w
+		end
+		-- wrappers and how many of their own operands to skip (flags taking a value)
+		local WRAP_OPTS = {
+			env = { ["-u"] = 1, ["--unset"] = 1, ["-C"] = 1, ["--chdir"] = 1, ["-S"] = 1, ["--split-string"] = 1 },
+			sudo = {
+				["-u"] = 1,
+				["-g"] = 1,
+				["-U"] = 1,
+				["-C"] = 1,
+				["-D"] = 1,
+				["-h"] = 1,
+				["-p"] = 1,
+				["-r"] = 1,
+				["-t"] = 1,
+			},
+			doas = { ["-u"] = 1, ["-C"] = 1 },
+			nice = { ["-n"] = 1, ["--adjustment"] = 1 },
+			timeout = { ["-s"] = 1, ["--signal"] = 1, ["-k"] = 1, ["--kill-after"] = 1 },
+			xargs = { ["-I"] = 1, ["-L"] = 1, ["-n"] = 1, ["-P"] = 1, ["-s"] = 1, ["-d"] = 1, ["-E"] = 1, ["-a"] = 1 },
+			command = {},
+			exec = { ["-a"] = 1 },
+			nohup = {},
+			time = {},
+			stdbuf = {},
+			chronic = {},
+		}
+		local function norm_argv(argv)
+			local i, n = 1, #argv
+			for _ = 1, 8 do
+				local w = exe_key(argv[i])
+				local opts = WRAP_OPTS[w]
+				if not opts or i >= n then
+					break
+				end
+				i = i + 1
+				while i <= n do
+					local a = tostring(argv[i])
+					if opts[a] then
+						i = i + 2
+					elseif a == "--" then
+						i = i + 1
+						break
+					elseif a:match("^%-") or (w == "env" and a:match("^[%w_]+=")) then
+						i = i + 1
+					elseif w == "timeout" and a:match("^[%d%.]+[smhd]?$") then
+						i = i + 1 -- the duration
+						break
+					else
+						break
+					end
+				end
+			end
+			local out = {}
+			for j = i, n do
+				out[#out + 1] = argv[j]
+			end
+			if out[1] then
+				out[1] = exe_key(out[1])
+			end
+			return out
+		end
 		local function argv_match(rule, argv)
-			if type(rule.argv) ~= "table" or #rule.argv == 0 or #argv < #rule.argv then
+			if type(rule.argv) ~= "table" or #rule.argv == 0 then
+				return false
+			end
+			argv = norm_argv(argv)
+			if #argv < #rule.argv then
 				return false
 			end
 			for i, w in ipairs(rule.argv) do
-				if argv[i] ~= w then
+				if argv[i] ~= (i == 1 and exe_key(w) or w) then
 					return false
 				end
 			end
@@ -856,17 +936,76 @@ return {
 			return "segments: " .. table.concat(parts, " ") .. notes
 		end
 
-		--- "git push" — the command prefix used for session approvals and new rules
+		--- "git push" — the command prefix offered for "always allow" rules (after normalizing the
+		--- executable and peeling wrappers). nil when the command is too general to become a
+		--- rule: interpreters and wrappers run anything, and a bare `git`/`npm`… covers every
+		--- subcommand (Codex core/src/exec_policy.rs:53-100, :949 banned prefixes)
+		local NEVER_RULE = {}
+		for _, w in ipairs({
+			"bash",
+			"sh",
+			"zsh",
+			"fish",
+			"dash",
+			"ksh",
+			"pwsh",
+			"powershell",
+			"cmd",
+			"python",
+			"python3",
+			"python2",
+			"node",
+			"deno",
+			"bun",
+			"ruby",
+			"perl",
+			"php",
+			"lua",
+			"osascript",
+			"env",
+			"sudo",
+			"doas",
+			"su",
+			"xargs",
+			"eval",
+			"exec",
+			"command",
+			"nohup",
+			"timeout",
+			"nice",
+			"ssh",
+			"docker",
+			"kubectl",
+			"npx",
+			"uvx",
+			"pipx",
+		}) do
+			NEVER_RULE[w] = true
+		end
+		local NEEDS_SUBCOMMAND = {}
+		for _, w in ipairs({ "git", "npm", "pnpm", "yarn", "cargo", "go", "make", "uv", "pip", "pip3", "gh", "brew" }) do
+			NEEDS_SUBCOMMAND[w] = true
+		end
 		local function prefix_of(argv)
 			if not argv or #argv == 0 then
 				return nil
 			end
+			argv = norm_argv(argv)
+			if not argv[1] or NEVER_RULE[argv[1]] then
+				return nil
+			end
 			local out = { argv[1] }
-			if argv[2] and not argv[2]:match("^%-") then
+			if argv[2] and not tostring(argv[2]):match("^%-") then
 				out[2] = argv[2]
+			elseif NEEDS_SUBCOMMAND[argv[1]] then
+				return nil -- `git -c x status`: no safe prefix
 			end
 			return out
 		end
+		-- flags that change what an allowed prefix does (run code, change config or directory):
+		-- a saved rule refuses them by default (`deny_args`, SPEC §5.9)
+		local DEFAULT_DENY_ARGS =
+			{ "-c", "-C", "-e", "--exec", "--eval", "--config", "--config-env", "--upload-pack", "--receive-pack" }
 
 		---------------------------------------------------------------------------
 		-- the policy vote (tool/before)
@@ -992,18 +1131,26 @@ return {
 			local sandbox, needs, request = nil, false, nil
 			local reused_scope = nil -- a request fully inside an approved scope (logged below)
 			if scope ~= nil or why ~= nil then
-				if type(scope) ~= "string" or scope == "" then
-					return {
+				local function refuse(reason)
+					record("result", {
+						tool = call.name,
+						command = args.command,
+						scope = scope,
 						decision = "deny",
-						reason = "justification is only valid together with sandbox_permissions",
-					}
+						source = "policy",
+						reason = reason,
+					})
+					return { decision = "deny", reason = reason }
+				end
+				if type(scope) ~= "string" or scope == "" then
+					return refuse("justification is only valid together with sandbox_permissions")
 				end
 				if type(why) ~= "string" or not why:match("%S") then
-					return { decision = "deny", reason = "sandbox_permissions requires a justification" }
+					return refuse("sandbox_permissions requires a justification")
 				end
 				local s, err, wider, inc = widen(scope)
 				if s == nil and err then
-					return { decision = "deny", reason = err }
+					return refuse(err)
 				end
 				sandbox, needs = s, wider
 				if wider and inc then
@@ -1018,21 +1165,30 @@ return {
 			end
 
 			local prefix = prefix_of(argv)
-			-- session approvals key on every segment's prefix (an analyzable sequence is approved as
-			-- that sequence of commands; an unanalyzable one only as its exact text)
+			-- "this session" approvals key on the full command (every segment's whole argv), the
+			-- directory and the requested scope (Codex runtimes/shell.rs:94-137): approving
+			-- `git push` doesn't approve `git push --force`, nor the same command elsewhere. Other
+			-- tools key on their exact arguments: one approved edit never approves all edits (that
+			-- is the separate "always allow" option below)
 			local key_cmd
 			if sv and sv.parsed.analyzable then
 				local ps = {}
 				for _, sg in ipairs(sv.segs) do
-					ps[#ps + 1] = table.concat(prefix_of(sg.argv) or {}, " ")
+					ps[#ps + 1] = table.concat(norm_argv(sg.argv), "\0")
 				end
 				key_cmd = table.concat(ps, " ; ")
 			elseif sv then
 				key_cmd = "=" .. tostring(args.command)
 			else
-				key_cmd = prefix and table.concat(prefix, " ") or ""
+				key_cmd = "=" .. mare.json.encode(args)
 			end
-			local key = call.name .. "|" .. key_cmd .. "|" .. tostring(scope or "")
+			local key = call.name
+				.. "|"
+				.. tostring(call_cwd or mare.cwd)
+				.. "|"
+				.. key_cmd
+				.. "|"
+				.. tostring(scope or "")
 			-- read-only promises "no network without asking"; where the backend can't block the
 			-- network (Windows default tier, accepted as partial) approval has to keep that promise:
 			-- every shell command asks (SPEC §3.6 part two.4 — a mare rule, no reference has it)
@@ -1065,9 +1221,18 @@ return {
 				local amendment
 				if info.unconfined then
 					amendment = { tool = call.name, decision = "allow", description = "always allow " .. call.name }
+				elseif not SHELL_TOOLS[call.name] then
+					-- an explicit, separate choice — never implied by approving one edit
+					amendment = {
+						tool = call.name,
+						decision = "allow",
+						expires = "session",
+						description = ("allow all %s calls this session"):format(call.name),
+					}
 				elseif prefix then
 					amendment = {
 						argv = prefix,
+						deny_args = DEFAULT_DENY_ARGS,
 						decision = "allow",
 						scope = scope,
 						cwd = mare.cwd,
@@ -1138,6 +1303,13 @@ return {
 			local extra = ctx:policy("permission/verdict", { call = call, info = info, preset = P.preset, verdict = v })
 			if extra.decision == "deny" then
 				v = { decision = "deny", reason = extra.reason or extra.block, abort = extra.abort }
+				record("result", {
+					tool = call.name,
+					command = call.arguments and call.arguments.command,
+					decision = "deny",
+					source = "permission/verdict",
+					reason = v.reason,
+				})
 			elseif extra.decision == "ask" and v.decision == "allow" then
 				v.decision = "ask"
 				v.reason = extra.reason or v.reason or "a policy plugin asks before this call"
@@ -1179,7 +1351,9 @@ return {
 			end
 			-- approved escalation scopes, per kind (Codex handlers/mod.rs): the approval is
 			-- intersected with the request first; "allow" alone covers this call only
-			if v and v.request then
+			-- `all` (unsandboxed) is never stored: it would turn one approved command into a
+			-- full-access session; repeating that exact command is covered by the session key
+			if v and v.request and not v.request.all then
 				local granted = inc_narrow(v.request, ev.permissions)
 				if d == "allow_session" or d == "allow_amend" then
 					P.approved.session = inc_union(P.approved.session, granted)

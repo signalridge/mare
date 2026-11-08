@@ -382,18 +382,28 @@ return {
 	name = "llm",
 	config_api = {
 		--- mare.model { provider = "openai", id = "my-model", context_window = ..., cost = {...} }
+		--- `alias = "fast"` also names it: `/model fast`, `--model fast`, `fallback_models`
+		--- (SPEC §3.3.2; Claude Code / Kimi `models.<alias>`)
 		model = function(C, def)
 			assert(type(def) == "table" and def.provider and def.id, "mare.model needs provider and id")
 			C.models = C.models or {}
 			local ref = def.provider .. "/" .. def.id
 			C.models[ref] = C.models[ref] or {}
 			for k, v in pairs(def) do
-				if k ~= "provider" and k ~= "id" then
+				if k ~= "provider" and k ~= "id" and k ~= "alias" then
 					C.models[ref][k] = v
 				end
 			end
+			if type(def.alias) == "string" and def.alias ~= "" then
+				C.model_aliases = C.model_aliases or {}
+				C.model_aliases[def.alias] = ref
+			end
 		end,
-		--- mare.provider(name, { base_url = ..., api_key = "ENV_NAME" | { cmd = {...} } | "literal" })
+		--- mare.provider(name, { base_url = ..., api_key = "ENV_NAME" | { cmd = {...} } | "literal",
+		---   headers = { name = value (same forms) }, query_params = {...}, retries = n,
+		---   stream_idle_timeout_ms = n, connect_timeout_ms = n, wire_api = "responses" | "chat",
+		---   login_hint = "...", proxy = "http://..." }) — SPEC §3.3.2. A name that isn't a builtin
+		--- provider (with a base_url) defines a new one: two accounts of one service are two names.
 		provider = function(C, name, opts)
 			C.providers = C.providers or {}
 			C.providers[name] = C.providers[name] or {}
@@ -405,10 +415,11 @@ return {
 	provide = { "llm" },
 	config = {
 		retries = 5,
-		retry_base_ms = 1000,
-		-- backoff cap; a server asking to wait longer than retry_after_max_ms fails at once
-		-- (pi provider-retry.ts:41-50, dsh llm-retry:224-231: clamping only hits the 429 again)
-		retry_max_ms = 60000,
+		-- backoff 0.5s doubling to an 8s cap (pi provider-retry.ts:67); a server asking to wait
+		-- longer than retry_after_max_ms fails at once (pi provider-retry.ts:41-50, dsh
+		-- llm-retry:224-231: clamping only hits the 429 again)
+		retry_base_ms = 500,
+		retry_max_ms = 8000,
 		retry_after_max_ms = 60000,
 		-- 529 / overloaded: retried, but fewer times (Anthropic usually recovers quickly)
 		overloaded_retries = 3,
@@ -417,6 +428,17 @@ return {
 		stream_idle_timeout_ms = 300000,
 		-- a request that crashed mare this many times is not sent again (SPEC §3.6 part four)
 		crash_limit = 3,
+		-- model catalogue (SPEC §4): providers with `list_models` have their listed models cached
+		-- in <state>/models-cache/<provider>.json; read at registration, refreshed in the
+		-- background after ui/ready when older than this; the static table stays the fallback
+		catalog_refresh_ms = 24 * 3600 * 1000,
+		-- opening /model refreshes the configured providers' lists older than this (SPEC §3.3.2)
+		catalog_open_refresh_ms = 10 * 60 * 1000,
+		-- model metadata (price, input modalities, reasoning, limits) merged into listed models
+		-- (SPEC §3.3.2): fetched with the catalogue, trimmed to the registered providers and cached
+		-- in <state>/models-cache/models.dev.json; false turns it off
+		models_dev = true,
+		models_dev_url = "https://models.dev/api.json",
 	},
 	apply = function(ctx, cfg)
 		local providers = {}
@@ -430,15 +452,19 @@ return {
 		local llm = {}
 		llm.EFFORTS = EFFORTS
 
-		--- runtime choices persist to state.json (never written back to init.lua; SPEC §9)
-		local state_path = mare.paths.state .. "/state.json"
+		--- runtime choices persist to state.json (never written back to init.lua; SPEC §9);
+		--- mare.state locks, writes atomically and refuses to overwrite a corrupt file
 		local function save_state(key, value)
 			if mare.mode == "child" then
 				return
 			end
-			local cur = mare.json.decode(mare.fs.read(state_path) or "") or {}
-			cur[key] = value
-			mare.fs.write(state_path, mare.json.encode(cur, { pretty = true }))
+			local ok, err = pcall(mare.state.set, key, value)
+			if not ok then
+				ctx:log("warn", "state.json: " .. tostring(err))
+				if mare.ui.connected() then
+					mare.ui.notify("Not saved: " .. tostring(err), "warning")
+				end
+			end
 		end
 
 		local function apply_overrides(m)
@@ -449,6 +475,130 @@ return {
 				end
 			end
 			return m
+		end
+
+		-- model catalogue: listed models only add to the static table (never replace an entry)
+		local catalog_dir = mare.paths.state .. "/models-cache"
+		local function catalog_path(name)
+			return ("%s/%s.json"):format(catalog_dir, (name:gsub("[^%w_%-]", "_")))
+		end
+		local function read_catalog(name)
+			local ok, j = pcall(function()
+				return mare.json.decode(mare.fs.read(catalog_path(name)) or "")
+			end)
+			return ok and type(j) == "table" and type(j.models) == "table" and j or nil
+		end
+		--- a listed model keeps what the listing (merged with models.dev) says — reasoning, efforts,
+		--- input modalities, price, limits; only what nobody knows gets the conservative defaults.
+		--- A static entry is never replaced; an earlier listed one is (fresher metadata).
+		local function add_listed(p, list)
+			local added = 0
+			for _, l in ipairs(list or {}) do
+				local ref = type(l) == "table" and type(l.id) == "string" and (p.name .. "/" .. l.id)
+				if ref and (not models[ref] or models[ref].listed) then
+					if not models[ref] then
+						added = added + 1
+					end
+					models[ref] = apply_overrides({
+						id = l.id,
+						name = l.name or l.id,
+						provider = p.name,
+						ref = ref,
+						listed = true,
+						context_window = tonumber(l.context_window) or p.default_context or 128000,
+						max_output = tonumber(l.max_output) or p.default_max_output or 16384,
+						reasoning = l.reasoning,
+						efforts = type(l.efforts) == "table" and l.efforts or nil,
+						input = type(l.input) == "table" and l.input or nil,
+						cost = type(l.cost) == "table" and l.cost or nil,
+					})
+				end
+			end
+			return added
+		end
+
+		-- models.dev (SPEC §3.3.2; the source pi / opencode use for their catalogues): only read
+		-- when a provider list is refreshed (background), never on the startup path
+		local mdev_path = catalog_dir .. "/models.dev.json"
+		local mdev_mem
+		local function models_dev(force)
+			if cfg.models_dev == false then
+				return nil
+			end
+			local c = mdev_mem
+			if not c then
+				local ok, j = pcall(function()
+					return mare.json.decode(mare.fs.read(mdev_path) or "")
+				end)
+				c = ok and type(j) == "table" and type(j.providers) == "table" and j or nil
+			end
+			local age = c and (os.time() - (tonumber(c.fetched_at) or 0)) * 1000 or math.huge
+			-- development builds (tests) don't reach the real models.dev unless pointed elsewhere
+			local default_url = cfg.models_dev_url == "https://models.dev/api.json"
+			if (force or age >= (cfg.catalog_refresh_ms or 0)) and not (mare.debug_build and default_url) then
+				local ok, r = pcall(mare.http.request, { method = "GET", url = cfg.models_dev_url, timeout_ms = 15000 })
+				local j = ok and r.ok and r:json()
+				if type(j) == "table" then
+					local trimmed = {}
+					for _, p in pairs(providers) do
+						local pid = p.models_dev or p.name
+						local pv = j[pid]
+						if type(pv) == "table" and type(pv.models) == "table" then
+							local ms = {}
+							for id, e in pairs(pv.models) do
+								if type(e) == "table" then
+									ms[id] = {
+										name = e.name,
+										reasoning = e.reasoning,
+										limit = e.limit,
+										input = type(e.modalities) == "table" and e.modalities.input or nil,
+										cost = e.cost,
+									}
+								end
+							end
+							trimmed[pid] = ms
+						end
+					end
+					c = { fetched_at = os.time(), providers = trimmed }
+					if mare.mode ~= "child" then
+						pcall(mare.fs.write, mdev_path, mare.json.encode(c), { atomic = true })
+					end
+				elseif not ok or not (r and r.ok) then
+					ctx:log("info", "models.dev: " .. tostring(ok and r.status or r))
+				end
+			end
+			mdev_mem = c
+			return c
+		end
+		--- fill what a listing didn't say from a models.dev entry (never overriding the listing)
+		local function enrich(l, e)
+			if type(e) ~= "table" then
+				return
+			end
+			local lim = type(e.limit) == "table" and e.limit or {}
+			l.name = l.name or (type(e.name) == "string" and e.name or nil)
+			l.context_window = l.context_window or tonumber(lim.context)
+			l.max_output = l.max_output or tonumber(lim.output)
+			if l.reasoning == nil and e.reasoning ~= nil then
+				l.reasoning = e.reasoning == true
+			end
+			if l.input == nil and type(e.input) == "table" then
+				local inp = {}
+				for _, x in ipairs(e.input) do
+					if x == "text" or x == "image" then
+						inp[#inp + 1] = x
+					end
+				end
+				l.input = #inp > 0 and inp or nil
+			end
+			if l.cost == nil and type(e.cost) == "table" then
+				l.cost = {
+					input = tonumber(e.cost.input),
+					output = tonumber(e.cost.output),
+					cache_read = tonumber(e.cost.cache_read),
+					cache_write = tonumber(e.cost.cache_write),
+				}
+			end
 		end
 
 		function llm.register_provider(_, caller, p)
@@ -472,6 +622,10 @@ return {
 					}
 					models[ref] = apply_overrides(m)
 				end
+			end
+			if p.list_models then
+				local c = read_catalog(p.name)
+				add_listed(p, c and c.models)
 			end
 			caller:on_dispose(function()
 				providers[p.name] = nil
@@ -511,12 +665,76 @@ return {
 			return out
 		end
 
-		function llm.resolve(_, _, ref)
+		--- model aliases (SPEC §3.3.2): `mare.model{ alias = "fast", ... }` first, then the built-in
+		--- family names, each pointing at the newest model of that family the catalogue knows
+		--- (Claude Code `sonnet` / `opus` / `haiku`)
+		local BUILTIN_ALIASES = {
+			sonnet = { provider = "anthropic", family = "sonnet" },
+			opus = { provider = "anthropic", family = "opus" },
+			haiku = { provider = "anthropic", family = "haiku" },
+		}
+		local function version_key(id)
+			local out = {}
+			for n in id:gmatch("%d+") do
+				-- a date suffix (20250514) is not a version number
+				if #n < 8 then
+					out[#out + 1] = tonumber(n)
+				end
+			end
+			return out
+		end
+		local function newer_version(a, b)
+			local x, y = version_key(a), version_key(b)
+			for i = 1, math.max(#x, #y) do
+				if (x[i] or -1) ~= (y[i] or -1) then
+					return (x[i] or -1) > (y[i] or -1)
+				end
+			end
+			return a < b
+		end
+		function llm.alias_target(_, _, name)
+			local user = (mare.config.model_aliases or {})[name]
+			if type(user) == "string" then
+				return user
+			end
+			local b = BUILTIN_ALIASES[name]
+			if not b then
+				return nil
+			end
+			local best
+			for _, m in pairs(models) do
+				if
+					m.provider == b.provider
+					and not m.hidden
+					and m.id:find("%f[%w]" .. b.family .. "%f[%W]")
+					and (not best or newer_version(m.id, best.id))
+				then
+					best = m
+				end
+			end
+			return best and best.ref or nil
+		end
+		function llm.aliases(_, caller)
+			local out = {}
+			for a in pairs(BUILTIN_ALIASES) do
+				out[a] = llm.alias_target(llm, caller, a)
+			end
+			for a, ref in pairs(mare.config.model_aliases or {}) do
+				out[a] = ref
+			end
+			return out
+		end
+
+		function llm.resolve(_, caller, ref)
 			if not ref or ref == "" then
 				return nil
 			end
 			if models[ref] then
 				return models[ref]
+			end
+			local target = llm.alias_target(llm, caller, ref)
+			if target and target ~= ref then
+				return llm.resolve(llm, caller, target)
 			end
 			-- bare id: first match across providers
 			for _, m in pairs(models) do
@@ -619,6 +837,61 @@ return {
 			return retry_after_from_text(message)
 		end
 
+		--- close_response(resp): release a provider response's connection now instead of at GC. A
+		--- response without `close` (a transport plugin's, a reused WebSocket) is left alone.
+		function llm.close_response(_, _, resp)
+			if resp == nil then
+				return
+			end
+			local okc, close = pcall(function()
+				return resp.close
+			end)
+			if okc and type(close) == "function" then
+				pcall(close, resp)
+			end
+		end
+		--- with_response(resp, fn) -> fn(resp)'s results; the response is closed on every exit —
+		--- normal end, error, cancel — and errors are re-raised unchanged (Codex
+		--- codex-api/src/sse/responses.rs:505-523 drops the stream on each exit path).
+		function llm.with_response(_, _, resp, fn)
+			local r = table.pack(pcall(fn, resp))
+			llm.close_response(nil, nil, resp)
+			if not r[1] then
+				error(r[2], 0)
+			end
+			return table.unpack(r, 2, r.n)
+		end
+
+		-- the provider-independent part of an API error's kind: context overflow, 413, auth, the
+		-- provider's own codes (`opts.map`), other 4xx → invalid
+		local function api_kind(err, msg, code, status, api, j, opts)
+			local m = string.lower(tostring(msg))
+			local overflow = code == "context_length_exceeded"
+				or m:find("context window", 1, true)
+				or m:find("context_length_exceeded", 1, true)
+				or m:find("maximum context", 1, true)
+				or m:find("prompt is too long", 1, true)
+				or m:find("too many tokens", 1, true)
+				or (opts.overflow and opts.overflow(msg, code))
+			if overflow then
+				err.kind = "context_overflow"
+			elseif status == 413 then
+				-- a body that is too large (images, attachments) is not a context overflow:
+				-- compaction wouldn't help, dropping the attachments would
+				err.kind = "payload_too_large"
+				err.message = err.message
+					.. " (the request body is too large — remove large images or attachments and retry)"
+			elseif status == 401 or status == 403 then
+				err.kind = "auth"
+			end
+			if opts.map then
+				opts.map(err, api, j)
+			end
+			if not err.kind and status and status >= 400 and status < 500 and not status_kind(status) then
+				err.kind = "invalid"
+			end
+		end
+
 		--- http_error(label, resp, opts?) -> error table for a non-2xx provider response (SPEC §8.1
 		--- part one): the API's message / code / type, `Retry-After` (seconds, HTTP date,
 		--- retry-after-ms — parsed by mare.http), `x-should-retry`, context overflow, 413 (token
@@ -627,7 +900,10 @@ return {
 		--- the provider set `kind` from its own codes.
 		function llm.http_error(_, _, label, resp, opts)
 			opts = opts or {}
-			local text = resp:text()
+			-- a failed body read (reset, idle) raises a retryable `transport:` error
+			local text = llm.with_response(nil, nil, resp, function()
+				return resp:text()
+			end)
 			local j = mare.json.decode(text)
 			local api = {}
 			if type(j) == "table" then
@@ -656,31 +932,38 @@ return {
 			elseif xs == "false" then
 				err.should_retry = false
 			end
-			local m = string.lower(tostring(msg))
-			local overflow = code == "context_length_exceeded"
-				or m:find("context window", 1, true)
-				or m:find("context_length_exceeded", 1, true)
-				or m:find("maximum context", 1, true)
-				or m:find("prompt is too long", 1, true)
-				or m:find("too many tokens", 1, true)
-				or (opts.overflow and opts.overflow(msg, code))
-			if overflow then
-				err.kind = "context_overflow"
-			elseif status == 413 then
-				-- a body that is too large (images, attachments) is not a context overflow:
-				-- compaction wouldn't help, dropping the attachments would
-				err.kind = "payload_too_large"
-				err.message = err.message
-					.. " (the request body is too large — remove large images or attachments and retry)"
-			elseif status == 401 or status == 403 then
-				err.kind = "auth"
+			api_kind(err, msg, code, status, api, j, opts)
+			return err
+		end
+
+		--- stream_error(label, e, opts?) -> error table for an error event inside a 200 stream
+		--- (Anthropic `error`, Google / Chat Completions `{"error": …}`): its code / type / status
+		--- go through the same mapping as http_error (Codex codex-api/src/sse/responses.rs:388-417
+		--- classifies response.failed by code), so e.g. a mid-stream 429 stays a rate limit.
+		function llm.stream_error(_, _, label, e, opts)
+			opts = opts or {}
+			e = type(e) == "table" and e or { message = tostring(e) }
+			local msg = e.message or mare.json.encode(e)
+			local code = e.code ~= nil and tostring(e.code) or nil
+			-- an HTTP status, given as `status` or as a numeric `code` (Google: code 429)
+			local sn = tonumber(e.status) or tonumber(e.code)
+			local status = sn and math.tointeger(sn) or nil
+			if status and (status < 100 or status > 599) then
+				status = nil
 			end
-			if opts.map then
-				opts.map(err, api, j)
+			local etype = e.type
+			if etype == nil and type(e.status) == "string" and not tonumber(e.status) then
+				etype = e.status -- Google: "RESOURCE_EXHAUSTED"
 			end
-			if not err.kind and status >= 400 and status < 500 and not status_kind(status) then
-				err.kind = "invalid"
-			end
+			local err = {
+				message = status and ("%s %d: %s"):format(label, status, tostring(msg))
+					or ("%s: %s"):format(label, tostring(msg)),
+				status = status,
+				code = code,
+				type = etype,
+				retry_after_ms = retry_after_from_text(msg),
+			}
+			api_kind(err, msg, code, status, e, nil, opts)
 			return err
 		end
 		local function err_text(err)
@@ -717,11 +1000,41 @@ return {
 		function llm.stream(self, caller, req, sink)
 			local model = req.model or self:current(caller)
 			if not model then
-				error("no model configured — use /login and /model")
+				error(
+					mare.mode == "tui" and "no model configured — use /login and /model"
+						or "no model configured — run `mare login <provider>` (or set its API key variable) and pass --model",
+					0
+				)
 			end
 			local p = providers[model.provider]
 			if not p then
 				error("provider not available: " .. tostring(model.provider))
+			end
+			-- per-provider retries and timeouts (mare.provider{ retries, stream_idle_timeout_ms })
+			local pcfg = (mare.config.providers or {})[model.provider] or {}
+			local retries = tonumber(pcfg.retries) or cfg.retries
+			-- missing credentials: say how to provide them for this frontend (headless: `mare login`
+			-- or the variable, not /login) or the provider's `login_hint` (SPEC §3.3.2); a key
+			-- command is always tried
+			if
+				p.login
+				and not p.no_key
+				and type(pcfg.api_key) ~= "table"
+				and p.is_configured
+				and not p.is_configured()
+			then
+				return {
+					role = "assistant",
+					content = {},
+					stop_reason = "error",
+					error = ("%s is not configured: %s"):format(
+						p.label or p.name,
+						llm.how_to_login(llm, caller, p.name)
+					),
+					error_kind = "auth",
+					model = model.id,
+					provider = model.provider,
+				}
 			end
 			-- the provider sees a converted copy; the caller's (session's) history is untouched
 			do
@@ -781,13 +1094,19 @@ return {
 				}
 			end
 			-- idle watchdog and header timeout for every provider (SPEC §8.1 part one)
-			local idle = (cfg.stream_idle_timeout_ms or 300000) * (IDLE_MULT[req.effort or ""] or 1)
+			local idle = (tonumber(pcfg.stream_idle_timeout_ms) or cfg.stream_idle_timeout_ms or 300000)
+				* (IDLE_MULT[req.effort or ""] or 1)
 			req.idle_timeout_ms = req.idle_timeout_ms or idle
 			req.header_timeout_ms = req.header_timeout_ms or idle
 			-- crash guard (core, SPEC §3.6 part four): durably mark this request in flight; a mark a
 			-- dead process left behind is one crash. Refuse to resend after crash_limit crashes.
 			local fp = llm.fingerprint(nil, nil, req)
-			local crashes = mare.crash.begin(fp)
+			-- a state directory that can't be written degrades the guard, not every request
+			local guarded, crashes = pcall(mare.crash.begin, fp)
+			if not guarded then
+				ctx:log("warn", "crash guard unavailable, request sent unguarded: " .. tostring(crashes))
+				crashes = 0
+			end
 			if crashes >= (cfg.crash_limit or 3) then
 				local res = failed({
 					message = (
@@ -797,6 +1116,11 @@ return {
 					kind = "crash_limit",
 				}, "crash_limit")
 				ctx:emit("llm/crash-limit", { crashes = crashes, fingerprint = fp })
+				-- not sent: end the mark (evictable, no extra crash next time) but keep the count
+				local okr, rerr = pcall(mare.crash.release, fp)
+				if not okr then
+					ctx:log("warn", "crash guard: " .. tostring(rerr))
+				end
 				return res
 			end
 			-- network retries and crash retries share one attempt count (SPEC §3.6 part four, pi
@@ -865,7 +1189,7 @@ return {
 					end
 					if
 						not retryable
-						or attempt > cfg.retries
+						or attempt > retries
 						or (kind == "overloaded" and overloaded > (cfg.overloaded_retries or 3))
 					then
 						return failed(res, kind)
@@ -901,6 +1225,9 @@ return {
 					-- the caller records the new attempt (request marker) before it is sent
 					if req.on_attempt then
 						local okr, perr = pcall(req.on_attempt, attempt)
+						if not okr then
+							ctx:log("warn", "on_attempt failed before a retry: " .. err_text(perr))
+						end
 						if not okr or perr == false then
 							return failed(
 								{ message = "session write failed before a retry", kind = "persist" },
@@ -922,9 +1249,80 @@ return {
 				end
 			end
 			local ok, res = pcall(attempts)
-			pcall(mare.crash.finish, fp)
+			if guarded then
+				local okf, ferr = pcall(mare.crash.finish, fp)
+				if not okf then
+					ctx:log("warn", "crash guard: " .. tostring(ferr))
+				end
+			end
 			if not ok then
 				error(res, 0)
+			end
+			return res
+		end
+
+		--- fallback_models (SPEC §3.3.2, Claude Code `fallbackModel`): when the request failed
+		--- because the model is overloaded, doesn't exist or its quota is used up — after its own
+		--- retries — the next of up to 3 fallbacks answers this request. The answer records the
+		--- model that produced it (`model` / `provider`) and `fallback_from`; `llm/fallback` and a
+		--- notification say what happened. The current model stays as it is.
+		local function fallback_worthy(res)
+			if type(res) ~= "table" or res.stop_reason ~= "error" then
+				return false
+			end
+			local k = res.error_kind
+			if k == "overloaded" or k == "quota" or k == "usage_limit" or k == "model_not_found" then
+				return true
+			end
+			local e = string.lower(tostring(res.error or ""))
+			return (k == "invalid" or k == "fatal" or k == nil)
+				and (
+					e:find("model_not_found", 1, true) ~= nil
+					or e:find("model not found", 1, true) ~= nil
+					or (e:find("model", 1, true) ~= nil and e:find("does not exist", 1, true) ~= nil)
+					or e:find("unknown model", 1, true) ~= nil
+					or e:find(" 404:", 1, true) ~= nil
+				)
+		end
+		local stream_one = llm.stream
+		function llm.stream(self, caller, req, sink)
+			local res = stream_one(self, caller, req, sink)
+			local fb = mare.config.fallback_models
+			if type(fb) ~= "table" or #fb == 0 or req.no_fallback or not fallback_worthy(res) then
+				return res
+			end
+			local first = req.model or llm.current(llm, caller)
+			local tried = { [first and first.ref or ""] = true }
+			for i = 1, math.min(#fb, 3) do
+				local m = llm.resolve(llm, caller, fb[i])
+				if m and not tried[m.ref] then
+					tried[m.ref] = true
+					local why = res.error_kind or "error"
+					ctx:emit(
+						"llm/fallback",
+						{ from = first and first.ref, to = m.ref, reason = why, error = res.error }
+					)
+					local note = ("%s failed (%s) — answering with %s"):format(first and first.ref or "?", why, m.ref)
+					ctx:log("warn", note)
+					if mare.ui.connected() then
+						mare.ui.notify(note, "warning")
+					end
+					local r2 = {}
+					for k, v in pairs(req) do
+						r2[k] = v
+					end
+					r2.model = m
+					if r2.effort ~= nil then
+						r2.effort = llm.clamp_effort(llm, caller, m, r2.effort)
+					end
+					local res2 = stream_one(self, caller, r2, sink)
+					res2.fallback_from = first and first.ref
+					res2.fallback_reason = why
+					if not fallback_worthy(res2) then
+						return res2
+					end
+					res = res2
+				end
 			end
 			return res
 		end
@@ -971,6 +1369,37 @@ return {
 		end
 
 		--- auth.json helpers shared by providers (pi-style, mode 0600).
+		--- read_auth() -> table (empty when the file is missing) | nil, err when it is corrupt: the
+		--- file is copied to auth.json.bak and nothing is written over it (pi auth-storage.ts:
+		--- a parse error keeps the file and refuses writes, instead of replacing every
+		--- credential with an empty object)
+		local warned_corrupt = false
+		local function read_auth()
+			local s = mare.fs.read(mare.paths.auth)
+			if not s or s:match("^%s*$") then
+				return {}
+			end
+			local ok, t = pcall(mare.json.decode, s)
+			if ok and type(t) == "table" then
+				return t
+			end
+			local bak = mare.paths.auth .. ".bak"
+			if mare.fs.read(bak) ~= s then
+				pcall(mare.fs.write, bak, s, { mode = 384, atomic = true })
+			end
+			local err = (
+				"%s is corrupt (not valid JSON): saved credentials can't be read or changed "
+				.. "until it's fixed — a copy is in %s; fix the file or delete it and log in again"
+			):format(mare.paths.auth, bak)
+			if not warned_corrupt then
+				warned_corrupt = true
+				ctx:log("warn", err)
+				if mare.ui.connected() then
+					mare.ui.notify(err, "error")
+				end
+			end
+			return nil, err
+		end
 		function llm.auth_get(_, _, key)
 			-- a credential file other users can read is refused, not used (dsh credentials-local)
 			local st = mare.fs.stat(mare.paths.auth)
@@ -983,20 +1412,35 @@ return {
 					0
 				)
 			end
-			local s = mare.fs.read(mare.paths.auth)
-			if not s then
-				return nil
-			end
-			local t = mare.json.decode(s) or {}
-			return t[key]
+			local t = read_auth()
+			return t and t[key]
 		end
-		function llm.auth_set(_, _, key, value)
-			local s = mare.fs.read(mare.paths.auth)
-			local t = s and mare.json.decode(s) or {}
-			t[key] = value
-			assert(
-				mare.fs.write(mare.paths.auth, mare.json.encode(t, { pretty = true }), { mode = 384, atomic = true })
-			)
+		--- set (value = nil removes) one entry. The read-modify-write holds the cross-process
+		--- auth lock (pi auth-storage withLock) unless the caller already holds it (`opts.locked`,
+		--- e.g. an OAuth refresh); a corrupt file is never overwritten.
+		function llm.auth_set(_, _, key, value, opts)
+			local guard = not (opts and opts.locked)
+				and mare.lock.file(mare.paths.auth .. ".lock", { timeout_ms = 30000 })
+			local ok, err = pcall(function()
+				local t, rerr = read_auth()
+				if not t then
+					error(rerr, 0)
+				end
+				t[key] = value
+				assert(
+					mare.fs.write(
+						mare.paths.auth,
+						mare.json.encode(t, { pretty = true }),
+						{ mode = 384, atomic = true }
+					)
+				)
+			end)
+			if guard then
+				guard:release()
+			end
+			if not ok then
+				error(err, 0)
+			end
 		end
 
 		--- provider settings from init.lua: mare.provider(name, { base_url =, api_key = })
@@ -1018,8 +1462,11 @@ return {
 		end
 
 		--- api_key(provider, default_env_names) -> key | nil
-		--- order: init.lua api_key (ENV_NAME | {cmd = {...}} | literal) → env defaults → auth.json
+		--- order (SPEC §3.3.1): init.lua api_key (ENV_NAME | {cmd = {...}} | literal) → auth.json
+		--- (/login) → the provider's default environment variables (lowest)
+		local known_envs = {} -- provider -> its default env names (mare doctor's source listing)
 		function llm.api_key(_, _, name, envs)
+			known_envs[name] = known_envs[name] or envs or {}
 			local k = provider_cfg(name).api_key
 			if type(k) == "table" and k.cmd then
 				-- key helper (apiKeyHelper; Codex login/src/auth/external_bearer.rs:28-70): one run at
@@ -1079,18 +1526,131 @@ return {
 			elseif type(k) == "string" and k ~= "" then
 				return k
 			end
+			local a = llm.auth_get(llm, nil, name)
+			if a and a.key then
+				return a.key
+			end
 			for _, e in ipairs(envs or {}) do
 				local v = mare.env(e)
 				if v and v ~= "" then
 					return v
 				end
 			end
-			local a = llm.auth_get(llm, nil, name)
-			return a and a.key or nil
+			return nil
 		end
+
+		--- api_key_source(provider, default_env_names) -> description of where the key would come
+		--- from ("init.lua command", "init.lua literal", "env NAME (init.lua)", "auth.json",
+		--- "env NAME"), or nil; never the secret and never runs a command (mare doctor)
+		function llm.api_key_source(_, _, name, envs)
+			local k = provider_cfg(name).api_key
+			if type(k) == "table" and k.cmd then
+				return "init.lua command (" .. tostring(k.cmd[1] or "?") .. ")"
+			elseif is_env_name(k) then
+				if (mare.env(k) or "") ~= "" then
+					return "env " .. k .. " (init.lua)"
+				end
+			elseif type(k) == "string" and k ~= "" then
+				return "init.lua literal"
+			end
+			local a = llm.auth_get(llm, nil, name)
+			if a and (a.key or a.access or a.refresh) then
+				return a.key and "auth.json" or "auth.json (OAuth)"
+			end
+			for _, e in ipairs(envs or {}) do
+				if (mare.env(e) or "") ~= "" then
+					return "env " .. e
+				end
+			end
+			return nil
+		end
+		-- mare doctor: where each provider's credential comes from (never the secret), and
+		-- connectivity for the configured providers only (a credential, an init.lua
+		-- `mare.provider` entry, or the current model's provider) — never a fixed list
+		ctx:on("doctor", function(checks)
+			local names, seen = {}, {}
+			local function add(n)
+				if n and not seen[n] then
+					seen[n] = true
+					names[#names + 1] = n
+				end
+			end
+			for n in pairs(known_envs) do
+				add(n)
+			end
+			table.sort(names)
+			local parts, configured = {}, {}
+			local corrupt
+			for _, n in ipairs(names) do
+				local okc, src = pcall(llm.api_key_source, llm, nil, n, known_envs[n])
+				if not okc then
+					corrupt = corrupt or tostring(src)
+					src = nil
+				end
+				if src then
+					configured[#configured + 1] = n
+				end
+				parts[#parts + 1] = n .. ": " .. (src or "none")
+			end
+			local _, rerr = read_auth()
+			corrupt = corrupt or rerr
+			local detail = #configured > 0 and table.concat(parts, "; ")
+				or "none — run /login or set a provider's API key variable"
+			if corrupt then
+				detail = corrupt .. "; " .. detail
+			end
+			table.insert(checks, { name = "credential sources", ok = #configured > 0 and not corrupt, detail = detail })
+			-- stored logins win over environment variables (SPEC §3.3.1); a source that is set but
+			-- not used is easy to misread, so it is named with a warning (SPEC §3.3.2)
+			local overridden = {}
+			local okl, lines = pcall(llm.status_lines, llm, ctx)
+			for _, l in ipairs(okl and lines or {}) do
+				if l.warning then
+					overridden[#overridden + 1] = (l.text:gsub("^%s*⚠%s*", ""))
+				end
+			end
+			if #overridden > 0 then
+				table.insert(checks, {
+					name = "credential overrides",
+					ok = true,
+					warn = true,
+					detail = table.concat(overridden, "; "),
+				})
+			end
+
+			local cur = state.model and models[state.model]
+			local probe = {}
+			for _, n in ipairs(configured) do
+				probe[n] = true
+			end
+			for n in pairs(mare.config.providers or {}) do
+				probe[n] = true
+			end
+			if cur then
+				probe[cur.provider] = true
+			end
+			local list = {}
+			for n in pairs(probe) do
+				list[#list + 1] = n
+			end
+			table.sort(list)
+			for _, n in ipairs(list) do
+				local p = providers[n]
+				local url = provider_cfg(n).base_url or (p and p.warm_url and p.warm_url())
+				if url then
+					local ok, r = pcall(mare.http.request, { method = "GET", url = url, timeout_ms = 5000 })
+					table.insert(checks, {
+						name = "reach " .. n,
+						ok = ok,
+						detail = ok and ("%s reachable (HTTP %s)"):format(url, tostring(r.status)) or tostring(r),
+					})
+				end
+			end
+		end)
 
 		--- like api_key but never runs a command (for cheap "is configured" checks)
 		function llm.has_api_key(_, _, name, envs)
+			known_envs[name] = known_envs[name] or envs or {}
 			local k = provider_cfg(name).api_key
 			if type(k) == "table" and k.cmd then
 				return not (key_cache[name] and key_cache[name].key == false)
@@ -1110,6 +1670,491 @@ return {
 			return llm.auth_get(llm, nil, name) ~= nil
 		end
 
+		---------------------------------------------------------------------------
+		-- login, logout and credential status (SPEC §3.3.2)
+		---------------------------------------------------------------------------
+		--- an account or key shown masked: "ab***@example.com", "sk-…1234"
+		local function mask(s)
+			s = tostring(s or "")
+			local u, d = s:match("^([^@]*)@(.+)$")
+			if u then
+				return u:sub(1, 2) .. "***@" .. d
+			end
+			if #s <= 8 then
+				return "****"
+			end
+			return s:sub(1, 3) .. "…" .. s:sub(-4)
+		end
+		--- auth.json keys a provider owns (`auth_keys`; default its own name): logging out of
+		--- `openai` removes the API key and the ChatGPT login (`openai-codex`)
+		local function auth_keys(name)
+			local p = providers[name]
+			return (p and p.auth_keys) or { name }
+		end
+		--- credential_sources(provider) -> every credential present for it, the one in use first:
+		--- { source, kind = "oauth"|"api_key"|"command", account?, expires?, key?, active }.
+		--- Never runs a key command. Stored logins beat environment variables (SPEC §3.3.1); the
+		--- rest are listed as overridden so `/status` and `mare doctor` can say so.
+		function llm.credential_sources(_, _, name)
+			local p = providers[name]
+			local auth = read_auth() or {}
+			local out = {}
+			local function add(e)
+				e.active = #out == 0
+				out[#out + 1] = e
+			end
+			-- an OAuth login the provider prefers over any key (ChatGPT for openai)
+			local ok_key = p and p.oauth_key
+			local o = ok_key and auth[ok_key]
+			if type(o) == "table" and (o.access or o.refresh) then
+				add({
+					source = "auth.json (" .. ok_key .. ")",
+					kind = "oauth",
+					key = ok_key,
+					account = (o.email and mask(o.email)) or (o.account_id and mask(o.account_id)) or nil,
+					expires = tonumber(o.expires),
+				})
+			end
+			local k = provider_cfg(name).api_key
+			if type(k) == "table" and k.cmd then
+				add({ source = "init.lua command (" .. tostring(k.cmd[1] or "?") .. ")", kind = "command" })
+			elseif is_env_name(k) then
+				local v = mare.env(k)
+				if v and v ~= "" then
+					add({ source = "env " .. k .. " (init.lua)", kind = "api_key", account = mask(v) })
+				end
+			elseif type(k) == "string" and k ~= "" then
+				add({ source = "init.lua", kind = "api_key", account = mask(k) })
+			end
+			for _, key in ipairs(auth_keys(name)) do
+				local a = auth[key]
+				if key ~= ok_key and type(a) == "table" and (a.key or a.access or a.refresh) then
+					add({
+						source = key == name and "auth.json" or ("auth.json (" .. key .. ")"),
+						kind = a.key and "api_key" or "oauth",
+						key = key,
+						account = (a.key and mask(a.key)) or (a.email and mask(a.email)) or nil,
+						expires = tonumber(a.expires),
+					})
+				end
+			end
+			for _, e in ipairs(known_envs[name] or {}) do
+				local v = mare.env(e)
+				if v and v ~= "" then
+					add({ source = "env " .. e, kind = "api_key", account = mask(v) })
+				end
+			end
+			return out
+		end
+
+		local function how_to_login(name)
+			local hint = provider_cfg(name).login_hint
+			if type(hint) == "string" and hint ~= "" then
+				return hint
+			end
+			local envs = known_envs[name] or {}
+			local login = mare.mode == "tui" and ("/login " .. name) or ("`mare login " .. name .. "`")
+			if #envs > 0 then
+				return ("run %s or set %s"):format(login, table.concat(envs, " / "))
+			end
+			return "run " .. login
+		end
+		llm.how_to_login = function(_, _, name)
+			return how_to_login(name)
+		end
+
+		--- login_status() -> one row per provider: { provider, label, logged_in, method, account,
+		--- expires, source, overridden = { source, ... }, hint }
+		function llm.login_status(_, caller)
+			local rows = {}
+			for _, p in ipairs(llm.providers(llm, caller)) do
+				-- asking the provider first registers its default variable names
+				local configured = p.is_configured and p.is_configured()
+				local srcs = llm.credential_sources(llm, caller, p.name)
+				local a = srcs[1]
+				local row = {
+					provider = p.name,
+					label = p.label or p.name,
+					logged_in = a ~= nil or (p.no_key == true),
+					no_key = p.no_key == true or nil,
+					overridden = {},
+				}
+				if a then
+					row.method = a.kind == "oauth" and (p.oauth_label or "OAuth")
+						or (a.kind == "command" and "key command" or "API key")
+					row.account = a.account
+					row.expires = a.expires
+					row.source = a.source
+					for i = 2, #srcs do
+						row.overridden[#row.overridden + 1] = srcs[i].source
+					end
+				elseif not p.no_key and configured then
+					-- configured some other way (the provider's own options): say so, don't guess
+					row.logged_in, row.method = true, "configured"
+				end
+				if not row.logged_in then
+					row.hint = how_to_login(p.name)
+				end
+				rows[#rows + 1] = row
+			end
+			return rows
+		end
+		--- status_lines() -> human-readable login status, one line per provider (/status, `mare
+		--- login status`, doctor), plus a warning line for every overridden source
+		function llm.status_lines(_, caller)
+			local out = {}
+			for _, r in ipairs(llm.login_status(llm, caller)) do
+				local line
+				if r.no_key then
+					line = ("%s: no key needed"):format(r.provider)
+				elseif r.logged_in then
+					local bits = {}
+					if r.account then
+						bits[#bits + 1] = r.account
+					end
+					if r.source then
+						bits[#bits + 1] = r.source
+					end
+					if r.expires then
+						local left = r.expires - mare.task.now()
+						bits[#bits + 1] = left > 0 and ("expires " .. os.date("%Y-%m-%d %H:%M", r.expires // 1000))
+							or "expired (refreshed on the next request)"
+					end
+					line = ("%s: %s%s"):format(
+						r.provider,
+						r.method,
+						#bits > 0 and (" (" .. table.concat(bits, ", ") .. ")") or ""
+					)
+				else
+					line = ("%s: not logged in — %s"):format(r.provider, r.hint)
+				end
+				out[#out + 1] = { text = line, provider = r.provider, logged_in = r.logged_in }
+				if #r.overridden > 0 then
+					out[#out + 1] = {
+						text = ("  ⚠ %s also has %s — not used while %s is set (stored logins win; /logout %s to use it)"):format(
+							r.provider,
+							table.concat(r.overridden, ", "),
+							r.source or "the first",
+							r.provider
+						),
+						provider = r.provider,
+						warning = true,
+					}
+				end
+			end
+			return out
+		end
+
+		--- has_credentials() -> true when some provider can be used: a credential (key, login,
+		--- key command), or the current model's provider is keyless or has no login of its own
+		--- (onboarding trigger)
+		function llm.has_credentials(_, caller)
+			for _, p in ipairs(llm.providers(llm, caller)) do
+				if not p.no_key and (not p.is_configured or p.is_configured()) then
+					return true
+				end
+			end
+			-- the current model's provider needs no key, or can't be logged into from mare
+			-- (plugin-defined providers): the guide couldn't help
+			local cur = state.model and llm.resolve(llm, caller, state.model)
+			local p = cur and providers[cur.provider]
+			return p ~= nil and (p.no_key == true or not p.login)
+		end
+
+		--- headless browsers can't open a login page: SSH sessions and Linux without a display
+		--- (device-code login is offered first there; Codex cli/src/login.rs)
+		function llm.no_browser(_, _)
+			if (mare.env("SSH_CONNECTION") or mare.env("SSH_TTY") or "") ~= "" then
+				return true
+			end
+			return mare.os == "linux"
+				and (mare.env("DISPLAY") or "") == ""
+				and (mare.env("WAYLAND_DISPLAY") or "") == ""
+		end
+
+		--- login_io(io?) -> the I/O a provider's login flow uses, filled with the TUI defaults:
+		--- say(text), ask(title, {secret?, placeholder?}) -> string|nil, choose(title, items) ->
+		--- index|nil; `key` (an API key given up front: `mare login --with-api-key`), `method`
+		--- ("chatgpt" | "device" | "api_key"). `mare login` passes its own say / ask.
+		function llm.login_io(_, _, lio)
+			lio = lio or {}
+			local out = {}
+			for k, v in pairs(lio) do
+				out[k] = v
+			end
+			out.say = out.say
+				or function(text)
+					local lines = {}
+					for l in (tostring(text) .. "\n"):gmatch("(.-)\n") do
+						lines[#lines + 1] = mare.ui.Line({ mare.ui.Span(l) })
+					end
+					mare.ui.print(mare.ui.Lines(lines))
+				end
+			out.ask = out.ask
+				or function(title, o)
+					o = o or {}
+					return mare.ui.input({ title = title, secret = o.secret, placeholder = o.placeholder })
+				end
+			out.choose = out.choose
+				or (lio.ask and function(title, items)
+					local lines = { title .. ":" }
+					for i, it in ipairs(items) do
+						lines[#lines + 1] = ("  %d. %s%s"):format(
+							i,
+							it.label,
+							it.detail and ("  — " .. it.detail) or ""
+						)
+					end
+					out.say(table.concat(lines, "\n"))
+					return tonumber(out.ask("Number", {}) or "")
+				end)
+				or function(title, items)
+					return mare.ui.select({ title = title, items = items })
+				end
+			return out
+		end
+		--- the API-key half of every provider's login: masked prompt (or `io.key`), stored 0600
+		function llm.login_api_key(_, caller, name, title, lio)
+			lio = llm.login_io(llm, caller, lio)
+			local key = lio.key or lio.ask(title or (name .. " API key"), { secret = true })
+			key = key and key:match("^%s*(.-)%s*$")
+			if not key or key == "" then
+				error("no API key given", 0)
+			end
+			llm.auth_set(llm, caller, name, { type = "api_key", key = key })
+			llm.invalidate_api_key(llm, caller, name)
+		end
+
+		--- login(provider, io?) — runs the provider's login, then refreshes its model list in the
+		--- background (SPEC §3.3.2 refresh points)
+		function llm.login(_, caller, name, lio)
+			local p = providers[name]
+			if not (p and p.login) then
+				error(
+					("%s has no login (known: %s)"):format(
+						tostring(name),
+						(function()
+							local n = {}
+							for _, x in ipairs(llm.providers(llm, caller)) do
+								if x.login then
+									n[#n + 1] = x.name
+								end
+							end
+							return table.concat(n, ", ")
+						end)()
+					),
+					0
+				)
+			end
+			p.login(llm.login_io(llm, caller, lio))
+			key_cache[name] = nil
+			ctx:emit("llm/providers-changed")
+			ctx:emit("llm/login", { provider = name })
+			if p.list_models then
+				ctx:spawn(function()
+					llm.refresh_catalog(llm, caller, { name = name, force = true })
+				end)
+			end
+		end
+
+		--- logout(provider) -> removed auth.json keys, kept sources: every stored credential of the
+		--- provider goes (`openai` = the API key and the ChatGPT login), each token revoked first
+		--- where the provider can (best effort; Codex login/src/auth/revoke.rs:55). Environment
+		--- variables and init.lua keys can't be removed here: they're returned so callers say so.
+		function llm.logout(_, caller, name)
+			local p = providers[name]
+			local guard = mare.lock.file(mare.paths.auth .. ".lock", { timeout_ms = 30000 })
+			local ok, res = pcall(function()
+				local t, rerr = read_auth()
+				if not t then
+					error(rerr, 0)
+				end
+				local removed, warnings = {}, {}
+				for _, key in ipairs(auth_keys(name)) do
+					local v = t[key]
+					if v ~= nil then
+						if p and p.revoke and type(v) == "table" then
+							local okr, rerr2 = pcall(p.revoke, key, v)
+							if not okr then
+								warnings[#warnings + 1] = ("could not revoke %s: %s"):format(key, tostring(rerr2))
+								ctx:log("warn", warnings[#warnings])
+							end
+						end
+						llm.auth_set(llm, caller, key, nil, { locked = true })
+						removed[#removed + 1] = key
+					end
+				end
+				return { removed = removed, warnings = warnings }
+			end)
+			guard:release()
+			if not ok then
+				error(res, 0)
+			end
+			key_cache[name] = nil
+			res.kept = {}
+			for _, s in ipairs(llm.credential_sources(llm, caller, name)) do
+				res.kept[#res.kept + 1] = s.source
+			end
+			ctx:emit("llm/providers-changed")
+			ctx:emit("llm/logout", { provider = name, removed = res.removed })
+			return res
+		end
+		--- providers with something stored in auth.json (the /logout picker)
+		function llm.logged_in(_, caller)
+			local t = read_auth() or {}
+			local out = {}
+			for _, p in ipairs(llm.providers(llm, caller)) do
+				for _, key in ipairs(auth_keys(p.name)) do
+					if t[key] ~= nil then
+						out[#out + 1] = p.name
+						break
+					end
+				end
+			end
+			return out
+		end
+
+		--- a value from init.lua that may name an environment variable or a command (headers,
+		--- SPEC §3.3.2: "值同样可以是环境变量或命令", pi models-configuration.md:20)
+		local value_cache = {}
+		local function resolve_value(v)
+			if type(v) == "table" and v.cmd then
+				local ck = mare.json.encode(v.cmd)
+				if value_cache[ck] == nil then
+					local cmd = v.cmd
+					local r = mare.proc.run({ cmd = cmd[1], args = { table.unpack(cmd, 2) }, timeout_ms = 30000 })
+					value_cache[ck] = r.success and string.match(r.stdout or "", "^%s*(.-)%s*$") or false
+				end
+				return value_cache[ck] or nil
+			elseif type(v) == "table" and v.env then
+				return mare.env(v.env)
+			elseif is_env_name(v) then
+				local e = mare.env(v)
+				return (e and e ~= "") and e or nil
+			end
+			return v ~= nil and tostring(v) or nil
+		end
+		-- every provider's wire request passes through `provider/request`: add the provider's
+		-- init.lua headers and query parameters, and its proxy / connect timeout for mare.http
+		ctx:on("provider/request", function(wire)
+			if type(wire) ~= "table" or type(wire.provider) ~= "string" then
+				return wire
+			end
+			local pc = provider_cfg(wire.provider)
+			if type(pc.headers) == "table" then
+				wire.headers = wire.headers or {}
+				for k, v in pairs(pc.headers) do
+					wire.headers[k] = resolve_value(v)
+				end
+			end
+			if type(pc.query_params) == "table" and type(wire.url) == "string" then
+				local q = {}
+				for k, v in pairs(pc.query_params) do
+					q[k] = resolve_value(v)
+				end
+				local base, existing = wire.url:match("^([^?]*)%??(.*)$")
+				local built = mare.http.build_url(base, q)
+				if existing ~= "" then
+					built = built .. (built:find("?", 1, true) and "&" or "?") .. existing
+				end
+				wire.url = built
+			end
+			wire.proxy = wire.proxy or pc.proxy
+			wire.connect_timeout_ms = wire.connect_timeout_ms or pc.connect_timeout_ms
+			return wire
+		end)
+		-- `mare login [provider] [--with-api-key] [--device-auth]`, `mare login status`,
+		-- `mare logout [provider]`, `mare models refresh` (SPEC §3.3.2; Codex cli/src/login.rs):
+		-- the CLI emits `login/cli` with its own say / ask and reads the exit code back
+		ctx:on("login/cli", function(req)
+			local lio = llm.login_io(llm, ctx, { say = req.say, ask = req.ask, key = req.key, method = req.method })
+			local function fail(msg, code)
+				lio.say("mare: " .. msg)
+				req.code = code or 1
+			end
+			if req.action == "status" then
+				for _, l in ipairs(llm.status_lines(llm, ctx)) do
+					lio.say(l.text)
+				end
+				return
+			elseif req.action == "models-refresh" then
+				local res = llm.refresh_catalog(llm, ctx, { force = true, configured = true })
+				local names = {}
+				for n in pairs(res) do
+					names[#names + 1] = n
+				end
+				table.sort(names)
+				if #names == 0 then
+					lio.say("no provider with credentials lists models — log in first (`mare login <provider>`)")
+				end
+				for _, n in ipairs(names) do
+					local v = res[n]
+					if type(v) == "number" then
+						lio.say(("%s: refreshed (%d new)"):format(n, v))
+					else
+						fail(("%s: %s"):format(n, tostring(v)))
+					end
+				end
+				return
+			elseif req.action == "logout" then
+				local name = req.provider
+				if not name or name == "" then
+					local list = llm.logged_in(llm, ctx)
+					if #list == 0 then
+						lio.say("nothing stored in " .. mare.paths.auth .. " — not logged in")
+						return
+					elseif #list == 1 then
+						name = list[1]
+					else
+						return fail(
+							"logged in to " .. table.concat(list, ", ") .. " — name one: mare logout <provider>",
+							2
+						)
+					end
+				end
+				local ok, res = pcall(llm.logout, llm, ctx, name)
+				if not ok then
+					return fail(tostring(res))
+				end
+				for _, w in ipairs(res.warnings) do
+					lio.say("warning: " .. w)
+				end
+				if #res.removed == 0 then
+					lio.say(("%s: nothing stored to remove"):format(name))
+				else
+					lio.say(("logged out of %s (removed %s)"):format(name, table.concat(res.removed, ", ")))
+				end
+				if #res.kept > 0 then
+					lio.say(
+						("%s is still configured by %s — remove it there"):format(name, table.concat(res.kept, ", "))
+					)
+				end
+				return
+			end
+			-- login
+			local name = req.provider ~= nil and req.provider ~= "" and req.provider or "openai"
+			if req.key ~= nil and req.key:match("^%s*$") then
+				return fail("--with-api-key: no key on stdin", 2)
+			end
+			local p = providers[name]
+			if p and p.login and not req.key and name ~= "openai" then
+				-- API-key providers: the key comes from stdin, never typed visibly on a terminal
+				return fail(("pass the key on stdin: printenv KEY | mare login %s --with-api-key"):format(name), 2)
+			end
+			local ok, err = pcall(llm.login, llm, ctx, name, lio)
+			if not ok then
+				return fail(
+					"login failed: " .. tostring(type(err) == "table" and (err.message or mare.json.encode(err)) or err)
+				)
+			end
+			lio.say("logged in to " .. name)
+		end)
+
+		--- provider_config(name) -> its mare.provider table (read-only use)
+		function llm.provider_config(_, _, name)
+			return provider_cfg(name)
+		end
+
 		-- ui/ready: warm the current provider's connection (DNS + TLS into the shared pool) so the
 		-- first request saves a round trip; never on the startup path (SPEC §3.2.1, §6.7)
 		ctx:on("ui/ready", function()
@@ -1119,6 +2164,74 @@ return {
 			if url then
 				pcall(mare.http.request, { method = "HEAD", url = url, timeout_ms = 5000 })
 			end
+		end)
+
+		-- model catalogue refresh: in the background after ui/ready (never on the startup path),
+		-- for providers whose cache is older than catalog_refresh_ms; a failure keeps what's there
+		function llm.refresh_models(_, _, name, opts)
+			local p = providers[name]
+			if not (p and p.list_models) then
+				return 0
+			end
+			local list = p.list_models()
+			if type(list) ~= "table" then
+				return 0
+			end
+			local md = models_dev(opts and opts.force)
+			local pm = md and md.providers[p.models_dev or name]
+			for _, l in ipairs(list) do
+				if type(l) == "table" and type(l.id) == "string" then
+					enrich(l, pm and pm[l.id])
+				end
+			end
+			if mare.mode ~= "child" then
+				mare.fs.write(
+					catalog_path(name),
+					mare.json.encode({ fetched_at = os.time(), models = list }),
+					{ atomic = true }
+				)
+			end
+			local added = add_listed(p, list)
+			if added > 0 then
+				ctx:emit("llm/providers-changed")
+			end
+			return added
+		end
+		--- refresh_catalog{ name?, min_age_ms?, force?, configured?, on_open? } -> { [provider] = added | err }:
+		--- the lists older than min_age_ms (default catalog_refresh_ms); `configured` only the
+		--- providers with credentials (a listing needs them). Refresh points (SPEC §3.3.2): after
+		--- ui/ready, after /login, when /model opens, `mare models refresh`.
+		function llm.refresh_catalog(_, caller, opts)
+			opts = opts or {}
+			local out = {}
+			local min_age = opts.force and 0
+				or opts.min_age_ms
+				or (opts.on_open and cfg.catalog_open_refresh_ms)
+				or cfg.catalog_refresh_ms
+				or 0
+			if opts.force then
+				pcall(models_dev, true) -- once for all providers
+			end
+			for name, p in pairs(providers) do
+				local wanted = p.list_models
+					and (not opts.name or opts.name == name)
+					and (not opts.configured or not p.is_configured or p.is_configured())
+				local c = wanted and read_catalog(name)
+				local age = c and (os.time() - (tonumber(c.fetched_at) or 0)) * 1000 or math.huge
+				if wanted and age >= min_age then
+					local ok, res = pcall(llm.refresh_models, llm, caller, name)
+					out[name] = ok and res or tostring(res)
+					if not ok then
+						ctx:log("info", ("model catalogue %s: %s"):format(name, tostring(res)))
+					end
+				end
+			end
+			return out
+		end
+		ctx:on("ui/ready", function()
+			ctx:spawn(function()
+				llm.refresh_catalog(llm, ctx, {})
+			end)
 		end)
 
 		-- mare.o.model / mare.o.effort = ... take effect immediately (SPEC §9.1)

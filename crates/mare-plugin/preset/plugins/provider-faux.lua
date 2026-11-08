@@ -95,7 +95,7 @@ return {
 				end
 				local input_tokens = 0
 				for _, m in ipairs(req.messages) do
-					input_tokens = input_tokens + mare.text.tokens(mare.json.encode(m))
+					input_tokens = input_tokens + mare.text.tokens(m)
 				end
 				return {
 					role = "assistant",

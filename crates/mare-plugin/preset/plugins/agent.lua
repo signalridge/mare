@@ -456,9 +456,10 @@ return {
 			-- request depends on (instruction files, skills, MCP servers marked `direct` — each
 			-- with its own cap, e.g. 10 s). Later updates wait for the next prompt.
 			ctx:emit("request/prepare", { model = ctx.llm:current() })
-			-- the tool list is fixed for the whole prompt (SPEC §5.5): a change takes effect at
-			-- the next prompt — one provider cache invalidation, recorded in /profile
-			local tool_defs, tool_defs_model = nil, nil
+			-- the tool list is stable (SPEC §5.5): it's re-read between requests only when tools
+			-- were added or removed (e.g. MCP tools loaded by tool_search) or the model changed —
+			-- one provider cache invalidation, recorded in /profile; never inside a request
+			local tool_defs, tool_defs_model, tool_defs_gen = nil, nil, nil
 			while true do
 				turns = turns + 1
 				if turns > cfg.max_turns then
@@ -474,8 +475,10 @@ return {
 					system = system,
 					messages = history,
 					tools = (function()
-						if not tool_defs or tool_defs_model ~= (model and model.ref) then
+						local gen = ctx.tools.generation and ctx.tools:generation() or 0
+						if not tool_defs or tool_defs_model ~= (model and model.ref) or tool_defs_gen ~= gen then
 							tool_defs, tool_defs_model = ctx.tools:definitions(model, opts.tools), model and model.ref
+							tool_defs_gen = gen
 							local names = {}
 							for _, d in ipairs(tool_defs or {}) do
 								names[#names + 1] = d.name or ""

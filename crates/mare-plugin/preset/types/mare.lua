@@ -154,6 +154,7 @@ function ui.color_depth() end
 ---@class mare.ui.Logo
 ---@field bitmap string[]
 ---@field min_width integer narrower terminals get the one-line form
+---@field hints {[1]: string, [2]: string}[] key hints under the full logo: { key, what }
 ui.Logo = {}
 ---@return mare.Node[] text rows of the half-block logo (body MareLogo, shadow MareLogoShadow)
 function ui.Logo:lines() end
@@ -195,6 +196,12 @@ function ui.Checklist(items) end
 
 ---@return boolean
 function ui.connected() end
+--- A directory for display: home as `~`, longer than `max_width` cells → `…/last/components`
+--- (the rule the welcome line, the status bar and the trust question share). 0/nil = no limit.
+---@param path string
+---@param max_width? integer
+---@return string
+function ui.display_path(path, max_width) end
 ---@return integer
 function ui.width() end
 ---@return integer
@@ -239,9 +246,15 @@ function ui.notify(text, level) end
 --- views (switch with Tab or [ ]); `kind = "confirm"` draws a centered [Y]es [N]o dialog.
 --- `body` (a string or a list of lines) is shown above the options (e.g. the trust overlay).
 --- `keys` adds action keys (shown in the hint bar): pressed while not searching they return the
---- highlighted item plus that key (e.g. `w` = write to file in /copy's picker).
----@param t {title?: string, items?: (string|{label: string, detail?: string, preview?: mare.Node})[], selected?: integer, filter?: string, tabs?: {name: string, items: (string|{label: string, detail?: string, preview?: mare.Node})[], selected?: integer}[], tab?: integer, kind?: "list"|"confirm", keys?: (string|{key: string, label?: string})[], body?: string|string[]}
----@return integer|nil index, integer|nil tab, string|nil key
+--- highlighted item plus that key (e.g. `w` = write to file in /copy's picker); `"ctrl+d"`
+--- keys also work while searching (so letters can always search). An item with `header = true`
+--- is a group heading: shown, never selected, hidden while searching. The search is fuzzy;
+--- `re:<regex>` and `"exact phrase"` (case-insensitive) narrow it. `vim = true`: j/k (with a
+--- count prefix), g/G and h/l (tabs) move when typed before a search; ←/→ switch tabs anyway.
+--- `on_highlight(index, tab) -> node|nil` builds the preview of the highlighted item lazily.
+--- The 4th result is the search text then (re-open a picker after an action without losing it).
+---@param t {title?: string, items?: (string|{label: string, detail?: string, preview?: mare.Node, header?: boolean})[], selected?: integer, filter?: string, tabs?: {name: string, items: (string|{label: string, detail?: string, preview?: mare.Node, header?: boolean})[], selected?: integer}[], tab?: integer, kind?: "list"|"confirm", keys?: (string|{key: string, label?: string})[], body?: string|string[], vim?: boolean, on_highlight?: fun(index: integer, tab: integer): mare.Node|nil}
+---@return integer|nil index, integer|nil tab, string|nil key, string|nil filter
 function ui.select(t) end
 ---@async
 ---@param t {title?: string, placeholder?: string, secret?: boolean}
@@ -258,8 +271,10 @@ function ui.transcript(title, node) end
 --- Title of the plugin transcript view while it's open, else nil.
 ---@return string|nil
 function ui.transcript_title() end
+--- `keep_draft = true`: leave a non-empty input alone (the user's draft wins; /tree, /fork, /undo).
 ---@param text string
-function ui.set_editor(text) end
+---@param opts? {keep_draft?: boolean}
+function ui.set_editor(text, opts) end
 --- Frontend display switch: "show_thinking" (full thinking instead of "Thought for N s"),
 --- "expand_all" (the Ctrl+O compact/expanded view).
 ---@param name string
@@ -557,6 +572,23 @@ function LlmService:classify(err, cancelled) end
 ---@param opts? {overflow?: fun(msg: string, code?: string): boolean, map?: fun(err: table, api_err: table, body: any)}
 ---@return table
 function LlmService:http_error(label, resp, opts) end
+--- Close a provider response now (its connection is released at once, not at GC); a response
+--- without `close` (a transport plugin's) is left alone.
+---@param resp any
+function LlmService:close_response(resp) end
+--- Run `fn(resp)` and close the response on every exit (end, error, cancel); errors re-raised.
+---@generic T
+---@param resp any
+---@param fn fun(resp: any): T
+---@return T
+function LlmService:with_response(resp, fn) end
+--- A provider's mid-stream error event as an error table classified like an HTTP error: `code`,
+--- `type`, `status` go through the same mapping (overflow, quota, rate limit, overloaded, auth).
+---@param label string
+---@param e {message?: string, code?: any, type?: string, status?: any}
+---@param opts? {overflow?: fun(msg: string, code?: string): boolean, map?: fun(err: table, api_err: table)}
+---@return table
+function LlmService:stream_error(label, e, opts) end
 --- The history as the target model will see it (never written back): other models' thinking → text
 --- (no signatures), tool ids normalized, calls to tools no longer offered → text, images → paths
 --- when the model takes none.
@@ -591,6 +623,37 @@ function LlmService:auth_get(key) end
 ---@param key string
 ---@param value any
 function LlmService:auth_set(key, value) end
+--- Run a provider's login (`io`: say/ask/choose/key/method; defaults to the TUI), then refresh
+--- its model list. SPEC §3.3.2.
+---@async
+---@param provider string
+---@param io? {say?: fun(text: string), ask?: fun(title: string, opts?: table): string|nil, choose?: fun(title: string, items: table[]): integer|nil, key?: string, method?: "chatgpt"|"device"|"api_key"|"auto"}
+function LlmService:login(provider, io) end
+--- Remove every stored credential of a provider (its `auth_keys`), revoking tokens first.
+---@async
+---@param provider string
+---@return {removed: string[], warnings: string[], kept: string[]}
+function LlmService:logout(provider) end
+--- Providers with something stored in auth.json.
+---@return string[]
+function LlmService:logged_in() end
+--- Every credential present for a provider, the one in use first (never the secret).
+---@return {source: string, kind: "oauth"|"api_key"|"command", account?: string, expires?: number, active: boolean}[]
+function LlmService:credential_sources(provider) end
+--- One line per provider (method, masked account, OAuth expiry) plus warnings for overridden sources.
+---@return {text: string, provider: string, logged_in?: boolean, warning?: boolean}[]
+function LlmService:status_lines() end
+--- Some provider has a usable credential (or the current model needs none).
+---@return boolean
+function LlmService:has_credentials() end
+--- What an alias (`mare.model{ alias = ... }`, built-in `sonnet` / `opus` / `haiku`) points at.
+---@return string|nil
+function LlmService:alias_target(name) end
+--- Refresh model lists (merged with models.dev metadata).
+---@async
+---@param opts? {name?: string, force?: boolean, configured?: boolean, min_age_ms?: number, on_open?: boolean}
+---@return table<string, integer|string>
+function LlmService:refresh_catalog(opts) end
 ---@async
 ---@param provider string
 ---@param env_names? string[]
@@ -822,7 +885,9 @@ function SessionService:records(kind) end
 function SessionService:set_sandbox_mode(spec) end
 --- `ephemeral`: `--no-session` — nothing is persisted, no resume, no crash recovery (SPEC §5.1)
 --- `readonly`: a read-only view; `unstable`: its end still moved on the re-read (SPEC §3.6)
----@return {id: string, path?: string, name?: string, leaf?: string, count: integer, ephemeral?: boolean, readonly?: boolean, unstable?: boolean}
+--- `planned`: where the file is or will be (fixed per session, before the first message);
+--- `resume_error`: why -c / --resume found nothing at startup (headless exits 1 on it)
+---@return {id: string, path?: string, planned?: string, name?: string, leaf?: string, count: integer, ephemeral?: boolean, readonly?: boolean, unstable?: boolean, resume_error?: string}
 function SessionService:info() end
 --- A sub-session (e.g. a sub-agent conversation): `<session dir>/agents/<run_id>/<seq>-<label>.jsonl`
 --- in the normal session format, locked for writing like any session. The header records
@@ -848,13 +913,29 @@ function SessionService:path_to(leaf) end
 ---@param path string
 function SessionService:load(path) end
 function SessionService:new() end
----@param id string
+--- Move the leaf to an entry of this session (nil: before the first message). Moves only once
+--- the move is written; an unknown id is an error.
+---@param id string|nil
+---@return table[]|nil context, string? err
 function SessionService:set_leaf(id) end
+--- Written before it takes effect (kept for the first write when there's no file yet).
 ---@param name string
+---@return boolean|nil ok, string? err
 function SessionService:set_name(name) end
+--- New session with the path before `before_id` (or the whole current path with `keep_all`),
+--- with the copied entries' labels, prunes, model record and the sandbox mode. `opts.id` /
+--- `opts.name`: the new session's id and name (--fork-session --session-id / --name).
 ---@param before_id? string
 ---@param keep_all? boolean
-function SessionService:fork(before_id, keep_all) end
+---@param opts? {id?: string, name?: string}
+function SessionService:fork(before_id, keep_all, opts) end
+--- Move back to `before` (an entry id; false/nil = the start), put `text` in the input unless a
+--- draft is there, and with `summarize` carry a summary of what was left onto the new position
+--- (/rewind "files and conversation" / "summarize from here"). Refused while a turn runs.
+---@param before string|false|nil
+---@param opts? {text?: string, summarize?: boolean}
+---@return boolean|nil ok, string? err
+function SessionService:rewind_conversation(before, opts) end
 ---@param all? boolean
 ---@return table[]
 function SessionService:list(all) end
@@ -983,9 +1064,27 @@ function UiService:key(key, fn, desc) end
 local Ctx = {}
 ---@param event string
 ---@param fn fun(...): any
----@param opts? {priority?: integer, timeout_ms?: integer, slot?: string} timeout_ms: for policy events, a listener that hasn't answered by then votes deny; slot: a stateful policy check's decision slot — only the first registered listener of a slot decides
+---@param opts? {priority?: integer, timeout_ms?: integer|false, slot?: string, once?: boolean} timeout_ms: for policy / rewrite events, a listener that hasn't answered by then votes deny (default `policy_timeout_ms`, 30 s; `0` or `false`: no limit, for a listener that waits for a person); slot: a stateful policy check's decision slot — only the first registered listener of a slot decides; once: removed before its first call
 ---@return fun() unsubscribe
 function Ctx:on(event, fn, opts) end
+--- `ctx:on` with `once = true` (Cordis `once`).
+---@param event string
+---@param fn fun(...): any
+---@param opts? {priority?: integer, timeout_ms?: integer|false, slot?: string}
+---@return fun() unsubscribe
+function Ctx:once(event, fn, opts) end
+--- Run `fn` once after `ms`; cancelled when the plugin is disposed (Cordis `timer`). Errors are
+--- shown in the UI.
+---@param ms number
+---@param fn async fun()
+---@return mare.Task
+function Ctx:after(ms, fn) end
+--- Run `fn` every `ms` until it returns false or the plugin is disposed. Errors are shown in the
+--- UI (the timer keeps going).
+---@param ms number
+---@param fn async fun(): boolean?
+---@return mare.Task
+function Ctx:every(ms, fn) end
 ---@async
 ---@param event string
 function Ctx:emit(event, ...) end
@@ -1383,8 +1482,9 @@ mare.http = {}
 --- long fails the read (heartbeat comments count as activity); `header_timeout_ms`: wait for the
 --- response headers; `fresh`: a new connection instead of a pooled one. Proxies come from
 --- HTTP(S)_PROXY / ALL_PROXY / NO_PROXY (SOCKS and PAC are a clear error); a custom CA bundle from
---- MARE_CA_CERTIFICATE, else SSL_CERT_FILE.
----@param opts {url: string, method?: string, headers?: table<string,string>, body?: string, json?: any, form?: table<string,string>, timeout_ms?: number, cancel?: mare.Token, idle_timeout_ms?: number, header_timeout_ms?: number, fresh?: boolean}
+--- MARE_CA_CERTIFICATE, else SSL_CERT_FILE. `proxy`: this request's own HTTP(S) proxy (NO_PROXY
+--- still applies); `connect_timeout_ms`: its connect timeout (default 30 s).
+---@param opts {url: string, method?: string, headers?: table<string,string>, body?: string, json?: any, form?: table<string,string>, timeout_ms?: number, cancel?: mare.Token, idle_timeout_ms?: number, header_timeout_ms?: number, fresh?: boolean, proxy?: string, connect_timeout_ms?: number}
 ---@return mare.Response
 function mare.http.request(opts) end
 --- `retry-after-ms`, or `Retry-After` in seconds or as an HTTP date, in milliseconds.
@@ -1450,6 +1550,11 @@ function mare.crash.begin(fingerprint) end
 ---@async
 ---@param fingerprint string
 function mare.crash.finish(fingerprint) end
+--- The request was refused, not sent (crash limit): the entry ends (evictable) but keeps its
+--- count, so the same request stays refused and the refusal is not counted as another crash.
+---@async
+---@param fingerprint string
+function mare.crash.release(fingerprint) end
 
 ---@class mare.FileLockGuard
 local FileLockGuard = {}
@@ -1462,6 +1567,21 @@ mare.lock = {}
 ---@param opts? {timeout_ms?: number, cancel?: mare.Token}
 ---@return mare.FileLockGuard
 function mare.lock.file(path, opts) end
+
+--- mare's runtime state (`<state>/state.json`): locked, atomic read-modify-write; a corrupt file
+--- is backed up to `state.json.bak` and never overwritten (the write fails instead).
+mare.state = {}
+--- The whole state (`{}` when missing); nil + error when the file is corrupt.
+---@return table|nil state, string|nil err
+function mare.state.read() end
+--- `fn(state)` edits the table in place or returns a replacement; must not yield.
+---@param fn fun(state: table): table|nil
+---@return table
+function mare.state.update(fn) end
+--- Set (nil removes) one key.
+---@param key string
+---@param value any
+function mare.state.set(key, value) end
 
 --- MCP client (SPEC §2, official Rust SDK rmcp): stdio and streamable HTTP, OAuth via `oauth_begin`.
 ---@class mare.McpClient
@@ -1515,8 +1635,9 @@ local UpdateCheckService = {}
 ---@return {latest: string, current: string, newer: boolean}|nil, string|nil reason
 function UpdateCheckService.check() end
 ---@async
----@param opts {port: integer, path?: string, host?: string, timeout_ms?: number, cancel?: mare.Token}
----@return {path: string, query: table<string,string>}|nil, string|nil err
+--- `ports`: the first free one is used; `on_bound(port)` runs once listening (build the redirect URL).
+---@param opts {port?: integer, ports?: integer[], on_bound?: fun(port: integer), path?: string, host?: string, timeout_ms?: number, cancel?: mare.Token}
+---@return {path: string, query: table<string,string>, port: integer}|nil, string|nil err
 function mare.http.listen_once(opts) end
 ---@param s string
 ---@return string
@@ -1570,9 +1691,23 @@ function mare.text.regex(pattern) end
 ---@param opts? {max_lines?: integer, max_bytes?: integer, keep?: "head"|"tail"|"middle", max_line_chars?: integer}
 ---@return string, {truncated: boolean, total_lines: integer, shown_lines: integer, omitted_lines: integer}
 function mare.text.truncate(s, opts) end
----@param s string
+--- The one token estimate (compaction, /context, providers): a string is bytes / 4; a table is
+--- its JSON size with each inline image counted as `image_tokens`, not its base64 payload.
+---@param s string|table
 ---@return integer
 function mare.text.tokens(s) end
+--- Estimated tokens of one inline image (pi ESTIMATED_IMAGE_CHARS / 4).
+---@type integer
+mare.text.image_tokens = 1200
+--- Parse the first document of a YAML 1.2 stream (yaml-rust2) into Lua values.
+---@param s string
+---@return any value, string? err
+function mare.text.yaml(s) end
+--- A leading `---` YAML block (SKILL.md, prompt templates). BOM and CRLF are normalised; a block
+--- that isn't valid YAML is read as `key: value` lines and `warning` says why.
+---@param text string
+---@return table fields, string body, string? warning
+function mare.text.frontmatter(text) end
 ---@param s string
 ---@return integer
 function mare.text.width(s) end
@@ -1627,7 +1762,9 @@ function mare.text.shell_split(cmd) end
 ---@return {analyzable: boolean, reason?: string, segments: {argv: string[], op?: "&&"|"||"|";"|"|"}[], script?: string}
 function mare.text.shell_parse(cmd, opts) end
 --- Built-in dangerous-command rules (Codex command_safety; SPEC §5.9 part 5.5): the rule a
---- command hits ("forced_rm": rm -f/--force anywhere, through sudo/env/trap/bash -c;
+--- command hits ("forced_rm": rm -f/--force or find -delete anywhere, through sudo/env/trap/
+--- bash -c/heredocs/command/exec/nohup/timeout/xargs/find -exec; a script too long to parse or
+--- with a syntax error falls back to a plain word scan, so it fails closed;
 --- "windows_force_delete": Remove-Item -Force, del /f, rd /s /q — on Windows or for PowerShell),
 --- or nil; plus every literal command in the script (argv lists) so plugins can add their own.
 ---@param cmd string
@@ -1680,9 +1817,12 @@ mare.store.root = ""
 --- writes; `sync = true` (semantic boundaries) fsyncs, and a failed write or fsync truncates back
 --- to before it. `append_batch` writes several entries at once; `checkpoint()` records a
 --- checkpoint (also done on close); `close()` releases the session now.
+--- `existing = true` (resume): a missing file fails with "session file not found" and nothing
+--- is created — a stale path never becomes a new, headerless session.
 ---@param path string
+---@param opts? {existing?: boolean}
 ---@return {append: fun(self, entry: table, opts?: {sync?: boolean}), append_batch: fun(self, entries: table[], opts?: {sync?: boolean}), flush: fun(self): boolean, close: fun(self), path: fun(self): string, checkpoint: async fun(self): boolean, stats: fun(self): {scanned_from: integer, checkpoint_mismatch: boolean, torn_bytes: integer}}
-function mare.store.open(path) end
+function mare.store.open(path, opts) end
 --- Read all entries, lock-free, up to the end as of the call; an unterminated final entry
 --- (still being written, or torn) never counts. Strict: any other unparseable line is an error
 --- ("session file is corrupt"). `lenient = true` (read-only views of a damaged file)
@@ -1698,10 +1838,18 @@ function mare.store.read(path, opts) end
 ---@param dir string
 ---@return {path: string, header?: table, mtime: number, size: integer}[]
 function mare.store.list(dir) end
---- Every file of a session: the session file, its lock file and its migration backup (delete).
+--- Every file of a session: the session file, its lock file, migration backup, attachments,
+--- snapshot journal and sub-agent sessions (`<dir>/agents/<run>/` naming it as parent).
 ---@param path string
 ---@return string[]
 function mare.store.files(path) end
+--- Delete a session and everything in `files(path)` under its lock: refused ("session locked
+--- by another process" / "already open in this process") while it is open. The index is the
+--- caller's: append a tombstone `{id, deleted = true}` (never rebuild it).
+---@async
+---@param path string
+---@return boolean ok, string? err
+function mare.store.delete(path) end
 ---@param cwd string
 ---@return string
 function mare.store.dir(cwd) end
@@ -1825,9 +1973,12 @@ mare.command = {}
 function mare.command.alias(short, target) end
 --- A package declaration (SPEC §3.3, lazy.nvim spec). `"owner/repo"`, `"owner/repo:subdir"` or a
 --- table; with no version field the newest semver tag is used, else the default branch.
+--- A package declared more than once is merged: the last write wins for single values and
+--- `opts` (deep merge); `dependencies` and `only` are merged; any `enabled = false` disables it
+--- (and the dependencies only it needs); a package only declared `optional = true` is dropped.
 ---@class mare.PackageSpec
 ---@field [1]? string "owner/repo", "owner/repo:subdir" or a git URL
----@field name? string same as [1]
+---@field name? string the shown name next to [1] (lazy.nvim); the source itself when there is no [1]
 ---@field url? string clone URL (default https://github.com/<owner/repo>.git)
 ---@field only? string[] plugins of a monorepo to load
 ---@field subdir? string
@@ -1837,12 +1988,16 @@ function mare.command.alias(short, target) end
 ---@field commit? string an exact commit (upgrade leaves it)
 ---@field rev? string any revision; "=<commit>" is an exact pin
 ---@field pin? boolean upgrade leaves it alone
----@field opts? table<string, table> per plugin: defaults under that plugin's options (deep-merged; mare.plugin wins)
----@field config? fun(pkg: {name: string, dir?: string, subdir?: string}, opts: table) runs after the package's plugins load
----@field enabled? boolean|fun(spec: mare.PackageSpec): boolean false: neither installed nor loaded
+---@field opts? table<string, table>|fun(pkg: {name: string}, opts: table): table? per plugin: defaults under that plugin's options (deep-merged, the last declaration wins; mare.plugin wins over all); a function gets the opts so far and returns new ones (or changes them in place)
+---@field opts_extend? string[] dotted paths in opts ("todo.sources") whose lists are appended across declarations instead of replaced
+---@field config? true|fun(pkg: {name: string, dir: string, subdir?: string}, opts: table) runs after the package's plugins load (again after /reload); true = the default (opts already reach the plugins). Not run for a package that isn't installed or can't load
+---@field init? fun(pkg: {name: string, dir: string, subdir?: string}) runs before the package's plugins load
+---@field optional? boolean only counts when the package is declared elsewhere too
+---@field submodules? boolean false: don't fetch git submodules
+---@field enabled? boolean|fun(spec: mare.PackageSpec): boolean false: neither installed nor loaded (its lock entry stays)
 ---@field dependencies? (string|mare.PackageSpec)[] loaded first (declared too)
 ---@field dir? string a local directory (lazy.nvim `dir`): loaded from there, never installed
----@field import? string `lua/<import>/*.lua` under the config dir, each returning declarations
+---@field import? string modules under the config dir's `lua/`: `lua/<import>.lua`, `lua/<import>/init.lua`, `lua/<import>/*.lua`, `lua/<import>/<dir>/init.lua`, each returning declarations; imported once, cycles and nesting deeper than 16 are refused; may carry `enabled`
 ---@param list (mare.PackageSpec|string)[]
 function mare.packages(list) end
 
@@ -1876,17 +2031,25 @@ function mare.snapshot.restore(turn, opts) end
 --- Package manager for `/pkg` (SPEC §3.3); the same operations as `mare pkg …`.
 mare.pkg = {}
 ---@async
----@return {name: string, url: string, dir: string, local: boolean, installed: boolean, commit?: string, dirty: boolean, problem?: string, constraint?: string}[]
+---@return {name: string, display: string, url: string, dir: string, local: boolean, installed: boolean, disabled: boolean, commit?: string, locked?: string, branch?: string, dirty: boolean, problem?: string, constraint?: string}[] commit: what is checked out (HEAD); locked: the lock's
 function mare.pkg.status() end
 ---@async
----@param action "sync"|"upgrade"|"restore"|"clean"
----@param name? string upgrade only this package
+---@param action "sync"|"upgrade"|"restore"|"clean"|"log"|"diff"
+---@param name? string only this package (log / diff need it)
+---@param opts? {on_line?: fun(line: string), cancel?: mare.Token} on_line: the log as it comes; cancel stops git
 ---@return {ok: boolean, log: string[], error?: string}
-function mare.pkg.run(action, name) end
+function mare.pkg.run(action, name, opts) end
 --- The extras catalog with `enabled` / `recommended` for this project (LazyVim extras).
 ---@async
----@return {name: string, plugin: string, category: string, description: string, required: string[], optional: string[], conflicts: string[], enabled: boolean, recommended: boolean, recommend_lua?: string, version?: string, news?: string}[]
+---@return {name: string, plugin: string, source: string, category: string, description: string, required: string[], optional: string[], conflicts: string[], extras: string[], needed_by: string[], enabled: boolean, managed: boolean, recommended: boolean, recommend_lua?: string, version?: string, news?: string}[]
 function mare.pkg.extras() end
+--- `mare doctor` checks: git and its version, the lock, plugin names defined twice.
+---@async
+---@return {name: string, ok: boolean, detail: string}[]
+function mare.pkg.doctor() end
+--- Files whose change means "/reload to apply" (init.lua, extras.json, a trusted .mare/init.lua).
+---@return string[]
+function mare.pkg.watched() end
 ---@async
 ---@param name string "category.name"
 ---@param on boolean
@@ -2010,6 +2173,13 @@ ui.UserMessage = {}
 ---@return mare.Node
 function ui.UserMessage:render(text) end
 
+--- The dim line closing each turn ("worked 4s · 1.2k tokens · 02:46" / "interrupted after 4s").
+---@class mare.ui.TurnEnd
+ui.TurnEnd = {}
+---@param info {secs: number, interrupted: boolean, failed: boolean, output_tokens: integer, clock: string}
+---@return mare.Node? nil shows nothing
+function ui.TurnEnd:render(info) end
+
 ---@class mare.ui.AssistantMessage
 ---@field render? fun(self, text: string): mare.Node replace the finished message (streaming stays native)
 ui.AssistantMessage = {}
@@ -2083,11 +2253,14 @@ function ui.Editor:apply() end
 
 ---@alias mare.KeyAction "interrupt"|"transcript"|"clear-or-quit"|"quit-if-empty"|"quit"|"redraw"|"suspend"|"steer"|"history-search"|"external-editor"|"paste-image"|"follow-up"|"complete"|"newline"|string|fun()
 mare.keymap = {}
---- Bind a key. mode: "editor". key: "<C-t>", "<M-CR>", "ctrl+t", ...
----@param mode string
+--- Bind a key (Neovim `vim.keymap.set`). mode: "editor" (or a list of modes). key: "<C-t>",
+--- "<M-CR>", "ctrl+t", ... `unique = true` raises when the key is already bound in that mode.
+--- The handle undoes the binding (`handle:remove()`).
+---@param mode string|string[]
 ---@param key string
 ---@param action mare.KeyAction
----@param opts? {desc?: string}
+---@param opts? {desc?: string, unique?: boolean}
+---@return {key: string, entry: table, entries: table[], remove: fun(self)}
 function mare.keymap.set(mode, key, action, opts) end
 ---@param mode string
 ---@param key string
@@ -2112,7 +2285,7 @@ function mare.exec.current() end
 function mare.exec.check(op, target) end
 
 --- Remove a specific binding returned by `set`.
----@param handle {key: string, entry: table}
+---@param handle {key: string, entry: table, entries?: table[]}
 function mare.keymap.remove(handle) end
 --- The Lua function bound under an action id (from `set`), or nil.
 ---@param id string
@@ -2128,6 +2301,30 @@ function mare.config_warnings() end
 --- Re-run init.lua and reload plugins whose options changed (`/reload config`).
 ---@return {changed: string[], reloaded: string[], warnings: string[]}
 function mare.reload_config() end
+--- Full reload (`/reload`): init.lua again, newly declared packages installed and their
+--- plugins started, plugins of removed packages disposed, everything else reloaded (a plugin
+--- whose new definition fails keeps the old one), packages' config() again. Also emitted as
+--- `reload/done`.
+---@async
+---@return {added: string[], removed: string[], replaced: string[], reloaded: string[], notices: string[]}
+function mare.reload() end
+--- Mark an API deprecated (Neovim `vim.deprecate`): call it from the old function; warns once
+--- per call site, naming the caller. Returns the message, or nil when already shown.
+---@param old string
+---@param new? string
+---@param version? string the mare version that removes it
+---@return string?
+function mare.deprecate(old, new, version) end
+--- Bytecode cache (Neovim `vim.loader`, ~/.cache/mare/luac).
+mare.loader = {}
+--- Drop the whole cache, or one source file's entry. Returns how many entries were removed.
+---@param path? string
+---@return integer
+function mare.loader.reset(path) end
+--- Drop entries for another mare version or a changed / missing source (also done at most
+--- daily on startup).
+---@return integer
+function mare.loader.prune() end
 
 -- Events (ctx:on): app/ready, app/shutdown (every clean exit: /quit, Ctrl+D, double Ctrl+C,
 --   headless end, SIGTERM/SIGHUP — listeners are awaited), session/start {id, path, resumed},

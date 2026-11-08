@@ -128,37 +128,73 @@ return {
 				-- order, stop at the first failure, no rollback; every file gets a status:
 				-- completed / failed / unknown (the write errored and the file changed — re-read)
 				-- / skipped (after the stop). Mutations of the same file are queued (pi).
-				local res, err = mare.text.apply_patch(a.input, { dry_run = true })
-				if not res then
+				local function rejected(err)
 					return {
 						content = "Patch rejected before any change: " .. tostring(err) .. "\nNo files were modified.",
 						is_error = true,
 					}
 				end
-				local changes = res.changes
+				-- a first simulation only names the files to lock
+				local first, ferr = mare.text.apply_patch(a.input, { dry_run = true })
+				if not first then
+					return rejected(ferr)
+				end
 				local paths = {}
-				for _, ch in ipairs(changes) do
+				for _, ch in ipairs(first.changes) do
 					paths[#paths + 1] = ch.path
 					if ch.move_to then
 						paths[#paths + 1] = ch.move_to
 					end
 				end
 				return tools:with_file_lock(paths, function()
-					-- (1) preflight: every problem, not just the first
-					local plan, refusals = {}, {}
+					-- simulate again under the lock: the plan is computed from what is on disk now,
+					-- not from before another edit of these files finished
+					local res, err = mare.text.apply_patch(a.input, { dry_run = true })
+					if not res then
+						return rejected(err)
+					end
+					local changes = res.changes
+					local function key(path)
+						return mare.fs.identity(path) or mare.fs.resolve(path)
+					end
+					local function verb(ch)
+						return ch.kind == "add" and "write" or "edit"
+					end
+					-- the file must hold exactly what the simulation started from: a later section
+					-- of a file chains on the earlier section's result (compute_changes), and
+					-- anything else that changed it is stale
+					local function check(ch)
+						local cur, gerr = tools:fs_guard(ch.path, verb(ch), "apply_patch")
+						if cur and ch.kind ~= "add" and cur.data ~= ch.old then
+							return nil,
+								("apply_patch %s: the file changed while patching — read it again (stale)"):format(
+									ch.path
+								)
+						end
+						return cur, gerr
+					end
+					-- (1) preflight: every problem, not just the first. Each file is checked at its
+					-- first section; later sections of it depend on the earlier ones being written
+					local plan, refusals, seen = {}, {}, {}
 					for i, ch in ipairs(changes) do
 						local p = { change = ch }
-						local cur, gerr = tools:fs_guard(ch.path, ch.kind == "add" and "write" or "edit", "apply_patch")
-						if not cur then
-							refusals[#refusals + 1] = gerr
-						end
-						p.cur = cur
-						if ch.move_to then
-							local dest, derr = tools:fs_guard(ch.move_to, "write", "apply_patch")
-							if not dest then
-								refusals[#refusals + 1] = derr
+						local k = key(ch.path)
+						if not seen[k] then
+							seen[k] = true
+							local cur, gerr = check(ch)
+							if not cur then
+								refusals[#refusals + 1] = gerr
 							end
-							p.dest = dest
+						end
+						if ch.move_to then
+							local dk = key(ch.move_to)
+							if not seen[dk] then
+								seen[dk] = true
+								local dest, derr = tools:fs_guard(ch.move_to, "write", "apply_patch")
+								if not dest then
+									refusals[#refusals + 1] = derr
+								end
+							end
 						end
 						-- a change that changes nothing is a mistake, not a success (oh-my-pi)
 						if ch.kind == "update" and not ch.move_to and ch.old == ch.new then
@@ -178,7 +214,9 @@ return {
 						}
 					end
 
-					-- (2) commit in order, stop at the first failure
+					-- (2) commit in order, stop at the first failure. The guard is taken again right
+					-- before each file: an earlier section may have rewritten it (and recorded the
+					-- new version), so the check runs against the chained state
 					local outcomes = {}
 					for i, ch in ipairs(changes) do
 						outcomes[i] = { path = ch.move_to or ch.path, kind = ch.kind, status = "skipped" }
@@ -202,17 +240,35 @@ return {
 							before[t] = mare.fs.stat(t) or false
 						end
 						local ok, werr
-						if ch.kind == "delete" then
+						local cur, gerr = check(ch)
+						local dest
+						if cur and ch.move_to then
+							dest, gerr = tools:fs_guard(ch.move_to, "write", "apply_patch")
+						end
+						if not cur or (ch.move_to and not dest) then
+							ok, werr = nil, gerr
+						elseif ch.kind == "delete" then
 							ok, werr = pcall(mare.fs.remove, ch.path)
 							tools:observe(ch.path)
 						elseif ch.move_to then
-							ok, werr = tools:fs_commit(ch.move_to, ch.new or "", plan[i].dest, "apply_patch")
-							if ok then
+							-- the moved file keeps its mode (an executable script stays executable)
+							local st = mare.fs.stat(ch.path)
+							ok, werr = tools:fs_commit(
+								ch.move_to,
+								ch.new or "",
+								dest,
+								"apply_patch",
+								{ mode = st and st.mode or nil }
+							)
+							-- the source goes unless it names the destination's own directory entry
+							-- (`a` → `./a`, or a case-only rename on a case-insensitive file system);
+							-- a hard link to the destination is a different entry and does go
+							if ok and mare.fs.realpath(ch.path) ~= mare.fs.realpath(ch.move_to) then
 								ok, werr = pcall(mare.fs.remove, ch.path)
 								tools:observe(ch.path)
 							end
 						else
-							ok, werr = tools:fs_commit(ch.path, ch.new or "", plan[i].cur, "apply_patch")
+							ok, werr = tools:fs_commit(ch.path, ch.new or "", cur, "apply_patch")
 						end
 						if ok then
 							o.status = "completed"

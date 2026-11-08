@@ -34,8 +34,9 @@ function M.trim_outputs_to_window(input, instructions, model)
 	if not window then
 		return input
 	end
+	-- the shared estimate: an inline image is a constant, not its base64 (SPEC §5.5.1)
 	local function est(x)
-		return mare.text.tokens(type(x) == "string" and x or mare.json.encode(x))
+		return mare.text.tokens(x)
 	end
 	local sizes, total = {}, est(instructions or "")
 	for i, item in ipairs(input) do
@@ -364,6 +365,11 @@ function M.classify(message, code, status, err)
 		or m:find("try again", 1, true) ~= nil
 		or m:find("server error", 1, true) ~= nil
 	local e = { message = message, retryable = retryable, status = status, code = code ~= "" and code or nil }
+	-- Codex sse/responses.rs is_server_overloaded_error → ServerOverloaded: counted against
+	-- overloaded_retries, not the general retry budget
+	if code == "server_is_overloaded" or code == "slow_down" then
+		e.kind = "overloaded"
+	end
 	if retryable then
 		e.retry_after_ms = M.retry_after_from_text(message)
 	end
@@ -453,11 +459,14 @@ function M.new_parser(sink)
 			local r = d.response or {}
 			local u = r.usage or {}
 			local cached = u.input_tokens_details and u.input_tokens_details.cached_tokens or 0
+			-- cache writes, when the server reports them (pi openai-responses usage); input never
+			-- goes negative on an inconsistent report
+			local written = u.input_tokens_details and u.input_tokens_details.cache_write_tokens or 0
 			P.usage = {
-				input = (u.input_tokens or 0) - cached,
+				input = math.max(0, (u.input_tokens or 0) - cached - written),
 				output = u.output_tokens or 0,
 				cache_read = cached,
-				cache_write = 0,
+				cache_write = written,
 				reasoning = u.output_tokens_details and u.output_tokens_details.reasoning_tokens or 0,
 			}
 			if t == "response.incomplete" then
@@ -529,9 +538,13 @@ return {
 		originator = "mare",
 		-- extra request headers, merged over the computed ones (e.g. a proxy's auth header)
 		headers = {},
-		-- "auto" | "http" | any name a transport plugin answers on `provider/transport`
-		-- (the WebSocket transport, SPEC §4, plugs in here)
+		-- "auto" | "websocket" | "http" | any name a transport plugin answers on
+		-- `provider/transport`. auto: a Responses WebSocket (one long connection reused across
+		-- turns, Codex responses_websocket.rs) on the official OpenAI / ChatGPT endpoints, HTTP
+		-- streaming elsewhere (custom base URLs, gateways) and whenever a proxy is configured;
+		-- a WebSocket that can't connect falls back to HTTP for the rest of the session
 		transport = "auto",
+		websocket_connect_timeout_ms = 15000,
 		-- request header carrying the session id on every request of a session (main and
 		-- auxiliary: compaction, summaries), for endpoints that require one; nil = none
 		session_header = nil,
@@ -577,23 +590,44 @@ return {
 				local code = type(body) == "table"
 					and (type(body.error) == "table" and body.error.code or body.error or body.code)
 				local known = code and REFRESH_FAILED[string.lower(tostring(code))]
-				if form.grant_type == "refresh_token" and r.status >= 400 and r.status < 500 then
+				-- only a 401 or a known refresh-token code is permanent (log in again); 408, 429,
+				-- 5xx and other failures are transient: reported, retried by the next request
+				-- (Codex login/src/auth/manager.rs:1367-1376)
+				if form.grant_type == "refresh_token" and (r.status == 401 or known) then
 					error({
 						message = known
 							or "Your access token could not be refreshed. Please log out and sign in again.",
 						kind = "auth",
+					})
+				elseif form.grant_type == "refresh_token" then
+					local kind = (r.status == 429 and "rate_limit")
+						or ((r.status == 408 or r.status >= 500) and "server")
+						or "transport"
+					error({
+						message = ("token refresh failed (HTTP %d, temporary — will retry): %s"):format(
+							r.status,
+							text:sub(1, 300)
+						),
+						kind = kind,
+						status = r.status,
+						retry_after_ms = mare.http.retry_after(r.headers or {}),
 					})
 				end
 				error("token request failed (" .. r.status .. "): " .. text:sub(1, 300))
 			end
 			local claims = decode_jwt(body.access_token) or {}
 			local acct = claims[JWT_CLAIM] and claims[JWT_CLAIM].chatgpt_account_id
+			-- the account's e-mail, shown masked by /status and `mare login status`
+			local idc = body.id_token and decode_jwt(body.id_token) or {}
+			local profile = claims["https://api.openai.com/profile"]
+			local email = idc.email or (type(profile) == "table" and profile.email) or nil
 			return {
 				type = "oauth",
 				access = body.access_token,
 				refresh = body.refresh_token,
 				expires = mare.task.now() + (body.expires_in or 3600) * 1000,
 				account_id = acct,
+				email = type(email) == "string" and email or nil,
 			}
 		end
 
@@ -640,7 +674,7 @@ return {
 				)
 				n.refresh = n.refresh or d.refresh
 				n.account_id = n.account_id or d.account_id
-				llm:auth_set("openai-codex", n)
+				llm:auth_set("openai-codex", n, { locked = true }) -- the refresh holds the auth lock
 				return n
 			end)
 			guard:release()
@@ -650,84 +684,247 @@ return {
 			return res
 		end
 
-		local function login_codex()
+		--- Browser login (PKCE): the callback server takes 1455, or 1457 when 1455 is busy (Codex
+		--- login/src/server.rs DEFAULT_PORT / FALLBACK_PORT, the two registered redirect URIs);
+		--- pasting the redirect URL always works too (SSH, another machine's browser).
+		local function login_browser(lio)
 			local pk = mare.crypto.pkce()
 			local state = mare.crypto.random_hex(16)
-			local url = mare.http.build_url((cfg.auth_base_url or AUTH_BASE) .. "/oauth/authorize", {
-				response_type = "code",
-				client_id = CLIENT_ID,
-				redirect_uri = REDIRECT_URI,
-				scope = "openid profile email offline_access",
-				code_challenge = pk.challenge,
-				code_challenge_method = "S256",
-				state = state,
-				id_token_add_organizations = "true",
-				codex_cli_simplified_flow = "true",
-				originator = cfg.originator,
-			})
-			ui.print(ui.Lines({
-				ui.Line({ ui.Span("Opening browser for ChatGPT login. If it doesn't open, visit:"):hl("MareMuted") }),
-				ui.Paragraph(ui.Line({ ui.Span(url):hl("MareLink") })),
-			}))
-			pcall(mare.proc.open, url)
-			local code
-			local idx, a, b = mare.task.select(function()
-				return mare.http.listen_once({ port = 1455, path = "/auth/callback", timeout_ms = 600000 })
-			end, function()
-				return ui.input({
-					title = "Paste the redirect URL (or wait for the browser)",
-					placeholder = "http://localhost:1455/auth/callback?code=...",
+			local base = cfg.auth_base_url or AUTH_BASE
+			local bound_tx, bound_rx = mare.task.channel()
+			local function wait_callback()
+				return mare.http.listen_once({
+					ports = cfg.callback_ports or { 1455, 1457 },
+					path = "/auth/callback",
+					timeout_ms = 600000,
+					on_bound = function(port)
+						bound_tx:send(port)
+					end,
+				})
+			end
+			local redirect
+			local idx, a, b = mare.task.select(wait_callback, function()
+				local port = bound_rx:recv()
+				redirect = ("http://localhost:%d/auth/callback"):format(port)
+				local url = mare.http.build_url(base .. "/oauth/authorize", {
+					response_type = "code",
+					client_id = CLIENT_ID,
+					redirect_uri = redirect,
+					scope = "openid profile email offline_access",
+					code_challenge = pk.challenge,
+					code_challenge_method = "S256",
+					state = state,
+					id_token_add_organizations = "true",
+					codex_cli_simplified_flow = "true",
+					originator = cfg.originator,
+				})
+				lio.say(
+					"Opening the browser for ChatGPT login. If it doesn't open, visit:\n"
+						.. url
+						.. "\n\nOn another machine (SSH)? Sign in there, then paste the address the browser ends up on"
+						.. " (http://localhost:"
+						.. port
+						.. "/auth/callback?code=…)."
+				)
+				if not lio.no_open then
+					pcall(mare.proc.open, url)
+				end
+				return lio.ask("Paste the redirect URL (or finish in the browser)", {
+					placeholder = redirect .. "?code=...",
 				})
 			end)
+			local code
 			if idx == 1 then
 				if not a then
-					error(b or "callback failed")
+					error(b or "callback failed", 0)
 				end
 				if a.query.state ~= state then
-					error("state mismatch")
+					error("state mismatch", 0)
 				end
 				code = a.query.code
+				redirect = redirect or ("http://localhost:%d/auth/callback"):format(a.port or 1455)
 			else
-				local s = a or ""
+				local s2 = a or ""
 				-- a pasted redirect URL must carry our state; a bare code is accepted (pi)
-				local pasted_state = string.match(s, "[?&]state=([^&%s]+)")
+				local pasted_state = string.match(s2, "[?&]state=([^&%s]+)")
 				if pasted_state and pasted_state ~= state then
-					error("state mismatch")
+					error("state mismatch", 0)
 				end
-				code = string.match(s, "code=([^&%s]+)") or s
+				code = string.match(s2, "code=([^&%s]+)") or s2
 			end
 			if not code or code == "" then
-				error("no authorization code")
+				error("no authorization code", 0)
 			end
 			local tok = token_request({
 				grant_type = "authorization_code",
 				client_id = CLIENT_ID,
 				code = code,
 				code_verifier = pk.verifier,
-				redirect_uri = REDIRECT_URI,
+				redirect_uri = redirect,
 			})
 			if not tok.account_id then
-				error("failed to read ChatGPT account id from token")
+				error("failed to read ChatGPT account id from token", 0)
 			end
 			llm:auth_set("openai-codex", tok)
 		end
 
-		local function login()
-			local i = ui.select({
-				title = "OpenAI login",
-				items = {
-					{ label = "ChatGPT subscription", detail = "Codex OAuth (browser)" },
-					{ label = "API key", detail = "platform.openai.com" },
-				},
+		--- Device-code login (SSH, no display): show a URL and a one-time code, poll until the
+		--- user approves it in any browser (Codex login/src/device_code_auth.rs, Apache-2.0: the
+		--- /api/accounts/deviceauth endpoints, 403/404 = still pending, 15 minutes, then the code
+		--- is exchanged with the redirect URI {issuer}/deviceauth/callback)
+		local function login_device(lio)
+			local base = (cfg.auth_base_url or AUTH_BASE):gsub("/+$", "")
+			local api = base .. "/api/accounts"
+			local r = mare.http.request({
+				method = "POST",
+				url = api .. "/deviceauth/usercode",
+				json = { client_id = CLIENT_ID },
+				timeout_ms = 30000,
 			})
-			if i == 1 then
-				login_codex()
-			elseif i == 2 then
-				local key = ui.input({ title = "OpenAI API key", secret = true })
-				if key and key ~= "" then
-					llm:auth_set("openai", { type = "api_key", key = key })
+			if r.status == 404 then
+				error("device code login is not enabled for this server — use the browser login", 0)
+			elseif not r.ok then
+				error(("device code request failed (HTTP %d)"):format(r.status), 0)
+			end
+			local uc = r:json() or {}
+			local user_code = uc.user_code or uc.usercode
+			if type(uc.device_auth_id) ~= "string" or type(user_code) ~= "string" then
+				error("device code request: unexpected response", 0)
+			end
+			local interval = math.max(1, tonumber(uc.interval) or 5)
+			lio.say(
+				"Sign in with ChatGPT using a device code:\n"
+					.. "  1. Open "
+					.. base
+					.. "/codex/device in a browser and sign in\n"
+					.. "  2. Enter this one-time code (expires in 15 minutes): "
+					.. user_code
+					.. "\nContinue only if you started this login in mare. If a website or another person gave you this code, cancel."
+			)
+			local deadline = mare.task.now() + (cfg.device_code_timeout_ms or 15 * 60 * 1000)
+			local got
+			while true do
+				local t = mare.http.request({
+					method = "POST",
+					url = api .. "/deviceauth/token",
+					json = { device_auth_id = uc.device_auth_id, user_code = user_code },
+					timeout_ms = 30000,
+				})
+				if t.ok then
+					got = t:json() or {}
+					break
+				end
+				if t.status ~= 403 and t.status ~= 404 then
+					error(("device code login failed (HTTP %d)"):format(t.status), 0)
+				end
+				if mare.task.now() >= deadline then
+					error("device code login timed out after 15 minutes", 0)
+				end
+				if not mare.task.sleep(math.min(interval * 1000, deadline - mare.task.now()), lio.cancel) then
+					error("login cancelled", 0)
 				end
 			end
+			if type(got.authorization_code) ~= "string" or type(got.code_verifier) ~= "string" then
+				error("device code login: unexpected token response", 0)
+			end
+			local tok = token_request({
+				grant_type = "authorization_code",
+				client_id = CLIENT_ID,
+				code = got.authorization_code,
+				code_verifier = got.code_verifier,
+				redirect_uri = base .. "/deviceauth/callback",
+			})
+			if not tok.account_id then
+				error("failed to read ChatGPT account id from token", 0)
+			end
+			llm:auth_set("openai-codex", tok)
+		end
+
+		--- login(io): ChatGPT (browser or device code) or an API key. Without a browser (SSH, no
+		--- display) the device code comes first; if it fails, the browser login is offered.
+		local function login(lio)
+			lio = llm:login_io(lio)
+			local method = lio.method or (lio.key and "api_key")
+			if not method then
+				local headless = llm:no_browser()
+				local items = {
+					{ label = "ChatGPT subscription", detail = "browser sign-in", method = "chatgpt" },
+					{
+						label = "ChatGPT subscription (device code)",
+						detail = "sign in on any device",
+						method = "device",
+					},
+					{ label = "API key", detail = "platform.openai.com", method = "api_key" },
+				}
+				if headless then
+					items[1], items[2] = items[2], items[1]
+				end
+				local i = lio.choose("OpenAI login", items)
+				method = i and items[i] and items[i].method
+			end
+			if method == "auto" then
+				-- `mare login`: device code where no browser can open (SSH, no display)
+				method = llm:no_browser() and "device" or "chatgpt"
+			end
+			if method == "device" then
+				local ok, err = pcall(login_device, lio)
+				if not ok then
+					lio.say("Device code login failed (" .. tostring(err) .. ") — falling back to the browser login.")
+					login_browser(lio)
+				end
+			elseif method == "chatgpt" then
+				login_browser(lio)
+			elseif method == "api_key" then
+				llm:login_api_key("openai", "OpenAI API key", lio)
+			end
+		end
+
+		--- logout: revoke the ChatGPT refresh token (or the access token) before it is deleted;
+		--- a failure doesn't keep the login (Codex login/src/auth/revoke.rs:55)
+		local function revoke(key, entry)
+			if key ~= "openai-codex" then
+				return
+			end
+			local tok, hint = entry.refresh, "refresh_token"
+			if not tok or tok == "" then
+				tok, hint = entry.access, "access_token"
+			end
+			if not tok or tok == "" then
+				return
+			end
+			local r = mare.http.request({
+				method = "POST",
+				url = (cfg.auth_base_url or AUTH_BASE) .. "/oauth/revoke",
+				json = { token = tok, token_type_hint = hint, client_id = hint == "refresh_token" and CLIENT_ID or nil },
+				timeout_ms = 10000,
+			})
+			if not r.ok then
+				error(("revoking the %s failed (HTTP %d)"):format(hint, r.status), 0)
+			end
+		end
+
+		--- GET {base}/models with an API key (a ChatGPT login keeps the built-in list)
+		local function list_models_at(name, base, key)
+			if not key then
+				return nil
+			end
+			local resp = mare.http.request({
+				method = "GET",
+				url = base .. "/models",
+				headers = { authorization = "Bearer " .. key, accept = "application/json" },
+				timeout_ms = 15000,
+			})
+			if not resp.ok then
+				error(("%s GET /models: HTTP %s"):format(name, tostring(resp.status)))
+			end
+			local j = resp:json() or {}
+			local out = {}
+			for _, m in ipairs(type(j.data) == "table" and j.data or {}) do
+				if type(m) == "table" and type(m.id) == "string" then
+					out[#out + 1] = { id = m.id, name = type(m.name) == "string" and m.name or nil }
+				end
+			end
+			return out
 		end
 
 		local function endpoint(prov)
@@ -770,9 +967,144 @@ return {
 
 		-- the provider this request goes to: OpenAI (API key or ChatGPT subscription) by default,
 		-- or another Responses endpoint registered below (opencode Go)
-		local OPENAI = { name = "openai", label = "OpenAI", codex_headers = true }
+		local OPENAI = { name = "openai", label = "OpenAI", codex_headers = true, websocket = true }
 		local function session_value(req)
 			return req.session_id
+		end
+
+		-- Responses over WebSocket (SPEC §4; Codex codex-api/src/endpoint/responses_websocket.rs,
+		-- core/src/client.rs): `response.create` frames, the same JSON events as SSE, one
+		-- connection per endpoint + session reused across turns.
+		local WS_BETA = "responses_websockets=2026-02-06"
+		local ws_conns = {} -- key → connection
+		local ws_off = {} -- provider name → reason (fell back to HTTP for this session)
+		local ws_failures = {} -- provider name → consecutive mid-stream failures
+		local TERMINAL = { ["response.completed"] = true, ["response.incomplete"] = true, ["response.failed"] = true }
+		local function ws_wanted(prov, url)
+			local t = cfg.transport or "auto"
+			if t == "http" or ws_off[prov.name] then
+				return false
+			end
+			if t == "websocket" then
+				return true
+			end
+			if t ~= "auto" or not prov.websocket then
+				return false
+			end
+			-- the WebSocket client doesn't go through HTTP proxies: keep HTTP when one is set
+			if (llm:provider_config(prov.name).proxy or "") ~= "" then
+				return false
+			end
+			for _, k in ipairs({ "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy" }) do
+				if (mare.env(k) or "") ~= "" then
+					return false
+				end
+			end
+			local host = url:match("^https?://([^/:]+)")
+			return host == "api.openai.com" or host == "chatgpt.com"
+		end
+		local function ws_url(url)
+			return (url:gsub("^https://", "wss://"):gsub("^http://", "ws://"))
+		end
+		--- a response-like object over a (reused) WebSocket, or nil + reason to fall back to HTTP
+		local function ws_response(prov, wire, req)
+			-- repeated mid-stream failures: give up on WebSocket for this session (Codex falls back
+			-- to HTTPS once its WebSocket retries are used up)
+			if (ws_failures[prov.name] or 0) >= 2 then
+				return nil, "the WebSocket failed twice in a row"
+			end
+			local key = wire.url .. "\0" .. tostring(req.session_id) .. "\0" .. tostring(wire.headers["authorization"])
+			local headers = {}
+			for k, v in pairs(wire.headers) do
+				if k ~= "accept" and k ~= "content-type" then
+					headers[k] = v
+				end
+			end
+			headers["openai-beta"] = WS_BETA
+			local frame = { type = "response.create" }
+			for k, v in pairs(wire.body) do
+				frame[k] = v
+			end
+			local text = mare.json.encode(frame)
+			local conn = ws_conns[key]
+			local reused = conn ~= nil and not conn:is_closed()
+			if reused then
+				-- a connection the server dropped between turns: reconnect once
+				if not pcall(conn.send, conn, text) then
+					reused, conn = false, nil
+				end
+			end
+			if not reused then
+				local ok, c = pcall(mare.http.websocket, {
+					url = ws_url(wire.url),
+					headers = headers,
+					timeout_ms = cfg.websocket_connect_timeout_ms,
+				})
+				if not ok then
+					return nil, tostring(c)
+				end
+				conn = c
+				ws_conns[key] = conn
+				local sok, serr = pcall(conn.send, conn, text)
+				if not sok then
+					ws_conns[key] = nil
+					return nil, tostring(serr)
+				end
+			end
+			local done = false
+			local resp = { ok = true, status = 200, headers = {}, transport = "websocket" }
+			function resp:next_event()
+				if done then
+					return nil
+				end
+				local rok, msg, why = pcall(
+					conn.recv,
+					conn,
+					{ idle_ms = req.idle_timeout_ms or cfg.stream_idle_timeout_ms, cancel = req.cancel }
+				)
+				if not rok then
+					ws_conns[key] = nil
+					if not tostring(msg):find("aborted", 1, true) then
+						ws_failures[prov.name] = (ws_failures[prov.name] or 0) + 1
+					end
+					error(msg, 0)
+				end
+				if not msg then
+					ws_failures[prov.name] = (ws_failures[prov.name] or 0) + 1
+					-- closed before a terminal event: the parser reports a retryable stream_closed
+					ws_conns[key] = nil
+					done = true
+					mare.log("debug", "openai websocket closed: " .. tostring(why))
+					return nil
+				end
+				local j = mare.json.decode(msg)
+				if type(j) == "table" then
+					-- Codex: a wrapped error event ends the stream; connection-limit and
+					-- previous-response errors are retryable on a fresh connection
+					if j.type == "error" and (j.status or j.status_code) then
+						ws_conns[key] = nil
+						pcall(conn.close, conn)
+						local err = j.error or {}
+						local code = err.code
+						local e = M.classify(
+							("%s %d: %s"):format(prov.label, j.status or j.status_code, err.message or msg),
+							code,
+							j.status or j.status_code,
+							err
+						)
+						if code == "websocket_connection_limit_reached" or code == "previous_response_not_found" then
+							e.retryable, e.kind = true, "transport"
+						end
+						error(e)
+					end
+					if TERMINAL[j.type] then
+						done = true
+						ws_failures[prov.name] = 0
+					end
+				end
+				return { event = "message", data = msg }
+			end
+			return resp
 		end
 
 		local function stream_for(prov, req, sink, retried_auth)
@@ -847,6 +1179,17 @@ return {
 				"provider/transport",
 				{ provider = prov.name, transport = cfg.transport, request = wire, cancel = req.cancel }
 			)
+			if custom == nil and ws_wanted(prov, wire.url) then
+				local r, why = ws_response(prov, wire, req)
+				if r then
+					custom = r
+				else
+					-- can't connect / not supported: HTTP streaming for the rest of the session
+					-- (Codex responses_retry.rs falls back to HTTPS the same way)
+					ws_off[prov.name] = why
+					mare.log("info", ("openai: WebSocket unavailable (%s), using HTTP"):format(why))
+				end
+			end
 			if custom ~= nil then
 				ok, resp = true, custom
 			else
@@ -857,6 +1200,9 @@ return {
 					json = wire.body,
 					cancel = req.cancel,
 					fresh = req.fresh_connection,
+					-- mare.provider{ proxy, connect_timeout_ms } (set by llm on provider/request)
+					proxy = wire.proxy,
+					connect_timeout_ms = wire.connect_timeout_ms,
 					idle_timeout_ms = req.idle_timeout_ms or cfg.stream_idle_timeout_ms,
 					header_timeout_ms = req.header_timeout_ms,
 				})
@@ -870,12 +1216,18 @@ return {
 				local used = headers["authorization"]
 				local disk = oauth()
 				if disk and ("Bearer " .. disk.access) == used then
-					pcall(fresh_oauth, true)
+					local okr, rerr = pcall(fresh_oauth, true)
+					if not okr then
+						mare.log("warn", "openai: token refresh after a 401 failed: " .. tostring(rerr))
+					end
 				end
+				llm:close_response(resp)
 				return stream_for(prov, req, sink, true)
 			end
 			if not resp.ok then
-				local text = resp:text()
+				local text = llm:with_response(resp, function()
+					return resp:text()
+				end)
 				local msg = text
 				local j = mare.json.decode(text)
 				if j and j.error then
@@ -916,21 +1268,24 @@ return {
 			end
 			local P = M.new_parser(sink)
 			local hook_events = ctx:has_listeners("provider/event")
-			while true do
-				-- the idle watchdog lives in mare.http (any byte counts, heartbeats included) and
-				-- raises a retryable `transport:` error (Codex stream_idle_timeout)
-				local ev = resp:next_event()
-				if not ev then
-					break
+			-- closed on every exit (end, error, cancel): the connection is released now, not at GC
+			local msg = llm:with_response(resp, function()
+				while true do
+					-- the idle watchdog lives in mare.http (any byte counts, heartbeats included) and
+					-- raises a retryable `transport:` error (Codex stream_idle_timeout)
+					local ev = resp:next_event()
+					if not ev then
+						break
+					end
+					-- raw stream events for observers (SPEC §1 "能接入"); returning a table replaces
+					-- it. Only dispatched when someone listens: this runs per stream chunk
+					if hook_events then
+						ev = ctx:waterfall("provider/event", ev, { provider = prov.name }) or ev
+					end
+					P.feed(ev)
 				end
-				-- raw stream events for observers (SPEC §1 "能接入"); returning a table replaces it.
-				-- Only dispatched when someone listens: this runs per stream chunk
-				if hook_events then
-					ev = ctx:waterfall("provider/event", ev, { provider = prov.name }) or ev
-				end
-				P.feed(ev)
-			end
-			local msg = P.finish()
+				return P.finish()
+			end)
 			msg.subscription = codex or nil -- ChatGPT plan: no per-token cost
 			return msg
 		end
@@ -1013,8 +1368,24 @@ return {
 				return (cfg.base_url or "https://api.openai.com/v1")
 			end,
 			name = "openai",
+			label = "OpenAI",
 			login = login,
 			login_label = "ChatGPT subscription or API key",
+			-- logging out of openai removes both (SPEC §3.3.2); the ChatGPT login wins over keys
+			auth_keys = { "openai-codex", "openai" },
+			oauth_key = "openai-codex",
+			oauth_label = "ChatGPT",
+			revoke = revoke,
+			list_models = function()
+				if oauth() then
+					return nil -- the ChatGPT backend serves the built-in list
+				end
+				return list_models_at(
+					"openai",
+					llm:base_url("openai", cfg.base_url or "https://api.openai.com/v1"),
+					api_key()
+				)
+			end,
 			default_model = "gpt-6.1-terra",
 			default_context = 400000,
 			default_max_output = 128000,
@@ -1144,11 +1515,17 @@ return {
 		}
 		llm:register_provider({
 			name = "opencode-go",
-			login = function()
-				local key = ui.input({ title = "opencode Go API key", secret = true })
-				if key and key ~= "" then
-					llm:auth_set("opencode-go", { type = "api_key", key = key })
-				end
+			label = "opencode Go",
+			models_dev = "opencode",
+			login = function(lio)
+				llm:login_api_key("opencode-go", "opencode Go API key", lio)
+			end,
+			list_models = function()
+				return list_models_at(
+					"opencode-go",
+					llm:base_url("opencode-go", og.base_url or "https://opencode.ai/inference/go/openai/v1"),
+					llm:api_key("opencode-go", { "OPENCODE_API_KEY" })
+				)
 			end,
 			login_label = "opencode Go subscription (API key)",
 			default_model = "crouton-alpha-free",
@@ -1176,5 +1553,57 @@ return {
 				},
 			},
 		})
+
+		-- mare.provider(name, { base_url = ..., wire_api = "responses", api_key = ... }): another
+		-- Responses endpoint under its own name (SPEC §3.3.2: a second account of a service is a
+		-- second provider name, Kimi `providers.<name>`); `wire_api = "chat"` (the default) is
+		-- provider-openai-compat's
+		for name, pc in pairs(mare.config.providers or {}) do
+			if
+				type(pc) == "table"
+				and pc.wire_api == "responses"
+				and type(pc.base_url) == "string"
+				and name ~= "openai"
+				and name ~= "opencode-go"
+			then
+				local envs = type(pc.api_key_env) == "string" and { pc.api_key_env } or {}
+				local PROV = {
+					name = name,
+					label = pc.label or name,
+					custom_tools = pc.custom_tools == true,
+					endpoint = function()
+						local key = llm:api_key(name, envs)
+						local h = { ["accept"] = "text/event-stream" }
+						if key then
+							h["authorization"] = "Bearer " .. key
+						end
+						return llm:base_url(name, pc.base_url) .. "/responses", h, false
+					end,
+				}
+				llm:register_provider({
+					name = name,
+					label = pc.label or name,
+					login = function(lio)
+						llm:login_api_key(name, nil, lio)
+					end,
+					login_label = "API key",
+					default_model = pc.default_model,
+					default_context = pc.default_context or 128000,
+					default_max_output = pc.default_max_output or 16384,
+					tool_id_policy = { max = 64 },
+					default_reasoning = pc.reasoning ~= false,
+					is_configured = function()
+						return llm:has_api_key(name, envs)
+					end,
+					stream = function(req, sink)
+						return stream_for(PROV, req, sink)
+					end,
+					list_models = pc.list_models ~= false and function()
+						return list_models_at(name, llm:base_url(name, pc.base_url), llm:api_key(name, envs))
+					end or nil,
+					models = {},
+				})
+			end
+		end
 	end,
 }

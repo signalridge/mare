@@ -79,10 +79,16 @@ function ui.UserMessage:render(text)
 	if r and r.compact then
 		return r.compact(text)
 	end
-	return ui.Indent(
-		{ ui.Span("> "):hl("MareUserPrompt") },
-		ui.Paragraph(ui.Line({ ui.Span(text):hl("MareUserMessage") }))
-	)
+	-- a full-width bar in the selection color (Claude Code / Codex mark the user's turn with a
+	-- background), the ❯ prompt kept; every source line wraps with a 2-cell indent
+	local items = {}
+	for line in (tostring(text) .. "\n"):gmatch("(.-)\n") do
+		local lead = #items == 0 and ui.Span("❯ "):hl("MareUserPrompt") or ui.Span("  "):hl("MareUserMessage")
+		items[#items + 1] = ui.Line({ lead, ui.Span(line):hl("MareUserMessage") })
+			:wrapped({ ui.Span("  "):hl("MareUserMessage") })
+			:filled("MareSelection")
+	end
+	return #items == 1 and items[1] or ui.Lines(items)
 end
 
 --- The assistant's streaming text is rendered by the core (Markdown, highlighting) with
@@ -111,6 +117,43 @@ function ui.Thinking:expanded(text, secs)
 		return r.expanded(text, secs)
 	end
 	return ui.Lines({ ui.Line({ ui.Span("◇ Thinking"):hl("MareThinking") }), ui.Indent("  ", ui.Markdown(text)) })
+end
+
+--- The dim line closing each turn. info = { secs, interrupted, failed, output_tokens, clock };
+--- return nil to show nothing.
+ui.TurnEnd = {}
+function ui.TurnEnd.duration(secs)
+	secs = math.max(0, math.floor(secs + 0.5))
+	if secs < 60 then
+		return secs .. "s"
+	end
+	return ("%dm %02ds"):format(secs // 60, secs % 60)
+end
+function ui.TurnEnd.tokens(n)
+	if n >= 1e6 then
+		return ("%.1fM"):format(n / 1e6)
+	end
+	if n >= 1000 then
+		return ("%.1fk"):format(n / 1000)
+	end
+	return tostring(math.floor(n))
+end
+function ui.TurnEnd:render(info)
+	local d = ui.TurnEnd.duration(info.secs or 0)
+	local text
+	if info.interrupted then
+		text = "interrupted after " .. d
+	elseif info.failed then
+		text = "stopped after " .. d
+	else
+		local parts = { "worked " .. d }
+		if (info.output_tokens or 0) > 0 then
+			parts[#parts + 1] = ui.TurnEnd.tokens(info.output_tokens) .. " tokens"
+		end
+		parts[#parts + 1] = info.clock
+		text = table.concat(parts, " · ")
+	end
+	return ui.Line({ ui.Span(text):hl("MareDim") })
 end
 
 ui.Notice = {}
@@ -512,6 +555,9 @@ local LOGO_STYLE =
 
 --- the bitmap as text rows: two pixel rows per row with ▀ ▄ █; the shadow is the body shifted one
 --- pixel right and down, kept only where it lands on empty pixels (clipped to the bitmap height)
+--- key hints under the full logo: { key, what }, joined with dim " · "
+ui.Logo.hints = { { "ctrl+o", "expand" }, { "?", "shortcuts" } }
+
 function ui.Logo:lines()
 	local rows, h, w = self.bitmap, #self.bitmap, 0
 	for _, r in ipairs(rows) do
@@ -590,9 +636,16 @@ function ui.Logo:render(info)
 		ui.Span(" " .. info.version):hl("MareDim"),
 		ui.Span("  " .. info.cwd):hl("MareMuted"),
 	})
-	items[#items + 1] = ui.Line({
-		ui.Span((info.model or "no model configured — /login") .. "   /help · ! bash · ctrl+o"):hl("MareDim"),
-	})
+	-- model, then the key hints with dim separators ("ctrl+o expand · ? shortcuts")
+	local hint = { ui.Span((info.model or "no model configured — /login") .. "   "):hl("MareDim") }
+	for i, h in ipairs(ui.Logo.hints) do
+		if i > 1 then
+			hint[#hint + 1] = ui.Span(" · "):hl("MareDim")
+		end
+		hint[#hint + 1] = ui.Span(h[1]):hl("MareMuted")
+		hint[#hint + 1] = ui.Span(" " .. h[2]):hl("MareDim")
+	end
+	items[#items + 1] = ui.Line(hint)
 	return ui.Lines(items)
 end
 
@@ -745,24 +798,48 @@ local function normalize_seq(key)
 	return table.concat(tokens, " ")
 end
 
+--- opts (Neovim `vim.keymap.set`): `desc`; `unique = true` refuses a key already bound in one
+--- of the modes (an error, like Neovim). `mode` may be a list of modes. The returned handle undoes
+--- the binding: `handle:remove()` or `mare.keymap.remove(handle)`.
 function mare.keymap.set(mode, key, action, opts)
+	opts = opts or {}
 	key = normalize_seq(key)
+	local modes = type(mode) == "table" and mode or { mode or "editor" }
+	if #modes == 0 then
+		modes = { "editor" }
+	end
+	if opts.unique then
+		for _, e in ipairs(mare.keymap._maps[key] or {}) do
+			for _, m in ipairs(modes) do
+				if e.mode == m then
+					error(("mare.keymap.set: %s is already bound in mode %s (unique = true)"):format(key, m), 2)
+				end
+			end
+		end
+	end
 	local id = action
 	if type(action) == "function" then
 		mare.keymap._n = mare.keymap._n + 1
 		id = "fn:" .. mare.keymap._n
 		mare.keymap._fns[id] = action
 	end
-	local entry = {
-		mode = mode or "editor",
-		action = id,
-		desc = opts and opts.desc or (type(action) == "string" and action or nil),
-	}
 	local st = mare.keymap._maps[key] or {}
 	mare.keymap._maps[key] = st
-	table.insert(st, entry)
+	local entries = {}
+	for _, m in ipairs(modes) do
+		local entry = {
+			mode = m,
+			action = id,
+			desc = opts.desc or (type(action) == "string" and action or nil),
+		}
+		table.insert(st, entry)
+		entries[#entries + 1] = entry
+	end
 	ui.bind(key, id)
-	local handle = { key = key, entry = entry }
+	local handle = { key = key, entry = entries[1], entries = entries }
+	function handle.remove(h)
+		mare.keymap.remove(h or handle)
+	end
 	-- bindings from init.lua are tracked so /reload config can drop them before re-running it
 	if rawget(mare, "_in_config") and rawget(mare, "_config_keymaps") then
 		table.insert(mare._config_keymaps, handle)
@@ -787,10 +864,12 @@ function mare.keymap.remove(handle)
 	if not st then
 		return
 	end
-	local i = table.find(st, handle.entry)
-	if i then
-		table.remove(st, i)
-		mare.keymap._fns[handle.entry.action] = nil
+	for _, entry in ipairs(handle.entries or { handle.entry }) do
+		local i = table.find(st, entry)
+		if i then
+			table.remove(st, i)
+			mare.keymap._fns[entry.action] = nil
+		end
 	end
 	rebind(handle.key)
 end

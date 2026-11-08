@@ -3,8 +3,9 @@
 -- whichever edit tool did it. This plugin points the journal at the session, starts a journal
 -- turn per agent turn, and offers:
 --   /diff            files changed in each turn (newest first), with diffs
---   /rewind [turn]   put files back to how they were before a turn (conversation rewind is
---                    /tree: fork from that turn, the old branch stays)
+--   /rewind [turn]   put files back to how they were before a turn — optionally the
+--                    conversation too (a /tree branch: the old one stays), or fold the
+--                    conversation from that turn on into a summary (Claude Code's rewind menu)
 -- Restores never go through symlinks or hard links; a file changed outside mare since is listed
 -- and only restored after confirming; a trimmed backup is reported as missing, never guessed;
 -- shell commands' changes can't be snapshotted and the turn says so.
@@ -24,23 +25,40 @@ return {
 		local order = {} -- turn ids, oldest first
 		local current
 
+		-- no session file (--no-session): a per-run directory under the state dir, removed when
+		-- the run ends
+		local run_dir = ("%s/snapshots/run-%d"):format(mare.paths.state, mare.pid or 0)
 		local function journal_dir()
 			local info = ctx.session and ctx.session:info() or {}
-			if info.path then
-				return info.path .. ".snapshots"
+			-- a new session has no file until its first message, but its path is already fixed:
+			-- the journal goes next to it from the start (deleted and resumed with it)
+			local p = info.path or info.planned
+			if p then
+				return p .. ".snapshots"
 			end
-			-- no session file (--no-session): a per-run directory under the state dir
-			return ("%s/snapshots/run-%d"):format(mare.paths.state, mare.pid or 0)
+			return run_dir
 		end
 		local function configure()
 			mare.snapshot.configure({ dir = journal_dir(), cap_bytes = cfg.cap_bytes })
 			current = nil
+			-- where each turn started in the conversation (for "files and conversation"),
+			-- recorded in the session so a resumed session still knows
+			if ctx.session and ctx.session.records then
+				for _, r in ipairs(ctx.session:records("changes/turn") or {}) do
+					if type(r) == "table" and r.turn and not turns_meta[r.turn] then
+						turns_meta[r.turn] = { text = r.text, before = r.before, shell = r.shell or false, n = 0 }
+					end
+				end
+			end
 		end
 		configure()
 		ctx:on("session/changed", configure)
 		ctx:on("session/loaded", configure)
 		ctx:on_dispose(function()
 			mare.snapshot.configure(nil)
+			if mare.fs.exists(run_dir) then
+				pcall(mare.fs.remove, run_dir, true)
+			end
 		end)
 
 		ctx:on("agent/start", function(ev)
@@ -51,7 +69,18 @@ return {
 				or tostring(mare.time.now_ms and mare.time.now_ms() or #order + 1)
 			current = id
 			order[#order + 1] = id
-			turns_meta[id] = { text = ev and ev.text or nil, shell = false, n = #order }
+			-- the conversation point before this turn's prompt (agent/start comes before the
+			-- prompt is written): false = the start of the session
+			local before = ctx.session and ctx.session:leaf() or false
+			turns_meta[id] = { text = ev and ev.text or nil, shell = false, n = #order, before = before }
+			if ctx.session and ctx.session.record then
+				local text = ev and ev.text
+				pcall(ctx.session.record, ctx.session, "changes/turn", {
+					turn = id,
+					before = before,
+					text = type(text) == "string" and string.sub(text, 1, 2000) or nil,
+				})
+			end
 			mare.snapshot.begin_turn(id)
 		end)
 		ctx:on("agent/tool-start", function(ev)
@@ -163,7 +192,14 @@ return {
 			ui.notify(table.concat(parts, "; "), bad and "warning" or "info")
 		end
 
+		--- the session position now: /rewind refuses when it moved while the picker was open
+		local function session_stamp()
+			local info = ctx.session and ctx.session:info() or {}
+			return tostring(info.id) .. ":" .. tostring(info.leaf) .. ":" .. tostring(info.count)
+		end
+
 		local function rewind_ui(arg)
+			local stamp = session_stamp()
 			local list = changes.turns(changes, ctx)
 			if #list == 0 then
 				ui.notify("Nothing to rewind: no file changes by tools in this session")
@@ -195,13 +231,53 @@ return {
 					}
 				end
 				local i = ui.select({
-					title = "Rewind files to before which turn? (the conversation stays — /tree forks it)",
+					title = "Rewind to before which turn? (next: files only, files and conversation, or a summary)",
 					items = items,
 				})
 				if not i then
 					return
 				end
 				pick = items[i].turn
+			end
+			-- what to rewind (Claude Code's rewind menu): files only, files and the conversation,
+			-- or the conversation from here folded into a summary (files stay)
+			local meta = turns_meta[pick.turn] or {}
+			local can_talk = ctx.session and ctx.session.rewind_conversation and meta.before ~= nil
+			local mode = "files"
+			if can_talk then
+				local c = ui.select({
+					title = ("Rewind to before “%s”"):format(pick.label),
+					items = {
+						{ label = "Restore files", detail = "the conversation stays" },
+						{
+							label = "Restore files and the conversation",
+							detail = "back to before this turn; its prompt goes to the input",
+						},
+						{
+							label = "Summarize from here",
+							detail = "replace this turn and later ones with a summary; files stay",
+						},
+					},
+				})
+				if not c then
+					return
+				end
+				mode = ({ "files", "both", "summary" })[c]
+			end
+			if session_stamp() ~= stamp then
+				ui.notify("The session changed while /rewind was open — open it again", "warning")
+				return
+			end
+			if mode ~= "files" and ctx.agent and ctx.agent:busy() then
+				ui.notify("A turn is running — interrupt it first (Esc), then /rewind", "warning")
+				return
+			end
+			if mode == "summary" then
+				local ok, err = ctx.session:rewind_conversation(meta.before, { summarize = true })
+				if not ok then
+					ui.notify("Not rewound: " .. tostring(err), "warning")
+				end
+				return
 			end
 			local r = changes.rewind(changes, ctx, pick.turn, {})
 			if #(r.conflicts or {}) > 0 then
@@ -222,6 +298,12 @@ return {
 				ui.notify("This turn ran shell commands: changes they made may not have been recorded", "warning")
 			end
 			report(r, pick.label)
+			if mode == "both" then
+				local ok, err = ctx.session:rewind_conversation(meta.before, { text = meta.text })
+				if not ok then
+					ui.notify("Files restored, conversation not rewound: " .. tostring(err), "warning")
+				end
+			end
 		end
 
 		if ctx.commands then

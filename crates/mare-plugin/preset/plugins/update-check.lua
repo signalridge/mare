@@ -15,14 +15,12 @@ return {
 		timeout_ms = 5000,
 	},
 	apply = function(ctx, cfg)
-		local state_path = mare.paths.state .. "/state.json"
+		-- state.json through mare.state (locked, atomic; a corrupt file is never overwritten)
 		local function load_state()
-			return mare.json.decode(mare.fs.read(state_path) or "") or {}
+			return mare.state.read() or {}
 		end
 		local function save(key, value)
-			local cur = load_state()
-			cur[key] = value
-			pcall(mare.fs.write, state_path, mare.json.encode(cur, { pretty = true }))
+			pcall(mare.state.set, key, value)
 		end
 		local function enabled()
 			local o = mare.o or mare.config or {}

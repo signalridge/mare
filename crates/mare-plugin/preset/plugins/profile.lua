@@ -4,6 +4,51 @@ return {
 	name = "profile",
 	optional = { "commands" },
 	apply = function(ctx)
+		-- tool-table changes between model requests (SPEC §5.5: a changed tool list invalidates the
+		-- provider's prompt cache from that point): recorded here, shown in /profile
+		local tool_changes, last_tools = {}, nil -- newest last, at most 50
+		ctx:on("request/build", function(req)
+			local names, defs = {}, {}
+			for _, t in ipairs((type(req) == "table" and req.tools) or {}) do
+				names[#names + 1] = t.name
+				defs[t.name] = mare.crypto.sha256(mare.json.encode(t))
+			end
+			local cur = { names = names, defs = defs }
+			if last_tools then
+				local added, removed, changed = {}, {}, {}
+				for _, n in ipairs(names) do
+					if not last_tools.defs[n] then
+						added[#added + 1] = n
+					elseif last_tools.defs[n] ~= defs[n] then
+						changed[#changed + 1] = n
+					end
+				end
+				for _, n in ipairs(last_tools.names) do
+					if not defs[n] then
+						removed[#removed + 1] = n
+					end
+				end
+				local reordered = #added == 0
+					and #removed == 0
+					and table.concat(names, ",") ~= table.concat(last_tools.names, ",")
+				if #added + #removed + #changed > 0 or reordered then
+					local rec = {
+						at_ms = mare.task.now(),
+						added = added,
+						removed = removed,
+						changed = changed,
+						reordered = reordered or nil,
+					}
+					tool_changes[#tool_changes + 1] = rec
+					if #tool_changes > 50 then
+						table.remove(tool_changes, 1)
+					end
+					ctx:emit("profile/tools-changed", rec)
+				end
+			end
+			last_tools = cur
+			return req
+		end, { priority = -100 })
 		if not ctx.commands then
 			return
 		end
@@ -46,6 +91,33 @@ return {
 						lines[#lines + 1] = ui.Line({
 							ui.Span(("%9.1fs %6.1fms  "):format(f.at_ms / 1000, f.ms)):hl("MareMuted"),
 							ui.Span(f.what):hl("MareText"),
+						})
+					end
+				end
+				if #tool_changes > 0 then
+					lines[#lines + 1] = ui.Gap()
+					lines[#lines + 1] = ui.Line({
+						ui.Span(("tool list changes (each one breaks the prompt cache): %d"):format(#tool_changes))
+							:hl("MareAccent"),
+					})
+					for i = #tool_changes, math.max(1, #tool_changes - 19), -1 do
+						local c = tool_changes[i]
+						local parts = {}
+						if #c.added > 0 then
+							parts[#parts + 1] = "+" .. table.concat(c.added, " +")
+						end
+						if #c.removed > 0 then
+							parts[#parts + 1] = "-" .. table.concat(c.removed, " -")
+						end
+						if #c.changed > 0 then
+							parts[#parts + 1] = "~" .. table.concat(c.changed, " ~")
+						end
+						if c.reordered then
+							parts[#parts + 1] = "reordered"
+						end
+						lines[#lines + 1] = ui.Line({
+							ui.Span(mare.date("%H:%M:%S  ", c.at_ms)):hl("MareMuted"),
+							ui.Span(table.concat(parts, "  ")):hl("MareText"),
 						})
 					end
 				end

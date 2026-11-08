@@ -1,34 +1,21 @@
--- First run (SPEC §3.3.1, after Codex's first-run login and pi's /login): when there is no
--- init.lua and no provider is configured, an interactive session walks through picking a
--- provider, logging in (subscription OAuth or a masked API key) and choosing a default model.
--- The result goes to state.json (the model) and auth.json (credentials); init.lua is only
--- written by `mare init`. Shown once; `/login` and `/model` do the same later.
+-- First run (SPEC §3.3.1, §3.3.2, after Codex's first-run login and pi's /login): whenever no
+-- provider has a usable credential — whether or not init.lua exists — an interactive session
+-- walks through picking a provider, logging in (subscription OAuth or a masked API key) and
+-- choosing a default model, and says that a key can also come from an environment variable or
+-- a command. The result goes to state.json (the model) and auth.json (credentials); init.lua is
+-- only written by `mare init`. `/login` and `/model` do the same later.
 
 return {
 	name = "onboarding",
 	inject = { "llm" },
 	config = { enabled = true },
 	apply = function(ctx, cfg)
-		local state_path = mare.paths.state .. "/state.json"
-		local function load_state()
-			return mare.json.decode(mare.fs.read(state_path) or "") or {}
-		end
-		local function mark_done()
-			local cur = load_state()
-			cur.onboarded = true
-			pcall(mare.fs.write, state_path, mare.json.encode(cur, { pretty = true }))
-		end
 		local function needed()
 			if not cfg.enabled or mare.mode ~= "tui" or not mare.ui.connected() then
 				return false
 			end
-			if load_state().onboarded then
-				return false
-			end
-			if mare.fs.exists(mare.paths.config .. "/init.lua") then
-				return false
-			end
-			return ctx.llm:current() == nil
+			-- an init.lua is no reason to skip it: a user without any key would only see an error
+			return not ctx.llm:has_credentials()
 		end
 
 		--- run() -> model ref | nil: the guided first-run flow (also callable from a command)
@@ -46,17 +33,41 @@ return {
 			for i, p in ipairs(list) do
 				items[i] = { label = p.name, detail = p.login_label }
 			end
+			items[#items + 1] = { label = "Use an environment variable or a command", detail = "no login stored" }
 			local i = mare.ui.select({ title = "Welcome to mare — pick a provider to log in", items = items })
+			if i == #items then
+				local envs = {}
+				for _, l in ipairs(ctx.llm:status_lines()) do
+					if not l.logged_in and not l.warning then
+						envs[#envs + 1] = "  " .. l.text
+					end
+				end
+				local U = mare.ui
+				local lines = {
+					U.Line({ U.Span("Provide a key without logging in:"):hl("MareTitle") }),
+					U.Line({ U.Span("  • set the provider's variable (OPENAI_API_KEY, ANTHROPIC_API_KEY, …), or") }),
+					U.Line({
+						U.Span(
+							'  • in init.lua: mare.provider("openai", { api_key = { cmd = { "pass", "show", "openai" } } })'
+						),
+					}),
+					U.Line({ U.Span("Then restart mare. Status per provider:"):hl("MareMuted") }),
+				}
+				for _, e in ipairs(envs) do
+					lines[#lines + 1] = U.Line({ U.Span(e):hl("MareMuted") })
+				end
+				U.print(U.Lines(lines))
+				return nil
+			end
 			local p = i and list[i]
 			if not p then
 				return nil
 			end
-			local ok, err = pcall(p.login)
+			local ok, err = pcall(ctx.llm.login, ctx.llm, p.name)
 			if not ok then
 				mare.ui.notify("Login failed: " .. tostring(err) .. " — try /login later", "error")
 				return nil
 			end
-			ctx:emit("llm/providers-changed")
 			local models = {}
 			for _, m in ipairs(ctx.llm:models()) do
 				if m.provider == p.name then
@@ -86,8 +97,6 @@ return {
 				return
 			end
 			ctx:spawn(function()
-				-- shown once, whether or not the user finishes it
-				mark_done()
 				run()
 			end)
 		end)
