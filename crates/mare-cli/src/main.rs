@@ -141,6 +141,11 @@ enum Cmd {
     /// sudo askpass helper (run by sudo through SUDO_ASKPASS while the TUI is open)
     #[command(hide = true)]
     Askpass { prompt: Option<String> },
+    /// Talk to mare sessions over their peer sockets (SPEC §5.11)
+    Peer {
+        #[command(subcommand)]
+        action: PeerCmd,
+    },
     /// RPC protocol helpers
     Rpc {
         #[command(subcommand)]
@@ -172,6 +177,19 @@ enum SandboxCmd {
         /// Exit non-zero unless the enhanced tier passes its self-test (for CI)
         #[arg(long)]
         require_full: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum PeerCmd {
+    /// Send a message to a session: by default the one this process runs under
+    /// ($MARE_PEER_SOCKET, set for tools and hooks); held until its user confirms
+    Send {
+        /// a session's socket path or registered name (default: $MARE_PEER_SOCKET)
+        #[arg(long)]
+        to: Option<String>,
+        /// the message (read from stdin when omitted)
+        text: Vec<String>,
     },
 }
 
@@ -353,11 +371,13 @@ async fn run(cli: Cli) -> Result<i32> {
                 let mut cfg = mare_plugin::config_load::load(&cwd, false).await?;
                 apply_overrides(&mut cfg);
                 match action {
-                    PkgCmd::Sync => mare_pkg::sync(&cfg.value)?,
-                    PkgCmd::Upgrade { name } => mare_pkg::upgrade(&cfg.value, name.as_deref())?,
-                    PkgCmd::Restore => mare_pkg::restore(&cfg.value)?,
-                    PkgCmd::List => mare_pkg::list(&cfg.value)?,
-                    PkgCmd::Clean => mare_pkg::remove_unused(&cfg.value)?,
+                    PkgCmd::Sync => mare_pkg::sync(&cfg.value, &mut |l| println!("{l}"))?,
+                    PkgCmd::Upgrade { name } => {
+                        mare_pkg::upgrade(&cfg.value, name.as_deref(), &mut |l| println!("{l}"))?
+                    }
+                    PkgCmd::Restore => mare_pkg::restore(&cfg.value, &mut |l| println!("{l}"))?,
+                    PkgCmd::List => mare_pkg::list(&cfg.value, &mut |l| println!("{l}"))?,
+                    PkgCmd::Clean => mare_pkg::remove_unused(&cfg.value, &mut |l| println!("{l}"))?,
                 }
                 return Ok(0);
             }
@@ -388,6 +408,9 @@ async fn run(cli: Cli) -> Result<i32> {
                     }
                     SandboxCmd::Status { require_full } => crate::sandbox_cmd::status(*require_full),
                 });
+            }
+            Cmd::Peer { action: PeerCmd::Send { to, text } } => {
+                return crate::peer::send_cli(to.as_deref(), text).await;
             }
             Cmd::Rpc { action: RpcCmd::Schema } => {
                 print!("{}", mare_protocol::schema_text());

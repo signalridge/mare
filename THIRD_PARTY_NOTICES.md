@@ -378,3 +378,19 @@ SOFTWARE.
   (the head/tail cut in `crates/mare-binding/src/headtail.rs`); jcode `edit.rs` (the
   "only whitespace differs" hint); Codex `session_resume.rs` / `cwd_prompt.rs` (`resume_cwd`); dsh
   fs (binary refusal with type and size, file-identity keys).
+
+## Markdown styles and terminal images (SPEC §6.5.1, §6.5.3)
+
+- `crates/mare-tui/src/image.rs`: protocol detection by environment and the Kitty / iTerm2
+  encoders follow pi `packages/tui/src/terminal-image.ts` (`detectCapabilitiesFromEnvironment`,
+  `encodeKitty`, `encodeITerm2`, `calculateImageRows`); MIT, Copyright (c) 2025 Mario Zechner. The
+  sixel encoder is adapted from Yazi `yazi-adapter/src/drivers/sixel.rs` (MIT, Copyright (c) 2023
+  sxyazi), with quantization by the `quantette` crate; XTVERSION / DA1 detection follows Yazi
+  `yazi-emulator`.
+- `crates/mare-tui/src/markdown.rs`: element styles follow the sources named in SPEC §6.5.3 —
+  Codex `tui/src/markdown_render.rs` and `table_key_value.rs` (Apache-2.0, see the first Codex
+  section), pi `components/markdown.ts` (MIT, as above), Crush `internal/ui/styles` (MIT,
+  Copyright (c) Charmbracelet, Inc.), render-markdown.nvim `settings.lua` (MIT, Copyright (c)
+  MeanderingProgrammer), jcode `jcode-tui-markdown` (MIT). Designs only; no code copied verbatim
+  except the callout icon code points.
+- `crates/mare-cli/src/app.rs` `hyperlinks_by_env`: pi's OSC 8 terminal list (MIT, as above).

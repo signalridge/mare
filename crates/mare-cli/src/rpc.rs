@@ -418,6 +418,16 @@ async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Result<J, (i64,
             if !cp.text.starts_with('/') {
                 return Err((codes::INVALID_PARAMS, "commands start with `/`".into()));
             }
+            // TUI-only commands (e.g. /lua runs code in mare's Lua state) are never reachable
+            // over RPC or a peer connection (SPEC §5.2 lua-console)
+            let local_only = call_service(host, "commands", "local_only", vec![J::String(cp.text.clone())])
+                .await
+                .ok()
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if local_only {
+                return Err((codes::INVALID_PARAMS, "this command is only available in the terminal UI".into()));
+            }
             host.submit(&cp.text).await;
             Ok(ok())
         }
@@ -539,7 +549,16 @@ async fn inbound_message(
         let registered = claimed.as_ref().is_some_and(|n| {
             mare_binding::peers::list().iter().any(|e| e.get("name").and_then(J::as_str) == Some(n.as_str()))
         });
+        // `mare peer send` from a tool/hook child (SPEC §5.11, Yazi `ya pub`): it reports the
+        // MARE_SESSION_ID it was started with — self-reported like every field, so the message is
+        // held all the same; the label just says where it claims to come from
+        let own_session = call_service(&host, "session", "info", vec![])
+            .await
+            .ok()
+            .and_then(|v| v.get("id").and_then(J::as_str).map(str::to_string));
+        let from_child = mp.from.session_id.is_some() && mp.from.session_id == own_session && !registered;
         let name = match claimed {
+            _ if from_child => "a child process of this session".to_string(),
             Some(n) if registered => n,
             Some(n) => format!("{n} (not in the session registry)"),
             None => "unknown".to_string(),

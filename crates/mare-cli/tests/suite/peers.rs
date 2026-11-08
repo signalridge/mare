@@ -351,3 +351,47 @@ fn notify_when_idle_fires_once_then_on_exit() {
     assert_eq!(exited["state"], "exited");
     let _ = s.child.wait();
 }
+
+#[test]
+fn a_child_process_sends_to_its_own_session_and_the_message_is_held() {
+    let mut s = session_ui(json!([{ "text": "ok" }]), "", true);
+    let _wd = watchdog(s.child.id(), 45);
+    let state = s.primary.call("state.get", json!({}), |_| json!(null));
+    let session_id = state["result"]["session"]["id"].as_str().map(str::to_string);
+    // what a tool's child process does: MARE_PEER_SOCKET (+ MARE_SESSION_ID) from its environment
+    let send = Command::new(mare_bin())
+        .args(["peer", "send", "build finished: 3 warnings"])
+        .env("MARE_PEER_SOCKET", &s.sock)
+        .env("MARE_SESSION_ID", session_id.clone().unwrap_or_default())
+        .env("MARE_HOME", s._home.path())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // the receiving user is asked first; the source names this session's child
+    let t0 = Instant::now();
+    let ask = loop {
+        assert!(t0.elapsed() < Duration::from_secs(30), "the receiving user was never asked");
+        let m = s.primary.read();
+        if m["method"] == "ui.select" {
+            break m;
+        }
+    };
+    let title = ask["params"]["title"].as_str().unwrap().to_string();
+    if session_id.is_some() {
+        assert!(title.contains("a child process of this session"), "{title}");
+    }
+    s.primary.send(json!({ "jsonrpc": "2.0", "id": ask["id"], "result": { "index": 0 } }));
+    let out = send.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "held");
+    // without the variable (and no --to) it refuses instead of guessing a session
+    let out = Command::new(mare_bin())
+        .args(["peer", "send", "hello"])
+        .env_remove("MARE_PEER_SOCKET")
+        .env("MARE_HOME", s._home.path())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("MARE_PEER_SOCKET is not set"));
+    s.shutdown();
+}

@@ -38,6 +38,16 @@ bench *args:
 
 # end-to-end tests against a real model (SPEC §8): opencode Go `crouton-alpha-free` (override
 # with MARE_LIVE_MODEL). The key comes from gopass into the environment only; never in CI.
+# complex real-model evals through Harbor (SPEC §8): evals/tasks (codexradar qin-shi-huang,
+# pompeii, tool-use cases) and a Terminal-Bench 2.0 subset (evals/tbench.txt). Needs Docker and
+# `uv tool install harbor`; not in CI. group: own | tbench | all
+eval group="all" *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    OPENCODE_API_KEY="$(gopass show --password opencode-go/api_key)"
+    export OPENCODE_API_KEY
+    python3 evals/run.py {{group}} {{args}}
+
 live *args:
     #!/usr/bin/env bash
     set -euo pipefail

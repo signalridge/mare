@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use mare_binding::peers;
 use mare_binding::platform::{Ipc, IpcBackend};
 use mare_host::Host;
@@ -154,4 +154,81 @@ pub fn start(host: &Arc<Host>) -> Result<bool> {
     let root_id = root.borrow::<mare_kernel::Ctx>()?.id;
     host.kernel.on(root_id, "app/shutdown", off, -1000)?;
     Ok(true)
+}
+
+/// `mare peer send [--to …] <text>` (SPEC §5.11; Yazi `ya pub` + `YAZI_PID`): one message over a
+/// session's peer socket. Without `--to` it goes to `$MARE_PEER_SOCKET` — the session that
+/// started this process — and fails when that's unset instead of guessing another session. The
+/// receiver holds it until its user confirms, like every inbound message; message only, no
+/// actions. Exit code 0 when the receiver accepted it (held, delivered or handled).
+pub async fn send_cli(to: Option<&str>, text: &[String]) -> Result<i32> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let socket = match to {
+        Some(t) if std::path::Path::new(t).exists() => t.to_string(),
+        Some(t) => match peers::list().into_iter().find(|e| e.get("name").and_then(J::as_str) == Some(t)) {
+            Some(e) => e.get("socket").and_then(J::as_str).unwrap_or_default().to_string(),
+            None => anyhow::bail!("no session named {t:?} (and no such socket path)"),
+        },
+        None => match std::env::var("MARE_PEER_SOCKET") {
+            Ok(s) if !s.is_empty() => s,
+            _ => anyhow::bail!(
+                "MARE_PEER_SOCKET is not set: run this from a tool or hook inside a mare session with its peer socket on, or pass --to"
+            ),
+        },
+    };
+    let mut body = text.join(" ");
+    if body.trim().is_empty() {
+        tokio::io::stdin().read_to_string(&mut body).await?;
+    }
+    if body.trim().is_empty() {
+        anyhow::bail!("nothing to send");
+    }
+    let stream = <Ipc as IpcBackend>::connect(&socket).await.with_context(|| format!("connecting to {socket}"))?;
+    let (r, mut w) = tokio::io::split(stream);
+    let mut lines = BufReader::new(r).lines();
+    let send = |id: u64, method: &str, params: J| {
+        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string() + "\n"
+    };
+    w.write_all(
+        send(
+            1,
+            mare_protocol::methods::INITIALIZE,
+            json!({ "protocolVersion": mare_protocol::PROTOCOL_VERSION, "client": { "name": "mare peer send" } }),
+        )
+        .as_bytes(),
+    )
+    .await?;
+    let from = json!({
+        "name": "mare peer send",
+        "pid": std::process::id(),
+        "cwd": std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned()),
+        // the session this process was started from (the receiver labels it "a child process of
+        // this session" when it matches its own)
+        "sessionId": std::env::var("MARE_SESSION_ID").ok().filter(|s| !s.is_empty()),
+    });
+    w.write_all(send(2, mare_protocol::methods::PEER_MESSAGE, json!({ "text": body, "from": from })).as_bytes())
+        .await?;
+    w.flush().await?;
+    let deadline = std::time::Duration::from_secs(30);
+    loop {
+        let line = tokio::time::timeout(deadline, lines.next_line())
+            .await
+            .map_err(|_| anyhow::anyhow!("no answer from {socket} within 30s"))??
+            .ok_or_else(|| anyhow::anyhow!("{socket} closed the connection"))?;
+        let Ok(v) = serde_json::from_str::<J>(&line) else { continue };
+        if v.get("id").and_then(J::as_u64) != Some(2) {
+            if v.get("id").and_then(J::as_u64) == Some(1)
+                && let Some(e) = v.get("error")
+            {
+                anyhow::bail!("{socket}: {}", e.get("message").and_then(J::as_str).unwrap_or("initialize failed"));
+            }
+            continue;
+        }
+        if let Some(e) = v.get("error") {
+            anyhow::bail!("{socket}: {}", e.get("message").and_then(J::as_str).unwrap_or("refused"));
+        }
+        let status = v.pointer("/result/status").and_then(J::as_str).unwrap_or("sent");
+        println!("{status}");
+        return Ok(0);
+    }
 }

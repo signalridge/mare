@@ -1488,6 +1488,12 @@ impl App {
             "multiplexer": mux,
             // Terminal.app draws emoji one cell wide (the ui plugin picks ASCII icons there)
             "emoji_wide": env("TERM_PROGRAM").as_deref() != Some("Apple_Terminal"),
+            // SPEC §6.5.1 / §6.5.3: image protocol, OSC 8 links, cell size, what the probe heard
+            "images": image_protocol(&self.host.kernel.config(), &env, Some(probe)).name(),
+            "hyperlinks": hyperlinks_by_env(&env),
+            "xtversion": probe.xtversion.clone().unwrap_or_default(),
+            "da1": probe.da1.clone(),
+            "cell_px": probe.cell_px.map(|(w, h)| serde_json::json!([w, h])).unwrap_or(serde_json::Value::Null),
         });
         // `terminal_caps = { { match = { TERM_PROGRAM = "…" }, caps = { sync = false } }, … }`
         if let Some(entries) = self.host.kernel.config().get("terminal_caps").and_then(|v| v.as_array().cloned()) {
@@ -1527,6 +1533,19 @@ impl App {
         }
         if let Some(b) = caps.get("truecolor").and_then(|v| v.as_bool()) {
             self.renderer.color = if b { ColorMode::TrueColor } else { ColorMode::Ansi256 };
+        }
+        if let Some(p) = caps.get("images").and_then(|v| v.as_str()).and_then(mare_tui::image::Protocol::parse) {
+            mare_tui::image::set_protocol(p);
+        }
+        if let Some([w, h]) = caps
+            .get("cell_px")
+            .and_then(|v| v.as_array())
+            .map(|a| [a.first().and_then(|v| v.as_u64()).unwrap_or(0), a.get(1).and_then(|v| v.as_u64()).unwrap_or(0)])
+        {
+            mare_tui::image::set_cell_px(w as u32, h as u32);
+        }
+        if let Some(b) = caps.get("hyperlinks").and_then(|v| v.as_bool()) {
+            self.ui.theme.write().unwrap().md.osc8 = b;
         }
         *self.ui.caps.write().unwrap() = caps;
     }
@@ -2290,12 +2309,58 @@ impl Drop for TermGuard {
     }
 }
 
+/// OSC 8 hyperlinks by environment (pi `detectCapabilitiesFromEnvironment`): only terminals known
+/// to render them; unknown ones get `text (url)` so the URL never disappears (SPEC §6.5.3).
+fn hyperlinks_by_env(var: &dyn Fn(&str) -> Option<String>) -> bool {
+    let lower = |k: &str| var(k).unwrap_or_default().to_ascii_lowercase();
+    let (prog, term) = (lower("TERM_PROGRAM"), lower("TERM"));
+    if var("TMUX").is_some() || term.starts_with("tmux") || term.starts_with("screen") {
+        return false;
+    }
+    if lower("TERMINAL_EMULATOR") == "jetbrains-jediterm" {
+        return false;
+    }
+    ["herdr", "rex", "kitty", "ghostty", "wezterm", "warpterminal", "iterm.app", "alacritty", "vscode", "zed"]
+        .contains(&prog.as_str())
+        || var("KITTY_WINDOW_ID").is_some()
+        || var("WEZTERM_PANE").is_some()
+        || var("GHOSTTY_RESOURCES_DIR").is_some()
+        || var("ITERM_SESSION_ID").is_some()
+        || var("WT_SESSION").is_some()
+        || var("ALACRITTY_WINDOW_ID").is_some()
+        || term.contains("kitty")
+        || term.contains("ghostty")
+        || term.starts_with("alacritty")
+}
+
+/// Image protocol (SPEC §6.5.1): `images_protocol` wins, else environment then probe.
+fn image_protocol(
+    config: &serde_json::Value,
+    var: &dyn Fn(&str) -> Option<String>,
+    probe: Option<&mare_tui::term_input::Probe>,
+) -> mare_tui::image::Protocol {
+    use mare_tui::image::{Protocol, detect};
+    if let Some(p) = config.get("images_protocol").and_then(|v| v.as_str()).and_then(Protocol::parse) {
+        return p;
+    }
+    match probe {
+        Some(p) => detect(var, p.xtversion.as_deref(), &p.da1),
+        None => mare_tui::image::detect_env(var).unwrap_or(Protocol::None),
+    }
+}
+
 pub async fn run(
     opts: HostOptions,
     initial_prompt: Option<String>,
     startuptime: Option<std::path::PathBuf>,
 ) -> Result<i32> {
     let ui = UiShared::new();
+    // links and images by environment until the startup probe answers (SPEC §6.5.1 / §6.5.3)
+    {
+        let env = |k: &str| std::env::var(k).ok();
+        ui.theme.write().unwrap().md.osc8 = hyperlinks_by_env(&env);
+        mare_tui::image::set_protocol(image_protocol(&opts.config, &env, None));
+    }
     let (tx, mut ui_rx) = mpsc::unbounded_channel();
     *ui.tx.write().unwrap() = Some(tx);
     let (w, h) = terminal::size().unwrap_or((100, 40));

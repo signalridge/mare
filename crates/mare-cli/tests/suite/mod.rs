@@ -9,6 +9,7 @@ mod frontends;
 mod kernel;
 mod live;
 mod net;
+mod packages;
 mod peers;
 mod permissions;
 mod plugins;
