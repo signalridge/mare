@@ -13,6 +13,13 @@ use super::style::*;
 const SYNTAX_DUMP: &[u8] = include_bytes!("../assets/syntaxes.packdump");
 const THEME_DUMP: &[u8] = include_bytes!("../assets/theme.themedump");
 
+/// Load the syntax set + theme ahead of time (called in the background at `ui/ready`), so the
+/// first highlighted code block doesn't pay for deserialization.
+pub fn preload() {
+    let _ = syntax_set();
+    let _ = syn_theme();
+}
+
 fn syntax_set() -> &'static SyntaxSet {
     static SS: OnceLock<SyntaxSet> = OnceLock::new();
     SS.get_or_init(|| syntect::dumps::from_uncompressed_data(SYNTAX_DUMP).expect("curated syntax dump"))
@@ -21,6 +28,22 @@ fn syntax_set() -> &'static SyntaxSet {
 fn syn_theme() -> &'static SynTheme {
     static TH: OnceLock<SynTheme> = OnceLock::new();
     TH.get_or_init(|| syntect::dumps::from_binary(THEME_DUMP))
+}
+
+/// syntect's complete default grammar set (embedded compressed; loaded only for languages the
+/// curated set doesn't cover).
+fn full_syntax_set() -> &'static SyntaxSet {
+    static FULL: OnceLock<SyntaxSet> = OnceLock::new();
+    FULL.get_or_init(SyntaxSet::load_defaults_newlines)
+}
+
+fn find_in_full(lang: &str) -> Option<&'static SyntaxReference> {
+    let token = lang.trim().split(|c: char| c.is_whitespace() || c == ',' || c == '{').next()?.trim_start_matches('.');
+    if token.is_empty() {
+        return None;
+    }
+    let ss = full_syntax_set();
+    ss.find_syntax_by_token(token).or_else(|| ss.find_syntax_by_extension(&token.to_ascii_lowercase()))
 }
 
 /// Resolve a fence info string / extension / alias to a syntax.
@@ -108,15 +131,72 @@ fn plain_lines(code: &str, theme: &Theme) -> Vec<Line> {
 }
 
 /// Highlight a code snippet into lines. Background colors from the syntect theme are dropped.
+/// Highlighting is cached by (content hash, language) in a bounded LRU (SPEC §6.7): streaming
+/// re-renders the same code block every frame, and syntect is the expensive part.
+static CACHE: std::sync::Mutex<Option<HlCache>> = std::sync::Mutex::new(None);
+static CACHE_CAP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(256);
+
+struct HlCache {
+    map: std::collections::HashMap<u64, (u64, Vec<Line>)>,
+    tick: u64,
+}
+
+/// Set the LRU capacity (blocks); configurable from init.lua via `perf.highlight_cache`.
+pub fn set_cache_capacity(n: usize) {
+    CACHE_CAP.store(n.max(1), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Drop all cached highlights (session hibernation).
+pub fn clear_cache() {
+    *CACHE.lock().unwrap() = None;
+}
+
 pub fn highlight(code: &str, lang: &str, theme: &Theme) -> Vec<Line> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    code.hash(&mut h);
+    lang.hash(&mut h);
+    let key = h.finish();
+    {
+        let mut g = CACHE.lock().unwrap();
+        let c = g.get_or_insert_with(|| HlCache { map: Default::default(), tick: 0 });
+        c.tick += 1;
+        let tick = c.tick;
+        if let Some(e) = c.map.get_mut(&key) {
+            e.0 = tick;
+            return e.1.clone();
+        }
+    }
+    let lines = highlight_uncached(code, lang, theme);
+    let mut g = CACHE.lock().unwrap();
+    let c = g.get_or_insert_with(|| HlCache { map: Default::default(), tick: 0 });
+    let cap = CACHE_CAP.load(std::sync::atomic::Ordering::Relaxed);
+    if c.map.len() >= cap {
+        // evict the least recently used quarter
+        let mut ticks: Vec<u64> = c.map.values().map(|v| v.0).collect();
+        ticks.sort_unstable();
+        let cut = ticks[ticks.len() / 4];
+        c.map.retain(|_, v| v.0 > cut);
+    }
+    let tick = c.tick;
+    c.map.insert(key, (tick, lines.clone()));
+    lines
+}
+
+fn highlight_uncached(code: &str, lang: &str, theme: &Theme) -> Vec<Line> {
     if matches!(lang.trim().to_ascii_lowercase().as_str(), "diff" | "patch" | "udiff") {
         return diff_lines(code, theme);
     }
-    let Some(syntax) = find_syntax(lang) else {
-        return plain_lines(code, theme);
+    // curated set first; rare languages fall back to syntect's full (compressed, embedded) set,
+    // decompressed on first use
+    let (ss, syntax) = match find_syntax(lang) {
+        Some(s) => (syntax_set(), s),
+        None => match find_in_full(lang) {
+            Some(s) => (full_syntax_set(), s),
+            None => return plain_lines(code, theme),
+        },
     };
     let mut h = HighlightLines::new(syntax, syn_theme());
-    let ss = syntax_set();
     let mut out = Vec::new();
     for raw in code.split_inclusive('\n') {
         let line_src = expand_tabs(raw);

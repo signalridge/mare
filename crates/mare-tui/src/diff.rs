@@ -18,14 +18,91 @@ struct Row<'a> {
     kind: Kind,
     num: usize,
     text: &'a str,
+    /// for a changed line paired with its counterpart: byte ranges (in the cleaned text) of the
+    /// words that differ — painted with a stronger background (word-level diff)
+    words: Vec<std::ops::Range<usize>>,
+}
+
+fn clean(text: &str) -> String {
+    expand_tabs(&sanitize(text.trim_end_matches(['\n', '\r'])))
+}
+
+/// Byte ranges of the words that differ between a removed and an added line.
+fn word_changes(old: &str, new: &str) -> (Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>) {
+    let d = TextDiff::from_words(old, new);
+    // pointless when almost everything changed: the line background already says it
+    if d.ratio() < 0.4 {
+        return (vec![], vec![]);
+    }
+    let (mut o, mut n) = (vec![], vec![]);
+    let (mut oi, mut ni) = (0usize, 0usize);
+    for c in d.iter_all_changes() {
+        let len = c.value().len();
+        match c.tag() {
+            ChangeTag::Equal => {
+                oi += len;
+                ni += len;
+            }
+            ChangeTag::Delete => {
+                if !c.value().trim().is_empty() {
+                    o.push(oi..oi + len);
+                }
+                oi += len;
+            }
+            ChangeTag::Insert => {
+                if !c.value().trim().is_empty() {
+                    n.push(ni..ni + len);
+                }
+                ni += len;
+            }
+        }
+    }
+    (o, n)
+}
+
+/// Overlay `st` on the parts of `line` that fall in `ranges` (byte offsets into its text).
+fn emphasize(line: Line, ranges: &[std::ops::Range<usize>], st: Style) -> Line {
+    if ranges.is_empty() {
+        return line;
+    }
+    let mut out = Line { spans: vec![], fill_bg: line.fill_bg };
+    let mut pos = 0usize;
+    for span in line.spans {
+        let mut start = 0usize;
+        let bytes = span.text.len();
+        // split the span at range boundaries
+        let mut cuts: Vec<usize> = ranges
+            .iter()
+            .flat_map(|r| [r.start, r.end])
+            .filter(|&b| b > pos && b < pos + bytes)
+            .map(|b| b - pos)
+            .filter(|&b| span.text.is_char_boundary(b))
+            .collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        cuts.push(bytes);
+        for end in cuts {
+            let piece = &span.text[start..end];
+            let at = pos + start;
+            let hit = ranges.iter().any(|r| at >= r.start && at < r.end);
+            out.push(Span::styled(piece, if hit { span.style.patch(st) } else { span.style }));
+            start = end;
+        }
+        pos += bytes;
+    }
+    out
 }
 
 fn render_row(row: &Row, gutter: usize, path: Option<&str>, width: usize, theme: &Theme) -> Line {
-    let text = expand_tabs(&sanitize(row.text.trim_end_matches(['\n', '\r'])));
-    let content = match path {
+    let text = clean(row.text);
+    let mut content = match path {
         Some(p) => highlight_line_for_path(&text, p, theme),
         None => Line::styled(text, theme.fg("text")),
     };
+    if !row.words.is_empty() {
+        let st = theme.style(if row.kind == Kind::Add { "diff_add_word" } else { "diff_del_word" });
+        content = emphasize(content, &row.words, st);
+    }
     let (sign, sign_st, bg) = match row.kind {
         Kind::Ctx => (" ", theme.fg("dim"), None),
         Kind::Add => ("+", theme.fg("diff_add_fg"), Some(theme.get("diff_add_bg"))),
@@ -56,23 +133,43 @@ fn digits(n: usize) -> usize {
     n.max(1).to_string().len()
 }
 
+/// "+N −M" summary above an edit (SPEC §6.8).
+fn stats_line(adds: usize, dels: usize, theme: &Theme) -> Line {
+    Line::new(vec![
+        Span::styled(format!("+{adds}"), theme.fg("diff_add_fg")),
+        Span::styled(" ", Style::new()),
+        Span::styled(format!("−{dels}"), theme.fg("diff_del_fg")),
+    ])
+}
+
 /// Render a diff between two texts with 3 lines of context.
 pub fn render_diff(old: &str, new: &str, path: Option<&str>, width: usize, theme: &Theme) -> Vec<Line> {
     let diff = TextDiff::from_lines(old, new);
     let gutter = digits(old.lines().count().max(new.lines().count()));
-    let mut out = Vec::new();
+    let (adds, dels) = diff_stats(old, new);
+    let mut out = vec![stats_line(adds, dels, theme)];
     for (gi, group) in diff.grouped_ops(CONTEXT).iter().enumerate() {
         if gi > 0 {
             out.push(separator(gutter, theme));
         }
         for op in group {
-            for change in diff.iter_changes(op) {
+            let changes: Vec<_> = diff.iter_changes(op).collect();
+            // a replaced block: pair the i-th removed line with the i-th added one
+            let dels: Vec<usize> = (0..changes.len()).filter(|&i| changes[i].tag() == ChangeTag::Delete).collect();
+            let adds: Vec<usize> = (0..changes.len()).filter(|&i| changes[i].tag() == ChangeTag::Insert).collect();
+            let mut words: Vec<Vec<std::ops::Range<usize>>> = vec![vec![]; changes.len()];
+            for (&d, &a) in dels.iter().zip(&adds) {
+                let (o, n) = word_changes(&clean(changes[d].value()), &clean(changes[a].value()));
+                words[d] = o;
+                words[a] = n;
+            }
+            for (i, change) in changes.iter().enumerate() {
                 let (kind, num) = match change.tag() {
                     ChangeTag::Equal => (Kind::Ctx, change.new_index().unwrap_or(0) + 1),
                     ChangeTag::Insert => (Kind::Add, change.new_index().unwrap_or(0) + 1),
                     ChangeTag::Delete => (Kind::Del, change.old_index().unwrap_or(0) + 1),
                 };
-                let row = Row { kind, num, text: change.value() };
+                let row = Row { kind, num, text: change.value(), words: std::mem::take(&mut words[i]) };
                 out.push(render_row(&row, gutter, path, width, theme));
             }
         }
@@ -97,24 +194,33 @@ fn parse_hunk(h: &str) -> Option<(usize, usize, usize, usize)> {
     Some((a, b, c, d))
 }
 
-/// Render an existing unified diff (e.g. from `git diff` or a patch).
+/// Render an existing unified diff (e.g. from `git diff` or a patch). Replaced lines get the
+/// same word-level highlight as [`render_diff`].
 pub fn render_unified(diff: &str, width: usize, theme: &Theme) -> Vec<Line> {
     let mut max_line = 1;
-    let mut path: Option<String> = None;
     for l in diff.lines() {
         if let Some((a, b, c, d)) = parse_hunk(l) {
             max_line = max_line.max(a + b).max(c + d);
         }
     }
     let gutter = digits(max_line);
-    let mut out = Vec::new();
+    let adds = diff.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).count();
+    let dels = diff.lines().filter(|l| l.starts_with('-') && !l.starts_with("---")).count();
+    let mut out = vec![stats_line(adds, dels, theme)];
+    // rows per hunk; None = separator
+    enum Item<'a> {
+        Sep,
+        Row(Kind, usize, &'a str, Option<String>),
+    }
+    let mut items: Vec<Item> = vec![];
     let (mut old_n, mut new_n) = (0usize, 0usize);
     let mut hunks = 0;
     let mut in_hunk = false;
+    let mut path: Option<String> = None;
     for l in diff.lines() {
         if let Some((a, _, c, _)) = parse_hunk(l) {
             if hunks > 0 {
-                out.push(separator(gutter, theme));
+                items.push(Item::Sep);
             }
             hunks += 1;
             old_n = a;
@@ -153,7 +259,46 @@ pub fn render_unified(diff: &str, width: usize, theme: &Theme) -> Vec<Line> {
                 (Kind::Ctx, new_n - 1, l.get(1..).unwrap_or(""))
             }
         };
-        out.push(render_row(&Row { kind, num, text }, gutter, path.as_deref(), width, theme));
+        items.push(Item::Row(kind, num, text, path.clone()));
+    }
+    // word-level pairs: a run of removed lines followed by a run of added lines
+    let mut words: Vec<Vec<std::ops::Range<usize>>> = vec![vec![]; items.len()];
+    let kind_at = |i: usize| match &items[i] {
+        Item::Row(k, ..) => Some(*k),
+        Item::Sep => None,
+    };
+    let text_at = |i: usize| match &items[i] {
+        Item::Row(_, _, t, _) => clean(t),
+        Item::Sep => String::new(),
+    };
+    let mut i = 0;
+    while i < items.len() {
+        if kind_at(i) == Some(Kind::Del) {
+            let ds = i;
+            while i < items.len() && kind_at(i) == Some(Kind::Del) {
+                i += 1;
+            }
+            let as_ = i;
+            while i < items.len() && kind_at(i) == Some(Kind::Add) {
+                i += 1;
+            }
+            for k in 0..(as_ - ds).min(i - as_) {
+                let (o, n) = word_changes(&text_at(ds + k), &text_at(as_ + k));
+                words[ds + k] = o;
+                words[as_ + k] = n;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    for (idx, it) in items.iter().enumerate() {
+        match it {
+            Item::Sep => out.push(separator(gutter, theme)),
+            Item::Row(kind, num, text, p) => {
+                let row = Row { kind: *kind, num: *num, text, words: std::mem::take(&mut words[idx]) };
+                out.push(render_row(&row, gutter, p.as_deref(), width, theme));
+            }
+        }
     }
     out
 }
@@ -176,6 +321,19 @@ pub fn diff_stats(old: &str, new: &str) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_level_changes() {
+        let (o, n) = word_changes("let x = foo(1, 2);", "let x = bar(1, 2);");
+        assert_eq!(o.len(), 1);
+        assert_eq!(n.len(), 1);
+        assert!(&"let x = foo(1, 2);"[o[0].clone()].contains("foo"));
+        let theme = Theme::default();
+        let lines = render_diff("let x = foo(1, 2);\n", "let x = bar(1, 2);\n", None, 80, &theme);
+        let word_bg = theme.style("diff_add_word").bg;
+        assert_eq!(lines[0].plain(), "+1 −1");
+        assert!(lines[2].spans.iter().any(|s| s.style.bg == word_bg && s.text.contains("bar")));
+    }
 
     fn sample() -> (String, String) {
         let old: String = (1..=30).map(|i| format!("line {i}\n")).collect();

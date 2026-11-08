@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use mlua::{AnyUserData, Function, MultiValue, Table, Value};
+use mlua::{AnyUserData, Function, MultiValue, ObjectLike, Table, Value};
 
 use mare_kernel::Kernel;
 use mare_plugin::loader;
@@ -33,6 +33,15 @@ pub struct Host {
     pub mode: Mode,
     pub cwd: PathBuf,
     root: AnyUserData,
+    /// what built the config, for `/reload config`
+    reload: ReloadInfo,
+}
+
+#[derive(Clone)]
+struct ReloadInfo {
+    load_init: bool,
+    project_trusted: bool,
+    cli: serde_json::Value,
 }
 
 impl Host {
@@ -54,53 +63,24 @@ impl Host {
         let mare = lua::install(&lua, &env)?;
         agent::install(&lua, &mare)?;
         mare.set("trusted", opts.project_trusted)?;
-        let _watchdog = mare_kernel::install_watchdog(&lua, std::time::Duration::from_secs(10))?;
+        // per-callback limit for Lua that never yields (SPEC §3.6): `watchdog_ms` (default 10s)
+        let watchdog_ms = opts
+            .config
+            .get("watchdog_ms")
+            .and_then(|v| v.as_u64())
+            .or_else(|| std::env::var("MARE_WATCHDOG_MS").ok().and_then(|v| v.parse().ok()))
+            .unwrap_or(10_000);
+        let _watchdog = mare_kernel::install_watchdog(&lua, std::time::Duration::from_millis(watchdog_ms))?;
         // init.lua runs in the host VM (like Neovim) so closures — keymaps, component overrides,
         // renderers — are live; data calls (setup/plugin/packages/tool.command) fill mare.config.
+        mare_shared::profile::mark("rust init + primitives");
+        let t_init = std::time::Instant::now();
         let config = if opts.load_init {
-            mare.set("config", lua.create_table()?)?;
-            lua.load(mare_config::CONFIG_API)
-                .set_name("@core/config_api")
-                .call::<()>((mare.clone(), mare.get::<Table>("config")?))?;
-            mare_plugin::config_load::install_plugin_config_apis(
-                &lua,
-                &mare,
-                &mare.get::<Table>("config")?,
-                &opts.cwd,
-                opts.project_trusted,
-            )?;
-            let mut files = vec![mare_config::user_init()];
-            if opts.project_trusted {
-                files.push(opts.cwd.join(".mare/init.lua"));
-            }
-            for f in files.iter().filter(|f| f.exists()) {
-                let code = std::fs::read_to_string(f)?;
-                lua.load(&code)
-                    .set_name(format!("@{}", f.display()))
-                    .set_environment(mare_shared::lua::isolated_env(&lua)?)
-                    .exec_async()
-                    .await
-                    .map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?;
-            }
-            let mut cfg =
-                mare_config::Config { value: mare_shared::lua::lua_to_json(&lua, mare.get::<Value>("config")?)? };
-            if !cfg.value.is_object() {
-                cfg.value = serde_json::json!({});
-            }
-            mare_config::merge_json(&mut cfg.value, opts.config.clone());
-            cfg.apply_state_defaults();
-            let t = match mare_shared::lua::json_to_lua(&lua, &cfg.value)? {
-                Value::Table(t) => t,
-                _ => lua.create_table()?,
-            };
-            mare.set("config", t.clone())?;
-            // keep the config API writing into the live table
-            lua.load(mare_config::CONFIG_API).set_name("@core/config_api").call::<()>((mare.clone(), t.clone()))?;
-            mare_plugin::config_load::install_plugin_config_apis(&lua, &mare, &t, &opts.cwd, opts.project_trusted)?;
-            cfg.value
+            evaluate_config(&lua, &mare, &opts.cwd, opts.project_trusted, &opts.config).await?
         } else {
             opts.config.clone()
         };
+        mare_shared::profile::record("init.lua", t_init.elapsed());
         let kernel = Kernel::new(lua, config.clone())?;
         let sources = loader::discover(&config, &opts.cwd, opts.project_trusted, opts.no_user_plugins);
         let mut defs = Vec::new();
@@ -125,19 +105,188 @@ impl Host {
             })
             .unwrap_or_default();
         defs.retain(|d| !disabled.contains(&d.name));
+        // mare.builtins.profile / disable / enable (SPEC §3.5.1)
+        defs.retain(|d| d.source.origin != mare_kernel::Origin::Builtin || loader::builtin_enabled(&d.name, &config));
         kernel.set_defs(defs);
         let root = mare_kernel::root_ctx(&kernel)?;
+        let t_plugins = std::time::Instant::now();
         kernel.start().await.context("starting plugins")?;
+        mare_shared::profile::record("plugins (all)", t_plugins.elapsed());
         // Host lives on the single-threaded actor runtime; Arc (not Rc) so frontends can share it
         // the same way across modes. It is intentionally !Send.
+        let reload =
+            ReloadInfo { load_init: opts.load_init, project_trusted: opts.project_trusted, cli: opts.config.clone() };
         #[allow(clippy::arc_with_non_send_sync)]
-        let host = Arc::new(Self { kernel, ui, mode: opts.mode, cwd: opts.cwd, root });
-        host.kernel.emit("app/ready", MultiValue::new()).await;
+        let host = Arc::new(Self { kernel, ui, mode: opts.mode, cwd: opts.cwd, root, reload });
+        host.install_config_runtime()?;
+        host.install_wait_hook()?;
+        // The interactive TUI emits app/ready itself *after* its first frame, so session restore
+        // (-c / -r) and other app/ready work never delay the input box (SPEC §3.2.1).
+        if opts.mode != Mode::Tui {
+            host.kernel.emit("app/ready", MultiValue::new()).await;
+        }
         Ok(host)
     }
 
     pub fn lua(&self) -> &mlua::Lua {
         self.kernel.lua()
+    }
+
+    /// `mare.ui.select/input/confirm` (whoever implements them) report "waiting for the user" as
+    /// the public events `ui/wait-start` / `ui/wait-end` with `{kind, title}` — integrations such
+    /// as herdr's pane state build on them.
+    fn install_wait_hook(&self) -> Result<()> {
+        let lua = self.lua();
+        let ui: Table = lua.globals().get::<Table>("mare")?.get("ui")?;
+        let k = self.kernel.clone();
+        let hook = lua.create_async_function(move |_, (phase, info): (String, Value)| {
+            let k = k.clone();
+            async move {
+                k.emit(&format!("ui/wait-{phase}"), MultiValue::from_vec(vec![info])).await;
+                Ok(())
+            }
+        })?;
+        ui.raw_set("_wait_hook", hook)?;
+        Ok(())
+    }
+
+    /// After startup: register `mare.on` subscriptions from init.lua on the root ctx, make
+    /// `mare.o.x = v` emit `option/changed`, and expose `mare.reload_config` / `config_sources` / `config_warnings` (SPEC §9.1).
+    fn install_config_runtime(self: &Arc<Self>) -> Result<()> {
+        let lua = self.lua().clone();
+        let mare: Table = lua.globals().get("mare")?;
+        mare.set("_layer", "runtime")?;
+        mare.set("_layer_runtime", "runtime")?;
+        let root = self.root.clone();
+        let on_now = lua.create_function(move |_, (event, f): (String, Function)| {
+            let on: Function = root.get("on")?;
+            on.call::<Function>((root.clone(), event, f))
+        })?;
+        mare.set("_on_now", on_now.clone())?;
+        let unsubs = lua.create_table()?;
+        if let Ok(Value::Table(pending)) = mare.get::<Value>("_pending_on") {
+            for e in pending.sequence_values::<Table>() {
+                let e = e?;
+                let off: Function = on_now.call((e.get::<String>(1)?, e.get::<Function>(2)?))?;
+                unsubs.push(off)?;
+            }
+            mare.set("_pending_on", lua.create_table()?)?;
+        }
+        mare.set("_on_unsub", unsubs)?;
+        let k = self.kernel.clone();
+        mare.set(
+            "_option_changed",
+            lua.create_function(move |lua, (name, value): (String, Value)| {
+                // keep the kernel's config copy current so plugins (re)started later see the
+                // runtime value, not the one init.lua produced
+                let mut cfg = k.config();
+                if let Some(o) = cfg.as_object_mut() {
+                    o.insert(name.clone(), mare_shared::lua::lua_to_json(lua, value.clone())?);
+                    k.set_config(cfg);
+                }
+                let payload = lua.create_table()?;
+                payload.set("name", name)?;
+                payload.set("value", value)?;
+                let k = k.clone();
+                tokio::task::spawn_local(async move {
+                    k.emit("option/changed", MultiValue::from_vec(vec![Value::Table(payload)])).await;
+                });
+                Ok(())
+            })?,
+        )?;
+        let weak = Arc::downgrade(self);
+        // public config introspection used by /config and /reload config (SPEC §3.5.1: builtins
+        // only use public API, so a replacement commands plugin can do the same)
+        lua.load(
+            r#"local mare = ...
+            function mare.config_sources() return rawget(mare, "_sources") or {} end
+            function mare.config_warnings() return rawget(mare, "_warnings") or {} end"#,
+        )
+        .set_name("=config_introspection")
+        .call::<()>(mare.clone())?;
+        mare.set(
+            "reload_config",
+            lua.create_async_function(move |lua, ()| {
+                let weak = weak.clone();
+                async move {
+                    let Some(h) = weak.upgrade() else { return Ok(Value::Nil) };
+                    let r = h.reload_config().await.map_err(|e| mlua::Error::runtime(e.to_string()))?;
+                    mare_shared::lua::json_to_lua(&lua, &r)
+                }
+            })?,
+        )?;
+        Ok(())
+    }
+
+    /// `/reload config`: re-run init.lua (+ trusted project config), diff against the current
+    /// effective config, reload only plugins whose opts changed and notify changed core options.
+    /// Returns `{changed = {...}, reloaded = {...}, warnings = {...}}`.
+    pub async fn reload_config(self: &Arc<Self>) -> Result<serde_json::Value> {
+        if !self.reload.load_init {
+            anyhow::bail!("config reload is unavailable (started without user config)");
+        }
+        let lua = self.lua().clone();
+        let mare: Table = lua.globals().get("mare")?;
+        let old = self.kernel.config();
+        // drop mare.on subscriptions from the previous run; init.lua re-adds them
+        if let Ok(Value::Table(unsubs)) = mare.get::<Value>("_on_unsub") {
+            for f in unsubs.sequence_values::<Function>().flatten() {
+                let _ = f.call::<()>(());
+            }
+        }
+        // init.lua runs as the user/project layer again; install_config_runtime re-arms these
+        for k in ["_on_now", "_layer_runtime", "_option_changed"] {
+            mare.set(k, Value::Nil)?;
+        }
+        mare.set("_warnings", lua.create_table()?)?;
+        let new = evaluate_config(&lua, &mare, &self.cwd, self.reload.project_trusted, &self.reload.cli).await?;
+        self.kernel.set_config(new.clone());
+        let mut changed = vec![];
+        let keys: std::collections::BTreeSet<&String> = old
+            .as_object()
+            .into_iter()
+            .flat_map(|o| o.keys())
+            .chain(new.as_object().into_iter().flat_map(|o| o.keys()))
+            .collect();
+        for k in keys {
+            if k != "plugins" && old.get(k) != new.get(k) {
+                changed.push(k.clone());
+            }
+        }
+        // plugins whose opts changed → reload just those (and their dependents)
+        let empty = serde_json::json!({});
+        let po = old.get("plugins").unwrap_or(&empty);
+        let pn = new.get("plugins").unwrap_or(&empty);
+        let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for o in [po, pn] {
+            if let Some(m) = o.as_object() {
+                names.extend(m.keys().cloned());
+            }
+        }
+        let mut reloaded = vec![];
+        for n in names {
+            if po.get(&n) != pn.get(&n) && self.kernel.def_names().contains(&n) {
+                changed.push(format!("plugins.{n}"));
+                match self.kernel.reload(Some(&n)).await {
+                    Ok(v) => reloaded.extend(v),
+                    Err(e) => tracing::warn!("reload {n}: {e}"),
+                }
+            }
+        }
+        reloaded.sort();
+        reloaded.dedup();
+        // core options take effect immediately (theme next frame, prompt sections next request)
+        self.install_config_runtime()?;
+        if let Ok(f) = mare.get::<Function>("_option_changed") {
+            for k in &changed {
+                if !k.starts_with("plugins.") {
+                    let v = mare_shared::lua::json_to_lua(&lua, new.get(k).unwrap_or(&serde_json::Value::Null))?;
+                    let _ = f.call::<()>((k.clone(), v));
+                }
+            }
+        }
+        let warnings: Vec<String> = mare.get::<Option<Vec<String>>>("_warnings")?.unwrap_or_default();
+        Ok(serde_json::json!({ "changed": changed, "reloaded": reloaded, "warnings": warnings }))
     }
 
     /// Call `service:method(...)` with the root ctx as caller.
@@ -173,6 +322,11 @@ impl Host {
     /// Run one prompt to completion. Returns `{text, messages, usage, error?}` as JSON.
     pub async fn prompt(&self, text: &str, opts: serde_json::Value) -> Result<serde_json::Value> {
         self.frontend("frontend/prompt", serde_json::json!({ "text": text, "opts": opts })).await
+    }
+
+    /// Continue an interrupted turn from the existing context (no new user message).
+    pub async fn continue_turn(&self) -> Result<serde_json::Value> {
+        self.frontend("frontend/continue", serde_json::json!({})).await
     }
 
     pub async fn steer(&self, text: &str) -> Result<()> {
@@ -237,4 +391,92 @@ impl Host {
             _ => None,
         }
     }
+}
+
+/// Evaluate the configuration in the host VM with the six layers of SPEC §9.1, low → high:
+/// option defaults < state.json < user init.lua < project .mare/init.lua < env `MARE_<OPTION>`
+/// < CLI (`--model`, `--set k=v`, …). Records each key's source in `mare._sources` for `/config`.
+async fn run_init_files(lua: &mlua::Lua, mare: &Table, files: &[(std::path::PathBuf, &str)]) -> Result<()> {
+    for (f, layer) in files.iter().filter(|(f, _)| f.exists()) {
+        mare.set("_layer", *layer)?;
+        let code = std::fs::read_to_string(f)?;
+        lua.load(&code)
+            .set_name(format!("@{}", f.display()))
+            .set_environment(mare_shared::lua::isolated_env(lua)?)
+            .exec_async()
+            .await
+            .map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?;
+    }
+    Ok(())
+}
+
+async fn evaluate_config(
+    lua: &mlua::Lua,
+    mare: &Table,
+    cwd: &std::path::Path,
+    project_trusted: bool,
+    cli: &serde_json::Value,
+) -> Result<serde_json::Value> {
+    mare_shared::lua::begin_config_eval(lua)?;
+    let c = lua.create_table()?;
+    mare.set("config", c.clone())?;
+    mare.set("_sources", lua.create_table()?)?;
+    lua.load(mare_config::CONFIG_API).set_name("@core/config_api").call::<()>((mare.clone(), c.clone()))?;
+    mare_plugin::config_load::install_plugin_config_apis(lua, mare, &c, cwd, project_trusted)?;
+    let mut files = vec![(mare_config::user_init(), "user")];
+    if project_trusted {
+        files.push((cwd.join(".mare/init.lua"), "project"));
+    }
+    // keymaps bound by the previous evaluation are dropped so /reload config doesn't stack them
+    if let Ok(Value::Table(prev)) = mare.get::<Value>("_config_keymaps")
+        && let Ok(Value::Table(km)) = mare.get::<Value>("keymap")
+        && let Ok(remove) = km.get::<Function>("remove")
+    {
+        for h in prev.sequence_values::<Value>().flatten() {
+            let _ = remove.call::<()>(h);
+        }
+    }
+    mare.set("_config_keymaps", lua.create_table()?)?;
+    mare.set("_in_config", true)?;
+    let r = run_init_files(lua, mare, &files).await;
+    mare.set("_in_config", false)?;
+    r?;
+    let mut cfg = mare_config::Config {
+        value: mare_shared::lua::config_to_json(lua, mare.get::<Value>("config")?)?,
+        warnings: vec![],
+    };
+    if !cfg.value.is_object() {
+        cfg.value = serde_json::json!({});
+    }
+    let sources: Table = mare.get("_sources")?;
+    let src = |key: &str, layer: &str| -> mlua::Result<()> {
+        let t = lua.create_table()?;
+        t.set("layer", layer)?;
+        sources.set(key, t)
+    };
+    for k in cfg.apply_state_defaults() {
+        src(&k, "state")?;
+    }
+    for (k, v) in mare_config::env_overrides() {
+        cfg.set_dotted(&k, v);
+        src(&k, &format!("env MARE_{}", k.to_uppercase()))?;
+    }
+    if let Some(obj) = cli.as_object() {
+        for k in obj.keys() {
+            src(k, "cli")?;
+        }
+    }
+    mare_config::merge_json(&mut cfg.value, cli.clone());
+    // refill the table the config API closures write into (no second evaluation of plugin defs)
+    let keys: Vec<Value> = c.pairs::<Value, Value>().filter_map(|kv| kv.ok().map(|(k, _)| k)).collect();
+    for k in keys {
+        c.raw_set(k, Value::Nil)?;
+    }
+    if let Value::Table(t) = mare_shared::lua::config_to_lua(lua, &cfg.value)? {
+        for kv in t.pairs::<Value, Value>() {
+            let (k, v) = kv?;
+            c.raw_set(k, v)?;
+        }
+    }
+    Ok(cfg.value)
 }

@@ -12,6 +12,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+nucleo-matcher.workspace = true
 mare-shared.workspace = true
 crossterm.workspace = true
 pulldown-cmark.workspace = true

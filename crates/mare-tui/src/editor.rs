@@ -583,7 +583,7 @@ impl Editor {
         let norm: String = norm.split('\n').map(expand_tabs).collect::<Vec<_>>().join("\n");
         let nlines = norm.split('\n').count();
         self.begin(LastOp::Other);
-        if nlines > 10 || norm.chars().count() > 1000 {
+        if nlines > 10 || norm.chars().count() > 800 {
             self.paste_counter += 1;
             let token = format!("[Pasted text #{} +{} lines]", self.paste_counter, nlines);
             self.pastes.push(Paste { token: token.clone(), content: norm });
@@ -591,6 +591,15 @@ impl Editor {
         } else {
             self.insert_str(&norm);
         }
+        self.last_op = LastOp::Other;
+    }
+
+    /// Insert an atomic placeholder (deleted as a whole, expanded to `content` by `text()`).
+    /// Used for `[Image #N]` attachment markers.
+    pub fn insert_token(&mut self, token: &str, content: &str) {
+        self.begin(LastOp::Other);
+        self.pastes.push(Paste { token: token.to_string(), content: content.to_string() });
+        self.insert_str(token);
         self.last_op = LastOp::Other;
     }
 

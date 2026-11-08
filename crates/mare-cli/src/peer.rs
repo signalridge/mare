@@ -1,0 +1,127 @@
+//! Peer sessions (SPEC §5.11, core part): serve the bidirectional RPC of §5.8 on a local socket
+//! `<state>/peers/<pid>.sock` (mode 0600, any number of clients, each with its own ctx) and keep a
+//! registry entry `<state>/peers/<pid>.json` with name, pid, cwd, socket and the unified status
+//! (§5.10). Both are removed on `app/shutdown`, which every exit path goes through.
+//!
+//! Interactive TUI sessions register by default; headless and `--rpc` only with `--peer`.
+//! `mare.setup { peer = false }` disables it; `peer = { name = "..." }` names the session.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use mare_binding::peers;
+use mare_binding::platform::{Ipc, IpcBackend};
+use mare_host::Host;
+use serde_json::{Value as J, json};
+use tokio::sync::mpsc;
+
+/// How often the registry file is rewritten at most while the status changes.
+const STATUS_WRITE_INTERVAL: Duration = Duration::from_millis(200);
+
+/// `peer` option: disabled by `false`; `{name = ...}` or `true`/absent = enabled with defaults.
+fn option(host: &Host) -> Option<J> {
+    match host.kernel.config().get("peer").cloned() {
+        Some(J::Bool(false)) => None,
+        Some(v @ J::Object(_)) => Some(v),
+        _ => Some(json!({})),
+    }
+}
+
+fn default_name(host: &Host) -> String {
+    let base = host.cwd.file_name().and_then(|s| s.to_str()).unwrap_or("mare").to_string();
+    format!("{base}-{:02x}", std::process::id() & 0xff)
+}
+
+fn current_status(host: &Host) -> J {
+    let lua = host.lua();
+    let Some(svc) = host.service_table("status") else { return J::Null };
+    let Ok(get) = svc.get::<mlua::Function>("get") else { return J::Null };
+    get.call::<mlua::Value>(()).ok().and_then(|v| mare_shared::lua::lua_to_json(lua, v).ok()).unwrap_or(J::Null)
+}
+
+/// Start serving and register this session. Returns `Ok(false)` when disabled by config.
+pub fn start(host: &Arc<Host>) -> Result<bool> {
+    let Some(opt) = option(host) else { return Ok(false) };
+    let pid = std::process::id();
+    // drop entries of sessions that are gone before adding ours
+    let _ = peers::list();
+    let sock = peers::socket_path(pid);
+    let listener = <Ipc as IpcBackend>::bind(&sock, 0o600)?;
+
+    let entry = Rc::new(RefCell::new(json!({
+        "name": opt.get("name").and_then(J::as_str).map(str::to_string).unwrap_or_else(|| default_name(host)),
+        "pid": pid,
+        "cwd": host.cwd.to_string_lossy(),
+        "socket": sock.to_string_lossy(),
+        "mode": host.mode.as_str(),
+        "started": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0),
+        "status": current_status(host),
+    })));
+    peers::write_self(&entry.borrow())?;
+
+    // accept loop: every connection is a secondary RPC frontend with its own ctx
+    let h = host.clone();
+    let accept = tokio::task::spawn_local(async move {
+        loop {
+            match <Ipc as IpcBackend>::accept(&listener).await {
+                Ok(stream) => {
+                    let (r, w) = tokio::io::split(stream);
+                    tokio::task::spawn_local(crate::rpc::serve(h.clone(), r, w, false, std::future::pending()));
+                }
+                Err(e) => {
+                    tracing::warn!("peer socket accept: {e}");
+                    break;
+                }
+            }
+        }
+    });
+
+    // keep the registry's status current (throttled; the last change is always written)
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    host.kernel.add_tap(tx);
+    let e2 = entry.clone();
+    let status = tokio::task::spawn_local(async move {
+        while let Some(ev) = rx.recv().await {
+            if ev.name != "status/changed" {
+                continue;
+            }
+            let mut latest = ev.payload;
+            // coalesce a burst: wait out the interval, keep only the newest state
+            let deadline = tokio::time::Instant::now() + STATUS_WRITE_INTERVAL;
+            while let Ok(Some(ev)) = tokio::time::timeout_at(deadline, rx.recv()).await {
+                if ev.name == "status/changed" {
+                    latest = ev.payload;
+                }
+            }
+            e2.borrow_mut()["status"] = latest;
+            if peers::self_entry().is_none() {
+                break; // unregistered (shutting down)
+            }
+            if let Err(e) = peers::write_self(&e2.borrow()) {
+                tracing::warn!("peer registry: {e}");
+            }
+        }
+    });
+
+    // unregister on app/shutdown (all exit paths), stop serving
+    let tasks = RefCell::new(Some((accept, status)));
+    let lua = host.lua();
+    let off = lua.create_function(move |_, _: mlua::MultiValue| {
+        if let Some((a, s)) = tasks.borrow_mut().take() {
+            a.abort();
+            s.abort();
+        }
+        peers::unregister_self();
+        Ok(())
+    })?;
+    let root = mare_kernel::root_ctx(&host.kernel)?;
+    let root_id = root.borrow::<mare_kernel::Ctx>()?.id;
+    host.kernel.on(root_id, "app/shutdown", off, -1000)?;
+    Ok(true)
+}

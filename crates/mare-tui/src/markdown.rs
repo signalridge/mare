@@ -310,7 +310,11 @@ impl<'t> Renderer<'t> {
             Tag::Link { dest_url, .. } => {
                 let pos = (self.inline.len(), self.inline.last().map_or(0, |l| l.spans.len()));
                 self.links.push(Link { url: dest_url.to_string(), text_start: pos });
-                let st = self.theme.fg("link");
+                // OSC 8: the link text itself is clickable in terminals that support it
+                let mut st = self.theme.fg("link");
+                if !dest_url.starts_with('#') && !dest_url.is_empty() {
+                    st = st.link(&dest_url);
+                }
                 self.push_style(|s| s.patch(st));
             }
             Tag::Image { dest_url, .. } => {
@@ -622,6 +626,13 @@ impl StreamingMarkdown {
         &self.text
     }
 
+    /// Release rendered lines (committed blocks keep only their source; Ctrl+T re-renders).
+    pub fn drop_cache(&mut self) {
+        self.cache = Vec::new();
+        self.cache_src_len = 0;
+        self.cache_width = 0;
+    }
+
     /// Lines (from the last `render`) that belong to the stable prefix and won't change.
     pub fn stable_lines(&self) -> usize {
         self.cache.len()
@@ -629,10 +640,18 @@ impl StreamingMarkdown {
 
     pub fn render(&mut self, width: usize, theme: &Theme) -> Vec<Line> {
         let split = stable_split(&self.text);
-        if split != self.cache_src_len || width != self.cache_width {
+        if width != self.cache_width || split < self.cache_src_len {
             self.cache = if split == 0 { Vec::new() } else { render_markdown(&self.text[..split], width, theme) };
             self.cache_src_len = split;
             self.cache_width = width;
+        } else if split > self.cache_src_len {
+            // only the newly completed blocks are parsed; earlier blocks stay cached (SPEC §6.7)
+            let more = render_markdown(&self.text[self.cache_src_len..split], width, theme);
+            if !self.cache.is_empty() && !more.is_empty() {
+                self.cache.push(Line::empty());
+            }
+            self.cache.extend(more);
+            self.cache_src_len = split;
         }
         let tail = render_markdown(&self.text[split..], width, theme);
         let mut out = self.cache.clone();

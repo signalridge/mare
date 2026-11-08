@@ -1,7 +1,7 @@
 //! Node → lines layout. Called every frame for cached nodes; cheap.
 
 use super::style::*;
-use super::{diff, highlight, markdown};
+use super::{diff, frame, highlight, markdown};
 use mare_shared::ui::Node;
 
 pub const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -48,13 +48,43 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
             l.spans.extend(label.spans.iter().cloned());
             vec![truncate_line(&l, width)]
         }
+        Node::Block { title, footer, border_style, border, child } => {
+            let set = frame::BorderSet::named(border.as_deref().unwrap_or(&theme.border));
+            let mut o = frame::BoxOpts::new(set, theme.style(border_style));
+            o.title = title.clone();
+            o.footer = footer.clone();
+            o.scrollbar_style = theme.style("MareScrollbar");
+            let inner = width.saturating_sub(4).max(1);
+            let rows = match child.as_ref() {
+                Node::List { items, selected, focused, height } => {
+                    let (rows, scroll) = frame::list_rows(items, *selected, *focused, *height, inner, theme);
+                    o.scroll = Some(scroll);
+                    rows
+                }
+                c => render_node(c, inner, theme, frame),
+            };
+            frame::boxed(&rows, width, &o)
+        }
+        Node::List { items, selected, focused, height } => {
+            frame::list_rows(items, *selected, *focused, *height, width, theme).0
+        }
+        Node::Split { left, right, ratio, stack_below } => {
+            if width < *stack_below {
+                let mut out = render_node(left, width, theme, frame);
+                out.extend(render_node(right, width, theme, frame));
+                return out;
+            }
+            let lw = ((width as f32) * ratio.clamp(0.1, 0.9)) as usize;
+            let rw = width.saturating_sub(lw + 1).max(4);
+            frame::split(render_node(left, lw, theme, frame), render_node(right, rw, theme, frame), 1)
+        }
         Node::Clip { max, tail, child } => {
             let lines = render_node(child, width, theme, frame);
             if lines.len() <= *max {
                 return lines;
             }
             let hidden = lines.len() - max;
-            let hint = Line::styled(format!("… +{hidden} lines"), theme.fg("dim"));
+            let hint = Line::styled(format!("… {hidden} more lines (ctrl+o to expand)"), theme.fg("dim"));
             if *tail {
                 let mut out = vec![hint];
                 out.extend(lines[hidden..].iter().cloned());

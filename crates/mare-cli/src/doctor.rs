@@ -37,6 +37,14 @@ pub async fn run(cwd: &Path, trusted: bool) -> Result<i32> {
     let mut r = Report { failures: 0 };
     println!("mare {} — doctor\n", env!("CARGO_PKG_VERSION"));
 
+    // Windows: legacy conhost and Windows Terminal key forwarding (SPEC §2.2)
+    if cfg!(windows) {
+        let var = |k: &str| std::env::var(k).ok();
+        for (ok, name, detail) in crate::terminal::check(&var) {
+            r.line(ok, name, &detail);
+        }
+    }
+
     // config
     let init = mare_config::user_init();
     match mare_plugin::config_load::load(cwd, trusted).await {
@@ -46,6 +54,16 @@ pub async fn run(cwd: &Path, trusted: bool) -> Result<i32> {
             r.line(true, "config", &detail);
             let model = cfg.get_str("model").unwrap_or("(default)").to_string();
             r.line(true, "model", &model);
+            // typos / type errors in mare.setup, mare.o and mare.plugin (did-you-mean warnings)
+            r.line(
+                cfg.warnings.is_empty(),
+                "config options",
+                &if cfg.warnings.is_empty() {
+                    "no unknown names or type errors".into()
+                } else {
+                    cfg.warnings.join("; ")
+                },
+            );
         }
         Err(e) => r.line(false, "config", &format!("{e:#}")),
     }

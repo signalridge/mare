@@ -6,20 +6,30 @@ use clap::{Parser, Subcommand};
 
 mod acp;
 mod app;
+#[cfg(unix)]
+#[cfg(unix)]
+mod askpass;
 mod doctor;
 mod headless;
+mod peer;
 mod rpc;
+mod signals;
+mod terminal;
 
 use mare_config::{Config, parse_override};
 use mare_host::{Host, HostOptions};
 use mare_shared::ui::Mode;
 
+#[cfg(feature = "mimalloc")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+#[cfg(all(feature = "jemalloc", not(feature = "mimalloc")))]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 #[derive(Parser, Debug)]
 #[command(name = "mare", version, about = "Terminal coding agent harness (Rust core, Lua plugins)")]
-#[command(args_conflicts_with_subcommands = true)]
 struct Cli {
     /// Initial prompt (interactive) or the prompt to run (with -p)
     prompt: Vec<String>,
@@ -32,6 +42,9 @@ struct Cli {
     /// Shorthand for --mode json
     #[arg(long)]
     json: bool,
+    /// Bidirectional JSON-RPC 2.0 over stdin/stdout (same as --mode rpc; `mare rpc schema`)
+    #[arg(long)]
+    rpc: bool,
     /// Model, e.g. openai/gpt-6.1-terra
     #[arg(short, long, global = true)]
     model: Option<String>,
@@ -53,12 +66,22 @@ struct Cli {
     /// Do not persist this session
     #[arg(long)]
     no_session: bool,
+    /// Headless / --rpc: also serve RPC on this session's peer socket and register it
+    /// (interactive sessions always do unless `peer = false`; SPEC §5.11)
+    #[arg(long)]
+    peer: bool,
     /// Override config values: --set plugins.tools.edit_mode=hashline
     #[arg(long = "set", value_name = "KEY=VALUE", global = true)]
     set: Vec<String>,
     /// Skip packages, user and project plugins (builtins only)
     #[arg(long, global = true)]
     no_plugins: bool,
+    /// Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+    #[arg(long, global = true)]
+    clean: bool,
+    /// Write startup timing to a file (like Neovim's --startuptime)
+    #[arg(long, value_name = "FILE", global = true)]
+    startuptime: Option<PathBuf>,
     /// Working directory
     #[arg(short = 'C', long, global = true)]
     cwd: Option<PathBuf>,
@@ -86,6 +109,20 @@ enum Cmd {
     Init,
     /// Check config, credentials, connectivity and plugins
     Doctor,
+    /// sudo askpass helper (run by sudo through SUDO_ASKPASS while the TUI is open)
+    #[command(hide = true)]
+    Askpass { prompt: Option<String> },
+    /// RPC protocol helpers
+    Rpc {
+        #[command(subcommand)]
+        action: RpcCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum RpcCmd {
+    /// Print the JSON Schema of the RPC protocol
+    Schema,
 }
 
 #[derive(Subcommand, Debug)]
@@ -160,6 +197,13 @@ fn expand_attachments(args: &[String], cwd: &std::path::Path) -> String {
 }
 
 fn main() -> Result<()> {
+    // `mare __sandbox-exec …`: the Windows sandbox runner (spawned in place of a confined
+    // command, like sandbox-exec / bwrap) — no runtime, no config, just start and mirror the child
+    if std::env::args().nth(1).as_deref() == Some(mare_binding::winsandbox::RUNNER_ARG) {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(mare_binding::winsandbox::runner_main(&args));
+    }
+    mare_shared::profile::start();
     let cli = Cli::parse();
     init_logging();
     install_crash_hook();
@@ -174,7 +218,7 @@ fn main() -> Result<()> {
 
 async fn run(cli: Cli) -> Result<i32> {
     let cwd = match &cli.cwd {
-        Some(c) => std::fs::canonicalize(c)?,
+        Some(c) => dunce::canonicalize(c)?,
         None => std::env::current_dir()?,
     };
     let apply_overrides = |cfg: &mut Config| {
@@ -217,6 +261,21 @@ async fn run(cli: Cli) -> Result<i32> {
                 let trusted = mare_config::trust::decision(&cwd).unwrap_or(false);
                 return crate::doctor::run(&cwd, trusted).await;
             }
+            Cmd::Rpc { action: RpcCmd::Schema } => {
+                print!("{}", mare_protocol::schema_text());
+                return Ok(0);
+            }
+            Cmd::Askpass { prompt } => {
+                #[cfg(unix)]
+                return Ok(crate::askpass::client(prompt.clone()));
+                #[cfg(not(unix))]
+                {
+                    // no sudo on Windows: nothing to answer
+                    let _ = prompt;
+                    eprintln!("mare askpass: only available on Unix");
+                    return Ok(1);
+                }
+            }
             Cmd::Acp => {}
         }
     }
@@ -226,6 +285,7 @@ async fn run(cli: Cli) -> Result<i32> {
     } else {
         match (cli.mode.as_deref(), cli.json, cli.print) {
             (Some("rpc"), _, _) => Mode::Rpc,
+            _ if cli.rpc => Mode::Rpc,
             (Some("json"), _, _) | (_, true, _) => Mode::Json,
             (_, _, true) => Mode::Print,
             _ if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() => Mode::Print,
@@ -234,7 +294,8 @@ async fn run(cli: Cli) -> Result<i32> {
     };
 
     // Project trust (asks once, interactive modes only), then init.lua (+ trusted .mare/init.lua).
-    let trusted = !cli.no_plugins && mare_config::trust::resolve(&cwd, mode == Mode::Tui);
+    let no_plugins = cli.no_plugins || cli.clean;
+    let trusted = !no_plugins && mare_config::trust::resolve(&cwd, mode == Mode::Tui);
     // CLI overrides; the host runs init.lua itself and merges these on top
     let mut cfg = Config::default();
     apply_overrides(&mut cfg);
@@ -250,10 +311,13 @@ async fn run(cli: Cli) -> Result<i32> {
     if let Some(a) = &cli.append_system_prompt {
         cfg.set_dotted("plugins.context.append", serde_json::Value::String(a.clone()));
     }
-    // refresh the read-only runtime copy when the version changed (cheap otherwise)
-    if let Err(e) = mare_plugin::runtime::ensure() {
-        tracing::warn!("runtime dir: {e}");
-    }
+    // refresh the read-only runtime copy when the version changed — off the startup path
+    // (blocking pool), since nothing in the first frame or first request needs it
+    tokio::task::spawn_blocking(|| {
+        if let Err(e) = mare_plugin::runtime::ensure() {
+            tracing::warn!("runtime dir: {e}");
+        }
+    });
 
     let mut prompt = expand_attachments(&cli.prompt, &cwd);
     if matches!(mode, Mode::Print | Mode::Json) && !std::io::stdin().is_terminal() {
@@ -276,27 +340,42 @@ async fn run(cli: Cli) -> Result<i32> {
         cwd: cwd.clone(),
         mode,
         config: cfg.value.clone(),
-        load_init: !cli.no_plugins,
+        load_init: !no_plugins,
         project_trusted: trusted,
         args,
-        no_user_plugins: cli.no_plugins,
+        no_user_plugins: no_plugins,
     };
 
     match mode {
-        Mode::Tui => crate::app::run(opts, if prompt.is_empty() { None } else { Some(prompt) }).await,
+        Mode::Tui => {
+            crate::app::run(opts, if prompt.is_empty() { None } else { Some(prompt) }, cli.startuptime.clone()).await
+        }
         Mode::Print | Mode::Json => {
-            if prompt.trim().is_empty() {
-                eprintln!("mare: no prompt given");
+            if prompt.trim().is_empty() && !cli.continue_ {
+                eprintln!("mare: no prompt given (with -c, an empty prompt continues an interrupted turn)");
                 return Ok(2);
             }
             let host = Host::new(opts).await?;
+            if cli.peer {
+                start_peer(&host);
+            }
             crate::headless::run(host, prompt, mode == Mode::Json).await
         }
         Mode::Rpc => {
             let host = Host::new(opts).await?;
+            if cli.peer {
+                start_peer(&host);
+            }
             crate::rpc::run(host).await
         }
         Mode::Acp => crate::acp::run(opts).await,
         Mode::Child => unreachable!(),
+    }
+}
+
+/// Serve the peer socket and register (SPEC §5.11); failures only warn — the session still runs.
+pub(crate) fn start_peer(host: &std::sync::Arc<Host>) {
+    if let Err(e) = crate::peer::start(host) {
+        tracing::warn!("peer socket unavailable: {e}");
     }
 }

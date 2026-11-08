@@ -146,3 +146,46 @@ impl Renderer {
         self.prev = ansi;
     }
 }
+
+/// Desktop-notification escape sequence (SPEC §6.8): OSC 9 (iTerm2, WezTerm, Ghostty, …),
+/// OSC 777 (urxvt, foot, VTE terminals), kitty's OSC 99. `protocol` = "auto" | "osc9" |
+/// "osc777" | "osc99". Inside tmux / GNU screen the sequence is wrapped in a DCS passthrough.
+pub fn notification_sequence(title: &str, body: &str, protocol: &str) -> String {
+    let clean = |s: &str| s.chars().filter(|c| !c.is_control() && *c != ';').collect::<String>();
+    let (title, body) = (clean(title), clean(body));
+    let proto = match protocol {
+        "auto" | "" => detect_notification_protocol(),
+        p => p,
+    };
+    let seq = match proto {
+        "osc777" => format!("\x1b]777;notify;{title};{body}\x1b\\"),
+        "osc99" => format!("\x1b]99;i=1:d=0;{title}\x1b\\\x1b]99;i=1:d=1:p=body;{body}\x1b\\"),
+        _ => format!("\x1b]9;{title}: {body}\x07"),
+    };
+    passthrough(&seq)
+}
+
+fn detect_notification_protocol() -> &'static str {
+    let term = std::env::var("TERM").unwrap_or_default();
+    let prog = std::env::var("TERM_PROGRAM").unwrap_or_default();
+    if std::env::var_os("KITTY_WINDOW_ID").is_some() || term.contains("kitty") {
+        "osc99"
+    } else if std::env::var_os("VTE_VERSION").is_some() || term.contains("rxvt") || term.starts_with("foot") {
+        "osc777"
+    } else {
+        let _ = prog;
+        "osc9"
+    }
+}
+
+/// Wrap an escape sequence so tmux / screen forward it to the outer terminal.
+fn passthrough(seq: &str) -> String {
+    if std::env::var_os("TMUX").is_some() {
+        // tmux: DCS tmux; <seq with every ESC doubled> ST (needs `allow-passthrough on`)
+        format!("\x1bPtmux;{}\x1b\\", seq.replace('\x1b', "\x1b\x1b"))
+    } else if std::env::var("TERM").is_ok_and(|t| t.starts_with("screen")) {
+        format!("\x1bP{seq}\x1b\\")
+    } else {
+        seq.to_string()
+    }
+}

@@ -19,9 +19,19 @@ use mare_host::{Host, HostOptions};
 use mare_shared::ui::Mode;
 
 enum Req {
-    NewSession { cwd: PathBuf, reply: oneshot::Sender<Result<String, String>> },
-    Prompt { session: String, text: String, updates: mpsc::UnboundedSender<J>, reply: oneshot::Sender<String> },
-    Cancel { session: String },
+    NewSession {
+        cwd: PathBuf,
+        reply: oneshot::Sender<Result<String, String>>,
+    },
+    Prompt {
+        session: String,
+        text: String,
+        updates: mpsc::UnboundedSender<J>,
+        reply: oneshot::Sender<Result<String, String>>,
+    },
+    Cancel {
+        session: String,
+    },
 }
 
 fn tool_kind(name: &str) -> &'static str {
@@ -134,7 +144,7 @@ async fn serve(tx: mpsc::UnboundedSender<Req>) -> agent_client_protocol::Result<
                                 let _ = conn.send_notification(n);
                             }
                         }
-                        r = &mut rrx => break r.unwrap_or_else(|_| "error".into()),
+                        r = &mut rrx => break r.unwrap_or_else(|_| Err("mare: prompt task ended unexpectedly".into())),
                     }
                 };
                 while let Ok(u) = urx.try_recv() {
@@ -144,6 +154,14 @@ async fn serve(tx: mpsc::UnboundedSender<Req>) -> agent_client_protocol::Result<
                         let _ = conn.send_notification(n);
                     }
                 }
+                // failures (provider errors, persistence failures, unknown session) are JSON-RPC
+                // errors, never a successful end_turn
+                let stop = match stop {
+                    Ok(s) => s,
+                    Err(msg) => {
+                        return responder.respond_with_error(agent_client_protocol::Error::internal_error().data(msg));
+                    }
+                };
                 let reason = match stop.as_str() {
                     "cancelled" => StopReason::Cancelled,
                     "max_tokens" => StopReason::MaxTokens,
@@ -177,12 +195,15 @@ pub async fn run(opts: HostOptions) -> Result<i32> {
     while let Some(req) = rx.recv().await {
         match req {
             Req::NewSession { cwd, reply } => {
+                let trusted = !opts.no_user_plugins && mare_config::trust::resolve(&cwd, false);
                 let o = HostOptions {
                     cwd,
                     mode: Mode::Acp,
                     config: base_config.clone(),
                     load_init: opts.load_init,
-                    project_trusted: opts.project_trusted,
+                    // trust is per project: decide for this session's cwd (recorded decision only —
+                    // ACP can't prompt), never inherit the launch directory's trust
+                    project_trusted: trusted,
                     args: json!({}),
                     no_user_plugins: opts.no_user_plugins,
                 };
@@ -199,7 +220,7 @@ pub async fn run(opts: HostOptions) -> Result<i32> {
             }
             Req::Prompt { session, text, updates, reply } => {
                 let Some(host) = sessions.get(&session).cloned() else {
-                    let _ = reply.send("error".into());
+                    let _ = reply.send(Err(format!("unknown session `{session}`")));
                     continue;
                 };
                 tokio::task::spawn_local(async move {
@@ -213,8 +234,10 @@ pub async fn run(opts: HostOptions) -> Result<i32> {
                         }
                     });
                     let res = host.prompt(&text, json!({})).await;
-                    let stop = match &res {
-                        Ok(v) if v["error"] == "aborted" => "cancelled",
+                    let stop: Result<String, String> = match &res {
+                        Err(e) => Err(e.to_string()),
+                        Ok(v) if v["error"] == "aborted" => Ok("cancelled".into()),
+                        Ok(v) if v["error"].is_string() => Err(v["error"].as_str().unwrap_or("error").to_string()),
                         Ok(v)
                             if v["messages"]
                                 .as_array()
@@ -222,14 +245,14 @@ pub async fn run(opts: HostOptions) -> Result<i32> {
                                 .map(|m| m["stop_reason"] == "length")
                                 .unwrap_or(false) =>
                         {
-                            "max_tokens"
+                            Ok("max_tokens".into())
                         }
-                        _ => "end_turn",
+                        _ => Ok("end_turn".into()),
                     };
                     // let queued events flush, then detach the tap
                     tokio::task::yield_now().await;
                     fwd.abort();
-                    let _ = reply.send(stop.into());
+                    let _ = reply.send(stop);
                 });
             }
             Req::Cancel { session } => {

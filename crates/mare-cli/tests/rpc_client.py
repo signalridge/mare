@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Minimal `mare --rpc` client (stdlib only) — doubles as the protocol's end-to-end test.
+
+usage: rpc_client.py path/to/mare
+
+Drives the scripted faux provider through: initialize -> host tool registration -> hook
+interception (tool/before blocks `bash`) -> prompt (wait) -> prompt + abort -> state -> shutdown.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+SCRIPT = [
+    {"tool_calls": [{"name": "lookup", "arguments": {"q": "answer"}}]},
+    {"tool_calls": [{"name": "bash", "arguments": {"command": "echo should-not-run"}}]},
+    {"text": "done"},
+    {"tool_calls": [{"name": "slow", "arguments": {}}]},
+    {"text": "never reached"},
+]
+
+
+class Client:
+    def __init__(self, argv, env, cwd):
+        self.p = subprocess.Popen(
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            env=env,
+            cwd=cwd,
+            text=True,
+            bufsize=1,
+        )
+        self.next_id = 0
+        self.events = []
+        self.tool_calls = []
+        self.hook_calls = []
+        self.statuses = []
+        self.on_tool = None  # (msg) -> result dict, or None to not answer
+
+    def send(self, msg):
+        msg["jsonrpc"] = "2.0"
+        self.p.stdin.write(json.dumps(msg) + "\n")
+        self.p.stdin.flush()
+
+    def request(self, method, params=None):
+        self.next_id += 1
+        self.send({"id": self.next_id, "method": method, "params": params or {}})
+        return self.next_id
+
+    def read(self):
+        line = self.p.stdout.readline()
+        if not line:
+            raise RuntimeError("mare closed stdout")
+        msg = json.loads(line)  # stdout must carry protocol messages only
+        assert msg.get("jsonrpc") == "2.0", msg
+        return msg
+
+    def dispatch(self, msg):
+        """Handle server notifications / callbacks; returns the message if it's a response."""
+        method = msg.get("method")
+        if method is None:
+            return msg
+        if method == "event":
+            self.events.append(msg["params"])
+        elif method == "status/changed":
+            self.statuses.append(msg["params"])
+        elif method == "tool.call":
+            self.tool_calls.append(msg["params"])
+            result = self.on_tool(msg) if self.on_tool else {"content": "ok"}
+            if result is not None:
+                self.send({"id": msg["id"], "result": result})
+        elif method == "hook.call":
+            self.hook_calls.append(msg["params"])
+            call = msg["params"]["args"][0]
+            value = {"block": "denied by host"} if call.get("name") == "bash" else None
+            self.send({"id": msg["id"], "result": {"value": value}})
+        elif method in ("ui.select", "ui.input", "ui.confirm"):
+            self.send({"id": msg["id"], "result": {}})
+        return None
+
+    def wait(self, rid):
+        while True:
+            msg = self.dispatch(self.read())
+            if msg is not None and msg.get("id") == rid:
+                if "error" in msg:
+                    raise RuntimeError(f"rpc error: {msg['error']}")
+                return msg["result"]
+
+    def call(self, method, params=None):
+        return self.wait(self.request(method, params))
+
+    def wait_status(self, state):
+        """Read until the latest status/changed has this state (notifications are async: the
+        final state may arrive just after the response that ended the turn)."""
+        while not (self.statuses and self.statuses[-1]["state"] == state):
+            self.dispatch(self.read())
+
+    def wait_event(self, kind):
+        while True:
+            for e in self.events:
+                if e["type"] == kind:
+                    self.events.remove(e)
+                    return e
+            self.dispatch(self.read())
+
+
+def main():
+    mare = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "target/debug/mare")
+    with tempfile.TemporaryDirectory() as tmp:
+        script = os.path.join(tmp, "faux.json")
+        with open(script, "w") as f:
+            json.dump(SCRIPT, f)
+        work = os.path.join(tmp, "work")
+        os.makedirs(work)
+        env = dict(
+            os.environ, MARE_HOME=os.path.join(tmp, "home"), MARE_FAUX_SCRIPT=script
+        )
+        c = Client([mare, "--rpc", "--model", "faux/echo", "--no-session"], env, work)
+
+        init = c.call(
+            "initialize",
+            {
+                "protocolVersion": "1.1",
+                "client": {"name": "rpc_client.py"},
+                "capabilities": {"tools": True, "hooks": True, "ui": True},
+                "callbackTimeoutMs": 10000,
+            },
+        )
+        assert (
+            init["protocolVersion"].split(".")[0] == "1"
+            and "prompt" in init["capabilities"]["methods"]
+        ), init
+
+        c.call(
+            "tools.register",
+            {
+                "tools": [
+                    {
+                        "name": "lookup",
+                        "description": "Look something up on the host",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"q": {"type": "string"}},
+                        },
+                        "readonly": True,
+                    },
+                    {
+                        "name": "slow",
+                        "description": "Never answers",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                ]
+            },
+        )
+        c.call("hooks.subscribe", {"hooks": [{"event": "tool/before", "mode": "bail"}]})
+
+        # 1. prompt: host tool call, then a hook-blocked bash call, then the final answer
+        c.on_tool = lambda m: (
+            {"content": "42"} if m["params"]["name"] == "lookup" else None
+        )
+        r = c.call("prompt", {"text": "go", "wait": True})
+        result = r["result"]
+        assert result.get("text") == "done", result
+        assert [t["name"] for t in c.tool_calls] == ["lookup"], c.tool_calls
+        assert c.tool_calls[0]["arguments"] == {"q": "answer"}
+        assert {h["args"][0]["name"] for h in c.hook_calls} == {"lookup", "bash"}, (
+            c.hook_calls
+        )
+        dump = json.dumps(result.get("messages", []))
+        assert "42" in dump and "denied by host" in dump, dump
+        assert any(e["type"] == "agent/tool-end" for e in c.events), "no tool-end event"
+        # unified state (SPEC §5.10): working while the turn ran, idle after, seq increasing
+        c.wait_status("idle")
+        states = [s["state"] for s in c.statuses]
+        assert "working" in states and states[-1] == "idle", states
+        seqs = [s["seq"] for s in c.statuses]
+        assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs), seqs
+
+        # 2. prompt without waiting; abort while the host tool is pending
+        c.events.clear()
+        r = c.call("prompt", {"text": "again"})
+        assert r["started"], r
+        while not any(t["name"] == "slow" for t in c.tool_calls):
+            c.dispatch(c.read())
+        assert c.call("abort")["ok"]
+        end = c.wait_event("agent/end")
+        assert "never reached" not in json.dumps(end), end
+
+        state = c.call("state.get")
+        assert isinstance(state, dict), state
+        assert c.call("shutdown")["ok"]
+        c.p.stdin.close()
+        code = c.p.wait(timeout=20)
+        assert code == 0, f"exit code {code}"
+
+        # 3. disconnect while a policy hook (tool/before) is pending: the call is denied —
+        #    the tool never runs — and mare exits instead of waiting for the gone host
+        marker = os.path.join(work, "ran")
+        with open(script, "w") as f:
+            json.dump(
+                [
+                    {"tool_calls": [{"name": "bash", "arguments": {"command": f"touch {marker}"}}]},
+                    {"text": "after"},
+                ],
+                f,
+            )
+        c = Client([mare, "--rpc", "--model", "faux/echo", "--no-session"], env, work)
+        c.call(
+            "initialize",
+            {"protocolVersion": "1.2", "capabilities": {"hooks": True}, "callbackTimeoutMs": 60000},
+        )
+        c.call("hooks.subscribe", {"hooks": [{"event": "tool/before", "mode": "policy"}]})
+        c.request("prompt", {"text": "go"})
+        while True:
+            m = c.read()
+            if m.get("method") == "hook.call":
+                break
+        c.p.stdin.close()  # disconnect mid-callback, never answering
+        code = c.p.wait(timeout=20)
+        assert code == 0, f"exit code {code}"
+        assert not os.path.exists(marker), "tool ran although its policy hook disconnected"
+    print("rpc_client: ok")
+
+
+if __name__ == "__main__":
+    main()

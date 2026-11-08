@@ -20,12 +20,26 @@ pub async fn run(host: Arc<Host>, prompt: String, json: bool) -> Result<i32> {
         let _ = out.flush();
     };
     let res = {
-        let fut = host.prompt(&prompt, serde_json::json!({}));
+        // empty prompt + -c: continue the interrupted turn instead of starting a new one
+        let fut = async {
+            if prompt.trim().is_empty() {
+                host.continue_turn().await
+            } else {
+                host.prompt(&prompt, serde_json::json!({})).await
+            }
+        };
         tokio::pin!(fut);
+        let term = crate::signals::terminate();
+        tokio::pin!(term);
         loop {
             tokio::select! {
                 Some(ev) = rx.recv() => print(ev),
                 r = &mut fut => break r,
+                // SIGTERM/SIGHUP: stop the turn, then shut down normally (plugins get app/shutdown)
+                _ = &mut term => {
+                    let _ = host.abort().await;
+                    break Err(anyhow::anyhow!("terminated by signal"));
+                }
             }
         }
     };

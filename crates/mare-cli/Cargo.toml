@@ -12,10 +12,19 @@ rust-version.workspace = true
 name = "mare"
 path = "src/main.rs"
 
+[features]
+# allocator: chosen by measurement (`just bench`), see SPEC §6.7
+default  = ["mimalloc"]
+mimalloc = ["dep:mimalloc"]
+jemalloc = ["dep:tikv-jemallocator"]
+# include the scripted `faux` provider (tests use debug builds; `just bench` uses this)
+faux = ["mare-plugin/faux"]
+
 [lints]
 workspace = true
 
 [dependencies]
+dunce.workspace = true
 mare-shared.workspace = true
 mare-config.workspace = true
 mare-kernel.workspace = true
@@ -24,14 +33,19 @@ mare-plugin.workspace = true
 mare-tui.workspace = true
 mare-host.workspace = true
 mare-pkg.workspace = true
+mare-protocol.workspace = true
 clap.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
-mimalloc.workspace = true
+mimalloc = { workspace = true, optional = true }
+tikv-jemallocator = { workspace = true, optional = true }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 crossterm.workspace = true
 futures-util.workspace = true
+nucleo-matcher.workspace = true
+libc.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 agent-client-protocol.workspace = true
@@ -39,5 +53,6 @@ mlua.workspace = true
 reqwest.workspace = true
 
 [dev-dependencies]
+mare-store.workspace = true
 tempfile.workspace = true
 mare-edit.workspace = true

@@ -58,7 +58,7 @@ return {
 "#;
 
 fn src(name: &str, code: &'static str) -> PluginSource {
-    PluginSource { name_hint: name.into(), origin: Origin::User, path: None, code: Some(code) }
+    PluginSource { name_hint: name.into(), origin: Origin::User, path: None, code: Some(code.as_bytes()) }
 }
 
 fn kernel() -> Kernel {
@@ -143,7 +143,7 @@ async fn shadowing_and_cycles_inner() {
 }
 
 fn src_at(name: &str, origin: Origin, code: &'static str) -> PluginSource {
-    PluginSource { name_hint: name.into(), origin, path: None, code: Some(code) }
+    PluginSource { name_hint: name.into(), origin, path: None, code: Some(code.as_bytes()) }
 }
 
 #[tokio::test]
