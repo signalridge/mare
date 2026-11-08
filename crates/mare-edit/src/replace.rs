@@ -8,8 +8,16 @@ pub enum ReplaceError {
     EmptyOld,
     #[error("old text not found in the file. Re-read the file and copy the exact text (including indentation).")]
     NotFound,
-    #[error("old text matches {0} locations; add more surrounding context to make it unique, or set replace_all")]
-    Ambiguous(usize),
+    /// found only when indentation / leading-trailing whitespace is ignored (jcode edit.rs hint)
+    #[error(
+        "old text not found exactly, but it matches at line {0} when indentation and leading/trailing whitespace are ignored. Copy the exact indentation from the file."
+    )]
+    WhitespaceOnly(usize),
+    /// `ambiguous_edit` (dsh FS_AMBIGUOUS_EDIT): every matching line number
+    #[error(
+        "ambiguous_edit: old text matches {count} locations (lines {lines}); read the intended region and add more surrounding context to make it unique, or set replace_all"
+    )]
+    Ambiguous { count: usize, lines: String },
     #[error("old and new text are identical; nothing to change")]
     NoChange,
 }
@@ -90,6 +98,29 @@ fn splice(content: &str, ranges: &[(usize, usize)], new: &str) -> String {
     out
 }
 
+fn line_of(content: &str, offset: usize) -> usize {
+    content[..offset.min(content.len())].bytes().filter(|&b| b == b'\n').count() + 1
+}
+
+/// The ambiguous-match error: every matching line number (dsh FS_AMBIGUOUS_EDIT).
+fn ambiguous(content: &str, offsets: &[usize]) -> ReplaceError {
+    let lines: Vec<String> = offsets.iter().map(|&o| line_of(content, o).to_string()).collect();
+    ReplaceError::Ambiguous { count: lines.len(), lines: lines.join(", ") }
+}
+
+/// The first line where `old` matches once every line is trimmed (indentation and trailing
+/// whitespace ignored): the "only whitespace differs" hint.
+fn whitespace_only_match(content: &str, old: &str) -> Option<usize> {
+    let want: Vec<&str> = old.lines().map(str::trim).collect();
+    if want.iter().all(|l| l.is_empty()) {
+        return None;
+    }
+    let have: Vec<&str> = content.lines().map(str::trim).collect();
+    (0..have.len().saturating_sub(want.len()) + 1)
+        .find(|&i| have.get(i..i + want.len()) == Some(&want[..]))
+        .map(|i| i + 1)
+}
+
 pub fn replace(content: &str, old: &str, new: &str, replace_all: bool) -> Result<String, ReplaceError> {
     // a UTF-8 BOM never takes part in matching and is kept as it was (dsh, pi)
     if let Some(rest) = content.strip_prefix('\u{feff}') {
@@ -115,7 +146,7 @@ fn replace_inner(content: &str, old: &str, new: &str, replace_all: bool) -> Resu
     let hits = find_all(content, &old_exact);
     if !hits.is_empty() {
         if hits.len() > 1 && !replace_all {
-            return Err(ReplaceError::Ambiguous(hits.len()));
+            return Err(ambiguous(content, &hits));
         }
         let ranges: Vec<_> = hits.iter().map(|&s| (s, s + old_exact.len())).collect();
         return Ok(splice(content, &ranges, &fix_nl(new)));
@@ -129,10 +160,14 @@ fn replace_inner(content: &str, old: &str, new: &str, replace_all: bool) -> Resu
     }
     let hits = find_all(&nc.text, &no);
     if hits.is_empty() {
-        return Err(ReplaceError::NotFound);
+        return Err(match whitespace_only_match(content, old) {
+            Some(line) => ReplaceError::WhitespaceOnly(line),
+            None => ReplaceError::NotFound,
+        });
     }
     if hits.len() > 1 && !replace_all {
-        return Err(ReplaceError::Ambiguous(hits.len()));
+        let offsets: Vec<usize> = hits.iter().map(|&h| nc.starts[h]).collect();
+        return Err(ambiguous(content, &offsets));
     }
     let ranges: Vec<_> = hits.iter().map(|&s| (nc.starts[s], nc.ends[s + no.len() - 1])).collect();
     Ok(splice(content, &ranges, &fix_nl(new)))
@@ -149,13 +184,27 @@ mod tests {
 
     #[test]
     fn ambiguous_and_all() {
-        assert_eq!(replace("x x x", "x", "y", false), Err(ReplaceError::Ambiguous(3)));
+        match replace("x\ny\nx\nz\nx", "x", "q", false) {
+            Err(ReplaceError::Ambiguous { count, lines }) => {
+                assert_eq!((count, lines.as_str()), (3, "1, 3, 5"));
+            }
+            other => panic!("{other:?}"),
+        }
         assert_eq!(replace("x x x", "x", "y", true).unwrap(), "y y y");
     }
 
     #[test]
     fn not_found() {
         assert_eq!(replace("abc", "zzz", "y", false), Err(ReplaceError::NotFound));
+        // only indentation differs: say so, with the line
+        assert_eq!(
+            replace("fn a() {\n        let x = 1;\n}\n", "  let x = 1;\n  let y = 2;", "q", false),
+            Err(ReplaceError::NotFound)
+        );
+        assert_eq!(
+            replace("fn a() {\n        let x = 1;\n    let y = 2;\n}\n", "let x = 1;\n\tlet y = 2;", "q", false),
+            Err(ReplaceError::WhitespaceOnly(2))
+        );
     }
 
     #[test]

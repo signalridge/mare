@@ -84,7 +84,7 @@ pub struct Tail {
     pub entries: Vec<Value>,
     /// true when the read stopped before the start of the file
     pub partial: bool,
-    /// false when the file kept changing across [`crate::STABLE_READ_TRIES`] reads (a writer
+    /// false when the file still changed on the re-read ([`crate::STABLE_READ_TRIES`]) (a writer
     /// appending or rolling back a batch): show as "being written", never fork from it
     pub stable: bool,
 }
@@ -114,8 +114,8 @@ fn read_from_compaction_once(path: &Path) -> Result<Tail> {
         if raw.iter().all(|b| b.is_ascii_whitespace()) {
             continue;
         }
-        let Ok(v) = serde_json::from_slice::<Value>(&raw) else {
-            anyhow::bail!("{}: a line of {} does not parse", crate::CORRUPT, path.display());
+        let Some(v) = crate::parse_line(&raw) else {
+            anyhow::bail!("{}: a line of {} does not parse or fails its checksum", crate::CORRUPT, path.display());
         };
         let is_compaction = v.get("type").and_then(Value::as_str) == Some("compaction");
         let id = v.get("id").and_then(Value::as_str).map(str::to_string);
@@ -165,7 +165,7 @@ fn complete_end(file: &mut File, end: u64) -> Result<u64> {
 pub fn read_tail(path: &Path, n: usize) -> Result<Vec<Value>> {
     let mut out = Vec::with_capacity(n);
     for raw in ReverseLines::open(path)? {
-        if let Ok(v) = serde_json::from_slice::<Value>(&raw) {
+        if let Some(v) = crate::parse_line(&raw) {
             out.push(v);
             if out.len() >= n {
                 break;
@@ -191,7 +191,7 @@ pub fn read_head(path: &Path, n: usize, max_bytes: usize) -> Result<Vec<Value>> 
             break;
         }
         used += k;
-        if let Ok(v) = serde_json::from_str::<Value>(&line) {
+        if let Some(v) = crate::parse_line(line.trim_end_matches(['\n', '\r']).as_bytes()) {
             out.push(v);
         }
     }

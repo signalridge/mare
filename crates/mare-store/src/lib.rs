@@ -1,15 +1,16 @@
 //! Session storage: append-only JSONL. Every entry is one JSON object per line.
 //! The tree structure (id / parent) is interpreted by the `session` plugin; the store
-//! guarantees durable appends and *strict* reads (SPEC §3.6):
+//! guarantees durable appends and *strict* reads (SPEC §3.6 part four):
 //!
 //! * a trailing entry without '\n' is a torn write: readers ignore it, the writer truncates it
 //!   before its next append (dsh `storage.ts`);
 //! * a '\n'-terminated line that does not parse is corruption: the file is never opened for
 //!   writing, migrated or rewritten (pi_agent_rust refuses appends; we don't skip like pi);
 //! * readers take no lock: they freeze the end offset when they start and read only complete
-//!   lines up to it (Codex `reverse_jsonl_scanner.rs`);
+//!   lines up to it (Codex `reverse_jsonl_scanner.rs`), with a stat before and after;
 //! * one writer, holding a non-blocking flock on the sibling `<session>.lock`, re-checked
-//!   against the inode at that path after locking (dsh `lease.ts`).
+//!   against the inode at that path after locking (dsh `lease.ts`); within one process a
+//!   session is open at most once (an in-process registry).
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -25,6 +26,10 @@ pub mod reverse;
 /// session). Frontends offer "fork into a new session" or "read-only view".
 pub const LOCKED: &str = "session locked by another process";
 
+/// Error marker for a second open of a session this process already has open (SPEC §3.6 part
+/// four: in-process registry — the second open is refused, never interleaved).
+pub const OPEN_HERE: &str = "session is already open in this process";
+
 /// Error marker for a session file with a '\n'-terminated line that does not parse (SPEC
 /// §3.6). The file is left byte-for-byte untouched.
 pub const CORRUPT: &str = "session file is corrupt";
@@ -37,14 +42,24 @@ pub fn lock_path(path: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// An exclusive lock on a session, shared by every handle this process opens on it (the OS
-/// lock is per open file; a second open in the same process must not conflict with the first).
+/// The OS lock on a session plus its entry in the in-process registry (removed on drop).
 pub struct LockGuard {
     _file: File,
+    key: PathBuf,
 }
 
-type LockMap = std::collections::HashMap<PathBuf, std::sync::Weak<LockGuard>>;
-static LOCKS: std::sync::Mutex<Option<LockMap>> = std::sync::Mutex::new(None);
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        if let Ok(mut g) = OPEN.lock()
+            && let Some(set) = g.as_mut()
+        {
+            set.remove(&self.key);
+        }
+    }
+}
+
+/// Sessions this process has open for writing (keyed by the canonical lock path).
+static OPEN: std::sync::Mutex<Option<std::collections::HashSet<PathBuf>>> = std::sync::Mutex::new(None);
 
 /// Identity of an open file: device + inode on Unix; volume serial number + file index on
 /// Windows (`GetFileInformationByHandle`; std's `MetadataExt::{volume_serial_number,
@@ -75,6 +90,13 @@ fn file_id(f: &File) -> std::io::Result<(u64, u64)> {
     }
 }
 
+/// The identity of the file at `path` as "dev:ino" (Windows: "volume:index"), for keys that must
+/// not depend on how the path is spelled (symlinks, case-insensitive file systems; dsh fs uses
+/// the file identity). None when the file doesn't exist.
+pub fn file_identity(path: &Path) -> Option<String> {
+    path_id(path).ok().map(|(d, i)| format!("{d}:{i}"))
+}
+
 /// [`file_id`] of the file currently at `path`.
 fn path_id(path: &Path) -> std::io::Result<(u64, u64)> {
     file_id(&File::open(path)?)
@@ -87,11 +109,11 @@ thread_local! {
     static BETWEEN_OPEN_AND_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Non-blocking exclusive flock on `lp`, verified after locking: a lock names an inode, not a
-/// path, so if the file at `lp` is no longer the one we locked (unlinked and recreated by
-/// someone else meanwhile) start over (dsh `lease.ts`, bounded retry).
+/// Non-blocking exclusive flock on `lp`, then one check that the file at `lp` is still the one
+/// locked (a lock names an inode, not a path: unlinked and recreated meanwhile → lock the new
+/// one; dsh `lease.ts`). One retry: a lock file that keeps being replaced is an error.
 fn lock_file(lp: &Path) -> Result<File> {
-    for _ in 0..8 {
+    for _ in 0..2 {
         let f = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(lp)?;
         #[cfg(test)]
         if let Some(hook) = BETWEEN_OPEN_AND_LOCK.with(|h| h.borrow_mut().take()) {
@@ -102,20 +124,16 @@ fn lock_file(lp: &Path) -> Result<File> {
             Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!("{LOCKED}: {}", lp.display()),
             Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }
-        let held = file_id(&f)?;
-        match path_id(lp) {
-            Ok(now) if now == held => return Ok(f),
-            _ => continue, // the locked inode is no longer the file at the lock path
+        if path_id(lp).ok() == Some(file_id(&f)?) {
+            return Ok(f);
         }
     }
     anyhow::bail!("{LOCKED}: lock file {} keeps changing", lp.display())
 }
 
-/// Take (or share, within this process) the session's lock. Order for writers (SPEC §3.6):
-/// lock → read / validate → migrate → write.
-pub fn lock_session(path: &Path) -> Result<std::sync::Arc<LockGuard>> {
-    use std::collections::HashMap;
-    use std::sync::{Arc, Weak};
+/// Take the session's lock for writing. Order for writers (SPEC §3.6): lock → read / validate →
+/// migrate → write. A session this process already has open is refused ([`OPEN_HERE`]).
+pub fn lock_session(path: &Path) -> Result<LockGuard> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -123,36 +141,28 @@ pub fn lock_session(path: &Path) -> Result<std::sync::Arc<LockGuard>> {
     let key = dunce::canonicalize(path.parent().unwrap_or(Path::new(".")))
         .map(|d| d.join(lp.file_name().unwrap_or_default()))
         .unwrap_or_else(|_| lp.clone());
-    let mut g = LOCKS.lock().unwrap();
-    let map = g.get_or_insert_with(HashMap::new);
-    if let Some(l) = map.get(&key).and_then(Weak::upgrade) {
-        return Ok(l);
+    let mut g = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    let set = g.get_or_insert_with(Default::default);
+    if set.contains(&key) {
+        anyhow::bail!("{OPEN_HERE}: {}", path.display());
     }
     let f = lock_file(&lp)?;
-    let l = Arc::new(LockGuard { _file: f });
-    map.retain(|_, w| w.strong_count() > 0);
-    map.insert(key, Arc::downgrade(&l));
-    Ok(l)
+    set.insert(key.clone());
+    Ok(LockGuard { _file: f, key })
 }
 
-/// An integrity checkpoint (SPEC §3.6; dsh `generation.ts` prefix digest, Kimi minidb anchor):
-/// the session file with this device + inode had its first `len` bytes verified, and they hash
-/// to `hash` (hex SHA-256). Recorded in the session index on a clean close and after each
-/// compaction; the next open re-validates only what follows when every field still matches.
+/// A resume checkpoint (SPEC §3.6 part four; Kimi minidb `generation-loader.ts` anchor): the
+/// session file had its first `len` bytes validated, and had this modification time then.
+/// An optimization, not an integrity check: it assumes only mare appends to session files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checkpoint {
-    pub dev: u64,
-    pub ino: u64,
     pub len: u64,
     /// modification time when the checkpoint was taken (ns since the epoch): with an unchanged
     /// length it tells an in-place edit apart
     pub mtime_ns: u64,
-    /// SHA-256 of the verified prefix, when known: computed only by full scans (migration, an
-    /// anchor mismatch, `mare doctor`), never on a plain anchored resume (Kimi generation-loader)
-    pub hash: Option<String>,
 }
 
-/// What a `stat` says about a file: identity, length and modification time (the anchor).
+/// What a `stat` says about a file: identity, length and modification time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileStamp {
     pub dev: u64,
@@ -171,13 +181,13 @@ pub fn stamp(path: &Path) -> std::io::Result<FileStamp> {
     Ok(FileStamp { dev, ino, len: m.len(), mtime_ns })
 }
 
-/// How many times a lock-free read is retried while the file changes under it.
-pub const STABLE_READ_TRIES: usize = 3;
+/// Reads per lock-free read: the read and one re-read when the file changed during it.
+pub const STABLE_READ_TRIES: usize = 2;
 
-/// Run a lock-free read with a `stat` before and after it (dsh `readStableJsonlFile`, and
-/// `storage.ts`: the length may only grow): if the file shrank, was replaced or changed at all
-/// during the read, the result may include a batch that is being rolled back — read again, up
-/// to [`STABLE_READ_TRIES`] times. Returns the last result and whether it was stable.
+/// Run a lock-free read with a `stat` (inode, length, mtime) before and after it (dsh
+/// `readStableJsonlFile`; `storage.ts`: the length may only grow): if anything changed, the
+/// result may include a batch the writer is rolling back — read once more. Returns the last
+/// result and whether it was stable (unstable: refuse forks, mark read-only views).
 pub fn stable_read<T>(path: &Path, mut read: impl FnMut() -> Result<T>) -> Result<(T, bool)> {
     let mut last = None;
     for _ in 0..STABLE_READ_TRIES {
@@ -208,26 +218,16 @@ fn forced_unstable(path: &Path) -> bool {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
-}
-
-/// How a writer's open validated the file (observable for tests and `mare doctor`).
+/// How a writer's open validated the file (observable for tests).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OpenStats {
     /// byte offset the strict scan started from: the checkpoint length when the checkpoint
     /// matched, 0 for a full scan
     pub scanned_from: u64,
-    /// a checkpoint was given but did not match (file replaced or changed outside mare)
+    /// a checkpoint was given but did not match (file changed outside mare)
     pub checkpoint_mismatch: bool,
     /// bytes of a torn final write found (truncated before the next append)
     pub torn_bytes: u64,
-    /// bytes run through SHA-256 while opening: 0 on an anchored resume (only full scans hash)
-    pub hashed_bytes: u64,
 }
 
 /// Tests that fork child processes and tests that assert on flock state must not overlap: a
@@ -244,37 +244,30 @@ thread_local! {
 pub struct SessionFile {
     path: PathBuf,
     file: File,
-    _lock: std::sync::Arc<LockGuard>,
+    _lock: LockGuard,
     /// written but not yet fsynced (made durable at the next semantic boundary / flush)
     dirty: bool,
     /// a failed write could not be rolled back: no further appends until reopened
     poisoned: bool,
     /// a torn final write starts here; cut before the next append (dsh `storage.ts`)
     torn_at: Option<u64>,
-    /// bytes / entries of complete lines, and their running hash when it covers the file from
-    /// byte 0 (an anchored resume doesn't hash the prefix, so checkpoints then carry no hash)
+    /// bytes of complete lines (where a failed batch is truncated back to)
     len: u64,
-    entries: u64,
-    hasher: Option<sha2::Sha256>,
     stats: OpenStats,
 }
 
-/// What a strict scan of a session file found.
-struct Scan {
-    /// length up to and including the last '\n'
-    complete_len: u64,
-    /// complete non-blank lines scanned
-    lines: u64,
+/// Parse one complete line; None when it isn't a JSON value.
+pub(crate) fn parse_line(line: &[u8]) -> Option<Value> {
+    serde_json::from_slice(line).ok()
 }
 
 /// Strict validation of `data[start..]` (`start` is at a line boundary): every '\n'-terminated
 /// line must parse; bytes after the last '\n' are a torn write. Uses `IgnoredAny`, so it costs
-/// a fast scan, not a full decode.
-fn scan_bytes(data: &[u8], start: usize, path: &Path) -> Result<Scan> {
+/// a fast scan, not a full decode. Returns the length up to and including the last '\n'.
+fn scan_bytes(data: &[u8], start: usize, path: &Path) -> Result<u64> {
     use serde::de::IgnoredAny;
     let mut offset = start;
     let mut line_no = data[..start].iter().filter(|&&b| b == b'\n').count();
-    let mut out = Scan { complete_len: start as u64, lines: 0 };
     while let Some(i) = data[offset..].iter().position(|&b| b == b'\n') {
         line_no += 1;
         let line = &data[offset..offset + i];
@@ -283,30 +276,22 @@ fn scan_bytes(data: &[u8], start: usize, path: &Path) -> Result<Scan> {
             anyhow::bail!("{CORRUPT}: line {line_no} of {} does not parse", path.display());
         }
         offset += i + 1;
-        out.complete_len = offset as u64;
-        out.lines += u64::from(!blank);
     }
-    Ok(out)
+    Ok(offset as u64)
 }
 
-type Validated = (u64, u64, Option<sha2::Sha256>, Option<u64>, OpenStats);
-
 /// One validation pass for [`SessionFile::open_with`]: from the checkpoint when its anchor holds
-/// (reading only what follows it), otherwise the whole file (hashing it).
-fn validate(path: &Path, checkpoint: Option<&Checkpoint>) -> Result<Validated> {
-    use sha2::Digest;
+/// (reading only what follows it), otherwise the whole file. Returns (complete length, start of
+/// a torn tail, stats).
+fn validate(path: &Path, checkpoint: Option<&Checkpoint>) -> Result<(u64, Option<u64>, OpenStats)> {
     use std::io::{Read, Seek, SeekFrom};
     let mut stats = OpenStats::default();
     let now = stamp(path)?;
     if let Some(c) = checkpoint {
         let k = c.len;
-        // the anchor: same file (device + inode), not shorter, and — at the same length — not
-        // modified since (an in-place edit keeps the length but moves the mtime)
-        let same = (c.dev, c.ino) == (now.dev, now.ino)
-            && k > 0
-            && now.len >= k
-            && (now.len > k || now.mtime_ns == c.mtime_ns);
-        if same {
+        // the anchor: not shorter, and — at the same length — not modified since (an in-place
+        // edit keeps the length but moves the mtime); growing is the normal case (appends)
+        if k > 0 && now.len >= k && (now.len > k || now.mtime_ns == c.mtime_ns) {
             let mut f = File::open(path)?;
             let mut last = [0u8; 1];
             f.seek(SeekFrom::Start(k - 1))?;
@@ -314,44 +299,25 @@ fn validate(path: &Path, checkpoint: Option<&Checkpoint>) -> Result<Validated> {
             if last[0] == b'\n' {
                 let mut rest = Vec::new();
                 f.read_to_end(&mut rest)?;
-                let sc = scan_bytes(&rest, 0, path)?;
+                let complete = scan_bytes(&rest, 0, path)?;
                 stats.scanned_from = k;
-                let len = k + sc.complete_len;
-                let torn = (sc.complete_len as usize) < rest.len();
+                let len = k + complete;
+                let torn = (complete as usize) < rest.len();
                 if torn {
-                    stats.torn_bytes = rest.len() as u64 - sc.complete_len;
+                    stats.torn_bytes = rest.len() as u64 - complete;
                 }
-                // entry count before the checkpoint isn't needed for writing; count what we read
-                return Ok((len, sc.lines, None, torn.then_some(len), stats));
+                return Ok((len, torn.then_some(len), stats));
             }
         }
         stats.checkpoint_mismatch = true;
     }
     let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let sc = scan_bytes(&data, 0, path)?;
-    let mut h = sha2::Sha256::new();
-    h.update(&data[..sc.complete_len as usize]);
-    stats.hashed_bytes = sc.complete_len;
-    let len = sc.complete_len;
+    let len = scan_bytes(&data, 0, path)?;
     let torn = (len as usize) < data.len();
     if torn {
         stats.torn_bytes = data.len() as u64 - len;
     }
-    Ok((len, sc.lines, Some(h), torn.then_some(len), stats))
-}
-
-/// `mare doctor`: recompute the prefix SHA-256 a checkpoint recorded (reads the whole prefix).
-/// `Ok(None)` when the checkpoint carries no hash, `Ok(Some(matches))` otherwise.
-pub fn verify_checkpoint(path: &Path, c: &Checkpoint) -> Result<Option<bool>> {
-    use sha2::Digest;
-    let Some(want) = &c.hash else { return Ok(None) };
-    let data = std::fs::read(path)?;
-    if (c.len as usize) > data.len() {
-        return Ok(Some(false));
-    }
-    let mut h = sha2::Sha256::new();
-    h.update(&data[..c.len as usize]);
-    Ok(Some(&hex(&h.finalize()) == want))
+    Ok((len, torn.then_some(len), stats))
 }
 
 impl SessionFile {
@@ -360,36 +326,26 @@ impl SessionFile {
     }
 
     /// Open a session for writing: lock first, then validate strictly, migrate an old format —
-    /// all under the lock (SPEC §3.6). A corrupt file ([`CORRUPT`]) or one locked elsewhere
-    /// ([`LOCKED`]) is refused and left untouched; a torn final write is cut before the first
-    /// append. With the session's last checkpoint, only its anchor is compared (device, inode,
-    /// length, mtime — Kimi generation-loader: no content hash on load); when it holds, only the
-    /// bytes after it are read and validated. Any mismatch means a full scan (which also hashes
-    /// the prefix) before anything can be written. The file is stat'ed before and after reading;
-    /// if it changed meanwhile it is read again (up to [`STABLE_READ_TRIES`]).
+    /// all under the lock (SPEC §3.6). A corrupt file ([`CORRUPT`]), one locked elsewhere
+    /// ([`LOCKED`]) or already open in this process ([`OPEN_HERE`]) is refused and left
+    /// untouched; a torn final write is cut before the first append. With the session's last
+    /// checkpoint (length + mtime), only the bytes after it are validated when it still holds;
+    /// otherwise the whole file is, before anything can be written. The file is stat'ed before
+    /// and after reading and read once more if it changed meanwhile.
     pub fn open_with(path: &Path, checkpoint: Option<&Checkpoint>) -> Result<Self> {
         let lock = lock_session(path)?;
         let mut stats = OpenStats::default();
-        // a new file starts at byte 0: its running digest covers everything
-        let (mut len, mut entries, mut hasher, mut torn_at) =
-            (0u64, 0u64, Some(<sha2::Sha256 as sha2::Digest>::new()), None);
+        let (mut len, mut torn_at) = (0u64, None);
         if path.exists() {
             let (v, stable) = stable_read(path, || validate(path, checkpoint))?;
             if !stable {
                 anyhow::bail!("session file {} keeps changing while it is opened; try again", path.display());
             }
-            (len, entries, hasher, torn_at, stats) = v;
-            if migrate(path)? < CURRENT_VERSION {
-                // rewritten (temp + rename; the migration's strict parse already dropped a torn
-                // tail): account for the new bytes
-                use sha2::Digest;
-                let data = std::fs::read(path)?;
-                let mut h = sha2::Sha256::new();
-                h.update(&data);
-                stats.hashed_bytes += data.len() as u64;
-                hasher = Some(h);
-                len = data.len() as u64;
-                entries = data.iter().filter(|&&b| b == b'\n').count() as u64;
+            (len, torn_at, stats) = v;
+            if migrate(path)? {
+                // rewritten whole (the strict parse dropped any torn tail); checkpoints of the
+                // old bytes no longer apply
+                len = std::fs::metadata(path)?.len();
                 torn_at = None;
             }
         }
@@ -399,18 +355,7 @@ impl SessionFile {
             .append(true)
             .open(path)
             .with_context(|| format!("opening session {}", path.display()))?;
-        Ok(Self {
-            path: path.to_path_buf(),
-            file,
-            _lock: lock,
-            dirty: false,
-            poisoned: false,
-            torn_at,
-            len,
-            entries,
-            hasher,
-            stats,
-        })
+        Ok(Self { path: path.to_path_buf(), file, _lock: lock, dirty: false, poisoned: false, torn_at, len, stats })
     }
 
     /// How this open validated the file.
@@ -422,11 +367,10 @@ impl SessionFile {
         &self.path
     }
 
-    /// An integrity checkpoint of everything written so far (fsyncs pending writes first).
-    /// `None` after a failed write that could not be rolled back. The caller records it in the
-    /// session index.
+    /// A resume checkpoint of everything written so far (fsyncs pending writes first). `None`
+    /// after a failed write that could not be rolled back, or when the file's length isn't what
+    /// this handle wrote. The caller records it in the session index.
     pub fn checkpoint(&mut self) -> Result<Option<Checkpoint>> {
-        use sha2::Digest;
         if self.poisoned || self.torn_at.is_some() {
             return Ok(None);
         }
@@ -435,8 +379,7 @@ impl SessionFile {
         if st.len != self.len {
             return Ok(None); // something else touched the file: no anchor to vouch for
         }
-        let hash = self.hasher.as_ref().map(|h| hex(&h.clone().finalize()));
-        Ok(Some(Checkpoint { dev: st.dev, ino: st.ino, len: self.len, mtime_ns: st.mtime_ns, hash }))
+        Ok(Some(Checkpoint { len: self.len, mtime_ns: st.mtime_ns }))
     }
 
     fn sync(&mut self) -> std::io::Result<()> {
@@ -459,7 +402,6 @@ impl SessionFile {
     /// `index.ts` appendLines) and the error returned; if even that fails, the file refuses
     /// further appends until reopened.
     pub fn append_batch(&mut self, entries: &[Value], sync: bool) -> Result<()> {
-        use sha2::Digest;
         if self.poisoned {
             anyhow::bail!("session file has a partial write that could not be rolled back; reopen it");
         }
@@ -482,11 +424,7 @@ impl SessionFile {
             }
             return Err(e.into());
         }
-        if let Some(h) = &mut self.hasher {
-            h.update(buf.as_bytes());
-        }
         self.len += buf.len() as u64;
-        self.entries += entries.len() as u64;
         if sync {
             self.dirty = false;
         } else if !entries.is_empty() {
@@ -547,16 +485,14 @@ fn parse_lines(path: &Path) -> Result<Vec<Value>> {
         if line.iter().all(|b| b.is_ascii_whitespace()) {
             continue;
         }
-        match serde_json::from_slice::<Value>(line) {
-            Ok(v) => out.push(v),
-            Err(_) => anyhow::bail!("{CORRUPT}: line {} of {} does not parse", i + 1, path.display()),
+        match parse_line(line) {
+            Some(v) => out.push(v),
+            None => anyhow::bail!("{CORRUPT}: line {} of {} does not parse", i + 1, path.display()),
         }
     }
     Ok(out)
 }
 
-/// Lenient parse for read-only views of a damaged file: unparseable complete lines are skipped
-/// and counted. Never used for anything that writes.
 /// Read-only view of a damaged file: every parseable entry, plus how many lines were skipped and
 /// how many entries come before the first bad line (`intact`). Never silently lenient: callers
 /// show the skipped count, and a fork copies only the `intact` prefix (SPEC §3.6 part four).
@@ -569,9 +505,9 @@ pub fn read_entries_lenient(path: &Path) -> Result<(Vec<Value>, usize, usize)> {
         if line.iter().all(|b| b.is_ascii_whitespace()) {
             continue;
         }
-        match serde_json::from_slice::<Value>(line) {
-            Ok(v) => out.push(v),
-            Err(_) => {
+        match parse_line(line) {
+            Some(v) => out.push(v),
+            None => {
                 skipped += 1;
                 intact.get_or_insert(out.len());
             }
@@ -581,34 +517,76 @@ pub fn read_entries_lenient(path: &Path) -> Result<(Vec<Value>, usize, usize)> {
     Ok((out, skipped, intact))
 }
 
-/// Upgrade an old session file in place: back it up as `<file>.v<old>.bak`, run the chain,
-/// replace durably (temp → fsync → rename → fsync dir). Returns the version found. Only called
-/// by writers holding the session lock ([`SessionFile::open`]); reads never migrate. A corrupt
-/// file is refused (strict parse), so migration can never drop lines.
-pub fn migrate(path: &Path) -> Result<u64> {
-    // fast path: only the header line decides whether anything needs migrating, so resuming a
-    // current-version session never parses its whole history
-    if let Some(h) = read_header(path) {
-        let v = header_version(std::slice::from_ref(&h));
-        if v >= CURRENT_VERSION {
-            return Ok(v);
+/// `<session>.v<N>.bak`: the copy of a session kept by its last format migration (from version N).
+fn backup_path(path: &Path, v: u64) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(format!(".v{v}.bak"));
+    PathBuf::from(s)
+}
+
+/// The migration backups of a session (`<session>.v<N>.bak`).
+fn backups(path: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return vec![];
+    };
+    let prefix = format!("{name}.v");
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.strip_prefix(&prefix)
+                .and_then(|r| r.strip_suffix(".bak"))
+                .is_some_and(|v| v.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .map(|e| e.path())
+        .collect()
+}
+
+/// Every file of a session: the session file, its lock file and its migration backup (delete).
+pub fn session_files(path: &Path) -> Vec<PathBuf> {
+    let mut out = vec![path.to_path_buf(), lock_path(path)];
+    out.extend(backups(path));
+    out
+}
+
+fn migrate_entries(entries: &mut Vec<Value>) -> u64 {
+    let from = header_version(entries);
+    if from < CURRENT_VERSION {
+        for m in &MIGRATIONS[(from as usize - 1).min(MIGRATIONS.len())..] {
+            m(entries);
+        }
+        if let Some(h) = entries.first_mut().filter(|h| h.get("type").and_then(|t| t.as_str()) == Some("session")) {
+            h["version"] = Value::from(CURRENT_VERSION);
         }
     }
+    from
+}
+
+/// Upgrade an old-format session in place, for writers holding the lock (SPEC §3.6 part four):
+/// keep the original as `<session>.v<N>.bak` (only the latest backup is kept), write the migrated
+/// entries to a temp file, fsync, rename over the session, fsync the directory. Returns whether
+/// the file was migrated. Read-only access never migrates (old formats upgrade in memory).
+pub fn migrate(path: &Path) -> Result<bool> {
+    // fast path: only a session header with an older version migrates
+    match read_header(path) {
+        Some(h)
+            if h.get("type").and_then(Value::as_str) == Some("session")
+                && header_version(std::slice::from_ref(&h)) < CURRENT_VERSION => {}
+        _ => return Ok(false),
+    }
     let mut entries = parse_lines(path)?;
-    let from = header_version(&entries);
+    let from = migrate_entries(&mut entries);
     if from >= CURRENT_VERSION {
-        return Ok(from);
+        return Ok(false);
     }
-    let backup = path.with_extension(format!("jsonl.v{from}.bak"));
-    std::fs::copy(path, &backup).with_context(|| format!("backing up {}", path.display()))?;
-    for m in &MIGRATIONS[(from as usize - 1).min(MIGRATIONS.len())..] {
-        m(&mut entries);
+    for old in backups(path) {
+        let _ = std::fs::remove_file(old);
     }
-    if let Some(h) = entries.first_mut().filter(|h| h.get("type").and_then(|t| t.as_str()) == Some("session")) {
-        h["version"] = Value::from(CURRENT_VERSION);
-    }
-    let tmp = path.with_extension("jsonl.tmp");
-    {
+    std::fs::copy(path, backup_path(path, from)).with_context(|| format!("backing up {}", path.display()))?;
+    let tmp = path.with_extension(format!("jsonl.tmp-{}", std::process::id()));
+    let written = (|| -> Result<()> {
         let mut f = File::create(&tmp)?;
         for e in &entries {
             let mut line = serde_json::to_string(e)?;
@@ -616,22 +594,32 @@ pub fn migrate(path: &Path) -> Result<u64> {
             f.write_all(line.as_bytes())?;
         }
         f.sync_all()?;
+        parse_lines(&tmp)?; // the replacement must read back before it replaces anything
+        mare_shared::paths::replace_durable(&tmp, path)?;
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    mare_shared::paths::replace_durable(&tmp, path)?;
-    Ok(from)
+    written?;
+    Ok(true)
 }
 
 /// Read all entries, strictly (an unterminated final entry is ignored; any other bad line is
 /// [`CORRUPT`]). Read-only and lock-free: never migrates or rewrites the file — old formats
-/// parse as-is.
+/// are upgraded in memory only.
 pub fn read_entries(path: &Path) -> Result<Vec<Value>> {
-    parse_lines(path)
+    let mut e = parse_lines(path)?;
+    migrate_entries(&mut e);
+    Ok(e)
 }
 
-/// [`read_entries`] with a stat before and after ([`stable_read`]): `false` when the file kept
-/// changing — show it as "being written", never fork from it.
+/// [`read_entries`] with a stat before and after ([`stable_read`]): `false` when the file still
+/// changed on the re-read — mark a read-only view "unstable", never fork from it.
 pub fn read_entries_stable(path: &Path) -> Result<(Vec<Value>, bool)> {
-    stable_read(path, || parse_lines(path))
+    let (mut e, stable) = stable_read(path, || parse_lines(path))?;
+    migrate_entries(&mut e);
+    Ok((e, stable))
 }
 
 /// [`read_entries_lenient`] with a stat before and after: `(entries, skipped, intact, stable)`.
@@ -698,10 +686,14 @@ mod tests {
         let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("s.jsonl");
-        let a = SessionFile::open(&p).unwrap();
-        // a second handle in the same process shares the lock
-        let b = SessionFile::open(&p).unwrap();
-        drop((a, b));
+        let mut a = SessionFile::open(&p).unwrap();
+        // a second open in the same process is refused (in-process registry), never interleaved
+        let err = SessionFile::open(&p).err().expect("second open refused").to_string();
+        assert!(err.contains(OPEN_HERE), "{err}");
+        a.append(&json!({"type":"message","id":"a"}), true).unwrap();
+        drop(a);
+        // once closed, it can be opened again
+        drop(SessionFile::open(&p).unwrap());
         // another holder (stands in for another process): opening fails with LOCKED
         let other = std::fs::File::open(lock_path(&p)).unwrap();
         other.try_lock().unwrap();
@@ -743,17 +735,37 @@ mod tests {
         assert_eq!(list.len(), 1);
     }
 
+    const V1: &str = "{\"type\":\"session\",\"id\":\"s\"}\n{\"type\":\"message\",\"id\":\"m\"}\n";
+
     #[test]
-    fn migrates_v1_with_backup() {
+    fn migration_keeps_a_backup_and_rewrites_the_session_in_place() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("old.jsonl");
-        std::fs::write(&p, "{\"type\":\"session\",\"id\":\"s\"}\n{\"type\":\"message\",\"id\":\"m\"}\n").unwrap();
-        drop(SessionFile::open(&p).unwrap()); // writers migrate (under the lock)
+        std::fs::write(&p, V1).unwrap();
+        let mut f = SessionFile::open(&p).unwrap(); // writers migrate (under the lock)
+        assert_eq!(f.path(), p.as_path(), "same file");
+        f.append(&json!({"type":"message","id":"m2"}), true).unwrap();
+        drop(f);
+        assert_eq!(std::fs::read_to_string(dir.path().join("old.jsonl.v1.bak")).unwrap(), V1, "backup of the original");
         let back = read_entries(&p).unwrap();
         assert_eq!(back[0]["version"], CURRENT_VERSION);
-        assert_eq!(back.len(), 2);
-        assert!(dir.path().join("old.jsonl.v1.bak").exists());
-        assert_eq!(migrate(&p).unwrap(), CURRENT_VERSION);
+        assert_eq!(back.len(), 3);
+        assert_eq!(list_sessions(dir.path()).len(), 1, "the backup isn't a session");
+        assert_eq!(session_files(&p).len(), 3, "session, lock and backup are deleted together");
+        assert!(
+            std::fs::read_dir(dir.path()).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains(".tmp"))
+        );
+    }
+
+    #[test]
+    fn read_only_access_to_an_old_format_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("old.jsonl");
+        std::fs::write(&p, V1).unwrap();
+        let back = read_entries(&p).unwrap();
+        assert_eq!(back[0]["version"], CURRENT_VERSION, "migrated in memory");
+        let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("old.jsonl")], "no file written");
     }
 
     const SESSION: &str = "{\"type\":\"session\",\"id\":\"s\",\"version\":2}\n";
@@ -995,9 +1007,8 @@ mod tests {
         let c = f.checkpoint().unwrap().unwrap();
         drop(f);
         assert_eq!(read_entries(&p).unwrap().len(), 3);
-        // a fresh full open agrees on the anchor and the prefix digest
+        // a fresh full open agrees on the anchor
         assert_eq!(SessionFile::open(&p).unwrap().checkpoint().unwrap().unwrap(), c);
-        assert!(c.hash.is_some(), "written from byte 0: the digest is known");
     }
 
     fn checkpointed(dir: &Path) -> (PathBuf, Checkpoint) {
@@ -1020,48 +1031,32 @@ mod tests {
         // appended after the checkpoint (e.g. by a run that later crashed)
         OpenOptions::new().append(true).open(&p).unwrap().write_all(b"{\"type\":\"leaf\"}\n").unwrap();
         let mut f = SessionFile::open_with(&p, Some(&c)).unwrap();
-        // only the anchor was compared: nothing before the checkpoint was read or hashed
-        assert_eq!((f.stats().scanned_from, f.stats().checkpoint_mismatch, f.stats().hashed_bytes), (c.len, false, 0));
-        // so the next checkpoint vouches for the anchor only (no digest it didn't compute)
+        // only length + mtime were compared: nothing before the checkpoint was read
+        assert_eq!((f.stats().scanned_from, f.stats().checkpoint_mismatch), (c.len, false));
         let c2 = f.checkpoint().unwrap().unwrap();
         drop(f);
-        assert_eq!(c2.hash, None);
-        let full = SessionFile::open(&p).unwrap().checkpoint().unwrap().unwrap();
-        assert_eq!((full.dev, full.ino, full.len), (c2.dev, c2.ino, c2.len));
-        // `mare doctor` recomputes the digest on demand
-        assert_eq!(verify_checkpoint(&p, &c).unwrap(), Some(true));
+        assert_eq!(c2.len, std::fs::metadata(&p).unwrap().len());
     }
 
     #[test]
     fn checkpoint_mismatch_forces_a_full_scan_before_writing() {
         let dir = tempfile::tempdir().unwrap();
-        // edited outside mare, still valid JSON: the digest no longer matches
+        // edited outside mare, same length: the mtime moved → full scan (still valid JSON, so it
+        // opens; content integrity of valid JSON is out of scope — SPEC §3.6 part four)
         let (p, c) = checkpointed(&dir.path().join("edit"));
+        std::thread::sleep(std::time::Duration::from_millis(5));
         let body = std::fs::read_to_string(&p).unwrap().replacen("hello", "HELLO", 1);
         std::fs::write(&p, &body).unwrap();
         let f = SessionFile::open_with(&p, Some(&c)).unwrap();
-        // same length, new mtime: the anchor fails → full scan, which hashes the prefix
         assert_eq!((f.stats().scanned_from, f.stats().checkpoint_mismatch), (0, true));
-        assert_eq!(f.stats().hashed_bytes, body.len() as u64);
-        assert_eq!(verify_checkpoint(&p, &c).unwrap(), Some(false), "doctor sees the edit");
         drop(f);
-        // a bad line inside the formerly checkpointed prefix is caught by that full scan
+        // shorter than the checkpoint, with a bad line in the old prefix: caught by the full scan
         let (p, c) = checkpointed(&dir.path().join("bad"));
         let body = std::fs::read_to_string(&p).unwrap().replacen("{\"type\":\"message\"", "{oops", 1);
         std::fs::write(&p, &body).unwrap();
         let err = SessionFile::open_with(&p, Some(&c)).err().unwrap().to_string();
         assert!(err.contains(CORRUPT), "{err}");
         assert_eq!(std::fs::read_to_string(&p).unwrap(), body, "left untouched");
-        // replaced by a byte-identical copy (new inode): the anchor no longer matches
-        #[cfg(unix)]
-        {
-            let (p, c) = checkpointed(&dir.path().join("copy"));
-            let tmp = p.with_extension("copy");
-            std::fs::copy(&p, &tmp).unwrap();
-            std::fs::rename(&tmp, &p).unwrap();
-            let f = SessionFile::open_with(&p, Some(&c)).unwrap();
-            assert_eq!((f.stats().scanned_from, f.stats().checkpoint_mismatch), (0, true));
-        }
     }
 
     #[test]
@@ -1122,7 +1117,7 @@ mod migrate_fast_path {
         let mut body = format!("{{\"type\":\"session\",\"version\":{}}}\n", super::CURRENT_VERSION);
         body.push_str("not json at all\n");
         std::fs::write(&p, &body).unwrap();
-        assert_eq!(super::migrate(&p).unwrap(), super::CURRENT_VERSION);
+        assert!(!super::migrate(&p).unwrap());
         assert_eq!(std::fs::read_to_string(&p).unwrap(), body, "file untouched");
     }
 }

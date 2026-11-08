@@ -113,7 +113,7 @@ fn a_corrupt_lock_stops_every_command_and_is_left_untouched() {
 }
 
 #[test]
-fn local_changes_or_a_hash_mismatch_refuse_to_deploy() {
+fn local_changes_are_flagged_not_refused_and_restore_returns_to_the_lock() {
     if Command::new("git").arg("--version").output().is_err() {
         return;
     }
@@ -124,19 +124,23 @@ fn local_changes_or_a_hash_mismatch_refuse_to_deploy() {
     repo(src.path(), "a.lua");
     let cfg = serde_json::json!({ "packages": [{ "name": "me/h", "url": src.path().to_string_lossy() }] });
     mare_pkg::sync(&cfg).unwrap();
-    let lock = mare_pkg::read_lock().unwrap();
-    assert!(lock.packages["me/h"].hash.is_some(), "the content hash is recorded");
+    let locked = mare_pkg::read_lock().unwrap().packages["me/h"].commit.clone();
     let dir = mare_pkg::installed(&cfg).remove(0).dir;
-    // a locally edited checkout is not deployed
-    std::fs::write(dir.join("plugins/a.lua"), "return { tampered = true }\n").unwrap();
-    let e = mare_pkg::sync(&cfg).expect_err("local changes").to_string();
-    assert!(e.contains("local changes"), "{e}");
+    // a locally edited checkout still syncs and loads (flagged only)
+    std::fs::write(dir.join("plugins/a.lua"), "return { mine = true }\n").unwrap();
+    mare_pkg::sync(&cfg).expect("local changes are not refused");
+    assert_eq!(std::fs::read_to_string(dir.join("plugins/a.lua")).unwrap(), "return { mine = true }\n");
+    // restore leaves an edited checkout alone…
+    mare_pkg::restore(&cfg).unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("plugins/a.lua")).unwrap(), "return { mine = true }\n");
     git(&dir, &["checkout", "--", "."]);
-    // a lock whose recorded hash doesn't match the checked-out content is refused
-    let p = mare_shared::paths::lock_file();
-    let text = std::fs::read_to_string(&p).unwrap();
-    let h = lock.packages["me/h"].hash.clone().unwrap();
-    std::fs::write(&p, text.replace(&h, &"0".repeat(h.len()))).unwrap();
-    let e = mare_pkg::sync(&cfg).expect_err("hash mismatch").to_string();
-    assert!(e.contains("does not match the lock"), "{e}");
+    // …and otherwise moves a checkout back to the locked commit, without touching the lock
+    let newer = commit(src.path(), "b.lua");
+    git(&dir, &["fetch", "-q", "origin"]);
+    git(&dir, &["checkout", "-q", "--detach", &newer]);
+    let lock_before = std::fs::read_to_string(mare_shared::paths::lock_file()).unwrap();
+    mare_pkg::restore(&cfg).unwrap();
+    let head = Command::new("git").current_dir(&dir).args(["rev-parse", "HEAD"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), locked);
+    assert_eq!(std::fs::read_to_string(mare_shared::paths::lock_file()).unwrap(), lock_before);
 }

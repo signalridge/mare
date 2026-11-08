@@ -1,6 +1,6 @@
 {
   "$comment": "mare RPC protocol — JSON-RPC 2.0, one message per line on stdin/stdout (mare --rpc)",
-  "protocolVersion": "1.4",
+  "protocolVersion": "1.5",
   "envelope": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Message",
@@ -119,20 +119,6 @@
             "format": "uint64",
             "minimum": 0,
             "default": null
-          },
-          "token": {
-            "description": "Peer socket only: the session's random token from its registry entry `<pid>.json`\n(SPEC §5.11). Required before any other method on a peer connection.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "senderToken": {
-            "description": "Peer socket only, from a mare session: the sender's *own* registry token (from its\n`<pid>.json`). Proves the connecting pid is that registered session when its executable\ncan't be inspected (Linux non-dumpable processes; Windows later).",
-            "type": [
-              "string",
-              "null"
-            ]
           }
         },
         "$defs": {
@@ -432,6 +418,13 @@
             "description": "respond only when the run finished (result in `PromptResult.result`); otherwise respond\nimmediately and follow progress through `event` notifications",
             "type": "boolean",
             "default": false
+          },
+          "requestId": {
+            "description": "Idempotency key: a repeated `prompt` with the same `requestId` in the same session returns\nthe original `turnId` instead of starting another turn; the same id with different\ncontent is an error (`REQUEST_ID_CONFLICT`)",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1072,14 +1065,6 @@
             "items": {
               "type": "string"
             }
-          },
-          "identityCheck": {
-            "description": "how this platform establishes a peer's identity: \"exe\" (macOS: registered pid whose\nexecutable is mare), \"registry-token\" (Linux: registered pid + that entry's token — proves\nonly \"same user and registered\"), \"none\" (Windows for now: all peers unverified)",
-            "type": "string"
-          },
-          "source": {
-            "description": "this connection's sender identity: \"session\" (verified as above) or \"unverified\"",
-            "type": "string"
           }
         },
         "required": [
@@ -1087,9 +1072,7 @@
           "pid",
           "cwd",
           "version",
-          "allowed",
-          "identityCheck",
-          "source"
+          "allowed"
         ]
       }
     },
@@ -1224,7 +1207,7 @@
         ],
         "$defs": {
           "PeerRef": {
-            "description": "The sender of a `peer.message` as it describes itself; `name` / `pid`, when given, must match\nthe connecting session or the message is refused.",
+            "description": "The sender of a `peer.message` as it describes itself — shown to the receiving user (with\nwhether the session registry knows the name), never grounds for allowing anything.",
             "type": "object",
             "properties": {
               "name": {
@@ -1996,7 +1979,6 @@
     "internalError": -32603,
     "busy": -32001,
     "unsupportedVersion": -32002,
-    "unauthorized": -32003,
-    "forbidden": -32004
+    "requestIdConflict": -32003
   }
 }

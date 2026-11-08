@@ -8,8 +8,8 @@
 //! * compaction takes the lock exclusively and non-blocking (skips when busy), writes a temp
 //!   file, fsyncs and renames
 //! * readers tolerate a torn last line (another process may be mid-write)
-//! * integrity checkpoints (SPEC §3.6) are separate lines `{checkpoint: <session path>, dev,
-//!   ino, len, hash}` (no `id`, so session readers ignore them); the last one per path wins and
+//! * resume checkpoints (SPEC §3.6) are separate lines `{checkpoint: <session path>, len,
+//!   mtime_ns}` (no `id`, so session readers ignore them); the last one per path wins and
 //!   compaction keeps it
 
 use std::collections::HashMap;
@@ -95,12 +95,9 @@ pub fn read(index: &Path) -> Vec<Value> {
     out.into_iter().map(|(_, v)| v).collect()
 }
 
-/// Record a session's integrity checkpoint (one short O_APPEND line).
+/// Record a session's resume checkpoint (one short O_APPEND line).
 pub fn append_checkpoint(index: &Path, session: &Path, c: &crate::Checkpoint) -> Result<()> {
-    append(
-        index,
-        &serde_json::json!({ "checkpoint": session.to_string_lossy(), "dev": c.dev, "ino": c.ino, "len": c.len, "mtime_ns": c.mtime_ns, "hash": c.hash }),
-    )
+    append(index, &serde_json::json!({ "checkpoint": session.to_string_lossy(), "len": c.len, "mtime_ns": c.mtime_ns }))
 }
 
 /// The latest checkpoint per session path.
@@ -114,31 +111,16 @@ fn checkpoints(index: &Path) -> HashMap<String, Value> {
     out
 }
 
-/// Every session's latest checkpoint whose session file still exists (`mare doctor`).
-pub fn all_checkpoints(index: &Path) -> Vec<(std::path::PathBuf, crate::Checkpoint)> {
-    checkpoints(index)
-        .into_iter()
-        .filter_map(|(p, v)| {
-            let path = std::path::PathBuf::from(&p);
-            let c = checkpoint_of(&v)?;
-            path.exists().then_some((path, c))
-        })
-        .collect()
-}
-
-/// The latest integrity checkpoint recorded for a session file.
+/// The latest resume checkpoint recorded for a session file.
 pub fn read_checkpoint(index: &Path, session: &Path) -> Option<crate::Checkpoint> {
     checkpoint_of(&checkpoints(index).remove(session.to_string_lossy().as_ref())?)
 }
 
 fn checkpoint_of(v: &Value) -> Option<crate::Checkpoint> {
     Some(crate::Checkpoint {
-        dev: v.get("dev")?.as_u64()?,
-        ino: v.get("ino")?.as_u64()?,
         len: v.get("len")?.as_u64()?,
         // older lines carry no mtime (0): at an unchanged length they never match → full scan
         mtime_ns: v.get("mtime_ns").and_then(Value::as_u64).unwrap_or(0),
-        hash: v.get("hash").and_then(Value::as_str).map(str::to_string),
     })
 }
 
@@ -359,8 +341,8 @@ mod tests {
         let idx = dir.path().join("index.jsonl");
         let sess = dir.path().join("s.jsonl");
         std::fs::write(&sess, "{}\n").unwrap();
-        let c1 = crate::Checkpoint { dev: 1, ino: 2, len: 3, mtime_ns: 7, hash: Some("aa".into()) };
-        let c2 = crate::Checkpoint { dev: 1, ino: 2, len: 9, mtime_ns: 8, hash: None };
+        let c1 = crate::Checkpoint { len: 3, mtime_ns: 7 };
+        let c2 = crate::Checkpoint { len: 9, mtime_ns: 8 };
         super::append_checkpoint(&idx, &sess, &c1).unwrap();
         super::append(&idx, &json!({"id":"x","updated":1})).unwrap();
         super::append_checkpoint(&idx, &sess, &c2).unwrap();

@@ -2,14 +2,16 @@
 //!
 //! ```lua
 //! mare.packages {
-//!   { "signalridge/mare-plugins", only = { "mcp", "todo" } },
+//!   { "signalridge/mare-plugins", only = { "todo" } },
 //!   { "someone/mare-foo", rev = "v1.2.0" },
 //!   { "me/monorepo", subdir = "mare", url = "https://git.example.com/me/monorepo" },
 //! }
 //! ```
 //!
 //! `mare pkg sync` installs missing packages at the locked revision, `mare pkg upgrade` fetches
-//! the latest (or the pinned `rev`) and rewrites `~/.config/mare/mare-lock.json`.
+//! the latest (or the pinned `rev`) and rewrites `~/.config/mare/mare-lock.json`, `mare pkg
+//! restore` puts every checkout back on its locked commit (lazy.nvim). A checkout with local edits
+//! is flagged, never refused: the user's changes are left in place.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -47,10 +49,6 @@ pub struct LockEntry {
     /// the `rev` from init.lua this entry was locked for (a changed `rev` re-resolves on sync)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rev: Option<String>,
-    /// content hash of the deployed files: the git tree id of the checked-out commit, verified
-    /// against a clean working tree before deploying (after Yazi `hash.rs`)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hash: Option<String>,
 }
 
 /// `rev = "=<commit>"`: an exact pin — `upgrade` never moves it (Yazi's `=` prefix).
@@ -142,24 +140,20 @@ fn write_lock(l: &LockFile) -> Result<()> {
     Ok(())
 }
 
-/// Verify what is about to be deployed: HEAD is `commit`, the working tree has no local edits or
-/// stray files, and (when the lock recorded one) the tree id matches. Returns the tree id.
-fn verify(dir: &Path, name: &str, commit: &str, expected_tree: Option<&str>) -> Result<String> {
-    let head = git(Some(dir), &["rev-parse", "HEAD"])?;
-    if head != commit {
-        bail!("{name}: checked out {head}, expected {commit}; refusing to deploy");
-    }
-    let dirty = git(Some(dir), &["status", "--porcelain", "--untracked-files=normal"])?;
+/// Local edits in a checkout (tracked or untracked files), as `git status --porcelain` lines.
+fn local_changes(dir: &Path) -> String {
+    git(Some(dir), &["status", "--porcelain", "--untracked-files=normal"]).unwrap_or_default()
+}
+
+/// Flag (never refuse) a checkout the user edited: it still loads, with their changes.
+fn flag_local_changes(dir: &Path) {
+    let dirty = local_changes(dir);
     if !dirty.is_empty() {
-        bail!("{name}: the checkout has local changes; refusing to deploy:\n{dirty}");
+        println!("  ⚠ local changes (kept; the package loads with them):");
+        for l in dirty.lines().take(10) {
+            println!("    {l}");
+        }
     }
-    let tree = git(Some(dir), &["rev-parse", "HEAD^{tree}"])?;
-    if let Some(t) = expected_tree
-        && t != tree
-    {
-        bail!("{name}: content hash {tree} does not match the lock ({t}); refusing to deploy");
-    }
-    Ok(tree)
 }
 
 fn git(dir: Option<&Path>, args: &[&str]) -> Result<String> {
@@ -238,12 +232,9 @@ pub fn sync(cfg: &serde_json::Value) -> Result<()> {
                 checkout(&dir, &target)?
             }
         };
-        // the content hash is only checked against an entry that was reused as-is
-        let expected = locked.filter(|e| !rev_changed && e.commit == commit).and_then(|e| e.hash.clone());
-        let hash = verify(&dir, &s.name, &commit, expected.as_deref())?;
+        flag_local_changes(&dir);
         println!("  ⎿ {}", &commit[..commit.len().min(12)]);
-        lock.packages
-            .insert(s.name.clone(), LockEntry { url: s.url.clone(), commit, rev: s.rev.clone(), hash: Some(hash) });
+        lock.packages.insert(s.name.clone(), LockEntry { url: s.url.clone(), commit, rev: s.rev.clone() });
     }
     lock.packages.retain(|k, _| specs.iter().any(|s| &s.name == k));
     write_lock(&lock)
@@ -269,23 +260,57 @@ pub fn upgrade(cfg: &serde_json::Value, only: Option<&str>) -> Result<()> {
         };
         let old = lock.packages.get(&s.name).map(|e| e.commit.clone());
         let commit = checkout(&dir, &target)?;
-        let hash = verify(&dir, &s.name, &commit, None)?;
+        flag_local_changes(&dir);
         match old {
             Some(o) if o == commit => println!("  ⎿ up to date"),
             Some(o) => println!("  ⎿ {} → {}", &o[..12.min(o.len())], &commit[..12]),
             None => println!("  ⎿ {}", &commit[..12]),
         }
-        lock.packages
-            .insert(s.name.clone(), LockEntry { url: s.url.clone(), commit, rev: s.rev.clone(), hash: Some(hash) });
+        lock.packages.insert(s.name.clone(), LockEntry { url: s.url.clone(), commit, rev: s.rev.clone() });
     }
     write_lock(&lock)
+}
+
+/// Put every checkout back on the commit recorded in the lock (lazy.nvim `restore`); the lock
+/// itself is never changed. Packages without a lock entry are skipped; a checkout with local
+/// edits is left alone and reported (restoring would discard them).
+pub fn restore(cfg: &serde_json::Value) -> Result<()> {
+    let lock = read_lock()?;
+    for s in specs(cfg) {
+        println!("● {}", s.name);
+        let Some(e) = lock.packages.get(&s.name).filter(|e| e.url == s.url) else {
+            println!("  ⎿ not in the lock (run `mare pkg sync`): skipped");
+            continue;
+        };
+        let (dir, _) = ensure_clone(&s)?;
+        if !local_changes(&dir).is_empty() {
+            flag_local_changes(&dir);
+            println!("  ⎿ left as is (restoring would discard local changes)");
+            continue;
+        }
+        let commit = match checkout(&dir, &e.commit) {
+            Ok(c) => c,
+            Err(_) => {
+                git(Some(&dir), &["fetch", "--quiet", "--tags", "origin"])?;
+                checkout(&dir, &e.commit)?
+            }
+        };
+        println!("  ⎿ {}", &commit[..commit.len().min(12)]);
+    }
+    Ok(())
 }
 
 pub fn list(cfg: &serde_json::Value) -> Result<()> {
     let lock = read_lock()?;
     for s in specs(cfg) {
         let dir = checkout_dir(&s.name);
-        let state = if dir.exists() { "installed" } else { "missing (run `mare pkg sync`)" };
+        let state = if !dir.exists() {
+            "missing (run `mare pkg sync`)"
+        } else if !local_changes(&dir).is_empty() {
+            "installed, local changes"
+        } else {
+            "installed"
+        };
         let commit = lock.packages.get(&s.name).map(|e| e.commit[..12.min(e.commit.len())].to_string());
         println!("{:<36} {:<14} {}", s.name, commit.unwrap_or_else(|| "-".into()), state);
     }

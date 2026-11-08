@@ -22,7 +22,7 @@ use serde_json::Value;
 pub mod headless;
 
 /// Current protocol version (`major.minor`).
-pub const PROTOCOL_VERSION: &str = "1.4";
+pub const PROTOCOL_VERSION: &str = "1.5";
 
 /// Default timeout for callbacks into the host.
 pub const DEFAULT_CALLBACK_TIMEOUT_MS: u64 = 30_000;
@@ -77,10 +77,8 @@ pub mod codes {
     pub const BUSY: i64 = -32001;
     /// unsupported protocol major version
     pub const UNSUPPORTED_VERSION: i64 = -32002;
-    /// peer socket: the connection has not presented the session's token (SPEC §5.11)
-    pub const UNAUTHORIZED: i64 = -32003;
-    /// peer socket: the method is not allowed on this connection (`mare.o.peer.allow`)
-    pub const FORBIDDEN: i64 = -32004;
+    /// `prompt` reused a `requestId` with different content
+    pub const REQUEST_ID_CONFLICT: i64 = -32003;
 }
 
 impl Message {
@@ -192,15 +190,6 @@ pub struct InitializeParams {
     /// Timeout for callbacks into the host (default 30000).
     #[serde(default)]
     pub callback_timeout_ms: Option<u64>,
-    /// Peer socket only: the session's random token from its registry entry `<pid>.json`
-    /// (SPEC §5.11). Required before any other method on a peer connection.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token: Option<String>,
-    /// Peer socket only, from a mare session: the sender's *own* registry token (from its
-    /// `<pid>.json`). Proves the connecting pid is that registered session when its executable
-    /// can't be inspected (Linux non-dumpable processes; Windows later).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sender_token: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -311,6 +300,11 @@ pub struct PromptParams {
     /// immediately and follow progress through `event` notifications
     #[serde(default)]
     pub wait: bool,
+    /// Idempotency key: a repeated `prompt` with the same `requestId` in the same session returns
+    /// the original `turnId` instead of starting another turn; the same id with different
+    /// content is an error (`REQUEST_ID_CONFLICT`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }
 
 /// A file (text is inlined into the prompt) or an image (path or base64 data).
@@ -409,16 +403,10 @@ pub struct PeerInfo {
     pub version: String,
     /// methods this connection may call (default set + the session's `peer.allow`)
     pub allowed: Vec<String>,
-    /// how this platform establishes a peer's identity: "exe" (macOS: registered pid whose
-    /// executable is mare), "registry-token" (Linux: registered pid + that entry's token — proves
-    /// only "same user and registered"), "none" (Windows for now: all peers unverified)
-    pub identity_check: String,
-    /// this connection's sender identity: "session" (verified as above) or "unverified"
-    pub source: String,
 }
 
-/// The sender of a `peer.message` as it describes itself; `name` / `pid`, when given, must match
-/// the connecting session or the message is refused.
+/// The sender of a `peer.message` as it describes itself — shown to the receiving user (with
+/// whether the session registry knows the name), never grounds for allowing anything.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerRef {
@@ -910,8 +898,7 @@ pub fn schema() -> Value {
             "internalError": codes::INTERNAL_ERROR,
             "busy": codes::BUSY,
             "unsupportedVersion": codes::UNSUPPORTED_VERSION,
-            "unauthorized": codes::UNAUTHORIZED,
-            "forbidden": codes::FORBIDDEN,
+            "requestIdConflict": codes::REQUEST_ID_CONFLICT,
         },
     })
 }
