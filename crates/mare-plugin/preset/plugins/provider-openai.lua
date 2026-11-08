@@ -3,6 +3,19 @@
 --   * API key (OPENAI_API_KEY or /login)  → https://api.openai.com/v1/responses
 -- Refs: pi-ai openai-responses.ts / openai-codex-responses.ts, auth/oauth/openai-codex.ts
 
+--- Tool-call arguments as a table. A parse failure is never silently `{}` (SPEC §3.6): the
+--- call keeps `parse_error` + `raw_arguments` and the agent returns the error to the model.
+local function parse_args(raw)
+	if raw == nil or raw == "" then
+		return {}
+	end
+	local v, err = mare.json.decode(raw)
+	if type(v) == "table" then
+		return v
+	end
+	return {}, err and tostring(err) or "arguments are not a JSON object"
+end
+
 local CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 local AUTH_BASE = "https://auth.openai.com"
 local REDIRECT_URI = "http://localhost:1455/auth/callback"
@@ -62,7 +75,7 @@ function M.convert_messages(messages, model_id)
 						type = "function_call",
 						call_id = b.id,
 						name = b.name,
-						arguments = mare.json.encode(b.arguments or {}),
+						arguments = b.raw_arguments or mare.json.encode(b.arguments or {}),
 					}
 				end
 			end
@@ -346,8 +359,15 @@ function M.new_parser(sink)
 				end
 				table.insert(P.content, { type = "text", text = table.concat(parts) })
 			elseif item.type == "function_call" then
-				local args = mare.json.decode(item.arguments or "") or {}
-				table.insert(P.content, { type = "tool_call", id = item.call_id, name = item.name, arguments = args })
+				local args, perr = parse_args(item.arguments)
+				table.insert(P.content, {
+					type = "tool_call",
+					id = item.call_id,
+					name = item.name,
+					arguments = args,
+					parse_error = perr,
+					raw_arguments = perr and item.arguments or nil,
+				})
 				P.stop = "tool_use"
 			elseif item.type == "custom_tool_call" then
 				-- freeform input arrives raw; tools see it as arguments.input
@@ -415,7 +435,8 @@ function M.new_parser(sink)
 			role = "assistant",
 			content = P.content,
 			usage = P.usage or {},
-			stop_reason = has_tool and "tool_use" or P.stop,
+			-- an incomplete response stays "length" even with tool calls: they never run (SPEC §3.6)
+			stop_reason = (P.stop ~= "length" and has_tool) and "tool_use" or P.stop,
 		}
 	end
 
@@ -437,6 +458,11 @@ return {
 		verbosity = nil, -- override the model default (low|medium|high)
 		stream_idle_timeout_ms = 300000,
 		originator = "mare",
+		-- extra request headers, merged over the computed ones (e.g. a proxy's auth header)
+		headers = {},
+		-- "auto" | "http" | any name a transport plugin answers on `provider/transport`
+		-- (the WebSocket transport, SPEC §4, plugs in here)
+		transport = "auto",
 	},
 	M = M,
 	apply = function(ctx, cfg)
@@ -654,10 +680,26 @@ return {
 			if not codex and req.max_tokens then
 				body.max_output_tokens = req.max_tokens
 			end
-			local ok, resp = pcall(
-				mare.http.request,
-				{ method = "POST", url = url, headers = headers, json = body, cancel = req.cancel }
+			for k, v in pairs(cfg.headers or {}) do
+				headers[k] = v
+			end
+			-- extension points (SPEC §1): rewrite the wire request (waterfall), then let a
+			-- transport plugin take it (bail → a response with :next_event()); default: HTTP SSE
+			local wire = { provider = "openai", url = url, headers = headers, body = body, model = model.id }
+			wire = ctx:waterfall("provider/request", wire) or wire
+			local ok, resp
+			local custom = ctx:bail(
+				"provider/transport",
+				{ provider = "openai", transport = cfg.transport, request = wire, cancel = req.cancel }
 			)
+			if custom ~= nil then
+				ok, resp = true, custom
+			else
+				ok, resp = pcall(
+					mare.http.request,
+					{ method = "POST", url = wire.url, headers = wire.headers, json = wire.body, cancel = req.cancel }
+				)
+			end
 			if not ok then
 				error({ message = tostring(resp), retryable = true })
 			end
@@ -703,6 +745,7 @@ return {
 				ctx:emit("llm/rate-limits", { provider = "openai", limits = limits })
 			end
 			local P = M.new_parser(sink)
+			local hook_events = ctx:has_listeners("provider/event")
 			local idle = cfg.stream_idle_timeout_ms or 300000
 			while true do
 				-- Codex stream_idle_timeout: no event for too long → retryable failure
@@ -714,6 +757,11 @@ return {
 				end
 				if not ev then
 					break
+				end
+				-- raw stream events for observers (SPEC §1 "能接入"); returning a table replaces it.
+				-- Only dispatched when someone listens: this runs per stream chunk
+				if hook_events then
+					ev = ctx:waterfall("provider/event", ev, { provider = "openai" }) or ev
 				end
 				P.feed(ev)
 			end

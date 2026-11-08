@@ -53,6 +53,7 @@ return {
 		-- replaced) everything runs with full access, and the capsule says so
 		local mode = ctx.permissions and ctx.permissions:preset() or "full-access"
 		local workflow = false
+		local partial = false
 		local jobs_running = {}
 		local MODE_STYLE = {
 			["read-only"] = "MareModeReadOnly",
@@ -68,10 +69,13 @@ return {
 			render = function()
 				local segs = {}
 				if mode then
-					segs[#segs + 1] = {
-						text = MODE_TEXT[mode] or string.upper(mode),
-						style = MODE_STYLE[mode] or "MareModeCustom",
-					}
+					segs[#segs + 1] = partial
+							-- a restriction the backend can't enforce was accepted (Windows default tier)
+							and { text = "PARTIAL", style = "MareModeCustom" }
+						or {
+							text = MODE_TEXT[mode] or string.upper(mode),
+							style = MODE_STYLE[mode] or "MareModeCustom",
+						}
 				end
 				if workflow then
 					segs[#segs + 1] = { text = ui.icon("workflow") .. " workflow", style = "MareAccent" }
@@ -126,6 +130,7 @@ return {
 		})
 		ctx:on("permission/changed", function(ev)
 			mode = type(ev) == "table" and (ev.preset or ev.mode) or ev
+			partial = type(ev) == "table" and ev.partial == true
 			ctx.ui:invalidate("left")
 		end)
 		if not ctx.permissions then

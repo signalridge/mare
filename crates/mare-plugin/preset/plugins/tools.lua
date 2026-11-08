@@ -1,5 +1,5 @@
 -- tools: registry (validation, execution, timeout, result truncation) + read/write/edit/bash.
--- Edit tool per model (SPEC §5.4): edit_mode = "auto" | "hashline" | "apply_patch" | "replace".
+-- Edit tool per model (SPEC §5.4): edit_mode = "auto" | "apply_patch" | "replace".
 --
 -- Tool definition:
 --   { description=, parameters=<JSON schema>, execute=function(args, tctx) -> result,
@@ -14,7 +14,7 @@ return {
 	name = "tools",
 	-- config functions this plugin offers to init.lua (installed by the core before init.lua runs)
 	config_api = {
-		--- mare.tool.command { name, description, command = {..., "{param}"}, params, anchors }
+		--- mare.tool.command { name, description, command = {..., "{param}"}, params }
 		["tool.command"] = function(C, def)
 			C.tool_commands = C.tool_commands or {}
 			table.insert(C.tool_commands, def)
@@ -30,7 +30,10 @@ return {
 	provide = { "tools" },
 	optional = { "llm" },
 	config = {
-		edit_mode = "auto",
+		edit_mode = "auto", -- "auto" (apply_patch for GPT models, replace otherwise) | "apply_patch" | "replace"
+		-- read before edit (SPEC §5.4, after dsh fs-observation-policy): edit / apply_patch /
+		-- overwriting write need a read of the file in this session, and refuse if it changed since
+		read_before_edit = true,
 		timeout_ms = 600000, -- generic per-tool timeout
 		bash_timeout_ms = 120000,
 		bash_max_timeout_ms = 600000,
@@ -177,7 +180,7 @@ return {
 				then
 					return "apply_patch"
 				end
-				return "hashline"
+				return "replace"
 			end
 			return mode
 		end
@@ -403,9 +406,164 @@ return {
 			return rel(abs(p or ""))
 		end
 
-		-- no read-before-edit guard (pi / Codex behaviour); hashline anchors already detect
-		-- edits against stale reads
-		tools.note_read = function() end
+		---------------------------------------------------------------------------
+		-- "read before edit" (SPEC §5.4, after dsh fs-observation-policy; on by default like
+		-- Claude Code). `read` records the version it saw (size, mtime, content hash); edit,
+		-- apply_patch and overwriting write need that record and refuse when the file changed
+		-- since; the version is compared again right before writing; new files are created
+		-- without clobbering one created meanwhile. Records are per session and not persisted.
+		-- Extension points: `fs/observed` (event), `fs/edit-intent` / `fs/write-intent` (policy
+		-- events: add checks), tools:observe / tools:observation, `read_before_edit = false`.
+		---------------------------------------------------------------------------
+		local observed = {} -- abs path -> {kind = "present", size, mtime, hash} | {kind = "absent"}
+		ctx:on("session/changed", function()
+			observed = {}
+		end)
+
+		local function version_of(path, data)
+			local st = mare.fs.stat(path)
+			if not st or st.kind ~= "file" then
+				return nil
+			end
+			data = data or mare.fs.read(path)
+			if not data then
+				return nil
+			end
+			return { kind = "present", size = #data, mtime = st.mtime, hash = mare.crypto.sha256(data) }, data
+		end
+
+		local function record(path, obs)
+			observed[path] = obs
+			ctx:emit("fs/observed", { path = path, observation = obs })
+		end
+
+		--- observe(path, data?) — record that the agent has seen `path` now (data = its content
+		--- if already read; a missing file is recorded as absent)
+		function tools.observe(_, _, path, data)
+			path = mare.fs.resolve(path)
+			record(path, version_of(path, data) or { kind = "absent" })
+		end
+		tools.note_read = function(path, data)
+			tools.observe(tools, ctx, path, data)
+		end
+		--- observation(path) -> the recorded version or nil
+		function tools.observation(_, _, path)
+			return observed[mare.fs.resolve(path)]
+		end
+
+		local function short_path(path)
+			local cwd = mare.cwd .. "/"
+			return string.sub(path, 1, #cwd) == cwd and string.sub(path, #cwd + 1) or path
+		end
+
+		--- guard(path, verb, tool) -> current {version, data} | nil, error message. verb =
+		--- "edit" (must exist and be observed) | "write" (create, or overwrite an observed file)
+		local function guard(path, verb, tool)
+			local cur, data = version_of(path)
+			if cfg.read_before_edit then
+				local prior = observed[path]
+				if verb == "edit" or cur then
+					if not prior then
+						return nil,
+							("%s %s: read it first — %s refuses files not read in this session (not_observed)"):format(
+								tool,
+								short_path(path),
+								tool
+							)
+					end
+					if not cur then
+						return nil, ("%s %s: file not found"):format(tool, short_path(path))
+					end
+					if prior.kind ~= "present" or prior.hash ~= cur.hash then
+						return nil,
+							("%s %s: the file changed since you read it — read it again before editing (stale)"):format(
+								tool,
+								short_path(path)
+							)
+					end
+				end
+			end
+			local ev = verb == "edit" and "fs/edit-intent" or "fs/write-intent"
+			if ctx:has_listeners(ev) then
+				local v =
+					ctx:policy(ev, { path = path, tool = tool, exists = cur ~= nil, observation = observed[path] })
+				if v.decision ~= "allow" then
+					return nil, ("%s %s: %s"):format(tool, short_path(path), v.reason or "refused by policy")
+				end
+			end
+			return { version = cur, data = data }
+		end
+
+		--- commit(path, content, cur, tool) — atomic write; re-checks the version right before
+		--- writing, creates new files without clobbering, then records the new version
+		local function commit(path, content, cur, tool)
+			if cur.version then
+				local st = mare.fs.stat(path)
+				if not st or st.size ~= cur.version.size or st.mtime ~= cur.version.mtime then
+					return nil,
+						("%s %s: the file changed while editing — read it again (stale)"):format(
+							tool,
+							short_path(path)
+						)
+				end
+			end
+			local ok, err = mare.fs.write(path, content, { atomic = true, create_new = cur.version == nil })
+			if not ok then
+				if not cur.version and mare.fs.exists(path) then
+					return nil,
+						("%s %s: the file was created by someone else meanwhile — read it first"):format(
+							tool,
+							short_path(path)
+						)
+				end
+				return nil, ("%s %s: %s"):format(tool, short_path(path), tostring(err))
+			end
+			record(path, (version_of(path, content)))
+			return true
+		end
+		--- with_file_lock(paths, fn) -> fn() — mutations of the same file run one at a time
+		--- (pi file-mutation-queue: keyed by realpath; locks taken in sorted order, so two calls
+		--- needing overlapping sets can't deadlock); different files still run in parallel
+		local file_locks = {} -- realpath -> {tx, rx}
+		function tools.with_file_lock(_, _, paths, fn)
+			local keys, seen = {}, {}
+			for _, p in ipairs(paths) do
+				local k = mare.fs.realpath(p)
+				if not seen[k] then
+					seen[k] = true
+					keys[#keys + 1] = k
+				end
+			end
+			table.sort(keys)
+			for _, k in ipairs(keys) do
+				local l = file_locks[k]
+				if not l then
+					local tx, rx = mare.task.channel()
+					tx:send(true)
+					l = { tx = tx, rx = rx }
+					file_locks[k] = l
+				end
+				l.rx:recv()
+			end
+			local res = table.pack(pcall(fn))
+			for _, k in ipairs(keys) do
+				file_locks[k].tx:send(true)
+			end
+			if not res[1] then
+				error(res[2], 0)
+			end
+			return table.unpack(res, 2, res.n)
+		end
+
+		--- fs_guard(path, verb, tool) -> cur | nil, err — the read-before-edit check other edit
+		--- tools (apply_patch, plugins) use; verb = "edit" | "write"
+		function tools.fs_guard(_, _, path, verb, tool)
+			return guard(mare.fs.resolve(path), verb, tool)
+		end
+		--- fs_commit(path, content, cur, tool) -> true | nil, err — atomic, version-checked write
+		function tools.fs_commit(_, _, path, content, cur, tool)
+			return commit(mare.fs.resolve(path), content, cur, tool)
+		end
 
 		local function edit_result_display(path, old, new)
 			return ui.Diff({ old = old or "", new = new, path = path })
@@ -421,13 +579,9 @@ return {
 			snippet = "Read file contents",
 			guidelines = { "Use read to examine files instead of cat or sed." },
 			description = function(_, mode)
-				local d = "Read a file. Output is truncated to "
+				return "Read a file. Output is truncated to "
 					.. MAX_LINES
-					.. " lines or 50KB; use offset/limit for large files."
-				if mode == "hashline" then
-					d = d .. " Lines are prefixed `LINE:HASH|` anchors for the edit tool."
-				end
-				return d
+					.. " lines or 50KB; use offset/limit for large files. Read a file before editing it."
 			end,
 			parameters = {
 				type = "object",
@@ -445,6 +599,7 @@ return {
 				local path = abs(a.path)
 				local st = mare.fs.stat(path)
 				if not st then
+					record(path, { kind = "absent" }) -- a later write may create it
 					error("File not found: " .. a.path)
 				end
 				if st.kind == "dir" then
@@ -456,6 +611,7 @@ return {
 				end
 				local ext = string.lower(string.match(path, "%.(%w+)$") or "")
 				if IMAGE_EXT[ext] and mare.image then
+					tools.observe(tools, ctx, path)
 					local img, err = mare.image.load(path, { max_dim = cfg.image_max_dim })
 					if not img then
 						return { content = "Cannot load image: " .. tostring(err), is_error = true }
@@ -472,24 +628,19 @@ return {
 					}
 				end
 				local data = assert(mare.fs.read(path))
+				record(path, (version_of(path, data)))
 				if string.find(string.sub(data, 1, 8000), "\0", 1, true) then
 					return { content = ("Binary file (%d bytes): %s"):format(st.size, a.path) }
 				end
 				local offset = math.max(1, a.offset or 1)
-				local mode = edit_mode(ctx.llm and ctx.llm:current() or nil)
 				local limit = a.limit or MAX_LINES
-				local body
 				local lines = mare.text.split_lines(data)
 				local total = #lines
-				if mode == "hashline" then
-					body = mare.text.hashline_render(data, offset, limit)
-				else
-					local sel = {}
-					for i = offset, math.min(total, offset + limit - 1) do
-						sel[#sel + 1] = lines[i]
-					end
-					body = table.concat(sel, "\n")
+				local sel = {}
+				for i = offset, math.min(total, offset + limit - 1) do
+					sel[#sel + 1] = lines[i]
 				end
+				local body = table.concat(sel, "\n")
 				-- head truncation by bytes too (pi: read keeps the beginning, continue with offset)
 				local cut, info = mare.text.truncate(body, { max_lines = limit, max_bytes = MAX_BYTES, keep = "head" })
 				local last = math.min(total, offset + limit - 1)
@@ -518,7 +669,7 @@ return {
 			idempotent = true, -- writing the same content twice leaves the same file
 			snippet = "Create or overwrite files",
 			guidelines = { "Use write only for new files or complete rewrites." },
-			description = "Write content to a file, creating parent directories. Overwrites existing files (read them first).",
+			description = "Write content to a file, creating parent directories. To overwrite an existing file, read it first.",
 			parameters = {
 				type = "object",
 				properties = {
@@ -532,14 +683,23 @@ return {
 			end,
 			execute = function(a)
 				local path = abs(a.path)
-				local old = mare.fs.read(path)
-				assert(mare.fs.write(path, a.content))
-				local lines = #mare.text.split_lines(a.content)
-				return {
-					content = (old and "Updated " or "Created ") .. rel(path) .. (" (%d lines)"):format(lines),
-					details = { path = path, old = old, new = a.content },
-					display = old and edit_result_display(rel(path), old, a.content) or nil,
-				}
+				return tools.with_file_lock(tools, ctx, { path }, function()
+					local cur, gerr = guard(path, "write", "write")
+					if not cur then
+						return { content = gerr, is_error = true, error_code = "fs_guard" }
+					end
+					local old = cur.data
+					local ok, werr = commit(path, a.content, cur, "write")
+					if not ok then
+						return { content = werr, is_error = true, error_code = "fs_guard" }
+					end
+					local lines = #mare.text.split_lines(a.content)
+					return {
+						content = (old and "Updated " or "Created ") .. rel(path) .. (" (%d lines)"):format(lines),
+						details = { path = path, old = old, new = a.content },
+						display = old and edit_result_display(rel(path), old, a.content) or nil,
+					}
+				end)
 			end,
 			render = function(a, res, expanded)
 				if res.is_error then
@@ -557,28 +717,6 @@ return {
 			end,
 		})
 
-		local hashline_params = {
-			type = "object",
-			properties = {
-				path = { type = "string" },
-				edits = {
-					type = "array",
-					description = "Edits referencing anchors from the latest read. Ops: replace {start, end?, lines}, insert_after {anchor, lines}, insert_before {anchor, lines}, delete {start, end?}. Anchors look like `12:a3`.",
-					items = {
-						type = "object",
-						properties = {
-							op = { type = "string", enum = { "replace", "insert_after", "insert_before", "delete" } },
-							start = { type = "string" },
-							["end"] = { type = "string" },
-							anchor = { type = "string" },
-							lines = { type = "array", items = { type = "string" } },
-						},
-						required = { "op" },
-					},
-				},
-			},
-			required = { "path", "edits" },
-		}
 		local replace_params = {
 			type = "object",
 			properties = {
@@ -597,45 +735,45 @@ return {
 			side_effect = "write",
 			idempotent = false,
 			enabled = function(_, mode)
-				return mode == "hashline" or mode == "replace"
+				return mode == "replace"
 			end,
 			snippet = "Make precise file edits",
 			guidelines = { "Read a file before editing it; prefer edit over write for changes to existing files." },
-			description = function(_, mode)
-				if mode == "hashline" then
-					return "Edit a file by `LINE:HASH` anchors from your latest read; don't repeat old text. Stale anchors are rejected — re-read then."
-				end
-				return "Replace exact text in a file. old_string must match exactly once unless replace_all."
-			end,
-			parameters = function(_, mode)
-				return mode == "hashline" and hashline_params or replace_params
-			end,
+			description = "Replace exact text in a file you have read. old_string must match exactly once unless replace_all.",
+			parameters = replace_params,
 			summary = function(a)
 				return ("Edit(%s)"):format(short(a.path))
 			end,
 			execute = function(a)
 				local path = abs(a.path)
-				local old = mare.fs.read(path)
-				if not old then
+				if not mare.fs.exists(path) then
 					return { content = "File not found: " .. a.path, is_error = true }
 				end
-				local new, e
-				if a.edits then
-					new, e = mare.text.hashline_apply(old, a.edits)
-				else
-					new, e = mare.text.replace(old, a.old_string or "", a.new_string or "", a.replace_all)
-				end
-				if not new then
-					return { content = tostring(e), is_error = true }
-				end
-				assert(mare.fs.write(path, new))
-				local add, del = mare.text.diff_stats(old, new)
-				local out = ("Edited %s (+%d -%d)"):format(rel(path), add, del)
-				if a.edits then
-					-- give fresh anchors around the change so follow-up edits don't need a re-read
-					out = out .. "\n" .. mare.text.diff(old, new, { context = 2 })
-				end
-				return { content = out, details = { path = path, old = old, new = new } }
+				return tools.with_file_lock(tools, ctx, { path }, function()
+					local cur, gerr = guard(path, "edit", "edit")
+					if not cur then
+						return { content = gerr, is_error = true, error_code = "fs_guard" }
+					end
+					local old = cur.data
+					local new, e = mare.text.replace(old, a.old_string or "", a.new_string or "", a.replace_all)
+					if not new then
+						return { content = tostring(e), is_error = true }
+					end
+					-- an edit that leaves the bytes unchanged is a mistake, not a success (oh-my-pi)
+					if new == old then
+						return {
+							content = ("edit %s: the replacement leaves the file unchanged"):format(rel(path)),
+							is_error = true,
+						}
+					end
+					local ok, werr = commit(path, new, cur, "edit")
+					if not ok then
+						return { content = werr, is_error = true, error_code = "fs_guard" }
+					end
+					local add, del = mare.text.diff_stats(old, new)
+					local out = ("Edited %s (+%d -%d)"):format(rel(path), add, del)
+					return { content = out, details = { path = path, old = old, new = new } }
+				end)
 			end,
 			render = function(a, res)
 				if res.is_error then
@@ -1080,29 +1218,8 @@ return {
 		})
 
 		---------------------------------------------------------------------------
-		-- user-defined command tools (SPEC §5.6): mare.tool.command { name, command = {...}, params, anchors }
+		-- user-defined command tools (SPEC §5.6): mare.tool.command { name, command = {...}, params }
 		---------------------------------------------------------------------------
-		local function anchorize(text)
-			local cache = {}
-			local function line_hash(path, n)
-				local lines = cache[path]
-				if lines == nil then
-					local data = mare.fs.read(path)
-					lines = data and mare.text.split_lines(data) or false
-					cache[path] = lines
-				end
-				local l = lines and lines[n]
-				return l and mare.text.hashline_hash(l)
-			end
-			local out = {}
-			for line in string.gmatch(text, "[^\n]+") do
-				local path, n, rest = string.match(line, "^(.-):(%d+):(.*)$")
-				local h = path and line_hash(path, tonumber(n))
-				out[#out + 1] = h and ("%s:%s:%s|%s"):format(path, n, h, rest) or line
-			end
-			return table.concat(out, "\n")
-		end
-
 		function tools.command(self, caller, def)
 			local props, required = {}, {}
 			for pname, p in pairs(def.params or {}) do
@@ -1119,8 +1236,7 @@ return {
 				readonly = def.readonly == true,
 				side_effect = def.side_effect or (def.readonly == true and "read" or "external"),
 				idempotent = def.idempotent,
-				description = def.description
-					.. (def.anchors and " Result lines carry `LINE:HASH` anchors usable with edit." or ""),
+				description = def.description,
 				parameters = { type = "object", properties = props, required = mare.json.array(required) },
 				timeout_ms = def.timeout_ms,
 				summary = function(a)
@@ -1165,9 +1281,6 @@ return {
 						timeout_ms = def.timeout_ms or cfg.bash_timeout_ms,
 					})
 					local out = mare.text.sanitize(r.stdout or "")
-					if def.anchors then
-						out = anchorize(out)
-					end
 					if out == "" then
 						out = (r.code == 1) and "No results." or "(no output)"
 					end

@@ -37,6 +37,14 @@ local DESC = {
 }
 local SHELL_TOOLS = { bash = true, powershell = true }
 
+local function copy_table(t)
+	local out = {}
+	for k, v in pairs(t) do
+		out[k] = v
+	end
+	return out
+end
+
 return {
 	name = "permissions",
 	provide = { "permissions" },
@@ -48,6 +56,20 @@ return {
 		readable = {},
 		-- `auto` network: true (open) | false | { default = "deny", allow = {...}, allow_local = false }
 		network = true,
+		-- sandbox dimensions you accept as unenforced when this platform's backend can't provide
+		-- them (SPEC §5.9: otherwise such calls are refused with SANDBOX_INSUFFICIENT), e.g.
+		-- { "network" }; names: fs_read, fs_write, net_block, net_proxy, unix_socket, network.
+		-- nil (default): {} everywhere except Windows' default tier (no `mare sandbox setup`),
+		-- where it is { "network" } — after dsh: run, mark PARTIAL, file writes stay strict.
+		-- An explicit {} always means strict refusal.
+		accept_partial = nil,
+		-- Unix sockets reachable while the network is restricted (local daemons stay blocked
+		-- otherwise; the sudo askpass socket is always allowed)
+		unix_sockets = {},
+		-- admin constraint on what each dimension may take, e.g.
+		-- { level = { "read-only", "workspace-write" }, network = { "blocked", "filtered" } };
+		-- enforced by core, can only be narrowed later (presets/escalations outside it fail)
+		allow_only = nil,
 		rules = {},
 		-- untrusted projects (SPEC §3.3) start with this preset, whatever `preset` says
 		untrusted_preset = "read-only",
@@ -55,16 +77,52 @@ return {
 		suggest_after = 3,
 		-- persisted rules ("always allow"); default <state>/permissions.json
 		rules_file = nil,
+		-- extra presets (SPEC §1 "能增补"): name → { like = "read-only"|"auto"|"full-access"
+		--   (approval behaviour), level?, label?, desc?, writable?, readable?, network? }
+		-- an entry named like a built-in overrides its label / description / sandbox fields
+		presets = {},
+		-- command parsing (SPEC §5.9 part five): extra fixed redirect targets that keep a command
+		-- analyzable, and command words that make it not analyzable
+		parse = { safe_sinks = {}, deny_commands = {} },
 	},
 	apply = function(ctx, cfg)
+		-- admin constraints (allow_only, SPEC §5.9 part one): enforced by core and one-way — a
+		-- later layer can only narrow them, so user configuration can't exceed what the project or
+		-- organisation configuration loaded first allowed
+		if type(cfg.allow_only) == "table" then
+			mare.proc.sandbox.constrain(cfg.allow_only)
+		end
 		local rules_file = cfg.rules_file or (mare.paths.state .. "/permissions.json")
 		local state_path = mare.paths.state .. "/state.json"
 		local child = mare.mode == "child"
+
+		-- preset tables: built-ins < `presets` option
+		local LEVEL_RANK = { ["read-only"] = 1, ["workspace-write"] = 2, ["danger-full-access"] = 3 }
+		local RANK, LEVEL, LABEL, DESC, PRESETS, LIKE, EXTRA =
+			copy_table(RANK), copy_table(LEVEL), copy_table(LABEL), copy_table(DESC), copy_table(PRESETS), {}, {}
+		for _, name in ipairs(PRESETS) do
+			LIKE[name] = name
+		end
+		for name, def in pairs(cfg.presets or {}) do
+			local like = RANK[def.like or ""] and def.like or (RANK[name] and name or "auto")
+			if not RANK[name] then
+				PRESETS[#PRESETS + 1] = name
+			end
+			LIKE[name] = like
+			LEVEL[name] = def.level or LEVEL[name] or LEVEL[like]
+			RANK[name] = LEVEL_RANK[LEVEL[name]] or RANK[like]
+			LABEL[name] = def.label or LABEL[name] or string.upper(name)
+			DESC[name] = def.desc or DESC[name] or ("like " .. like)
+			EXTRA[name] = def
+		end
 
 		local P = {
 			preset = "auto", -- current preset or "custom"
 			applying = false, -- our own sandbox change in progress (not a custom change)
 			session_cache = {}, -- key -> true (allow_session)
+			-- approved escalation increments by kind (SPEC §5.9 part one); the turn store resets at
+			-- agent/end
+			approved = { session = {}, turn = {} },
 			session_rules = {}, -- rules with expires = "session"
 			streak = { key = nil, n = 0 },
 		}
@@ -83,18 +141,29 @@ return {
 			cur[key] = value
 			pcall(mare.fs.write, state_path, mare.json.encode(cur, { pretty = true }))
 		end
-		local function load_rules()
-			local t = mare.json.decode(mare.fs.read(rules_file) or "") or {}
-			return type(t.rules) == "table" and t.rules or {}
+		-- rules file: { version = 1, rules = {...}, ... } — unknown top-level fields and unknown
+		-- rule fields are kept verbatim when rewriting (SPEC §1 "格式能演进")
+		local RULES_VERSION = 1
+		local rules_doc = mare.json.decode(mare.fs.read(rules_file) or "") or {}
+		if type(rules_doc) ~= "table" then
+			rules_doc = {}
 		end
-		local saved_rules = load_rules()
+		local saved_rules = type(rules_doc.rules) == "table" and rules_doc.rules or {}
 		local function persist_rule(rule)
 			saved_rules[#saved_rules + 1] = rule
-			pcall(mare.fs.write, rules_file, mare.json.encode({ rules = saved_rules }, { pretty = true }))
+			rules_doc.rules = saved_rules
+			rules_doc.version = math.max(tonumber(rules_doc.version) or 0, RULES_VERSION)
+			pcall(mare.fs.write, rules_file, mare.json.encode(rules_doc, { pretty = true }))
 		end
+		-- rule sources contributed by other plugins (service `add_rules`, removed on dispose)
+		local plugin_rules = {}
 		local function all_rules()
 			local out = {}
-			for _, list in ipairs({ cfg.rules or {}, saved_rules, P.session_rules }) do
+			local lists = { cfg.rules or {}, saved_rules, P.session_rules }
+			for _, src in ipairs(plugin_rules) do
+				lists[#lists + 1] = src
+			end
+			for _, list in ipairs(lists) do
 				for _, r in ipairs(list) do
 					out[#out + 1] = r
 				end
@@ -131,19 +200,59 @@ return {
 		---------------------------------------------------------------------------
 		-- presets → sandbox specs
 		---------------------------------------------------------------------------
+		-- Windows default tier (SPEC §2.2): the backend can't control the network at all; unless the
+		-- user configured accept_partial (an explicit {} included), accept that and say so (PARTIAL)
+		local CAPS = mare.proc.sandbox.capabilities()
+		local function has_cap(name)
+			for _, c in ipairs(CAPS.caps or {}) do
+				if c == name then
+					return true
+				end
+			end
+			return false
+		end
+		local NO_NET_CONTROL = CAPS.mechanism ~= "none" and not has_cap("net_block") and not has_cap("net_proxy")
+		local WIN_DEFAULT = cfg.accept_partial == nil
+			and NO_NET_CONTROL
+			and (CAPS.platform == "windows" or CAPS.simulated == true)
+		local ACCEPT = cfg.accept_partial or (WIN_DEFAULT and { "network" }) or {}
+		local function accepts_network()
+			for _, n in ipairs(ACCEPT) do
+				if n == "network" or n == "net_block" or n == "net_proxy" then
+					return true
+				end
+			end
+			return false
+		end
+
+		--- options every sandbox spec carries (capability acceptance, listed sockets)
+		local function with_common(spec)
+			if type(spec) == "table" then
+				spec.accept_partial = spec.accept_partial or ACCEPT
+				spec.unix_sockets = spec.unix_sockets or cfg.unix_sockets
+			end
+			return spec
+		end
+
 		--- the sandbox spec of a preset (false = no sandbox)
 		local function spec_for(preset)
-			if preset == "full-access" then
+			local def = EXTRA[preset] or {}
+			local level = LEVEL[preset] or "workspace-write"
+			if level == "danger-full-access" then
 				return false
-			elseif preset == "read-only" then
-				return { level = "read-only", readable = cfg.readable }
+			elseif level == "read-only" then
+				return with_common({ level = "read-only", readable = def.readable or cfg.readable })
 			end
-			return {
+			local network = def.network
+			if network == nil then
+				network = cfg.network
+			end
+			return with_common({
 				level = "workspace-write",
-				writable = existing_dirs(cfg.writable),
-				readable = cfg.readable,
-				network = cfg.network,
-			}
+				writable = existing_dirs(def.writable or cfg.writable),
+				readable = def.readable or cfg.readable,
+				network = network,
+			})
 		end
 		local function base_spec()
 			return spec_for(P.preset == "custom" and "auto" or P.preset)
@@ -162,8 +271,22 @@ return {
 			return ok, err
 		end
 
+		--- PARTIAL: the current sandbox restricts the network but the backend can't, and that was
+		--- accepted (Windows default tier) — say so instead of claiming the restriction
+		local function is_partial()
+			if not (NO_NET_CONTROL and accepts_network()) then
+				return false
+			end
+			local cur = mare.proc.sandbox.current()
+			return cur ~= nil and cur.network ~= true
+		end
 		local function emit()
-			ctx:emit("permission/changed", { preset = P.preset, label = LABEL[P.preset] })
+			local partial = is_partial()
+			ctx:emit("permission/changed", {
+				preset = P.preset,
+				label = partial and "PARTIAL" or LABEL[P.preset],
+				partial = partial or nil,
+			})
 		end
 
 		--- switch preset. opts: {source = "user"|"cli"|"rpc"|"resume"|"init", confirm = bool}
@@ -173,7 +296,7 @@ return {
 				name = "full-access"
 			end
 			if not RANK[name] then
-				return nil, "unknown preset: " .. tostring(name) .. " (read-only | auto | full-access)"
+				return nil, "unknown preset: " .. tostring(name) .. " (" .. table.concat(PRESETS, " | ") .. ")"
 			end
 			-- sub-agents inherit the parent's preset and may only be stricter
 			local ceiling = child and mare.args and mare.args.permission_ceiling
@@ -181,7 +304,7 @@ return {
 				return nil, ("a sub-agent can't widen permissions beyond %s"):format(ceiling)
 			end
 			-- first switch to full access: confirm once (interactive switches only)
-			if name == "full-access" and opts.confirm and P.preset ~= "full-access" then
+			if LIKE[name] == "full-access" and opts.confirm and LIKE[P.preset] ~= "full-access" then
 				local st = load_state()
 				if not st.full_access_confirmed then
 					if not mare.ui.connected() then
@@ -204,6 +327,7 @@ return {
 			local prev = P.preset
 			P.preset = name
 			P.session_cache = {}
+			P.approved = { session = {}, turn = {} }
 			P.streak = { key = nil, n = 0 }
 			if opts.source ~= "resume" then
 				record("preset", { preset = name, from = prev, source = opts.source })
@@ -231,42 +355,190 @@ return {
 		---------------------------------------------------------------------------
 		-- escalation requests
 		---------------------------------------------------------------------------
-		--- widen the current preset's sandbox by one requested scope.
-		--- -> spec (false = unsandboxed) | nil, err ; wider = whether approval is needed
-		local function widen(scope)
-			local base = base_spec()
+		---------------------------------------------------------------------------
+		-- per-dimension increments (SPEC §5.9 part one; Codex AdditionalPermissionProfile):
+		-- inc = { all = true } | { network = true | { host, ... }, write = { abs dir, ... } }
+		-- An escalation adds only what it names to the base policy; the network opens only when
+		-- an increment says so explicitly.
+		---------------------------------------------------------------------------
+		local S = mare.proc.sandbox
+		local function inc_empty(inc)
+			return not inc or (not inc.all and inc.network == nil and not (inc.write and #inc.write > 0))
+		end
+		local function hosts_cover(hosts, h)
+			if type(hosts) ~= "table" or #hosts == 0 then
+				return false
+			end
+			return S.check("network", h, { level = "read-only", network = { allow = hosts, allow_local = true } })
+				== true
+		end
+		--- one approved store per kind accumulates as a union
+		local function inc_union(a, b)
+			if inc_empty(a) then
+				return b and copy(b) or {}
+			end
+			if inc_empty(b) then
+				return copy(a)
+			end
+			if a.all or b.all then
+				return { all = true }
+			end
+			local out = { write = {} }
+			if a.network == true or b.network == true then
+				out.network = true
+			elseif a.network or b.network then
+				out.network = {}
+				for _, x in ipairs({ a.network or {}, b.network or {} }) do
+					for _, h in ipairs(x) do
+						table.insert(out.network, h)
+					end
+				end
+			end
+			for _, x in ipairs({ a.write or {}, b.write or {} }) do
+				for _, w in ipairs(x) do
+					table.insert(out.write, w)
+				end
+			end
+			return out
+		end
+		--- the part of `req` not already inside `store` (nil when fully covered)
+		local function inc_remainder(req, store)
+			store = store or {}
+			if req.all then
+				return not store.all and { all = true } or nil
+			end
+			if store.all then
+				return nil
+			end
+			local out = { write = {} }
+			if req.network == true and store.network ~= true then
+				out.network = true
+			elseif type(req.network) == "table" and store.network ~= true then
+				local miss = {}
+				for _, h in ipairs(req.network) do
+					if not hosts_cover(store.network, h) then
+						miss[#miss + 1] = h
+					end
+				end
+				if #miss > 0 then
+					out.network = miss
+				end
+			end
+			for _, w in ipairs(req.write or {}) do
+				if not S.within(w, store.write or {}) then
+					table.insert(out.write, w)
+				end
+			end
+			return not inc_empty(out) and out or nil
+		end
+		--- an approval narrows the request, never widens it (Codex session/mod.rs): network only
+		--- if both allow it, paths only inside the request; anything unapproved is dropped
+		local function inc_narrow(req, appr)
+			if type(appr) ~= "table" then
+				return req
+			end
+			if req.all then
+				return appr.all and req or inc_narrow({ network = true, write = { mare.cwd } }, appr)
+			end
+			local out = { write = {} }
+			if appr.all then
+				return copy(req)
+			end
+			if req.network == true then
+				out.network = appr.network
+			elseif type(req.network) == "table" then
+				if appr.network == true then
+					out.network = req.network
+				elseif type(appr.network) == "table" then
+					local keep = {}
+					for _, h in ipairs(req.network) do
+						if hosts_cover(appr.network, h) then
+							keep[#keep + 1] = h
+						end
+					end
+					out.network = #keep > 0 and keep or nil
+				end
+			end
+			for _, w in ipairs(req.write or {}) do
+				if S.within(w, appr.write or {}) then
+					table.insert(out.write, w)
+				end
+			end
+			return out
+		end
+		--- does the base policy already allow everything `inc` asks for?
+		local function base_covers(base, inc)
 			if base == false then
-				return false, nil, false -- already unrestricted
+				return true
 			end
+			if inc.all then
+				return false
+			end
+			if inc.network == true and base.network ~= true then
+				return false
+			end
+			if type(inc.network) == "table" and base.network ~= true then
+				for _, h in ipairs(inc.network) do
+					if S.check("network", h, base) ~= true then
+						return false
+					end
+				end
+			end
+			for _, w in ipairs(inc.write or {}) do
+				if S.check("write", w .. "/.mare-probe", base) ~= true then
+					return false
+				end
+			end
+			return true
+		end
+		--- base + increment → the call's spec ("danger-full-access" spelled out for `all`)
+		local function apply_inc(base, inc)
+			if inc.all then
+				return "danger-full-access"
+			end
+			local s = copy(base)
+			if s.network == nil then
+				s.network = false -- spelled out: a missing network is restricted
+			end
+			if inc.write and #inc.write > 0 then
+				if s.level == "read-only" then
+					-- only the requested paths become writable (not the workspace)
+					s.level = "workspace-write"
+					s.writable = nil
+					s.write = copy(inc.write)
+				else
+					s.writable = s.writable or {}
+					for _, w in ipairs(inc.write) do
+						table.insert(s.writable, w)
+					end
+				end
+			end
+			if inc.network == true then
+				s.network = true
+			elseif type(inc.network) == "table" and s.network ~= true then
+				if type(s.network) == "table" then
+					s.network.allow = s.network.allow or {}
+					for _, h in ipairs(inc.network) do
+						table.insert(s.network.allow, h)
+					end
+				else
+					s.network = { default = "deny", allow = copy(inc.network) }
+				end
+			end
+			return with_common(s)
+		end
+		--- `sandbox_permissions` → increment
+		local function scope_inc(scope)
 			if scope == "all" or scope == "danger-full-access" then
-				return false, nil, true
-			end
-			if scope == "workspace-write" then
-				local e, err = mare.proc.sandbox.escalate(base.level, "workspace-write", "x")
-				if not e then
-					return nil, err
-				end
-				if not e.needs_approval then
-					return base, nil, false
-				end
-				return spec_for("auto"), nil, true
+				return { all = true }
+			elseif scope == "network" then
+				return { network = true }
+			elseif scope == "workspace-write" then
+				return { write = { mare.cwd } }
 			end
 			local host = scope:match("^network:(.+)$")
-			if scope == "network" or host then
-				local s = copy(base)
-				local open = s.network == true or (s.network == nil and s.level ~= "read-only")
-				if open then
-					return base, nil, false
-				end
-				if host and type(s.network) == "table" then
-					s.network.allow = s.network.allow or {}
-					table.insert(s.network.allow, host)
-				elseif host then
-					s.network = { default = "deny", allow = { host } }
-				else
-					s.network = true
-				end
-				return s, nil, true
+			if host then
+				return { network = { host } }
 			end
 			local path = scope:match("^write:(.+)$")
 			if path then
@@ -279,23 +551,49 @@ return {
 				if not st then
 					return nil, "write scope: " .. path .. " does not exist"
 				end
-				if base.level == "workspace-write" then
-					local check = mare.proc.sandbox.check("write", abs .. "/.mare-probe")
-					if check then
-						return base, nil, false
-					end
-					local s = copy(base)
-					s.writable = s.writable or {}
-					table.insert(s.writable, abs)
-					return s, nil, true
-				end
-				-- read-only: only the requested path becomes writable (not the workspace)
-				return { level = "workspace-write", write = { abs }, network = base.network }, nil, true
+				return { write = { abs } }
 			end
 			return nil,
 				"invalid sandbox_permissions: "
 					.. tostring(scope)
 					.. ' (use "network", "network:<host>", "write:<path>" or "all")'
+		end
+		--- human text for an increment (dialogs)
+		local function inc_text(inc)
+			if inc.all then
+				return "all (no sandbox)"
+			end
+			local parts = {}
+			if inc.network == true then
+				parts[#parts + 1] = "network"
+			elseif type(inc.network) == "table" then
+				parts[#parts + 1] = "network:" .. table.concat(inc.network, ",")
+			end
+			for _, w in ipairs(inc.write or {}) do
+				parts[#parts + 1] = "write:" .. w
+			end
+			return table.concat(parts, " ")
+		end
+		--- the base policy with only file writes widened to the workspace (an approved write
+		--- under read-only): network, reads and sockets stay as they were
+		local function writes_widened(base)
+			return apply_inc(base, { write = { mare.cwd } })
+		end
+		--- widen the current preset's sandbox by one requested scope.
+		--- -> spec | nil, err ; wider = whether approval is needed ; inc = the increment
+		local function widen(scope)
+			local base = base_spec()
+			if base == false then
+				return nil, nil, false -- already unrestricted: no per-call override
+			end
+			local inc, err = scope_inc(scope)
+			if not inc then
+				return nil, err
+			end
+			if base_covers(base, inc) then
+				return base, nil, false, inc
+			end
+			return apply_inc(base, inc), nil, true, inc
 		end
 
 		---------------------------------------------------------------------------
@@ -328,27 +626,56 @@ return {
 			return glob_ok(rule.cwd)
 		end
 		--- the first argv rule matching one segment's argv
-		local function rule_for(argv)
+		-- several rules can match one command: the strictest wins, whatever their order or
+		-- specificity — forbidden > prompt > allow (Kimi permissionPolicyService, SPEC §5.9)
+		local SEVERITY = { forbidden = 3, prompt = 2, allow = 1 }
+		local function strictest(pred)
+			local best
 			for _, r in ipairs(all_rules()) do
-				if r.argv and argv_match(r, argv) then
-					return r
+				if pred(r) and (not best or (SEVERITY[r.decision] or 0) > (SEVERITY[best.decision] or 0)) then
+					best = r
 				end
 			end
+			return best
+		end
+		local function rule_for(argv)
+			return strictest(function(r)
+				return r.argv and argv_match(r, argv)
+			end)
 		end
 		--- tool-level rule (unconfined tools allow-listed by name)
 		local function tool_rule(call)
-			for _, r in ipairs(all_rules()) do
-				if r.tool and r.tool == call.name then
-					return r
-				end
-			end
+			return strictest(function(r)
+				return r.tool and r.tool == call.name
+			end)
 		end
 		--- Evaluate shell rules on the parsed command. Returns
 		--- { parsed, segs = {{argv, op, rule}}, decision = "forbidden"|"prompt"|"allow"|nil,
 		---   rule = the deciding rule, unmatched = n }
 		local function shell_verdict(call, command)
 			local shell = call.name == "powershell" and "powershell" or "bash"
-			local parsed = mare.text.shell_parse(command, { shell = shell })
+			local popt = cfg.parse or {}
+			local parsed = mare.text.shell_parse(command, { shell = shell, safe_sinks = popt.safe_sinks })
+			if parsed.analyzable and popt.deny_commands and #popt.deny_commands > 0 then
+				local deny = {}
+				for _, w in ipairs(popt.deny_commands) do
+					deny[w] = true
+				end
+				for _, seg in ipairs(parsed.segments) do
+					local w = seg.argv[1] and seg.argv[1]:match("[^/\\]+$")
+					if w and deny[w] then
+						parsed = {
+							analyzable = false,
+							reason = ("`%s` is configured as not analyzable"):format(w),
+							segments = {},
+						}
+						break
+					end
+				end
+			end
+			-- plugins can inspect or rewrite the parse result before rules are matched
+			parsed = ctx:waterfall("permission/parse", parsed, { command = command, tool = call.name, shell = shell })
+				or parsed
 			local v = { parsed = parsed, segs = {}, unmatched = 0 }
 			if not parsed.analyzable then
 				-- allow rules never apply; a forbidden/prompt rule whose command word appears
@@ -471,14 +798,16 @@ return {
 						.. (rule.justification and (": " .. rule.justification) or ""),
 				}
 			end
-			local preset = P.preset
+			-- `like` decides only the approval behaviour; the sandbox is always the preset's own
+			-- effective policy (the session's current one) — never switched off by a vote
+			local preset = LIKE[P.preset] or P.preset
 			if preset == "full-access" then
-				return { decision = "allow", sandbox = false }
+				return { decision = "allow" }
 			end
 
 			-- escalation request (sandbox_permissions + justification travel together)
 			local scope, why = args.sandbox_permissions, args.justification
-			local sandbox, needs = nil, false
+			local sandbox, needs, request = nil, false, nil
 			if scope ~= nil or why ~= nil then
 				if type(scope) ~= "string" or scope == "" then
 					return {
@@ -489,11 +818,17 @@ return {
 				if type(why) ~= "string" or not why:match("%S") then
 					return { decision = "deny", reason = "sandbox_permissions requires a justification" }
 				end
-				local s, err, wider = widen(scope)
-				if s == nil then
+				local s, err, wider, inc = widen(scope)
+				if s == nil and err then
 					return { decision = "deny", reason = err }
 				end
 				sandbox, needs = s, wider
+				if wider and inc then
+					-- inside an already approved scope (this turn / this session): no question;
+					-- otherwise only the part outside it is asked about
+					request = inc_remainder(inc, inc_union(P.approved.session, P.approved.turn))
+					needs = request ~= nil
+				end
 			end
 
 			local prefix = prefix_of(argv)
@@ -516,7 +851,9 @@ return {
 				local text = ("%s%s · %s%s · cwd %s%s"):format(
 					source_tag(),
 					label_of(call, argv),
-					scope and ("requests " .. scope) or (info.unconfined and "unconfined tool" or "write"),
+					request and ("requests " .. inc_text(request))
+						or scope and ("requests " .. scope)
+						or (info.unconfined and "unconfined tool" or "write"),
 					why and (" · because: " .. why) or "",
 					mare.cwd,
 					reason and (" · " .. reason) or ""
@@ -546,7 +883,14 @@ return {
 					}
 				end
 				record("request", { tool = call.name, command = args.command, scope = scope, justification = why })
-				return { decision = "ask", reason = text, sandbox = sandbox, amendment = amendment, key = key }
+				return {
+					decision = "ask",
+					reason = text,
+					sandbox = sandbox,
+					amendment = amendment,
+					key = key,
+					request = request,
+				}
 			end
 
 			-- rule allow / prompt
@@ -572,8 +916,12 @@ return {
 				return ask()
 			end
 			if preset == "read-only" and info.side_effect == "write" then
-				-- the approved write runs with the workspace writable, this call only
-				sandbox = sandbox or spec_for("auto")
+				-- the approved write runs with the workspace writable, this call only; nothing else
+				-- (network, reads) widens with it
+				if sandbox == nil then
+					local base = base_spec()
+					sandbox = base and writes_widened(base) or nil
+				end
 				return ask()
 			end
 			return { decision = "allow", sandbox = sandbox }
@@ -583,10 +931,33 @@ return {
 		local pending = setmetatable({}, { __mode = "k" })
 		ctx:on("tool/before", function(call, info)
 			local v = vote(call, info or {})
+			-- other plugins (org policy…) vote on the verdict: a policy event, so they can only
+			-- tighten it (allow → ask → deny); an error, timeout or invalid vote counts as deny
+			-- (SPEC §3.2: security-relevant extension points never use waterfall/bail)
+			local extra = ctx:policy("permission/verdict", { call = call, info = info, preset = P.preset, verdict = v })
+			if extra.decision == "deny" then
+				v = { decision = "deny", reason = extra.reason or extra.block, abort = extra.abort }
+			elseif extra.decision == "ask" and v.decision == "allow" then
+				v.decision = "ask"
+				v.reason = extra.reason or v.reason or "a policy plugin asks before this call"
+				v.key = v.key or (call.name .. "|=" .. tostring(call.arguments and call.arguments.command or ""))
+			end
 			if v.key then
 				pending[call] = v
 			end
-			return v
+			-- the kernel validates votes strictly (SPEC §3.2): only the vote fields go out
+			return {
+				decision = v.decision,
+				reason = v.reason,
+				abort = v.decision == "deny" and v.abort or nil,
+				sandbox = v.decision ~= "deny" and v.sandbox or nil,
+				amendment = v.decision ~= "deny" and v.amendment or nil,
+			}
+		end)
+
+		-- approvals for "this turn" end with the turn
+		ctx:on("agent/end", function()
+			P.approved.turn = {}
 		end)
 
 		ctx:on("tool/approval-result", function(ev)
@@ -605,6 +976,16 @@ return {
 			if v and (d == "allow_session" or d == "allow_amend") then
 				P.session_cache[v.key] = true
 			end
+			-- approved escalation scopes, per kind (Codex handlers/mod.rs): the approval is
+			-- intersected with the request first; "allow" alone covers this call only
+			if v and v.request then
+				local granted = inc_narrow(v.request, ev.permissions)
+				if d == "allow_session" or d == "allow_amend" then
+					P.approved.session = inc_union(P.approved.session, granted)
+				elseif ev.scope == "turn" then
+					P.approved.turn = inc_union(P.approved.turn, granted)
+				end
+			end
 			if d == "allow_amend" and type(ev.amendment) == "table" then
 				local rule = copy(ev.amendment)
 				rule.description = nil
@@ -621,7 +1002,7 @@ return {
 			else
 				P.streak = { key = kind, n = 1 }
 			end
-			if P.streak.n >= cfg.suggest_after and P.preset ~= "full-access" and mare.ui.connected() then
+			if P.streak.n >= cfg.suggest_after and LIKE[P.preset] ~= "full-access" and mare.ui.connected() then
 				P.streak.n = 0
 				mare.ui.notify(
 					("You approved %d similar requests — /permission switches to a wider preset"):format(
@@ -636,7 +1017,7 @@ return {
 		-- hints after a denial: targeted only with reliable evidence
 		---------------------------------------------------------------------------
 		ctx:on("tool/after", function(res, call)
-			if type(res) ~= "table" or P.preset == "full-access" then
+			if type(res) ~= "table" or LIKE[P.preset] == "full-access" then
 				return res
 			end
 			local evidence = res.sandbox_denials or (res.details and res.details.sandbox_denials)
@@ -766,6 +1147,14 @@ return {
 			if not mare.ui.connected() or child then
 				return
 			end
+			if WIN_DEFAULT and not load_state().sandbox_setup_hint_shown then
+				save_state("sandbox_setup_hint_shown", true)
+				mare.ui.notify(
+					"Sandbox: network is not controlled on this Windows tier (PARTIAL; file writes are still "
+						.. "restricted) — run `mare sandbox setup` once to add network control",
+					"warning"
+				)
+			end
 			if not load_state().permissions_intro_shown then
 				save_state("permissions_intro_shown", true)
 				mare.ui.notify(
@@ -818,12 +1207,15 @@ return {
 
 		if ctx.commands then
 			ctx.commands:register("permission", {
-				description = "Permission preset (read-only / auto / full-access) · /permission log",
-				args = "[read-only|auto|full-access|log]",
+				description = "Permission preset (read-only / auto / full-access) · /permission log · /permission caps",
+				args = "[read-only|auto|full-access|log|caps]",
 				run = function(args)
 					args = args and args:match("^%s*(.-)%s*$") or ""
 					if args == "log" then
 						return show_log()
+					end
+					if args == "caps" then
+						return mare.ui.notify("sandbox " .. tostring(mare.proc.sandbox.capabilities().summary), "info")
 					end
 					if args ~= "" then
 						local ok, err = set_preset(args, { source = "user", confirm = true })
@@ -844,6 +1236,12 @@ return {
 					end
 					local title = P.preset == "custom" and "Permissions — current: custom (not a preset)"
 						or "Permissions"
+					-- what this host's sandbox can actually enforce (probed; SPEC §5.9 part one)
+					local caps = mare.proc.sandbox.capabilities()
+					title = title .. "  ·  sandbox " .. tostring(caps.summary or caps.mechanism)
+					if is_partial() then
+						title = title .. "  ·  PARTIAL (network not controlled)"
+					end
 					local i = mare.ui.select({ title = title, items = items, selected = sel })
 					if i then
 						local ok, err = set_preset(PRESETS[i], { source = "user", confirm = true })
@@ -878,6 +1276,26 @@ return {
 			end,
 			presets = function()
 				return copy(PRESETS)
+			end,
+			--- describe(name) -> {label, desc, like, level} of a preset (built-in or added)
+			describe = function(_, _, name)
+				if not RANK[name] then
+					return nil
+				end
+				return { label = LABEL[name], desc = DESC[name], like = LIKE[name], level = LEVEL[name] }
+			end,
+			--- add_rules(rules): a rule source owned by the calling plugin (dropped on its dispose)
+			add_rules = function(_, caller, rules)
+				local src = copy(rules or {})
+				plugin_rules[#plugin_rules + 1] = src
+				caller:on_dispose(function()
+					for i, x in ipairs(plugin_rules) do
+						if x == src then
+							table.remove(plugin_rules, i)
+							break
+						end
+					end
+				end)
 			end,
 			rules = function()
 				return all_rules()

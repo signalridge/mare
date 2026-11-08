@@ -53,6 +53,7 @@ return {
 	optional = { "context" },
 	apply = function(ctx)
 		local tools = ctx.tools
+
 		-- usage guide as a system-prompt section, only for models that use apply_patch (GPT family)
 		if ctx.context then
 			ctx.context:section({
@@ -122,27 +123,168 @@ return {
 				return ("Patch(%s)"):format(table.concat(files, ", "))
 			end,
 			execute = function(a)
-				local res, err = mare.text.apply_patch(a.input)
+				-- dsh tool-fs/src/patch (SPEC §5.4): (1) preflight — simulate the whole patch in
+				-- memory and collect every refusal; any refusal → nothing is written; (2) commit in
+				-- order, stop at the first failure, no rollback; every file gets a status:
+				-- completed / failed / unknown (the write errored and the file changed — re-read)
+				-- / skipped (after the stop). Mutations of the same file are queued (pi).
+				local res, err = mare.text.apply_patch(a.input, { dry_run = true })
 				if not res then
-					return { content = "apply_patch failed: " .. tostring(err), is_error = true }
+					return {
+						content = "Patch rejected before any change: " .. tostring(err) .. "\nNo files were modified.",
+						is_error = true,
+					}
 				end
-				return {
-					content = "Success. Updated the following files:\n" .. res.summary,
-					details = { changes = res.changes },
-				}
+				local changes = res.changes
+				local paths = {}
+				for _, ch in ipairs(changes) do
+					paths[#paths + 1] = ch.path
+					if ch.move_to then
+						paths[#paths + 1] = ch.move_to
+					end
+				end
+				return tools:with_file_lock(paths, function()
+					-- (1) preflight: every problem, not just the first
+					local plan, refusals = {}, {}
+					for i, ch in ipairs(changes) do
+						local p = { change = ch }
+						local cur, gerr = tools:fs_guard(ch.path, ch.kind == "add" and "write" or "edit", "apply_patch")
+						if not cur then
+							refusals[#refusals + 1] = gerr
+						end
+						p.cur = cur
+						if ch.move_to then
+							local dest, derr = tools:fs_guard(ch.move_to, "write", "apply_patch")
+							if not dest then
+								refusals[#refusals + 1] = derr
+							end
+							p.dest = dest
+						end
+						-- a change that changes nothing is a mistake, not a success (oh-my-pi)
+						if ch.kind == "update" and not ch.move_to and ch.old == ch.new then
+							refusals[#refusals + 1] = ("apply_patch %s: the update changes nothing"):format(ch.path)
+						end
+						plan[i] = p
+					end
+					if #refusals > 0 then
+						return {
+							content = ("Patch rejected before any change (%d problem%s):\n- %s\nNo files were modified."):format(
+								#refusals,
+								#refusals == 1 and "" or "s",
+								table.concat(refusals, "\n- ")
+							),
+							is_error = true,
+							error_code = "fs_guard",
+						}
+					end
+
+					-- (2) commit in order, stop at the first failure
+					local outcomes = {}
+					for i, ch in ipairs(changes) do
+						outcomes[i] = { path = ch.move_to or ch.path, kind = ch.kind, status = "skipped" }
+					end
+					local function changed_since(path, before)
+						local st = mare.fs.stat(path)
+						if before == nil then
+							return st ~= nil
+						end
+						return not st or st.size ~= before.size or st.mtime ~= before.mtime
+					end
+					local stop
+					for i, ch in ipairs(changes) do
+						local o = outcomes[i]
+						local touched = { ch.path }
+						if ch.move_to then
+							touched[2] = ch.move_to
+						end
+						local before = {}
+						for _, t in ipairs(touched) do
+							before[t] = mare.fs.stat(t) or false
+						end
+						local ok, werr
+						if ch.kind == "delete" then
+							ok, werr = pcall(mare.fs.remove, ch.path)
+							tools:observe(ch.path)
+						elseif ch.move_to then
+							ok, werr = tools:fs_commit(ch.move_to, ch.new or "", plan[i].dest, "apply_patch")
+							if ok then
+								ok, werr = pcall(mare.fs.remove, ch.path)
+								tools:observe(ch.path)
+							end
+						else
+							ok, werr = tools:fs_commit(ch.path, ch.new or "", plan[i].cur, "apply_patch")
+						end
+						if ok then
+							o.status = "completed"
+						else
+							-- unknown: the write errored but the file is no longer what it was
+							local uncertain = false
+							for _, t in ipairs(touched) do
+								if changed_since(t, before[t] or nil) then
+									uncertain = true
+								end
+							end
+							o.status = uncertain and "unknown" or "failed"
+							o.error = tostring(werr)
+								.. (uncertain and " — the file changed; read it again before retrying" or "")
+							stop = i
+							break
+						end
+					end
+
+					local exact = true
+					for _, o in ipairs(outcomes) do
+						if o.status == "unknown" then
+							exact = false
+						end
+					end
+					if not exact then
+						-- dependent state (change summaries, /diff) must not trust these files (Codex
+						-- delta.exact): listeners drop or recompute what they derived
+						local unsure = {}
+						for _, o in ipairs(outcomes) do
+							if o.status == "unknown" then
+								unsure[#unsure + 1] = o.path
+							end
+						end
+						ctx:emit("fs/changes-inexact", { tool = "apply_patch", paths = unsure })
+					end
+					local details = { changes = changes, outcomes = outcomes, exact = exact }
+					if not stop then
+						return { content = "Success. Updated the following files:\n" .. res.summary, details = details }
+					end
+					local lines = {
+						("Patch stopped at file %d of %d (%d completed, not rolled back)."):format(
+							stop,
+							#changes,
+							stop - 1
+						),
+					}
+					for _, o in ipairs(outcomes) do
+						lines[#lines + 1] = ("%s %s%s"):format(o.status, o.path, o.error and (": " .. o.error) or "")
+					end
+					return { content = table.concat(lines, "\n"), is_error = true, details = details }
+				end)
 			end,
 			render = function(a, res)
-				if res.is_error or not res.details then
+				if not res.details or not res.details.changes then
 					return nil
 				end
 				local out = {}
-				for _, ch in ipairs(res.details.changes) do
+				local outcomes = res.details.outcomes or {}
+				for i, ch in ipairs(res.details.changes) do
+					local status = outcomes[i] and outcomes[i].status or "completed"
 					local path = ch.move_to or ch.path
 					local cwd = mare.cwd .. "/"
 					if string.sub(path, 1, #cwd) == cwd then
 						path = string.sub(path, #cwd + 1)
 					end
-					if ch.kind == "delete" then
+					if status ~= "completed" then
+						-- a stopped patch: only what was actually written is shown as a diff
+						out[#out + 1] = ui.Line({
+							ui.Span(status .. " " .. path):hl(status == "skipped" and "MareDim" or "MareError"),
+						})
+					elseif ch.kind == "delete" then
 						out[#out + 1] = ui.Line({ ui.Span("Deleted " .. path):hl("MareMuted") })
 					else
 						out[#out + 1] = ui.Diff({ old = ch.old or "", new = ch.new or "", path = path })

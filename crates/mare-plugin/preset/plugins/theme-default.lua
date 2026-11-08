@@ -147,38 +147,76 @@ end
 --- blend(colors, bg) -> colors with diff / selection / code backgrounds derived from bg
 --- (16% green/red for diff lines, 32% for changed words, 12% accent for selection, bg darkened
 --- 20% (dark) / 4% (light) for code blocks); replace this function in a theme package
-local function blend(c, bg, flavor)
+local RATIOS = { diff = 0.16, word = 0.32, selection = 0.12, code_dark = 0.20, code_light = 0.04 }
+
+local function blend(c, bg, flavor, ratios)
+	ratios = ratios or RATIOS
 	local out = {}
 	for k, v in pairs(c) do
 		out[k] = v
 	end
 	local g, r = rgb(c.green), rgb(c.red)
-	out.add_bg, out.del_bg = hex(mix(bg, g, 0.16)), hex(mix(bg, r, 0.16))
-	out.add_word, out.del_word = hex(mix(bg, g, 0.32)), hex(mix(bg, r, 0.32))
-	out.selection = hex(mix(bg, rgb(c.accent), 0.12))
-	out.code_bg = hex(mix(bg, { 0, 0, 0 }, flavor == "light" and 0.04 or 0.20))
+	out.add_bg, out.del_bg = hex(mix(bg, g, ratios.diff)), hex(mix(bg, r, ratios.diff))
+	out.add_word, out.del_word = hex(mix(bg, g, ratios.word)), hex(mix(bg, r, ratios.word))
+	out.selection = hex(mix(bg, rgb(c.accent), ratios.selection))
+	out.code_bg = hex(mix(bg, { 0, 0, 0 }, flavor == "light" and ratios.code_light or ratios.code_dark))
 	return out
 end
-
-local FLAVORS = { dark = palette(COLORS.dark), light = palette(COLORS.light) }
 
 return {
 	name = "theme-default",
 	config = {
-		-- flavor packages can add sets here: mare.plugin("theme-default", { flavors = { ... } })
+		-- flavor packages add or override whole style sets by name:
+		--   mare.plugin("theme-default", { flavors = { solarized = { MareAccent = {...}, ... } } })
 		flavors = nil,
+		-- palette keys per flavor, merged over the built-in 薄暮 values (accent, accent2, muted,
+		-- dim, border, green, yellow, red, blue, on_color, text, …):
+		--   mare.plugin("theme-default", { colors = { dark = { accent = "#7aa2f7" } } })
+		colors = nil,
+		-- local-background blend ratios (SPEC §6.3.2), merged over the defaults
+		ratios = nil,
 		-- derive local backgrounds from the real terminal background when it is known
 		blend_background = true,
 	},
 	apply = function(ctx, cfg)
 		local set = mare.ui.theme_style
-		local flavors = cfg.flavors or FLAVORS
+		local function merged(base, over)
+			local out = {}
+			for k, v in pairs(base or {}) do
+				out[k] = v
+			end
+			for k, v in pairs(over or {}) do
+				out[k] = v
+			end
+			return out
+		end
+		local ratios = merged(RATIOS, cfg.ratios)
+		-- effective palette per built-in flavor: defaults < `colors` option
+		local colors = {}
+		for name, c in pairs(COLORS) do
+			colors[name] = merged(c, cfg.colors and cfg.colors[name])
+		end
+		-- style sets: built-in (from the effective palette) < `flavors` option (add / override)
+		local flavors = {}
+		for name, c in pairs(colors) do
+			flavors[name] = palette(c)
+		end
+		for name, styles in pairs(cfg.flavors or {}) do
+			flavors[name] = styles
+		end
 		local bg = nil -- {r,g,b} from ui/background
 		local function apply(name)
 			local styles = flavors[name] or flavors.dark
-			-- built-in flavors: recompute local backgrounds from the measured terminal background
-			if bg and cfg.blend_background and not cfg.flavors and COLORS[name] then
-				styles = palette(blend(COLORS[name], bg, name))
+			-- palette-based flavors: recompute local backgrounds from the measured terminal
+			-- background; `theme/palette` (waterfall) lets plugins adjust the palette first
+			local c = colors[name]
+			if c and not (cfg.flavors and cfg.flavors[name]) then
+				c = merged(c, nil)
+				if bg and cfg.blend_background then
+					c = blend(c, bg, name, ratios)
+				end
+				c = ctx:waterfall("theme/palette", c, { flavor = name, background = bg }) or c
+				styles = palette(c)
 			end
 			for sname, spec in pairs(styles) do
 				set(sname, spec)

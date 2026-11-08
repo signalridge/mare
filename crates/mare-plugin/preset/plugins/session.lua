@@ -49,6 +49,7 @@ return {
 			S.labels = {}
 			S.tool_states = {}
 			S.readonly = nil
+			S.lenient = nil
 			S.partial = false
 			S.msg_count = 0
 			S.preview = nil
@@ -100,29 +101,40 @@ return {
 		local snapshots = {} -- { {turn = id, path = abs, content = string|false} } in order
 		local snapped = {} -- turn .. "\0" .. path -> true
 
-		local function add(entry, persist)
+		local function add(entry, persist, sync)
 			if entry.id then
 				S.entries[entry.id] = entry
 			end
 			if entry.type == "message" and entry.message and entry.message.role == "user" then
 				turn_id = entry.id
 			end
+			-- a failed write leaves no trace in memory either: the agent re-sends the record
+			-- once writes work again (SPEC §3.6 part 4), so keeping it here would duplicate it
+			local function forget()
+				if entry.id and S.entries[entry.id] == entry then
+					S.entries[entry.id] = nil
+				end
+			end
 			if persist ~= false then
 				local ok, err = pcall(ensure_file)
 				if not ok then
-					table.insert(S.list, entry)
+					forget()
 					return nil, err
 				end
 			end
 			table.insert(S.list, entry)
 			if persist ~= false and S.file then
-				-- group commit (SPEC §6.7): messages are fsynced before the model request /
-				-- tool run that follows them; leaf/model/name/label entries are flushed lazily
+				-- fsync at semantic boundaries (SPEC §3.6): messages are fsynced before the model
+				-- request / tool run that follows them; leaf/model/name/label entries are plain
+				-- writes, made durable by the next synced write or the close (no timer)
 				local durable = entry.type == "message"
 					or entry.type == "compaction"
 					or (entry.type == "tool_state" and entry.state == "started")
+					or sync == true
 				local ok, err = pcall(S.file.append, S.file, entry, { sync = durable })
 				if not ok then
+					table.remove(S.list)
+					forget()
 					return nil, err
 				end
 			end
@@ -275,7 +287,7 @@ return {
 			end
 			local leaf = S.leaf
 			S.entries, S.list = {}, {}
-			apply_entries(mare.store.read(S.path))
+			apply_entries(mare.store.read(S.path, { lenient = S.lenient }))
 			S.leaf = leaf
 			S.partial = false
 		end
@@ -321,12 +333,62 @@ return {
 
 		local session_fork_all -- defined with the service below (fork of a locked session)
 		local function load_file(path, known)
+			-- one writer per session (SPEC §3.6): take the lock first — `open` validates the file,
+			-- migrates an old format and repairs a torn tail under it — and only then read. A file
+			-- locked elsewhere or damaged (a bad line that isn't a torn tail) is left untouched; the
+			-- user chooses a read-only view or a fork.
+			local opened, f = pcall(mare.store.open, path)
+			local fork_it, readonly, lenient = false, false, false
+			if not opened then
+				local msg = tostring(f)
+				local locked = msg:find("session locked", 1, true) ~= nil
+				local corrupt = msg:find("session file is corrupt", 1, true) ~= nil
+				if not (locked or corrupt) then
+					error(f, 0)
+				end
+				local hint = locked and "this session is open in another mare process"
+					or ("this session file is damaged and was left untouched (" .. msg .. ")")
+				if not mare.ui.connected() then
+					error(hint .. ": fork it (/fork) or view it read-only from the TUI", 0)
+				end
+				local i = ui.select({
+					title = hint,
+					items = {
+						{ label = "Fork into a new session", detail = "continue here with a copy" },
+						{
+							label = "View read-only",
+							detail = corrupt and "unreadable lines are skipped; nothing is written"
+								or "nothing is written; tools with side effects won't run",
+						},
+					},
+				})
+				if i == 1 then
+					fork_it = true
+				else
+					readonly = true
+				end
+				lenient = corrupt
+			end
 			-- read backwards to the latest compaction only (SPEC §3.2.1): long sessions resume
-			-- without parsing their whole history
-			local tail = mare.store.read_from_compaction(path)
+			-- without parsing their whole history (a damaged file is read whole, leniently)
+			local tail
+			local skipped = 0
+			if lenient then
+				local all, nskipped, intact = mare.store.read(path, { lenient = true })
+				skipped = nskipped or 0
+				-- a fork copies only what comes before the first bad line (SPEC §3.6 part four)
+				if fork_it and intact and intact < #all then
+					all = table.move(all, 1, intact, 1, {})
+				end
+				local h = all[1]
+				tail = { entries = all, partial = false, header = (h and h.type == "session") and h or nil }
+			else
+				tail = mare.store.read_from_compaction(path)
+			end
 			local entries = tail.entries
 			reset()
 			S.path = path
+			S.lenient = lenient or nil
 			S.partial = tail.partial
 			if tail.header and tail.header.id then
 				S.id = tail.header.id
@@ -351,30 +413,10 @@ return {
 				apply_entries(mare.store.read(path))
 				S.partial = false
 			end
-			-- one writer per session (SPEC §3.6): the file is locked while open
-			local opened, f = pcall(mare.store.open, path)
-			local fork_it = false
 			if opened then
 				S.file = f
-			elseif tostring(f):find("session locked", 1, true) then
-				local hint = "this session is open in another mare process"
-				if not mare.ui.connected() then
-					error(hint .. ": fork it (/fork) or view it read-only from the TUI", 0)
-				end
-				local i = ui.select({
-					title = hint,
-					items = {
-						{ label = "Fork into a new session", detail = "continue here with a copy" },
-						{ label = "View read-only", detail = "nothing is written; tools with side effects won't run" },
-					},
-				})
-				if i == 1 then
-					fork_it = true
-				else
-					S.readonly = true
-				end
-			else
-				error(f, 0)
+			elseif readonly then
+				S.readonly = true
 			end
 			ctx.agent:set_session_id(S.id)
 			ctx.agent:set_tool_states(S.tool_states)
@@ -422,6 +464,18 @@ return {
 			ctx:emit("session/loaded", { messages = msgs, path = path, name = S.name })
 			if ctx.agent:interrupted() and mare.ui.connected() then
 				ui.notify("The last turn was interrupted — /continue resumes it from here", "warning")
+			end
+			-- never skip damaged records silently (unlike pi): say how many were left out
+			if skipped > 0 then
+				local what = fork_it and "the fork keeps only the history before the first damaged record"
+					or "read-only view"
+				if mare.ui.connected() then
+					ui.notify(
+						("Skipped %d damaged record%s — %s"):format(skipped, skipped == 1 and "" or "s", what),
+						"warning"
+					)
+				end
+				ctx:emit("session/damaged", { path = path, skipped = skipped, fork = fork_it })
 			end
 			if fork_it then
 				return session_fork_all()
@@ -556,7 +610,8 @@ return {
 		function session.open_transcript(_, _, path, title)
 			title = title or (path:match("([^/]+)%.jsonl$") or path)
 			local function show()
-				local ok, entries = pcall(mare.store.read, path)
+				-- a live file (a running sub-agent) may end in a half-written line; read-only view
+				local ok, entries = pcall(mare.store.read, path, { lenient = true })
 				ui.transcript(title, transcript_node(ok and entries or {}))
 			end
 			show()
@@ -696,6 +751,13 @@ return {
 			if S.name then
 				add({ type = "name", name = S.name })
 			end
+			-- integrity checkpoint (SPEC §3.6): the next open validates only what follows
+			if S.file and S.file.checkpoint then
+				local cok, cerr = pcall(S.file.checkpoint, S.file)
+				if not cok then
+					ctx:log("warn", "session checkpoint not recorded: " .. tostring(cerr))
+				end
+			end
 			return context_for(id)
 		end
 		--- append_prune(map) -> new context | nil, err: replace the content of some messages (by
@@ -803,7 +865,7 @@ return {
 				side_effect = ev.side_effect,
 				idempotent = ev.idempotent,
 				timestamp = mare.task.now(),
-			})
+			}, nil, ev.durable)
 			if not ok then
 				return { error = "session write failed: " .. tostring(err) }
 			end
@@ -813,7 +875,7 @@ return {
 			local id = new_id()
 			local e = { type = "message", id = id, parent = S.leaf, message = ev.message }
 			S.ids[ev.message] = id
-			local ok, err = add(e)
+			local ok, err = add(e, nil, ev.durable)
 			if not ok then
 				return { error = "session write failed: " .. tostring(err) }
 			end
@@ -922,6 +984,8 @@ return {
 				return
 			end
 			mare.fs.remove(s.path)
+			-- sidecar: the session's lock file (SPEC §3.6)
+			pcall(mare.fs.remove, s.path .. ".lock")
 			mare.store.index_rebuild()
 			ui.notify("Deleted session " .. string.sub(s.id or "?", -8))
 		end

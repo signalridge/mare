@@ -8,6 +8,19 @@
 --   models = [{ id = "qwen3", context_window = 131072, reasoning = true }]
 -- Ref: pi-ai openai-completions.ts
 
+--- Tool-call arguments as a table. A parse failure is never silently `{}` (SPEC §3.6): the
+--- call keeps `parse_error` + `raw_arguments` and the agent returns the error to the model.
+local function parse_args(raw)
+	if raw == nil or raw == "" then
+		return {}
+	end
+	local v, err = mare.json.decode(raw)
+	if type(v) == "table" then
+		return v
+	end
+	return {}, err and tostring(err) or "arguments are not a JSON object"
+end
+
 local function OVERFLOW(msg)
 	local m = string.lower(tostring(msg or ""))
 	return m:find("prompt is too long", 1, true) ~= nil
@@ -59,7 +72,10 @@ function M.convert_messages(system, messages, endpoint)
 					calls[#calls + 1] = {
 						id = b.id,
 						type = "function",
-						["function"] = { name = b.name, arguments = mare.json.encode(b.arguments or {}) },
+						["function"] = {
+							name = b.name,
+							arguments = b.raw_arguments or mare.json.encode(b.arguments or {}),
+						},
 					}
 				end
 			end
@@ -179,14 +195,22 @@ function M.new_parser(sink)
 		end
 		for _, idx in ipairs(P.order) do
 			local c = P.calls[idx]
-			content[#content + 1] =
-				{ type = "tool_call", id = c.id, name = c.name, arguments = mare.json.decode(c.args) or {} }
+			local args, perr = parse_args(c.args)
+			content[#content + 1] = {
+				type = "tool_call",
+				id = c.id,
+				name = c.name,
+				arguments = args,
+				parse_error = perr,
+				raw_arguments = perr and c.args or nil,
+			}
 		end
+		-- truncation wins over tool calls: an incomplete response never runs tools (SPEC §3.6)
 		local stop = "stop"
-		if #P.order > 0 then
-			stop = "tool_use"
-		elseif P.finish == "length" then
+		if P.finish == "length" then
 			stop = "length"
+		elseif #P.order > 0 then
+			stop = "tool_use"
 		end
 		return { role = "assistant", content = content, usage = P.usage or {}, stop_reason = stop }
 	end

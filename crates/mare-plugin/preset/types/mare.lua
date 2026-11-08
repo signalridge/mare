@@ -449,7 +449,7 @@ function Regex:split(s) end
 ---@field reasoning? boolean
 ---@field efforts? string[]
 ---@field cost? {input?: number, output?: number, cache_read?: number, cache_write?: number} USD per million tokens
----@field edit_tool? "apply_patch"|"hashline"|"replace"
+---@field edit_tool? "apply_patch"|"replace"
 ---@field reasoning_summary? boolean accepts `reasoning.summary` (OpenAI Responses)
 ---@field verbosity? "low"|"medium"|"high" default `text.verbosity`; omitted when nil
 ---@field truncation? {mode: "tokens"|"bytes", limit: integer} tool-output budget (Codex truncation_policy)
@@ -563,8 +563,39 @@ function ToolsService:definitions(model, names) end
 ---@return mare.ToolResult
 function ToolsService:execute(call, opts) end
 ---@param model? mare.Model
----@return "apply_patch"|"hashline"|"replace"
+---@return "apply_patch"|"replace"
 function ToolsService:edit_mode(model) end
+--- Read-before-edit records (SPEC §5.4): record that the agent has seen `path` now (`data` =
+--- its content when already read; a missing file is recorded as absent). Emits `fs/observed`.
+---@param path string
+---@param data? string
+function ToolsService:observe(path, data) end
+---@param path string
+---@return {kind: "present"|"absent", size?: integer, mtime?: number, hash?: string}|nil
+function ToolsService:observation(path) end
+--- The guard edit tools run before writing: verb "edit" (must exist and have been read,
+--- unchanged since) or "write" (create; overwriting needs a read). Also dispatches the policy
+--- events `fs/edit-intent` / `fs/write-intent` {path, tool, exists, observation}.
+---@param path string
+---@param verb "edit"|"write"
+---@param tool string
+---@return {version: table|nil, data: string|nil}|nil cur, string|nil err
+function ToolsService:fs_guard(path, verb, tool) end
+--- Atomic, version-checked write after fs_guard (re-compares right before writing; creates new
+--- files without clobbering; records the new version).
+---@param path string
+---@param content string
+---@param cur table result of fs_guard
+---@param tool string
+---@return boolean|nil ok, string|nil err
+function ToolsService:fs_commit(path, content, cur, tool) end
+--- Run `fn` with the in-process mutation lock of every file in `paths` (pi file-mutation-queue:
+--- keyed by realpath, taken in sorted order). Edit tools wrap guard + commit in it.
+---@generic T
+---@param paths string[]
+---@param fn fun(): T
+---@return T
+function ToolsService:with_file_lock(paths, fn) end
 ---@param name string
 ---@return boolean
 function ToolsService:readonly(name) end
@@ -631,7 +662,7 @@ function AgentService:notify(text, opts) end
 ---@field handle mare.Job|table
 
 --- The built-in permissions plugin (SPEC §5.9). Presets read-only / auto / full-access; "custom"
---- when the session's sandbox matches no preset. Emits `permission/changed {preset, label}`.
+--- when the session's sandbox matches no preset. Emits `permission/changed {preset, label, partial?}` (`partial = true`, label "PARTIAL": the sandbox restricts the network but the backend can not and that was accepted — Windows default tier without `mare sandbox setup`).
 ---@class mare.PermissionsService
 local PermissionsService = {}
 ---@return "read-only"|"auto"|"full-access"|"custom"
@@ -651,6 +682,13 @@ function PermissionsService:rules() end
 ---@param info? {side_effect?: string, unconfined?: boolean}
 ---@return {decision: "allow"|"ask"|"deny", reason?: string, sandbox?: any, amendment?: table}
 function PermissionsService:check(call, info) end
+--- A preset's description (built-in or added through the `presets` option).
+---@param name string
+---@return {label: string, desc: string, like: "read-only"|"auto"|"full-access", level: string}|nil
+function PermissionsService:describe(name) end
+--- Add a rule source owned by the calling plugin (removed when it is disposed).
+---@param rules table[] rules in the permissions.json format
+function PermissionsService:add_rules(rules) end
 
 ---@class mare.JobsService
 local JobsService = {}
@@ -810,10 +848,19 @@ function UiService:key(key, fn, desc) end
 ---@field usage mare.UsageService
 ---@field ui mare.UiService
 ---@field [string] any other injected services
+---@class mare.PolicyVote
+---@field decision "allow"|"deny"|"ask"
+---@field reason? string
+---@field grant? "allow"|"allow_session"|"allow_amend" with allow: the approval decision (SPEC §3.6)
+---@field abort? boolean with deny: also end the turn
+---@field unavailable? boolean with deny: nobody could answer (recorded as `unavailable`)
+---@field amendment? table a rule the permissions plugin may persist (opaque to the core)
+---@field sandbox? table|string a per-call sandbox
+---@field arguments? table rewritten tool arguments (re-validated against the tool schema)
 local Ctx = {}
 ---@param event string
 ---@param fn fun(...): any
----@param opts? {priority?: integer, timeout_ms?: integer} timeout_ms: for policy events, a listener that hasn't answered by then votes deny
+---@param opts? {priority?: integer, timeout_ms?: integer, slot?: string} timeout_ms: for policy events, a listener that hasn't answered by then votes deny; slot: a stateful policy check's decision slot — only the first registered listener of a slot decides
 ---@return fun() unsubscribe
 function Ctx:on(event, fn, opts) end
 ---@async
@@ -823,16 +870,15 @@ function Ctx:emit(event, ...) end
 ---@param event string
 ---@return any first non-nil listener result
 function Ctx:bail(event, ...) end
---- Security dispatch (SPEC §3.6): every listener votes — nil / true / "allow", "ask",
---- false / "deny", or `{decision, reason, sandbox?}` / `{block = reason}` / `{ask = reason}` —
---- and the strictest wins (deny > ask > allow). Errors, timeouts, disconnects and unrecognised
---- votes count as deny. Used for `tool/before`, `tool/approval` and `net/approval`.
---- Approval votes may also say "allow_session" / "allow_amend" (allow-class; `amendment` = a
---- rule to persist) or "abort" (deny + end the turn). Result: `{decision, grant?, abort?,
---- amendment?, reason?, sandbox?, reasons}` — `decision` stays "allow"|"ask"|"deny".
+--- Security dispatch (SPEC §3.2 `policy`): listeners run in order (priority, then registration)
+--- and the **first deny stops it** (final); otherwise ask > allow. Errors, timeouts,
+--- cancellation and invalid votes count as deny. Used for `tool/before`, `tool/approval`,
+--- `net/approval`. A vote is nil (no objection), "allow" | "deny" | "ask", or a mare.PolicyVote
+--- table with only known fields (unknown decisions or fields = invalid = deny). Argument
+--- rewrites chain (the next listener sees them) and are dropped when the call is denied.
 ---@async
 ---@param event string
----@return {decision: "allow"|"ask"|"deny", reason?: string, reasons: {plugin: string, decision: string, reason?: string}[], sandbox?: any, block?: string}
+---@return {decision: "allow"|"ask"|"deny", reason?: string, reasons: {plugin: string, decision: string, reason?: string}[], grant?: "allow"|"allow_session"|"allow_amend", abort?: true, unavailable?: true, amendment?: table, sandbox?: any, arguments?: table, block?: string}
 function Ctx:policy(event, ...) end
 ---@param event string
 ---@return boolean
@@ -974,10 +1020,18 @@ function mare.date(fmt, ms) end
 ---@field restrict_read? boolean only system roots + writable + readable are readable
 ---@field network? boolean|mare.SandboxNetwork
 ---@field profile? string raw seatbelt profile (macOS)
+---@field unix_sockets? string[] Unix sockets reachable while the network is restricted (policy layer and kernel use this one list; the askpass socket is always included)
+---@field accept_partial? mare.SandboxCap[] dimensions accepted as unenforced when the backend lacks them (else the call is refused with SANDBOX_INSUFFICIENT); "network" = net_block + net_proxy + unix_socket
 ---@field marker? string (normalized output) the denial marker for this level
 ---@alias mare.SandboxSpec boolean|mare.SandboxLevel|"current"|mare.SandboxPolicy
---- What a sandbox actually enforces here (`unavailable` lists restrictions that did not apply;
---- `enforcement` is "partial" whenever anything is unavailable).
+--- A sandbox capability dimension (SPEC §5.9 part one). A policy requires fs_write (always),
+--- fs_read (restrict_read), net_block (network = false) or net_proxy (domain filtering) plus
+--- unix_socket (any restricted network); a backend lacking one refuses the call
+--- (`SANDBOX_INSUFFICIENT: …`) unless it is in `accept_partial`.
+---@alias mare.SandboxCap "fs_read"|"fs_write"|"net_block"|"net_proxy"|"unix_socket"|"network"|"read"|"write"
+--- What a sandbox actually enforces here: every required dimension is in `enforced` or
+--- `unavailable`; `enforcement` is "partial" only when something required is unavailable, which
+--- happens only for dimensions the policy listed in `accept_partial`.
 ---@class mare.SandboxReport
 ---@field level mare.SandboxLevel
 ---@field mechanism "seatbelt"|"bwrap"|"landlock"|"windows-acl"|"windows-user"|"none"
@@ -987,11 +1041,13 @@ function mare.date(fmt, ms) end
 ---@field enforcement "full"|"partial"
 ---@field network "open"|"blocked"|"filtered"
 ---@field proxy? string
----@field enforced string[]
----@field unavailable string[]
+---@field enforced mare.SandboxCap[]
+---@field unavailable mare.SandboxCap[]
+---@field accepted_partial? mare.SandboxCap[] the unavailable dimensions the user accepted
+---@field note? string backend caveat (e.g. an older Landlock ABI)
 --- Only set when the sandbox itself refused (never for ordinary failures).
 ---@class mare.SandboxDenial
----@field sandbox_denied "write"|"read"|"network"|"unavailable"
+---@field sandbox_denied "write"|"read"|"network"|"unavailable"|"insufficient"
 ---@field path? string
 ---@field host? string
 ---@field marker? string e.g. "[sandbox: file access denied under workspace-write mode]"
@@ -1029,6 +1085,24 @@ function mare.proc.sandbox.current() end
 ---@param cwd? string
 ---@return mare.SandboxPolicy|nil
 function mare.proc.sandbox.set_current(spec, cwd) end
+--- Per-dimension intersection of two policies (nil = the current policy): each dimension keeps
+--- only what both allow. An approval answer narrows the requested policy with this.
+---@param a mare.SandboxSpec|nil
+---@param b mare.SandboxSpec|nil
+---@param cwd? string
+---@return mare.SandboxPolicy|nil
+function mare.proc.sandbox.intersect(a, b, cwd) end
+--- Whether `path` (resolved; a dangling symlink counts as outside) lies under one of `roots`.
+---@param path string
+---@param roots string[]
+---@return boolean
+function mare.proc.sandbox.within(path, roots) end
+--- Admin constraint (`allow_only`, SPEC §5.9 part one): the values each dimension may take.
+--- One-way — later calls only narrow it. Policies outside it fail where they take effect
+--- (set_current, spawns, tool-call primitives).
+---@param c {level?: mare.SandboxLevel[], network?: ("blocked"|"filtered"|"open")[]}
+---@return {level?: mare.SandboxLevel[], network?: string[]} the effective constraint
+function mare.proc.sandbox.constrain(c) end
 --- Judge a one-call escalation (`sandbox_permissions` + `justification`): repeating the current
 --- level passes; only strictly wider levels are valid and they need the user's approval.
 ---@param current? mare.SandboxLevel default: the current policy's level
@@ -1042,7 +1116,7 @@ function mare.proc.sandbox.escalate(current, sandbox_permissions, justification)
 function mare.proc.sandbox.marker(level) end
 ---@type mare.SandboxLevel[]
 mare.proc.sandbox.levels = {}
----@return {platform: string, mechanism: "seatbelt"|"bwrap"|"landlock"|"windows-acl"|"windows-user"|"none", enforcement: "full"|"partial"|"none", levels: mare.SandboxLevel[], network_filter: boolean, network_block: boolean, restrict_read: boolean}
+---@return {platform: string, mechanism: "seatbelt"|"bwrap"|"landlock"|"windows-acl"|"windows-user"|"none", enforcement: "full"|"partial"|"none", levels: mare.SandboxLevel[], caps: mare.SandboxCap[], missing: mare.SandboxCap[], summary: string, network_filter: boolean, network_block: boolean, restrict_read: boolean} capability dimensions are probed on this host (not inferred from the backend name)
 function mare.proc.sandbox.capabilities() end
 --- Start a long-running process whose output goes to a bounded ring buffer (SPEC §5.7).
 --- `spill` additionally receives the complete output.
@@ -1068,9 +1142,15 @@ function mare.fs.resolve(p) end
 function mare.fs.read(p) end
 ---@param p string
 ---@param data string
----@param opts? {mode?: integer, append?: boolean}
+--- `atomic`: temp file + fsync + rename (keeps an existing file's permissions); `create_new`:
+--- fail if the path exists (with atomic: hard-linked into place, never clobbers).
+---@param opts? {mode?: integer, append?: boolean, atomic?: boolean, create_new?: boolean}
 ---@return boolean|nil ok, string|nil err
 function mare.fs.write(p, data, opts) end
+--- Canonical path (symlinks resolved), or the absolute path when it doesn't exist yet.
+---@param p string
+---@return string
+function mare.fs.realpath(p) end
 ---@param p string
 ---@return boolean
 function mare.fs.exists(p) end
@@ -1079,6 +1159,7 @@ function mare.fs.exists(p) end
 function mare.fs.stat(p) end
 ---@param p string
 function mare.fs.mkdir(p) end
+---@async
 ---@param p string
 ---@param recursive? boolean
 function mare.fs.remove(p, recursive) end
@@ -1147,7 +1228,10 @@ function mare.net.unix.listen(path, handler, opts) end
 ---@field name string "<cwd basename>-<short id>" unless `peer = { name = ... }`
 ---@field pid integer
 ---@field cwd string
----@field socket string path of the session's RPC socket (same protocol as `mare --rpc`)
+---@field socket string path of the session's peer socket (least-privilege RPC subset, docs/rpc.md)
+---@field token string random token a peer presents in `initialize` (the entry file is 0600)
+---@field identity_check "exe"|"registry-token"|"none" how this platform verifies who connects
+---  (macOS: executable; Linux: registry token — proves only "same user and registered"; Windows: none)
 ---@field mode string tui|print|json|rpc
 ---@field started integer epoch ms
 ---@field status mare.Status|nil unified status (§5.10), kept current
@@ -1243,15 +1327,6 @@ function mare.text.sanitize(s) end
 ---@return string[]
 function mare.text.fuzzy(query, items, limit) end
 ---@param content string
----@param start? integer
----@param limit? integer
----@return string
-function mare.text.hashline_render(content, start, limit) end
----@param content string
----@param edits table[]
----@return string|nil, string|nil
-function mare.text.hashline_apply(content, edits) end
----@param content string
 ---@param old string
 ---@param new string
 ---@param all? boolean
@@ -1271,13 +1346,7 @@ function mare.text.diff_stats(old, new) end
 ---@param s string
 ---@return string[]
 function mare.text.split_lines(s) end
----@param path string
----@param line integer
----@return string|nil anchor "LINE:HASH"
-function mare.text.hashline_anchor(path, line) end
----@param line string
----@return string
-function mare.text.hashline_hash(line) end
+
 --- POSIX-shell word splitting (nil when quoting is malformed) and whether the command uses
 --- compound syntax outside quotes (`;` `&` `|` `<` `>` newline, `$(…)`, backticks). Command rules
 --- must never match a compound command by its first words.
@@ -1291,7 +1360,8 @@ function mare.text.shell_split(cmd) end
 --- inner script of a `bash -lc '…'` / `pwsh -Command '…'` wrapper. PowerShell uses a
 --- conservative lexer (plain words, `|`, `;` only).
 ---@param cmd string
----@param opts? {shell?: "bash"|"powershell", budget_ms?: integer, max_nodes?: integer}
+--- `safe_sinks`: extra fixed redirect targets that keep a command analyzable (e.g. "/dev/stderr").
+---@param opts? {shell?: "bash"|"powershell", budget_ms?: integer, max_nodes?: integer, safe_sinks?: string[]}
 ---@return {analyzable: boolean, reason?: string, segments: {argv: string[], op?: "&&"|"||"|";"|"|"}[], script?: string}
 function mare.text.shell_parse(cmd, opts) end
 
@@ -1329,19 +1399,36 @@ function mare.task.yield() end
 mare.store = {}
 ---@type string
 mare.store.root = ""
+--- Open a session for writing (SPEC §3.6): a non-blocking flock on `<path>.lock` (re-checked
+--- against the inode at that path) first, then strict validation and migration of an old
+--- format — all under the lock. Fails with "session locked by another process" or "session
+--- file is corrupt" (file untouched). A torn final entry is cut before the first append. With
+--- an integrity checkpoint in the session index whose device, inode, length and prefix SHA-256
+--- all match, only the part after it is validated. Appends are plain writes; `sync = true`
+--- (semantic boundaries) fsyncs, and a failed write or fsync truncates back to before it.
+--- `append_batch` writes several entries at once; `checkpoint()` records a checkpoint (also
+--- done on a clean close).
 ---@param path string
----@return {append: fun(self, entry: table, opts?: {sync?: boolean}), flush: fun(self): boolean, path: fun(self): string}
+---@return {append: fun(self, entry: table, opts?: {sync?: boolean}), append_batch: fun(self, entries: table[], opts?: {sync?: boolean}), flush: fun(self): boolean, path: fun(self): string, checkpoint: async fun(self): boolean, stats: fun(self): {scanned_from: integer, checkpoint_mismatch: boolean, torn_bytes: integer}}
 function mare.store.open(path) end
+--- Read all entries, lock-free, up to the end as of the call; an unterminated final entry
+--- (still being written, or torn) never counts. Strict: any other unparseable line is an error
+--- ("session file is corrupt"). `lenient = true` (read-only views of a damaged file)
+--- skips bad lines and returns how many. Never migrates or rewrites the file.
+---@async
 ---@param path string
----@return table[]
-function mare.store.read(path) end
+---@param opts? {lenient?: boolean}
+---@return table[] entries, integer skipped
+function mare.store.read(path, opts) end
+---@async
 ---@param dir string
 ---@return {path: string, header?: table, mtime: number, size: integer}[]
 function mare.store.list(dir) end
 ---@param cwd string
 ---@return string
 function mare.store.dir(cwd) end
---- Reverse read back to the latest compaction (and the message it keeps from).
+--- Reverse read back to the latest compaction (and the message it keeps from). Strict and
+--- read-only like `read`.
 ---@async
 ---@param path string
 ---@return {entries: table[], partial: boolean, header?: table}
@@ -1478,7 +1565,6 @@ mare.tool = {}
 ---@field description string
 ---@field command string[] argv template; "{param}" placeholders are filled from arguments
 ---@field params? table<string, mare.CommandToolParam>
----@field anchors? boolean turn `path:line:text` results into `path:LINE:HASH|text`
 ---@field timeout_ms? number
 --- Register a tool that runs a command template (SPEC §5.6).
 ---@param def mare.CommandTool
@@ -1500,7 +1586,7 @@ function mare.tools.disable(names) end
 ---@field reasoning? boolean
 ---@field efforts? string[]
 ---@field cost? {input?: number, output?: number, cache_read?: number, cache_write?: number} USD per 1M tokens
----@field edit_tool? "apply_patch"|"hashline"|"replace"
+---@field edit_tool? "apply_patch"|"replace"
 --- Add a model or override fields of a built-in one.
 ---@param def mare.ModelDef
 function mare.model(def) end
@@ -1705,12 +1791,32 @@ function mare.reload_config() end
 -- workspace/changed, input/submit, input/follow-up, input/complete (bail),
 -- input/transform / context/transform / request/build / context/system (waterfall),
 -- llm/model-changed, model/changed {model, ref, provider, id}, llm/retry, usage/changed,
+-- permission/parse (waterfall: shell_parse result before rule matching; extra {command, tool, shell}),
+-- permission/verdict (policy vote, {call, info, preset, verdict}: participants can only tighten
+--   the permissions plugin's verdict — deny, or ask instead of allow; allow votes change nothing;
+--   errors, timeouts and invalid results count as deny),
+-- provider/request (waterfall {provider, url, headers, body, model}: the wire request before it is
+--   sent), provider/transport (bail {provider, transport, request, cancel} -> a response with
+--   `:next_event()` to take over the transport, e.g. WebSocket), provider/event (waterfall: each raw
+--   stream event; dispatched only while someone listens),
+-- theme/palette (waterfall: the palette of a flavor after blending, before styles are built;
+--   extra {flavor, background}),
 -- compact/start, compact/end, ui/resize,
+-- fs/observed {path, observation} (read-before-edit records), fs/edit-intent / fs/write-intent
+--   {path, tool, exists, observation} (policy events before edit tools write — SPEC §5.4),
+-- fs/changes-inexact {tool, paths} (an edit's effect is uncertain — a write errored and the file
+--   changed: drop or recompute change summaries / diffs derived from these files),
 -- ui/wait-start / ui/wait-end {kind = "select"|"input"|"confirm"|"approval"|"sudo"|..., title} (callers pass `wait_kind` to name it) (waiting for
 --   the user; emitted around mare.ui.select/input/confirm whoever implements them — other waits
 --   such as approvals or sudo prompts emit them with their own kind),
 -- jobs/changed {job = {id, kind, label, description, status = "running"|"completed"|"failed"|
 --   "killed"|"interrupted", background}},
+-- peer/inbound {id, from = {name, pid, cwd?, sessionId?}, text, policy?, policy_verified = false,
+--   notify_when_idle} (bail: a message from another session via the peer socket; `from.name` /
+--   `from.pid` come from the socket credentials (a registered mare session), `policy` is
+--   self-reported — display only. Return a value to take it over; otherwise core holds it for the
+--   user unless `peer.auto_accept` — which on Linux/Windows trusts any process of the same user), peer/held, peer/released, peer/rejected, peer/message (same
+--   payload; peer/message = handed to the agent inside a <peer-message> data boundary; SPEC §5.11),
 -- status/changed / status/session / status/exit {mare.Status} (the unified state, SPEC §5.10),
 -- key/<action>, key/press, kernel/reloaded, kernel/error.
 

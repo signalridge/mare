@@ -175,7 +175,8 @@ function M.new_parser(sink)
 				has_tool = true
 			end
 		end
-		local stop = has_tool and "tool_use" or (P.finish == "MAX_TOKENS" and "length" or "stop")
+		-- truncation wins over tool calls: an incomplete response never runs tools (SPEC §3.6)
+		local stop = P.finish == "MAX_TOKENS" and "length" or (has_tool and "tool_use" or "stop")
 		return { role = "assistant", content = P.content, usage = P.usage or {}, stop_reason = stop }
 	end
 

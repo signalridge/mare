@@ -36,27 +36,77 @@ return {
 			run_id = 0,
 			-- call id -> {state, side_effect, idempotent} (this run, or restored on resume)
 			tool_states = {},
-			-- set when a session write failed: conversation goes on, side effects stop (§3.6)
+			-- persistence fault (SPEC §3.6 part 4): set when a session write failed; pure
+			-- conversation goes on, every tool call stops; cleared only once `pending` (the records
+			-- that failed, in order) has been re-written durably
 			persist_error = nil,
+			pending = {},
 		}
 
 		local function text_msg(role, text)
 			return { role = role, content = { { type = "text", text = text } }, timestamp = mare.task.now() }
 		end
 
-		local function append(msg)
-			-- persistence barrier (SPEC §3.6): whoever stores the session confirms each message.
-			-- A failed write doesn't stop pure conversation, but no side-effecting tool runs
-			-- until writes work again (checked in run_tool).
-			local r = ctx:bail("agent/persist", { message = msg })
-			if type(r) == "table" and r.error then
-				if not A.persist_error then
-					ctx:emit("agent/notice", { level = "error", text = tostring(r.error) })
-				end
-				A.persist_error = tostring(r.error)
-			elseif r == true then
-				A.persist_error = nil
+		--- write one record through whoever stores the session (agent/persist for messages,
+		--- agent/tool-state for call states). `durable` asks for an fsync (fault recovery).
+		--- No listener (no session) counts as written.
+		local function write_record(rec, durable)
+			local r
+			if rec.kind == "message" then
+				r = ctx:bail("agent/persist", { message = rec.msg, durable = durable or nil })
+			else
+				local p = table.copy(rec.payload)
+				p.durable = durable or nil
+				r = ctx:bail("agent/tool-state", p)
 			end
+			if type(r) == "table" and r.error then
+				return nil, tostring(r.error)
+			end
+			return true
+		end
+
+		--- Re-write the records that failed, in order, durably. The fault is cleared only when all
+		--- of them made it (a later successful write alone never clears it — SPEC §3.6 part 4).
+		local function flush_pending()
+			while #A.pending > 0 do
+				local ok, err = write_record(A.pending[1], true)
+				if not ok then
+					A.persist_error = err
+					return false
+				end
+				table.remove(A.pending, 1)
+			end
+			if A.persist_error then
+				A.persist_error = nil
+				ctx:emit("agent/notice", { level = "info", text = "session writes recovered" })
+			end
+			return true
+		end
+
+		--- persistence barrier (SPEC §3.6): every record goes through here, in order. During a
+		--- fault new records queue behind the missing ones (never written out of order).
+		local function persist(rec)
+			if #A.pending > 0 then
+				flush_pending()
+			end
+			if #A.pending == 0 then
+				local ok, err = write_record(rec)
+				if ok then
+					return true
+				end
+				if not A.persist_error then
+					ctx:emit("agent/notice", { level = "error", text = err })
+				end
+				A.persist_error = err
+			end
+			table.insert(A.pending, rec)
+			return nil, A.persist_error
+		end
+
+		local function append(msg)
+			-- a failed write doesn't stop pure conversation, but no tool runs until the missing
+			-- records are written again (checked in run_tool)
+			persist({ kind = "message", msg = msg })
 			table.insert(A.messages, msg)
 			if A.run_msgs then
 				-- messages of the current run, tracked by identity (robust to mid-run compaction)
@@ -72,18 +122,19 @@ return {
 		--- (SPEC §3.6): never auto-replayed; side-effecting non-idempotent calls that had
 		--- started are `outcome_unknown` — the model must check the real state first.
 		local function orphan_text(call)
+			-- judged by evidence, not declarations (SPEC §3.6 part 4): only the persisted result
+			-- proves completion. `completed` without a result, `started`, or no record at all
+			-- (older session) all mean the call may have run.
 			local st = A.tool_states[call.id]
-			local se, idem = "external", false
-			if st and st.side_effect then
-				se, idem = st.side_effect, st.idempotent == true
-			elseif ctx.tools.side_effect then
-				se, idem = ctx.tools:side_effect(call.name)
-			end
-			local started = st == nil or st.state == "started" -- unknown (older session): assume it ran
 			if st and st.state == "prepared" then
 				return "interrupted: this call never started; it is safe to run it again if still needed."
 			end
-			if started and se ~= "read" and not idem then
+			local se = st and st.side_effect
+			if not se and ctx.tools.side_effect then
+				se = ctx.tools:side_effect(call.name)
+			end
+			if (se or "external") ~= "read" then
+				-- idempotent or not: never replayed automatically
 				return "outcome_unknown: this call may or may not have completed; check the actual state before re-running it."
 			end
 			return "interrupted: this call did not finish; it is safe to run it again."
@@ -137,6 +188,38 @@ return {
 				i = i + 1
 			end
 			return changed and out or history
+		end
+
+		--- Calls left without a result (crash, kill, dispose mid-run) get their result written
+		--- into the history — not only patched into the request (SPEC §3.6 part 4). Only for the
+		--- last assistant message followed by nothing but its results (anything else stays a
+		--- request-time repair: results must directly follow their calls).
+		local function settle_orphans()
+			local n = #A.messages
+			local k = n
+			while k >= 1 and A.messages[k].role == "tool_result" do
+				k = k - 1
+			end
+			local m = A.messages[k]
+			if not m or m.role ~= "assistant" then
+				return
+			end
+			local have = {}
+			for i = k + 1, n do
+				have[A.messages[i].tool_call_id or ""] = true
+			end
+			for _, b in ipairs(m.content or {}) do
+				if b.type == "tool_call" and not have[b.id] then
+					append({
+						role = "tool_result",
+						tool_call_id = b.id,
+						tool_name = b.name,
+						content = { { type = "text", text = orphan_text(b) } },
+						is_error = true,
+						timestamp = mare.task.now(),
+					})
+				end
+			end
 		end
 
 		local function tool_calls(msg)
@@ -216,17 +299,16 @@ return {
 			local st = A.tool_states[call.id] or {}
 			st.state, st.side_effect, st.idempotent = state, info.side_effect, info.idempotent
 			A.tool_states[call.id] = st
-			local r = ctx:bail("agent/tool-state", {
-				call_id = call.id,
-				name = call.name,
-				state = state,
-				side_effect = info.side_effect,
-				idempotent = info.idempotent,
+			return persist({
+				kind = "state",
+				payload = {
+					call_id = call.id,
+					name = call.name,
+					state = state,
+					side_effect = info.side_effect,
+					idempotent = info.idempotent,
+				},
 			})
-			if type(r) == "table" and r.error then
-				return nil, tostring(r.error)
-			end
-			return true
 		end
 
 		--- approval for an `ask` verdict (SPEC §5.9). Decisions (Codex ReviewDecision):
@@ -240,6 +322,10 @@ return {
 		local function approve_now(call, info, verdict)
 			if ctx:has_listeners("tool/approval") then
 				local v = ctx:policy("tool/approval", call, info, verdict)
+				if v.unavailable then
+					-- nobody could answer (RPC host gone…): a deny, recorded as `unavailable`
+					return { decision = "unavailable", reason = v.reason, source = "policy" }
+				end
 				if v.decision == "allow" then
 					return {
 						decision = v.grant or "allow",
@@ -283,7 +369,12 @@ return {
 					source = "user",
 				}
 			end
-			return { decision = "deny", reason = "approval required but nobody can answer (headless)", source = "none" }
+			-- SPEC §3.2: nobody can answer → `unavailable`, treated as deny and recorded
+			return {
+				decision = "unavailable",
+				reason = "approval required but nobody can answer (headless)",
+				source = "none",
+			}
 		end
 
 		-- one approval at a time: concurrent tool calls of a parallel group never stack prompts
@@ -305,8 +396,35 @@ return {
 				se, idem, unconfined = ctx.tools:side_effect(call.name)
 			end
 			local info = { side_effect = se, idempotent = idem, unconfined = unconfined }
-			tool_state(call, "prepared", info)
+			-- persistence fault: every tool stops (read-only ones also write prepared + result)
+			-- until the missing records are written again (SPEC §3.6 part 4)
+			local function not_saved(err)
+				A.halt = "the session can't be saved (" .. tostring(err) .. ")"
+				return {
+					content = "Not run: the session can't be saved ("
+						.. tostring(err)
+						.. "); no tool runs until session writes work again.",
+					is_error = true,
+				}
+			end
+			if A.persist_error and not flush_pending() then
+				return not_saved(A.persist_error)
+			end
+			local pok, perr = tool_state(call, "prepared", info)
+			if not pok then
+				return not_saved(perr)
+			end
 			local verdict = ctx:policy("tool/before", call, info)
+			if verdict.arguments ~= nil then
+				-- a policy listener rewrote the arguments (never applied to denied calls); run the
+				-- rewritten call — tools:execute validates the arguments against the schema again
+				local c = {}
+				for k, v in pairs(call) do
+					c[k] = v
+				end
+				c.arguments = verdict.arguments
+				call = c
+			end
 			local sandbox = verdict.sandbox
 			if verdict.decision == "ask" then
 				local a = approve(call, info, verdict)
@@ -316,7 +434,20 @@ return {
 					decision = a.decision,
 					amendment = a.amendment,
 					source = a.source,
+					reason = a.reason,
 				})
+				if a.decision == "unavailable" then
+					-- what was asked and the outcome go into the session (SPEC §3.2, dsh user-approval)
+					local session = ctx:inject("session")
+					if session then
+						pcall(session.record, session, "approval/unavailable", {
+							call_id = call.id,
+							tool = call.name,
+							arguments = call.arguments,
+							reason = a.reason,
+						})
+					end
+				end
 				if a.decision == "abort" then
 					-- end the turn: the remaining calls report "Aborted", the loop stops
 					token:cancel()
@@ -327,7 +458,11 @@ return {
 						is_error = true,
 					}
 				end
-				sandbox = a.sandbox or sandbox
+				-- an approval answer can only narrow what was requested (SPEC §5.9 part one): it is
+				-- intersected with the request per dimension, never substituted for it
+				if a.sandbox ~= nil then
+					sandbox = mare.proc.sandbox.intersect(sandbox, a.sandbox) or sandbox
+				end
 			elseif verdict.decision ~= "allow" then
 				if verdict.abort then
 					token:cancel()
@@ -337,23 +472,11 @@ return {
 					is_error = true,
 				}
 			end
-			-- side effects need a durable record first: crash recovery must know the call started
-			if se ~= "read" then
-				local ok, err = true, A.persist_error
-				if not err then
-					ok, err = tool_state(call, "started", info)
-				end
-				if not ok or err then
-					A.halt = err
-					return {
-						content = "Not run: the session can't be saved ("
-							.. tostring(err)
-							.. "); fix it before tools with side effects run.",
-						is_error = true,
-					}
-				end
-			else
-				tool_state(call, "started", info)
+			-- `started` must be on disk before the call runs (side effects: fsynced by the store):
+			-- crash recovery must know the call may have run
+			local sok, serr = tool_state(call, "started", info)
+			if not sok then
+				return not_saved(serr)
 			end
 			-- a plugin reload in progress finishes first (the tool may be being replaced)
 			ctx:reload_barrier()
@@ -372,7 +495,8 @@ return {
 			end
 			res = ctx:waterfall("tool/after", res, call) or res
 			res = apply_truncation_policy(res)
-			tool_state(call, "completed", info)
+			-- `completed` is written with the result (commit below): result first, then the
+			-- marker; recovery goes by whether the result exists (SPEC §3.6 part 4)
 			ctx:emit("agent/tool-end", { call = call, result = res })
 			return res
 		end
@@ -432,6 +556,8 @@ return {
 			local token = A.token
 			A.run_msgs = {}
 			A.halt = nil
+			-- a previous run that died mid-tool (crash, kill, dispose): record what is known
+			settle_orphans()
 			if first_user then
 				append(first_user)
 			end
@@ -573,6 +699,15 @@ return {
 							content = "Not run: the response hit the output token limit, so this call's arguments may be incomplete. Retry with a smaller step.",
 							is_error = true,
 						}
+					elseif call.parse_error then
+						-- never run with silently-empty arguments (SPEC §3.6)
+						return {
+							content = "Not run: the arguments are not valid JSON ("
+								.. tostring(call.parse_error)
+								.. "): "
+								.. tostring(call.raw_arguments or ""):sub(1, 500),
+							is_error = true,
+						}
 					elseif token:is_cancelled() then
 						return { content = "Aborted by user.", is_error = true }
 					elseif A.halt then
@@ -597,6 +732,11 @@ return {
 					rm.content = kept
 					append(rm)
 					results[k] = rm
+					-- one logical commit: the result, then the completion marker
+					local st = A.tool_states[calls[k].id]
+					if st and st.state == "started" then
+						tool_state(calls[k], "completed", st)
+					end
 				end
 				-- dsh tool-executor-native: consecutive concurrency-safe calls (decided per call from its
 				-- arguments) overlap, at most cfg.max_parallel at a time; anything else is an exclusive
