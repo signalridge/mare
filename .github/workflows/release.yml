@@ -22,6 +22,8 @@ jobs:
           - { os: macos-latest, target: x86_64-apple-darwin }
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc }
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -32,6 +34,7 @@ jobs:
           key: ${{ matrix.target }}
       - run: cargo build --release --locked -p mare-cli --target ${{ matrix.target }}
       - name: package
+        if: runner.os != 'Windows'
         run: |
           dir=mare-${{ github.ref_name }}-${{ matrix.target }}
           mkdir "$dir"
@@ -39,10 +42,22 @@ jobs:
           cp -r crates/mare-plugin/preset/types "$dir/"
           tar czf "$dir.tar.gz" "$dir"
           shasum -a 256 "$dir.tar.gz" > "$dir.tar.gz.sha256"
+      - name: package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = "mare-${{ github.ref_name }}-${{ matrix.target }}"
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/mare.exe $dir/
+          Copy-Item -Recurse crates/mare-plugin/preset/types $dir/
+          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
+          (Get-FileHash "$dir.zip" -Algorithm SHA256).Hash.ToLower() + "  $dir.zip" | Out-File -Encoding ascii "$dir.zip.sha256"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
-          path: mare-*.tar.gz*
+          path: |
+            mare-*.tar.gz*
+            mare-*.zip*
 
   release:
     needs: build
@@ -53,5 +68,7 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v3
         with:
-          files: mare-*.tar.gz*
+          files: |
+            mare-*.tar.gz*
+            mare-*.zip*
           generate_release_notes: true

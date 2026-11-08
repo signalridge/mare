@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""mare performance bench (SPEC §6.7 budgets). Run via `just bench` (release build).
+
+Measures, in an isolated MARE_HOME with the scripted `faux` provider:
+  1. startup → input (median of N): pty spawn until the input box is drawn
+  2. idle RSS after 5s
+  3. RSS after resuming a 100-turn session (rendered)
+  4. per-frame render time p99 while streaming a long answer
+  5. slow Lua callbacks (> 2ms) logged by the kernel
+  6. slowest single plugin load (from --startuptime)
+Modelled on jcode's scripts/bench_headless_memory.py.
+"""
+
+import json
+import os
+import pty
+import select
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "target/release/mare")
+RUNS = int(os.environ.get("BENCH_RUNS", "10"))
+BUDGET = {
+    "startup_ms": 30,
+    "idle_rss_mb": 50,
+    "replay_rss_mb": 120,
+    "frame_p99_ms": 16,
+    "plugin_ms": 5,
+}
+
+
+def spawn(args, env, cols=100, rows=30):
+    pid, fd = pty.fork()
+    if pid == 0:
+        try:
+            os.environ.update(env)
+            os.execv(BIN, [BIN, *args])
+        finally:
+            os._exit(127)  # never fall back into the parent's code
+    import fcntl
+    import struct
+    import termios
+
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+    return pid, fd
+
+
+def read_until(fd, needle, timeout):
+    buf = b""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        r, _, _ = select.select([fd], [], [], 0.01)
+        if r:
+            try:
+                d = os.read(fd, 65536)
+            except OSError:
+                break
+            buf += d
+            if b"\x1b[6n" in d:  # answer cursor position queries
+                os.write(fd, b"\x1b[1;1R")
+            if needle in buf:
+                return True, buf
+    return False, buf
+
+
+def drain(fd, secs):
+    end = time.monotonic() + secs
+    while time.monotonic() < end:
+        r, _, _ = select.select([fd], [], [], 0.05)
+        if r:
+            try:
+                d = os.read(fd, 65536)
+            except OSError:
+                return
+            if b"\x1b[6n" in d:
+                os.write(fd, b"\x1b[1;1R")
+
+
+def rss_mb(pid):
+    out = subprocess.run(
+        ["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True
+    ).stdout.strip()
+    return int(out) / 1024 if out else float("nan")
+
+
+def kill(pid, fd=None):
+    # macOS: a killed process can't finish exiting while its pty holds unread output, so keep
+    # draining the master until the child is reaped
+    try:
+        os.kill(pid, 9)
+    except OSError:
+        return
+    end = time.monotonic() + 10
+    while time.monotonic() < end:
+        try:
+            if os.waitpid(pid, os.WNOHANG)[0]:
+                return
+        except ChildProcessError:
+            return
+        if fd is not None:
+            r, _, _ = select.select([fd], [], [], 0.02)
+            if r:
+                try:
+                    os.read(fd, 65536)
+                except OSError:
+                    fd = None
+        else:
+            time.sleep(0.02)
+
+
+def make_home():
+    home = tempfile.mkdtemp(prefix="mare-bench-")
+    os.makedirs(f"{home}/config", exist_ok=True)
+    with open(f"{home}/config/init.lua", "w") as f:
+        f.write('mare.setup { model = "faux/echo" }\n')
+    return home
+
+
+INPUT_BOX = "╰".encode()  # bottom-left corner of the input box (wording-independent)
+
+
+def bench_startup(home):
+    times, plugin_max = [], 0.0
+    for i in range(RUNS):
+        st = f"{home}/startuptime-{i}.txt"
+        t0 = time.monotonic()
+        pid, fd = spawn(
+            ["--startuptime", st], {"MARE_HOME": home, "TERM": "xterm-256color"}
+        )
+        ok, _ = read_until(fd, INPUT_BOX, 10)
+        dt = (time.monotonic() - t0) * 1000
+        drain(fd, 0.15)
+        kill(pid, fd)
+        if ok:
+            times.append(dt)
+        if os.path.exists(st):
+            for line in open(st).read().splitlines()[1:]:
+                parts = line.split(None, 2)
+                if (
+                    len(parts) == 3
+                    and parts[2].startswith("plugin ")
+                    and "(all)" not in parts[2]
+                ):
+                    plugin_max = max(plugin_max, float(parts[1]))
+    return statistics.median(times) if times else float("nan"), plugin_max
+
+
+def bench_idle(home):
+    pid, fd = spawn([], {"MARE_HOME": home})
+    read_until(fd, INPUT_BOX, 10)
+    drain(fd, 5)
+    r = rss_mb(pid)
+    kill(pid, fd)
+    return r
+
+
+def write_long_session(home, cwd, turns=100):
+    slug = (
+        "--"
+        + "".join(c if c.isalnum() or c in "._" else "-" for c in cwd.lstrip("/"))
+        + "--"
+    )
+    d = f"{home}/state/sessions/{slug}"
+    os.makedirs(d, exist_ok=True)
+    path = f"{d}/2026-01-01T00-00-00_bench.jsonl"
+    with open(path, "w") as f:
+        f.write(
+            json.dumps({"type": "session", "version": 2, "id": "bench", "cwd": cwd})
+            + "\n"
+        )
+        parent = None
+        for i in range(turns):
+            u = {
+                "type": "message",
+                "id": f"u{i}",
+                "parent": parent,
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": f"question {i}: explain step {i}"}
+                    ],
+                },
+            }
+            body = (
+                f"## Step {i}\n\nHere is **some** explanation with `inline code` and a list:\n\n- one\n- two\n\n"
+                '```rust\nfn main() {\n    println!("hello");\n}\n```\n'
+            )
+            a = {
+                "type": "message",
+                "id": f"a{i}",
+                "parent": f"u{i}",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": body}],
+                    "usage": {"input": 1000 + i, "output": 200},
+                },
+            }
+            f.write(json.dumps(u) + "\n" + json.dumps(a) + "\n")
+            parent = f"a{i}"
+    return path
+
+
+def bench_replay(home):
+    cwd = tempfile.mkdtemp(prefix="mare-bench-cwd-")
+    write_long_session(home, os.path.realpath(cwd))
+    old = os.getcwd()
+    os.chdir(cwd)
+    t0 = time.monotonic()
+    pid, fd = spawn(["-c"], {"MARE_HOME": home})
+    os.chdir(old)
+    read_until(fd, INPUT_BOX, 20)
+    # time to the first usable frame (input box), before the history finishes rendering
+    resume_ms = (time.monotonic() - t0) * 1000
+    drain(fd, 3)
+    r = rss_mb(pid)
+    kill(pid, fd)
+    shutil.rmtree(cwd, ignore_errors=True)
+    return r, resume_ms
+
+
+def bench_frames(home):
+    text = "\n\n".join(
+        f"### Section {i}\n\nSome streaming text with **bold**, `code`, and a table:\n\n| a | b |\n|---|---|\n| {i} | {i * 2} |\n\n"
+        "```python\nfor x in range(10):\n    print(x)\n```"
+        for i in range(60)
+    )
+    script = f"{home}/stream.json"
+    json.dump([{"text": text}], open(script, "w"))
+    log = f"{home}/frames.log"
+    pid, fd = spawn(
+        [],
+        {
+            "MARE_HOME": home,
+            "MARE_FAUX_SCRIPT": script,
+            "MARE_FRAME_LOG": log,
+            "MARE_LOG": "debug",
+        },
+    )
+    read_until(fd, INPUT_BOX, 10)
+    os.write(fd, b"go\r")
+    drain(fd, 6)
+    kill(pid, fd)
+    vals = sorted(int(x) / 1000 for x in open(log).read().split() if x.strip())
+    if not vals:
+        return float("nan"), 0
+    p99 = vals[min(len(vals) - 1, int(len(vals) * 0.99))]
+    slow = 0
+    logf = f"{home}/state/log/mare.log"
+    if os.path.exists(logf):
+        slow = sum(1 for line in open(logf, errors="ignore") if "slow callback" in line)
+    return p99, slow
+
+
+def main():
+    if not os.path.exists(BIN):
+        sys.exit(f"build first: {BIN} not found (cargo build --release)")
+    home = make_home()
+    try:
+        startup, plugin_max = bench_startup(home)
+        idle = bench_idle(home)
+        replay, resume_ms = bench_replay(home)
+        p99, slow = bench_frames(home)
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+    rows = [
+        (
+            "startup → input (median of %d)" % RUNS,
+            f"{startup:.1f} ms",
+            f"≤ {BUDGET['startup_ms']} ms",
+            startup <= BUDGET["startup_ms"],
+        ),
+        (
+            "idle RSS (5s)",
+            f"{idle:.1f} MB",
+            f"≤ {BUDGET['idle_rss_mb']} MB",
+            idle <= BUDGET["idle_rss_mb"],
+        ),
+        (
+            "RSS after resuming 100 turns",
+            f"{replay:.1f} MB (input box after {resume_ms:.0f} ms)",
+            f"≤ {BUDGET['replay_rss_mb']} MB",
+            replay <= BUDGET["replay_rss_mb"],
+        ),
+        (
+            "frame time p99 (streaming)",
+            f"{p99:.2f} ms",
+            f"≤ {BUDGET['frame_p99_ms']} ms",
+            p99 <= BUDGET["frame_p99_ms"],
+        ),
+        ("slow Lua callbacks (> 2ms)", f"{slow}", "logged", True),
+        (
+            "slowest plugin load",
+            f"{plugin_max:.2f} ms",
+            f"≤ {BUDGET['plugin_ms']} ms",
+            plugin_max <= BUDGET["plugin_ms"],
+        ),
+    ]
+    w = max(len(r[0]) for r in rows)
+    for name, val, budget, ok in rows:
+        print(f"{'✓' if ok else '✗'} {name:<{w}}  {val:<28} {budget}")
+
+
+if __name__ == "__main__":
+    main()

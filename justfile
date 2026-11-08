@@ -28,3 +28,8 @@ release:
 # unused dependencies (cargo install cargo-shear)
 shear:
     cargo shear
+
+# performance budgets (SPEC §6.7): startup, RSS, frame p99, plugin load — not run in CI
+bench:
+    cargo build --release --features faux
+    python3 scripts/bench.py target/release/mare

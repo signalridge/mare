@@ -1,18 +1,14 @@
 name: CI
-
 on:
   push:
     branches: [main]
   pull_request:
-
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
-
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-
 jobs:
   rust:
     name: fmt · clippy · test (${{ matrix.os }})
@@ -20,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        os: [macos-latest, ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -30,7 +26,14 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
-
+      # the restricted-token + ACL sandbox (default tier) only means something on real Windows:
+      # writes inside the workspace / private temp succeed, outside fail, PowerShell pipelines work
+      - name: Windows sandbox (default tier)
+        if: runner.os == 'Windows'
+        run: cargo test -p mare-cli --test win_sandbox -- --nocapture
+      - name: RPC protocol client (stdlib Python)
+        if: runner.os != 'Windows'
+        run: python3 crates/mare-cli/tests/rpc_client.py target/debug/mare
   lua:
     name: stylua
     runs-on: ubuntu-latest
