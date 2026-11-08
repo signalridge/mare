@@ -635,6 +635,8 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 | `/debug`：查看日志和最近的崩溃记录 | pi | 二 |
 | `status`：统一的 agent 状态，以及 Lua、shell、RPC 三种回调，设计见第 5.10 节 | herdr、Claude Code 的 hook | 二 |
 | `repeat-guard`：连续重复调用时提醒，设计见第 8.1 节第三部分 | dsh `guard/repeat-tool-reminder` | 一 |
+| `images`：在对话里显示图片的缩略图：用户粘贴或拖入的图片、`read` 读到的图片、工具返回的图片；按第 6.5.1 节的图片原语显示，终端不支持时显示 `[image: 路径 宽×高]`；`mare.o.images = false` 可以关 | pi、jcode、Yazi | 一 |
+| `copy`：`/copy` 复制回答，设计见第 6.5.2 节 | Claude Code、Codex、pi | 一 |
 | `mcp`：内置、默认启用（第一次运行就能用 MCP，启动的就绪等待不依赖外部仓库），可以关。协议和传输层是核心原语，用官方 Rust SDK `rmcp`（Codex 在用，`codex-rs/Cargo.toml:388` 锁 `=3.0.0`；Codex 的 `rmcp-client` 是 Apache 许可，可以移植），覆盖 stdio、streamable HTTP 和 OAuth。Lua 插件只负责配置（`servers = { name = { command, args?, env?, cwd? } \| { url, headers? } }`）、把工具注册成 `mcp__<server>__<tool>`（不受沙箱约束，照权限规则审批）和 `/mcp`。现状：目前是一个 Lua 的 stdio 实现，只是过渡；HTTP、resources/prompts、项目级 `.mcp.json` 以后再做 | Codex、pi、dsh | 二 |
 
 ### 5.3 插件仓库（mare-plugins，之后再开发）
@@ -652,7 +654,7 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 | `spill`：超长输出存成文件、按需读取 | dsh | fs |
 | `permissions`：沙箱加审批两层，预设 `read-only` / `auto` / `full-access`，照 dsh 和 Codex，设计见第 5.9 节（内置插件，默认启用） | dsh、Codex | 进程沙箱选项、`tool/before`（policy）、`ui.confirm`、RPC 回调 |
 | `session-title`：自动标题 | dsh | llm |
-| `session-export`：`/export`、`/copy`、`/import` | pi | fs |
+| `session-export`：`/export`、`/import` | pi | fs |
 | `session-search` | dsh | store |
 | `prompt-templates` | pi | commands |
 | `time-context` | dsh | 事件 |
@@ -665,7 +667,7 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 | `peers`：会话之间发消息、查看忙闲、空闲通知，设计见第 5.11 节 | Claude Code、jcode、dsh | RPC 通过本机 socket 提供、`mare.net.unix.listen`、`status` |
 | `terminal`：照 dsh 的 `terminal/terminal`（服务）、`terminal/terminal-bash`（后端）、`experimental/tool-terminal`（工具）。会话只属于创建它的 agent。六个工具：`terminal_open`、`terminal_send`（写入文字，可以带回车；等到输出稳定再返回，或者转成后台任务）、`terminal_read`（分页读取已有输出，不发送输入）、`terminal_signal`、`terminal_close`、`terminal_list`。用来操作 REPL、调试器这类交互式程序 | dsh | proc（PTY） |
 | `review`：`/review` 开一个只读的一次性会话，审查当前改动或某个提交 | Codex、jcode | agent 运行器原语 |
-| `terminal-image`：在终端里显示图片和 Mermaid 流程图（kitty、iTerm2、sixel 协议，不支持时只显示路径），插件仓库以后再做 | jcode（`jcode-terminal-image`、`jcode-tui-mermaid`） | 终端能力表、组件 `render` |
+| `mermaid`：在终端里显示 Mermaid 流程图（渲染成图片后用核心的图片原语显示，不支持图片时显示源码），插件仓库以后再做 | jcode（`jcode-tui-mermaid`） | 图片原语（第 6.5.1 节）、组件 `render` |
 | `diff`：`/diff` 显示整个工作区的 git diff（含未跟踪文件） | Codex | proc |
 | `init-agents-md`：`/init` 分析代码库，生成 AGENTS.md | Kimi、Codex | llm |
 | `ralph`：照 dsh 的 `tool-ralph`，做成一个工具，参数是固定的目标和最大轮数（默认 256）。每轮新开一个不继承任何上下文的子 agent，它只能看到目标、当前轮次和上一轮的结构化交接报告（状态是继续、完成或受阻，加上摘要、证据、下一步、受阻原因，大小有上限），工作区本身就是跨轮次的记忆；状态为完成、受阻，或者达到轮数上限时停止。用一段固定的 workflow 脚本实现，模型只提供数据，改不了循环本身；只在用户明确要求时使用 | dsh | agent 运行器原语、`workflow` 插件 |
@@ -1468,6 +1470,70 @@ xx...xx....xx. ........xx xx...... .xxxxxxx..
 - **窗口缩放后重放**：规则见第 6.4.1 节“窗口缩放”一行（以内存里的完整记录为准，照 Codex 的 `resize_reflow.rs`，75ms 防抖，重放行数按终端设上限；默认不用 `CSI 3J`，`mare.o.resize_replay`）；
 - **完整记录浮层可以搜索**：滚动历史里放的是精简版，展开的内容不在里面，终端原生搜索找不到；`Ctrl+T` 的完整记录浮层里用 `/` 搜索，`n` / `N` 跳到下一个、上一个匹配，匹配处高亮（和第 6.3.1 节列表搜索一样）。
 
+### 6.5.1 终端里显示图片（核心原语加内置插件 `images`）
+
+**参考**：pi `packages/tui/src/terminal-image.ts`（Kitty、iTerm2，主屏内联界面里显示，和 mare 一样）、jcode `crates/jcode-terminal-image`（Kitty、iTerm2、sixel）、Yazi `yazi-adapter` 和 `yazi-emulator`（协议选择、终端识别、sixel 用 `quantette` 量化）、Codex `tui/src/pets/image_protocol.rs`、`sixel.rs`（Kitty、sixel）。Claude Code、dsh 不在终端里显示图片。
+
+- **协议**：Kitty 图形协议优先，其次 iTerm2 内联图片（OSC 1337），再其次 sixel；都不支持时显示一行文字占位（照 pi）；
+- **识别**（核心，按第 1 节分层标准①放核心）：先看环境变量（照 pi `terminal-image.ts` 和 Yazi `brand.rs`：`TERM`、`TERM_PROGRAM`、`KITTY_WINDOW_ID`、`WEZTERM_*`、`GHOSTTY_*` 等），再用启动探测里已有的 XTVERSION 和 DA1 回复确认（Yazi `emulator.rs`，sixel 看 DA1 里的 `4`）；结果写进终端能力表，用户可以覆盖（`mare.o.images_protocol = "kitty" | "iterm2" | "sixel" | "none"`）；
+- **复用器**：tmux 下关掉（照 pi `terminal-image.ts:79`：图片协议在 tmux 下不可靠；Yazi 走 DCS 透传，要改 tmux 的 `allow-passthrough`，不照）；Zellij 下关掉（第 8.1 节已有）；**herdr 支持 Kitty 图形协议**，先识别 herdr 再看外层终端的变量（照 pi `terminal-image.ts:89-92`，外层的 `KITTY_WINDOW_ID` 会漏进 herdr 的窗格）；
+- **编码**：解码和缩放用已有的 `image` 库；sixel 的调色板量化用库（Yazi 用 `quantette`），不自己写；Kitty 用图片 id 复用和替换同一张图（照 pi 的 `imageId`），图片数据分块发送；
+- **内联界面里的位置**：图片按“占几行几列”参与排版（行高按终端报告的单元格像素尺寸换算，拿不到就按 2:1 估算），写进滚动历史后跟着文字一起滚动；活动区里的图片在内容变化时删掉重画（Kitty 用 id 删除），缩放窗口时按新尺寸重排；
+- **安全**：图片序列只由核心的图片原语生成，经第 6.5 节的统一写出口放行（Kitty 的 APC `_G`、iTerm2 的 OSC 1337、sixel 的 DCS 只对核心自己的写出开放）；来自模型、工具、文件内容的这几类序列照常过滤掉；文件名、尺寸等元数据不进序列；单张图片的像素和字节有上限，超过的先缩小；
+- **原语和组件**：`mare.ui.image { path | bytes, max_rows, max_cols }` 组件节点，渲染器按能力表选择协议或占位；内置插件 `images` 决定在什么地方显示（第 5.2 节），插件仓库的 `mermaid` 等也用同一个原语；
+- **测试**：同进程的虚拟终端测试检查占位和排版（第 8 节）；各协议的序列用固定图片做字节快照；真实终端效果在本地用 herdr（支持 Kitty）验证。
+
+### 6.5.2 复制（核心的剪贴板原语加内置插件 `copy`）
+
+**参考**：Codex `tui/src/clipboard_copy.rs`（`/copy` 和快捷键共用的剪贴板后端，按环境选路径）；Claude Code 的 `/copy`（changelog 里一连串改进：代码块选择器、`/copy N`、“总是复制完整回答”、`w` 写进文件、表格对齐、tmux 和 SSH 下的修复）；pi `/copy` 复制上一条回答、`/tree` 里对单条消息复制（`tree-selector.ts:1226`）。
+
+- **剪贴板原语在核心**（第 1 节分层标准①：系统剪贴板、终端写出）：`mare.clipboard.copy(text) -> { ok, method }`，`method` 是 `native`、`tmux`、`osc52`、`wsl` 之一；选路径照 Codex `clipboard_copy.rs:1-16`：
+  - **SSH 会话**（有 `SSH_TTY` 或 `SSH_CONNECTION`）：远端机器的系统剪贴板对用户没用，所以在 tmux 里用 tmux 的剪贴板（`tmux load-buffer -w -`），否则用 OSC 52；
+  - **本机**：先用系统剪贴板（已有依赖 `arboard`）；WSL 下失败时用 PowerShell 写 Windows 剪贴板；都失败再用 OSC 52；
+  - Linux 的 X11 和部分 Wayland 要求写剪贴板的进程一直持有句柄，所以句柄保存到 mare 退出（照 Codex 的 `ClipboardLease`）；
+  - 每次复制时重新探测可用的剪贴板工具，不只在启动时探测一次（Claude Code 修过“启动后才装的剪贴板工具识别不到”）；
+  - OSC 52 照第 6.5 节经统一写出口发出，上限 100 KB（Codex `OSC52_MAX_RAW_BYTES`），超过时提示改用 `w` 写文件；在 tmux 里需要 `set-clipboard on`，`mare doctor` 检查；
+  - **如实报告**：提示里写清用了哪条路径；OSC 52 无法确认终端真的写进了剪贴板，提示写成“已发送到终端剪贴板（取决于终端是否允许）”，不说“已复制”；
+- **内置插件 `copy`**（日常高频，所以内置，不放插件仓库）：
+  - `/copy` 复制最后一条回答的 **Markdown 原文**（照 Codex “copy last response as markdown”、pi），不是终端里渲染后的文字；
+  - 回答里有代码块时，先弹出选择器：每个代码块一项（语言和第一行预览），再加“完整回答”（照 Claude Code）；选择器里可以勾选“以后总是复制完整回答”，记在 `mare.o.copy.always_full`；只有一个代码块、没有其他正文时直接复制它；
+  - `/copy N` 复制倒数第 N 条回答（照 Claude Code）；
+  - 选择器里按 `w` 把选中的内容写进文件（当前目录下的 `mare-copy-<时间>.md`，或者代码块按语言给扩展名），报告路径，不经过剪贴板（照 Claude Code，SSH 下有用）；
+  - 复制完整回答时，表格整理成列对齐的 GFM 管道表格，方便贴进 GitHub、Notion、Slack（照 Claude Code 修过的问题）；
+  - `/tree` 和 `Ctrl+T` 浮层里，对选中的任意一条消息也能复制（照 pi `tree-selector.ts:1226`）；
+  - 默认不占快捷键（`Ctrl+O` 已经用来切换紧凑和展开），用户可以用 `mare.keymap.set` 绑定 `copy.last`；
+  - 事件 `copy/done { method, bytes, target }`，插件可以监听；服务 `copy` 可以整个替换；
+- **活动区的鼠标选区复制**仍在核心渲染器里（第 6.5 节，照 OpenTUI），复制时用同一个剪贴板原语；滚动历史里的内容用终端原生的选择和复制。
+
+### 6.5.3 Markdown 的样式
+
+**参考**（逐元素比较过，没有一家全部做好，各取所长）：Codex `tui/src/markdown_render.rs`、jcode `crates/jcode-tui-markdown`、pi `packages/tui/src/components/markdown.ts`（Kimi 的 pi-tui 是它的分支）、Crush `internal/ui/styles/`（glamour 样式）和 `chat/streaming_markdown.go`、render-markdown.nvim `lua/render-markdown/settings.lua`。颜色用第 6.3.2 节的调色板键名；每个元素都是主题里的命名样式（`md.h1` … `md.link`），符号放在 `mare.o.markdown.glyphs`，都可以改。
+
+| 元素 | mare 的样式 | 出处 |
+|---|---|---|
+| 标题 | **不显示 `#`**；H1 `accent` 粗体加下划线，H2 `accent` 粗体，H3 `text` 粗体，H4–H6 `muted` 粗体；标题前空一行（文档开头除外） | 隐藏 `#`：pi、Kimi、jcode、render-markdown；分级加粗和下划线：Codex `:110-115` |
+| 段落 | 块之间空一行；按宽度换行，续行保留列表和引用的前缀；不在网址中间断开 | Codex `:577-590`、`:1877-1900` |
+| 粗体、斜体、删除线 | 粗体只加粗不改色；斜体只用于拉丁文字（中文在很多终端里合成的斜体很难看，含中日韩字符的片段不加斜体）；删除线加 `dim` | Codex、jcode |
+| 行内代码 | 不显示反引号；`accent2` 前景加 `code_bg` 背景，两侧各留一格内边距；内边距用一个特殊的不换行空格（U+00A0 加 U+FE0E），复制时识别出来去掉，和正文里真正的不换行空格区分开 | 背景和内边距：Crush `styles.go:38-47`；去反引号：Codex、pi、jcode |
+| 代码块 | 一张“卡片”：整块 `code_bg` 底色，宽度是内容宽度和可用宽度中较大的；上下各一行用 `▄` 和 `▀`（前景 `code_bg`）收边，不画框线；右上角显示语言名（`dim`），流式输出还没结束时显示成 `rust ⋯`；语法高亮用 syntect 加 two_face；**不换行**，保证复制时空白原样，超出宽度的部分交给终端折行；**默认不显示行号**（`mare.o.markdown.code_line_numbers = true` 可以打开） | 卡片：render-markdown `:505-515` 的整块底色和半格收边；不换行：Codex `:1880`；高亮库：Codex `render/highlight.rs`；流式标记：jcode |
+| 无序列表 | 符号按层轮换 `•` `◦` `▪`，颜色 `accent`；每层缩进 2 格；续行和文字对齐（悬挂缩进等于符号宽度）；只有松散列表在项目之间空行 | 轮换：render-markdown `:158`；缩进：Crush、jcode；悬挂和松散列表：pi `:921`、`:946` |
+| 有序列表 | 数字右对齐（`1.` 到 `10.` 对齐），颜色 `accent` | Codex `:827` |
+| 任务列表 | `[✓]`（`green`）和 `[ ]`（`dim`），文字不变 | Crush |
+| 引用 | 竖条 `▎`，**只给竖条上色**（`border`），文字用 `muted`，不加斜体；嵌套时竖条叠加 | 只给竖条上色：Codex `:123`、jcode `:653` |
+| 提示框（GitHub 的 `[!NOTE]` 等 5 种） | 第一行换成图标加标题：NOTE `ⓘ Note`（`blue`）、TIP `✓ Tip`（`green`）、IMPORTANT `! Important`（`accent`）、WARNING `⚠ Warning`（`yellow`）、CAUTION `✕ Caution`（`red`）；竖条跟着变成同一个颜色；不认识的类型按普通引用显示 | render-markdown `:226-262`（终端里的 coding agent 都没做） |
+| 表格 | 不画外框，列间距 2、单元格内边距 1；表头粗体，表头下一条 `━`（`border`），行之间不画线；按对齐方式补齐；太宽时依次降级：收窄列并在格内换行 → 每行改成“键: 值”的列表 → 显示原文 | Codex `:85-88`、`:1130-1149`、`table_key_value.rs`；降级到原文：pi `:1001` |
+| 分隔线 | `─` 重复到可用宽度，最长 80 列，颜色 `border` | pi `:742`、Kimi |
+| 链接 | 终端支持 OSC 8 时只显示文字（`blue` 加下划线），网址放进超链接；不支持时显示成“文字 (网址)”，网址 `dim`；文字和网址相同时只显示一次；本地文件路径显示成行内代码样式的路径 | pi `:836-849`；本地路径：Codex `:1850-1860` |
+| 图片 | 本地路径交给第 6.5.1 节的图片原语显示缩略图；网络图片不下载，显示 `[image: 替代文字]` | — |
+| 脚注 | 引用处显示成 `dim` 的 `[1]`，脚注内容在回答末尾，`dim` | jcode |
+| HTML | 按普通文字显示，颜色 `dim`，去掉注释 | pi `:748`、jcode |
+| 数学公式 | 不渲染，按行内代码或代码块显示原文 | — |
+
+- **图标**：默认只用任何字体都有的字符（上表）；`mare.o.icons = "nerd"` 时换成 Nerd Font 图标（提示框和代码块语言名前的图标，照 render-markdown 的图标表）；没装 Nerd Font 的用户不会看到方框乱码；
+- **宽度**：所有符号都用第 6.4.1 节统一的宽度函数（照 pi 的字素宽度）计算；`•`、`◦`、`▪`、`✓`、`ⓘ`、`⚠` 这些在 Unicode 里是“宽度有歧义”的字符，按 `mare.o.ambiwidth`（`"single"` 或 `"double"`，默认 `"single"`，照 Vim 的 `ambiwidth`）计算，中文环境里把它设成 `"double"` 的终端也能对齐；
+- **流式输出**：沿用第 6.4.1 节照 Codex 做的分块（只在换行处提交，不同分块方式结果一致）；只重新渲染末尾还没结束的块（pi `:324-327`）；
+- **复制**：`/copy` 复制的是 Markdown 原文（第 6.5.2 节）；从终端直接选择复制时，代码块因为不换行、默认不显示行号，空白和内容原样。
+
 ### 6.6 可定制性：对标 Yazi 和 Neovim
 
 目标是界面上能看到的东西都能用 Lua 改，而不只是在几个固定位置填文字。做法是**默认 UI 本身就是 Lua 写的组件**（内置 `ui` 插件），用户可以覆盖、包装或者替换其中任何一个：
@@ -1587,7 +1653,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
   - 进行中和完成后用不同的时态，比如“Reading”和“Read”；
   - 编辑文件的条目显示增删的行数（`+N` / `−N`）。
 - **改动审查**：`Ctrl+R` 打开改动审查页，范围可以切换：本次会话、未暂存、已暂存、已提交；行内的改动区间用背景色高亮，自动适应真彩色和 256 色；lockfile 和超大的 diff 默认不展开。
-- **Markdown**：表格、标题、列表、带语言和行号的代码块；链接用 OSC 8 终端超链接，并过滤链接里的控制字符；思考过程默认折叠成“思考了 N 秒”，最多显示 6 行，`/show-thinking` 打开后显示更多。
+- **Markdown**：样式见第 6.5.3 节（代码块默认不显示行号，diff 仍然带行号）；链接用 OSC 8 终端超链接，并过滤链接里的控制字符；思考过程默认折叠成“思考了 N 秒”，最多显示 6 行，`/show-thinking` 打开后显示更多。
 - **状态栏**：工作目录、git 分支、PR 链接、已改动的文件数、模型、上下文用量的百分比。另外支持**用外部命令自定义状态栏**：mare 把会话 id、对话文件路径、宽度、工作目录、模型、上下文用量等信息作为 JSON 传给这个命令的 stdin，命令有超时（Claude Code 的 statusLine 也是这个做法）；Lua 插件也可以直接写 segment。
 - **会话列表快**：照 Cursor 的“每个会话一份小的元数据文件”，和 mare 的 `index.jsonl` 方案一致；`/resume` 按“今天、昨天、N 天前”分组，可以切换“当前工作区”和“全部”，删除前要求确认。
 - **`/rewind`**：把文件恢复到之前某一轮之前；回退对话用 `/tree` 分叉（第 5.4.1 节）。
@@ -1720,7 +1786,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 | 启动时的能力探测 | 光标位置、Kitty 标志、DA1 三个查询合成一批，100ms 超时（Codex `terminal_probe.rs:18,250-330,423-480`）；和第 5.1 节的能力表核对 |
 | 缩放时终端自己的折行把活动区算乱 | 75ms 防抖后整体重画，防抖后再补画一次（tmux、VS Code 可能先按错误的尺寸画一两帧）（Codex `transcript_reflow.rs:18`；jcode `TERMINAL_CAPABILITIES.md` 建议 4） |
 | Zellij | 识别 Zellij，写滚动历史改用不依赖滚动区域的写法（Codex `insert_history.rs:52-57,164`，Zellij 不把软折行限制在滚动区域里），关掉图片协议 |
-| 非拉丁键盘布局下 Ctrl 快捷键失灵 | 支持 Kitty 协议时请求“报告备用键”，解析 `CSI 码点:换档码点:基础布局码点;修饰 u`，按基础布局键匹配快捷键；**码点本身是拉丁字母、数字或已知符号时以码点为准**，这样 Dvorak、Colemak 用户得到的是自己布局的含义（pi `tui/src/keys.ts:640-644,762,1303-1316`；Kimi `pi-tui/src/keys.ts:585-606,686`）；测试直接照 Kimi `pi-tui/test/keys.test.ts:42-194,541-560`（俄文 Ctrl+с/в/я/з、Dvorak）；不请求 `REPORT_ALL_KEYS_AS_ESCAPE_CODES`（jcode `mod.rs:134`：会让可打印字符拿不到布局文本）；不支持 Kitty 的终端不做物理键位映射表（要维护，收益小） |
+| 非拉丁键盘布局下 Ctrl 快捷键失灵 | **不做**（用户决定：做的项目不多）。独立实现只有 pi（`tui/src/keys.ts:542,640`，Kimi、oh-my-pi 是它的分支）和 Claude Code（changelog：修复 kitty 协议终端下西里尔布局的 Ctrl 快捷键）；Codex 虽然请求了 `REPORT_ALTERNATE_KEYS`（`tui/src/tui/keyboard_modes.rs:157`），但 crossterm 0.29 解析时丢掉了基础布局码点（`event/sys/unix/parse.rs:594-606` 只取换档码点），实际没有生效；dsh、jcode 不做。mare 用 crossterm，要做就得自己解析 CSI-u；以后真要自写按键解析（tmux 的 Shift+Enter 也在等它）时再一起考虑 | — |
 | 字符宽度 | 按字素簇算宽度：RGI emoji、国旗（区域指示符）算 2，印度文字等的组合符号、半角浊音符、泰文老挝文的特殊元音按规则处理（pi `tui/src/utils.ts:179-297`）；Terminal.app 的 emoji 只占 1 格，识别出来后改用 ASCII 安全的图标（jcode 能力表 §2、建议 7）；tmux 和 screen 有自己的宽度表，行尾留余量；中日韩“宽度不明确”的字符参考项目都没有处理，按终端能力表决定，这一点是 mare 自己的 |
 | 清除行之后出现白块 | 执行 `ESC[K` / `ESC[J` 之前先设好 SGR 背景色，否则被清掉的区域用终端默认色，浅色主题上是白块（jcode 能力表 §1、建议 1） |
 | Ctrl+Z 挂起和恢复 | 挂起前完整恢复终端，恢复时把所有模式按原样重新设置，再整体重画（Codex `tui/job_control.rs`、`event_stream.rs`） |
