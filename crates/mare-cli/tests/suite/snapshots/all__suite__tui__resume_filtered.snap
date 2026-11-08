@@ -1,0 +1,22 @@
+---
+source: crates/mare-cli/tests/suite/tui.rs
+expression: t.snap().await
+---
+╭╭─ Resume session (type to filter by name or first message)  This workspac… ─╮
+││ / flaky▏                                                                   │
+╰│   fix the flaky test  just now · sb                                        │
+ ╰─────────────────────────────────────────────────────────────────── 1 of 1 ─╯
+ ╭─ Preview ──────────────────────────────────────────────────────────────────╮
+ │ fix the flaky test                                                         │
+ │                                                                            │
+ │ updated  just now                                                          │
+ │ messages ?                                                                 │
+ │ id       sb                                                                │
+ │ cwd      <tmp> │
+ │                                                                            │
+ │ fix the flaky test                                                         │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ ❯ Ask mare anything… (@ files, / commands)                                   │
+╰──────────────────────────────────────────────────────────────────────────────╯
+ Enter select │ ↑↓ move │ Esc clear search │ Tab switch tab │ Esc cancel │ ? al…

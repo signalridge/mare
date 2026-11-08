@@ -120,9 +120,9 @@ async fn theme_blends_local_backgrounds_from_terminal_background() {
         )
         .await;
         h.shutdown().await;
-        // black mixed with 16% green #9cd8b0, 12% accent #a0a4ff, darkened 20%
+        // black mixed with 16% green #9cd8b0, 25% accent #a0a4ff, darkened 20%
         assert_eq!(add.to_lowercase(), "#19231c");
-        assert_eq!(sel.to_lowercase(), "#13141f");
+        assert_eq!(sel.to_lowercase(), "#282940");
         assert_eq!(code.to_lowercase(), "#000000");
         assert!(text, "MareText must not set colors");
     })
@@ -148,6 +148,50 @@ async fn theme_palette_is_extendable_and_hookable() {
         h.emit_json("ui/background", serde_json::json!({ "dark": true, "r": 0, "g": 0, "b": 0 })).await;
         let accent: String = eval(&h, r#"return tostring((mare.ui.style("MareAccent") or {}).fg)"#).await;
         assert_eq!(accent.to_lowercase(), "#abcdef", "theme/palette hook applied");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// WCAG 2 contrast ratio of two #rrggbb colors.
+fn contrast(a: &str, b: &str) -> f64 {
+    fn lum(h: &str) -> f64 {
+        let ch = |i: usize| {
+            let v = u8::from_str_radix(&h[i..i + 2], 16).unwrap() as f64 / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * ch(1) + 0.7152 * ch(3) + 0.0722 * ch(5)
+    }
+    let (x, y) = (lum(a), lum(b));
+    let (hi, lo) = if x > y { (x, y) } else { (y, x) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// SPEC §6.3.2: the gray foregrounds reach their contrast floors on the measured background
+/// (Catppuccin, Dracula #282a36, Latte, white), and keep text > muted > dim > subtle
+#[tokio::test]
+async fn gray_foregrounds_reach_their_contrast_floors_on_common_backgrounds() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        for (bg, dark) in [("#1e1e2e", true), ("#282a36", true), ("#eff1f5", false), ("#ffffff", false)] {
+            let n = |i: usize| u8::from_str_radix(&bg[i..i + 2], 16).unwrap();
+            h.emit_json("ui/background", serde_json::json!({ "dark": dark, "r": n(1), "g": n(3), "b": n(5) })).await;
+            let (muted, dim, subtle, border): (String, String, String, String) = eval(
+                &h,
+                r#"local function fg(n) return tostring((mare.ui.style(n) or {}).fg):lower() end
+                   return fg("MareMuted"), fg("MareDim"), fg("MareSubtle"), fg("MareBorder")"#,
+            )
+            .await;
+            let (fm, fd) = if dark { (7.0, 4.5) } else { (5.5, 4.5) };
+            let (cm, cd, cs, cb) =
+                (contrast(&muted, bg), contrast(&dim, bg), contrast(&subtle, bg), contrast(&border, bg));
+            assert!(cm >= fm, "muted {muted} on {bg}: {cm:.2} < {fm}");
+            assert!(cd >= fd, "dim {dim} on {bg}: {cd:.2} < {fd}");
+            assert!(cs >= 3.0, "subtle {subtle} on {bg}: {cs:.2} < 3");
+            assert!(cb >= 3.0, "border {border} on {bg}: {cb:.2} < 3");
+            assert!(cm > cd && cd > cs, "muted > dim > subtle on {bg}: {cm:.2} {cd:.2} {cs:.2}");
+        }
         h.shutdown().await;
     })
     .await

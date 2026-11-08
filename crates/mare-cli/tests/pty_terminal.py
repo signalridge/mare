@@ -85,11 +85,19 @@ class Tty:
         return got
 
     def quit(self):
-        os.write(self.master, b"\x04")
+        def send(keys):
+            # mare may have exited already: writing to a closed pty is EIO, not a failure
+            if self.p.poll() is None:
+                try:
+                    os.write(self.master, keys)
+                except OSError:
+                    pass
+
+        send(b"\x04")
         tail = b""
         for keys in (None, b"\x03", b"\x03"):
             if keys:
-                os.write(self.master, keys)
+                send(keys)
             tail += self.pump(1.5)
             if self.p.poll() is not None:
                 break
@@ -208,6 +216,32 @@ def write_paths_are_filtered(binary):
     assert b"\x1b[2J" not in out, "screen clear reached the terminal"
 
 
+def osc52_copy_goes_through_the_write_exit(binary):
+    # SPEC §6.5.2: mare.clipboard.copy's OSC 52 path is written by the single write exit (not
+    # straight to stdout), reports verified=false, and an over-cap payload writes nothing
+    t = Tty.__new__(Tty)
+    home = tempfile.mkdtemp(prefix="mare-ptyt-cb-")
+    os.makedirs(os.path.join(home, "config"), exist_ok=True)
+    with open(os.path.join(home, "config", "init.lua"), "w") as f:
+        f.write(
+            'mare.on("ui/ready", function()\n'
+            '  local r = mare.clipboard.copy("hello osc52")\n'
+            '  local big = mare.clipboard.copy(string.rep("x", mare.clipboard.max_osc52_bytes + 1))\n'
+            '  mare.ui.notify("CB-" .. tostring(r.method) .. "-" .. tostring(r.verified) .. "-" .. tostring(big.ok) .. "-END")\n'
+            "end)\n"
+        )
+    # debug-only seam: skip the native / WSL / tmux paths so OSC 52 is exercised everywhere
+    Tty.__init__(t, binary, [], False, {"MARE_HOME": home, "MARE_TEST_CLIPBOARD": "osc52"})
+    t.pump(20, until=lambda b: INPUT_BOX in b)
+    t.pump(10, until=lambda b: b"CB-" in b and b"-END" in b)
+    t.pump(0.3)
+    t.quit()
+    out = t.out
+    assert b"CB-osc52-false-false-END" in out, f"unexpected result: {out[-600:]!r}"
+    assert out.count(b"\x1b]52;c;aGVsbG8gb3NjNTI=\x07") == 1, f"OSC 52 not written once: {out[-600:]!r}"
+    assert out.count(b"\x1b]52;") == 1, "the over-cap copy reached the terminal"
+
+
 def main():
     binary = os.path.abspath(sys.argv[1])
     kitty_query_first(binary)
@@ -215,6 +249,7 @@ def main():
     hostile_output_is_filtered(binary)
     extension_points(binary)
     write_paths_are_filtered(binary)
+    osc52_copy_goes_through_the_write_exit(binary)
     print("ok")
 
 

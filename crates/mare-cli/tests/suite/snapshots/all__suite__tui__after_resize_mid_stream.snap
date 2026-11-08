@@ -1,0 +1,16 @@
+---
+source: crates/mare-cli/tests/suite/tui.rs
+expression: t.snap().await
+---
+  victor whiskey xray yankee zulu
+
+> second
+
+● alpha bravo charlie delta echo foxtrot golf hotel india juliett kilo
+  lima mike november oscar papa quebec romeo sierra tango uniform
+  victor whiskey xray yankee zulu END-OF-STREAM
+
+╭────────────────────────────────────────────────────────────────────╮
+│ ❯ Ask mare anything… (@ files, / commands)                         │
+╰────────────────────────────────────────────────────────────────────╯
+   READ                 Faux Echo medium · ▱▱▱▱▱▱ 181/100k 0% · $0.00

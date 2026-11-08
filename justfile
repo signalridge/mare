@@ -48,6 +48,18 @@ eval group="all" *args:
     export OPENCODE_API_KEY
     python3 evals/run.py {{group}} {{args}}
 
+# real terminal through herdr (SPEC §8 TUI e2e, local layer): skipped outside a herdr pane
+tui-e2e:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build -p mare-cli
+    if [ "${HERDR_ENV:-}" != 1 ] || ! command -v herdr >/dev/null; then
+        echo "skipped: not inside a herdr pane"; exit 0
+    fi
+    OPENCODE_API_KEY="$(gopass show --password opencode-go/api_key)"
+    export OPENCODE_API_KEY
+    python3 scripts/tui_e2e.py
+
 live *args:
     #!/usr/bin/env bash
     set -euo pipefail

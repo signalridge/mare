@@ -123,3 +123,72 @@ async fn subdirectory_instructions_join_once_when_the_model_reads_there() {
     })
     .await
 }
+
+/// The trust overlay's answers (SPEC §3.3 part four): "Trust and load" saves the decision and
+/// loads the project's plugins into the running session; "Don't trust" saves and loads nothing;
+/// "Not now" saves nothing and loads nothing.
+#[tokio::test]
+async fn trust_answers_save_and_load_project_plugins_only_when_trusted() {
+    local(async {
+        use mare_host::TrustChoice;
+        for (choice, saved, loaded) in [
+            (TrustChoice::NotNow, None, false),
+            (TrustChoice::DontTrust, Some(false), false),
+            (TrustChoice::Trust, Some(true), true),
+        ] {
+            let env = TestEnv::new().await;
+            write(
+                &env.cwd.join(".mare/plugins/projplug.lua"),
+                "return { name = 'projplug', apply = function(ctx) mare.g.projplug_loaded = true end }",
+            );
+            let mut b =
+                env.host().faux(json!([])).user_plugins().args(json!({ "no_session": true, "trust": "undecided" }));
+            b.opts.project_trusted = false;
+            let h = b.build().await;
+            let before: bool = eval(&h, "return mare.g.projplug_loaded == true").await;
+            assert!(!before, "project plugins wait for the answer");
+            h.answer_trust(choice).await.unwrap();
+            let after: bool = eval(&h, "return mare.g.projplug_loaded == true").await;
+            assert_eq!(after, loaded, "{choice:?}: project plugin loaded");
+            assert_eq!(mare_config::trust::decision(&env.cwd), saved, "{choice:?}: saved decision");
+            let trust: String = eval(&h, "return tostring(mare.args.trust)").await;
+            let want = match choice {
+                TrustChoice::Trust => "trusted",
+                TrustChoice::DontTrust => "untrusted",
+                TrustChoice::NotNow => "undecided",
+            };
+            assert_eq!(trust, want, "{choice:?}: mare.args.trust");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+/// Headless never asks: with no saved decision the project resources stay unloaded and stderr
+/// says why (SPEC §3.3 part four).
+#[tokio::test]
+async fn headless_without_a_decision_skips_project_resources_and_says_so() {
+    local(async {
+        let env = TestEnv::new().await;
+        write(&env.cwd.join(".mare/prompts/tpl.md"), "template");
+        let out = std::process::Command::new(mare_bin())
+            .args(["-p", "hi", "--model", "faux/echo", "--no-session"])
+            .current_dir(&env.cwd)
+            .env("MARE_HOME", env.home.path())
+            .env("HOME", env.home.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("were not loaded") && err.contains("--approve"), "{err}");
+        assert_eq!(mare_config::trust::decision(&env.cwd), None, "headless saves nothing");
+    })
+    .await
+}
+
+/// The overlay on a real terminal: it appears over a live first frame, Esc = "Not now" (nothing
+/// saved or loaded), Enter on "Trust and load" saves and loads the project plugin.
+#[test]
+fn the_trust_overlay_appears_after_the_first_frame_and_answers_take_effect() {
+    python_helper("pty_trust.py");
+}

@@ -10,12 +10,21 @@ rust-version.workspace = true
 
 # one integration-test binary (tests/all.rs + tests/suite/*): one link instead of one per file
 autotests = false
+# src/main.rs is the library root (see [lib]); the only binary is src/bin/mare.rs
+autobins = false
+
+# The crate root stays `src/main.rs` but builds as a library, so the integration tests can drive
+# the TUI app in-process (`testkit`, SPEC §8 TUI e2e); `src/bin/mare.rs` is the thin binary.
+[lib]
+path = "src/main.rs"
+doctest = false
+# unit-testable logic lives in library crates (mare-tui term_input/termdetect, …); an own unit-test
+# harness would only cost an extra link on every `cargo test`
+test = false
 
 [[bin]]
 name = "mare"
-path = "src/main.rs"
-# unit-testable logic lives in library crates (mare-tui term_input/termdetect, …); the binary's own
-# test harness would only cost an extra link on every `cargo test`
+path = "src/bin/mare.rs"
 test = false
 
 [[test]]
@@ -65,5 +74,9 @@ mare-store.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# in-process virtual terminal for the TUI e2e tests (Codex test_backend.rs VT100Backend)
+vt100 = "0.18"
+# real-process TUI tests (exit restore, hangup, Ctrl+C), after pi exit-restore.test.ts
+portable-pty.workspace = true
 insta.workspace = true
 mare-edit.workspace = true

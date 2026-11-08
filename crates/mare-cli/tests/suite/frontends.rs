@@ -13,12 +13,6 @@ fn rpc_python_client_end_to_end() {
     python_helper("rpc_client.py");
 }
 
-#[cfg(unix)]
-#[test]
-fn terminal_is_restored_after_quit_under_a_pty() {
-    python_helper("pty_restore.py");
-}
-
 /// Kitty keyboard query-first with one pop, zero bytes while idle, hostile tool output filtered
 /// (real PTY; SPEC §6.4.1, §6.5, §8.1).
 #[cfg(unix)]

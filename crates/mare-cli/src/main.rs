@@ -6,6 +6,9 @@ use clap::{Parser, Subcommand};
 
 mod acp;
 mod app;
+/// In-process TUI driver for the e2e tests (not a public API).
+#[doc(hidden)]
+pub use app::testkit;
 #[cfg(unix)]
 #[cfg(unix)]
 mod askpass;
@@ -320,7 +323,8 @@ fn expand_attachments(args: &[String], cwd: &std::path::Path) -> String {
     out
 }
 
-fn main() -> Result<()> {
+/// The `mare` binary's entry point (`src/bin/mare.rs` calls this).
+pub fn main() -> Result<()> {
     // `mare __sandbox-exec …`: the Windows sandbox runner (spawned in place of a confined
     // command, like sandbox-exec / bwrap) — no runtime, no config, just start and mirror the child
     if std::env::args().nth(1).as_deref() == Some(mare_binding::winsandbox::RUNNER_ARG) {
@@ -457,6 +461,13 @@ async fn run(cli: Cli) -> Result<i32> {
     let trust = mare_config::trust::resolve_with(&cwd, mode == Mode::Tui, cli_trust);
     mare_shared::profile::mark("trust resolved");
     let trusted = !no_plugins && trust.trusted;
+    // headless / RPC never ask (SPEC §3.3 part four): untrusted, and say why
+    if trust.source == mare_config::trust::Source::Undecided && !no_plugins {
+        eprintln!(
+            "mare: this folder has project resources (.mare/…, .agents/skills) that were not loaded: \
+             it isn't trusted yet — pass --approve, or open mare here once and answer the trust question"
+        );
+    }
     // CLI overrides; the host runs init.lua itself and merges these on top
     let mut cfg = Config::default();
     apply_overrides(&mut cfg);
@@ -502,6 +513,8 @@ async fn run(cli: Cli) -> Result<i32> {
         "prompt": prompt,
         // "trusted" | "untrusted" | "undecided": context labels AGENTS.md of untrusted projects
         "trust": trust.state(),
+        // the TUI asks with an overlay after its first frame (then loads them, if trusted)
+        "trust_pending": !no_plugins && trust.source == mare_config::trust::Source::Pending,
     });
     let opts = HostOptions {
         cwd: cwd.clone(),

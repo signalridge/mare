@@ -1,0 +1,19 @@
+---
+source: crates/mare-cli/tests/suite/tui.rs
+expression: t.snap().await
+---
+> question one
+
+● first answer
+
+> question two
+
+● second answer
+  ╭─ Session tree — pick a message to branch from (its text goes to the ed… ─╮
+╭─│ ● question one                                                           │
+│ │  ● question two                                                          │
+╰─╰───────────────────────────────────────────────────────────────── 2 of 2 ─╯
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ ❯ Ask mare anything… (@ files, / commands)                                   │
+╰──────────────────────────────────────────────────────────────────────────────╯
+ Enter select │ ↑↓ move │ / search │ y copy message │ Esc cancel │ ? all keys

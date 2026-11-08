@@ -165,6 +165,16 @@ The following follow Codex (`openai/codex`, `codex-rs/`) behaviour; text marked 
 stays read-only inside writable roots; mare protects `.mare` the way Codex protects `.codex`.
 Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
 
+## OpenAI Codex — clipboard copy (Apache License 2.0)
+
+`crates/mare-binding/src/clipboard.rs` (`mare.clipboard.copy`, SPEC §6.5.2) is ported from Codex
+`codex-rs/tui/src/clipboard_copy.rs`: the path order (SSH → tmux `load-buffer -w -` or OSC 52;
+local → arboard, WSL PowerShell `Set-Clipboard`, terminal), the tmux readiness check
+(`set-clipboard`, `Ms` capability), the Linux `ClipboardLease` (the handle kept for the process
+lifetime), the macOS stderr suppression around `NSPasteboard`, `OSC52_MAX_RAW_BYTES` and the OSC 52
+sequence (tmux-wrapped). mare sends OSC 52 through its single write exit instead of `/dev/tty`
+while the TUI runs. Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
+
 ## pi coding-agent — project trust and prompt templates (MIT License)
 
 `crates/mare-config/src/trust.rs` (the protected-resource list and decision order) and the prompt

@@ -1,0 +1,27 @@
+---
+source: crates/mare-cli/tests/suite/tui.rs
+expression: t.snap().await
+---
+> md
+
+● Title
+
+  Some  code  here.
+
+  • one
+    ◦ nested
+
+  ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+   fn main() {}                                        rust
+  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+
+  a  b
+  ━━━━
+  1  2
+
+  ▎ quoted
+
+╭──────────────────────────────────────────────────────────╮
+│ ❯ Ask mare anything… (@ files, / commands)               │
+╰──────────────────────────────────────────────────────────╯
+   READ        Faux Echo medium · ▱▱▱▱▱▱ 49/100k 0% · $0.00

@@ -143,6 +143,10 @@ enum Modal {
         tab: usize,
         /// "list" | "confirm"
         kind: String,
+        /// extra action keys (`mare.ui.select{keys=…}`)
+        keys: Vec<(char, String)>,
+        /// explanatory lines above the options (`mare.ui.select{body=…}`)
+        body: Vec<String>,
         /// `/` pressed (or typing): the border turns to the search color
         searching: bool,
         reply: Option<oneshot::Sender<Option<SelectReply>>>,
@@ -392,7 +396,7 @@ impl App {
                 None => self.working = None,
             },
             UiCmd::Notify { text, level } => self.push_notice((text, level, Instant::now())),
-            UiCmd::Select { title, mut items, selected, filter, mut tabs, tab, kind, reply } => {
+            UiCmd::Select { title, mut items, selected, filter, mut tabs, tab, kind, keys, body, reply } => {
                 // with an initial filter, start at the best match
                 let mut selected = if filter.is_empty() { selected } else { 0 };
                 let tab = tab.min(tabs.len().saturating_sub(1));
@@ -408,6 +412,8 @@ impl App {
                     tabs,
                     tab,
                     kind,
+                    keys,
+                    body,
                     searching: false,
                     reply: Some(reply),
                 });
@@ -665,6 +671,8 @@ impl App {
             tabs: vec![],
             tab: 0,
             kind: "list".into(),
+            keys: vec![],
+            body: vec![],
             searching: true,
             reply: Some(tx),
         });
@@ -901,7 +909,7 @@ impl App {
             Modal::Select { items, filter, selected, reply, tabs, tab, kind, searching, .. } if kind == "confirm" => {
                 let answer = |r: &mut Option<oneshot::Sender<Option<SelectReply>>>, i: Option<usize>| {
                     if let Some(r) = r.take() {
-                        let _ = r.send(i.map(|index| SelectReply { index, tab: 0 }));
+                        let _ = r.send(i.map(|index| SelectReply { index, tab: 0, key: None }));
                     }
                 };
                 let _ = (items, filter, tabs, tab, searching);
@@ -932,7 +940,7 @@ impl App {
                     _ => {}
                 }
             }
-            Modal::Select { items, filter, selected, reply, tabs, tab, searching, .. } => {
+            Modal::Select { items, filter, selected, reply, tabs, tab, searching, keys, .. } => {
                 let visible = filter_items(items, filter);
                 let switch_tab = |items: &mut Vec<SelectItem>,
                                   selected: &mut usize,
@@ -965,7 +973,26 @@ impl App {
                     }
                     KeyCode::Enter => {
                         if let Some(r) = reply.take() {
-                            let _ = r.send(visible.get(*selected).map(|&index| SelectReply { index, tab: *tab }));
+                            let _ = r.send(visible.get(*selected).map(|&index| SelectReply {
+                                index,
+                                tab: *tab,
+                                key: None,
+                            }));
+                        }
+                        close = true;
+                    }
+                    // an extra action key on the highlighted item (not while typing a filter)
+                    KeyCode::Char(c)
+                        if !*searching
+                            && !key.modifiers.contains(KeyModifiers::CONTROL)
+                            && keys.iter().any(|(k, _)| *k == c) =>
+                    {
+                        if let Some(r) = reply.take() {
+                            let _ = r.send(visible.get(*selected).map(|&index| SelectReply {
+                                index,
+                                tab: *tab,
+                                key: Some(c),
+                            }));
                         }
                         close = true;
                     }
@@ -1218,7 +1245,7 @@ impl App {
         let theme = self.theme();
         let w = self.width.saturating_sub(2).max(20);
         let frame = self.frame;
-        let help = "↑/↓ PgUp/PgDn g/G, / search, Esc to close";
+        let help = "↑/↓ PgUp/PgDn g/G, / search, y copy, Esc to close";
         if let Some((title, node)) = &self.transcript_src {
             let mut lines = vec![Line::styled(format!(" {title} — {help}"), theme.fg("dim")), Line::empty()];
             lines.extend(render_node(node, w, &theme, frame).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])));
@@ -1266,6 +1293,41 @@ impl App {
         self.renderer.invalidate();
     }
 
+    /// Ctrl+T `y`: the message at the reading position (a third down the page, like search) as
+    /// `copy/request {text, kind, from = "transcript"}` for the `copy` plugin (SPEC §6.5.2, after
+    /// pi tree-selector.ts:1226) — the Markdown source when the block has one, else its text.
+    fn copy_transcript_message(&mut self) {
+        if self.transcript_src.is_some() {
+            return;
+        }
+        let page = self.height.saturating_sub(1).max(1);
+        let at = self.transcript.unwrap_or(0) + page / 3;
+        let theme = self.theme();
+        let w = self.width.saturating_sub(2).max(20);
+        let frame = self.frame;
+        // the overlay's two header lines, then each block followed by a blank line
+        let mut line = 2;
+        let mut found = self.blocks.len().checked_sub(1);
+        for (i, b) in self.blocks.iter_mut().enumerate() {
+            let n = b.render(w, &theme, frame, true).len() + 1;
+            if at < line + n {
+                found = Some(i);
+                break;
+            }
+            line += n;
+        }
+        let Some(b) = found.and_then(|i| self.blocks.get_mut(i)) else { return };
+        let text = match &b.md {
+            Some(md) => md.text().to_string(),
+            None => b.render(w, &theme, frame, true).iter().map(|l| l.plain()).collect::<Vec<_>>().join("\n"),
+        };
+        if text.trim().is_empty() {
+            return;
+        }
+        let kind = b.kind.clone();
+        self.emit("copy/request", serde_json::json!({ "text": text, "kind": kind, "from": "transcript" }));
+    }
+
     fn handle_transcript_key(&mut self, k: KeyEvent) {
         let page = self.height.saturating_sub(1).max(1);
         // typing a search query: `/` opened it, Enter jumps to the first match, Esc cancels
@@ -1301,6 +1363,10 @@ impl App {
         match k.code {
             KeyCode::Char('/') => {
                 self.tsearch = Some(TranscriptSearch { typing: true, ..Default::default() });
+                return;
+            }
+            KeyCode::Char('y') if !k.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.copy_transcript_message();
                 return;
             }
             KeyCode::Char(c @ ('n' | 'N')) if self.tsearch.is_some() => {
@@ -1728,7 +1794,8 @@ impl App {
                         l.push(Span::styled(format!(" {h}"), theme.fg("MareHint")));
                     }
                     if let Some(d) = &it.detail {
-                        l.push(Span::styled(format!("  {d}"), theme.fg("dim")));
+                        // item descriptions are muted (dim is for hints, placeholders, versions)
+                        l.push(Span::styled(format!("  {d}"), theme.fg("muted")));
                     }
                     l
                 })
@@ -1762,7 +1829,7 @@ impl App {
                         let mut l = Line::new(frame::highlight_matches(&it.label, filter, Style::new(), hl));
                         if let Some(d) = &it.detail {
                             l.push(Span::styled("  ", Style::new()));
-                            l.spans.extend(frame::highlight_matches(d, filter, theme.style("MareDim"), hl));
+                            l.spans.extend(frame::highlight_matches(d, filter, theme.style("MareMuted"), hl));
                         }
                         l
                     })
@@ -1800,7 +1867,7 @@ impl App {
                 o.title = vec![Span::styled("Confirm", theme.style("MareTitle"))];
                 boxed = frame::boxed(&content, pop_w, &o);
             }
-            Some(Modal::Select { title, items, filter, selected, tabs, tab, searching, .. }) => {
+            Some(Modal::Select { title, items, filter, selected, tabs, tab, searching, body, .. }) => {
                 let preview = filter_items(items, filter).get(*selected).and_then(|&i| items[i].preview.as_ref());
                 let wide = w >= 84;
                 if preview.is_some() {
@@ -1820,6 +1887,14 @@ impl App {
                 }
                 if n == 0 {
                     rows.push(Line::styled("(no matches)", theme.fg("MareDim")));
+                }
+                if !body.is_empty() {
+                    let mut head = vec![];
+                    for b in body {
+                        head.extend(wrap_line(&Line::raw(b.clone()), list_w.saturating_sub(4).max(8)));
+                    }
+                    head.push(Line::empty());
+                    rows.splice(0..0, head);
                 }
                 let border = if *searching || !filter.is_empty() { "MareBorderSearch" } else { "MareBorderActive" };
                 let mut o = frame::BoxOpts::new(set, theme.style(border));
@@ -2043,14 +2118,22 @@ impl App {
 
     fn status_line(&self, w: usize, theme: &Theme, frame: usize) -> Line {
         // an overlay is open: the status bar becomes its key hints (lazygit options bar)
-        let hints = self.modal_hints();
+        let mut hints: Vec<(String, String)> =
+            self.modal_hints().into_iter().map(|(k, d)| (k.to_string(), d.to_string())).collect();
+        // a select's extra action keys (`mare.ui.select{keys=…}`), before "Esc cancel"
+        if let Some(Modal::Select { keys, searching: false, .. }) = &self.modal {
+            let at = hints.iter().position(|(k, _)| k == "Esc").unwrap_or(hints.len());
+            for (i, (c, label)) in keys.iter().enumerate() {
+                hints.insert(at + i, (c.to_string(), if label.is_empty() { "action".into() } else { label.clone() }));
+            }
+        }
         if !hints.is_empty() {
             let mut l = Line::new(vec![Span::raw(" ")]);
             for (i, (k, d)) in hints.iter().enumerate() {
                 if i > 0 {
                     l.push(Span::styled(" │ ", theme.fg("MareSubtle")));
                 }
-                l.push(Span::styled(*k, theme.style("MareKeyHint")));
+                l.push(Span::styled(k.clone(), theme.style("MareKeyHint")));
                 l.push(Span::styled(format!(" {d}"), theme.fg("MareDim")));
             }
             return truncate_line(&l, w);
@@ -2349,6 +2432,124 @@ fn image_protocol(
     }
 }
 
+impl App {
+    /// The app state for a `w`×`h` terminal (no terminal is touched: `run` and the e2e
+    /// [`testkit`] both start here).
+    fn new(host: Arc<Host>, ui: Arc<UiShared>, app_tx: mpsc::UnboundedSender<AppMsg>, w: u16, h: u16) -> Self {
+        let keymap = ui.keymap.read().unwrap().clone();
+        let mut app = Self {
+            host,
+            ui,
+            blocks: vec![],
+            committed: 0,
+            widgets: BTreeMap::new(),
+            status: BTreeMap::new(),
+            working: None,
+            // Windows: one-time hint about the console host / Windows Terminal keys (SPEC §2.2)
+            notices: crate::terminal::first_launch_hint(&mare_shared::paths::state_dir())
+                .map(|h| (h, "warning".to_string(), Instant::now()))
+                .into_iter()
+                .collect(),
+            editor: Editor::new(),
+            hint: None,
+            modal: None,
+            modal_stack: vec![],
+            pending_prefix: None,
+            completion: None,
+            completion_seq: 0,
+            keymap,
+            history: load_history(),
+            hist_idx: None,
+            draft: String::new(),
+            renderer: Renderer::new(w as usize),
+            frame: 0,
+            width: w as usize,
+            height: h as usize,
+            quit_armed: None,
+            quit: false,
+            suspend_requested: false,
+            expand_all: false,
+            transcript: None,
+            transcript_src: None,
+            editor_prompt: "❯ ".into(),
+            editor_placeholder: None,
+            editor_busy_placeholder: None,
+            editor_border: None,
+            attachments: vec![],
+            image_counter: 0,
+            app_tx,
+            reflow: Default::default(),
+            burst: Default::default(),
+            burst_enabled: cfg!(windows),
+            conflict_table: mare_tui::keyconflict::builtin(),
+            paste_guard: Default::default(),
+            tcache: None,
+            tsearch: None,
+            replay: mare_tui::reflow::Replay::Visible,
+            reflow_cap: mare_tui::reflow::max_rows(&|k| std::env::var(k).ok()),
+            held: Default::default(),
+            held_seq: 0,
+        };
+        app.renderer.height = h as usize;
+        app
+    }
+}
+
+/// The trust overlay (SPEC §3.3 part four, after Codex `tui/src/onboarding/trust_directory.rs`):
+/// a normal select (so the same keys, hint bar and test harness apply) shown over the live first
+/// frame; the answer goes to [`Host::answer_trust`], which loads the project's resources on
+/// "Trust and load". Esc means "Not now".
+async fn ask_trust(host: &std::sync::Arc<Host>) {
+    use mare_host::TrustChoice;
+    let cwd = host.cwd.display().to_string();
+    let home = std::env::var("HOME").unwrap_or_default();
+    let shown = match cwd.strip_prefix(&home) {
+        Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"),
+        _ => cwd.clone(),
+    };
+    let mut body = vec![shown, String::new(), "This folder contains project resources:".to_string()];
+    for (cat, n) in mare_config::trust::summarize(&host.cwd) {
+        let cat = match (n, cat) {
+            (1, "plugins") => "plugin",
+            (1, "skills") => "skill",
+            (1, "prompt templates") => "prompt template",
+            (1, "system prompt files") => "system prompt file",
+            (_, c) => c,
+        };
+        body.push(format!("  • {n} {cat}"));
+    }
+    body.push(String::new());
+    body.push("mare works without trusting it; these resources just don't load.".to_string());
+    let item =
+        |label: &str, detail: &str| SelectItem { label: label.into(), detail: Some(detail.into()), preview: None };
+    let items = vec![
+        item("Trust and load", "remember for this folder"),
+        item("Don't trust", "remember; never load them"),
+        item("Not now", "don't load them this time; ask again next time"),
+    ];
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let sent = host.ui.send(mare_shared::ui::UiCmd::Select {
+        title: "Trust this folder?".into(),
+        items,
+        selected: 0,
+        filter: String::new(),
+        tabs: vec![],
+        tab: 0,
+        kind: "list".into(),
+        keys: vec![],
+        body,
+        reply: tx,
+    });
+    let choice = match if sent { rx.await.ok().flatten() } else { None } {
+        Some(r) if r.index == 0 => TrustChoice::Trust,
+        Some(r) if r.index == 1 => TrustChoice::DontTrust,
+        _ => TrustChoice::NotNow,
+    };
+    if let Err(e) = host.answer_trust(choice).await {
+        host.ui.send(mare_shared::ui::UiCmd::Notify { text: format!("trust: {e:#}"), level: "error".into() });
+    }
+}
+
 pub async fn run(
     opts: HostOptions,
     initial_prompt: Option<String>,
@@ -2372,6 +2573,8 @@ pub async fn run(
     // stdout/stderr writes from inside mare (plugin `print`, libraries, inherited child stdio)
     // are captured from here on and committed above the live area (SPEC §6.4.1 外部输出)
     mare_tui::capture::start();
+    // project trust still undecided: the overlay comes after the first frame (SPEC §3.3)
+    let trust_pending = opts.args.get("trust_pending").and_then(|v| v.as_bool()).unwrap_or(false);
     let host = match Host::with_ui(opts, ui.clone()).await {
         Ok(h) => h,
         Err(e) => {
@@ -2387,61 +2590,8 @@ pub async fn run(
     let mut _askpass: Option<crate::askpass::Guard> = None;
     // keymap comes entirely from Lua (mare.keymap.set — defaults included); later changes
     // arrive as UiCmd::Bind / Unbind
-    let keymap = ui.keymap.read().unwrap().clone();
     let (app_tx, mut app_rx) = mpsc::unbounded_channel();
-    let mut app = App {
-        host: host.clone(),
-        ui: ui.clone(),
-        blocks: vec![],
-        committed: 0,
-        widgets: BTreeMap::new(),
-        status: BTreeMap::new(),
-        working: None,
-        // Windows: one-time hint about the console host / Windows Terminal keys (SPEC §2.2)
-        notices: crate::terminal::first_launch_hint(&mare_shared::paths::state_dir())
-            .map(|h| (h, "warning".to_string(), Instant::now()))
-            .into_iter()
-            .collect(),
-        editor: Editor::new(),
-        hint: None,
-        modal: None,
-        modal_stack: vec![],
-        pending_prefix: None,
-        completion: None,
-        completion_seq: 0,
-        keymap,
-        history: load_history(),
-        hist_idx: None,
-        draft: String::new(),
-        renderer: Renderer::new(w as usize),
-        frame: 0,
-        width: w as usize,
-        height: h as usize,
-        quit_armed: None,
-        quit: false,
-        suspend_requested: false,
-        expand_all: false,
-        transcript: None,
-        transcript_src: None,
-        editor_prompt: "❯ ".into(),
-        editor_placeholder: None,
-        editor_busy_placeholder: None,
-        editor_border: None,
-        attachments: vec![],
-        image_counter: 0,
-        app_tx,
-        reflow: Default::default(),
-        burst: Default::default(),
-        burst_enabled: cfg!(windows),
-        conflict_table: mare_tui::keyconflict::builtin(),
-        paste_guard: Default::default(),
-        tcache: None,
-        tsearch: None,
-        replay: mare_tui::reflow::Replay::Visible,
-        reflow_cap: mare_tui::reflow::max_rows(&|k| std::env::var(k).ok()),
-        held: Default::default(),
-        held_seq: 0,
-    };
+    let mut app = App::new(host.clone(), ui.clone(), app_tx, w, h);
     app.renderer.height = h as usize;
     mare_shared::profile::mark("app state");
     for p in host.kernel.problems() {
@@ -2541,7 +2691,16 @@ pub async fn run(
                 }
                 crate::start_peer(&host);
                 mare_shared::profile::mark("askpass + peer socket");
-                if let Some(p) = initial_prompt.take() {
+                if trust_pending {
+                    // the trust question first; a prompt from the command line waits for it
+                    let (h2, p) = (host.clone(), initial_prompt.take());
+                    tokio::task::spawn_local(async move {
+                        ask_trust(&h2).await;
+                        if let Some(p) = p {
+                            h2.submit(&p).await;
+                        }
+                    });
+                } else if let Some(p) = initial_prompt.take() {
                     let h2 = host.clone();
                     tokio::task::spawn_local(async move { h2.submit(&p).await });
                 }
@@ -2792,4 +2951,164 @@ pub async fn run(
     // plugins' exit hooks get up to 2s each during app/shutdown; leave them room
     let _ = tokio::time::timeout(Duration::from_secs(4), async move { h2.shutdown().await }).await;
     Ok(0)
+}
+
+/// In-process driver for the TUI e2e tests (SPEC §8 "TUI 端到端测试", main layer; after Codex
+/// `tui/src/test_backend.rs` and pi `packages/tui/test/virtual-terminal.ts`): the real [`App`]
+/// with its host, fed key / paste / resize events, its frames captured from the write exit
+/// ([`mare_tui::out::capture`]) instead of a terminal. The test feeds those bytes into a virtual
+/// terminal (vt100) and asserts on the screen. Not a public API.
+pub mod testkit {
+    use super::*;
+
+    pub struct Vt {
+        app: App,
+        ui: Arc<UiShared>,
+        ui_rx: mpsc::UnboundedReceiver<UiCmd>,
+        app_rx: mpsc::UnboundedReceiver<AppMsg>,
+        pub host: Arc<Host>,
+        started: bool,
+        taps: mpsc::UnboundedReceiver<mare_kernel::TapEvent>,
+        turns_ended: usize,
+        trust_pending: bool,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Vt {
+        /// Start the host (plugins, init.lua) and the app for a `w`×`h` terminal whose cursor
+        /// sits at the top-left (the live area is anchored there, so commits go through the
+        /// scroll region like on a real terminal that answered the startup probe).
+        // the guard serializes tests that share the process-global write exit; each
+        // #[tokio::test] has its own runtime thread, so waiting on it blocks nothing else
+        #[allow(clippy::await_holding_lock)]
+        pub async fn new(opts: HostOptions, w: u16, h: u16) -> Result<Self> {
+            // the write exit and render state are process-global
+            let lock = mare_tui::out::test_lock();
+            let _ = mare_tui::out::capture(true);
+            let trust_pending = opts.args.get("trust_pending").and_then(|v| v.as_bool()).unwrap_or(false);
+            let ui = UiShared::new();
+            let (tx, ui_rx) = mpsc::unbounded_channel();
+            *ui.tx.write().unwrap() = Some(tx);
+            ui.width.store(w, std::sync::atomic::Ordering::Relaxed);
+            ui.height.store(h, std::sync::atomic::Ordering::Relaxed);
+            let host = Host::with_ui(opts, ui.clone()).await?;
+            let (tap_tx, taps) = mpsc::unbounded_channel();
+            host.kernel.add_tap(tap_tx);
+            let (app_tx, app_rx) = mpsc::unbounded_channel();
+            let mut app = App::new(host.clone(), ui.clone(), app_tx, w, h);
+            app.renderer.anchor(0);
+            Ok(Self { app, ui, ui_rx, app_rx, host, started: false, taps, turns_ended: 0, trust_pending, _lock: lock })
+        }
+
+        /// Run queued UI commands and app messages, let Lua tasks progress, and draw one frame.
+        /// The first call also does what `run` does after its first frame (`app/ready`, caps).
+        pub async fn frame(&mut self) {
+            for _ in 0..4 {
+                self.drain();
+                tokio::task::yield_now().await;
+            }
+            self.app.render();
+            if !self.started {
+                self.started = true;
+                self.app.reflow.initial(self.app.width);
+                self.app.publish_caps(&Default::default());
+                if self.trust_pending {
+                    // as in `run`: the trust question right after the first frame
+                    let h = self.host.clone();
+                    tokio::task::spawn_local(async move { ask_trust(&h).await });
+                }
+                self.host.emit_json("app/ready", serde_json::json!({})).await;
+                self.host.emit_json("ui/ready", serde_json::json!({})).await;
+                self.drain();
+                self.app.render();
+            }
+        }
+
+        /// How many agent runs have ended (`agent/end`) so far.
+        pub fn turns_ended(&mut self) -> usize {
+            while let Ok(ev) = self.taps.try_recv() {
+                if ev.name == "agent/end" {
+                    self.turns_ended += 1;
+                }
+            }
+            self.turns_ended
+        }
+
+        fn drain(&mut self) {
+            while let Ok(c) = self.ui_rx.try_recv() {
+                self.app.handle_cmd(c);
+            }
+            while let Ok(msg) = self.app_rx.try_recv() {
+                match msg {
+                    AppMsg::SetEditor(text) => self.app.editor.set_text(&text),
+                    AppMsg::Caps(caps) => self.app.apply_caps(caps),
+                    AppMsg::CommitReady(id, lines) => self.app.commit_ready(id, lines),
+                    AppMsg::Completions(seq, items) => {
+                        if seq == self.app.completion_seq {
+                            self.app.completion =
+                                if items.is_empty() { None } else { Some(Completion { items, selected: 0 }) };
+                        }
+                    }
+                }
+            }
+        }
+
+        /// Bytes written to the terminal since the last call.
+        pub fn output(&mut self) -> Vec<u8> {
+            mare_tui::out::capture(true)
+        }
+
+        pub fn key(&mut self, k: KeyEvent) {
+            self.app.handle_key(k);
+        }
+
+        pub fn type_str(&mut self, s: &str) {
+            for c in s.chars() {
+                let code = if c == '\n' { KeyCode::Enter } else { KeyCode::Char(c) };
+                self.app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+            }
+        }
+
+        pub fn paste(&mut self, s: &str) {
+            handle_event(&mut self.app, &self.ui, Event::Paste(s.to_string()));
+        }
+
+        /// Resize and run the debounced reflow to completion at once (the debounce itself is
+        /// covered by `mare_tui::reflow`'s own tests).
+        pub fn resize(&mut self, w: u16, h: u16) {
+            handle_event(&mut self.app, &self.ui, Event::Resize(w, h));
+            let later = Instant::now() + Duration::from_secs(5);
+            while let Some(due) = self.app.reflow.take_due(later, self.app.width) {
+                match due {
+                    mare_tui::reflow::Due::Rebuild => self.app.rebuild_history(),
+                    mare_tui::reflow::Due::Repaint => self.app.renderer.erase(),
+                }
+            }
+        }
+
+        /// The editor's current text.
+        pub fn editor_text(&self) -> String {
+            self.app.editor.raw_text().clone()
+        }
+
+        pub fn quit_requested(&self) -> bool {
+            self.app.quit
+        }
+
+        pub fn busy(&self) -> bool {
+            self.app.working.is_some()
+        }
+
+        /// Drop the time-based notice cards (they expire on a timer; snapshots must not depend
+        /// on how long a frame took).
+        pub fn dismiss_notices(&mut self) {
+            self.app.notices.clear();
+        }
+    }
+
+    impl Drop for Vt {
+        fn drop(&mut self) {
+            let _ = mare_tui::out::capture(false);
+        }
+    }
 }

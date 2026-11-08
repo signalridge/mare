@@ -4,6 +4,7 @@
 mod agent;
 mod compaction;
 mod config;
+mod copy;
 mod firstrun;
 mod frontends;
 mod kernel;
@@ -22,4 +23,6 @@ mod session;
 mod status;
 mod tools;
 mod trust;
+mod tui;
+mod tui_pty;
 mod win_sandbox;

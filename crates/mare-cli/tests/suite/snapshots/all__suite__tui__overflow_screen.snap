@@ -1,0 +1,10 @@
+---
+source: crates/mare-cli/tests/suite/tui.rs
+expression: t.snap().await
+---
+  line 40
+
+╭────────────────────────────────────────────────╮
+│ ❯ Ask mare anything… (@ files, / commands)     │
+╰────────────────────────────────────────────────╯
+   READ
