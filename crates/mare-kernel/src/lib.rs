@@ -1690,10 +1690,7 @@ pub fn compile_cached(lua: &Lua, path: &std::path::Path, chunk_name: &str) -> an
         let _ = std::fs::create_dir_all(d);
         let mut out = stamp.into_bytes();
         out.extend_from_slice(&code);
-        let tmp = cache.with_extension(format!("tmp{}", std::process::id()));
-        if std::fs::write(&tmp, &out).is_ok() {
-            let _ = std::fs::rename(&tmp, &cache);
-        }
+        let _ = mare_shared::paths::write_atomic(&cache, &out, None);
     }
     Ok(code)
 }

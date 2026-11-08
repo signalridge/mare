@@ -90,6 +90,54 @@ pub fn is_auth_failure(msg: &str) -> bool {
     .any(|k| m.contains(k))
 }
 
+/// Windows: git and the processes it starts (ssh, git-remote-https) share a Job Object, so a
+/// timeout or cancellation ends the whole tree, like the process group on Unix. After
+/// mare-binding `platform.rs` (whose job support is tied to its tokio spawn path and sits in a
+/// crate above this one). No KILL_ON_JOB_CLOSE: a normal exit leaves e.g. a detached
+/// `git gc --auto` alone, as on Unix.
+#[cfg(windows)]
+mod job {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject};
+
+    pub struct Job(HANDLE);
+
+    impl Job {
+        /// Put a just-spawned child in a new job (None when that fails: the root alone is killed).
+        pub fn adopt(child: &std::process::Child) -> Option<Self> {
+            use std::os::windows::io::AsRawHandle;
+            // SAFETY: plain Win32 calls on a handle we own and the child's live process handle
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() {
+                    return None;
+                }
+                if AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE) == 0 {
+                    CloseHandle(job);
+                    return None;
+                }
+                Some(Self(job))
+            }
+        }
+
+        pub fn terminate(&self) {
+            // SAFETY: self.0 is a job handle we own
+            unsafe {
+                TerminateJobObject(self.0, 1);
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: closed once, here
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
 fn kill_tree(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
@@ -139,6 +187,8 @@ pub fn run(dir: Option<&Path>, args: &[&str], timeout: Duration, allow_insecure:
         c.process_group(0);
     }
     let mut child = c.spawn().context("running git")?;
+    #[cfg(windows)]
+    let job = job::Job::adopt(&child);
     let out = reader(child.stdout.take().expect("piped"));
     let err = reader(child.stderr.take().expect("piped"));
     let start = Instant::now();
@@ -161,6 +211,10 @@ pub fn run(dir: Option<&Path>, args: &[&str], timeout: Duration, allow_insecure:
     let status = match stopped {
         Ok(st) => st,
         Err(why) => {
+            #[cfg(windows)]
+            if let Some(j) = &job {
+                j.terminate();
+            }
             kill_tree(&mut child);
             let _ = child.wait();
             bail!("git {what} {why}");

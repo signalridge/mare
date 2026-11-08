@@ -75,9 +75,9 @@ pub fn user_plugins_dir() -> PathBuf {
     config_dir().join("plugins")
 }
 
-/// Expand a leading `~/`.
+/// Expand a leading `~/` (and `~\` on Windows).
 pub fn expand(p: &str) -> PathBuf {
-    if let Some(rest) = p.strip_prefix("~/") {
+    if let Some(rest) = p.strip_prefix("~/").or_else(|| if cfg!(windows) { p.strip_prefix("~\\") } else { None }) {
         return home().join(rest);
     }
     if p == "~" {
@@ -116,5 +116,179 @@ pub fn rename_retry(from: &std::path::Path, to: &std::path::Path) -> std::io::Re
             }
             Err(e) => return Err(e),
         }
+    }
+}
+
+/// Name for a temp file next to `path`: `.<name>.<random>.tmp`. A leading dot keeps it out of
+/// listings that skip hidden files; the `.tmp` suffix is what crash cleanups look for.
+fn temp_sibling(path: &std::path::Path) -> std::path::PathBuf {
+    use std::hash::{BuildHasher, Hasher};
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // RandomState is seeded from the OS RNG per process (and perturbed per instance)
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u32(std::process::id());
+    h.write_u64(SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    dir.join(format!(".{name}.{:016x}.tmp", h.finish()))
+}
+
+/// Replace `path` with `bytes` atomically and durably (SPEC §3.6): a random-named temp file in
+/// the same directory, created exclusively (`create_new`) with its final `mode` from the start
+/// (Unix; no window where a secret sits at umask permissions), written, fsynced, renamed over
+/// `path` (retrying Windows sharing violations), then the directory fsynced. Readers see the old
+/// or the new contents, never a mix; a failed write leaves no temp file behind. `mode = None`:
+/// the platform default (0666 minus umask). The directory must already exist.
+pub fn write_atomic(path: &std::path::Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut attempt = 0;
+    let (tmp, mut f) = loop {
+        let tmp = temp_sibling(path);
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        if let Some(m) = mode {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(m);
+        }
+        match o.open(&tmp) {
+            Ok(f) => break (tmp, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 16 => attempt += 1,
+            Err(e) => return Err(e),
+        }
+    };
+    #[cfg(not(unix))]
+    let _ = mode;
+    let res = (|| {
+        // the umask can only have narrowed the creation mode; make it exact
+        #[cfg(unix)]
+        if let Some(m) = mode {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(m))?;
+        }
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        replace_durable(&tmp, path)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temps(dir: &std::path::Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect()
+    }
+
+    #[test]
+    fn write_atomic_replaces_and_leaves_no_temp() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("f.json");
+        write_atomic(&p, b"one", None).unwrap();
+        write_atomic(&p, b"two", None).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"two");
+        assert!(temps(d.path()).is_empty());
+    }
+
+    /// The mode is set when the temp file is created (`OpenOptionsExt::mode`), so the new file
+    /// never exists with wider permissions; it does not inherit the old file's 0644 either.
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_mode_is_private_from_creation() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("secret");
+        std::fs::write(&p, b"old").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_atomic(&p, b"token", Some(0o600)).unwrap();
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        // a watcher that catches temp files mid-write never sees one readable by others
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let watcher = {
+            let (dir, stop) = (d.path().to_path_buf(), stop.clone());
+            std::thread::spawn(move || {
+                let mut seen = 0;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                        if e.file_name().to_string_lossy().ends_with(".tmp")
+                            && let Ok(m) = e.metadata()
+                        {
+                            assert_eq!(m.permissions().mode() & 0o077, 0, "temp file open to others");
+                            seen += 1;
+                        }
+                    }
+                }
+                seen
+            })
+        };
+        let big = vec![b'x'; 256 * 1024];
+        for _ in 0..40 {
+            write_atomic(&p, &big, Some(0o600)).unwrap();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = watcher.join().unwrap();
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn write_atomic_failure_leaves_no_temp() {
+        let d = tempfile::tempdir().unwrap();
+        // the target is a non-empty directory: the rename fails after the temp was written
+        let p = d.path().join("dir");
+        std::fs::create_dir_all(p.join("inner")).unwrap();
+        assert!(write_atomic(&p, b"x", Some(0o600)).is_err());
+        assert!(temps(d.path()).is_empty(), "{:?}", temps(d.path()));
+        // a missing directory fails before anything is created
+        assert!(write_atomic(&d.path().join("nope/f"), b"x", None).is_err());
+    }
+
+    /// Concurrent writers of distinct, large payloads: every read sees one whole payload.
+    #[test]
+    fn write_atomic_concurrent_writers_never_tear() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("shared");
+        write_atomic(&p, &vec![b'a'; 64 * 1024], None).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader = {
+            let (p, stop) = (p.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let mut reads = 0;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    // Windows: a read can race a rename; that's a retry, not a torn file
+                    let Ok(b) = std::fs::read(&p) else { continue };
+                    assert_eq!(b.len(), 64 * 1024);
+                    assert!(b.iter().all(|&c| c == b[0]), "torn read");
+                    reads += 1;
+                }
+                reads
+            })
+        };
+        let writers: Vec<_> = (0..4u8)
+            .map(|i| {
+                let p = p.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..10 {
+                        write_atomic(&p, &vec![b'b' + i; 64 * 1024], None).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(reader.join().unwrap() > 0);
+        assert!(temps(d.path()).is_empty());
     }
 }

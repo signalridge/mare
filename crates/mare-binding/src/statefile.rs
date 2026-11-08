@@ -89,25 +89,9 @@ fn lock(path: &Path) -> Result<std::fs::File, String> {
 
 /// Write `value` to `path` atomically (exclusive 0600 temp file, fsync, rename).
 pub fn write_atomic(path: &Path, value: &serde_json::Value) -> Result<(), String> {
-    use std::io::Write;
-    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    let tmp = path.with_file_name(format!(".state.json.tmp-{}-{}", std::process::id(), next_seq()));
-    let res = (|| {
-        let mut f = open_private(&tmp, true)?;
-        f.write_all(text.as_bytes())?;
-        f.write_all(b"\n")?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    res.map_err(|e| format!("{}: {e}", path.display()))
-}
-
-fn next_seq() -> u64 {
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    let mut text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    text.push('\n');
+    mare_shared::paths::write_atomic(path, text.as_bytes(), Some(0o600)).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Keep a copy of a corrupt file next to it (once per distinct content) and say where.

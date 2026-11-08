@@ -100,8 +100,10 @@ return {
 			else
 				local preview = canonical
 				local cap = cfg.arguments_preview_chars
-				if #preview > cap then
-					preview = preview:sub(1, cap) .. ("… (+%d more chars)"):format(#canonical - cap)
+				local len = utf8.len(canonical) or #canonical
+				if len > cap then
+					preview = mare.text.cut(preview, cap, { unit = "chars" })
+						.. ("… (+%d more chars)"):format(len - cap)
 				end
 				text = detailed(call.name, count, preview)
 			end

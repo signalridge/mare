@@ -369,8 +369,10 @@ return {
 		local function policy_version()
 			return tostring(policy_gen) .. ":" .. tostring(mare.proc.sandbox.generation())
 		end
-		--- canonical serialization for hashing: sorted keys, exact numbers (mare.json.encode
-		--- doesn't promise a key order)
+		--- canonical serialization for hashing: sorted keys, exact numbers. Not mare.json.encode
+		--- (which sorts keys too): encode turns NaN/±inf into `null` (so they'd hash like nil) and
+		--- rewrites `properties` next to an `x-mare-order` key, dropping the hint — a change made
+		--- after approval in either place would go unnoticed. This keeps every value distinct.
 		local function canon(v, out)
 			local t = type(v)
 			if t == "table" then

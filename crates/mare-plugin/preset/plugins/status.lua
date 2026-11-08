@@ -36,10 +36,8 @@ end
 
 local function one_line(s, max)
 	s = tostring(s or ""):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
-	if #s > max then
-		s = s:sub(1, max - 1) .. "…"
-	end
-	return s
+	-- display width, never splitting a UTF-8 sequence (CJK, emoji)
+	return mare.text.trunc_width(s, max)
 end
 
 return {

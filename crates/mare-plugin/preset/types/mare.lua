@@ -1767,6 +1767,14 @@ function mare.text.regex(pattern) end
 ---@param opts? {max_lines?: integer, max_bytes?: integer, keep?: "head"|"tail"|"middle", max_line_chars?: integer}
 ---@return string, {truncated: boolean, total_lines: integer, shown_lines: integer, omitted_lines: integer}
 function mare.text.truncate(s, opts) end
+--- The first (`keep = "head"`, default) or last `n` units of `s`, never splitting a UTF-8
+--- sequence. `unit = "bytes"` (default): at most `n` bytes, the cut moved inward to a character
+--- boundary; `unit = "chars"`: `n` code points (raw bytes when `s` isn't valid UTF-8).
+---@param s string
+---@param n integer
+---@param opts? {keep?: "head"|"tail", unit?: "bytes"|"chars"}
+---@return string
+function mare.text.cut(s, n, opts) end
 --- The one token estimate (compaction, /context, providers): a string is bytes / 4; a table is
 --- its JSON size with each inline image counted as `image_tokens`, not its base64 payload.
 ---@param s string|table

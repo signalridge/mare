@@ -62,10 +62,7 @@ mod imp {
         if std::fs::create_dir_all(dir).is_err() {
             return;
         }
-        let tmp = dir.join(format!(".{me}.tmp"));
-        if std::fs::write(&tmp, text).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
-        }
+        let _ = mare_shared::paths::write_atomic(&path, text.as_bytes(), Some(0o600));
     }
 
     pub fn set(pgid: u32, live: bool) {

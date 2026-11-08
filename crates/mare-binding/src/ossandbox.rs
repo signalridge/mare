@@ -452,18 +452,8 @@ fn landlock_abi() -> Option<i64> {
 // ---- paths ---------------------------------------------------------------------------------------
 
 pub fn expand(p: &str, cwd: &Path) -> PathBuf {
-    let pb = expand_home(p);
+    let pb = mare_shared::paths::expand(p);
     if pb.is_absolute() { pb } else { cwd.join(pb) }
-}
-
-fn expand_home(p: &str) -> PathBuf {
-    if p == "~" {
-        dirs::home_dir().unwrap_or_default()
-    } else if let Some(rest) = p.strip_prefix("~/") {
-        dirs::home_dir().unwrap_or_default().join(rest)
-    } else {
-        PathBuf::from(p)
-    }
 }
 
 fn lexical(p: &Path) -> PathBuf {
@@ -761,7 +751,7 @@ impl Policy {
             Some(t) => t.get("write")?,
             None => None,
         };
-        let mut extra_raw: Vec<PathBuf> = list("writable")?.iter().map(|p| expand_home(p)).collect();
+        let mut extra_raw: Vec<PathBuf> = list("writable")?.iter().map(|p| mare_shared::paths::expand(p)).collect();
         extra_raw.extend(legacy.iter().flatten().map(|p| expand(p, cwd)));
         let extra = dedup(extra_raw.iter().map(|p| validate_root(p)).collect::<Result<Vec<_>, _>>().map_err(rt_err)?);
         // a missing field is the strictest value (SPEC §5.9 part one): no `network` = blocked,

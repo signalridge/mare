@@ -341,6 +341,24 @@ async fn the_same_tool_call_repeated_gets_a_reminder_but_still_runs() {
     .await
 }
 
+#[tokio::test]
+async fn the_repeat_reminder_preview_cuts_cjk_and_emoji_arguments_on_character_boundaries() {
+    local(async {
+        let env = TestEnv::new().await;
+        let ls = json!({ "tool_calls": [{ "name": "ls", "arguments": { "path": "日本語のパス🙂🙂" } }] });
+        let script = json!([ls, ls, ls, { "text": "done" }]);
+        let cfg = json!({ "plugins": { "repeat-guard": { "thresholds": [2, 3], "arguments_preview_chars": 13 } } });
+        let h = env.host().faux(script).config(cfg).no_session().build().await;
+        // the detailed reminder fires at the 3rd call; its preview keeps 13 code points of
+        // `{"path":"日本語のパス🙂🙂"}` (19 in all) — a byte cut would split 本 in half
+        let res = h.prompt("look around", json!({})).await.unwrap();
+        let msgs = serde_json::to_string(&res["messages"]).unwrap();
+        assert!(msgs.contains(r#"- arguments: {\"path\":\"日本語の… (+6 more chars)"#), "{msgs}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// SPEC §3.6 part four: a real `mare` killed while a model request is in flight; the resumed
 /// retry reuses the stable request id, so the crash guard counts the crash (the old fingerprint
 /// from the history tail changed once `aborted` was appended, and never accumulated).

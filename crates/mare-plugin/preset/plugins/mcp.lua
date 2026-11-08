@@ -112,7 +112,11 @@ local function parse_dotenv(text)
 	return out
 end
 
--- canonical JSON (sorted keys) for the approval hash
+-- canonical JSON (sorted keys) for the approval hash. Deliberately not mare.json.encode (which
+-- sorts keys too nowadays): this hash is persisted in mcp-approvals.json, so its exact bytes
+-- must never change. They differ at the edges (a table with both list items and keys is a list
+-- here, a decoded empty JSON array is `{}` here but `[]` in encode, and encode reorders
+-- `properties` next to an `x-mare-order` key); any difference would re-ask every approval.
 local function canon(v)
 	local t = type(v)
 	if t == "table" then
@@ -146,18 +150,6 @@ end
 
 local function sanitize(s)
 	return (tostring(s):gsub("[^%w_%-]", "_"))
-end
-
--- cut at a UTF-8 boundary: `i` moves back off continuation bytes
-local function utf8_floor(s, i)
-	while i > 0 and i <= #s do
-		local b = s:byte(i + 1)
-		if not b or b < 0x80 or b >= 0xC0 then
-			break
-		end
-		i = i - 1
-	end
-	return i
 end
 
 return {
@@ -546,16 +538,9 @@ return {
 			end
 			local ok, path = pcall(mare.mcp.spill, text, "txt")
 			local half = math.floor(limit / 2)
-			local head = text:sub(1, utf8_floor(text, half))
-			local tail_start = #text - half
-			while tail_start < #text do
-				local b = text:byte(tail_start + 1)
-				if not b or b < 0x80 or b >= 0xC0 then
-					break
-				end
-				tail_start = tail_start + 1
-			end
-			local tail = text:sub(tail_start + 1)
+			-- both cuts land on UTF-8 boundaries
+			local head = mare.text.cut(text, half)
+			local tail = mare.text.cut(text, half, { keep = "tail" })
 			local cut = #text - #head - #tail
 			return ("%s\n…%d chars truncated%s…\n%s"):format(
 				head,

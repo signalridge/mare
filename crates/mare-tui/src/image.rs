@@ -32,7 +32,7 @@ pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 /// Largest source file read.
 pub const MAX_FILE: u64 = 32 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Protocol {
     Kitty,
     Iterm2,
@@ -321,14 +321,14 @@ struct Encoded {
 }
 
 type CacheKey = (Source, usize, usize, Protocol, (u32, u32));
-static CACHE: Mutex<Vec<(CacheKey, Result<Encoded, String>)>> = Mutex::new(Vec::new());
-const CACHE_MAX: usize = 32;
+static CACHE: Mutex<Option<lru::LruCache<CacheKey, Result<Encoded, String>>>> = Mutex::new(None);
+const CACHE_MAX: std::num::NonZeroUsize = std::num::NonZeroUsize::new(32).unwrap();
 
 fn encode(src: &Source, max_cols: usize, max_rows: usize, proto: Protocol) -> Result<Encoded, String> {
     let key: CacheKey = (src.clone(), max_cols, max_rows, proto, cell_px());
     {
-        let c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, v)) = c.iter().find(|(k, _)| *k == key) {
+        let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(v) = c.as_mut().and_then(|c| c.get(&key)) {
             return v.clone();
         }
     }
@@ -367,10 +367,8 @@ fn encode(src: &Source, max_cols: usize, max_rows: usize, proto: Protocol) -> Re
         Ok(Encoded { rows, seqs: seqs.into() })
     })();
     let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if c.len() >= CACHE_MAX {
-        drop(c.remove(0));
-    }
-    c.push((key, res.clone()));
+    // least recently used out (a picture on screen is hit every frame and stays)
+    c.get_or_insert_with(|| lru::LruCache::new(CACHE_MAX)).put(key, res.clone());
     res
 }
 

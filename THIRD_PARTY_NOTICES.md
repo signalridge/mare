@@ -60,7 +60,9 @@ read-only / workspace-write / full-access, seatbelt rules allowing outbound conn
 proxy's loopback port). `crates/mare-binding/src/netproxy.rs` adapts the host policy of
 `codex-rs/network-proxy/src/policy.rs` (host normalization, `*.`/`**.` domain patterns, rejecting a
 global `*`, and the non-public IPv4/IPv6 ranges blocked unless local access is allowed).
-Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
+Its plain-HTTP checks follow `codex-rs/network-proxy/src/mitm.rs` (a request whose `Host` header
+names another host than the checked target is refused; the forwarded `Host` is set to the checked
+authority). Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
 
 Chaining the sandbox proxy to an upstream proxy (`netproxy.rs` `Upstream`, `connect_target`)
 follows the design of `codex-rs/network-proxy`'s `UpstreamClient`: when mare itself runs behind a

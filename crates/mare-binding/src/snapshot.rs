@@ -109,17 +109,7 @@ fn put_blob(dir: &Path, bytes: &[u8]) -> std::io::Result<(String, bool)> {
     if target.exists() {
         return Ok((h, false));
     }
-    let tmp = blobs.join(format!(".{h}.{}.tmp", std::process::id()));
-    let w = (|| {
-        let mut f = open_private(&tmp, false)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, &target)
-    })();
-    if w.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    w.map(|_| (h, true))
+    mare_shared::paths::write_atomic(&target, bytes, Some(0o600)).map(|_| (h, true))
 }
 
 fn read_index(dir: &Path) -> Vec<J> {
@@ -273,15 +263,7 @@ fn cap_records(dir: &Path, idx: &[J], order: &[String]) {
         buf.push_str(&r.to_string());
         buf.push('\n');
     }
-    let tmp = dir.join(format!(".index.{}.tmp", std::process::id()));
-    let w = (|| {
-        let mut f = open_private(&tmp, false)?;
-        f.write_all(buf.as_bytes())?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, dir.join("index.jsonl"))
-    })();
-    if let Err(e) = w {
-        let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = mare_shared::paths::write_atomic(&dir.join("index.jsonl"), buf.as_bytes(), Some(0o600)) {
         tracing::warn!("snapshot journal: index not trimmed: {e}");
     }
 }
@@ -520,7 +502,8 @@ fn write_atomic(path: &Path, bytes: &[u8], recorded_mode: Option<u32>) -> std::i
             let _ = recorded_mode;
         }
     }
-    if let Err(e) = std::fs::rename(&tmp, path) {
+    // the no-follow open above is the /rewind safety; the rename shares the Windows retry
+    if let Err(e) = mare_shared::paths::rename_retry(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }

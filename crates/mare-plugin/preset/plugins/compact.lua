@@ -170,23 +170,10 @@ return {
 			return utf8.len(s) or #s
 		end
 		local function cp_head(s, n)
-			if not utf8.len(s) then
-				return s:sub(1, n)
-			end
-			local stop = utf8.offset(s, n + 1)
-			return stop and s:sub(1, stop - 1) or s
+			return mare.text.cut(s, n, { unit = "chars" })
 		end
 		local function cp_tail(s, n)
-			local len = utf8.len(s)
-			if not len then
-				return s:sub(-n)
-			end
-			if n >= len then
-				return s
-			end
-			-- one value only: Lua 5.5's utf8.offset also returns the character's end position
-			local start = utf8.offset(s, len - n + 1)
-			return s:sub(start)
+			return mare.text.cut(s, n, { keep = "tail", unit = "chars" })
 		end
 		local function id_of(m)
 			return ctx.session and ctx.session:id_of(m) or nil

@@ -31,18 +31,6 @@ local function lossy(s)
 	return table.concat(out)
 end
 
---- the first `n` bytes of `s`, backed off so no UTF-8 sequence is split
-local function cut_bytes(s, n)
-	if #s <= n then
-		return s
-	end
-	local i = math.max(n, 0)
-	while i > 0 and ((s:byte(i + 1) or 0) & 0xC0) == 0x80 do
-		i = i - 1
-	end
-	return s:sub(1, i)
-end
-
 --- a one-line form of a (possibly multi-line YAML) description for menus
 local function one_line(s)
 	return (tostring(s or ""):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", ""))
@@ -199,7 +187,7 @@ return {
 					f.omitted = true
 					omitted_docs[#omitted_docs + 1] = f.path
 				elseif #f.content > left then
-					f.content = cut_bytes(f.content, left) .. TRUNCATED
+					f.content = mare.text.cut(f.content, left) .. TRUNCATED
 					left = 0
 				else
 					left = left - #f.content
@@ -798,7 +786,7 @@ return {
 						included[real], included[text] = 0, 0
 						if doc_budget > 0 then
 							if #text > doc_budget then
-								text = cut_bytes(text, doc_budget) .. TRUNCATED
+								text = mare.text.cut(text, doc_budget) .. TRUNCATED
 							end
 							doc_budget = doc_budget - #text
 							included[p] = #text

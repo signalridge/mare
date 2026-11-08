@@ -67,6 +67,45 @@ pub struct Truncated {
     pub tail_lines: usize,
 }
 
+/// The first (`tail = false`) or last `n` units of `s`, never splitting a UTF-8 sequence — the
+/// one boundary helper behind `mare.text.cut`. `chars = false`: `n` bytes, the cut moved inward
+/// off continuation bytes (so the result may be shorter than `n`). `chars = true`: `n` code
+/// points, or `n` raw bytes when `s` isn't valid UTF-8.
+pub fn cut(s: &[u8], n: usize, tail: bool, chars: bool) -> &[u8] {
+    let len = s.len();
+    let cont = |b: u8| b & 0xC0 == 0x80;
+    if chars {
+        let Ok(st) = std::str::from_utf8(s) else {
+            let n = n.min(len);
+            return if tail { &s[len - n..] } else { &s[..n] };
+        };
+        if !tail {
+            return st.char_indices().nth(n).map_or(s, |(i, _)| &s[..i]);
+        }
+        let count = st.chars().count();
+        if n >= count {
+            return s;
+        }
+        return st.char_indices().nth(count - n).map_or(&s[len..], |(i, _)| &s[i..]);
+    }
+    if len <= n {
+        return s;
+    }
+    if tail {
+        let mut i = len - n;
+        while i < len && cont(s[i]) {
+            i += 1;
+        }
+        &s[i..]
+    } else {
+        let mut i = n;
+        while i > 0 && cont(s[i]) {
+            i -= 1;
+        }
+        &s[..i]
+    }
+}
+
 /// Cap a single line at `max` chars (pi: search result lines ≤ 500 chars).
 fn cap_line(l: &str, max: usize) -> std::borrow::Cow<'_, str> {
     if max == 0 || l.chars().count() <= max {
@@ -265,6 +304,18 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             info.set("head_lines", r.head_lines)?;
             info.set("tail_lines", r.tail_lines)?;
             Ok((r.text, info))
+        })?,
+    )?;
+    // cut(s, n, {keep = "head"|"tail", unit = "bytes"|"chars"}) -> string: the first / last `n`
+    //   bytes (never splitting a UTF-8 sequence) or code points (raw bytes when `s` isn't UTF-8)
+    t.set(
+        "cut",
+        lua.create_function(|lua, (s, n, o): (mlua::LuaString, i64, Option<Table>)| {
+            let opt = |k: &str| o.as_ref().and_then(|o| o.get::<Option<String>>(k).ok().flatten());
+            let tail = opt("keep").as_deref() == Some("tail");
+            let chars = opt("unit").as_deref() == Some("chars");
+            let b = s.as_bytes();
+            lua.create_string(cut(&b, n.max(0) as usize, tail, chars))
         })?,
     )?;
     // shell_split(cmd) -> argv | nil, compound: POSIX-shell word splitting (nil when the quoting
@@ -487,7 +538,7 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
 
 #[cfg(test)]
 mod shell_tests {
-    use super::{IMAGE_ESTIMATE_BYTES, approx_tokens, estimate_bytes, is_compound};
+    use super::{IMAGE_ESTIMATE_BYTES, approx_tokens, cut, estimate_bytes, is_compound};
 
     #[test]
     fn token_estimate_counts_bytes_and_images_as_a_constant() {
@@ -502,6 +553,25 @@ mod shell_tests {
         assert!(estimate_bytes(&url) < IMAGE_ESTIMATE_BYTES + 100);
         let anthropic = serde_json::json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "A".repeat(50_000) } });
         assert!(estimate_bytes(&anthropic) < 2 * IMAGE_ESTIMATE_BYTES, "{}", estimate_bytes(&anthropic));
+    }
+
+    #[test]
+    fn cut_never_splits_utf8() {
+        let s = "a日本🙂b".as_bytes(); // 1 + 3 + 3 + 4 + 1 bytes
+        let c = |n, tail, chars| std::str::from_utf8(cut(s, n, tail, chars)).unwrap().to_string();
+        assert_eq!(c(5, false, false), "a日"); // byte 5 is inside 本: back off
+        assert_eq!(c(7, false, false), "a日本");
+        assert_eq!(c(3, true, false), "b"); // the cut lands inside 🙂: move forward
+        assert_eq!(c(5, true, false), "🙂b");
+        assert_eq!(c(0, false, false), "");
+        assert_eq!(c(99, true, false), "a日本🙂b");
+        assert_eq!(c(3, false, true), "a日本");
+        assert_eq!(c(2, true, true), "🙂b");
+        assert_eq!(c(0, true, true), "");
+        assert_eq!(c(9, true, true), "a日本🙂b");
+        // not UTF-8: code-point units fall back to bytes
+        assert_eq!(cut(b"ab\xffcd", 3, false, true), b"ab\xff");
+        assert_eq!(cut(b"ab\xffcd", 3, true, true), b"\xffcd");
     }
 
     #[test]

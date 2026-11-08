@@ -9,7 +9,7 @@ fn deny_list(cfg: &serde_json::Value, extra: &[std::path::PathBuf], no_defaults:
     let mut more: Vec<std::path::PathBuf> = sb
         .and_then(|s| s.get("deny_read"))
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|p| p.as_str()).map(expand_tilde).collect())
+        .map(|a| a.iter().filter_map(|p| p.as_str()).map(mare_shared::paths::expand).collect())
         .unwrap_or_default();
     more.extend(extra.iter().cloned());
     let use_defaults =
@@ -18,13 +18,6 @@ fn deny_list(cfg: &serde_json::Value, extra: &[std::path::PathBuf], no_defaults:
     let env = |k: &str| std::env::var_os(k).map(std::path::PathBuf::from);
     let defaults = wsu::default_deny_read(&home, env("LOCALAPPDATA").as_deref(), env("APPDATA").as_deref());
     wsu::deny_read_list(defaults, &more, use_defaults)
-}
-
-fn expand_tilde(p: &str) -> std::path::PathBuf {
-    match p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\")) {
-        Some(rest) => dirs_home().join(rest),
-        None => p.into(),
-    }
 }
 
 fn dirs_home() -> std::path::PathBuf {

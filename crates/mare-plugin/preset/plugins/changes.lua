@@ -104,7 +104,7 @@ return {
 				if #t.files > 0 then
 					out[#out + 1] = {
 						turn = t.turn,
-						label = m.text and (m.text:gsub("%s+", " "):sub(1, 60)) or ("turn " .. t.turn),
+						label = m.text and mare.text.trunc_width((m.text:gsub("%s+", " ")), 60) or ("turn " .. t.turn),
 						shell = m.shell or false,
 						files = t.files,
 					}

@@ -115,9 +115,8 @@ impl CredentialStore for FileCredentialStore {
     }
 }
 
-/// temp (0600) → fsync → rename, in a 0700 directory
+/// Atomic 0600 write (random-named temp, 0600 from creation → fsync → rename), in a 0700 directory
 pub(crate) fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
     let dir = path.parent().unwrap_or(std::path::Path::new("."));
     let mut b = std::fs::DirBuilder::new();
     b.recursive(true);
@@ -127,20 +126,7 @@ pub(crate) fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Res
         b.mode(0o700);
     }
     b.create(dir)?;
-    let tmp =
-        dir.join(format!(".{}.tmp{}", path.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
-    }
-    let mut f = o.open(&tmp)?;
-    f.write_all(data)?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, path)
+    mare_shared::paths::write_atomic(path, data, Some(0o600))
 }
 
 fn is_loopback(url: &str) -> bool {
