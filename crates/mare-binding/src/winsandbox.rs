@@ -207,34 +207,81 @@ fn dunce_canonical(p: &Path) -> PathBuf {
     crate::ossandbox::resolve(p)
 }
 
+/// `inner` is `outer` or inside it, by canonical identity (case, `\\?\` and 8.3 short names
+/// don't count as differences; only real links and junctions do).
+fn within(inner: &Path, outer: &Path) -> bool {
+    let (ki, ko) = (crate::ossandbox::canonical_path_key(inner), crate::ossandbox::canonical_path_key(outer));
+    ki == ko || ki.starts_with(&format!("{}/", ko.trim_end_matches('/')))
+}
+
 /// The private temp directory and a writable root must not nest either way: ACE inheritance
 /// would hand one's capability to the other (dsh sandbox-windows-acl `path-boundary.ts:22-40`).
 pub fn disjoint(a: &Path, b: &Path) -> bool {
-    let (ka, kb) = (crate::ossandbox::canonical_path_key(a), crate::ossandbox::canonical_path_key(b));
-    let inside = |x: &str, y: &str| x == y || x.starts_with(&format!("{}/", y.trim_end_matches('/')));
-    !inside(&ka, &kb) && !inside(&kb, &ka)
+    !within(a, b) && !within(b, a)
 }
 
-/// Grant the roots of a workspace-write policy (parent side) and return the capability SIDs the
-/// runner restricts to: one per workspace root (standing grant) plus the private temp directory.
-pub fn prepare_grants(roots: &[PathBuf], temp: &Path) -> Result<Vec<String>, String> {
-    if let Some(r) = roots.iter().find(|r| !disjoint(r, temp)) {
+/// What `/permission caps`, `mare doctor` and the sandbox report say when a writable root
+/// contains %TEMP% (SPEC §3.6 "临时目录没有单独隔离").
+pub const TEMP_NOT_ISOLATED: &str = "temp directory not separately isolated (a writable root contains %TEMP%: the \
+     private temp directory uses that root's write access, not its own revocable grant)";
+
+/// How the private temp directory gets its write access (SPEC §3.6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TempGrant {
+    /// its own revocable identity ([`temp_write_sid`]), disjoint from every writable root
+    Isolated,
+    /// this writable root contains %TEMP% (mare started in the home folder, at `C:\` or in
+    /// %TEMP%): the private temp directory is already writable through the root's grant, so it
+    /// gets no identity of its own (Codex windows-sandbox-rs treats TEMP as a writable root)
+    Shared(PathBuf),
+}
+
+/// Decide [`TempGrant`] for writable `roots`, the shared temp directory `temp_base` (%TEMP%) and
+/// the private one under it (`<temp_base>\mare-sbx\<pid>-<id>`). A root that contains
+/// `temp_base` shares; any other overlap with the private directory (a root at `mare-sbx` or
+/// inside the private directory) is refused as before.
+pub fn temp_grant(roots: &[PathBuf], temp_base: &Path, private: &Path) -> Result<TempGrant, String> {
+    if let Some(r) = roots.iter().find(|r| within(temp_base, r)) {
+        return Ok(TempGrant::Shared(r.clone()));
+    }
+    if let Some(r) = roots.iter().find(|r| !disjoint(r, private)) {
         return Err(format!(
             "sandbox: the private temp directory {} and the writable root {} overlap (ACL inheritance \
              would merge their capabilities); set TEMP outside the workspace",
-            temp.display(),
+            private.display(),
             r.display()
         ));
     }
+    Ok(TempGrant::Isolated)
+}
+
+/// [`temp_grant`] for this process's %TEMP% and private temp directory.
+pub fn session_temp_grant(roots: &[PathBuf]) -> Result<TempGrant, String> {
+    temp_grant(roots, &dunce_canonical(&std::env::temp_dir()), &session_temp_dir()?)
+}
+
+/// Grant the roots of a workspace-write policy (parent side) and return the capability SIDs the
+/// runner restricts to: one per workspace root (standing grant) plus, unless a root contains
+/// %TEMP% ([`TempGrant::Shared`]), the private temp directory's own.
+pub fn prepare_grants(roots: &[PathBuf], temp: &Path) -> Result<Vec<String>, String> {
+    let how = temp_grant(roots, &dunce_canonical(&std::env::temp_dir()), temp)?;
     let mut sids = vec![];
     for r in roots {
         let sid = workspace_write_sid(r);
         grant_once(r, &sid)?;
         sids.push(sid);
     }
-    let sid = temp_write_sid(temp);
-    grant_once(temp, &sid)?;
-    sids.push(sid);
+    match how {
+        TempGrant::Isolated => {
+            let sid = temp_write_sid(temp);
+            grant_once(temp, &sid)?;
+            sids.push(sid);
+        }
+        // the root's inheritable ACE already covers the private directory; stating the root's
+        // own identity there too keeps it writable even if an ACL between the root and %TEMP%
+        // blocks inheritance — still the root's grant, nothing separately revocable
+        TempGrant::Shared(root) => grant_once(temp, &workspace_write_sid(&root))?,
+    }
     Ok(sids)
 }
 
@@ -968,6 +1015,41 @@ mod tests {
         let ws = crate::ossandbox::resolve(ws.path());
         let tmp = session_temp_dir().unwrap();
         assert!(disjoint(&ws, &tmp), "{ws:?} vs {tmp:?}");
+    }
+
+    /// SPEC §3.6 (2026-11-09): a writable root containing %TEMP% shares its write access with the
+    /// private temp directory instead of being refused; every other overlap is still refused.
+    #[test]
+    fn a_root_containing_temp_shares_instead_of_refusing() {
+        let d = tempfile::tempdir().unwrap();
+        let home = crate::ossandbox::resolve(d.path());
+        let base = home.join("AppData").join("Local").join("Temp");
+        let private = base.join("mare-sbx").join("1-abc");
+        let g = |roots: &[PathBuf]| temp_grant(roots, &base, &private);
+        // root == %TEMP% (mare started in %TEMP%)
+        assert_eq!(g(std::slice::from_ref(&base)), Ok(TempGrant::Shared(base.clone())));
+        // root contains %TEMP%: the home folder, the drive root (`C:\` / `/`)
+        assert_eq!(g(std::slice::from_ref(&home)), Ok(TempGrant::Shared(home.clone())));
+        let drive = home.ancestors().last().unwrap().to_path_buf();
+        assert_eq!(g(std::slice::from_ref(&drive)), Ok(TempGrant::Shared(drive.clone())));
+        // whichever root contains it, among disjoint ones
+        let ws = home.join("work").join("repo");
+        assert_eq!(g(&[ws.clone(), home.clone()]), Ok(TempGrant::Shared(home.clone())));
+        // disjoint: a project elsewhere, a project under %TEMP% (a sibling of mare-sbx), a
+        // shared name prefix
+        assert_eq!(g(std::slice::from_ref(&ws)), Ok(TempGrant::Isolated));
+        assert_eq!(g(&[base.join("proj")]), Ok(TempGrant::Isolated));
+        assert_eq!(g(&[home.join("AppData").join("Local").join("Temp2")]), Ok(TempGrant::Isolated));
+        assert_eq!(g(&[]), Ok(TempGrant::Isolated));
+        // still refused: a root between %TEMP% and the private directory, or inside it
+        assert!(g(&[base.join("mare-sbx")]).is_err());
+        assert!(g(std::slice::from_ref(&private)).is_err());
+        assert!(g(&[private.join("x")]).is_err());
+        // spelling doesn't hide containment where the file system folds case
+        if cfg!(any(target_os = "macos", windows)) {
+            let upper = PathBuf::from(home.to_string_lossy().to_uppercase());
+            assert!(matches!(g(&[upper]), Ok(TempGrant::Shared(_))));
+        }
     }
 
     #[test]

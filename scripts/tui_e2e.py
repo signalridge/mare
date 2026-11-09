@@ -21,7 +21,7 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(REPO, "target", "debug", "mare")
-MODEL = os.environ.get("MARE_LIVE_MODEL", "opencode-go/crouton-alpha-free")
+MODEL = os.environ.get("MARE_LIVE_MODEL", "opencode-go/glm-5.3-flash")
 TIMEOUT_MS = 180_000
 
 

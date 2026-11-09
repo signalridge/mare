@@ -1,5 +1,5 @@
 //! SPEC §8 "真实模型的端到端测试": two codexradar tasks against a real model (opencode Go,
-//! `crouton-alpha-free` by default). Manual only — `just live` reads the key from gopass into
+//! `glm-5.3-flash` by default). Manual only — `just live` reads the key from gopass into
 //! `MARE_LIVE_OPENCODE_KEY` and runs the ignored tests; without a key they skip. The key is passed
 //! to the child as `OPENCODE_API_KEY` and never printed, logged or written to a file here.
 
@@ -10,7 +10,7 @@ use crate::common::*;
 use serde_json::Value;
 
 const KEY_ENV: &str = "MARE_LIVE_OPENCODE_KEY";
-const DEFAULT_MODEL: &str = "crouton-alpha-free";
+const DEFAULT_MODEL: &str = "glm-5.3-flash";
 
 /// The live configuration, or None (skip) without a key.
 struct Live {
@@ -85,8 +85,10 @@ impl Run {
     }
     fn report(&self, task: &str, pass: bool) {
         let (i, o, r) = self.tokens();
+        // the default model is billed against the Go subscription: show what each run cost
+        let cost = self.settled()["usage"]["cost"].as_f64().unwrap_or(0.0);
         eprintln!(
-            "LIVE {task}: {} in {:.1}s, tokens in={i} out={o} reasoning={r}, requests={}",
+            "LIVE {task}: {} in {:.1}s, tokens in={i} out={o} reasoning={r}, requests={}, usage.cost=${cost:.4}",
             if pass { "PASS" } else { "FAIL" },
             self.elapsed.as_secs_f64(),
             self.session_headers.len()

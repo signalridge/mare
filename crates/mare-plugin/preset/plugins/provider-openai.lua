@@ -1509,7 +1509,7 @@ return {
 				)
 			end,
 			login_label = "opencode Go subscription (API key)",
-			default_model = "crouton-alpha-free",
+			default_model = "glm-5.3-flash",
 			default_context = 1000000,
 			default_max_output = 32000,
 			tool_id_policy = { max = 64 },
@@ -1524,6 +1524,24 @@ return {
 				return stream_for(OPENCODE, req, sink)
 			end,
 			models = {
+				-- models.dev (2026-11): billed against the Go subscription (billing_source "go")
+				{
+					id = "glm-5.3-flash",
+					name = "GLM 5.3 Flash",
+					context_window = 1000000,
+					max_output = 131072,
+					reasoning = true,
+					cost = { input = 0.15, output = 0.50, cache_read = 0.03, cache_write = 0 },
+				},
+				{
+					id = "deepseek-v4.1-flash",
+					name = "DeepSeek V4.1 Flash",
+					context_window = 1000000,
+					max_output = 384000,
+					reasoning = true,
+					cost = { input = 0.15, output = 0.60, cache_read = 0.003, cache_write = 0 },
+				},
+				-- still served by /models but no longer in the Go docs' model list
 				{
 					id = "crouton-alpha-free",
 					name = "Crouton Alpha (free)",

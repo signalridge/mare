@@ -1396,7 +1396,7 @@ return {
 		end
 		ctx:spawn(clean_spill)
 
-		--- result of a bash run. r = {out, dropped, code, notes={...}, failed}
+		--- result of a bash run. r = {out, dropped, code, notes={...}, failed, sandbox, program}
 		-- command output → model text; binary bytes (NUL) are reported, not passed on (pi
 		-- sanitizeBinaryOutput). Returns the cleaned text and whether binary bytes were seen;
 		-- bash_result reports the latter (r.binary).
@@ -1406,6 +1406,21 @@ return {
 		end
 		local function bash_result(a, r, spill)
 			local out = r.out
+			-- Git Bash/MSYS can't initialise under the Windows sandbox's restricted token
+			-- (openai/codex#15016): a coded error naming the way out, not a raw runtime crash
+			local msys = r.sandbox
+				and mare.proc.sandbox.msys_failure({
+					mechanism = r.sandbox.mechanism,
+					code = r.code,
+					program = r.program,
+					output = out,
+				})
+			if msys then
+				pcall(mare.proc.spill_remove, spill)
+				local res = coded_failure(msys)
+				res.details = { code = r.code, output = out, job_id = r.job_id, sandbox = r.sandbox }
+				return res
+			end
 			if r.binary then
 				r.notes = r.notes or {}
 				table.insert(r.notes, 1, "[the output contained binary data; non-text bytes were removed]")
@@ -1523,6 +1538,7 @@ return {
 				failed = r.timed_out or r.cancelled,
 				denial = r.denial,
 				sandbox = r.sandbox,
+				program = prog,
 			}, spill)
 		end
 
@@ -1672,6 +1688,7 @@ return {
 				job_id = job.id,
 				denial = denial,
 				sandbox = report,
+				program = prog,
 			}, spill)
 		end
 

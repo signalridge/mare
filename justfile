@@ -40,7 +40,7 @@ bench *args:
     cargo build --release --features faux
     python3 scripts/bench.py target/release/mare {{args}}
 
-# end-to-end tests against a real model (SPEC §8): opencode Go `crouton-alpha-free` (override
+# end-to-end tests against a real model (SPEC §8): opencode Go `glm-5.3-flash` (override
 # with MARE_LIVE_MODEL). The key comes from gopass into the environment only; never in CI.
 # complex real-model evals through Harbor (SPEC §8): evals/tasks (codexradar qin-shi-huang,
 # pompeii, tool-use cases) and a Terminal-Bench 2.0 subset (evals/tbench.txt). Needs Docker and

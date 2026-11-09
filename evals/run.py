@@ -146,6 +146,7 @@ def trials(job_dir):
                 "secs": seconds(r.get("started_at", ""), r.get("finished_at", "")),
                 "tok_in": agent.get("n_input_tokens"),
                 "tok_out": agent.get("n_output_tokens"),
+                "cost": agent.get("cost_usd"),
                 "exit": exit_code,
                 "error": ((r.get("exception_info") or {}).get("exception_type")),
                 "details": {k: v for k, v in details.items() if k != "checks"},
@@ -160,7 +161,7 @@ def trials(job_dir):
 def table(rows):
     print()
     print(
-        f"{'task':34} {'result':6} {'time':>7} {'tok in':>8} {'tok out':>8} {'exit':>4}  notes"
+        f"{'task':34} {'result':6} {'time':>7} {'tok in':>8} {'tok out':>8} {'cost $':>8} {'exit':>4}  notes"
     )
     for r in rows:
         notes = []
@@ -174,11 +175,13 @@ def table(rows):
             notes.append(f"error: {r['error']}")
         secs = f"{r['secs']:.0f}s" if r["secs"] is not None else "-"
         res = "PASS" if r["pass"] else ("FAIL" if r["reward"] is not None else "ERROR")
+        cost = f"{r['cost']:.4f}" if r.get("cost") is not None else "-"
         print(
-            f"{r['task']:34} {res:6} {secs:>7} {r['tok_in'] or '-'!s:>8} {r['tok_out'] or '-'!s:>8} {r['exit']:>4}  {', '.join(notes)}"
+            f"{r['task']:34} {res:6} {secs:>7} {r['tok_in'] or '-'!s:>8} {r['tok_out'] or '-'!s:>8} {cost:>8} {r['exit']:>4}  {', '.join(notes)}"
         )
     passed = sum(r["pass"] for r in rows)
-    print(f"\n{passed}/{len(rows)} passed")
+    total = sum(r.get("cost") or 0.0 for r in rows)
+    print(f"\n{passed}/{len(rows)} passed · usage.cost total ${total:.4f}")
 
 
 def main():
@@ -186,11 +189,12 @@ def main():
     ap.add_argument("group", nargs="?", default="all", choices=["own", "tbench", "all"])
     ap.add_argument(
         "--model",
-        default=os.environ.get("MARE_LIVE_MODEL", "opencode-go/crouton-alpha-free"),
+        default=os.environ.get("MARE_LIVE_MODEL", "opencode-go/glm-5.3-flash"),
     )
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--concurrency", "-n", default="3")
-    ap.add_argument("--parallel-tries", type=int, default=3)
+    # the model is billed (opencode Go glm-5.3-flash): one try by default, raise it on purpose
+    ap.add_argument("--parallel-tries", type=int, default=1)
     a = ap.parse_args()
     if not os.environ.get("OPENCODE_API_KEY"):
         sys.exit("OPENCODE_API_KEY is not set (`just eval` reads it from gopass)")

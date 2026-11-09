@@ -7,7 +7,7 @@ Installs a static Linux mare into the task container and runs the task instructi
 * Binaries come from the host directory in ``MARE_EVAL_BIN_DIR`` (``mare-linux-arm64`` /
   ``mare-linux-amd64``, static musl builds made by ``just eval``); the one matching the
   container's ``uname -m`` is uploaded to ``/installed-agent/mare``.
-* The model is Harbor's ``-m`` value (default ``opencode-go/crouton-alpha-free``).
+* The model is Harbor's ``-m`` value (default ``opencode-go/glm-5.3-flash``).
 * The key is read from the host process environment (``OPENCODE_API_KEY``) and passed to the
   single ``exec`` that runs mare — never baked into an image, written to a file or put on a
   command line (Harbor redacts ``*KEY*`` names in its exec logs).
@@ -34,7 +34,7 @@ from harbor.agents.installed.base import BaseInstalledAgent, with_prompt_templat
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
-DEFAULT_MODEL = "opencode-go/crouton-alpha-free"
+DEFAULT_MODEL = "opencode-go/glm-5.3-flash"
 KEY_ENV = "OPENCODE_API_KEY"
 REMOTE_BIN = "/installed-agent/mare"
 LOGS = "/logs/agent"

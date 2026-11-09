@@ -1586,9 +1586,15 @@ return {
 						return show_log()
 					end
 					if args == "caps" then
-						local caps = mare.proc.sandbox.capabilities()
+						local caps = mare.proc.sandbox.capabilities(mare.cwd)
+						-- Windows, workspace containing %TEMP%: say so (SPEC §3.6)
+						local temp = caps.temp and ("\n" .. caps.temp) or ""
 						return mare.ui.notify(
-							"sandbox " .. tostring(caps.summary) .. "\nnetwork rules: " .. tostring(caps.network_scope),
+							"sandbox "
+								.. tostring(caps.summary)
+								.. temp
+								.. "\nnetwork rules: "
+								.. tostring(caps.network_scope),
 							"info"
 						)
 					end

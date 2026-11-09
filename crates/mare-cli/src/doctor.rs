@@ -169,6 +169,12 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
     // sandbox: the backend and the capability dimensions probed on this host (SPEC §5.9)
     let (ok, detail) = mare_binding::ossandbox::capability_summary();
     r.line(ok, "sandbox", &detail);
+    // Windows: a workspace containing %TEMP% (home folder, `C:\`) shares its write access with
+    // the private temp directory (SPEC §3.6) — allowed, reported
+    let root = mare_binding::ossandbox::resolve(cwd);
+    if let Some(note) = mare_binding::ossandbox::temp_isolation_note(std::slice::from_ref(&root)) {
+        r.check(false, true, "sandbox temp", note);
+    }
     r.line(true, "network rules", mare_binding::netauth::GUARANTEE);
     // OSC 52 copy inside tmux needs `set-clipboard on` (SPEC §8.1, Codex clipboard_copy.rs)
     if std::env::var_os("TMUX").is_some() {

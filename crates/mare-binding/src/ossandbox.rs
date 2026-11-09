@@ -43,6 +43,37 @@ pub const SANDBOX_UNAVAILABLE: &str = "SANDBOX_UNAVAILABLE";
 pub const SANDBOX_INVALID_ROOT: &str = "SANDBOX_INVALID_ROOT";
 /// Error code prefix when the backend lacks a capability the call requires (SPEC §5.9).
 pub const SANDBOX_INSUFFICIENT: &str = "SANDBOX_INSUFFICIENT";
+/// Error code when an MSYS2/Cygwin program (Git Bash) died starting under the Windows sandbox.
+pub const SANDBOX_MSYS_UNSUPPORTED: &str = "SANDBOX_MSYS_UNSUPPORTED";
+/// `STATUS_DLL_INIT_FAILED` (0xC0000142) as the signed exit code a Windows process reports.
+pub const STATUS_DLL_INIT_FAILED: i64 = 0xC000_0142_u32 as i32 as i64;
+
+/// Whether `program` is an MSYS2/Cygwin binary, cheaply: its directory holds the runtime DLL
+/// (`msys-2.0.dll`, `cygwin1.dll`), or it is a Git for Windows launcher (`<Git>\bin\bash.exe`)
+/// whose `..\usr\bin` holds it. `exists` is the file-system probe (injected for tests).
+pub fn is_msys_program(program: &Path, exists: impl Fn(&Path) -> bool) -> bool {
+    let Some(dir) = program.parent() else { return false };
+    let usr_bin = dir.join("..").join("usr").join("bin");
+    ["msys-2.0.dll", "cygwin1.dll"].iter().any(|dll| exists(&dir.join(dll)) || exists(&usr_bin.join(dll)))
+}
+
+/// A sandboxed command whose MSYS2/Cygwin runtime couldn't initialise under the Windows
+/// sandbox's write-restricted token (it is denied creating its signal pipe / shared memory:
+/// `couldn't create signal pipe, Win32 error 5`, exit 0xC0000142; openai/codex#15016): the coded
+/// error to report instead of the raw crash. `mechanism` is the run's sandbox report mechanism;
+/// the program is MSYS when [`is_msys_program`] says so or the output carries the Cygwin
+/// runtime's own `*** fatal error -` line. `None` for everything else.
+pub fn msys_failure(mechanism: &str, code: Option<i64>, msys_program: bool, output: &str) -> Option<String> {
+    let windows = matches!(mechanism, "windows-acl" | "windows-user");
+    let dll_init = matches!(code, Some(c) if c == STATUS_DLL_INIT_FAILED || c == 0xC000_0142);
+    let msys = msys_program || output.contains("*** fatal error -");
+    (windows && dll_init && msys).then(|| {
+        format!(
+            "{SANDBOX_MSYS_UNSUPPORTED}: Git Bash/MSYS programs can't start inside the Windows sandbox; use the \
+             powershell tool, or approve running this command outside the sandbox"
+        )
+    })
+}
 
 /// Environment variable naming the sudo askpass socket (set by the TUI; always reachable from a
 /// sandbox so sudo prompts keep working — it is listed explicitly, never a blanket allow).
@@ -399,6 +430,17 @@ pub fn capability_summary() -> (bool, String) {
         );
     }
     (true, s)
+}
+
+/// SPEC §3.6: on the Windows tiers, the note that the private temp directory is not separately
+/// isolated because one of the writable `roots` contains %TEMP% (mare started in the home folder,
+/// at `C:\` or in %TEMP%); `None` elsewhere.
+pub fn temp_isolation_note(roots: &[PathBuf]) -> Option<&'static str> {
+    if !matches!(backend(), Backend::WinAcl | Backend::WinUser) {
+        return None;
+    }
+    matches!(crate::winsandbox::session_temp_grant(roots), Ok(crate::winsandbox::TempGrant::Shared(_)))
+        .then_some(crate::winsandbox::TEMP_NOT_ISOLATED)
 }
 
 /// Unix probe: Seatbelt on macOS; bubblewrap, then Landlock on Linux.
@@ -1230,6 +1272,11 @@ impl Policy {
         {
             t.set("protected_paths", "policy layer only (processes can still write .git/.mare)")?;
         }
+        if self.level == Level::WorkspaceWrite
+            && let Some(note) = temp_isolation_note(&self.workspace_roots())
+        {
+            t.set("temp", note)?;
+        }
         if !missing.is_empty() {
             let acc = lua.create_table()?;
             for c in &missing {
@@ -1419,8 +1466,10 @@ impl Prepared {
             && let crate::winsandbox_user::Gate::Full(s) = crate::winsandbox_user::gate()
         {
             let mut writable = if policy.level == Level::WorkspaceWrite { policy.workspace_roots() } else { vec![] };
+            // a root containing %TEMP% already covers the private temp directory (SPEC §3.6)
             if policy.level == Level::WorkspaceWrite
                 && let Ok(t) = crate::winsandbox::session_temp_dir()
+                && crate::winsandbox::session_temp_grant(&writable) == Ok(crate::winsandbox::TempGrant::Isolated)
             {
                 writable.push(t);
             }
@@ -1940,12 +1989,30 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
         })?,
     )?;
     t.set("marker", lua.create_function(|_, level: String| Ok(Level::parse(&level)?.marker()))?)?;
+    // msys_failure{mechanism, code, program?, output?} -> "SANDBOX_MSYS_UNSUPPORTED: …" | nil
+    t.set(
+        "msys_failure",
+        lua.create_function(|_, o: Table| {
+            let mechanism: String = o.get::<Option<String>>("mechanism")?.unwrap_or_default();
+            let code: Option<i64> = o.get("code")?;
+            let output: String = o.get::<Option<String>>("output")?.unwrap_or_default();
+            if !matches!(code, Some(c) if c == STATUS_DLL_INIT_FAILED || c == 0xC000_0142) {
+                return Ok(None);
+            }
+            let program = o.get::<Option<String>>("program")?.map(|p| {
+                let p = PathBuf::from(p);
+                if p.components().count() > 1 { p } else { which::which(&p).unwrap_or(p) }
+            });
+            let msys = program.is_some_and(|p| is_msys_program(&p, |f| f.is_file()));
+            Ok(msys_failure(&mechanism, code, msys, &output))
+        })?,
+    )?;
     t.set("levels", vec!["read-only", "workspace-write", "danger-full-access"])?;
-    // capabilities() -> {platform, mechanism, enforcement, levels, network_filter, network_block,
-    //                    restrict_read}
+    // capabilities(cwd?) -> {platform, mechanism, enforcement, levels, network_filter,
+    //                        network_block, restrict_read, temp?}
     t.set(
         "capabilities",
-        lua.create_function(|lua, ()| {
+        lua.create_function(|lua, cwd: Option<String>| {
             let b = backend();
             let c = lua.create_table()?;
             c.set("platform", std::env::consts::OS)?;
@@ -1975,6 +2042,11 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
             c.set("network_filter", caps.contains(&Cap::NetProxy))?;
             c.set("network_block", caps.contains(&Cap::NetBlock))?;
             c.set("restrict_read", caps.contains(&Cap::FsRead))?;
+            // SPEC §3.6: a workspace at `cwd` that contains %TEMP% shares its write access with
+            // the private temp directory (Windows)
+            if let Some(note) = cwd.and_then(|d| temp_isolation_note(&[resolve(Path::new(&d))])) {
+                c.set("temp", note)?;
+            }
             Ok(c)
         })?,
     )?;
@@ -2166,5 +2238,41 @@ mod win_tests {
             assert!(e.starts_with(SANDBOX_INVALID_ROOT), "{bad:?}: {e}");
         }
         assert!(validate_root(&real.join("target").join("inner")).is_ok());
+    }
+}
+
+/// Platform-independent pieces (run on every OS).
+#[cfg(test)]
+mod portable_tests {
+    use super::*;
+
+    /// Git Bash under the Windows sandbox dies in its runtime's init (openai/codex#15016): the
+    /// tool result is a coded SANDBOX_MSYS_UNSUPPORTED instead of a raw crash; nothing else is.
+    #[test]
+    fn msys_crash_under_the_windows_sandbox_maps_to_a_coded_error() {
+        let git = Path::new("/Program Files/Git");
+        let dlls = [git.join("usr/bin/msys-2.0.dll"), PathBuf::from("/cygwin64/bin/cygwin1.dll")];
+        let exists = |p: &Path| dlls.iter().any(|d| lexical(p) == lexical(d));
+        // usr\bin\bash.exe (next to the DLL), the Git\bin launcher, plain Cygwin
+        assert!(is_msys_program(&git.join("usr/bin/bash.exe"), exists));
+        assert!(is_msys_program(&git.join("bin/bash.exe"), exists));
+        assert!(is_msys_program(Path::new("/cygwin64/bin/sh.exe"), exists));
+        assert!(!is_msys_program(Path::new("/Windows/System32/cmd.exe"), exists));
+        assert!(!is_msys_program(Path::new("bash"), exists));
+
+        let crash = "0 [main] bash (7124) C:\\Program Files\\Git\\usr\\bin\\bash.exe: *** fatal error - \
+                     couldn't create signal pipe, Win32 error 5";
+        let code = Some(STATUS_DLL_INIT_FAILED);
+        assert_eq!(STATUS_DLL_INIT_FAILED, -1073741502);
+        let e = msys_failure("windows-acl", code, true, "").unwrap();
+        assert!(e.starts_with("SANDBOX_MSYS_UNSUPPORTED: ") && e.contains("powershell"), "{e}");
+        // the runtime's own fatal line identifies MSYS even when the program wasn't recognised
+        assert!(msys_failure("windows-user", code, false, crash).is_some());
+        assert!(msys_failure("windows-acl", Some(0xC000_0142), true, "").is_some(), "unsigned spelling");
+        // not this failure: another exit code, a native program, another sandbox
+        assert_eq!(msys_failure("windows-acl", Some(1), true, crash), None);
+        assert_eq!(msys_failure("windows-acl", None, true, crash), None);
+        assert_eq!(msys_failure("windows-acl", code, false, "ordinary output"), None);
+        assert_eq!(msys_failure("seatbelt", code, true, crash), None);
     }
 }

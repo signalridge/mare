@@ -1343,6 +1343,7 @@ function mare.date(fmt, ms) end
 ---@field unavailable mare.SandboxCap[]
 ---@field accepted_partial? mare.SandboxCap[] the unavailable dimensions the user accepted
 ---@field note? string backend caveat (e.g. an older Landlock ABI)
+---@field temp? string Windows workspace-write with a writable root containing %TEMP%: "temp directory not separately isolated …" (SPEC §3.6)
 --- Only set when the sandbox itself refused (never for ordinary failures).
 ---@class mare.SandboxDenial
 ---@field sandbox_denied "write"|"read"|"network"|"unavailable"|"insufficient"
@@ -1409,10 +1410,16 @@ function mare.proc.sandbox.escalate(current, sandbox_permissions, justification)
 ---@param level mare.SandboxLevel
 ---@return string
 function mare.proc.sandbox.marker(level) end
+--- SPEC §5.9: a sandboxed command that is an MSYS2/Cygwin program (Git Bash) and died with
+--- 0xC0000142 under a Windows mechanism: "SANDBOX_MSYS_UNSUPPORTED: …"; nil otherwise.
+---@param o {mechanism?: string, code?: integer, program?: string, output?: string}
+---@return string|nil
+function mare.proc.sandbox.msys_failure(o) end
 ---@type mare.SandboxLevel[]
 mare.proc.sandbox.levels = {}
----@return {platform: string, mechanism: "seatbelt"|"bwrap"|"landlock"|"windows-acl"|"windows-user"|"none", enforcement: "full"|"partial"|"none", levels: mare.SandboxLevel[], caps: mare.SandboxCap[], missing: mare.SandboxCap[], summary: string, network_scope: string, network_filter: boolean, network_block: boolean, restrict_read: boolean} capability dimensions are probed on this host (not inferred from the backend name); `network_scope` says what domain rules guarantee (the connection target, not names inside HTTPS tunnels)
-function mare.proc.sandbox.capabilities() end
+---@param cwd? string workspace to check for the %TEMP% note
+---@return {platform: string, mechanism: "seatbelt"|"bwrap"|"landlock"|"windows-acl"|"windows-user"|"none", enforcement: "full"|"partial"|"none", levels: mare.SandboxLevel[], caps: mare.SandboxCap[], missing: mare.SandboxCap[], summary: string, network_scope: string, network_filter: boolean, network_block: boolean, restrict_read: boolean, temp?: string} capability dimensions are probed on this host (not inferred from the backend name); `network_scope` says what domain rules guarantee (the connection target, not names inside HTTPS tunnels); with `cwd`, `temp` is set on Windows when that workspace contains %TEMP% ("temp directory not separately isolated", SPEC §3.6)
+function mare.proc.sandbox.capabilities(cwd) end
 --- Start a long-running process whose output goes to a bounded ring buffer (SPEC §5.7).
 --- `spill` additionally receives the complete output.
 ---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, clear_env?: boolean, stdin?: boolean, input?: string, sandbox?: table, buffer_bytes?: integer, spill?: string} `input`: written to stdin, then stdin is closed
