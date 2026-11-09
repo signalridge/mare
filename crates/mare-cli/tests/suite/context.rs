@@ -139,7 +139,7 @@ async fn skill_corpus_parses_without_drops() {
         let (mut files, mut seen) = (vec![], std::collections::HashSet::new());
         let mut stack: Vec<std::path::PathBuf> = roots.split(':').filter(|r| !r.is_empty()).map(Into::into).collect();
         while let Some(dir) = stack.pop() {
-            if !std::fs::canonicalize(&dir).is_ok_and(|real| seen.insert(real)) {
+            if !dunce::canonicalize(&dir).is_ok_and(|real| seen.insert(real)) {
                 continue;
             }
             for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {

@@ -483,9 +483,20 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             async move {
                 denied?;
                 let shown = p.clone();
-                let r = tokio::task::spawn_blocking(move || read_capped(&path, max, &shown)).await.map_err(rt_err)?;
+                // the room for the NUL an external string appends is made here, off the Lua thread
+                let r = tokio::task::spawn_blocking(move || {
+                    read_capped(&path, max, &shown).map(|mut b| {
+                        b.reserve_exact(1);
+                        b
+                    })
+                })
+                .await
+                .map_err(rt_err)?;
                 match r {
-                    Ok(b) => Ok(MultiValue::from_vec(vec![Value::String(lua.create_string(&b)?)])),
+                    // handed to Lua as is (Lua 5.5 external string), never copied on the Lua
+                    // thread: copying 128 MiB into fresh Lua memory stalled timers ~160 ms on
+                    // Windows, where first-touch page faults are slow
+                    Ok(b) => Ok(MultiValue::from_vec(vec![Value::String(lua.create_external_string(b)?)])),
                     Err(e) => nil_err(&lua, e),
                 }
             }

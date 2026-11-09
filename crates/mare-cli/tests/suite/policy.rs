@@ -390,6 +390,41 @@ async fn any_caller_of_tools_execute_is_voted_and_sandboxed() {
     .await
 }
 
+/// A coded sandbox refusal (here SANDBOX_INVALID_ROOT: a spawn's extra writable directory is
+/// missing) reaches the model and the UI as a short tool error — code, reason, fix — not as a
+/// "runtime error:" with a Lua traceback; an unexpected error keeps its text.
+#[tokio::test]
+async fn coded_sandbox_refusals_are_short_tool_errors() {
+    local(async {
+        let env = TestEnv::new().await;
+        let gone = env.cwd.join("no-such-dir");
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "GONE", gone.to_string_lossy().to_string());
+        let (content, code, plain): (String, String, String) = eval(
+            &h,
+            r#"T:register(C, "w", { description = "x", parameters = { type = "object", properties = {} },
+                 execute = function()
+                   mare.proc.run({ cmd = "git", args = { "--version" }, sandbox = { level = "workspace-write", writable = { GONE }, network = false } })
+                   return "ran"
+                 end })
+               T:register(C, "boom", { description = "x", parameters = { type = "object", properties = {} },
+                 execute = function() error("kaput") end })
+               local r = T:execute(nil, { id = "1", name = "w", arguments = {} }, {})
+               local b = T:execute(nil, { id = "2", name = "boom", arguments = {} }, {})
+               return r.content, tostring(r.error_code), b.content"#,
+        )
+        .await;
+        assert!(content.starts_with("SANDBOX_INVALID_ROOT: invalid additional writable directory"), "{content}");
+        assert!(content.contains("cannot read the directory"), "the reason stays: {content}");
+        assert!(!content.contains('\n') && !content.contains("runtime error") && !content.contains("traceback"), "{content}");
+        assert_eq!(code, "sandbox_invalid_root");
+        assert!(plain.contains("kaput"), "{plain}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn unix_sockets_outside_the_allowed_list_are_refused_inside_tool_calls() {
     local(async {

@@ -153,7 +153,7 @@ fn crash_and_resume(window: &str) -> (std::collections::HashMap<String, Vec<Stri
     use std::process::{Command, Stdio};
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
-    let cwd = std::fs::canonicalize(work.path()).unwrap();
+    let cwd = dunce::canonicalize(work.path()).unwrap();
     let dir = cwd.join(".fault");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
@@ -633,7 +633,7 @@ async fn resuming_a_session_from_another_directory_asks_and_never_switches_silen
     local(async {
         let env = TestEnv::new().await;
         let elsewhere = tempfile::tempdir().unwrap();
-        let other = elsewhere.path().canonicalize().unwrap();
+        let other = dunce::canonicalize(elsewhere.path()).unwrap();
         let path = env.write_session("2026-01-01T00-00-00_moved.jsonl", &[msg("m1", None, "user", "hello")]);
         // the header says the session was recorded in `other`
         let body = std::fs::read_to_string(&path).unwrap().replacen(
@@ -656,7 +656,7 @@ async fn resuming_a_session_from_another_directory_asks_and_never_switches_silen
         )
         .await;
         assert!(title.contains("another directory"), "{title}");
-        assert_eq!(std::path::Path::new(&cwd).canonicalize().unwrap(), other);
+        assert_eq!(dunce::canonicalize(&cwd).unwrap(), other);
         h.shutdown().await;
     })
     .await

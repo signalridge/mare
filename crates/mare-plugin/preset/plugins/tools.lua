@@ -649,6 +649,20 @@ return {
 			}
 		end
 
+		--- A coded refusal from the sandbox layer (`SANDBOX_INVALID_ROOT`, `SANDBOX_INSUFFICIENT`,
+		--- `SANDBOX_UNAVAILABLE`, …) raised while a tool ran: an expected outcome, not a crash. The
+		--- result is the code and its one-line reason (which names the fix), without the
+		--- "runtime error:" prefix or the Lua traceback; error_code is the code in lower case.
+		--- Any other error is left as it is.
+		local function coded_failure(err)
+			local code, why = tostring(err):match("(SANDBOX_%u[%u_]*):[ \t]*([^\r\n]*)")
+			if not code then
+				return nil
+			end
+			why = why:gsub("%s+$", "")
+			return { content = code .. ": " .. why, is_error = true, error_code = code:lower() }
+		end
+
 		--- execute(call, opts) -> result, frozen_call. The one entry for running a tool (SPEC
 		--- §3.6 part one): rewrite, policy vote, approval, snapshot re-check, persistence hooks and
 		--- controlled execution all happen here. opts:
@@ -750,7 +764,7 @@ return {
 				return { content = "Tool call cancelled", is_error = true, cancelled = true }
 			end
 			if not ok then
-				res = { content = tostring(res), is_error = true }
+				res = coded_failure(res) or { content = tostring(res), is_error = true }
 			elseif type(res) == "string" then
 				res = { content = res }
 			end

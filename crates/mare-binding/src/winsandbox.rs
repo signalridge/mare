@@ -960,6 +960,16 @@ mod tests {
         assert!(prepare_grants(std::slice::from_ref(&ws), &tmp).is_err());
     }
 
+    /// SPEC §3.6: a project under %TEMP% (extracted archive, temp clone) is a sibling of the
+    /// private temp dir (`%TEMP%\mare-sbx\<pid>-<id>`), not nested with it: granted, not refused.
+    #[test]
+    fn a_workspace_under_temp_is_disjoint_from_the_private_temp() {
+        let ws = tempfile::tempdir().unwrap();
+        let ws = crate::ossandbox::resolve(ws.path());
+        let tmp = session_temp_dir().unwrap();
+        assert!(disjoint(&ws, &tmp), "{ws:?} vs {tmp:?}");
+    }
+
     #[test]
     fn sids_are_stable_and_distinct() {
         let a = workspace_write_sid(Path::new("C:\\work\\repo"));

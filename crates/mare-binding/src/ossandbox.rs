@@ -608,14 +608,31 @@ pub fn validate_root(raw: &Path) -> Result<PathBuf, String> {
     if !meta.is_dir() {
         return bad("expected an existing directory".into());
     }
-    let physical = match std::fs::canonicalize(raw) {
+    // dunce: std's canonicalize gives `\\?\C:\…` on Windows, which never equals the plain form
+    let physical = match dunce::canonicalize(raw) {
         Ok(p) => p,
         Err(e) => return bad(e.to_string()),
     };
-    if physical != lexical(raw) {
-        return bad(format!("use the physical directory path {physical:?}; symlinked grants are not supported"));
+    if let Some(why) = linked_component(raw, &physical) {
+        return bad(format!("{why}use the physical directory path {physical:?}; symlinked grants are not supported"));
     }
     Ok(physical)
+}
+
+/// Why `raw` isn't its own physical path (a prefix for the refusal), or `None` when it is.
+/// Unix: any spelling other than the canonical one (a symlinked ancestor such as macOS `/var`).
+/// Windows: an ancestor that is a symlink or junction (both name-surrogate reparse points, which
+/// std's `is_symlink` reports). Spelling alone isn't compared there: case, `\\?\` and 8.3 short
+/// names (`C:\Users\RUNNER~1\…`, the CI runners' `%TEMP%`) differ without any link.
+fn linked_component(raw: &Path, physical: &Path) -> Option<String> {
+    let lex = lexical(raw);
+    if cfg!(windows) {
+        lex.ancestors()
+            .find(|a| std::fs::symlink_metadata(a).is_ok_and(|m| m.file_type().is_symlink()))
+            .map(|a| format!("{a:?} is a symlink or junction; "))
+    } else {
+        (physical != lex).then(String::new)
+    }
 }
 
 fn temp_roots() -> Vec<PathBuf> {
@@ -634,7 +651,7 @@ fn temp_roots() -> Vec<PathBuf> {
     if let Some(t) = darwin_user_temp_dir() {
         v.push(t);
     }
-    let mut out: Vec<PathBuf> = v.into_iter().filter_map(|p| std::fs::canonicalize(p).ok()).collect();
+    let mut out: Vec<PathBuf> = v.into_iter().filter_map(|p| dunce::canonicalize(p).ok()).collect();
     out.sort();
     out.dedup();
     out
@@ -692,7 +709,7 @@ fn dedup(mut v: Vec<PathBuf>) -> Vec<PathBuf> {
 fn passthrough_dirs() -> Vec<PathBuf> {
     std::env::var_os("MARE_ASKPASS_SOCK")
         .and_then(|s| PathBuf::from(s).parent().map(Path::to_path_buf))
-        .and_then(|d| std::fs::canonicalize(d).ok())
+        .and_then(|d| dunce::canonicalize(d).ok())
         .into_iter()
         .collect()
 }
@@ -1994,7 +2011,7 @@ mod tests {
     #[test]
     fn extra_roots_must_be_physical_dirs() {
         let d = tempfile::tempdir().unwrap();
-        let real = std::fs::canonicalize(d.path()).unwrap();
+        let real = dunce::canonicalize(d.path()).unwrap();
         std::fs::create_dir(real.join("dir")).unwrap();
         std::fs::write(real.join("file"), "").unwrap();
         std::os::unix::fs::symlink(real.join("dir"), real.join("link")).unwrap();
@@ -2041,7 +2058,7 @@ mod tests {
         // ws/link -> outside/sub: `ws/link/../x` is outside/x for the kernel, so it must not be
         // checked as ws/x (peer review batch five #1; dsh fs-sandbox index.ts:148-175)
         let d = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(d.path()).unwrap();
+        let root = dunce::canonicalize(d.path()).unwrap();
         let ws_dir = root.join("ws");
         let outside = root.join("outside");
         std::fs::create_dir_all(outside.join("sub")).unwrap();
@@ -2068,7 +2085,7 @@ mod tests {
     #[test]
     fn write_check_and_classify() {
         let d = tempfile::tempdir().unwrap();
-        let cwd = std::fs::canonicalize(d.path()).unwrap();
+        let cwd = dunce::canonicalize(d.path()).unwrap();
         let p = ws(&cwd, &[]);
         assert!(p.can_write(&cwd.join("new/dir/file.txt")));
         assert!(!p.can_write(Path::new("/etc/hosts")));
@@ -2098,7 +2115,7 @@ mod tests {
     #[test]
     fn bwrap_profile() {
         let d = tempfile::tempdir().unwrap();
-        let cwd = std::fs::canonicalize(d.path()).unwrap();
+        let cwd = dunce::canonicalize(d.path()).unwrap();
         let a = ws(&cwd, &[]).bwrap_args(&cwd).join(" ");
         assert!(
             a.starts_with("--ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent --tmpfs /tmp"),
@@ -2108,5 +2125,46 @@ mod tests {
         assert!(a.find("--tmpfs").unwrap() < a.find(&format!("--bind {}", cwd.display())).unwrap());
         let ro = ws(&cwd, &[]).with_level(Level::ReadOnly).unwrap().bwrap_args(&cwd).join(" ");
         assert!(!ro.contains("--tmpfs") && !ro.contains("--bind "), "{ro}");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod win_tests {
+    use super::*;
+
+    /// std's canonicalize gives `\\?\C:\…`: every grant was refused (CI run 42565812901). A dir
+    /// under %TEMP% (CI's is the 8.3 `RUNNER~1` spelling) and its long form are both accepted.
+    #[test]
+    fn extra_roots_accept_plain_and_temp_dirs() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(d.path().starts_with(std::env::temp_dir()));
+        let got = validate_root(d.path()).unwrap();
+        assert!(!got.to_string_lossy().starts_with(r"\\?\"), "{got:?}");
+        let long = dunce::canonicalize(d.path()).unwrap();
+        assert_eq!(validate_root(&long).unwrap(), long);
+        let upper = PathBuf::from(long.to_string_lossy().to_uppercase());
+        assert!(validate_root(&upper).is_ok(), "case alone isn't a link");
+        std::fs::create_dir(long.join("sub")).unwrap();
+        assert!(validate_root(&long.join("sub")).is_ok());
+    }
+
+    /// A junction (no privilege needed to make one) is still refused, itself or as an ancestor.
+    #[test]
+    fn extra_roots_refuse_junctions() {
+        let d = tempfile::tempdir().unwrap();
+        let real = dunce::canonicalize(d.path()).unwrap();
+        std::fs::create_dir_all(real.join("target").join("inner")).unwrap();
+        let ok = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(real.join("link"))
+            .arg(real.join("target"))
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        for bad in [real.join("link"), real.join("link").join("inner")] {
+            let e = validate_root(&bad).unwrap_err();
+            assert!(e.starts_with(SANDBOX_INVALID_ROOT), "{bad:?}: {e}");
+        }
+        assert!(validate_root(&real.join("target").join("inner")).is_ok());
     }
 }

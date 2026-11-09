@@ -133,3 +133,71 @@ async fn default_tier_runs_restricted_network_as_partial_via_permissions() {
     })
     .await
 }
+
+/// A project under %TEMP% (an extracted archive, a temp clone) with the default permissions:
+/// untrusted, so the read-only preset; an approved write runs with the workspace as its extra
+/// writable root and the file lands. Every such write failed with SANDBOX_INVALID_ROOT while
+/// the root check compared std's `\\?\C:\…` canonical form with the plain path (CI run
+/// 42565812901); a trusted project (`auto`) approving a `write:` scope for a second directory
+/// under %TEMP% goes through the same check.
+#[tokio::test]
+async fn an_approved_write_lands_in_a_project_under_temp() {
+    if std::env::var("CI").is_err() && std::env::var("MARE_WIN_SANDBOX_TEST").is_err() {
+        eprintln!("skipped: set MARE_WIN_SANDBOX_TEST=1 to run on a local Windows machine");
+        return;
+    }
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_SANDBOX_HELPER", mare_bin());
+        let temp = dunce::canonicalize(std::env::temp_dir()).unwrap();
+        assert!(env.cwd.starts_with(&temp), "{} is not under %TEMP% ({})", env.cwd.display(), temp.display());
+        let cwd = env.cwd.clone();
+        let h =
+            env.host().config(serde_json::json!({ "plugins": { "permissions": { "enabled": true } } })).build().await;
+        expose(&h);
+        let (content, asks): (String, i64) = eval(
+            &h,
+            r#"local asks = 0
+               local r = T:execute(nil, { id = "1", name = "write", arguments = { path = "a.txt", content = "A" } }, {
+                 approve = function() asks = asks + 1 return { decision = "allow", source = "user" } end,
+               })
+               return tostring(r.content), asks"#,
+        )
+        .await;
+        assert_eq!(asks, 1, "a write under the untrusted default preset asks once: {content}");
+        assert_eq!(std::fs::read_to_string(cwd.join("a.txt")).ok().as_deref(), Some("A"), "{content}");
+        assert!(!content.contains("SANDBOX_"), "{content}");
+        h.shutdown().await;
+
+        // trusted (`auto`): a command asking for a second directory under %TEMP%
+        let other = tempfile::tempdir().unwrap();
+        let other = dunce::canonicalize(other.path()).unwrap();
+        let mut b = env.host().config(serde_json::json!({ "plugins": { "permissions": { "enabled": true } } }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "OTHER", other.to_string_lossy().to_string());
+        let (content, asks): (String, i64) = eval(
+            &h,
+            r#"local asks = 0
+               local r = T:execute(nil, { id = "2", name = "bash", arguments = {
+                 command = 'echo B> "' .. OTHER:gsub("\\", "/") .. '/b.txt"',
+                 sandbox_permissions = "write:" .. OTHER,
+                 justification = "test: write the second directory",
+               } }, {
+                 approve = function() asks = asks + 1 return { decision = "allow", source = "user" } end,
+               })
+               return tostring(r.content), asks"#,
+        )
+        .await;
+        assert_eq!(asks, 1, "{content}");
+        assert!(!content.contains("SANDBOX_"), "{content}");
+        assert_eq!(
+            std::fs::read_to_string(other.join("b.txt")).ok().map(|s| s.trim().to_string()).as_deref(),
+            Some("B"),
+            "{content}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

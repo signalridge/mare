@@ -1,0 +1,5 @@
+disallowed-methods = [
+    { path = "std::fs::canonicalize", reason = "SPEC §2.2: use dunce::canonicalize (\\\\?\\ paths on Windows)" },
+    { path = "std::path::Path::canonicalize", reason = "SPEC §2.2: use dunce::canonicalize (\\\\?\\ paths on Windows)" },
+    { path = "tokio::fs::canonicalize", reason = "SPEC §2.2: use dunce::canonicalize (\\\\?\\ paths on Windows)" },
+]
