@@ -755,13 +755,7 @@ return {
 		local function abs(p)
 			return mare.fs.resolve(p)
 		end
-		local function rel(p)
-			local cwd = mare.cwd .. "/"
-			if string.sub(p, 1, #cwd) == cwd then
-				return string.sub(p, #cwd + 1)
-			end
-			return p
-		end
+		local rel = require("mare_lib").rel
 		local function short(p)
 			return rel(abs(p or ""))
 		end

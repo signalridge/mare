@@ -22,19 +22,12 @@ return {
 	},
 	apply = function(ctx, cfg)
 		local ui = mare.ui
-		-- state.json through mare.state (locked, atomic; a corrupt file is never overwritten)
-		local function load_state()
-			return mare.state.read() or {}
-		end
-		local function save_state(key, value)
-			pcall(mare.state.set, key, value)
-		end
 		local function always_full()
 			local o = (mare.o or {}).copy
 			if type(o) == "table" and o.always_full ~= nil then
 				return o.always_full == true
 			end
-			return cfg.always_full == true or load_state().copy_always_full == true
+			return cfg.always_full == true or (mare.state.read() or {}).copy_always_full == true
 		end
 
 		local M = {}
@@ -314,7 +307,7 @@ return {
 				return nil
 			end
 			if key == "a" then
-				save_state("copy_always_full", true)
+				pcall(mare.state.set, "copy_always_full", true) -- locked, atomic; never over a corrupt file
 				ui.notify(
 					"From now on /copy copies the full response (mare.o.copy = { always_full = false } undoes it)"
 				)

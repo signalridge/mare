@@ -1,0 +1,81 @@
+-- mare_lib: small helpers shared by the built-in plugins, so each doesn't keep its own copy.
+-- `require("mare_lib")` from a built-in, at run time (inside `apply` or later): the kernel's
+-- module searcher only serves a built-in its own `<name>.*` modules plus this one reserved
+-- module (crates/mare-kernel `BUILTIN_SHARED`), and it loads in a fresh isolated env, so it
+-- must stay pure: locals only, nothing beyond what every plugin already has through `mare`.
+-- Not a public API (no `mare.*` addition): a user plugin reaching it by `require` gets nothing
+-- it couldn't write itself.
+
+local M = {}
+
+--- Tool-call arguments as a table. A parse failure is never silently `{}` (SPEC §3.6): the
+--- call keeps `parse_error` + `raw_arguments` and the agent returns the error to the model.
+function M.parse_args(raw)
+	if raw == nil or raw == "" then
+		return {}
+	end
+	local v, err = mare.json.decode(raw)
+	if type(v) == "table" then
+		return v
+	end
+	return {}, err and tostring(err) or "arguments are not a JSON object"
+end
+
+--- `try again in 1.5s` / `in 20ms` / `in 2 seconds` in a rate-limit message → ms, or nil
+--- (Codex `responses.rs` try_parse_retry_after). The patterns are tried in order; the first
+--- one giving a number wins.
+local RETRY_PATTERNS = {
+	"try again in%s*([%d%.]+)%s*(m?s)",
+	"try again in%s*(%d+%.?%d*)%s*(m?s)",
+	"try again in%s*(%d+%.?%d*)%s*(seconds?)",
+}
+function M.retry_after_from_text(message)
+	local m = string.lower(tostring(message or ""))
+	for _, pat in ipairs(RETRY_PATTERNS) do
+		local v, unit = m:match(pat)
+		v = tonumber(v)
+		if v then
+			return unit == "ms" and math.floor(v) or math.floor(v * 1000)
+		end
+	end
+	return nil
+end
+
+--- Recursive copy of a table (non-tables are returned as they are).
+function M.copy_deep(t)
+	if type(t) ~= "table" then
+		return t
+	end
+	local o = {}
+	for k, v in pairs(t) do
+		o[k] = M.copy_deep(v)
+	end
+	return o
+end
+
+--- `p` relative to the working directory when it lies below it, else `p` unchanged.
+function M.rel(p)
+	local cwd = mare.cwd .. "/"
+	if string.sub(p, 1, #cwd) == cwd then
+		return string.sub(p, #cwd + 1)
+	end
+	return p
+end
+
+--- Persist one runtime choice to state.json (mare.state locks, writes atomically and refuses to
+--- overwrite a corrupt file). Never from a child process. A failure is logged through `ctx`,
+--- and with `notify` also shown in the UI when one is connected.
+function M.save_state(ctx, key, value, notify)
+	if mare.mode == "child" then
+		return
+	end
+	local ok, err = pcall(mare.state.set, key, value)
+	if not ok then
+		ctx:log("warn", "state.json: " .. tostring(err))
+		if notify and mare.ui.connected() then
+			mare.ui.notify("Not saved: " .. tostring(err), "warning")
+		end
+	end
+end
+
+return M

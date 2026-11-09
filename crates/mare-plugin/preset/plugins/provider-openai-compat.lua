@@ -8,19 +8,6 @@
 --   models = [{ id = "qwen3", context_window = 131072, reasoning = true }]
 -- Ref: pi-ai openai-completions.ts
 
---- Tool-call arguments as a table. A parse failure is never silently `{}` (SPEC §3.6): the
---- call keeps `parse_error` + `raw_arguments` and the agent returns the error to the model.
-local function parse_args(raw)
-	if raw == nil or raw == "" then
-		return {}
-	end
-	local v, err = mare.json.decode(raw)
-	if type(v) == "table" then
-		return v
-	end
-	return {}, err and tostring(err) or "arguments are not a JSON object"
-end
-
 local function OVERFLOW(msg)
 	local m = string.lower(tostring(msg or ""))
 	return m:find("prompt is too long", 1, true) ~= nil
@@ -299,7 +286,7 @@ function M.new_parser(sink, on_error)
 			if c.name == "" then
 				error({ message = "tool call without a name", kind = "malformed_response" })
 			end
-			local args, perr = parse_args(c.args)
+			local args, perr = require("mare_lib").parse_args(c.args)
 			content[#content + 1] = {
 				type = "tool_call",
 				id = c.id,

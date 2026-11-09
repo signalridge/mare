@@ -90,10 +90,7 @@ return {
 			end
 		end)
 
-		local function rel(p)
-			local cwd = mare.cwd .. "/"
-			return string.sub(p, 1, #cwd) == cwd and string.sub(p, #cwd + 1) or p
-		end
+		local rel = require("mare_lib").rel
 
 		local changes = {}
 		--- turns() -> journal turns, oldest first: { {turn, label, shell, files = {{path, before, after, missing}}} }

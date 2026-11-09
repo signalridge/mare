@@ -1,19 +1,6 @@
 -- provider-anthropic: Messages API with API key (the Claude subscription stays in Claude Code).
 -- Ref: pi-ai anthropic-messages.ts
 
---- Tool-call arguments as a table. A parse failure is never silently `{}` (SPEC §3.6): the
---- call keeps `parse_error` + `raw_arguments` and the agent returns the error to the model.
-local function parse_args(raw)
-	if raw == nil or raw == "" then
-		return {}
-	end
-	local v, err = mare.json.decode(raw)
-	if type(v) == "table" then
-		return v
-	end
-	return {}, err and tostring(err) or "arguments are not a JSON object"
-end
-
 local function OVERFLOW(msg)
 	local m = string.lower(tostring(msg or ""))
 	return m:find("prompt is too long", 1, true) ~= nil
@@ -225,7 +212,7 @@ function M.new_parser(sink, on_error)
 		elseif t == "content_block_stop" then
 			local b = P.blocks[(d.index or 0) + 1]
 			if b and b.type == "tool_call" then
-				local args, perr = parse_args(b.json)
+				local args, perr = require("mare_lib").parse_args(b.json)
 				b.arguments, b.parse_error = args, perr
 				b.raw_arguments = perr and b.json or nil
 				b.json = nil

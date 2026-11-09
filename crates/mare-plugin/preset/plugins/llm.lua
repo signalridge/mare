@@ -174,17 +174,6 @@ local function classify(err, cancelled)
 	return t.kind or "fatal", false
 end
 
---- "try again in 1.5s" / "in 20ms" — only meaningful for rate limits (Codex `responses.rs:598`)
-local function retry_after_from_text(message)
-	local m = string.lower(tostring(message or ""))
-	local v, unit = m:match("try again in%s+([%d%.]+)%s*(m?s)")
-	v = tonumber(v)
-	if not v then
-		return nil
-	end
-	return unit == "ms" and math.floor(v) or math.floor(v * 1000)
-end
-
 -- ---- history conversion on a mid-session model / provider switch (SPEC §5.3.1) ---------------
 -- After pi `ai/src/api/transform-messages.ts` (MIT, translated) and Kimi `tool-call-id.ts` (MIT):
 -- runs on a copy of the history for every request; the session keeps the original.
@@ -451,23 +440,12 @@ return {
 			recent = type(mare.config.recent_models) == "table" and mare.config.recent_models or {},
 		}
 
+		-- shared built-in helpers; runtime choices (model, effort) persist to state.json through
+		-- lib.save_state, never written back to init.lua (SPEC §9)
+		local lib = require("mare_lib")
+
 		local llm = {}
 		llm.EFFORTS = EFFORTS
-
-		--- runtime choices persist to state.json (never written back to init.lua; SPEC §9);
-		--- mare.state locks, writes atomically and refuses to overwrite a corrupt file
-		local function save_state(key, value)
-			if mare.mode == "child" then
-				return
-			end
-			local ok, err = pcall(mare.state.set, key, value)
-			if not ok then
-				ctx:log("warn", "state.json: " .. tostring(err))
-				if mare.ui.connected() then
-					mare.ui.notify("Not saved: " .. tostring(err), "warning")
-				end
-			end
-		end
 
 		local function apply_overrides(m)
 			local o = overrides[m.ref]
@@ -786,7 +764,7 @@ return {
 			end
 			state.model = m.ref
 			if not (opts and opts.save == false) then
-				save_state("model", m.ref)
+				lib.save_state(ctx, "model", m.ref, true)
 				-- most recent first, at most 8 (the model-cycle key's list without favorites)
 				local recent = { m.ref }
 				for _, r in ipairs(state.recent) do
@@ -795,7 +773,7 @@ return {
 					end
 				end
 				state.recent = recent
-				save_state("recent_models", recent)
+				lib.save_state(ctx, "recent_models", recent, true)
 			end
 			ctx:emit("llm/model-changed", { model = m, effort = self:effort(caller) })
 			-- user-facing event for per-model settings: mare.on("model/changed", fn) (SPEC §9.1)
@@ -838,7 +816,7 @@ return {
 			end
 			state.effort = e
 			if not (opts and opts.save == false) then
-				save_state("effort", e)
+				lib.save_state(ctx, "effort", e, true)
 			end
 			ctx:emit("llm/model-changed", { model = self:current(caller), effort = self:effort(caller) })
 		end
@@ -850,7 +828,7 @@ return {
 			return transform_messages(messages, model, tools, policy)
 		end
 		llm.retry_after_from_text = function(_, _, message)
-			return retry_after_from_text(message)
+			return lib.retry_after_from_text(message)
 		end
 
 		--- close_response(resp): release a provider response's connection now instead of at GC. A
@@ -977,7 +955,7 @@ return {
 				status = status,
 				code = code,
 				type = etype,
-				retry_after_ms = retry_after_from_text(msg),
+				retry_after_ms = lib.retry_after_from_text(msg),
 			}
 			api_kind(err, msg, code, status, e, nil, opts)
 			return err
@@ -1212,7 +1190,7 @@ return {
 					end
 					local server_ms = type(res) == "table" and res.retry_after_ms or nil
 					if not server_ms and kind == "rate_limit" then
-						server_ms = retry_after_from_text(type(res) == "table" and res.message)
+						server_ms = lib.retry_after_from_text(type(res) == "table" and res.message)
 					end
 					local delay
 					if server_ms then

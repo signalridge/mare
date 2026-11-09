@@ -216,6 +216,19 @@ fn owned_by(name: &str, plugin: &str) -> bool {
     name == plugin || name.strip_prefix(plugin).is_some_and(|r| r.starts_with('.'))
 }
 
+/// The one module every built-in may `require` besides its own (`preset/plugins/lua/
+/// mare_lib.lua`): helpers the built-ins share instead of each keeping a copy. A reserved name
+/// rather than a `mare.*` prelude, so the `mare` API stays as SPEC'd: like any built-in module
+/// it is reachable by `require`, but it only wraps what every plugin already has through
+/// `mare`. Served from the built-ins' module dirs only, in a fresh isolated env (not its first
+/// caller's), recorded as owned by that caller so its /reload drops it.
+const BUILTIN_SHARED: &str = "mare_lib";
+
+/// Whether the built-in plugin `plugin` may load module `name`: its own, or the shared one.
+fn builtin_may_require(name: &str, plugin: &str) -> bool {
+    owned_by(name, plugin) || owned_by(name, BUILTIN_SHARED)
+}
+
 #[derive(Clone)]
 pub struct Kernel(pub Arc<KernelInner>);
 
@@ -366,11 +379,14 @@ return setmetatable({}, {
                 m.dirs.iter().map(|(p, d, env)| (p.clone(), d.clone(), lua.registry_value::<Table>(env).ok())).collect()
             };
             let mut tried = String::new();
-            for (plugin, dir, env) in dirs {
+            for (plugin, dir, mut env) in dirs {
+                if owned_by(&name, BUILTIN_SHARED) && !matches!(dir, ModuleDir::Own(_)) {
+                    env = Some(mare_shared::lua::isolated_env(lua)?);
+                }
                 let dir = match dir {
                     ModuleDir::Own(d) => d,
-                    ModuleDir::Shared(d) if owned_by(&name, &plugin) => d,
-                    ModuleDir::Embedded if owned_by(&name, &plugin) => {
+                    ModuleDir::Shared(d) if builtin_may_require(&name, &plugin) => d,
+                    ModuleDir::Embedded if builtin_may_require(&name, &plugin) => {
                         let Some((_, code)) = builtin_modules().iter().find(|(n, _)| *n == name) else { continue };
                         let chunk_name = format!("@builtin/lua/{rel}.lua");
                         let mut chunk =
@@ -429,7 +445,7 @@ return setmetatable({}, {
                 p.parent().map(|dir| dir.join("lua")).filter(|l| l.is_dir()).map(ModuleDir::Shared)
             }
             None if d.source.origin == Origin::Builtin && d.source.code.is_some() => {
-                builtin_modules().iter().any(|(n, _)| owned_by(n, &d.name)).then_some(ModuleDir::Embedded)
+                builtin_modules().iter().any(|(n, _)| builtin_may_require(n, &d.name)).then_some(ModuleDir::Embedded)
             }
             _ => None,
         };

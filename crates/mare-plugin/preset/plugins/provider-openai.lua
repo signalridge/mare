@@ -3,19 +3,6 @@
 --   * API key (OPENAI_API_KEY or /login)  → https://api.openai.com/v1/responses
 -- Refs: pi-ai openai-responses.ts / openai-codex-responses.ts, auth/oauth/openai-codex.ts
 
---- Tool-call arguments as a table. A parse failure is never silently `{}` (SPEC §3.6): the
---- call keeps `parse_error` + `raw_arguments` and the agent returns the error to the model.
-local function parse_args(raw)
-	if raw == nil or raw == "" then
-		return {}
-	end
-	local v, err = mare.json.decode(raw)
-	if type(v) == "table" then
-		return v
-	end
-	return {}, err and tostring(err) or "arguments are not a JSON object"
-end
-
 local CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 local AUTH_BASE = "https://auth.openai.com"
 local REDIRECT_URI = "http://localhost:1455/auth/callback"
@@ -298,17 +285,9 @@ local FATAL = {
 	bio_policy = true,
 }
 
---- `try again in 1.5s` / `try again in 300ms` in a rate-limit message → ms (Codex try_parse_retry_after)
+--- `try again in 1.5s` / `try again in 300ms` in a rate-limit message → ms (shared in mare_lib)
 function M.retry_after_from_text(message)
-	local v, unit = string.match(string.lower(tostring(message or "")), "try again in%s*(%d+%.?%d*)%s*(m?s)")
-	if not v then
-		v, unit = string.match(string.lower(tostring(message or "")), "try again in%s*(%d+%.?%d*)%s*(seconds?)")
-	end
-	v = tonumber(v)
-	if not v then
-		return nil
-	end
-	return unit == "ms" and math.floor(v) or math.floor(v * 1000)
+	return require("mare_lib").retry_after_from_text(message)
 end
 
 --- Structured error from an API error message/code (overflow vs retryable vs fatal).
@@ -433,7 +412,7 @@ function M.new_parser(sink)
 				end
 				table.insert(P.content, { type = "text", text = table.concat(parts) })
 			elseif item.type == "function_call" then
-				local args, perr = parse_args(item.arguments)
+				local args, perr = require("mare_lib").parse_args(item.arguments)
 				table.insert(P.content, {
 					type = "tool_call",
 					id = item.call_id,

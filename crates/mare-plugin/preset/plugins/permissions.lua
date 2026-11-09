@@ -93,6 +93,7 @@ return {
 	apply = function(ctx, cfg)
 		local rules_file = cfg.rules_file or (mare.paths.state .. "/permissions.json")
 		local child = mare.mode == "child"
+		local lib = require("mare_lib") -- helpers shared by the built-ins
 
 		-- preset tables: built-ins < `presets` option
 		local LEVEL_RANK = { ["read-only"] = 1, ["workspace-write"] = 2, ["danger-full-access"] = 3 }
@@ -128,19 +129,8 @@ return {
 		---------------------------------------------------------------------------
 		-- small helpers
 		---------------------------------------------------------------------------
-		-- state.json through mare.state (locked, atomic; a corrupt file is never overwritten)
-		local function load_state()
-			return mare.state.read() or {}
-		end
-		local function save_state(key, value)
-			if child then
-				return
-			end
-			local ok, err = pcall(mare.state.set, key, value)
-			if not ok then
-				ctx:log("warn", "state.json: " .. tostring(err))
-			end
-		end
+		-- state.json through mare.state (locked, atomic; a corrupt file is never overwritten);
+		-- writes go through lib.save_state (never from a child, failures logged)
 		-- rules file: { version = 1, rules = {...}, ... } — unknown top-level fields and unknown
 		-- rule fields are kept verbatim when rewriting (SPEC §1 "格式能演进")
 		local RULES_VERSION = 1
@@ -186,16 +176,7 @@ return {
 			end
 			return out
 		end
-		local function copy(t)
-			if type(t) ~= "table" then
-				return t
-			end
-			local o = {}
-			for k, v in pairs(t) do
-				o[k] = type(v) == "table" and copy(v) or v
-			end
-			return o
-		end
+		local copy = lib.copy_deep
 
 		---------------------------------------------------------------------------
 		-- presets → sandbox specs
@@ -323,7 +304,7 @@ return {
 			end
 			-- first switch to full access: confirm once (interactive switches only)
 			if LIKE[name] == "full-access" and opts.confirm and LIKE[P.preset] ~= "full-access" then
-				local st = load_state()
+				local st = mare.state.read() or {}
 				if not st.full_access_confirmed then
 					if not mare.ui.connected() then
 						return nil, "full access needs a confirmation the first time"
@@ -335,7 +316,7 @@ return {
 					if not ok then
 						return nil, "cancelled"
 					end
-					save_state("full_access_confirmed", true)
+					lib.save_state(ctx, "full_access_confirmed", true)
 				end
 			end
 			local ok, err = apply_sandbox(spec_for(name))
@@ -765,16 +746,6 @@ return {
 				return r.tool and r.tool == call.name
 			end)
 		end
-		local function copy_deep(t)
-			if type(t) ~= "table" then
-				return t
-			end
-			local o = {}
-			for k, x in pairs(t) do
-				o[k] = copy_deep(x)
-			end
-			return o
-		end
 		--- permission/parse: listeners see a copy of the authoritative parse; only tightening
 		--- survives (analyzable → not, a segment → unanalyzable, deny reasons, notes)
 		function tighten_parse(parsed, command, tool, shell)
@@ -782,11 +753,11 @@ return {
 				return parsed
 			end
 			local got =
-				ctx:waterfall("permission/parse", copy_deep(parsed), { command = command, tool = tool, shell = shell })
+				ctx:waterfall("permission/parse", copy(parsed), { command = command, tool = tool, shell = shell })
 			if type(got) ~= "table" then
 				return parsed
 			end
-			local out = copy_deep(parsed)
+			local out = copy(parsed)
 			out.notes = {}
 			if type(got.notes) == "table" then
 				for _, n in ipairs(got.notes) do
@@ -1533,16 +1504,16 @@ return {
 			if not mare.ui.connected() or child then
 				return
 			end
-			if win_default() and not load_state().sandbox_setup_hint_shown then
-				save_state("sandbox_setup_hint_shown", true)
+			if win_default() and not (mare.state.read() or {}).sandbox_setup_hint_shown then
+				lib.save_state(ctx, "sandbox_setup_hint_shown", true)
 				mare.ui.notify(
 					"Sandbox: network is not controlled on this Windows tier (PARTIAL; file writes are still "
 						.. "restricted) — run `mare sandbox setup` once to add network control",
 					"warning"
 				)
 			end
-			if not load_state().permissions_intro_shown then
-				save_state("permissions_intro_shown", true)
+			if not (mare.state.read() or {}).permissions_intro_shown then
+				lib.save_state(ctx, "permissions_intro_shown", true)
 				mare.ui.notify(
 					("Permissions: %s (%s) — /permission to change"):format(
 						LABEL[P.preset],

@@ -562,6 +562,21 @@ async fn builtin_implementation_modules_load_on_first_use() {
         assert!(!loaded("commands.plugins").await, "a reload drops the plugin's modules");
         let err: String = eval(&h, r#"local ok, e = pcall(require, "nosuchplugin.panel"); return tostring(e)"#).await;
         assert!(err.contains("not found"), "{err}");
+        // the one shared module (`mare_lib`) every built-in may require; llm loads it in apply
+        assert!(loaded("mare_lib").await, "loaded by the built-ins that use it");
+        // retry_after_from_text accepts what llm's and provider-openai's copies each accepted
+        let retry: String = eval(
+            &h,
+            r#"local f = require("mare_lib").retry_after_from_text
+            local out = {}
+            for _, m in ipairs({ "Try again in 1.5s", "try again in .5s", "try again in10ms",
+                "try again in 2 seconds", "try again later" }) do
+                out[#out + 1] = tostring(f(m))
+            end
+            return table.concat(out, ",")"#,
+        )
+        .await;
+        assert_eq!(retry, "1500,500,10,2000,nil");
         h.shutdown().await;
     })
     .await

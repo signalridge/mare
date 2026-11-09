@@ -15,13 +15,6 @@ return {
 		timeout_ms = 5000,
 	},
 	apply = function(ctx, cfg)
-		-- state.json through mare.state (locked, atomic; a corrupt file is never overwritten)
-		local function load_state()
-			return mare.state.read() or {}
-		end
-		local function save(key, value)
-			pcall(mare.state.set, key, value)
-		end
 		local function enabled()
 			local o = mare.o or mare.config or {}
 			return cfg.enabled ~= false and o.update_check ~= false
@@ -65,7 +58,7 @@ return {
 			if type(tag) ~= "string" then
 				return nil, "no tag_name"
 			end
-			save("update_check_at", os.time())
+			pcall(mare.state.set, "update_check_at", os.time()) -- locked, atomic; never over a corrupt file
 			local res = { latest = tag, current = mare.version, newer = newer(tag, mare.version) }
 			if res.newer then
 				ctx:emit("update-check/available", res)
@@ -80,7 +73,7 @@ return {
 			if mare.mode ~= "tui" or mare.debug_build or not enabled() then
 				return
 			end
-			local last = load_state().update_check_at or 0
+			local last = (mare.state.read() or {}).update_check_at or 0
 			if os.time() - last < cfg.interval_hours * 3600 then
 				return
 			end
