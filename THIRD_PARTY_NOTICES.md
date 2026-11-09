@@ -371,7 +371,18 @@ verbatim copy (constants and rules are taken from the sources as noted in the mo
   queue around it is mare's.
 - `crates/mare-tui/src/reflow.rs` — the 75 ms resize debounce and the per-terminal replay row
   caps are ported from Codex `codex-rs/tui/src/transcript_reflow.rs` and `resize_reflow_cap.rs`
-  (Apache-2.0); keeping `CSI 3J` optional follows Ink `ink.tsx` (MIT, Copyright (c) Vadim Demedes).
+  (Apache-2.0); clearing the scrollback (`CSI 3J`) and replaying the whole transcript on every
+  resize follows Codex `custom_terminal.rs` `clear_scrollback_and_visible_screen_ansi`.
+- `crates/mare-cli/src/app.rs` (`run_action`: Esc / Ctrl+C / Ctrl+D per state, SPEC §6.8.1),
+  `crates/mare-binding/src/stopping.rs` and the `key/interrupt` handlers in `ui.lua`,
+  `shell-mode.lua`, `compact.lua` — behaviour only, no code copied: the layered Ctrl+C and the
+  two-press exit after pi `coding-agent/src/modes/interactive/interactive-mode.ts` (MIT, Copyright
+  (c) 2025 Mario Zechner; also the queued-messages-back-to-the-editor rule and Esc leaving bash
+  mode), Kimi Code `editor-keyboard.ts` (MIT, Copyright (c) 2026 Moonshot AI; double-Esc window,
+  undo selector, `cancelCompaction`), jcode `app/input.rs` (MIT, Copyright (c) 2025 Jeremy Huang;
+  recoverable clear, Ctrl+C copies a selection), and Codex `chatwidget`, `bottom_pane`,
+  `approval_overlay.rs`, `app_backtrack.rs` (Apache-2.0; menus and overlays take Esc first,
+  Ctrl+C in an approval cancels the turn, double-Esc only on an empty composer).
 - `crates/mare-tui/src/paste.rs` — the paste-burst thresholds and the "direct insert" Enter rule
   are ported from Codex `codex-rs/tui/src/bottom_pane/paste_burst.rs` (Apache-2.0); the 150 ms
   stray-Enter guard follows jcode `app/input/paste_guard.rs` (MIT).
@@ -428,6 +439,18 @@ conversion), `provider-anthropic.lua`, `provider-openai-compat.lua`, `provider-g
 - `crates/mare-binding/src/platform.rs` `isolate` ports Codex `utils/pty/src/process_group.rs`
   (`set_parent_death_signal`, `detach_from_tty`). Copyright 2025 OpenAI, Apache-2.0 (see the first
   Codex section).
+- `crates/mare-binding/src/platform.rs` `Terminal` (PTY children mare starts itself, SPEC §2.2 /
+  §8.1): the Unix side ports Codex `utils/pty/src/pty.rs` (`spawn_process_preserving_fds`:
+  `std::process::Command` with a pre-exec hook — signal reset, `setsid`, `TIOCSCTTY` — and
+  `open_unix_pty` with close-on-exec ends; `close_inherited_fds_except`) plus `process_group.rs`
+  (`PR_SET_PDEATHSIG` with the parent re-check; mare sends SIGKILL). The Windows side follows Codex
+  `utils/pty/src/win` (`psuedocon.rs` `CreatePseudoConsole` / `CreateProcessW` with
+  `STARTF_USESTDHANDLES` and invalid std handles, the resize-quirk flag and the child-`PATH` /
+  `PATHEXT` program search; `procthreadattr.rs` attribute list; `job.rs`), with the process
+  started `CREATE_SUSPENDED`, put in its Job Object and resumed through its main-thread handle
+  instead of Codex's job attribute. Copyright 2025 OpenAI, Apache-2.0 (see the first Codex
+  section). Codex took those Windows files from WezTerm (`pty` crate, MIT License, Copyright (c)
+  2018-Present Wez Furlong; same MIT text as the pi-rust notice below with that copyright line).
 - `crates/mare-binding/src/outdecode.rs` is ported from pi-rust
   `crates/rpi-tools/src/output_decode.rs`. Its non-Windows encoding guess (`guess_encoding`) ports Codex
   `protocol/src/exec_output.rs` (`detect_encoding`, `looks_like_windows_1252_punctuation`;
@@ -504,7 +527,13 @@ SOFTWARE.
   `DEFAULT_URL_FORMAT` and the 120 s default timeout come from lazy.nvim `lua/lazy/core/config.lua`
   (`git.url_format`, `git.timeout`). lazy.nvim is Apache-2.0 (github.com/folke/lazy.nvim; its LICENSE names no copyright line). Address
   classification follows git's own rules (`transport.c`, `connect.c` `url_is_local_not_ssh`,
-  GPL-2.0), reimplemented from the documented behaviour; no git code was copied.
+  GPL-2.0), reimplemented from the documented behaviour; no git code was copied. Unlike lazy.nvim,
+  a `core.sshCommand` from the user's git config is kept (batch mode appended), not overridden,
+  and a lone `GIT_SSH` (git's precedence: `GIT_SSH_COMMAND` > `core.sshCommand` > `GIT_SSH`) is left alone.
+  The Windows timeout kill (git started suspended, put in a Job Object, then resumed) follows the
+  same scheme as `crates/mare-binding/src/platform.rs`: DeepSeek Harness
+  `packages/subprocess/win32-process` (MIT, see the DeepSeek Harness section) and Codex
+  `windows-sandbox-rs` `process.rs` (Apache-2.0, see the first Codex section); no code was copied.
 
 ## Package declarations, management and kernel conveniences (SPEC §3.3 "对照后补齐的部分")
 
@@ -649,3 +678,17 @@ the stream on that error. Without it, a TUI whose terminal disappears without a 
 Its license is kept in `vendor/crossterm/LICENSE`:
 
 Copyright (c) 2019 Timon. MIT License (full text in `vendor/crossterm/LICENSE`).
+
+## Background jobs and notifications (SPEC §5.7, §6.8) — DeepSeek Harness, Codex, Kimi Code
+
+- `crates/mare-plugin/preset/plugins/tools.lua` (`command_handle`): a command moved to the
+  background is tracked as its own job that ends on its end marker, never the persistent shell,
+  after DeepSeek Harness `shell/tool-bash/src/index.ts` (the command's own execution is promoted).
+  MIT License, Copyright (c) DeepSeek (license text in the dsh section).
+- `crates/mare-plugin/preset/plugins/notify.lua` `cmd`: an external program told about a finished
+  turn with a JSON object whose kebab-case fields (`type = "agent-turn-complete"`, `turn-id`, `cwd`,
+  `last-assistant-message`) follow Codex `hooks/src/legacy_notify.rs` (config `notify`); mare sends
+  it on stdin instead of argv. Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
+- Ctrl+B moving every running foreground command to the background follows Kimi Code
+  `apps/kimi-code/src/tui/utils/foreground-task.ts` (`pickForegroundTasks`: detach them all).
+  Behaviour only, no code taken. MIT License, Copyright (c) Moonshot AI.
