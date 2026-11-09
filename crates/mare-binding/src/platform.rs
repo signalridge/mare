@@ -655,6 +655,10 @@ pub struct TerminalCommand<'a> {
     pub rows: u16,
 }
 
+/// A step run in a [`Terminal`]'s child right before exec ([`Terminal::spawn_restricted`]).
+#[cfg(unix)]
+pub type PreExec = Box<dyn FnMut() -> io::Result<()> + Send + Sync>;
+
 /// A [`Terminal`]'s output (read on a blocking thread).
 pub type TerminalReader = Box<dyn io::Read + Send>;
 /// A [`Terminal`]'s input (written on a blocking thread).
@@ -663,7 +667,21 @@ pub type TerminalWriter = Box<dyn io::Write + Send>;
 impl Terminal {
     /// Start the program; returns the terminal plus its output reader and input writer.
     pub fn spawn(c: TerminalCommand<'_>) -> io::Result<(Self, TerminalReader, TerminalWriter)> {
+        #[cfg(unix)]
+        let (imp, r, w) = term::Imp::spawn(c, None)?;
+        #[cfg(windows)]
         let (imp, r, w) = term::Imp::spawn(c)?;
+        Ok((Self { imp }, r, w))
+    }
+    /// [`Terminal::spawn`], with `restrict` run in the child as the last step before exec (after
+    /// the session, signal and descriptor setup): a sandbox's Landlock ruleset / seccomp filter,
+    /// exactly where `mare.proc` installs them. It must be async-signal-safe.
+    #[cfg(unix)]
+    pub fn spawn_restricted(
+        c: TerminalCommand<'_>,
+        restrict: PreExec,
+    ) -> io::Result<(Self, TerminalReader, TerminalWriter)> {
+        let (imp, r, w) = term::Imp::spawn(c, Some(restrict))?;
         Ok((Self { imp }, r, w))
     }
     pub fn pid(&self) -> u32 {
@@ -679,6 +697,15 @@ impl Terminal {
     }
     pub fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
         self.imp.resize(cols, rows)
+    }
+}
+
+/// The master side, for polling it (the TUI e2e tests wait on it with a timeout so they can
+/// close every master fd and produce a real hangup).
+#[cfg(unix)]
+impl std::os::fd::AsRawFd for Terminal {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.imp.master.as_raw_fd()
     }
 }
 
@@ -817,6 +844,7 @@ mod term {
     impl Imp {
         pub fn spawn(
             c: super::TerminalCommand<'_>,
+            mut restrict: Option<super::PreExec>,
         ) -> io::Result<(Self, super::TerminalReader, super::TerminalWriter)> {
             let (master, slave) = open_pty(c.cols, c.rows)?;
             let mut cmd = Command::new(c.prog);
@@ -863,6 +891,10 @@ mod term {
                         return Err(io::Error::last_os_error());
                     }
                     cloexec_inherited();
+                    // the sandbox's own restrictions come last: nothing above needs what they forbid
+                    if let Some(r) = restrict.as_mut() {
+                        r()?;
+                    }
                     Ok(())
                 });
             }
@@ -1114,7 +1146,10 @@ mod term {
         pub fn kill(&mut self) -> io::Result<()> {
             if unsafe { TerminateProcess(self.process, 1) } == 0 {
                 let e = io::Error::last_os_error();
-                if !matches!(self.try_wait(), Ok(Some(_))) {
+                // a process already on its way out (the job was just terminated: that is
+                // asynchronous) refuses TerminateProcess with ERROR_ACCESS_DENIED; give the
+                // exit a moment to land before calling it a failure
+                if unsafe { WaitForSingleObject(self.process, 2000) } != WAIT_OBJECT_0 {
                     return Err(e);
                 }
             }

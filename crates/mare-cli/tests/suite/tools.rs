@@ -891,7 +891,9 @@ async fn a_flooded_persistent_shell_stays_bounded() {
 }
 
 /// spawned commands get a UTF-8 locale when the user's environment sets none, never overriding
-/// one that is set
+/// one that is set. Checked on the environment mare hands the command, not on what the command
+/// prints: commands run in a login shell, and a profile that exports LANG (the GitHub macOS and
+/// Ubuntu runners do) rightly wins over both mare's default and the inherited value.
 #[cfg(unix)]
 #[tokio::test]
 async fn commands_get_a_utf8_locale_only_when_none_is_set() {
@@ -903,15 +905,25 @@ async fn commands_get_a_utf8_locale_only_when_none_is_set() {
                 std::env::remove_var(k);
             }
         }
+        let locale = |h: std::sync::Arc<mare_host::Host>| async move {
+            let v: (Option<String>, Option<String>) =
+                eval(&h, "local e = T:process_env(nil); return e.LANG, e.LC_CTYPE").await;
+            h.shutdown().await;
+            v
+        };
+        let want = if cfg!(target_os = "macos") { "en_US.UTF-8" } else { "C.UTF-8" };
+        assert_eq!(locale(host(&env).await).await, (Some(want.into()), Some(want.into())));
+        // the default reaches the command (GH_PAGER is set alongside it, and no profile touches it)
         let h = host(&env).await;
-        let r = call(&h, "bash", json!({ "command": "echo \"lang=$LANG gh=$GH_PAGER\"", "workdir": "." })).await;
-        assert!(text(&r).contains(".UTF-8 gh=cat"), "{r}");
+        let r = call(&h, "bash", json!({ "command": "echo \"gh=$GH_PAGER\"", "workdir": "." })).await;
+        assert!(text(&r).contains("gh=cat"), "{r}");
         h.shutdown().await;
-        env.set_var("LANG", "fr_FR.ISO8859-1");
-        let h = host(&env).await;
-        let r = call(&h, "bash", json!({ "command": "echo \"lang=$LANG\"", "workdir": "." })).await;
-        assert!(text(&r).contains("lang=fr_FR.ISO8859-1"), "{r}");
-        h.shutdown().await;
+        for k in ["LANG", "LC_ALL", "LC_CTYPE"] {
+            env.set_var(k, "fr_FR.ISO8859-1");
+            assert_eq!(locale(host(&env).await).await, (None, None), "{k} set: inherited, not overridden");
+            // SAFETY: as above
+            unsafe { std::env::remove_var(k) };
+        }
     })
     .await
 }

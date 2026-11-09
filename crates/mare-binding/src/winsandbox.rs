@@ -153,7 +153,8 @@ pub fn helper_exe() -> PathBuf {
     exe
 }
 
-fn pid_alive(pid: u32) -> bool {
+/// Is a process with this pid still running? (Also the peer registry's check on Windows.)
+pub(crate) fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         unsafe { libc::kill(pid as i32, 0) == 0 }
@@ -378,7 +379,8 @@ pub(crate) mod win {
         unsafe {
             let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if h.is_null() {
-                return false;
+                // a process we may not open (another user's, protected) exists all the same
+                return GetLastError() == 5; // ERROR_ACCESS_DENIED
             }
             let mut code = 0u32;
             let ok = GetExitCodeProcess(h, &mut code) != 0;

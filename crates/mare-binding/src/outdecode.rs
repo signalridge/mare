@@ -285,7 +285,12 @@ mod tests {
     fn smart_punctuation_is_not_read_as_cyrillic() {
         // Codex exec_output tests: “test” in Windows-1252
         let bytes = b"\x93test\x94\n";
-        assert_eq!(decode_in_reads(&mut StreamDecoder::new(), bytes, 2), "\u{201c}test\u{201d}\n");
+        assert_eq!(guess_encoding(bytes), encoding_rs::WINDOWS_1252);
+        // the default decoder guesses only off Windows: there a non-UTF-8 span is decoded in the
+        // console code page (whatever the host's is: 65001 on CI runners), never guessed
+        if !cfg!(windows) {
+            assert_eq!(decode_in_reads(&mut StreamDecoder::new(), bytes, 2), "\u{201c}test\u{201d}\n");
+        }
     }
 
     #[test]

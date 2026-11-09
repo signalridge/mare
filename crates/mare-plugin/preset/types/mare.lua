@@ -613,7 +613,8 @@ function LlmService:clamp_effort(model, effort) end
 --- Retries per SPEC §8.1 (shared classifier; Retry-After over `retry_after_max_ms` fails at once;
 --- overloaded at most `overloaded_retries`; ±10% jitter; transport retries on a fresh connection);
 --- every provider gets an idle watchdog (`stream_idle_timeout_ms` × effort: high ×2, xhigh ×3, max ×4)
---- and the same budget for response headers. The provider sees a converted copy of the history
+--- and the same budget for response headers; SSE lines / events over `sse_max_line_bytes` /
+--- `sse_max_event_bytes` (16 MiB each) are a malformed_response. The provider sees a converted copy of the history
 --- (SPEC §5.3.1); a request that crashed mare `crash_limit` times is refused (error_kind crash_limit).
 ---@param req {model?: mare.Model, system?: string, messages: mare.Message[], tools?: table[], effort?: string, cancel?: mare.Token, cache?: boolean, session_id?: string}
 ---@param sink? fun(ev: table)
@@ -1562,8 +1563,10 @@ mare.http = {}
 --- response headers; `fresh`: a new connection instead of a pooled one. Proxies come from
 --- HTTP(S)_PROXY / ALL_PROXY / NO_PROXY (SOCKS and PAC are a clear error); a custom CA bundle from
 --- MARE_CA_CERTIFICATE, else SSL_CERT_FILE. `proxy`: this request's own HTTP(S) proxy (NO_PROXY
---- still applies); `connect_timeout_ms`: its connect timeout (default 30 s).
----@param opts {url: string, method?: string, headers?: table<string,string>, body?: string, json?: any, form?: table<string,string>, timeout_ms?: number, cancel?: mare.Token, idle_timeout_ms?: number, header_timeout_ms?: number, fresh?: boolean, proxy?: string, connect_timeout_ms?: number}
+--- still applies); `connect_timeout_ms`: its connect timeout (default 30 s). `sse_max_line_bytes`
+--- / `sse_max_event_bytes`: `next_event` fails with `malformed_response` once one SSE line, or one
+--- event's lines together, exceed this many bytes (default 16 MiB each).
+---@param opts {url: string, method?: string, headers?: table<string,string>, body?: string, json?: any, form?: table<string,string>, timeout_ms?: number, cancel?: mare.Token, idle_timeout_ms?: number, header_timeout_ms?: number, fresh?: boolean, proxy?: string, connect_timeout_ms?: number, sse_max_line_bytes?: number, sse_max_event_bytes?: number}
 ---@return mare.Response
 function mare.http.request(opts) end
 --- `retry-after-ms`, or `Retry-After` in seconds or as an HTTP date, in milliseconds.
@@ -2547,7 +2550,8 @@ function Pty:sandbox() end
 mare.pty = {}
 --- Run a program in a pseudo-terminal (interactive tools). Inside a confined tool call (or with
 --- `sandbox`) the program is confined like `mare.proc`: Seatbelt / bubblewrap wrap it inside the
---- PTY; on Windows the sandbox runner owns the ConPTY and bridges it; Landlock refuses.
+--- PTY; Landlock (and bubblewrap's Unix-socket filter) apply in the terminal child before exec;
+--- on Windows the sandbox runner owns the ConPTY and bridges it.
 ---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, cols?: integer, rows?: integer, sandbox?: mare.SandboxSpec}
 ---@return mare.Pty
 function mare.pty.spawn(opts) end

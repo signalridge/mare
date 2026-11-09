@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crate::tty::{KeyCode, KeyEvent, KeyEventKind, Modifiers};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::style::*;
@@ -584,9 +584,9 @@ impl Editor {
             return EditorAction::None;
         }
         let m = ev.modifiers;
-        let ctrl = m.contains(KeyModifiers::CONTROL);
-        let alt = m.contains(KeyModifiers::ALT);
-        let shift = m.contains(KeyModifiers::SHIFT);
+        let ctrl = m.contains(Modifiers::CONTROL);
+        let alt = m.contains(Modifiers::ALT);
+        let shift = m.contains(Modifiers::SHIFT);
         let plain = !ctrl && !alt;
 
         let vertical = matches!(ev.code, KeyCode::Up | KeyCode::Down);
@@ -1034,13 +1034,13 @@ mod tests {
     use super::*;
 
     fn key(code: KeyCode) -> KeyEvent {
-        KeyEvent::new(code, KeyModifiers::NONE)
+        KeyEvent::new(code, Modifiers::NONE)
     }
     fn ctrl(c: char) -> KeyEvent {
-        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+        KeyEvent::new(KeyCode::Char(c), Modifiers::CONTROL)
     }
     fn alt(code: KeyCode) -> KeyEvent {
-        KeyEvent::new(code, KeyModifiers::ALT)
+        KeyEvent::new(code, Modifiers::ALT)
     }
     fn typ(e: &mut Editor, s: &str) {
         for c in s.chars() {
@@ -1070,7 +1070,7 @@ mod tests {
         assert_eq!(e.cursor().1, "foo bar.baz ".len());
         e.handle_key(alt(KeyCode::Char('b')));
         assert_eq!(e.cursor().1, "foo bar.".len());
-        e.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL));
+        e.handle_key(KeyEvent::new(KeyCode::Right, Modifiers::CONTROL));
         assert_eq!(e.cursor().1, "foo bar.baz".len());
         e.handle_key(ctrl('w'));
         assert_eq!(e.raw_text(), "foo bar. qux");
@@ -1094,7 +1094,7 @@ mod tests {
         assert_eq!(e.handle_key(key(KeyCode::Enter)), EditorAction::Changed);
         typ(&mut e, "b");
         assert_eq!(e.raw_text(), "a\nb");
-        e.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+        e.handle_key(KeyEvent::new(KeyCode::Enter, Modifiers::SHIFT));
         typ(&mut e, "c");
         assert_eq!(e.handle_key(key(KeyCode::Enter)), EditorAction::Submit("a\nb\nc".into()));
         assert!(e.is_empty());
@@ -1185,7 +1185,7 @@ mod tests {
         assert_eq!(e.cursor().1, "你好世".len());
         e.handle_key(alt(KeyCode::Left));
         assert_eq!(e.cursor().1, "你好".len());
-        e.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL));
+        e.handle_key(KeyEvent::new(KeyCode::Right, Modifiers::CONTROL));
         assert_eq!(e.cursor().1, "你好世".len());
         e.handle_key(ctrl('w'));
         assert_eq!(e.raw_text(), "你好界 foo.bar");
@@ -1358,7 +1358,7 @@ mod tests {
         e.replace_current_token("@src/main.rs ");
         assert_eq!(e.raw_text(), "look at @src/main.rs ");
         assert_eq!(e.current_token(), None);
-        assert_eq!(e.handle_key(key(KeyCode::Esc)), EditorAction::Unhandled);
+        assert_eq!(e.handle_key(key(KeyCode::Escape)), EditorAction::Unhandled);
         assert_eq!(e.handle_key(key(KeyCode::Tab)), EditorAction::Unhandled);
         assert_eq!(e.handle_key(ctrl('t')), EditorAction::Unhandled);
     }

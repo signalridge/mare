@@ -3,11 +3,13 @@
 //!
 //! Under a sandbox policy (a confined tool call, or an explicit `sandbox` option) the terminal's
 //! child is confined like `mare.proc` (SPEC §3.6 / §5.9):
-//! - Seatbelt / bubblewrap: the wrapper itself runs inside the PTY and execs the command;
+//! - Seatbelt / bubblewrap: the wrapper itself runs inside the PTY and execs the command (under
+//!   bubblewrap with a restricted network, plus the seccomp Unix-socket filter `mare.proc` adds);
+//! - Landlock: the ruleset and seccomp filter go on in the terminal's own pre-exec step, as for
+//!   `mare.proc`; the terminal device (`/dev/tty`) stays writable;
 //! - Windows (restricted token / sandbox account): the console can't be shared with the confined
 //!   process, so the sandbox runner creates the ConPTY itself and bridges it over its stdio
 //!   ([`crate::ptybridge`]: raw output back, framed input + resizes in);
-//! - Landlock has no hook to run in a PTY child before exec: refused with a clear message.
 
 use std::io::{Read, Write};
 use std::sync::Mutex;
@@ -15,7 +17,12 @@ use std::sync::Mutex;
 use mlua::{Lua, Table, UserData, UserDataMethods, Value};
 
 use super::ossandbox::{Backend, Prepared};
+#[cfg(unix)]
+use super::platform::PreExec;
 use super::platform::{self, Terminal, TerminalCommand};
+/// no pre-exec step on Windows (a confined terminal is bridged by the sandbox runner)
+#[cfg(windows)]
+type PreExec = std::convert::Infallible;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use mare_shared::lua::rt_err;
@@ -212,6 +219,7 @@ fn spawn_native(
     prog: &str,
     args: &[String],
     extra_env: &[(String, String)],
+    restrict: Option<PreExec>,
     tx: mpsc::UnboundedSender<Vec<u8>>,
 ) -> mlua::Result<Inner> {
     // scrubbed parent environment first, explicit variables after (SPEC §3.6 part two.6)
@@ -219,9 +227,18 @@ fn spawn_native(
         .into_iter()
         .chain(s.env.iter().chain(extra_env).map(|(k, v)| (k.into(), v.into())))
         .collect();
-    let (term, mut reader, mut w) =
-        Terminal::spawn(TerminalCommand { prog, args, cwd: &s.cwd, env, cols: s.cols, rows: s.rows })
-            .map_err(|e| rt_err(format!("spawn {prog}: {e}")))?;
+    let c = TerminalCommand { prog, args, cwd: &s.cwd, env, cols: s.cols, rows: s.rows };
+    #[cfg(unix)]
+    let started = match restrict {
+        Some(r) => Terminal::spawn_restricted(c, r),
+        None => Terminal::spawn(c),
+    };
+    #[cfg(windows)]
+    let started = match restrict {
+        Some(never) => match never {},
+        None => Terminal::spawn(c),
+    };
+    let (term, mut reader, mut w) = started.map_err(|e| rt_err(format!("spawn {prog}: {e}")))?;
     let (writer, input) = std::sync::mpsc::channel::<Vec<u8>>();
     std::thread::Builder::new()
         .name("mare-pty-writer".into())
@@ -311,6 +328,26 @@ fn spawn_bridged(s: &Spec, p: &Prepared, tx: mpsc::UnboundedSender<Vec<u8>>) -> 
     Ok(Inner::Bridged { input, child: Box::new(Mutex::new(child)), pid })
 }
 
+/// The sandbox restrictions a confined child gets right before exec, exactly as `mare.proc`
+/// installs them (proc.rs `build`): Landlock children always get the seccomp filter (its base
+/// set: no ptrace / process_vm_*); bubblewrap only when Unix sockets are restricted.
+#[cfg(target_os = "linux")]
+fn pre_exec_restrict(w: &super::ossandbox::Wrapped) -> mlua::Result<Option<PreExec>> {
+    if w.landlock_rw.is_none() && !w.socket_block.any() {
+        return Ok(None);
+    }
+    let rw = w.landlock_rw.clone();
+    let filter = super::ossandbox::seccomp_filter(w.socket_block).map_err(rt_err)?;
+    Ok(Some(Box::new(move || super::ossandbox::child_restrict(rw.as_deref(), Some(&filter)))))
+}
+
+/// Only Linux backends restrict in the child (Seatbelt wraps; Windows bridges).
+#[cfg(not(target_os = "linux"))]
+fn pre_exec_restrict(w: &super::ossandbox::Wrapped) -> mlua::Result<Option<PreExec>> {
+    let _ = (&w.landlock_rw, w.socket_block);
+    Ok(None)
+}
+
 /// spawn{cmd, args, cwd, env, cols=80, rows=24, sandbox?} -> Pty
 fn spawn(opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
     let s = spec(&opts, default_cwd)?;
@@ -319,30 +356,21 @@ fn spawn(opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
     let sandbox = Prepared::new(&requested, std::path::Path::new(&s.cwd))?;
     let (tx, rx) = mpsc::unbounded_channel();
     let inner = match &sandbox {
-        None => spawn_native(&s, &s.cmd, &s.args, &[], tx)?,
+        None => spawn_native(&s, &s.cmd, &s.args, &[], None, tx)?,
         Some(p) => match p.backend {
             Backend::WinAcl | Backend::WinUser => spawn_bridged(&s, p, tx)?,
-            Backend::Landlock { .. } => {
-                return Err(rt_err(format!(
-                    "sandbox: a terminal (pty) can't be confined by Landlock under {} mode (it has no \
-                     pre-exec hook for PTY children); refused — use mare.proc, or bubblewrap",
-                    p.policy.level.as_str()
-                )));
-            }
-            // Seatbelt / bubblewrap: the wrapper runs in the PTY and execs the command confined
+            // Seatbelt / bubblewrap: the wrapper runs in the PTY and execs the command confined;
+            // Landlock: the command itself, restricted in the terminal's pre-exec step
             _ => {
-                let w = p.wrap(&s.cmd, &s.args);
-                if w.socket_block.any() {
-                    // the seccomp socket filter needs a pre-exec hook PTY children don't have:
-                    // the unix_socket dimension couldn't be enforced — refuse, don't weaken
-                    return Err(rt_err(format!(
-                        "{}: a terminal (pty) under {} with a restricted network can't block Unix sockets \
-                         (no pre-exec hook for PTY children); refused — use mare.proc",
-                        crate::ossandbox::SANDBOX_INSUFFICIENT,
-                        p.backend.name()
-                    )));
+                #[allow(unused_mut)]
+                let mut w = p.wrap(&s.cmd, &s.args);
+                // a terminal program reopens its controlling terminal by name (`/dev/tty`: ssh,
+                // sudo, editors); the device is its own, so writing it confines nothing
+                if let Some(rw) = w.landlock_rw.as_mut() {
+                    rw.push("/dev/tty".into());
                 }
-                spawn_native(&s, &w.prog, &w.args, &w.env, tx)?
+                let restrict = pre_exec_restrict(&w)?;
+                spawn_native(&s, &w.prog, &w.args, &w.env, restrict, tx)?
             }
         },
     };
@@ -380,7 +408,7 @@ mod windows_tests {
             rows: 24,
         };
         let (tx, rx) = mpsc::unbounded_channel();
-        let inner = spawn_native(&s, &s.cmd, &s.args, &[], tx).expect("spawn");
+        let inner = spawn_native(&s, &s.cmd, &s.args, &[], None, tx).expect("spawn");
         let pty =
             Pty { inner, rx: AsyncMutex::new(rx), _sandbox: None, _pgroup: crate::pgroups::Registered::new(None) };
         let pid = pty.pid();

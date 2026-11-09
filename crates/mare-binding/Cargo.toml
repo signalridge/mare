@@ -27,25 +27,25 @@ tokio-util.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
 # MCP client: the official Rust SDK (SPEC §2; Codex pins it too) — client features only
-rmcp = { version = "3.9", default-features = false, features = [
+rmcp = { workspace = true, features = [
     "client",
     "transport-child-process",
     "transport-streamable-http-client-reqwest",
     "auth",
 ] }
-async-trait = "0.1"
+async-trait.workspace = true
 # reqwest's own proxy matcher (HTTP(S)_PROXY / NO_PROXY) for the sandbox proxy's upstream; already built via reqwest
-hyper-util = { version = "0.1.21", default-features = false, features = ["client-proxy"] }
-http = "1"
+hyper-util = { workspace = true, features = ["client-proxy"] }
+http.workspace = true
 httparse.workspace = true
-eventsource-stream.workspace = true
+memchr.workspace = true # SSE line scanning (crate::sse); already built via regex
 bytes.workspace = true
 url.workspace = true
 # Responses WebSocket transport (SPEC §4, after Codex responses_websocket.rs); TLS through the same
 # rustls + platform verifier reqwest uses
-tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "__rustls-tls"] }
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
-rustls-platform-verifier = "0.7"
+tokio-tungstenite = { workspace = true, features = ["connect", "__rustls-tls"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-platform-verifier.workspace = true
 libc.workspace = true
 sha2.workspace = true
 base64.workspace = true
@@ -64,13 +64,13 @@ serde_json.workspace = true
 tracing.workspace = true
 anyhow.workspace = true
 dirs.workspace = true
-encoding_rs = "0.8.44"
-chardetng = "1.0" # Codex exec_output detect_encoding; 1.0 API (guess with Utf8Detection)
+encoding_rs.workspace = true
+chardetng.workspace = true # Codex exec_output detect_encoding; 1.0 API (guess with Utf8Detection)
 yaml-rust2.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-codepage = "0.1.3"
-windows-sys = { version = "0.61.2", features = [
+codepage.workspace = true
+windows-sys = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_Security_Authorization",
@@ -91,7 +91,7 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-landlock = "0.4.7"
+landlock.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -275,8 +275,25 @@ mod tests {
     fn settle(root: &Path) {
         let old = SystemTime::now() - Duration::from_secs(60);
         for e in walkdir(root) {
-            let _ = std::fs::File::open(&e).and_then(|f| f.set_modified(old));
+            set_mtime(&e, old).unwrap();
         }
+    }
+
+    /// Set a file's or directory's mtime. Windows needs the handle opened for
+    /// FILE_WRITE_ATTRIBUTES (a plain `File::open` is read-only: "Access is denied"), and a
+    /// directory only opens with FILE_FLAG_BACKUP_SEMANTICS.
+    fn set_mtime(p: &Path, t: SystemTime) -> std::io::Result<()> {
+        let mut o = std::fs::File::options();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            o.access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        #[cfg(not(windows))]
+        o.read(true);
+        o.open(p)?.set_modified(t)
     }
 
     fn walkdir(root: &Path) -> Vec<PathBuf> {
@@ -342,8 +359,7 @@ mod tests {
         settle(root);
         idx.refresh(Duration::ZERO);
         std::fs::write(root.join(".gitignore"), "*.log\nlib/\n").unwrap();
-        let f = std::fs::File::open(root.join(".gitignore")).unwrap();
-        f.set_modified(SystemTime::now() + Duration::from_secs(5)).unwrap();
+        set_mtime(&root.join(".gitignore"), SystemTime::now() + Duration::from_secs(5)).unwrap();
         idx.refresh(Duration::ZERO);
         assert!(!idx.files().iter().any(|f| f.starts_with("lib")), "{:?}", idx.files());
 

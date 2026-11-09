@@ -6,9 +6,9 @@
 use std::num::NonZeroU16;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use mare_cli::testkit::Vt;
 use mare_shared::ui::Mode;
+use mare_tui::tty::{KeyCode, KeyEvent, Modifiers};
 use serde_json::{Value, json};
 
 use crate::common::*;
@@ -34,6 +34,13 @@ impl Term {
     /// `prepare` runs on the workspace before the host starts (e.g. project resources).
     async fn build(script: Value, config: Value, args: Value, w: u16, h: u16, prepare: impl FnOnce(&TestEnv)) -> Self {
         let env = TestEnv::new().await;
+        // first-launch hints only some hosts show (Windows: the default sandbox tier's network
+        // caveat, the console-host hint) count as shown: they'd take rows the screen checks and
+        // snapshots are laid out without
+        let state = env.home.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("terminal-hint-shown"), "").unwrap();
+        std::fs::write(state.join("state.json"), r#"{"sandbox_setup_hint_shown":true}"#).unwrap();
         prepare(&env);
         // the logo and the welcome line (with the temp cwd) have their own render tests; the
         // permissions plugin on, as in normal use
@@ -99,7 +106,7 @@ impl Term {
         out
     }
 
-    fn key(&mut self, code: KeyCode, m: KeyModifiers) {
+    fn key(&mut self, code: KeyCode, m: Modifiers) {
         self.vt.key(KeyEvent::new(code, m));
     }
 
@@ -107,7 +114,7 @@ impl Term {
     async fn submit(&mut self, text: &str) {
         self.ended = self.vt.turns_ended();
         self.vt.type_str(text);
-        self.key(KeyCode::Enter, KeyModifiers::NONE);
+        self.key(KeyCode::Enter, Modifiers::NONE);
         self.step().await;
     }
 
@@ -171,11 +178,29 @@ fn mask_turn_end(l: &str) -> String {
     format!("{}{verb}{}", &l[..lead], parts.join(" · "))
 }
 
+/// A Windows temp path (`C:\Users\…\Temp\.tmpX`, `~\AppData\Local\Temp\.tmpX`, shortened
+/// `…\Temp\.tmpX`), the whole token, as `/tmp/x`: [`mask_tmp`] then masks it like a Unix one.
+fn win_tmp_as_unix(l: &str) -> String {
+    let mut out = String::new();
+    let mut rest = l;
+    while let Some(i) = rest.find("\\.tmp") {
+        let start =
+            rest[..i].rfind([' ', '│']).map(|j| j + rest[j..].chars().next().map_or(1, char::len_utf8)).unwrap_or(0);
+        let end = rest[i..].find([' ', '│']).map_or(rest.len(), |e| i + e);
+        out.push_str(&rest[..start]);
+        out.push_str("/tmp/x");
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// `/private/var/folders/…`, `/var/folders/…`, `/tmp/…` (possibly truncated with `…`) → `<tmp>`,
 /// and the padding / title-border fill after it collapsed (temp paths differ per platform).
 fn mask_tmp(l: &str) -> String {
+    let l = &win_tmp_as_unix(l);
     let mut out = String::new();
-    let mut rest = l;
+    let mut rest = l.as_str();
     // a temp path shortened by `display_path` ("…/T/.tmpAbC123", "…/folders/k4/…/.tmpX")
     while let Some(i) = ["…/T/.tmp", "…/folders/", "…/tmp/"].iter().filter_map(|p| rest.find(p)).min() {
         out.push_str(&rest[..i]);
@@ -221,7 +246,7 @@ async fn typing_shows_in_the_input_box_and_submit_streams_the_answer() {
         let mut t = Term::new(json!([{ "text": "Hello from the model." }]), 60, 16).await;
         t.vt.type_str("hi there");
         t.until("the typed text", |s| s.contains("hi there")).await;
-        t.key(KeyCode::Enter, KeyModifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
         t.idle().await;
         t.until("the answer", |s| s.contains("Hello from the model.")).await;
         assert_eq!(t.vt.editor_text(), "", "the input box is cleared after submit");
@@ -345,17 +370,17 @@ async fn the_transcript_overlay_opens_searches_and_closes() {
         let mut t = Term::new(json!([{ "text": "needle in the haystack" }]), 60, 14).await;
         t.submit("find it").await;
         t.idle().await;
-        t.key(KeyCode::Char('t'), KeyModifiers::CONTROL);
+        t.key(KeyCode::Char('t'), Modifiers::CONTROL);
         t.until("the transcript", |s| s.contains("needle in the haystack") && s.contains("find it")).await;
         // `/` search inside the overlay
-        t.key(KeyCode::Char('/'), KeyModifiers::NONE);
+        t.key(KeyCode::Char('/'), Modifiers::NONE);
         t.vt.type_str("needle");
-        t.key(KeyCode::Enter, KeyModifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
         t.until("a match count", |s| s.contains("/needle  1 of")).await;
         insta::assert_snapshot!("transcript_search", t.snap().await);
         // Esc clears the search, a second Esc closes the overlay
-        t.key(KeyCode::Esc, KeyModifiers::NONE);
-        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("the main screen", |s| s.contains('╰')).await;
     })
     .await
@@ -365,10 +390,10 @@ async fn the_transcript_overlay_opens_searches_and_closes() {
 async fn the_key_menu_lists_keys() {
     local(async {
         let mut t = Term::new(json!([]), 70, 24).await;
-        t.key(KeyCode::Char('?'), KeyModifiers::NONE);
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
         t.until("the key menu", |s| s.contains("─ Keys ─") && s.contains(" of ")).await;
         insta::assert_snapshot!("key_menu", t.snap().await);
-        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("the menu to close", |s| !s.contains("─ Keys ─")).await;
     })
     .await
@@ -395,17 +420,17 @@ async fn the_approval_dialog_allows_and_denies() {
         })
         .await;
         insta::assert_snapshot!("approval_dialog", t.snap().await);
-        t.key(KeyCode::Enter, KeyModifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
         t.idle().await;
         assert_eq!(std::fs::read_to_string(cwd.join("a.txt")).unwrap(), "A");
         t.submit("write b").await;
         t.until("the second dialog", |s| s.contains("Allow once")).await;
         // move to "Deny": the fourth item, after once / session / remember
         for _ in 0..3 {
-            t.key(KeyCode::Down, KeyModifiers::NONE);
+            t.key(KeyCode::Down, Modifiers::NONE);
         }
         t.step().await;
-        t.key(KeyCode::Enter, KeyModifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
         t.idle().await;
         assert!(!cwd.join("b.txt").exists(), "denied write must not run");
     })
@@ -424,7 +449,7 @@ async fn the_tree_overlay_lists_the_conversation() {
         t.until("the tree overlay", |s| s.contains("question one") && s.contains("question two") && s.contains('╭'))
             .await;
         insta::assert_snapshot!("tree_overlay", t.snap().await);
-        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("the overlay to close", |s| s.contains("Ask mare")).await;
     })
     .await
@@ -442,21 +467,21 @@ async fn double_esc_never_overwrites_a_draft() {
         t.submit("question two").await;
         t.idle().await;
         t.vt.type_str("my draft");
-        t.key(KeyCode::Esc, KeyModifiers::NONE);
-        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
         for _ in 0..5 {
             t.step().await;
         }
         assert_eq!(t.vt.editor_text(), "my draft", "a draft is never replaced");
         // emptied, Esc Esc rewinds: the last prompt comes back to the input
-        t.key(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        t.key(KeyCode::Char('c'), Modifiers::CONTROL);
         t.step().await;
         assert_eq!(t.vt.editor_text(), "");
-        t.key(KeyCode::Esc, KeyModifiers::NONE);
-        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("the rewind picker", |s| s.contains("Rewind the conversation") && s.contains("question one")).await;
         assert_eq!(t.vt.editor_text(), "", "the picker rewinds nothing by itself");
-        t.key(KeyCode::Enter, KeyModifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
         let end = Instant::now() + Duration::from_secs(5);
         while t.vt.editor_text() != "question two" {
             assert!(Instant::now() < end, "no rewind; input: {:?}", t.vt.editor_text());
@@ -488,13 +513,13 @@ async fn resume_picker_headings_are_never_selected() {
         }
         t.submit("/resume").await;
         t.until("the picker on the first session", |s| s.contains("2 of 3")).await;
-        t.key(KeyCode::Up, KeyModifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
         t.until("wrapped past the heading", |s| s.contains("3 of 3")).await;
-        t.key(KeyCode::Down, KeyModifiers::NONE);
+        t.key(KeyCode::Down, Modifiers::NONE);
         t.until("over the heading again", |s| s.contains("2 of 3")).await;
-        t.key(KeyCode::Char('k'), KeyModifiers::NONE);
+        t.key(KeyCode::Char('k'), Modifiers::NONE);
         t.until("k stops at the first session", |s| s.contains("2 of 3")).await;
-        t.key(KeyCode::Enter, KeyModifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
         t.until("resumed", |s| !s.contains(" of 3") && s.contains("Ask mare")).await;
     })
     .await
@@ -558,7 +583,7 @@ async fn the_trust_overlay_asks_about_a_folder_with_project_resources() {
         .await;
         t.until("the trust overlay", |s| s.contains("Trust this folder?") && s.contains("Trust and load")).await;
         insta::assert_snapshot!("trust_overlay", t.snap().await);
-        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("the overlay to close", |s| !s.contains("Trust this folder?")).await;
     })
     .await
@@ -590,14 +615,14 @@ async fn ctrl_o_on_committed_tool_output_opens_the_transcript_at_it() {
         t.submit("read the notes").await;
         t.idle().await;
         t.until("the answer", |s| s.contains("read it")).await;
-        t.key(KeyCode::Char('o'), KeyModifiers::CONTROL);
+        t.key(KeyCode::Char('o'), Modifiers::CONTROL);
         t.until("the transcript", |s| s.contains("Transcript")).await;
         let s = t.screen();
         assert!(s.contains("already in the scrollback"), "the header says why it opened:\n{s}");
         assert!(!s.contains("Tool output: expanded"), "no claim that the scrollback was expanded:\n{s}");
         assert!(s.contains("notes.txt"), "scrolled to the tool call:\n{s}");
         // Esc returns to the main screen
-        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("the main screen", |s| s.contains("Ask mare")).await;
     })
     .await
@@ -650,12 +675,12 @@ async fn info_overlay_scroll_stops_at_the_end() {
             (words[at - 1].trim_start_matches('─').parse::<usize>().unwrap(), words[at + 1].parse::<usize>().unwrap())
         };
         for _ in 0..200 {
-            t.key(KeyCode::Down, KeyModifiers::NONE);
+            t.key(KeyCode::Down, Modifiers::NONE);
         }
         t.step().await;
         let (shown, total) = footer(&t.screen());
         assert_eq!(shown, total, "at the end");
-        t.key(KeyCode::Up, KeyModifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
         t.step().await;
         let (shown, _) = footer(&t.screen());
         assert_eq!(shown, total - 1, "one Up moves back one line");
@@ -674,18 +699,18 @@ async fn history_needs_an_empty_input_or_the_untouched_recalled_entry() {
         t.idle().await;
         // a draft: Up stays in it
         t.vt.type_str("my draft");
-        t.key(KeyCode::Up, KeyModifiers::NONE);
-        t.key(KeyCode::Up, KeyModifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
         assert_eq!(t.vt.editor_text(), "my draft");
         // empty input: Up recalls, and the next Up keeps going back
-        t.key(KeyCode::End, KeyModifiers::NONE);
-        t.key(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
         assert_eq!(t.vt.editor_text(), "");
-        t.key(KeyCode::Up, KeyModifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
         assert_eq!(t.vt.editor_text(), "second prompt");
-        t.key(KeyCode::Up, KeyModifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
         assert_eq!(t.vt.editor_text(), "first prompt");
-        t.key(KeyCode::Down, KeyModifiers::NONE);
+        t.key(KeyCode::Down, Modifiers::NONE);
         assert_eq!(t.vt.editor_text(), "second prompt");
     })
     .await
@@ -705,7 +730,7 @@ async fn several_paste_placeholders_submit_their_own_content() {
         assert!(text.contains("[Pasted text #1") && text.contains("[Pasted text #2"), "{text}");
         // past the window in which an Enter right after a paste is ignored (Windows Terminal)
         tokio::time::sleep(mare_tui::paste::GUARD_WINDOW + Duration::from_millis(50)).await;
-        t.key(KeyCode::Enter, KeyModifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
         t.idle().await;
         let h = t.history();
         assert!(h.contains("alpha 14") && h.contains("beta 14"), "{h}");
@@ -732,15 +757,15 @@ async fn exit_with_running_background_jobs_asks_first() {
         t.step().await;
         // the startup notice card would cover the dialog
         t.vt.dismiss_notices();
-        t.key(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        t.key(KeyCode::Char('d'), Modifiers::CONTROL);
         t.until("the exit confirmation", |s| s.contains("1 background job is still") && s.contains("sleep 30")).await;
         assert!(!t.vt.quit_requested());
-        t.key(KeyCode::Char('n'), KeyModifiers::NONE);
+        t.key(KeyCode::Char('n'), Modifiers::NONE);
         t.until("the dialog to close", |s| !s.contains("still running")).await;
         assert!(!t.vt.quit_requested(), "answering no stays");
-        t.key(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        t.key(KeyCode::Char('d'), Modifiers::CONTROL);
         t.until("the exit confirmation again", |s| s.contains("still running")).await;
-        t.key(KeyCode::Char('y'), KeyModifiers::NONE);
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
         let end = Instant::now() + Duration::from_secs(5);
         while !t.vt.quit_requested() {
             assert!(Instant::now() < end, "confirmed exit never quit; screen:\n{}", t.screen());
@@ -756,7 +781,7 @@ async fn exit_with_running_background_jobs_asks_first() {
 async fn ctrl_d_without_jobs_exits_at_once() {
     local(async {
         let mut t = Term::new(json!([]), 80, 24).await;
-        t.key(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        t.key(KeyCode::Char('d'), Modifiers::CONTROL);
         t.step().await;
         assert!(t.vt.quit_requested());
     })
@@ -781,19 +806,19 @@ async fn overlay_shell_pieces_are_overridable_lua_components() {
             "#,
         )
         .await;
-        t.key(KeyCode::Char('?'), KeyModifiers::NONE);
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
         t.until("the key menu", |s| s.contains("─ Keys ─") && s.contains(" of ")).await;
         t.until("the hint line from KeyHints", |s| s.contains("run ~ type search ~ Esc back")).await;
         t.vt.type_str("zzzzqq");
         t.until("the empty text from Select", |s| s.contains("(nothing here)")).await;
-        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("the menu to close", |s| !s.contains("(nothing here)")).await;
         // a confirm dialog drawn by the replaced Confirm:render
         let h = t.vt.host.clone();
         let answer =
             tokio::task::spawn_local(async move { eval::<bool>(&h, "return mare.ui.confirm('Delete it?')").await });
         t.until("the custom dialog", |s| s.contains("custom Delete it?") && s.contains("Sure?")).await;
-        t.key(KeyCode::Char('y'), KeyModifiers::NONE);
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
         t.step().await;
         assert!(answer.await.unwrap(), "y answers yes");
     })
@@ -806,7 +831,7 @@ async fn overlay_shell_pieces_are_overridable_lua_components() {
 #[tokio::test]
 async fn select_mode_copies_a_drag_in_the_live_area() {
     local(async {
-        use crossterm::event::{MouseButton, MouseEventKind};
+        use mare_tui::tty::{MouseButton, MouseEventKind};
         // the terminal path of the clipboard primitive, on any machine (debug-build seam)
         unsafe { std::env::set_var("MARE_TEST_CLIPBOARD", "osc52") };
         let body: String = (1..=40).map(|i| format!("line {i}\n\n")).collect();
@@ -845,7 +870,7 @@ async fn no_color_writes_no_color_sequences() {
         let mut t = Term::new(json!([{ "text": "plain **bold** `code`" }]), 60, 16).await;
         t.submit("hi").await;
         t.idle().await;
-        t.key(KeyCode::Char('?'), KeyModifiers::NONE);
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
         t.vt.frame().await;
         let out = String::from_utf8_lossy(&t.vt.output()).into_owned();
         unsafe { std::env::remove_var("NO_COLOR") };
@@ -883,16 +908,16 @@ async fn model_picker_tab_edits_effort_and_alt_m_cycles_favorites() {
     local(async {
         let cfg = json!({ "favorite_models": ["faux/echo", "faux/echo2"], "effort": "low" });
         let mut t = Term::with(json!([]), cfg, 100, 24).await;
-        t.key(KeyCode::Char('p'), KeyModifiers::ALT);
+        t.key(KeyCode::Char('p'), Modifiers::ALT);
         t.until("the model picker", |s| s.contains("Select model") && s.contains("Tab parameters")).await;
-        t.key(KeyCode::Tab, KeyModifiers::NONE);
+        t.key(KeyCode::Tab, Modifiers::NONE);
         t.until("the effort picker", |s| s.contains("Reasoning effort · faux/echo")).await;
-        t.key(KeyCode::End, KeyModifiers::NONE);
-        t.key(KeyCode::Enter, KeyModifiers::NONE);
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
         t.until("effort high", |s| s.contains("Faux Echo high")).await;
-        t.key(KeyCode::Char('m'), KeyModifiers::ALT);
+        t.key(KeyCode::Char('m'), Modifiers::ALT);
         t.until("the next favorite", |s| s.contains("Model: faux/echo2 (2/2)")).await;
-        t.key(KeyCode::Char('m'), KeyModifiers::ALT);
+        t.key(KeyCode::Char('m'), Modifiers::ALT);
         t.until("back to the first", |s| s.contains("Model: faux/echo (1/2)")).await;
     })
     .await
@@ -955,7 +980,7 @@ impl Term {
     }
 
     fn ctrl(&mut self, c: char) {
-        self.key(KeyCode::Char(c), KeyModifiers::CONTROL);
+        self.key(KeyCode::Char(c), Modifiers::CONTROL);
     }
 }
 
@@ -967,11 +992,11 @@ async fn idle_keys_keep_drafts_and_exit_on_two_ctrl_c() {
     local(async {
         let mut t = Term::new(json!([]), 80, 24).await;
         t.vt.type_str("my draft");
-        t.key(KeyCode::Esc, KeyModifiers::NONE);
-        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
         t.step().await;
         assert_eq!(t.vt.editor_text(), "my draft", "Esc never clears a draft");
-        t.key(KeyCode::Home, KeyModifiers::NONE);
+        t.key(KeyCode::Home, Modifiers::NONE);
         t.ctrl('d');
         assert_eq!(t.vt.editor_text(), "y draft", "Ctrl+D deletes the character after the cursor");
         t.ctrl('c');
@@ -981,14 +1006,14 @@ async fn idle_keys_keep_drafts_and_exit_on_two_ctrl_c() {
         t.ctrl('_');
         assert_eq!(t.vt.editor_text(), "y draft", "undo brings the cleared draft back");
         t.ctrl('c');
-        t.key(KeyCode::Up, KeyModifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
         assert_eq!(t.vt.editor_text(), "y draft", "the cleared draft went into the history");
         t.ctrl('c');
         // multi-line (row 11): same as a one-line draft
         t.vt.type_str("line one");
-        t.key(KeyCode::Enter, KeyModifiers::SHIFT);
+        t.key(KeyCode::Enter, Modifiers::SHIFT);
         t.vt.type_str("line two");
-        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
         assert_eq!(t.vt.editor_text(), "line one\nline two");
         t.ctrl('c');
         assert_eq!(t.vt.editor_text(), "");
@@ -1016,7 +1041,7 @@ async fn streaming_keys_interrupt_and_give_queued_messages_back() {
         t.until("the stop hint", |s| s.contains("Ctrl+C to stop")).await;
         assert!(!t.vt.quit_requested() && t.vt.busy(), "Ctrl+D doesn't exit or stop while working");
         t.vt.type_str("queued message");
-        t.key(KeyCode::Enter, KeyModifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
         t.until("the queued message", |s| s.contains("↳ queued message")).await;
         t.vt.type_str("scratch");
         t.ctrl('c');
@@ -1024,7 +1049,7 @@ async fn streaming_keys_interrupt_and_give_queued_messages_back() {
         assert_eq!(t.vt.editor_text(), "", "a draft is cleared first");
         assert!(t.vt.busy(), "…without interrupting");
         t.vt.type_str("my draft");
-        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
         t.until_vt("the turn to end", |t| !t.vt.busy()).await;
         t.until_vt("the queue back in the input", |t| t.vt.editor_text() == "queued message\n\nmy draft").await;
         t.until("the interrupted answer", |s| s.contains("Interrupted")).await;
@@ -1053,7 +1078,7 @@ async fn a_running_command_stops_on_esc_and_ctrl_c_forces_it() {
         let mut t = Term::with(script, cfg, 80, 20).await;
         t.submit("nap").await;
         t.until("the command running", |s| s.contains("esc to interrupt") && s.contains("nap")).await;
-        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("the stopping hint", |s| s.contains("stopping… (Ctrl+C again to force)")).await;
         t.ctrl('c');
         t.until_vt("the turn to end", |t| !t.vt.busy()).await;
@@ -1078,7 +1103,7 @@ async fn approval_esc_denies_the_call_and_ctrl_c_also_stops_the_turn() {
         let cwd = t._env.cwd.clone();
         t.submit("write a").await;
         t.until("the approval dialog", |s| s.contains("Allow once") && s.contains("deny and stop")).await;
-        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
         t.idle().await;
         assert!(!cwd.join("a.txt").exists());
         assert!(t.history().contains("went on after the denial"), "Esc denies the call, the turn goes on");
@@ -1101,7 +1126,7 @@ async fn overlays_and_the_completion_menu_take_esc_and_ctrl_c_first() {
     local(async {
         let mut t = Term::new(json!([]), 80, 24).await;
         t.vt.dismiss_notices();
-        t.key(KeyCode::Char('?'), KeyModifiers::NONE);
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
         t.until("the key menu", |s| s.contains("clear-or-quit")).await;
         t.ctrl('d');
         t.step().await;
@@ -1121,13 +1146,13 @@ async fn overlays_and_the_completion_menu_take_esc_and_ctrl_c_first() {
             t.step().await;
             assert_eq!(t.vt.editor_text(), "/", "Ctrl+D does nothing with the menu open");
             if key == '\x1b' {
-                t.key(KeyCode::Esc, KeyModifiers::NONE);
+                t.key(KeyCode::Escape, Modifiers::NONE);
             } else {
                 t.ctrl('c');
             }
             t.until("the menu to close", |s| !s.contains("/compact")).await;
             assert_eq!(t.vt.editor_text(), "/", "only the menu closes");
-            t.key(KeyCode::Backspace, KeyModifiers::NONE);
+            t.key(KeyCode::Backspace, Modifiers::NONE);
         }
         assert!(!t.vt.quit_requested());
     })
@@ -1142,10 +1167,10 @@ async fn shell_mode_esc_leaves_it_and_esc_or_ctrl_c_abort_the_command() {
     local(async {
         let mut t = Term::new(json!([]), 80, 24).await;
         t.vt.type_str("!");
-        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
         assert_eq!(t.vt.editor_text(), "", "Esc on an empty shell line leaves shell mode");
         t.vt.type_str("!ls");
-        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
         assert_eq!(t.vt.editor_text(), "!ls", "with a command typed, Esc keeps it");
         t.ctrl('c');
         for stop in ['\x1b', 'c'] {
@@ -1153,7 +1178,7 @@ async fn shell_mode_esc_leaves_it_and_esc_or_ctrl_c_abort_the_command() {
             t.submit("!sleep 30").await;
             t.until("the command running", |s| s.contains("Running sleep 30")).await;
             if stop == '\x1b' {
-                t.key(KeyCode::Esc, KeyModifiers::NONE);
+                t.key(KeyCode::Escape, Modifiers::NONE);
             } else {
                 t.ctrl('c');
             }
@@ -1163,7 +1188,7 @@ async fn shell_mode_esc_leaves_it_and_esc_or_ctrl_c_abort_the_command() {
             if stop == '\x1b' {
                 // had the aborting Esc counted, this one would complete a double-Esc (/undo)
                 t.vt.dismiss_notices();
-                t.key(KeyCode::Esc, KeyModifiers::NONE);
+                t.key(KeyCode::Escape, Modifiers::NONE);
                 for _ in 0..5 {
                     t.step().await;
                 }
@@ -1189,7 +1214,7 @@ async fn esc_cancels_a_compaction_without_an_error() {
         t.idle().await;
         t.submit("/compact").await;
         t.until("the compaction running", |s| s.contains("Compacting conversation")).await;
-        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("the quiet cancel", |s| s.contains("Compaction cancelled")).await;
         t.until_vt("the working line to go", |t| !t.vt.busy()).await;
         let s = t.screen();
@@ -1204,7 +1229,7 @@ async fn esc_cancels_a_compaction_without_an_error() {
 #[tokio::test]
 async fn ctrl_c_with_a_selection_copies_it() {
     local(async {
-        use crossterm::event::{MouseButton, MouseEventKind};
+        use mare_tui::tty::{MouseButton, MouseEventKind};
         unsafe { std::env::set_var("MARE_TEST_CLIPBOARD", "osc52") };
         // a full screen puts the live area at the bottom, where select mode maps mouse rows
         let body: String = (1..=40).map(|i| format!("line {i}\n\n")).collect();

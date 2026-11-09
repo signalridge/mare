@@ -5,7 +5,6 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use bytes::Bytes;
-use eventsource_stream::{Event, EventStreamError, Eventsource};
 use futures_util::{Stream, StreamExt};
 use mlua::{Lua, LuaSerdeExt, Table, UserData, UserDataMethods, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -13,10 +12,15 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
 use super::task::opt_token;
+use crate::sse::{self, Caps as SseCaps};
 use mare_shared::lua::{json_to_lua, lua_to_json, rt_err};
 
 type ByteStream = Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>>;
-type SseStream = Pin<Box<dyn Stream<Item = Result<Event, EventStreamError<reqwest::Error>>> + Send>>;
+/// The decoder plus the SSE last event ID buffer.
+struct SseStream {
+    blocks: sse::Blocks<ByteStream>,
+    last_id: String,
+}
 
 pub struct Response {
     status: u16,
@@ -26,6 +30,8 @@ pub struct Response {
     cancel: Option<CancellationToken>,
     /// set by the UTF-8 guard when the SSE body can't be valid UTF-8
     bad_utf8: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// caps on one SSE line and on one event's accumulated bytes (SPEC §8.1 part one)
+    caps: SseCaps,
     /// idle watchdog (SPEC §8.1 part one, dsh `adapter.ts:68-77`): no bytes at all for this long
     /// fails the read. Measured on raw bytes, so SSE heartbeat comments count as activity.
     idle: Option<Duration>,
@@ -38,10 +44,10 @@ pub struct Response {
 const TRANSPORT: &str = "transport: ";
 const MALFORMED: &str = "malformed_response: ";
 
-/// SSE input must be UTF-8. eventsource-stream keeps an incomplete sequence buffered waiting
-/// for its continuation, so bytes that can never become valid (a sequence the decoder rejects, or
-/// a pending remainder longer than any UTF-8 sequence) would stall the stream: stop it and flag
-/// a `malformed_response` instead.
+/// SSE input must be UTF-8. The SSE decoder (crate::sse) only validates a line once it is
+/// complete, so bytes that can never become valid (a sequence the decoder rejects, or a pending
+/// remainder longer than any UTF-8 sequence) are caught here as they arrive, comments included:
+/// stop the stream and flag a `malformed_response` instead.
 fn utf8_guarded(s: ByteStream, bad: std::sync::Arc<std::sync::atomic::AtomicBool>) -> ByteStream {
     let mut pending: Vec<u8> = Vec::new();
     Box::pin(s.scan((), move |_, item| {
@@ -67,6 +73,22 @@ fn utf8_guarded(s: ByteStream, bad: std::sync::Arc<std::sync::atomic::AtomicBool
         };
         std::future::ready(out)
     }))
+}
+
+/// The SSE decoding pipeline over a raw body: the UTF-8 guard, then mare's decoder. Comment
+/// lines (heartbeats) stamp the idle watchdog too, although their bytes already did.
+fn sse_pipeline(
+    body: ByteStream,
+    caps: SseCaps,
+    bad: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    last: std::sync::Arc<std::sync::Mutex<std::time::Instant>>,
+) -> SseStream {
+    let on_comment = Box::new(move |_: &[u8]| {
+        if let Ok(mut l) = last.lock() {
+            *l = std::time::Instant::now();
+        }
+    });
+    SseStream { blocks: sse::Blocks::new(utf8_guarded(body, bad), caps, on_comment), last_id: String::new() }
 }
 
 /// Wrap a body stream so every chunk (heartbeat comments included) stamps `last`.
@@ -168,29 +190,33 @@ impl UserData for Response {
             if sg.is_none() {
                 let body = this.body.lock().await.take();
                 if let Some(b) = body {
-                    *sg = Some(Box::pin(utf8_guarded(b, this.bad_utf8.clone()).eventsource()));
+                    *sg = Some(sse_pipeline(b, this.caps, this.bad_utf8.clone(), this.last_activity.clone()));
                 } else {
                     return Ok(Value::Nil);
                 }
             }
             let s = sg.as_mut().unwrap();
-            let next = next_watched(&this, s).await?;
-            if this.bad_utf8.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err(rt_err(format!("{MALFORMED}stream is not valid UTF-8")));
-            }
-            match next {
-                Some(Ok(ev)) => {
-                    let t = lua.create_table()?;
-                    t.set("event", if ev.event.is_empty() { "message".to_string() } else { ev.event })?;
-                    t.set("data", ev.data)?;
-                    if !ev.id.is_empty() {
-                        t.set("id", ev.id)?;
-                    }
-                    Ok(Value::Table(t))
+            loop {
+                let next = next_watched(&this, &mut s.blocks).await?;
+                if this.bad_utf8.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(rt_err(format!("{MALFORMED}stream is not valid UTF-8")));
                 }
-                Some(Err(EventStreamError::Transport(e))) => Err(rt_err(format!("{TRANSPORT}stream error: {e}"))),
-                Some(Err(e)) => Err(rt_err(format!("{MALFORMED}{e}"))),
-                None => Ok(Value::Nil),
+                let block = match next {
+                    Some(Ok(block)) => block,
+                    Some(Err(sse::Error::Body(e))) => return Err(rt_err(format!("{TRANSPORT}stream error: {e}"))),
+                    // over a cap, or a field that isn't UTF-8: not retried
+                    Some(Err(e)) => return Err(rt_err(format!("{MALFORMED}{e}"))),
+                    None => return Ok(Value::Nil),
+                };
+                // a block without data (only id / retry / event) dispatches nothing
+                let Some(ev) = sse::dispatch(&mut s.last_id, block) else { continue };
+                let t = lua.create_table()?;
+                t.set("event", ev.event)?;
+                t.set("data", ev.data)?;
+                if !ev.id.is_empty() {
+                    t.set("id", ev.id)?;
+                }
+                return Ok(Value::Table(t));
             }
         });
         m.add_async_method("close", |_, this, ()| async move {
@@ -479,7 +505,8 @@ async fn send_authorized(
 }
 
 /// request{url, method="GET", headers={}, body=string, json=table, form=table, timeout_ms, cancel,
-/// header_timeout_ms, idle_timeout_ms, fresh, proxy, connect_timeout_ms}
+/// header_timeout_ms, idle_timeout_ms, fresh, proxy, connect_timeout_ms, sse_max_line_bytes,
+/// sse_max_event_bytes}
 /// -> Response (status/ok/headers fields; read/text/json/next_event methods). `authz` = the
 /// calling tool's context when its network is restricted (checked per hop, pinned).
 async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) -> mlua::Result<Response> {
@@ -514,6 +541,13 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
         .collect();
     let idle =
         opts.get::<Option<f64>>("idle_timeout_ms")?.filter(|ms| *ms > 0.0).map(|ms| Duration::from_millis(ms as u64));
+    let cap = |k: &str, d: usize| -> mlua::Result<usize> {
+        Ok(opts.get::<Option<f64>>(k)?.filter(|n| *n >= 1.0).map_or(d, |n| n as usize))
+    };
+    let caps = SseCaps {
+        line: cap("sse_max_line_bytes", sse::DEFAULT_CAP)?,
+        event: cap("sse_max_event_bytes", sse::DEFAULT_CAP)?,
+    };
     let last_activity = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
     Ok(Response {
         status,
@@ -522,6 +556,7 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
         sse: AsyncMutex::new(None),
         cancel: tok,
         bad_utf8: Default::default(),
+        caps,
         idle,
         last_activity,
     })

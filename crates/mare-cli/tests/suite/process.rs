@@ -395,9 +395,17 @@ async fn an_exited_jobs_leftover_children_end_with_mare() {
     let pidfile = env.home.path().join("orphan.pid");
     let script = env.home.path().join("faux.json");
     let cmd = format!("sleep 61 > /dev/null 2>&1 & echo $! > {}", pidfile.display());
+    // the next turn waits for the job to have run: commands start in a login shell, and a slow
+    // profile (CI runners) would otherwise let mare exit before the job got to `echo`
+    let wait = format!("while [ ! -s {0} ]; do sleep 0.05; done", pidfile.display());
     std::fs::write(
         &script,
-        json!([{ "tool_calls": [{ "name": "bash", "arguments": { "command": cmd, "run_in_background": true } }] }, { "text": "done" }]).to_string(),
+        json!([
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": cmd, "run_in_background": true } }] },
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": wait } }] },
+            { "text": "done" }
+        ])
+        .to_string(),
     )
     .unwrap();
     let st = std::process::Command::new(mare_bin())

@@ -7,9 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use crossterm::terminal;
-use futures_util::StreamExt;
+use mare_tui::tty::{self, Event, KeyCode, KeyEvent, KeyEventKind, Modifiers};
 use tokio::sync::{mpsc, oneshot};
 
 use mare_host::{Host, HostOptions};
@@ -330,8 +328,8 @@ struct App {
     conflict_table: Vec<mare_tui::keyconflict::Entry>,
     /// pastes without bracketed-paste markers / the stray Enter after one (SPEC §8.1 part two)
     burst: mare_tui::paste::PasteBurst,
-    /// burst detection only where pastes arrive unbracketed: crossterm has bracketed paste on Unix,
-    /// not on Windows (SPEC: bracketed paste first; `paste_burst` overrides)
+    /// burst detection only where pastes may arrive unbracketed: on by default on Windows, whose
+    /// legacy console has no bracketed paste (SPEC: bracketed paste first; `paste_burst` overrides)
     burst_enabled: bool,
     paste_guard: mare_tui::paste::PasteGuard,
     /// resize reflow: debounce state, per-terminal row cap (SPEC §6.4.1)
@@ -491,8 +489,8 @@ impl App {
 
     /// A mouse event in select mode: press anchors, drag extends, release copies the selection
     /// through the clipboard primitive (native / tmux / OSC 52, SPEC §6.5.2) and leaves the mode.
-    fn handle_mouse(&mut self, m: crossterm::event::MouseEvent) {
-        use crossterm::event::{MouseButton, MouseEventKind};
+    fn handle_mouse(&mut self, m: tty::MouseEvent) {
+        use tty::{MouseButton, MouseEventKind};
         let Some(sel) = self.select.as_mut() else { return };
         // screen row (0-based) → live-area row
         let top = self.sel_top.max(1) - 1;
@@ -1281,7 +1279,7 @@ impl App {
         // newline, not a submit (Codex paste_burst); the Enter Windows Terminal sends right after
         // a bracketed paste is dropped (jcode paste_guard)
         let now = Instant::now();
-        let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let plain = !key.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT);
         match key.code {
             KeyCode::Enter if key.modifiers.is_empty() => {
                 if self.paste_guard.swallow_enter(now) {
@@ -1308,11 +1306,11 @@ impl App {
         // select mode: Ctrl+C copies a selection (and does nothing else: no clear, no interrupt);
         // Esc leaves it; any other key leaves it and does what it does
         if self.select.is_some() {
-            if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL && self.copy_selection() {
+            if key.code == KeyCode::Char('c') && key.modifiers == Modifiers::CONTROL && self.copy_selection() {
                 return;
             }
             self.leave_select_mode();
-            if key.code == KeyCode::Esc {
+            if key.code == KeyCode::Escape {
                 return;
             }
         }
@@ -1320,7 +1318,7 @@ impl App {
         // which-key (Yazi): after a prefix of multi-key bindings (`ctrl+x` of `ctrl+x g`), the next
         // key completes the sequence; Esc or an unbound key cancels
         if let Some(p) = self.pending_prefix.take() {
-            if key.code != KeyCode::Esc
+            if key.code != KeyCode::Escape
                 && let Some(a) = self.keymap.get(&format!("{p} {ks}")).cloned()
             {
                 self.run_action(&a);
@@ -1395,7 +1393,7 @@ impl App {
             && self.completion.is_none()
             && !(self.burst_enabled && self.burst.active(now))
             && key.code == KeyCode::Char('?')
-            && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && !key.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT)
         {
             self.open_keymap_help();
             return;
@@ -1485,11 +1483,11 @@ impl App {
                         answer(reply, Some(*selected));
                         close = true;
                     }
-                    KeyCode::Esc | KeyCode::Char('q') => {
+                    KeyCode::Escape | KeyCode::Char('q') => {
                         answer(reply, None);
                         close = true;
                     }
-                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    KeyCode::Char('c') if key.modifiers.contains(Modifiers::CONTROL) => {
                         answer(reply, None);
                         close = true;
                     }
@@ -1519,7 +1517,7 @@ impl App {
                 // Ctrl+<letter> action keys are kept as control characters (`keys = {"ctrl+d"}`):
                 // they work while typing a search too, so letters can always search
                 let ctrl_char = match key.code {
-                    KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) && c.is_ascii_alphabetic() => {
+                    KeyCode::Char(c) if key.modifiers.contains(Modifiers::CONTROL) && c.is_ascii_alphabetic() => {
                         Some(((c.to_ascii_lowercase() as u8) & 0x1f) as char)
                     }
                     _ => None,
@@ -1544,12 +1542,12 @@ impl App {
                     *selected = skip_headers(items, &visible, to, down);
                 };
                 match key.code {
-                    KeyCode::Esc if *searching && !filter.is_empty() => {
+                    KeyCode::Escape if *searching && !filter.is_empty() => {
                         filter.clear();
                         *searching = false;
                         *selected = 0;
                     }
-                    KeyCode::Esc => {
+                    KeyCode::Escape => {
                         if let Some(r) = reply.take() {
                             let _ = r.send(None);
                         }
@@ -1576,7 +1574,7 @@ impl App {
                     // an extra action key on the highlighted item (not while typing a filter)
                     KeyCode::Char(c)
                         if !*searching
-                            && !key.modifiers.contains(KeyModifiers::CONTROL)
+                            && !key.modifiers.contains(Modifiers::CONTROL)
                             && keys.iter().any(|(k, _)| *k == c) =>
                     {
                         reply_with(reply, Some(c));
@@ -1633,7 +1631,7 @@ impl App {
                             *searching = false;
                         }
                     }
-                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    KeyCode::Char('c') if key.modifiers.contains(Modifiers::CONTROL) => {
                         if let Some(r) = reply.take() {
                             let _ = r.send(None);
                         }
@@ -1641,7 +1639,7 @@ impl App {
                     }
                     // typing filters right away (the search border shows it); with vim keys a
                     // leading j/k/h/l/g/G/digit moves instead (`/` searches for those)
-                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    KeyCode::Char(c) if !key.modifiers.contains(Modifiers::CONTROL) => {
                         filter.push(c);
                         *searching = true;
                         *selected = 0;
@@ -1657,9 +1655,9 @@ impl App {
             Modal::Help { items, filter, selected, .. } => {
                 let visible = filter_items(items, filter);
                 match key.code {
-                    KeyCode::Esc => help_choice = Some(None),
+                    KeyCode::Escape => help_choice = Some(None),
                     // Ctrl+C closes the topmost overlay like Esc (SPEC §6.8.1 row 6)
-                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => help_choice = Some(None),
+                    KeyCode::Char('c') if key.modifiers.contains(Modifiers::CONTROL) => help_choice = Some(None),
                     KeyCode::Enter => help_choice = Some(visible.get(*selected).copied()),
                     KeyCode::Up => *selected = selected.checked_sub(1).unwrap_or(visible.len().saturating_sub(1)),
                     KeyCode::Down => *selected = (*selected + 1) % visible.len().max(1),
@@ -1667,7 +1665,7 @@ impl App {
                         filter.pop();
                         *selected = 0;
                     }
-                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    KeyCode::Char(c) if !key.modifiers.contains(Modifiers::CONTROL) => {
                         filter.push(c);
                         *selected = 0;
                     }
@@ -1675,13 +1673,13 @@ impl App {
                 }
             }
             Modal::Input { editor, reply, .. } => match key.code {
-                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char('c') if key.modifiers.contains(Modifiers::CONTROL) => {
                     if let Some(r) = reply.take() {
                         let _ = r.send(None);
                     }
                     close = true;
                 }
-                KeyCode::Esc => {
+                KeyCode::Escape => {
                     if let Some(r) = reply.take() {
                         let _ = r.send(None);
                     }
@@ -1702,7 +1700,7 @@ impl App {
                 KeyCode::PageUp => *scroll = scroll.saturating_sub(10),
                 KeyCode::PageDown | KeyCode::Char(' ') => *scroll = (*scroll + 10).min(info_max),
                 // Ctrl+D does nothing over an overlay (SPEC §6.8.1 row 6)
-                KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {}
+                KeyCode::Char('d') if key.modifiers.contains(Modifiers::CONTROL) => {}
                 _ => close = true,
             },
         }
@@ -1735,7 +1733,7 @@ impl App {
     /// `?` inside a list overlay: its keys, searchable; Enter replays the key in the list.
     fn open_modal_help(&mut self) {
         let tabs = matches!(&self.modal, Some(Modal::Select { tabs, .. }) if tabs.len() > 1);
-        let k = |c: KeyCode| KeyEvent::new(c, KeyModifiers::NONE);
+        let k = |c: KeyCode| KeyEvent::new(c, Modifiers::NONE);
         let mut rows: Vec<(&str, &str, KeyEvent)> = vec![
             ("↑", "previous item", k(KeyCode::Up)),
             ("↓", "next item", k(KeyCode::Down)),
@@ -1745,7 +1743,7 @@ impl App {
             ("End", "last item", k(KeyCode::End)),
             ("Enter", "choose the selected item", k(KeyCode::Enter)),
             ("/", "search (fuzzy)", k(KeyCode::Char('/'))),
-            ("Esc", "clear search / close", k(KeyCode::Esc)),
+            ("Esc", "clear search / close", k(KeyCode::Escape)),
         ];
         if tabs {
             rows.push(("Tab ] →", "next tab", k(KeyCode::Tab)));
@@ -2003,11 +2001,11 @@ impl App {
 
     fn handle_transcript_key(&mut self, k: KeyEvent) {
         let page = self.height.saturating_sub(1).max(1);
-        let ctrl_c = k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL);
+        let ctrl_c = k.code == KeyCode::Char('c') && k.modifiers.contains(Modifiers::CONTROL);
         // typing a search query: `/` opened it, Enter jumps to the first match, Esc cancels
         if self.tsearch.as_ref().is_some_and(|se| se.typing) {
             match k.code {
-                KeyCode::Esc => self.tsearch = None,
+                KeyCode::Escape => self.tsearch = None,
                 _ if ctrl_c => self.tsearch = None,
                 KeyCode::Backspace => {
                     if let Some(se) = self.tsearch.as_mut() {
@@ -2025,7 +2023,7 @@ impl App {
                         self.transcript = Some(m.saturating_sub(page / 3).min(max_top));
                     }
                 }
-                KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char(c) if !k.modifiers.contains(Modifiers::CONTROL) => {
                     if let Some(se) = self.tsearch.as_mut() {
                         se.query.push(c);
                     }
@@ -2040,7 +2038,7 @@ impl App {
                 self.tsearch = Some(TranscriptSearch { typing: true, ..Default::default() });
                 return;
             }
-            KeyCode::Char('y') if !k.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char('y') if !k.modifiers.contains(Modifiers::CONTROL) => {
                 self.copy_transcript_message();
                 return;
             }
@@ -2056,7 +2054,7 @@ impl App {
                 return;
             }
             // Esc first clears an active search, then closes the overlay
-            _ if (k.code == KeyCode::Esc || ctrl_c) && self.tsearch.is_some() => {
+            _ if (k.code == KeyCode::Escape || ctrl_c) && self.tsearch.is_some() => {
                 self.tsearch = None;
                 return;
             }
@@ -2066,8 +2064,8 @@ impl App {
         match k.code {
             // Ctrl+C closes it like Esc (SPEC §6.8.1 row 6)
             _ if ctrl_c => self.close_transcript(),
-            KeyCode::Esc | KeyCode::Char('q') => self.close_transcript(),
-            KeyCode::Char('t') if k.modifiers.contains(KeyModifiers::CONTROL) => self.close_transcript(),
+            KeyCode::Escape | KeyCode::Char('q') => self.close_transcript(),
+            KeyCode::Char('t') if k.modifiers.contains(Modifiers::CONTROL) => self.close_transcript(),
             KeyCode::Up | KeyCode::Char('k') => *top = top.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => *top = (*top + 1).min(max_top),
             KeyCode::PageUp | KeyCode::Char('b') => *top = top.saturating_sub(page),
@@ -3095,16 +3093,17 @@ fn handle_event(app: &mut App, ui: &UiShared, ev: Event) {
     match ev {
         Event::Paste(s) => app.handle_paste(&s),
         // focus is unknown until the terminal reports it (`focus_known`, mare.ui.notify_os)
-        Event::FocusGained => {
+        Event::FocusIn => {
             ui.focused.store(true, Relaxed);
             ui.focus_known.store(true, Relaxed);
         }
-        Event::FocusLost => {
+        Event::FocusOut => {
             ui.focused.store(false, Relaxed);
             ui.focus_known.store(true, Relaxed);
         }
         Event::Mouse(m) => app.handle_mouse(m),
-        Event::Resize(nw, nh) => {
+        Event::WindowResized(size) => {
+            let (nw, nh) = (size.cols, size.rows);
             let lw = app.layout_width(nw);
             app.width = lw as usize;
             app.height = nh as usize;
@@ -3129,7 +3128,7 @@ fn suspend(app: &mut App, guard: &TermGuard) {
     }
     // execution resumes here after SIGCONT
     guard.reenter();
-    if let Ok((w, h)) = terminal::size() {
+    if let Ok((w, h)) = tty::size() {
         let lw = app.layout_width(w);
         app.width = lw as usize;
         app.height = h as usize;
@@ -3148,7 +3147,7 @@ struct TermGuard;
 
 impl TermGuard {
     fn enter() -> Result<Self> {
-        terminal::enable_raw_mode()?;
+        tty::enter_raw()?;
         mare_tui::modes::enter();
         // no terminal teardown in a panic hook: panics unwind, and one caught inside a Lua
         // callback (a plugin error) must leave the TUI running; a fatal one unwinds through
@@ -3176,12 +3175,12 @@ impl TermGuard {
 /// Give the terminal to another program (or back to the shell): our modes off, raw mode off.
 fn hand_off_terminal() {
     mare_tui::modes::leave();
-    let _ = terminal::disable_raw_mode();
+    tty::leave_raw();
     crate::TUI_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
 fn take_back_terminal() {
-    let _ = terminal::enable_raw_mode();
+    let _ = tty::enter_raw();
     crate::TUI_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
     mare_tui::modes::resume();
 }
@@ -3189,6 +3188,8 @@ fn take_back_terminal() {
 impl Drop for TermGuard {
     fn drop(&mut self) {
         self.leave();
+        // the console modes and code pages as they were (Windows), the SIGWINCH handler off
+        tty::close();
         // a panic is unwinding out of the TUI: the hook stayed silent, report it now
         if std::thread::panicking()
             && let Some(p) = crate::write_crash_report()
@@ -3395,7 +3396,9 @@ pub async fn run(
     }
     let (tx, mut ui_rx) = mpsc::unbounded_channel();
     *ui.tx.write().unwrap() = Some(tx);
-    let (w, h) = terminal::size().unwrap_or((100, 40));
+    // the terminal is opened here and kept until the TUI ends (raw mode, size, input)
+    tty::open()?;
+    let (w, h) = tty::size().unwrap_or((100, 40));
     // plugins lay out at the width the core draws at (the tmux / screen margin taken off)
     let margin = mare_tui::termcaps::line_end_margin(&|k| std::env::var(k).ok());
     ui.width.store(w.saturating_sub(margin as u16).max(1), std::sync::atomic::Ordering::Relaxed);
@@ -3442,7 +3445,7 @@ pub async fn run(
 
     // created after the first frame: the terminal background query (OSC 11) must finish before
     // anything else reads the tty, and must not delay the first frame (SPEC §3.2.1, §6.3.1)
-    let mut events: Option<EventStream> = None;
+    let mut events: Option<tty::Events> = None;
     let mut esc_join = mare_tui::term_input::EscJoin::default();
     let mut bg_query: Option<tokio::task::JoinHandle<ProbeReply>> = None;
     // frame scheduling: ≤ 60 fps, input renders at once, backpressure from the write exit, the
@@ -3591,7 +3594,7 @@ pub async fn run(
                     }));
                 } else {
                     app.publish_caps(&Default::default());
-                    events = Some(EventStream::new());
+                    events = tty::events().ok();
                 }
                 if let Some(path) = startuptime.clone() {
                     let exit_after = std::env::var_os("MARE_PROFILE_STARTUP_EXIT").is_some();
@@ -3655,6 +3658,8 @@ pub async fn run(
                                 app.handle_key(k);
                             }
                         }
+                        // a terminal's reply to a query (CSI / OSC / DCS) is no input
+                        Some(Ok(reply)) if reply.is_escape() => {}
                         Some(Ok(other)) => {
                             for k in esc_join.flush() {
                                 app.handle_key(k);
@@ -3721,7 +3726,7 @@ pub async fn run(
                     replay_keys(&mut app, &typed);
                     dirty = true;
                 }
-                events = Some(EventStream::new());
+                events = tty::events().ok();
             }
             Some(cmd) = ui_rx.recv() => {
                 let now = Instant::now();
@@ -3864,6 +3869,11 @@ pub mod testkit {
             let (app_tx, app_rx) = mpsc::unbounded_channel();
             let mut app = App::new(host.clone(), ui.clone(), app_tx, w, h);
             app.renderer.anchor(0);
+            // keys arrive here at machine speed but are typed keys, never a paste (pastes go
+            // through `paste`): the unbracketed-paste heuristic (on by default on Windows) would
+            // read every typed line + Enter as a pasted newline. Its timing has its own tests
+            // (`mare_tui::paste`)
+            app.burst_enabled = false;
             Ok(Self { app, ui, ui_rx, app_rx, host, started: false, taps, turns_ended: 0, trust_pending, _lock: lock })
         }
 
@@ -3932,7 +3942,7 @@ pub mod testkit {
         pub fn type_str(&mut self, s: &str) {
             for c in s.chars() {
                 let code = if c == '\n' { KeyCode::Enter } else { KeyCode::Char(c) };
-                self.app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+                self.app.handle_key(KeyEvent::new(code, Modifiers::NONE));
             }
         }
 
@@ -3943,7 +3953,8 @@ pub mod testkit {
         /// Resize and run the debounced reflow to completion at once (the debounce itself is
         /// covered by `mare_tui::reflow`'s own tests).
         pub fn resize(&mut self, w: u16, h: u16) {
-            handle_event(&mut self.app, &self.ui, Event::Resize(w, h));
+            let size = mare_tui::tty::WindowSize { cols: w, rows: h, pixel_width: None, pixel_height: None };
+            handle_event(&mut self.app, &self.ui, Event::WindowResized(size));
             let later = Instant::now() + Duration::from_secs(5);
             while let Some(due) = self.app.reflow.take_due(later, self.app.width) {
                 match due {
@@ -3989,8 +4000,8 @@ pub mod testkit {
 
     impl Vt {
         /// A mouse event at a screen cell (0-based column, row).
-        pub fn mouse(&mut self, kind: crossterm::event::MouseEventKind, column: u16, row: u16) {
-            let ev = crossterm::event::MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE };
+        pub fn mouse(&mut self, kind: mare_tui::tty::MouseEventKind, column: u16, row: u16) {
+            let ev = mare_tui::tty::MouseEvent { kind, column, row, modifiers: Modifiers::NONE };
             handle_event(&mut self.app, &self.ui, Event::Mouse(ev));
         }
 

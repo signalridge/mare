@@ -61,7 +61,6 @@ mimalloc = { workspace = true, optional = true }
 tikv-jemallocator = { workspace = true, optional = true }
 tracing.workspace = true
 tracing-subscriber.workspace = true
-crossterm.workspace = true
 futures-util.workspace = true
 nucleo-matcher.workspace = true
 regex.workspace = true
@@ -76,10 +75,8 @@ mare-store.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 # in-process virtual terminal for the TUI e2e tests (Codex test_backend.rs VT100Backend)
-vt100 = "0.18"
-# real-process TUI tests (exit restore, hangup, Ctrl+C), after pi exit-restore.test.ts
-portable-pty.workspace = true
+vt100.workspace = true
 insta.workspace = true
 mare-edit.workspace = true
 # a local Responses WebSocket server for the WebSocket transport tests (already built by mare-binding)
-tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+tokio-tungstenite = { workspace = true, features = ["handshake"] }

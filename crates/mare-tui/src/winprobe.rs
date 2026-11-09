@@ -1,8 +1,8 @@
-//! Windows startup probe (SPEC §6.4.1 能力探测): crossterm's terminal queries are Unix-only, so
-//! the terminal's default background (OSC 11, for flavor = "auto" and the palette blend) is
-//! asked through the raw console handles: virtual-terminal input is switched on for the query,
-//! the reply is read under one deadline, and a console without OSC 10/11 falls back to its
-//! default colors from the screen buffer's color table.
+//! Windows startup probe (SPEC §6.4.1 能力探测): the batched startup probe reads stdin directly,
+//! which is Unix-only, so the terminal's default background (OSC 11, for flavor = "auto" and the
+//! palette blend) is asked through the raw console handles: virtual-terminal input is switched on
+//! for the query, the reply is read under one deadline, and a console without OSC 10/11 falls
+//! back to its default colors from the screen buffer's color table.
 //!
 //! Ported from Codex `codex-rs/tui/src/terminal_probe.rs` (the `#[cfg(windows)] mod imp`, from
 //! line 566; Copyright 2025 OpenAI, Apache-2.0 — see THIRD_PARTY_NOTICES.md).

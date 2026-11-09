@@ -527,6 +527,8 @@ return {
 						connect_timeout_ms = wire.connect_timeout_ms,
 						idle_timeout_ms = req.idle_timeout_ms,
 						header_timeout_ms = req.header_timeout_ms,
+						sse_max_line_bytes = req.sse_max_line_bytes,
+						sse_max_event_bytes = req.sse_max_event_bytes,
 					})
 				end
 				if not ok then

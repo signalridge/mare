@@ -1,4 +1,5 @@
-//! SPEC §8 TUI e2e, floor layer: the real `mare` binary in a pseudo-terminal (portable-pty), after
+//! SPEC §8 TUI e2e, floor layer: the real `mare` binary in a pseudo-terminal (mare's own
+//! `mare_binding::platform::Terminal`, the one the `pty` primitive runs programs on), after
 //! pi `packages/tui/test/exit-restore.test.ts` — only what needs a real process: the terminal is
 //! restored on exit, a hangup exits with the session on disk, and Ctrl+C's two levels.
 //!
@@ -8,12 +9,13 @@
 #![cfg(unix)]
 
 use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use mare_binding::platform::{Terminal, TerminalCommand};
 use serde_json::{Value, json};
 
 use crate::common::*;
@@ -21,9 +23,12 @@ use crate::common::*;
 const INPUT_BOX: &str = "╰";
 
 struct Pty {
-    master: Option<Box<dyn portable_pty::MasterPty + Send>>,
+    /// the master and the child; dropped by a hangup (the child is then reaped by pid)
+    term: Option<Terminal>,
+    pid: libc::pid_t,
+    /// exit success, once the child was reaped
+    exited: Option<bool>,
     writer: Option<Box<dyn Write + Send>>,
-    child: Box<dyn portable_pty::Child + Send + Sync>,
     out: Arc<Mutex<Vec<u8>>>,
     /// tells the reader thread to drop its master fd (a hangup closes every master fd)
     stop: Arc<AtomicBool>,
@@ -52,36 +57,37 @@ impl Pty {
             ),
         )
         .unwrap();
-        let pty =
-            native_pty_system().openpty(PtySize { rows: 30, cols: 100, pixel_width: 0, pixel_height: 0 }).unwrap();
-        let mut cmd = if stty_after {
-            let mut c = CommandBuilder::new("sh");
-            c.args(["-c", "\"$0\"; stty -a > \"$1\"", mare_bin(), &stty_file(home.path()).to_string_lossy()]);
-            c
+        let (prog, args) = if stty_after {
+            let script = "\"$0\"; stty -a > \"$1\"";
+            let stty = stty_file(home.path()).to_string_lossy().into_owned();
+            ("sh", vec!["-c".to_string(), script.to_string(), mare_bin().to_string(), stty])
         } else {
-            CommandBuilder::new(mare_bin())
+            (mare_bin(), vec![])
         };
-        cmd.cwd(work.path());
-        cmd.env("MARE_HOME", home.path());
-        cmd.env("TERM", "xterm-256color");
+        // the whole environment is given (nothing is inherited)
+        let mut env: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
+            .filter(|(k, _)| !matches!(k.to_str(), Some("MARE_HOME" | "TERM" | "MARE_NO_TERM_PROBE")))
+            .collect();
+        env.push(("MARE_HOME".into(), home.path().into()));
+        env.push(("TERM".into(), "xterm-256color".into()));
         // no startup probe: nothing answers it in a bare pty (it would just wait out its deadline)
-        cmd.env("MARE_NO_TERM_PROBE", "1");
-        let child = pty.slave.spawn_command(cmd).unwrap();
-        drop(pty.slave);
-        let mut reader = pty.master.try_clone_reader().unwrap();
-        let writer = pty.master.take_writer().unwrap();
+        env.push(("MARE_NO_TERM_PROBE".into(), "1".into()));
+        let cwd = work.path().to_string_lossy().into_owned();
+        let (term, mut reader, writer) =
+            Terminal::spawn(TerminalCommand { prog, args: &args, cwd: &cwd, env, cols: 100, rows: 30 }).unwrap();
         let out = Arc::new(Mutex::new(Vec::new()));
         let sink = out.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
-        let fd = pty.master.as_raw_fd().expect("unix pty");
+        let fd = term.as_raw_fd();
         let reader_thread = std::thread::spawn(move || {
             // poll with a timeout (not a blocking read) so the test can make this thread drop its
             // master fd and produce a real hangup
             let mut buf = [0u8; 8192];
             while !stop2.load(Ordering::Relaxed) {
                 let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-                // SAFETY: one valid pollfd for the master fd, which `reader` keeps open
+                // SAFETY: one valid pollfd for the master fd, which the terminal keeps open until
+                // a hangup has stopped this thread
                 let n = unsafe { libc::poll(&mut pfd, 1, 50) };
                 if n <= 0 {
                     continue;
@@ -93,9 +99,10 @@ impl Pty {
             }
         });
         Self {
-            master: Some(pty.master),
+            pid: term.pid() as libc::pid_t,
+            term: Some(term),
+            exited: None,
             writer: Some(writer),
-            child,
             out,
             stop,
             reader: Some(reader_thread),
@@ -129,18 +136,44 @@ impl Pty {
             let _ = t.join();
         }
         self.writer.take();
-        self.master.take();
+        self.term.take();
+    }
+
+    /// Whether mare is still running.
+    fn running(&mut self) -> bool {
+        self.try_exit().is_none()
+    }
+
+    /// Exit success once mare has exited.
+    fn try_exit(&mut self) -> Option<bool> {
+        if self.exited.is_none() {
+            self.exited = match &mut self.term {
+                Some(t) => t.try_wait().unwrap().map(|code| code == 0),
+                None => {
+                    let mut st = 0;
+                    // SAFETY: reaping our own child (the dropped terminal didn't wait for it)
+                    let r = unsafe { libc::waitpid(self.pid, &mut st, libc::WNOHANG) };
+                    (r == self.pid).then(|| libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0)
+                }
+            };
+        }
+        self.exited
     }
 
     /// Wait for the process to exit (deadline), returning its success.
     fn wait_exit(&mut self, secs: u64) -> bool {
         let end = Instant::now() + Duration::from_secs(secs);
         loop {
-            if let Some(st) = self.child.try_wait().unwrap() {
-                return st.success();
+            if let Some(ok) = self.try_exit() {
+                return ok;
             }
             if Instant::now() > end {
-                let _ = self.child.kill();
+                if let Some(t) = &mut self.term {
+                    let _ = t.kill();
+                } else {
+                    // SAFETY: our own, not yet reaped child
+                    unsafe { libc::kill(self.pid, libc::SIGKILL) };
+                }
                 panic!("mare did not exit; output tail: {:?}", tail(&self.text(), 600));
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -227,7 +260,7 @@ fn ctrl_c_interrupts_the_turn_then_quits() {
     }
     // the turn ended as interrupted (counting z bytes can't tell: redraws repeat them)
     p.wait_for("the interrupted closing line", |s| s.contains("interrupted"));
-    assert!(p.child.try_wait().unwrap().is_none(), "one Ctrl+C must not quit");
+    assert!(p.running(), "one Ctrl+C must not quit");
     // second level: on an empty input, Ctrl+C twice quits
     p.send(b"\x03");
     p.send(b"\x03");
@@ -246,18 +279,19 @@ fn a_second_ctrl_c_while_stopping_sigkills_the_process_group() {
             "command": "exec /bin/sh -c 'trap \"\" INT TERM; sleep 60 & echo SLEEPPID=$!; wait'", "description": "stubborn" } }] },
         { "text": "unreachable" }
     ]);
-    // a command of its own (a job), not the persistent shell: the job's stop has the 3 s grace
+    // a command of its own (a job), not the persistent shell: the job's stop has the 3 s grace.
+    // No sandbox, also in this untrusted temp folder: under bwrap (Linux, `--unshare-pid`) `$!`
+    // is a pid in the sandbox's namespace, which the probes below can't see from here
     let mut p = Pty::start_with(
         script,
         false,
-        "plugins = { tools = { shell_session = \"fresh\" }, permissions = { preset = \"full-access\" } }",
+        "plugins = { tools = { shell_session = \"fresh\" }, permissions = { preset = \"full-access\", untrusted_preset = \"full-access\" } }",
     );
     p.wait_for("the input box", |s| s.contains(INPUT_BOX));
     p.send(b"go\r");
     let end = Instant::now() + Duration::from_secs(20);
     let pid = loop {
-        // the live output under the running command (`echo $!`, not a file: the read-only
-        // preset of an untrusted folder can't write one)
+        // the live output under the running command (`echo $!`)
         let sc = screen(&p.text());
         if let Some(pid) = sc
             .split("SLEEPPID=")
@@ -269,8 +303,14 @@ fn a_second_ctrl_c_while_stopping_sigkills_the_process_group() {
         assert!(Instant::now() < end, "the command never started; screen:\n{}", screen(&p.text()));
         std::thread::sleep(Duration::from_millis(20));
     };
-    // SAFETY: probing a pid with signal 0 sends nothing
-    let alive = |pid: i32| unsafe { libc::kill(pid, 0) } == 0;
+    // SAFETY: probing a pid with signal 0 sends nothing. A killed process whose new parent
+    // doesn't reap it (a container's PID 1) stays a zombie that signal 0 still finds: not alive
+    let alive = |pid: i32| {
+        let exists = unsafe { libc::kill(pid, 0) } == 0;
+        exists
+            && !std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, r)| r.trim_start().starts_with('Z')))
+    };
     assert!(alive(pid));
     p.send(b"\x03");
     p.wait_for("the stopping hint", |s| s.contains("Ctrl+C again to force"));
@@ -285,7 +325,7 @@ fn a_second_ctrl_c_while_stopping_sigkills_the_process_group() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert!(p.child.try_wait().unwrap().is_none(), "forcing the stop doesn't quit");
+    assert!(p.running(), "forcing the stop doesn't quit");
     p.send(b"\x04");
     p.wait_exit(15);
 }
@@ -314,8 +354,8 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 
 /// The terminal disappears without a SIGHUP: stdin is a pty that is *not* mare's controlling
 /// terminal (no TIOCSCTTY), so closing the master only shows up as EOF/EIO on reads. mare must
-/// quit, not spin. crossterm 0.29 retried that read forever at 100% CPU; the vendored patch
-/// (vendor/crossterm, "mare patch") reports it and the app treats it as a hangup.
+/// quit, not spin. crossterm 0.29 retried that read forever at 100% CPU; termina reports it
+/// (`UnexpectedEof`), `mare_tui::tty::Events` hands it to the loop and the app treats it as a hangup.
 #[test]
 fn a_terminal_gone_without_sighup_still_exits() {
     use std::os::fd::{FromRawFd, OwnedFd};

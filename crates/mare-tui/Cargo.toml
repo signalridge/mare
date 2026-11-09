@@ -13,18 +13,18 @@ workspace = true
 
 [dependencies]
 lru.workspace = true
-rustc-hash = "2"
+rustc-hash.workspace = true
 serde_json.workspace = true
 nucleo-matcher.workspace = true
 mare-shared.workspace = true
-crossterm.workspace = true
+termina.workspace = true
 pulldown-cmark.workspace = true
 syntect.workspace = true
 unicode-segmentation.workspace = true
 similar.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-quantette = { version = "0.6", default-features = false }
+quantette.workspace = true
 image = { workspace = true, default-features = false, features = ["png"] }
 base64.workspace = true
 
@@ -32,7 +32,7 @@ base64.workspace = true
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Threading"] }
 
 [dev-dependencies]
 insta.workspace = true

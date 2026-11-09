@@ -1181,7 +1181,8 @@ async fn resuming_a_session_whose_directory_is_gone_runs_in_the_current_one() {
         expose(&h);
         global(&h, "P", path.to_string_lossy().to_string());
         let cwd: String = eval(&h, "S.load(S, nil, P) return T:cwd()").await;
-        assert_eq!(std::path::Path::new(&cwd).canonicalize().unwrap(), env.cwd);
+        // dunce: `canonicalize` gives `\\?\C:\…` on Windows, `env.cwd` the plain form
+        assert_eq!(dunce::canonicalize(&cwd).unwrap(), env.cwd);
         h.shutdown().await;
     })
     .await

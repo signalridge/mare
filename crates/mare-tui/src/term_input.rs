@@ -1,7 +1,7 @@
 //! Raw terminal input helpers: keys typed while the startup background query (OSC 11) owned
 //! stdin, and the terminal's replies to that query. Pure functions (tested here).
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crate::tty::{KeyCode, KeyEvent, Modifiers};
 
 /// Keys typed while the startup probe ran are in the same buffer as the terminal's replies:
 /// drop every reply — OSC (`ESC ] … BEL|ST`), DCS (`ESC P … ST`, XTGETTCAP), the CSI replies
@@ -167,26 +167,26 @@ pub fn decode_keys(bytes: &[u8]) -> Vec<KeyEvent> {
     let mut i = 0;
     let plain = |c: char| -> Option<KeyEvent> {
         Some(match c {
-            '\r' | '\n' => KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-            '\t' => KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
-            '\x7f' | '\x08' => KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
-            c @ '\x01'..='\x1a' => KeyEvent::new(KeyCode::Char((b'a' + (c as u8) - 1) as char), KeyModifiers::CONTROL),
+            '\r' | '\n' => KeyEvent::new(KeyCode::Enter, Modifiers::NONE),
+            '\t' => KeyEvent::new(KeyCode::Tab, Modifiers::NONE),
+            '\x7f' | '\x08' => KeyEvent::new(KeyCode::Backspace, Modifiers::NONE),
+            c @ '\x01'..='\x1a' => KeyEvent::new(KeyCode::Char((b'a' + (c as u8) - 1) as char), Modifiers::CONTROL),
             c if c.is_control() => return None,
-            c => KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
+            c => KeyEvent::new(KeyCode::Char(c), Modifiers::NONE),
         })
     };
     // xterm modifier parameter: 1 + (shift 1 | alt 2 | ctrl 4)
     let mods = |m: u32| {
         let m = m.saturating_sub(1);
-        let mut k = KeyModifiers::NONE;
+        let mut k = Modifiers::NONE;
         if m & 1 != 0 {
-            k |= KeyModifiers::SHIFT;
+            k |= Modifiers::SHIFT;
         }
         if m & 2 != 0 {
-            k |= KeyModifiers::ALT;
+            k |= Modifiers::ALT;
         }
         if m & 4 != 0 {
-            k |= KeyModifiers::CONTROL;
+            k |= Modifiers::CONTROL;
         }
         k
     };
@@ -237,13 +237,13 @@ pub fn decode_keys(bytes: &[u8]) -> Vec<KeyEvent> {
             // Alt+key
             Some(&n) if n != '\x1b' => {
                 if let Some(mut k) = plain(n) {
-                    k.modifiers |= KeyModifiers::ALT;
+                    k.modifiers |= Modifiers::ALT;
                     out.push(k);
                 }
                 i += 2;
             }
             _ => {
-                out.push(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+                out.push(KeyEvent::new(KeyCode::Escape, Modifiers::NONE));
                 i += 1;
             }
         }
@@ -252,7 +252,7 @@ pub fn decode_keys(bytes: &[u8]) -> Vec<KeyEvent> {
 }
 
 /// A lone ESC waits briefly before it counts as the Esc key (pi `stdin-buffer.ts`, MIT:
-/// 10 ms escape timeout, longer once a sequence has started). crossterm decodes each read on
+/// 10 ms escape timeout, longer once a sequence has started). termina decodes each read on
 /// its own, so an escape sequence split across two reads arrives as Esc followed by plain
 /// characters (`[`, `A`): this joins them back into the key they were.
 #[derive(Default)]
@@ -269,8 +269,8 @@ impl EscJoin {
 
     /// Feed one key event; returns the events that are now settled, in order.
     pub fn push(&mut self, ev: KeyEvent, now: std::time::Instant) -> Vec<KeyEvent> {
-        use crossterm::event::KeyEventKind;
-        let lone_esc = ev.code == KeyCode::Esc && ev.modifiers.is_empty() && ev.kind == KeyEventKind::Press;
+        use crate::tty::KeyEventKind;
+        let lone_esc = ev.code == KeyCode::Escape && ev.modifiers.is_empty() && ev.kind == KeyEventKind::Press;
         let Some((at, mut chars)) = self.pending.take() else {
             if lone_esc {
                 self.pending = Some((now, String::new()));
@@ -281,7 +281,7 @@ impl EscJoin {
         let joinable = match ev.code {
             KeyCode::Char(c) => {
                 ev.kind == KeyEventKind::Press
-                    && (ev.modifiers - KeyModifiers::SHIFT).is_empty()
+                    && (ev.modifiers - Modifiers::SHIFT).is_empty()
                     && c.is_ascii()
                     && now <= at + Self::SEQ_TIMEOUT
             }
@@ -327,8 +327,8 @@ impl EscJoin {
 
     /// Give up joining: the Esc key, then the characters as typed.
     fn settle_all(chars: String) -> Vec<KeyEvent> {
-        let mut out = vec![KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)];
-        out.extend(chars.chars().map(|c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)));
+        let mut out = vec![KeyEvent::new(KeyCode::Escape, Modifiers::NONE)];
+        out.extend(chars.chars().map(|c| KeyEvent::new(KeyCode::Char(c), Modifiers::NONE)));
         out
     }
 
@@ -364,24 +364,24 @@ pub fn is_dark([r, g, b]: [u8; 3]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::{KeyCode, KeyModifiers};
+    use crate::tty::{KeyCode, Modifiers};
 
     #[test]
     fn decode_typed_keys() {
         // "hi", Left, Ctrl+Right, Alt+b, Delete, Ctrl+a, Enter
         let ks = decode_keys(b"hi\x1b[D\x1b[1;5C\x1bb\x1b[3~\x01\r");
-        let got: Vec<(KeyCode, KeyModifiers)> = ks.iter().map(|k| (k.code, k.modifiers)).collect();
+        let got: Vec<(KeyCode, Modifiers)> = ks.iter().map(|k| (k.code, k.modifiers)).collect();
         assert_eq!(
             got,
             vec![
-                (KeyCode::Char('h'), KeyModifiers::NONE),
-                (KeyCode::Char('i'), KeyModifiers::NONE),
-                (KeyCode::Left, KeyModifiers::NONE),
-                (KeyCode::Right, KeyModifiers::CONTROL),
-                (KeyCode::Char('b'), KeyModifiers::ALT),
-                (KeyCode::Delete, KeyModifiers::NONE),
-                (KeyCode::Char('a'), KeyModifiers::CONTROL),
-                (KeyCode::Enter, KeyModifiers::NONE),
+                (KeyCode::Char('h'), Modifiers::NONE),
+                (KeyCode::Char('i'), Modifiers::NONE),
+                (KeyCode::Left, Modifiers::NONE),
+                (KeyCode::Right, Modifiers::CONTROL),
+                (KeyCode::Char('b'), Modifiers::ALT),
+                (KeyCode::Delete, Modifiers::NONE),
+                (KeyCode::Char('a'), Modifiers::CONTROL),
+                (KeyCode::Enter, Modifiers::NONE),
             ]
         );
     }
@@ -417,41 +417,41 @@ mod tests {
     #[test]
     fn split_escape_sequences_are_joined() {
         use std::time::{Duration, Instant};
-        let k = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        let k = |c| KeyEvent::new(c, Modifiers::NONE);
         let t0 = Instant::now();
         let mut j = EscJoin::default();
         // ESC | [ | A across three reads: one Up key
-        assert!(j.push(k(KeyCode::Esc), t0).is_empty());
+        assert!(j.push(k(KeyCode::Escape), t0).is_empty());
         assert_eq!(j.deadline(), Some(t0 + EscJoin::ESC_TIMEOUT));
         assert!(j.push(k(KeyCode::Char('[')), t0 + Duration::from_millis(2)).is_empty());
         assert_eq!(j.push(k(KeyCode::Char('A')), t0 + Duration::from_millis(3)), vec![k(KeyCode::Up)]);
         assert_eq!(j.deadline(), None);
         // modified arrows: ESC [ 1 ; 5 C
-        j.push(k(KeyCode::Esc), t0);
+        j.push(k(KeyCode::Escape), t0);
         let mut out = Vec::new();
         for c in "[1;5C".chars() {
             out.extend(j.push(k(KeyCode::Char(c)), t0 + Duration::from_millis(1)));
         }
-        assert_eq!(out, vec![KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL)]);
+        assert_eq!(out, vec![KeyEvent::new(KeyCode::Right, Modifiers::CONTROL)]);
         // ESC then a letter within the window: Alt+letter (legacy encoding)
-        j.push(k(KeyCode::Esc), t0);
-        assert_eq!(j.push(k(KeyCode::Char('b')), t0), vec![KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT)]);
+        j.push(k(KeyCode::Escape), t0);
+        assert_eq!(j.push(k(KeyCode::Char('b')), t0), vec![KeyEvent::new(KeyCode::Char('b'), Modifiers::ALT)]);
         // a lone Esc settles at its deadline
-        j.push(k(KeyCode::Esc), t0);
-        assert_eq!(j.flush(), vec![k(KeyCode::Esc)]);
+        j.push(k(KeyCode::Escape), t0);
+        assert_eq!(j.flush(), vec![k(KeyCode::Escape)]);
         // Esc followed by a letter typed later: two keys
-        j.push(k(KeyCode::Esc), t0);
+        j.push(k(KeyCode::Escape), t0);
         assert_eq!(
             j.push(k(KeyCode::Char('x')), t0 + Duration::from_millis(80)),
-            vec![k(KeyCode::Esc), k(KeyCode::Char('x'))]
+            vec![k(KeyCode::Escape), k(KeyCode::Char('x'))]
         );
         // Esc followed by another key kind: Esc first, then that key
-        j.push(k(KeyCode::Esc), t0);
-        assert_eq!(j.push(k(KeyCode::Enter), t0), vec![k(KeyCode::Esc), k(KeyCode::Enter)]);
+        j.push(k(KeyCode::Escape), t0);
+        assert_eq!(j.push(k(KeyCode::Enter), t0), vec![k(KeyCode::Escape), k(KeyCode::Enter)]);
         // Esc Esc: the first settles, the second waits
-        j.push(k(KeyCode::Esc), t0);
-        assert_eq!(j.push(k(KeyCode::Esc), t0), vec![k(KeyCode::Esc)]);
-        assert_eq!(j.flush(), vec![k(KeyCode::Esc)]);
+        j.push(k(KeyCode::Escape), t0);
+        assert_eq!(j.push(k(KeyCode::Escape), t0), vec![k(KeyCode::Escape)]);
+        assert_eq!(j.flush(), vec![k(KeyCode::Escape)]);
         // other keys pass straight through
         assert_eq!(j.push(k(KeyCode::Char('q')), t0), vec![k(KeyCode::Char('q'))]);
     }

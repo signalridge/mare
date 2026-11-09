@@ -11,12 +11,15 @@ usage: pty_terminal.py path/to/mare
    terminal; its text is still shown;
 4. every write path goes through the write exit's final check: frames (an in-TUI notice), the
    window title (OSC 2) and desktop notifications (OSC 9) carry hostile plugin text only as
-   cleaned text; modes and the startup probe are covered by (1).
+   cleaned text; modes and the startup probe are covered by (1);
+5. a resize (SIGWINCH) redraws at the new width and the TUI keeps running, although stdout is
+   captured (termina reads the size from fd 1; mare asks the saved terminal fd).
 """
 
 import fcntl
 import json
 import os
+import re
 import select
 import subprocess
 import sys
@@ -136,6 +139,19 @@ def idle_writes_nothing(binary):
     assert idle == b"", f"an idle TUI wrote {len(idle)} bytes: {idle[:200]!r}"
 
 
+def resize_redraws_at_the_new_width(binary):
+    t = Tty(binary, [], False)
+    t.pump(20, until=lambda b: INPUT_BOX in b)
+    t.pump(1.0)
+    # 30 rows x 80 columns: the kernel sends SIGWINCH to the foreground process group
+    fcntl.ioctl(t.master, termios.TIOCSWINSZ, b"\x1e\x00\x50\x00\x00\x00\x00\x00")
+    after = t.pump(3.0, until=lambda b: False)
+    assert t.p.poll() is None, f"mare exited on a resize: {after[-400:]!r}"
+    widths = [len(m) for m in re.findall("╰─+╯", after.decode("utf-8", "replace"))]
+    assert widths and max(widths) <= 80, f"input box not redrawn within 80 columns: {widths}"
+    t.quit()
+
+
 def hostile_output_is_filtered(binary):
     script = os.path.join(tempfile.mkdtemp(prefix="mare-ptyt-faux-"), "faux.json")
     hostile = (
@@ -246,6 +262,7 @@ def main():
     binary = os.path.abspath(sys.argv[1])
     kitty_query_first(binary)
     idle_writes_nothing(binary)
+    resize_redraws_at_the_new_width(binary)
     hostile_output_is_filtered(binary)
     extension_points(binary)
     write_paths_are_filtered(binary)

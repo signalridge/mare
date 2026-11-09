@@ -427,7 +427,7 @@ pub async fn drained() {
 }
 
 /// Block until everything queued has been written, or `timeout` passes. Used before code that
-/// writes to the tty outside this exit (crossterm mode switches on enter/leave, suspend, exit).
+/// writes to the tty outside this exit (raw / cooked mode switches on enter/leave, suspend, exit).
 pub fn wait_idle(timeout: Duration) {
     let Some(e) = EXIT.get() else { return };
     let end = Instant::now() + timeout;

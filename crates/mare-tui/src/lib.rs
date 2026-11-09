@@ -34,4 +34,5 @@ pub mod stream;
 pub mod term_input;
 pub mod termcaps;
 pub mod termdetect;
+pub mod tty;
 pub mod winprobe;

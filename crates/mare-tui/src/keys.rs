@@ -1,10 +1,10 @@
 //! Key event <-> canonical string conversion ("ctrl+t", "shift+enter", ...).
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crate::tty::{KeyCode, KeyEvent, Modifiers};
 
 fn code_name(code: KeyCode) -> Option<String> {
     Some(match code {
-        KeyCode::Esc => "esc".into(),
+        KeyCode::Escape => "esc".into(),
         KeyCode::Enter => "enter".into(),
         KeyCode::Tab => "tab".into(),
         KeyCode::BackTab => "tab".into(),
@@ -19,7 +19,7 @@ fn code_name(code: KeyCode) -> Option<String> {
         KeyCode::End => "end".into(),
         KeyCode::PageUp => "pageup".into(),
         KeyCode::PageDown => "pagedown".into(),
-        KeyCode::F(n) => format!("f{n}"),
+        KeyCode::Function(n) => format!("f{n}"),
         KeyCode::Char(' ') => "space".into(),
         KeyCode::Char(c) => c.to_lowercase().to_string(),
         _ => return None,
@@ -30,29 +30,29 @@ fn code_name(code: KeyCode) -> Option<String> {
 pub fn key_to_string(ev: &KeyEvent) -> String {
     let mut mods = ev.modifiers;
     if ev.code == KeyCode::BackTab {
-        mods |= KeyModifiers::SHIFT;
+        mods |= Modifiers::SHIFT;
     }
     // Uppercase chars imply shift; normalize "A" -> "shift+a".
     if let KeyCode::Char(c) = ev.code
         && c.is_uppercase()
     {
-        mods |= KeyModifiers::SHIFT;
+        mods |= Modifiers::SHIFT;
     }
     let mut out = String::new();
-    if mods.contains(KeyModifiers::CONTROL) {
+    if mods.contains(Modifiers::CONTROL) {
         out.push_str("ctrl+");
     }
-    if mods.contains(KeyModifiers::ALT) {
+    if mods.contains(Modifiers::ALT) {
         out.push_str("alt+");
     }
-    if mods.contains(KeyModifiers::SHIFT) {
+    if mods.contains(Modifiers::SHIFT) {
         // shift on a non-letter printable char is already reflected in the char itself
         let printable_symbol = matches!(ev.code, KeyCode::Char(c) if !c.is_alphabetic() && c != ' ');
         if !printable_symbol {
             out.push_str("shift+");
         }
     }
-    if mods.contains(KeyModifiers::SUPER) {
+    if mods.contains(Modifiers::SUPER) {
         out.push_str("super+");
     }
     out.push_str(&code_name(ev.code).unwrap_or_else(|| "unknown".into()));
@@ -61,12 +61,12 @@ pub fn key_to_string(ev: &KeyEvent) -> String {
 
 /// Parse a binding string into key code + modifiers. Case-insensitive.
 /// Accepts `ctrl+x`, `c-x`, `C-x`, `M-x` (alt), `S-x`, aliases (escape, return, cr, del, ...).
-pub fn parse_key(s: &str) -> Option<(KeyCode, KeyModifiers)> {
+pub fn parse_key(s: &str) -> Option<(KeyCode, Modifiers)> {
     let s = s.trim().to_lowercase();
     if s.is_empty() {
         return None;
     }
-    let mut mods = KeyModifiers::NONE;
+    let mut mods = Modifiers::NONE;
     // Split on '+' or '-' but keep a trailing literal '+'/'-' key.
     let mut parts: Vec<String> = Vec::new();
     let mut cur = String::new();
@@ -82,19 +82,19 @@ pub fn parse_key(s: &str) -> Option<(KeyCode, KeyModifiers)> {
     let key = parts.pop()?;
     for m in parts {
         match m.as_str() {
-            "ctrl" | "control" | "c" | "ctl" => mods |= KeyModifiers::CONTROL,
-            "alt" | "meta" | "m" | "opt" | "option" | "a" => mods |= KeyModifiers::ALT,
-            "shift" | "s" => mods |= KeyModifiers::SHIFT,
-            "super" | "cmd" | "command" | "win" | "d" => mods |= KeyModifiers::SUPER,
+            "ctrl" | "control" | "c" | "ctl" => mods |= Modifiers::CONTROL,
+            "alt" | "meta" | "m" | "opt" | "option" | "a" => mods |= Modifiers::ALT,
+            "shift" | "s" => mods |= Modifiers::SHIFT,
+            "super" | "cmd" | "command" | "win" | "d" => mods |= Modifiers::SUPER,
             _ => return None,
         }
     }
     let code = match key.as_str() {
-        "esc" | "escape" => KeyCode::Esc,
+        "esc" | "escape" => KeyCode::Escape,
         "enter" | "return" | "cr" | "ret" => KeyCode::Enter,
         "tab" => KeyCode::Tab,
         "backtab" => {
-            mods |= KeyModifiers::SHIFT;
+            mods |= Modifiers::SHIFT;
             KeyCode::Tab
         }
         "backspace" | "bs" | "bksp" => KeyCode::Backspace,
@@ -109,7 +109,9 @@ pub fn parse_key(s: &str) -> Option<(KeyCode, KeyModifiers)> {
         "pageup" | "pgup" => KeyCode::PageUp,
         "pagedown" | "pgdn" | "pgdown" => KeyCode::PageDown,
         "space" | "spc" => KeyCode::Char(' '),
-        k if k.len() > 1 && k.starts_with('f') && k[1..].parse::<u8>().is_ok() => KeyCode::F(k[1..].parse().ok()?),
+        k if k.len() > 1 && k.starts_with('f') && k[1..].parse::<u8>().is_ok() => {
+            KeyCode::Function(k[1..].parse().ok()?)
+        }
         k => {
             let mut it = k.chars();
             let c = it.next()?;
@@ -146,39 +148,39 @@ pub fn normalize_key(k: &str) -> String {
 mod tests {
     use super::*;
 
-    fn k(code: KeyCode, m: KeyModifiers) -> KeyEvent {
+    fn k(code: KeyCode, m: Modifiers) -> KeyEvent {
         KeyEvent::new(code, m)
     }
 
     #[test]
     fn to_string() {
-        assert_eq!(key_to_string(&k(KeyCode::Char('t'), KeyModifiers::CONTROL)), "ctrl+t");
-        assert_eq!(key_to_string(&k(KeyCode::Enter, KeyModifiers::SHIFT)), "shift+enter");
-        assert_eq!(key_to_string(&k(KeyCode::BackTab, KeyModifiers::SHIFT)), "shift+tab");
-        assert_eq!(key_to_string(&k(KeyCode::Char('P'), KeyModifiers::CONTROL | KeyModifiers::SHIFT)), "ctrl+shift+p");
-        assert_eq!(key_to_string(&k(KeyCode::Char(' '), KeyModifiers::NONE)), "space");
-        assert_eq!(key_to_string(&k(KeyCode::F(1), KeyModifiers::NONE)), "f1");
-        assert_eq!(key_to_string(&k(KeyCode::Esc, KeyModifiers::NONE)), "esc");
+        assert_eq!(key_to_string(&k(KeyCode::Char('t'), Modifiers::CONTROL)), "ctrl+t");
+        assert_eq!(key_to_string(&k(KeyCode::Enter, Modifiers::SHIFT)), "shift+enter");
+        assert_eq!(key_to_string(&k(KeyCode::BackTab, Modifiers::SHIFT)), "shift+tab");
+        assert_eq!(key_to_string(&k(KeyCode::Char('P'), Modifiers::CONTROL | Modifiers::SHIFT)), "ctrl+shift+p");
+        assert_eq!(key_to_string(&k(KeyCode::Char(' '), Modifiers::NONE)), "space");
+        assert_eq!(key_to_string(&k(KeyCode::Function(1), Modifiers::NONE)), "f1");
+        assert_eq!(key_to_string(&k(KeyCode::Escape, Modifiers::NONE)), "esc");
     }
 
     #[test]
     fn parse_roundtrip() {
-        assert_eq!(parse_key("Ctrl+T"), Some((KeyCode::Char('t'), KeyModifiers::CONTROL)));
-        assert_eq!(parse_key("C-x"), Some((KeyCode::Char('x'), KeyModifiers::CONTROL)));
-        assert_eq!(parse_key("M-b"), Some((KeyCode::Char('b'), KeyModifiers::ALT)));
-        assert_eq!(parse_key("escape"), Some((KeyCode::Esc, KeyModifiers::NONE)));
-        assert_eq!(parse_key("return"), Some((KeyCode::Enter, KeyModifiers::NONE)));
-        assert_eq!(parse_key("ctrl++"), Some((KeyCode::Char('+'), KeyModifiers::CONTROL)));
-        assert_eq!(parse_key("f12"), Some((KeyCode::F(12), KeyModifiers::NONE)));
+        assert_eq!(parse_key("Ctrl+T"), Some((KeyCode::Char('t'), Modifiers::CONTROL)));
+        assert_eq!(parse_key("C-x"), Some((KeyCode::Char('x'), Modifiers::CONTROL)));
+        assert_eq!(parse_key("M-b"), Some((KeyCode::Char('b'), Modifiers::ALT)));
+        assert_eq!(parse_key("escape"), Some((KeyCode::Escape, Modifiers::NONE)));
+        assert_eq!(parse_key("return"), Some((KeyCode::Enter, Modifiers::NONE)));
+        assert_eq!(parse_key("ctrl++"), Some((KeyCode::Char('+'), Modifiers::CONTROL)));
+        assert_eq!(parse_key("f12"), Some((KeyCode::Function(12), Modifiers::NONE)));
         assert_eq!(parse_key("hyper+x"), None);
     }
 
     #[test]
     fn matching() {
-        assert!(matches(&k(KeyCode::Char('t'), KeyModifiers::CONTROL), "ctrl+t"));
-        assert!(matches(&k(KeyCode::BackTab, KeyModifiers::SHIFT), "shift+tab"));
-        assert!(matches(&k(KeyCode::Char('P'), KeyModifiers::CONTROL | KeyModifiers::SHIFT), "ctrl+shift+p"));
-        assert!(!matches(&k(KeyCode::Char('t'), KeyModifiers::NONE), "ctrl+t"));
-        assert!(matches(&k(KeyCode::Esc, KeyModifiers::NONE), "Escape"));
+        assert!(matches(&k(KeyCode::Char('t'), Modifiers::CONTROL), "ctrl+t"));
+        assert!(matches(&k(KeyCode::BackTab, Modifiers::SHIFT), "shift+tab"));
+        assert!(matches(&k(KeyCode::Char('P'), Modifiers::CONTROL | Modifiers::SHIFT), "ctrl+shift+p"));
+        assert!(!matches(&k(KeyCode::Char('t'), Modifiers::NONE), "ctrl+t"));
+        assert!(matches(&k(KeyCode::Escape, Modifiers::NONE), "Escape"));
     }
 }

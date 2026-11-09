@@ -117,7 +117,7 @@ async fn writes_outside_the_workspace_are_structured_denials() {
 }
 
 #[tokio::test]
-async fn a_terminal_under_a_policy_is_confined_or_refused() {
+async fn a_terminal_under_a_policy_is_confined() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
@@ -128,9 +128,16 @@ async fn a_terminal_under_a_policy_is_confined_or_refused() {
         let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let out = dunce::canonicalize(outside.path()).unwrap().join("pty-escape.txt");
         global(&h, "OUTSIDE", out.to_string_lossy().to_string());
+        // a Unix socket from inside the terminal (when python3 is there to try): the policy's
+        // network is restricted, so on Linux the seccomp filter refuses it in the PTY child too
+        global(
+            &h,
+            "SOCK",
+            "command -v python3 >/dev/null && { python3 -c 'import socket; socket.socket(socket.AF_UNIX)' 2>/dev/null && echo SOCK-OPEN || echo SOCK-REFUSED; }",
+        );
         let (ok, msg): (bool, String) = eval(
             &h,
-            r#"local ok, p = pcall(mare.pty.spawn, { cmd = "sh", args = { "-c", "echo ok > in-pty.txt; echo x > " .. OUTSIDE .. "; echo done" },
+            r#"local ok, p = pcall(mare.pty.spawn, { cmd = "sh", args = { "-c", "echo ok > in-pty.txt; echo x > " .. OUTSIDE .. "; " .. SOCK .. "; echo done" },
                    sandbox = "workspace-write" })
                if not ok then return false, tostring(p) end
                local seen = ""
@@ -142,12 +149,13 @@ async fn a_terminal_under_a_policy_is_confined_or_refused() {
                return true, seen"#,
         )
         .await;
-        if mech.starts_with("landlock") {
-            assert!(!ok && msg.contains("can't be confined by Landlock"), "{msg}");
-        } else {
-            assert!(ok && msg.contains("done"), "{msg}");
-            assert!(env.cwd.join("in-pty.txt").exists(), "pty child couldn't write inside the workspace: {msg}");
-            assert!(!out.exists(), "pty child escaped the sandbox: {msg}");
+        // every backend confines it: Seatbelt / bubblewrap wrap it inside the PTY, Landlock and
+        // bubblewrap's Unix-socket filter go on in the terminal's pre-exec step
+        assert!(ok && msg.contains("done"), "{mech}: {msg}");
+        assert!(env.cwd.join("in-pty.txt").exists(), "pty child couldn't write inside the workspace: {msg}");
+        assert!(!out.exists(), "pty child escaped the sandbox: {msg}");
+        if cfg!(target_os = "linux") {
+            assert!(!msg.contains("SOCK-OPEN"), "{mech}: the pty child opened a Unix socket: {msg}");
         }
         h.shutdown().await;
     })

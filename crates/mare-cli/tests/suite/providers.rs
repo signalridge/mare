@@ -1289,7 +1289,7 @@ fn compat_stop() -> Value {
 }
 
 /// SSE frames cut between `\r` and `\n`, and a UTF-8 character split across chunks, reassemble
-/// end to end (pi sse parsing tests; eventsource-stream + the UTF-8 guard in mare.http).
+/// end to end (pi sse parsing tests; mare-binding sse.rs + the UTF-8 guard in mare.http).
 #[tokio::test]
 async fn sse_frames_split_mid_crlf_and_mid_character_reassemble() {
     local(async {
@@ -1308,6 +1308,34 @@ async fn sse_frames_split_mid_crlf_and_mid_character_reassemble() {
         let msg = ask(&h, "deepseek/deepseek-chat").await;
         assert_eq!(text_of(&msg), "你好 world", "{msg}");
         assert_eq!(server.count("/compat"), 1);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// An SSE line over `sse_max_line_bytes`, or an event over `sse_max_event_bytes` (llm config), is
+/// a malformed_response and not retried: bytes keep arriving, so the idle watchdog never fires.
+#[tokio::test]
+async fn sse_lines_and_events_over_the_configured_caps_fail_without_retry() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let long_line = format!("data: {}\n\n", compat_text(&"x".repeat(4096)));
+        let long_event: String =
+            (0..8).map(|_| format!("data: {}\n", compat_text(&"y".repeat(400)))).collect::<String>() + "\n";
+        let n = long_line.len();
+        server.route(
+            "/compat",
+            vec![Resp::sse(long_line).chunked((1..n / 512).map(|i| i * 512).collect(), 1), Resp::sse(long_event)],
+        );
+        let caps = json!({ "plugins": { "llm": { "sse_max_line_bytes": 1024, "sse_max_event_bytes": 2048 } } });
+        let h = provider_host(&mut env, &server, caps).await;
+        for (n, what) in [(1, "line is longer than 1024"), (2, "event is larger than 2048")] {
+            let msg = ask(&h, "deepseek/deepseek-chat").await;
+            assert_eq!(msg["error_kind"], "malformed_response", "{msg}");
+            assert!(msg.to_string().contains(what), "{msg}");
+            assert_eq!(server.count("/compat"), n, "not retried");
+        }
         h.shutdown().await;
     })
     .await

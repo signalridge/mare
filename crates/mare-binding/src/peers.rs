@@ -34,8 +34,7 @@ pub fn alive(pid: u32) -> bool {
     }
     #[cfg(not(unix))]
     {
-        let _ = pid;
-        true
+        super::winsandbox::pid_alive(pid)
     }
 }
 

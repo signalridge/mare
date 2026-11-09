@@ -29,7 +29,7 @@ pub async fn run(opts: HostOptions, initial: Option<String>) -> Result<i32> {
     let ui = UiShared::new();
     let (tx, rx) = mpsc::unbounded_channel();
     *ui.tx.write().unwrap() = Some(tx);
-    let width = crossterm::terminal::size()
+    let width = mare_tui::tty::size()
         .ok()
         .map(|(w, _)| w)
         .filter(|w| *w > 0)

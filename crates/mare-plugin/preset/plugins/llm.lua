@@ -415,6 +415,10 @@ return {
 		-- no bytes at all for this long (heartbeats count) → transport error; scaled by effort.
 		-- The same budget bounds the wait for response headers (jcode transport.rs)
 		stream_idle_timeout_ms = 300000,
+		-- size caps on SSE streams: a line, or an event's lines together, longer than this is a
+		-- malformed_response (not retried); the idle watchdog alone never ends an endless line
+		sse_max_line_bytes = 16 * 1024 * 1024,
+		sse_max_event_bytes = 16 * 1024 * 1024,
 		-- a request that crashed mare this many times is not sent again (SPEC §3.6 part four)
 		crash_limit = 3,
 		-- model catalogue (SPEC §4): providers with `list_models` have their listed models cached
@@ -1092,6 +1096,8 @@ return {
 				* (IDLE_MULT[req.effort or ""] or 1)
 			req.idle_timeout_ms = req.idle_timeout_ms or idle
 			req.header_timeout_ms = req.header_timeout_ms or idle
+			req.sse_max_line_bytes = req.sse_max_line_bytes or cfg.sse_max_line_bytes
+			req.sse_max_event_bytes = req.sse_max_event_bytes or cfg.sse_max_event_bytes
 			-- crash guard (core, SPEC §3.6 part four): durably mark this request in flight; a mark a
 			-- dead process left behind is one crash. Refuse to resend after crash_limit crashes.
 			local fp = llm.fingerprint(nil, nil, req)
