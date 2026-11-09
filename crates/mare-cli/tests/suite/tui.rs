@@ -183,7 +183,10 @@ fn mask_turn_end(l: &str) -> String {
 fn win_tmp_as_unix(l: &str) -> String {
     let mut out = String::new();
     let mut rest = l;
-    while let Some(i) = rest.find("\\.tmp") {
+    // a temp dir's own name (`\.tmpX`), or a path cut off by a title's width before it reaches
+    // that name (`C:\Users\…\AppData\…`, `~\AppData\…`)
+    let next = |r: &str| ["\\.tmp", "C:\\Users\\", "~\\AppData\\"].iter().filter_map(|p| r.find(p)).min();
+    while let Some(i) = next(rest) {
         let start =
             rest[..i].rfind([' ', '│']).map(|j| j + rest[j..].chars().next().map_or(1, char::len_utf8)).unwrap_or(0);
         let end = rest[i..].find([' ', '│']).map_or(rest.len(), |e| i + e);

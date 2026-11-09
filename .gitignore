@@ -1,1 +1,3 @@
 /target
+# an agent-local cargo target dir (never commit; safe to delete)
+/target-wt

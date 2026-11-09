@@ -1178,7 +1178,9 @@ return {
 						or scope and ("requests " .. scope)
 						or (info.unconfined and "unconfined tool" or "write"),
 					why and (" · because: " .. why) or "",
-					mare.cwd,
+					-- one display rule for directories (SPEC §6.5): `~` for home; the dialog
+					-- title shortens the rest to its width
+					mare.ui.display_path(mare.cwd),
 					reason and (" · " .. reason) or ""
 				)
 				local st = segments_text(sv)

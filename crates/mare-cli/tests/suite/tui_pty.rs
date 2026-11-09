@@ -326,6 +326,13 @@ fn a_second_ctrl_c_while_stopping_sigkills_the_process_group() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(p.running(), "forcing the stop doesn't quit");
+    // the killed job is reaped asynchronously: until then it still counts as running and Ctrl+D
+    // rightly asks "exit and stop it?" — quit once the stopping state is over
+    let end = Instant::now() + Duration::from_secs(10);
+    while screen(&p.text()).contains("Ctrl+C again to force") {
+        assert!(Instant::now() < end, "the stop never finished; screen:\n{}", screen(&p.text()));
+        std::thread::sleep(Duration::from_millis(20));
+    }
     p.send(b"\x04");
     p.wait_exit(15);
 }
