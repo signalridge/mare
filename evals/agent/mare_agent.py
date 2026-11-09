@@ -15,7 +15,8 @@ Installs a static Linux mare into the task container and runs the task instructi
   verifier can read it in the container, and Harbor syncs it to the host afterwards.
 * Outputs: ``/logs/agent/mare.jsonl`` (headless event stream), ``mare.stderr``, ``exit_code``.
 * A task can add Lua to the run's ``init.lua`` by shipping ``/etc/mare-eval/extra.lua`` in its
-  image (e.g. ``mare.plugin("tools", { stall_ms = 3000 })``).
+  image (e.g. ``mare.plugin("tools", { stall_ms = 3000 })``), and user plugins by shipping
+  ``/etc/mare-eval/plugins/<name>/init.lua`` (copied to ``$MARE_HOME/config/plugins``).
 
 Agent kwargs (``--ak``): ``permission`` (``auto`` default; Terminal-Bench uses ``full-access``
 because the container itself is the sandbox), ``dangerous_guard`` (``on`` default; ``off``
@@ -124,6 +125,7 @@ class MareAgent(BaseInstalledAgent):
             f"mkdir -p {LOGS}/mare/config && "
             f"printf '%s' {shlex.quote(init)} > {LOGS}/mare/config/init.lua && "
             f"{{ cat /etc/mare-eval/extra.lua >> {LOGS}/mare/config/init.lua 2>/dev/null || true; }}; "
+            f"{{ cp -r /etc/mare-eval/plugins {LOGS}/mare/config/ 2>/dev/null || true; }}; "
             f"MARE_HOME={LOGS}/mare {REMOTE_BIN} -p --json --approve "
             f"--permission {shlex.quote(self._permission)} --timeout {shlex.quote(self._timeout)} "
             f'--model {shlex.quote(model)} "$(cat {LOGS}/instruction.md)" '

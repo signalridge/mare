@@ -142,3 +142,53 @@ def common_checks(log):
         "session log exists": session_file() is not None,
         "every tool call has a result": not log.unpaired(),
     }
+
+
+def run_pytest(args, cwd, pythonpath=None, name="pytest"):
+    """Run `python -m pytest <args>` and count results from a JUnit XML report.
+
+    Returns {"passed", "failed", "errors", "skipped", "total", "rc", "tail"}; the full output goes
+    to /logs/verifier/<name>.log. Used by the dev-* tasks for hidden and original test suites."""
+    import subprocess
+    import xml.etree.ElementTree as ET
+
+    os.makedirs("/logs/verifier", exist_ok=True)
+    xml = f"/tmp/{name}.junit.xml"
+    if os.path.exists(xml):
+        os.remove(xml)
+    env = dict(os.environ)
+    env.pop("PYTEST_ADDOPTS", None)
+    if pythonpath:
+        env["PYTHONPATH"] = pythonpath
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    try:
+        p = subprocess.run(
+            ["python3", "-m", "pytest", "-p", "no:cacheprovider", "-q", f"--junitxml={xml}", *args],
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=240,
+        )
+        out, rc = p.stdout + p.stderr, p.returncode
+    except subprocess.TimeoutExpired as e:
+        out, rc = f"timeout: {e}", -1
+    with open(f"/logs/verifier/{name}.log", "w") as f:
+        f.write(out)
+    r = {"passed": 0, "failed": 0, "errors": 0, "skipped": 0, "total": 0, "rc": rc}
+    try:
+        root = ET.parse(xml).getroot()
+        for s in [root] if root.tag == "testsuite" else root.iter("testsuite"):
+            r["total"] += int(s.get("tests", 0))
+            r["failed"] += int(s.get("failures", 0))
+            r["errors"] += int(s.get("errors", 0))
+            r["skipped"] += int(s.get("skipped", 0))
+    except (OSError, ET.ParseError):
+        pass
+    r["passed"] = r["total"] - r["failed"] - r["errors"] - r["skipped"]
+    r["tail"] = out.strip().splitlines()[-1] if out.strip() else ""
+    return r
+
+
+def all_pass(r, at_least=1):
+    return r["rc"] == 0 and r["failed"] == 0 and r["errors"] == 0 and r["passed"] >= at_least

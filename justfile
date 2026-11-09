@@ -43,8 +43,10 @@ bench *args:
 # end-to-end tests against a real model (SPEC §8): opencode Go `glm-5.3-flash` (override
 # with MARE_LIVE_MODEL). The key comes from gopass into the environment only; never in CI.
 # complex real-model evals through Harbor (SPEC §8): evals/tasks (codexradar qin-shi-huang,
-# pompeii, tool-use cases) and a Terminal-Bench 2.0 subset (evals/tbench.txt). Needs Docker and
-# `uv tool install harbor`; not in CI. group: own | tbench | all
+# pompeii, tool-use cases, dev-* development tasks) and fixed subsets of Terminal-Bench 2.0,
+# SWE-bench Verified, FeatureBench-lite and Aider polyglot (evals/*.txt). One try per task, billed
+# model: the table reports time and cost. Needs Docker and `uv tool install harbor`; not in CI.
+# group: own | tbench | dev | swebench | featurebench | polyglot | all (default: all)
 eval group="all" *args:
     #!/usr/bin/env bash
     set -euo pipefail
