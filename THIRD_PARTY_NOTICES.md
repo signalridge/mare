@@ -668,16 +668,14 @@ Behaviour and structure ported, no code copied verbatim:
 Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section); Copyright (c) 2025 Mario Zechner,
 MIT (full text in the compaction section); DeepSeek Harness, MIT (license text in the dsh section).
 
-## crossterm 0.29.0, vendored with a hangup fix (MIT)
+## termina (MIT OR MPL-2.0, used under MIT)
 
-`vendor/crossterm` is crossterm 0.29.0 (https://github.com/crossterm-rs/crossterm), used through
-`[patch.crates-io]` with one change, marked "mare patch": EOF or a read error on the tty input is
-reported (and stays reported) instead of retried in a busy loop, and the event-stream thread wakes
-the stream on that error. Without it, a TUI whose terminal disappears without a SIGHUP spins at
-100% CPU forever. The examples and docs directories were dropped; everything else is unchanged.
-Its license is kept in `vendor/crossterm/LICENSE`:
+termina (https://github.com/helix-editor/termina) is a regular crates.io dependency of `mare-tui`
+(terminal input, raw mode, window size). `crates/mare-tui/src/tty.rs` (`Events`) follows the shape
+of termina's `EventStream` (a helper thread that waits on the shared reader only while the stream
+is polled) and changes it so a failed read (EOF / EIO) is handed to the stream instead of retried.
 
-Copyright (c) 2019 Timon. MIT License (full text in `vendor/crossterm/LICENSE`).
+Copyright (c) 2025 Michael Davis. MIT License (full text as in the compaction section).
 
 ## Background jobs and notifications (SPEC §5.7, §6.8) — DeepSeek Harness, Codex, Kimi Code
 
@@ -692,3 +690,45 @@ Copyright (c) 2019 Timon. MIT License (full text in `vendor/crossterm/LICENSE`).
 - Ctrl+B moving every running foreground command to the background follows Kimi Code
   `apps/kimi-code/src/tui/utils/foreground-task.ts` (`pickForegroundTasks`: detach them all).
   Behaviour only, no code taken. MIT License, Copyright (c) Moonshot AI.
+
+## SSE decoder — sse-stream 0.3.0 (MIT OR Apache-2.0), eventsource-parser (MIT)
+
+`crates/mare-binding/src/sse/parser.rs`, `sse/parser/scan.rs`, `sse/parser/data.rs` and the
+stream adapter `Blocks` in `sse/mod.rs` are ported from sse-stream 0.3.0
+(https://github.com/4t145/sse-stream, `src/stream/parser.rs`, `parser/scan.rs`, `parser/data.rs`,
+`src/stream.rs`): the line state machine, the memchr line-end scan, fragmented data values
+appended straight into the data buffer, the 64 KiB retained-scratch bound. mare's changes: comments
+go to a callback (feeding the idle watchdog) instead of DEBUG tracing, no `strict-fields`, std-only
+UTF-8 validation, size caps per line and per event, and WHATWG dispatch (last event ID buffer, no
+event for a block without data) on top of the raw blocks. The server-side body / keep-alive and
+the encoder are not ported. `sse/parser/data_tests.rs` and the `[sse-stream]` cases in
+`sse/tests.rs` are ported from its `src/stream/parser/data/tests.rs`, `src/body/tests.rs` (decode
+half) and `tests/` (`test_bytes_parse/*`, `test_data_capacity.rs`, `test_utf8.rs`). Used under
+the MIT License:
+
+    MIT License
+
+    Copyright (c) 2024 4t145
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+The `[eventsource-parser]` cases in `crates/mare-binding/src/sse/tests.rs` are translated from
+eventsource-parser 4.1.3 (https://github.com/rexxars/eventsource-parser, commit
+f46b5575f72682527ed936763983bdda0e1283f5, `test/parse.test.ts`, `test/fixtures.ts`).
+Copyright (c) 2026 Espen Hovlandsdal, MIT License (same text as above).

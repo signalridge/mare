@@ -31,9 +31,18 @@
 **依赖原则**：
 - **能用成熟的库就不自己写**：库的性能和功能满足要求就一律用库；自己写的部分要在 SPEC 里说明现有的库为什么不行（性能实测不达标、缺关键功能）；
 - **能抄现成代码就不自己写，但要看许可证**：Codex（Apache 2.0）、jcode、dsh、Kimi Code、pi（MIT）的代码可以直接移植，移植的部分写进 `THIRD_PARTY_NOTICES.md`；**pi_agent_rust 和 Cursor CLI 的代码一律不抄，只参考设计**：pi_agent_rust 的许可证是“MIT 加 OpenAI / Anthropic 附加限制”（衍生作品不得提供给 Anthropic、OpenAI 以及为它们利益行事的人，违反即终止授权），mare 公开发布、用 Claude 开发并接这两家的模型，抄了会让整个 mare 受这条限制；Cursor CLI 是闭源，用户只授权阅读设计；
+- **“用库还是自己写”要走同一套讨论**（2026-11-09 用户要求，SSE 解码是第一例，第 8.1 节）。结论只有四种：直接用库、用库加一层包装、移植开源实现后自己维护、从零写；每次都按下面的顺序给出证据，写进 SPEC 对应的那一行：
+  1. **参考项目怎么做**：Codex、dsh、pi、Kimi、jcode、Claude Code、Cursor 各自是调库还是自己写，用的是哪个库；
+  2. **候选库的实际状况**：最近一次发布和提交时间、维护人数、下载量、许可证、有没有未修的问题（打开 issue 和源码核实，不凭印象）、是否符合相关规范；
+  3. **mare 需要而库没有的东西**：例如大小上限、回调、错误语义、跨平台行为；
+  4. **自己写的成本**：规范或算法有多大、能不能做到同等性能、要维护多少代码；
+  5. **能不能移植**：有没有许可证允许移植（MIT、Apache 等）的实现可以照搬，测试用例能不能一起搬过来；
+  6. **测试来源**：自己写的部分，测试用例尽量照搬成熟实现并注明来源。
+  一般的选择（库健康、满足需求）直接定；要从零写、移植后自己维护、或者换掉已有的库时，先把上面的证据给用户，由用户决定；
+  **已按这套流程补确认的（2026-11-09 用户决定）**：SSE 解码移植 `sse-stream` 0.3.0（第 8.1 节）；PTY 由 mare 自己实现、核心不用 portable-pty（Unix 是 openpty 加 `Command`/`pre_exec`，Windows 自己调 ConPTY；Codex 只用 portable-pty 打开 PTY、子进程自己启动，`utils/pty/src/pty.rs:295-320`，Windows 也是自己写的 `windows-sandbox-rs/conpty`）；照 SPEC 移植的几处小代码：Codex 的危险命令清单和进程组处理、pi-rust 的 Windows 代码页解码、Kimi 的 tree-sitter-bash 解析预算；继续用库、不再讨论的：自己的渲染器而不是 ratatui（已讨论），syntect（bincode 的 RUSTSEC-2025-0141 只是停止维护，只用来读编进二进制的语法数据，`deny.toml` 里登记例外）；
 - **依赖尽量保持最新**：定期升级到最新稳定版（包括大版本），升级后跑完整测试和 `just bench`；锁在旧版本必须写明原因。
 
-版本是 2026-11-08 在 crates.io 上查到的最新稳定版。`Cargo.toml` 里只写到次版本号（如 `tokio = "1.54"`），靠 `Cargo.lock` 锁定具体版本。
+版本是 2026-11-08 在 crates.io 上查到的最新稳定版。`Cargo.toml` 里只写到次版本号（如 `tokio = "1.54"`），靠 `Cargo.lock` 锁定具体版本；所有第三方依赖都只在根目录的 `[workspace.dependencies]` 里写（`default-features = false` 也写在那里，各 crate 只加自己要的 features）。例外是需要某个补丁版本才有的修复或接口的依赖，可以写到补丁号，但必须在 `Cargo.toml` 的注释里写明原因（目前没有。2026-11-09 逐个核实过原来写到补丁号的 6 个，都没有真实理由，已改回次版本号；其中 hyper-util#309 只影响读 Windows 系统代理设置的 `Matcher::from_system()`，而 `mare-binding/src/netproxy.rs` 只用 `from_env()` 和 `builder()`）。挪动依赖前后要比较三个平台的 `cargo tree -e features`，必须完全一样（2026-11-09 挪过一次，三个平台的输出都没有变化）。
 
 | 用途 | 选择 | 版本 | 理由 |
 |---|---|---|---|
@@ -42,7 +51,7 @@
 | 插件引擎 | mlua，Lua 5.5（`lua55`、`vendored`、`async`、`serde`、`macros`、`error-send`、`userdata-wrappers` feature，和 Yazi 一致） | 0.12 | 和 Yazi 同一个后端，绑定代码和异步集成方式可以直接照搬；async 和 coroutine 天然对接 |
 | 插件类型提示 | LuaLS 的 `---@meta` 类型定义文件 | — | 同 Yazi、Neovim；仓库里提供 `types/mare.lua` |
 | HTTP | reqwest（`rustls`、`stream`、`json`；0.13 的 `rustls` 特性已经通过 `rustls-platform-verifier` 使用系统证书库，含企业 CA，所以不另加 `rustls-native-certs`） | 0.13 | 流式响应和 SSE；用系统和企业的根证书（照 Codex `http-client` 的 `rustls-tls-native-roots`，公司的 TLS 中间人代理下才能握手）；代理和 `NO_PROXY` 匹配直接用 reqwest 自带的 `NoProxy`（照 Codex `outbound_proxy.rs`，不自己写匹配器）；自定义 CA 先读 `MARE_CA_CERTIFICATE`、再读 `SSL_CERT_FILE`（照 Codex `custom_ca.rs`）；传给子进程的代理变量和默认不走代理的列表在代码里处理；**不内置备用根证书**（照 Codex：`codex-rs/Cargo.toml:452` 只用 `rustls-tls-native-roots`，不带 webpki-roots）；所有 HTTP 客户端经同一个构造函数创建，报错带完整错误链；系统里没有 CA 证书、也没设自定义 CA 时，提示安装 `ca-certificates` 或设置 `MARE_CA_CERTIFICATE` / `SSL_CERT_FILE`（Terminal-Bench 的 `polyglot-c-py` 镜像就是这种情况） |
-| 终端输入 | termina（Helix 团队） | ≥0.4 | 只用它的输入事件、`EventStream`、raw mode 和终端尺寸；输出由 mare 自己的行式渲染器直接写（移植 pi-tui），不用 ratatui。选它而不是 crossterm：termina 0.4.0（2026-08-31）修好了“终端消失后读到 EOF 还忙循环”的问题（提交 309350ba54，返回 `UnexpectedEof`），而 crossterm 0.29 至今没修（crossterm#793，PR #1067 未合并且错误到不了 `EventStream`；Codex 同样中招，codex#11077）；termina 在 Windows 上默认用 ConPTY 的 VT 输入并可选传统控制台 API，支持 Kitty 键盘协议、括号粘贴、原始转义序列，Ratatui 官方支持它，Helix 在生产中使用（2026-11-09 用户决定换掉 crossterm） |
+| 终端输入 | termina（Helix 团队） | 0.4 | 只用它的同步读取接口 `EventReader`、按键解析、raw mode 和终端尺寸，**不用它的 `EventStream`**（2026-11-09 核实源码：`event/stream.rs:91` 的辅助线程遇到读错误只会重试、不唤醒任务，EOF 和 EIO 传不出来，照样空转）。异步部分由 mare 自己的小适配器 `mare-tui/src/tty.rs` 的 `Events` 提供：EOF 和 EIO 交给事件循环按挂断处理；只在事件循环要输入时才读终端，所以交给外部编辑器时按键归编辑器；总是唤醒最新的等待者。**尺寸**：termina 在写端（stdout）上取尺寸（`terminal/unix.rs:177`），mare 运行期间为了捕获输出把 fd 1 重定向到管道，所以改在保存下来的终端 fd 上取，SIGWINCH 时也一样（否则会报“not a terminal”被当成挂断，一缩放就退出；回归测试 `pty_terminal.py` 的 `resize_redraws_at_the_new_width`）。**已接受的行为变化**：termina 用 TCSAFLUSH 进入 raw 模式，启动前提前敲的键会丢掉；输出由 mare 自己的行式渲染器直接写（移植 pi-tui），不用 ratatui。选它而不是 crossterm：termina 0.4.0（2026-08-31）的同步读取在终端消失后返回 `UnexpectedEof`（提交 309350ba54，`event/source/unix.rs:119`），不再忙循环，而 crossterm 0.29 至今没修（crossterm#793，PR #1067 未合并且错误到不了 `EventStream`；Codex 同样中招，codex#11077）；termina 在 Windows 上默认用 ConPTY 的 VT 输入并可选传统控制台 API，支持 Kitty 键盘协议、括号粘贴、原始转义序列，Ratatui 官方支持它，Helix 在生产中使用（2026-11-09 用户决定换掉 crossterm；crossterm 已经全部去掉，`vendor/` 和 `[patch]` 也删了） |
 | Markdown | pulldown-cmark（开启 GFM 表格、删除线、任务列表） | 0.13 | 快，事件流式解析，适合流式渲染 |
 | 代码高亮 | syntect（`fancy-regex`，纯 Rust） | 5.3 | 自带大量语法，体积可控；tree-sitter 质量更高，但每种语言都要单独打包 grammar |
 | 文本宽度 | unicode-width、unicode-segmentation | 0.2、1.13 | 中文和 emoji 按显示宽度处理 |
@@ -56,6 +65,9 @@
 | 错误处理 | thiserror（库）、anyhow（二进制） | 2.0、1.0 | |
 | 日志 | tracing、tracing-subscriber | 0.1 | 写进 `~/.local/state/mare/log`，不打扰 TUI |
 | 分配器 | mimalloc（默认）或 jemalloc（feature） | 0.1 / tikv-jemallocator 0.7 | 两个都保留，默认值按第 6.7 节实测决定；jcode 用 jemalloc 并做了回收调优 |
+| 字节扫描 | memchr | 2.8 | SSE 解码器找换行（移植自 `sse-stream` 0.3.0，第 8.1 节）；本来就在依赖树里（regex 引入），改成直接依赖 |
+| PTY | 不用库：mare 自己实现（`mare_binding::platform::Terminal`） | — | Unix 用 openpty 加 `std::process::Command` 的 `pre_exec`，Windows 自己调 ConPTY 并放进 Job Object；portable-pty 已整个删掉（测试也不用）。理由和用户确认见依赖原则、第 8.1 节 |
+| 依赖审计 | cargo-deny（`deny.toml`，`just deny`；CI 里单独一个 ubuntu job） | 0.20 | 检查许可证、安全公告、来源和重复版本。许可证白名单是常规的 MIT、Apache-2.0、BSD、ISC、Unicode、Zlib 等，另加 MPL-2.0（`nucleo-matcher`、`option-ext`）、BSL-1.0（`arboard` 引入的 `clipboard-win`）、CDLA-Permissive-2.0（`webpki-root-certs`）；公告只忽略两个 ID，各自写明理由：RUSTSEC-2025-0141（bincode 停止维护，syntect 只用它读编进二进制的语法数据）、RUSTSEC-2024-0320（yaml-rust 停止维护，只在开发依赖里）；重复版本只警告 |
 | 存储 | 配置用 Lua（`init.lua`），会话用 JSONL，mare 自己的状态用 JSON | — | 一种语言管配置和插件 |
 
 ### 2.1 仓库结构（照 Yazi）
@@ -152,10 +164,10 @@ strip = false
   - **WSL 路径转换**：Windows 路径和 `/mnt/<盘符>/...` 互转（只认 `/mnt/<盘符>`，不支持自定义挂载根）；
   - **终端兼容性**：推荐 Windows Terminal。旧的系统内置 conhost 有已知问题（输入框出现 `;0;rgb:...` 碎片、每次按键另起一行重绘），在 `mare doctor` 里检测并提示；
   - **快捷键**：`Shift+Enter`、`Alt+Enter` 需要在 Windows Terminal 里配置；`mare doctor` 和首次启动时检测并给出配置方法；Windows 上的默认快捷键单独一套；
-  - **进程**：shell 的 pid 一结束就找不到它启动的子进程（pi 的 `bash.ts` 有注释），所以**必须用 Job Object**，不能只记 pid；启动子进程不弹控制台窗口（`CREATE_NO_WINDOW`，照 pi 的 `windowsHide`）；**PTY 启动的子进程（`portable_pty`）也必须放进 Job Object**，结束时清理整棵树（目前只结束根进程，要补）；恢复被挂起的主线程按 SPEC 应该用 `CreateProcess` 返回的主线程句柄，但 `tokio::process` 不暴露它，**接受用线程快照的局限**；`CreateJobObject` 或 `AssignProcessToJobObject` 失败时不恢复、直接结束进程，绝不让它在沙箱外跑；
+  - **进程**：shell 的 pid 一结束就找不到它启动的子进程（pi 的 `bash.ts` 有注释），所以**必须用 Job Object**，不能只记 pid；启动子进程不弹控制台窗口（`CREATE_NO_WINDOW`，照 pi 的 `windowsHide`）；**PTY 启动的子进程也必须放进 Job Object**，结束时清理整棵树（mare 自己创建 ConPTY 进程，`CREATE_SUSPENDED` 启动、先进 `KILL_ON_JOB_CLOSE` 的 Job 再恢复，见第 8.1 节）；恢复被挂起的主线程按 SPEC 应该用 `CreateProcess` 返回的主线程句柄，但 `tokio::process` 不暴露它，**接受用线程快照的局限**；`CreateJobObject` 或 `AssignProcessToJobObject` 失败时不恢复、直接结束进程，绝不让它在沙箱外跑；
   - **pi 本身没有沙箱**，Windows 沙箱只参考 dsh 和 Codex。
 
-**CI 和发布**：CI 增加 `windows-latest`；发布增加 `x86_64-pc-windows-msvc` 和 `aarch64-pc-windows-msvc`。
+**CI 和发布**：CI 增加 `windows-latest`（2026-11-09 用户决定：Windows 的实际运行测试就靠它，仓库推到私有的 `signalridge/mare` 后由 CI 跑全部测试，不另找实体机器）；发布增加 `x86_64-pc-windows-msvc` 和 `aarch64-pc-windows-msvc`。
 
 **排期**：这一批先把平台相关的部分抽象好（核心里不写死只有 Unix 才有的东西）；Windows 的后端（Git Bash 查找、`powershell` 工具、Job Object、ConPTY、ACL 沙箱、命名管道）单独一批，接在当前这批之后。
 
@@ -490,7 +502,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
    - **参数 JSON 解析失败不能静默换成 `{}`**：不执行，把解析错误和原始参数作为这次调用的错误结果交给模型；截断响应里的调用，结果写明“参数可能不完整，未执行”；
 2. **调度**：标为并发安全的调用可以有限并行（默认最多 10 个，照 dsh 的 `maxParallel`）；没有声明、或有副作用的调用作为独占屏障；结果按模型给出的顺序提交；取消时每个没执行的调用都有明确的结果，并**写进会话历史**（不只补在发给模型的请求里）；
 3. **策略和审批**：见第三部分；
-4. **能力匹配**（第 5.9 节第一部分）：沙箱按维度建模：文件读、文件写、网络完全阻断、强制经代理、Unix socket、进程派生。每次执行前比较“这次调用要求的约束”和“后端实际能提供的能力”，**缺任何一项必需能力就拒绝执行**；`partial` 只在 `accept_partial` 生效时出现：要么是用户的显式配置（`mare.plugin("permissions", { accept_partial = { "network" } })`），要么是 **Windows 默认档的内置默认**（第 5.9 节第一部分，用户已经决定的例外）；内置默认不算用户显式接受，所以界面上始终标出 `PARTIAL` 和哪一项没生效，不能再声称原来的限制已实施。**`read-only` 预设（包括未信任项目）在网络不受控时**：既然“联网要问”无法由沙箱强制，就改由审批兜底：每一条 shell 命令都先询问，审批弹窗写明“网络不受控，这条命令可能联网”；已经批准的范围（`allow` 规则、本会话允许）照常生效，不再重复询问（照 Codex 的会话审批缓存和 Claude Code 的允许规则；这些批准本来就是在同样的提示下给出的）；`auto` 预设本来允许联网，不受影响（参考项目里没有对应做法，这是 mare 为了不让 read-only 的承诺落空而定的规则）；（实现）Landlock 下的子进程总是装上基础 seccomp，拦截 `ptrace`、`process_vm_*`（照 Codex `linux-sandbox/src/landlock.rs:179-184`）；bwrap 依靠 `--unshare-pid` 隔离外部进程，只在需要限制 socket 时装 seccomp（设 `no_new_privs` 会破坏 setuid 的 bwrap）；不加 `--new-session`：proc 子进程本来各自 `setsid`、没有控制终端，TIOCSTI 碰不到用户终端，PTY 子进程用 mare 自己分配的 pty，加了会破坏 `^C` 和作业控制；Windows 上私有临时目录和可写根目录不能互相嵌套（照 dsh `sandbox-windows-acl/src/path-boundary.ts:22-40`）。
+4. **能力匹配**（第 5.9 节第一部分）：沙箱按维度建模：文件读、文件写、网络完全阻断、强制经代理、Unix socket、进程派生。每次执行前比较“这次调用要求的约束”和“后端实际能提供的能力”，**缺任何一项必需能力就拒绝执行**；`partial` 只在 `accept_partial` 生效时出现：要么是用户的显式配置（`mare.plugin("permissions", { accept_partial = { "network" } })`），要么是 **Windows 默认档的内置默认**（第 5.9 节第一部分，用户已经决定的例外）；内置默认不算用户显式接受，所以界面上始终标出 `PARTIAL` 和哪一项没生效，不能再声称原来的限制已实施。**`read-only` 预设（包括未信任项目）在网络不受控时**：既然“联网要问”无法由沙箱强制，就改由审批兜底：每一条 shell 命令都先询问，审批弹窗写明“网络不受控，这条命令可能联网”；已经批准的范围（`allow` 规则、本会话允许）照常生效，不再重复询问（照 Codex 的会话审批缓存和 Claude Code 的允许规则；这些批准本来就是在同样的提示下给出的）；`auto` 预设本来允许联网，不受影响（参考项目里没有对应做法，这是 mare 为了不让 read-only 的承诺落空而定的规则）；（实现）Landlock 下的子进程总是装上基础 seccomp，拦截 `ptrace`、`process_vm_*`（照 Codex `linux-sandbox/src/landlock.rs:179-184`）；bwrap 依靠 `--unshare-pid` 隔离外部进程，只在需要限制 socket 时装 seccomp（设 `no_new_privs` 会破坏 setuid 的 bwrap）；PTY 子进程同样处理：Landlock 规则集和 seccomp 过滤器在 mare 自己的 PTY 启动的 `pre_exec` 最后一步装上（会话、信号、描述符设置之后），和 `mare.proc` 完全一致，Landlock 另外允许写 `/dev/tty`（程序按名字重新打开自己的控制终端，比如 ssh、sudo、编辑器）；不加 `--new-session`：proc 子进程本来各自 `setsid`、没有控制终端，TIOCSTI 碰不到用户终端，PTY 子进程用 mare 自己分配的 pty，加了会破坏 `^C` 和作业控制；Windows 上私有临时目录和可写根目录不能互相嵌套（照 dsh `sandbox-windows-acl/src/path-boundary.ts:22-40`）。
 5. **网络授权的保证范围**（如实区分，照 Codex `network-proxy`：它检查 CONNECT 和 SOCKS 请求的目标主机和解析出的地址，不解析 SNI，透传的隧道对它是不透明的）：
    - **能保证的**：代理请求里的目标域名和端口在规则内；解析出的地址不是本机或内网；实际连接的就是检查过的地址；
    - **不能保证的**：透传的 HTTPS 隧道里，应用层真正访问的域名（比如共享 CDN 地址上的域前置）；要保证这一点需要 TLS 终止，有证书、隐私和兼容性代价，mare 不做；文档、`/permission` 和 `mare doctor` 里写明“域名规则限制的是连接目标，不是 HTTPS 里的应用域名”；
@@ -1555,7 +1567,7 @@ xx...xx....xx. ........xx xx...... .xxxxxxx..
 | 外部输出 | OpenTUI `renderer.ts:2640`、`:2736`、`:908`（`capture-stdout`） | Codex `tui/terminal_stderr.rs`、`tui.rs:679-705`（运行外部程序前后暂停） | 只覆盖宿主管得到的输出：mare 自己的输出统一走渲染器；mare 启动的子进程一律接 pipe 或 PTY，输出进有上限的队列；需要交互的程序（编辑器等）明确接管终端，渲染暂停；直接写终端设备、mare 管不到的写入不保证，`mare doctor` 里说明。截获的输出切成行：`\r` 重置当前行（spinner 不会越积越多），`\n` 提交；每帧最多提交 8 行，大量输出时不会卡成一大帧；运行要接管终端的外部程序（编辑器等）前后暂停渲染；实现：Unix 上把 fd 1、2 指向管道，写出口改写保存下来的终端 fd；队列上限 10000 行，溢出时最旧的行换成计数提示；Windows 暂不截获 |
 | 选区和复制 | OpenTUI `renderer.ts:3684-3740`、`:4104`，`lib/clipboard.ts`，`native/src/terminal.zig` 的 OSC 52（在 tmux、screen 里加 DCS 透传） | — | 见第 6.5 节；默认不抢鼠标 |
 | 帧调度 | OpenTUI `renderer.ts:797`、`:1493`、`:1542` | pi-tui `tui.ts:346`、`:896`，Codex `frame_rate_limiter.rs` | 平时最多 60 帧，输入立刻渲染；输出端处理不过来时等它空闲再画，不靠固定轮询 |
-| 终端能力探测（Windows 上同样探测：照 Codex `tui/src/terminal_probe.rs:566` 起的 Windows 实现，打开 `ENABLE_VIRTUAL_TERMINAL_INPUT`，直接读写控制台句柄并设超时；crossterm 自带的查询只支持 Unix） | Bubble Tea `tea.go:968-990`、`termcap.go`（只对白名单终端用 DECRQM 查询 2026 同步输出和 2027 字素宽度，用 XTGETTCAP 确认真彩色） | jcode `jcode-tui-style/src/color.rs:94-134`（环境变量判断）、`docs/TERMINAL_CAPABILITIES.md` | 静态能力表加运行时查询核对（第 5.1 节的终端能力表）；不支持同步输出时，画之前隐藏光标、画完再显示；Kitty 键盘协议先查询再启用，压栈和出栈用一个所有权标记保证只出栈一次（jcode `jcode-tui/src/tui/mod.rs:139-160`） |
+| 终端能力探测（Windows 上同样探测：照 Codex `tui/src/terminal_probe.rs:566` 起的 Windows 实现，打开 `ENABLE_VIRTUAL_TERMINAL_INPUT`，直接读写控制台句柄并设超时；终端输入库不提供这类查询，Unix 和 Windows 都由 mare 自己发查询、读应答） | Bubble Tea `tea.go:968-990`、`termcap.go`（只对白名单终端用 DECRQM 查询 2026 同步输出和 2027 字素宽度，用 XTGETTCAP 确认真彩色） | jcode `jcode-tui-style/src/color.rs:94-134`（环境变量判断）、`docs/TERMINAL_CAPABILITIES.md` | 静态能力表加运行时查询核对（第 5.1 节的终端能力表）；不支持同步输出时，画之前隐藏光标、画完再显示；Kitty 键盘协议先查询再启用，压栈和出栈用一个所有权标记保证只出栈一次（jcode `jcode-tui/src/tui/mod.rs:139-160`） |
 | 测试 | jcode `jcode-tui-markdown/src/render_core_adapter_tests.rs`、`docs/RENDER_PARITY_ACCEPTANCE_CRITERIA.md` | — | 解析和换行做成不依赖终端的纯函数（宽度通过一个 trait 传入）；换渲染器时用分层对比（文字、行结构、各宽度下的换行、样式）对照新旧输出，固定随机种子，只列出前几个失败 |
 | 缓存 | jcode（教训：缓存要有上限，满了按 LRU 淘汰，不要一次清空，命中时不要整份复制） | — | 代码块高亮、Markdown 渲染结果都按内容哈希缓存；`Ctrl+T` 完整记录浮层缓存已提交部分的渲染结果，不每帧全部重新渲染；上限见第 6.7 节的缓存表；实现：代码高亮用 `lru` crate，默认 256 条（`perf.highlight_cache`），只淘汰最久未用的，命中时仍复制一份（调用方会改写行）；按内容哈希的 Markdown 渲染缓存没单独做（流式按块缓存和完整记录浮层缓存已覆盖热路径），归 N3 |
 
@@ -1908,10 +1920,10 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
   - `just live`（冒烟测试）只跑 `suite::live`（测试标为 ignored，默认的 `cargo test` 和 CI 都不跑）；会话头由 `provider/request` 钩子记录（只记会话头，不记认证头）；会话文件按会话 id 在临时 `MARE_HOME` 里找（headless 第一行输出时会话文件可能还没创建）；
 - **TUI 端到端测试**（分三层；各参考项目的做法：Codex 和 pi 在同一进程里接虚拟终端，跟着单元测试进 CI；pi 另外起真实子进程只核对退出复原（`packages/tui/test/exit-restore.test.ts`）；lazygit 起真实进程用机器人按键（`pkg/integration`，`just e2e`）；Neovim 用 `screen.lua` 断言屏幕；没有项目用终端复用器做测试）：
   - **主力：同一进程的虚拟终端**（照 Codex `tui/src/test_backend.rs` 的 `VT100Backend` 和 pi `packages/tui/test/virtual-terminal.ts`：渲染器的输出直接喂给 `vt100::Parser`，检查屏幕和滚动历史；模型用离线的 `provider-faux`，跟着 `cargo test` 在三平台跑）：输入、提交、流式输出、活动区溢出后提交进滚动历史（参考 Codex `vt100_live_commit.rs`、`vt100_history.rs`）、缩放前后、括号粘贴和大段粘贴、浮层（审批弹窗、`/tree`、`/resume`）、宽字符和 emoji 的列宽；屏幕用 `insta` 快照，只拍关键状态，比较屏幕文本而不是原始字节；
-  - **底线：真实进程**（照 pi `exit-restore.test.ts`，只做 3–4 条，用已有的 `portable-pty`）：退出后终端复原（键盘模式出栈、光标显示、括号粘贴和焦点上报关闭，按最后写出的字节核对）、挂断（关掉伪终端主端，mare 退出、会话已落盘）、`Ctrl+C` 两级取消；
+  - **底线：真实进程**（照 pi `exit-restore.test.ts`，只做 3–4 条，用 mare 自己的 PTY `mare_binding::platform::Terminal`）：退出后终端复原（键盘模式出栈、光标显示、括号粘贴和焦点上报关闭，按最后写出的字节核对）、挂断（关掉伪终端主端，mare 退出、会话已落盘）、`Ctrl+C` 两级取消；
   - **本地：herdr 驱动**（`just tui-e2e`，不进 CI，类似 lazygit 的 `just e2e-tui`）：用 `herdr pane split` / `run` / `send-keys` / `send-text` / `wait-output` / `read` / `resize` / `close` 在真实终端里驱动 mare，模型用 `just live` 同一个真实模型，跑交互场景（审批、浮层、缩放、长输出、`/tree`），并核对 mare 报给 herdr 的状态（第 5.10 节）；没装 herdr 时跳过；
   - 真实终端矩阵（Ghostty、kitty、WezTerm、iTerm2、Windows Terminal、tmux、Zellij）暂不做；
-  - 实现：主力层 `mare_cli::testkit::Vt`（驱动真实的 `App`，输入是按键、粘贴、缩放事件，帧从统一写出口截获）喂给 `vt100` 0.18，断言屏幕和滚动历史；拍快照前清掉会按时间消失的通知卡片，临时路径（连同后面的填充）替换成 `<tmp>`；底线层 `suite::tui_pty`（portable-pty，**只在 Unix**：ConPTY 会改写输出，Windows 也没有可模拟的终端挂断），挂断的做法是关掉所有主端 fd；本地层 `just tui-e2e` 即 `scripts/tui_e2e.py`，只在 herdr 窗格里（`HERDR_ENV=1`）运行，key 经 0600 文件交给包装脚本，不出现在命令行；图片只能核对“没有退回文字占位”（herdr 读不到像素）；`provider-faux` 按字符边界切分流，不能切坏多字节字符；
+  - 实现：主力层 `mare_cli::testkit::Vt`（驱动真实的 `App`，输入是按键、粘贴、缩放事件，帧从统一写出口截获）喂给 `vt100` 0.18，断言屏幕和滚动历史；拍快照前清掉会按时间消失的通知卡片，临时路径（连同后面的填充）替换成 `<tmp>`；底线层 `suite::tui_pty`（mare 自己的 PTY `mare_binding::platform::Terminal`，**只在 Unix**：ConPTY 会改写输出，Windows 也没有可模拟的终端挂断），挂断的做法是关掉所有主端 fd；本地层 `just tui-e2e` 即 `scripts/tui_e2e.py`，只在 herdr 窗格里（`HERDR_ENV=1`）运行，key 经 0600 文件交给包装脚本，不出现在命令行；图片只能核对“没有退回文字占位”（herdr 读不到像素）；`provider-faux` 按字符边界切分流，不能切坏多字节字符；
 - **TUI 只给关键状态做快照**（活动区、浮层、提交进滚动历史、缩放前后），其余靠手动跑；渲染器替换时用第 6.4.1 节的对比测试。
 - **CI**：macOS、Linux、Windows 三平台跑 `cargo test`（nextest）和 `cargo clippy`；不追求覆盖率。
 
@@ -1936,7 +1948,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 | 多个子代理或进程同时刷新 OAuth token | 照 pi `ai/src/auth/resolve.ts:102-156`：**跨进程地锁住凭据存储**，在锁里再判断一次是否还需要刷新；用户取消只取消“等锁”，不取消已经发出的刷新（否则服务器已经换了 token、新 token 却丢了）；刷新本身 15 秒超时，提前 5 分钟刷新。另外照 Codex 区分“refresh token 已被使用、已过期、已吊销”的提示（`login/src/auth/manager.rs:1383-1401`），重新读盘时核对账号 id（`:1715`）；收到 401 时先重新读盘、再刷新（`:1576-1590`）。核心原语 `mare.lock.file(path, {timeout_ms, cancel})`。 | 核（带锁的凭据存储原语），刷新逻辑在 provider 插件 |
 | `apiKeyHelper` 的短期 token 一直缓存 | 照 Codex `login/src/auth/external_bearer.rs:28-70`：按配置的 `refresh_interval` 失效；调用 helper 时加互斥锁，同时只跑一个；收到 401 时强制重新获取；helper 输出里带过期时间时才按过期时间 | 插（`llm`） |
 | 工具调用没有 id、没有名字、增量先于块开始 | **Anthropic**（块有类型）：严格，当格式错误报出来（dsh `translate.ts:57-60,123-134`）；**兼容接口**：真实的服务器确实会先发参数、后发名字、不给 id，照 Kimi `chat-completions-stream.ts` 先缓存参数、补一个 id，回放时按 provider 规范化 id（`tool-call-id.ts`）；工具名只取第一次（Kimi 的 `emitted` 标记），不拼接 | 插（各 provider） |
-| SSE 帧解码 | 继续用 `eventsource-stream`（Codex 同样在用）：已核实它用 nom 的 streaming 解析器，`\r\n` 被拆在两块时会等下一块，不会误判成两个行尾；UTF-8 字符被拆开时保留残余字节等下一块。唯一的缺口：真正非法的 UTF-8 字节（不是被截断的半个字符）会一直留在缓冲区，后面的文本再也出不来，所以 mare 在外面包一层：缓冲区里的残余超过 4 字节、或者 `error_len()` 表明是非法字节时，报 `malformed_response`。不换成手写的解码器（横向比较过 pi-rust 的 `sse.rs`，它的功能这个库都有） | 核 |
+| SSE 帧解码 | **mare 自己实现，解码器移植自 `sse-stream` 0.3.0**（MIT OR Apache-2.0，只移植客户端解码部分 `src/stream/parser*`，记进 `THIRD_PARTY_NOTICES.md`；2026-11-09 用户决定，依赖原则要求写明理由）：参考项目都调库——Codex 用 `eventsource-stream` 0.2.3（`codex-client/src/sse.rs`），它 2022 年后停更，长行分块到达时整行反复解析（eventsource-stream#11，至今未修）；dsh 用 TS 的 `eventsource-parser`（`llm-deepseek/src/sse.ts`，`onComment` 喂看门狗）；pi 用官方 SDK。Rust 的替代 `sse-stream` 基本单人维护，0.2 不符合规范（无冒号行、重复字段、未知字段都报错），0.3 刚发布。mare 需要的单行/单事件大小上限、注释回调、跨块 UTF-8 保护库都不提供，而规范（WHATWG “Interpreting an event stream”）很小。实现：增量线性扫描（只扫新字节，`memchr`），CRLF/LF/CR 及跨块断开，去 BOM，注释触发 `on_comment` 喂空闲看门狗，无冒号行值为空，未知字段忽略、重复以最后一个为准，`id` 含 NUL 忽略，`retry` 只收 ASCII 数字，没有 data 的块不派发，流末尾未完成的块丢弃；单行和单事件默认上限 16 MiB（`llm` 的 `sse_max_line_bytes` / `sse_max_event_bytes` 可调），超出算 `malformed_response` 不重试；UTF-8 校验只用标准库（不引入 simdutf8）；代码在 `crates/mare-binding/src/sse/`；`eventsource-stream` 已删除（lockfile 里的 `sse-stream` 0.2.6 是 `rmcp` 间接引入的，只开默认特性，mare 自己不用）；测试照搬 `sse-stream` 0.3.0 和 `eventsource-parser` 的边界用例并注明来源，另有长行分块的线性耗时回归测试 | 核 |
 | SSE 里的 JSON 解析不了被静默跳过 | 有类型的流（Anthropic、OpenAI Responses）：当 `malformed_response` 报错，不重试（dsh `sse.ts:14-17`）；兼容接口先跳过空的 `data:` 和 `[DONE]` 再解析 | 核（SSE 原语报错），插（是否容忍） |
 | Anthropic 的 `pause_turn`、`refusal` | 照 Kimi `anthropic.ts:62-91`：`pause_turn` → `paused`，原样把这一轮（包括服务端工具的原始块）再发回去继续，不追加用户消息（jcode `jcode-provider-anthropic/src/lib.rs:238-243,384`）；`refusal` → `filtered`，显示拒绝说明（pi `anthropic-messages.ts:1946-1949`），不重试；不认识的停止原因归为 `other`，不像 pi 那样直接抛错丢掉整个回复 | 插 |
 | Google 的 `promptFeedback.blockReason`（提示词被拦截） | 映射成 `refusal`，不重试（参考项目都没处理，这是 mare 自己的决定；以前会被当成断流重试 5 次） | 插（`provider-google`） |
@@ -1949,7 +1961,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 |---|---|
 | Ctrl+G 打开外部编辑器时键盘模式还开着 | 照 jcode `crates/jcode-tui/src/tui/app/commands.rs:3265-3300`：关掉粘贴、焦点、鼠标模式，**只出栈自己压进去的那一项 Kitty 键盘模式**（用所有权标记，`mod.rs:127-160`，保证只出栈一次），恢复终端，标记“终端交给编辑器了”；**编辑器运行期间收到退出信号，不再重复写复位序列**（编辑器可能压了自己的一项，再出栈会弹掉它的）；回来后重新进入；测试照 jcode `mod.rs:470-520`（写到缓冲区，不写真终端） |
 | 崩溃或被强杀后终端停在 Kitty 模式、光标隐藏 | 退出时按 jcode `docs/TERMINAL_CAPABILITIES.md` §5、§7 的清单复位（光标、备用屏幕、鼠标、粘贴、Kitty、SGR、`modifyOtherKeys`）；启动时**不盲目出栈**（可能弹掉父程序的），只在确认是自己上次残留时处理；崩溃报告里提示可以运行 `reset`（Alacritty、WezTerm 不会自动复位 Kitty 模式） |
-| 终端已经关掉却没收到 SIGHUP | 读 stdin 遇到 EOF 或 EIO 就按挂断处理，不在后台空跑；不做定期轮询（jcode `terminal_liveness.rs` 的轮询不照）。终端输入用 termina（第 2 节），它读到 EOF 时返回 `UnexpectedEof`，mare 收到这个错误就按挂断处理（换掉 crossterm 的原因：crossterm 0.29 在这里会忙循环，100% 占用 CPU，见第 2 节） |
+| 终端已经关掉却没收到 SIGHUP | 读 stdin 遇到 EOF 或 EIO 就按挂断处理，不在后台空跑；不做定期轮询（jcode `terminal_liveness.rs` 的轮询不照）。终端输入用 termina 的同步读取（第 2 节），它读到 EOF 时返回 `UnexpectedEof`，经 mare 自己的 `tty::Events` 交给事件循环按挂断处理（termina 的 `EventStream` 会吞掉这个错误，所以不用它）（换掉 crossterm 的原因：crossterm 0.29 在这里会忙循环，100% 占用 CPU，见第 2 节） |
 | 退出时还有后台任务 | 用户主动退出时（信号和终端关闭除外），设置了 exit guard 就发 `app/exit_requested`，由 `jobs` 插件弹窗确认（全部停止并退出 / 取消）；headless 不询问；续接时告诉模型哪些后台任务已经丢失 | 插（`jobs`），事件在核 |
 | macOS 上崩溃后留下的进程组 | `<state>/pgroups/<pid>` 登记表（带启动时间，防止 pid 复用），启动时清理上次崩溃留下的组；**登记表也要覆盖 `mare.proc.run`、PTY 和 MCP stdio 起的进程**（目前只覆盖一部分，要补） | 核 |
 | 没有括号粘贴时多行粘贴被提交 | 照 Codex `bottom_pane/paste_burst.rs` 的粘贴连发判断；粘贴连发判断默认只在 Windows 打开（Windows 传统控制台没有括号粘贴），`paste_burst` 可以覆盖；Unix 上快速的按键流（比如 `tmux send-keys`）照常提交 |
@@ -1958,7 +1970,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 | 启动时的能力探测 | 光标位置、Kitty 标志、DA1 三个查询合成一批，100ms 超时（Codex `terminal_probe.rs:18,250-330,423-480`）；和第 5.1 节的能力表核对 |
 | 缩放时终端自己的折行把活动区算乱 | 75ms 防抖后整体重画，防抖后再补画一次（tmux、VS Code 可能先按错误的尺寸画一两帧）（Codex `transcript_reflow.rs:18`；jcode `TERMINAL_CAPABILITIES.md` 建议 4） |
 | Zellij | 识别 Zellij，写滚动历史改用不依赖滚动区域的写法（Codex `insert_history.rs:52-57,164`，Zellij 不把软折行限制在滚动区域里），关掉图片协议 |
-| 非拉丁键盘布局下 Ctrl 快捷键失灵 | **不做**（用户决定：做的项目不多）。独立实现只有 pi（`tui/src/keys.ts:542,640`，Kimi、oh-my-pi 是它的分支）和 Claude Code（changelog：修复 kitty 协议终端下西里尔布局的 Ctrl 快捷键）；Codex 虽然请求了 `REPORT_ALTERNATE_KEYS`（`tui/src/tui/keyboard_modes.rs:157`），但 crossterm 0.29 解析时丢掉了基础布局码点（`event/sys/unix/parse.rs:594-606` 只取换档码点），实际没有生效；dsh、jcode 不做。mare 用 crossterm，要做就得自己解析 CSI-u；以后真要自写按键解析（tmux 的 Shift+Enter 也在等它）时再一起考虑 | — |
+| 非拉丁键盘布局下 Ctrl 快捷键失灵 | **不做**（用户决定：做的项目不多）。独立实现只有 pi（`tui/src/keys.ts:542,640`，Kimi、oh-my-pi 是它的分支）和 Claude Code（changelog：修复 kitty 协议终端下西里尔布局的 Ctrl 快捷键）；Codex 虽然请求了 `REPORT_ALTERNATE_KEYS`（`tui/src/tui/keyboard_modes.rs:157`），但 crossterm 0.29 解析时丢掉了基础布局码点（`event/sys/unix/parse.rs:594-606` 只取换档码点），实际没有生效；dsh、jcode 不做。mare 用的 termina 的 CSI-u 解析源自 crossterm，同样只取换档码点、丢掉基础布局码点（`parse.rs:492-500`），所以限制不变，要做就得自己解析 CSI-u；以后真要自写按键解析（tmux 的 Shift+Enter 也在等它）时再一起考虑 | — |
 | 字符宽度 | 按字素簇算宽度：RGI emoji、国旗（区域指示符）算 2，印度文字等的组合符号、半角浊音符、泰文老挝文的特殊元音按规则处理（pi `tui/src/utils.ts:179-297`）；Terminal.app 的 emoji 只占 1 格，识别出来后改用 ASCII 安全的图标（jcode 能力表 §2、建议 7）；tmux 和 screen 有自己的宽度表，行尾留余量；中日韩“宽度不明确”的字符参考项目都没有处理，按终端能力表决定，这一点是 mare 自己的 |
 | 清除行之后出现白块 | 执行 `ESC[K` / `ESC[J` 之前先设好 SGR 背景色，否则被清掉的区域用终端默认色，浅色主题上是白块（jcode 能力表 §1、建议 1） |
 | Ctrl+Z 挂起和恢复 | 挂起前完整恢复终端，恢复时把所有模式按原样重新设置，再整体重画（Codex `tui/job_control.rs`、`event_stream.rs`） |
