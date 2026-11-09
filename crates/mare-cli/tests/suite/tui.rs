@@ -425,7 +425,13 @@ async fn the_approval_dialog_allows_and_denies() {
         insta::assert_snapshot!("approval_dialog", t.snap().await);
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.idle().await;
-        assert_eq!(std::fs::read_to_string(cwd.join("a.txt")).unwrap(), "A");
+        assert_eq!(
+            std::fs::read_to_string(cwd.join("a.txt")).ok().as_deref(),
+            Some("A"),
+            "the allowed write didn't land in {}; screen:\n{}",
+            cwd.display(),
+            t.screen()
+        );
         t.submit("write b").await;
         t.until("the second dialog", |s| s.contains("Allow once")).await;
         // move to "Deny": the fourth item, after once / session / remember
