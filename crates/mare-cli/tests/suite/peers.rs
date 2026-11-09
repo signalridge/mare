@@ -154,7 +154,10 @@ fn registry_and_socket_are_private_and_cleaned_up() {
     let dir = s.sock.parent().unwrap();
     assert_eq!(std::fs::metadata(dir).unwrap().permissions().mode() & 0o777, 0o700);
     let entry: Value = serde_json::from_str(&std::fs::read_to_string(&s.json_path).unwrap()).unwrap();
-    assert!(entry["name"].as_str().unwrap().starts_with("work-"), "{entry}");
+    // "<dir>-<4 random hex digits>": not `pid & 0xff` (one collision in 256 sessions)
+    let name = entry["name"].as_str().unwrap();
+    let suffix = name.strip_prefix("work-").unwrap_or_else(|| panic!("{entry}"));
+    assert!(suffix.len() == 4 && suffix.chars().all(|c| c.is_ascii_hexdigit()), "{entry}");
     assert!(entry["status"]["state"].is_string(), "{entry}");
     assert!(entry.get("token").is_none(), "no tokens in the registry: {entry}");
     let (json_path, sock) = (s.json_path.clone(), s.sock.clone());
@@ -248,6 +251,15 @@ fn invalid_messages_are_refused() {
     let s = session(json!([]), "");
     let mut c = s.peer();
     assert_eq!(err_code(&c.call("peer.message", json!({ "text": "  " }), |_| json!(null))), -32602);
+    // a `from.pid` that isn't the connecting process (the socket's credentials say otherwise)
+    let forged = json!({ "from": { "name": "x", "pid": std::process::id() + 1 }, "text": "hi" });
+    assert_eq!(err_code(&c.call("peer.message", forged, |_| json!(null))), -32602);
+    // input is bounded: a line over 1 MiB is answered with -32600 and the connection stays usable
+    c.send(json!({ "jsonrpc": "2.0", "id": 99, "method": "peer.info", "params": { "pad": "x".repeat(1_100_000) } }));
+    let r = c.read();
+    assert_eq!(err_code(&r), -32600, "{r}");
+    let info = c.call("peer.info", json!({}), |_| json!(null));
+    assert!(info.get("error").is_none(), "{info}");
     s.shutdown();
 }
 
@@ -304,9 +316,15 @@ fn a_plugin_can_take_over_inbound_messages() {
             json!(null)
         });
     assert!(sub.get("error").is_none(), "{sub}");
+    // a registered name belonging to this (connecting) process: shown as is
+    let me = std::process::id();
+    let peers_dir = s.sock.parent().unwrap().to_path_buf();
+    let own = peers_dir.join(format!("{me}.json"));
+    std::fs::write(&own, json!({ "name": "test-peer", "pid": me }).to_string()).unwrap();
     let mut c = s.peer();
-    // a name the registry knows: shown as is
-    let id = c.request("peer.message", message(&name));
+    // the session's own registered name, claimed by another process: refused
+    assert_eq!(err_code(&c.call("peer.message", message(&name), |_| json!(null))), -32602);
+    let id = c.request("peer.message", message("test-peer"));
     let t0 = Instant::now();
     let inbound = loop {
         assert!(t0.elapsed() < Duration::from_secs(30), "peer/inbound never reached the listener");
@@ -316,7 +334,8 @@ fn a_plugin_can_take_over_inbound_messages() {
             break m["params"]["args"][0].clone();
         }
     };
-    assert_eq!(inbound["from"]["name"], name.as_str(), "{inbound}");
+    assert_eq!(inbound["from"]["name"], "test-peer", "{inbound}");
+    assert_eq!(inbound["from"]["pid"], me, "the credential's pid: {inbound}");
     assert_eq!(inbound["policy_verified"], false);
     let reply = loop {
         let m = c.read();
@@ -325,6 +344,7 @@ fn a_plugin_can_take_over_inbound_messages() {
         }
     };
     assert_eq!(reply["result"]["status"], "handled", "{reply}");
+    let _ = std::fs::remove_file(own);
     s.shutdown();
 }
 

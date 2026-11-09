@@ -36,6 +36,11 @@ impl Pty {
     /// `mare` with a scripted faux model, in a temp MARE_HOME and workspace. With `stty_after`,
     /// a shell owns the tty (like the user's shell) and records `stty -a` after mare exits.
     fn start(script: Value, stty_after: bool) -> Self {
+        Self::start_with(script, stty_after, "")
+    }
+
+    /// [`Self::start`] with extra `mare.setup` fields (Lua table body, e.g. `plugins = {…}`).
+    fn start_with(script: Value, stty_after: bool, setup: &str) -> Self {
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         let cfg = home.path().join("config");
@@ -43,7 +48,7 @@ impl Pty {
         std::fs::write(
             cfg.join("init.lua"),
             format!(
-                "mare.setup {{ model = \"faux/echo\", logo = false }}\nmare.plugin(\"provider-faux\", {{ script = mare.json.decode([==[{script}]==]) }})\n"
+                "mare.setup {{ model = \"faux/echo\", logo = false, {setup} }}\nmare.plugin(\"provider-faux\", {{ script = mare.json.decode([==[{script}]==]) }})\n"
             ),
         )
         .unwrap();
@@ -227,6 +232,69 @@ fn ctrl_c_interrupts_the_turn_then_quits() {
     p.send(b"\x03");
     p.send(b"\x03");
     p.wait_exit(15);
+}
+
+/// SPEC §6.8.1 row 4: Ctrl+C interrupts a running command — its process group gets the polite
+/// stop (SIGTERM, then SIGKILL after the grace period) — and a second Ctrl+C while it is still
+/// stopping SIGKILLs the whole group at once. The command (`sh`, which keeps ignored signals
+/// ignored in its children, unlike zsh) and its child ignore INT and TERM, so the leader stays
+/// and the stop waits out its 3 s grace before SIGKILL — unless forced.
+#[test]
+fn a_second_ctrl_c_while_stopping_sigkills_the_process_group() {
+    let script = json!([
+        { "tool_calls": [{ "name": "bash", "arguments": {
+            "command": "exec /bin/sh -c 'trap \"\" INT TERM; sleep 60 & echo SLEEPPID=$!; wait'", "description": "stubborn" } }] },
+        { "text": "unreachable" }
+    ]);
+    // a command of its own (a job), not the persistent shell: the job's stop has the 3 s grace
+    let mut p = Pty::start_with(
+        script,
+        false,
+        "plugins = { tools = { shell_session = \"fresh\" }, permissions = { preset = \"full-access\" } }",
+    );
+    p.wait_for("the input box", |s| s.contains(INPUT_BOX));
+    p.send(b"go\r");
+    let end = Instant::now() + Duration::from_secs(20);
+    let pid = loop {
+        // the live output under the running command (`echo $!`, not a file: the read-only
+        // preset of an untrusted folder can't write one)
+        let sc = screen(&p.text());
+        if let Some(pid) = sc
+            .split("SLEEPPID=")
+            .skip(1)
+            .find_map(|r| r.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<i32>().ok())
+        {
+            break pid;
+        }
+        assert!(Instant::now() < end, "the command never started; screen:\n{}", screen(&p.text()));
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // SAFETY: probing a pid with signal 0 sends nothing
+    let alive = |pid: i32| unsafe { libc::kill(pid, 0) } == 0;
+    assert!(alive(pid));
+    p.send(b"\x03");
+    p.wait_for("the stopping hint", |s| s.contains("Ctrl+C again to force"));
+    assert!(alive(pid), "INT and TERM are ignored: still running");
+    let forced = Instant::now();
+    p.send(b"\x03");
+    while alive(pid) {
+        assert!(
+            forced.elapsed() < Duration::from_millis(1500),
+            "the second Ctrl+C didn't SIGKILL the group; output tail: {:?}",
+            tail(&p.text(), 600)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(p.child.try_wait().unwrap().is_none(), "forcing the stop doesn't quit");
+    p.send(b"\x04");
+    p.wait_exit(15);
+}
+
+/// The output as the terminal shows it (for failure messages).
+fn screen(out: &str) -> String {
+    let mut p = vt100::Parser::new(std::num::NonZeroU16::new(30).unwrap(), std::num::NonZeroU16::new(100).unwrap(), 0);
+    p.process(out.as_bytes());
+    p.screen().contents()
 }
 
 fn walk(dir: &Path) -> Vec<PathBuf> {

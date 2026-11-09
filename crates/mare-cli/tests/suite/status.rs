@@ -148,6 +148,72 @@ async fn waiting_for_an_approval_is_blocked_with_what_is_awaited() {
     .await
 }
 
+/// Two waits that overlap (two plugins asking at once) are two waits: the one that ends first
+/// closes itself, not whichever opened last (ui/wait-end carries the start's id).
+#[tokio::test]
+async fn overlapping_waits_end_their_own_entry() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let (during, after, ids, focus): (String, String, i64, bool) = eval(
+            &h,
+            r#"local last = ""
+               local ids = {}
+               mare.on("ui/wait-start", function(w) ids[w.id] = true end)
+               mare.on("status/changed", function(s) last = s.state .. "|" .. (s.message or "") end)
+               mare.ui.select = function(t) mare.task.sleep(t.ms) return 1 end
+               mare.task.spawn(function() mare.ui.select({ title = "first", ms = 200 }) end)
+               mare.task.sleep(50)
+               mare.task.spawn(function() mare.ui.select({ title = "second", ms = 500 }) end)
+               mare.task.sleep(250) -- "first" has ended, "second" still waits
+               local during = last
+               mare.task.sleep(450)
+               local n = 0
+               for _ in pairs(ids) do n = n + 1 end
+               -- a terminal that never reported focus: unknown (nil), never "focused"
+               return during, last, n, mare.ui.focused() == nil"#,
+        )
+        .await;
+        assert_eq!(during, "blocked|waiting: second");
+        assert!(after.starts_with("idle"), "{after}");
+        assert_eq!(ids, 2, "each overlapping wait is reported");
+        assert!(focus, "focus is unknown until the terminal reports it");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// notify.cmd (Codex config `notify`): an external program gets the event as JSON on stdin when
+/// a turn finishes, in any mode.
+#[tokio::test]
+async fn notify_cmd_receives_the_event_as_json_on_stdin() {
+    local(async {
+        let env = TestEnv::new().await;
+        let out = env.cwd.join("notify.json");
+        let cmd = json!(["sh", "-c", "cat > \"$0\"", out.to_string_lossy()]);
+        let h = env
+            .host()
+            .faux(json!([{ "text": "all done" }]))
+            .config(json!({ "plugins": { "notify": { "cmd": cmd } } }))
+            .build()
+            .await;
+        h.prompt("go", json!({ "turn_id": "turn-7" })).await.unwrap();
+        let o = out.clone();
+        wait_until(10, "the notify program to write its stdin", move || {
+            let o = o.clone();
+            async move { std::fs::read_to_string(&o).is_ok_and(|s| s.ends_with('}')) }
+        })
+        .await;
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        assert_eq!(v["type"], "agent-turn-complete", "{v}");
+        assert_eq!(v["turn-id"], "turn-7", "{v}");
+        assert_eq!(v["last-assistant-message"], "all done", "{v}");
+        assert!(v["cwd"].is_string() && v["session-id"].is_string(), "{v}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[test]
 fn rpc_frontends_receive_status_changes_in_order() {
     // SPEC §5.8/§5.10: every connection gets status/changed; seq strictly increases

@@ -1,6 +1,6 @@
 ---
 source: crates/mare-cli/tests/suite/tui.rs
-assertion_line: 393
+assertion_line: 397
 expression: t.snap().await
 ---
 ❯ write a
@@ -14,4 +14,4 @@ expression: t.snap().await
 ╭──────────────────────────────────────────────────────────────────────────────╮
 │ ❯ Queue a message… (ctrl+s to steer now · esc to interrupt)                  │
 ╰──────────────────────────────────────────────────────────────────────────────╯
- Enter select │ ↑↓ move │ / search │ Esc cancel │ ? all keys
+ Enter select │ ↑↓ move │ / search │ ^C deny and stop │ Esc cancel │ ? all keys

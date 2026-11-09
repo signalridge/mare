@@ -915,3 +915,27 @@ async fn commands_get_a_utf8_locale_only_when_none_is_set() {
     })
     .await
 }
+
+/// SPEC §6.8.1: the persistent shell's internal markers never reach the output. `set -x` /
+/// `set -v` left on by one command made the shell trace mare's wrapper line on its stderr —
+/// `__MARE_BASH_START_…__` showed up and the END marker was missed (30 s stall, then a job).
+#[cfg(unix)]
+#[tokio::test]
+async fn shell_tracing_never_leaks_the_persistent_shells_markers() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        for (on, off) in [("set -x", "set +x"), ("set -v", "set +v")] {
+            call(&h, "bash", json!({ "command": on })).await;
+            let t0 = std::time::Instant::now();
+            let r = call(&h, "bash", json!({ "command": "echo traced-ok" })).await;
+            let t = text(&r);
+            assert!(!t.contains("__MARE_BASH"), "{on}: marker in the output:\n{t}");
+            assert!(t.contains("traced-ok") && t.contains("[Command finished with exit code 0]"), "{on}: {t}");
+            assert!(t0.elapsed() < std::time::Duration::from_secs(10), "{on}: the END marker was missed: {t}");
+            call(&h, "bash", json!({ "command": off })).await;
+        }
+        h.shutdown().await;
+    })
+    .await
+}
