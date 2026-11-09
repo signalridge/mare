@@ -44,6 +44,14 @@ jobs:
           ./target/debug/mare.exe sandbox setup
           ./target/debug/mare.exe sandbox status --require-full
           ./target/debug/mare.exe sandbox setup --remove
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@cargo-deny
+      # licenses, advisories (accepted exceptions listed with reasons), bans, sources: deny.toml
+      - run: cargo deny check
   lua:
     name: stylua
     runs-on: ubuntu-latest
