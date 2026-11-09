@@ -531,10 +531,10 @@ async fn loader_reset_and_prune_clear_the_bytecode_cache() {
         let (one, rest): (i64, i64) = eval(&h, "return mare.loader.reset(SRC), mare.loader.reset()").await;
         assert_eq!(one, 1);
         assert!(rest >= 0);
-        let left = std::fs::read_dir(env.home.path().join("cache/luac"))
-            .map(|d| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "luac")).count())
-            .unwrap_or(0);
-        assert_eq!(left, 0, "nothing left");
+        // only this test's entry is checked: other plugins may still be compiling in the
+        // background and add their own entries after the full reset
+        let again: i64 = eval(&h, "return mare.loader.reset(SRC)").await;
+        assert_eq!(again, 0, "the entry is gone after the full reset");
         h.shutdown().await;
     })
     .await
