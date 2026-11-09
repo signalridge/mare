@@ -184,7 +184,15 @@ pub async fn run(host: Arc<Host>, prompt: String, json: bool, timeout: Option<st
     host.kernel.add_tap(tx);
     let extra = public_extra(&host);
     let mut approval_unavailable = false;
+    // the run's cost so far (the usage plugin's running total): `settled.usage.cost`, like Claude
+    // Code's `total_cost_usd` — the agent result's usage has tokens only
+    let mut run_cost: Option<serde_json::Value> = None;
     let mut print = |ev: mare_kernel::TapEvent| {
+        if ev.name == "usage/changed"
+            && let Some(c) = ev.payload.get("cost")
+        {
+            run_cost = Some(c.clone());
+        }
         if ev.name == "tool/approval-result"
             && ev.payload.get("decision").and_then(|d| d.as_str()) == Some("unavailable")
         {
@@ -278,7 +286,11 @@ pub async fn run(host: Arc<Host>, prompt: String, json: bool, timeout: Option<st
                 (None, _, None) if approval_unavailable => Outcome::ApprovalUnavailable,
                 (None, _, None) => Outcome::Completed,
             };
-            (headless::Settled { text, usage: v.get("usage").cloned(), error, ..Default::default() }, outcome)
+            let mut usage = v.get("usage").cloned();
+            if let (Some(serde_json::Value::Object(u)), Some(c)) = (usage.as_mut(), run_cost.take()) {
+                u.insert("cost".into(), c);
+            }
+            (headless::Settled { text, usage, error, ..Default::default() }, outcome)
         }
         Err(e) => (
             headless::Settled { error: Some(format!("{e:#}")), ..Default::default() },

@@ -233,6 +233,8 @@ fn headless_exit_codes_follow_the_outcome_and_are_in_settled() {
     // 0: completed
     let (code, s) = headless_run(json!([{ "text": "ok" }]), &["hi"]);
     assert_eq!((code, s["exit_code"].as_i64(), s["reason"].as_str()), (Some(0), Some(0), Some("completed")), "{s}");
+    // the run's total cost rides on settled.usage (live tests and evals report it)
+    assert!(s["usage"]["cost"].is_number(), "settled.usage.cost: {s}");
     // 4: --max-turns reached (the model keeps calling tools)
     let (code, s) = headless_run(
         json!([tool("true"), tool("true"), tool("true"), { "text": "never" }]),

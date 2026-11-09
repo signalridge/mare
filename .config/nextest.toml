@@ -13,8 +13,9 @@ failure-output = "immediate-final"
 fail-fast = false
 
 [profile.live]
-# real-model runs (`just live`): a task can take minutes; few at a time to stay polite to a free API
-slow-timeout = { period = "120s", terminate-after = 5 }
+# real-model runs (`just live`): a task can take minutes — glm-5.3-flash has reasoned ~10k tokens
+# for minutes on the candy puzzle while streaming the whole time — so 16 minutes before giving up
+slow-timeout = { period = "120s", terminate-after = 8 }
 test-threads = 3
 failure-output = "immediate-final"
 fail-fast = false

@@ -1411,7 +1411,7 @@ return {
 			local msys = r.sandbox
 				and mare.proc.sandbox.msys_failure({
 					mechanism = r.sandbox.mechanism,
-					code = r.code,
+					code = r.code or r.exit_code,
 					program = r.program,
 					output = out,
 				})
@@ -1808,7 +1808,7 @@ return {
 			local _, pargs, input = tools.shell_command(tools, ctx, ":")
 			local script = input or (pargs and pargs[#pargs]) or ":"
 			pcall(h.write, h, script .. "\n")
-			pshell = { h = h, policy = policy_version() }
+			pshell = { h = h, policy = policy_version(), program = sh.path }
 			return pshell
 		end
 		--- bounded output for the persistent shell (Codex HeadTailBuffer, adapted): the first and
@@ -2129,6 +2129,10 @@ return {
 						carry = ""
 					end
 					local res = so_far()
+					-- what bash_result needs to recognise a shell that couldn't start (MSYS under
+					-- the Windows sandbox: SANDBOX_MSYS_UNSUPPORTED)
+					res.program = s.program
+					res.sandbox = h.sandbox and select(2, pcall(h.sandbox, h)) or nil
 					notes[#notes + 1] = st.signal and ("[shell killed by signal: %s]"):format(st.signal)
 						or ("[shell exited: code %s]"):format(tostring(st.code))
 					notes[#notes + 1] = SHELL_RESET
@@ -2240,6 +2244,9 @@ return {
 				out = out,
 				binary = binary,
 				code = nil, -- the trailer above reports it
+				exit_code = r.code, -- for the MSYS check only
+				program = r.program,
+				sandbox = r.sandbox,
 				notes = notes,
 				failed = r.failed,
 				job_id = r.job_id,

@@ -212,11 +212,14 @@ async fn candy_reasoning_task_answers_15() {
     let text = run.settled()["text"].as_str().unwrap_or_default().to_string();
     // the final answer: 15 is stated, and no other number is given as the answer (bold or "答案")
     let says_15 = text.split(|c: char| !c.is_ascii_digit()).any(|n| n == "15");
-    let pass = run.exit == 0 && says_15;
-    run.report("candy", pass);
+    // the answer is the model's ability, not mare's (SPEC §8: the work isn't judged): reported as
+    // PASS/FAIL with time and cost, never failing the run; mare's own behaviour stays asserted
+    run.report("candy", run.exit == 0 && says_15);
     assert_common(&run, "candy");
     assert_eq!(run.exit, 0);
-    assert!(says_15, "candy: final answer is not 15:\n{text}");
+    if !says_15 {
+        eprintln!("LIVE candy: the model's final answer is not 15 (reported, not asserted)");
+    }
 }
 
 #[tokio::test]
