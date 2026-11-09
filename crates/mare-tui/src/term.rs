@@ -197,6 +197,11 @@ impl Renderer {
         self.top = cursor_abs_row.checked_sub(self.cursor_row).filter(|t| *t >= 1);
     }
 
+    /// Absolute screen row (1-based) of the live area's top, when known.
+    pub fn top(&self) -> Option<usize> {
+        self.top
+    }
+
     /// Row of the live area the cursor is on now (to correlate a cursor-position query).
     pub fn cursor_row(&self) -> usize {
         self.cursor_row
@@ -361,14 +366,18 @@ impl Renderer {
                         let _ = write!(s, "\x1b[{at}A");
                     }
                     s.push_str("\r\x1b[0m\x1b[J");
+                    // over-wide lines (unwrapped code, a URL that is never broken) are written
+                    // whole: the terminal wraps them, the scrollback keeps every character
+                    let mut rows = 0;
                     for l in commit {
-                        s.push_str(&line_to_ansi(l, w, self.color));
+                        s.push_str(&line_to_ansi(l, w.max(l.width()), self.color));
                         s.push_str("\x1b[0m\r\n");
+                        rows += l.width().max(1).div_ceil(w);
                     }
                     at = 0;
                     if let Some(t) = self.top {
-                        // the live area now starts `commit.len()` rows lower (minus any scroll)
-                        let bottom = t + commit.len(); // row the cursor is on now
+                        // the live area now starts `rows` rows lower (minus any scroll)
+                        let bottom = t + rows; // row the cursor is on now
                         self.top = if bottom > h { Some(h) } else { Some(bottom) };
                     }
                     self.prev.clear();

@@ -183,8 +183,37 @@ pub struct KernelInner {
 #[derive(Default)]
 struct Modules {
     /// (plugin, `lua/` dir, the plugin's environment) — modules load into their owner's env
-    dirs: Vec<(String, PathBuf, mlua::RegistryKey)>,
+    dirs: Vec<(String, ModuleDir, mlua::RegistryKey)>,
     owner: HashMap<String, String>,
+}
+
+/// Where a plugin's implementation modules (SPEC §3.2.1, two layers) come from.
+#[derive(Clone)]
+enum ModuleDir {
+    /// a directory plugin's own `lua/`: any module name
+    Own(PathBuf),
+    /// a built-in plugin (`preset/plugins/<name>.lua`): the shared `preset/plugins/lua/`, only
+    /// modules named `<name>.…` (or `<name>` itself)
+    Shared(PathBuf),
+    /// a built-in plugin loaded from embedded bytecode: [`builtin_modules`], same naming rule
+    Embedded,
+}
+
+/// Built-in implementation modules embedded in the binary: (module name, precompiled bytecode),
+/// e.g. ("mcp.panel", …) for `preset/plugins/lua/mcp/panel.lua`. Set once by mare-plugin.
+static BUILTIN_MODULES: std::sync::OnceLock<&'static [(&'static str, &'static [u8])]> = std::sync::OnceLock::new();
+
+pub fn set_builtin_modules(m: &'static [(&'static str, &'static [u8])]) {
+    let _ = BUILTIN_MODULES.set(m);
+}
+
+fn builtin_modules() -> &'static [(&'static str, &'static [u8])] {
+    BUILTIN_MODULES.get().copied().unwrap_or(&[])
+}
+
+/// Whether module `name` belongs to the built-in plugin `plugin` (`plugin` or `plugin.…`).
+fn owned_by(name: &str, plugin: &str) -> bool {
+    name == plugin || name.strip_prefix(plugin).is_some_and(|r| r.starts_with('.'))
 }
 
 #[derive(Clone)]
@@ -332,12 +361,32 @@ return setmetatable({}, {
         let searcher = lua.create_function(move |lua, name: String| {
             let Some(k) = Self::from_weak(&w) else { return Ok(mlua::MultiValue::new()) };
             let rel = name.replace('.', "/");
-            let dirs: Vec<(String, PathBuf, Option<Table>)> = {
+            let dirs: Vec<(String, ModuleDir, Option<Table>)> = {
                 let m = k.0.modules.lock().unwrap();
                 m.dirs.iter().map(|(p, d, env)| (p.clone(), d.clone(), lua.registry_value::<Table>(env).ok())).collect()
             };
             let mut tried = String::new();
             for (plugin, dir, env) in dirs {
+                let dir = match dir {
+                    ModuleDir::Own(d) => d,
+                    ModuleDir::Shared(d) if owned_by(&name, &plugin) => d,
+                    ModuleDir::Embedded if owned_by(&name, &plugin) => {
+                        let Some((_, code)) = builtin_modules().iter().find(|(n, _)| *n == name) else { continue };
+                        let chunk_name = format!("@builtin/lua/{rel}.lua");
+                        let mut chunk =
+                            lua.load(*code).set_mode(mlua::chunk::ChunkMode::Binary).set_name(chunk_name.clone());
+                        if let Some(env) = env {
+                            chunk = chunk.set_environment(env);
+                        }
+                        let f = chunk.into_function()?;
+                        k.0.modules.lock().unwrap().owner.insert(name.clone(), plugin.clone());
+                        return Ok(mlua::MultiValue::from_vec(vec![
+                            Value::Function(f),
+                            Value::String(lua.create_string(&chunk_name[1..])?),
+                        ]));
+                    }
+                    _ => continue,
+                };
                 for cand in [dir.join(format!("{rel}.lua")), dir.join(&rel).join("init.lua")] {
                     if cand.is_file() {
                         let code = compile_cached(lua, &cand, &format!("@{}", cand.display()))
@@ -370,19 +419,25 @@ return setmetatable({}, {
         Ok(())
     }
 
-    /// Register a directory plugin's `lua/` folder for `require` (with the plugin's env).
+    /// Register a plugin's implementation modules for `require` (with the plugin's env): a
+    /// directory plugin's `lua/` folder; for a built-in, its `<name>.*` modules in the shared
+    /// `preset/plugins/lua/` (source tree, `MARE_DEV_PLUGINS`) or embedded in the binary.
     fn add_module_dir(&self, d: &PluginDef) {
-        let Some(p) = &d.source.path else { return };
-        if !p.is_dir() {
-            return;
-        }
-        let dir = p.join("lua");
-        if dir.is_dir() {
-            let Ok(env) = self.lua().create_registry_value(d.env.clone()) else { return };
-            let mut m = self.0.modules.lock().unwrap();
-            m.dirs.retain(|(n, _, _)| n != &d.name);
-            m.dirs.push((d.name.clone(), dir, env));
-        }
+        let dir = match &d.source.path {
+            Some(p) if p.is_dir() => p.join("lua").is_dir().then(|| ModuleDir::Own(p.join("lua"))),
+            Some(p) if d.source.origin == Origin::Builtin => {
+                p.parent().map(|dir| dir.join("lua")).filter(|l| l.is_dir()).map(ModuleDir::Shared)
+            }
+            None if d.source.origin == Origin::Builtin && d.source.code.is_some() => {
+                builtin_modules().iter().any(|(n, _)| owned_by(n, &d.name)).then_some(ModuleDir::Embedded)
+            }
+            _ => None,
+        };
+        let Some(dir) = dir else { return };
+        let Ok(env) = self.lua().create_registry_value(d.env.clone()) else { return };
+        let mut m = self.0.modules.lock().unwrap();
+        m.dirs.retain(|(n, _, _)| n != &d.name);
+        m.dirs.push((d.name.clone(), dir, env));
     }
 
     /// Drop a plugin's modules from `package.loaded` (lazy.nvim `deactivate`).
@@ -1270,11 +1325,11 @@ return setmetatable({}, {
                 continue;
             }
             self.consume(event, id);
-            let t0 = std::time::Instant::now();
-            if let Err(e) = f.call_async::<()>(args.clone()).await {
+            let (r, busy) = timed(f.call_async::<()>(args.clone())).await;
+            if let Err(e) = r {
                 self.report(event, &plugin, &e);
             }
-            slow_callback(event, &plugin, t0);
+            slow_callback(event, &plugin, busy);
         }
     }
 
@@ -1287,7 +1342,9 @@ return setmetatable({}, {
                 continue;
             }
             self.consume(event, id);
-            match f.call_async::<Value>(args.clone()).await {
+            let (r, busy) = timed(f.call_async::<Value>(args.clone())).await;
+            slow_callback(event, &plugin, busy);
+            match r {
                 Ok(Value::Nil) => {}
                 Ok(v) => return v,
                 Err(e) => self.report(event, &plugin, &e),
@@ -1492,7 +1549,9 @@ return setmetatable({}, {
             let mut args = MultiValue::new();
             args.push_back(value.clone());
             args.extend(extra.iter().cloned());
-            match f.call_async::<Value>(args).await {
+            let (r, busy) = timed(f.call_async::<Value>(args)).await;
+            slow_callback(event, &plugin, busy);
+            match r {
                 Ok(Value::Nil) => {}
                 Ok(v) => value = v,
                 Err(e) => self.report(event, &plugin, &e),
@@ -1578,12 +1637,32 @@ return setmetatable({}, {
 // recent event names, for crash reports
 static RECENT: Mutex<std::collections::VecDeque<String>> = Mutex::new(std::collections::VecDeque::new());
 
-/// SPEC §6.7: a single Lua callback over 2ms is logged (wall time; awaits included).
-fn slow_callback(event: &str, plugin: &str, t0: std::time::Instant) {
-    let took = t0.elapsed();
-    if took > std::time::Duration::from_millis(2) {
-        tracing::debug!("slow callback: [{plugin}] {event} took {:.1}ms", took.as_secs_f64() * 1000.0);
+/// SPEC §6.7 budget: one Lua callback may keep the loop thread busy for 2ms.
+pub const SLOW_CALLBACK: std::time::Duration = std::time::Duration::from_millis(2);
+
+/// SPEC §6.7: a single Lua callback over [`SLOW_CALLBACK`] is logged as a warning. `busy` is the
+/// time the callback actually ran on the loop thread (the sum of its polls, see [`timed`]): a
+/// listener awaiting a process, a timer or the network isn't slow, it just waits — counting wall
+/// time would warn on every such await.
+fn slow_callback(event: &str, plugin: &str, busy: std::time::Duration) {
+    if busy > SLOW_CALLBACK {
+        tracing::warn!("slow callback: [{plugin}] {event} ran {:.1}ms (budget 2ms)", busy.as_secs_f64() * 1000.0);
     }
+}
+
+/// Run `fut` and measure the time spent inside its polls (CPU time on the loop thread, awaits
+/// excluded).
+pub async fn timed<F: std::future::Future>(fut: F) -> (F::Output, std::time::Duration) {
+    let mut fut = std::pin::pin!(fut);
+    let mut busy = std::time::Duration::ZERO;
+    let out = std::future::poll_fn(|cx| {
+        let t0 = std::time::Instant::now();
+        let r = fut.as_mut().poll(cx);
+        busy += t0.elapsed();
+        r
+    })
+    .await;
+    (out, busy)
 }
 
 /// Compile a Lua file through the bytecode cache (Neovim `vim.loader` style): entries live in
@@ -2224,5 +2303,23 @@ unsafe extern "C-unwind" fn watchdog_hook(state: *mut mlua::ffi::lua_State, _ar:
         ffi::lua_pushstring(state, msg.as_ptr() as *const std::ffi::c_char);
         drop(msg);
         ffi::lua_error(state);
+    }
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    /// SPEC §6.7: the slow-callback budget counts the time a callback runs, not the time it waits.
+    #[tokio::test]
+    async fn timed_counts_polls_not_awaits() {
+        let (_, waited) = timed(tokio::time::sleep(std::time::Duration::from_millis(30))).await;
+        assert!(waited < SLOW_CALLBACK, "an await is not busy time: {waited:?}");
+        let (_, spun) = timed(async {
+            let t0 = std::time::Instant::now();
+            while t0.elapsed() < std::time::Duration::from_millis(5) {}
+        })
+        .await;
+        assert!(spun >= std::time::Duration::from_millis(5), "{spun:?}");
     }
 }

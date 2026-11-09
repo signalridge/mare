@@ -1817,9 +1817,12 @@ return {
 					exports[#exports + 1] = ("unset %s; "):format(k)
 				end
 			end
+			-- stderr joins stdout for the command (2>&1): on two pipes, stderr written before the
+			-- START marker is read would be dropped as pre-command noise, and its order against
+			-- stdout would be lost
 			-- exports are prepended after formatting: their values may contain `%`
 			local line = table.concat(exports)
-				.. ("printf '%%s\\n' %s; eval -- %s </dev/null; __mare_s=$?; printf '%%s%%s:%%s\\n' %s \"$__mare_s\" \"%s\"\n"):format(
+				.. ("printf '%%s\\n' %s; eval -- %s </dev/null 2>&1; __mare_s=$?; printf '%%s%%s:%%s\\n' %s \"$__mare_s\" \"%s\"\n"):format(
 					bash_quote(START),
 					bash_quote(a.command),
 					bash_quote(END),

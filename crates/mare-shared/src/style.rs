@@ -166,7 +166,7 @@ impl Style {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, Hash)]
 pub struct Span {
     pub text: String,
     pub style: Style,
@@ -184,7 +184,7 @@ impl Span {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, Hash)]
 pub struct Line {
     pub spans: Vec<Span>,
     /// When set, the remainder of the row (after the spans) is painted with this background.
@@ -264,6 +264,21 @@ pub fn set_width_overrides(mut ranges: Vec<(u32, u32, u8)>) {
     ranges.retain(|(a, b, w)| a <= b && *w <= 2);
     HAS_WIDTH_OVERRIDES.store(!ranges.is_empty(), std::sync::atomic::Ordering::Release);
     *WIDTH_OVERRIDES.write().unwrap_or_else(|e| e.into_inner()) = ranges;
+    theme_changed();
+}
+
+/// Layout generation: bumped whenever something that changes rendered output without changing
+/// the content does — a theme / style / Markdown option write, width rules, `ambiwidth`. Render
+/// caches keyed by content (SPEC §6.7) include it, so a theme switch never shows stale colors.
+static THEME_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub fn theme_gen() -> u64 {
+    THEME_GEN.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Call after writing the shared theme (or anything else that changes how content renders).
+pub fn theme_changed() {
+    THEME_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
 /// `mare.o.ambiwidth` (Vim's `ambiwidth`, SPEC §6.5.3): East Asian *ambiguous*-width characters
@@ -271,7 +286,9 @@ pub fn set_width_overrides(mut ranges: Vec<(u32, u32, u8)>) {
 static AMBI_DOUBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn set_ambiwidth_double(double: bool) {
-    AMBI_DOUBLE.store(double, std::sync::atomic::Ordering::Release);
+    if AMBI_DOUBLE.swap(double, std::sync::atomic::Ordering::AcqRel) != double {
+        theme_changed();
+    }
 }
 
 pub fn ambiwidth_double() -> bool {
@@ -572,6 +589,22 @@ pub fn wrap_line_indent(line: &Line, width: usize, indent: &[Span]) -> Vec<Line>
             first = false;
             continue;
         }
+        // a URL is never broken (SPEC §6.4.1: terminals must still see one clickable token):
+        // it gets a row of its own and may run past the width — scrollback commits write it
+        // whole and the terminal soft-wraps it; the live area cuts it with `…` (Codex
+        // `wrapping.rs` url_preserving_wrap_options)
+        if is_url_like(&toks[i..j].iter().map(|t| t.g).collect::<String>()) {
+            if cur_w > 0 {
+                lines.push(std::mem::replace(&mut cur, Line { spans: vec![], fill_bg: line.fill_bg, raw: None }));
+                first = false;
+            }
+            for t in &toks[i..j] {
+                cur.push(Span::styled(t.g, t.st));
+            }
+            cur_w = word_w;
+            i = j;
+            continue;
+        }
         // hard break the word
         while i < j {
             let avail = if first { width } else { width.saturating_sub(indent_w).max(1) };
@@ -602,6 +635,74 @@ pub fn wrap_line_indent(line: &Line, width: usize, indent: &[Span]) -> Vec<Line>
         }
     }
     lines
+}
+
+/// Whether a whitespace-free token looks like a URL: `scheme://host…` or a bare
+/// `host[:port]/path` with a real domain, `localhost` or an IPv4 host (`www.` hosts need no
+/// path). File paths like `src/main.rs` are not URLs. Surrounding punctuation is ignored.
+/// Ported from Codex `codex-rs/tui/src/wrapping.rs` `is_url_like_token` (Copyright 2025 OpenAI,
+/// Apache-2.0 — see THIRD_PARTY_NOTICES.md), without the `url` crate.
+pub fn is_url_like(raw: &str) -> bool {
+    let t = raw.trim_matches(|c: char| "()[]{}<>,.;:!'\"".contains(c));
+    if t.is_empty() || t.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if let Some((scheme, rest)) = t.split_once("://") {
+        let mut sc = scheme.chars();
+        let scheme_ok = sc.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && sc.all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
+        if !scheme_ok || rest.is_empty() {
+            return false;
+        }
+        // well-known schemes need a host
+        if matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "ftp" | "ftps" | "ws" | "wss") {
+            let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+            let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+            return !host.is_empty();
+        }
+        return true;
+    }
+    let (host_port, trailer) = match t.find(['/', '?', '#']) {
+        Some(i) => (&t[..i], true),
+        None => (t, false),
+    };
+    if host_port.is_empty() || host_port.starts_with('[') {
+        return false;
+    }
+    if !trailer && !host_port.to_ascii_lowercase().starts_with("www.") {
+        return false;
+    }
+    let host = match host_port.rsplit_once(':') {
+        Some((h, p)) if !h.is_empty() && !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => {
+            if p.len() > 5 || p.parse::<u16>().is_err() {
+                return false;
+            }
+            h
+        }
+        _ => host_port,
+    };
+    let ipv4 = {
+        let parts: Vec<&str> = host.split('.').collect();
+        parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.parse::<u8>().is_ok())
+    };
+    let domain = || {
+        let h = host.to_ascii_lowercase();
+        let mut labels: Vec<&str> = h.split('.').collect();
+        if labels.len() < 2 {
+            return false;
+        }
+        let tld = labels.pop().unwrap_or("");
+        (2..=63).contains(&tld.len())
+            && tld.chars().all(|c| c.is_ascii_alphabetic())
+            && labels.iter().all(|l| {
+                !l.is_empty()
+                    && l.len() <= 63
+                    && l.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    && l.ends_with(|c: char| c.is_ascii_alphanumeric())
+                    && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            })
+    };
+    host.eq_ignore_ascii_case("localhost") || ipv4 || domain()
 }
 
 fn avail_for_next(width: usize, indent_w: usize) -> usize {
@@ -845,10 +946,21 @@ impl Theme {
 pub enum ColorMode {
     TrueColor,
     Ansi256,
+    /// `NO_COLOR` (no-color.org, SPEC §6.5): no color at all; bold, underline and reverse video
+    /// stay (reverse marks the selected row / button, which otherwise is only a background)
+    NoColor,
+}
+
+/// `NO_COLOR` is set to a non-empty value (no-color.org).
+pub fn no_color_env(var: &dyn Fn(&str) -> Option<String>) -> bool {
+    var("NO_COLOR").is_some_and(|v| !v.is_empty())
 }
 
 impl ColorMode {
     pub fn detect() -> Self {
+        if no_color_env(&|k| std::env::var(k).ok()) {
+            return Self::NoColor;
+        }
         match std::env::var("COLORTERM").as_deref() {
             Ok("truecolor") | Ok("24bit") => Self::TrueColor,
             _ => match std::env::var("TERM_PROGRAM").as_deref() {
@@ -890,6 +1002,9 @@ fn rgb_to_256(r: u8, g: u8, b: u8) -> u8 {
 }
 
 fn push_color(out: &mut String, c: Color, bg: bool, mode: ColorMode) {
+    if mode == ColorMode::NoColor {
+        return;
+    }
     let base = if bg { 48 } else { 38 };
     match c {
         Color::Reset => {
@@ -911,19 +1026,21 @@ fn push_color(out: &mut String, c: Color, bg: bool, mode: ColorMode) {
             ColorMode::Ansi256 => {
                 let _ = write!(out, "\x1b[{base};5;{}m", rgb_to_256(r, g, b));
             }
+            ColorMode::NoColor => {}
         },
     }
 }
 
 pub fn style_sgr(st: Style, mode: ColorMode) -> String {
     let mut out = String::from("\x1b[0m");
+    let color = mode != ColorMode::NoColor;
     if st.bold {
         out.push_str("\x1b[1m");
     }
-    if st.dim {
+    if st.dim && color {
         out.push_str("\x1b[2m");
     }
-    if st.italic {
+    if st.italic && color {
         out.push_str("\x1b[3m");
     }
     if st.underline {
@@ -932,7 +1049,7 @@ pub fn style_sgr(st: Style, mode: ColorMode) -> String {
     if st.reverse {
         out.push_str("\x1b[7m");
     }
-    if st.strike {
+    if st.strike && color {
         out.push_str("\x1b[9m");
     }
     if let Some(c) = st.fg {
@@ -999,6 +1116,51 @@ pub fn line_to_ansi(line: &Line, width: usize, mode: ColorMode) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_color_keeps_only_bold_underline_and_reverse() {
+        let st = Style::new().fg(Color::Rgb(1, 2, 3)).bg(Color::Ansi(4)).bold().underline().italic().dim().reverse();
+        let sgr = style_sgr(st, ColorMode::NoColor);
+        assert_eq!(sgr, "\x1b[0m\x1b[1m\x1b[4m\x1b[7m");
+        let l = Line::styled("hi", st).with_fill(Color::Rgb(9, 9, 9));
+        let a = line_to_ansi(&l, 6, ColorMode::NoColor);
+        assert!(!a.contains("38;") && !a.contains("48;") && a.ends_with("    \x1b[0m"), "{a:?}");
+        assert!(no_color_env(&|k| (k == "NO_COLOR").then(|| "1".into())));
+        assert!(!no_color_env(&|k| (k == "NO_COLOR").then(String::new)), "empty means unset");
+    }
+
+    #[test]
+    fn url_tokens() {
+        for u in [
+            "https://example.com/a/b?c=d#e",
+            "(https://github.com/signalridge/mare).",
+            "example.com/path",
+            "www.example.com",
+            "localhost:3000/api",
+            "192.168.1.1:8080/health",
+            "myapp://open",
+        ] {
+            assert!(is_url_like(u), "{u}");
+        }
+        for t in ["src/main.rs", "foo/bar", "example.com", "http://", "a.b:99999/x", "hello"] {
+            assert!(!is_url_like(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_url_is_never_broken_mid_url() {
+        let url = "https://example.com/a/very/long/path/that/does/not/fit/in/twenty/cells";
+        // a line that is only a URL stays one row (wider than the width)
+        let rows = wrap_line(&Line::raw(url), 20);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].plain(), url);
+        // prose around it still wraps; the URL keeps a row of its own
+        let rows = wrap_line(&Line::raw(format!("see {url} for details")), 20);
+        let plain: Vec<String> = rows.iter().map(Line::plain).collect();
+        assert_eq!(plain, vec!["see".to_string(), url.to_string(), "for details".to_string()]);
+        // a long word that isn't a URL is still hard-broken
+        assert_eq!(wrap_line(&Line::raw("x".repeat(30)), 20).len(), 2);
+    }
 
     #[test]
     fn display_path_tilde_and_middle_elision() {

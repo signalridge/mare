@@ -39,6 +39,10 @@ function Span:underline() end
 function Span:strike() end
 ---@return mare.Span
 function Span:reverse() end
+--- An OSC 8 hyperlink (http/https only) where the terminal supports them.
+---@param url string
+---@return mare.Span
+function Span:link(url) end
 ---@param s mare.Style
 ---@return mare.Span
 function Span:with_style(s) end
@@ -147,9 +151,58 @@ function ui.Gauge(frac, width) end
 function ui.icon(name) end
 ---@return "nerd"|"unicode"|"ascii"
 function ui.detect_icons() end
---- Terminal color depth: "truecolor" | "256" | "16" (env MARE_COLOR overrides).
----@return "truecolor"|"256"|"16"
+--- Terminal color depth: "truecolor" | "256" | "16" | "none" (env MARE_COLOR overrides; NO_COLOR
+--- gives "none").
+---@return "truecolor"|"256"|"16"|"none"
 function ui.color_depth() end
+--- Interface-shell components the core draws its overlays with (SPEC §6.3.1). Lua describes, the
+--- core draws and caches: each method runs only when its input changes (an overlay opens, the
+--- selection or a tab changes, a search starts), never per typed filter character.
+---@class mare.ui.KeyHints
+---@field lead string
+---@field sep string
+---@field key_style string
+---@field desc_style string
+---@field sep_style string
+ui.KeyHints = {}
+--- The status bar while an overlay is open.
+---@param hints {key: string, desc: string}[]
+---@return mare.Line
+function ui.KeyHints:render(hints) end
+---@class mare.ui.Tabs
+---@field sep string
+---@field sep_style string
+---@field active_style string
+---@field inactive_style string
+---@field title_style string
+ui.Tabs = {}
+--- A panel's views as its border title (`Running │ All`).
+---@param names string[]
+---@param active integer 1-based
+---@param title? string
+---@return mare.Line
+function ui.Tabs:render(names, active, title) end
+---@class mare.ui.Select
+---@field search_prompt string
+---@field search_cursor string
+---@field empty string
+---@field preview string
+ui.Select = {}
+--- The frame of a list overlay; the core adds the rows, the search text and the count.
+---@param s {title: string, tabs: string[], tab: integer, searching: boolean}
+---@return {title: mare.Line, border: string, search: mare.Line, cursor: mare.Line, empty: mare.Line, footer_style: string, preview_title: mare.Line, preview_border: string}
+function ui.Select:frame(s) end
+---@class mare.ui.Confirm
+---@field title string
+---@field gap string between the buttons
+ui.Confirm = {}
+--- The yes / no dialog, drawn `c.width` cells wide (normally a ui.Block).
+---@param c {prompt: string, yes: string, no: string, selected: 1|2, width: integer}
+---@return mare.Node
+function ui.Confirm:render(c) end
+---@param s string "yes" → "[Y]es"
+---@return string
+function ui.Confirm.label(s) end
 --- Startup logo component (SPEC §6.3.2). Replace `bitmap` (rows; "x" = pixel) or the methods.
 ---@class mare.ui.Logo
 ---@field bitmap string[]
@@ -296,7 +349,14 @@ function ui.keymap() end
 ---@param colors table<string, string>
 function ui.theme(colors) end
 function ui.clear() end
-function ui.exit() end
+--- Leave mare. Without `force`, an exit guard (`ui.exit_guard`) gets to ask first.
+---@param opts? {force?: boolean}
+function ui.exit(opts) end
+--- While on, a user's exit (quit keys, /exit) emits `app/exit_requested` instead of quitting;
+--- the guard's owner calls `ui.exit{ force = true }` once confirmed (the jobs plugin does this
+--- while background jobs run).
+---@param on boolean
+function ui.exit_guard(on) end
 ---@param node mare.Node
 ---@param width? integer
 ---@return string
@@ -1405,6 +1465,22 @@ function mare.fs.list(p) end
 ---@param opts? {hidden?: boolean, gitignore?: boolean, max_depth?: integer, limit?: integer, glob?: string|string[], dirs?: boolean}
 ---@return string[]
 function mare.fs.walk(dir, opts) end
+
+---@class mare.FileIndex
+local FileIndex = {}
+--- Build on first use, later re-list only the directories whose mtime changed (at most every
+--- `min_interval_ms`, default 1000). Returns a generation that changes with the file list.
+---@async
+---@param opts? {min_interval_ms?: integer}
+---@return integer
+function FileIndex:refresh(opts) end
+---@return string[]
+function FileIndex:files() end
+--- An incrementally maintained, gitignore-aware file list (the `@` completion index).
+---@param dir? string
+---@param opts? {hidden?: boolean, gitignore?: boolean, dirs?: boolean, limit?: integer}
+---@return mare.FileIndex
+function mare.fs.index(dir, opts) end
 
 ---@class mare.UnixConn
 local UnixConn = {}

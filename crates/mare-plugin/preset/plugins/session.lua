@@ -1654,22 +1654,28 @@ return {
 		local PAGE = 100
 
 		--- the picker's rows: sorted by the chosen time, forks under their parent (the index
-		--- records it), only named sessions with `st.named`
+		--- records it), only named sessions with `st.named`. "updated" keeps the index's order
+		--- (its monotonic `seq`, not wall-clock times: SPEC §8.1); `key` only labels day groups.
 		local function picker_rows(list, st)
 			local key = function(e)
 				return (st.sort == "created" and (e.created or e.updated) or e.updated) or 0
 			end
-			local rows, by_id, kids = {}, {}, {}
+			local rows, by_id, kids, pos = {}, {}, {}, {}
 			for _, e in ipairs(list) do
 				if not st.named or e.title then
 					rows[#rows + 1] = e
+					pos[e] = #rows
 					if e.id then
 						by_id[e.id] = e
 					end
 				end
 			end
+			-- table.sort isn't stable: equal keys fall back to the index position
 			table.sort(rows, function(a, b)
-				return key(a) > key(b)
+				if st.sort == "created" and key(a) ~= key(b) then
+					return key(a) > key(b)
+				end
+				return pos[a] < pos[b]
 			end)
 			local roots = {}
 			for _, e in ipairs(rows) do
@@ -2452,14 +2458,6 @@ return {
 			-- /tree (pi tree-selector.ts): every node of the session tree — your messages, answers,
 			-- tool calls and results, compactions, branch summaries — drawn as the real tree (a
 			-- chain stays flat; branches get connectors), foldable, with filters, labels and times
-			local TREE_FILTERS = { "default", "no-tools", "user", "labeled", "all" }
-			local FILTER_TITLE = {
-				default = "default",
-				["no-tools"] = "no tools",
-				user = "your messages",
-				labeled = "labeled",
-				all = "everything",
-			}
 			local function tool_names(m)
 				local names = {}
 				for _, b in ipairs(m.content or {}) do
@@ -2469,216 +2467,6 @@ return {
 				end
 				return names
 			end
-			local function shown(e, filter)
-				local m = e.type == "message" and e.message
-				if filter == "labeled" then
-					return S.labels[e.id] ~= nil
-				end
-				if filter == "all" then
-					return true
-				end
-				if m then
-					if m.role == "user" then
-						return own_prompt(m)
-					elseif filter == "user" or m.role == "tool_result" then
-						return false
-					elseif m.role == "assistant" then
-						return not (filter == "no-tools" and user_text(m) == "")
-					end
-					return false
-				end
-				return filter ~= "user"
-			end
-			local function node_text(e)
-				local m = e.type == "message" and e.message
-				local one = function(t)
-					return (string.gsub(t or "", "%s+", " "))
-				end
-				if e.type == "compaction" then
-					return "▣ compacted" .. (e.tokens_before and (" (" .. e.tokens_before .. " tokens before)") or "")
-				elseif e.type == "branch_summary" then
-					return "◇ branch summary: " .. one(e.summary)
-				elseif not m then
-					return e.type
-				elseif m.role == "user" then
-					return (own_prompt(m) and "› " or "· ") .. one(user_text(m))
-				elseif m.role == "assistant" then
-					local t = one(user_text(m))
-					local tools = tool_names(m)
-					if #tools > 0 then
-						t = (t ~= "" and (t .. "  ") or "") .. "⚙ " .. table.concat(tools, ", ")
-					end
-					return t ~= "" and t or "(empty answer)"
-				elseif m.role == "tool_result" then
-					return "  ↳ " .. (m.is_error and "error: " or "") .. one(user_text(m))
-				end
-				return one(user_text(m))
-			end
-
-			--- rows of the visible tree: a hidden node's children hang from its nearest shown ancestor
-			local function tree_rows(filter, folded)
-				local nodes, vis = {}, {}
-				for _, e in ipairs(S.list) do
-					if
-						e.id
-						and S.entries[e.id] == e
-						and (e.type == "message" or e.type == "compaction" or e.type == "branch_summary")
-					then
-						nodes[#nodes + 1] = e
-						if shown(e, filter) then
-							vis[e.id] = true
-						end
-					end
-				end
-				local vp_cache = {}
-				local function vparent(e)
-					local chain, p = {}, e.parent
-					while p and not vis[p] and vp_cache[p] == nil do
-						chain[#chain + 1] = p
-						local pe = S.entries[p]
-						p = pe and pe.parent
-						if #chain > #nodes then
-							p = nil -- a parent cycle: treat as a root
-						end
-					end
-					local r
-					if p == nil then
-						r = false
-					elseif vis[p] then
-						r = p
-					else
-						r = vp_cache[p]
-					end
-					for _, c in ipairs(chain) do
-						vp_cache[c] = r
-					end
-					return r or nil
-				end
-				local ROOT = {}
-				local kids = { [ROOT] = {} }
-				for _, e in ipairs(nodes) do
-					if vis[e.id] then
-						local p = vparent(e) or ROOT
-						kids[p] = kids[p] or {}
-						table.insert(kids[p], e)
-					end
-				end
-				local rows, stack = {}, {}
-				local function push(list, prefix)
-					local branching = #list > 1
-					for i = #list, 1, -1 do
-						local last = i == #list
-						stack[#stack + 1] = {
-							e = list[i],
-							head = prefix .. (branching and (last and "└─ " or "├─ ") or ""),
-							rest = prefix .. (branching and (last and "   " or "│  ") or ""),
-						}
-					end
-				end
-				local function descendants(id)
-					local n, st = 0, { id }
-					while #st > 0 do
-						local x = table.remove(st)
-						for _, k in ipairs(kids[x] or {}) do
-							n = n + 1
-							st[#st + 1] = k.id
-						end
-					end
-					return n
-				end
-				push(kids[ROOT], "")
-				while #stack > 0 do
-					local it = table.remove(stack)
-					local e = it.e
-					local row = { e = e, prefix = it.head, children = #(kids[e.id] or {}) }
-					rows[#rows + 1] = row
-					if folded[e.id] and row.children > 0 then
-						row.hidden = descendants(e.id)
-					else
-						push(kids[e.id] or {}, it.rest)
-					end
-				end
-				return rows, vis
-			end
-
-			--- leave the current branch for `target`: ask about a summary of what's left behind
-			--- (no / yes / with your own instructions; pi), move, then summarize — Esc stops it.
-			--- Returns false when the user backed out.
-			local function navigate(target, editor_text)
-				local keep = {}
-				for _, x in ipairs(path_to(target)) do
-					keep[x.id] = true
-				end
-				local abandoned = {}
-				for _, x in ipairs(path_to(S.leaf)) do
-					if not keep[x.id] and x.type == "message" then
-						abandoned[#abandoned + 1] = x.message
-					end
-				end
-				local summarize, instructions = false, nil
-				if #abandoned > 0 and cfg.branch_summary ~= false and ctx.llm then
-					local c = ui.select({
-						title = ("Leaving a branch of %d message%s — summarize it for the new one?"):format(
-							#abandoned,
-							#abandoned == 1 and "" or "s"
-						),
-						items = {
-							{ label = "No summary" },
-							{ label = "Summarize", detail = "what was tried, learned and failed" },
-							{ label = "Summarize with my own instructions" },
-						},
-					})
-					if not c then
-						ui.notify("Navigation cancelled")
-						return false
-					end
-					summarize = c >= 2
-					if c == 3 then
-						instructions = ui.input({ title = "Instructions for the branch summary" })
-						if not instructions then
-							ui.notify("Navigation cancelled")
-							return false
-						end
-					end
-				end
-				if refuse_busy("/tree") then
-					return false
-				end
-				local from_leaf = S.leaf
-				local ok, err = session.set_leaf(session, ctx, target)
-				if not ok then
-					ui.notify("Not moved: " .. tostring(err), "warning")
-					return false
-				end
-				if editor_text then
-					ui.set_editor(editor_text, { keep_draft = true })
-				end
-				if summarize then
-					local cancelled, done = false, false
-					local off = ctx:on("key/interrupt", function()
-						cancelled = true
-					end)
-					ctx:spawn(function()
-						pcall(summarize_branch, abandoned, from_leaf, {
-							instructions = instructions,
-							cancelled = function()
-								return cancelled
-							end,
-						})
-						done = true
-					end)
-					while not done and not cancelled do
-						mare.task.sleep(30)
-					end
-					off()
-					if cancelled and not done then
-						mare.ui.working(nil)
-						ui.notify("Branch summary cancelled (Esc) — moved without one", "info")
-					end
-				end
-				return true
-			end
-
 			--- rewind_conversation(before, {text?, summarize?}) -> true | nil, err: move the leaf back
 			--- to `before` (an entry id, false = the start), put `text` in the input unless a draft
 			--- is there, and with `summarize` carry a summary of what was left onto the new
@@ -2719,124 +2507,24 @@ return {
 
 			reg("tree", {
 				description = "Navigate the session tree (branch from any earlier point)",
+				-- the tree view loads on first use (SPEC §3.2.1: entry layer + lua/)
 				run = function()
-					if refuse_busy("/tree") then
-						return
-					end
-					ctx:spawn(function()
-						ensure_full()
-						local st = { filter = 1, folded = {}, filter_text = "", sel_id = S.leaf }
-						while true do
-							local fname = TREE_FILTERS[st.filter]
-							local rows, vis = tree_rows(fname, st.folded)
-							if #rows == 0 and fname == "default" then
-								ui.notify("Nothing to navigate yet")
-								return
-							end
-							local on_path = {}
-							for _, e in ipairs(path_to(S.leaf)) do
-								on_path[e.id] = true
-							end
-							-- the leaf, or its nearest shown ancestor, starts highlighted
-							local want = st.sel_id
-							while want and not vis[want] do
-								local we = S.entries[want]
-								want = we and we.parent
-							end
-							local items, sel = {}, #rows
-							for i, r in ipairs(rows) do
-								local e = r.e
-								local mark = e.id == S.leaf and "◉ " or (on_path[e.id] and "● " or "○ ")
-								local lab = S.labels[e.id] and ("  [" .. S.labels[e.id] .. "]") or ""
-								local fold = r.hidden and ("  ▸ +" .. r.hidden) or ""
-								items[i] = {
-									label = r.prefix .. mark .. mare.text.trunc_width(node_text(e), 70) .. lab .. fold,
-									detail = (e.id == S.leaf and "here · " or "") .. when(e),
-								}
-								if e.id == want then
-									sel = i
-								end
-							end
-							if #items == 0 then
-								items[1] = { label = "(nothing matches this filter)", header = true }
-							end
-							local i, _, key, filter = ui.select({
-								-- Enter goes there; a message of yours also goes to the input
-								title = ("Session tree · %s"):format(FILTER_TITLE[fname]),
-								items = items,
-								selected = sel,
-								filter = st.filter_text,
-								keys = {
-									{
-										key = "ctrl+f",
-										label = "filter",
-									},
-									{ key = "ctrl+e", label = "fold" },
-									{ key = "ctrl+t", label = "label" },
-									{ key = "ctrl+y", label = "copy" },
-								},
-							})
-							if not i or not rows[i] then
-								return
-							end
-							st.filter_text = filter or ""
-							local e = rows[i].e
-							st.sel_id = e.id
-							if key == "ctrl+f" then
-								st.filter = st.filter % #TREE_FILTERS + 1
-							elseif key == "ctrl+e" then
-								st.folded[e.id] = not st.folded[e.id] or nil
-							elseif key == "ctrl+t" then
-								local text = ui.input({
-									title = "Label for this point (empty clears)",
-									placeholder = S.labels[e.id] or "",
-								})
-								if text then
-									local ok, err = add({
-										type = "label",
-										target = e.id,
-										label = text,
-										timestamp = mare.task.now(),
-									})
-									if ok then
-										S.labels[e.id] = text ~= "" and text or nil
-										index_update()
-									else
-										ui.notify("Label not saved: " .. tostring(err), "warning")
-									end
-								end
-							elseif key == "ctrl+y" then
-								-- `y`: copy that message instead of branching (the copy plugin,
-								-- SPEC §6.5.2; pi tree-selector.ts:1226)
-								local m = e.message or {}
-								ctx:emit("copy/request", {
-									text = e.summary or user_text(m),
-									kind = m.role or e.type,
-									from = "tree",
-								})
-								return
-							else
-								if refuse_busy("/tree") then
-									return
-								end
-								local m = e.type == "message" and e.message
-								local user = m and own_prompt(m)
-								-- your message: go to just before it, its text to the input; any
-								-- other node: go to it, the input stays as it is
-								local target = user and e.parent or e.id
-								if target == S.leaf then
-									if user then
-										ui.set_editor(user_text(m), { keep_draft = true })
-									else
-										ui.notify("Already here")
-									end
-									return
-								end
-								navigate(target, user and user_text(m) or nil)
-								return
-							end
-						end
-					end)
+					return require("session.tree")({
+						ctx = ctx,
+						S = S,
+						cfg = cfg,
+						session = session,
+						path_to = path_to,
+						refuse_busy = refuse_busy,
+						summarize_branch = summarize_branch,
+						ensure_full = ensure_full,
+						when = when,
+						own_prompt = own_prompt,
+						user_text = user_text,
+						add = add,
+						index_update = index_update,
+						tool_names = tool_names,
+					})
 				end,
 			})
 			reg("fork", {

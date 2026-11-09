@@ -1,6 +1,7 @@
 [workspace]
 resolver        = "3"
 members         = [ "crates/*" ]
+exclude         = [ "vendor" ]
 default-members = [ "crates/mare-cli" ]
 
 [workspace.package]
@@ -16,6 +17,31 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# hot-path crates optimised even in dev and test builds (SPEC §6.7 开发构建, jcode Cargo.toml): the
+# Lua VM (every test boots ~35 plugins), Markdown, highlighting and its regex engine, JSON, and
+# the renderer. Dependencies compile once, so only a clean build pays; mare-tui rebuilds a little
+# slower when it changes, mare-cli / mare-host / mare-binding stay unoptimised (fast incremental).
+[profile.dev.package.mlua-sys]
+opt-level = 3
+[profile.dev.package.mlua]
+opt-level = 3
+[profile.dev.package.pulldown-cmark]
+opt-level = 3
+[profile.dev.package.syntect]
+opt-level = 3
+[profile.dev.package.fancy-regex]
+opt-level = 3
+[profile.dev.package.regex-automata]
+opt-level = 3
+[profile.dev.package.regex-syntax]
+opt-level = 3
+[profile.dev.package.serde_json]
+opt-level = 3
+[profile.dev.package.unicode-segmentation]
+opt-level = 3
+[profile.dev.package.mare-tui]
+opt-level = 3
 
 [profile.release]
 codegen-units = 1
@@ -113,3 +139,9 @@ use_self             = "warn"
 
 [workspace.metadata.cargo-shear]
 ignored = [ "tracing" ]
+
+# crossterm 0.29.0 with one fix: EOF/EIO on the tty input is reported instead of retried in a
+# busy loop (vendor/crossterm/src/event/source/unix/mio.rs, "mare patch"). Without it a TUI whose
+# terminal disappears without a SIGHUP spins at 100% CPU forever. Drop when upstream fixes it.
+[patch.crates-io]
+crossterm = { path = "vendor/crossterm" }

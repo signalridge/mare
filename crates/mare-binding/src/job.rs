@@ -178,6 +178,7 @@ extern "C" fn kill_live_groups() {
             let _ = <platform::Process as ProcessBackend>::signal_tree(*pgid as u32, Signal::Kill);
         }
     }
+    super::pgroups::clear();
 }
 
 fn track(pid: Option<u32>, live: bool) {
@@ -190,6 +191,8 @@ fn track(pid: Option<u32>, live: bool) {
     } else {
         set.remove(&(pid as i32));
     }
+    // macOS: also on disk, so the next mare ends it if this one is killed (SPEC §8.1)
+    super::pgroups::set(pid, live);
 }
 
 impl Drop for Job {
@@ -500,6 +503,16 @@ fn start(opts: &Table, cwd: &str) -> mlua::Result<Job> {
 }
 
 pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
+    // groups a killed predecessor left running (macOS; once per process, off the startup path)
+    static SWEEP: Once = Once::new();
+    SWEEP.call_once(|| {
+        let _ = std::thread::Builder::new().name("mare-pgroup-sweep".into()).spawn(|| {
+            let ended = super::pgroups::sweep_stale();
+            if !ended.is_empty() {
+                tracing::info!("ended {} process group(s) left by a mare that was killed: {ended:?}", ended.len());
+            }
+        });
+    });
     let proc: Table = mare.get("proc")?;
     proc.set("start", lua.create_function(move |_, opts: Table| start(&opts, &cwd))?)?;
     Ok(())

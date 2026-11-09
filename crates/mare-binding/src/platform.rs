@@ -264,13 +264,43 @@ mod win {
         }
     }
 
+    /// Tests: make Job setup fail (the error path can't be provoked from outside).
+    #[cfg(test)]
+    pub static FAIL_JOB_SETUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    fn job_setup_fails_in_test() -> bool {
+        #[cfg(test)]
+        {
+            FAIL_JOB_SETUP.load(std::sync::atomic::Ordering::Relaxed)
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
+
+    /// A process still suspended because it couldn't be put in its job: end it before it runs
+    /// a single instruction — never resume it unconfined (SPEC §8.1: a Job setup failure is a
+    /// start failure, nothing escapes into the background).
+    fn end_suspended(pid: u32, process: HANDLE) {
+        unsafe {
+            if TerminateProcess(process, 1) == 0 {
+                let p = OpenProcess(PROCESS_TERMINATE, 0, pid);
+                if !p.is_null() {
+                    TerminateProcess(p, 1);
+                    CloseHandle(p);
+                }
+            }
+        }
+    }
+
     pub fn adopt(pid: u32, process: HANDLE) -> io::Result<()> {
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
             if job.is_null() {
                 let e = last();
-                let _ = resume(pid);
-                return Err(e);
+                end_suspended(pid, process);
+                return Err(io::Error::new(e.kind(), format!("creating the Job Object: {e}")));
             }
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -281,22 +311,19 @@ mod win {
                 &info as *const _ as *const core::ffi::c_void,
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             ) == 0
+                || job_setup_fails_in_test()
             {
                 let e = last();
                 CloseHandle(job);
                 // the new process is still suspended: end it rather than let it run unconfined
-                let p = OpenProcess(PROCESS_TERMINATE, 0, pid);
-                if !p.is_null() {
-                    TerminateProcess(p, 1);
-                    CloseHandle(p);
-                }
-                return Err(e);
+                end_suspended(pid, process);
+                return Err(io::Error::new(e.kind(), format!("setting up the Job Object: {e}")));
             }
             if AssignProcessToJobObject(job, process) == 0 {
                 let e = last();
                 CloseHandle(job);
-                let _ = resume(pid);
-                return Err(e);
+                end_suspended(pid, process);
+                return Err(io::Error::new(e.kind(), format!("assigning the process to its Job Object: {e}")));
             }
             JOBS.lock().unwrap().get_or_insert_with(HashMap::new).insert(pid, job as isize);
         }
@@ -690,6 +717,24 @@ mod windows_tests {
         <Process as ProcessBackend>::signal_tree(pid, Signal::Kill).expect("terminate job");
         let st = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await;
         assert!(st.is_ok(), "the job's root did not exit after TerminateJobObject");
+    }
+
+    /// A Job that can't be set up fails the spawn, and the suspended process never runs
+    /// (SPEC §8.1; dsh win32-process): no output file appears.
+    #[tokio::test]
+    async fn a_job_setup_failure_fails_the_spawn_without_running_the_process() {
+        let marker = std::env::temp_dir().join(format!("mare-job-fail-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let mut cmd = tokio::process::Command::new("cmd");
+        cmd.args(["/c", &format!("echo ran> \"{}\"", marker.display())]);
+        <Process as ProcessBackend>::isolate(&mut cmd);
+        win::FAIL_JOB_SETUP.store(true, std::sync::atomic::Ordering::Relaxed);
+        let r = spawn(&mut cmd);
+        win::FAIL_JOB_SETUP.store(false, std::sync::atomic::Ordering::Relaxed);
+        let Err(err) = r else { panic!("the spawn must fail") };
+        assert!(err.to_string().contains("Job Object"), "{err}");
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!marker.exists(), "the process ran although it was never put in its job");
     }
 
     #[tokio::test]

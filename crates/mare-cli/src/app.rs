@@ -19,7 +19,7 @@ use mare_tui::editor::{Editor, EditorAction, EditorRenderOpts};
 use mare_tui::frame;
 use mare_tui::keys::key_to_string;
 use mare_tui::markdown::StreamingMarkdown;
-use mare_tui::render::{SPINNER, render_node};
+use mare_tui::render::{STATIC_FRAME, render_node, spinner_glyph};
 use mare_tui::term::Renderer;
 use mare_tui::term_input::{decode_keys, is_dark};
 #[cfg(unix)]
@@ -285,6 +285,9 @@ struct App {
     height: usize,
     quit_armed: Option<Instant>,
     quit: bool,
+    /// set by `ui.exit_guard(true)` (the jobs plugin while background jobs run): a user's exit
+    /// asks through `app/exit_requested` instead of quitting (SPEC §8.1)
+    exit_guard: bool,
     /// Ctrl+O: compact vs expanded tool output / thinking for everything still on screen
     expand_all: bool,
     /// Ctrl+Z: the loop hands the terminal back and stops the process (SIGTSTP)
@@ -323,6 +326,113 @@ struct App {
     reflow: mare_tui::reflow::ReflowState,
     replay: mare_tui::reflow::Replay,
     reflow_cap: usize,
+    /// cells kept free at the end of each row under tmux / screen (their own width tables, SPEC
+    /// §8.1): the layout width is the terminal width minus this
+    margin: usize,
+    theme_cache: std::cell::RefCell<Option<(u64, Arc<Theme>)>>,
+    /// `mare.o.reduce_motion` (SPEC §6.5): spinners draw a static marker, frames don't animate
+    reduce_motion: bool,
+    /// results of the Lua shell components (key hints, select frame, confirm dialog), each kept
+    /// with the input it was computed for: Lua runs again only when that input changes
+    hints_cache: std::cell::RefCell<Option<(String, Option<Line>)>>,
+    frame_cache: std::cell::RefCell<Option<(String, Option<SelectFrame>)>>,
+    confirm_cache: std::cell::RefCell<Option<(String, Option<Vec<Line>>)>>,
+    /// select mode (SPEC §6.5): mouse reporting on, a drag in the live area selects text and
+    /// releasing copies it through the clipboard primitive (OSC 52 included)
+    select: Option<Selection>,
+    /// the last drawn live area and its screen top (1-based), kept only in select mode
+    sel_live: Vec<Line>,
+    sel_top: usize,
+}
+
+/// A live-area text selection in progress: (live row, column) of the press and of the pointer.
+#[derive(Clone, Copy, Debug, Default)]
+struct Selection {
+    anchor: Option<(usize, usize)>,
+    head: Option<(usize, usize)>,
+}
+
+impl Selection {
+    /// The selected range, start before end (row-major), when something is selected.
+    fn range(&self) -> Option<((usize, usize), (usize, usize))> {
+        let (a, b) = (self.anchor?, self.head?);
+        Some(if a <= b { (a, b) } else { (b, a) })
+    }
+}
+
+/// Columns `[c0, c1)` of `row` within a selection from `start` to `end` (inclusive end column).
+fn sel_cols(row: usize, start: (usize, usize), end: (usize, usize), width: usize) -> (usize, usize) {
+    let c0 = if row == start.0 { start.1 } else { 0 };
+    let c1 = if row == end.0 { end.1 + 1 } else { width };
+    (c0, c1.max(c0))
+}
+
+/// The selected text of `live` (rows joined by newlines, trailing blanks trimmed).
+fn selection_text(live: &[Line], start: (usize, usize), end: (usize, usize), width: usize) -> String {
+    let mut out = vec![];
+    for (row, line) in live.iter().enumerate().take(end.0 + 1).skip(start.0) {
+        let (c0, c1) = sel_cols(row, start, end, width);
+        out.push(slice_cells(line, c0, c1).plain().trim_end().to_string());
+    }
+    out.join("\n")
+}
+
+/// `live` with the selection drawn in reverse video.
+fn highlight_selection(live: &mut [Line], start: (usize, usize), end: (usize, usize), width: usize) {
+    for (row, slot) in live.iter_mut().enumerate().take(end.0 + 1).skip(start.0) {
+        let (c0, c1) = sel_cols(row, start, end, width);
+        let line = &*slot;
+        let mut out = slice_cells(line, 0, c0);
+        let mut mid = slice_cells(line, c0, c1.min(width));
+        for sp in &mut mid.spans {
+            sp.style = sp.style.reverse();
+        }
+        out.spans.extend(mid.spans);
+        out.spans.extend(slice_cells(line, c1, line.width().max(c1)).spans);
+        out.fill_bg = line.fill_bg;
+        *slot = out;
+    }
+}
+
+/// A list overlay's frame as described by `mare.ui.Select:frame` (the core adds rows, search
+/// text and the count).
+#[derive(Clone)]
+struct SelectFrame {
+    title: Vec<Span>,
+    border: String,
+    search: Vec<Span>,
+    cursor: Vec<Span>,
+    empty: Line,
+    footer_style: String,
+    preview_title: Vec<Span>,
+    preview_border: String,
+}
+
+/// The value cached for `key`, or `make()`'s (cached too, a failure included, so a broken
+/// component costs one call per input change, not one per frame).
+fn cached<T: Clone>(
+    cell: &std::cell::RefCell<Option<(String, Option<T>)>>,
+    key: String,
+    make: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    if let Some((k, v)) = cell.borrow().as_ref()
+        && *k == key
+    {
+        return v.clone();
+    }
+    let v = make();
+    *cell.borrow_mut() = Some((key, v));
+    cell.borrow().as_ref().and_then(|(_, v)| v.clone())
+}
+
+/// The spans of a one-line node (a Line or Span from Lua).
+fn node_spans(n: Node) -> Vec<Span> {
+    match n {
+        Node::Line(l) => l.spans,
+        Node::Paragraph { line, .. } => line.spans,
+        Node::Lines(items) => items.into_iter().flat_map(node_spans).collect(),
+        _ => vec![],
+    }
 }
 
 fn history_path() -> std::path::PathBuf {
@@ -342,8 +452,194 @@ fn append_history(s: &str) {
 }
 
 impl App {
-    fn theme(&self) -> Theme {
-        self.ui.theme.read().unwrap().clone()
+    /// The shared theme, cloned once per change instead of once per frame (its ~100 named styles
+    /// were a per-frame allocation cost): reused while [`mare_shared::style::theme_gen`] holds.
+    fn theme(&self) -> Arc<Theme> {
+        let generation = mare_shared::style::theme_gen();
+        if let Some((g, t)) = self.theme_cache.borrow().as_ref()
+            && *g == generation
+        {
+            return t.clone();
+        }
+        let mut t = self.ui.theme.read().unwrap().clone();
+        if self.renderer.color == ColorMode::NoColor {
+            // NO_COLOR (SPEC §6.5): a selected row is reverse video, not a background
+            let sel = t.style("MareSelection");
+            t.set_style("MareSelection", sel.bold().reverse());
+        }
+        let t = Arc::new(t);
+        *self.theme_cache.borrow_mut() = Some((generation, t.clone()));
+        t
+    }
+
+    fn leave_select_mode(&mut self) {
+        self.select = None;
+        self.sel_live.clear();
+        mare_tui::modes::set_mouse(false);
+    }
+
+    /// A mouse event in select mode: press anchors, drag extends, release copies the selection
+    /// through the clipboard primitive (native / tmux / OSC 52, SPEC §6.5.2) and leaves the mode.
+    fn handle_mouse(&mut self, m: crossterm::event::MouseEvent) {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        let Some(sel) = self.select.as_mut() else { return };
+        // screen row (0-based) → live-area row
+        let top = self.sel_top.max(1) - 1;
+        let Some(row) = (m.row as usize).checked_sub(top) else { return };
+        let row = row.min(self.sel_live.len().saturating_sub(1));
+        let pos = (row, m.column as usize);
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                sel.anchor = Some(pos);
+                sel.head = Some(pos);
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                if sel.anchor.is_some() {
+                    sel.head = Some(pos);
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                if sel.anchor.is_none() {
+                    return;
+                }
+                sel.head = Some(pos);
+                let Some((a, b)) = sel.range() else { return };
+                let text = selection_text(&self.sel_live, a, b, self.width);
+                self.leave_select_mode();
+                if text.trim().is_empty() {
+                    return;
+                }
+                let bytes = text.len();
+                let (msg, level) = match mare_binding::clipboard::copy(&text, &self.ui) {
+                    // OSC 52 can't confirm the terminal accepted it (SPEC §6.5.2: report honestly)
+                    Ok(mare_binding::clipboard::Method::Osc52) => {
+                        ("Selection sent to the terminal clipboard (if the terminal allows it)".to_string(), "info")
+                    }
+                    Ok(m) => {
+                        (format!("Copied the selection ({} chars, {})", text.chars().count(), m.name()), "success")
+                    }
+                    Err(e) => (format!("Copy failed: {e}"), "error"),
+                };
+                self.push_notice((msg, level.into(), Instant::now()));
+                self.emit("copy/done", serde_json::json!({ "bytes": bytes, "target": "selection" }));
+            }
+            _ => {}
+        }
+    }
+
+    /// Call a Lua shell component: `mare.ui.<comp>:<method>(args…)` (SPEC §6.3.1: the key hint
+    /// line, tabs, select / confirm popups are Lua components; Lua describes, the core draws).
+    /// `None` when it's missing or fails (logged): the caller draws its built-in default.
+    fn lua_component(&self, comp: &str, method: &str, args: &[serde_json::Value]) -> Option<mlua::Value> {
+        let lua = self.host.lua();
+        let call = || -> mlua::Result<mlua::Value> {
+            let ui: mlua::Table = lua.globals().get::<mlua::Table>("mare")?.get("ui")?;
+            let c: mlua::Table = ui.get(comp)?;
+            let f: mlua::Function = c.get(method)?;
+            let mut a = mlua::MultiValue::new();
+            a.push_back(mlua::Value::Table(c));
+            for v in args {
+                a.push_back(mare_shared::lua::json_to_lua(lua, v)?);
+            }
+            f.call(a)
+        };
+        match call() {
+            Ok(v) if !v.is_nil() => Some(v),
+            Ok(_) => None,
+            Err(e) => {
+                tracing::warn!("mare.ui.{comp}:{method}: {e}");
+                None
+            }
+        }
+    }
+
+    /// The status bar's key hints through `mare.ui.KeyHints:render`.
+    fn hints_line(&self, hints: &[(String, String)], theme: &Theme) -> Option<Line> {
+        let key = format!("{}|{hints:?}", mare_shared::style::theme_gen());
+        cached(&self.hints_cache, key, || {
+            let list: Vec<serde_json::Value> =
+                hints.iter().map(|(k, d)| serde_json::json!({ "key": k, "desc": d })).collect();
+            let v = self.lua_component("KeyHints", "render", &[serde_json::Value::Array(list)])?;
+            mare_binding::ui::node_from(theme, v).ok().map(|n| Line::new(node_spans(n)))
+        })
+    }
+
+    /// A list overlay's frame through `mare.ui.Select:frame` (built-in default without it).
+    fn select_frame(&self, title: &str, tabs: &[String], tab: usize, searching: bool, theme: &Theme) -> SelectFrame {
+        let key = format!("{}|{title}|{tabs:?}|{tab}|{searching}", mare_shared::style::theme_gen());
+        let lua = cached(&self.frame_cache, key, || {
+            let s = serde_json::json!({ "title": title, "tabs": tabs, "tab": tab + 1, "searching": searching });
+            let mlua::Value::Table(t) = self.lua_component("Select", "frame", &[s])? else { return None };
+            let spans = |k: &str| {
+                t.get::<mlua::Value>(k).ok().and_then(|v| mare_binding::ui::node_from(theme, v).ok()).map(node_spans)
+            };
+            let style = |k: &str, d: &str| t.get::<Option<String>>(k).ok().flatten().unwrap_or_else(|| d.into());
+            Some(SelectFrame {
+                title: spans("title").unwrap_or_default(),
+                border: style("border", "MareBorderActive"),
+                search: spans("search").unwrap_or_default(),
+                cursor: spans("cursor").unwrap_or_default(),
+                empty: Line::new(spans("empty").unwrap_or_default()),
+                footer_style: style("footer_style", "MareDim"),
+                preview_title: spans("preview_title").unwrap_or_default(),
+                preview_border: style("preview_border", "MareBorder"),
+            })
+        });
+        lua.unwrap_or_else(|| {
+            // built-in default (the same look as the Lua component's)
+            let title = if tabs.len() > 1 {
+                let mut t = vec![];
+                for (i, name) in tabs.iter().enumerate() {
+                    if i > 0 {
+                        t.push(Span::styled(" │ ", theme.style("MareBorder")));
+                    }
+                    let st = if i == tab { theme.style("MareTitle") } else { theme.style("MareDim") };
+                    t.push(Span::styled(name.clone(), st));
+                }
+                if !title.is_empty() {
+                    t.insert(0, Span::styled(format!("{title}  "), theme.style("MareMuted")));
+                }
+                t
+            } else {
+                vec![Span::styled(title.to_string(), theme.style("MareTitle"))]
+            };
+            SelectFrame {
+                title,
+                border: if searching { "MareBorderSearch" } else { "MareBorderActive" }.into(),
+                search: vec![Span::styled("/ ", theme.style("MareBorderSearch"))],
+                cursor: vec![Span::styled("▏", theme.style("MareBorderSearch"))],
+                empty: Line::styled("(no matches)", theme.fg("MareDim")),
+                footer_style: "MareDim".into(),
+                preview_title: vec![Span::styled("Preview", theme.style("MareMuted"))],
+                preview_border: "MareBorder".into(),
+            }
+        })
+    }
+
+    /// The confirm dialog's rows (`pop_w` wide) through `mare.ui.Confirm:render`.
+    fn confirm_rows(
+        &self,
+        prompt: &str,
+        yes: &str,
+        no: &str,
+        selected: usize,
+        pop_w: usize,
+        theme: &Theme,
+    ) -> Option<Vec<Line>> {
+        let key = format!("{}|{pop_w}|{selected}|{prompt}|{yes}|{no}", mare_shared::style::theme_gen());
+        cached(&self.confirm_cache, key, || {
+            let c = serde_json::json!({
+                "prompt": prompt, "yes": yes, "no": no, "selected": selected.min(1) + 1, "width": pop_w,
+            });
+            let v = self.lua_component("Confirm", "render", &[c])?;
+            let node = mare_binding::ui::node_from(theme, v).ok()?;
+            Some(render_node(&node, pop_w, theme, STATIC_FRAME))
+        })
+    }
+
+    /// The animation frame to draw ([`STATIC_FRAME`] under `reduce_motion`).
+    fn anim_frame(&self) -> usize {
+        if self.reduce_motion { STATIC_FRAME } else { self.frame }
     }
 
     fn push_notice(&mut self, n: (String, String, Instant)) {
@@ -395,6 +691,8 @@ impl App {
             UiCmd::Flag { name, value } => match name.as_str() {
                 "show_thinking" => SHOW_THINKING.store(value, std::sync::atomic::Ordering::Relaxed),
                 "expand_all" => self.expand_all = value,
+                // SPEC §6.5: spinners hold still (static marker), no animation frames
+                "reduce_motion" => self.reduce_motion = value,
                 _ => {}
             },
             UiCmd::BlockRemove { id } => {
@@ -552,7 +850,9 @@ impl App {
                 self.committed = 0;
                 self.renderer.clear_screen();
             }
-            UiCmd::Exit => self.quit = true,
+            UiCmd::Exit => self.request_quit(),
+            UiCmd::ExitForce => self.quit = true,
+            UiCmd::ExitGuard { on } => self.exit_guard = on,
             UiCmd::Title { text } => {
                 // OSC 2 from the write exit: the text is cleaned as a label (SPEC §6.5)
                 mare_tui::out::title(&text);
@@ -575,6 +875,17 @@ impl App {
     fn emit(&self, event: &'static str, payload: serde_json::Value) {
         let h = self.host.clone();
         tokio::task::spawn_local(async move { h.emit_json(event, payload).await });
+    }
+
+    /// A user asked to leave (quit keys, `/exit`): with an exit guard set, its owner decides
+    /// (`app/exit_requested` → `ui.exit{force=true}` once confirmed); signals and a closed
+    /// terminal never ask.
+    fn request_quit(&mut self) {
+        if self.exit_guard {
+            self.emit("app/exit_requested", serde_json::json!({}));
+        } else {
+            self.quit = true;
+        }
     }
 
     fn submit(&mut self, text: String) {
@@ -668,7 +979,8 @@ impl App {
                 } else if self.working.is_some() {
                     self.emit("key/interrupt", serde_json::json!({ "editor_empty": true }));
                 } else if self.quit_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
-                    self.quit = true;
+                    self.quit_armed = None;
+                    self.request_quit();
                 } else {
                     self.quit_armed = Some(Instant::now());
                     self.push_notice(("Press Ctrl+C again to exit".into(), "info".into(), Instant::now()));
@@ -676,16 +988,25 @@ impl App {
             }
             "quit-if-empty" => {
                 if self.editor.is_empty() {
-                    self.quit = true;
+                    self.request_quit();
                 } else {
                     return false;
                 }
             }
-            "quit" => self.quit = true,
+            "quit" => self.request_quit(),
             "suspend" if cfg!(windows) => {
                 self.push_notice(("Ctrl+Z (suspend) is not supported on Windows".into(), "info".into(), Instant::now()))
             }
             "suspend" => self.suspend_requested = true,
+            // select mode (SPEC §6.5): the mouse selects text in the live area, release copies
+            "select-mode" => {
+                if self.select.is_some() {
+                    self.leave_select_mode();
+                } else {
+                    self.select = Some(Selection::default());
+                    mare_tui::modes::set_mouse(true);
+                }
+            }
             "redraw" => {
                 self.renderer.clear_screen();
                 for b in &mut self.blocks[..self.committed] {
@@ -881,6 +1202,13 @@ impl App {
         if self.modal.is_some() {
             self.handle_modal_key(key);
             return;
+        }
+        // select mode: Esc leaves it; any other key leaves it and does what it does
+        if self.select.is_some() {
+            self.leave_select_mode();
+            if key.code == KeyCode::Esc {
+                return;
+            }
         }
         let ks = key_to_string(&key);
         // which-key (Yazi): after a prefix of multi-key bindings (`ctrl+x` of `ctrl+x g`), the next
@@ -1133,6 +1461,12 @@ impl App {
                         reply_with(reply, ctrl_char);
                         close = true;
                     }
+                    // `keys = {"tab"}`: Tab is an action on the item (the model picker's
+                    // parameters, SPEC §6.8), also while typing a filter
+                    KeyCode::Tab if keys.iter().any(|(k, _)| *k == '\t') => {
+                        reply_with(reply, Some('\t'));
+                        close = true;
+                    }
                     // an extra action key on the highlighted item (not while typing a filter)
                     KeyCode::Char(c)
                         if !*searching
@@ -1331,6 +1665,12 @@ impl App {
         mare_tui::keyconflict::find(&binds, &self.conflict_table, &terms)
     }
 
+    /// Bindings that can never be typed (a key that also starts a sequence).
+    fn ambiguous_keys(&self) -> Vec<String> {
+        let binds: Vec<(String, String)> = self.keymap.iter().map(|(k, a)| (k.clone(), a.clone())).collect();
+        mare_tui::keyconflict::ambiguous(&binds)
+    }
+
     /// Startup: tell the user once per distinct set of conflicts (jcode's debounce by signature).
     fn warn_key_conflicts(&mut self) {
         let c = self.key_conflicts();
@@ -1389,6 +1729,7 @@ impl App {
             Some(Modal::Help { .. }) => vec![("Enter", "run"), ("type", "search"), ("Esc", "back")],
             Some(Modal::Input { .. }) => vec![("Enter", "confirm"), ("Esc", "cancel")],
             Some(Modal::Info { .. }) => vec![("↑↓", "scroll"), ("any key", "close")],
+            None if self.select.is_some() => vec![("drag", "select text"), ("release", "copy"), ("Esc", "cancel")],
             None => vec![],
         }
     }
@@ -1431,7 +1772,7 @@ impl App {
     fn transcript_lines(&mut self) -> Vec<Line> {
         let theme = self.theme();
         let w = self.width.saturating_sub(2).max(20);
-        let frame = self.frame;
+        let frame = self.anim_frame();
         let help = "↑/↓ PgUp/PgDn g/G, / search, y copy, Esc to close";
         if let Some((title, node)) = &self.transcript_src {
             let mut lines = vec![Line::styled(format!(" {title} — {help}"), theme.fg("dim")), Line::empty()];
@@ -1487,7 +1828,7 @@ impl App {
         let n = self.transcript_lines().len();
         let theme = self.theme();
         let w = self.width.saturating_sub(2).max(20);
-        let frame = self.frame;
+        let frame = self.anim_frame();
         // the overlay's two header lines, then each block followed by a blank line
         let mut line = 2;
         for b in self.blocks.iter_mut().take(i) {
@@ -1520,7 +1861,7 @@ impl App {
         let at = self.transcript.unwrap_or(0) + page / 3;
         let theme = self.theme();
         let w = self.width.saturating_sub(2).max(20);
-        let frame = self.frame;
+        let frame = self.anim_frame();
         // the overlay's two header lines, then each block followed by a blank line
         let mut line = 2;
         let mut found = self.blocks.len().checked_sub(1);
@@ -1779,6 +2120,7 @@ impl App {
             "scroll_region": self.renderer.caps.scroll_region,
             "position_known": self.renderer.scroll_insert_ready(),
             "truecolor": self.renderer.color == ColorMode::TrueColor,
+            "no_color": self.renderer.color == ColorMode::NoColor,
             "grapheme": probe.grapheme.unwrap_or(false),
             "kitty_keyboard": probe.kitty.is_some(),
             "probed": probe.cursor_row.is_some() || probe.sync.is_some(),
@@ -1832,7 +2174,10 @@ impl App {
         if let Some(b) = caps.get("scroll_region").and_then(|v| v.as_bool()) {
             self.renderer.caps.scroll_region = b;
         }
-        if let Some(b) = caps.get("truecolor").and_then(|v| v.as_bool()) {
+        // NO_COLOR stays in force whatever the terminal can do
+        if let Some(b) = caps.get("truecolor").and_then(|v| v.as_bool())
+            && self.renderer.color != ColorMode::NoColor
+        {
             self.renderer.color = if b { ColorMode::TrueColor } else { ColorMode::Ansi256 };
         }
         if let Some(p) = caps.get("images").and_then(|v| v.as_str()).and_then(mare_tui::image::Protocol::parse) {
@@ -1847,6 +2192,7 @@ impl App {
         }
         if let Some(b) = caps.get("hyperlinks").and_then(|v| v.as_bool()) {
             self.ui.theme.write().unwrap().md.osc8 = b;
+            mare_shared::style::theme_changed();
         }
         *self.ui.caps.write().unwrap() = caps;
     }
@@ -1913,7 +2259,7 @@ impl App {
         }
         let theme = self.theme();
         let w = self.width.max(10);
-        let frame = self.frame;
+        let frame = self.anim_frame();
 
         // 0. captured external output: at most 8 lines a frame, above everything else
         let mut commit: Vec<Line> = vec![];
@@ -1996,7 +2342,7 @@ impl App {
         if let Some((label, detail, started)) = &self.working {
             let secs = started.elapsed().as_secs();
             let mut l = Line::new(vec![
-                Span::styled(format!("{} ", SPINNER[frame % SPINNER.len()]), theme.fg("MareSpinner")),
+                Span::styled(format!("{} ", spinner_glyph(frame)), theme.fg("MareSpinner")),
                 Span::styled(format!("{label}…"), theme.fg("MareSpinner")),
             ]);
             let mut extra = vec![format!("{secs}s")];
@@ -2087,31 +2433,42 @@ impl App {
             };
         match &self.modal {
             Some(Modal::Select { title, items, selected, kind, .. }) if kind == "confirm" => {
-                // centered dialog: title, then [Y]es [N]o with the current one reversed (Yazi confirm)
+                // centered dialog: title, then [Y]es [N]o with the current one reversed (Yazi
+                // confirm) — drawn by the Lua component `mare.ui.Confirm`, this as the fallback
                 pop_w = w.saturating_sub(4).clamp(24, 60);
-                let btn = |label: &str, on: bool| {
-                    let st = if on { theme.style("MareSelection").bold().reverse() } else { theme.style("MareMuted") };
-                    Span::styled(format!(" {label} "), st)
-                };
                 let yes = items.first().map(|i| i.label.as_str()).unwrap_or("Yes");
                 let no = items.get(1).map(|i| i.label.as_str()).unwrap_or("No");
-                let fmt = |s: &str| match s.chars().next() {
-                    Some(c) => format!("[{}]{}", c.to_uppercase(), &s[c.len_utf8()..]),
-                    None => String::new(),
-                };
-                let buttons =
-                    Line::new(vec![btn(&fmt(yes), *selected == 0), Span::raw("   "), btn(&fmt(no), *selected == 1)]);
-                let inner = pop_w - 4;
-                let pad = inner.saturating_sub(buttons.width()) / 2;
-                let mut content = vec![Line::empty()];
-                for part in wrap_line(&Line::raw(title.clone()), inner) {
-                    content.push(part);
+                if let Some(rows) = self.confirm_rows(title, yes, no, *selected, pop_w, &theme) {
+                    boxed = rows;
+                } else {
+                    let btn = |label: &str, on: bool| {
+                        let st =
+                            if on { theme.style("MareSelection").bold().reverse() } else { theme.style("MareMuted") };
+                        Span::styled(format!(" {label} "), st)
+                    };
+                    let yes = items.first().map(|i| i.label.as_str()).unwrap_or("Yes");
+                    let no = items.get(1).map(|i| i.label.as_str()).unwrap_or("No");
+                    let fmt = |s: &str| match s.chars().next() {
+                        Some(c) => format!("[{}]{}", c.to_uppercase(), &s[c.len_utf8()..]),
+                        None => String::new(),
+                    };
+                    let buttons = Line::new(vec![
+                        btn(&fmt(yes), *selected == 0),
+                        Span::raw("   "),
+                        btn(&fmt(no), *selected == 1),
+                    ]);
+                    let inner = pop_w - 4;
+                    let pad = inner.saturating_sub(buttons.width()) / 2;
+                    let mut content = vec![Line::empty()];
+                    for part in wrap_line(&Line::raw(title.clone()), inner) {
+                        content.push(part);
+                    }
+                    content.push(Line::empty());
+                    content.push(buttons.prefixed(vec![Span::raw(" ".repeat(pad))]));
+                    let mut o = frame::BoxOpts::new(set, theme.style("MareBorderActive"));
+                    o.title = vec![Span::styled("Confirm", theme.style("MareTitle"))];
+                    boxed = frame::boxed(&content, pop_w, &o);
                 }
-                content.push(Line::empty());
-                content.push(buttons.prefixed(vec![Span::raw(" ".repeat(pad))]));
-                let mut o = frame::BoxOpts::new(set, theme.style("MareBorderActive"));
-                o.title = vec![Span::styled("Confirm", theme.style("MareTitle"))];
-                boxed = frame::boxed(&content, pop_w, &o);
             }
             Some(Modal::Select { title, items, filter, selected, tabs, tab, searching, body, .. }) => {
                 let preview = filter_items(items, filter).get(*selected).and_then(|&i| items[i].preview.as_ref());
@@ -2121,18 +2478,16 @@ impl App {
                 }
                 let list_w = if preview.is_some() && wide { (pop_w * 2 / 5).max(24) } else { pop_w };
                 let (mut rows, scroll, n) = render_list(items, filter, *selected, list_w - 4);
+                let names: Vec<String> = tabs.iter().map(|t| t.name.clone()).collect();
+                let fr = self.select_frame(title, &names, *tab, *searching || !filter.is_empty(), &theme);
                 if *searching || !filter.is_empty() {
-                    rows.insert(
-                        0,
-                        Line::new(vec![
-                            Span::styled("/ ", theme.style("MareBorderSearch")),
-                            Span::raw(filter.clone()),
-                            Span::styled("▏", theme.style("MareBorderSearch")),
-                        ]),
-                    );
+                    let mut l = Line::new(fr.search.clone());
+                    l.push(Span::raw(filter.clone()));
+                    l.spans.extend(fr.cursor.iter().cloned());
+                    rows.insert(0, l);
                 }
                 if n == 0 {
-                    rows.push(Line::styled("(no matches)", theme.fg("MareDim")));
+                    rows.push(fr.empty.clone());
                 }
                 if !body.is_empty() {
                     let mut head = vec![];
@@ -2142,26 +2497,10 @@ impl App {
                     head.push(Line::empty());
                     rows.splice(0..0, head);
                 }
-                let border = if *searching || !filter.is_empty() { "MareBorderSearch" } else { "MareBorderActive" };
-                let mut o = frame::BoxOpts::new(set, theme.style(border));
-                o.title = if tabs.len() > 1 {
-                    let mut t = vec![];
-                    for (i, tb) in tabs.iter().enumerate() {
-                        if i > 0 {
-                            t.push(Span::styled(" │ ", theme.style("MareBorder")));
-                        }
-                        let st = if i == *tab { theme.style("MareTitle") } else { theme.style("MareDim") };
-                        t.push(Span::styled(tb.name.clone(), st));
-                    }
-                    if !title.is_empty() {
-                        t.insert(0, Span::styled(format!("{title}  "), theme.style("MareMuted")));
-                    }
-                    t
-                } else {
-                    vec![Span::styled(title.clone(), theme.style("MareTitle"))]
-                };
+                let mut o = frame::BoxOpts::new(set, theme.style(&fr.border));
+                o.title = fr.title.clone();
                 o.footer = (n > 0).then(|| format!("{} of {n}", (*selected + 1).min(n)));
-                o.footer_style = theme.style("MareDim");
+                o.footer_style = theme.style(&fr.footer_style);
                 o.scroll = Some(scroll);
                 o.scrollbar_style = theme.style("MareScrollbar");
                 let list_box = frame::boxed(&rows, list_w, &o);
@@ -2174,8 +2513,8 @@ impl App {
                         while wide && lines.len() < max {
                             lines.push(Line::empty());
                         }
-                        let mut po = frame::BoxOpts::new(set, theme.style("MareBorder"));
-                        po.title = vec![Span::styled("Preview", theme.style("MareMuted"))];
+                        let mut po = frame::BoxOpts::new(set, theme.style(&fr.preview_border));
+                        po.title = fr.preview_title.clone();
                         let pv_box = frame::boxed(&lines, pw, &po);
                         if wide {
                             frame::split(list_box, pv_box, 1)
@@ -2190,19 +2529,18 @@ impl App {
             }
             Some(Modal::Help { items, filter, selected, .. }) => {
                 let (mut rows, scroll, n) = render_list(items, filter, *selected, pop_w - 4);
-                rows.insert(
-                    0,
-                    Line::new(vec![
-                        Span::styled("/ ", theme.style("MareBorderSearch")),
-                        Span::raw(filter.clone()),
-                        Span::styled("▏", theme.style("MareBorderSearch")),
-                    ]),
-                );
-                let border = if filter.is_empty() { "MareBorderActive" } else { "MareBorderSearch" };
-                let mut o = frame::BoxOpts::new(set, theme.style(border));
-                o.title = vec![Span::styled("Keys", theme.style("MareTitle"))];
+                let fr = self.select_frame("Keys", &[], 0, !filter.is_empty(), &theme);
+                let mut l = Line::new(fr.search.clone());
+                l.push(Span::raw(filter.clone()));
+                l.spans.extend(fr.cursor.iter().cloned());
+                rows.insert(0, l);
+                if n == 0 {
+                    rows.push(fr.empty.clone());
+                }
+                let mut o = frame::BoxOpts::new(set, theme.style(&fr.border));
+                o.title = fr.title.clone();
                 o.footer = (n > 0).then(|| format!("{} of {n}", (*selected + 1).min(n)));
-                o.footer_style = theme.style("MareDim");
+                o.footer_style = theme.style(&fr.footer_style);
                 o.scroll = Some(scroll);
                 o.scrollbar_style = theme.style("MareScrollbar");
                 boxed = frame::boxed(&rows, pop_w, &o);
@@ -2360,7 +2698,20 @@ impl App {
             live.drain(..cut);
             cursor = cursor.map(|(r, c)| (r.saturating_sub(cut), c));
         }
+        // select mode: keep what's drawn (the text to copy) and where it sits on screen; the
+        // selection shows in reverse video
+        if let Some(sel) = self.select {
+            self.sel_live = live.clone();
+            if let Some((a, b)) = sel.range() {
+                highlight_selection(&mut live, a, b, w);
+            }
+        }
         self.renderer.draw(&commit, &live, cursor);
+        if self.select.is_some() {
+            // the live area's top row: known from the startup probe; else it sits at the bottom
+            // of a filled screen
+            self.sel_top = self.renderer.top().unwrap_or_else(|| self.height.saturating_sub(live.len()) + 1);
+        }
     }
 
     fn status_line(&self, w: usize, theme: &Theme, frame: usize) -> Line {
@@ -2375,6 +2726,10 @@ impl App {
             }
         }
         if !hints.is_empty() {
+            // the Lua component `mare.ui.KeyHints` (cached per hint set); this as the fallback
+            if let Some(l) = self.hints_line(&hints, theme) {
+                return truncate_line(&l, w);
+            }
             let mut l = Line::new(vec![Span::raw(" ")]);
             for (i, (k, d)) in hints.iter().enumerate() {
                 if i > 0 {
@@ -2538,7 +2893,11 @@ fn node_has_spinner(n: &Node) -> bool {
 /// the original order. Friendly model names live in `detail`, so they match too (SPEC §6.8).
 /// How a select action key is shown: `d`, or `^D` for a Ctrl key (kept as a control character).
 fn key_name(c: char) -> String {
-    if (c as u32) < 0x20 { format!("^{}", ((c as u8) | 0x40) as char) } else { c.to_string() }
+    match c {
+        '\t' => "Tab".into(),
+        c if (c as u32) < 0x20 => format!("^{}", ((c as u8) | 0x40) as char),
+        c => c.to_string(),
+    }
 }
 
 /// The nearest selectable (non-heading) position from `at` in `visible`, searching down (or up)
@@ -2608,14 +2967,16 @@ fn handle_event(app: &mut App, ui: &UiShared, ev: Event) {
         Event::Paste(s) => app.handle_paste(&s),
         Event::FocusGained => ui.focused.store(true, Relaxed),
         Event::FocusLost => ui.focused.store(false, Relaxed),
+        Event::Mouse(m) => app.handle_mouse(m),
         Event::Resize(nw, nh) => {
-            app.width = nw as usize;
+            let lw = app.layout_width(nw);
+            app.width = lw as usize;
             app.height = nh as usize;
-            ui.width.store(nw, Relaxed);
+            ui.width.store(lw, Relaxed);
             ui.height.store(nh, Relaxed);
             app.renderer.resize(nw as usize, nh as usize);
-            app.reflow.resized(nw as usize, Instant::now());
-            app.emit("ui/resize", serde_json::json!({ "width": nw, "height": nh }));
+            app.reflow.resized(lw as usize, Instant::now());
+            app.emit("ui/resize", serde_json::json!({ "width": lw, "height": nh }));
         }
         _ => {}
     }
@@ -2633,9 +2994,10 @@ fn suspend(app: &mut App, guard: &TermGuard) {
     // execution resumes here after SIGCONT
     guard.reenter();
     if let Ok((w, h)) = terminal::size() {
-        app.width = w as usize;
+        let lw = app.layout_width(w);
+        app.width = lw as usize;
         app.height = h as usize;
-        app.ui.width.store(w, std::sync::atomic::Ordering::Relaxed);
+        app.ui.width.store(lw, std::sync::atomic::Ordering::Relaxed);
         app.ui.height.store(h, std::sync::atomic::Ordering::Relaxed);
         app.renderer.resize(w as usize, h as usize);
     }
@@ -2777,6 +3139,7 @@ impl App {
             height: h as usize,
             quit_armed: None,
             quit: false,
+            exit_guard: false,
             suspend_requested: false,
             expand_all: false,
             transcript: None,
@@ -2803,9 +3166,23 @@ impl App {
             tframe_width: 0,
             held: Default::default(),
             held_seq: 0,
+            margin: 0,
+            theme_cache: Default::default(),
+            reduce_motion: false,
+            hints_cache: Default::default(),
+            frame_cache: Default::default(),
+            confirm_cache: Default::default(),
+            select: None,
+            sel_live: vec![],
+            sel_top: 1,
         };
         app.renderer.height = h as usize;
         app
+    }
+
+    /// The width layout uses for a terminal `w` cells wide (the tmux / screen margin taken off).
+    fn layout_width(&self, w: u16) -> u16 {
+        w.saturating_sub(self.margin as u16).max(1)
     }
 }
 
@@ -2882,7 +3259,9 @@ pub async fn run(
     let (tx, mut ui_rx) = mpsc::unbounded_channel();
     *ui.tx.write().unwrap() = Some(tx);
     let (w, h) = terminal::size().unwrap_or((100, 40));
-    ui.width.store(w, std::sync::atomic::Ordering::Relaxed);
+    // plugins lay out at the width the core draws at (the tmux / screen margin taken off)
+    let margin = mare_tui::termcaps::line_end_margin(&|k| std::env::var(k).ok());
+    ui.width.store(w.saturating_sub(margin as u16).max(1), std::sync::atomic::Ordering::Relaxed);
     ui.height.store(h, std::sync::atomic::Ordering::Relaxed);
 
     let opts_perf = opts.config.get("perf").cloned().unwrap_or_else(|| serde_json::json!({}));
@@ -2910,9 +3289,16 @@ pub async fn run(
     let (app_tx, mut app_rx) = mpsc::unbounded_channel();
     let mut app = App::new(host.clone(), ui.clone(), app_tx, w, h);
     app.renderer.height = h as usize;
+    app.margin = margin;
+    app.width = app.layout_width(w) as usize;
     mare_shared::profile::mark("app state");
     for p in host.kernel.problems() {
         app.push_notice((p, "warning".into(), Instant::now()));
+    }
+    // ambiguous bindings are a configuration error, reported at load (SPEC §8.1 part two)
+    for m in app.ambiguous_keys() {
+        host.kernel.add_problem(m.clone());
+        app.push_notice((m, "error".into(), Instant::now()));
     }
     // submitted after askpass is set up (first frame): tool processes must inherit SUDO_ASKPASS
     let mut initial_prompt = initial_prompt;
@@ -2963,6 +3349,12 @@ pub async fn run(
     app.replay = mare_tui::reflow::Replay::parse(host.kernel.config().get("resize_replay").and_then(|v| v.as_str()));
     if let Some(n) = opts_perf.get("highlight_cache").and_then(|v| v.as_u64()) {
         mare_tui::highlight::set_cache_capacity(n as usize);
+    }
+    // render caches (SPEC §6.7 cache table): `perf = { markdown_cache, wrap_cache, preview_cache }`
+    for c in [&mare_tui::render::cache::MARKDOWN, &mare_tui::render::cache::WRAP, &mare_tui::render::cache::PREVIEW] {
+        if let Some(n) = opts_perf.get(format!("{}_cache", c.name())).and_then(|v| v.as_u64()) {
+            c.set_capacity(n as usize);
+        }
     }
     // MARE_FRAME_LOG=<file>: one render duration (µs) per line, for `just bench`
     let mut frame_log = std::env::var_os("MARE_FRAME_LOG").and_then(|p| std::fs::File::create(p).ok());
@@ -3173,7 +3565,7 @@ pub async fn run(
                 if probe.sync == Some(false) {
                     app.renderer.caps.sync = false;
                 }
-                if probe.truecolor == Some(true) {
+                if probe.truecolor == Some(true) && app.renderer.color != ColorMode::NoColor {
                     app.renderer.color = ColorMode::TrueColor;
                 }
                 if probe.kitty.is_some() {
@@ -3242,7 +3634,12 @@ pub async fn run(
                 app.frame = app.frame.wrapping_add(1);
                 dirty = true;
                 let now = Instant::now();
-                anim_at = now + sched.animation_interval(now, app.working.is_some());
+                // reduce_motion: nothing animates; the working line's elapsed seconds still tick
+                anim_at = if app.reduce_motion {
+                    now + Duration::from_secs(1)
+                } else {
+                    now + sched.animation_interval(now, app.working.is_some())
+                };
             }
             _ = mare_tui::capture::arrived() => {
                 dirty = true;
@@ -3437,6 +3834,38 @@ pub mod testkit {
         /// on how long a frame took).
         pub fn dismiss_notices(&mut self) {
             self.app.notices.clear();
+        }
+    }
+
+    /// The `TERM=dumb` plain frontend in-process: `input` is what the user types (lines), the
+    /// result is everything printed. Ends when the input is used up and the host is idle.
+    pub async fn plain_session(opts: HostOptions, width: u16, input: &str) -> Result<String> {
+        let ui = UiShared::new();
+        let (tx, rx) = mpsc::unbounded_channel();
+        *ui.tx.write().unwrap() = Some(tx);
+        ui.width.store(width, std::sync::atomic::Ordering::Relaxed);
+        let host = Host::with_ui(opts, ui.clone()).await?;
+        let mut out = Vec::new();
+        crate::plain::drive(host.clone(), ui, rx, input.as_bytes(), &mut out, None, false).await;
+        host.shutdown().await;
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    impl Vt {
+        /// A mouse event at a screen cell (0-based column, row).
+        pub fn mouse(&mut self, kind: crossterm::event::MouseEventKind, column: u16, row: u16) {
+            let ev = crossterm::event::MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE };
+            handle_event(&mut self.app, &self.ui, Event::Mouse(ev));
+        }
+
+        /// Whether select mode (mouse reporting) is on.
+        pub fn selecting(&self) -> bool {
+            self.app.select.is_some()
+        }
+
+        /// Run a keymap action as its key would.
+        pub fn action(&mut self, a: &str) {
+            self.app.run_action(a);
         }
     }
 

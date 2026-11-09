@@ -447,6 +447,8 @@ return {
 		local state = {
 			model = mare.config.model,
 			effort = mare.config.effort or "medium",
+			-- models picked with set_model, most recent first (state.json `recent_models`)
+			recent = type(mare.config.recent_models) == "table" and mare.config.recent_models or {},
 		}
 
 		local llm = {}
@@ -785,11 +787,25 @@ return {
 			state.model = m.ref
 			if not (opts and opts.save == false) then
 				save_state("model", m.ref)
+				-- most recent first, at most 8 (the model-cycle key's list without favorites)
+				local recent = { m.ref }
+				for _, r in ipairs(state.recent) do
+					if r ~= m.ref and #recent < 8 then
+						recent[#recent + 1] = r
+					end
+				end
+				state.recent = recent
+				save_state("recent_models", recent)
 			end
 			ctx:emit("llm/model-changed", { model = m, effort = self:effort(caller) })
 			-- user-facing event for per-model settings: mare.on("model/changed", fn) (SPEC §9.1)
 			ctx:emit("model/changed", { model = m, ref = m.ref, provider = m.provider, id = m.id })
 			return m
+		end
+
+		--- recent() -> refs of recently chosen models, most recent first
+		function llm.recent(_, _)
+			return { table.unpack(state.recent) }
 		end
 
 		function llm.clamp_effort(_, _, model, effort)

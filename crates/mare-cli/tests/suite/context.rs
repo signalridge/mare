@@ -343,3 +343,33 @@ async fn context_file_refs_attach_quoted_paths_and_say_why_others_were_not() {
     })
     .await
 }
+
+/// The `@` completion index is built on first use and then follows file changes without a
+/// full rescan (mare.fs.index; SPEC §3.2.1): a file created afterwards completes, a deleted one
+/// no longer does.
+#[tokio::test]
+async fn at_completion_follows_new_and_deleted_files() {
+    local(async {
+        let env = TestEnv::new().await;
+        write(&env.cwd.join("src/old_module.rs"), "");
+        let cfg = json!({ "plugins": { "file-ref": { "refresh_ms": 0 } } });
+        let h = env.host().config(cfg).no_session().build().await;
+        let complete = |q: &'static str| {
+            let h = h.clone();
+            async move {
+                h.bail_json("input/complete", json!({ "token": q, "start": 0, "line_index": 0 }))
+                    .await
+                    .unwrap_or_default()
+                    .to_string()
+            }
+        };
+        assert!(complete("@old_mod").await.contains("src/old_module.rs"));
+        write(&env.cwd.join("src/new_module.rs"), "");
+        std::fs::remove_file(env.cwd.join("src/old_module.rs")).unwrap();
+        let items = complete("@_module").await;
+        assert!(items.contains("src/new_module.rs"), "{items}");
+        assert!(!items.contains("src/old_module.rs"), "{items}");
+        h.shutdown().await;
+    })
+    .await
+}

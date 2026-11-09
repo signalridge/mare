@@ -1,1 +1,3 @@
 /target
+# vendored crates with local patches (see Cargo.toml [patch.crates-io]); overrides a global vendor/ ignore
+!/vendor/

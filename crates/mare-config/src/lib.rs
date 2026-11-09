@@ -66,7 +66,7 @@ mare.options = mare.options or {
   scroll_lines = { type = "number", default = 3, desc = "lines per scroll step in the transcript" },
   editor = { type = "string", desc = "editor for Ctrl+G (default $VISUAL / $EDITOR)" },
   keys = { type = "table", desc = "key -> action shorthand" },
-  perf = { type = "table", desc = "cache sizes { highlight_cache }" },
+  perf = { type = "table", desc = "cache sizes (entries, SPEC §6.7) { highlight_cache = 256, markdown_cache = 128, wrap_cache = 1024, preview_cache = 256 }" },
   models = { type = "table", desc = "per-model overrides" },
   providers = { type = "table", desc = "providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy }" },
   fallback_models = { type = "table", desc = "up to 3 models (provider/id or alias) tried in order when the current one is overloaded, missing or out of quota" },
@@ -91,6 +91,8 @@ mare.options = mare.options or {
   pkg = { type = "table", default = { url_format = "https://github.com/%s.git", allow_insecure = false, timeout = 120, concurrency = 8 },
     desc = "packages (SPEC §3.3): { url_format = \"https://github.com/%s.git\" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), extras_sources = { \"owner/repo\", … } (more extras catalogs) }" },
   public_events = { type = "table", desc = "extra event names (or prefix*) added to the public headless/RPC event stream" },
+  reduce_motion = { type = "boolean", default = false, desc = "no spinner animation or other motion: static status text instead (SPEC §6.5)" },
+  favorite_models = { type = "table", desc = "models (provider/id or alias) the model-cycle key steps through; without it, the recently used models" },
 }
 -- structural keys written by config functions (not user-facing options)
 local STRUCT = {
@@ -815,11 +817,46 @@ end
 -- (see install_plugin_config_api), so the kernel stays free of feature knowledge.
 "#;
 
-/// Core option names (keep in sync with the registry in `CONFIG_API`), used for the
-/// `MARE_<NAME>` environment layer.
-pub const CORE_OPTIONS: &[&str] = &["model", "effort", "notify", "scroll_lines", "editor"];
+/// Every registered core option (the `mare.options` registry in [`CONFIG_API`]; a test keeps the
+/// two in sync), for the `MARE_<NAME>` environment layer (SPEC §9.1 layer 5).
+pub const CORE_OPTIONS: &[&str] = &[
+    "model",
+    "effort",
+    "theme",
+    "notify",
+    "scroll_lines",
+    "editor",
+    "keys",
+    "perf",
+    "models",
+    "providers",
+    "fallback_models",
+    "peer",
+    "border",
+    "icons",
+    "ambiwidth",
+    "markdown",
+    "images_protocol",
+    "copy",
+    "flavor",
+    "logo",
+    "terminal_caps",
+    "paste_burst",
+    "key_conflicts",
+    "resize_replay",
+    "char_widths",
+    "prompt",
+    "permission",
+    "update_check",
+    "news",
+    "pkg",
+    "public_events",
+    "reduce_motion",
+    "favorite_models",
+];
 
-/// Environment layer: `MARE_<OPTION>` for core options (value parsed as JSON, else string). A
+/// Environment layer: `MARE_<OPTION>` for every core option (value parsed as JSON, else string:
+/// `MARE_REDUCE_MOTION=true`, `MARE_PERF='{"highlight_cache":64}'`, `MARE_BORDER=single`). A
 /// value that looks like JSON but doesn't parse is skipped (see [`env_warnings`]).
 pub fn env_overrides() -> Vec<(String, Value)> {
     CORE_OPTIONS
@@ -940,5 +977,36 @@ pub fn merge_json(base: &mut Value, other: Value) {
             }
         }
         (b, o) => *b = o,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The `MARE_<OPTION>` layer covers every option in the `mare.options` registry (SPEC §9.1).
+    #[test]
+    fn env_layer_covers_every_registered_option() {
+        let start = CONFIG_API.find("mare.options = mare.options or {").expect("registry");
+        let body = &CONFIG_API[start..];
+        let body = &body[..body.find("\n}\n").expect("registry end")];
+        let mut registered: Vec<&str> = body
+            .lines()
+            .skip(1)
+            .filter_map(|l| l.strip_prefix("  ")?.split_once(" = {").map(|(k, _)| k))
+            .filter(|k| !k.starts_with(' ') && k.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+            .collect();
+        registered.sort_unstable();
+        let mut listed = CORE_OPTIONS.to_vec();
+        listed.sort_unstable();
+        assert_eq!(listed, registered);
+    }
+
+    #[test]
+    fn env_values_parse_as_json_or_string() {
+        assert_eq!(parse_value("true"), Ok(Value::Bool(true)));
+        assert_eq!(parse_value("single"), Ok(Value::String("single".into())));
+        assert_eq!(parse_value(r#"{"highlight_cache":64}"#).unwrap()["highlight_cache"], 64);
+        assert!(parse_value("{broken").is_err());
     }
 }

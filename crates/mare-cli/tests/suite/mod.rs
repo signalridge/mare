@@ -30,4 +30,5 @@ mod tools;
 mod trust;
 mod tui;
 mod tui_pty;
+mod win_process;
 mod win_sandbox;

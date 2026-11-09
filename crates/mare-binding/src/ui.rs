@@ -51,6 +51,13 @@ pub fn style_from(theme: &Theme, v: &Value) -> Style {
     st.underline = b("underline", st.underline);
     st.strike = b("strike", st.strike);
     st.reverse = b("reverse", st.reverse);
+    // link = "https://…": an OSC 8 hyperlink where the terminal supports them (validated http(s)
+    // URLs only; SPEC §6.5 trust boundary)
+    if theme.md.osc8
+        && let Ok(Some(url)) = t.get::<Option<String>>("link")
+    {
+        st = st.link(&url);
+    }
     st
 }
 
@@ -403,6 +410,7 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
         "set_border",
         lua.create_function(move |_, name: String| {
             s.theme.write().unwrap().border = name;
+            mare_shared::style::theme_changed();
             s.send(UiCmd::ThemeChanged);
             Ok(())
         })?,
@@ -412,6 +420,7 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
         "set_icons",
         lua.create_function(move |_, name: String| {
             s.theme.write().unwrap().icons = name;
+            mare_shared::style::theme_changed();
             s.send(UiCmd::ThemeChanged);
             Ok(())
         })?,
@@ -438,6 +447,7 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                 t.md.glyphs = glyphs;
                 t.md.code_line_numbers = numbers;
             }
+            mare_shared::style::theme_changed();
             s.send(UiCmd::ThemeChanged);
             Ok(())
         })?,
@@ -447,6 +457,7 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
         "set_ambiwidth",
         lua.create_function(move |_, name: String| {
             mare_shared::style::set_ambiwidth_double(name == "double");
+            mare_shared::style::theme_changed();
             s.send(UiCmd::ThemeChanged);
             Ok(())
         })?,
@@ -550,8 +561,11 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                             ),
                             _ => continue,
                         };
-                        // "ctrl+d": kept as the control character (works while searching)
-                        if let Some(c) = k.strip_prefix("ctrl+").and_then(|r| {
+                        // "tab": Tab (works while searching too); "ctrl+d": kept as the control
+                        // character (works while searching)
+                        if k.eq_ignore_ascii_case("tab") {
+                            keys.push(('\t', label));
+                        } else if let Some(c) = k.strip_prefix("ctrl+").and_then(|r| {
                             let mut it = r.chars();
                             it.next().filter(|c| c.is_ascii_alphabetic() && it.next().is_none())
                         }) {
@@ -616,7 +630,9 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                     Some(r) => {
                         // a Ctrl key comes back as "ctrl+d", the way it was asked for
                         let key = r.key.map(|c| {
-                            if (c as u32) < 0x20 {
+                            if c == '\t' {
+                                "tab".to_string()
+                            } else if (c as u32) < 0x20 {
                                 format!("ctrl+{}", ((c as u8) | 0x60) as char)
                             } else {
                                 c.to_string()
@@ -725,6 +741,7 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                 let st = style_from(&th, &v);
                 th.set_style(&name, st);
                 drop(th);
+                mare_shared::style::theme_changed();
                 s.send(UiCmd::ThemeChanged);
                 Ok(Value::Nil)
             }
@@ -788,6 +805,7 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                     }
                 }
                 drop(th);
+                mare_shared::style::theme_changed();
                 s.send(UiCmd::ThemeChanged);
             }
             Ok(())
@@ -802,10 +820,21 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
         })?,
     )?;
     let s = sh!();
+    // exit({force?}): leave; without force an exit guard (exit_guard) gets to ask first
     ui.set(
         "exit",
-        lua.create_function(move |_, ()| {
-            s.send(UiCmd::Exit);
+        lua.create_function(move |_, opts: Option<Table>| {
+            let force = opts.and_then(|o| o.get::<Option<bool>>("force").ok().flatten()).unwrap_or(false);
+            s.send(if force { UiCmd::ExitForce } else { UiCmd::Exit });
+            Ok(())
+        })?,
+    )?;
+    // exit_guard(on): route user-initiated exits through the `app/exit_requested` event
+    let s = sh!();
+    ui.set(
+        "exit_guard",
+        lua.create_function(move |_, on: bool| {
+            s.send(UiCmd::ExitGuard { on });
             Ok(())
         })?,
     )?;

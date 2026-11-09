@@ -220,7 +220,8 @@ fn ctrl_c_interrupts_the_turn_then_quits() {
         }
         assert!(Instant::now() < end, "the stream kept going after Ctrl+C");
     }
-    assert!(zs(&p.text()) < 3000, "interrupted before the whole answer streamed");
+    // the turn ended as interrupted (counting z bytes can't tell: redraws repeat them)
+    p.wait_for("the interrupted closing line", |s| s.contains("interrupted"));
     assert!(p.child.try_wait().unwrap().is_none(), "one Ctrl+C must not quit");
     // second level: on an empty input, Ctrl+C twice quits
     p.send(b"\x03");
@@ -241,4 +242,84 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// The terminal disappears without a SIGHUP: stdin is a pty that is *not* mare's controlling
+/// terminal (no TIOCSCTTY), so closing the master only shows up as EOF/EIO on reads. mare must
+/// quit, not spin. crossterm 0.29 retried that read forever at 100% CPU; the vendored patch
+/// (vendor/crossterm, "mare patch") reports it and the app treats it as a hangup.
+#[test]
+fn a_terminal_gone_without_sighup_still_exits() {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let (mut master, mut slave) = (-1, -1);
+    // SAFETY: openpty writes two fds into the out-params; null name/termios/winsize are allowed
+    let rc = unsafe {
+        libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut())
+    };
+    assert_eq!(rc, 0, "openpty");
+    // SAFETY: both fds were just created by openpty and are owned here
+    let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+    // openpty fds are inheritable: mare must not get a copy of the master (it would keep the
+    // terminal open), so mark both close-on-exec (stdio is dup2'ed and so not affected)
+    for fd in [&master, &slave] {
+        // SAFETY: F_SETFD on a valid fd
+        unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(fd), libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
+    let ws = libc::winsize { ws_row: 30, ws_col: 100, ws_xpixel: 0, ws_ypixel: 0 };
+    // SAFETY: TIOCSWINSZ reads one winsize from a valid pointer on a valid fd
+    unsafe { libc::ioctl(std::os::fd::AsRawFd::as_raw_fd(&slave), libc::TIOCSWINSZ, &ws) };
+    let mut cmd = Command::new(mare_bin());
+    cmd.args(["--model", "faux/echo"])
+        .current_dir(work.path())
+        .env("MARE_HOME", home.path())
+        .env("TERM", "xterm-256color")
+        .env("MARE_NO_TERM_PROBE", "1")
+        .stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::from(slave.try_clone().unwrap()))
+        .stderr(Stdio::null());
+    // SAFETY: setsid is async-signal-safe; no controlling terminal is acquired afterwards
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().unwrap();
+    // the Command keeps its Stdio (slave) fds open: drop it with ours, so only mare holds the tty
+    drop(cmd);
+    drop(slave);
+    // read until the input box is drawn, then close the terminal
+    let mut file = std::fs::File::from(master);
+    let mut seen = Vec::new();
+    let end = Instant::now() + Duration::from_secs(20);
+    let mut buf = [0u8; 8192];
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
+    while !String::from_utf8_lossy(&seen).contains(INPUT_BOX) {
+        assert!(Instant::now() < end, "no input box: {:?}", tail(&String::from_utf8_lossy(&seen), 400));
+        let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid pollfd
+        if unsafe { libc::poll(&mut pfd, 1, 50) } > 0 {
+            match file.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => seen.extend_from_slice(&buf[..n]),
+            }
+        }
+    }
+    drop(file);
+    let end = Instant::now() + Duration::from_secs(15);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if Instant::now() > end {
+            let _ = child.kill();
+            panic!("mare kept running after its terminal closed without a SIGHUP");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

@@ -12,12 +12,16 @@ use super::style::*;
 /// Regenerate with `cargo test gen_syntax_assets -- --ignored`.
 const SYNTAX_DUMP: &[u8] = include_bytes!("../assets/syntaxes.packdump");
 const THEME_DUMP: &[u8] = include_bytes!("../assets/theme.themedump");
+/// The light flavor's syntax colors (SPEC §6.5.3): `InspiredGitHub`, one of two_face's (bat's)
+/// light themes, which syntect also bundles — dark-on-light colors with readable contrast on the
+/// light `code_bg`. Regenerate with `cargo test gen_light_theme_asset -- --ignored`.
+const LIGHT_THEME_DUMP: &[u8] = include_bytes!("../assets/theme-light.themedump");
 
 /// Load the syntax set + theme ahead of time (called in the background at `ui/ready`), so the
 /// first highlighted code block doesn't pay for deserialization.
 pub fn preload() {
     let _ = syntax_set();
-    let _ = syn_theme();
+    let _ = syn_theme(false);
 }
 
 fn syntax_set() -> &'static SyntaxSet {
@@ -25,9 +29,28 @@ fn syntax_set() -> &'static SyntaxSet {
     SS.get_or_init(|| syntect::dumps::from_uncompressed_data(SYNTAX_DUMP).expect("curated syntax dump"))
 }
 
-fn syn_theme() -> &'static SynTheme {
+fn syn_theme(light: bool) -> &'static SynTheme {
     static TH: OnceLock<SynTheme> = OnceLock::new();
-    TH.get_or_init(|| syntect::dumps::from_binary(THEME_DUMP))
+    static LIGHT: OnceLock<SynTheme> = OnceLock::new();
+    if light {
+        LIGHT.get_or_init(|| syntect::dumps::from_binary(LIGHT_THEME_DUMP))
+    } else {
+        TH.get_or_init(|| syntect::dumps::from_binary(THEME_DUMP))
+    }
+}
+
+/// Whether the theme is a light flavor: code sits on a light card (`md.code_block`, else
+/// `code_bg`), so syntax colors must be dark. Decided from the color itself, so any theme pack
+/// (not only theme-default's 薄暮 Latte) gets the light syntax colors.
+pub fn is_light(theme: &Theme) -> bool {
+    let bg = theme.style("md.code_block").bg.or(theme.style("code_bg").bg);
+    match bg {
+        Some(Color::Rgb(r, g, b)) => {
+            // relative luminance (sRGB weights, no gamma: enough to tell dark from light)
+            0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32 > 140.0
+        }
+        _ => false,
+    }
 }
 
 /// syntect's complete default grammar set (embedded compressed; loaded only for languages the
@@ -159,21 +182,23 @@ pub fn cache_len() -> usize {
 
 pub fn highlight(code: &str, lang: &str, theme: &Theme) -> Vec<Line> {
     use std::hash::{Hash, Hasher};
+    let light = is_light(theme);
     let mut h = std::collections::hash_map::DefaultHasher::new();
     code.hash(&mut h);
     lang.hash(&mut h);
+    light.hash(&mut h);
     let key = h.finish();
     if let Some(hit) = CACHE.lock().unwrap().as_mut().and_then(|c| c.get(&key).cloned()) {
         // callers restyle / wrap the lines, so they get their own copy of the shared result
         return hit.as_ref().clone();
     }
-    let lines = highlight_uncached(code, lang, theme);
+    let lines = highlight_uncached(code, lang, theme, light);
     let mut g = CACHE.lock().unwrap();
     g.get_or_insert_with(|| lru::LruCache::new(cache_cap())).put(key, std::sync::Arc::new(lines.clone()));
     lines
 }
 
-fn highlight_uncached(code: &str, lang: &str, theme: &Theme) -> Vec<Line> {
+fn highlight_uncached(code: &str, lang: &str, theme: &Theme, light: bool) -> Vec<Line> {
     if matches!(lang.trim().to_ascii_lowercase().as_str(), "diff" | "patch" | "udiff") {
         return diff_lines(code, theme);
     }
@@ -186,7 +211,7 @@ fn highlight_uncached(code: &str, lang: &str, theme: &Theme) -> Vec<Line> {
             None => return plain_lines(code, theme),
         },
     };
-    let mut h = HighlightLines::new(syntax, syn_theme());
+    let mut h = HighlightLines::new(syntax, syn_theme(light));
     let mut out = Vec::new();
     for raw in code.split_inclusive('\n') {
         let line_src = expand_tabs(raw);
@@ -254,6 +279,37 @@ mod tests {
         let mut ts = ThemeSet::load_defaults();
         let th = ts.themes.remove("base16-ocean.dark").unwrap();
         syntect::dumps::dump_to_file(&th, dir.join("theme.themedump")).unwrap();
+    }
+
+    #[test]
+    #[ignore]
+    fn gen_light_theme_asset() {
+        let mut ts = syntect::highlighting::ThemeSet::load_defaults();
+        let th = ts.themes.remove("InspiredGitHub").unwrap();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        syntect::dumps::dump_to_file(&th, dir.join("theme-light.themedump")).unwrap();
+    }
+
+    /// SPEC §6.5.3: the light flavor highlights with light-theme (dark) colors.
+    #[test]
+    fn light_flavor_uses_dark_syntax_colors() {
+        let mut light = Theme::default();
+        light.set_style("md.code_block", Style::new().bg(Color::Rgb(0xe5, 0xe7, 0xeb)));
+        assert!(is_light(&light) && !is_light(&Theme::default()));
+        let lum = |lines: &[Line]| {
+            let (mut sum, mut n) = (0.0, 0.0);
+            for sp in lines.iter().flat_map(|l| &l.spans) {
+                if let Some(Color::Rgb(r, g, b)) = sp.style.fg {
+                    sum += 0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32;
+                    n += 1.0;
+                }
+            }
+            sum / n
+        };
+        let code = "fn main() {\n    let s = \"hi\"; // note\n}\n";
+        let dark = lum(&highlight(code, "rust", &Theme::default()));
+        let on_light = lum(&highlight(code, "rust", &light));
+        assert!(on_light < 110.0 && dark > on_light + 40.0, "dark {dark} light {on_light}");
     }
 
     #[test]

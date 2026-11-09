@@ -1,4 +1,8 @@
--- statusline: mode capsule · workflow · jobs | model · effort · context gauge · git branch · cost
+-- statusline: mode capsule · workflow · jobs | model · effort · context gauge · cwd · git branch ·
+-- pull request · changed files · cost
+--
+-- Git stats (changed files, the branch's pull request via `gh`) refresh in the background once at
+-- startup and after every turn; the status bar shows the last result and never waits for git.
 --
 -- External command (Claude Code `statusLine`): mare.plugin("statusline", { command = "~/bin/sl" })
 -- runs the command with a JSON object on stdin — session_id, transcript_path, cwd, width, model
@@ -16,6 +20,10 @@ return {
 		gauge_width = 6, -- context usage bar cells
 		cwd_width = 24, -- working directory cells (longer paths keep their last components)
 		cwd_min_terminal_width = 100, -- the directory segment shows from this terminal width on
+		changed_files = true, -- `± N`: files `git status` reports changed (refreshed once per turn)
+		pr = true, -- the current branch's pull request via `gh pr view` (when gh is installed)
+		git_timeout_ms = 3000,
+		pr_timeout_ms = 5000,
 	},
 	apply = function(ctx, cfg)
 		local function git_branch()
@@ -38,6 +46,10 @@ return {
 			return nil
 		end
 		local branch = git_branch()
+		-- background git stats (SPEC §6.8 status bar): nil until the first refresh answers
+		local changed = nil -- number of changed files
+		local pr = nil -- { number, url } of the branch's pull request
+		local pr_branch = nil -- the branch `pr` was looked up for
 
 		local function fmt_k(n)
 			if n >= 1e6 then
@@ -138,7 +150,20 @@ return {
 				if branch then
 					segs[#segs + 1] = { text = ui.icon("branch") .. " " .. branch, style = "MareDim" }
 				end
-				return ui.Line(ui.Segments(segs, "right"))
+				local line = ui.Line(ui.Segments(segs, "right"))
+				-- the pull request (an OSC 8 link where supported) and the changed-file count
+				local extra = {}
+				if pr and pr_branch == branch then
+					extra[#extra + 1] = ui.Span(ui.icon("pr") .. " #" .. tostring(pr.number)):hl("MareDim"):link(pr.url)
+				end
+				if changed and changed > 0 then
+					extra[#extra + 1] = ui.Span(ui.icon("changes") .. " " .. changed):hl("MareDim")
+				end
+				for _, sp in ipairs(extra) do
+					table.insert(line.spans, ui.Span(" · "):hl("MareSubtle"))
+					table.insert(line.spans, sp)
+				end
+				return line
 			end,
 		})
 		ctx:on("permission/changed", function(ev)
@@ -337,6 +362,58 @@ return {
 		ctx:on("llm/providers-changed", refresh)
 		ctx:on("usage/changed", refresh)
 		ctx:on("status/changed", run_external)
+		-- git stats in the background (a coroutine awaiting the processes): one refresh at a
+		-- time; the bar keeps the last result meanwhile
+		local refreshing = false
+		local function refresh_git()
+			if refreshing or not branch or not ui.connected() then
+				return
+			end
+			refreshing = true
+			ctx:spawn(function()
+				local dirty = false
+				if cfg.changed_files then
+					local ok, r = pcall(mare.proc.run, {
+						cmd = "git",
+						args = { "status", "--porcelain=v1", "--untracked-files=normal" },
+						timeout_ms = cfg.git_timeout_ms,
+						max_output = 1024 * 1024,
+					})
+					if ok and r and r.code == 0 and not r.timed_out then
+						local n = 0
+						for _ in string.gmatch(r.stdout or "", "[^\n]+") do
+							n = n + 1
+						end
+						dirty = dirty or n ~= changed
+						changed = n
+					end
+				end
+				-- the pull request only when the branch changed (gh asks GitHub)
+				if cfg.pr and pr_branch ~= branch and mare.proc.which and mare.proc.which("gh") then
+					local looked = branch
+					local ok, r = pcall(mare.proc.run, {
+						cmd = "gh",
+						args = { "pr", "view", "--json", "number,url" },
+						timeout_ms = cfg.pr_timeout_ms,
+						max_output = 64 * 1024,
+					})
+					local found = nil
+					if ok and r and r.code == 0 and not r.timed_out then
+						local okj, j = pcall(mare.json.decode, r.stdout or "")
+						if okj and type(j) == "table" and j.number then
+							found = { number = j.number, url = j.url }
+						end
+					end
+					pr, pr_branch = found, looked
+					dirty = true
+				end
+				refreshing = false
+				if dirty then
+					ctx.ui:invalidate("right")
+				end
+			end)
+		end
+		ctx:on("app/ready", refresh_git)
 		ctx:on("agent/end", function()
 			run_external()
 			local b = git_branch()
@@ -344,6 +421,7 @@ return {
 				branch = b
 				ctx.ui:invalidate("right")
 			end
+			refresh_git()
 		end)
 	end,
 }

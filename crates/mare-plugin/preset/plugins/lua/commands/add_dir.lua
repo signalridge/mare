@@ -1,0 +1,28 @@
+-- /add-dir: implementation of the command registered by plugins/commands.lua (the entry
+-- layer); loaded on the first /add-dir (SPEC §3.2.1). Runs in the commands plugin's env.
+return function(ctx, args)
+	if not mare.workspace then
+		error("workspace support is not available")
+	end
+	if args == "" then
+		ui.overlay(
+			"Workspace",
+			ui.Lines((function()
+				local out = {}
+				for _, d in ipairs(mare.workspace.dirs()) do
+					out[#out + 1] = ui.Line({ ui.Span(d) })
+				end
+				return out
+			end)())
+		)
+		return
+	end
+	local p = mare.fs.resolve(args)
+	local st = mare.fs.stat(p)
+	if not st or st.kind ~= "dir" then
+		error("not a directory: " .. args)
+	end
+	mare.workspace.add(p)
+	ctx:emit("workspace/changed", { dirs = mare.workspace.dirs() })
+	ui.notify("Added to workspace: " .. p, "success")
+end

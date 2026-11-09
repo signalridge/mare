@@ -1,0 +1,374 @@
+//! Plain line-by-line frontend for `TERM=dumb` (SPEC §6.5 可访问性和降级): no cursor movement, no
+//! escape sequences, no raw mode. The terminal's own line editing reads the input; finished
+//! output is printed as plain text lines, a streaming answer one finished Markdown block at a
+//! time (the same "only completed blocks are final" rule the TUI uses for scrollback commits).
+//! Selections and confirmations become numbered questions answered by the next input line, so
+//! approvals still work.
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::sync::Arc;
+
+use anyhow::Result;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt};
+use tokio::sync::{mpsc, oneshot};
+
+use mare_host::{Host, HostOptions};
+use mare_shared::style::{Line, Theme};
+use mare_shared::ui::{Node, SelectReply, UiCmd, UiShared};
+use mare_tui::markdown::StreamingMarkdown;
+use mare_tui::render::{STATIC_FRAME, render_node};
+
+/// `TERM=dumb`: the terminal can't move the cursor (SPEC §6.5).
+pub fn is_dumb(var: &dyn Fn(&str) -> Option<String>) -> bool {
+    var("TERM").is_some_and(|t| t == "dumb")
+}
+
+/// Run the interactive session on stdin / stdout.
+pub async fn run(opts: HostOptions, initial: Option<String>) -> Result<i32> {
+    let ui = UiShared::new();
+    let (tx, rx) = mpsc::unbounded_channel();
+    *ui.tx.write().unwrap() = Some(tx);
+    let width = crossterm::terminal::size()
+        .ok()
+        .map(|(w, _)| w)
+        .filter(|w| *w > 0)
+        .or_else(|| std::env::var("COLUMNS").ok().and_then(|c| c.parse().ok()))
+        .unwrap_or(80);
+    ui.width.store(width, std::sync::atomic::Ordering::Relaxed);
+    ui.height.store(24, std::sync::atomic::Ordering::Relaxed);
+    // no images and no hyperlinks: nothing but text reaches the terminal
+    mare_tui::image::set_protocol(mare_tui::image::Protocol::None);
+    let host = Host::with_ui(opts, ui.clone()).await?;
+    let input = tokio::io::BufReader::new(tokio::io::stdin());
+    let mut out = std::io::stdout();
+    let code = drive(host.clone(), ui, rx, input, &mut out, initial, true).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(4), host.shutdown()).await;
+    Ok(code)
+}
+
+struct PlainBlock {
+    kind: String,
+    node: Option<Node>,
+    md: Option<StreamingMarkdown>,
+    /// Markdown rows already printed (only finished blocks are printed while streaming)
+    printed: usize,
+}
+
+/// A question waiting for the next input line.
+enum Pending {
+    Select { n: usize, default: usize, confirm: bool, reply: oneshot::Sender<Option<SelectReply>> },
+    Input { reply: oneshot::Sender<Option<String>> },
+}
+
+struct Plain<'a, W: Write> {
+    out: &'a mut W,
+    ui: Arc<UiShared>,
+    blocks: HashMap<u64, PlainBlock>,
+    pending: Option<Pending>,
+    working: Option<String>,
+    quit: bool,
+}
+
+impl<W: Write> Plain<'_, W> {
+    fn width(&self) -> usize {
+        self.ui.width.load(std::sync::atomic::Ordering::Relaxed).max(20) as usize
+    }
+
+    fn theme(&self) -> Theme {
+        self.ui.theme.read().unwrap().clone()
+    }
+
+    fn print_lines(&mut self, lines: &[Line]) {
+        for l in lines {
+            let _ = writeln!(self.out, "{}", l.plain().trim_end());
+        }
+        let _ = self.out.flush();
+    }
+
+    fn say(&mut self, text: &str) {
+        let _ = writeln!(self.out, "{text}");
+        let _ = self.out.flush();
+    }
+
+    fn prompt(&mut self) {
+        if self.pending.is_none() && self.working.is_none() && !self.quit {
+            let _ = write!(self.out, "> ");
+            let _ = self.out.flush();
+        }
+    }
+
+    fn render_block(&self, b: &mut PlainBlock) -> Vec<Line> {
+        let (w, theme) = (self.width(), self.theme());
+        match (&b.node, b.md.as_mut()) {
+            (Some(n), _) => render_node(n, w, &theme, STATIC_FRAME),
+            (None, Some(md)) => md.render(w, &theme),
+            _ => vec![],
+        }
+    }
+
+    /// Print what became final: a streaming answer's finished blocks.
+    fn flush_stable(&mut self, id: u64) {
+        let Some(mut b) = self.blocks.remove(&id) else { return };
+        if b.node.is_none()
+            && let Some(md) = b.md.as_mut()
+        {
+            let lines = md.render(self.width(), &self.theme());
+            let stable = md.stable_lines().min(lines.len());
+            if stable > b.printed {
+                let rows = lines[b.printed..stable].to_vec();
+                self.print_lines(&rows);
+                b.printed = stable;
+            }
+        }
+        self.blocks.insert(id, b);
+    }
+
+    fn finish(&mut self, id: u64) {
+        let Some(mut b) = self.blocks.remove(&id) else { return };
+        // the user's own line is already on screen (the terminal echoed it)
+        if b.kind == "user" {
+            return;
+        }
+        let lines = self.render_block(&mut b);
+        let rows: Vec<Line> = lines.into_iter().skip(b.printed).collect();
+        if !rows.is_empty() {
+            self.print_lines(&rows);
+        }
+    }
+
+    fn handle(&mut self, cmd: UiCmd) {
+        match cmd {
+            UiCmd::BlockPush { id, kind, patch } => {
+                let mut b = PlainBlock { kind, node: None, md: None, printed: 0 };
+                apply(&mut b, patch);
+                self.blocks.insert(id, b);
+                self.flush_stable(id);
+            }
+            UiCmd::BlockUpdate { id, patch } => {
+                if let Some(b) = self.blocks.get_mut(&id) {
+                    apply(b, patch);
+                }
+                self.flush_stable(id);
+            }
+            UiCmd::BlockFinish { id } => self.finish(id),
+            UiCmd::BlockRemove { id } => {
+                self.blocks.remove(&id);
+            }
+            UiCmd::Print { node } => {
+                let lines = render_node(&node, self.width(), &self.theme(), STATIC_FRAME);
+                self.print_lines(&lines);
+            }
+            UiCmd::Overlay { title, node } | UiCmd::TranscriptView { title, node } => {
+                self.say(&format!("── {title} ──"));
+                let lines = render_node(&node, self.width(), &self.theme(), STATIC_FRAME);
+                self.print_lines(&lines);
+            }
+            UiCmd::Notify { text, level } => {
+                let tag = match level.as_str() {
+                    "error" => "error",
+                    "warning" | "warn" => "warning",
+                    _ => "info",
+                };
+                self.say(&format!("[{tag}] {text}"));
+            }
+            UiCmd::Working { label, .. } => {
+                let was_idle = self.working.is_none();
+                self.working = label;
+                if was_idle && self.working.is_some() {
+                    self.say("(working… Ctrl+C interrupts)");
+                }
+                if !was_idle && self.working.is_none() {
+                    self.prompt();
+                }
+            }
+            UiCmd::Select { title, items, selected, kind, body, reply, tabs, tab, .. } => {
+                // a tabbed select asks about its first (or initial) tab's items
+                let items = if items.is_empty() {
+                    tabs.into_iter().nth(tab).map(|t| t.items).unwrap_or_default()
+                } else {
+                    items
+                };
+                let confirm = kind == "confirm";
+                if !title.is_empty() {
+                    self.say(&title);
+                }
+                for b in &body {
+                    self.say(&format!("  {b}"));
+                }
+                if confirm {
+                    let yes = items.first().map(|i| i.label.clone()).unwrap_or_else(|| "Yes".into());
+                    let no = items.get(1).map(|i| i.label.clone()).unwrap_or_else(|| "No".into());
+                    let _ = write!(self.out, "{yes} / {no} [y/n]> ");
+                } else {
+                    let mut n = 0;
+                    for it in &items {
+                        if it.header {
+                            self.say(&format!("  {}", it.label));
+                            continue;
+                        }
+                        n += 1;
+                        let detail = it.detail.as_deref().map(|d| format!("  {d}")).unwrap_or_default();
+                        let mark = if n == selected + 1 { "*" } else { " " };
+                        self.say(&format!("{mark}{n:>3}. {}{detail}", it.label));
+                    }
+                    let _ = write!(self.out, "choose 1-{n} (Enter: {}, q: cancel)> ", selected + 1);
+                }
+                let _ = self.out.flush();
+                self.pending = Some(Pending::Select { n: items.len(), default: selected, confirm, reply });
+            }
+            UiCmd::Input { title, secret, reply, .. } => {
+                if secret {
+                    self.say("(this terminal can't hide what you type)");
+                }
+                let _ = write!(self.out, "{title}> ");
+                let _ = self.out.flush();
+                self.pending = Some(Pending::Input { reply });
+            }
+            UiCmd::Exit | UiCmd::ExitForce => self.quit = true,
+            // cursor, color and terminal-control features have nothing to do here
+            _ => {}
+        }
+    }
+
+    /// An input line answers the pending question; true when it did.
+    fn answer(&mut self, line: &str) -> bool {
+        let Some(p) = self.pending.take() else { return false };
+        let t = line.trim();
+        match p {
+            Pending::Input { reply } => {
+                let _ = reply.send(Some(line.to_string()));
+            }
+            Pending::Select { confirm: true, reply, default, .. } => {
+                let pick = match t.to_ascii_lowercase().as_str() {
+                    "y" | "yes" => Some(0),
+                    "n" | "no" => Some(1),
+                    "" => Some(default),
+                    _ => None,
+                };
+                let _ = reply.send(pick.map(|index| SelectReply { index, ..Default::default() }));
+            }
+            Pending::Select { n, default, reply, .. } => {
+                let pick = if t.is_empty() {
+                    Some(default)
+                } else {
+                    t.parse::<usize>().ok().filter(|i| (1..=n).contains(i)).map(|i| i - 1)
+                };
+                if pick.is_none() && !matches!(t, "q" | "Q") {
+                    let _ = writeln!(self.out, "(not a choice: cancelled)");
+                }
+                let _ = reply.send(pick.map(|index| SelectReply { index, ..Default::default() }));
+            }
+        }
+        true
+    }
+}
+
+fn apply(b: &mut PlainBlock, p: mare_shared::ui::BlockPatch) {
+    if let Some(k) = p.kind {
+        b.kind = k;
+    }
+    if let Some(n) = p.node {
+        b.node = Some(n);
+    }
+    if let Some(m) = p.markdown {
+        let mut sm = StreamingMarkdown::new();
+        sm.set_text(&m);
+        b.md = Some(sm);
+        b.printed = 0;
+    }
+    if let Some(a) = p.append {
+        b.md.get_or_insert_with(StreamingMarkdown::new).push(&a);
+    }
+}
+
+/// The plain session loop over any line input and output (tests drive it in-process). Input EOF
+/// ends the session once the running turn is over.
+pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
+    host: Arc<Host>,
+    ui: Arc<UiShared>,
+    mut rx: mpsc::UnboundedReceiver<UiCmd>,
+    input: R,
+    out: &mut W,
+    initial: Option<String>,
+    interactive: bool,
+) -> i32 {
+    let mut p = Plain { out, ui, blocks: HashMap::new(), pending: None, working: None, quit: false };
+    p.say("mare (plain mode for TERM=dumb) — type a message, Enter sends; /exit quits");
+    for p2 in host.kernel.problems() {
+        p.say(&format!("[warning] {p2}"));
+    }
+    {
+        let h = host.clone();
+        tokio::task::spawn_local(async move {
+            h.emit_json("app/ready", serde_json::json!({})).await;
+            h.emit_json("ui/ready", serde_json::json!({})).await;
+        });
+    }
+    if let Some(text) = initial.filter(|t| !t.trim().is_empty()) {
+        let h = host.clone();
+        tokio::task::spawn_local(async move { h.submit(&text).await });
+    }
+    let mut lines = input.lines();
+    let mut eof = false;
+    let mut prompted = false;
+    // after input ends: leave once nothing has happened for a moment (a submitted line may start a
+    // turn a little later, or be a command that never does)
+    let mut quiet_since = std::time::Instant::now();
+    let quiet = std::time::Duration::from_millis(300);
+    loop {
+        if p.quit
+            || (eof && p.working.is_none() && p.pending.is_none() && rx.is_empty() && quiet_since.elapsed() > quiet)
+        {
+            break;
+        }
+        if !prompted {
+            // give plugins (welcome line, a submitted prompt) a moment before the first prompt
+            tokio::task::yield_now().await;
+            while let Ok(c) = rx.try_recv() {
+                p.handle(c);
+            }
+            p.prompt();
+            prompted = true;
+        }
+        tokio::select! {
+            biased;
+            Some(cmd) = rx.recv() => {
+                quiet_since = std::time::Instant::now();
+                p.handle(cmd);
+                while let Ok(c) = rx.try_recv() {
+                    p.handle(c);
+                }
+            }
+            line = lines.next_line(), if !eof => match line {
+                Ok(Some(l)) => {
+                    quiet_since = std::time::Instant::now();
+                    if !p.answer(&l) && !l.trim().is_empty() {
+                        let h = host.clone();
+                        tokio::task::spawn_local(async move { h.submit(&l).await });
+                    } else if p.pending.is_none() {
+                        p.prompt();
+                    }
+                }
+                _ => {
+                    eof = true;
+                    // nobody can answer a question any more
+                    if p.pending.is_some() {
+                        p.answer("q");
+                    }
+                }
+            },
+            _ = tokio::signal::ctrl_c(), if interactive => {
+                if p.working.is_some() {
+                    let _ = host.abort().await;
+                } else {
+                    break;
+                }
+            }
+            // an idle tick so EOF with an idle host ends the loop
+            _ = tokio::time::sleep(std::time::Duration::from_millis(50)), if eof => {}
+        }
+    }
+    let _ = host.abort().await;
+    0
+}

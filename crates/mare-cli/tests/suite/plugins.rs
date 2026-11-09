@@ -539,3 +539,30 @@ async fn loader_reset_and_prune_clear_the_bytecode_cache() {
     })
     .await
 }
+
+/// Built-ins in two layers (SPEC §3.2.1): the entry registers the command at startup, the
+/// implementation module (`preset/plugins/lua/commands/*.lua`) loads on its first use, owned by
+/// the plugin (dropped from `package.loaded` on /reload). Other plugins' modules can't be
+/// reached through a built-in's name space.
+#[tokio::test]
+async fn builtin_implementation_modules_load_on_first_use() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        global(&h, "CMD", h.service_table("commands").unwrap());
+        let loaded = |m: &'static str| {
+            let h = h.clone();
+            async move { eval::<bool>(&h, &format!("return package.loaded[{m:?}] ~= nil")).await }
+        };
+        assert!(eval::<bool>(&h, "return CMD:get(nil, 'plugins') ~= nil").await, "registered at startup");
+        assert!(!loaded("commands.plugins").await, "not loaded before the first /plugins");
+        exec(&h, "CMD:run(nil, '/plugins')").await;
+        assert!(loaded("commands.plugins").await, "loaded by the first /plugins");
+        h.kernel.reload(Some("commands")).await.unwrap();
+        assert!(!loaded("commands.plugins").await, "a reload drops the plugin's modules");
+        let err: String = eval(&h, r#"local ok, e = pcall(require, "nosuchplugin.panel"); return tostring(e)"#).await;
+        assert!(err.contains("not found"), "{err}");
+        h.shutdown().await;
+    })
+    .await
+}

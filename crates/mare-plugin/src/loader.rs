@@ -60,6 +60,18 @@ pub const BUILTINS: &[(&str, &str)] = builtins!(mare_macro::plugin_preset);
 #[cfg(not(debug_assertions))]
 pub const BUILTIN_BYTECODE: &[(&str, &[u8])] = builtins!(mare_macro::plugin_bytecode);
 
+/// Implementation modules of the two-layer built-ins (`preset/plugins/lua/<plugin>/<mod>.lua`,
+/// SPEC §3.2.1): (module name, source, bytecode). Debug builds `require` them from the source
+/// tree instead (the kernel's module searcher).
+#[cfg(not(debug_assertions))]
+pub const BUILTIN_MODULES: &[(&str, &str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/builtin_modules.rs"));
+
+#[cfg(not(debug_assertions))]
+fn module_bytecode() -> &'static [(&'static str, &'static [u8])] {
+    static M: std::sync::OnceLock<Vec<(&'static str, &'static [u8])>> = std::sync::OnceLock::new();
+    M.get_or_init(|| BUILTIN_MODULES.iter().map(|(n, _, b)| (*n, *b)).collect())
+}
+
 /// The scripted `faux` provider: tests, debug builds and `just bench` only (SPEC §3.5.1) —
 /// release builds without the `faux` feature don't ship it.
 #[cfg(all(not(debug_assertions), feature = "faux"))]
@@ -78,6 +90,39 @@ pub fn builtin_text(name: &str) -> Option<std::borrow::Cow<'static, str>> {
     #[cfg(not(debug_assertions))]
     {
         BUILTINS.iter().find(|(n, _)| *n == name).map(|(_, c)| std::borrow::Cow::Borrowed(*c))
+    }
+}
+
+/// Every built-in implementation module as (path relative to `plugins/lua/`, source): the
+/// runtime directory mirrors them next to the plugins, so a copied built-in (or
+/// `MARE_DEV_PLUGINS` pointed at those files) still finds its `lua/` modules.
+pub fn builtin_module_texts() -> Vec<(String, std::borrow::Cow<'static, str>)> {
+    #[cfg(debug_assertions)]
+    {
+        fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, std::borrow::Cow<'static, str>)>) {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(root, &p, out);
+                } else if p.extension().and_then(|s| s.to_str()) == Some("lua")
+                    && let Ok(text) = std::fs::read_to_string(&p)
+                {
+                    let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+                    out.push((rel, std::borrow::Cow::Owned(text)));
+                }
+            }
+        }
+        let root = Path::new(mare_macro::preset_dir!()).join("plugins").join("lua");
+        let mut out = vec![];
+        walk(&root, &root, &mut out);
+        out
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        BUILTIN_MODULES
+            .iter()
+            .map(|(n, src, _)| (format!("{}.lua", n.replace('.', "/")), std::borrow::Cow::Borrowed(*src)))
+            .collect()
     }
 }
 
@@ -142,6 +187,7 @@ pub fn builtin_sources() -> Vec<PluginSource> {
     // release builds: embedded bytecode; MARE_DEV_PLUGINS=<dir> overrides with files on disk
     #[cfg(not(debug_assertions))]
     {
+        mare_kernel::set_builtin_modules(module_bytecode());
         let dev = std::env::var("MARE_DEV_PLUGINS").ok().map(PathBuf::from);
         BUILTIN_BYTECODE
             .iter()

@@ -168,6 +168,10 @@ pub fn list_rows(
                     if st.bold {
                         s.style.bold = true;
                     }
+                    // NO_COLOR: the selection is reverse video instead of a background
+                    if st.reverse {
+                        s.style.reverse = true;
+                    }
                 }
                 l.fill_bg = st.bg;
             } else {

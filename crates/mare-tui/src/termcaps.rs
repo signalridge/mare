@@ -95,6 +95,19 @@ pub fn detect(var: &dyn Fn(&str) -> Option<String>) -> Option<TermCaps> {
     Some(c)
 }
 
+/// Cells kept free at the end of every row (SPEC §8.1 字符宽度: "tmux 和 screen 有自己的宽度表，
+/// 行尾留余量"): a multiplexer measures characters with its own (often older) width table, so a
+/// row the renderer thinks fills the line exactly can wrap there and shift the live area. One
+/// cell absorbs a single disagreement (an emoji or an ambiguous-width glyph counted 1 by mare and
+/// 2 by tmux). Zero elsewhere.
+pub fn line_end_margin(var: &dyn Fn(&str) -> Option<String>) -> usize {
+    let var = |k: &str| var(k).filter(|v| !v.is_empty());
+    let term = var("TERM").unwrap_or_default();
+    let tmux = var("TMUX").is_some() || term.starts_with("tmux");
+    let screen = var("STY").is_some() || term.starts_with("screen");
+    usize::from(tmux || screen)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,5 +129,14 @@ mod tests {
         let k = detect(&env(&[("TERM_PROGRAM", "ghostty"), ("TMUX", "/tmp/x")])).unwrap();
         assert!(!k.kitty_keyboard && k.quirk.unwrap().starts_with("tmux"));
         assert_eq!(detect(&env(&[("TERM", "xterm")])), None);
+    }
+
+    #[test]
+    fn multiplexers_get_a_line_end_margin() {
+        assert_eq!(line_end_margin(&env(&[("TERM_PROGRAM", "ghostty")])), 0);
+        assert_eq!(line_end_margin(&env(&[("TMUX", "/tmp/tmux-1/default,1,0")])), 1);
+        assert_eq!(line_end_margin(&env(&[("TERM", "screen-256color")])), 1);
+        assert_eq!(line_end_margin(&env(&[("STY", "123.pts-0")])), 1);
+        assert_eq!(line_end_margin(&env(&[("TMUX", "")])), 0, "an empty variable means unset");
     }
 }

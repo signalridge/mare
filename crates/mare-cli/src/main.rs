@@ -17,6 +17,7 @@ mod hardening;
 mod headless;
 mod login_cmd;
 mod peer;
+mod plain;
 mod rpc;
 mod sandbox_cmd;
 mod signals;
@@ -687,6 +688,10 @@ async fn run(cli: Cli) -> Result<i32> {
             }
             let _ = std::fs::remove_file(&file);
             Ok(code)
+        }
+        // TERM=dumb: no cursor movement at all — plain line-by-line text (SPEC §6.5)
+        Mode::Tui if crate::plain::is_dumb(&|k| std::env::var(k).ok()) => {
+            crate::plain::run(opts, if prompt.is_empty() { None } else { Some(prompt) }).await
         }
         Mode::Tui => {
             crate::app::run(opts, if prompt.is_empty() { None } else { Some(prompt) }, cli.startuptime.clone()).await

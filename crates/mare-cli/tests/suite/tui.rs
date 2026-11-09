@@ -389,7 +389,11 @@ async fn the_approval_dialog_allows_and_denies() {
         let mut t = Term::with(script, cfg, 80, 24).await;
         let cwd = t._env.cwd.clone();
         t.submit("write a").await;
-        t.until("the approval dialog", |s| s.contains("Allow once")).await;
+        // the dialog and the running turn (spinner, queue placeholder) are separate events
+        t.until("the approval dialog over the running turn", |s| {
+            s.contains("Allow once") && s.contains("esc to interrupt")
+        })
+        .await;
         insta::assert_snapshot!("approval_dialog", t.snap().await);
         t.key(KeyCode::Enter, KeyModifiers::NONE);
         t.idle().await;
@@ -702,6 +706,228 @@ async fn several_paste_placeholders_submit_their_own_content() {
         let h = t.history();
         assert!(h.contains("alpha 14") && h.contains("beta 14"), "{h}");
         assert!(!h.contains("[Pasted text"), "{h}");
+    })
+    .await
+}
+
+/// Exiting with a background job still running asks first and lists it; "no" stays, "yes"
+/// leaves; without jobs Ctrl+D leaves at once (SPEC §8.1, Kimi 23921e9f2).
+#[cfg(unix)]
+#[tokio::test]
+async fn exit_with_running_background_jobs_asks_first() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        let jobs = t.vt.host.service_table("jobs").unwrap();
+        t.vt.host.lua().globals().set("J", jobs).unwrap();
+        t.vt.host
+            .lua()
+            .load(r#"JOB = J:start(nil, { kind = "bash", description = "sleep 30", cmd = "sleep", args = { "30" }, background = true })"#)
+            .exec_async()
+            .await
+            .unwrap();
+        t.step().await;
+        // the startup notice card would cover the dialog
+        t.vt.dismiss_notices();
+        t.key(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        t.until("the exit confirmation", |s| s.contains("1 background job is still") && s.contains("sleep 30")).await;
+        assert!(!t.vt.quit_requested());
+        t.key(KeyCode::Char('n'), KeyModifiers::NONE);
+        t.until("the dialog to close", |s| !s.contains("still running")).await;
+        assert!(!t.vt.quit_requested(), "answering no stays");
+        t.key(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        t.until("the exit confirmation again", |s| s.contains("still running")).await;
+        t.key(KeyCode::Char('y'), KeyModifiers::NONE);
+        let end = Instant::now() + Duration::from_secs(5);
+        while !t.vt.quit_requested() {
+            assert!(Instant::now() < end, "confirmed exit never quit; screen:\n{}", t.screen());
+            t.step().await;
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        t.vt.host.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn ctrl_d_without_jobs_exits_at_once() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.key(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        t.step().await;
+        assert!(t.vt.quit_requested());
+    })
+    .await
+}
+
+/// SPEC §6.3.1 "都是 Lua 组件": the key hint line, the select frame (search line, empty text) and
+/// the confirm dialog come from `mare.ui.KeyHints` / `Select` / `Confirm`; overriding them in Lua
+/// changes what the core draws.
+#[tokio::test]
+async fn overlay_shell_pieces_are_overridable_lua_components() {
+    local(async {
+        let mut t = Term::new(json!([]), 70, 24).await;
+        exec(
+            &t.vt.host,
+            r#"
+            mare.ui.KeyHints.sep = " ~ "
+            mare.ui.Select.empty = "(nothing here)"
+            function mare.ui.Confirm:render(c)
+                return mare.ui.Block(mare.ui.Line({ mare.ui.Span("custom " .. c.prompt) }), { title = "Sure?" })
+            end
+            "#,
+        )
+        .await;
+        t.key(KeyCode::Char('?'), KeyModifiers::NONE);
+        t.until("the key menu", |s| s.contains("transcript")).await;
+        t.until("the hint line from KeyHints", |s| s.contains("run ~ type search ~ Esc back")).await;
+        t.vt.type_str("zzzzqq");
+        t.until("the empty text from Select", |s| s.contains("(nothing here)")).await;
+        t.key(KeyCode::Esc, KeyModifiers::NONE);
+        t.until("the menu to close", |s| !s.contains("(nothing here)")).await;
+        // a confirm dialog drawn by the replaced Confirm:render
+        let h = t.vt.host.clone();
+        let answer =
+            tokio::task::spawn_local(async move { eval::<bool>(&h, "return mare.ui.confirm('Delete it?')").await });
+        t.until("the custom dialog", |s| s.contains("custom Delete it?") && s.contains("Sure?")).await;
+        t.key(KeyCode::Char('y'), KeyModifiers::NONE);
+        t.step().await;
+        assert!(answer.await.unwrap(), "y answers yes");
+    })
+    .await
+}
+
+/// SPEC §6.5 / §6.5.2: select mode turns mouse reporting on; a drag in the live area selects
+/// text (reverse video) and releasing copies it through the clipboard primitive (OSC 52 here),
+/// then the mouse goes back to the terminal.
+#[tokio::test]
+async fn select_mode_copies_a_drag_in_the_live_area() {
+    local(async {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        // the terminal path of the clipboard primitive, on any machine (debug-build seam)
+        unsafe { std::env::set_var("MARE_TEST_CLIPBOARD", "osc52") };
+        let body: String = (1..=40).map(|i| format!("line {i}\n\n")).collect();
+        let mut t = Term::new(json!([{ "text": body }]), 70, 16).await;
+        t.submit("fill the screen").await;
+        t.idle().await;
+        t.vt.action("select-mode");
+        t.step().await;
+        assert!(t.vt.selecting());
+        t.until("the select-mode hints", |s| s.contains("drag select text")).await;
+        let screen = t.screen();
+        let (row, line) = screen.lines().enumerate().find(|(_, l)| l.contains("Ask mare")).expect("the input box");
+        let col = line.find("Ask mare").map(|b| line[..b].chars().count()).unwrap() as u16;
+        t.vt.mouse(MouseEventKind::Down(MouseButton::Left), col, row as u16);
+        t.vt.mouse(MouseEventKind::Drag(MouseButton::Left), col + 7, row as u16);
+        t.step().await;
+        assert!(t.parser.screen().cell(row as u16, col).unwrap().inverse(), "the selection shows reversed");
+        let _ = t.vt.output();
+        t.vt.mouse(MouseEventKind::Up(MouseButton::Left), col + 7, row as u16);
+        let out = String::from_utf8_lossy(&t.vt.output()).into_owned();
+        let want = mare_binding::clipboard::osc52_sequence("Ask mare", false).unwrap();
+        assert!(out.contains(&want), "OSC 52 with the selected text: {out:?}");
+        assert!(out.contains("\x1b[?1002l"), "the mouse is the terminal's again");
+        assert!(!t.vt.selecting());
+        t.until("the honest report", |s| s.contains("Selection sent to the")).await;
+        unsafe { std::env::remove_var("MARE_TEST_CLIPBOARD") };
+    })
+    .await
+}
+
+/// SPEC §6.5: NO_COLOR keeps every color out of the frames (bold and reverse stay).
+#[tokio::test]
+async fn no_color_writes_no_color_sequences() {
+    local(async {
+        unsafe { std::env::set_var("NO_COLOR", "1") };
+        let mut t = Term::new(json!([{ "text": "plain **bold** `code`" }]), 60, 16).await;
+        t.submit("hi").await;
+        t.idle().await;
+        t.key(KeyCode::Char('?'), KeyModifiers::NONE);
+        t.vt.frame().await;
+        let out = String::from_utf8_lossy(&t.vt.output()).into_owned();
+        unsafe { std::env::remove_var("NO_COLOR") };
+        for bad in ["[38;", "[48;", "[3m", "[2m"] {
+            assert!(!out.contains(bad), "{bad:?} in a NO_COLOR frame: {out:?}");
+        }
+        assert!(out.contains("\x1b[7m"), "the selected row is reverse video");
+    })
+    .await
+}
+
+/// SPEC §6.5: `reduce_motion` draws a static marker instead of the spinner.
+#[tokio::test]
+async fn reduce_motion_holds_the_spinner_still() {
+    local(async {
+        let slow: String = "word ".repeat(60);
+        let mut t =
+            Term::with(json!([{ "text": slow, "delay_ms": 30 }]), json!({ "reduce_motion": true }), 80, 16).await;
+        t.submit("go").await;
+        t.until("the working line", |s| {
+            s.lines().any(|l| l.trim_start().starts_with("• ") && l.contains("esc to interrupt"))
+        })
+        .await;
+        let spinning = |s: &str| s.chars().any(|c| mare_tui::render::SPINNER.iter().any(|g| g.starts_with(c)));
+        assert!(!spinning(&t.screen()), "no braille spinner:\n{}", t.screen());
+        t.idle().await;
+    })
+    .await
+}
+
+/// SPEC §6.8: in the model picker Tab edits the highlighted model's reasoning effort; Alt+M
+/// cycles the favorite models without the picker.
+#[tokio::test]
+async fn model_picker_tab_edits_effort_and_alt_m_cycles_favorites() {
+    local(async {
+        let cfg = json!({ "favorite_models": ["faux/echo", "faux/echo2"], "effort": "low" });
+        let mut t = Term::with(json!([]), cfg, 100, 24).await;
+        t.key(KeyCode::Char('p'), KeyModifiers::ALT);
+        t.until("the model picker", |s| s.contains("Select model") && s.contains("Tab parameters")).await;
+        t.key(KeyCode::Tab, KeyModifiers::NONE);
+        t.until("the effort picker", |s| s.contains("Reasoning effort · faux/echo")).await;
+        t.key(KeyCode::End, KeyModifiers::NONE);
+        t.key(KeyCode::Enter, KeyModifiers::NONE);
+        t.until("effort high", |s| s.contains("Faux Echo high")).await;
+        t.key(KeyCode::Char('m'), KeyModifiers::ALT);
+        t.until("the next favorite", |s| s.contains("Model: faux/echo2 (2/2)")).await;
+        t.key(KeyCode::Char('m'), KeyModifiers::ALT);
+        t.until("back to the first", |s| s.contains("Model: faux/echo (1/2)")).await;
+    })
+    .await
+}
+
+/// SPEC §6.8 status bar: changed-file count (and branch) from git, refreshed in the background.
+#[tokio::test]
+async fn the_status_bar_shows_changed_files_from_git() {
+    local(async {
+        let prepare = |env: &TestEnv| {
+            let git = |args: &[&str]| {
+                std::process::Command::new("git").args(args).current_dir(&env.cwd).output().map(|o| o.status.success())
+            };
+            if !git(&["init", "-q", "-b", "trunk"]).unwrap_or(false) {
+                return;
+            }
+            std::fs::write(env.cwd.join("a.txt"), "a").unwrap();
+            std::fs::write(env.cwd.join("b.txt"), "b").unwrap();
+        };
+        let mut t = Term::build(json!([]), json!({ "icons": "ascii" }), json!({}), 120, 16, prepare).await;
+        if !t._env.cwd.join(".git").exists() {
+            return; // no git here
+        }
+        t.until("the changed-file count", |s| s.contains("@ trunk") && s.contains("+- 2")).await;
+    })
+    .await
+}
+
+/// SPEC §6.5: TERM=dumb runs a plain line-by-line session — no escape sequences at all, the
+/// answer printed as text.
+#[tokio::test]
+async fn the_dumb_terminal_session_is_plain_text() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut b = env.host().faux(json!([{ "text": "Hello **there**\n\n- one\n- two" }]));
+        b.opts.mode = Mode::Tui;
+        let out = mare_cli::testkit::plain_session(b.opts, 60, "hi\n").await.unwrap();
+        assert!(!out.contains('\x1b'), "no escape sequences: {out:?}");
+        assert!(out.contains("Hello there") && out.contains("one") && out.contains("two"), "{out}");
     })
     .await
 }

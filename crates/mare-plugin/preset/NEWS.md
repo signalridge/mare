@@ -10,3 +10,6 @@ version, `## <version>`.
 - Extras: the official optional plugins, toggled in the `/pkg` Extras tab.
 - `/diff` and `/rewind` (files back to before a turn); `/undo` rewinds the conversation.
 - `/lua`: a Lua console in mare's running state.
+- Alt+S selects live-area text with the mouse and copies it; Alt+M cycles favorite / recent
+  models; Tab in `/model` sets the reasoning effort; the status bar shows the PR and changed files.
+- `NO_COLOR`, `TERM=dumb` (plain line-by-line mode) and `mare.o.reduce_motion` are honoured.

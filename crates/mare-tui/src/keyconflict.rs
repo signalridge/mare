@@ -117,6 +117,29 @@ pub fn find(bindings: &[(String, String)], table: &[Entry], terms: &[&str]) -> V
     out
 }
 
+/// Ambiguous bindings (SPEC §8.1 part two: "配置里的快捷键有歧义时加载阶段就报错", Codex
+/// `tui/src/keymap.rs` `validate_conflicts`): a key bound on its own that is also the first
+/// key(s) of a longer sequence — the shorter binding always fires first, so the sequence can
+/// never be typed. One message per clash, sorted.
+pub fn ambiguous(bindings: &[(String, String)]) -> Vec<String> {
+    let mut out = vec![];
+    for (seq, seq_action) in bindings {
+        let tokens: Vec<&str> = seq.split(' ').collect();
+        for n in 1..tokens.len() {
+            let prefix = tokens[..n].join(" ");
+            if let Some((_, action)) = bindings.iter().find(|(k, _)| *k == prefix) {
+                out.push(format!(
+                    "ambiguous key binding: `{prefix}` ({action}) is also the start of `{seq}` ({seq_action}), \
+                     which can never be typed — rebind one of them"
+                ));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// A stable signature of a conflict set (warn once per distinct set; jcode `conflict_signature`).
 pub fn signature(conflicts: &[Conflict]) -> String {
     conflicts.iter().map(|c| format!("{}={}", c.key, c.by)).collect::<Vec<_>>().join(";")
@@ -143,6 +166,16 @@ mod tests {
         table.push(e("ctrl+t", "any", "my window manager", "rebind"));
         assert!(find(&binds, &table, &[]).iter().any(|c| c.key == "ctrl+t"));
         assert_ne!(signature(&c), signature(&c[..1]), "a changed set warns again");
+    }
+
+    #[test]
+    fn a_binding_that_starts_a_sequence_is_ambiguous() {
+        let ok = vec![b("ctrl+x g", "git"), b("ctrl+x l", "log"), b("ctrl+t", "transcript")];
+        assert!(ambiguous(&ok).is_empty());
+        let bad = vec![b("ctrl+x", "cut"), b("ctrl+x g", "git"), b("ctrl+t", "transcript")];
+        let m = ambiguous(&bad);
+        assert_eq!(m.len(), 1);
+        assert!(m[0].contains("`ctrl+x` (cut)") && m[0].contains("`ctrl+x g` (git)"), "{m:?}");
     }
 
     #[test]

@@ -756,6 +756,26 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             }
         })?,
     )?;
+    // index(dir, {hidden, gitignore=true, dirs, limit=50000}) -> an incrementally refreshed file
+    // list (`@` completion; super::fileindex): idx:refresh{min_interval_ms} -> generation,
+    // idx:files() -> relative paths
+    let c = cwdc!();
+    t.set(
+        "index",
+        lua.create_function(move |lua, (p, opts): (Option<String>, Option<Table>)| {
+            let root = resolve(&c, p.as_deref().unwrap_or("."));
+            crate::exec_ctx::check(lua, "read", &root.to_string_lossy())?;
+            let get_b =
+                |k: &str, d: bool| opts.as_ref().and_then(|o| o.get::<Option<bool>>(k).ok().flatten()).unwrap_or(d);
+            let o = super::fileindex::Opts {
+                hidden: get_b("hidden", false),
+                gitignore: get_b("gitignore", true),
+                dirs: get_b("dirs", false),
+                limit: opts.as_ref().and_then(|o| o.get::<Option<usize>>("limit").ok().flatten()).unwrap_or(50000),
+            };
+            Ok(super::fileindex::create(lua, root, o))
+        })?,
+    )?;
     t.set("cwd", cwd.to_string_lossy().into_owned())?;
     t.set("home", dirs::home_dir().map(|p| p.to_string_lossy().into_owned()))?;
     t.set("sep", std::path::MAIN_SEPARATOR.to_string())?;

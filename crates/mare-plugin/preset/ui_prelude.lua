@@ -49,6 +49,11 @@ function Span:reverse()
 	style_of(self).reverse = true
 	return self
 end
+--- link(url): an OSC 8 hyperlink (http/https only) where the terminal supports them
+function Span:link(url)
+	style_of(self).link = url
+	return self
+end
 function Span:with_style(s)
 	rawset(self, "style", s)
 	return self

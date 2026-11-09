@@ -8,31 +8,45 @@ return {
 		max_bytes = 100 * 1024, -- per file
 		max_total_bytes = 256 * 1024, -- all files of one message together
 		limit = 30, -- completion items
+		refresh_ms = 1000, -- the file index checks for changes at most this often
 	},
 	apply = function(ctx, cfg)
-		local files, scanned_at = nil, 0
+		-- built on the first `@`, then kept current incrementally (mare.fs.index: one stat per
+		-- known directory, changed directories re-listed — SPEC §3.2.1), not rescanned
+		local indexes, files = nil, nil -- { {idx, prefix, gen} }, the combined list
 
 		local function all_files()
-			local now = mare.task.clock()
-			if not files or now - scanned_at > 30000 then
-				files = mare.fs.walk(".", { limit = 50000, dirs = true })
+			if not indexes then
+				indexes = { { idx = mare.fs.index(".", { limit = 50000, dirs = true }), prefix = "" } }
 				-- extra workspace directories (/add-dir): absolute paths
 				if mare.workspace then
 					for _, d in ipairs(mare.workspace.dirs()) do
 						if d ~= mare.cwd then
-							for _, p in ipairs(mare.fs.walk(d, { limit = 20000, dirs = true })) do
-								files[#files + 1] = d .. "/" .. p
-							end
+							indexes[#indexes + 1] =
+								{ idx = mare.fs.index(d, { limit = 20000, dirs = true }), prefix = d .. "/" }
 						end
 					end
 				end
-				scanned_at = now
+			end
+			local changed = files == nil
+			for _, x in ipairs(indexes) do
+				local gen = x.idx:refresh({ min_interval_ms = cfg.refresh_ms })
+				changed = changed or gen ~= x.gen
+				x.gen = gen
+			end
+			if changed then
+				files = {}
+				for _, x in ipairs(indexes) do
+					for _, p in ipairs(x.idx:files()) do
+						files[#files + 1] = x.prefix .. p
+					end
+				end
 			end
 			return files
 		end
 
 		ctx:on("workspace/changed", function()
-			files = nil
+			indexes, files = nil, nil
 		end)
 
 		ctx:on("input/complete", function(ev)

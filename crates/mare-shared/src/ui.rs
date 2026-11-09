@@ -269,7 +269,16 @@ pub enum UiCmd {
         text: String,
     },
     Clear,
+    /// a user asked to leave (`/exit`, the quit keys): quits unless an exit guard is set, in
+    /// which case the frontend emits `app/exit_requested` and whoever set the guard decides
     Exit,
+    /// leave now, past any exit guard (the guard's owner confirmed)
+    ExitForce,
+    /// on: user-initiated exits go through `app/exit_requested` (the jobs plugin sets it while
+    /// background jobs run, SPEC §8.1 "退出 mare 时还有后台任务")
+    ExitGuard {
+        on: bool,
+    },
 }
 
 pub struct UiShared {

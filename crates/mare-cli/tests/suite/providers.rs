@@ -1537,3 +1537,310 @@ async fn a_failed_error_body_read_is_retried() {
     })
     .await
 }
+
+/// Records what every provider passes to `mare.http.request` for its main request (timeouts,
+/// `fresh`) — the wrapper calls through, so the request still reaches the mock server.
+const SPY_HTTP: &str = r#"
+SEEN = {}
+local orig = mare.http.request
+mare.http.request = function(o)
+  if type(o) == "table" and o.method == "POST" then
+    SEEN[#SEEN + 1] = { idle = o.idle_timeout_ms, header = o.header_timeout_ms, fresh = o.fresh == true, url = o.url }
+  end
+  return orig(o)
+end
+"#;
+
+/// One `llm:stream` call at a given effort; the message as JSON.
+async fn stream_effort(h: &Host, model: &str, effort: &str) -> Value {
+    let f = h
+        .lua()
+        .load(
+            r#"local ref, effort = ...
+local m = assert(LLM:resolve(nil, ref))
+return LLM:stream(nil, { model = m, effort = effort,
+  messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)"#,
+        )
+        .into_function()
+        .unwrap();
+    let v: mlua::Value = f.call_async((model, effort)).await.unwrap();
+    mare_shared::lua::lua_to_json(h.lua(), v).unwrap()
+}
+
+/// SPEC §8.1: the idle watchdog and the response-header timeout default to 300 s and scale with
+/// the reasoning effort (high ×2, xhigh ×3; jcode provider/stream_timeout.rs).
+#[tokio::test]
+async fn idle_and_header_timeouts_scale_with_the_reasoning_effort() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/anthropic", vec![Resp::sse(fixture("anthropic-text.sse"))]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        exec(&h, SPY_HTTP).await;
+        for effort in ["low", "high", "xhigh"] {
+            let msg = stream_effort(&h, "anthropic/claude-sonnet-5-5", effort).await;
+            assert_eq!(msg["stop_reason"], "stop", "{effort}: {msg}");
+        }
+        let seen: Vec<(i64, i64)> = eval::<mlua::Table>(&h, "return SEEN")
+            .await
+            .sequence_values::<mlua::Table>()
+            .map(|t| {
+                let t = t.unwrap();
+                (t.get("idle").unwrap(), t.get("header").unwrap())
+            })
+            .collect();
+        assert_eq!(seen, [(300_000, 300_000), (600_000, 600_000), (900_000, 900_000)]);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A transport failure (stream cut) retries on a new connection, never a pooled one; a rate
+/// limit retry keeps the pool (jcode; SPEC §8.1).
+#[tokio::test]
+async fn a_transport_retry_uses_a_fresh_connection() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let full = fixture("anthropic.sse");
+        let rate = r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#;
+        server.route(
+            "/anthropic",
+            vec![
+                Resp::sse(full.clone()).cut(full.len() / 2),
+                Resp::sse(full.clone()),
+                Resp::status(429, rate).header("retry-after", "0"),
+                Resp::sse(full),
+            ],
+        );
+        let h = provider_host(&mut env, &server, json!({})).await;
+        exec(&h, SPY_HTTP).await;
+        assert_fixture_message("anthropic", &stream(&h, "anthropic/claude-sonnet-5-5").await, 5);
+        assert_fixture_message("anthropic", &stream(&h, "anthropic/claude-sonnet-5-5").await, 5);
+        let fresh: Vec<bool> = eval::<mlua::Table>(&h, "return SEEN")
+            .await
+            .sequence_values::<mlua::Table>()
+            .map(|t| t.unwrap().get("fresh").unwrap())
+            .collect();
+        assert_eq!(fresh, [false, true, false, false], "only the retry after the cut stream is fresh");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Retryable status codes found in error text match as whole words only (pi #11057): not
+/// inside a request id, a byte count or a longer number.
+#[tokio::test]
+async fn retryable_status_codes_in_messages_match_whole_words() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = provider_host(&mut env, &server, json!({})).await;
+        let cases: Vec<(String, bool)> = eval::<mlua::Table>(
+            &h,
+            r#"
+local out = {}
+for _, m in ipairs({
+  "upstream answered 408 Request Timeout", "HTTP 409: conflict, try again", "(409)",
+  "request id req_4089abc failed", "wrote 14080 bytes", "error 5290 in module", "code=4091",
+}) do
+  local _, retry = LLM:classify(nil, { message = m })
+  out[#out + 1] = { m, retry }
+end
+return out"#,
+        )
+        .await
+        .sequence_values::<mlua::Table>()
+        .map(|t| {
+            let t = t.unwrap();
+            (t.get(1).unwrap(), t.get(2).unwrap())
+        })
+        .collect();
+        let retried: Vec<&str> = cases.iter().filter(|(_, r)| *r).map(|(m, _)| m.as_str()).collect();
+        assert_eq!(
+            retried,
+            ["upstream answered 408 Request Timeout", "HTTP 409: conflict, try again", "(409)"],
+            "{cases:?}"
+        );
+        // and by status: a 409 response is retried
+        server.route(
+            "/compat",
+            vec![Resp::status(409, r#"{"error":{"message":"busy"}}"#), Resp::sse(fixture("openai-compat.sse"))],
+        );
+        assert_fixture_message("compat", &stream(&h, "deepseek/deepseek-reasoner").await, 0);
+        assert_eq!(server.count("/compat"), 2);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A compatible endpoint that ends the stream with `finish_reason: "network_error"` failed in
+/// transit: retried (pi openai-completions.ts:1579), and the partial text isn't kept twice.
+#[tokio::test]
+async fn compat_network_error_finish_is_retried() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let broken = compat_events(&[
+            compat_text("Reading"),
+            json!({"choices":[{"index":0,"delta":{},"finish_reason":"network_error"}]}),
+        ]);
+        server.route("/compat", vec![Resp::sse(broken), Resp::sse(fixture("openai-compat.sse"))]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        let msg = stream(&h, "deepseek/deepseek-reasoner").await;
+        assert_fixture_message("compat", &msg, 0);
+        let texts = msg["content"].as_array().unwrap().iter().filter(|b| b["type"] == "text").count();
+        assert_eq!(texts, 1, "{msg}");
+        assert_eq!(server.count("/compat"), 2);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// provider-openai pointed at the mock server's ChatGPT (`/codex`) and auth (`/auth`) routes.
+async fn codex_host(env: &mut TestEnv, server: &MockServer) -> Arc<Host> {
+    let base = server.base.clone();
+    let h = provider_host(
+        env,
+        server,
+        json!({ "plugins": { "provider-openai": { "codex_base_url": format!("{base}/codex"), "auth_base_url": format!("{base}/auth") } } }),
+    )
+    .await;
+    expose(&h);
+    h
+}
+
+/// Lua: write auth.json with one ChatGPT login.
+const WRITE_LOGIN: &str = r#"
+function LOGIN(access, refresh, expires, account)
+  mare.fs.write(mare.paths.auth, mare.json.encode({ ["openai-codex"] = {
+    type = "oauth", access = access, refresh = refresh, expires = expires, account_id = account } }), { mode = 384 })
+end
+function ASK()
+  local m = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+  local ok, msg = pcall(LLM.stream, LLM, nil, { model = m,
+    messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)
+  if not ok then return type(msg) == "table" and (msg.message or mare.json.encode(msg)) or tostring(msg) end
+  return msg.stop_reason == "error" and tostring(msg.error) or "ok"
+end
+"#;
+
+fn codex_auths(server: &MockServer) -> Vec<String> {
+    server
+        .requests()
+        .iter()
+        .filter(|r| r.path.starts_with("/codex"))
+        .filter_map(|r| r.header("authorization").map(str::to_string))
+        .collect()
+}
+
+/// A refresh token the server says was already used, or revoked, is named as such (Codex
+/// login/src/auth/manager.rs:1383-1401) — log in again; it is not retried.
+#[tokio::test]
+async fn a_used_or_revoked_refresh_token_says_so() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/auth/oauth/token",
+            vec![
+                Resp::status(400, r#"{"error":{"code":"refresh_token_reused","message":"x"}}"#),
+                Resp::status(400, r#"{"error":"refresh_token_invalidated"}"#),
+            ],
+        );
+        server.route("/codex", vec![Resp::sse(fixture("openai-responses.sse"))]);
+        let h = codex_host(&mut env, &server).await;
+        exec(&h, WRITE_LOGIN).await;
+        let used: String = eval(&h, r#"LOGIN("old", "r1", 0, "acct"); return ASK()"#).await;
+        assert!(used.contains("refresh token was already used"), "{used}");
+        let revoked: String = eval(&h, r#"LOGIN("old", "r1", 0, "acct"); return ASK()"#).await;
+        assert!(revoked.contains("refresh token was revoked"), "{revoked}");
+        assert_eq!(server.count("/auth/oauth/token"), 2, "one refresh attempt each, no retry");
+        assert_eq!(server.count("/codex"), 0);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// While a refresh waited for the auth lock, another process logged in to a different account:
+/// the refresh is refused instead of spending the other account's token (Codex manager.rs:1715).
+#[tokio::test]
+async fn a_refresh_checks_the_account_after_waiting_for_the_lock() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/auth/oauth/token",
+            vec![Resp::status(200, r#"{"access_token":"new","refresh_token":"r2","expires_in":3600}"#)],
+        );
+        server.route("/codex", vec![Resp::sse(fixture("openai-responses.sse"))]);
+        let h = codex_host(&mut env, &server).await;
+        exec(&h, WRITE_LOGIN).await;
+        let res: String = eval(
+            &h,
+            r#"
+LOGIN("old", "r1", 0, "acct-a")
+local guard = mare.lock.file(mare.paths.auth .. ".lock", { timeout_ms = 5000 })
+local tx, rx = mare.task.channel()
+mare.task.spawn(function() tx:send(ASK()) end)
+mare.task.sleep(200)
+LOGIN("other", "rb", 0, "acct-b")
+guard:release()
+return rx:recv()"#,
+        )
+        .await;
+        assert!(res.contains("signed in to another account"), "{res}");
+        assert_eq!(server.count("/auth/oauth/token"), 0);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// On a 401, auth.json is read again before refreshing (Codex manager.rs:1576-1590): a token
+/// another process rotated meanwhile is used as is; only an unchanged one is refreshed.
+#[tokio::test]
+async fn a_401_rereads_auth_json_before_refreshing() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/auth/oauth/token",
+            vec![Resp::status(200, r#"{"access_token":"refreshed","refresh_token":"r2","expires_in":3600}"#)],
+        );
+        let unauthorized = r#"{"error":{"message":"token expired"}}"#;
+        server.route(
+            "/codex",
+            vec![
+                Resp::status(401, unauthorized),
+                Resp::sse(fixture("openai-responses.sse")),
+                Resp::status(401, unauthorized),
+                Resp::sse(fixture("openai-responses.sse")),
+            ],
+        );
+        let h = codex_host(&mut env, &server).await;
+        exec(&h, WRITE_LOGIN).await;
+        // another process rotates the token while the first request is in flight
+        let res: String = eval(
+            &h,
+            r#"
+LOGIN("old", "r1", mare.task.now() + 3600000, "acct")
+local rotated = false
+C:on("provider/request", function(w)
+  if not rotated then rotated = true; LOGIN("rotated", "r9", mare.task.now() + 3600000, "acct") end
+  return w
+end)
+return ASK()"#,
+        )
+        .await;
+        assert_eq!(res, "ok");
+        assert_eq!(codex_auths(&server), ["Bearer old", "Bearer rotated"]);
+        assert_eq!(server.count("/auth/oauth/token"), 0, "the rotated token is used, not refreshed again");
+        // unchanged on disk: the rejected token is refreshed, then the request retried once
+        let res: String = eval(&h, r#"LOGIN("old", "r1", mare.task.now() + 3600000, "acct"); return ASK()"#).await;
+        assert_eq!(res, "ok");
+        assert_eq!(codex_auths(&server)[2..], ["Bearer old", "Bearer refreshed"]);
+        assert_eq!(server.count("/auth/oauth/token"), 1);
+        h.shutdown().await;
+    })
+    .await
+}

@@ -43,7 +43,25 @@ return {
 			return (tctx and tctx.agent_id) or mare.agent_id or "main"
 		end
 
+		-- exiting with jobs running asks first (SPEC §8.1, Kimi 23921e9f2): the frontend sends a
+		-- user's exit through `app/exit_requested` while the guard is on
+		local guarded = false
+		local function sync_exit_guard()
+			local any = false
+			for _, j in pairs(jobs) do
+				if j.status == "running" then
+					any = true
+					break
+				end
+			end
+			if any ~= guarded and ui.exit_guard then
+				guarded = any
+				pcall(ui.exit_guard, any)
+			end
+		end
+
 		local function changed(job)
+			sync_exit_guard()
 			ctx:emit("jobs/changed", { job = job })
 		end
 
@@ -348,10 +366,57 @@ return {
 
 		-- the process group goes with the plugin (/reload, exit)
 		ctx:on_dispose(function()
+			if guarded then
+				pcall(ui.exit_guard, false)
+			end
 			for _, j in pairs(jobs) do
 				if j.status == "running" then
 					pcall(j.handle.kill, j.handle, "KILL")
 				end
+			end
+		end)
+
+		-- a user's exit while jobs run: list them, leave only once confirmed. The jobs end with the
+		-- process group at exit and stay open in the session, so a resume reports them (below).
+		local asking = false
+		ctx:on("app/exit_requested", function()
+			if asking then
+				return
+			end
+			local running = {}
+			for _, id in ipairs(order) do
+				local j = jobs[id]
+				if j and j.status == "running" then
+					running[#running + 1] = j
+				end
+			end
+			if #running == 0 then
+				ui.exit({ force = true })
+				return
+			end
+			asking = true
+			local lines = {}
+			for i, j in ipairs(running) do
+				if i > 8 then
+					lines[#lines + 1] = ("  … and %d more"):format(#running - 8)
+					break
+				end
+				lines[#lines + 1] = ("  %s  %s (%s)"):format(j.id, j.description or j.kind, elapsed(j))
+			end
+			local ok, yes = pcall(
+				ui.confirm,
+				("%d background job%s still running — exit and stop %s?\n%s"):format(
+					#running,
+					#running == 1 and " is" or "s are",
+					#running == 1 and "it" or "them",
+					table.concat(lines, "\n")
+				),
+				false
+			)
+			asking = false
+			-- a confirmation that can't be shown must never trap the user
+			if yes or not ok then
+				ui.exit({ force = true })
 			end
 		end)
 
@@ -368,8 +433,10 @@ return {
 					open[r.id] = nil
 				end
 			end
+			local lost = {}
 			for id, r in pairs(open) do
 				if not jobs[id] then
+					lost[#lost + 1] = ("- %s: %s"):format(id, r.description or r.kind or "job")
 					record({ event = "end", id = id, status = "interrupted" })
 					jobs[id] = {
 						id = id,
@@ -395,6 +462,17 @@ return {
 					}
 					order[#order + 1] = id
 				end
+			end
+			-- tell the model with its next request, so it doesn't wait on or read them (SPEC §8.1:
+			-- "续接时告诉模型上次退出时这些任务被结束了")
+			if #lost > 0 and ctx.agent then
+				table.sort(lost)
+				ctx.agent:notify(
+					("[background jobs from the previous run were stopped when mare exited; their processes and any output not yet read are gone — start them again if still needed:\n%s]"):format(
+						table.concat(lost, "\n")
+					),
+					{ wake = false }
+				)
 			end
 		end)
 

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use crate::loader::{BUILTIN_NAMES, builtin_text};
+use crate::loader::{BUILTIN_NAMES, builtin_module_texts, builtin_text};
 use crate::{news_text, types_text, ui_components, ui_prelude};
 
 pub fn dir() -> PathBuf {
@@ -45,6 +45,9 @@ pub fn ensure() -> Result<PathBuf> {
         if let Some(code) = builtin_text(name) {
             write_ro(&dir.join("plugins").join(format!("{name}.lua")), &code)?;
         }
+    }
+    for (rel, code) in builtin_module_texts() {
+        write_ro(&dir.join("plugins/lua").join(rel), &code)?;
     }
     write_ro(&dir.join("lua/ui_components.lua"), &ui_components())?;
     write_ro(&dir.join("lua/ui_prelude.lua"), &ui_prelude())?;

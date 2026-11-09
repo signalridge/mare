@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 lru.workspace = true
+rustc-hash = "2"
 serde_json.workspace = true
 nucleo-matcher.workspace = true
 mare-shared.workspace = true

@@ -334,6 +334,106 @@ function ui.Status:render()
 end
 
 ---------------------------------------------------------------------------
+-- interface-shell pieces the core draws for its overlays (SPEC §6.3.1 "都是 Lua 组件"): the key
+-- hint line, tab titles, the select panel's frame and the confirm dialog. Lua describes, the core
+-- draws: each method runs only when its input changes (an overlay opens, the selection or a tab
+-- changes, a search starts) and the core caches the result; the list rows, filtering and virtual
+-- scrolling stay in the core, so typing a filter never calls Lua. Override a method, or a style
+-- field, like any other component:
+--   function mare.ui.KeyHints:render(hints) ... end
+--   mare.ui.Confirm.title = "Sure?"
+---------------------------------------------------------------------------
+
+--- KeyHints: the status bar while an overlay is open (lazygit options bar).
+--- render(hints) -> Line, hints = { {key=, desc=}, ... }
+ui.KeyHints = { lead = " ", sep = " │ ", key_style = "MareKeyHint", desc_style = "MareDim", sep_style = "MareSubtle" }
+function ui.KeyHints:render(hints)
+	local spans = { ui.Span(self.lead) }
+	for i, h in ipairs(hints) do
+		if i > 1 then
+			spans[#spans + 1] = ui.Span(self.sep):hl(self.sep_style)
+		end
+		spans[#spans + 1] = ui.Span(h.key):hl(self.key_style)
+		spans[#spans + 1] = ui.Span(" " .. h.desc):hl(self.desc_style)
+	end
+	return ui.Line(spans)
+end
+
+--- Tabs: the views of one panel as its border title (`Running │ All`, lazygit).
+--- render(names, active (1-based), title?) -> Line
+ui.Tabs = {
+	sep = " │ ",
+	sep_style = "MareBorder",
+	active_style = "MareTitle",
+	inactive_style = "MareDim",
+	title_style = "MareMuted",
+}
+function ui.Tabs:render(names, active, title)
+	local spans = {}
+	if title and title ~= "" then
+		spans[1] = ui.Span(title .. "  "):hl(self.title_style)
+	end
+	for i, name in ipairs(names) do
+		if i > 1 then
+			spans[#spans + 1] = ui.Span(self.sep):hl(self.sep_style)
+		end
+		spans[#spans + 1] = ui.Span(name):hl(i == active and self.active_style or self.inactive_style)
+	end
+	return ui.Line(spans)
+end
+
+--- Select: the frame of a list overlay (`mare.ui.select`, the `?` key list). The core fills in
+--- the rows, the search text and the `3 of 42` count.
+--- frame(s) -> { title = Line, border = style, search = Line (before the typed text),
+---               cursor = Line (after it), empty = Line, footer_style = style,
+---               preview_title = Line, preview_border = style }
+--- s = { title, tabs = {names}, tab (1-based), searching (bool) }
+ui.Select = { search_prompt = "/ ", search_cursor = "▏", empty = "(no matches)", preview = "Preview" }
+function ui.Select:frame(s)
+	local title = #(s.tabs or {}) > 1 and ui.Tabs:render(s.tabs, s.tab, s.title)
+		or ui.Line({ ui.Span(s.title or ""):hl("MareTitle") })
+	return {
+		title = title,
+		border = s.searching and "MareBorderSearch" or "MareBorderActive",
+		search = ui.Line({ ui.Span(self.search_prompt):hl("MareBorderSearch") }),
+		cursor = ui.Line({ ui.Span(self.search_cursor):hl("MareBorderSearch") }),
+		empty = ui.Line({ ui.Span(self.empty):hl("MareDim") }),
+		footer_style = "MareDim",
+		preview_title = ui.Line({ ui.Span(self.preview):hl("MareMuted") }),
+		preview_border = "MareBorder",
+	}
+end
+
+--- Confirm: the centered yes / no dialog (Yazi confirm; permission approvals use it too).
+--- render(c) -> node drawn `c.width` cells wide (normally a ui.Block);
+--- c = { prompt, yes, no, selected (1 = yes, 2 = no), width }
+ui.Confirm = { title = "Confirm", gap = "   " }
+--- "yes" -> "[Y]es"
+function ui.Confirm.label(s)
+	local first = s:match("^" .. utf8.charpattern) or ""
+	return first == "" and "" or ("[" .. first:upper() .. "]" .. s:sub(#first + 1))
+end
+function ui.Confirm:render(c)
+	local function btn(label, on)
+		local sp = ui.Span(" " .. self.label(label) .. " ")
+		return on and sp:hl("MareSelection"):bold():reverse() or sp:hl("MareMuted")
+	end
+	local yes, no = btn(c.yes or "Yes", c.selected == 1), btn(c.no or "No", c.selected == 2)
+	local inner = math.max(1, (c.width or 40) - 4)
+	local used = mare.text.width(yes.text) + mare.text.width(self.gap) + mare.text.width(no.text)
+	local pad = string.rep(" ", math.max(0, (inner - used) // 2))
+	return ui.Block(
+		ui.Lines({
+			ui.Gap(1),
+			ui.Paragraph(ui.Line({ ui.Span(c.prompt or "") })),
+			ui.Gap(1),
+			ui.Line({ ui.Span(pad), yes, ui.Span(self.gap), no }),
+		}),
+		{ title = { ui.Span(self.title):hl("MareTitle") }, border_style = "MareBorderActive" }
+	)
+end
+
+---------------------------------------------------------------------------
 -- editor decoration
 ---------------------------------------------------------------------------
 ui.Editor = {
@@ -445,6 +545,8 @@ ui.icons = {
 		error = "\u{f057}",
 		sep_left = "\u{e0b6}",
 		sep_right = "\u{e0b4}",
+		pr = "\u{f407}",
+		changes = "\u{f440}",
 	},
 	unicode = {
 		file = "▪",
@@ -457,6 +559,8 @@ ui.icons = {
 		info = "ℹ",
 		warn = "⚠",
 		error = "✖",
+		pr = "⇄",
+		changes = "±",
 	},
 	ascii = {
 		file = "-",
@@ -469,6 +573,8 @@ ui.icons = {
 		info = "i",
 		warn = "!",
 		error = "x",
+		pr = "PR",
+		changes = "+-",
 	},
 }
 
@@ -499,11 +605,16 @@ function ui.detect_icons()
 	return "unicode"
 end
 
---- Terminal color depth: "truecolor" | "256" | "16" (MARE_COLOR overrides). Used e.g. by the
---- logo, which needs real colors for its accent / accent2 drop shadow.
+--- Terminal color depth: "truecolor" | "256" | "16" | "none" (MARE_COLOR overrides; NO_COLOR
+--- gives "none", SPEC §6.5). Used e.g. by the logo, which needs real colors for its accent /
+--- accent2 drop shadow.
 function ui.color_depth()
 	local env = mare.env or function()
 		return nil
+	end
+	local nc = env("NO_COLOR")
+	if nc and nc ~= "" then
+		return "none"
 	end
 	local forced = env("MARE_COLOR")
 	if forced == "truecolor" or forced == "256" or forced == "16" then
@@ -754,7 +865,7 @@ end
 ---------------------------------------------------------------------------
 -- keymaps (vim.keymap-style). Actions are core action names ("transcript", "interrupt",
 -- "follow-up", "complete", "newline", "clear-or-quit", "quit-if-empty", "quit", "redraw",
--- "suspend", "steer", "history-search", "external-editor", "paste-image")
+-- "suspend", "steer", "history-search", "external-editor", "paste-image", "select-mode")
 -- or Lua functions.
 ---------------------------------------------------------------------------
 mare.keymap = { _maps = {}, _fns = {}, _n = 0 }
@@ -911,6 +1022,9 @@ local defaults = {
 	{ "<Tab>", "complete", "complete @file or /command" },
 	{ "<C-l>", "redraw", "redraw the screen" },
 	{ "<C-z>", "suspend", "suspend mare (resume with fg)" },
+	-- SPEC §6.5: the mouse is the terminal's until asked; then a drag selects live-area text and
+	-- releasing copies it (OSC 52 over SSH)
+	{ "<M-s>", "select-mode", "select text in the live area with the mouse, release copies" },
 }
 -- Windows (SPEC §2.2): the terminal owns Ctrl+V (text paste), so images paste with Alt+V
 -- (like Kimi Code); Ctrl+Z can't suspend there and only explains why

@@ -22,6 +22,13 @@ static KITTY_SUPPORTED: AtomicBool = AtomicBool::new(false);
 static KITTY_PUSHED: AtomicBool = AtomicBool::new(false);
 static HANDED_OFF: AtomicBool = AtomicBool::new(false);
 static IN_ALT: AtomicBool = AtomicBool::new(false);
+static MOUSE: AtomicBool = AtomicBool::new(false);
+
+/// Mouse reporting for the live-area selection (SPEC §6.5): button presses, drags, releases
+/// (1002) with SGR coordinates (1006). Off by default — mare doesn't take the mouse from the
+/// terminal's own selection unless asked.
+pub const MOUSE_ON: &[u8] = b"\x1b[?1002h\x1b[?1006h";
+pub const MOUSE_OFF: &[u8] = b"\x1b[?1006l\x1b[?1002l";
 
 pub const KITTY_PUSH: &[u8] = b"\x1b[>1u"; // DISAMBIGUATE_ESCAPE_CODES
 pub const KITTY_POP: &[u8] = b"\x1b[<1u";
@@ -94,7 +101,22 @@ pub fn resume() {
     HANDED_OFF.store(false, Ordering::SeqCst);
     crate::capture::resume();
     let kitty = KITTY_SUPPORTED.load(Ordering::SeqCst) && !KITTY_PUSHED.swap(true, Ordering::SeqCst);
-    crate::out::write_own(enter_bytes(kitty));
+    let mut b = enter_bytes(kitty);
+    if MOUSE.load(Ordering::SeqCst) {
+        b.extend_from_slice(MOUSE_ON);
+    }
+    crate::out::write_own(b);
+}
+
+/// Turn mouse reporting on or off (select mode); kept across a handoff.
+pub fn set_mouse(on: bool) {
+    if MOUSE.swap(on, Ordering::SeqCst) != on && !HANDED_OFF.load(Ordering::SeqCst) {
+        crate::out::write_own(if on { MOUSE_ON.to_vec() } else { MOUSE_OFF.to_vec() });
+    }
+}
+
+pub fn mouse_active() -> bool {
+    MOUSE.load(Ordering::SeqCst)
 }
 
 pub fn handed_off() -> bool {
@@ -114,6 +136,24 @@ mod tests {
         let b = String::from_utf8(leave_bytes(false, true)).unwrap();
         assert!(!b.contains("\x1b[<") && b.contains("\x1b[?1049l"), "never pop an entry we didn't push");
         assert_eq!(enter_bytes(true), b"\x1b[?2004h\x1b[?1004h\x1b[>1u");
+    }
+
+    #[test]
+    fn mouse_reporting_is_off_until_asked_and_survives_a_handoff() {
+        let _g = crate::out::test_lock();
+        crate::out::capture(true);
+        enter();
+        set_mouse(true);
+        set_mouse(true); // already on: nothing more
+        leave();
+        resume();
+        set_mouse(false);
+        let s = String::from_utf8(crate::out::capture(false)).unwrap();
+        assert_eq!(s.matches("\x1b[?1002h").count(), 2, "on, and again after the handoff: {s:?}");
+        assert!(s.contains("\x1b[?1002l") && s.ends_with("\x1b[?1006l\x1b[?1002l"), "{s:?}");
+        assert!(!s.starts_with("\x1b[?1002h"), "startup doesn't take the mouse: {s:?}");
+        leave();
+        crate::out::capture(false);
     }
 
     #[test]

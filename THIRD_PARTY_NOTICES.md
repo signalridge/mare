@@ -32,6 +32,10 @@ https://github.com/sublimehq/Packages at commit 1ba99a47ee234311f7e87fc9d6153d2d
 `crates/mare-tui/assets/theme.themedump` is the `base16-ocean.dark` theme shipped with syntect (MIT), originally
 from Chris Kempson's base16 (MIT).
 
+`crates/mare-tui/assets/theme-light.themedump` (the light flavor's syntax colors) is the `InspiredGitHub` theme
+shipped with syntect (MIT) — also one of two_face's / bat's bundled light themes — by sethlopezme
+(InspiredGitHub.tmtheme, MIT).
+
 ## OpenAI Codex — reverse JSONL scanning (Apache License 2.0)
 
 `crates/mare-store/src/reverse.rs` adapts the idea of Codex's
@@ -543,6 +547,16 @@ SOFTWARE.
   Copyright (c) 2025 opentui). Copyright (c) 2025 Mario Zechner, MIT License (full text in the
   compaction section above).
 
+## URL-preserving wrap and UI details (SPEC N3; Codex Apache-2.0)
+
+- `crates/mare-shared/src/style.rs` `is_url_like` and the never-break-a-URL rule in
+  `wrap_line_indent` port Codex `codex-rs/tui/src/wrapping.rs` (`is_url_like_token`,
+  `is_absolute_url_like`, `is_bare_url_like`, `url_preserving_wrap_options`), rewritten without
+  the `url` crate. Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
+- `crates/mare-tui/src/keyconflict.rs` `ambiguous` follows the load-time check of Codex
+  `codex-rs/tui/src/keymap.rs` `validate_conflicts` (rejecting bindings that can never fire); the
+  code is mare's own (Codex's keymap is action → keys, mare's key → action).
+
 ## Providers and streaming (pi MIT, Codex Apache-2.0)
 
 - `crates/mare-plugin/preset/plugins/provider-openai-compat.lua`: `parse_usage` translates pi
@@ -622,3 +636,14 @@ Behaviour and structure ported, no code copied verbatim:
 
 Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section); Copyright (c) 2025 Mario Zechner,
 MIT (full text in the compaction section); DeepSeek Harness, MIT (license text in the dsh section).
+
+## crossterm 0.29.0, vendored with a hangup fix (MIT)
+
+`vendor/crossterm` is crossterm 0.29.0 (https://github.com/crossterm-rs/crossterm), used through
+`[patch.crates-io]` with one change, marked "mare patch": EOF or a read error on the tty input is
+reported (and stays reported) instead of retried in a busy loop, and the event-stream thread wakes
+the stream on that error. Without it, a TUI whose terminal disappears without a SIGHUP spins at
+100% CPU forever. The examples and docs directories were dropped; everything else is unchanged.
+Its license is kept in `vendor/crossterm/LICENSE`:
+
+Copyright (c) 2019 Timon. MIT License (full text in `vendor/crossterm/LICENSE`).

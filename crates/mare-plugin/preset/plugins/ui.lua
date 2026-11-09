@@ -158,11 +158,14 @@ return {
 			-- Markdown glyphs / line numbers and ambiguous-width characters (SPEC §6.5.3)
 			U.set_markdown(o.markdown or {})
 			U.set_ambiwidth(o.ambiwidth or "single")
+			-- no spinner animation: a static marker and static status text (SPEC §6.5)
+			U.flag("reduce_motion", o.reduce_motion == true)
 			redraw_all()
 		end
 		apply_shell()
+		local SHELL_OPTS = { border = true, icons = true, markdown = true, ambiwidth = true, reduce_motion = true }
 		ctx:on("option/changed", function(ev)
-			if ev.name == "border" or ev.name == "icons" or ev.name == "markdown" or ev.name == "ambiwidth" then
+			if SHELL_OPTS[ev.name] then
 				apply_shell()
 			end
 		end)
@@ -178,12 +181,43 @@ return {
 				end
 			end
 		end)
-		-- mare.setup { keys = { ["<C-o>"] = "transcript" } } shorthand
+		-- mare.setup { keys = { ["<C-o>"] = "transcript" } } shorthand. Two spellings of one key
+		-- with different actions ("<C-o>" and "ctrl+o") are ambiguous — Lua tables have no order,
+		-- so which one won would be random: an error at load, and neither is bound (SPEC §8.1)
+		local by_key, names = {}, {}
 		for key, action in pairs(mare.config.keys or {}) do
-			if action == false or action == "none" then
-				mare.keymap.del("editor", key)
+			local k = U.normalize_key(key)
+			by_key[k] = by_key[k] or {}
+			table.insert(by_key[k], { key = key, action = action })
+		end
+		for k in pairs(by_key) do
+			names[#names + 1] = k
+		end
+		table.sort(names)
+		for _, k in ipairs(names) do
+			local list = by_key[k]
+			local actions = {}
+			for _, e in ipairs(list) do
+				actions[tostring(e.action)] = true
+			end
+			if next(actions, next(actions)) ~= nil then
+				local spell = {}
+				for _, e in ipairs(list) do
+					spell[#spell + 1] = ("%s = %s"):format(e.key, tostring(e.action))
+				end
+				table.sort(spell)
+				local msg = ("ambiguous key binding in `keys`: %s are the same key — neither is bound"):format(
+					table.concat(spell, ", ")
+				)
+				ctx:log("error", msg)
+				U.notify(msg, "error")
 			else
-				mare.keymap.set("editor", key, action)
+				local action = list[1].action
+				if action == false or action == "none" then
+					mare.keymap.del("editor", list[1].key)
+				else
+					mare.keymap.set("editor", list[1].key, action)
+				end
 			end
 		end
 
@@ -935,6 +969,7 @@ return {
 				and not resumed
 				and U.width() >= (ui.Logo.min_width or 52)
 				and ui.color_depth() ~= "16"
+				and ui.color_depth() ~= "none"
 				and (U.icon_set and U.icon_set() or "unicode") ~= "ascii"
 			local node
 			if logo == false then

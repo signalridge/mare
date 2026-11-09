@@ -421,3 +421,63 @@ async fn an_exited_jobs_leftover_children_end_with_mare() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
+
+/// macOS has no parent-death signal: a running background group is also recorded on disk
+/// (`<state>/pgroups/<mare pid>`) so the next mare can end it if this one is killed; the record
+/// goes when the group does (SPEC §8.1). The sweep itself: mare-binding `pgroups` tests.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn background_groups_are_registered_on_disk_until_they_end() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let reg = env.home.path().join("state/pgroups").join(std::process::id().to_string());
+        let pid: i64 = eval(&h, r#"J = mare.proc.start({ cmd = "sleep", args = { "30" } }); return J:pid()"#).await;
+        let text = std::fs::read_to_string(&reg).unwrap_or_default();
+        assert!(text.starts_with(&format!("owner {} ", std::process::id())), "{text:?}");
+        assert!(text.lines().any(|l| l.starts_with(&format!("{pid} "))), "{text:?}");
+        exec(&h, r#"J:stop({ grace_ms = 200 })"#).await;
+        let r = reg.clone();
+        wait_until(10, "the registry to drop the ended group", move || {
+            let r = r.clone();
+            async move { !r.exists() }
+        })
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Resuming a session whose background jobs were still running when mare exited: they are
+/// marked interrupted and the model is told, once, with its next request (SPEC §8.1).
+#[tokio::test]
+async fn a_resume_tells_the_model_which_background_jobs_were_lost() {
+    local(async {
+        let env = TestEnv::new().await;
+        let job = |event: &str, id: &str| {
+            json!({ "type": "custom", "kind": "job", "data": { "event": event, "id": id, "kind": "bash", "description": format!("cmd {id}") } })
+        };
+        env.write_session(
+            "2026-01-01T00-00-00_test.jsonl",
+            &[
+                msg("u1", None, "user", "start the servers"),
+                msg("a1", Some("u1"), "assistant", "started"),
+                job("start", "bash-lost1"),
+                job("start", "bash-done1"),
+                job("end", "bash-done1"),
+            ],
+        );
+        let h = env.host().faux(json!([{ "text": "ok" }, { "text": "ok" }])).resume().build().await;
+        expose(&h);
+        h.prompt("are they up?", json!({})).await.unwrap();
+        let ctx_text: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        assert!(ctx_text.contains("were stopped when mare exited"), "{ctx_text}");
+        assert!(ctx_text.contains("bash-lost1: cmd bash-lost1"), "{ctx_text}");
+        assert!(!ctx_text.contains("bash-done1:"), "a finished job is not reported: {ctx_text}");
+        h.prompt("and now?", json!({})).await.unwrap();
+        let again: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        assert_eq!(again.matches("were stopped when mare exited").count(), 1, "told once");
+        h.shutdown().await;
+    })
+    .await
+}

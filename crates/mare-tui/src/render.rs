@@ -1,4 +1,6 @@
-//! Node → lines layout. Called every frame for cached nodes; cheap.
+//! Node → lines layout. Called every frame for cached nodes; cheap — the expensive layouts
+//! (Markdown, wrapping a long paragraph, a tool-output preview cut from a long output) are cached
+//! by content in bounded LRUs ([`cache`], SPEC §6.7).
 
 use super::style::*;
 use super::{diff, frame, highlight, markdown};
@@ -6,21 +8,39 @@ use mare_shared::ui::Node;
 
 pub const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+/// The animation frame that means "no motion" (`mare.o.reduce_motion`, SPEC §6.5): spinners draw
+/// a static marker instead of cycling.
+pub const STATIC_FRAME: usize = usize::MAX;
+
+/// The spinner glyph for an animation frame (a static `•` for [`STATIC_FRAME`]).
+pub fn spinner_glyph(frame: usize) -> &'static str {
+    if frame == STATIC_FRAME { "•" } else { SPINNER[frame % SPINNER.len()] }
+}
+
 pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Vec<Line> {
     let width = width.max(4);
     match node {
         Node::Empty => vec![],
         Node::Line(l) => vec![truncate_line(l, width)],
         Node::Paragraph { line, indent } => {
-            let mut out = vec![];
-            // honor embedded newlines
-            for part in split_line(line) {
-                out.extend(wrap_line_indent(&part, width, indent));
+            let wrap = || {
+                let mut out = vec![];
+                // honor embedded newlines
+                for part in split_line(line) {
+                    out.extend(wrap_line_indent(&part, width, indent));
+                }
+                out
+            };
+            // a paragraph that fits needs no work; one that wraps is cached by (content, width)
+            if line.width() <= width && !line.spans.iter().any(|s| s.text.contains('\n')) {
+                return vec![line.clone()];
             }
-            out
+            cache::WRAP.get_or_insert(cache::key(&(line, indent), width), wrap)
         }
         Node::Lines(items) => items.iter().flat_map(|n| render_node(n, width, theme, frame)).collect(),
-        Node::Markdown(text) => markdown::render_markdown(text, width, theme),
+        Node::Markdown(text) => {
+            cache::MARKDOWN.get_or_insert(cache::key(text, width), || markdown::render_markdown(text, width, theme))
+        }
         Node::Code { code, lang } => {
             highlight::highlight(code, lang, theme).into_iter().flat_map(|l| wrap_line(&l, width)).collect()
         }
@@ -51,7 +71,7 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
             super::image::render(&src, *max_rows, (*max_cols).min(width), width, theme)
         }
         Node::Spinner(label) => {
-            let g = SPINNER[frame % SPINNER.len()];
+            let g = spinner_glyph(frame);
             let mut l = Line::new(vec![Span::styled(format!("{g} "), theme.fg("accent"))]);
             l.spans.extend(label.spans.iter().cloned());
             vec![truncate_line(&l, width)]
@@ -87,21 +107,234 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
             frame::split(render_node(left, lw, theme, frame), render_node(right, rw, theme, frame), 1)
         }
         Node::Clip { max, tail, child } => {
-            let lines = render_node(child, width, theme, frame);
-            if lines.len() <= *max {
-                return lines;
+            // a tool-output preview: the few rows cut from a possibly long output, cached by
+            // content (an animated spinner inside can't be cached)
+            let clip = || {
+                let lines = render_node(child, width, theme, frame);
+                if lines.len() <= *max {
+                    return lines;
+                }
+                let hidden = lines.len() - max;
+                let hint = Line::styled(format!("… {hidden} more lines (ctrl+o to expand)"), theme.fg("dim"));
+                if *tail {
+                    let mut out = vec![hint];
+                    out.extend(lines[hidden..].iter().cloned());
+                    out
+                } else {
+                    let mut out: Vec<Line> = lines[..*max].to_vec();
+                    out.push(hint);
+                    out
+                }
+            };
+            match cache::node_key(node, width) {
+                Some(k) => cache::PREVIEW.get_or_insert(k, clip),
+                None => clip(),
             }
-            let hidden = lines.len() - max;
-            let hint = Line::styled(format!("… {hidden} more lines (ctrl+o to expand)"), theme.fg("dim"));
-            if *tail {
-                let mut out = vec![hint];
-                out.extend(lines[hidden..].iter().cloned());
-                out
-            } else {
-                let mut out: Vec<Line> = lines[..*max].to_vec();
-                out.push(hint);
-                out
+        }
+    }
+}
+
+/// Bounded render caches (SPEC §6.7 cache table; jcode's lesson: every cache has a cap, a full
+/// cache evicts its least recently used entry — never everything at once). Keys hash the content,
+/// the width and the layout generation ([`theme_gen`]: a theme, style, width-rule or `ambiwidth`
+/// change), so a hit is exactly what rendering again would produce. A hit is copied out (callers
+/// prefix and restyle the lines); the copy is far cheaper than parsing or wrapping again.
+pub mod cache {
+    use std::hash::{Hash, Hasher};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    /// The entries and their total line count.
+    type Entries = Option<(lru::LruCache<u64, Vec<Line>>, usize)>;
+
+    /// One bounded LRU: at most `cap` entries and `max_lines` rendered lines in all.
+    pub struct Lru {
+        name: &'static str,
+        cap: AtomicUsize,
+        max_lines: usize,
+        inner: Mutex<Entries>,
+    }
+
+    /// Markdown nodes by content hash (tool results, notices, plugin panels; the streaming answer
+    /// has its own block cache): 128 renders, 20,000 lines in all. `perf.markdown_cache`.
+    pub static MARKDOWN: Lru = Lru::new("markdown", 128, 20_000);
+    /// Wrapped paragraphs by (content, width): 1024 paragraphs, 20,000 lines. `perf.wrap_cache`.
+    pub static WRAP: Lru = Lru::new("wrap", 1024, 20_000);
+    /// Tool-output previews (the clipped compact view of a tool's output): 256 previews, 4,096
+    /// lines. `perf.preview_cache`.
+    pub static PREVIEW: Lru = Lru::new("preview", 256, 4_096);
+
+    impl Lru {
+        const fn new(name: &'static str, cap: usize, max_lines: usize) -> Self {
+            Self { name, cap: AtomicUsize::new(cap), max_lines, inner: Mutex::new(None) }
+        }
+
+        pub fn name(&self) -> &'static str {
+            self.name
+        }
+
+        /// Entries cached now (tests, `/profile`).
+        pub fn len(&self) -> usize {
+            self.inner.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |(c, _)| c.len())
+        }
+
+        /// Change the entry cap (`perf.*_cache` in init.lua); 0 turns the cache off.
+        pub fn set_capacity(&self, n: usize) {
+            self.cap.store(n, Ordering::Relaxed);
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if n == 0 {
+                *g = None;
+            } else if let Some((c, lines)) = g.as_mut() {
+                while c.len() > n {
+                    if let Some((_, v)) = c.pop_lru() {
+                        *lines -= v.len();
+                    }
+                }
+                c.resize(std::num::NonZeroUsize::new(n).expect("n > 0"));
             }
+        }
+
+        pub fn get_or_insert(&self, key: u64, make: impl FnOnce() -> Vec<Line>) -> Vec<Line> {
+            let cap = self.cap.load(Ordering::Relaxed);
+            if cap == 0 {
+                return make();
+            }
+            if let Some(hit) =
+                self.inner.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|(c, _)| c.get(&key))
+            {
+                return hit.clone();
+            }
+            let v = make();
+            // one render bigger than a quarter of the budget isn't kept (it would evict the rest)
+            if v.len() > self.max_lines / 4 {
+                return v;
+            }
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let (c, lines) =
+                g.get_or_insert_with(|| (lru::LruCache::new(std::num::NonZeroUsize::new(cap).expect("cap > 0")), 0));
+            // at most `cap` entries (`push` hands back the replaced or evicted entry) and
+            // `max_lines` lines
+            *lines += v.len();
+            if let Some((_, old)) = c.push(key, v.clone()) {
+                *lines -= old.len();
+            }
+            while *lines > self.max_lines {
+                match c.pop_lru() {
+                    Some((_, old)) => *lines -= old.len(),
+                    None => break,
+                }
+            }
+            v
+        }
+    }
+
+    fn hasher() -> rustc_hash::FxHasher {
+        rustc_hash::FxHasher::default()
+    }
+
+    /// Key for hashable content at a width under the current layout generation.
+    pub fn key<T: Hash + ?Sized>(content: &T, width: usize) -> u64 {
+        let mut h = hasher();
+        content.hash(&mut h);
+        width.hash(&mut h);
+        theme_gen().hash(&mut h);
+        h.finish()
+    }
+
+    /// Key for a node, or `None` when its output changes by itself (a spinner animates, an image
+    /// registers its sequence with the write exit when drawn).
+    pub fn node_key(node: &Node, width: usize) -> Option<u64> {
+        let mut h = hasher();
+        hash_node(node, &mut h)?;
+        width.hash(&mut h);
+        theme_gen().hash(&mut h);
+        Some(h.finish())
+    }
+
+    fn hash_node(n: &Node, h: &mut rustc_hash::FxHasher) -> Option<()> {
+        std::mem::discriminant(n).hash(h);
+        match n {
+            Node::Empty => {}
+            Node::Line(l) => l.hash(h),
+            Node::Paragraph { line, indent } => (line, indent).hash(h),
+            Node::Lines(items) => {
+                items.len().hash(h);
+                for i in items {
+                    hash_node(i, h)?;
+                }
+            }
+            Node::Markdown(t) | Node::Unified(t) => t.hash(h),
+            Node::Code { code, lang } => (code, lang).hash(h),
+            Node::Diff { old, new, path } => (old, new, path).hash(h),
+            Node::Indent { first, rest, child } => {
+                (first, rest).hash(h);
+                hash_node(child, h)?;
+            }
+            Node::Gap(k) => k.hash(h),
+            Node::Image { .. } | Node::Spinner(_) => return None,
+            Node::Clip { max, tail, child } => {
+                (max, tail).hash(h);
+                hash_node(child, h)?;
+            }
+            Node::Block { title, footer, border_style, border, child } => {
+                (title, footer, border_style, border).hash(h);
+                hash_node(child, h)?;
+            }
+            Node::List { items, selected, focused, height } => (items, selected, focused, height).hash(h),
+            Node::Split { left, right, ratio, stack_below } => {
+                (ratio.to_bits(), stack_below).hash(h);
+                hash_node(left, h)?;
+                hash_node(right, h)?;
+            }
+        }
+        Some(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn bounded_by_entries_and_lines_evicting_the_least_recently_used() {
+            let c = Lru::new("t", 3, 10);
+            let mk = |n: usize| move || vec![Line::raw("x"); n];
+            for k in 0..3 {
+                c.get_or_insert(k, mk(2));
+            }
+            assert_eq!(c.len(), 3);
+            c.get_or_insert(0, || panic!("a hit doesn't render again"));
+            c.get_or_insert(3, mk(2)); // over the entry cap: 1 (least recently used) goes
+            assert_eq!(c.len(), 3);
+            let mut rendered = false;
+            c.get_or_insert(1, || {
+                rendered = true;
+                vec![]
+            });
+            assert!(rendered, "entry 1 was evicted, not 0");
+            // over the line budget: old entries go until it fits
+            c.get_or_insert(9, mk(2));
+            c.get_or_insert(8, mk(2));
+            let lines: usize = c.inner.lock().unwrap().as_ref().unwrap().0.iter().map(|(_, v)| v.len()).sum();
+            assert!(lines <= 10);
+            // too big to keep at all
+            c.get_or_insert(7, mk(3));
+            assert!(c.inner.lock().unwrap().as_ref().unwrap().0.peek(&7).is_none());
+            c.set_capacity(0);
+            assert_eq!(c.len(), 0);
+        }
+
+        #[test]
+        fn a_theme_change_misses() {
+            let a = key("same text", 40);
+            assert_eq!(a, key("same text", 40));
+            assert_ne!(a, key("same text", 41));
+            theme_changed();
+            assert_ne!(a, key("same text", 40));
+            let spin = Node::Spinner(Line::raw("working"));
+            assert!(node_key(&spin, 40).is_none());
+            assert!(node_key(&Node::Clip { max: 2, tail: false, child: Box::new(spin) }, 40).is_none());
         }
     }
 }

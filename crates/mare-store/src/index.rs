@@ -1,10 +1,16 @@
 //! Session index (`~/.local/share/mare/sessions/index.jsonl`) — what `/resume` reads, so the
 //! picker never opens session files (Codex `rollout/src/list.rs` idea, without SQLite).
 //!
-//! * one JSON object per line: {id, path, cwd, title, preview, updated, messages, branches,
-//!   labels, deleted?}; the last line for an id wins
+//! * one JSON object per line: {id, path, cwd, title, preview, updated, seq, messages,
+//!   branches, labels, deleted?}; the last line for an id wins
+//! * sessions sort by `seq`, a counter the index itself hands out (one more than the highest in
+//!   the file) — not by `updated` / file mtimes, which a clock step back or two writes in the
+//!   same millisecond misorder (SPEC §8.1; dsh `generation.ts` orders by identity, not clock).
+//!   A line that already carries a `seq` (a rename copying its entry) keeps it; lines without
+//!   one (older indexes, entries rebuilt from session files) sort below, by `updated`
 //! * appends are a single O_APPEND write of a short line (a few hundred bytes), safe with
-//!   several mare processes writing at once; appenders hold a shared flock on `<index>.lock`
+//!   several mare processes writing at once; an appender holds `<index>.lock` exclusively while
+//!   it picks the next `seq` and writes (a short critical section)
 //! * compaction takes the lock exclusively and non-blocking (skips when busy), writes a temp
 //!   file, fsyncs and renames
 //! * readers tolerate a torn last line (another process may be mid-write)
@@ -59,11 +65,20 @@ fn normalize(entry: &Value) -> Value {
     Value::Object(m)
 }
 
-/// Append one index line (single write, shared lock against a concurrent compaction).
+/// Append one index line (single write). A session line without a `seq` gets the next one;
+/// the lock is exclusive so two appenders never pick the same number (and a compaction never
+/// runs in between).
 pub fn append(index: &Path, entry: &Value) -> Result<()> {
     let lock = open_lock(index)?;
-    let _ = lock.lock_shared();
-    let mut line = serde_json::to_string(&normalize(entry))?;
+    let _ = lock.lock();
+    let mut entry = normalize(entry);
+    if let Value::Object(m) = &mut entry
+        && m.contains_key("id")
+        && !m.get("seq").is_some_and(Value::is_u64)
+    {
+        m.insert("seq".into(), Value::from(next_seq(index)));
+    }
+    let mut line = serde_json::to_string(&entry)?;
     line.push('\n');
     let mut f = OpenOptions::new().create(true).read(true).append(true).open(index)?;
     // a half line left by an earlier crash would swallow this one: start on a fresh line
@@ -109,12 +124,40 @@ fn live_of(raw: Vec<Value>) -> Vec<Value> {
     }
     let mut out: Vec<(usize, Value)> =
         by_id.into_values().filter(|(_, v)| !v.get("deleted").and_then(Value::as_bool).unwrap_or(false)).collect();
-    out.sort_by(|a, b| {
-        let ua = a.1.get("updated").and_then(Value::as_f64).unwrap_or(0.0);
-        let ub = b.1.get("updated").and_then(Value::as_f64).unwrap_or(0.0);
-        ub.partial_cmp(&ua).unwrap_or(std::cmp::Ordering::Equal).then(b.0.cmp(&a.0))
-    });
+    // ties (equal keys) fall back to the line order: the later line is the newer
+    out.sort_by(|a, b| newer_first(&a.1, &b.1).then(b.0.cmp(&a.0)));
     out.into_iter().map(|(_, v)| v).collect()
+}
+
+/// The next `seq` (caller holds the lock exclusively). The last one handed out is kept in
+/// `<index>.seq` so an append stays O(1); without that file (first run, deleted) the highest
+/// `seq` in the index is the start. Only monotonic increase matters, not density.
+fn next_seq(index: &Path) -> u64 {
+    let mut p = index.as_os_str().to_owned();
+    p.push(".seq");
+    let p = PathBuf::from(p);
+    let last = std::fs::read_to_string(&p).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or_else(|| {
+        read_raw(index).iter().filter_map(|v| v.get("seq").and_then(Value::as_u64)).max().unwrap_or(0)
+    });
+    let next = last + 1;
+    // a failed write only risks a repeated number (ties fall back to the line order): never a
+    // reason to fail the append
+    let _ = std::fs::write(&p, next.to_string());
+    next
+}
+
+/// Newest first: by `seq`; entries without one after those with, by `updated` (wall clock,
+/// only a fallback for lines written before `seq` existed or rebuilt from files).
+fn newer_first(a: &Value, b: &Value) -> std::cmp::Ordering {
+    let key = |v: &Value| {
+        let updated = v.get("updated").and_then(Value::as_f64).unwrap_or(0.0);
+        match v.get("seq").and_then(Value::as_u64) {
+            Some(s) => (1u8, s as f64),
+            None => (0u8, updated),
+        }
+    };
+    let (ka, kb) = (key(a), key(b));
+    kb.0.cmp(&ka.0).then(kb.1.partial_cmp(&ka.1).unwrap_or(std::cmp::Ordering::Equal))
 }
 
 /// Record a session's resume checkpoint (one short O_APPEND line).
@@ -287,11 +330,7 @@ pub fn rebuild(root: &Path, index: &Path) -> Result<Option<usize>> {
             Some(Value::Object(prev))
         })
         .collect();
-    entries.sort_by(|a, b| {
-        let ua = a.get("updated").and_then(Value::as_f64).unwrap_or(0.0);
-        let ub = b.get("updated").and_then(Value::as_f64).unwrap_or(0.0);
-        ub.partial_cmp(&ua).unwrap_or(std::cmp::Ordering::Equal)
-    });
+    entries.sort_by(newer_first);
     // checkpoints are not derivable from session files: keep the ones still valid (a session
     // without one is fully scanned on its next open — slower, never wrong)
     let cps: Vec<Value> = checkpoints_of(&raw).into_values().collect();
@@ -579,6 +618,37 @@ mod tests {
         append(&idx, &json!({"id":"aaaa","deleted":true})).unwrap();
         assert!(read(&idx).iter().all(|e| e["id"] != "aaaa"), "tombstone hides it");
         assert!(!needs_compaction(&idx));
+    }
+
+    /// Sessions sort by the index's own counter: a clock stepped back (an older `updated`) or
+    /// equal timestamps don't reorder them; a rename keeps its place; compaction and rebuild
+    /// keep the order; lines from before `seq` existed sort below, by time (the clock-skewed
+    /// "first" entry, stamped far in the future, still sorts by its seq).
+    #[test]
+    fn sessions_sort_by_seq_not_by_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        let idx = dir.path().join("index.jsonl");
+        append(&idx, &json!({"id":"first","updated":9_000_000,"seq":null})).unwrap();
+        // a pre-seq line (written by an older mare): no seq field at all
+        OpenOptions::new().append(true).open(&idx).unwrap().write_all(b"{\"id\":\"old\",\"updated\":5}\n").unwrap();
+        append(&idx, &json!({"id":"a","updated":2000})).unwrap();
+        append(&idx, &json!({"id":"b","updated":1000})).unwrap(); // the clock went back
+        append(&idx, &json!({"id":"c","updated":1000})).unwrap(); // same millisecond
+        let ids = |idx: &Path| read(idx).iter().map(|v| v["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(ids(&idx)[..3], ["c", "b", "a"]);
+        // a rename copies the entry (with its seq): it keeps its place
+        let a = read(&idx).into_iter().find(|v| v["id"] == "a").unwrap();
+        let mut renamed = a.clone();
+        renamed["title"] = json!("renamed");
+        append(&idx, &renamed).unwrap();
+        assert_eq!(ids(&idx)[..3], ["c", "b", "a"]);
+        // activity (a fresh entry) moves it to the top
+        append(&idx, &json!({"id":"a","updated":1})).unwrap();
+        assert_eq!(ids(&idx), ["a", "c", "b", "first", "old"]);
+        assert!(compact(&idx).unwrap());
+        assert_eq!(ids(&idx), ["a", "c", "b", "first", "old"]);
+        let seqs: Vec<u64> = read(&idx).iter().filter_map(|v| v["seq"].as_u64()).collect();
+        assert!(seqs.windows(2).all(|w| w[0] > w[1]), "{seqs:?}");
     }
 
     #[test]
