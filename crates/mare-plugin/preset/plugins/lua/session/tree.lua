@@ -56,6 +56,9 @@ return function(D)
 			return "◇ branch summary: " .. one(e.summary)
 		elseif not m then
 			return e.type
+		elseif m.role == "user" and m.turn_aborted then
+			-- the model-only interrupt marker: never its raw `<turn_aborted>` text (SPEC §6.8.1)
+			return "· interrupted"
 		elseif m.role == "user" then
 			return (own_prompt(m) and "› " or "· ") .. one(user_text(m))
 		elseif m.role == "assistant" then

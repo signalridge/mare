@@ -801,7 +801,7 @@ return {
 		local agent = {}
 
 		--- prompt(text, opts) -> {text, messages, usage, error}
-		--- opts: {images=, system=, tools={names}, messages={history to start from}}
+		--- opts: {images=, system=, tools={names}, messages={history to start from}, source=}
 		function agent.prompt(_, _, text, opts)
 			opts = opts or {}
 			if A.busy then
@@ -823,7 +823,9 @@ return {
 			A.token = mare.task.token()
 			-- turn id (RPC `prompt` → turnId; every event of the run is tagged with it)
 			A.turn_id = opts.turn_id or mare.crypto.random_hex(8)
-			ctx:emit("agent/start", { text = text, turn_id = A.turn_id })
+			-- `source`: who sent a prompt that isn't the user's (e.g. "peer": another session's
+			-- message) — listeners that count user turns (jobs' wake-up limit) skip those
+			ctx:emit("agent/start", { text = text, turn_id = A.turn_id, source = opts.source })
 			local ok, res = pcall(run, build_user(text, opts.images), opts)
 			A.busy = false
 			wake_if_noted()
@@ -950,8 +952,9 @@ return {
 			if A.token then
 				A.token:cancel()
 			end
+			-- above a draft, not over it (pi restoreQueuedMessagesToEditor joins with a blank line)
 			if #queued > 0 and mare.ui.connected() then
-				mare.ui.set_editor(table.concat(queued, "\n"))
+				mare.ui.set_editor(table.concat(queued, "\n\n"), { prepend = true })
 			end
 			return queued
 		end

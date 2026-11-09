@@ -1,44 +1,111 @@
--- notify: terminal notification (OSC 9 / OSC 777 / kitty OSC 99, tmux & screen passthrough) when
--- mare needs you: a turn that took a while has finished, or a picker / prompt is waiting (Claude
--- Code, Kimi Code, Cursor). Quick turns don't notify; only while the terminal is unfocused;
--- repeats within `dedupe_ms` are dropped. Turn it off with mare.plugin("notify", {enabled=false}).
+-- notify: terminal notification (OSC 9 / OSC 777 / kitty OSC 99, tmux & screen passthrough, or a
+-- plain bell) when mare needs you: a turn that took a while has finished, or a picker / prompt is
+-- waiting (Claude Code, Kimi Code, Cursor). Quick turns don't notify; only while the terminal is
+-- unfocused (a terminal that never reports focus counts as unknown, and notifies); repeats within
+-- `dedupe_ms` are dropped. Turn it off with mare.plugin("notify", {enabled=false}).
+--
+-- `cmd` (Codex config `notify`): an external program run when a turn finishes or mare waits for
+-- you, in every mode (TUI, headless, RPC), with one JSON object on stdin:
+--   {"type": "agent-turn-complete" | "input-required", "session-id", "turn-id", "cwd",
+--    "last-assistant-message" (turn complete), "message" (input required), "error"?}
+-- e.g. mare.plugin("notify", { cmd = { "notify-send-mare" } }). Its output is discarded; it gets
+-- `cmd_timeout_ms` before it is stopped.
 
 return {
 	name = "notify",
-	optional = { "status" },
+	optional = { "status", "session" },
 	config = {
 		on_done = true,
 		on_input = true,
 		only_unfocused = true,
 		min_turn_ms = 5000,
-		-- "auto" | "osc9" | "osc777" | "osc99" | "native" (desktop notification; "auto" picks it on
-		-- Windows outside Windows Terminal, where OSC notifications don't show)
+		-- "auto" | "osc9" | "osc777" | "osc99" | "bel" (just the bell) | "native" (desktop
+		-- notification; "auto" picks it on Windows outside Windows Terminal, where OSC
+		-- notifications don't show)
 		protocol = "auto",
+		bell = false, -- also ring the bell after the OSC notification
 		dedupe_ms = 10000,
+		cmd = nil, -- program (string) or argv list run with the event as JSON on stdin
+		cmd_timeout_ms = 10000,
 	},
 	apply = function(ctx, cfg)
-		if mare.mode ~= "tui" or not mare.ui.notify_os then
-			return
+		local tui = mare.mode == "tui" and mare.ui.notify_os ~= nil
+
+		-- ---- notify.cmd ------------------------------------------------------------------------
+		local argv
+		if type(cfg.cmd) == "string" and cfg.cmd ~= "" then
+			argv = { cfg.cmd }
+		elseif type(cfg.cmd) == "table" and type(cfg.cmd[1]) == "string" then
+			argv = cfg.cmd
 		end
+		local function session_id()
+			if ctx.session and ctx.session.info then
+				local ok, info = pcall(ctx.session.info, ctx.session)
+				return ok and type(info) == "table" and info.id or nil
+			end
+		end
+		local function run_cmd(payload)
+			if not argv then
+				return
+			end
+			payload["session-id"] = session_id()
+			payload.cwd = mare.cwd
+			local args = {}
+			for i = 2, #argv do
+				args[#args + 1] = argv[i]
+			end
+			ctx:spawn(function()
+				local ok, h = pcall(mare.proc.start, {
+					cmd = argv[1],
+					args = args,
+					input = mare.json.encode(payload),
+					buffer_bytes = 4096,
+				})
+				if not ok then
+					mare.log("warn", "notify.cmd: " .. tostring(h))
+					return
+				end
+				local st = h:wait({ timeout_ms = cfg.cmd_timeout_ms })
+				if st.state ~= "exited" then
+					pcall(h.stop, h, { grace_ms = 500 })
+				end
+			end)
+		end
+
+		-- ---- terminal notification -------------------------------------------------------------
 		local last_text, last_at = nil, -math.huge
 		local function send(text)
+			if not tui then
+				return
+			end
 			local now = mare.task.clock()
 			if text == last_text and now - last_at < (cfg.dedupe_ms or 0) then
 				return
 			end
 			last_text, last_at = text, now
-			pcall(mare.ui.notify_os, text, { only_unfocused = cfg.only_unfocused ~= false, protocol = cfg.protocol })
+			pcall(mare.ui.notify_os, text, {
+				only_unfocused = cfg.only_unfocused ~= false,
+				protocol = cfg.protocol,
+				bell = cfg.bell == true,
+			})
 		end
 
 		if cfg.on_done then
-			local started = 0
-			ctx:on("agent/start", function()
+			local started, turn_id = 0, nil
+			ctx:on("agent/start", function(ev)
 				started = mare.task.clock()
+				turn_id = type(ev) == "table" and ev.turn_id or nil
 			end)
 			ctx:on("agent/end", function(res)
 				if res and res.error == "aborted" then
 					return
 				end
+				run_cmd({
+					type = "agent-turn-complete",
+					["turn-id"] = turn_id,
+					["last-assistant-message"] = res and res.text or nil,
+					error = res and res.error and tostring(res.error) or nil,
+				})
 				if mare.task.clock() - started < (cfg.min_turn_ms or 0) and not (res and res.error) then
 					return
 				end
@@ -46,20 +113,34 @@ return {
 			end)
 		end
 
+		local function waiting(text)
+			send(text)
+			run_cmd({ type = "input-required", message = text })
+		end
+
 		if cfg.on_input and ctx.status then
 			-- the unified state (SPEC §5.10) knows every wait: pickers, prompts, approvals, sudo
+			local blocked = false
 			ctx:on("status/changed", function(s)
 				if s.state == "blocked" then
-					send((s.message ~= "" and s.message) or "waiting for input")
+					local text = (s.message ~= "" and s.message) or "waiting for input"
+					send(text)
+					-- the external program runs once per wait (status/changed repeats while it lasts)
+					if not blocked then
+						blocked = true
+						run_cmd({ type = "input-required", message = text })
+					end
+				else
+					blocked = false
 				end
 			end)
-		elseif cfg.on_input then
+		elseif cfg.on_input and tui then
 			-- wrap the replaceable UI functions: whoever asks the user something triggers a notice
 			local wrapped = {}
 			for _, name in ipairs({ "select", "input" }) do
 				local orig = mare.ui[name]
 				local function w(t, ...)
-					send((type(t) == "table" and t.title) or "waiting for input")
+					waiting((type(t) == "table" and t.title) or "waiting for input")
 					return orig(t, ...)
 				end
 				wrapped[name] = { orig = orig, w = w }

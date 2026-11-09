@@ -301,11 +301,26 @@ return {
 			publish()
 		end)
 		ctx:on("ui/wait-start", function(ev)
-			table.insert(waits, { kind = ev and ev.kind, title = ev and ev.title })
+			table.insert(waits, { kind = ev and ev.kind, title = ev and ev.title, id = ev and ev.id })
 			publish()
 		end)
-		ctx:on("ui/wait-end", function()
-			table.remove(waits)
+		ctx:on("ui/wait-end", function(ev)
+			-- close this wait, not whichever opened last (two can overlap); an end without an id
+			-- (an older emitter) closes the newest
+			local id = type(ev) == "table" and ev.id or nil
+			local at = #waits
+			if id ~= nil then
+				at = nil
+				for i = #waits, 1, -1 do
+					if waits[i].id == id then
+						at = i
+						break
+					end
+				end
+			end
+			if at then
+				table.remove(waits, at)
+			end
 			publish()
 		end)
 		ctx:on("agent/child-start", function(ev)

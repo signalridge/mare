@@ -1255,6 +1255,9 @@ mare.version = ""
 mare.cwd = ""
 ---@type "tui"|"print"|"json"|"rpc"|"acp"|"child"
 mare.mode = "tui"
+--- in a child agent (mare.agent.spawn): its id, e.g. "agent-3"; nil in the main session
+---@type string|nil
+mare.agent_id = nil
 --- process id of this mare
 ---@type integer
 mare.pid = 0

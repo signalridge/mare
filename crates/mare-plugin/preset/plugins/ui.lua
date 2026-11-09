@@ -17,7 +17,7 @@ return {
 		group_lines = 4,
 		working_interval_ms = 250, -- status "Thinking/Responding" refresh while streaming
 		tool_update_interval_ms = 100, -- live tool output refresh
-		double_esc_ms = 600, -- Esc Esc window (undo the last prompt when idle)
+		double_esc_ms = 600, -- Esc Esc window (the /undo picker when idle)
 		-- rows the widget area may use (render's max_height): this share of the terminal height,
 		-- minus the input box and status bar
 		widget_area_ratio = 0.5,
@@ -424,6 +424,49 @@ return {
 			push_done("user", { node = U.UserMessage:render(text) })
 		end
 
+		--- `!cmd` as the model sees it (shell-mode's `<bash command="…" exit_code="N">` message,
+		--- appended or steered) → command, exit code, output; nil for any other text
+		local function parse_shell(text)
+			local cmd, code, body =
+				string.match(text or "", '^<bash command="(.-)" exit_code="(%-?%d+)">\n?(.-)\n?</bash>%s*$')
+			if not cmd then
+				return nil
+			end
+			return (string.gsub(cmd, "&quot;", '"')), tonumber(code), body
+		end
+
+		--- a replayed `!cmd`: "! cmd" with its output hanging below, the way shell-mode showed it
+		--- live — never the raw tag (SPEC §6.8.1: no internal markers on screen)
+		local function push_shell(cmd, code, body)
+			local head = ui.Line({
+				ui.Span("! "):hl(code == 0 and "MareAccent" or "MareError"),
+				ui.Span(cmd):hl("MareToolName"),
+			})
+			local text = string.gsub(body or "", "%s+$", "")
+			if text == "" then
+				text = "(no output)"
+			end
+			local function node(expanded)
+				local b = U.ToolCall:result_text(text, code ~= 0, true)
+				if not expanded then
+					b = ui.Clip(b, cfg.preview_lines)
+				end
+				return ui.Lines({ head, U.ToolCall:body(b) })
+			end
+			push_done("tool", { node = node(false), expanded = node(true) })
+		end
+
+		--- a user-role message that isn't the user's prompt, shown as a notice: its first line
+		--- (a finished background job, …). The interrupt marker (`<turn_aborted>`, for the model
+		--- only) shows nothing: the answer it follows already reads "Interrupted".
+		local function push_notification(m)
+			if m.turn_aborted then
+				return
+			end
+			local first = string.match(user_text(m) or "", "^[^\n]*") or ""
+			push_done("info", { node = U.Notice:render(first, "info") })
+		end
+
 		local function finish_thinking()
 			if not cur.thinking then
 				return
@@ -516,12 +559,10 @@ return {
 
 		ctx:on("agent/message", function(ev)
 			local m = ev.message
-			if m.role == "user" and m.shell then
-				-- `!cmd` output: already shown by shell-mode
-			elseif m.role == "user" and m.notification then
-				-- e.g. a finished background job: first line only, as a notice
-				local first = string.match(user_text(m) or "", "^[^\n]*") or ""
-				push_done("info", { node = U.Notice:render(first, "info") })
+			if m.role == "user" and (m.shell or parse_shell(user_text(m))) then
+				-- `!cmd` output (appended, or steered into a running turn): shell-mode showed it
+			elseif m.role == "user" and (m.notification or m.turn_aborted) then
+				push_notification(m)
 			elseif m.role == "user" then
 				push_user(user_text(m))
 			elseif m.role == "assistant" then
@@ -732,8 +773,15 @@ return {
 							}),
 							expanded = ui.Markdown(m.summary or user_text(m)),
 						})
+					elseif m.notification or m.turn_aborted then
+						push_notification(m)
 					else
-						push_user(user_text(m))
+						local cmd, code, body = parse_shell(user_text(m))
+						if cmd then
+							push_shell(cmd, code, body)
+						else
+							push_user(user_text(m))
+						end
 					end
 				elseif m.role == "assistant" then
 					for _, b in ipairs(m.content or {}) do
@@ -922,10 +970,16 @@ return {
 			end
 		end)
 
-		-- Esc: interrupt while working; pressed twice quickly while idle, open /undo (Kimi's undo
-		-- selector, Claude Code's double-Esc rewind)
+		-- Esc: interrupt while working; pressed twice quickly while idle, open the /undo picker
+		-- (SPEC §6.8.1 row 1: Kimi's undo selector, Claude Code's double-Esc rewind selector).
+		-- Runs after the plugins that stop their own work (a running `!cmd`, a compaction): they
+		-- set `ev.handled`, and that press is neither an interrupt of the agent nor half a double-Esc.
 		local last_esc = 0
 		ctx:on("key/interrupt", function(ev)
+			if type(ev) == "table" and ev.handled then
+				last_esc = 0
+				return
+			end
 			if ctx.agent and ctx.agent:busy() then
 				ctx.agent:abort()
 				last_esc = 0
@@ -941,12 +995,12 @@ return {
 			if now - last_esc < cfg.double_esc_ms then
 				last_esc = 0
 				if ctx.commands then
-					ctx.commands:run("/undo 1") -- one step back (SPEC §5.4.1); /undo alone opens the picker
+					ctx.commands:run("/undo") -- the picker; `/undo N` steps back without asking
 				end
 			else
 				last_esc = now
 			end
-		end)
+		end, { priority = -100 })
 
 		-- welcome line: local data only, so it goes into the very first frame when the UI is
 		-- already attached (SPEC §6.7: nothing visible should arrive after the first frame)

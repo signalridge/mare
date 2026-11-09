@@ -93,6 +93,19 @@ return {
 		local start_cwd = mare.cwd
 		local shell_cwd = mare.cwd
 		local pshell, reset_shell -- the persistent shell (see run_persistent below)
+		-- Ctrl+B (`key/background`, Kimi foreground-task.ts / Claude Code): every foreground bash
+		-- command running now moves to the background; each waiting loop compares the generation
+		-- it started with
+		local detach_gen, fg_commands = 0, 0
+		ctx:on("key/background", function()
+			if fg_commands == 0 then
+				if mare.ui.connected and mare.ui.connected() then
+					pcall(ui.notify, "No running command to move to the background")
+				end
+				return
+			end
+			detach_gen = detach_gen + 1
+		end)
 		-- bumped whenever the effective permission policy may have changed (preset switch, rule
 		-- edits): approvals given under an older policy are void (SPEC §3.2)
 		local policy_gen = 0
@@ -457,7 +470,7 @@ return {
 				choices[#choices + 1] = "deny"
 				items[#items + 1] = "Deny and stop this turn"
 				choices[#choices + 1] = "abort"
-				local i = mare.ui.select({
+				local i, _, key = mare.ui.select({
 					wait_kind = "approval", -- ui/wait-start {kind = "approval"} (status, notify, herdr)
 					title = ("Allow %s%s?%s"):format(
 						call.name,
@@ -465,8 +478,14 @@ return {
 						verdict.reason and ("  " .. tostring(verdict.reason)) or ""
 					),
 					items = items,
+					-- SPEC §6.8.1 row 5: Esc denies this call and the turn goes on; Ctrl+C denies
+					-- and stops the turn (Claude Code; Codex approval_overlay.rs)
+					keys = { { key = "ctrl+c", label = "deny and stop" } },
 				})
 				local d = i and choices[i] or "deny"
+				if key == "ctrl+c" then
+					d = "abort"
+				end
 				return {
 					decision = d,
 					amendment = d == "allow_amend" and verdict.amendment or nil,
@@ -1493,6 +1512,21 @@ return {
 			}, spill)
 		end
 
+		--- the output ends like an interactive question (`[y/N]`, `password:`): stdin is empty, so it
+		--- will never get an answer — say so (SPEC §8.1 "命令在等输入")
+		local PROMPTS =
+			{ "%[[yY]/[nN]%]", "%([yY]es/[nN]o%)", "[Pp]assword[^\n]*:", "[Pp]assphrase[^\n]*:", "[Cc]ontinue%?" }
+		local function input_prompt_hint(out)
+			local tail = string.sub(string.gsub(out or "", "%s+$", ""), -200)
+			local last = string.match(tail, "([^\n]*)$") or ""
+			for _, p in ipairs(PROMPTS) do
+				if string.find(last, p) then
+					return "[the command seems to be waiting for input ("
+						.. mare.text.trunc_width(last, 60)
+						.. "); stdin is empty, so it won't get an answer — rerun it non-interactively (e.g. a --yes flag) or stop it]"
+				end
+			end
+		end
 		--- bash through the jobs plugin (SPEC §5.7): every command is a job; run_in_background
 		--- returns at once; a foreground command that outlives its timeout moves to the background
 		--- instead of being killed.
@@ -1532,6 +1566,11 @@ return {
 			local limit = math.min(a.timeout_ms or cfg.bash_timeout_ms, cfg.bash_max_timeout_ms)
 			local t0 = mare.task.clock()
 			local st
+			-- silence (`stall_ms`) and Ctrl+B move it to the background too, like the persistent
+			-- shell (Codex unified_exec yield)
+			local last_out, last_bytes, gen0 = t0, 0, detach_gen
+			local why -- "stalled" | "detached" | nil (timeout)
+			fg_commands = fg_commands + 1
 			while true do
 				local left = limit - (mare.task.clock() - t0)
 				if left <= 0 then
@@ -1544,7 +1583,20 @@ return {
 				if st.state == "exited" or st.cancelled then
 					break
 				end
+				local now = mare.task.clock()
+				if (st.bytes or 0) ~= last_bytes then
+					last_bytes, last_out = st.bytes or 0, now
+				end
+				if detach_gen ~= gen0 then
+					why = "detached"
+					break
+				end
+				if cfg.stall_ms > 0 and now - last_out >= cfg.stall_ms then
+					why = "stalled"
+					break
+				end
 			end
+			fg_commands = fg_commands - 1
 			if st and st.cancelled and st.state ~= "exited" then
 				-- the tool call itself was cancelled (Esc): the command goes with it
 				J.kill(J, ctx, job.id, "cancelled")
@@ -1560,13 +1612,28 @@ return {
 				}, spill)
 			end
 			if not st or st.state ~= "exited" then
-				-- outlived the timeout: keep it running as a background job
+				-- outlived the timeout, went silent or was sent away: keep it running as a
+				-- background job
 				J.background(J, ctx, job.id)
 				local r = h:read({ max_bytes = cfg.bash_read_bytes })
 				local out = clean_output(r.text or "")
+				local head
+				if why == "detached" then
+					head = ("[moved to background job %s by the user — check it with job_output]"):format(job.id)
+				elseif why == "stalled" then
+					head = ("[no output for %ds; still running as background job %s — check it with job_output, or stop it with job_kill]"):format(
+						cfg.stall_ms // 1000,
+						job.id
+					)
+					local hint = input_prompt_hint(out)
+					if hint then
+						head = head .. "\n" .. hint
+					end
+				else
+					head = ("[still running after %dms; moved to background job %s]"):format(limit, job.id)
+				end
 				return {
-					content = ("[still running after %dms; moved to background job %s]"):format(limit, job.id)
-						.. (out ~= "" and ("\n" .. out) or ""),
+					content = head .. (out ~= "" and ("\n" .. out) or ""),
 					details = { output = out, job_id = job.id },
 				}
 			end
@@ -1659,21 +1726,6 @@ return {
 		-- — and run in order. exit, timeout, cancellation or a write failure: reset, never repair; the
 		-- next call starts fresh (in the last directory that still exists).
 		local SHELL_RESET = "The persistent bash shell was reset; the next bash call starts with a fresh environment."
-		--- the output ends like an interactive question (`[y/N]`, `password:`): stdin is empty, so it
-		--- will never get an answer — say so (SPEC §8.1 "命令在等输入")
-		local PROMPTS =
-			{ "%[[yY]/[nN]%]", "%([yY]es/[nN]o%)", "[Pp]assword[^\n]*:", "[Pp]assphrase[^\n]*:", "[Cc]ontinue%?" }
-		local function input_prompt_hint(out)
-			local tail = string.sub(string.gsub(out or "", "%s+$", ""), -200)
-			local last = string.match(tail, "([^\n]*)$") or ""
-			for _, p in ipairs(PROMPTS) do
-				if string.find(last, p) then
-					return "[the command seems to be waiting for input ("
-						.. mare.text.trunc_width(last, 60)
-						.. "); stdin is empty, so it won't get an answer — rerun it non-interactively (e.g. a --yes flag) or stop it]"
-				end
-			end
-		end
 		-- pshell = { h = job handle, policy = policy version it was started under }
 		local shell_tx, shell_rx = mare.task.channel()
 		shell_tx:send(true)
@@ -1834,8 +1886,18 @@ return {
 			end
 			-- output is scanned incrementally: each read is searched for the next marker together
 			-- with a marker-length carry, never the whole output again; the body is kept bounded
+			-- stdout only: the command's own stderr joins it (2>&1 above), while the shell's stderr
+			-- carries its xtrace / verbose echo of this wrapper line (`set -x` / `set -v` left on
+			-- by an earlier command) — markers included, which leaked into the output and hid the
+			-- real END marker (SPEC §6.8.1: internal markers are never shown)
+			local SHELL_READ = { max_bytes = 1024 * 1024, stream = "stdout" }
 			local acc = new_output_acc(cfg.shell_buffer_bytes)
 			local phase, carry, trailer = "start", "", ""
+			-- where the command's output goes: this call's result, or (once moved to the
+			-- background) the job's buffer
+			local sink = function(s)
+				acc:push(s)
+			end
 			local function feed(text)
 				if phase == "start" then
 					local win = carry .. text
@@ -1851,32 +1913,154 @@ return {
 					local e = string.find(win, END, 1, true)
 					if not e then
 						local keep = math.min(#win, #END - 1)
-						acc:push(string.sub(win, 1, #win - keep))
+						sink(string.sub(win, 1, #win - keep))
 						carry = string.sub(win, #win - keep + 1)
 						return
 					end
-					acc:push(string.sub(win, 1, e - 1))
+					sink(string.sub(win, 1, e - 1))
 					phase, carry, text = "trailer", "", string.sub(win, e + #END)
 				end
 				trailer = trailer .. text
 			end
 			--- what was produced so far (on exit, cancellation or timeout): the body plus any
-			--- unscanned carry
-			local function so_far()
+			--- unscanned carry. `keep_carry`: the scan goes on (moved to the background), so a
+			--- carry that may hold the start of the END marker stays for it.
+			local function so_far(keep_carry)
 				if phase == "body" then
-					acc:push(carry)
-					carry = ""
+					-- keep only the part of the carry that could still begin the END marker
+					local keep = 0
+					if keep_carry then
+						for k = math.min(#carry, #END - 1), 1, -1 do
+							if string.sub(carry, -k) == string.sub(END, 1, k) then
+								keep = k
+								break
+							end
+						end
+					end
+					acc:push(string.sub(carry, 1, #carry - keep))
+					carry = string.sub(carry, #carry - keep + 1)
 				end
 				local res = acc:result()
 				res.out = string.gsub(res.out, "^\r?\n", "")
 				return res
 			end
+			--- After the move to the background: a job handle for this one command, not for the
+			--- shell (dsh tool-bash promotes the command's own execution, never the session). It
+			--- keeps scanning the shell's output for this command's END marker and the job ends
+			--- there; the shell isn't reused (the next call already gets a fresh one), so it is
+			--- stopped then. Same interface as a mare.proc job (see the jobs plugin).
+			local function command_handle()
+				local cap = cfg.shell_buffer_bytes
+				local q = { unread = "", lost = 0, tail = "", total = 0, started = mare.task.clock() }
+				sink = function(s)
+					if s == "" then
+						return
+					end
+					q.total = q.total + #s
+					q.unread = q.unread .. s
+					if #q.unread > cap then
+						q.lost = q.lost + #q.unread - cap
+						q.unread = string.sub(q.unread, -cap)
+					end
+					q.tail = q.tail .. s
+					if #q.tail > cap then
+						q.tail = string.sub(q.tail, -cap)
+					end
+				end
+				local function ended(code, signal)
+					q.state, q.code, q.signal, q.ended = "exited", code, signal, mare.task.clock()
+				end
+				local function trailer_code()
+					return phase == "trailer" and tonumber(string.match(trailer, "^(%d+):[^\n]*\n")) or nil
+				end
+				local function pump()
+					if q.state then
+						return
+					end
+					local r = h:read(SHELL_READ)
+					if r.text and r.text ~= "" then
+						feed(r.text)
+					end
+					local code = trailer_code()
+					if code then
+						ended(code)
+						ctx:spawn(function()
+							pcall(h.stop, h, { grace_ms = 500 })
+						end)
+						return
+					end
+					local st = h:status()
+					if st.state == "exited" then
+						feed((h:read(SHELL_READ)).text or "")
+						if phase == "body" then
+							sink(carry)
+							carry = ""
+						end
+						ended(trailer_code() or st.code, st.signal)
+					end
+				end
+				local hd = {}
+				function hd.status()
+					pump()
+					return {
+						state = q.state or "running",
+						code = q.code,
+						signal = q.signal,
+						elapsed_ms = (q.ended or mare.task.clock()) - q.started,
+						bytes = q.total,
+						unread = #q.unread + q.lost,
+					}
+				end
+				function hd.read(_, o)
+					pump()
+					local max = (o and o.max_bytes) or 50 * 1024
+					local text = string.sub(q.unread, 1, max)
+					q.unread = string.sub(q.unread, max + 1)
+					local dropped = q.lost
+					q.lost = 0
+					return { text = text, dropped = dropped, done = q.state ~= nil and q.unread == "" }
+				end
+				function hd.tail(_, n)
+					pump()
+					return string.sub(q.tail, -(n or 4096))
+				end
+				function hd.wait(self, o)
+					local deadline = o and o.timeout_ms and (mare.task.clock() + o.timeout_ms)
+					local cancel = o and o.cancel
+					while true do
+						pump()
+						if q.state then
+							return self:status()
+						end
+						if cancel and cancel:is_cancelled() then
+							local st = self:status()
+							st.cancelled = true
+							return st
+						end
+						local left = deadline and (deadline - mare.task.clock()) or 100
+						if left <= 0 then
+							local st = self:status()
+							st.timed_out = true
+							return st
+						end
+						h:wait({ timeout_ms = math.min(100, left), cancel = cancel })
+					end
+				end
+				function hd.kill(_, sig)
+					return h:kill(sig)
+				end
+				function hd.stop(_, opts)
+					return h:stop(opts)
+				end
+				return hd
+			end
 			local last = 0
 			local limit = math.min(a.timeout_ms or cfg.bash_timeout_ms, cfg.bash_max_timeout_ms)
 			local t0 = mare.task.clock()
 			local last_out = t0
+			local gen0 = detach_gen
 			while true do
-				local r = h:read({ max_bytes = 1024 * 1024 })
+				local r = h:read(SHELL_READ)
 				if r.text and r.text ~= "" then
 					feed(r.text)
 					last_out = mare.task.clock()
@@ -1906,7 +2090,7 @@ return {
 				local st = h:wait({ timeout_ms = 50, cancel = t.cancel })
 				if st.state == "exited" then
 					reset_shell(false)
-					local rest = h:read({ max_bytes = 1024 * 1024 })
+					local rest = h:read(SHELL_READ)
 					feed(rest.text or "")
 					if phase == "start" then
 						-- the marker never came: show what there was
@@ -1930,24 +2114,32 @@ return {
 				end
 				local now = mare.task.clock()
 				local stalled = cfg.stall_ms > 0 and now - last_out >= cfg.stall_ms
-				if now - t0 >= limit or stalled then
-					-- outlived its timeout, or silent for `stall_ms`: the shell keeps running as a
-					-- background job (SPEC §5.7 / §8.1) and the next call gets a fresh one
+				local detached = detach_gen ~= gen0
+				if now - t0 >= limit or stalled or detached then
+					-- outlived its timeout, silent for `stall_ms`, or sent away by the user (Ctrl+B):
+					-- this command keeps running as a background job (SPEC §5.7 / §8.1) that ends
+					-- with the command, and the next call gets a fresh shell
 					reset_shell(false)
 					local J = ctx:service("jobs")
 					local id
+					local res
 					if J then
+						res = so_far(true)
 						local job = J.track(J, ctx, {
 							kind = "bash",
 							description = mare.text.trunc_width((string.gsub(a.command, "%s+", " ")), 60),
-							handle = h,
+							handle = command_handle(),
 							background = true,
 						})
 						id = job and job.id
 					else
 						pcall(h.stop, h, { grace_ms = 500 })
 					end
-					if stalled and now - t0 < limit then
+					if detached and id then
+						notes[#notes + 1] = ("[moved to background job %s by the user — check it with job_output]"):format(
+							id
+						)
+					elseif stalled and now - t0 < limit then
 						notes[#notes + 1] = id
 								and ("[no output for %ds; still running as background job %s — check it with job_output, or stop it with job_kill]"):format(
 									cfg.stall_ms // 1000,
@@ -1959,7 +2151,7 @@ return {
 								and ("[still running after %dms; moved to background job %s]"):format(limit, id)
 							or ("[command timed out after %.1fs]"):format((now - t0) / 1000)
 					end
-					local res = so_far()
+					res = res or so_far()
 					local hint = input_prompt_hint(res.out)
 					if hint then
 						notes[#notes + 1] = hint
@@ -1995,7 +2187,9 @@ return {
 				return runner(a2, t)
 			end
 			shell_rx:recv()
+			fg_commands = fg_commands + 1
 			local ok, r = pcall(run_persistent, a, t)
+			fg_commands = fg_commands - 1
 			shell_tx:send(true)
 			if not ok then
 				error(r, 0)

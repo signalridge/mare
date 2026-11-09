@@ -45,22 +45,54 @@ return {
 			U.finish(U.push("tool", { node = node(false), expanded = node(true) }))
 		end
 
-		local function run(cmd)
+		-- the running `!cmd`s: Esc / Ctrl+C abort them (SPEC §6.8.1 row 8: pi abortBash) — SIGINT to
+		-- the process group, then SIGTERM, then SIGKILL; a second Ctrl+C forces the kill
+		local running = {}
+		-- when the last command ended: the interrupt that stopped it can reach this handler after
+		-- the process is already gone (another path signalled it first), and must still be consumed
+		local last_end = -math.huge
+		ctx:on("key/interrupt", function(ev)
+			local any = mare.task.clock() - last_end < 500
+			for tok in pairs(running) do
+				tok:cancel()
+				any = true
+			end
+			if any and type(ev) == "table" then
+				ev.handled = true -- before the ui plugin (priority -100): not an agent interrupt too
+			end
+		end, { priority = 20 })
+
+		-- `tok` is registered by the caller before "Running …" is shown: an Esc as soon as that
+		-- line appears must find the command abortable (and be consumed, not half a double-Esc)
+		local function run(cmd, tok)
 			local ok, prog, args, input = pcall(ctx.tools.shell_command, ctx.tools, cmd)
 			if not ok then
+				running[tok] = nil
 				return tostring(prog), -1
 			end
-			local r = mare.proc.run({
+			if tok:is_cancelled() then
+				running[tok] = nil
+				return "[command aborted]", -1
+			end
+			local okr, r = pcall(mare.proc.run, {
 				cmd = prog,
 				args = args,
 				input = input,
 				stderr = "merge",
 				timeout_ms = cfg.timeout_ms,
 				env = ctx.tools:process_env(),
+				cancel = tok,
 			})
+			running[tok] = nil
+			last_end = mare.task.clock()
+			if not okr then
+				return tostring(r), -1
+			end
 			local out = mare.text.sanitize(r.stdout or "")
 			if r.timed_out then
 				out = out .. "\n[command timed out]"
+			elseif r.cancelled then
+				out = out .. "\n[command aborted]"
 			end
 			return out, r.code or -1
 		end
@@ -80,11 +112,13 @@ return {
 				return
 			end
 			ev.handled = true
+			local tok = mare.task.token()
+			running[tok] = true
 			ctx:spawn(function()
 				if U.connected() then
 					U.working("Running " .. mare.text.trunc_width(cmd, 40))
 				end
-				local out, code = run(cmd)
+				local out, code = run(cmd, tok)
 				if U.connected() then
 					U.working(nil)
 				end

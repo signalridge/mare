@@ -1310,6 +1310,9 @@ return {
 				end
 			end)
 			busy = false
+			-- Esc / Ctrl+C (SPEC §6.8.1 row 9): the session stays as it was and nothing is reported
+			-- as an error
+			local cancelled = token:is_cancelled()
 			token = nil
 			if not ok then
 				errs[#errs + 1] = tostring(perr)
@@ -1330,16 +1333,21 @@ return {
 				split = st.split,
 				error = err,
 				changed = did,
+				cancelled = cancelled or nil,
 			})
-			ctx:emit(
-				"compact/after",
-				{ reason = reason, ok = success, error = err, tokens_before = before, tokens_after = after }
-			)
+			ctx:emit("compact/after", {
+				reason = reason,
+				ok = success,
+				error = err,
+				cancelled = cancelled or nil,
+				tokens_before = before,
+				tokens_after = after,
+			})
 			if success then
 				warned_near = false
 			end
 			if not success then
-				return nil, err
+				return nil, err, cancelled and "cancelled" or nil
 			end
 			return true
 		end
@@ -1391,6 +1399,11 @@ return {
 			if not mare.ui.connected() then
 				return
 			end
+			if ev.cancelled then
+				-- the user's own cancel: a quiet line, never an error popup (SPEC §6.8.1 row 9)
+				ui.notify("Compaction cancelled", "info")
+				return
+			end
 			if ev.error then
 				if ev.changed then
 					ui.notify("Compaction incomplete: " .. ev.error, "warning")
@@ -1414,10 +1427,17 @@ return {
 			mare.ui.finish(id)
 		end)
 
-		-- Esc stops a running /compact
-		ctx:on("key/interrupt", function()
-			compact.abort(compact, ctx)
-		end)
+		-- Esc / Ctrl+C stop a running compaction (SPEC §6.8.1 row 9; Kimi cancelCompaction). The
+		-- press is taken (`handled`): it doesn't also interrupt the agent or count toward the
+		-- double-Esc /undo picker. Before the ui plugin's handler (priority -100).
+		ctx:on("key/interrupt", function(ev)
+			if token and not token:is_cancelled() then
+				compact.abort(compact, ctx)
+				if type(ev) == "table" then
+					ev.handled = true
+				end
+			end
+		end, { priority = 10 })
 
 		if ctx.commands then
 			-- /context (SPEC §5.2): where the context's tokens go, by source (local estimates)
@@ -1464,8 +1484,8 @@ return {
 						return
 					end
 					ctx:spawn(function()
-						local ok, err = compact.run(compact, ctx, args)
-						if not ok then
+						local ok, err, kind = compact.run(compact, ctx, args)
+						if not ok and kind ~= "cancelled" then
 							ui.notify("Compaction skipped: " .. tostring(err), "warning")
 						end
 						mare.ui.working(nil)

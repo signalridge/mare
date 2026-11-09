@@ -467,12 +467,16 @@ end
 -- "waiting for the user" around select/input/confirm, whoever implements them: the functions
 -- live behind a metatable so replacements (init.lua, RPC forwarding) are wrapped too. The host
 -- installs ui._wait_hook, which emits the public `ui/wait-start` / `ui/wait-end` events
--- ({kind, title}); nested calls (confirm → select) report only the outermost one.
+-- ({kind, title, id}); nested calls (confirm → select) in one coroutine report only the
+-- outermost one.
 do
 	local WAIT = { select = true, input = true, confirm = true }
 	local impl, cache = {}, {}
 	local wrapped = setmetatable({}, { __mode = "k" }) -- wrapper -> implementation
-	local depth = 0
+	-- nesting is per coroutine: two plugins asking at once are two waits, each ending its own
+	-- (a shared counter folded them into one, and `ui/wait-end` closed the wrong one)
+	local depth = setmetatable({}, { __mode = "k" }) -- coroutine -> nesting depth
+	local next_id = 0
 	local function hook(phase, info)
 		local h = rawget(ui, "_wait_hook")
 		if h then
@@ -485,14 +489,19 @@ do
 			local title = type(a) == "table" and (a.title or a.prompt) or a
 			-- callers can name what they wait for (`wait_kind = "approval"`, "sudo", …)
 			local k = type(a) == "table" and a.wait_kind or kind
-			local info = { kind = k, title = title ~= nil and tostring(title) or nil }
-			depth = depth + 1
-			if depth == 1 then
+			local co = coroutine.running()
+			local d = (depth[co] or 0) + 1
+			depth[co] = d
+			local info
+			if d == 1 then
+				next_id = next_id + 1
+				-- `id` pairs the end with its start (status keeps a stack of open waits)
+				info = { kind = k, title = title ~= nil and tostring(title) or nil, id = next_id }
 				hook("start", info)
 			end
 			local res = table.pack(pcall(f, ...))
-			depth = depth - 1
-			if depth == 0 then
+			depth[co] = d > 1 and d - 1 or nil
+			if info then
 				hook("end", info)
 			end
 			if not res[1] then
@@ -1009,7 +1018,7 @@ end
 
 -- default bindings go through the same API, so they can be changed or deleted
 local defaults = {
-	{ "<Esc>", "interrupt", "interrupt the agent · twice when idle: undo a prompt" },
+	{ "<Esc>", "interrupt", "interrupt the agent · twice when idle: rewind picker (/undo)" },
 	{ "<C-c>", "clear-or-quit", "interrupt / clear input · twice to exit" },
 	{ "<C-d>", "quit-if-empty", "exit when the input is empty" },
 	{ "<C-o>", "toggle-expand", "toggle compact / expanded tool output and thinking" },
@@ -1022,6 +1031,9 @@ local defaults = {
 	{ "<Tab>", "complete", "complete @file or /command" },
 	{ "<C-l>", "redraw", "redraw the screen" },
 	{ "<C-z>", "suspend", "suspend mare (resume with fg)" },
+	-- Kimi Code / Claude Code: the running bash command becomes a background job (the agent goes
+	-- on); with nothing running, Ctrl+B stays the editor's cursor-left
+	{ "<C-b>", "background", "move the running command to the background" },
 	-- SPEC §6.5: the mouse is the terminal's until asked; then a drag selects live-area text and
 	-- releasing copies it (OSC 52 over SSH)
 	{ "<M-s>", "select-mode", "select text in the live area with the mouse, release copies" },
