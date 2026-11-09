@@ -133,6 +133,13 @@ impl Block {
 /// `/show-thinking`: render thinking blocks in full instead of folded (set via `mare.ui.flag`).
 static SHOW_THINKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// How long a notification card stays.
+const NOTICE_LIFE: Duration = Duration::from_secs(6);
+/// Two Ctrl+C presses within this window exit (SPEC §6.8.1: pi, Kimi, jcode, Claude Code).
+const QUIT_WINDOW: Duration = Duration::from_secs(2);
+const QUIT_HINT: &str = "Press Ctrl+C again to exit";
+const STOP_HINT: &str = "stopping… (Ctrl+C again to force)";
+
 fn prefix_lines(lines: Vec<Line>, first: Span, rest: Span) -> Vec<Line> {
     lines
         .into_iter()
@@ -284,6 +291,11 @@ struct App {
     width: usize,
     height: usize,
     quit_armed: Option<Instant>,
+    /// Esc / Ctrl+C interrupted running work: until it has stopped (the working line is gone and
+    /// no process tree is still being stopped) another Ctrl+C forces the stop (SPEC §6.8.1 row 4)
+    interrupted: Option<Instant>,
+    /// inside tmux (Ctrl+B is its prefix: SPEC §6.8.1 row 4b)
+    in_tmux: bool,
     quit: bool,
     /// set by `ui.exit_guard(true)` (the jobs plugin while background jobs run): a user's exit
     /// asks through `app/exit_requested` instead of quitting (SPEC §8.1)
@@ -322,9 +334,8 @@ struct App {
     /// not on Windows (SPEC: bracketed paste first; `paste_burst` overrides)
     burst_enabled: bool,
     paste_guard: mare_tui::paste::PasteGuard,
-    /// resize reflow: debounce state, replay mode, per-terminal row cap (SPEC §6.4.1)
+    /// resize reflow: debounce state, per-terminal row cap (SPEC §6.4.1)
     reflow: mare_tui::reflow::ReflowState,
-    replay: mare_tui::reflow::Replay,
     reflow_cap: usize,
     /// cells kept free at the end of each row under tmux / screen (their own width tables, SPEC
     /// §8.1): the layout width is the terminal width minus this
@@ -503,28 +514,33 @@ impl App {
                     return;
                 }
                 sel.head = Some(pos);
-                let Some((a, b)) = sel.range() else { return };
-                let text = selection_text(&self.sel_live, a, b, self.width);
-                self.leave_select_mode();
-                if text.trim().is_empty() {
-                    return;
-                }
-                let bytes = text.len();
-                let (msg, level) = match mare_binding::clipboard::copy(&text, &self.ui) {
-                    // OSC 52 can't confirm the terminal accepted it (SPEC §6.5.2: report honestly)
-                    Ok(mare_binding::clipboard::Method::Osc52) => {
-                        ("Selection sent to the terminal clipboard (if the terminal allows it)".to_string(), "info")
-                    }
-                    Ok(m) => {
-                        (format!("Copied the selection ({} chars, {})", text.chars().count(), m.name()), "success")
-                    }
-                    Err(e) => (format!("Copy failed: {e}"), "error"),
-                };
-                self.push_notice((msg, level.into(), Instant::now()));
-                self.emit("copy/done", serde_json::json!({ "bytes": bytes, "target": "selection" }));
+                self.copy_selection();
             }
             _ => {}
         }
+    }
+
+    /// Copy the live-area selection, if there is one, and leave select mode (mouse release, or
+    /// Ctrl+C while selecting — SPEC §6.8.1, jcode input.rs). `false` when nothing was selected.
+    fn copy_selection(&mut self) -> bool {
+        let Some((a, b)) = self.select.and_then(|s| s.range()) else { return false };
+        let text = selection_text(&self.sel_live, a, b, self.width);
+        self.leave_select_mode();
+        if text.trim().is_empty() {
+            return true;
+        }
+        let bytes = text.len();
+        let (msg, level) = match mare_binding::clipboard::copy(&text, &self.ui) {
+            // OSC 52 can't confirm the terminal accepted it (SPEC §6.5.2: report honestly)
+            Ok(mare_binding::clipboard::Method::Osc52) => {
+                ("Selection sent to the terminal clipboard (if the terminal allows it)".to_string(), "info")
+            }
+            Ok(m) => (format!("Copied the selection ({} chars, {})", text.chars().count(), m.name()), "success"),
+            Err(e) => (format!("Copy failed: {e}"), "error"),
+        };
+        self.push_notice((msg, level.into(), Instant::now()));
+        self.emit("copy/done", serde_json::json!({ "bytes": bytes, "target": "selection" }));
+        true
     }
 
     /// Call a Lua shell component: `mare.ui.<comp>:<method>(args…)` (SPEC §6.3.1: the key hint
@@ -642,6 +658,14 @@ impl App {
         if self.reduce_motion { STATIC_FRAME } else { self.frame }
     }
 
+    /// A notice that disappears after `life` (shorter than the usual 6 s), e.g. the exit hint
+    /// that lasts as long as its 2 s window.
+    fn push_notice_for(&mut self, text: &str, level: &str, life: Duration) {
+        let now = Instant::now();
+        let at = now.checked_sub(NOTICE_LIFE.saturating_sub(life)).unwrap_or(now);
+        self.push_notice((text.into(), level.into(), at));
+    }
+
     fn push_notice(&mut self, n: (String, String, Instant)) {
         // same text again: refresh instead of stacking a duplicate card
         self.notices.retain(|(t, _, _)| *t != n.0);
@@ -653,6 +677,7 @@ impl App {
 
     fn animating(&self) -> bool {
         self.working.is_some()
+            || self.stopping()
             || self.blocks[self.committed..].iter().any(|b| matches!(&b.node, Some(n) if node_has_spinner(n)))
     }
 
@@ -809,8 +834,11 @@ impl App {
                     self.transcript = Some(n.saturating_sub(page));
                 }
             }
-            UiCmd::SetEditor { text, keep_draft } => {
-                if keep_draft && !self.editor.is_empty() {
+            UiCmd::SetEditor { text, keep_draft, prepend } => {
+                if prepend && !self.editor.is_empty() {
+                    let draft = self.editor.raw_text();
+                    self.editor.set_text(&format!("{text}\n\n{draft}"));
+                } else if keep_draft && !self.editor.is_empty() {
                     // the draft wins; say where the message text would have gone
                     if !text.is_empty() {
                         self.push_notice((
@@ -857,14 +885,14 @@ impl App {
                 // OSC 2 from the write exit: the text is cleaned as a label (SPEC §6.5)
                 mare_tui::out::title(&text);
             }
-            UiCmd::NotifyOs { text, protocol } => {
+            UiCmd::NotifyOs { text, protocol, bell } => {
                 // Windows: a terminal that can't show OSC notifications (legacy conhost, anything
                 // but Windows Terminal) gets a native balloon/toast instead; "native" forces it
                 if native_notification(&protocol) && mare_binding::platform::notify_native("mare", &text) {
                     return;
                 }
                 // OSC 9 / 777 / 99 with tmux & screen passthrough; BEL as a fallback nudge
-                mare_tui::out::notify("mare", &text, &protocol);
+                mare_tui::out::notify("mare", &text, &protocol, bell);
             }
         }
     }
@@ -888,6 +916,52 @@ impl App {
         }
     }
 
+    /// Esc / Ctrl+C: tell the plugins (`key/interrupt`); interrupting running work starts the
+    /// "stopping" phase in which another Ctrl+C forces the stop.
+    fn interrupt(&mut self) {
+        if self.working.is_some() {
+            self.interrupted = Some(Instant::now());
+        }
+        // double-Esc opens the /undo picker only with an empty input (Codex app_backtrack.rs:150)
+        self.emit("key/interrupt", serde_json::json!({ "editor_empty": self.editor.is_empty() }));
+    }
+
+    /// SPEC §6.8.1 row 4b (Kimi `shell-run.ts` "ctrl+b to run in background"): under a running
+    /// shell command, the key that moves it to the background. Inside tmux Ctrl+B is the prefix:
+    /// tmux passes it on only when pressed twice (prefix, prefix), so the hint says so and names
+    /// the conflict.
+    fn background_hint(&self, label: &str) -> Option<String> {
+        if !matches!(label, "Running bash" | "Running powershell") {
+            return None;
+        }
+        let mut keys: Vec<&String> = self.keymap.iter().filter(|(_, a)| *a == "background").map(|(k, _)| k).collect();
+        keys.sort();
+        let key = keys.first()?;
+        Some(if self.in_tmux && key.as_str() == "ctrl+b" {
+            "ctrl+b ctrl+b to run in background (tmux prefix)".into()
+        } else {
+            format!("{key} to run in background")
+        })
+    }
+
+    /// The interrupted work hasn't stopped yet (SPEC §6.8.1 row 4): its working line is still
+    /// up, or a process tree is still being stopped.
+    fn stopping(&self) -> bool {
+        self.interrupted.is_some() && (self.working.is_some() || mare_binding::stopping::active())
+    }
+
+    /// Ctrl+C on a draft (SPEC §6.8.1 row 2, Kimi editor-keyboard.ts, jcode's recoverable clear):
+    /// the draft goes into the history first and the editor's undo (Ctrl+_) brings it back.
+    fn clear_draft(&mut self) {
+        let text = self.editor.text();
+        if !text.trim().is_empty() && self.history.last() != Some(&text) {
+            self.history.push(text.clone());
+            append_history(&text);
+        }
+        self.hist_idx = None;
+        self.editor.clear_undoable();
+    }
+
     fn submit(&mut self, text: String) {
         if text.trim().is_empty() {
             return;
@@ -898,6 +972,9 @@ impl App {
         }
         self.hist_idx = None;
         self.completion = None;
+        // a completion request still on its way is for the text just sent: it must not reopen
+        // the menu over the empty input (where Esc would only close it, SPEC §6.8.1 row 7)
+        self.completion_seq += 1;
         let images = self.take_images(&text);
         let h = self.host.clone();
         tokio::task::spawn_local(async move { h.submit_with(&text, images).await });
@@ -947,12 +1024,16 @@ impl App {
 
     fn run_action(&mut self, action: &str) -> bool {
         match action {
+            // Esc (SPEC §6.8.1): a completion menu only closes (row 7); `!` with nothing after it
+            // leaves shell mode (row 8, pi interactive-mode.ts onEscape); otherwise the plugins
+            // decide — interrupt the running work, or the double-Esc /undo picker when idle
             "interrupt" => {
                 if self.completion.is_some() {
                     self.completion = None;
+                } else if self.working.is_none() && matches!(self.editor.raw_text().trim(), "!" | "!!") {
+                    self.editor.clear();
                 } else {
-                    // double-Esc rewinds only with an empty input (Codex app_backtrack.rs:150)
-                    self.emit("key/interrupt", serde_json::json!({ "editor_empty": self.editor.is_empty() }));
+                    self.interrupt();
                 }
             }
             "transcript" => self.transcript_overlay(),
@@ -973,24 +1054,42 @@ impl App {
                 let mode = if self.expand_all { "expanded" } else { "compact" };
                 self.push_notice((format!("Tool output: {mode}"), "info".into(), Instant::now()));
             }
+            // Ctrl+C (SPEC §6.8.1): clear, then interrupt, then exit — a menu closes first (row 7),
+            // a stop under way is forced (row 4), a draft is cleared (rows 2, 3, 11), running work
+            // is interrupted (rows 3, 4, 8, 9), and only then two presses within 2 s exit (row 1;
+            // with background jobs the exit guard asks first, row 10)
             "clear-or-quit" => {
-                if !self.editor.is_empty() {
-                    self.editor.clear();
+                if self.completion.is_some() {
+                    self.completion = None;
+                } else if self.stopping() {
+                    mare_binding::stopping::force();
+                    self.push_notice(("Force-stopping (SIGKILL)".into(), "warning".into(), Instant::now()));
+                } else if !self.editor.is_empty() {
+                    self.clear_draft();
                 } else if self.working.is_some() {
-                    self.emit("key/interrupt", serde_json::json!({ "editor_empty": true }));
-                } else if self.quit_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                    self.interrupt();
+                } else if self.quit_armed.is_some_and(|t| t.elapsed() < QUIT_WINDOW) {
                     self.quit_armed = None;
                     self.request_quit();
                 } else {
                     self.quit_armed = Some(Instant::now());
-                    self.push_notice(("Press Ctrl+C again to exit".into(), "info".into(), Instant::now()));
+                    self.push_notice_for(QUIT_HINT, "info", QUIT_WINDOW);
                 }
             }
+            // Ctrl+D (SPEC §6.8.1): nothing with a menu open (row 7); with a draft the editor
+            // deletes the character after the cursor (rows 2, 11); while working it never exits
+            // (rows 3, 4, 9 — Codex exits here, mare doesn't); on an empty input it exits
             "quit-if-empty" => {
-                if self.editor.is_empty() {
-                    self.request_quit();
-                } else {
+                if self.completion.is_some() {
+                    return true;
+                }
+                if !self.editor.is_empty() {
                     return false;
+                }
+                if self.working.is_some() {
+                    self.push_notice(("Ctrl+C to stop".into(), "info".into(), Instant::now()));
+                } else {
+                    self.request_quit();
                 }
             }
             "quit" => self.request_quit(),
@@ -1046,6 +1145,9 @@ impl App {
                 Ok(None) => return false, // no image: let the editor handle the key
                 Err(e) => self.push_notice((format!("clipboard: {e}"), "warning".into(), Instant::now())),
             },
+            // Ctrl+B: move the running foreground command to the background (`key/background`,
+            // the tools plugin); with nothing running the key stays the editor's (cursor left)
+            "background" if self.working.is_none() => return false,
             other => self.emit_key(other),
         }
         true
@@ -1203,8 +1305,12 @@ impl App {
             self.handle_modal_key(key);
             return;
         }
-        // select mode: Esc leaves it; any other key leaves it and does what it does
+        // select mode: Ctrl+C copies a selection (and does nothing else: no clear, no interrupt);
+        // Esc leaves it; any other key leaves it and does what it does
         if self.select.is_some() {
+            if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL && self.copy_selection() {
+                return;
+            }
             self.leave_select_mode();
             if key.code == KeyCode::Esc {
                 return;
@@ -1552,6 +1658,8 @@ impl App {
                 let visible = filter_items(items, filter);
                 match key.code {
                     KeyCode::Esc => help_choice = Some(None),
+                    // Ctrl+C closes the topmost overlay like Esc (SPEC §6.8.1 row 6)
+                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => help_choice = Some(None),
                     KeyCode::Enter => help_choice = Some(visible.get(*selected).copied()),
                     KeyCode::Up => *selected = selected.checked_sub(1).unwrap_or(visible.len().saturating_sub(1)),
                     KeyCode::Down => *selected = (*selected + 1) % visible.len().max(1),
@@ -1567,6 +1675,12 @@ impl App {
                 }
             }
             Modal::Input { editor, reply, .. } => match key.code {
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    if let Some(r) = reply.take() {
+                        let _ = r.send(None);
+                    }
+                    close = true;
+                }
                 KeyCode::Esc => {
                     if let Some(r) = reply.take() {
                         let _ = r.send(None);
@@ -1587,6 +1701,8 @@ impl App {
                 KeyCode::Down | KeyCode::Char('j') => *scroll = (*scroll + 1).min(info_max),
                 KeyCode::PageUp => *scroll = scroll.saturating_sub(10),
                 KeyCode::PageDown | KeyCode::Char(' ') => *scroll = (*scroll + 10).min(info_max),
+                // Ctrl+D does nothing over an overlay (SPEC §6.8.1 row 6)
+                KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {}
                 _ => close = true,
             },
         }
@@ -1887,10 +2003,12 @@ impl App {
 
     fn handle_transcript_key(&mut self, k: KeyEvent) {
         let page = self.height.saturating_sub(1).max(1);
+        let ctrl_c = k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL);
         // typing a search query: `/` opened it, Enter jumps to the first match, Esc cancels
         if self.tsearch.as_ref().is_some_and(|se| se.typing) {
             match k.code {
                 KeyCode::Esc => self.tsearch = None,
+                _ if ctrl_c => self.tsearch = None,
                 KeyCode::Backspace => {
                     if let Some(se) = self.tsearch.as_mut() {
                         se.query.pop();
@@ -1938,7 +2056,7 @@ impl App {
                 return;
             }
             // Esc first clears an active search, then closes the overlay
-            KeyCode::Esc if self.tsearch.is_some() => {
+            _ if (k.code == KeyCode::Esc || ctrl_c) && self.tsearch.is_some() => {
                 self.tsearch = None;
                 return;
             }
@@ -1946,6 +2064,8 @@ impl App {
         }
         let Some(top) = self.transcript.as_mut() else { return };
         match k.code {
+            // Ctrl+C closes it like Esc (SPEC §6.8.1 row 6)
+            _ if ctrl_c => self.close_transcript(),
             KeyCode::Esc | KeyCode::Char('q') => self.close_transcript(),
             KeyCode::Char('t') if k.modifiers.contains(KeyModifiers::CONTROL) => self.close_transcript(),
             KeyCode::Up | KeyCode::Char('k') => *top = top.saturating_sub(1),
@@ -2197,10 +2317,10 @@ impl App {
         *self.ui.caps.write().unwrap() = caps;
     }
 
-    /// Resize reflow (SPEC §6.4.1): re-render committed history at the current width from the
-    /// in-memory records and replay the newest part (`resize_replay`: the screen, or — `full` —
-    /// up to the terminal's row cap after clearing its scrollback). A streaming block's committed
-    /// part is recomputed from its committed *source position*, not the old row count.
+    /// Resize reflow (SPEC §6.4.1, Codex): re-render committed history at the current width from
+    /// the in-memory records, clear the terminal's scrollback and screen, and replay all of it
+    /// (up to the terminal's row cap). A streaming block's committed part is recomputed from its
+    /// committed *source position*, not the old row count.
     fn rebuild_history(&mut self) {
         let theme = self.theme();
         let w = self.width.max(10);
@@ -2216,10 +2336,7 @@ impl App {
                 b.partial = n;
             }
         }
-        let cap = match self.replay {
-            mare_tui::reflow::Replay::Visible => self.height,
-            mare_tui::reflow::Replay::Full => self.reflow_cap,
-        };
+        let cap = self.reflow_cap;
         let mut rows: Vec<Line> = vec![];
         if self.committed < self.blocks.len() && self.blocks[self.committed].partial > 0 {
             let idx = self.committed;
@@ -2247,10 +2364,9 @@ impl App {
         if rows.len() > cap {
             rows.drain(..rows.len() - cap);
         }
-        let full = self.replay == mare_tui::reflow::Replay::Full;
-        let bytes = self.renderer.replay_bytes(full, &rows);
+        let bytes = self.renderer.replay_bytes(&rows);
         mare_tui::out::write(bytes);
-        self.emit("ui/reflow", serde_json::json!({ "rows": rows.len(), "full": full }));
+        self.emit("ui/reflow", serde_json::json!({ "rows": rows.len() }));
     }
 
     fn render(&mut self) {
@@ -2338,8 +2454,14 @@ impl App {
         if !live.is_empty() || self.committed > 0 {
             live.push(Line::empty());
         }
-        // working indicator
-        if let Some((label, detail, started)) = &self.working {
+        // working indicator: "esc to interrupt"; once interrupted and until it has stopped, how
+        // to force the stop instead (SPEC §6.8.1)
+        if self.stopping() {
+            live.push(Line::new(vec![
+                Span::styled(format!("{} ", spinner_glyph(frame)), theme.fg("MareSpinner")),
+                Span::styled(STOP_HINT, theme.fg("dim")),
+            ]));
+        } else if let Some((label, detail, started)) = &self.working {
             let secs = started.elapsed().as_secs();
             let mut l = Line::new(vec![
                 Span::styled(format!("{} ", spinner_glyph(frame)), theme.fg("MareSpinner")),
@@ -2350,6 +2472,9 @@ impl App {
                 extra.push(d.clone());
             }
             extra.push("esc to interrupt".into());
+            if let Some(h) = self.background_hint(label) {
+                extra.push(h);
+            }
             l.push(Span::styled(format!(" ({})", extra.join(" · ")), theme.fg("dim")));
             live.push(l);
         }
@@ -2359,7 +2484,11 @@ impl App {
             }
         }
         // notifications: expire old cards (drawn later, over the right of the live area)
-        self.notices.retain(|(_, _, at)| at.elapsed() < Duration::from_secs(6));
+        self.notices.retain(|(_, _, at)| at.elapsed() < NOTICE_LIFE);
+        // the interrupted work has stopped: the next Ctrl+C is a normal one again
+        if self.interrupted.is_some() && !self.stopping() {
+            self.interrupted = None;
+        }
 
         // completion popup: a rounded list with icons, file-type colors (Yazi cmp)
         if let Some(c) = &self.completion
@@ -2965,8 +3094,15 @@ fn handle_event(app: &mut App, ui: &UiShared, ev: Event) {
     use std::sync::atomic::Ordering::Relaxed;
     match ev {
         Event::Paste(s) => app.handle_paste(&s),
-        Event::FocusGained => ui.focused.store(true, Relaxed),
-        Event::FocusLost => ui.focused.store(false, Relaxed),
+        // focus is unknown until the terminal reports it (`focus_known`, mare.ui.notify_os)
+        Event::FocusGained => {
+            ui.focused.store(true, Relaxed);
+            ui.focus_known.store(true, Relaxed);
+        }
+        Event::FocusLost => {
+            ui.focused.store(false, Relaxed);
+            ui.focus_known.store(true, Relaxed);
+        }
         Event::Mouse(m) => app.handle_mouse(m),
         Event::Resize(nw, nh) => {
             let lw = app.layout_width(nw);
@@ -3138,6 +3274,8 @@ impl App {
             width: w as usize,
             height: h as usize,
             quit_armed: None,
+            interrupted: None,
+            in_tmux: std::env::var_os("TMUX").is_some(),
             quit: false,
             exit_guard: false,
             suspend_requested: false,
@@ -3158,7 +3296,6 @@ impl App {
             paste_guard: Default::default(),
             tcache: None,
             tsearch: None,
-            replay: mare_tui::reflow::Replay::Visible,
             reflow_cap: mare_tui::reflow::max_rows(&|k| std::env::var(k).ok()),
             info_scroll_max: usize::MAX,
             transcript_hint: None,
@@ -3346,7 +3483,6 @@ pub async fn run(
     if let Some(b) = host.kernel.config().get("paste_burst").and_then(|v| v.as_bool()) {
         app.burst_enabled = b;
     }
-    app.replay = mare_tui::reflow::Replay::parse(host.kernel.config().get("resize_replay").and_then(|v| v.as_str()));
     if let Some(n) = opts_perf.get("highlight_cache").and_then(|v| v.as_u64()) {
         mare_tui::highlight::set_cache_capacity(n as usize);
     }

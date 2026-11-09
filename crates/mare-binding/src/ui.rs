@@ -387,21 +387,24 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
             Ok(())
         })?,
     )?;
-    // notify_os(text, {only_unfocused = false, protocol = "auto"|"osc9"|"osc777"|"osc99"}) -> sent?
+    // notify_os(text, {only_unfocused = false, protocol = "auto"|"osc9"|"osc777"|"osc99"|"bel"|"native",
+    //   bell = false}) -> sent? `only_unfocused` holds back only while the terminal is known to be
+    // focused: a terminal that never reported focus counts as unknown, and the notice goes out
     let s = sh!();
     ui.set(
         "notify_os",
         lua.create_function(move |_, (text, opts): (String, Option<Table>)| {
             let get_b = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<bool>>(k).ok().flatten());
             let only_unfocused = get_b("only_unfocused").unwrap_or(false);
-            if only_unfocused && s.focused.load(Ordering::Relaxed) {
+            if only_unfocused && s.focus_known.load(Ordering::Relaxed) && s.focused.load(Ordering::Relaxed) {
                 return Ok(false);
             }
             let protocol = opts
                 .as_ref()
                 .and_then(|o| o.get::<Option<String>>("protocol").ok().flatten())
                 .unwrap_or_else(|| "auto".into());
-            Ok(s.send(UiCmd::NotifyOs { text, protocol }))
+            let bell = get_b("bell").unwrap_or(false);
+            Ok(s.send(UiCmd::NotifyOs { text, protocol, bell }))
         })?,
     )?;
     // set_border(name) / set_icons(name): interface-shell theme fields (SPEC §6.3.1)
@@ -475,7 +478,13 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
         })?,
     )?;
     let s = sh!();
-    ui.set("focused", lua.create_function(move |_, ()| Ok(s.focused.load(Ordering::Relaxed)))?)?;
+    // focused() -> true / false, or nil while the terminal hasn't reported focus yet
+    ui.set(
+        "focused",
+        lua.create_function(move |_, ()| {
+            Ok(s.focus_known.load(Ordering::Relaxed).then(|| s.focused.load(Ordering::Relaxed)))
+        })?,
+    )?;
     // caps() -> the terminal capability table (static table + startup probe + `ui/caps`
     // listeners): {sync, scroll_region, truecolor, grapheme, kitty_keyboard, position_known, …}
     let s2 = shared.clone();
@@ -693,10 +702,12 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
     let s = sh!();
     ui.set(
         "set_editor",
-        // set_editor(text, {keep_draft = true}): keep_draft leaves a non-empty input untouched
+        // set_editor(text, {keep_draft = true}): keep_draft leaves a non-empty input untouched;
+        // {prepend = true} puts the text before it (separated by a blank line)
         lua.create_function(move |_, (text, opts): (String, Option<Table>)| {
-            let keep_draft = opts.and_then(|o| o.get::<Option<bool>>("keep_draft").ok().flatten()).unwrap_or(false);
-            s.send(UiCmd::SetEditor { text, keep_draft });
+            let flag = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<bool>>(k).ok().flatten()).unwrap_or(false);
+            let (keep_draft, prepend) = (flag("keep_draft"), flag("prepend"));
+            s.send(UiCmd::SetEditor { text, keep_draft, prepend });
             Ok(())
         })?,
     )?;

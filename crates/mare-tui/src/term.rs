@@ -249,23 +249,18 @@ impl Renderer {
         s.into_bytes()
     }
 
-    /// Resize reflow (SPEC §6.4.1): clear the screen — and with `full`, the terminal's whole
-    /// scrollback (CSI 3J) — then write `rows` (committed history re-rendered at the current
-    /// width) from the top; the live area is redrawn below them by the next frame.
-    /// `visible` clears from the screen's top down (`CSI H CSI J`), which unlike `CSI 2J` doesn't
-    /// push the old screen into scrollback on VTE terminals.
-    pub fn replay_bytes(&mut self, full: bool, rows: &[Line]) -> Vec<u8> {
+    /// Resize reflow (SPEC §6.4.1, Codex): clear the screen and the terminal's whole scrollback,
+    /// then write `rows` (committed history re-rendered at the current width) from the top; the
+    /// live area is redrawn below them by the next frame. The screen is cleared from its top
+    /// down (`CSI H CSI J`, which unlike `CSI 2J` doesn't push the old screen into scrollback on
+    /// VTE terminals), then the scrollback (`CSI 3J`).
+    pub fn replay_bytes(&mut self, rows: &[Line]) -> Vec<u8> {
         let w = self.width.max(1);
         let mut s = String::new();
         if self.caps.sync {
             s.push_str("\x1b[?2026h");
         }
-        s.push_str("\x1b[0m");
-        if full {
-            s.push_str("\x1b[3J\x1b[H\x1b[2J");
-        } else {
-            s.push_str("\x1b[H\x1b[J");
-        }
+        s.push_str("\x1b[0m\x1b[H\x1b[J\x1b[3J");
         for r in rows {
             s.push_str(&line_to_ansi(r, w, self.color));
             s.push_str("\x1b[0m\r\n");
@@ -476,19 +471,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resize_replay_clears_the_screen_or_with_full_the_scrollback_too() {
+    fn resize_replay_clears_the_screen_then_the_scrollback() {
         let mut r = Renderer::new(20);
         r.height = 10;
         r.caps = RenderCaps { sync: true, scroll_region: true };
         let rows = vec![Line::raw("one"), Line::raw("two")];
-        let vis = String::from_utf8(r.replay_bytes(false, &rows)).unwrap();
-        assert!(vis.contains("\x1b[H\x1b[J") && !vis.contains("\x1b[3J"), "{vis:?}");
-        assert!(vis.find("one").unwrap() < vis.find("two").unwrap());
+        let out = String::from_utf8(r.replay_bytes(&rows)).unwrap();
+        // CSI H CSI J then CSI 3J; never CSI 2J (VTE pushes the old screen into scrollback)
+        assert!(out.contains("\x1b[H\x1b[J\x1b[3J") && !out.contains("\x1b[2J"), "{out:?}");
+        assert!(out.find("\x1b[3J").unwrap() < out.find("one").unwrap());
+        assert!(out.find("one").unwrap() < out.find("two").unwrap());
         assert!(r.scroll_insert_ready(), "rows fit: the live area's position is known again");
-        let full = String::from_utf8(r.replay_bytes(true, &rows)).unwrap();
-        assert!(full.contains("\x1b[3J"), "{full:?}");
         let many: Vec<Line> = (0..12).map(|i| Line::raw(format!("r{i}"))).collect();
-        r.replay_bytes(false, &many);
+        r.replay_bytes(&many);
         assert!(!r.scroll_insert_ready(), "rows scrolled: position unknown until re-anchored");
     }
 

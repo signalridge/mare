@@ -382,7 +382,9 @@ pub fn guard(b: &[u8], origin: Origin) -> (Vec<u8>, usize) {
             continue;
         }
         if c < 0x20 {
-            if matches!(c, b'\r' | b'\n' | b'\t') {
+            // a bare BEL is allowed only in mare's own writes (the bell notification: protocol
+            // "bel", or `bell` after an OSC notification); text and frames never ring
+            if matches!(c, b'\r' | b'\n' | b'\t') || (own && c == 0x07) {
                 out.push(c);
             } else {
                 dropped += 1;
@@ -460,10 +462,20 @@ pub fn title(text: &str) {
     write_own(format!("\x1b]2;{t}\x07").into_bytes());
 }
 
-/// Desktop notification (OSC 9 / 777 / 99 per `protocol`), plus a BEL nudge.
-pub fn notify(title: &str, body: &str, protocol: &str) {
+/// Desktop notification (OSC 9 / 777 / 99 per `protocol`), followed by a BEL only when `bell`
+/// is on; `protocol = "bel"` rings the bell alone. OSC 9 already ends in BEL on most terminals'
+/// parsers, so an unconditional extra one rang twice.
+pub fn notify(title: &str, body: &str, protocol: &str, bell: bool) {
+    write_own(notify_bytes(title, body, protocol, bell));
+}
+
+/// The bytes [`notify`] writes.
+pub fn notify_bytes(title: &str, body: &str, protocol: &str, bell: bool) -> Vec<u8> {
+    if protocol == "bel" {
+        return b"\x07".to_vec();
+    }
     let seq = notification_sequence(title, body, protocol);
-    write_own(format!("{seq}\x07").into_bytes());
+    if bell { format!("{seq}\x07") } else { seq }.into_bytes()
 }
 
 /// Copy to the system clipboard via OSC 52 — only on an explicit user copy. `None` when the text
@@ -624,6 +636,22 @@ mod tests {
         assert_eq!(base64_encode(b"hi!"), "aGkh");
         assert_eq!(base64_encode(b"h"), "aA==");
         assert!(osc52(&"x".repeat(OSC52_MAX + 1)).is_none());
+    }
+
+    #[test]
+    fn notifications_ring_the_bell_only_when_asked() {
+        let osc = notify_bytes("mare", "done", "osc9", false);
+        // one BEL (the OSC terminator), no extra ring; tmux / screen passthrough may wrap it
+        assert_eq!(osc, notification_sequence("mare", "done", "osc9").into_bytes());
+        assert_eq!(osc.iter().filter(|b| **b == 0x07).count(), 1, "{osc:?}");
+        assert_eq!(notify_bytes("mare", "done", "osc777", true).last(), Some(&0x07));
+        assert_eq!(notify_bytes("mare", "done", "osc777", false).last(), Some(&b'\\'));
+        assert_eq!(notify_bytes("mare", "done", "bel", false), b"\x07");
+        // all of them pass the write exit as mare's own output
+        for b in [osc, notify_bytes("mare", "done", "bel", false), notify_bytes("m", "d", "osc99", true)] {
+            let s = String::from_utf8(b).unwrap();
+            assert_eq!(g(&s, Origin::Own), (s.clone(), 0), "{s:?}");
+        }
     }
 
     #[test]

@@ -1178,7 +1178,7 @@
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "PeerMessageParams",
-        "description": "`peer.message` params: a message from another session. The sender is established from the\nsocket's credentials (a registered mare session); a `from` that disagrees is refused. `policy`\nis self-reported: shown only, never grounds for allowing anything. Held until the receiving\nuser confirms unless the session set `peer.auto_accept`; a plugin can take it over via the\n`peer/inbound` event. Never an approval.",
+        "description": "`peer.message` params: a message from another session. Where the socket reports the\nconnecting process (Unix credentials), a `from` that disagrees with it is refused: a `pid`\nother than the connecting process's, or the `name` of a registered session that isn't it.\nEverything else in `from`, and `policy`, is self-reported: shown only, never grounds for\nallowing anything. Always held until the receiving user confirms (SPEC §5.11); a plugin can\ntake it over via the `peer/inbound` event. Never an approval.",
         "type": "object",
         "properties": {
           "from": {
@@ -1255,7 +1255,7 @@
             "type": "string"
           },
           "status": {
-            "description": "\"held\" (waiting for the receiving user; the outcome follows as `peer.message_status`),\n\"delivered\" (`peer.auto_accept`), or \"handled\" (a plugin took it over via `peer/inbound`)",
+            "description": "\"held\" (waiting for the receiving user; the outcome follows as `peer.message_status`) or\n\"handled\" (a plugin took it over via `peer/inbound`)",
             "type": "string"
           }
         },

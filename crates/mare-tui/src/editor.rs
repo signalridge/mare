@@ -294,6 +294,18 @@ impl Editor {
         self.scroll.set(0);
     }
 
+    /// Clear, but as one undoable edit: undo brings the text back (Ctrl+C on a draft, SPEC
+    /// §6.8.1). Paste contents stay, so restored placeholders still expand.
+    pub fn clear_undoable(&mut self) {
+        if self.is_empty() {
+            return;
+        }
+        self.snapshot();
+        let pastes = std::mem::take(&mut self.pastes);
+        self.clear();
+        self.pastes = pastes;
+    }
+
     pub fn is_empty(&self) -> bool {
         self.lines.len() == 1 && self.lines[0].is_empty()
     }

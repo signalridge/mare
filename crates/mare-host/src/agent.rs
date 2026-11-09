@@ -125,6 +125,11 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
                 })
                 .await
                 .map_err(|e| e.to_string())?;
+                // the child's identity (`mare.agent_id`): background jobs it starts belong to it,
+                // not to the main agent (SPEC §5.7)
+                if let Ok(m) = host.lua().globals().get::<Table>("mare") {
+                    let _ = m.raw_set("agent_id", format!("agent-{child_id}"));
+                }
                 host.kernel.add_tap(ev_tx);
                 let h2 = host.clone();
                 let steer_task = tokio::task::spawn_local(async move {

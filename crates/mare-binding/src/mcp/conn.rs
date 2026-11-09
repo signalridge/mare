@@ -259,6 +259,9 @@ pub(crate) fn env_value(k: &str, v: &serde_json::Value) -> Result<String, String
 pub(crate) struct ChildProc {
     child: tokio::process::Child,
     pid: Option<u32>,
+    /// macOS crash registry entry for the server's group (SPEC §8.1); dropped after `Drop::drop`
+    /// ended the group
+    _pgroup: crate::pgroups::Registered,
 }
 
 impl ChildProc {
@@ -373,7 +376,7 @@ async fn spawn_stdio(
     let (Some(stdout), Some(stdin)) = (child.stdout.take(), child.stdin.take()) else {
         return Err(format!("starting {cmd}: no stdio pipes"));
     };
-    let proc = ChildProc { child, pid };
+    let proc = ChildProc { child, pid, _pgroup: crate::pgroups::Registered::new(pid) };
     let svc = handler.serve((stdout, stdin)).await.map_err(|e| {
         let tail = tail.lock().unwrap_or_else(|e| e.into_inner());
         let last: Vec<&str> = tail.iter().rev().take(3).rev().map(String::as_str).collect();

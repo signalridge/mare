@@ -13,22 +13,22 @@ use std::io::{Read, Write};
 use std::sync::Mutex;
 
 use mlua::{Lua, Table, UserData, UserDataMethods, Value};
-use portable_pty::{CommandBuilder, MasterPty, PtySize};
 
 use super::ossandbox::{Backend, Prepared};
-use super::platform::{self, PtyBackend};
+use super::platform::{self, Terminal, TerminalCommand};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use mare_shared::lua::rt_err;
 
 enum Inner {
+    /// a terminal mare created and started itself ([`Terminal`]: contained from the first
+    /// instruction — session + PDEATHSIG on Unix, a job on Windows)
     Native {
-        master: Mutex<Box<dyn MasterPty + Send>>,
+        term: Mutex<Terminal>,
         /// input for the writer thread: a program that isn't reading fills the terminal's
         /// input queue, and a blocking write must never stall the (single-threaded) runtime
         /// (Codex utils/pty: writer channel + thread)
         writer: std::sync::mpsc::Sender<Vec<u8>>,
-        child: Mutex<Box<dyn portable_pty::Child + Send + Sync>>,
     },
     /// sandbox runner owning the ConPTY: frames to its stdin, terminal output from its stdout
     Bridged { input: mpsc::UnboundedSender<Vec<u8>>, child: Box<Mutex<tokio::process::Child>>, pid: Option<u32> },
@@ -39,6 +39,8 @@ pub struct Pty {
     rx: AsyncMutex<mpsc::UnboundedReceiver<Vec<u8>>>,
     /// policy + network proxy: live as long as the terminal
     _sandbox: Option<Prepared>,
+    /// macOS crash registry entry for the terminal's process group (SPEC §8.1)
+    _pgroup: super::pgroups::Registered,
 }
 
 impl Pty {
@@ -53,9 +55,7 @@ impl Pty {
 
     fn resize(&self, cols: u16, rows: u16) -> mlua::Result<()> {
         match &self.inner {
-            Inner::Native { master, .. } => {
-                master.lock().unwrap().resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(rt_err)
-            }
+            Inner::Native { term, .. } => term.lock().unwrap().resize(cols, rows).map_err(rt_err),
             Inner::Bridged { input, .. } => {
                 input.send(crate::ptybridge::encode_resize(cols, rows)).map_err(|_| rt_err("terminal closed"))
             }
@@ -65,7 +65,7 @@ impl Pty {
     /// exit code once the process ended
     fn try_wait(&self) -> mlua::Result<Option<u32>> {
         match &self.inner {
-            Inner::Native { child, .. } => Ok(child.lock().unwrap().try_wait().map_err(rt_err)?.map(|s| s.exit_code())),
+            Inner::Native { term, .. } => term.lock().unwrap().try_wait().map_err(rt_err),
             Inner::Bridged { child, .. } => {
                 Ok(child.lock().unwrap().try_wait().map_err(rt_err)?.map(|s| s.code().unwrap_or(1) as u32))
             }
@@ -74,11 +74,11 @@ impl Pty {
 
     fn kill(&self) -> mlua::Result<()> {
         match &self.inner {
-            Inner::Native { child, .. } => {
+            Inner::Native { term, .. } => {
                 // the pty child leads its own session/group: end the whole tree, not just it
-                let mut c = child.lock().unwrap();
-                platform::signal_tree(c.process_id(), platform::Signal::Kill);
-                c.kill().or_else(|e| if matches!(c.try_wait(), Ok(Some(_))) { Ok(()) } else { Err(e) }).map_err(rt_err)
+                let mut t = term.lock().unwrap();
+                platform::signal_tree(Some(t.pid()), platform::Signal::Kill);
+                t.kill().map_err(rt_err)
             }
             Inner::Bridged { child, pid, .. } => {
                 // the runner and the confined command share one tree (job / process group)
@@ -91,7 +91,7 @@ impl Pty {
 
     fn pid(&self) -> Option<u32> {
         match &self.inner {
-            Inner::Native { child, .. } => child.lock().unwrap().process_id(),
+            Inner::Native { term, .. } => Some(term.lock().unwrap().pid()),
             Inner::Bridged { pid, .. } => *pid,
         }
     }
@@ -206,7 +206,7 @@ fn spec(opts: &Table, default_cwd: &str) -> mlua::Result<Spec> {
     })
 }
 
-/// A PTY from the system (portable-pty: openpty / ConPTY) running `prog args…`; output goes to `tx`.
+/// A PTY mare opens and starts `prog args…` on ([`Terminal`]); output goes to `tx`.
 fn spawn_native(
     s: &Spec,
     prog: &str,
@@ -214,24 +214,14 @@ fn spawn_native(
     extra_env: &[(String, String)],
     tx: mpsc::UnboundedSender<Vec<u8>>,
 ) -> mlua::Result<Inner> {
-    let pair = <platform::Pty as PtyBackend>::system()
-        .openpty(PtySize { rows: s.rows, cols: s.cols, pixel_width: 0, pixel_height: 0 })
-        .map_err(rt_err)?;
-    let mut cb = CommandBuilder::new(prog);
-    cb.args(args);
-    cb.cwd(&s.cwd);
     // scrubbed parent environment first, explicit variables after (SPEC §3.6 part two.6)
-    cb.env_clear();
-    for (k, v) in super::subenv::scrubbed_parent_env(&s.env_policy) {
-        cb.env(k, v);
-    }
-    for (k, v) in s.env.iter().chain(extra_env) {
-        cb.env(k, v);
-    }
-    let child = pair.slave.spawn_command(cb).map_err(rt_err)?;
-    drop(pair.slave);
-    let mut reader = pair.master.try_clone_reader().map_err(rt_err)?;
-    let mut w = pair.master.take_writer().map_err(rt_err)?;
+    let env = super::subenv::scrubbed_parent_env(&s.env_policy)
+        .into_iter()
+        .chain(s.env.iter().chain(extra_env).map(|(k, v)| (k.into(), v.into())))
+        .collect();
+    let (term, mut reader, mut w) =
+        Terminal::spawn(TerminalCommand { prog, args, cwd: &s.cwd, env, cols: s.cols, rows: s.rows })
+            .map_err(|e| rt_err(format!("spawn {prog}: {e}")))?;
     let (writer, input) = std::sync::mpsc::channel::<Vec<u8>>();
     std::thread::Builder::new()
         .name("mare-pty-writer".into())
@@ -250,6 +240,8 @@ fn spawn_native(
             let mut buf = [0u8; 8192];
             loop {
                 match reader.read(&mut buf) {
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    // EOF, or EIO once the program closed the slave (Linux)
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         if tx.send(buf[..n].to_vec()).is_err() {
@@ -260,7 +252,7 @@ fn spawn_native(
             }
         })
         .map_err(rt_err)?;
-    Ok(Inner::Native { master: Mutex::new(pair.master), writer, child: Mutex::new(child) })
+    Ok(Inner::Native { term: Mutex::new(term), writer })
 }
 
 /// The Windows sandbox runner in PTY mode, on pipes: it owns the ConPTY (SPEC §2.2).
@@ -354,7 +346,13 @@ fn spawn(opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
             }
         },
     };
-    Ok(Pty { inner, rx: AsyncMutex::new(rx), _sandbox: sandbox })
+    let pid = match &inner {
+        Inner::Native { term, .. } => Some(term.lock().unwrap().pid()),
+        Inner::Bridged { pid, .. } => *pid,
+    };
+    // the child leads its own group (setsid in [`Terminal`] / `isolate`): registered from the start
+    let _pgroup = super::pgroups::Registered::new(pid);
+    Ok(Pty { inner, rx: AsyncMutex::new(rx), _sandbox: sandbox, _pgroup })
 }
 
 pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
@@ -362,4 +360,36 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
     t.set("spawn", lua.create_function(move |_, opts: Table| spawn(opts, &cwd))?)?;
     mare.set("pty", t)?;
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    /// A ConPTY child is in its own Job Object (only job members count for `tree_alive` on
+    /// Windows), and killing the terminal ends the tree: `ping` under `cmd` goes too.
+    #[test]
+    fn conpty_children_are_in_a_job_and_die_with_it() {
+        let s = Spec {
+            cmd: "cmd".into(),
+            args: vec!["/c".into(), "ping -n 30 127.0.0.1 >NUL".into()],
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            env: vec![],
+            env_policy: Default::default(),
+            cols: 80,
+            rows: 24,
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        let inner = spawn_native(&s, &s.cmd, &s.args, &[], tx).expect("spawn");
+        let pty =
+            Pty { inner, rx: AsyncMutex::new(rx), _sandbox: None, _pgroup: crate::pgroups::Registered::new(None) };
+        let pid = pty.pid();
+        assert!(platform::tree_alive(pid), "the ConPTY child must be inside a Job Object");
+        pty.kill().expect("kill");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while platform::tree_alive(pid) && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!platform::tree_alive(pid), "the job (cmd + ping) outlived the kill");
+    }
 }

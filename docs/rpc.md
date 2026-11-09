@@ -25,6 +25,9 @@ Interactive sessions (and `--rpc`/headless runs started with `--peer`) also list
   DACL admits only the owner and SYSTEM. Nothing further is verified: any process of the same
   user can connect and say anything about itself, which is why every inbound message waits for
   the receiving user (below).
+- **Bounded input.** A request line on the peer socket is at most 1 MiB (longer lines are
+  skipped and answered with `-32600`); at most 32 inbound messages wait for the user at once,
+  more are refused with `-32001` until some are answered.
 
 - **Default methods only.** A peer may call `initialize`, `peer.info`,
   `status.get`, `peer.message`, `peer.notify_when_idle` and `shutdown` (which ends only that
@@ -47,7 +50,10 @@ Interactive sessions (and `--rpc`/headless runs started with `--peer`) also list
 
 **Inbound messages.** What the sender says about itself — `from.name`, `from.pid`, `policy` — is
 **shown only, never grounds for allowing anything**; the name is marked when the session registry
-doesn't know it. An empty `text` is refused (`-32602`), never treated as a message.
+doesn't know it. An empty `text` is refused (`-32602`), never treated as a message. Where the
+socket reports the connecting process (Unix credentials), a `from` that disagrees with it is
+refused (`-32602`): a `from.pid` other than the connecting process's, or the `from.name` of a
+registered session that isn't the connecting process. The pid shown is the credential's.
 
 1. The `peer/inbound` kernel event (bail) runs first with `{id, from: {name, pid?, cwd?,
    sessionId?}, text, policy, policy_verified: false, notify_when_idle}`; a plugin (e.g. `peers`)

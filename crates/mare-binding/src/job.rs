@@ -331,6 +331,8 @@ impl UserData for Job {
                 let mut rx = rx.clone();
                 async move { tokio::time::timeout(d, rx.wait_for(|v| *v)).await.is_ok() }
             };
+            // registered while it lasts: a second Ctrl+C SIGKILLs the tree at once (§6.8.1)
+            let _stopping = super::stopping::Guard::new(this.pid);
             kill_group(this.pid, Signal::Term);
             let mut exited = wait_exit(grace).await;
             if !exited || crate::platform::tree_alive(this.pid) {

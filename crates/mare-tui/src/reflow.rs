@@ -4,11 +4,12 @@
 //! - 75 ms trailing debounce (Codex `transcript_reflow.rs` `TRANSCRIPT_REFLOW_DEBOUNCE`): a drag
 //!   rebuilds once, at the final width; one more repaint follows another 75 ms later, because
 //!   tmux and VS Code may draw a frame or two at a wrong size first (§8.1 part two);
+//! - every rebuild clears the screen and the terminal's whole scrollback (CSI 3J) and replays
+//!   the conversation at the new width, like Codex (`custom_terminal.rs`
+//!   `clear_scrollback_and_visible_screen_ansi`). The old "visible" mode (clear only the screen,
+//!   replay the recent part) left a duplicate screenful in scrollback per resize and is gone;
 //! - replayed rows are capped per terminal (Codex `resize_reflow_cap.rs`): replaying more rows
-//!   than the terminal keeps is wasted work;
-//! - `resize_replay = "visible"` (default) clears only the screen and replays the recent part
-//!   (earlier history and other programs' output stay, with their old wrapping);
-//!   `"full"` sends CSI 3J (clears the terminal's whole scrollback) and replays up to the cap.
+//!   than the terminal keeps is wasted work.
 //!
 //! The debounce and the caps are ported from Codex (`codex-rs/tui/src/transcript_reflow.rs`,
 //! `resize_reflow_cap.rs`; Copyright 2025 OpenAI, Apache-2.0 — see THIRD_PARTY_NOTICES.md).
@@ -38,22 +39,6 @@ pub fn max_rows(var: &dyn Fn(&str) -> Option<String>) -> usize {
         ALACRITTY_MAX_ROWS
     } else {
         FALLBACK_MAX_ROWS
-    }
-}
-
-/// How committed history is replayed after a width change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Replay {
-    Visible,
-    Full,
-}
-
-impl Replay {
-    pub fn parse(s: Option<&str>) -> Self {
-        match s {
-            Some("full") => Self::Full,
-            _ => Self::Visible,
-        }
     }
 }
 

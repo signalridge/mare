@@ -232,6 +232,9 @@ pub enum UiCmd {
         /// leave a non-empty input alone (pi interactive-mode.ts: /tree, /fork and /undo never
         /// overwrite a draft)
         keep_draft: bool,
+        /// put the text before a non-empty input instead of replacing it (an interrupt gives
+        /// queued messages back above the draft, pi `restoreQueuedMessagesToEditor`)
+        prepend: bool,
     },
     EditorConfig {
         prompt: Option<String>,
@@ -258,11 +261,13 @@ pub enum UiCmd {
     Print {
         node: Node,
     },
-    /// desktop notification via OSC 9 (falls back to BEL)
+    /// desktop notification via OSC 9 / 777 / 99, or just BEL
     NotifyOs {
         text: String,
-        /// "auto" | "osc9" | "osc777" | "osc99"
+        /// "auto" | "osc9" | "osc777" | "osc99" | "bel" | "native"
         protocol: String,
+        /// also ring the bell after the OSC sequence
+        bell: bool,
     },
     /// terminal window title (OSC 0/2)
     Title {
@@ -288,8 +293,11 @@ pub struct UiShared {
     pub tx: RwLock<Option<UnboundedSender<UiCmd>>>,
     pub next_id: AtomicU64,
     pub keymap: RwLock<HashMap<String, String>>,
-    /// terminal focus (tracked via focus-change reporting)
+    /// terminal focus (tracked via focus-change reporting); meaningful only once `focus_known`
     pub focused: AtomicBool,
+    /// the terminal has reported a focus change at least once: until then focus is unknown (many
+    /// terminals never report it), and "only while unfocused" must not swallow everything
+    pub focus_known: AtomicBool,
     /// messages waiting in the agent's queue (set by the ui plugin): with an empty input, ↑ edits
     /// the last queued message and Enter offers send-now / steer / interrupt (SPEC §6.8)
     pub queued: std::sync::atomic::AtomicUsize,
@@ -322,6 +330,7 @@ impl UiShared {
             next_id: AtomicU64::new(1),
             keymap: RwLock::new(HashMap::new()),
             focused: AtomicBool::new(true),
+            focus_known: AtomicBool::new(false),
             queued: std::sync::atomic::AtomicUsize::new(0),
             transcript_title: RwLock::new(None),
             caps: RwLock::new(serde_json::Value::Object(Default::default())),

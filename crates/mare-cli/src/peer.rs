@@ -32,9 +32,20 @@ fn option(host: &Host) -> Option<J> {
     }
 }
 
+/// "<directory>-<4 random hex digits>" (SPEC §5.11 "目录名加短 id"), not taken by another
+/// registered session: `pid & 0xff` collided once in 256 sessions.
 fn default_name(host: &Host) -> String {
     let base = host.cwd.file_name().and_then(|s| s.to_str()).unwrap_or("mare").to_string();
-    format!("{base}-{:02x}", std::process::id() & 0xff)
+    let taken: Vec<String> =
+        peers::list().iter().filter_map(|e| e.get("name").and_then(J::as_str).map(str::to_string)).collect();
+    let mut name = String::new();
+    for _ in 0..16 {
+        name = format!("{base}-{}", &uuid::Uuid::new_v4().simple().to_string()[..4]);
+        if !taken.contains(&name) {
+            break;
+        }
+    }
+    name
 }
 
 fn current_status(host: &Host) -> J {
@@ -46,25 +57,26 @@ fn current_status(host: &Host) -> J {
 
 /// Admit a connection only from the same OS user (SPEC §5.11): Unix compares the socket's
 /// peer uid (SO_PEERCRED / getpeereid); Windows relies on the pipe's DACL (owner and SYSTEM only).
-/// Nothing further is verified — every inbound message waits for the user's confirmation anyway.
+/// `Some(pid)` when admitted, with the connecting process's pid where the platform reports it
+/// (a `from` in `peer.message` that disagrees with it is refused, rpc.rs); `None` = refused.
 #[cfg(unix)]
-fn same_user(stream: &tokio::net::UnixStream) -> bool {
+fn admit(stream: &tokio::net::UnixStream) -> Option<Option<u32>> {
     match stream.peer_cred() {
-        Ok(c) if c.uid() == unsafe { libc::geteuid() } => true,
+        Ok(c) if c.uid() == unsafe { libc::geteuid() } => Some(c.pid().and_then(|p| u32::try_from(p).ok())),
         Ok(c) => {
             tracing::warn!("peer socket: refused uid {}", c.uid());
-            false
+            None
         }
         Err(e) => {
             tracing::warn!("peer socket: no peer credentials: {e}");
-            false
+            None
         }
     }
 }
 
 #[cfg(not(unix))]
-fn same_user<S>(_stream: &S) -> bool {
-    true
+fn admit<S>(_stream: &S) -> Option<Option<u32>> {
+    Some(None)
 }
 
 /// Start serving and register this session. Returns `Ok(false)` when disabled by config.
@@ -98,11 +110,9 @@ pub fn start(host: &Arc<Host>) -> Result<bool> {
         loop {
             match <Ipc as IpcBackend>::accept(&listener).await {
                 Ok(stream) => {
-                    if !same_user(&stream) {
-                        continue;
-                    }
+                    let Some(pid) = admit(&stream) else { continue };
                     let (r, w) = tokio::io::split(stream);
-                    tokio::task::spawn_local(crate::rpc::serve_peer(h.clone(), r, w));
+                    tokio::task::spawn_local(crate::rpc::serve_peer(h.clone(), r, w, pid));
                 }
                 Err(e) => {
                     tracing::warn!("peer socket accept: {e}");

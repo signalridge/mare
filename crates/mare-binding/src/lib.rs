@@ -31,6 +31,7 @@ pub mod shell;
 pub mod shellparse;
 pub mod snapshot;
 pub mod statefile;
+pub mod stopping;
 pub mod store;
 pub mod subenv;
 pub mod task;

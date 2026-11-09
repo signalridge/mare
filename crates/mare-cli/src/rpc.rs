@@ -60,6 +60,9 @@ struct Conn {
     inflight: Cell<usize>,
     /// the session's own frontend (stdio `--rpc`); peer socket connections are secondary
     primary: bool,
+    /// peer socket: the connecting process's pid from the socket credentials (SO_PEERCRED /
+    /// LOCAL_PEERPID), when the platform reports one
+    peer_pid: Option<u32>,
     /// pending `peer.notify_when_idle` requests: one `peer.idle` on the next idle (or exit)
     idle_waiters: Cell<u32>,
     /// event notifications: per-connection sequence number, current session / turn ids
@@ -565,9 +568,26 @@ async fn inbound_message(
         ("rpc".to_string(), None)
     } else {
         let claimed = display_str(mp.from.name.as_deref(), 64);
-        let registered = claimed.as_ref().is_some_and(|n| {
-            mare_binding::peers::list().iter().any(|e| e.get("name").and_then(J::as_str) == Some(n.as_str()))
+        // a `from` that disagrees with the socket's credentials is refused (mare-protocol
+        // `PeerMessageParams`): another pid, or the name of a registered session that isn't the
+        // connecting process. Without credentials (Windows pipes) the claim stays display-only.
+        let entry = claimed.as_ref().and_then(|n| {
+            mare_binding::peers::list().into_iter().find(|e| e.get("name").and_then(J::as_str) == Some(n.as_str()))
         });
+        if let Some(cred) = conn.peer_pid {
+            if mp.from.pid.is_some_and(|p| p != cred) {
+                return Err((codes::INVALID_PARAMS, "`from.pid` disagrees with the connection's credentials".into()));
+            }
+            if let Some(e) = &entry
+                && e.get("pid").and_then(J::as_u64) != Some(cred as u64)
+            {
+                return Err((
+                    codes::INVALID_PARAMS,
+                    "`from.name` is a registered session the connecting process is not".into(),
+                ));
+            }
+        }
+        let registered = entry.is_some();
         // `mare peer send` from a tool/hook child (SPEC §5.11, Yazi `ya pub`): it reports the
         // MARE_SESSION_ID it was started with — self-reported like every field, so the message is
         // held all the same; the label just says where it claims to come from
@@ -582,8 +602,13 @@ async fn inbound_message(
             Some(n) => format!("{n} (not in the session registry)"),
             None => "unknown".to_string(),
         };
-        (name, mp.from.pid)
+        (name, conn.peer_pid.or(mp.from.pid))
     };
+    // held messages wait for the user: a bounded number at a time, so a peer can't pile up
+    // prompts (or tasks) without limit
+    if HELD.get() >= MAX_HELD {
+        return Err((codes::BUSY, format!("{MAX_HELD} messages are already waiting for the user; retry later")));
+    }
     let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
     let payload = serde_json::json!({
         "id": id,
@@ -608,7 +633,9 @@ async fn inbound_message(
     let policy = mp.policy.as_ref().map(|p| {
         format!("  claimed policy (unverified): {}", display_str(Some(&p.to_string()), 200).unwrap_or_default())
     });
+    HELD.set(HELD.get() + 1);
     tokio::task::spawn_local(async move {
+        let _held = HeldSlot;
         let title = format!("Message from @{name}{}\n{preview}", policy.unwrap_or_default());
         let ask = async {
             let lua = host.lua();
@@ -636,6 +663,20 @@ async fn inbound_message(
     Ok(result("held"))
 }
 
+/// Most inbound peer messages held for the user at once (per process); more are refused with
+/// -32001 until some are answered.
+const MAX_HELD: usize = 32;
+thread_local! {
+    static HELD: Cell<usize> = const { Cell::new(0) };
+}
+/// One held message's slot, released when its question is answered (or dropped).
+struct HeldSlot;
+impl Drop for HeldSlot {
+    fn drop(&mut self) {
+        HELD.set(HELD.get().saturating_sub(1));
+    }
+}
+
 /// Wrap an inbound message for the agent: an explicit data boundary naming its source, so text
 /// inside can't pose as the user or close the block early (dsh `createAgentMessage` prefix, plus
 /// a boundary).
@@ -658,7 +699,8 @@ async fn deliver_inbound(host: &Arc<Host>, text: &str, payload: &J) {
         // a plain prompt (not `submit`: a leading `/` in the text must never run a command)
         let h = host.clone();
         let t = text.to_string();
-        let opts = json!({ "turn_id": new_turn_id() });
+        // `source`: not the user's prompt (the jobs plugin's wake-up limit doesn't reset)
+        let opts = json!({ "turn_id": new_turn_id(), "source": "peer" });
         tokio::task::spawn_local(async move {
             let _ = h.prompt(&t, opts).await;
         });
@@ -1134,22 +1176,26 @@ pub async fn serve<R, W>(
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    serve_inner(host, reader, writer, primary, stop).await
+    serve_inner(host, reader, writer, primary, None, stop).await
 }
 
 /// A peer socket connection (SPEC §5.11): secondary, default methods only (the socket already
-/// admitted only the same OS user).
-pub async fn serve_peer<R, W>(host: Arc<Host>, reader: R, writer: W)
+/// admitted only the same OS user). `peer_pid`: the connecting process from the socket
+/// credentials, when known.
+pub async fn serve_peer<R, W>(host: Arc<Host>, reader: R, writer: W, peer_pid: Option<u32>)
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    serve_inner(host, reader, writer, false, std::future::pending()).await
+    serve_inner(host, reader, writer, false, peer_pid, std::future::pending()).await
 }
 
 /// Longest accepted request line (64 MiB: room for base64 images in a prompt). A longer line is
 /// skipped up to its newline and answered with -32600, never buffered without limit.
 pub(crate) const MAX_LINE: usize = 64 * 1024 * 1024;
+/// Longest request line on a peer socket: its default methods carry short texts, so any process
+/// of the user can't make the session buffer 64 MiB per line.
+pub(crate) const PEER_MAX_LINE: usize = 1024 * 1024;
 /// Outgoing lines queued for the writer; a host that stops reading is disconnected when full.
 const OUT_QUEUE: usize = 4096;
 /// Requests handled concurrently; more are refused with -32001 (Codex error_code.rs:7 overloaded).
@@ -1217,6 +1263,7 @@ async fn serve_inner<R, W>(
     reader: R,
     writer: W,
     primary: bool,
+    peer_pid: Option<u32>,
     stop: impl std::future::Future<Output = ()>,
 ) where
     R: AsyncRead + Unpin,
@@ -1254,6 +1301,7 @@ async fn serve_inner<R, W>(
         overflow_notify: tokio::sync::Notify::new(),
         inflight: Cell::new(0),
         primary,
+        peer_pid,
         idle_waiters: Cell::new(0),
         seq: Cell::new(0),
         session_id: RefCell::new(None),
@@ -1307,6 +1355,7 @@ async fn serve_inner<R, W>(
     });
 
     let mut reader = BufReader::new(reader);
+    let max_line = if primary { MAX_LINE } else { PEER_MAX_LINE };
     let term = stop;
     tokio::pin!(term);
     let mut signaled = false;
@@ -1315,14 +1364,14 @@ async fn serve_inner<R, W>(
             break;
         }
         let line = tokio::select! {
-            r = next_line(&mut reader, MAX_LINE) => match r {
+            r = next_line(&mut reader, max_line) => match r {
                 Line::Text(l) => l,
                 Line::Eof => break,
                 Line::TooLong => {
                     conn.send(&Message::error(
                         None,
                         codes::INVALID_REQUEST,
-                        format!("request line longer than {} MiB", MAX_LINE / (1024 * 1024)),
+                        format!("request line longer than {} MiB", max_line / (1024 * 1024)),
                     ));
                     continue;
                 }

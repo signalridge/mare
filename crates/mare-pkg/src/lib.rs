@@ -1277,7 +1277,8 @@ pub fn clean_only(cfg: &serde_json::Value, only: Option<&str>, log: Log) -> Resu
     Ok(())
 }
 
-/// `mare doctor` checks (SPEC §3.3): git present and its version, the lock parses.
+/// `mare doctor` checks (SPEC §3.3): git present and its version, a plink `GIT_SSH` without
+/// `-batch`, the lock parses.
 /// `(name, ok, detail)`.
 pub fn doctor() -> Vec<(String, bool, String)> {
     let mut out = vec![];
@@ -1292,6 +1293,7 @@ pub fn doctor() -> Vec<(String, bool, String)> {
         }
         Err(e) => out.push(("git".into(), false, format!("not usable ({e:#}): packages can't be installed"))),
     }
+    out.extend(git::ssh_doctor());
     let lock = mare_shared::paths::lock_file();
     match read_lock() {
         Ok(l) if lock.exists() => {

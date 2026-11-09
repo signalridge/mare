@@ -420,11 +420,12 @@ pub struct PeerRef {
     pub session_id: Option<String>,
 }
 
-/// `peer.message` params: a message from another session. The sender is established from the
-/// socket's credentials (a registered mare session); a `from` that disagrees is refused. `policy`
-/// is self-reported: shown only, never grounds for allowing anything. Held until the receiving
-/// user confirms unless the session set `peer.auto_accept`; a plugin can take it over via the
-/// `peer/inbound` event. Never an approval.
+/// `peer.message` params: a message from another session. Where the socket reports the
+/// connecting process (Unix credentials), a `from` that disagrees with it is refused: a `pid`
+/// other than the connecting process's, or the `name` of a registered session that isn't it.
+/// Everything else in `from`, and `policy`, is self-reported: shown only, never grounds for
+/// allowing anything. Always held until the receiving user confirms (SPEC §5.11); a plugin can
+/// take it over via the `peer/inbound` event. Never an approval.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerMessageParams {
@@ -445,8 +446,8 @@ pub struct PeerMessageParams {
 pub struct PeerMessageResult {
     /// id of this message (repeated in `peer.message_status`)
     pub id: String,
-    /// "held" (waiting for the receiving user; the outcome follows as `peer.message_status`),
-    /// "delivered" (`peer.auto_accept`), or "handled" (a plugin took it over via `peer/inbound`)
+    /// "held" (waiting for the receiving user; the outcome follows as `peer.message_status`) or
+    /// "handled" (a plugin took it over via `peer/inbound`)
     pub status: String,
 }
 

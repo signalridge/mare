@@ -2,7 +2,8 @@
 //! 子进程树残留"). On Linux every child gets `PR_SET_PDEATHSIG`; macOS has no such mechanism and
 //! `atexit` doesn't run on SIGKILL, so each live background group is also written to an on-disk
 //! registry, `<state>/pgroups/<mare pid>`, and the next mare to start ends the groups of
-//! registries whose owner is gone. mare's own design (none of the reference projects has it).
+//! registries whose owner is gone. Every group mare starts is registered: `mare.proc.start`
+//! jobs, `mare.proc.run`, `mare.proc.spawn`, PTY children and MCP stdio servers ([`Registered`]). mare's own design (none of the reference projects has it).
 //!
 //! File format, rewritten (temp + rename) on every change, removed when empty:
 //!   `owner <pid> <start>` then one `<pgid> <start>` line per group,
@@ -22,7 +23,15 @@ mod imp {
     /// pgid → leader start time, for this process's registry file
     static LIVE: Mutex<BTreeMap<u32, u64>> = Mutex::new(BTreeMap::new());
 
+    /// Tests: registries go to a temp dir instead of the real state dir.
+    #[cfg(test)]
+    pub static TEST_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
     pub fn dir() -> PathBuf {
+        #[cfg(test)]
+        if let Some(d) = TEST_DIR.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return d;
+        }
         mare_shared::paths::state_dir().join("pgroups")
     }
 
@@ -141,6 +150,33 @@ pub fn set(pgid: u32, live: bool) {
     let _ = (pgid, live);
 }
 
+/// A process group registered for as long as this value lives: `mare.proc.run`, PTY and MCP
+/// stdio children (background `mare.proc.start` jobs keep their own longer-lived registration in
+/// `job.rs`). Created right after the spawn (the child leads its own group: `isolate` /
+/// portable-pty's `setsid`); dropped when the owner is done with the process. A group that is
+/// still alive at that point stays registered — a leftover the next mare ends if this one is
+/// killed before it does.
+pub struct Registered(Option<u32>);
+
+impl Registered {
+    pub fn new(pgid: Option<u32>) -> Self {
+        if let Some(p) = pgid {
+            set(p, true);
+        }
+        Self(pgid)
+    }
+}
+
+impl Drop for Registered {
+    fn drop(&mut self) {
+        if let Some(p) = self.0
+            && !crate::platform::tree_alive(Some(p))
+        {
+            set(p, false);
+        }
+    }
+}
+
 /// Remove this process's registry (normal exit, after its groups were killed).
 pub fn clear() {
     #[cfg(target_os = "macos")]
@@ -217,5 +253,33 @@ mod tests {
             let _ = c.kill();
             let _ = c.wait();
         }
+    }
+
+    /// `Registered` (proc.run / PTY / MCP children): on disk while the group lives, removed when
+    /// it ended normally, kept when the owner lets go of a group that still runs.
+    #[test]
+    fn registered_groups_stay_on_disk_until_they_end() {
+        let dir = tempfile::tempdir().unwrap();
+        *TEST_DIR.lock().unwrap() = Some(dir.path().to_path_buf());
+        let file = dir.path().join(std::process::id().to_string());
+        let listed = |pid: u32| {
+            std::fs::read_to_string(&file).is_ok_and(|t| t.lines().any(|l| l.starts_with(&format!("{pid} "))))
+        };
+
+        let mut done = group_child();
+        let reg = super::Registered::new(Some(done.id()));
+        assert!(listed(done.id()), "registered at spawn");
+        let _ = done.kill();
+        let _ = done.wait();
+        drop(reg);
+        assert!(!file.exists(), "a group that ended is removed (and an empty registry with it)");
+
+        let mut left = group_child();
+        drop(super::Registered::new(Some(left.id())));
+        assert!(listed(left.id()), "a group still running stays registered for the next mare to end");
+        let _ = left.kill();
+        let _ = left.wait();
+        super::set(left.id(), false);
+        assert!(!file.exists());
     }
 }
