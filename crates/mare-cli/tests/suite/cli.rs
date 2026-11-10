@@ -251,10 +251,10 @@ fn headless_warns_about_a_failed_optional_plugin_and_runs() {
     assert_eq!(err.lines().count(), 2, "{err}");
 }
 
-/// SPEC §3.6: a broken init.lua doesn't stop mare (it runs on the defaults and says so); the
-/// escape hatch `--clean` (`nvim --clean`, `wezterm --skip-config`) skips user config entirely.
+/// SPEC §3.6: headless has no way to fix a broken init.lua, so it reports it and exits non-zero;
+/// the escape hatch `--clean` (`nvim --clean`, `wezterm --skip-config`) skips user config.
 #[test]
-fn a_broken_init_lua_warns_and_clean_skips_it() {
+fn a_broken_init_lua_stops_headless_and_clean_skips_it() {
     let home = tempfile::tempdir().unwrap();
     let cfg = home.path().join("config");
     std::fs::create_dir_all(cfg.join("plugins")).unwrap();
@@ -262,9 +262,9 @@ fn a_broken_init_lua_warns_and_clean_skips_it() {
     std::fs::write(cfg.join("plugins/boom.lua"), "return { name = 'boom', apply = function() error('x') end }")
         .unwrap();
     let (code, out, err) = headless(home.path(), &["hi"], None);
-    assert_eq!(code, Some(0), "{err}");
-    assert_eq!(out.trim_end(), "echo: hi");
-    assert!(err.contains("init.lua failed") && err.contains("mare --clean"), "{err}");
+    assert_eq!(code, Some(2), "{err}");
+    assert_eq!(out, "");
+    assert!(err.contains("init.lua has an error") && err.contains("mare --clean"), "{err}");
     let (code, out, err) = headless(home.path(), &["--clean", "hi"], None);
     assert_eq!(code, Some(0), "{err}");
     assert_eq!(out.trim_end(), "echo: hi");

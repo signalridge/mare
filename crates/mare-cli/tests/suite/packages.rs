@@ -838,49 +838,84 @@ async fn a_failed_optional_user_plugin_warns_and_requests_continue() {
     .await
 }
 
-/// SPEC §3.6: an init.lua that fails doesn't stop startup (WezTerm, Neovim): mare runs on the
-/// built-in defaults plus what ran before the error, says so once and points at /reload and
-/// `mare --clean`; a fixed file and a full /reload clear it.
+/// SPEC §3.6: an init.lua that fails doesn't stop the interactive startup (WezTerm, Neovim, pi),
+/// so slash commands and /reload work — but every model request is refused until it is fixed and
+/// a reload succeeds (Codex's caution: the half-read config may lack the user's limits).
 #[tokio::test]
-async fn a_failing_init_lua_starts_on_defaults_with_a_visible_error() {
+async fn a_failing_init_lua_starts_but_blocks_requests_until_reload() {
     local(async {
         let env = TestEnv::new().await;
         std::fs::create_dir_all(env.config_dir()).unwrap();
         let init = env.config_dir().join("init.lua");
-        for (code, kept) in [
-            // a runtime error: the settings before it are kept, the ones after it are not
-            ("mare.setup { model = 'faux/echo' }\nlocal x = nil\nx.y = 1\nmare.setup { effort = 'high' }\n", true),
-            // a syntax error: nothing of the file runs
-            ("mare.setup { model = 'faux/echo'\n", false),
+        for (code, line) in [
+            ("mare.setup { model = 'faux/echo' }\nlocal x = nil\nx.y = 1\n", Some("init.lua:3")),
+            ("mare.setup { model = 'faux/echo'\n", None),
         ] {
             std::fs::write(&init, code).unwrap();
             let mut opts = env.host().user_config(false).no_session().opts;
-            if !kept {
-                opts.config = json!({ "model": "faux/echo" });
-            }
+            opts.config = json!({ "model": "faux/echo" });
             let h = mare_host::Host::new(opts).await.expect("a broken init.lua must not stop startup");
-            let warnings = h.plugin_warnings();
+            let reason = blocked_reason(&h).await.expect("every request is blocked");
             assert!(
-                warnings.len() == 1
-                    && warnings[0].starts_with("init.lua failed (")
-                    && warnings[0].contains("built-in defaults")
-                    && warnings[0].contains("mare --clean"),
-                "{warnings:?}"
+                reason.starts_with("init.lua has an error (")
+                    && reason.contains("/reload")
+                    && reason.contains("mare --clean"),
+                "{reason}"
             );
-            assert_eq!(blocked_reason(&h).await, None, "a config error alone doesn't block");
-            let config = h.kernel.config();
-            assert_eq!(config["model"], "faux/echo", "{config}");
-            if kept {
-                assert!(warnings[0].contains("init.lua:3") && warnings[0].contains("attempt to index"), "{warnings:?}");
-                assert_ne!(config["effort"], "high", "nothing after the error ran: {config}");
+            if let Some(line) = line {
+                assert!(reason.contains(line) && reason.contains("attempt to index"), "{reason}");
             }
-            assert!(h.prompt("hello", json!({})).await.unwrap()["error"].is_null());
+            assert!(h.plugin_warnings().is_empty(), "{:?}", h.plugin_warnings());
+            assert_eq!(h.startup_notices(), vec![(reason.clone(), "error")], "shown once");
+            assert!(h.config_error().is_some_and(|e| e.starts_with("init.lua has an error")));
+            let prompt = h.prompt("hello", json!({})).await.unwrap();
+            assert_eq!(prompt["not_sent"], true, "{prompt}");
+            assert!(prompt["error"].as_str().unwrap().starts_with("init.lua has an error"), "{prompt}");
             assert!(h.kernel.problems().iter().any(|p| p.starts_with("Error detected while processing")));
             std::fs::write(&init, "mare.setup { model = 'faux/echo' }\n").unwrap();
             h.reload_all().await.unwrap();
-            assert!(h.plugin_warnings().is_empty(), "a full reload clears it");
+            assert_eq!(blocked_reason(&h).await, None, "a successful reload lifts the block");
+            assert!(h.config_error().is_none());
             h.shutdown().await;
         }
+    })
+    .await
+}
+
+/// SPEC §3.6: /reload follows the startup rule — a plugin it can't bring back blocks requests
+/// only when it is essential, required or from a package; any other is a warning.
+#[tokio::test]
+async fn a_plugin_failing_on_reload_blocks_only_when_essential() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }").unwrap();
+        // fails once `mare.g.break_<name>` is set — the new and the previous definition alike
+        let flaky = |name: &str, required: bool| {
+            format!("return {{ name = '{name}', required = {required}, apply = function() if mare.g.break_{name} then error('reload sentinel') end end }}")
+        };
+        user_plugin(&env, "optional_one", &flaky("optional_one", false));
+        user_plugin(&env, "must_have", &flaky("must_have", true));
+        let opts = env.host().user_config(false).no_session().opts;
+        let h = mare_host::Host::new(opts).await.unwrap();
+        assert_eq!(blocked_reason(&h).await, None);
+        exec(&h, "mare.g.break_optional_one = true").await;
+        let out = h.reload_all().await.unwrap();
+        assert!(!h.kernel.is_active("optional_one"));
+        assert!(out["notices"].to_string().contains("plugin `optional_one` setup failed"), "{out}");
+        assert_eq!(blocked_reason(&h).await, None, "a non-essential plugin only warns");
+        assert!(h.prompt("hello", json!({})).await.unwrap()["error"].is_null());
+        assert!(h.plugin_warnings().iter().any(|w| w.contains("optional_one")), "{:?}", h.plugin_warnings());
+        exec(&h, "mare.g.break_must_have = true").await;
+        h.reload_all().await.unwrap();
+        let reason = blocked_reason(&h).await.expect("a required plugin blocks");
+        assert!(reason.starts_with("plugins are not ready:") && reason.contains("must_have"), "{reason}");
+        assert!(!reason.contains("optional_one"), "{reason}");
+        exec(&h, "mare.g.break_must_have = nil; mare.g.break_optional_one = nil").await;
+        h.reload_all().await.unwrap();
+        assert_eq!(blocked_reason(&h).await, None);
+        assert!(h.plugin_warnings().is_empty(), "{:?}", h.plugin_warnings());
+        h.shutdown().await;
     })
     .await
 }

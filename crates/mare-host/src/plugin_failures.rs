@@ -54,12 +54,13 @@ impl PluginFailure {
         Self { plugin: plugin.to_string(), phase, error, path, blocks }
     }
 
-    /// A config file that failed (WezTerm / Neovim): startup goes on with the built-in defaults
-    /// plus what ran before the error; never blocks requests by itself.
+    /// A config file that failed at startup: mare still starts (WezTerm, Neovim, pi) so slash
+    /// commands and /reload can repair it, but every model request is refused until a reload
+    /// succeeds (Codex's caution: a half-read configuration may lack the user's limits).
     pub(crate) fn config_file(path: PathBuf, error: String) -> Self {
         let user = mare_config::user_init();
         let plugin = if path == user { "init.lua".to_string() } else { ".mare/init.lua".to_string() };
-        Self { plugin, phase: "config", error, path: Some(path), blocks: false }
+        Self { plugin, phase: "config", error, path: Some(path), blocks: true }
     }
 
     /// One line: what failed, in which phase and where, and the error without its traceback —
@@ -80,7 +81,7 @@ impl PluginFailure {
         };
         let place = place.map(|p| format!(" ({p})")).unwrap_or_default();
         match self.phase {
-            "config" => format!("{} failed{place}: {msg}", self.plugin),
+            "config" => format!("{} has an error{place}: {msg}", self.plugin),
             "start" => format!("plugin `{}` not started: {msg}", self.plugin),
             phase => format!("plugin `{}` {phase} failed{place}: {msg}", self.plugin),
         }
@@ -89,13 +90,7 @@ impl PluginFailure {
     /// The notice shown once (TUI, plain mode, headless stderr): the summary, what it means for
     /// requests, and how to fix it.
     pub(crate) fn notice(&self) -> String {
-        let consequence = if self.blocks {
-            "requests are blocked"
-        } else if self.phase == "config" {
-            "started with the built-in defaults plus what ran before the error"
-        } else {
-            "requests continue without it"
-        };
+        let consequence = if self.blocks { "requests are blocked" } else { "requests continue without it" };
         format!("{} — {consequence}; {STARTUP_FIX_HINT}", self.summary())
     }
 }
@@ -132,7 +127,7 @@ fn error_location(error: &str) -> (Option<&str>, Option<u32>, &str) {
     }
     loop {
         let before = msg;
-        for prefix in ["failed: ", "runtime error: ", "syntax error: "] {
+        for prefix in ["failed: ", "could not be re-enabled: ", "runtime error: ", "syntax error: "] {
             msg = msg.strip_prefix(prefix).unwrap_or(msg);
         }
         if before == msg {
@@ -152,15 +147,16 @@ fn error_location(error: &str) -> (Option<&str>, Option<u32>, &str) {
     (None, None, msg)
 }
 
-/// The plugins that are defined but not active after `Kernel::start`, with the phase that failed
-/// ("start": a missing dependency, "setup": `apply`) and their errors from the kernel's problems.
+/// The plugins that are defined but not active — after startup or after any reload — with the
+/// phase that failed ("start": a missing dependency, "setup": `apply`) and their latest error
+/// from the kernel's problems. Computed when asked, so it always matches the running plugins.
 pub(crate) fn start_failures(kernel: &Kernel) -> Vec<PluginFailure> {
     let problems = kernel.problems();
     let mut out = vec![];
     for (name, _, _) in kernel.plugin_status().into_iter().filter(|(_, _, active)| !active) {
         let prefix = format!("plugin {name} ");
-        let errors: Vec<&str> = problems.iter().filter_map(|p| p.strip_prefix(&prefix)).collect();
-        let error = if errors.is_empty() { "failed: unknown error".to_string() } else { errors.join("; ") };
+        let error = problems.iter().rev().find_map(|p| p.strip_prefix(&prefix)).unwrap_or("failed: unknown error");
+        let error = error.to_string();
         // "plugin <name> not started: …" (a missing dependency) or "… failed: …" (`apply`)
         let (phase, error) = match error.strip_prefix("not started: ") {
             Some(rest) => ("start", rest.to_string()),
@@ -175,6 +171,36 @@ pub(crate) fn start_failures(kernel: &Kernel) -> Vec<PluginFailure> {
         });
     }
     out
+}
+
+/// Why requests are refused because of failures (SPEC §3.3), if they are: a config file's
+/// error alone reads "init.lua has an error (…) — fix it and /reload …"; otherwise the parts —
+/// config errors, `other` (unavailable packages, package hooks), blocking definition and start
+/// failures — follow "startup is incomplete: " (or "plugins are not ready: " after a full
+/// /reload).
+pub(crate) fn blocked_reason(other: &[String], failures: &[PluginFailure], after_reload: bool) -> Option<String> {
+    let blocking = |phases: &[&str]| -> Vec<String> {
+        failures.iter().filter(|f| f.blocks && phases.contains(&f.phase)).map(PluginFailure::summary).collect()
+    };
+    let config = blocking(&["config"]);
+    let definitions = blocking(&["definition"]);
+    let started = blocking(&["setup", "start"]);
+    if !config.is_empty() && other.is_empty() && definitions.is_empty() && started.is_empty() {
+        return Some(format!("{} — {STARTUP_FIX_HINT}", config.join("; ")));
+    }
+    let mut parts = config;
+    parts.extend(other.iter().cloned());
+    if !definitions.is_empty() {
+        parts.push(format!("plugin definitions failed: {}", definitions.join("; ")));
+    }
+    if !started.is_empty() {
+        parts.push(format!("plugins failed to start: {}", started.join("; ")));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let what = if after_reload { "plugins are not ready" } else { "startup is incomplete" };
+    Some(format!("{what}: {}; {STARTUP_FIX_HINT}", parts.join("; ")))
 }
 
 /// What the frontend shows once at startup, each with its level: one short line per failure that
@@ -214,4 +240,28 @@ pub(crate) fn to_lua(lua: &mlua::Lua, failures: &[PluginFailure]) -> mlua::Resul
         out.push(t)?;
     }
     Ok(out)
+}
+
+/// The running plugin whose source is `src` (a full /reload keeps it when the file no longer
+/// loads: the last good definition stays, as WezTerm keeps the last good config).
+pub(crate) fn running_def(kernel: &Kernel, src: &mare_kernel::PluginSource) -> Option<mare_kernel::PluginDef> {
+    kernel
+        .def_names()
+        .into_iter()
+        .filter_map(|n| kernel.def(&n))
+        .find(|d| d.source.path == src.path && d.source.origin == src.origin && kernel.is_active(&d.name))
+}
+
+/// A finished reload's notices, one short line each: a plugin left inactive as its failure
+/// notice (blocking or not), one that kept or got back its previous definition as the first
+/// line of the kernel's report.
+pub(crate) fn reload_notices(kernel: &Kernel, report_failures: &[String]) -> Vec<String> {
+    let inactive = start_failures(kernel);
+    let mut out: Vec<String> = report_failures
+        .iter()
+        .filter(|f| !inactive.iter().any(|i| f.starts_with(&format!("plugin {} ", i.plugin))))
+        .map(|f| f.lines().next().unwrap_or_default().to_string())
+        .collect();
+    out.extend(inactive.iter().map(PluginFailure::notice));
+    out
 }

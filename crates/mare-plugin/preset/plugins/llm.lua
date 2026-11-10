@@ -627,30 +627,12 @@ return {
 			ctx:emit("llm/providers-changed")
 		end
 
-		--- why provider `name` is missing when that is a startup failure of its plugin (SPEC §3.3):
-		--- `provider-<name>` when it failed, otherwise every failed `provider-*` plugin (one plugin
-		--- may register several providers); nil when none failed or the provider is registered
+		--- why provider `name` is missing when its plugin failed (SPEC §3.3), else nil
 		local function provider_failure(name)
-			if providers[name] or not mare._plugin_failures then
+			if providers[name] or not mare._plugin_failures or #mare._plugin_failures() == 0 then
 				return nil
 			end
-			local exact, any = nil, {}
-			for _, f in ipairs(mare._plugin_failures()) do
-				if f.plugin == "provider-" .. name then
-					exact = f
-				elseif f.plugin:sub(1, 9) == "provider-" then
-					any[#any + 1] = f
-				end
-			end
-			local list = exact and { exact } or any
-			if #list == 0 then
-				return nil
-			end
-			local parts = {}
-			for _, f in ipairs(list) do
-				parts[#parts + 1] = f.summary
-			end
-			return ("provider %s is unavailable: %s — fix it and /reload"):format(name, table.concat(parts, "; "))
+			return require("llm.provider_failure")(name)
 		end
 
 		function llm.provider(_, _, name)

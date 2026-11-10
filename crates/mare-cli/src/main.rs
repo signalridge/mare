@@ -716,6 +716,11 @@ async fn run(cli: Cli) -> Result<i32> {
                 host.shutdown().await;
                 return Ok(crate::headless::usage_error(json, &msg));
             }
+            // a broken init.lua: no UI to fix it from, so report it and stop (SPEC §3.6)
+            if let Some(msg) = host.config_error() {
+                host.shutdown().await;
+                return Ok(crate::headless::usage_error(json, &msg));
+            }
             report_plugin_warnings(&host);
             if let Err(e) = settle_headless_trust(&host).await {
                 host.shutdown().await;
@@ -729,6 +734,11 @@ async fn run(cli: Cli) -> Result<i32> {
         Mode::Rpc => {
             let host = Host::new(opts).await?;
             if let Err(msg) = report_config_warnings(&host, cli.strict_config) {
+                host.shutdown().await;
+                eprintln!("mare: {msg}");
+                return Ok(2);
+            }
+            if let Some(msg) = host.config_error() {
                 host.shutdown().await;
                 eprintln!("mare: {msg}");
                 return Ok(2);

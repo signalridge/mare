@@ -1070,7 +1070,10 @@ return setmetatable({}, {
         self.0.reload_generation.load(Ordering::Relaxed)
     }
 
-    /// Targets whose last reload failed or was interrupted; recovery requires another reload.
+    /// Targets of a reload that is running or was interrupted (its future dropped mid-way, so
+    /// old and new state may be mixed); recovery requires another reload. A reload that ran to
+    /// the end clears its target whatever failed: a plugin it couldn't start is simply not
+    /// active, and the host decides whether that blocks requests (SPEC §3.3, §3.6 part five).
     pub fn reload_incomplete(&self) -> Vec<String> {
         self.0.reload_incomplete.lock().unwrap().iter().cloned().collect()
     }
@@ -1094,7 +1097,7 @@ return setmetatable({}, {
         }
         let _done = Done(&self.0.reloading);
         let result = self.reload_inner(name).await;
-        if result.as_ref().is_ok_and(|report| report.failures.is_empty()) {
+        {
             let mut incomplete = self.0.reload_incomplete.lock().unwrap();
             if name.is_none() {
                 incomplete.clear();
