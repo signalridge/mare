@@ -3,6 +3,7 @@
 
 mod agent;
 mod cli;
+mod commands;
 mod compaction;
 mod config;
 mod context;
@@ -26,6 +27,7 @@ mod render;
 mod sandbox;
 mod session;
 mod status;
+mod subagents;
 mod tools;
 mod trust;
 mod tui;

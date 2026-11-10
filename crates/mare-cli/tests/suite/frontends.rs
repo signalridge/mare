@@ -134,6 +134,37 @@ fn headless_json_emits_one_event_per_line_in_turn_order() {
     assert!(!names.contains(&"turn.failed"));
 }
 
+/// `--json` is item level (Codex `exec --json`): no per-chunk `agent/stream` events — the
+/// finished message carries the text; `--stream-deltas` adds them back.
+#[cfg(unix)]
+#[test]
+fn headless_json_streams_deltas_only_when_asked() {
+    let home = tempfile::tempdir().unwrap();
+    let run = |extra: &[&str]| -> Vec<String> {
+        let mut args = vec!["--json", "--model", "faux/echo", "--no-session"];
+        args.extend_from_slice(extra);
+        args.push("a long enough prompt to stream in more than one chunk");
+        let out = Command::new(mare_bin())
+            .args(&args)
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap()["type"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let items = run(&[]);
+    assert!(!items.iter().any(|n| n == "agent/stream"), "deltas in plain --json: {items:?}");
+    assert!(items.iter().any(|n| n == "agent/message") && items.iter().any(|n| n == "usage/changed"), "{items:?}");
+    let deltas = run(&["--stream-deltas"]);
+    assert!(deltas.iter().any(|n| n == "agent/stream"), "--stream-deltas: {deltas:?}");
+}
+
 #[cfg(unix)]
 #[test]
 fn no_session_runs_are_marked_ephemeral_in_the_session_record() {

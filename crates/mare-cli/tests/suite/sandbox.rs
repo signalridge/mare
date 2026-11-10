@@ -276,6 +276,68 @@ async fn missing_capabilities_refuse_unless_explicitly_accepted() {
     .await
 }
 
+/// SPEC §5.9 part one: `MARE_SANDBOX_CAPS` only narrows the probed set — declaring a dimension the
+/// backend lacks (`spawn` everywhere; `fs_read`/`net_proxy` on bubblewrap) doesn't grant it.
+#[tokio::test]
+async fn declared_capabilities_never_widen_the_probed_set() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_SANDBOX_CAPS", "fs_read,fs_write,net_block,net_proxy,unix_socket,spawn");
+        let h = host(&env).await;
+        let m = mechanism(&h).await;
+        if m == "none" {
+            return h.shutdown().await;
+        }
+        let (caps, missing, simulated, refused): (String, String, bool, String) = eval(
+            &h,
+            r#"local c = mare.proc.sandbox.capabilities()
+               local _, e = pcall(mare.proc.run, { cmd = "true", sandbox = { accept_partial = { "spawn" } } })
+               return table.concat(c.caps, ","), table.concat(c.missing, ","), c.simulated, tostring(e)"#,
+        )
+        .await;
+        assert!(simulated);
+        assert!(!caps.contains("spawn") && missing.contains("spawn"), "caps={caps} missing={missing}");
+        if m == "bwrap" {
+            assert!(!caps.contains("fs_read") && !caps.contains("net_proxy"), "{caps}");
+        }
+        // `spawn` is a known accept_partial name (an unknown one would be an error)
+        assert!(!refused.contains("unknown capability"), "{refused}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `mare doctor` names configured writable directories that don't exist (the permissions plugin
+/// skips them as sandbox roots) as a warning, not a failure.
+#[test]
+fn doctor_warns_about_missing_writable_directories() {
+    let home = tempfile::tempdir().unwrap();
+    let ws = dunce::canonicalize(home.path()).unwrap();
+    std::fs::create_dir_all(ws.join("config")).unwrap();
+    std::fs::create_dir(ws.join("there")).unwrap();
+    std::fs::write(
+        ws.join("config/init.lua"),
+        r#"mare.plugin("permissions", { writable = { "there", "gone" },
+               presets = { build = { like = "auto", writable = { "also-gone" } } } })"#,
+    )
+    .unwrap();
+    let out = std::process::Command::new(mare_bin())
+        .args(["doctor", "--json"])
+        .env("MARE_HOME", &ws)
+        .current_dir(&ws)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let checks = doc["checks"].as_array().unwrap();
+    let line = checks.iter().find(|c| c["name"] == "sandbox writable").unwrap_or_else(|| panic!("{doc:#}"));
+    let detail = line["detail"].as_str().unwrap();
+    assert_eq!(line["warn"], true, "{line}");
+    assert!(detail.contains(&ws.join("gone").display().to_string()), "{detail}");
+    assert!(detail.contains(&ws.join("also-gone").display().to_string()), "{detail}");
+    assert!(!detail.contains(&ws.join("there").display().to_string()), "{detail}");
+}
+
 #[tokio::test]
 async fn unix_sockets_follow_one_list_in_policy_and_kernel() {
     local(async {

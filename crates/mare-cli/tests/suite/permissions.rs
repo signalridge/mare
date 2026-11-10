@@ -465,6 +465,20 @@ async fn approving_a_write_scope_widens_only_file_writes() {
         .await;
         assert!(scoped.starts_with("workspace-write net=false"), "approving write:<path> opened more: {scoped}");
         assert!(plain.starts_with("workspace-write net=false"), "an approved write opened the network: {plain}");
+        // a file the command is about to create: checked against (and granted as) its parent
+        // directory; a missing parent is still refused
+        let (new_file, missing): (String, String) = eval(
+            &h,
+            r#"local v = VOTE(BASH("echo x > " .. DIR .. "/new.txt", "write:" .. DIR .. "/new.txt", "create it"))
+               local roots = {}
+               for _, r in ipairs(mare.proc.sandbox.policy(v.sandbox).roots) do roots[#roots + 1] = tostring(r.path or r) end
+               local m = VOTE(BASH("echo x > " .. DIR .. "/nope/new.txt", "write:" .. DIR .. "/nope/new.txt", "create"))
+               return v.decision .. " " .. table.concat(roots, ","), m.decision .. " " .. tostring(m.reason)"#,
+        )
+        .await;
+        assert!(new_file.starts_with("ask ") && new_file.contains("out"), "{new_file}");
+        assert!(!new_file.contains("new.txt"), "the grant is the parent directory: {new_file}");
+        assert!(missing.contains("nor its parent directory exists"), "{missing}");
         h.shutdown().await;
     })
     .await

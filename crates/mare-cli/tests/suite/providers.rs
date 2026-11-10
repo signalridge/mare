@@ -1872,3 +1872,115 @@ return ASK()"#,
     })
     .await
 }
+
+/// opencode Go's DeepSeek V4.1 Flash declares DeepSeek's own levels (low|high|max): the session
+/// effort is clamped to them and sent as Responses `reasoning.effort`; max stays max (never
+/// collapsed to high, a pi bug), xhigh is as near to high as to max and takes the lower (the
+/// clamp's tie rule), off is "none".
+#[tokio::test]
+async fn opencode_go_deepseek_sends_high_and_max_as_they_are() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENCODE_API_KEY", "test-opencode");
+        let server = MockServer::start().await;
+        server.route("/og", (0..4).map(|_| Resp::sse(responses_text("ok"))).collect());
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "provider-openai": { "opencode_go": { "base_url": format!("{}/og", server.base) } } } }),
+        )
+        .await;
+        exec(
+            &h,
+            r#"local m = assert(LLM:resolve(nil, "opencode-go/deepseek-v4.1-flash"))
+               for _, e in ipairs({ "high", "max", "xhigh", "off" }) do
+                 LLM:set_effort(nil, e, { save = false })
+                 LLM:stream(nil, { model = m, system = "S",
+                   messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)
+               end"#,
+        )
+        .await;
+        let sent: Vec<Value> = server.requests().iter().map(|r| r.json()["reasoning"]["effort"].clone()).collect();
+        // high→high, max→max (never collapsed to high), xhigh→max through the model's explicit
+        // effort_map (DeepSeek's own API reads xhigh as max), off→none
+        assert_eq!(sent, [json!("high"), json!("max"), json!("max"), json!("none")]);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// History with a tool call, then a second request built from what the first one returned.
+const ROUND_TRIP: &str = r#"
+local ref = ...
+local m = assert(LLM:resolve(nil, ref))
+local history = { { role = "user", content = { { type = "text", text = "read main" } } } }
+local tools = { { name = "read", description = "Read a file", parameters = { type = "object", properties = { path = { type = "string" } } } } }
+local first = LLM:stream(nil, { model = m, system = "S", messages = history, tools = tools, effort = "high" }, function() end)
+history[#history + 1] = first
+for _, b in ipairs(first.content) do
+  if b.type == "tool_call" then
+    history[#history + 1] = { role = "tool_result", tool_call_id = b.id, tool_name = b.name, content = { { type = "text", text = "fn main() {}" } } }
+  end
+end
+LLM:stream(nil, { model = m, system = "S", messages = history, tools = tools, effort = "high" }, function() end)
+"#;
+
+/// DeepSeek interleaved thinking (models.dev `interleaved: reasoning_content`): an assistant turn
+/// with tool calls carries its reasoning in the next request. On the chat wire (direct DeepSeek)
+/// it is `reasoning_content` on that assistant message, verbatim.
+#[tokio::test]
+async fn compat_replays_reasoning_content_of_a_tool_call_turn() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/compat",
+            vec![
+                Resp::sse(fixture("openai-compat.sse")),
+                Resp::sse(compat_events(&[compat_text("done"), compat_stop()])),
+            ],
+        );
+        let h = provider_host(&mut env, &server, json!({})).await;
+        h.lua().load(ROUND_TRIP).into_function().unwrap().call_async::<()>("deepseek/deepseek-reasoner").await.unwrap();
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 2);
+        let msgs = reqs[1].json()["messages"].as_array().unwrap().clone();
+        let asst = msgs.iter().find(|m| m["role"] == "assistant").expect("assistant message replayed");
+        assert_eq!(asst["reasoning_content"], "Need to read the file.", "{asst}");
+        assert_eq!(asst["tool_calls"][0]["id"], "call_abc", "{asst}");
+        assert!(msgs.iter().any(|m| m["role"] == "tool" && m["tool_call_id"] == "call_abc"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The same on opencode Go (Responses wire): the reasoning item the gateway returned is replayed
+/// before the function call, so the gateway can hand DeepSeek its `reasoning_content` back
+/// (before, only provider "openai" got its reasoning items replayed).
+#[tokio::test]
+async fn opencode_go_replays_the_reasoning_item_of_a_tool_call_turn() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENCODE_API_KEY", "test-opencode");
+        let server = MockServer::start().await;
+        server.route("/og", vec![Resp::sse(fixture("openai-responses.sse")), Resp::sse(responses_text("done"))]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "provider-openai": { "opencode_go": { "base_url": format!("{}/og", server.base) } } } }),
+        )
+        .await;
+        h.lua().load(ROUND_TRIP).into_function().unwrap().call_async::<()>("opencode-go/deepseek-v4.1-flash").await.unwrap();
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 2);
+        let input = reqs[1].json()["input"].as_array().unwrap().clone();
+        let types: Vec<&str> = input.iter().map(|i| i["type"].as_str().unwrap_or("message")).collect();
+        let r = types.iter().position(|t| *t == "reasoning").unwrap_or_else(|| panic!("no reasoning item: {types:?}"));
+        let fc = types.iter().position(|t| *t == "function_call").expect("function call replayed");
+        assert!(r < fc, "reasoning before its tool call: {types:?}");
+        assert_eq!(input[r]["summary"][0]["text"], "Need to read the file.", "verbatim: {}", input[r]);
+        assert_eq!(reqs[1].json()["reasoning"]["effort"], "high");
+        h.shutdown().await;
+    })
+    .await
+}

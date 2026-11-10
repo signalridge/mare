@@ -1,5 +1,6 @@
 //! SPEC §8 "真实模型的端到端测试": two codexradar tasks against a real model (opencode Go,
-//! `glm-5.3-flash` by default). Manual only — `just live` reads the key from gopass into
+//! `glm-5.3-flash` by default, falling back to `deepseek-v4.1-flash` when it is unavailable; the
+//! reasoning task candy uses `deepseek-v4.1-flash` at effort `high`, user decision). Manual only — `just live` reads the key from gopass into
 //! `MARE_LIVE_OPENCODE_KEY` and runs the ignored tests; without a key they skip. The key is passed
 //! to the child as `OPENCODE_API_KEY` and never printed, logged or written to a file here.
 
@@ -11,21 +12,49 @@ use serde_json::Value;
 
 const KEY_ENV: &str = "MARE_LIVE_OPENCODE_KEY";
 const DEFAULT_MODEL: &str = "glm-5.3-flash";
+/// candy (reasoning): glm-5.3-flash answers it about 1/3 of the time; DeepSeek at `high` (max is
+/// more than it needs). `MARE_LIVE_CANDY_MODEL` / `MARE_LIVE_CANDY_EFFORT` override.
+const CANDY_MODEL: &str = "deepseek-v4.1-flash";
+const CANDY_EFFORT: &str = "high";
+/// SPEC §8: when glm-5.3-flash is unavailable the live tests fall back to this (user decision).
+const FALLBACK_MODEL: &str = "deepseek-v4.1-flash";
 
 /// The live configuration, or None (skip) without a key.
 struct Live {
     key: String,
     model: String,
+    /// `--effort` for the run (None: the configured default)
+    effort: Option<String>,
+}
+
+fn non_empty(v: Option<String>) -> Option<String> {
+    v.filter(|v| !v.trim().is_empty())
 }
 
 fn live_config(key: Option<String>, model: Option<String>) -> Option<Live> {
-    let key = key.filter(|k| !k.trim().is_empty())?;
-    let model = model.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| DEFAULT_MODEL.to_string());
-    Some(Live { key, model })
+    let key = non_empty(key)?;
+    let model = non_empty(model).unwrap_or_else(|| DEFAULT_MODEL.to_string());
+    Some(Live { key, model, effort: None })
+}
+
+fn candy_config(key: Option<String>, model: Option<String>, effort: Option<String>) -> Option<Live> {
+    let mut live = live_config(key, Some(non_empty(model).unwrap_or_else(|| CANDY_MODEL.to_string())))?;
+    live.effort = Some(non_empty(effort).unwrap_or_else(|| CANDY_EFFORT.to_string()));
+    Some(live)
 }
 
 fn from_env() -> Option<Live> {
     live_config(std::env::var(KEY_ENV).ok(), std::env::var("MARE_LIVE_MODEL").ok())
+}
+
+fn candy_from_env() -> Option<Live> {
+    let var = |k: &str| std::env::var(k).ok();
+    candy_config(var(KEY_ENV), var("MARE_LIVE_CANDY_MODEL"), var("MARE_LIVE_CANDY_EFFORT"))
+}
+
+/// The reasoning effort as the Responses wire spells it (provider-openai EFFORT_MAP).
+fn wire_effort(effort: &str) -> &str {
+    if effort == "off" { "none" } else { effort }
 }
 
 fn prompt(name: &str) -> String {
@@ -39,6 +68,11 @@ struct Run {
     elapsed: Duration,
     /// one `x-opencode-session` value per model request (recorded by a `provider/request` hook)
     session_headers: Vec<String>,
+    /// the reasoning effort in each request body (`reasoning.effort`, or `reasoning_effort` on a
+    /// chat wire; empty when absent), from the same hook
+    efforts: Vec<String>,
+    /// stderr (key redacted)
+    stderr: String,
     workspace: tempfile::TempDir,
     _env: TestEnv,
 }
@@ -88,10 +122,11 @@ impl Run {
         // the default model is billed against the Go subscription: show what each run cost
         let cost = self.settled()["usage"]["cost"].as_f64().unwrap_or(0.0);
         eprintln!(
-            "LIVE {task}: {} in {:.1}s, tokens in={i} out={o} reasoning={r}, requests={}, usage.cost=${cost:.4}",
+            "LIVE {task}: {} in {:.1}s, tokens in={i} out={o} reasoning={r}, requests={}, usage.cost=${cost:.4}, effort={:?}",
             if pass { "PASS" } else { "FAIL" },
             self.elapsed.as_secs_f64(),
-            self.session_headers.len()
+            self.session_headers.len(),
+            self.efforts.first().map(String::as_str).unwrap_or_default()
         );
     }
 }
@@ -102,13 +137,16 @@ async fn run(live: &Live, task: &str) -> Run {
     let workspace = tempfile::tempdir().unwrap();
     let headers_log = env.home.path().join("session-headers.log");
     std::fs::create_dir_all(env.config_dir()).unwrap();
-    // record the session header of every model request (never the authorization header)
+    // record the session header and the reasoning effort of every model request (never the
+    // authorization header): "<session>\t<effort>" per line
     std::fs::write(
         env.config_dir().join("init.lua"),
         format!(
             r#"mare.on("provider/request", function(w)
+  local b = type(w.body) == "table" and w.body or {{}}
+  local effort = type(b.reasoning) == "table" and b.reasoning.effort or b.reasoning_effort or ""
   local f = io.open({log:?}, "a")
-  f:write(tostring(w.headers and w.headers["x-opencode-session"] or ""), "\n")
+  f:write(tostring(w.headers and w.headers["x-opencode-session"] or ""), "\t", tostring(effort), "\n")
   f:close()
 end)
 "#,
@@ -117,9 +155,12 @@ end)
     )
     .unwrap();
     let t0 = Instant::now();
-    let out = std::process::Command::new(mare_bin())
-        .args(["-p", "--json", "--permission", "auto", "--model"])
-        .arg(format!("opencode-go/{}", live.model))
+    let mut cmd = std::process::Command::new(mare_bin());
+    cmd.args(["-p", "--json", "--permission", "auto", "--model"]).arg(format!("opencode-go/{}", live.model));
+    if let Some(e) = &live.effort {
+        cmd.args(["--effort", e]);
+    }
+    let out = cmd
         .arg(prompt(task))
         .current_dir(workspace.path())
         .env("MARE_HOME", env.home.path())
@@ -131,13 +172,60 @@ end)
     let elapsed = t0.elapsed();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<Value> = stdout.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    // stderr may carry provider errors; it never contains the key (mare doesn't echo it)
+    let stderr = redact(&String::from_utf8_lossy(&out.stderr), &live.key);
     if !out.status.success() {
-        // stderr may carry provider errors; it never contains the key (mare doesn't echo it)
-        eprintln!("LIVE {task} stderr:\n{}", redact(&String::from_utf8_lossy(&out.stderr), &live.key));
+        eprintln!("LIVE {task} stderr:\n{stderr}");
     }
-    let session_headers =
-        std::fs::read_to_string(&headers_log).unwrap_or_default().lines().map(str::to_string).collect();
-    Run { lines, exit: out.status.code().unwrap_or(-1), elapsed, session_headers, workspace, _env: env }
+    let (session_headers, efforts) = std::fs::read_to_string(&headers_log)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| {
+            let (s, e) = l.split_once('\t').unwrap_or((l, ""));
+            (s.to_string(), e.to_string())
+        })
+        .unzip();
+    Run {
+        lines,
+        exit: out.status.code().unwrap_or(-1),
+        elapsed,
+        session_headers,
+        efforts,
+        stderr,
+        workspace,
+        _env: env,
+    }
+}
+
+/// The provider said the model can't be used (gone, unknown, not served on this plan).
+fn model_unavailable(diag: &str) -> bool {
+    let d = diag.to_ascii_lowercase();
+    d.contains("model_not_found")
+        || d.contains("modelnotfound")
+        || (d.contains("model")
+            && ["unavailable", "not available", "not found", "not supported", "does not exist", "no such model"]
+                .iter()
+                .any(|p| d.contains(p)))
+}
+
+/// `run`, but when the default model (glm-5.3-flash) turns out to be unavailable the task is
+/// run again on `FALLBACK_MODEL` (SPEC §8), said on stderr; any other failure is returned as is.
+async fn run_task(live: &Live, task: &str) -> Run {
+    let first = run(live, task).await;
+    let failed = first.exit != 0 || !first.of("turn.failed").is_empty();
+    if live.model != DEFAULT_MODEL || !failed {
+        return first;
+    }
+    let mut diag = first.stderr.clone();
+    for l in first.lines.iter().filter(|l| l["type"] == "turn.failed" || l["type"] == "settled") {
+        diag.push_str(&l.to_string());
+    }
+    if !model_unavailable(&diag) {
+        return first;
+    }
+    eprintln!("LIVE {task}: {DEFAULT_MODEL} is unavailable, falling back to {FALLBACK_MODEL}");
+    let fallback = Live { key: live.key.clone(), model: FALLBACK_MODEL.to_string(), effort: live.effort.clone() };
+    run(&fallback, task).await
 }
 
 fn redact(s: &str, key: &str) -> String {
@@ -204,11 +292,12 @@ fn find_html(dir: &Path) -> Option<PathBuf> {
 #[tokio::test]
 #[ignore = "real model: run with `just live`"]
 async fn candy_reasoning_task_answers_15() {
-    let Some(live) = from_env() else {
+    let Some(live) = candy_from_env() else {
         eprintln!("LIVE candy: skipped ({KEY_ENV} not set)");
         return;
     };
-    let run = run(&live, "candy.txt").await;
+    eprintln!("LIVE candy: opencode-go/{} effort {}", live.model, live.effort.as_deref().unwrap_or_default());
+    let run = run_task(&live, "candy.txt").await;
     let text = run.settled()["text"].as_str().unwrap_or_default().to_string();
     // the final answer: 15 is stated, and no other number is given as the answer (bold or "答案")
     let says_15 = text.split(|c: char| !c.is_ascii_digit()).any(|n| n == "15");
@@ -217,6 +306,12 @@ async fn candy_reasoning_task_answers_15() {
     run.report("candy", run.exit == 0 && says_15);
     assert_common(&run, "candy");
     assert_eq!(run.exit, 0);
+    // every request (the turn and any auxiliary one) carried the chosen effort; checked for the
+    // default model, whose declared levels include it (another model may clamp it)
+    if live.model == CANDY_MODEL {
+        let want = wire_effort(live.effort.as_deref().unwrap_or(CANDY_EFFORT));
+        assert!(run.efforts.iter().all(|e| e == want), "candy: effort sent {:?}, want {want:?}", run.efforts);
+    }
     if !says_15 {
         eprintln!("LIVE candy: the model's final answer is not 15 (reported, not asserted)");
     }
@@ -229,7 +324,7 @@ async fn pelican_tool_task_writes_an_animated_svg_page() {
         eprintln!("LIVE pelican: skipped ({KEY_ENV} not set)");
         return;
     };
-    let run = run(&live, "pelican.txt").await;
+    let run = run_task(&live, "pelican.txt").await;
     let html = find_html(run.workspace.path());
     let body = html.as_ref().map(|p| std::fs::read_to_string(p).unwrap_or_default()).unwrap_or_default();
     let has_svg = body.contains("<svg");
@@ -252,4 +347,18 @@ fn live_tests_skip_without_a_key() {
     assert_eq!(l.model, DEFAULT_MODEL);
     assert_eq!(live_config(Some("k".into()), Some("other".into())).unwrap().model, "other");
     assert_eq!(redact("Bearer sk-123 x", "sk-123"), "Bearer [redacted] x");
+    // candy: DeepSeek at high by default, both overridable; pelican stays on the default model
+    assert!(candy_config(None, None, None).is_none());
+    let c = candy_config(Some("k".into()), None, Some(" ".into())).unwrap();
+    assert_eq!((c.model.as_str(), c.effort.as_deref()), (CANDY_MODEL, Some(CANDY_EFFORT)));
+    let c = candy_config(Some("k".into()), Some("glm-5.3-flash".into()), Some("max".into())).unwrap();
+    assert_eq!((c.model.as_str(), c.effort.as_deref()), ("glm-5.3-flash", Some("max")));
+    assert_eq!(l.effort, None);
+    assert_eq!((wire_effort("high"), wire_effort("max"), wire_effort("off")), ("high", "max", "none"));
+    // the fallback to deepseek-v4.1-flash triggers on "model unavailable", not on other errors
+    assert!(model_unavailable(r#"{"error":{"type":"ModelError","message":"Model glm-5.3-flash is unavailable"}}"#));
+    assert!(model_unavailable("400: model_not_found"));
+    assert!(model_unavailable("The model `glm-5.3-flash` does not exist"));
+    assert!(!model_unavailable("401 Unauthorized: invalid api key"));
+    assert!(!model_unavailable("rate limited, retry after 3s"));
 }

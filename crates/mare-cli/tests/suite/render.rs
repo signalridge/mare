@@ -120,9 +120,10 @@ async fn theme_blends_local_backgrounds_from_terminal_background() {
         )
         .await;
         h.shutdown().await;
-        // black mixed with 16% green #9cd8b0, 25% accent #a0a4ff, darkened 20%
+        // black mixed with 16% green #9cd8b0, darkened 20%; 25% accent #a0a4ff (#282940) is
+        // under the 1.6 selection floor on black, so the blend is raised to 29%
         assert_eq!(add.to_lowercase(), "#19231c");
-        assert_eq!(sel.to_lowercase(), "#282940");
+        assert_eq!(sel.to_lowercase(), "#2e304a");
         assert_eq!(code.to_lowercase(), "#000000");
         assert!(text, "MareText must not set colors");
     })
@@ -167,8 +168,9 @@ fn contrast(a: &str, b: &str) -> f64 {
     (hi + 0.05) / (lo + 0.05)
 }
 
-/// SPEC §6.3.2: the gray foregrounds reach their contrast floors on the measured background
-/// (Catppuccin, Dracula #282a36, Latte, white), and keep text > muted > dim > subtle
+/// SPEC §6.3.2: text and the gray foregrounds reach their contrast floors on the measured
+/// background (Catppuccin, Dracula #282a36, Latte, white), keep text > muted > dim > subtle, and
+/// the selected row stands out (≥ 1.6) while body text on it stays readable (≥ 5)
 #[tokio::test]
 async fn gray_foregrounds_reach_their_contrast_floors_on_common_backgrounds() {
     local(async {
@@ -177,12 +179,18 @@ async fn gray_foregrounds_reach_their_contrast_floors_on_common_backgrounds() {
         for (bg, dark) in [("#1e1e2e", true), ("#282a36", true), ("#eff1f5", false), ("#ffffff", false)] {
             let n = |i: usize| u8::from_str_radix(&bg[i..i + 2], 16).unwrap();
             h.emit_json("ui/background", serde_json::json!({ "dark": dark, "r": n(1), "g": n(3), "b": n(5) })).await;
-            let (muted, dim, subtle, border): (String, String, String, String) = eval(
+            // MareFileDoc is the palette's `text`
+            let (text, muted, dim, subtle, border, sel): (String, String, String, String, String, String) = eval(
                 &h,
                 r#"local function fg(n) return tostring((mare.ui.style(n) or {}).fg):lower() end
-                   return fg("MareMuted"), fg("MareDim"), fg("MareSubtle"), fg("MareBorder")"#,
+                   return fg("MareFileDoc"), fg("MareMuted"), fg("MareDim"), fg("MareSubtle"), fg("MareBorder"),
+                       tostring((mare.ui.style("MareSelection") or {}).bg):lower()"#,
             )
             .await;
+            let (ct, csel, cts) = (contrast(&text, bg), contrast(&sel, bg), contrast(&text, &sel));
+            assert!(ct >= 4.5, "text {text} on {bg}: {ct:.2} < 4.5");
+            assert!(csel >= 1.6, "selection {sel} on {bg}: {csel:.2} < 1.6");
+            assert!(cts >= 5.0, "text {text} on selection {sel} ({bg}): {cts:.2} < 5");
             let (fm, fd) = if dark { (7.0, 4.5) } else { (5.5, 4.5) };
             let (cm, cd, cs, cb) =
                 (contrast(&muted, bg), contrast(&dim, bg), contrast(&subtle, bg), contrast(&border, bg));
@@ -190,7 +198,10 @@ async fn gray_foregrounds_reach_their_contrast_floors_on_common_backgrounds() {
             assert!(cd >= fd, "dim {dim} on {bg}: {cd:.2} < {fd}");
             assert!(cs >= 3.0, "subtle {subtle} on {bg}: {cs:.2} < 3");
             assert!(cb >= 3.0, "border {border} on {bg}: {cb:.2} < 3");
-            assert!(cm > cd && cd > cs, "muted > dim > subtle on {bg}: {cm:.2} {cd:.2} {cs:.2}");
+            assert!(
+                ct > cm && cm > cd && cd > cs,
+                "text > muted > dim > subtle on {bg}: {ct:.2} {cm:.2} {cd:.2} {cs:.2}"
+            );
         }
         h.shutdown().await;
     })

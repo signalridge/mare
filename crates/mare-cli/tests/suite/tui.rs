@@ -34,13 +34,6 @@ impl Term {
     /// `prepare` runs on the workspace before the host starts (e.g. project resources).
     async fn build(script: Value, config: Value, args: Value, w: u16, h: u16, prepare: impl FnOnce(&TestEnv)) -> Self {
         let env = TestEnv::new().await;
-        // first-launch hints only some hosts show (Windows: the default sandbox tier's network
-        // caveat, the console-host hint) count as shown: they'd take rows the screen checks and
-        // snapshots are laid out without
-        let state = env.home.path().join("state");
-        std::fs::create_dir_all(&state).unwrap();
-        std::fs::write(state.join("terminal-hint-shown"), "").unwrap();
-        std::fs::write(state.join("state.json"), r#"{"sandbox_setup_hint_shown":true}"#).unwrap();
         prepare(&env);
         // the logo and the welcome line (with the temp cwd) have their own render tests; the
         // permissions plugin on, as in normal use
@@ -594,6 +587,15 @@ async fn the_trust_overlay_asks_about_a_folder_with_project_resources() {
         insta::assert_snapshot!("trust_overlay", t.snap().await);
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("the overlay to close", |s| !s.contains("Trust this folder?")).await;
+        drop(t);
+        // a git repository without project resources is asked too (Codex onboarding): the
+        // question is about the read-only start
+        let mut t = Term::build(json!([]), json!({}), json!({ "trust_pending": true }), 80, 24, |env| {
+            std::fs::create_dir_all(env.cwd.join(".git")).unwrap();
+        })
+        .await;
+        t.until("the trust overlay", |s| s.contains("Trust this folder?") && s.contains("start each session")).await;
+        assert!(!t.screen().contains("project resources"), "{}", t.screen());
     })
     .await
 }
@@ -1080,7 +1082,10 @@ async fn streaming_keys_interrupt_and_give_queued_messages_back() {
 async fn a_running_command_stops_on_esc_and_ctrl_c_forces_it() {
     local(async {
         let script = json!([
-            { "tool_calls": [{ "name": "bash", "arguments": { "command": "trap '' TERM; sleep 30", "description": "nap" } }] },
+            // ignores every polite signal (Linux stops start with INT/HUP, macOS with TERM), so
+            // the stop always reaches "stopping…" and only the second Ctrl+C's SIGKILL ends it; a
+            // command that exits on the first signal rightly shows "interrupted" at once
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": "trap '' INT TERM HUP; sleep 30", "description": "nap" } }] },
             { "text": "unreachable" }
         ]);
         let cfg = json!({ "plugins": { "permissions": { "preset": "full-access" } } });
@@ -1344,6 +1349,139 @@ async fn ctrl_b_moves_a_running_command_to_the_background() {
             let h = t.history();
             assert!(h.contains("carried on") && h.contains("moved to background job"), "{h}");
         }
+    })
+    .await
+}
+
+/// The resumed view is the live view (SPEC §6.8.1): `Ran cmd` (not `Bash(cmd)`), exploration
+/// grouped as `Explored`; a failed call has the error style and its exit code (Kimi, Codex); a
+/// long output shows its last lines (Codex).
+#[tokio::test]
+async fn replayed_tool_calls_look_like_the_live_ones() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 30).await;
+        let long: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+        let call = |id: &str, cmd: &str| json!({ "type": "tool_call", "id": id, "name": "bash", "arguments": { "command": cmd } });
+        let result = |id: &str, text: &str, code: i64| json!({ "role": "tool_result", "tool_call_id": id, "tool_name": "bash",
+            "content": [{ "type": "text", "text": text }], "is_error": code != 0, "details": { "code": code, "output": text } });
+        let msgs = json!([
+            { "role": "user", "content": [{ "type": "text", "text": "go" }] },
+            { "role": "assistant", "content": [call("c1", "seq 20"), call("c2", "cat missing.txt")] },
+            result("c1", &long, 0),
+            result("c2", "cat: missing.txt: No such file or directory", 1),
+            { "role": "assistant", "content": [call("c3", "make build")] },
+            result("c3", "error: no rule\n", 2),
+            { "role": "assistant", "content": [{ "type": "text", "text": "all done" }] }
+        ]);
+        t.vt.host.emit_json("session/loaded", json!({ "messages": msgs })).await;
+        t.until("the replay", |s| s.contains("all done")).await;
+        let h = t.history();
+        assert!(h.contains("Ran seq 20") && !h.contains("Bash("), "the live form:\n{h}");
+        assert!(h.contains("line 20") && !h.contains("line 1\n"), "the last lines, not the first:\n{h}");
+        assert!(h.contains("Explored") && h.contains("Read missing.txt (exit 1)"), "a failed read:\n{h}");
+        assert!(h.contains("Ran make build (exit 2)"), "a failed command:\n{h}");
+        // the exit code is in the error color
+        let screen = t.parser.screen();
+        let (rows, cols) = screen.size();
+        let red = (0..rows.get()).find_map(|r| {
+            let row: String = (0..cols.get()).filter_map(|c| screen.cell(r, c).map(|x| x.contents())).collect();
+            let c = row.find("(exit 2)")?;
+            screen.cell(r, row[..c].chars().count() as u16 + 1).map(|x| x.fgcolor())
+        });
+        assert!(matches!(red, Some(c) if c != vt100::Color::Default), "exit code uncolored: {red:?}");
+    })
+    .await
+}
+
+/// On exit the TUI prints how to come back (Claude Code, Codex, Kimi): only once the session
+/// is on disk.
+#[tokio::test]
+async fn exit_names_the_command_that_resumes_the_session() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "hello back" }]), 80, 20).await;
+        assert_eq!(t.vt.resume_hint().await, None, "an empty session has nothing to resume");
+        t.submit("hello").await;
+        t.idle().await;
+        let hint = t.vt.resume_hint().await.expect("a hint after a turn");
+        global(&t.vt.host, "S", t.vt.host.service_table("session").unwrap());
+        let id: String = eval(&t.vt.host, "return S:info().id").await;
+        assert_eq!(hint, format!("Resume this session with: mare -r {id}"));
+    })
+    .await
+}
+
+/// Paste-burst detection (on by default on Windows, whose console may not bracket pastes) with
+/// keys arriving at paste speed: the Enters inside the burst are newlines, not submits; an Enter
+/// typed after a pause submits the whole text.
+#[tokio::test]
+async fn an_unbracketed_paste_keeps_its_newlines() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "got it" }]), 80, 20).await;
+        t.vt.set_paste_burst(true);
+        t.ended = t.vt.turns_ended();
+        // one key event after another, as fast as a terminal delivers a paste
+        t.vt.type_str("first line\nsecond line\nthird");
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "first line\nsecond line\nthird", "a pasted Enter submitted");
+        assert!(!t.vt.busy());
+        // a person's Enter, after the burst window (120 ms) closed
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        t.until("the answer", |s| s.contains("got it")).await;
+        assert!(t.history().contains("third"), "{}", t.history());
+    })
+    .await
+}
+
+// --- batch U2a: command overlays (the commands half; Lua-level tests are in suite::commands) ---
+
+/// /context is an overlay (it stayed 6 seconds as a toast before): the summary, free-space and
+/// total rows stay on screen until a key closes it.
+#[tokio::test]
+async fn context_is_an_overlay_with_free_space_and_a_total() {
+    local(async {
+        let mut t = Term::new(json!([]), 90, 30).await;
+        t.submit("/context").await;
+        t.until("the /context overlay", |s| s.contains("Free space") && s.contains("Compaction summary")).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        t.step().await;
+        assert!(t.screen().contains("Free space"), "still open: {}", t.screen());
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the overlay to close", |s| !s.contains("Free space")).await;
+    })
+    .await
+}
+
+/// /hotkeys lists each binding's description and the editor's own keys (Ctrl+W …), not action ids.
+#[tokio::test]
+async fn hotkeys_list_descriptions_and_the_editor_keys() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 60).await;
+        t.submit("/hotkeys").await;
+        t.until("the key list", |s| s.contains("Input editor")).await;
+        let s = t.screen();
+        assert!(s.contains("Ctrl+T") && s.contains("expanded transcript"), "{s}");
+        assert!(s.contains("Ctrl+W") && s.contains("delete the word before the cursor"), "{s}");
+        assert!(!s.contains("<C-t>"), "keys are written out: {s}");
+    })
+    .await
+}
+
+/// /statusline toggles a segment and remembers it: hiding the mode capsule removes READ/AUTO.
+#[tokio::test]
+async fn statusline_picker_hides_a_segment_and_saves_it() {
+    local(async {
+        let mut t = Term::new(json!([]), 90, 24).await;
+        t.until("the mode capsule", |s| s.contains("READ") || s.contains("AUTO")).await;
+        t.submit("/statusline").await;
+        t.until("the segment picker", |s| s.contains("[x] mode")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("mode unticked", |s| s.contains("[ ] mode")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the capsule gone", |s| !s.contains("[ ] mode") && !s.contains("READ") && !s.contains("AUTO")).await;
+        let state = std::fs::read_to_string(t._env.home.path().join("state/state.json")).unwrap();
+        assert!(state.contains("statusline_hidden") && state.contains("mode"), "{state}");
     })
     .await
 }

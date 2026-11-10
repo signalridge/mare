@@ -410,3 +410,41 @@ async fn tap_inner() {
     let rest: Vec<String> = names(&mut rx).into_iter().map(|(n, _)| n).collect();
     assert_eq!(rest, ["status/changed", "agent/turn-end"]);
 }
+
+/// SPEC §3.2.1 stage 2: a plugin file's top level may only `return { ... }`. Reading `mare` /
+/// `require` / io there, or setting a global, is refused when the definition loads; pure
+/// standard-library helpers for constant tables are fine, and `apply` sees the normal env.
+#[tokio::test]
+async fn plugin_top_level_may_only_return_its_table() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            for (name, code, what) in [
+                ("reads-mare", "local fs = mare.fs\nreturn { name = 'reads-mare' }", "reads `mare`"),
+                ("requires", "local x = require('reqs.x')\nreturn {}", "reads `require`"),
+                ("prints", "print('hi')\nreturn {}", "reads `print`"),
+                ("sets-global", "helper = 1\nreturn {}", "sets `helper`"),
+                ("via-g", "_G.helper = 1\nreturn {}", "sets `helper`"),
+            ] {
+                let err = k.load_def(&src(name, code)).err().unwrap_or_else(|| panic!("{name} loaded")).to_string();
+                assert!(err.contains("top level of a plugin file may only") && err.contains(what), "{name}: {err}");
+                assert!(err.contains(name), "the error names the plugin: {err}");
+            }
+            let def = k
+                .load_def(&src(
+                    "pure",
+                    r#"local LEVELS = {}
+                    for i, n in ipairs({ "low", "high" }) do LEVELS[n] = i end
+                    local FMT = string.format("%s-%d", "x", math.max(1, 2))
+                    return { name = "pure", levels = LEVELS, fmt = FMT, apply = function() return mare ~= nil end }"#,
+                ))
+                .unwrap();
+            assert_eq!(def.table.get::<String>("fmt").unwrap(), "x-2");
+            assert!(def.env.get::<mlua::Value>("mare").unwrap().is_table(), "the normal env is back after loading");
+            let apply: mlua::Function = def.table.get("apply").unwrap();
+            assert!(apply.call::<bool>(()).unwrap(), "apply reads mare");
+            def.env.set("later", 1).unwrap();
+            assert_eq!(def.env.get::<i64>("later").unwrap(), 1, "globals can be set after loading");
+        })
+        .await
+}

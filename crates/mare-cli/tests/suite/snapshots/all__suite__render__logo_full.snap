@@ -10,4 +10,4 @@ expression: "render(& env, 60, INFO_BRAND, \"ui.Logo:render(BRAND)\").await"
 ███  ███   ███  ▀▀▀▀▀█▀██▄███      ▀███████▀█
 
 mare 0.1.0  ~/src/mare
-openai/gpt-x   ctrl+o expand · ? shortcuts
+openai/gpt-x   /help · ! bash · ctrl+o

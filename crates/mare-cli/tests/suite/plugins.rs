@@ -54,8 +54,8 @@ async fn required_modules_run_in_their_plugin_environment() {
         std::fs::create_dir_all(pdir.join("lua/envp")).unwrap();
         std::fs::write(
             pdir.join("init.lua"),
-            r#"PLUGIN_ONLY = "yes"
-               return { name = "envp", provide = { "envp" }, apply = function(ctx)
+            r#"return { name = "envp", provide = { "envp" }, apply = function(ctx)
+                 PLUGIN_ONLY = "yes" -- a top-level global write is refused (SPEC §3.2.1)
                  ctx:provide("envp", { get = function() return require("envp.m").get() end })
                end }"#,
         )
@@ -560,6 +560,31 @@ async fn builtin_implementation_modules_load_on_first_use() {
         assert!(loaded("commands.plugins").await, "loaded by the first /plugins");
         h.kernel.reload(Some("commands")).await.unwrap();
         assert!(!loaded("commands.plugins").await, "a reload drops the plugin's modules");
+        // compact (SPEC §3.2.1 heavy built-in): the service, hooks and commands are registered at
+        // startup and measuring is cheap; the stages + run loop and the /context breakdown each
+        // load on their first use
+        global(&h, "K", h.service_table("compact").unwrap());
+        // the reload above replaced the commands service: fetch it again
+        global(&h, "CMD", h.service_table("commands").unwrap());
+        assert!(eval::<bool>(&h, "return CMD:get(nil, 'context') ~= nil and CMD:get(nil, 'compact') ~= nil").await);
+        assert!(eval::<bool>(&h, "return K:measure(nil) > 0").await, "measuring needs neither module");
+        assert!(!loaded("compact.stages").await, "not loaded before the first compaction");
+        assert!(!loaded("compact.context").await, "not loaded before the first /context");
+        exec(&h, "CMD:run(nil, '/context')").await;
+        assert!(loaded("compact.context").await, "loaded by the first /context");
+        assert!(eval::<bool>(&h, "return K:measure(nil, { by_source = true }).total > 0").await);
+        assert!(!loaded("compact.stages").await, "/context doesn't load the stages");
+        let err: String = eval(&h, "local ok, e = K:run(nil, nil, { summarize_only = true }); return e").await;
+        assert_eq!(err, "nothing to summarize");
+        assert!(loaded("compact.stages").await, "loaded by the first run");
+        h.kernel.reload(Some("compact")).await.unwrap();
+        assert!(!loaded("compact.stages").await && !loaded("compact.context").await, "a reload drops them");
+        // images: content without an image doesn't load the renderer; the first image does
+        global(&h, "IMG", h.service_table("images").unwrap());
+        exec(&h, "IMG:show(nil, { { type = 'text', text = 'no picture' } })").await;
+        assert!(!loaded("images.render").await, "not loaded before the first image");
+        exec(&h, "IMG:show(nil, { { type = 'image', mime = 'image/png', data = 'iVBORw0KGgo=' } })").await;
+        assert!(loaded("images.render").await, "loaded by the first image");
         let err: String = eval(&h, r#"local ok, e = pcall(require, "nosuchplugin.panel"); return tostring(e)"#).await;
         assert!(err.contains("not found"), "{err}");
         // the one shared module (`mare_lib`) every built-in may require; llm loads it in apply
@@ -577,6 +602,16 @@ async fn builtin_implementation_modules_load_on_first_use() {
         )
         .await;
         assert_eq!(retry, "1500,500,10,2000,nil");
+        // load_state: a value saved with mare.state, the default when unset, the whole table without a key
+        let st: String = eval(
+            &h,
+            r#"local lib = require("mare_lib")
+            mare.state.set("split_probe", 3)
+            return tostring(lib.load_state(nil, "split_probe", 0)) .. "," .. tostring(lib.load_state(nil, "split_unset", 7))
+                .. "," .. tostring(lib.load_state(nil).split_probe)"#,
+        )
+        .await;
+        assert_eq!(st, "3,7,3");
         h.shutdown().await;
     })
     .await
