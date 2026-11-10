@@ -1059,6 +1059,11 @@ return {
 			local prev = math.floor(tonumber(rec.attempt) or 0)
 			local clean = type(opts) == "table" and opts.clean == true
 			local attempt = clean and prev or prev + 1
+			if clean then
+				-- the session closed cleanly: a crash-guard mark still left for this request is no
+				-- crash (the next begin must not count one); earlier real crashes keep their count
+				pcall(mare.crash.release, "req:" .. rec.request_id)
+			end
 			persist({
 				kind = "request-aborted",
 				durable = true,
@@ -1103,6 +1108,11 @@ return {
 		end
 		function agent.queued(_, _)
 			return { steer = A.steer, follow = A.follow }
+		end
+		--- the persistence fault (SPEC §3.6 part four): the error of the session write that
+		--- failed, nil once the missing records are written again
+		function agent.persist_error(_, _)
+			return A.persist_error
 		end
 		function agent.state(_, _)
 			local m = ctx.llm:current()

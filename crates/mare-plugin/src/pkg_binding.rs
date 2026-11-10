@@ -271,8 +271,13 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                     mare_pkg::CONTENT_KINDS.join(" | ")
                 )));
             }
-            let cfg = current_config(lua)?;
             let out = lua.create_table()?;
+            // --no-user-plugins loads no package at all: none of their content either
+            let mare: Table = lua.globals().get("mare")?;
+            if mare.get::<Option<bool>>("no_user_plugins")?.unwrap_or(false) {
+                return Ok(out);
+            }
+            let cfg = current_config(lua)?;
             for (name, dir) in mare_pkg::content_dirs(&cfg, &kind) {
                 let row = lua.create_table()?;
                 row.set("name", name)?;

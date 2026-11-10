@@ -877,6 +877,48 @@ async fn package_skills_prompts_themes_and_types_are_loaded() {
     .await
 }
 
+/// `--no-user-plugins` loads no package, so none of a package's content either: `mare.pkg.dirs`
+/// is empty and context lists no package skill or prompt.
+#[tokio::test]
+async fn no_user_plugins_loads_no_package_content() {
+    local(async {
+        let env = TestEnv::new().await;
+        let repo = tempfile::tempdir().unwrap();
+        let r = repo.path();
+        let put = |rel: &str, text: &str| {
+            std::fs::create_dir_all(r.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(r.join(rel), text).unwrap();
+        };
+        put("skills/pkg-skill/SKILL.md", "---\nname: pkg-skill\ndescription: from a package\n---\nbody\n");
+        put("prompts/pkgprompt.md", "package prompt $1\n");
+        git(r, &["init", "-q", "-b", "main"]);
+        git(r, &["add", "-A"]);
+        git(r, &["commit", "-q", "-m", "content"]);
+        let pkgs = json!({ "packages": [{ "name": "me/content", "url": format!("file://{}", r.display()) }] });
+        mare_pkg::sync(&pkgs, &mut |_| ()).unwrap();
+        // the test host runs with no_user_plugins (the --no-user-plugins of the CLI)
+        let h = env.host().config(pkgs).no_session().build().await;
+        global(&h, "X", h.service_table("context").unwrap());
+        let (flag, dirs, skill, prompt): (bool, i64, bool, bool) = eval(
+            &h,
+            r#"local skill, prompt = false, false
+               for _, s in ipairs(X:skills(nil)) do skill = skill or s.name == "pkg-skill" end
+               for _, t in ipairs(X:templates(nil)) do prompt = prompt or t.name == "pkgprompt" end
+               return mare.no_user_plugins, #mare.pkg.dirs("skills") + #mare.pkg.dirs("prompts")
+                 + #mare.pkg.dirs("themes") + #mare.pkg.dirs("types"), skill, prompt"#,
+        )
+        .await;
+        assert!(flag, "the flag reaches Lua");
+        assert_eq!(dirs, 0, "no package directory");
+        assert!(!skill && !prompt, "no package skill or prompt");
+        // the same package without the flag: its directories are there (the guard is the flag)
+        let n: i64 = eval(&h, r#"mare.no_user_plugins = false return #mare.pkg.dirs("skills")"#).await;
+        assert_eq!(n, 1);
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// SPEC §3.3 lock: an entry carries the checkout's content hash; `restore` and startup verify it
 /// (a mismatch is a clear error), an older lock without one is accepted.
 #[tokio::test]

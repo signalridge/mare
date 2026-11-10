@@ -218,6 +218,44 @@ async fn the_parent_dialog_shows_the_child_and_its_answer_is_honoured() {
     .await
 }
 
+/// Deny in the parent's dialog asks why (as the main approval box does); the reason reaches the
+/// child's tool result. Esc on the reason prompt leaves the plain "declined by the user".
+#[tokio::test]
+async fn a_child_approval_denied_with_a_reason_tells_the_child_why() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = parent(&env, "auto", write_script("w.txt")).await;
+        let (items, prompt, messages): (String, String, String) = eval(
+            &h,
+            r#"local items, prompt
+               mare.ui.connected = function() return true end
+               mare.ui.select = function(o) items = table.concat(o.items, "|") return nil, nil, "n" end
+               mare.ui.input = function(o) prompt = o.title return "  use the scratch dir \n" end
+               local o = { prompt = "write w", label = "explorer", permission = "read-only",
+                           cwd = CWD, no_session = true }
+               local a = mare.agent.spawn(o)
+               local res = a:wait()
+               return items, prompt, mare.json.encode(res.messages)"#,
+        )
+        .await;
+        assert!(items.contains("Deny, and tell the sub-agent why (n)"), "{items}");
+        assert!(prompt.starts_with("Tell the sub-agent why"), "{prompt}");
+        assert!(messages.contains("declined by the user: use the scratch dir"), "{messages}");
+        assert!(!env.cwd.join("w.txt").exists());
+        // skipping the reason (Esc / empty): the plain decline
+        let messages: String = eval(
+            &h,
+            r#"mare.ui.input = function() return nil end
+               local a = mare.agent.spawn({ prompt = "write w", permission = "read-only", cwd = CWD, no_session = true })
+               return mare.json.encode(a:wait().messages)"#,
+        )
+        .await;
+        assert!(messages.contains("declined by the user") && !messages.contains("declined by the user:"), "{messages}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn headless_with_nobody_to_answer_denies_a_child_approval() {
     local(async {

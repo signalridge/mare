@@ -27,9 +27,12 @@ return {
 		})
 
 		local commands = {}
-		-- availability (Codex `available_during_task`, Kimi idle-only commands): "always" (the
-		-- default) runs any time; "idle" is refused while a turn is running, with a notice
-		local AVAILABILITY = { always = true, idle = true }
+		-- availability (Codex `available_during_task`, Kimi idle-only commands): one condition or
+		-- a list of them, all of which must hold. "always" (the default) runs any time; "idle" is
+		-- refused while a turn is running; "session" needs the session store (refused under
+		-- --no-session, in a child agent and while session writes are failing — SPEC §5.1 /
+		-- §3.6 part four); "main" is refused in a child agent. A refusal is a notice, never an error
+		local AVAILABILITY = { always = true, idle = true, session = true, main = true }
 		--- true while the agent runs a turn (the agent service is looked up lazily: no load-order edge)
 		local function busy()
 			local ok, a = pcall(ctx.inject, ctx, "agent")
@@ -39,17 +42,75 @@ return {
 			local okb, b = pcall(a.busy, a)
 			return okb and b == true
 		end
+		--- nil when the session store can be used, else why not ("without a saved session …")
+		local function store_unavailable()
+			local ok, s = pcall(ctx.inject, ctx, "session")
+			if not ok or not s or not s.available then
+				return "without a session store"
+			end
+			local oka, avail, why = pcall(s.available, s)
+			if not oka then
+				return "without a session store"
+			end
+			return (not avail) and (why or "without a session store") or nil
+		end
+		local function conditions(def)
+			local a = def.availability
+			if a == nil then
+				return {}
+			end
+			return type(a) == "table" and a or { a }
+		end
+		--- nil when `def` may run now, else the reason (the notice and the completion use it)
+		--- `running`: the busy state when the caller already has it
+		local function refusal(def, running)
+			for _, c in ipairs(conditions(def)) do
+				if c == "idle" then
+					if running == nil then
+						running = busy()
+					end
+					if running then
+						return "while a turn is running (Esc stops it)", "idle"
+					end
+				elseif c == "main" and mare.mode == "child" then
+					return "in a child agent", "main"
+				elseif c == "session" then
+					local why = store_unavailable()
+					if why then
+						return why, "session"
+					end
+				end
+			end
+			return nil
+		end
+		local function refuse(name, def)
+			local why = refusal(def)
+			if why then
+				ui.notify(("/%s isn't available %s"):format(name, why), "warning")
+				return true
+			end
+			return false
+		end
 		--- register(name, {description, run=function(args_string), complete=function(prefix) -> items,
-		---   availability = "always"|"idle"})
+		---   availability = "always"|"idle"|"session"|"main" or a list of them})
 		function commands.register(_, caller, name, def)
-			if def.availability ~= nil and not AVAILABILITY[def.availability] then
-				error(
-					('command /%s: availability must be "always" or "idle", not %s'):format(
-						name,
-						tostring(def.availability)
-					),
-					2
-				)
+			local list = def.availability
+			if list ~= nil and type(list) ~= "table" then
+				list = { list }
+			end
+			for _, c in ipairs(list or {}) do
+				if not AVAILABILITY[c] then
+					error(
+						('command /%s: availability must be "always", "idle", "session" or "main" (or a list), not %s'):format(
+							name,
+							tostring(c)
+						),
+						2
+					)
+				end
+			end
+			if type(list) == "table" and #list == 0 and next(list) ~= nil then
+				error(("command /%s: availability must be a list of conditions"):format(name), 2)
 			end
 			def.name = name
 			stacks[name] = stacks[name] or {}
@@ -76,11 +137,7 @@ return {
 					if not d then
 						error("unknown command /" .. target)
 					end
-					if d.availability == "idle" and busy() then
-						ui.notify(
-							("/%s isn't available while a turn is running (Esc stops it)"):format(name),
-							"warning"
-						)
+					if refuse(name, d) then
 						return
 					end
 					return d.run(args)
@@ -117,8 +174,7 @@ return {
 				ui.notify("Unknown command: /" .. name, "warning")
 				return true
 			end
-			if def.availability == "idle" and busy() then
-				ui.notify(("/%s isn't available while a turn is running (Esc stops it)"):format(name), "warning")
+			if refuse(name, def) then
 				return true
 			end
 			local ok, err = pcall(def.run, args)
@@ -160,13 +216,19 @@ return {
 					if auto == nil then
 						auto = d.args == nil
 					end
-					local blocked = d.availability == "idle" and running
+					local _, blocked = refusal(d, running)
+					local detail = d.description
+					if blocked == "idle" then
+						detail = (d.description or "") .. " (after this turn)"
+					elseif blocked then
+						detail = (d.description or "") .. " (unavailable here)"
+					end
 					items[#items + 1] = {
 						icon = ui.icon("command"),
 						style = blocked and "MareDim" or "MareAccent",
 						label = "/" .. d.name,
 						insert = "/" .. d.name .. " ",
-						detail = blocked and ((d.description or "") .. " (after this turn)") or d.description,
+						detail = detail,
 						hint = d.args,
 						auto_execute = auto,
 					}

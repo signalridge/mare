@@ -245,6 +245,9 @@ impl Host {
         mare_shared::profile::mark("host: lua install");
         agent::install(&lua, &mare)?;
         mare.set("trusted", opts.project_trusted)?;
+        // --no-user-plugins: built-in plugins only; packages' skills, prompts, themes and types
+        // stay out too (`mare.pkg.dirs` returns nothing)
+        mare.set("no_user_plugins", opts.no_user_plugins)?;
         // per-callback limit for Lua that never yields (SPEC §3.6): `watchdog_ms` (default 10s)
         let watchdog_ms = opts
             .config
@@ -756,7 +759,8 @@ impl Host {
         for _ in 0..10 {
             self.waits.until_idle().await;
             let before = self.waits.started.get();
-            let (choice, key): (Option<String>, Option<String>) =
+            // (choice, key, the reason typed after an explicit deny)
+            let (choice, key, why): (Option<String>, Option<String>, Option<String>) =
                 dialog.call_async((j(call)?, j(info)?, j(verdict)?)).await?;
             let replaced = choice.is_none() && self.waits.started.get() > before + 1;
             if replaced {
@@ -778,7 +782,13 @@ impl Host {
                     v
                 }
                 "abort" => serde_json::json!({ "decision": "deny", "abort": true, "reason": "declined by the user" }),
-                _ => serde_json::json!({ "decision": "deny", "reason": "declined by the user" }),
+                _ => {
+                    let reason = match why {
+                        Some(w) => format!("declined by the user: {w}"),
+                        None => "declined by the user".to_string(),
+                    };
+                    serde_json::json!({ "decision": "deny", "reason": reason })
+                }
             };
             return Ok((vote, "user"));
         }
@@ -1490,7 +1500,8 @@ fn child_unavailable(reason: &str) -> serde_json::Value {
 }
 
 /// The parent's dialog for a sub-agent's approval: the same choices as the tools service's own
-/// dialog, titled with the sub-agent and its task. Returns (choice | nil, key).
+/// dialog, titled with the sub-agent and its task. Returns (choice | nil, key, reason | nil): an
+/// explicit Deny asks why, and the reason reaches the child's tool result.
 const CHILD_APPROVAL_DIALOG: &str = r#"
 return function(call, info, verdict)
     local o = call.origin or {}
@@ -1519,10 +1530,20 @@ return function(call, info, verdict)
         by_key.A = "allow_amend"
     end
     keys[#keys + 1] = { key = "n", label = "deny" }
-    items[#items + 1] = "Deny (n)"
+    items[#items + 1] = "Deny, and tell the sub-agent why (n)"
     choices[#choices + 1] = "deny"
     items[#items + 1] = "Deny and stop the sub-agent's turn (ctrl+c)"
     choices[#choices + 1] = "abort"
+    -- an explicit Deny (not Esc, not Ctrl+C) asks why, as the main approval box does: the child's
+    -- model reads it in the tool result; Enter on an empty line or Esc skips it
+    local function why()
+        local w = mare.ui.input({
+            title = "Tell the sub-agent why (optional — Enter to skip)",
+            placeholder = "e.g. use the staging database instead",
+        })
+        w = type(w) == "string" and mare.text.sanitize(w):match("^%s*(.-)%s*$") or ""
+        return w ~= "" and w or nil
+    end
     local i, _, key = mare.ui.select({
         wait_kind = "approval",
         origin = o,
@@ -1536,10 +1557,16 @@ return function(call, info, verdict)
         items = items,
         keys = keys,
     })
+    local choice
     if key and by_key[key] then
-        return by_key[key], nil
+        choice, key = by_key[key], nil
+    else
+        choice = i and choices[i] or nil
     end
-    return i and choices[i] or nil, key
+    if choice == "deny" and key ~= "ctrl+c" then
+        return choice, key, why()
+    end
+    return choice, key, nil
 end
 "#;
 

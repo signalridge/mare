@@ -100,7 +100,7 @@ async fn third_party_persistence_listeners_can_acknowledge_agent_records() {
 async fn session_browser_loads_on_use_and_is_cleared_on_reload() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env.host().build().await;
         global(&h, "CM", h.service_table("commands").unwrap());
         assert!(!eval::<bool>(&h, "return package.loaded['session.browser'] ~= nil").await);
         assert!(eval::<bool>(&h, "return CM:get(nil, 'resume') ~= nil").await);
@@ -491,6 +491,69 @@ async fn a_clean_close_is_told_from_a_crash_on_resume() {
     .await
 }
 
+/// A clean close in the middle of a model request ends the core crash-guard mark (`release`):
+/// the resumed retry of the same request counts no crash. A clean resume also ends a mark an
+/// older run left behind, keeping the count of earlier real crashes.
+#[tokio::test]
+async fn a_clean_close_mid_request_counts_no_crash() {
+    local(async {
+        let env = TestEnv::new().await;
+        let guard = env.home.path().join("state/crash-guard.json");
+        let inflight = |g: &std::path::Path| -> Vec<(String, bool, u64)> {
+            let v: Value =
+                std::fs::read_to_string(g).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+            v["entries"]
+                .as_object()
+                .map(|m| {
+                    m.iter()
+                        .filter(|(k, _)| k.starts_with("req:"))
+                        .map(|(k, e)| (k.clone(), e["inflight"] == true, e["crashes"].as_u64().unwrap_or(0)))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let h = env.host().faux(json!([{ "text": "x".repeat(40_000), "delay_ms": 10 }])).build().await;
+        expose(&h);
+        exec(&h, r#"C:spawn(function() A:prompt(nil, "go") end)"#).await;
+        wait_until(10, "the request in flight", || {
+            let g = guard.clone();
+            async move { inflight(&g).iter().any(|e| e.1) }
+        })
+        .await;
+        h.shutdown().await;
+        let entries = inflight(&guard);
+        assert!(
+            !entries.is_empty() && entries.iter().all(|e| !e.1 && e.2 == 0),
+            "released on the clean close: {entries:?}"
+        );
+
+        // a mark an older run left behind (one real crash before), then a clean close: the
+        // resume ends it and keeps the earlier count
+        let (id, ..) = entries[0].clone();
+        // the cut-off turn may still land its own `finish` after the shutdown: let it
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        mare_binding::crashguard::begin(&guard, &id).unwrap();
+        mare_binding::crashguard::begin(&guard, &id).unwrap();
+        let h = env.host().faux(json!([{ "text": "done" }])).resume().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"local orig = mare.crash.begin
+               mare.crash.begin = function(fp) local n = orig(fp) FP, CRASHES = fp, n return n end"#,
+        )
+        .await;
+        let pending: String = eval(&h, "local p = A:pending_request(nil) return p and ('req:' .. p.id) or ''").await;
+        assert_eq!(pending, id, "the interrupted request is picked up");
+        let res: String = eval(&h, "local r = A:continue(nil) return tostring(r.error)").await;
+        assert_eq!(res, "nil");
+        let (fp, crashes): (String, i64) = eval(&h, "return FP, CRASHES").await;
+        assert_eq!(fp, id);
+        assert_eq!(crashes, 1, "the earlier crash stays counted, the clean close adds none");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// A persistence fault stops every tool — read-only ones too — and is cleared only after the
 /// records that failed are written again, in order (SPEC §3.6 part 4); a later successful write
 /// alone doesn't clear it.
@@ -743,7 +806,7 @@ async fn damaged_session_is_not_resumed_writable_and_left_untouched() {
         let second = body.find('\n').unwrap() + 1;
         body.insert_str(second, "{\"type\":\"message\",\"id\":\"half\n");
         std::fs::write(&path, &body).unwrap();
-        let h = env.host().no_session().build().await;
+        let h = env.host().build().await;
         expose(&h);
         global(&h, "PATH", path.to_string_lossy().to_string());
         let (ok, err): (bool, String) =
@@ -770,7 +833,7 @@ async fn session_locked_by_another_holder_is_not_resumed_writable() {
             .open(mare_store::lock_path(&path))
             .unwrap();
         lock.try_lock().unwrap();
-        let h = env.host().no_session().build().await;
+        let h = env.host().build().await;
         expose(&h);
         global(&h, "PATH", path.to_string_lossy().to_string());
         let (ok, err): (bool, String) =
@@ -800,7 +863,7 @@ async fn forking_a_session_that_is_still_being_written_is_refused() {
         // read and can look stable on a loaded machine)
         // SAFETY: env-dependent tests are serialized by TestEnv's global lock
         unsafe { std::env::set_var("MARE_TEST_UNSTABLE_READ", "2026-01-01T00-00-00_busy.jsonl") };
-        let h = env.host().no_session().build().await;
+        let h = env.host().build().await;
         expose(&h);
         global(&h, "PATH", path.to_string_lossy().to_string());
         // the user picks "Fork into a new session"
@@ -918,7 +981,7 @@ async fn resuming_a_session_from_another_directory_asks_and_never_switches_silen
             1,
         );
         std::fs::write(&path, body).unwrap();
-        let h = env.host().no_session().build().await;
+        let h = env.host().build().await;
         expose(&h);
         global(&h, "PATH", path.to_string_lossy().to_string());
         // the user picks "Use the session's directory": the shell starts there; the file keeps it
@@ -1120,7 +1183,7 @@ async fn set_leaf_checks_its_target_and_ids_resist_collisions_and_cycles() {
             "2026-01-01T00-00-00_cy.jsonl",
             &[msg("aa", Some("bb"), "user", "one"), msg("bb", Some("aa"), "assistant", "two")],
         );
-        let h = env.host().faux(json!([{ "text": "x" }])).no_session().build().await;
+        let h = env.host().faux(json!([{ "text": "x" }])).build().await;
         expose(&h);
         global(&h, "P", path.to_string_lossy().to_string());
         let n: i64 = eval(&h, "S.load(S, nil, P) return #S:path_to(nil, nil)").await;
@@ -1292,7 +1355,7 @@ async fn the_tree_shows_all_nodes_with_filters_and_fork_lists_every_branch() {
                 json!({ "type": "leaf", "target": "a2" }),
             ],
         );
-        let h = env.host().no_session().build().await;
+        let h = env.host().build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -1457,7 +1520,7 @@ async fn resuming_a_session_whose_directory_is_gone_runs_in_the_current_one() {
             1,
         );
         std::fs::write(&path, body).unwrap();
-        let h = env.host().no_session().build().await;
+        let h = env.host().build().await;
         expose(&h);
         global(&h, "P", path.to_string_lossy().to_string());
         let cwd: String = eval(&h, "S.load(S, nil, P) return T:cwd()").await;

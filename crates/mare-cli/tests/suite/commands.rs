@@ -81,6 +81,83 @@ async fn arguments_are_trimmed_and_idle_only_commands_wait_for_the_turn() {
     .await
 }
 
+/// Availability beyond "idle": the session commands need the session store — refused under
+/// --no-session (and nothing touches an existing session file: not /resume, not -c, not a
+/// direct load), in a child agent and during a persistence fault; "main" refuses a command in
+/// a child agent; completion dims what can't run.
+#[tokio::test]
+async fn session_commands_need_the_session_store_and_no_session_never_writes_a_session_file() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("old.jsonl", &[msg("u1", None, "user", "q1"), msg("a1", Some("u1"), "assistant", "r1")]);
+        let before = std::fs::read(&path).unwrap();
+        let h = env.host().faux(json!([])).no_session().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        for cmd in ["/resume s1", "/sessions", "/continue", "/tree", "/undo", "/fork", "/clone", "/label x", "/retry"] {
+            exec(&h, &format!("N = {{}} CM:run(nil, {cmd:?})")).await;
+            let name = cmd.trim_start_matches('/').split(' ').next().unwrap();
+            assert_eq!(
+                notices(&h).await,
+                format!("/{name} isn't available without a saved session (--no-session)"),
+                "{cmd}"
+            );
+        }
+        // the session service refuses a load on its own (pickers, plugins calling it directly)
+        let err: String =
+            eval(&h, &format!("local ok, e = pcall(S.load, S, nil, {:?}) return tostring(e)", path.to_str().unwrap())).await;
+        assert!(err.contains("--no-session"), "{err}");
+        // completion keeps the command, dimmed
+        let menu = h.bail_json("input/complete", json!({ "token": "/resu", "start": 0, "line_index": 0 })).await;
+        let item = menu.and_then(|m| m.as_array().and_then(|a| a.first().cloned())).expect("a menu item");
+        assert_eq!(item["style"], "MareDim");
+        assert!(item["detail"].as_str().unwrap().ends_with("(unavailable here)"), "{item}");
+        // a child agent: the store belongs to the parent; "main" refuses too
+        exec(
+            &h,
+            r#"GOT = 0
+               CM:register(C, "mainonly", { availability = "main", run = function() GOT = GOT + 1 end })
+               CM:register(C, "both", { availability = { "idle", "main" }, run = function() GOT = GOT + 1 end })
+               N = {} CM:run(nil, "/mainonly") CM:run(nil, "/both")
+               local mode = mare.mode
+               mare.mode = "child"
+               CM:run(nil, "/mainonly") CM:run(nil, "/both") CM:run(nil, "/resume")
+               mare.mode = mode"#,
+        )
+        .await;
+        assert_eq!(eval::<i64>(&h, "return GOT").await, 2, "ran outside the child only");
+        let n = notices(&h).await;
+        assert!(n.contains("/mainonly isn't available in a child agent") && n.contains("/resume isn't available in a child agent"), "{n}");
+        // a bad list entry is refused at registration
+        let err: String =
+            eval(&h, r#"local ok, e = pcall(CM.register, CM, C, "bad", { availability = { "idle", "x" }, run = print }) return tostring(e)"#)
+                .await;
+        assert!(err.contains("availability"), "{err}");
+        h.shutdown().await;
+        assert_eq!(std::fs::read(&path).unwrap(), before, "the session file is byte-identical");
+        assert!(!std::path::Path::new(&format!("{}.lock", path.display())).exists());
+
+        // -c under --no-session: an error, the file untouched
+        let h = env.host().faux(json!([])).args(json!({ "no_session": true, "continue": true })).build().await;
+        expose(&h);
+        let err: String = eval(&h, "return S:info(nil).resume_error or ''").await;
+        assert!(err.contains("--no-session"), "{err}");
+        h.shutdown().await;
+        assert_eq!(std::fs::read(&path).unwrap(), before, "-c --no-session leaves the file alone");
+
+        // a persistence fault: the session commands wait until the writes recover
+        let h = env.host().faux(json!([])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        exec(&h, r#"A.persist_error = function() return "disk full" end N = {} CM:run(nil, "/label x")"#).await;
+        assert_eq!(notices(&h).await, "/label isn't available while session writes are failing");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn thinking_adjusts_unsupported_levels_out_loud_and_remembers_one_per_model() {
     local(async {

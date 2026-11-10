@@ -988,6 +988,22 @@ return {
 			return tostring(err)
 		end
 
+		-- crash-guard marks this process holds (fingerprint -> requests in flight). A clean close
+		-- (dispose: exit, /reload) ends them with `release`: the turn was cut off, mare didn't
+		-- crash, so the next `begin` of the same request must not count one (SPEC §3.6 part four;
+		-- the count of earlier real crashes is kept)
+		local inflight = {}
+		ctx:on_dispose(function()
+			local fps = inflight
+			inflight = {}
+			for fp in pairs(fps) do
+				local ok, err = pcall(mare.crash.release, fp)
+				if not ok then
+					ctx:log("warn", "crash guard: " .. tostring(err))
+				end
+			end
+		end)
+
 		--- fingerprint(req) -> the crash-guard key of a request (SPEC §3.6 part four): the stable
 		--- request id when the caller has one (the agent generates it on the first submission and
 		--- reuses it across network and crash retries, so the count accumulates across a resume);
@@ -1123,6 +1139,12 @@ return {
 			if not guarded then
 				ctx:log("warn", "crash guard unavailable, request sent unguarded: " .. tostring(crashes))
 				crashes = 0
+			else
+				inflight[fp] = (inflight[fp] or 0) + 1
+			end
+			local function ended()
+				local n = (inflight[fp] or 1) - 1
+				inflight[fp] = n > 0 and n or nil
 			end
 			if crashes >= (cfg.crash_limit or 3) then
 				local res = failed({
@@ -1137,6 +1159,9 @@ return {
 				local okr, rerr = pcall(mare.crash.release, fp)
 				if not okr then
 					ctx:log("warn", "crash guard: " .. tostring(rerr))
+				end
+				if guarded then
+					ended()
 				end
 				return res
 			end
@@ -1267,10 +1292,13 @@ return {
 			end
 			local ok, res = pcall(attempts)
 			if guarded then
+				-- the mark stays ours until `finish` is on disk: a close while it is still being
+				-- written releases it (dispose above)
 				local okf, ferr = pcall(mare.crash.finish, fp)
 				if not okf then
 					ctx:log("warn", "crash guard: " .. tostring(ferr))
 				end
+				ended()
 			end
 			if not ok then
 				error(res, 0)

@@ -871,6 +871,10 @@ function AgentService:pending_request() end
 function AgentService:append(msg) end
 ---@return table
 function AgentService:state() end
+--- The persistence fault (SPEC §3.6 part four): the failed session write's error, nil once
+--- the missing records were written again.
+---@return string|nil
+function AgentService:persist_error() end
 
 --- notify(text, {wake}): a notification for the model (e.g. a finished background job). While
 --- busy it joins the next step; when idle and wake = true it starts a new turn.
@@ -971,6 +975,12 @@ function SessionService:set_sandbox_mode(spec) end
 --- `{type="state", state="closed"}` after its last "running" marker, SPEC §3.6 part four)
 ---@return {id: string, path?: string, planned?: string, name?: string, leaf?: string, count: integer, ephemeral?: boolean, readonly?: boolean, unstable?: boolean, resume_error?: string, crashed?: boolean}
 function SessionService:info() end
+--- Whether the session store can be used now (the commands' "session" availability): false
+--- under `--no-session`, in a child agent and during a persistence fault, with the reason
+--- ("without a saved session (--no-session)", "in a child agent", ...).
+---@return boolean available
+---@return string|nil why
+function SessionService:available() end
 --- A sub-session (e.g. a sub-agent conversation): `<session dir>/agents/<run_id>/<seq>-<label>.jsonl`
 --- in the normal session format, locked for writing like any session. The header records
 --- `parent_session`, `run_id`, `label`, `meta`. Closed when the caller is disposed.
@@ -1051,11 +1061,17 @@ function ContextService:templates() end
 function ContextService:expand_template(body, args) end
 function ContextService:invalidate() end
 
+---@alias mare.CommandAvailability "always"|"idle"|"session"|"main"
+
 ---@class mare.CommandsService
 local CommandsService = {}
 ---@param name string
----@param def {description?: string, run: fun(args: string), complete?: fun(prefix: string): table[], local_only?: boolean, availability?: "always"|"idle", args?: string, auto_execute?: boolean}
----`availability` (Codex `available_during_task`, Kimi idle-only): "idle" refuses the command while a turn runs (default "always"); arguments arrive trimmed
+---@param def {description?: string, run: fun(args: string), complete?: fun(prefix: string): table[], local_only?: boolean, availability?: mare.CommandAvailability|mare.CommandAvailability[], args?: string, auto_execute?: boolean}
+---`availability` (Codex `available_during_task`, Kimi idle-only): one condition or a list, all of which must hold (default "always"):
+---"idle" refuses the command while a turn runs; "session" needs the session store (refused under `--no-session`, in a child agent
+---and while session writes are failing — the built-in /resume /retry /undo /fork /clone /label /continue /tree); "main" refuses it
+---in a child agent. A refused command shows a notice ("/resume isn't available without a saved session (--no-session)") and is
+---dimmed in completion. Arguments arrive trimmed
 ---`local_only`: only from the terminal UI's own input (e.g. /lua); RPC `command.run` and peer connections refuse it
 function CommandsService:register(name, def) end
 ---@param line string
@@ -1302,6 +1318,10 @@ mare.mode = "tui"
 --- in a child agent (mare.agent.spawn): its id, e.g. "agent-3"; nil in the main session
 ---@type string|nil
 mare.agent_id = nil
+--- `--no-user-plugins`: only the built-in plugins load — no init.lua, no user or project
+--- plugins, no package (`mare.pkg.dirs` returns nothing: no package skills, prompts, themes, types)
+---@type boolean
+mare.no_user_plugins = false
 --- process id of this mare
 ---@type integer
 mare.pid = 0
@@ -2215,6 +2235,7 @@ function mare.pkg.fetch_catalog() end
 function mare.pkg.mare_news() end
 --- The installed packages' `skills/`, `prompts/`, `themes/` or `types/` directories, in load
 --- order (SPEC §3.3 part two; context reads skills and prompts, theme-default themes).
+--- Empty under `--no-user-plugins` (`mare.no_user_plugins`): no package loads, nor its content.
 ---@param kind "skills"|"prompts"|"themes"|"types"
 ---@return {name: string, dir: string}[]
 function mare.pkg.dirs(kind) end

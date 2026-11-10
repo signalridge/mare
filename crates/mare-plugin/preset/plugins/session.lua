@@ -521,6 +521,16 @@ return {
 			-- migrates an old format and repairs a torn tail under it — and only then read. A file
 			-- locked elsewhere or damaged (a bad line that isn't a torn tail) is left untouched; the
 			-- user chooses a read-only view or a fork.
+			-- --no-session (and a child agent) persist nothing (SPEC §5.1): `open` would take the
+			-- lock, repair or migrate the file and the session would then append to it — refused
+			-- before anything touches the file
+			if disabled then
+				error(
+					mare.mode == "child" and "a child agent doesn't resume sessions"
+						or "--no-session: sessions are neither resumed nor written",
+					0
+				)
+			end
 			-- resuming the session that is open right now: release it first (a second open in this
 			-- process is refused)
 			if S.file and S.path == path then
@@ -974,6 +984,24 @@ return {
 				-- why -c / --resume found nothing to resume (headless exits 1 on it, SPEC §5.3.2)
 				resume_error = S.resume_error,
 			}
+		end
+		--- available() -> true | false, why: whether the session store can be used now (the
+		--- commands' "session" availability). Not under --no-session (nothing is persisted or
+		--- resumed, SPEC §5.1), not in a child agent (its sub-session belongs to the parent run)
+		--- and not while session writes are failing (switching would drop the records still
+		--- waiting to be written, SPEC §3.6 part four)
+		function session.available(_, _)
+			if mare.mode == "child" then
+				return false, "in a child agent"
+			end
+			if disabled then
+				return false, "without a saved session (--no-session)"
+			end
+			local ok, err = pcall(ctx.agent.persist_error, ctx.agent)
+			if ok and err then
+				return false, "while session writes are failing"
+			end
+			return true
 		end
 		--- files edited by tools in this session: { {path, old (string|false), new (string|false)} }
 		--- old = content before the first edit, new = content now (Ctrl+R "session" scope)
@@ -1601,7 +1629,10 @@ return {
 			local interactive = ui.connected()
 			local fork = args.fork_session and { id = args.session_id, name = args.name } or nil
 			local target, known, err
-			if args.continue then
+			if disabled and (args.continue or args.resume ~= nil) then
+				-- nothing is opened (SPEC §5.1: --no-session can't resume)
+				err = "--no-session: sessions are neither resumed nor written (drop -c / --resume or --no-session)"
+			elseif args.continue then
 				local list = index_list(args.all)
 				if not list[1] then
 					-- not indexed yet (the index line is written in the background): the newest
@@ -1695,7 +1726,7 @@ return {
 				description = "Resume a session (/resume all · /resume search <text>)",
 				-- refused while a turn runs (commands availability; the check inside stays for
 				-- callers of run() and for pickers that return after a turn started)
-				availability = "idle",
+				availability = { "idle", "session" },
 				run = function(args)
 					if refuse_busy("/resume") then
 						return
@@ -1724,7 +1755,7 @@ return {
 			-- branch (/tree). No reference has the command; it is the existing tree fork.
 			reg("retry", {
 				description = "Regenerate the last answer (the old one stays on its branch: /tree)",
-				availability = "idle",
+				availability = { "idle", "session" },
 				run = function()
 					if refuse_busy("/retry") then
 						return
@@ -1961,7 +1992,7 @@ return {
 			end
 			reg("undo", {
 				description = "Rewind the conversation to before a prompt (/undo picks one; /undo N: the Nth-last); files stay — /rewind restores them",
-				availability = "idle",
+				availability = { "idle", "session" },
 				run = function(args)
 					if refuse_busy("/undo") then
 						return
@@ -2054,6 +2085,8 @@ return {
 
 			reg("tree", {
 				description = "Navigate the session tree (branch from any earlier point)",
+				-- the view opens any time; its actions refuse while a turn runs (the session's own check)
+				availability = "session",
 				-- the tree view loads on first use (SPEC §3.2.1: entry layer + lua/)
 				run = function()
 					return require("session.tree")({
@@ -2077,7 +2110,7 @@ return {
 			})
 			reg("fork", {
 				description = "Fork into a new session from an earlier message",
-				availability = "idle",
+				availability = { "idle", "session" },
 				run = function()
 					if refuse_busy("/fork") then
 						return
@@ -2126,7 +2159,7 @@ return {
 			})
 			reg("clone", {
 				description = "Duplicate this session into a new one",
-				availability = "idle",
+				availability = { "idle", "session" },
 				run = function()
 					if refuse_busy("/clone") then
 						return
@@ -2138,7 +2171,7 @@ return {
 			})
 			reg("label", {
 				description = "Label the current point in the session tree (/label <text>; empty clears)",
-				availability = "idle",
+				availability = { "idle", "session" },
 				run = function(args)
 					if refuse_busy("/label") then
 						return
@@ -2213,7 +2246,7 @@ return {
 			})
 			reg("continue", {
 				description = "Continue an interrupted turn (after a crash or kill)",
-				availability = "idle",
+				availability = { "idle", "session" },
 				run = function()
 					ctx:spawn(function()
 						local res = ctx.agent:continue()
