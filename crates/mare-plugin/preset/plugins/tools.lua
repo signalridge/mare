@@ -1212,7 +1212,7 @@ return {
 			end,
 			render = function(a, res)
 				local n = res.details and res.details.lines or 0
-				return ui.Line({ ui.Span(("Read %d lines"):format(n)):hl("MareMuted") })
+				return ui.Line({ ui.Span(("Read %d line%s"):format(n, n == 1 and "" or "s")):hl("MareMuted") })
 			end,
 		})
 
@@ -1247,7 +1247,9 @@ return {
 					end
 					local lines = #mare.text.split_lines(a.content)
 					return {
-						content = (old and "Updated " or "Created ") .. rel(path) .. (" (%d lines)"):format(lines),
+						content = (old and "Updated " or "Created ")
+							.. rel(path)
+							.. (" (%d line%s)"):format(lines, lines == 1 and "" or "s"),
 						details = { path = path, old = old, new = a.content },
 						display = old and edit_result_display(rel(path), old, a.content) or nil,
 					}
@@ -1270,7 +1272,7 @@ return {
 				if expanded then
 					return ui.Code(d.new or "", string.match(d.path or "", "%.(%w+)$") or "")
 				end
-				return ui.Line({ ui.Span(("Wrote %d lines"):format(n)):hl("MareMuted") })
+				return ui.Line({ ui.Span(("Wrote %d line%s"):format(n, n == 1 and "" or "s")):hl("MareMuted") })
 			end,
 		})
 
@@ -2544,7 +2546,7 @@ return {
 					end
 				end
 				if n > limit then
-					out[#out + 1] = ("[… %d more entries]"):format(n - limit)
+					out[#out + 1] = ("[… %d more entr%s]"):format(n - limit, n - limit == 1 and "y" or "ies")
 				end
 				if n == 0 then
 					out[1] = "(empty directory)"
@@ -2552,8 +2554,9 @@ return {
 				return { content = table.concat(out, "\n"), details = { count = n } }
 			end,
 			render = function(_, res)
+				local count = res.details and res.details.count or 0
 				return ui.Line({
-					ui.Span(("Listed %d entries"):format(res.details and res.details.count or 0)):hl("MareMuted"),
+					ui.Span(("Listed %d entr%s"):format(count, count == 1 and "y" or "ies")):hl("MareMuted"),
 				})
 			end,
 		})
@@ -2636,7 +2639,7 @@ return {
 					local text = string.gsub((res.details and res.details.output) or "", "%s+$", "")
 					local n = select(2, string.gsub(text, "\n", "")) + (text ~= "" and 1 or 0)
 					if not expanded then
-						return ui.Line({ ui.Span(("%d lines"):format(n)):hl("MareMuted") })
+						return ui.Line({ ui.Span(("%d line%s"):format(n, n == 1 and "" or "s")):hl("MareMuted") })
 					end
 					return ui.Paragraph(ui.Line({ ui.Span(text):hl("MareMuted") }))
 				end,

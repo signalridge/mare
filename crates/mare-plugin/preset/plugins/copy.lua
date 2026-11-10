@@ -291,9 +291,10 @@ return {
 			end
 			local items = {}
 			for i, b in ipairs(blocks) do
+				local n = select(2, b.code:gsub("\n", "")) + 1
 				items[i] = {
 					label = ("%s  %s"):format(b.lang ~= "" and b.lang or "code", mare.text.trunc_width(b.first, 60)),
-					detail = ("block %d · %d lines"):format(i, select(2, b.code:gsub("\n", "")) + 1),
+					detail = ("block %d · %d line%s"):format(i, n, n == 1 and "" or "s"),
 				}
 			end
 			items[#items + 1] = { label = "Full response", detail = "Markdown, tables aligned" }

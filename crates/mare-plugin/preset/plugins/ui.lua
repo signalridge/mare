@@ -440,7 +440,12 @@ return {
 			if max_cmd < #cmd_lines then
 				out[#out + 1] = ui.Line({
 					ui.Span("  │ "):hl("MareToolGutter"),
-					ui.Span(("… %d more lines (ctrl+o to expand)"):format(#cmd_lines - max_cmd)):hl("MareDim"),
+					ui.Span(
+						("… %d more line%s (ctrl+o to expand)"):format(
+							#cmd_lines - max_cmd,
+							#cmd_lines - max_cmd == 1 and "" or "s"
+						)
+					):hl("MareDim"),
 				})
 			end
 			local text = live or (res and result_text(res)) or ""
