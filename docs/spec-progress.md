@@ -31,6 +31,8 @@ command's historical behavior; it now fails only when measurements are incomplet
   (3 skipped). These are disjoint crate selections, not cross-platform or real-provider acceptance.
 - After the session-browser split and redaction fix, a further Darwin `mare-cli` run passed
   **523** tests (4 skipped), and workspace Clippy passed with warnings denied.
+- After the persistent-agent acknowledgement fix, another Darwin `mare-cli` run passed **528**
+  tests (4 skipped), including the missing-listener, ephemeral and third-party provider scenarios.
 - In a network-disconnected ARM64 Linux container (OrbStack kernel 7.2.12), **7** sandbox unit
   tests, **36** permissions tests, and **24** process tests passed (one 123-second manual test
   ignored). The sandbox integration suite reported **12** passes, including two Seatbelt-only
@@ -68,6 +70,12 @@ command's historical behavior; it now fails only when measurements are incomplet
 - Doctor identifies the selected permissions service's plugin and origin, reports the current
   sandbox separately, and does not claim the replacement provider has been verified. The local
   replacement-provider and no-service diagnostic tests pass.
+- A local faux-provider regression reproduced an unlogged file write when the default agent ran
+  with the session plugin disabled and no replacement persistence listener. Persistent sessions
+  now require an explicit acknowledgement before tools can run; explicitly ephemeral sessions
+  retain their documented exception. The agent, session, policy and plugin suites passed 89 tests;
+  a third-party acknowledgement probe passed on Darwin and Linux. Isolated release-mode faux
+  checks refused the persistent case and allowed the explicitly ephemeral case.
 - After the doctor and logo changes, **71** targeted Darwin render, operability, and permissions
   tests passed. The full-logo top margin and unchanged compact form are checked explicitly.
 - Shell-mode execution and image rendering now use lazily loaded built-in modules while their

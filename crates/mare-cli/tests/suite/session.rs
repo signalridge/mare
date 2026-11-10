@@ -6,6 +6,97 @@ use crate::common::*;
 use serde_json::{Value, json};
 
 #[tokio::test]
+async fn persistent_agent_refuses_tools_without_a_persistence_listener() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "unsafe.txt", "content": "changed" } }] },
+            { "text": "done" }
+        ]);
+        let h = env.host().faux(script).config(json!({ "plugins": { "session": { "enabled": false } } })).build().await;
+        global(&h, "A", h.service_table("agent").unwrap());
+        h.prompt("write the file", json!({})).await.unwrap();
+        let results = tool_results(&h).await;
+        assert!(!env.cwd.join("unsafe.txt").exists(), "an unlogged write ran: {results}");
+        assert!(results.contains("persist") || results.contains("session"), "{results}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn explicitly_ephemeral_agent_can_run_without_a_persistence_listener() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "ephemeral.txt", "content": "changed" } }] },
+            { "text": "done" }
+        ]);
+        let h = env
+            .host()
+            .faux(script)
+            .config(json!({ "plugins": { "session": { "enabled": false } } }))
+            .no_session()
+            .build()
+            .await;
+        h.prompt("write the file", json!({})).await.unwrap();
+        assert_eq!(std::fs::read_to_string(env.cwd.join("ephemeral.txt")).unwrap(), "changed");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn third_party_persistence_listeners_can_acknowledge_agent_records() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugin = env.config_dir().join("plugins/persistence-probe");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(
+            plugin.join("init.lua"),
+            r#"return { name = 'persistence-probe', apply = function(ctx)
+                 mare._probe_records = {}
+                 for _, event in ipairs({ 'agent/persist', 'agent/tool-state', 'agent/request',
+                                           'agent/request-end', 'agent/request-aborted' }) do
+                   ctx:on(event, function(record)
+                     mare._probe_records[#mare._probe_records + 1] = { event = event, state = record.state }
+                     return true
+                   end)
+                 end
+               end }"#,
+        )
+        .unwrap();
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "custom.txt", "content": "changed" } }] },
+            { "text": "done" }
+        ]);
+        let h = env
+            .host()
+            .faux(script)
+            .config(json!({ "plugins": { "session": { "enabled": false } } }))
+            .user_plugins()
+            .build()
+            .await;
+        h.prompt("write the file", json!({})).await.unwrap();
+        assert_eq!(std::fs::read_to_string(env.cwd.join("custom.txt")).unwrap(), "changed");
+        let states: String = eval(
+            &h,
+            r#"local out = {}
+               for _, record in ipairs(mare._probe_records) do
+                 if record.event == 'agent/tool-state' then out[#out + 1] = record.state end
+               end
+               return table.concat(out, ',')"#,
+        )
+        .await;
+        assert_eq!(states, "prepared,started,completed");
+        // The probe intentionally acknowledges in memory: the host cannot verify that an
+        // arbitrary third-party listener actually made its acknowledgement durable.
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn session_browser_loads_on_use_and_is_cleared_on_reload() {
     local(async {
         let env = TestEnv::new().await;

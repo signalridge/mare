@@ -64,7 +64,8 @@ return {
 
 		--- write one record through whoever stores the session (agent/persist for messages,
 		--- agent/tool-state for call states). `durable` asks for an fsync (fault recovery).
-		--- No listener (no session) counts as written.
+		--- A persistent session requires an explicit acknowledgement. Only --no-session and
+		--- child sessions may proceed without a persistence listener.
 		local function write_record(rec, durable)
 			local r
 			durable = durable or rec.durable
@@ -81,6 +82,9 @@ return {
 			end
 			if type(r) == "table" and r.error then
 				return nil, tostring(r.error)
+			end
+			if r ~= true and not ((mare.args and mare.args.no_session) or mare.mode == "child") then
+				return nil, "session persistence was not acknowledged; enable a session provider or use --no-session"
 			end
 			return true
 		end
