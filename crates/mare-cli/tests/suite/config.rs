@@ -687,6 +687,33 @@ async fn config_modules_are_layer_scoped_reloaded_and_consistent_in_short_vm() {
     }).await
 }
 
+/// Change notices watch only what the config used: init.lua and the `lua/` modules the last
+/// evaluation required, never an unrelated file under `<config>/lua`; `/reload config` updates
+/// the set.
+#[tokio::test]
+async fn config_watch_covers_required_modules_only() {
+    local(async {
+        let env = TestEnv::new().await;
+        let user = env.config_dir();
+        std::fs::create_dir_all(user.join("lua")).unwrap();
+        std::fs::write(user.join("lua/settings.lua"), "return { value = 'user' }").unwrap();
+        std::fs::write(user.join("lua/scratch.lua"), "return {}").unwrap();
+        std::fs::write(user.join("init.lua"), "mare.setup { notify = require('settings').value }").unwrap();
+        let h = env.host().user_config(true).no_session().build().await;
+        let watched =
+            || async { eval::<String>(&h, "return table.concat(mare.pkg.watched(), '\\n')").await.replace('\\', "/") };
+        let w = watched().await;
+        assert!(w.contains("init.lua") && w.contains("lua/settings.lua"), "{w}");
+        assert!(!w.contains("scratch.lua"), "unused module watched: {w}");
+        std::fs::write(user.join("init.lua"), "mare.setup { notify = require('scratch').value or 'x' }").unwrap();
+        h.reload_config().await.unwrap();
+        let w = watched().await;
+        assert!(w.contains("lua/scratch.lua") && !w.contains("settings.lua"), "{w}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn config_module_cycle_fails_with_a_useful_error_and_preload_fallback_works() {
     local(async {

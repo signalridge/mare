@@ -457,22 +457,35 @@ return {
 
 		-- change notices (lazy.nvim change_detection: notify, never reload by itself)
 		if mare.mode == "tui" and (cfg.watch_ms or 0) > 0 then
+			-- path → { stamp = mtime:size, text = content }; the stat is the cheap check, the
+			-- content decides (a save without edits or a `touch` is not a change)
 			local seen = {}
 			local function stamp(path)
 				local st = mare.fs.stat(path)
 				return st and (tostring(st.mtime) .. ":" .. tostring(st.size)) or "missing"
 			end
+			local function content(path)
+				local ok, text = pcall(mare.fs.read, path)
+				return ok and text or false
+			end
 			for _, p in ipairs(mare.pkg.watched()) do
-				seen[p] = stamp(p)
+				seen[p] = { stamp = stamp(p), text = content(p) }
 			end
 			ctx:every(cfg.watch_ms, function()
+				-- watched() follows the config: modules the last evaluation required
 				for _, p in ipairs(mare.pkg.watched()) do
 					local now = stamp(p)
-					if seen[p] ~= nil and seen[p] ~= now then
-						local name = p:match("[^/\\]+$") or p
-						ui.notify(("%s changed — /reload applies it"):format(name))
+					local old = seen[p]
+					if old == nil then
+						seen[p] = { stamp = now, text = content(p) }
+					elseif old.stamp ~= now then
+						local text = content(p)
+						if text ~= old.text then
+							local name = p:match("[^/\\]+$") or p
+							ui.notify(("%s changed — /reload applies it"):format(name))
+						end
+						seen[p] = { stamp = now, text = text }
 					end
-					seen[p] = now
 				end
 			end)
 		end

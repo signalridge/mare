@@ -11,7 +11,9 @@
 //! - `set_extra(name, on)` -> true | nil, err (conflicts, hand-declared and needed extras refused)
 //! - `fetch_catalog()` -> `{ok, log, error?}` (clone the extras repos without enabling anything)
 //! - `doctor()` -> `{ {name, ok, detail} }`: git and its version, the lock, plugin name clashes
-//! - `watched()` -> paths whose change means "/reload to apply" (init.lua, extras.json)
+//! - `watched()` -> paths whose change means "/reload to apply" (init.lua, extras.json, the
+//!   trusted project's `.mare/init.lua`, and the `lua/` modules the last config evaluation
+//!   required)
 
 use mlua::{Function, Lua, Table, Value};
 use serde_json::{Value as J, json};
@@ -250,6 +252,10 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             if mare.get::<Option<bool>>("trusted")?.unwrap_or(false) {
                 let cwd: String = mare.get("cwd")?;
                 v.push(std::path::Path::new(&cwd).join(".mare/init.lua").to_string_lossy().into_owned());
+            }
+            // only the `lua/` modules the config actually required, never the whole directory
+            if let Some(m) = lua.app_data_ref::<crate::config_load::ConfigModules>() {
+                v.extend(m.0.iter().map(|p| p.to_string_lossy().into_owned()));
             }
             Ok(v)
         })?,

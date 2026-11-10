@@ -70,8 +70,18 @@ pub fn finalize_packages(mare: &mlua::Table) -> mlua::Result<()> {
     Ok(())
 }
 
+/// The config modules (`<config>/lua/…`, `.mare/lua/…`) the last config evaluation in this VM
+/// actually `require`d — together with the init files, the set whose change means "/reload to
+/// apply" (`mare.pkg.watched()`); other files under `lua/` are not part of the config.
+type Used = std::rc::Rc<std::cell::RefCell<Vec<PathBuf>>>;
+
+#[derive(Default, Clone)]
+pub struct ConfigModules(pub Vec<PathBuf>);
+
 /// Execute config layers with private module caches. Config modules do not enter the shared
-/// `package.loaded`, whose entries belong to plugins and the Lua runtime.
+/// `package.loaded`, whose entries belong to plugins and the Lua runtime. The module files that
+/// were loaded are recorded as [`ConfigModules`] in the VM's app data (even when a layer fails:
+/// fixing that module is what the user does next).
 pub async fn run_init_files(
     lua: &mlua::Lua,
     mare: &mlua::Table,
@@ -79,7 +89,24 @@ pub async fn run_init_files(
     files: &[(PathBuf, &str)],
     config_view: Option<&mlua::Table>,
 ) -> Result<()> {
-    fn resolver(lua: &mlua::Lua, root: PathBuf) -> mlua::Result<mlua::Function> {
+    let used = Used::default();
+    let r = run_init_layers(lua, mare, cwd, files, config_view, &used).await;
+    let mut modules = used.take();
+    modules.sort();
+    modules.dedup();
+    lua.set_app_data(ConfigModules(modules));
+    r
+}
+
+async fn run_init_layers(
+    lua: &mlua::Lua,
+    mare: &mlua::Table,
+    cwd: &Path,
+    files: &[(PathBuf, &str)],
+    config_view: Option<&mlua::Table>,
+    used: &Used,
+) -> Result<()> {
+    fn resolver(lua: &mlua::Lua, root: PathBuf, used: Used) -> mlua::Result<mlua::Function> {
         lua.create_function(move |lua, name: String| {
             let mut relative = PathBuf::new();
             for segment in name.split('.') {
@@ -94,6 +121,7 @@ pub async fn run_init_files(
                     Ok(metadata) if metadata.is_file() => {
                         let code = std::fs::read(&path)
                             .map_err(|e| mlua::Error::external(format!("{}: {e}", path.display())))?;
+                        used.borrow_mut().push(path.clone());
                         return Ok((Some(lua.create_string(&code)?), Some(path.to_string_lossy().into_owned())));
                     }
                     Ok(_) => continue,
@@ -142,7 +170,11 @@ pub async fn run_init_files(
     "#,
         )
         .set_name("@core/config_require")
-        .call((resolver(lua, user_root)?, resolver(lua, project_root)?, config_view.cloned()))?;
+        .call((
+            resolver(lua, user_root, used.clone())?,
+            resolver(lua, project_root, used.clone())?,
+            config_view.cloned(),
+        ))?;
     // Mark the actual Lua coroutine executing a config layer. Other coroutines may register
     // runtime UI components while a yielding init.lua is in progress; those must not become
     // owned by the config transaction.
