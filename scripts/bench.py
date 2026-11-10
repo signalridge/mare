@@ -19,6 +19,7 @@ import json
 import math
 import os
 import pty
+import re
 import select
 import shutil
 import statistics
@@ -67,7 +68,17 @@ def spawn(args, env, cols=100, rows=30):
     return pid, fd
 
 
-def read_until(fd, needle, timeout):
+# CSI (colours, cursor moves), OSC (title, hyperlinks) and two-byte escapes: a marker the TUI
+# draws may be interleaved with these, so markers are matched in the text without them
+ANSI = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+
+
+def screen_text(buf):
+    return ANSI.sub(b"", buf)
+
+
+def read_until(fd, needle, timeout, plain=False):
+    """Read until `needle` shows up (in the escape-free text with `plain`)."""
     buf = b""
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -80,7 +91,7 @@ def read_until(fd, needle, timeout):
             buf += d
             if b"\x1b[6n" in d:  # answer cursor position queries
                 os.write(fd, b"\x1b[1;1R")
-            if needle in buf:
+            if needle in (screen_text(buf) if plain else buf):
                 return True, buf
     return False, buf
 
@@ -142,6 +153,33 @@ def make_home():
 
 INPUT_BOX = "╰".encode()  # bottom-left corner of the input box (wording-independent)
 
+# `--startuptime` rows, exactly as mare_shared::profile::render writes them
+# ("{clock:8.3} {self:7.3}  {label}"); a plugin load is labelled "plugin <name> (<origin>)"
+# by the kernel (Kernel::apply)
+STARTUP_ROW = re.compile(r"^\s*(\d+\.\d{3})\s+(\d+\.\d{3})  (.*)$")
+PLUGIN_LABEL = re.compile(r"^plugin (\S+) \((builtin|package|user|project)\)$")
+# the kernel's watchdog line (mare-kernel: "slow callback: [plugin] event ran N.Nms (budget 2ms)")
+SLOW_CALLBACK = re.compile(r"slow callback: \[[^\]]+\] \S+ ran \d+\.\dms \(budget 2ms\)")
+
+
+def plugin_loads(path):
+    """Per-plugin load times (ms) from a --startuptime file; raises when the format is not
+    recognised, so a changed format never reads as "every plugin took 0 ms"."""
+    lines = open(path).read().splitlines()
+    if not lines or lines[0].split() != ["clock", "self", "step"]:
+        raise RuntimeError(f"{path}: not a --startuptime file (header {lines[:1]!r})")
+    loads = {}
+    for line in lines[1:]:
+        row = STARTUP_ROW.match(line)
+        if not row:
+            raise RuntimeError(f"{path}: unrecognised --startuptime row {line!r}")
+        label = PLUGIN_LABEL.match(row.group(3))
+        if label:
+            loads[label.group(1)] = float(row.group(2))
+    if not loads:
+        raise RuntimeError(f"{path}: no `plugin <name> (<origin>)` rows")
+    return loads
+
 
 def bench_startup(home):
     times, plugin_max = [], 0.0
@@ -157,15 +195,10 @@ def bench_startup(home):
         kill(pid, fd)
         if ok:
             times.append(dt)
-        if os.path.exists(st):
-            for line in open(st).read().splitlines()[1:]:
-                parts = line.split(None, 2)
-                if (
-                    len(parts) == 3
-                    and parts[2].startswith("plugin ")
-                    and "(all)" not in parts[2]
-                ):
-                    plugin_max = max(plugin_max, float(parts[1]))
+        if ok:
+            if not os.path.exists(st):
+                raise RuntimeError(f"--startuptime wrote no file ({st})")
+            plugin_max = max(plugin_max, *plugin_loads(st).values())
     return statistics.median(times) if times else float("nan"), plugin_max, len(times)
 
 
@@ -301,24 +334,26 @@ def bench_frames(home):
         kill(pid, fd)
         raise RuntimeError("stream benchmark did not reach the input frame")
     os.write(fd, b"go\r")
-    started, _ = read_until(fd, start_marker.encode(), 10)
+    started, _ = read_until(fd, start_marker.encode(), 10, plain=True)
     if not started:
         kill(pid, fd)
         raise RuntimeError("stream benchmark did not start producing output")
     # The log includes startup and prompt processing. Record its length once output is visible;
     # do not truncate it because the app keeps the file descriptor and offset open.
     initial_frames = len(open(log).read().split())
-    completed, _ = read_until(fd, marker.encode(), 30)
+    completed, _ = read_until(fd, marker.encode(), 30, plain=True)
     drain(fd, 0.25)
     kill(pid, fd)
     vals = sorted(int(x) / 1000 for x in open(log).read().split()[initial_frames:] if x.strip())
+    if not completed:
+        raise RuntimeError(f"stream benchmark never showed the end marker {marker}")
     if not vals:
         return float("nan"), 0, 0, completed
     p99 = vals[min(len(vals) - 1, int(len(vals) * 0.99))]
     slow = 0
     logf = f"{home}/state/log/mare.log"
     if os.path.exists(logf):
-        slow = sum(1 for line in open(logf, errors="ignore") if "slow callback" in line)
+        slow = sum(1 for line in open(logf, errors="ignore") if SLOW_CALLBACK.search(line))
     return p99, slow, len(vals), completed
 
 

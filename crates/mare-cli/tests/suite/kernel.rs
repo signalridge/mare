@@ -429,6 +429,15 @@ async fn plugin_top_level_may_only_return_its_table() {
                 let err = k.load_def(&src(name, code)).err().unwrap_or_else(|| panic!("{name} loaded")).to_string();
                 assert!(err.contains("top level of a plugin file may only") && err.contains(what), "{name}: {err}");
                 assert!(err.contains(name), "the error names the plugin: {err}");
+                assert!(err.contains(&format!("builtin/{name}.lua")), "the error names the file: {err}");
+            }
+            for (name, code, what) in [
+                ("returns-nothing", "local t = {}", "returned nil"),
+                ("returns-string", "return 'x'", "returned string"),
+            ] {
+                let err = k.load_def(&src(name, code)).err().unwrap_or_else(|| panic!("{name} loaded")).to_string();
+                assert!(err.contains("must end in `return { ... }`") && err.contains(what), "{name}: {err}");
+                assert!(err.contains(&format!("builtin/{name}.lua")), "the error names the file: {err}");
             }
             let def = k
                 .load_def(&src(

@@ -614,10 +614,19 @@ return setmetatable({}, {
         // normal metatable comes back before anything in the returned table runs.
         let normal = env.metatable();
         env.set_metatable(Some(top_level_guard(lua)?))?;
-        let table =
-            lua.load(&code[..]).set_mode(mode).set_name(src.chunk_name()).set_environment(env.clone()).eval::<Table>();
+        let chunk_name = src.chunk_name();
+        let file = chunk_name.trim_start_matches('@');
+        let value =
+            lua.load(&code[..]).set_mode(mode).set_name(&chunk_name).set_environment(env.clone()).eval::<Value>();
         env.set_metatable(normal)?;
-        let table = table.map_err(|e| anyhow::anyhow!("loading plugin {}: {e}", src.name_hint))?;
+        let table = match value.map_err(|e| anyhow::anyhow!("loading plugin {} ({file}): {e}", src.name_hint))? {
+            Value::Table(t) => t,
+            other => anyhow::bail!(
+                "loading plugin {} ({file}): a plugin file must end in `return {{ ... }}` (it returned {})",
+                src.name_hint,
+                other.type_name()
+            ),
+        };
         let name: String = table.get::<Option<String>>("name")?.unwrap_or_else(|| src.name_hint.clone());
         let list = |key: &str| -> anyhow::Result<Vec<String>> {
             Ok(match table.get::<Value>(key)? {

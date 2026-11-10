@@ -1493,7 +1493,7 @@ ctx:on("agent/progress", function(ev) update(state, ev); ctx.ui:invalidate("suba
 - **图标**：`mare.o.icons = "nerd" | "unicode" | "ascii"`，默认值自动检测（照 lazygit 的 `nerdFontsVersion` 和 Yazi 的 `icon`）。
 - **主题包（flavor）**：主题包的结构照 Yazi 的 flavor，一个包里有 dark 和 light 两套，启动时用 OSC 11 查询终端背景色，自动选择其中一套。内置一套默认主题，其余主题通过包管理安装。
 - **新增的命名样式**（第 6.6 节）：`MareBorder`、`MareBorderActive`、`MareBorderSearch`、`MareTitle`、`MareSelection`、`MareSelectionInactive`、`MareKeyHint`、`MareModeReadOnly`、`MareModeAuto`、`MareModeFull`、`MareModeCustom`、`MareNotifyInfo`、`MareNotifyWarn`、`MareNotifyError`、`MareScrollbar`。
-- **都是 Lua 组件**：边框、标签、列表、按键提示行、状态栏分段都是默认 `ui` 插件里的 Lua 组件，可以覆盖、包装和替换（第 6.6 节）（按键提示行、标签、选择/确认弹窗目前还在 Rust 里，N3 改成组件）。核心只负责“怎么画”：边框字符集、浮层合成、列表的虚拟滚动。
+- **都是 Lua 组件**：边框、标签、列表、按键提示行、状态栏分段都是默认 `ui` 插件里的 Lua 组件，可以覆盖、包装和替换（第 6.6 节）（按键提示行、标签、选择面板的边框和确认弹窗已是 `ui_components.lua` 里的组件 `KeyHints`、`Tabs`、`Select`、`Confirm`；列表行、过滤和虚拟滚动仍在核心）。核心只负责“怎么画”：边框字符集、浮层合成、列表的虚拟滚动。
 
 ### 6.3.2 品牌：默认配色、启动 logo、提示符
 

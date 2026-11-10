@@ -761,6 +761,23 @@ async fn builtin_implementation_modules_load_on_first_use() {
         )
         .await;
         assert_eq!(st, "3,7,3");
+        // a corrupt (nil, err) or failing state read never throws: the default, `{}` for the table
+        let st: String = eval(
+            &h,
+            r#"local lib = require("mare_lib")
+            local read = mare.state.read
+            local out = {}
+            for _, bad in ipairs({ function() return nil, "corrupt" end, function() error("io") end }) do
+              mare.state.read = bad
+              local ok, whole = pcall(lib.load_state, nil)
+              out[#out + 1] = tostring(ok and type(whole) == "table" and next(whole) == nil)
+              out[#out + 1] = tostring(lib.load_state(nil, "split_probe", 5))
+            end
+            mare.state.read = read
+            return table.concat(out, ",")"#,
+        )
+        .await;
+        assert_eq!(st, "true,5,true,5");
         h.shutdown().await;
     })
     .await
