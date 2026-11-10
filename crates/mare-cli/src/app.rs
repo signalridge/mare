@@ -512,6 +512,13 @@ fn history_path() -> std::path::PathBuf {
     mare_shared::paths::state_dir().join("history.jsonl")
 }
 
+/// Input that is no message for the model: a slash command (the commands plugin's test: a
+/// leading `/` whose first word has no further `/`, so `/usr/bin/env …` stays a prompt) or `!cmd`.
+fn is_command_or_shell(text: &str) -> bool {
+    text.starts_with('!')
+        || text.strip_prefix('/').is_some_and(|rest| !rest.split_whitespace().next().unwrap_or("").contains('/'))
+}
+
 fn load_history() -> Vec<String> {
     std::fs::read_to_string(history_path())
         .map(|s| s.lines().filter_map(|l| serde_json::from_str::<String>(l).ok()).collect())
@@ -1057,6 +1064,32 @@ impl App {
         self.queue_or_submit(text, images);
     }
 
+    /// Ctrl+S / Alt+Enter: `event` (`input/steer` or `input/follow-up`) with the input and its
+    /// images; a slash command or a `!cmd` goes through [`Self::submit`] like Enter instead.
+    fn send_special(&mut self, event: &'static str) {
+        let text = self.editor.text();
+        self.editor.clear();
+        if is_command_or_shell(&text) {
+            return self.submit(text);
+        }
+        if text.trim().is_empty() {
+            return;
+        }
+        if self.history.last() != Some(&text) {
+            self.history.push(text.clone());
+            append_history(&text);
+        }
+        self.hist_idx = None;
+        self.completion = None;
+        self.completion_seq += 1;
+        let images = self.take_images(&text);
+        if self.startup_pending.is_some() {
+            self.queue_or_submit(text, images);
+        } else {
+            self.emit(event, serde_json::json!({ "text": text, "images": images }));
+        }
+    }
+
     fn queue_or_submit(&mut self, text: String, images: Vec<serde_json::Value>) {
         // a failed startup never traps the input: slash commands (/new, /resume, /reload, /quit,
         // …) run at once; prompts wait until the block lifts
@@ -1239,33 +1272,12 @@ impl App {
                     let _ = b;
                 }
             }
-            "steer" => {
-                // send now, injected into the running turn (Enter queues instead)
-                let text = self.editor.text();
-                self.editor.clear();
-                let images = self.take_images(&text);
-                if !text.trim().is_empty() {
-                    self.history.push(text.clone());
-                    if self.startup_pending.is_some() {
-                        self.queue_or_submit(text, images);
-                    } else {
-                        self.emit("input/steer", serde_json::json!({ "text": text, "images": images }));
-                    }
-                }
-            }
+            // Ctrl+S (steer: into the running turn) / Alt+Enter (follow-up): only a prompt goes to
+            // the agent's queues; a slash command or a `!cmd` is no message for the model and
+            // runs as Enter runs it; pasted images travel with either (SPEC §6.8)
+            "steer" => self.send_special("input/steer"),
             "history-search" => self.history_search(),
-            "follow-up" => {
-                let text = self.editor.text();
-                self.editor.clear();
-                if !text.trim().is_empty() {
-                    self.history.push(text.clone());
-                    if self.startup_pending.is_some() {
-                        self.queue_or_submit(text, Vec::new());
-                    } else {
-                        self.emit("input/follow-up", serde_json::json!({ "text": text }));
-                    }
-                }
-            }
+            "follow-up" => self.send_special("input/follow-up"),
             "complete" => {
                 if let Some(c) = self.completion.take() {
                     self.accept_completion(c);

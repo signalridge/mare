@@ -1746,3 +1746,25 @@ async fn blocked_startup_runs_slash_commands_and_new_unblocks_it() {
     })
     .await
 }
+
+/// Ctrl+S (steer) and Alt+Enter (follow-up) send a prompt to the agent, but a slash command or a
+/// `!cmd` is no message for the model: it runs as Enter runs it.
+#[cfg(unix)]
+#[tokio::test]
+async fn ctrl_s_and_alt_enter_run_commands_and_shell_lines_like_enter() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 40).await;
+        t.vt.type_str("!echo steered-$((40+2))");
+        t.ctrl('s');
+        t.until("the shell output", |s| s.contains("steered-42")).await;
+        t.vt.type_str("/hotkeys");
+        t.key(KeyCode::Enter, Modifiers::ALT);
+        t.until("the /hotkeys overlay", |s| s.contains("Input editor")).await;
+        assert_eq!(t.vt.turns_ended(), 0, "nothing went to the model");
+        global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
+        let messages: String = eval(&t.vt.host, "return mare.json.encode(AG:messages(nil))").await;
+        assert!(!messages.contains("/hotkeys") && !messages.contains("!echo"), "{messages}");
+        assert!(messages.contains("steered-42"), "the !cmd output is context: {messages}");
+    })
+    .await
+}
