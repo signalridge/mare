@@ -848,9 +848,16 @@ impl Editor {
     }
 
     /// Whitespace-delimited token before the cursor on the current line: (byte start, token).
+    /// An unclosed `@"path with spaces` (the quoted file reference) is one token.
     pub fn current_token(&self) -> Option<(usize, String)> {
         let line = &self.lines[self.row];
         let before = &line[..self.col];
+        if let Some(q) = before.rfind("@\"")
+            && (q == 0 || before[..q].ends_with(char::is_whitespace))
+            && !before[q + 2..].contains('"')
+        {
+            return Some((q, before[q..].to_string()));
+        }
         let start =
             before.rfind(char::is_whitespace).map(|i| i + before[i..].chars().next().unwrap().len_utf8()).unwrap_or(0);
         if start == self.col {
@@ -1439,5 +1446,14 @@ mod tests {
         assert_eq!(e.handle_key(key(KeyCode::Escape)), EditorAction::Unhandled);
         assert_eq!(e.handle_key(key(KeyCode::Tab)), EditorAction::Unhandled);
         assert_eq!(e.handle_key(ctrl('t')), EditorAction::Unhandled);
+        // a quoted reference keeps its spaces until the closing quote
+        e.clear();
+        typ(&mut e, "see @\"my dir/no");
+        assert_eq!(e.current_token(), Some((4, "@\"my dir/no".into())));
+        e.replace_current_token("@\"my dir/notes.md\" ");
+        assert_eq!(e.raw_text(), "see @\"my dir/notes.md\" ");
+        assert_eq!(e.current_token(), None);
+        typ(&mut e, "x\"y z");
+        assert_eq!(e.current_token(), Some((27, "z".into())), "a quote inside a word is no reference");
     }
 }

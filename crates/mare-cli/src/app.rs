@@ -2017,15 +2017,33 @@ impl App {
                     }
                     return;
                 }
-                // terminals paste dropped files as (quoted / backslash-escaped) paths
-                let trimmed = text.trim();
-                let unq = trimmed.trim_matches(|c| c == '\'' || c == '"').replace("\\ ", " ");
-                let p = std::path::Path::new(&unq);
-                if !unq.contains('\n') && mare_binding::image::is_image_path(p) && p.is_file() {
-                    match mare_binding::image::load_path(p, 2000) {
-                        Ok(img) => return self.attach(img),
-                        Err(e) => self.push_notice((format!("image: {e}"), "warning".into(), Instant::now())),
+                // terminals paste dropped files as (quoted / backslash-escaped / file://) paths,
+                // several at once separated by spaces: when every one is an image file, each
+                // becomes an `[Image #N]` attachment (SPEC §6.8); anything else is pasted text
+                let paths = mare_tui::paste::dropped_paths(text);
+                let images = !paths.is_empty()
+                    && paths.iter().all(|p| {
+                        let p = std::path::Path::new(p);
+                        mare_binding::image::is_image_path(p) && p.is_file()
+                    });
+                if images {
+                    let mut loaded = vec![];
+                    for p in &paths {
+                        match mare_binding::image::load_path(std::path::Path::new(p), 2000) {
+                            Ok(img) => loaded.push(img),
+                            Err(e) => {
+                                self.push_notice((format!("image: {e}"), "warning".into(), Instant::now()));
+                                return self.editor.handle_paste(text);
+                            }
+                        }
                     }
+                    for (i, img) in loaded.into_iter().enumerate() {
+                        if i > 0 {
+                            self.editor.insert_str(" ");
+                        }
+                        self.attach(img);
+                    }
+                    return;
                 }
                 self.editor.handle_paste(text)
             }

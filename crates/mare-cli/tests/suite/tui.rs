@@ -1833,3 +1833,40 @@ async fn bang_on_an_empty_input_turns_the_prompt_into_shell_mode() {
     })
     .await
 }
+
+/// SPEC §6.8: dropped image files (pasted as escaped paths, several at once) become `[Image #N]`
+/// attachments that go out with the prompt; other dropped paths stay text.
+#[tokio::test]
+async fn dropped_image_paths_become_image_attachments() {
+    // 1×1 transparent PNG
+    const PNG: [u8; 67] = [
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
+        0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+        0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d,
+        0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    local(async {
+        let mut t = Term::new(json!([{ "text": "seen" }]), 80, 24).await;
+        let cwd = t._env.cwd.clone();
+        std::fs::write(cwd.join("my shot.png"), PNG).unwrap();
+        std::fs::write(cwd.join("b.png"), PNG).unwrap();
+        let a = cwd.join("my shot.png").display().to_string().replace(' ', "\\ ");
+        let b = cwd.join("b.png").display().to_string();
+        t.vt.paste(&format!("{a} '{b}' "));
+        assert_eq!(t.vt.editor_text(), "[Image #1] [Image #2]");
+        t.vt.paste(" /no/such/file.png");
+        assert_eq!(t.vt.editor_text(), "[Image #1] [Image #2] /no/such/file.png", "not a file: text");
+        tokio::time::sleep(Duration::from_millis(200)).await; // past the stray-Enter paste guard
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
+        let n: i64 = eval(
+            &t.vt.host,
+            "local n = 0; for _, m in ipairs(AG:messages(nil)) do for _, b in ipairs(type(m.content) == 'table' and m.content or {}) do if b.type == 'image' then n = n + 1 end end end; return n",
+        )
+        .await;
+        assert_eq!(n, 2, "both images went out with the prompt");
+    })
+    .await
+}
