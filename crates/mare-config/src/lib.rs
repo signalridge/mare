@@ -117,6 +117,7 @@ mare.options = mare.options or {
   public_events = { type = "table", desc = "extra event names (or prefix*) added to the public headless/RPC event stream" },
   reduce_motion = { type = "boolean", default = false, desc = "no spinner animation or other motion: static status text instead (SPEC §6.5)" },
   favorite_models = { type = "table", desc = "models (provider/id or alias) the model-cycle key steps through; without it, the recently used models" },
+  trust_default = { type = "string", default = "ask", desc = "project trust for a folder with no saved decision (after --approve/--no-approve and trust/resolve plugins): ask|trust|distrust" },
 }
 -- structural keys written by config functions (not user-facing options)
 local STRUCT = {
@@ -893,6 +894,7 @@ pub const CORE_OPTIONS: &[&str] = &[
     "public_events",
     "reduce_motion",
     "favorite_models",
+    "trust_default",
 ];
 
 /// Environment layer: `MARE_<OPTION>` for every core option (value parsed as JSON, else string:

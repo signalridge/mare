@@ -295,6 +295,62 @@ pub fn ambiwidth_double() -> bool {
     AMBI_DOUBLE.load(std::sync::atomic::Ordering::Acquire)
 }
 
+/// How the terminal measures a grapheme cluster (SPEC §6.4.1 宽度和换行; OpenTUI
+/// `native/src/terminal.zig` `WidthMethod`): chosen per terminal at startup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WidthMethod {
+    /// one width per grapheme cluster (an emoji ZWJ sequence or a VS16 emoji is 2 cells):
+    /// terminals with mode 2027 and the modern ones that draw clusters the same way
+    Unicode,
+    /// the sum of every code point's `wcwidth` (a ZWJ family is 6 cells, `☀️` is 1): tmux,
+    /// screen, Terminal.app and other terminals that measure code point by code point
+    Wcwidth,
+}
+
+impl WidthMethod {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "unicode" | "grapheme" => Some(Self::Unicode),
+            "wcwidth" => Some(Self::Wcwidth),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Unicode => "unicode",
+            Self::Wcwidth => "wcwidth",
+        }
+    }
+}
+
+static WCWIDTH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set the width method (the startup probe, `terminal_caps`, `MARE_WIDTH_METHOD`).
+pub fn set_width_method(m: WidthMethod) {
+    if WCWIDTH.swap(m == WidthMethod::Wcwidth, std::sync::atomic::Ordering::AcqRel) != (m == WidthMethod::Wcwidth) {
+        theme_changed();
+    }
+}
+
+pub fn width_method() -> WidthMethod {
+    if WCWIDTH.load(std::sync::atomic::Ordering::Acquire) { WidthMethod::Wcwidth } else { WidthMethod::Unicode }
+}
+
+/// `wcwidth` of every code point of a cluster, summed (zero-width ones count 0).
+fn wcwidth_sum(g: &str) -> usize {
+    let cjk = ambiwidth_double();
+    g.chars()
+        .map(|c| {
+            if cjk {
+                unicode_width::UnicodeWidthChar::width_cjk(c).unwrap_or(0)
+            } else {
+                unicode_width::UnicodeWidthChar::width(c).unwrap_or(0)
+            }
+        })
+        .sum()
+}
+
 pub fn grapheme_width(g: &str) -> usize {
     if g == "\t" {
         return 4;
@@ -309,6 +365,9 @@ pub fn grapheme_width(g: &str) -> usize {
             .find(|(a, b, _)| (*a..=*b).contains(&(c as u32)))
     {
         return *w as usize;
+    }
+    if WCWIDTH.load(std::sync::atomic::Ordering::Relaxed) {
+        return wcwidth_sum(g);
     }
     cluster_width(g)
 }
@@ -1244,6 +1303,19 @@ mod tests {
         assert_eq!(str_width("⚡x"), 2);
         set_width_overrides(vec![]);
         assert_eq!(str_width("⚡"), 2);
+    }
+
+    #[test]
+    fn wcwidth_counts_every_code_point() {
+        // (the global switch is left alone: other tests in this process measure clusters)
+        assert_eq!(wcwidth_sum("👨‍👩‍👧"), 6, "a ZWJ family is three 2-cell emoji");
+        assert_eq!(wcwidth_sum("❤️"), 1, "VS16 adds nothing to a 1-cell symbol");
+        assert_eq!(wcwidth_sum("👍🏽"), 4, "the skin tone modifier is its own 2 cells");
+        assert_eq!(wcwidth_sum("e\u{301}"), 1);
+        assert_eq!(wcwidth_sum("中"), 2);
+        assert_eq!(WidthMethod::parse(" WCWidth "), Some(WidthMethod::Wcwidth));
+        assert_eq!(WidthMethod::parse("grapheme"), Some(WidthMethod::Unicode));
+        assert_eq!(WidthMethod::parse("auto"), None);
     }
 
     #[test]

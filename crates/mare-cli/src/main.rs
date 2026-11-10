@@ -586,20 +586,16 @@ async fn run(cli: Cli) -> Result<i32> {
     } else {
         None
     };
-    mare_shared::profile::mark("before trust");
-    let trust = mare_config::trust::resolve_with(&cwd, mode == Mode::Tui, cli_trust);
-    mare_shared::profile::mark("trust resolved");
-    let trusted = !no_plugins && trust.trusted;
-    // headless / RPC never ask (SPEC §3.3 part four): untrusted, and say why
-    if trust.source == mare_config::trust::Source::Undecided && !no_plugins {
-        eprintln!(
-            "mare: this folder has project resources (.mare/…, .agents/skills) that were not loaded: \
-             it isn't trusted yet — pass --approve, or open mare here once and answer the trust question"
-        );
-    }
     // CLI overrides; the host runs init.lua itself and merges these on top
     let mut cfg = Config::default();
     apply_overrides(&mut cfg);
+    mare_shared::profile::mark("before trust");
+    // the global default as known before init.lua (--set, MARE_TRUST_DEFAULT, state.json); the
+    // plugin layer and an init.lua default settle the rest once the host runs (settle_trust)
+    let trust_default = mare_config::trust::DefaultTrust::before_config(&cfg.value);
+    let trust = mare_config::trust::resolve_with_default(&cwd, mode == Mode::Tui, cli_trust, trust_default);
+    mare_shared::profile::mark("trust resolved");
+    let trusted = !no_plugins && trust.trusted;
     if let Some(m) = &cli.model {
         cfg.value["model"] = serde_json::Value::String(m.clone());
     }
@@ -669,6 +665,8 @@ async fn run(cli: Cli) -> Result<i32> {
         "approve_mcps": cli.approve_mcps,
         // the TUI asks with an overlay after its first frame (then loads them, if trusted)
         "trust_pending": !no_plugins && trust.source == mare_config::trust::Source::Pending,
+        // what decided (Host::settle_trust: plugins and the init.lua default may still decide)
+        "trust_source": trust_source(trust.source),
     });
     let opts = HostOptions {
         cwd: cwd.clone(),
@@ -718,6 +716,10 @@ async fn run(cli: Cli) -> Result<i32> {
                 host.shutdown().await;
                 return Ok(crate::headless::usage_error(json, &msg));
             }
+            if let Err(e) = settle_headless_trust(&host).await {
+                host.shutdown().await;
+                return Ok(crate::headless::usage_error(json, &format!("{e:#}")));
+            }
             if cli.peer {
                 start_peer(&host);
             }
@@ -730,6 +732,11 @@ async fn run(cli: Cli) -> Result<i32> {
                 eprintln!("mare: {msg}");
                 return Ok(2);
             }
+            if let Err(e) = settle_headless_trust(&host).await {
+                host.shutdown().await;
+                eprintln!("mare: {e:#}");
+                return Ok(2);
+            }
             if cli.peer {
                 start_peer(&host);
             }
@@ -738,6 +745,32 @@ async fn run(cli: Cli) -> Result<i32> {
         Mode::Acp => crate::acp::run(opts).await,
         Mode::Child => unreachable!(),
     }
+}
+
+/// `mare.args.trust_source`: what decided project trust before the host started.
+fn trust_source(s: mare_config::trust::Source) -> &'static str {
+    use mare_config::trust::Source;
+    match s {
+        Source::Cli => "cli",
+        Source::Saved | Source::Asked => "saved",
+        Source::Default => "default",
+        Source::Pending => "pending",
+        Source::Undecided => "undecided",
+        Source::NotNeeded => "none",
+    }
+}
+
+/// Headless and RPC never ask (SPEC §3.3 part four): `trust/resolve` plugins and the configured
+/// default may still decide; when nothing does, the project resources stay unloaded and stderr
+/// says why.
+async fn settle_headless_trust(host: &std::sync::Arc<Host>) -> anyhow::Result<()> {
+    if host.settle_trust().await? {
+        eprintln!(
+            "mare: this folder has project resources (.mare/…, .agents/skills) that were not loaded: \
+             it isn't trusted yet — pass --approve, or open mare here once and answer the trust question"
+        );
+    }
+    Ok(())
 }
 
 /// `mare --version`: version, commit, commit date, target (build.rs).

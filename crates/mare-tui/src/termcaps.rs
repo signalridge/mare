@@ -3,6 +3,8 @@
 //! `docs/TERMINAL_CAPABILITIES.md` (MIT, see THIRD_PARTY_NOTICES.md). `terminal_caps` in init.lua
 //! and the `ui/caps` event still override what this table says.
 
+use crate::style::WidthMethod;
+
 /// What a terminal is known to support.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TermCaps {
@@ -13,6 +15,9 @@ pub struct TermCaps {
     pub emoji_wide: bool,
     pub kitty_keyboard: bool,
     pub bracketed_paste: bool,
+    /// draws a grapheme cluster (ZWJ sequence, VS16 emoji, flag) as one unit: the width rule is
+    /// [`WidthMethod::Unicode`]; otherwise it adds up code points ([`WidthMethod::Wcwidth`])
+    pub graphemes: bool,
     /// the terminal's known rendering quirk, if any
     pub quirk: Option<&'static str>,
 }
@@ -24,7 +29,14 @@ const fn caps(
     kitty: bool,
     quirk: Option<&'static str>,
 ) -> TermCaps {
-    TermCaps { name, truecolor, emoji_wide, kitty_keyboard: kitty, bracketed_paste: true, quirk }
+    TermCaps { name, truecolor, emoji_wide, kitty_keyboard: kitty, bracketed_paste: true, graphemes: true, quirk }
+}
+
+/// A terminal that measures code point by code point (OpenTUI `terminal.zig` sets `wcwidth`
+/// for Terminal.app, tmux and screen; Alacritty, Konsole and VTE don't join clusters either).
+const fn per_code_point(mut c: TermCaps) -> TermCaps {
+    c.graphemes = false;
+    c
 }
 
 /// Terminal.app versions from macOS Tahoe (26) on draw truecolor and wide emoji; earlier ones
@@ -44,15 +56,15 @@ pub fn detect(var: &dyn Fn(&str) -> Option<String>) -> Option<TermCaps> {
             let v: u32 =
                 var("TERM_PROGRAM_VERSION").and_then(|v| v.split('.').next().and_then(|m| m.parse().ok())).unwrap_or(0);
             if v >= TAHOE_TERMINAL {
-                caps("Terminal.app", true, true, false, None)
+                per_code_point(caps("Terminal.app", true, true, false, None))
             } else {
-                caps(
+                per_code_point(caps(
                     "Terminal.app (before macOS Tahoe)",
                     false,
                     false,
                     false,
                     Some("no truecolor (RGB clamped to 256 colours); many emoji drawn one cell wide"),
-                )
+                ))
             }
         }
         "iTerm.app" => caps("iTerm2", true, true, true, None),
@@ -70,13 +82,19 @@ pub fn detect(var: &dyn Fn(&str) -> Option<String>) -> Option<TermCaps> {
             } else if var("WEZTERM_EXECUTABLE").is_some() || var("WEZTERM_PANE").is_some() {
                 caps("WezTerm", true, true, true, None)
             } else if var("ALACRITTY_SOCKET").is_some() || var("ALACRITTY_WINDOW_ID").is_some() || term == "alacritty" {
-                caps("Alacritty", true, true, true, None)
+                per_code_point(caps("Alacritty", true, true, true, None))
             } else if var("WT_SESSION").is_some() {
                 caps("Windows Terminal", true, true, false, Some("ConPTY can drop rapid escape sequences"))
             } else if var("KONSOLE_VERSION").is_some() {
-                caps("Konsole", true, true, false, Some("reflow on resize can briefly corrupt the display"))
+                per_code_point(caps(
+                    "Konsole",
+                    true,
+                    true,
+                    false,
+                    Some("reflow on resize can briefly corrupt the display"),
+                ))
             } else if var("VTE_VERSION").is_some() {
-                caps("GNOME Terminal (VTE)", true, true, false, None)
+                per_code_point(caps("GNOME Terminal (VTE)", true, true, false, None))
             } else {
                 return None;
             }
@@ -85,14 +103,40 @@ pub fn detect(var: &dyn Fn(&str) -> Option<String>) -> Option<TermCaps> {
     // multiplexers sit in between: their own width tables and escape filtering
     if var("TMUX").is_some() {
         c.kitty_keyboard = false;
+        c.graphemes = false;
         c.quirk = Some("tmux: own width table and escape filtering (truecolor needs terminal-features RGB)");
     } else if var("STY").is_some() {
         c.truecolor = false;
         c.emoji_wide = false;
         c.kitty_keyboard = false;
+        c.graphemes = false;
         c.quirk = Some("screen: no truecolor, outdated width tables");
     }
     Some(c)
+}
+
+/// The width rule for this terminal (SPEC §6.4.1 宽度和换行, after OpenTUI `terminal.zig`
+/// 700-870): `MARE_WIDTH_METHOD=unicode|wcwidth` forces one; a terminal that reports mode 2027
+/// (grapheme clustering) as set measures clusters; otherwise the capability table decides, and
+/// an unknown terminal gets the conservative per-code-point rule (a cluster measured too wide
+/// only leaves blank cells, one measured too narrow wraps the row). Multiplexers keep their
+/// own width table whatever the outer terminal answers.
+pub fn width_method(var: &dyn Fn(&str) -> Option<String>, mode_2027_set: Option<bool>) -> WidthMethod {
+    if let Some(m) = var("MARE_WIDTH_METHOD").as_deref().and_then(WidthMethod::parse) {
+        return m;
+    }
+    let mux = {
+        let var = |k: &str| var(k).filter(|v| !v.is_empty());
+        let term = var("TERM").unwrap_or_default();
+        var("TMUX").is_some() || var("STY").is_some() || term.starts_with("tmux") || term.starts_with("screen")
+    };
+    if mode_2027_set == Some(true) && !mux {
+        return WidthMethod::Unicode;
+    }
+    match detect(var) {
+        Some(c) if c.graphemes && !mux => WidthMethod::Unicode,
+        _ => WidthMethod::Wcwidth,
+    }
 }
 
 /// Cells kept free at the end of every row (SPEC §8.1 字符宽度: "tmux 和 screen 有自己的宽度表，
@@ -111,6 +155,21 @@ pub fn line_end_margin(var: &dyn Fn(&str) -> Option<String>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn width_method_follows_env_then_mode_2027_then_the_table() {
+        let ghostty = [("TERM_PROGRAM", "ghostty")];
+        assert_eq!(width_method(&env(&ghostty), None), WidthMethod::Unicode);
+        assert_eq!(width_method(&env(&[("TERM_PROGRAM", "Apple_Terminal")]), None), WidthMethod::Wcwidth);
+        assert_eq!(width_method(&env(&[("TERM", "xterm")]), None), WidthMethod::Wcwidth, "unknown: conservative");
+        assert_eq!(width_method(&env(&[("TERM", "xterm")]), Some(true)), WidthMethod::Unicode, "2027 is set");
+        let tmux = [("TERM_PROGRAM", "ghostty"), ("TMUX", "/tmp/x")];
+        assert_eq!(width_method(&env(&tmux), Some(true)), WidthMethod::Wcwidth, "tmux measures itself");
+        let forced = [("TERM_PROGRAM", "Apple_Terminal"), ("MARE_WIDTH_METHOD", "unicode")];
+        assert_eq!(width_method(&env(&forced), Some(false)), WidthMethod::Unicode);
+        let forced = [("TERM_PROGRAM", "ghostty"), ("MARE_WIDTH_METHOD", "wcwidth")];
+        assert_eq!(width_method(&env(&forced), Some(true)), WidthMethod::Wcwidth);
+    }
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())

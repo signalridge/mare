@@ -2386,6 +2386,9 @@ impl App {
             // draws many emoji one cell wide (the ui plugin picks ASCII icons there)
             "emoji_wide": mare_tui::termcaps::detect(&env).is_none_or(|c| c.emoji_wide),
             "terminal": mare_tui::termcaps::detect(&env).map(|c| c.name).unwrap_or(""),
+            // the width rule (SPEC §6.4.1): MARE_WIDTH_METHOD, then the mode 2027 answer, then
+            // the table — "unicode" (grapheme clusters) or "wcwidth" (code point by code point)
+            "width_method": mare_tui::termcaps::width_method(&env, probe.grapheme_set).name(),
             // SPEC §6.5.1 / §6.5.3: image protocol, OSC 8 links, cell size, what the probe heard
             "images": image_protocol(&self.host.kernel.config(), &env, Some(probe)).name(),
             "hyperlinks": hyperlinks_by_env(&env),
@@ -2434,6 +2437,11 @@ impl App {
             && self.renderer.color != ColorMode::NoColor
         {
             self.renderer.color = if b { ColorMode::TrueColor } else { ColorMode::Ansi256 };
+        }
+        if let Some(m) =
+            caps.get("width_method").and_then(|v| v.as_str()).and_then(mare_shared::style::WidthMethod::parse)
+        {
+            mare_shared::style::set_width_method(m);
         }
         if let Some(p) = caps.get("images").and_then(|v| v.as_str()).and_then(mare_tui::image::Protocol::parse) {
             mare_tui::image::set_protocol(p);
@@ -3117,9 +3125,7 @@ fn read_probe() -> ProbeReply {
         }
         buf.extend_from_slice(&chunk[..n as usize]);
         // the DA1 reply (`ESC [ ? … c`) comes last: stop as soon as it arrived
-        if let Some(i) = buf.windows(3).rposition(|w| w == b"\x1b[?")
-            && buf[i..].iter().skip(3).find(|b| (0x40..=0x7E).contains(*b)) == Some(&b'c')
-        {
+        if mare_tui::term_input::probe_complete(&buf) {
             break;
         }
     }
@@ -3570,6 +3576,15 @@ fn startup_blocked_notice(error: &str) -> String {
     format!("Startup blocked: {error} — prompts wait; /new, /resume or /reload can fix it")
 }
 
+/// After the first frame: `trust/resolve` plugins and the configured default settle the trust
+/// decision ([`Host::settle_trust`]); when nothing does and the default is to ask, the overlay.
+async fn settle_and_ask_trust(host: &std::sync::Arc<Host>) -> Result<()> {
+    if host.settle_trust().await? {
+        ask_trust(host).await?;
+    }
+    Ok(())
+}
+
 async fn ask_trust(host: &std::sync::Arc<Host>) -> Result<()> {
     use mare_host::TrustChoice;
     let cwd = host.cwd.display().to_string();
@@ -3655,6 +3670,8 @@ pub async fn run(
     let margin = mare_tui::termcaps::line_end_margin(&|k| std::env::var(k).ok());
     ui.width.store(w.saturating_sub(margin as u16).max(1), std::sync::atomic::Ordering::Relaxed);
     ui.height.store(h, std::sync::atomic::Ordering::Relaxed);
+    // the width rule from the environment until the probe's mode 2027 answer refines it
+    mare_shared::style::set_width_method(mare_tui::termcaps::width_method(&|k| std::env::var(k).ok(), None));
 
     let opts_perf = opts.config.get("perf").cloned().unwrap_or_else(|| serde_json::json!({}));
     let guard = TermGuard::enter()?;
@@ -3662,7 +3679,6 @@ pub async fn run(
     // are captured from here on and committed above the live area (SPEC §6.4.1 外部输出)
     mare_tui::capture::start();
     // project trust still undecided: the overlay comes after the first frame (SPEC §3.3)
-    let trust_pending = opts.args.get("trust_pending").and_then(|v| v.as_bool()).unwrap_or(false);
     let (waiting_tx, mut waiting_rx) = oneshot::channel();
     let startup = Host::with_ui_first_frame(opts, ui.clone(), waiting_tx);
     tokio::pin!(startup);
@@ -3878,7 +3894,7 @@ pub async fn run(
                 let h = host.clone();
                 let ready_tx = app.app_tx.clone();
                 tokio::task::spawn_local(async move {
-                    if trust_pending && let Err(error) = ask_trust(&h).await {
+                    if let Err(error) = settle_and_ask_trust(&h).await {
                         let _ = ready_tx.send(AppMsg::StartupFailed(format!("{error:#}"), StartupFailure::Trust));
                         return;
                     }
@@ -3902,8 +3918,8 @@ pub async fn run(
                 // reader starts when it's done (keys typed meanwhile are replayed)
                 let flavor = host.kernel.config().get("flavor").and_then(|v| v.as_str()).map(str::to_string);
                 let osc11 = flavor.as_deref().unwrap_or("auto") == "auto";
-                // (Unix: the batched probe; Windows: the background only, through the console
-                // handles — see below)
+                // (Unix: written through the write exit and read from stdin; Windows: the same
+                // query written and read through the console handles — see below)
                 if events.is_some() {
                     app.publish_caps(&Default::default());
                 } else if cfg!(unix)
@@ -3914,15 +3930,21 @@ pub async fn run(
                     mare_tui::out::write_own(mare_tui::term_input::probe_query(osc11, wl));
                     bg_query = Some(tokio::task::spawn_blocking(read_probe));
                 } else if cfg!(windows)
-                    && osc11
                     && std::env::var_os("MARE_NO_TERM_PROBE").is_none()
                     && std::env::var_os("MARE_NO_OSC11").is_none()
                 {
-                    // Windows: the background via the raw console handles (Codex terminal_probe
-                    // Windows path), before the key reader starts so the reply isn't read as keys
-                    bg_query = Some(tokio::task::spawn_blocking(|| {
-                        let rgb = mare_tui::winprobe::background(Duration::from_millis(100));
-                        (rgb, Default::default(), Vec::new())
+                    // Windows: the same probe (background, DECRQM, kitty keyboard flags, cursor
+                    // position, DA1) through the raw console handles (Codex terminal_probe
+                    // Windows path), before the key reader starts so the replies aren't read as
+                    // keys; a console that doesn't answer OSC 11 has its color table
+                    let wl = mare_tui::term_input::query_whitelisted(&|k| std::env::var(k).ok());
+                    let query = mare_tui::term_input::probe_query(osc11, wl);
+                    bg_query = Some(tokio::task::spawn_blocking(move || {
+                        let buf = mare_tui::winprobe::probe(&query, Duration::from_millis(100)).unwrap_or_default();
+                        let rgb = mare_tui::term_input::parse_osc11(&String::from_utf8_lossy(&buf))
+                            .or_else(|| if osc11 { mare_tui::winprobe::console_background() } else { None });
+                        let typed = mare_tui::term_input::strip_replies(&buf);
+                        (rgb, mare_tui::term_input::parse_probe(&buf), typed)
                     }));
                 } else {
                     app.publish_caps(&Default::default());
@@ -4198,7 +4220,6 @@ pub mod testkit {
         started: bool,
         taps: mpsc::Receiver<mare_kernel::TapEvent>,
         turns_ended: usize,
-        trust_pending: bool,
         _lock: std::sync::MutexGuard<'static, ()>,
     }
 
@@ -4213,7 +4234,6 @@ pub mod testkit {
             // the write exit and render state are process-global
             let lock = mare_tui::out::test_lock();
             let _ = mare_tui::out::capture(true);
-            let trust_pending = opts.args.get("trust_pending").and_then(|v| v.as_bool()).unwrap_or(false);
             let ui = UiShared::new();
             let (tx, ui_rx) = mpsc::unbounded_channel();
             *ui.tx.write().unwrap() = Some(tx);
@@ -4230,7 +4250,7 @@ pub mod testkit {
             // read every typed line + Enter as a pasted newline. Its timing has its own tests
             // (`mare_tui::paste`)
             app.burst_enabled = false;
-            Ok(Self { app, ui, ui_rx, app_rx, host, started: false, taps, turns_ended: 0, trust_pending, _lock: lock })
+            Ok(Self { app, ui, ui_rx, app_rx, host, started: false, taps, turns_ended: 0, _lock: lock })
         }
 
         /// Run queued UI commands and app messages, let Lua tasks progress, and draw one frame.
@@ -4247,9 +4267,8 @@ pub mod testkit {
                 self.app.publish_caps(&Default::default());
                 let h = self.host.clone();
                 let tx = self.app.app_tx.clone();
-                let trust_pending = self.trust_pending;
                 tokio::task::spawn_local(async move {
-                    if trust_pending && let Err(error) = ask_trust(&h).await {
+                    if let Err(error) = settle_and_ask_trust(&h).await {
                         let _ = tx.send(AppMsg::StartupFailed(format!("{error:#}"), StartupFailure::Trust));
                         return;
                     }

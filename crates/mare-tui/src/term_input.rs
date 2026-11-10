@@ -59,6 +59,9 @@ pub struct Probe {
     pub sync: Option<bool>,
     /// DECRPM for mode 2027 (grapheme-cluster widths)
     pub grapheme: Option<bool>,
+    /// mode 2027 is on now (DECRPM 1 = set, 3 = permanently set): the terminal measures
+    /// grapheme clusters (the width rule, `termcaps::width_method`)
+    pub grapheme_set: Option<bool>,
     /// XTGETTCAP `RGB` / `Tc` answered as valid
     pub truecolor: Option<bool>,
     /// kitty keyboard protocol flags (answer to `CSI ? u`)
@@ -99,6 +102,13 @@ pub fn probe_query(osc11: bool, whitelisted: bool) -> Vec<u8> {
     q
 }
 
+/// The DA1 reply (`ESC [ ? … c`) fences the probe: every terminal answers it, after the rest.
+pub fn probe_complete(buf: &[u8]) -> bool {
+    buf.windows(3)
+        .rposition(|w| w == b"\x1b[?")
+        .is_some_and(|i| buf[i..].iter().skip(3).find(|b| (0x40..=0x7E).contains(*b)) == Some(&b'c'))
+}
+
 /// Parse the probe replies (any order, mixed with typed keys).
 pub fn parse_probe(buf: &[u8]) -> Probe {
     let s = String::from_utf8_lossy(buf);
@@ -116,7 +126,10 @@ pub fn parse_probe(buf: &[u8]) -> Probe {
                 let ok = ps.map(|v| (1..=3).contains(&v));
                 match mode {
                     "2026" => p.sync = ok,
-                    "2027" => p.grapheme = ok,
+                    "2027" => {
+                        p.grapheme = ok;
+                        p.grapheme_set = ps.map(|v| v == 1 || v == 3);
+                    }
                     _ => {}
                 }
             }
@@ -395,6 +408,7 @@ mod tests {
             Probe {
                 sync: Some(true),
                 grapheme: Some(false),
+                grapheme_set: Some(false),
                 truecolor: Some(true),
                 kitty: Some(1),
                 cursor_row: Some(12),
@@ -406,6 +420,18 @@ mod tests {
         // typed `h`, `i` and the Left arrow survive; every reply is gone
         assert_eq!(strip_replies(buf), b"hi\x1b[D");
         assert_eq!(parse_probe(b"\x1b[3;7R\x1b[?62c").kitty, None, "no kitty answer: legacy keys");
+        // mode 2027: 1 / 3 = on (clusters measured), 2 = known but off
+        let on = parse_probe(b"\x1b[?2027;1$y\x1b[?62c");
+        assert_eq!((on.grapheme, on.grapheme_set), (Some(true), Some(true)));
+        let off = parse_probe(b"\x1b[?2027;2$y\x1b[?62c");
+        assert_eq!((off.grapheme, off.grapheme_set), (Some(true), Some(false)));
+    }
+
+    #[test]
+    fn the_probe_is_complete_once_the_da1_fence_arrived() {
+        assert!(!probe_complete(b"\x1b]11;rgb:0000/0000/0000\x1b\\\x1b[?1u"));
+        assert!(!probe_complete(b"\x1b[?2026;2$y"), "a DECRPM is not the fence");
+        assert!(probe_complete(b"\x1b[?2026;2$y\x1b[12;1R\x1b[?62;22c"));
     }
 
     #[test]
