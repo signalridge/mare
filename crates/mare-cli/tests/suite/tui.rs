@@ -1543,7 +1543,7 @@ async fn statusline_picker_hides_a_segment_and_saves_it() {
 }
 
 #[tokio::test]
-async fn startup_input_waits_for_resume_picker_and_uses_resumed_context() {
+async fn startup_input_stays_in_the_editor_until_the_resume_picker_settles() {
     local(async {
         let env = TestEnv::new().await;
         env.write_session(
@@ -1554,40 +1554,30 @@ async fn startup_input_waits_for_resume_picker_and_uses_resumed_context() {
         let mut opts = env.host().faux(json!([])).args(json!({ "resume": "" })).opts;
         opts.mode = Mode::Tui;
         let mut vt = Vt::new(opts, 80, 24).await.unwrap();
-        vt.type_str("queued question");
+        vt.type_str("typed early");
         vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
         let mut parser = vt100::Parser::new(nz(24), nz(80), 2000);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            vt.frame().await;
-            parser.process(&vt.output());
-            if parser.screen().contents().contains("Resume session") {
-                break;
-            }
-            assert!(Instant::now() < deadline, "resume picker did not open: {}", parser.screen().contents());
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(vt.turns_ended(), 0, "queued prompt ran before the session was selected");
+        pump_until(&mut vt, &mut parser, "resume picker did not open", |_, s| s.contains("Resume session")).await;
+        assert_eq!(vt.turns_ended(), 0, "nothing is sent before the session is selected");
         vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
-        loop {
-            vt.frame().await;
-            parser.process(&vt.output());
-            if vt.turns_ended() > 0 {
-                break;
-            }
-            assert!(Instant::now() < deadline, "queued prompt never ran: {}", parser.screen().contents());
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        pump_until(&mut vt, &mut parser, "startup did not finish", |vt, _| !vt.starting()).await;
+        settle(&mut vt, &mut parser).await;
+        assert_eq!(vt.turns_ended(), 0, "the refused prompt is not sent once startup is ready");
+        assert_eq!(vt.editor_text(), "typed early", "the text stays in the input box");
+        vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
+        pump_until(&mut vt, &mut parser, "the prompt never ran", |vt, _| vt.turns_ended() > 0).await;
         global(&vt.host, "AG", vt.host.service_table("agent").unwrap());
         let messages: String = eval(&vt.host, "return mare.json.encode(AG:messages(nil))").await;
-        assert!(messages.contains("earlier context") && messages.contains("queued question"), "{messages}");
+        assert!(messages.contains("earlier context") && messages.contains("typed early"), "{messages}");
         vt.host.shutdown().await;
     })
     .await
 }
 
+/// Enter while startup is still in progress (here: the trust question) sends nothing and holds
+/// nothing (pi `handleStartupSubmit`): the text stays and a notice says why.
 #[tokio::test]
-async fn startup_input_waits_for_project_trust_decision() {
+async fn startup_input_is_not_sent_while_project_trust_is_undecided() {
     local(async {
         let env = TestEnv::new().await;
         std::fs::create_dir_all(env.cwd.join(".mare")).unwrap();
@@ -1595,33 +1585,22 @@ async fn startup_input_waits_for_project_trust_decision() {
         let mut opts = env.host().faux(json!([])).args(json!({ "trust_pending": true })).opts;
         opts.mode = Mode::Tui;
         let mut vt = Vt::new(opts, 80, 24).await.unwrap();
-        vt.type_str("queued while trusting");
+        vt.type_str("typed while trusting");
         vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
         let mut parser = vt100::Parser::new(nz(24), nz(80), 2000);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            vt.frame().await;
-            parser.process(&vt.output());
-            if parser.screen().contents().contains("Trust this folder?") {
-                break;
-            }
-            assert!(Instant::now() < deadline, "trust dialog did not open: {}", parser.screen().contents());
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(vt.turns_ended(), 0, "queued prompt ran before trust was decided");
+        pump_until(&mut vt, &mut parser, "trust dialog did not open", |_, s| s.contains("Trust this folder?")).await;
+        assert_eq!(vt.turns_ended(), 0, "prompt ran before trust was decided");
         vt.key(KeyEvent::new(KeyCode::Escape, Modifiers::NONE));
-        loop {
-            vt.frame().await;
-            parser.process(&vt.output());
-            if vt.turns_ended() > 0 {
-                break;
-            }
-            assert!(Instant::now() < deadline, "queued prompt never ran: {}", parser.screen().contents());
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        pump_until(&mut vt, &mut parser, "startup did not finish", |vt, _| !vt.starting()).await;
+        pump_until(&mut vt, &mut parser, "the notice", |_, s| s.contains("Startup is still in progress")).await;
+        settle(&mut vt, &mut parser).await;
+        assert_eq!(vt.turns_ended(), 0, "nothing is sent on its own once startup is ready");
+        assert_eq!(vt.editor_text(), "typed while trusting");
+        vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
+        pump_until(&mut vt, &mut parser, "the prompt never ran", |vt, _| vt.turns_ended() > 0).await;
         global(&vt.host, "AG", vt.host.service_table("agent").unwrap());
         let messages: String = eval(&vt.host, "return mare.json.encode(AG:messages(nil))").await;
-        assert!(messages.contains("queued while trusting"), "{messages}");
+        assert!(messages.contains("typed while trusting"), "{messages}");
         vt.host.shutdown().await;
     })
     .await
@@ -1637,17 +1616,9 @@ async fn startup_input_is_not_sent_when_resume_fails() {
         vt.type_str("must not be sent");
         vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
         let mut parser = vt100::Parser::new(nz(24), nz(80), 2000);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            vt.frame().await;
-            parser.process(&vt.output());
-            if parser.screen().contents().contains("Startup blocked") {
-                break;
-            }
-            assert!(Instant::now() < deadline, "missing startup error: {}", parser.screen().contents());
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        pump_until(&mut vt, &mut parser, "missing startup error", |_, s| s.contains("Startup blocked")).await;
         assert_eq!(vt.turns_ended(), 0, "prompt ran despite failed resume");
+        assert_eq!(vt.editor_text(), "must not be sent", "the text stays in the input box");
         global(&vt.host, "AG", vt.host.service_table("agent").unwrap());
         let messages: String = eval(&vt.host, "return mare.json.encode(AG:messages(nil))").await;
         assert!(!messages.contains("must not be sent"), "{messages}");
@@ -1668,27 +1639,11 @@ async fn startup_input_is_not_sent_when_trusted_project_config_fails() {
         vt.type_str("must wait for trust");
         vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
         let mut parser = vt100::Parser::new(nz(24), nz(80), 2000);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            vt.frame().await;
-            parser.process(&vt.output());
-            if parser.screen().contents().contains("Trust this folder?") {
-                break;
-            }
-            assert!(Instant::now() < deadline, "missing trust dialog: {}", parser.screen().contents());
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        pump_until(&mut vt, &mut parser, "missing trust dialog", |_, s| s.contains("Trust this folder?")).await;
         vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
-        loop {
-            vt.frame().await;
-            parser.process(&vt.output());
-            if parser.screen().contents().contains("Startup blocked") {
-                break;
-            }
-            assert!(Instant::now() < deadline, "missing startup error: {}", parser.screen().contents());
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        pump_until(&mut vt, &mut parser, "missing startup error", |_, s| s.contains("Startup blocked")).await;
         assert_eq!(vt.turns_ended(), 0, "prompt ran despite failed project config");
+        assert_eq!(vt.editor_text(), "must wait for trust");
         vt.host.shutdown().await;
     })
     .await
@@ -1709,8 +1664,17 @@ async fn pump_until(vt: &mut Vt, parser: &mut vt100::Parser, what: &str, mut don
     }
 }
 
-/// `mare -r` with the picker cancelled starts a new session: input typed meanwhile runs in it,
-/// nothing is blocked (a cancelled picker is not a failed startup).
+/// A few more frames: anything that would start on its own has had the chance to.
+async fn settle(vt: &mut Vt, parser: &mut vt100::Parser) {
+    for _ in 0..10 {
+        vt.frame().await;
+        parser.process(&vt.output());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// `mare -r` with the picker cancelled starts a new session: nothing is blocked (a cancelled
+/// picker is not a failed startup), and the text typed meanwhile is sent with Enter.
 #[tokio::test]
 async fn cancelled_resume_picker_starts_a_new_session() {
     local(async {
@@ -1724,12 +1688,13 @@ async fn cancelled_resume_picker_starts_a_new_session() {
         opts.mode = Mode::Tui;
         let mut vt = Vt::new(opts, 80, 24).await.unwrap();
         vt.type_str("after cancel");
-        vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
         let mut parser = vt100::Parser::new(nz(24), nz(80), 2000);
         pump_until(&mut vt, &mut parser, "resume picker did not open", |_, s| s.contains("Resume session")).await;
         vt.key(KeyEvent::new(KeyCode::Escape, Modifiers::NONE));
-        pump_until(&mut vt, &mut parser, "queued prompt never ran", |vt, _| vt.turns_ended() > 0).await;
+        pump_until(&mut vt, &mut parser, "startup did not finish", |vt, _| !vt.starting()).await;
         assert!(!parser.screen().contents().contains("Startup blocked"), "{}", parser.screen().contents());
+        vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
+        pump_until(&mut vt, &mut parser, "the prompt never ran", |vt, _| vt.turns_ended() > 0).await;
         global(&vt.host, "AG", vt.host.service_table("agent").unwrap());
         let messages: String = eval(&vt.host, "return mare.json.encode(AG:messages(nil))").await;
         assert!(messages.contains("after cancel") && !messages.contains("earlier context"), "{messages}");
@@ -1746,10 +1711,11 @@ async fn resume_picker_without_sessions_starts_a_new_session() {
         let mut opts = env.host().faux(json!([])).args(json!({ "resume": "" })).opts;
         opts.mode = Mode::Tui;
         let mut vt = Vt::new(opts, 80, 24).await.unwrap();
+        let mut parser = vt100::Parser::new(nz(24), nz(80), 2000);
+        pump_until(&mut vt, &mut parser, "startup did not finish", |vt, _| !vt.starting()).await;
         vt.type_str("nothing to resume");
         vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
-        let mut parser = vt100::Parser::new(nz(24), nz(80), 2000);
-        pump_until(&mut vt, &mut parser, "queued prompt never ran", |vt, _| vt.turns_ended() > 0).await;
+        pump_until(&mut vt, &mut parser, "the prompt never ran", |vt, _| vt.turns_ended() > 0).await;
         assert!(!parser.screen().contents().contains("Startup blocked"), "{}", parser.screen().contents());
         assert!(crate_resume_error(&vt).await.is_none());
         vt.host.shutdown().await;
@@ -1762,8 +1728,9 @@ async fn crate_resume_error(vt: &Vt) -> Option<String> {
     eval::<Option<String>>(&vt.host, "return SS:info(nil).resume_error").await
 }
 
-/// A blocked startup never traps the input: slash commands still run, and a `/new` that fixes
-/// what blocked it (here `-c` with nothing to continue) releases the held prompt.
+/// A blocked startup never traps the input: slash commands still run, prompts are refused (the
+/// text stays, the notice says what failed and how to fix it), and a `/new` that fixes what
+/// blocked it (here `-c` with nothing to continue) sends nothing on its own (pi).
 #[tokio::test]
 async fn blocked_startup_runs_slash_commands_and_new_unblocks_it() {
     local(async {
@@ -1771,19 +1738,32 @@ async fn blocked_startup_runs_slash_commands_and_new_unblocks_it() {
         let mut opts = env.host().faux(json!([])).args(json!({ "continue": true })).opts;
         opts.mode = Mode::Tui;
         let mut vt = Vt::new(opts, 80, 24).await.unwrap();
-        vt.type_str("held prompt");
-        vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
         let mut parser = vt100::Parser::new(nz(24), nz(80), 2000);
         pump_until(&mut vt, &mut parser, "missing startup error", |_, s| s.contains("Startup blocked")).await;
+        vt.type_str("refused prompt");
+        vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
+        settle(&mut vt, &mut parser).await;
         assert_eq!(vt.turns_ended(), 0, "prompt ran despite failed resume");
+        assert_eq!(vt.editor_text(), "refused prompt", "the text stays in the input box");
+        assert!(
+            parser.screen().contents().contains("prompts are not sent until then"),
+            "{}",
+            parser.screen().contents()
+        );
         assert!(crate_resume_error(&vt).await.is_some());
+        vt.key(KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL));
         vt.type_str("/new");
         vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
-        pump_until(&mut vt, &mut parser, "/new did not release the held prompt", |vt, _| vt.turns_ended() > 0).await;
+        pump_until(&mut vt, &mut parser, "/new did not lift the block", |_, s| s.contains("Startup unblocked")).await;
         assert!(crate_resume_error(&vt).await.is_none());
+        settle(&mut vt, &mut parser).await;
+        assert_eq!(vt.turns_ended(), 0, "nothing is sent when the block lifts");
+        vt.type_str("after new");
+        vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
+        pump_until(&mut vt, &mut parser, "the prompt never ran", |vt, _| vt.turns_ended() > 0).await;
         global(&vt.host, "AG", vt.host.service_table("agent").unwrap());
         let messages: String = eval(&vt.host, "return mare.json.encode(AG:messages(nil))").await;
-        assert!(messages.contains("held prompt"), "{messages}");
+        assert!(messages.contains("after new") && !messages.contains("refused prompt"), "{messages}");
         vt.host.shutdown().await;
     })
     .await

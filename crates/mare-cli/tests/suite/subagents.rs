@@ -40,7 +40,7 @@ async fn parent(env: &TestEnv, preset: &str, script: Value) -> std::sync::Arc<ma
            function LISTEN()
                C:on("tool/approval", function(call, info)
                    ASKED[#ASKED + 1] = { tool = call.name, origin = call.origin, info_origin = info.origin }
-                   return { decision = ANSWER }
+                   return { decision = ANSWER, grant = GRANT }
                end)
            end"#,
     )
@@ -158,14 +158,24 @@ async fn a_child_approval_reaches_the_parent_with_its_origin_and_allow_runs() {
     .await
 }
 
-/// The parent's sandbox is a hard ceiling for the child VM (per-VM policy state): an approval
-/// the parent gives answers the child's permission question, but it doesn't widen the inherited
-/// sandbox — under a read-only parent the approved write is still refused, visibly.
+/// The parent's sandbox is the child's ceiling, but a call the parent's approval path approves
+/// escalates exactly like the main agent's (SPEC §5.9 part six; Codex `codex_delegate.rs`): it
+/// runs with the policy it was approved under — the workspace write a read-only preset asks
+/// about, or `sandbox_permissions = "all"` outside the sandbox. "Allow once" covers that call
+/// only: the identical call asks again.
 #[tokio::test]
-async fn an_approved_child_call_stays_inside_the_inherited_sandbox() {
+async fn an_approved_child_call_escalates_like_the_main_agent() {
     local(async {
         let env = TestEnv::new().await;
-        let h = parent(&env, "read-only", write_script("r.txt")).await;
+        let write = json!({ "name": "write", "arguments": { "path": "r.txt", "content": "hi" } });
+        let script = json!([
+            { "tool_calls": [write] },
+            { "tool_calls": [write] },
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": "printf hi > b.txt",
+                "sandbox_permissions": "all", "justification": "write the b file" } }] },
+            { "text": "done" }
+        ]);
+        let h = parent(&env, "read-only", script).await;
         let (asked, messages): (usize, String) = eval(
             &h,
             r#"LISTEN()
@@ -174,9 +184,35 @@ async fn an_approved_child_call_stays_inside_the_inherited_sandbox() {
                return #ASKED, mare.json.encode(ok and res.messages or res)"#,
         )
         .await;
-        assert_eq!(asked, 1, "the approval still reaches the parent");
-        assert!(!env.cwd.join("r.txt").exists(), "{messages}");
-        assert!(messages.contains("sandbox") || messages.contains("denied"), "the refusal is visible: {messages}");
+        assert_eq!(asked, 3, "every escalation reaches the parent; allow once covers one call: {messages}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("r.txt")).unwrap(), "hi", "{messages}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("b.txt")).unwrap(), "hi", "{messages}");
+        assert!(!messages.contains("denied"), "{messages}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// "Allow for this session" in the parent covers the child's identical calls, as it does for the
+/// main agent: the repeat runs escalated without asking again.
+#[tokio::test]
+async fn a_child_session_approval_keeps_the_escalation_for_identical_calls() {
+    local(async {
+        let env = TestEnv::new().await;
+        let write = json!({ "name": "write", "arguments": { "path": "s.txt", "content": "hi" } });
+        let script = json!([{ "tool_calls": [write] }, { "tool_calls": [write] }, { "text": "done" }]);
+        let h = parent(&env, "read-only", script).await;
+        let (asked, messages): (usize, String) = eval(
+            &h,
+            r#"GRANT = "allow_session" LISTEN()
+               local a = mare.agent.spawn({ prompt = "write s", cwd = CWD, no_session = true })
+               local ok, res = pcall(a.wait, a)
+               return #ASKED, mare.json.encode(ok and res.messages or res)"#,
+        )
+        .await;
+        assert_eq!(asked, 1, "{messages}");
+        assert!(env.cwd.join("s.txt").exists());
+        assert!(!messages.contains("denied"), "the repeat ran escalated too: {messages}");
         h.shutdown().await;
     })
     .await

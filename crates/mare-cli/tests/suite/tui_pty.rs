@@ -123,6 +123,25 @@ impl Pty {
         }
     }
 
+    /// Type `text` and press Enter until `sent` shows: Enter while startup is still in progress
+    /// sends nothing and keeps the text in the input box (pi `handleStartupSubmit`), so it is
+    /// pressed again until the prompt goes.
+    fn prompt(&mut self, text: &str, what: &str, sent: impl Fn(&str) -> bool) {
+        self.send(text.as_bytes());
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            self.send(b"\r");
+            let retry = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < retry {
+                if sent(&self.text()) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(Instant::now() < end, "timed out waiting for {what}; output tail: {:?}", tail(&self.text(), 600));
+        }
+    }
+
     fn send(&mut self, b: &[u8]) {
         let w = self.writer.as_mut().expect("terminal still open");
         w.write_all(b).unwrap();
@@ -224,8 +243,7 @@ fn quitting_restores_the_terminal() {
 fn a_hangup_exits_with_the_session_on_disk() {
     let mut p = Pty::start(json!([{ "text": "remember this answer" }]), false);
     p.wait_for("the input box", |s| s.contains(INPUT_BOX));
-    p.send(b"keep me\r");
-    p.wait_for("the answer", |s| s.contains("remember this answer"));
+    p.prompt("keep me", "the answer", |s| s.contains("remember this answer"));
     p.hang_up();
     let _ = p.wait_exit(15);
     let sessions = p.home.path().join("state/sessions");
@@ -244,8 +262,7 @@ fn ctrl_c_interrupts_the_turn_then_quits() {
     let slow = "z".repeat(3000);
     let mut p = Pty::start(json!([{ "text": slow, "delay_ms": 20 }]), false);
     p.wait_for("the input box", |s| s.contains(INPUT_BOX));
-    p.send(b"go slowly\r");
-    p.wait_for("streaming", |s| s.contains("zzzzzzzz"));
+    p.prompt("go slowly", "streaming", |s| s.contains("zzzzzzzz"));
     // first level: interrupts the turn — the stream stops — and mare keeps running
     p.send(b"\x03");
     let zs = |s: &str| s.matches('z').count();
@@ -288,7 +305,7 @@ fn a_second_ctrl_c_while_stopping_sigkills_the_process_group() {
         "plugins = { tools = { shell_session = \"fresh\" }, permissions = { preset = \"full-access\", untrusted_preset = \"full-access\" } }",
     );
     p.wait_for("the input box", |s| s.contains(INPUT_BOX));
-    p.send(b"go\r");
+    p.prompt("go", "the command", |s| screen(s).contains("SLEEPPID="));
     let end = Instant::now() + Duration::from_secs(20);
     let pid = loop {
         // the live output under the running command (`echo $!`)

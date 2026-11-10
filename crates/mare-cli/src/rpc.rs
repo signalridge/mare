@@ -346,6 +346,15 @@ async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Result<J, (i64,
         }
         methods::PROMPT => {
             let pp: proto::PromptParams = params_req(p).map_err(invalid)?;
+            // a blocked startup (`-c` / `--resume` found no session) refuses prompts instead of
+            // holding them or running them in a silent new session (SPEC §3.3, §5.3.2); the
+            // block lifts with `session.new` / `session.resume`
+            if let Some(err) = crate::headless::resume_error(host).await {
+                return Err((
+                    codes::INTERNAL_ERROR,
+                    format!("startup blocked: {err} — session.new or session.resume can fix it"),
+                ));
+            }
             // idempotency (SPEC §5.8): the same `requestId` in the same session returns the first
             // answer's turn instead of starting another turn
             let dedupe_key = match pp.request_id.as_deref().filter(|r| !r.is_empty()) {

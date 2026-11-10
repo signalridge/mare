@@ -686,8 +686,13 @@ async fn interactive_frame_and_input_precede_slow_package_install() {
         let mut parser = vt100::Parser::new(std::num::NonZeroU16::new(30).unwrap(), std::num::NonZeroU16::new(100).unwrap(), 2000);
         let mut bytes = [0u8; 8192];
         let start = Instant::now();
-        let mut queued = false;
+        // Enter during the install sends nothing and holds nothing (pi `handleStartupSubmit`): the
+        // text stays in the input box; once startup is ready nothing goes on its own, and Enter
+        // sends it
+        let mut typed = false;
         let mut released = false;
+        let mut ready_at: Option<Instant> = None;
+        let mut last_enter = Instant::now();
         let mut answered = false;
         while start.elapsed() < Duration::from_secs(30) {
             match master.read(&mut bytes) {
@@ -697,14 +702,26 @@ async fn interactive_frame_and_input_precede_slow_package_install() {
                 Err(e) => panic!("reading startup pty: {e}"),
             }
             let screen = parser.screen().contents();
-            if started.exists() && screen.contains("Installing packages (0/1): me/slow") && !queued {
+            if started.exists() && screen.contains("Installing packages (0/1): me/slow") && !typed {
                 master.write_all(b"hello\r").unwrap();
-                queued = true;
+                typed = true;
             }
-            if queued && screen.contains("1 queued") && !released {
+            if typed && screen.contains("startup is still in progress") && screen.contains("hello") && !released {
                 assert!(!screen.contains("echo: hello"), "request started before installation: {screen}");
                 std::fs::write(&release, "go").unwrap();
                 released = true;
+            }
+            if released && ready_at.is_none() && !screen.contains("Installing packages") {
+                ready_at = Some(Instant::now());
+            }
+            if let Some(at) = ready_at {
+                if at.elapsed() < Duration::from_millis(800) {
+                    assert!(!screen.contains("echo: hello"), "sent on its own after the install: {screen}");
+                } else if last_enter.elapsed() > Duration::from_millis(300) {
+                    // Enter until startup (trust, session) is ready: a refused Enter keeps the text
+                    master.write_all(b"\r").unwrap();
+                    last_enter = Instant::now();
+                }
             }
             if released && screen.contains("echo: hello") { answered = true; break; }
             if let Some(status) = child.try_wait().unwrap() { panic!("mare exited {status}; screen: {screen}"); }
@@ -713,7 +730,7 @@ async fn interactive_frame_and_input_precede_slow_package_install() {
         let screen = parser.screen().contents();
         let _ = child.kill();
         let _ = child.wait();
-        assert!(queued && released && answered, "queued={queued} released={released} answered={answered}; screen: {screen}");
+        assert!(typed && released && answered, "typed={typed} released={released} answered={answered}; screen: {screen}");
     }).await
 }
 

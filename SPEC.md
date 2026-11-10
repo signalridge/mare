@@ -263,6 +263,8 @@ return {
 
 **“能打字”和“能发送”分开**：第一帧之前**不等网络、不等可以推迟的项目扫描**；必要的本地读取（`state.json`、`init.lua`、插件字节码）计入启动测量。第 6.7 节的性能数值仅供参考，不作为默认配置或项目完成的硬门槛；第三方插件和用户配置的耗时由 `/profile` 如实报告。画出第一帧就能打字；发送消息时才等一个就绪屏障（当前 provider 的认证、`direct` 级别的 MCP 工具、AGENTS.md、skills 的索引）。这些工作在第一帧之后立刻在后台并行开始；按下回车时还没就绪，状态栏显示正在等什么（如“正在连接 MCP: github”），就绪后自动发送。
 
+**启动还没完成或被阻止时，回车不发送、也不暂存**（用户决定，照 pi `packages/coding-agent/src/modes/interactive/interactive-mode.ts:1025-1028` 启动期间把提交交给 `handleStartupSubmit`、`:3310-3313` 把文字放回输入框并显示 “Startup is still in progress”；不照 Codex `tui/src/chatwidget/input_flow.rs` 在会话配置好之前把消息排队、之后自动发送）：两种情形——启动被阻止（`-c` / `--resume` 续接失败、信任或项目配置加载失败），或者还在进行（缺包的安装画面、信任询问、续接选择器）。这时按回车，普通提示留在输入框，通知和状态行写明原因（进行中：“Startup is still in progress”；被阻止：“Startup blocked: <原因> — /new, /resume or /reload can fix it”），不排队；阻止解除或启动就绪后**不自动发送**，用户再按一次回车才发出。被阻止时斜杠命令照常执行（`/new`、`/resume`、`/reload`、`/quit` 等用来修复或退出）；还在进行时照 pi 连斜杠命令也留在输入框。命令行给的初始提示在启动就绪后发送，启动被阻止时放进输入框。headless 续接失败报错退出（退出码 1），RPC 的 `prompt` 返回错误（`startup blocked: …`），都不等待。**上面的就绪屏障不变**：启动完成之后发出的消息，照旧在发送时等 provider 认证、`direct` 级别的 MCP（最多 10 秒）等就绪，状态栏显示在等什么。
+
 **真正可以推迟的工作**（第一次用到时才做）：
 
 | 工作 | 什么时候做 | 参考 |
@@ -379,7 +381,7 @@ mare.packages {
 
 **三、自动安装和管理**
 
-- **启动时自动安装缺的包**（lazy.nvim 的 `install.missing`）：在加载插件之前做；交互界面先显示可输入的启动画面，再在后台安装，安装期间的输入暂存。启用的必要包安装失败、超时或无法加载时必须明确报错并阻止首次请求，不能悄悄丢掉权限、工具或 provider 后继续；用户明确禁用的包不属于必要包。其余入口也必须在首次请求前检查这一条件。安装进度显示在活动区，装好的只写日志；（当前实现）交互启动已增加安装前画面；Host 在各入口检查启用包及插件启动失败（不论是否声明了包，插件定义、包钩子或启动失败都一样处理）：Host 照常启动，以便 `/pkg` 和 `/reload` 能修复（离线时新声明的包装不上也不会让 mare 无法启动），只是通过 `request/ready` 和 `tool/before` 拒绝请求并写明原因（如 “required packages unavailable: … — run /pkg”），完整的 `/reload` 成功后解除；但 provider、上下文和可替换服务的完整统一就绪契约仍待验证；
+- **启动时自动安装缺的包**（lazy.nvim 的 `install.missing`）：在加载插件之前做；交互界面先显示可输入的启动画面，再在后台安装；**安装期间按回车不发送、也不暂存**（用户决定，照 pi `packages/coding-agent/src/modes/interactive/interactive-mode.ts` 的 `handleStartupSubmit`：文字留在输入框里，状态行写明“startup is still in progress”），启动就绪后不会自动发送，再按一次回车才发出；启动被阻止的规则见第 5.3.2 节；headless 和 RPC 在安装完成前不开始处理（`Host` 启动完成之后才读入提示），安装失败时按下面的规则拒绝请求。启用的必要包安装失败、超时或无法加载时必须明确报错并阻止首次请求，不能悄悄丢掉权限、工具或 provider 后继续；用户明确禁用的包不属于必要包。其余入口也必须在首次请求前检查这一条件。安装进度显示在活动区，装好的只写日志；（当前实现）交互启动已增加安装前画面；Host 在各入口检查启用包及插件启动失败（不论是否声明了包，插件定义、包钩子或启动失败都一样处理）：Host 照常启动，以便 `/pkg` 和 `/reload` 能修复（离线时新声明的包装不上也不会让 mare 无法启动），只是通过 `request/ready` 和 `tool/before` 拒绝请求并写明原因（如 “required packages unavailable: … — run /pkg”），完整的 `/reload` 成功后解除；但 provider、上下文和可替换服务的完整统一就绪契约仍待验证；
 - **`/pkg` 管理面板**（lazy.nvim 的 `:Lazy`，界面照第 6.3.1 节的列表风格）：列出每个包的状态（已装、有更新、出错、被禁用、本地目录），快捷键执行 安装 / 更新 / 同步 / 清理 / 回到 lock 的版本；
 - **命令行**：`mare pkg sync | upgrade [名字] | clean | restore`，headless 可用，方便在 dotfiles 的 bootstrap 脚本里跑（对应 lazy.nvim 的 `nvim --headless "+Lazy! sync" +qa`）；
 - **版本锁定**在 `~/.config/mare/mare-lock.json`，可以和 `init.lua` 一起放进 dotfiles。命令和 lock 的关系（照 lazy.nvim 的 `manage/init.lua`、`lock.lua` 和 Yazi `ya pkg` 的 `install.rs`、`upgrade.rs`）：
@@ -851,7 +853,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 - **会话树**（`/tree`，照 pi `tree-selector.ts`）：显示**所有**节点（用户消息、回答、工具调用、压缩、分支摘要），按真正的树结构用连接线画，可以折叠和展开；过滤：默认、隐藏工具、只看用户消息、只看有标签的、全部，可以循环切换；搜索也匹配标签；每个节点显示时间，可以对选中的节点加或改标签；选中非用户节点时把叶子设到那里、输入框留空；切走时询问“不摘要 / 摘要 / 用自定义提示词摘要”，摘要过程中 Esc 可以中止；已经在选中的位置时提示“已经在这里”；树里的按键：`Ctrl+F` 过滤、`Ctrl+E` 折叠、`Ctrl+T` 标签、`Ctrl+Y` 复制；
 - **回到之前**（照 Codex `app_backtrack.rs:148-160`、Kimi `undo.ts`、Claude Code 的 rewind 选择器）：**只有输入框为空时**双击 Esc 才生效，**打开回退选择器**（用户 2026-11-09 决定：不直接回退一轮，避免误触丢掉最后一轮）；TUI 里不带参数的 `/undo` 同样打开选择器，可以一步步往前选，没有界面时等于 `/undo 1`；`/rewind` 增加“同时恢复代码和对话”的选项和“从这里开始总结”（Claude Code changelog）；
 - **所有改变会话位置的命令**（`/tree`、`/fork`、`/clone`、`/label`、`/resume`、`/undo`、`/retry`）在本轮还在进行时一律拒绝并提示先中断；往输入框放文字时，输入框里已有草稿就不覆盖（照 pi `interactive-mode.ts:5855`）；
-- **命令行**：`--fork-session`（和 `-c`、`-r` 一起用，续接时复制成新会话）、`--session-id <id>`、`--name <名字>`；`-c --all` 不限当前目录；`--resume <名字>` 按会话名匹配，有歧义时报错，不按路径子串模糊匹配；headless 下 `--resume` 找不到会话、或 `-c` 没有可续接的会话时报错退出（退出码 1），不悄悄开新会话；
+- **命令行**：`--fork-session`（和 `-c`、`-r` 一起用，续接时复制成新会话）、`--session-id <id>`、`--name <名字>`；`-c --all` 不限当前目录；`--resume <名字>` 按会话名匹配，有歧义时报错，不按路径子串模糊匹配；headless 下 `--resume` 找不到会话、或 `-c` 没有可续接的会话时报错退出（退出码 1），不悄悄开新会话；RPC 下此时的 `prompt` 返回错误（`startup blocked: … — session.new or session.resume can fix it`），`session.new` / `session.resume` 解除；**交互界面启动被阻止（续接失败、信任或项目配置加载失败；必要包不可用、插件启动失败另由 `request/ready` 在请求时拒绝，见第 3.3 节）或仍在进行（信任询问、续接选择器、安装画面）时，普通提示不发送也不暂存**（用户决定，照 pi `handleStartupSubmit`）：按回车后文字留在输入框，通知写明原因——进行中是“Startup is still in progress”，被阻止是“Startup blocked: <原因> — /new, /resume or /reload can fix it”；被阻止时斜杠命令照常执行（进行中照 pi 一律不执行）；阻止解除（`/new`、`/resume`、成功的 `/reload`）后不自动发送任何内容；命令行给的初始提示在启动就绪后发送，启动被阻止时放进输入框；
 - **对照 Cursor CLI 后补充**（只参考设计）：`--resume -N` 续接倒数第 N 个会话（`-1` 是最近一个）；`mare session new` 新建一个空会话并打印 id，供脚本配合 `--resume <id>` 使用（Cursor 的 `create-chat`）；续接选择器分成“当前目录 / 全部”两个标签，左右键或 `h`/`l` 切换，支持 `j`/`k` 加数字前缀跳行；没有任何消息的会话和子代理会话不列出；`/clear` 等于 `/new`（Cursor 和 Claude Code 都这样）；`/rewind` 打开期间会话发生了变化时拒绝执行，提示重新打开；`/btw <问题>`：旁问一句，不进入会话历史（Cursor 和 Claude Code 都有）；`/session id` 复制当前会话 id；`--session-id` 指定一个已经存在的 id 时报错；`--fork-session` 不和 `-c` 或 `-r` 一起用时报错；`mare session new` 建的空会话写进索引（`messages = 0`），`--resume <id>` 能找到它，但选择器不列出；`/label` 虽然不移动会话位置，回合进行中同样拒绝；
 - **以后再做**：自动标题、`/import`、HTML 和 JSONL 导出（插件仓库，第 5.3 节）；**不做**：`/share`、Cursor 用 tmux 保持的常驻会话。
 
@@ -1175,7 +1177,7 @@ mare.plugin("permissions", {
 
 #### 六、其他
 
-- 子代理继承父 agent 的预设，只能更严、不能更松；策略和版本号分别保存在各自的 Lua VM 中，子代理启动前由宿主捕获父级有效策略，作为子 VM 的不可放宽上限；工具执行上下文和 `set_current` 都与该上限取交集。父子或兄弟 VM 的后续切换互不修改对方的策略或版本。子代理的审批请求冒泡到主界面，标明来源；
+- 子代理继承父 agent 的预设，只能更严、不能更松；策略和版本号分别保存在各自的 Lua VM 中，子代理启动前由宿主捕获父级有效策略，作为子 VM 的不可放宽上限；工具执行上下文和 `set_current` 都与该上限取交集。父子或兄弟 VM 的后续切换互不修改对方的策略或版本。子代理的审批请求冒泡到主界面，标明来源。**父级审批路径（用户弹窗、RPC 宿主或父级的 `tool/approval` 监听器）批准的调用，和主 agent 批准的调用完全一样越级**（用户决定，照 Codex `core/src/codex_delegate.rs` 由父会话回答 delegate 的审批、`core/src/tools/orchestrator.rs` 对 delegate 走同一套被拒后越级重试）：按批准时那一次调用的沙箱运行（`read-only` 下批准的写入可写工作区，`sandbox_permissions = "all"` 在沙箱外运行），不再被继承的上限截回；“允许这一次”只管这一次调用，“这个会话”和“以后都不问”管这个子代理里完全相同的调用（工具、参数、目录相同）；批准记录由宿主在父级回答时写入子 VM 的策略状态，子 VM 里的 Lua 无法自行授予；子代理里由规则自动放行、没有经过父级批准的越级仍受上限约束（规则可能来自 spawn 的 `config`）；拒绝、没人回答（headless、无 UI）照旧拒绝；
 - plan 模式插件优先：plan 模式下，除了计划文件，所有写操作都被拦下；
 - 每一次越出沙箱的申请和结果都写进会话，`/permission log` 查看；
 - 每个会话的预设切换和保留规则见本节第一部分（照 dsh 的 `sandbox-policy`）；

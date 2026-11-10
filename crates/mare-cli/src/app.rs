@@ -247,11 +247,11 @@ enum AppMsg {
     Caps(serde_json::Value),
     /// a held commit came back from `ui/commit:before` (None: keep the original lines)
     CommitReady(u64, Option<Vec<String>>),
-    /// Trust and startup session work completed; buffered input may now be dispatched.
+    /// Trust and startup session work completed: prompts may be sent.
     StartupReady,
     StartupFailed(String, StartupFailure),
     /// What blocked startup was fixed (a session was started or loaded, or a reload succeeded):
-    /// the block lifts and the buffered input is dispatched.
+    /// the block lifts (nothing is sent on its own).
     StartupRecovered,
 }
 
@@ -331,8 +331,12 @@ struct App {
     first_card: Option<String>,
     started_at: Instant,
     editor: Editor,
-    /// Input typed before trust and `app/ready` finish; no model request starts yet.
-    startup_pending: Option<Vec<(String, Vec<serde_json::Value>)>>,
+    /// Trust and `app/ready` haven't finished yet: no prompt is sent (SPEC §3.3, pi
+    /// `handleStartupSubmit`: the text stays in the input box).
+    starting: bool,
+    /// the command-line prompt (`mare "…"`), sent once startup is ready; put back into the
+    /// input box when startup is blocked
+    startup_prompt: Option<String>,
     startup_error: Option<String>,
     /// listeners waiting for what lifts a startup block ([`watch_startup_recovery`])
     startup_watch: Vec<u64>,
@@ -1049,7 +1053,7 @@ impl App {
     }
 
     fn submit(&mut self, text: String) {
-        if text.trim().is_empty() {
+        if text.trim().is_empty() || self.refused_during_startup(&text) {
             return;
         }
         if self.history.last() != Some(&text) {
@@ -1062,7 +1066,7 @@ impl App {
         // the menu over the empty input (where Esc would only close it, SPEC §6.8.1 row 7)
         self.completion_seq += 1;
         let images = self.take_images(&text);
-        self.queue_or_submit(text, images);
+        self.dispatch(text, images);
     }
 
     /// Ctrl+S / Alt+Enter: `event` (`input/steer` or `input/follow-up`) with the input and its
@@ -1073,7 +1077,7 @@ impl App {
         if is_command_or_shell(&text) {
             return self.submit(text);
         }
-        if text.trim().is_empty() {
+        if text.trim().is_empty() || self.refused_during_startup(&text) {
             return;
         }
         if self.history.last() != Some(&text) {
@@ -1084,33 +1088,59 @@ impl App {
         self.completion = None;
         self.completion_seq += 1;
         let images = self.take_images(&text);
-        if self.startup_pending.is_some() {
-            self.queue_or_submit(text, images);
-        } else {
-            self.emit(event, serde_json::json!({ "text": text, "images": images }));
-        }
+        self.emit(event, serde_json::json!({ "text": text, "images": images }));
     }
 
-    fn queue_or_submit(&mut self, text: String, images: Vec<serde_json::Value>) {
-        // a failed startup never traps the input: slash commands (/new, /resume, /reload, /quit,
-        // …) run at once; prompts wait until the block lifts
-        let command = self.startup_error.is_some() && text.trim_start().starts_with('/');
-        if let Some(pending) = self.startup_pending.as_mut()
-            && !command
-        {
-            pending.push((text, images));
-            if let Some(error) = self.startup_error.clone() {
-                self.push_notice((startup_blocked_notice(&error), "error".into(), Instant::now()));
+    /// While startup is in progress or blocked, Enter sends nothing and keeps nothing for later
+    /// (SPEC §3.3; pi `interactive-mode.ts` `handleStartupSubmit`): the text goes back into the
+    /// input box and a notice says why. A blocked startup never traps the input: slash commands
+    /// (/new, /resume, /reload, /quit, …) still run. True when `text` was refused.
+    fn refused_during_startup(&mut self, text: &str) -> bool {
+        let notice = match &self.startup_error {
+            Some(_) if text.trim_start().starts_with('/') => return false,
+            Some(error) => startup_blocked_notice(error),
+            None if self.starting => {
+                "Startup is still in progress — your text stays in the input box; press Enter once it's ready".into()
             }
+            None => return false,
+        };
+        self.editor.set_text(text);
+        self.push_notice((notice, "warning".into(), Instant::now()));
+        true
+    }
+
+    /// The command-line prompt: sent once startup is ready, in the input box when it's blocked.
+    fn startup_prompt(&mut self, prompt: String) {
+        if self.starting || self.startup_error.is_some() {
+            self.startup_prompt = Some(prompt);
         } else {
-            let h = self.host.clone();
-            tokio::task::spawn_local(async move { h.submit_with(&text, images).await });
+            self.dispatch(prompt, Vec::new());
         }
     }
 
-    /// Startup failed: input is held (slash commands still run) until what failed is fixed.
+    fn dispatch(&mut self, text: String, images: Vec<serde_json::Value>) {
+        let h = self.host.clone();
+        tokio::task::spawn_local(async move { h.submit_with(&text, images).await });
+    }
+
+    /// Startup is ready: prompts may be sent (the command-line prompt goes now).
+    fn startup_ready(&mut self) {
+        self.starting = false;
+        if let Some(prompt) = self.startup_prompt.take() {
+            self.dispatch(prompt, Vec::new());
+        }
+    }
+
+    /// Startup failed: prompts are refused (slash commands still run) until what failed is
+    /// fixed; the command-line prompt goes into the input box instead of being sent.
     fn startup_failed(&mut self, error: String, kind: StartupFailure) {
+        self.starting = false;
         self.startup_error = Some(error.clone());
+        if let Some(prompt) = self.startup_prompt.take()
+            && self.editor.text().trim().is_empty()
+        {
+            self.editor.set_text(&prompt);
+        }
         self.push_notice((startup_blocked_notice(&error), "error".into(), Instant::now()));
         if self.startup_watch.is_empty() {
             match watch_startup_recovery(&self.host, self.app_tx.clone(), kind) {
@@ -1120,7 +1150,7 @@ impl App {
         }
     }
 
-    /// The startup block lifted (or startup succeeded): dispatch the held input.
+    /// The startup block lifted: prompts may be sent again; nothing is sent on its own.
     fn startup_recovered(&mut self) {
         for id in self.startup_watch.drain(..) {
             self.host.kernel.off(id);
@@ -1128,17 +1158,6 @@ impl App {
         if self.startup_error.take().is_some() {
             self.push_notice(("Startup unblocked".into(), "info".into(), Instant::now()));
         }
-        self.release_startup_input();
-    }
-
-    fn release_startup_input(&mut self) {
-        let Some(pending) = self.startup_pending.take() else { return };
-        let h = self.host.clone();
-        tokio::task::spawn_local(async move {
-            for (text, images) in pending {
-                h.submit_with(&text, images).await;
-            }
-        });
     }
 
     fn request_completion(&mut self, force: bool) {
@@ -3090,12 +3109,9 @@ impl App {
                 badge_end = left.len();
             }
         }
-        if self.startup_pending.as_ref().is_some_and(|pending| !pending.is_empty()) {
+        if self.startup_error.is_some() {
             left.push(sep.clone());
-            left.push(Span::styled(
-                if self.startup_error.is_some() { "Startup blocked" } else { "Preparing session…" },
-                theme.fg("dim"),
-            ));
+            left.push(Span::styled("Startup blocked", theme.fg("dim")));
         }
         if let Some(h) = &self.hint {
             left.push(sep.clone());
@@ -3348,12 +3364,14 @@ fn suspend(app: &mut App, guard: &TermGuard) {
     app.emit("ui/resume", serde_json::json!({}));
 }
 
-/// Input available while a missing package is being installed. No request can be dispatched until
-/// the full host (including configured plugins and permissions) has started successfully.
+/// Input available while a missing package is being installed. Nothing is sent or kept for later
+/// until the full host (including configured plugins and permissions) has started: Enter leaves
+/// the text in the input box and says so (pi `handleStartupSubmit`).
 struct StartupInput {
     editor: Editor,
     renderer: Renderer,
-    submitted: Vec<String>,
+    /// Enter was pressed: the status line says startup is still in progress
+    refused: bool,
     width: u16,
     height: u16,
     margin: usize,
@@ -3365,7 +3383,7 @@ impl StartupInput {
     fn new(width: u16, height: u16, margin: usize) -> Self {
         let mut renderer = Renderer::new((width as usize).saturating_sub(margin).max(1));
         renderer.height = height as usize;
-        Self { editor: Editor::new(), renderer, submitted: Vec::new(), width, height, margin, progress: None }
+        Self { editor: Editor::new(), renderer, refused: false, width, height, margin, progress: None }
     }
 
     fn render(&mut self, ui: &UiShared) {
@@ -3373,10 +3391,10 @@ impl StartupInput {
         let opts = EditorRenderOpts { placeholder: "Type while plugins install".into(), ..Default::default() };
         let edit = self.editor.render(self.renderer.width, &theme, &opts);
         let what = self.progress.as_deref().unwrap_or("Installing required plugins…");
-        let status = if self.submitted.is_empty() {
-            what.to_string()
+        let status = if self.refused {
+            format!("{what} — startup is still in progress; press Enter once it's ready")
         } else {
-            format!("{what} ({} queued)", self.submitted.len())
+            what.to_string()
         };
         let mut lines = vec![Line::raw(status)];
         lines.extend(edit.lines);
@@ -3400,10 +3418,9 @@ impl StartupInput {
                         return false;
                     }
                 }
-                if let EditorAction::Submit(text) = self.editor.handle_key(key)
-                    && !text.trim().is_empty()
-                {
-                    self.submitted.push(text);
+                if let EditorAction::Submit(text) = self.editor.handle_key(key) {
+                    self.editor.set_text(&text);
+                    self.refused |= !text.trim().is_empty();
                 }
             }
             Event::Paste(text) => self.editor.handle_paste(&text),
@@ -3540,7 +3557,8 @@ impl App {
             first_card: startup_hint,
             started_at: Instant::now(),
             editor: Editor::new(),
-            startup_pending: Some(Vec::new()),
+            starting: true,
+            startup_prompt: None,
             startup_error: None,
             startup_watch: vec![],
             hint: None,
@@ -3612,9 +3630,9 @@ impl App {
 /// a normal select (so the same keys, hint bar and test harness apply) shown over the live first
 /// frame; the answer goes to [`Host::answer_trust`], which loads the project's resources on
 /// "Trust and load". Esc means "Not now".
-/// The notice a held prompt gets while startup is blocked: what failed and what lifts it.
+/// The notice while startup is blocked: what failed and what lifts it (nothing is held).
 fn startup_blocked_notice(error: &str) -> String {
-    format!("Startup blocked: {error} — prompts wait; /new, /resume or /reload can fix it")
+    format!("Startup blocked: {error} — /new, /resume or /reload can fix it; prompts are not sent until then")
 }
 
 /// After the first frame: `trust/resolve` plugins and the configured default settle the trust
@@ -3806,11 +3824,10 @@ pub async fn run(
     ui.width.store(w.saturating_sub(margin as u16).max(1), std::sync::atomic::Ordering::Relaxed);
     ui.height.store(h, std::sync::atomic::Ordering::Relaxed);
     let mut app = App::new(host.clone(), ui.clone(), app_tx, w, h);
-    let mut boot_submitted = Vec::new();
     if let Some(input) = boot_input {
+        // what was typed on the install screen stays in the input box (nothing was sent)
         app.editor = input.editor;
         app.renderer = input.renderer;
-        boot_submitted = input.submitted;
     }
     app.renderer.height = h as usize;
     app.margin = margin;
@@ -3824,16 +3841,9 @@ pub async fn run(
         host.kernel.add_problem(m.clone());
         app.push_notice((m, "error".into(), Instant::now()));
     }
-    // Inputs stay buffered until trust and session startup finish after the first frame.
+    // the command-line prompt goes once trust and session startup finish after the first frame
     if let Some(prompt) = initial_prompt {
-        app.queue_or_submit(prompt, Vec::new());
-    }
-    for text in boot_submitted.drain(..) {
-        if app.history.last() != Some(&text) {
-            app.history.push(text.clone());
-            append_history(&text);
-        }
-        app.queue_or_submit(text, Vec::new());
+        app.startup_prompt(prompt);
     }
 
     // created after the first frame: the terminal background query (OSC 11) must finish before
@@ -4136,7 +4146,7 @@ pub async fn run(
             }
             Some(msg) = app_rx.recv() => {
                 match msg {
-                    AppMsg::StartupReady => app.release_startup_input(),
+                    AppMsg::StartupReady => app.startup_ready(),
                     AppMsg::StartupFailed(error, kind) => app.startup_failed(error, kind),
                     AppMsg::StartupRecovered => app.startup_recovered(),
                     AppMsg::SetEditor(text) => app.editor.set_text(&text),
@@ -4346,7 +4356,7 @@ pub mod testkit {
             }
             while let Ok(msg) = self.app_rx.try_recv() {
                 match msg {
-                    AppMsg::StartupReady => self.app.release_startup_input(),
+                    AppMsg::StartupReady => self.app.startup_ready(),
                     AppMsg::StartupFailed(error, kind) => self.app.startup_failed(error, kind),
                     AppMsg::StartupRecovered => self.app.startup_recovered(),
                     AppMsg::SetEditor(text) => self.app.editor.set_text(&text),
@@ -4394,6 +4404,11 @@ pub mod testkit {
                     mare_tui::reflow::Due::Repaint => self.app.renderer.erase(),
                 }
             }
+        }
+
+        /// Startup (trust, `app/ready`, the -c / --resume session) hasn't finished yet.
+        pub fn starting(&self) -> bool {
+            self.app.starting
         }
 
         /// The editor's current text.

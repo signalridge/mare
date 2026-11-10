@@ -412,3 +412,33 @@ fn prompt_request_ids_are_idempotent() {
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
+
+/// A blocked startup (`-c` with nothing to continue) refuses an RPC `prompt` with an error instead
+/// of holding it or running it in a silent new session (SPEC §3.3, after pi); `session.new` lifts
+/// the block.
+#[test]
+fn rpc_prompt_fails_while_startup_is_blocked() {
+    let home = tempfile::tempdir().unwrap();
+    let faux = home.path().join("faux.json");
+    std::fs::write(&faux, json!([{ "text": "answered" }]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo", "-c"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let refused = c.call("prompt", json!({ "text": "hi", "wait": true }), |_| json!(null));
+    let msg = refused["error"]["message"].as_str().unwrap_or_default().to_string();
+    assert!(msg.starts_with("startup blocked:") && msg.contains("session.new"), "{refused}");
+    c.call("session.new", json!({}), |_| json!(null));
+    let ok = c.call("prompt", json!({ "text": "hi", "wait": true }), |_| json!(null));
+    assert!(ok["result"]["turnId"].is_string(), "{ok}");
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}
