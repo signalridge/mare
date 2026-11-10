@@ -648,7 +648,7 @@ return {
 			end
 			local parts = {}
 			for _, f in ipairs(list) do
-				parts[#parts + 1] = ("plugin %s %s"):format(f.plugin, f.error)
+				parts[#parts + 1] = f.summary
 			end
 			return ("provider %s is unavailable: %s — fix it and /reload"):format(name, table.concat(parts, "; "))
 		end

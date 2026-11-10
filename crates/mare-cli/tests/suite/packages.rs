@@ -793,17 +793,20 @@ fn user_plugin(env: &TestEnv, name: &str, code: &str) -> std::path::PathBuf {
     plugin
 }
 
-/// SPEC §3.3: an optional plugin that fails to start doesn't block requests — it is a warning
-/// (problems, `/status`, the status line, headless stderr) until a full /reload succeeds.
+/// SPEC §3.3: an optional plugin that fails to start doesn't block requests and doesn't stop
+/// the plugins around it (lazy.nvim `Util.try`) — it is one short warning (notice, `/status`,
+/// the status line, headless stderr; the traceback in the problems) until a full /reload.
 #[tokio::test]
 async fn a_failed_optional_user_plugin_warns_and_requests_continue() {
     local(async {
         let env = TestEnv::new().await;
+        user_plugin(&env, "a_fine", "return { name = 'a_fine', apply = function() mare.g.a_fine = true end }");
         let plugin = user_plugin(
             &env,
             "broken_user",
             "return { name = 'broken_user', apply = function() error('user plugin sentinel') end }",
         );
+        user_plugin(&env, "z_fine", "return { name = 'z_fine', apply = function() mare.g.z_fine = true end }");
         std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }").unwrap();
         let opts = env.host().user_config(false).no_session().opts;
         let h = mare_host::Host::new(opts).await.expect("startup must not refuse a failed plugin");
@@ -813,8 +816,13 @@ async fn a_failed_optional_user_plugin_warns_and_requests_continue() {
             warnings.len() == 1 && warnings[0].contains("broken_user") && warnings[0].contains("user plugin sentinel"),
             "{warnings:?}"
         );
-        assert!(warnings[0].contains("/reload"), "{warnings:?}");
-        assert!(h.kernel.problems().contains(&warnings[0]), "{:?}", h.kernel.problems());
+        assert!(warnings[0].starts_with("plugin `broken_user` setup failed ("), "{warnings:?}");
+        assert!(warnings[0].contains("/reload") && warnings[0].contains("mare --clean"), "{warnings:?}");
+        assert!(!warnings[0].contains("stack traceback"), "the traceback isn't in the notice: {warnings:?}");
+        assert_eq!(h.startup_notices(), vec![(warnings[0].clone(), "warning")], "shown once");
+        let problems = h.kernel.problems().join("\n");
+        assert!(problems.contains("user plugin sentinel") && problems.contains("stack traceback"), "{problems}");
+        assert!(eval::<bool>(&h, "return mare.g.a_fine and mare.g.z_fine").await, "the others load");
         let prompt = h.prompt("hello", json!({})).await.unwrap();
         assert!(prompt["error"].is_null(), "{prompt}");
         let failed: (String, bool) = eval(&h, "local f = mare._plugin_failures()[1]; return f.plugin, f.blocks").await;
@@ -824,7 +832,55 @@ async fn a_failed_optional_user_plugin_warns_and_requests_continue() {
         assert_eq!(out["notices"], json!([]), "{out}");
         assert!(h.plugin_warnings().is_empty(), "a full reload clears the warning");
         assert_eq!(eval::<usize>(&h, "return #mare._plugin_failures()").await, 0);
+        assert!(!h.kernel.problems().join("\n").contains("sentinel"), "{:?}", h.kernel.problems());
         h.shutdown().await;
+    })
+    .await
+}
+
+/// SPEC §3.6: an init.lua that fails doesn't stop startup (WezTerm, Neovim): mare runs on the
+/// built-in defaults plus what ran before the error, says so once and points at /reload and
+/// `mare --clean`; a fixed file and a full /reload clear it.
+#[tokio::test]
+async fn a_failing_init_lua_starts_on_defaults_with_a_visible_error() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        let init = env.config_dir().join("init.lua");
+        for (code, kept) in [
+            // a runtime error: the settings before it are kept, the ones after it are not
+            ("mare.setup { model = 'faux/echo' }\nlocal x = nil\nx.y = 1\nmare.setup { effort = 'high' }\n", true),
+            // a syntax error: nothing of the file runs
+            ("mare.setup { model = 'faux/echo'\n", false),
+        ] {
+            std::fs::write(&init, code).unwrap();
+            let mut opts = env.host().user_config(false).no_session().opts;
+            if !kept {
+                opts.config = json!({ "model": "faux/echo" });
+            }
+            let h = mare_host::Host::new(opts).await.expect("a broken init.lua must not stop startup");
+            let warnings = h.plugin_warnings();
+            assert!(
+                warnings.len() == 1
+                    && warnings[0].starts_with("init.lua failed (")
+                    && warnings[0].contains("built-in defaults")
+                    && warnings[0].contains("mare --clean"),
+                "{warnings:?}"
+            );
+            assert_eq!(blocked_reason(&h).await, None, "a config error alone doesn't block");
+            let config = h.kernel.config();
+            assert_eq!(config["model"], "faux/echo", "{config}");
+            if kept {
+                assert!(warnings[0].contains("init.lua:3") && warnings[0].contains("attempt to index"), "{warnings:?}");
+                assert_ne!(config["effort"], "high", "nothing after the error ran: {config}");
+            }
+            assert!(h.prompt("hello", json!({})).await.unwrap()["error"].is_null());
+            assert!(h.kernel.problems().iter().any(|p| p.starts_with("Error detected while processing")));
+            std::fs::write(&init, "mare.setup { model = 'faux/echo' }\n").unwrap();
+            h.reload_all().await.unwrap();
+            assert!(h.plugin_warnings().is_empty(), "a full reload clears it");
+            h.shutdown().await;
+        }
     })
     .await
 }
@@ -852,6 +908,8 @@ async fn required_and_essential_plugin_failures_block_requests_until_reload() {
             assert!(h.plugin_warnings().is_empty(), "a blocking failure is not a mere warning");
             let prompt = h.prompt("hello", json!({})).await.unwrap();
             assert!(prompt.to_string().contains("startup is incomplete"), "{prompt}");
+            assert_eq!(prompt["not_sent"], true, "nothing went to the model: {prompt}");
+            assert_eq!(h.startup_notices().len(), 1, "one notice: {:?}", h.startup_notices());
             std::fs::remove_dir_all(plugin.parent().unwrap()).unwrap();
             h.reload_all().await.unwrap();
             assert_eq!(blocked_reason(&h).await, None, "{name}: a full reload lifts the block");

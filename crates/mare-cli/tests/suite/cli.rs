@@ -239,11 +239,36 @@ fn headless_warns_about_a_failed_optional_plugin_and_runs() {
         "return { name = 'broken_optional', apply = function() error('optional sentinel') end }",
     )
     .unwrap();
+    // a definition error too: one line each, nothing raw (no loader text, no traceback)
+    std::fs::write(home.path().join("config/plugins/no_return.lua"), "local x = 1\n").unwrap();
     let (code, out, err) = headless(home.path(), &["hi"], None);
     assert_eq!(code, Some(0), "{err}");
     assert_eq!(out.trim_end(), "echo: hi");
-    assert_eq!(err.matches("mare: warning: plugin broken_optional").count(), 1, "{err}");
+    assert_eq!(err.matches("mare: warning: plugin `broken_optional` setup failed").count(), 1, "{err}");
     assert!(err.contains("optional sentinel") && err.contains("/reload"), "{err}");
+    assert_eq!(err.matches("mare: warning: plugin `no_return` definition failed").count(), 1, "{err}");
+    assert!(!err.contains("stack traceback") && !err.contains("loading plugin"), "{err}");
+    assert_eq!(err.lines().count(), 2, "{err}");
+}
+
+/// SPEC §3.6: a broken init.lua doesn't stop mare (it runs on the defaults and says so); the
+/// escape hatch `--clean` (`nvim --clean`, `wezterm --skip-config`) skips user config entirely.
+#[test]
+fn a_broken_init_lua_warns_and_clean_skips_it() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg = home.path().join("config");
+    std::fs::create_dir_all(cfg.join("plugins")).unwrap();
+    std::fs::write(cfg.join("init.lua"), "mare.setup {\n").unwrap();
+    std::fs::write(cfg.join("plugins/boom.lua"), "return { name = 'boom', apply = function() error('x') end }")
+        .unwrap();
+    let (code, out, err) = headless(home.path(), &["hi"], None);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(out.trim_end(), "echo: hi");
+    assert!(err.contains("init.lua failed") && err.contains("mare --clean"), "{err}");
+    let (code, out, err) = headless(home.path(), &["--clean", "hi"], None);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(out.trim_end(), "echo: hi");
+    assert!(!err.contains("warning"), "nothing of the user config ran: {err}");
 }
 
 /// `--set` without `=` or with broken JSON is a usage error, also in `--json` (one settled line).

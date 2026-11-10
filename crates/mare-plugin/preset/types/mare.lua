@@ -2613,7 +2613,9 @@ function mare.loader.prune() end
 --   peer/rejected, peer/message (same
 --   payload; peer/message = handed to the agent inside a <peer-message> data boundary; SPEC §5.11),
 -- status/changed / status/session / status/exit {mare.Status} (the unified state, SPEC §5.10),
--- key/<action>, key/press, kernel/reloaded, kernel/error.
+-- key/<action>, key/press, kernel/reloaded,
+-- kernel/error {message, plugin, event} (a plugin's listener, task, timer or dispose hook failed:
+--   only its first error per plugin and handler; later ones are counted in ctx:problems()).
 
 --- The unified agent state (status builtin, SPEC §5.10).
 ---@class mare.Status

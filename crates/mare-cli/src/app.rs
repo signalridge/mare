@@ -3816,8 +3816,9 @@ pub async fn run(
     app.margin = margin;
     app.width = app.layout_width(w) as usize;
     mare_shared::profile::mark("app state");
-    for p in host.kernel.problems() {
-        app.push_notice((p, "warning".into(), Instant::now()));
+    // one short line per startup failure (SPEC §3.3, §3.6); the tracebacks are in /plugins
+    for (p, level) in host.startup_notices() {
+        app.push_notice((p, level.into(), Instant::now()));
     }
     // ambiguous bindings are a configuration error, reported at load (SPEC §8.1 part two)
     for m in app.ambiguous_keys() {

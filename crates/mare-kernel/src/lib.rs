@@ -167,6 +167,9 @@ struct State {
     taps: Vec<Tap>,
     /// failures / skips for diagnostics
     problems: Vec<String>,
+    /// (plugin, what failed) -> how often: a handler error is notified once and counted after
+    /// that (SPEC §3.2 错误隔离; deduplicated like WezTerm's single error window)
+    handler_errors: HashMap<(String, String), u32>,
 }
 
 pub struct KernelInner {
@@ -586,6 +589,38 @@ return setmetatable({}, {
     /// installed); shown with the plugin problems.
     pub fn add_problem(&self, msg: String) {
         self.st().problems.push(msg);
+    }
+
+    /// Drop the problems `keep` rejects (a successful full reload clears what startup reported).
+    pub fn retain_problems(&self, keep: impl Fn(&str) -> bool) {
+        self.st().problems.retain(|p| keep(p));
+    }
+
+    /// Forget the counted handler errors and their problem lines (a successful full reload).
+    pub fn clear_handler_errors(&self) {
+        let mut st = self.st();
+        let heads: Vec<String> = st.handler_errors.keys().map(|(p, w)| handler_error_head(p, w)).collect();
+        st.problems.retain(|p| !heads.iter().any(|h| p.starts_with(h.as_str())));
+        st.handler_errors.clear();
+    }
+
+    /// Count a runtime error of `plugin`'s `what` (a listener, task, timer, dispose hook): the
+    /// problem line names it with the latest error and how often it happened. Returns whether
+    /// this is the first one (only that one is logged and notified; the plugin stays loaded).
+    fn count_handler_error(&self, plugin: &str, what: &str, err: &str) -> bool {
+        let mut st = self.st();
+        let n = {
+            let n = st.handler_errors.entry((plugin.to_string(), what.to_string())).or_insert(0);
+            *n += 1;
+            *n
+        };
+        let head = handler_error_head(plugin, what);
+        let line = if n == 1 { format!("{head}: {err}") } else { format!("{head} ({n} times, the last): {err}") };
+        match st.problems.iter_mut().find(|p| p.starts_with(head.as_str())) {
+            Some(p) => *p = line,
+            None => st.problems.push(line),
+        }
+        n == 1
     }
 
     pub fn set_config(&self, t: serde_json::Value) {
@@ -1479,6 +1514,10 @@ return setmetatable({}, {
 
     fn report(&self, event: &str, plugin: &str, e: &mlua::Error) {
         let msg = format!("[{plugin}] listener for `{event}` failed: {e}");
+        if !self.count_handler_error(plugin, &format!("listener for `{event}`"), &e.to_string()) {
+            tracing::debug!("{msg}");
+            return;
+        }
         tracing::warn!("{msg}");
         // a callback aborted by the watchdog marks its plugin as errored (shown by /status,
         // doctor and the UI's kernel/error notice)
@@ -1504,6 +1543,10 @@ return setmetatable({}, {
     /// and shown in the UI through `kernel/error` (SPEC §3.2 错误隔离).
     pub fn notify_error(&self, plugin: &str, what: &str, err: &str) {
         let msg = format!("[{plugin}] {what} failed: {err}");
+        if !self.count_handler_error(plugin, what, err) {
+            tracing::debug!("{msg}");
+            return;
+        }
         tracing::warn!("{msg}");
         if err.contains("watchdog:") {
             self.st().problems.push(format!("plugin {plugin} errored: aborted by the watchdog in a {what}"));
@@ -2548,6 +2591,11 @@ unsafe extern "C-unwind" fn watchdog_hook(state: *mut mlua::ffi::lua_State, _ar:
         drop(msg);
         ffi::lua_error(state);
     }
+}
+
+/// The problem-line prefix of a counted handler error.
+fn handler_error_head(plugin: &str, what: &str) -> String {
+    format!("plugin {plugin}: {what} failed")
 }
 
 #[cfg(test)]

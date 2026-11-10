@@ -221,7 +221,7 @@ return {
 
 - **VM 模型**：所有插件共用**一个主 Lua VM**（同 Neovim、Yazi、WezTerm），每个插件在自己的环境表里运行，互相隔离全局变量。服务在插件之间直接传 Lua table，不需要序列化。主 VM 和 TUI 跑在同一个单线程 tokio 运行时（`LocalSet`）上，以 actor 模式接收事件和调用（核心原语不能在这个线程上阻塞，见第 3.6 节第五部分）；Rust 其他部分（TUI、agent 运行器）通过 channel 向它投递事件和调用，再异步等待结果。只有子代理和 codemode 才另开新的 VM。
 - **ctx**：每个插件有独立的 ctx，注册的 hook、工具、命令、UI segment、后台任务都挂在它上面，dispose 时一并回收：撤销注册、释放 Lua 回调的 `RegistryKey`、通过 ctx 的取消令牌停止它启动的后台任务。
-- **错误隔离**：插件的 `apply` 或事件回调报错，只记日志并在 UI 上提示，不影响其他插件和主循环。
+- **错误隔离**：插件的定义、`apply`、包钩子或事件回调报错，只记日志并在 UI 上提示一次，不影响其他插件和主循环（细则见第 3.6 节第五部分）。
 - **服务**：`ctx:provide(name, impl)` / `inject`。同名服务的覆盖顺序和回落规则见第 3.6 节第五部分（Cordis 在同一作用域里重复注册直接报错，这里是 mare 自己的选择）。
 - **事件分发的三种模式**：
   - `emit`：通知类事件，按顺序调用每个监听者，不关心返回值；
@@ -577,7 +577,14 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 
 #### 五、插件错误、看门狗和热重载
 
-- **错误隔离**：普通的 Lua 错误被隔离，不影响其他插件和主循环；
+- **错误隔离**：普通的 Lua 错误被隔离，不影响其他插件和主循环；具体做法参照 lazy.nvim、WezTerm 和 Neovim（只借鉴做法，没有复制代码）：
+  - **逐个插件、逐个阶段隔离**（lazy.nvim `core/util.lua` 的 `M.try` 和 `core/loader.lua` 的 “Failed to run `config` for <name>”）：定义、`apply`（setup）、包的 `init`/`config` 钩子、事件回调各自在保护调用里运行，一个插件失败不妨碍其余插件加载；消息写明插件名、阶段和位置，如 “plugin `ap` setup failed (~/.config/mare/plugins/ap.lua:1): apply exploded — requests continue without it; fix it and /reload (or start clean: mare --clean)”。路径在家目录下写成 `~/…`，否则相对配置目录；traceback（mlua 附带）只进 `/plugins`、`mare doctor` 和日志，不进提示；
+  - **每个失败只报一次**：启动时每个失败的插件或配置文件在交互界面只出一条提示（会阻止请求的合成一条 “startup is incomplete: …”，级别为错误），启动前不往终端 stderr 打印任何东西（启动画面上不能留下杂行）；headless 和 RPC 在 stderr 各打印一行。请求因此被拒绝时，回复写 “not sent: <原因>”，不显示 “stopped after 0s”；
+  - **回调错误去重计数**（照 WezTerm 只开一个错误窗口，不照 Neovim 每次 autocmd 出错都报）：同一插件的同一回调（监听器、后台任务、定时器、清理钩子）第一次出错时记日志并发一次 `kernel/error`（提示只有首行，不带 traceback），之后只计数；插件不会因此被停用。问题列表里写最近一次的错误和次数（“plugin x: listener for `ev` failed (3 times, the last): …”）；
+  - **重载保留上次可用的状态**（WezTerm `config/src/lib.rs` `ConfigInner::reload`：失败时保留现有配置、只替换错误信息）：`/reload`（全部或单个）或配置变化触发的重载里，某个插件的新定义校验失败就继续用正在运行的定义；新定义的 `apply` 失败则以旧定义重新启用（新实例，状态不保留），不让插件处于卸载状态，并报告错误；`/reload config` 的提交语义见第三部分；
+  - **首次加载失败用默认值启动**（WezTerm 配置有错时用默认配置运行并显示错误；Neovim 报 “Error detected while processing …” 后继续启动）：用户 `init.lua` 或受信任项目的 `.mare/init.lua` 出现语法错误或运行时错误，mare 照常启动，用内置默认值加上出错之前已经执行的部分（同 Neovim，出错行之后的不执行；其后的配置文件照常执行），显示一条 “init.lua failed (…:行号): … — started with the built-in defaults plus what ran before the error; fix it and /reload (or start clean: mare --clean)”，状态栏显示 “config error · /reload”；配置文件出错本身不阻止请求，插件阻止请求的规则见第 3.3 节；
+  - **排查用的干净启动**：`mare --clean`（`nvim --clean`、`wezterm --skip-config`）不读用户和项目配置、不加载用户插件和包；`--no-plugins` 同样只用内置插件。启动失败的提示都指向它；
+  - **失败一直可见**：所有失败及其 traceback 留在 `/plugins`、`mare doctor` 里，`/status` 和状态栏显示摘要，直到一次完整的 `/reload` 成功才清掉（重载本身仍失败的会重新报告）；
 - **看门狗只保证 Lua 计算**：同步死循环或长时间不让出的 Lua 代码，由指令钩子加进度戳检查（单次回调 10 秒，可配置）中止，该插件被标记为出错；**它中断不了阻塞的 Rust/C 调用**，所以核心原语一律不能在 Lua 所在的线程上阻塞：阻塞的工作放进 `spawn_blocking` 或单独的线程，原语对 Lua 都是可取消的异步调用；
 - **看门狗触发后锁定**：一旦触发，在运行时真正推进之前，这个协程的每次调用都抛错，`while true do pcall(死循环) end` 不能靠 `pcall` 把它吞掉继续转；
 - **policy 监听者默认超时 30 秒**（`timeout_ms = 0` 或 `false` 表示不设超时），超时按拒绝处理；

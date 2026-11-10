@@ -9,8 +9,13 @@ return function(ctx)
 			ui.Span(p.origin):hl("MareMuted"),
 		})
 	end
+	-- every recorded failure with its traceback (one Line per line), until a full /reload clears it
 	for _, pr in ipairs(ctx:problems()) do
-		lines[#lines + 1] = ui.Line({ ui.Span("! " .. pr):hl("MareWarning") })
+		local first = true
+		for l in (tostring(pr) .. "\n"):gmatch("([^\n]*)\n") do
+			lines[#lines + 1] = ui.Line({ ui.Span((first and "! " or "  ") .. l:gsub("\t", "  ")):hl("MareWarning") })
+			first = false
+		end
 	end
 	ui.overlay("Plugins", ui.Lines(lines))
 end

@@ -60,6 +60,9 @@ pub struct Host {
     /// completed full /reload clears them. `mare._plugin_failures()` hands them to Lua (the llm
     /// plugin refuses requests for a model whose provider plugin is among them).
     plugin_failures: std::cell::RefCell<Vec<PluginFailure>>,
+    /// the problems startup reported: a successful full /reload drops them (and the counted
+    /// handler errors) — what still fails is reported again by that reload
+    startup_problems: std::cell::RefCell<Vec<String>>,
     /// cancelled on shutdown: package operations (git) started by the host stop with it
     cancel: tokio_util::sync::CancellationToken,
     /// open `mare.ui.select/input/confirm` waits, so a sub-agent's approval dialog never replaces
@@ -75,29 +78,140 @@ pub struct Host {
 /// plugin refuses requests for the selected model while its provider plugin is failed.
 pub const ESSENTIAL_PLUGINS: &[&str] = &["agent", "llm", "tools", "permissions", "session"];
 
-/// A plugin whose definition or start failed at startup.
+/// What fixes a startup failure: the escape hatch (`nvim --clean`, `wezterm --skip-config`).
+const STARTUP_FIX_HINT: &str = "fix it and /reload (or start clean: mare --clean)";
+
+/// A plugin whose definition or start failed at startup, or a config file (init.lua) that
+/// failed: each is isolated (lazy.nvim `Util.try`), shown once as one short line naming the
+/// plugin, the phase and the place ([`Self::summary`]), and kept with its full error and
+/// traceback (`/plugins`, `mare doctor`, the log) until a full /reload completes.
 #[derive(Clone, Debug)]
 struct PluginFailure {
+    /// the plugin's name, or the config file's name (`init.lua`, `.mare/init.lua`)
     plugin: String,
-    /// what failed, phrased to follow "plugin <name> " ("failed: …", "not started: …")
+    /// "definition", "setup", "start" (a dependency is missing) or "config" (a config file)
+    phase: &'static str,
+    /// the whole error, traceback included
     error: String,
+    /// the plugin's source (file or directory) or the config file
+    path: Option<PathBuf>,
     /// blocks every request (see [`ESSENTIAL_PLUGINS`]); otherwise a warning
     blocks: bool,
 }
 
 impl PluginFailure {
-    fn new(plugin: &str, error: String, origin: mare_kernel::Origin, provide: &[String], required: bool) -> Self {
+    fn plugin(
+        plugin: &str,
+        phase: &'static str,
+        error: String,
+        src: Option<&mare_kernel::PluginSource>,
+        provide: &[String],
+        required: bool,
+    ) -> Self {
         let blocks = ESSENTIAL_PLUGINS.contains(&plugin)
             || provide.iter().any(|s| ESSENTIAL_PLUGINS.contains(&s.as_str()))
-            || origin == mare_kernel::Origin::Package
+            || src.is_some_and(|s| s.origin == mare_kernel::Origin::Package)
             || required;
-        Self { plugin: plugin.to_string(), error, blocks }
+        let path = src.and_then(|s| s.path.clone());
+        Self { plugin: plugin.to_string(), phase, error, path, blocks }
     }
 
-    /// The warning for a failure that doesn't block (`/status`, notices, headless stderr).
-    fn warning(&self) -> String {
-        format!("plugin {} {}; requests continue without it — fix it and /reload", self.plugin, self.error)
+    /// A config file that failed (WezTerm / Neovim): startup goes on with the built-in defaults
+    /// plus what ran before the error; never blocks requests by itself.
+    fn config_file(path: PathBuf, error: String) -> Self {
+        let user = mare_config::user_init();
+        let plugin = if path == user { "init.lua".to_string() } else { ".mare/init.lua".to_string() };
+        Self { plugin, phase: "config", error, path: Some(path), blocks: false }
     }
+
+    /// One line: what failed, in which phase and where, and the error without its traceback —
+    /// "plugin `ap` setup failed (~/.config/mare/plugins/ap.lua:1): apply exploded".
+    fn summary(&self) -> String {
+        let (src, line, msg) = error_location(&self.error);
+        // the place: the plugin's own file when the error is in it (Lua shortens chunk names
+        // to "...tail"), else whatever source the error names
+        let own = self
+            .path
+            .as_ref()
+            .filter(|p| src.is_none_or(|s| p.to_string_lossy().ends_with(s.trim_start_matches("..."))));
+        let place = match (own, src, line) {
+            (Some(p), _, Some(l)) => Some(format!("{}:{l}", short_path(&file_of(p)))),
+            (Some(p), _, None) => Some(short_path(&file_of(p))),
+            (None, Some(s), Some(l)) => Some(format!("{s}:{l}")),
+            _ => None,
+        };
+        let place = place.map(|p| format!(" ({p})")).unwrap_or_default();
+        match self.phase {
+            "config" => format!("{} failed{place}: {msg}", self.plugin),
+            "start" => format!("plugin `{}` not started: {msg}", self.plugin),
+            phase => format!("plugin `{}` {phase} failed{place}: {msg}", self.plugin),
+        }
+    }
+
+    /// The notice shown once (TUI, plain mode, headless stderr): the summary, what it means for
+    /// requests, and how to fix it.
+    fn notice(&self) -> String {
+        let consequence = if self.blocks {
+            "requests are blocked"
+        } else if self.phase == "config" {
+            "started with the built-in defaults plus what ran before the error"
+        } else {
+            "requests continue without it"
+        };
+        format!("{} — {consequence}; {STARTUP_FIX_HINT}", self.summary())
+    }
+}
+
+/// A plugin source's file (a directory plugin's `init.lua`).
+fn file_of(p: &std::path::Path) -> PathBuf {
+    if p.is_dir() { p.join("init.lua") } else { p.to_path_buf() }
+}
+
+/// A path for messages: under the home directory as `~/…`, else relative to the config
+/// directory, else as it is.
+fn short_path(p: &std::path::Path) -> String {
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
+    let shown = mare_shared::style::display_path(&p.to_string_lossy(), &home, 0);
+    if shown.starts_with('~') {
+        return shown;
+    }
+    let user = mare_config::user_init();
+    match user.parent().and_then(|dir| p.strip_prefix(dir).ok()) {
+        Some(rel) => rel.to_string_lossy().into_owned(),
+        None => shown,
+    }
+}
+
+/// The first line of an error, taken apart: the source and line it names (`…/ap.lua:1: …`, if
+/// any) and the message without mlua's and the loader's prefixes.
+fn error_location(error: &str) -> (Option<&str>, Option<u32>, &str) {
+    let mut msg = error.lines().next().unwrap_or("").trim();
+    // the loader's "loading plugin <name> (<file>): …"
+    if let Some(rest) = msg.strip_prefix("loading plugin ")
+        && let Some(at) = rest.find("): ")
+    {
+        msg = &rest[at + 3..];
+    }
+    loop {
+        let before = msg;
+        for prefix in ["failed: ", "runtime error: ", "syntax error: "] {
+            msg = msg.strip_prefix(prefix).unwrap_or(msg);
+        }
+        if before == msg {
+            break;
+        }
+    }
+    // "<source>:<line>: <message>"
+    let mut from = 0;
+    while let Some(i) = msg[from..].find(':').map(|i| i + from) {
+        let digits: String = msg[i + 1..].chars().take_while(char::is_ascii_digit).collect();
+        if !digits.is_empty() && msg[i + 1 + digits.len()..].starts_with(": ") {
+            let line = digits.parse().ok();
+            return (Some(&msg[..i]), line, &msg[i + 1 + digits.len() + 2..]);
+        }
+        from = i + 1;
+    }
+    (None, None, msg)
 }
 
 #[derive(Default)]
@@ -297,8 +411,11 @@ impl Host {
         // renderers — are live; data calls (setup/plugin/packages/tool.command) fill mare.config.
         mare_shared::profile::mark("rust init + primitives");
         let t_init = std::time::Instant::now();
+        // init.lua errors don't stop startup (WezTerm, Neovim): reported, defaults used
+        let mut config_errors = vec![];
         let config = if opts.load_init {
-            evaluate_config(&lua, &mare, &opts.cwd, opts.project_trusted, &opts.config).await?
+            evaluate_config(&lua, &mare, &opts.cwd, opts.project_trusted, &opts.config, Some(&mut config_errors))
+                .await?
         } else {
             opts.config.clone()
         };
@@ -344,19 +461,29 @@ impl Host {
         // SPEC §3.3: a failed plugin blocks requests only when it is essential, required or
         // from a package ([`PluginFailure::new`]); the others are warnings
         let mut failures: Vec<PluginFailure> = vec![];
+        for (file, e) in config_errors {
+            // Neovim's wording; the whole error stays in the problems (/plugins, doctor)
+            kernel.add_problem(format!("Error detected while processing {}: {e}", file.display()));
+            failures.push(PluginFailure::config_file(file, e));
+        }
         let mut definition_errors = vec![];
+        let mut problems_seen = vec![];
         let defs =
             wanted_defs(&kernel, &config, &opts.cwd, opts.project_trusted, opts.no_user_plugins, &mut |src, e| {
+                // never printed here: the frontend shows it once (a TUI's screen must not get
+                // stray stderr lines), the log and the problems keep it whole
                 tracing::warn!("{e}");
-                eprintln!("mare: {e}");
                 // a definition that can't be read can't declare `required` either
-                let failure =
-                    PluginFailure::new(&src.name_hint, format!("definition failed: {e}"), src.origin, &[], false);
+                let failure = PluginFailure::plugin(&src.name_hint, "definition", e.clone(), Some(src), &[], false);
                 if failure.blocks {
-                    definition_errors.push(e);
+                    definition_errors.push(failure.summary());
                 }
                 failures.push(failure);
+                problems_seen.push(e);
             });
+        for e in problems_seen {
+            kernel.add_problem(e);
+        }
         if !definition_errors.is_empty() {
             blocked.push(format!("plugin definitions failed: {}", definition_errors.join("; ")));
         }
@@ -381,17 +508,22 @@ impl Host {
         for (name, _, _) in kernel.plugin_status().into_iter().filter(|(_, _, active)| !active) {
             let prefix = format!("plugin {name} ");
             let errors: Vec<&str> = problems.iter().filter_map(|p| p.strip_prefix(&prefix)).collect();
-            let error = if errors.is_empty() { "failed to start".to_string() } else { errors.join("; ") };
+            let error = if errors.is_empty() { "failed: unknown error".to_string() } else { errors.join("; ") };
+            // "plugin <name> not started: …" (a missing dependency) or "… failed: …" (`apply`)
+            let (phase, error) = match error.strip_prefix("not started: ") {
+                Some(rest) => ("start", rest.to_string()),
+                None => ("setup", error),
+            };
             let failure = match kernel.def(&name) {
                 Some(d) => {
                     let required = matches!(d.table.get::<Value>("required"), Ok(Value::Boolean(true)));
-                    PluginFailure::new(&name, error, d.source.origin, &d.provide, required)
+                    PluginFailure::plugin(&name, phase, error, Some(&d.source), &d.provide, required)
                 }
-                None => PluginFailure::new(&name, error, mare_kernel::Origin::Builtin, &[], false),
+                None => PluginFailure::plugin(&name, phase, error, None, &[], false),
             };
             if failure.blocks {
                 failed_names.push(name.clone());
-                failed_errors.push(format!("plugin {name} {}", failure.error));
+                failed_errors.push(failure.summary());
             }
             failures.push(failure);
         }
@@ -403,8 +535,7 @@ impl Host {
             ));
         }
         for f in failures.iter().filter(|f| !f.blocks) {
-            tracing::warn!("{}", f.warning());
-            kernel.add_problem(f.warning());
+            tracing::warn!("{}", f.notice());
         }
         for n in pkg_notices {
             kernel.add_problem(n);
@@ -447,9 +578,10 @@ impl Host {
             reload_full_incomplete: std::cell::Cell::new(false),
             startup_blocked: std::cell::RefCell::new(
                 (!blocked.is_empty())
-                    .then(|| format!("startup is incomplete: {}; fix it and retry /reload", blocked.join("; "))),
+                    .then(|| format!("startup is incomplete: {}; {STARTUP_FIX_HINT}", blocked.join("; "))),
             ),
             plugin_failures: std::cell::RefCell::new(failures),
+            startup_problems: std::cell::RefCell::new(vec![]),
             cancel,
             waits,
         });
@@ -457,6 +589,7 @@ impl Host {
             tracing::warn!("{reason}");
             host.kernel.add_problem(reason);
         }
+        host.startup_problems.replace(host.kernel.problems());
         host.lua().set_app_data(agent::ParentHost(Arc::downgrade(&host)));
         host.install_config_runtime()?;
         host.install_reload_policy()?;
@@ -483,7 +616,28 @@ impl Host {
     /// Startup's plugin failures that don't block requests (SPEC §3.3), one warning each, until
     /// a full /reload completes; headless and RPC print them to stderr once.
     pub fn plugin_warnings(&self) -> Vec<String> {
-        self.plugin_failures.borrow().iter().filter(|f| !f.blocks).map(PluginFailure::warning).collect()
+        self.plugin_failures.borrow().iter().filter(|f| !f.blocks).map(PluginFailure::notice).collect()
+    }
+
+    /// What the frontend shows once at startup, each with its level: one short line per failed
+    /// plugin or config file (the reason requests are blocked, if they are), then the other
+    /// problems. Tracebacks stay in `/plugins`, `mare doctor` and the log.
+    pub fn startup_notices(&self) -> Vec<(String, &'static str)> {
+        let failures = self.plugin_failures.borrow();
+        let blocked = self.startup_blocked.borrow().clone();
+        let mut out: Vec<(String, &'static str)> =
+            failures.iter().filter(|f| !f.blocks).map(|f| (f.notice(), "warning")).collect();
+        if let Some(b) = &blocked {
+            out.push((b.clone(), "error"));
+        }
+        for p in self.kernel.problems() {
+            let covered = blocked.as_ref().is_some_and(|b| b == &p || b.contains(p.as_str()))
+                || failures.iter().any(|f| p.starts_with(&format!("plugin {} ", f.plugin)) || p.ends_with(&f.error));
+            if !covered {
+                out.push((p, "warning"));
+            }
+        }
+        out
     }
 
     /// `mare.ui.select/input/confirm` (whoever implements them) report "waiting for the user" as
@@ -568,7 +722,10 @@ impl Host {
                         let t = lua.create_table()?;
                         t.set("plugin", f.plugin.as_str())?;
                         t.set("error", f.error.as_str())?;
+                        t.set("summary", f.summary())?;
+                        t.set("phase", f.phase)?;
                         t.set("blocks", f.blocks)?;
+                        t.set("kind", if f.phase == "config" { "config" } else { "plugin" })?;
                         out.push(t)?;
                     }
                 }
@@ -1099,6 +1256,11 @@ impl Host {
         // keep blocking as an incomplete reload
         self.startup_blocked.replace(None);
         self.plugin_failures.borrow_mut().clear();
+        if !incomplete {
+            let startup = self.startup_problems.take();
+            self.kernel.retain_problems(|p| !startup.iter().any(|s| s == p));
+            self.kernel.clear_handler_errors();
+        }
         let out = serde_json::json!({
             "added": added,
             "removed": removed,
@@ -1225,7 +1387,8 @@ impl Host {
         mare.set("_config_old_sources", mare.get::<Value>("_sources")?)?;
         mare.set("_config_stage", lua.create_table()?)?;
         mare.set("_config_previous_keymaps", rollback.previous_keymaps.clone())?;
-        let new = evaluate_config(&lua, &mare, &self.cwd, self.reload.project_trusted.get(), &self.reload.cli).await?;
+        let new =
+            evaluate_config(&lua, &mare, &self.cwd, self.reload.project_trusted.get(), &self.reload.cli, None).await?;
         if !unchanged.call::<bool>(())? {
             anyhow::bail!("config changed during reload; retry after concurrent updates finish");
         }
@@ -1680,6 +1843,7 @@ async fn evaluate_config(
     cwd: &std::path::Path,
     project_trusted: bool,
     cli: &serde_json::Value,
+    errors: Option<&mut Vec<(PathBuf, String)>>,
 ) -> Result<serde_json::Value> {
     mare_shared::lua::begin_config_eval(lua)?;
     let old_options: Value = mare.get("o")?;
@@ -1783,7 +1947,7 @@ async fn evaluate_config(
     mare.set("_config_components", lua.create_table()?)?;
     mare.set("_in_config", true)?;
     let t_init_files = std::time::Instant::now();
-    let r = mare_plugin::config_load::run_init_files(lua, mare, cwd, &files, config_view.as_ref()).await;
+    let r = mare_plugin::config_load::run_init_files(lua, mare, cwd, &files, config_view.as_ref(), errors).await;
     mare_shared::profile::record("config: init files", t_init_files.elapsed());
     mare.set("_in_config", false)?;
     r?;

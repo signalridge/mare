@@ -749,11 +749,19 @@ return {
 					end
 				end
 				if not shown then
-					push_done("error", { node = U.Notice:render(clean_error(res.error), "error") })
+					local text = clean_error(res.error)
+					push_done(
+						"error",
+						{ node = U.Notice:render(res.not_sent and ("not sent: " .. text) or text, "error") }
+					)
 				end
 			end
 			-- a dim closing line per turn (Codex "Worked for 5s • 02:45", Claude Code "Crunched
 			-- for 4s"): "worked 4s · 1.2k tokens · 02:46", or "interrupted after 4s"
+			-- nothing was sent: no "stopped after 0s" line under the "not sent" notice
+			if res and res.not_sent then
+				cur.started = nil
+			end
 			if cur.started then
 				local secs = (mare.task.now() - cur.started) / 1000
 				cur.started = nil
@@ -787,8 +795,10 @@ return {
 		ctx:on("agent/notice", function(ev)
 			U.notify(ev.message or ev.text or tostring(ev), ev.level or "warning")
 		end)
+		-- one line per failing handler (the kernel notifies the first error only and counts the
+		-- rest); the traceback is in /plugins, `mare doctor` and the log
 		ctx:on("kernel/error", function(ev)
-			U.notify(ev.message, "error")
+			U.notify(clean_error(ev.message) .. " — see /plugins", "error")
 		end)
 
 		-- replay history after resume / tree navigation

@@ -82,15 +82,21 @@ pub struct ConfigModules(pub Vec<PathBuf>);
 /// `package.loaded`, whose entries belong to plugins and the Lua runtime. The module files that
 /// were loaded are recorded as [`ConfigModules`] in the VM's app data (even when a layer fails:
 /// fixing that module is what the user does next).
+///
+/// `errors`: collect each file's failure (Neovim's "Error detected while processing <file>")
+/// and go on with the next file, keeping what the failed one set before its error —
+/// startup then runs on the built-in defaults plus that (SPEC §3.6). Without it the first
+/// failure is returned (a reload keeps its last good configuration).
 pub async fn run_init_files(
     lua: &mlua::Lua,
     mare: &mlua::Table,
     cwd: &Path,
     files: &[(PathBuf, &str)],
     config_view: Option<&mlua::Table>,
+    errors: Option<&mut Vec<(PathBuf, String)>>,
 ) -> Result<()> {
     let used = Used::default();
-    let r = run_init_layers(lua, mare, cwd, files, config_view, &used).await;
+    let r = run_init_layers(lua, mare, cwd, files, config_view, &used, errors).await;
     let mut modules = used.take();
     modules.sort();
     modules.dedup();
@@ -105,6 +111,7 @@ async fn run_init_layers(
     files: &[(PathBuf, &str)],
     config_view: Option<&mlua::Table>,
     used: &Used,
+    mut errors: Option<&mut Vec<(PathBuf, String)>>,
 ) -> Result<()> {
     fn resolver(lua: &mlua::Lua, root: PathBuf, used: Used) -> mlua::Result<mlua::Function> {
         lua.create_function(move |lua, name: String| {
@@ -184,18 +191,27 @@ async fn run_init_layers(
         .eval()?;
     for (f, layer) in files.iter().filter(|(f, _)| f.exists()) {
         mare.set("_layer", *layer)?;
-        let code = std::fs::read(f).with_context(|| format!("reading {}", f.display()))?;
-        let env = mare_shared::lua::isolated_env(lua)?;
-        if let Some(view) = config_view {
-            env.set("mare", view.clone())?;
+        let run = async {
+            let code = std::fs::read(f).with_context(|| format!("reading {}", f.display()))?;
+            let env = mare_shared::lua::isolated_env(lua)?;
+            if let Some(view) = config_view {
+                env.set("mare", view.clone())?;
+            }
+            if *layer == "project" && project_modules {
+                env.set("require", project_require.clone())?;
+            } else if user_modules {
+                env.set("require", user_require.clone())?;
+            }
+            let chunk = lua.load(&code).set_name(format!("@{}", f.display())).set_environment(env).into_function()?;
+            run_layer.call_async::<()>((chunk, mare.clone())).await?;
+            anyhow::Ok(())
+        };
+        if let Err(e) = run.await {
+            match errors.as_deref_mut() {
+                Some(errors) => errors.push((f.clone(), format!("{e:#}"))),
+                None => anyhow::bail!("{}: {e:#}", f.display()),
+            }
         }
-        if *layer == "project" && project_modules {
-            env.set("require", project_require.clone())?;
-        } else if user_modules {
-            env.set("require", user_require.clone())?;
-        }
-        let chunk = lua.load(&code).set_name(format!("@{}", f.display())).set_environment(env).into_function()?;
-        run_layer.call_async::<()>((chunk, mare.clone())).await.map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?;
     }
     mare.set("_config_coroutine", mlua::Value::Nil)?;
     Ok(())
@@ -224,7 +240,7 @@ pub async fn load_files(cwd: &Path, files: &[PathBuf]) -> Result<Config> {
     install_plugin_config_apis(&lua, &mare, &mare.get::<mlua::Table>("config")?, cwd, trusted, None)?;
     let layers: Vec<_> =
         files.iter().enumerate().map(|(i, f)| (f.clone(), if i == 0 { "user" } else { "project" })).collect();
-    run_init_files(&lua, &mare, cwd, &layers, None).await?;
+    run_init_files(&lua, &mare, cwd, &layers, None, None).await?;
     finalize_packages(&mare)?;
     let c: mlua::Value = mare.get("config")?;
     let value = mare_shared::lua::lua_to_json(&lua, c)?;
