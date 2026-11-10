@@ -59,9 +59,48 @@ const IMAGE_ROWS: usize = 16;
 
 /// Render a complete markdown document to lines no wider than `width` (code lines excepted:
 /// they're never wrapped — the live area cuts them, scrollback lets the terminal wrap them).
+/// Footnote definitions are collected at the end of the document (SPEC §6.5.3, jcode).
 pub fn render_markdown(src: &str, width: usize, theme: &Theme) -> Vec<Line> {
+    let (mut body, notes) = render_parts(src, width, theme);
+    join_blocks(&mut body, notes);
+    body
+}
+
+type Ev<'a> = (Event<'a>, std::ops::Range<usize>);
+
+/// The body and the footnote definitions of `src`, rendered separately so a streaming message
+/// can keep its footnotes after the still-growing tail.
+fn render_parts(src: &str, width: usize, theme: &Theme) -> (Vec<Line>, Vec<Line>) {
     let width = width.max(4);
-    let events: Vec<(Event, std::ops::Range<usize>)> = Parser::new_ext(src, options()).into_offset_iter().collect();
+    let events = loose_footnote_refs(Parser::new_ext(src, options()).into_offset_iter().collect());
+    let (mut body, mut notes) = (Vec::new(), Vec::new());
+    let mut depth = 0usize;
+    let mut images = Vec::new();
+    for (ev, range) in events {
+        if let Event::Start(Tag::Image { dest_url, .. }) = &ev
+            && is_local_path(dest_url)
+            && std::path::Path::new(dest_url.as_ref()).is_file()
+        {
+            images.push(dest_url.to_string());
+        }
+        let into_notes = depth > 0 || matches!(ev, Event::Start(Tag::FootnoteDefinition(_)));
+        match &ev {
+            Event::Start(Tag::FootnoteDefinition(_)) => depth += 1,
+            Event::End(TagEnd::FootnoteDefinition) => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if into_notes { notes.push((ev, range)) } else { body.push((ev, range)) }
+    }
+    // several pictures of one answer are prepared side by side (top-level size; SPEC §6.7)
+    if images.len() > 1 {
+        for path in images {
+            super::image::prefetch(&super::image::Source::Path(path), width, IMAGE_ROWS);
+        }
+    }
+    (run(&body, width, theme, src), run(&notes, width, theme, src))
+}
+
+fn run(events: &[Ev], width: usize, theme: &Theme, src: &str) -> Vec<Line> {
     let mut r = Renderer::new(width, theme, src);
     for i in 0..events.len() {
         let (ev, range) = events[i].clone();
@@ -74,9 +113,69 @@ pub fn render_markdown(src: &str, width: usize, theme: &Theme) -> Vec<Line> {
     r.finish()
 }
 
+/// Append `more` after `out` with one blank line between non-empty parts.
+fn join_blocks(out: &mut Vec<Line>, more: Vec<Line>) {
+    if !out.is_empty() && !more.is_empty() {
+        out.push(Line::empty());
+    }
+    out.extend(more);
+}
+
+/// A `[^label]` whose definition is not in this source (a streamed block rendered on its own, or
+/// a definition still to come) is shown like a resolved reference instead of as raw text.
+fn loose_footnote_refs(events: Vec<Ev>) -> Vec<Ev> {
+    type Pending = Option<(String, std::ops::Range<usize>)>;
+    fn flush(pending: &mut Pending, out: &mut Vec<Ev>) {
+        let Some((text, range)) = pending.take() else { return };
+        let mut rest = text.as_str();
+        while let Some(i) = rest.find("[^") {
+            let after = &rest[i + 2..];
+            let len = after.find(|c: char| c == ']' || c == '[' || c.is_whitespace()).unwrap_or(after.len());
+            if len == 0 || !after[len..].starts_with(']') {
+                out.push((Event::Text(rest[..i + 2].to_string().into()), range.clone()));
+                rest = after;
+                continue;
+            }
+            if i > 0 {
+                out.push((Event::Text(rest[..i].to_string().into()), range.clone()));
+            }
+            out.push((Event::FootnoteReference(after[..len].to_string().into()), range.clone()));
+            rest = &after[len + 1..];
+        }
+        if !rest.is_empty() {
+            out.push((Event::Text(rest.to_string().into()), range));
+        }
+    }
+    let mut out: Vec<Ev> = Vec::with_capacity(events.len());
+    let mut code = 0usize;
+    let mut pending: Pending = None;
+    for (ev, range) in events {
+        match ev {
+            Event::Text(t) if code == 0 => match &mut pending {
+                Some((s, r)) => {
+                    s.push_str(&t);
+                    r.end = range.end;
+                }
+                None => pending = Some((t.to_string(), range)),
+            },
+            ev => {
+                flush(&mut pending, &mut out);
+                match &ev {
+                    Event::Start(Tag::CodeBlock(_)) => code += 1,
+                    Event::End(TagEnd::CodeBlock) => code = code.saturating_sub(1),
+                    _ => {}
+                }
+                out.push((ev, range));
+            }
+        }
+    }
+    flush(&mut pending, &mut out);
+    out
+}
+
 /// Width of the largest number of the ordered list that starts at `events[0]` (right-aligned
 /// numbers, Codex `:827`).
-fn ordered_list_width(events: &[(Event, std::ops::Range<usize>)]) -> usize {
+fn ordered_list_width(events: &[Ev]) -> usize {
     let Some((Event::Start(Tag::List(Some(start))), _)) = events.first() else { return 1 };
     let (mut depth, mut items) = (0usize, 0u64);
     for (ev, _) in events {
@@ -954,6 +1053,8 @@ pub struct StreamingMarkdown {
     cache_src_len: usize,
     cache_width: usize,
     cache: Vec<Line>,
+    /// footnote definitions of the stable prefix: shown after the tail, not part of `cache`
+    cache_notes: Vec<Line>,
 }
 
 impl StreamingMarkdown {
@@ -965,6 +1066,7 @@ impl StreamingMarkdown {
         if !src.starts_with(&self.text[..self.cache_src_len.min(self.text.len())]) {
             self.cache_src_len = 0;
             self.cache.clear();
+            self.cache_notes.clear();
         }
         self.text = src.to_string();
     }
@@ -980,6 +1082,7 @@ impl StreamingMarkdown {
     /// Release rendered lines (committed blocks keep only their source; Ctrl+T re-renders).
     pub fn drop_cache(&mut self) {
         self.cache = Vec::new();
+        self.cache_notes = Vec::new();
         self.cache_src_len = 0;
         self.cache_width = 0;
     }
@@ -990,10 +1093,10 @@ impl StreamingMarkdown {
     }
 
     /// Rows the first `src` bytes render to at `width` (resize: committed rows from the
-    /// committed source position).
+    /// committed source position). Footnotes are not counted: they stay below the tail.
     pub fn rows_for(&self, src: usize, width: usize, theme: &Theme) -> usize {
         let src = src.min(self.text.len());
-        if src == 0 { 0 } else { render_markdown(&self.text[..src], width, theme).len() }
+        if src == 0 { 0 } else { render_parts(&self.text[..src], width, theme).0.len() }
     }
 
     /// Source bytes covered by [`StreamingMarkdown::stable_lines`] (completed top-level blocks).
@@ -1014,24 +1117,26 @@ impl StreamingMarkdown {
         let from = if width == self.cache_width { self.cache_src_len.min(self.text.len()) } else { 0 };
         let split = from + stable_split(&self.text[from..]);
         if width != self.cache_width || split < self.cache_src_len {
-            self.cache = if split == 0 { Vec::new() } else { render_markdown(&self.text[..split], width, theme) };
+            (self.cache, self.cache_notes) =
+                if split == 0 { Default::default() } else { render_parts(&self.text[..split], width, theme) };
             self.cache_src_len = split;
             self.cache_width = width;
         } else if split > self.cache_src_len {
             // only the newly completed blocks are parsed; earlier blocks stay cached (SPEC §6.7)
-            let more = render_markdown(&self.text[self.cache_src_len..split], width, theme);
-            if !self.cache.is_empty() && !more.is_empty() {
-                self.cache.push(Line::empty());
-            }
-            self.cache.extend(more);
+            let (more, notes) = render_parts(&self.text[self.cache_src_len..split], width, theme);
+            join_blocks(&mut self.cache, more);
+            join_blocks(&mut self.cache_notes, notes);
             self.cache_src_len = split;
         }
-        let tail = render_markdown(&self.text[split..], width, theme);
-        let mut rest = Vec::with_capacity(tail.len() + 1);
-        if !self.cache.is_empty() && !tail.is_empty() {
-            rest.push(Line::empty());
+        // footnotes stay after the growing tail: at the end of the answer (SPEC §6.5.3)
+        let (tail, tail_notes) = render_parts(&self.text[split..], width, theme);
+        let mut rest = tail;
+        let mut notes = self.cache_notes.clone();
+        join_blocks(&mut notes, tail_notes);
+        join_blocks(&mut rest, notes);
+        if !self.cache.is_empty() && !rest.is_empty() {
+            rest.insert(0, Line::empty());
         }
-        rest.extend(tail);
         if skip <= self.cache.len() {
             let mut out = Vec::with_capacity(self.cache.len() - skip + rest.len());
             out.extend_from_slice(&self.cache[skip..]);
@@ -1172,6 +1277,35 @@ mod tests {
             last_stable = split;
         }
         assert_eq!(plain(&s.render(40, &t)), plain(&render_markdown(DOC, 40, &t)));
+    }
+
+    #[test]
+    fn footnotes_are_collected_at_the_end_while_streaming_too() {
+        let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let t = Theme::default();
+        let doc = "Claim[^1] and more[^n].\n\n[^1]: first note.\n\nMiddle paragraph.\n\n[^n]: second note.\n\n```\nraw [^1] stays\n```\n\nLast words.\n";
+        let full = plain(&render_markdown(doc, 40, &t));
+        assert_eq!(full[0], "Claim[1] and more[n].");
+        let tail: Vec<&str> = full.iter().rev().take(3).rev().map(String::as_str).collect();
+        assert_eq!(tail, ["[1] first note.", "", "[n] second note."], "{full:#?}");
+        assert!(full.iter().any(|l| l.contains("raw [^1] stays")), "code is left alone: {full:#?}");
+        let last_words = full.iter().position(|l| l == "Last words.").unwrap();
+        assert!(last_words < full.len() - 3);
+        // the reference is dim like a resolved one even when its block is rendered on its own
+        let alone = render_markdown("Claim[^1] here.\n", 40, &t);
+        assert_eq!(alone[0].plain(), "Claim[1] here.");
+        assert!(alone[0].spans.iter().any(|s| s.text == "[1]" && s.style == t.style("md.footnote")));
+        // streaming: the notes stay below the growing tail and the result matches the full render
+        let mut s = StreamingMarkdown::new();
+        for (i, ch) in doc.char_indices() {
+            s.push(&doc[i..i + ch.len_utf8()]);
+            let r = plain(&s.render(40, &t));
+            if r.iter().any(|l| l.starts_with("[n] ")) {
+                assert!(r.last().unwrap().starts_with("[n] "), "{r:#?}");
+            }
+            assert_eq!(s.rows_for(s.stable_src(), 40, &t), s.stable_lines());
+        }
+        assert_eq!(plain(&s.render(40, &t)), full);
     }
 
     #[test]

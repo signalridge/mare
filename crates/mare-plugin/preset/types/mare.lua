@@ -1892,6 +1892,10 @@ function mare.text.shell_parse(cmd, opts) end
 ---@return string|nil rule, string[][] commands
 function mare.text.dangerous(cmd, opts) end
 
+--- Tasks, channels, sleeping and clocks. Timers (one-shot and periodic) are `ctx:after(ms, fn)` and
+--- `ctx:every(ms, fn)`: they belong to the plugin, so unloading or reloading it cancels them; the
+--- returned `mare.Task` cancels one early with `:abort()`, and an error in `fn` is shown in the UI
+--- without stopping an `every` timer (return `false` to stop it).
 mare.task = {}
 ---@param fn async fun(...): any
 ---@return mare.Task

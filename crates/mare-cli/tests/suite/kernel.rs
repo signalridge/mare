@@ -312,6 +312,50 @@ async fn once_timers_inner() {
     assert!(seen.get());
 }
 
+/// The timers a schedule plugin builds on (SPEC §3 kernel, §5.3 `schedule`): the handle cancels
+/// one, and unloading the plugin stops the rest.
+#[tokio::test]
+async fn timers_stop_when_aborted_or_when_their_plugin_is_disposed() {
+    tokio::task::LocalSet::new().run_until(timers_stop_inner()).await
+}
+
+async fn timers_stop_inner() {
+    let k = kernel();
+    let def = k
+        .load_def(&src(
+            "sched",
+            r#"return { name = "sched", apply = function(ctx)
+              mare._a, mare._b = 0, 0
+              local a = ctx:every(2, function() mare._a = mare._a + 1 end)
+              ctx:every(2, function() mare._b = mare._b + 1 end)
+              mare._stop_a = function() a:abort() end
+            end }"#,
+        ))
+        .unwrap();
+    k.set_defs(vec![def]);
+    k.start().await.unwrap();
+    fn count(k: &Kernel) -> (i64, i64) {
+        k.lua().load("return mare._a, mare._b").eval().unwrap()
+    }
+    async fn wait_until(k: &Kernel, f: impl Fn((i64, i64)) -> bool) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !f(count(k)) {
+            assert!(std::time::Instant::now() < end, "timers stuck at {:?}", count(k));
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+    wait_until(&k, |(a, b)| a >= 2 && b >= 2).await;
+    k.lua().load("mare._stop_a()").exec().unwrap();
+    let (a, b0) = count(&k);
+    // the other timer keeps going meanwhile
+    wait_until(&k, |(_, b)| b >= b0 + 3).await;
+    assert_eq!(count(&k).0, a, "an aborted timer never fires again");
+    k.dispose_plugin("sched").await;
+    let (_, b) = count(&k);
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    assert_eq!(count(&k), (a, b), "disposing the plugin stops its timers");
+}
+
 #[tokio::test]
 async fn a_policy_listener_without_timeout_ms_gets_the_default_and_denies() {
     tokio::task::LocalSet::new().run_until(policy_default_inner()).await

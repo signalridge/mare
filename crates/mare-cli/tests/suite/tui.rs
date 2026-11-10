@@ -1746,3 +1746,72 @@ async fn blocked_startup_runs_slash_commands_and_new_unblocks_it() {
     })
     .await
 }
+
+/// A 4×4 PNG (what `mare_tui::image`'s byte snapshots use).
+const TINY_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 4, 8, 6, 0, 0, 0, 169, 241, 158,
+    126, 0, 0, 0, 79, 73, 68, 65, 84, 120, 1, 1, 68, 0, 187, 255, 0, 0, 0, 128, 255, 60, 0, 128, 255, 120, 0, 128, 255,
+    180, 0, 128, 255, 0, 0, 60, 128, 255, 60, 60, 128, 255, 120, 60, 128, 255, 180, 60, 128, 255, 0, 0, 120, 128, 255,
+    60, 120, 128, 255, 120, 120, 128, 255, 180, 120, 128, 255, 0, 0, 180, 128, 255, 60, 180, 128, 255, 120, 180, 128,
+    255, 180, 180, 128, 255, 57, 200, 35, 49, 117, 219, 213, 104, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+/// Rows of the screen between the line `from` and the line `to` (exclusive).
+fn rows_between(screen: &str, from: &str, to: &str) -> Vec<String> {
+    let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
+    let a = lines.iter().position(|l| l.ends_with(from)).unwrap_or_else(|| panic!("no {from:?}:\n{screen}"));
+    let b = lines.iter().position(|l| l.ends_with(to)).unwrap_or_else(|| panic!("no {to:?}:\n{screen}"));
+    lines[a + 1..b].iter().map(|l| l.trim().to_string()).collect()
+}
+
+/// SPEC §6.5.1 / §8: a Markdown image in an answer takes its rows in the layout (Kitty: the
+/// sequence rides on the last row, the screen text stays blank), and without a protocol it is
+/// one dim text line.
+#[tokio::test]
+async fn an_answer_image_takes_its_rows_or_shows_a_placeholder() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let pic = dir.path().join("pic.png");
+        std::fs::write(&pic, TINY_PNG).unwrap();
+        let md = format!("before\n\n![pic]({})\n\nafter", pic.display());
+
+        // no protocol: a one-line placeholder in its place
+        let mut t = Term::new(json!([{ "text": md.clone() }]), 60, 20).await;
+        mare_tui::image::set_protocol(mare_tui::image::Protocol::None);
+        t.submit("img").await;
+        t.idle().await;
+        assert_eq!(rows_between(&t.screen(), "before", "after"), ["", "[image: pic.png]", ""]);
+        drop(t);
+
+        // Kitty with 2×2-pixel cells: the 4×4 picture takes 2 rows; the sequence is written
+        let mut t = Term::new(json!([{ "text": md }]), 60, 20).await;
+        mare_tui::image::set_protocol(mare_tui::image::Protocol::Kitty);
+        mare_tui::image::set_cell_px(2, 2);
+        t.vt.output();
+        t.ended = t.vt.turns_ended();
+        t.vt.type_str("img");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        let mut bytes = Vec::new();
+        let end = Instant::now() + Duration::from_secs(10);
+        while !(t.vt.turns_ended() > t.ended && !t.vt.busy()) {
+            assert!(Instant::now() < end, "turn never ended; screen:\n{}", t.screen());
+            t.vt.frame().await;
+            let out = t.vt.output();
+            bytes.extend_from_slice(&out);
+            t.parser.process(&out);
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        t.vt.frame().await;
+        let out = t.vt.output();
+        bytes.extend_from_slice(&out);
+        t.parser.process(&out);
+        let screen = t.screen();
+        assert_eq!(rows_between(&screen, "before", "after"), ["", "", "", ""], "blank, 2 image rows, blank");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("\x1b_Ga=T,f=100,q=2,C=1,c=2,r=2,"), "kitty placement written");
+        assert!(!screen.contains("[image:"), "no text fallback:\n{screen}");
+        mare_tui::image::set_protocol(mare_tui::image::Protocol::None);
+        mare_tui::image::set_cell_px(9, 18);
+    })
+    .await
+}

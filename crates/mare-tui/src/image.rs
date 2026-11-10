@@ -9,6 +9,11 @@
 //! - **encoding**: decode / scale with `image`; Kitty and iTerm2 get PNG (Kitty chunked 4096
 //!   base64 bytes per APC, a stable image id per picture — pi `encodeKitty`); sixel is quantized
 //!   with `quantette` (Wu) and encoded after Yazi `yazi-adapter/src/drivers/sixel.rs` (MIT);
+//!   the work runs on a bounded set of worker threads, deduplicated per picture, queued requests
+//!   wait and are never dropped (jcode `ui_inline_image.rs`); results are kept in an LRU;
+//! - **deletion**: a Kitty image that changes or leaves the live area is deleted by id
+//!   ([`kitty_delete`], called from the frame diff); sixel / iTerm2 pictures are cell content
+//!   and are overwritten by the redraw;
 //! - **layout**: an image takes `rows` × `cols` cells (pi `calculateImageRows`: from the cell's
 //!   pixel size, 9×18 when the terminal didn't report it). It's `rows` empty lines; the last
 //!   carries the sequence as [`Line::raw`]: move up to the image's first row, draw without moving
@@ -18,7 +23,8 @@
 //!   ([`super::out::allow_image`]); its final check passes exactly these, so the same sequence
 //!   kinds from model, tool or file text stay filtered. Pixel and byte caps per image.
 
-use std::sync::{Arc, Mutex, RwLock};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, RwLock};
 
 use base64::Engine as _;
 use image::DynamicImage;
@@ -139,7 +145,10 @@ pub fn detect(var: &dyn Fn(&str) -> Option<String>, xtversion: Option<&str>, da1
 /// Cells an image of `w`×`h` pixels takes, fitted into `max_cols` × `max_rows` keeping its aspect
 /// ratio (pi `calculateImageRows`). Never upscales past the image's own pixel size.
 pub fn fit(w: u32, h: u32, max_cols: usize, max_rows: usize) -> (usize, usize) {
-    let (cw, ch) = cell_px();
+    fit_in(w, h, max_cols, max_rows, cell_px())
+}
+
+fn fit_in(w: u32, h: u32, max_cols: usize, max_rows: usize, (cw, ch): (u32, u32)) -> (usize, usize) {
     let (w, h) = (w.max(1) as f64, h.max(1) as f64);
     let (max_cols, max_rows) = (max_cols.max(1) as f64, max_rows.max(1) as f64);
     let natural_cols = (w / cw as f64).ceil();
@@ -269,6 +278,26 @@ fn image_id(bytes: &[u8]) -> u32 {
     (h & 0x00ff_ffff).max(1)
 }
 
+/// Kitty image ids placed by a row's raw sequence (the `i=` of each `a=T` command).
+pub fn kitty_ids(raw: &str) -> impl Iterator<Item = u32> + '_ {
+    raw.split("\x1b_G").skip(1).filter_map(|cmd| {
+        let params = cmd.split(';').next()?;
+        if !params.split(',').any(|p| p == "a=T") {
+            return None;
+        }
+        params.split(',').find_map(|p| p.strip_prefix("i=")?.parse().ok())
+    })
+}
+
+/// Delete the placement of a Kitty image that left the live area or changed there (SPEC
+/// §6.5.1: by id; `q=2` keeps the terminal quiet). Registered with the write exit like every
+/// core image sequence.
+pub fn kitty_delete(id: u32) -> String {
+    let s = format!("\x1b_Ga=d,d=i,i={id},p=1,q=2\x1b\\");
+    super::out::allow_image(s.as_bytes());
+    s
+}
+
 // ---- source → lines -----------------------------------------------------------------------------
 
 /// Where an image comes from.
@@ -320,22 +349,144 @@ struct Encoded {
     seqs: Arc<[String]>,
 }
 
+/// One prepared picture: source, size limits, protocol and cell size — the id the cache and the
+/// preprocessing queue deduplicate by.
 type CacheKey = (Source, usize, usize, Protocol, (u32, u32));
-static CACHE: Mutex<Option<lru::LruCache<CacheKey, Result<Encoded, String>>>> = Mutex::new(None);
+type Done = Result<Encoded, String>;
+static CACHE: Mutex<Option<lru::LruCache<CacheKey, Done>>> = Mutex::new(None);
 const CACHE_MAX: std::num::NonZeroUsize = std::num::NonZeroUsize::new(32).unwrap();
 
-fn encode(src: &Source, max_cols: usize, max_rows: usize, proto: Protocol) -> Result<Encoded, String> {
-    let key: CacheKey = (src.clone(), max_cols, max_rows, proto, cell_px());
-    {
-        let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(v) = c.as_mut().and_then(|c| c.get(&key)) {
-            return v.clone();
+fn cached(key: &CacheKey) -> Option<Done> {
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|c| c.get(key).cloned())
+}
+
+// ---- preprocessing queue (SPEC §6.7, jcode `ui_inline_image.rs`) --------------------------------
+//
+// Decoding, scaling and encoding run on at most `WORKERS` threads; more requests wait in order
+// (never dropped). A picture already queued or being prepared is not prepared twice: later
+// requests wait for the same job.
+
+/// Pictures prepared at once.
+const WORKERS: usize = 2;
+
+struct Job {
+    done: Mutex<Option<Done>>,
+    cv: Condvar,
+}
+
+impl Job {
+    fn wait(&self) -> Done {
+        let mut d = self.done.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(r) = d.as_ref() {
+                return r.clone();
+            }
+            d = self.cv.wait(d).unwrap_or_else(|e| e.into_inner());
         }
     }
-    let res = (|| {
+}
+
+#[derive(Default)]
+struct Queue {
+    jobs: HashMap<CacheKey, Arc<Job>>,
+    waiting: VecDeque<CacheKey>,
+    running: usize,
+}
+
+static QUEUE: LazyLock<Mutex<Queue>> = LazyLock::new(Default::default);
+
+#[cfg(test)]
+static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The finished result, or the job (new or already queued) that will produce it.
+fn submit(key: CacheKey) -> Result<Done, Arc<Job>> {
+    if let Some(v) = cached(&key) {
+        return Ok(v);
+    }
+    let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(j) = q.jobs.get(&key) {
+        return Err(j.clone());
+    }
+    // a job may have finished between the first look and taking the queue lock
+    if let Some(v) = cached(&key) {
+        return Ok(v);
+    }
+    let job = Arc::new(Job { done: Mutex::new(None), cv: Condvar::new() });
+    q.jobs.insert(key.clone(), job.clone());
+    q.waiting.push_back(key);
+    if q.running < WORKERS {
+        q.running += 1;
+        drop(q);
+        if std::thread::Builder::new().name("mare-image".into()).spawn(work).is_err() {
+            // no thread: prepare the queue here
+            work();
+        }
+    }
+    Err(job)
+}
+
+fn work() {
+    loop {
+        let key = {
+            let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+            match q.waiting.pop_front() {
+                Some(k) => k,
+                None => {
+                    q.running -= 1;
+                    return;
+                }
+            }
+        };
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering::SeqCst;
+            RUNS.fetch_add(1, SeqCst);
+            let n = ACTIVE.fetch_add(1, SeqCst) + 1;
+            PEAK.fetch_max(n, SeqCst);
+        }
+        let res = std::panic::catch_unwind(|| prepare(&key)).unwrap_or_else(|_| Err("decode failed".into()));
+        #[cfg(test)]
+        ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        // least recently used out (a picture on screen is hit every frame and stays)
+        CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(|| lru::LruCache::new(CACHE_MAX))
+            .put(key.clone(), res.clone());
+        let job = QUEUE.lock().unwrap_or_else(|e| e.into_inner()).jobs.remove(&key);
+        if let Some(job) = job {
+            *job.done.lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
+            job.cv.notify_all();
+        }
+    }
+}
+
+/// Start preparing a picture ahead of its first render (e.g. every image of a Markdown answer,
+/// so several are prepared side by side). Returns at once.
+pub fn prefetch(src: &Source, max_cols: usize, max_rows: usize) {
+    let proto = protocol();
+    if proto != Protocol::None {
+        let _ = submit((src.clone(), max_cols.max(1), max_rows.max(1), proto, cell_px()));
+    }
+}
+
+fn encode(src: &Source, max_cols: usize, max_rows: usize, proto: Protocol) -> Done {
+    match submit((src.clone(), max_cols, max_rows, proto, cell_px())) {
+        Ok(done) => done,
+        Err(job) => job.wait(),
+    }
+}
+
+fn prepare(key: &CacheKey) -> Done {
+    let (src, max_cols, max_rows, proto, (cw, ch)) = key;
+    let (max_cols, max_rows, proto, cw, ch) = (*max_cols, *max_rows, *proto, *cw, *ch);
+    (|| {
         let img = src.load()?;
-        let (cols, rows) = fit(img.width(), img.height(), max_cols, max_rows);
-        let (cw, ch) = cell_px();
+        let (cols, rows) = fit_in(img.width(), img.height(), max_cols, max_rows, (cw, ch));
         // pixels the cells hold: never send more than that (and never more than the cap)
         let mut tw = (cols as u32 * cw).min(img.width());
         let mut th = (rows as u32 * ch).min(img.height());
@@ -365,11 +516,7 @@ fn encode(src: &Source, max_cols: usize, max_rows: usize, proto: Protocol) -> Re
         }
         let seqs = out.ok_or("too large to send")?;
         Ok(Encoded { rows, seqs: seqs.into() })
-    })();
-    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    // least recently used out (a picture on screen is hit every frame and stays)
-    c.get_or_insert_with(|| lru::LruCache::new(CACHE_MAX)).put(key, res.clone());
-    res
+    })()
 }
 
 /// The text shown when there's no protocol or the image can't be loaded (pi's fallback).
@@ -508,5 +655,77 @@ mod tests {
         assert!(super::super::out::image_allowed(&raw.as_bytes()[5..raw.len() - 4]));
         set_protocol(Protocol::None);
         set_cell_px(9, 18);
+    }
+
+    /// Byte snapshots of what each protocol writes for a fixed 4×4 picture in 2×2 cells (SPEC
+    /// §6.5.1 tests): cursor moves, the sequence itself, and the move back.
+    #[test]
+    fn protocol_bytes_snapshots() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let t = Theme::default();
+        set_cell_px(2, 2);
+        let src = Source::Bytes(tiny().into());
+        for proto in [Protocol::Kitty, Protocol::Iterm2, Protocol::Sixel] {
+            set_protocol(proto);
+            let lines = render(&src, 10, 40, 40, &t);
+            assert_eq!(lines.len(), 2, "{proto:?}: 2 rows reserved");
+            assert!(lines[0].raw.is_none() && lines[0].plain().is_empty());
+            let raw = lines[1].raw.as_deref().unwrap();
+            insta::assert_snapshot!(format!("bytes_{}", proto.name()), format!("{raw:?}"));
+        }
+        set_protocol(Protocol::None);
+        set_cell_px(9, 18);
+    }
+
+    #[test]
+    fn kitty_ids_are_read_back_from_placements_only() {
+        let png = tiny();
+        let seqs = encode_kitty(&png, 2, 1, 42).concat();
+        assert_eq!(kitty_ids(&format!("\r\x1b[1A{seqs}\x1b[1B")).collect::<Vec<_>>(), [42]);
+        assert_eq!(kitty_ids(&kitty_delete(42)).count(), 0);
+        let chunked = encode_kitty(&vec![0u8; 10_000], 3, 2, 9).concat();
+        assert_eq!(kitty_ids(&chunked).collect::<Vec<_>>(), [9]);
+    }
+
+    /// Preprocessing runs on a bounded number of workers, deduplicated by picture, and nothing
+    /// queued is dropped (SPEC §6.7).
+    #[test]
+    fn preprocessing_is_bounded_deduplicated_and_never_drops() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_cell_px(9, 18);
+        let big = {
+            let img =
+                image::RgbaImage::from_fn(400, 400, |x, y| image::Rgba([(x % 256) as u8, (y % 256) as u8, 7, 255]));
+            png_bytes(&DynamicImage::ImageRgba8(img)).unwrap()
+        };
+        // the same picture asked for from several threads at once is prepared once
+        let src = Source::Bytes(big.clone().into());
+        let before = RUNS.load(SeqCst);
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let src = src.clone();
+                std::thread::spawn(move || encode(&src, 30, 7, Protocol::Kitty).map(|e| e.rows))
+            })
+            .collect();
+        let rows: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert!(rows.iter().all(|r| r == &rows[0] && r.is_ok()), "{rows:?}");
+        assert_eq!(RUNS.load(SeqCst) - before, 1);
+        // many distinct pictures: all prepared, at most WORKERS at a time
+        PEAK.store(0, SeqCst);
+        let before = RUNS.load(SeqCst);
+        let set_protocol_kitty = || set_protocol(Protocol::Kitty);
+        set_protocol_kitty();
+        for n in 0..8 {
+            prefetch(&src, 20 + n, 5);
+        }
+        for n in 0..8 {
+            assert!(encode(&src, 20 + n, 5, Protocol::Kitty).is_ok());
+        }
+        assert_eq!(RUNS.load(SeqCst) - before, 8);
+        let peak = PEAK.load(SeqCst);
+        assert!((1..=WORKERS).contains(&peak), "peak {peak}");
+        assert!(QUEUE.lock().unwrap().jobs.is_empty());
+        set_protocol(Protocol::None);
     }
 }
