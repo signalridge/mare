@@ -430,14 +430,47 @@ async fn the_approval_dialog_allows_and_denies() {
         );
         t.submit("write b").await;
         t.until("the second dialog", |s| s.contains("Allow once")).await;
-        // move to "Deny": the fourth item, after once / session / remember
-        for _ in 0..3 {
-            t.key(KeyCode::Down, Modifiers::NONE);
-        }
-        t.step().await;
+        // `n` denies and asks why; the answer reaches the model in the tool result
+        t.key(KeyCode::Char('n'), Modifiers::NONE);
+        t.until("the reason prompt", |s| s.contains("Tell the model why")).await;
+        t.vt.type_str("use the scratch dir");
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.idle().await;
         assert!(!cwd.join("b.txt").exists(), "denied write must not run");
+        global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
+        let messages: String = eval(&t.vt.host, "return mare.json.encode(AG:messages(nil))").await;
+        assert!(messages.contains("declined by the user: use the scratch dir"), "{messages}");
+    })
+    .await
+}
+
+/// The approval keys (Codex approval_overlay.rs): `y` allows once, `a` for the session —
+/// whichever item is highlighted.
+#[tokio::test]
+async fn approval_keys_answer_without_moving_the_selection() {
+    local(async {
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "a.txt", "content": "A" } }] },
+            { "text": "wrote a" },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "b.txt", "content": "B" } }] },
+            { "text": "wrote b" }
+        ]);
+        let cfg = json!({ "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } });
+        let mut t = Term::with(script, cfg, 80, 24).await;
+        let cwd = t._env.cwd.clone();
+        t.submit("write a").await;
+        t.until("the dialog", |s| s.contains("Allow once")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Down, Modifiers::NONE); // on "Deny": the key still decides
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.idle().await;
+        assert!(cwd.join("a.txt").exists(), "y allowed it");
+        t.submit("write b").await;
+        t.until("the second dialog", |s| s.contains("Allow once")).await;
+        t.key(KeyCode::Char('a'), Modifiers::NONE);
+        t.idle().await;
+        assert!(cwd.join("b.txt").exists(), "a allowed it (for the session)");
     })
     .await
 }

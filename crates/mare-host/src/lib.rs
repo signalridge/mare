@@ -1388,15 +1388,24 @@ return function(call, info, verdict)
     if #what > 120 then
         what = what:sub(1, 119) .. "…"
     end
-    local items = { "Allow once", "Allow for this session" }
+    local items = { "Allow once (y)", "Allow for this session (a)" }
     local choices = { "allow", "allow_session" }
+    local keys = {
+        { key = "ctrl+c", label = "deny and stop" },
+        { key = "y", label = "allow once" },
+        { key = "a", label = "this session" },
+    }
+    local by_key = { y = "allow", a = "allow_session", n = "deny" }
     if verdict and verdict.amendment then
-        items[#items + 1] = "Allow and remember: " .. tostring(verdict.amendment.description or "this rule")
+        items[#items + 1] = "Allow and remember (A): " .. tostring(verdict.amendment.description or "this rule")
         choices[#choices + 1] = "allow_amend"
+        keys[#keys + 1] = { key = "A", label = "remember" }
+        by_key.A = "allow_amend"
     end
-    items[#items + 1] = "Deny"
+    keys[#keys + 1] = { key = "n", label = "deny" }
+    items[#items + 1] = "Deny (n)"
     choices[#choices + 1] = "deny"
-    items[#items + 1] = "Deny and stop the sub-agent's turn"
+    items[#items + 1] = "Deny and stop the sub-agent's turn (ctrl+c)"
     choices[#choices + 1] = "abort"
     local i, _, key = mare.ui.select({
         wait_kind = "approval",
@@ -1409,8 +1418,11 @@ return function(call, info, verdict)
             (verdict and verdict.reason) and ("  " .. tostring(verdict.reason)) or ""
         ),
         items = items,
-        keys = { { key = "ctrl+c", label = "deny and stop" } },
+        keys = keys,
     })
+    if key and by_key[key] then
+        return by_key[key], nil
+    end
     return i and choices[i] or nil, key
 end
 "#;
