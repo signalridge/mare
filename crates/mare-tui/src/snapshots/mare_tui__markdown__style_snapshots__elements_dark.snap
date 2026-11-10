@@ -1,6 +1,5 @@
 ---
 source: crates/mare-tui/src/markdown.rs
-assertion_line: 1332
 expression: "describe(&render_markdown(ELEMENTS, 60, &flavor(true)))"
 ---
 |Heading one|
@@ -108,9 +107,6 @@ expression: "describe(&render_markdown(ELEMENTS, 60, &flavor(true)))"
 |Footnote[1] here. <span>inline html</span>|
   ⟶ "[1]"=#8f91b1 "<span>"=#8f91b1 "</span>"=#8f91b1
 ||
-|[1] the footnote.|
-  ⟶ "[1] "=#8f91b1 "the footnote."=#8f91b1
-||
 |▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄|
   ⟶ "▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄"=#181825
 | fn main() {                                           rust |
@@ -121,3 +117,6 @@ expression: "describe(&render_markdown(ELEMENTS, 60, &flavor(true)))"
   ⟶ " "=bg#181825 "}"=#c0c5ce,bg#181825 " "=bg#181825 fill=#181825
 |▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀|
   ⟶ "▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀"=#181825
+||
+|[1] the footnote.|
+  ⟶ "[1] "=#8f91b1 "the footnote."=#8f91b1
