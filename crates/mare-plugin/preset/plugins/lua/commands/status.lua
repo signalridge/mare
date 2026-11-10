@@ -40,6 +40,18 @@ return function(ctx)
 		row("directory", dirs),
 		row("plugins", #ctx:plugins()),
 	}
+	-- plugins that failed at startup (SPEC §3.3), until a full /reload succeeds
+	for _, f in ipairs(mare._plugin_failures and mare._plugin_failures() or {}) do
+		lines[#lines + 1] = row(
+			"",
+			("%s %s — %s"):format(
+				f.plugin,
+				f.error,
+				f.blocks and "requests are blocked; /reload" or "requests continue without it; /reload"
+			),
+			f.blocks and "MareError" or "MareWarning"
+		)
+	end
 	-- permission preset (SPEC §5.9); without the plugin everything runs with full access
 	if perms then
 		local preset = perms:preset()

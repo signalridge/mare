@@ -1304,6 +1304,10 @@ function Ctx:problems() end
 ---@field inject? string[] required services
 ---@field optional? string[] optional services (applied after their providers)
 ---@field provide? string[]
+--- true: if this plugin fails to start, every request is refused (with the reason) until a full
+--- `/reload` succeeds — as for the built-in agent, llm, tools, permissions and session plugins
+--- and plugins from packages. Otherwise a failure only warns and requests continue without it.
+---@field required? boolean
 ---@field config? table defaults; overridden by [plugins.<name>] in config.toml
 ---@field apply? async fun(ctx: mare.Ctx, cfg: table)
 

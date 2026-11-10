@@ -132,6 +132,13 @@ return {
 				if ephemeral then
 					segs[#segs + 1] = { text = "ephemeral", style = "MareWarning" }
 				end
+				-- plugins that failed at startup (SPEC §3.3): stays until a full /reload succeeds
+				local failed = mare._plugin_failures and mare._plugin_failures() or {}
+				if #failed > 0 then
+					local text = #failed == 1 and ("plugin " .. failed[1].plugin .. " failed")
+						or (#failed .. " plugins failed")
+					segs[#segs + 1] = { text = text .. " · /reload", style = "MareWarning" }
+				end
 				if workflow then
 					segs[#segs + 1] = { text = ui.icon("workflow") .. " workflow", style = "MareAccent" }
 				end

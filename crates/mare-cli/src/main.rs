@@ -716,6 +716,7 @@ async fn run(cli: Cli) -> Result<i32> {
                 host.shutdown().await;
                 return Ok(crate::headless::usage_error(json, &msg));
             }
+            report_plugin_warnings(&host);
             if let Err(e) = settle_headless_trust(&host).await {
                 host.shutdown().await;
                 return Ok(crate::headless::usage_error(json, &format!("{e:#}")));
@@ -732,6 +733,7 @@ async fn run(cli: Cli) -> Result<i32> {
                 eprintln!("mare: {msg}");
                 return Ok(2);
             }
+            report_plugin_warnings(&host);
             if let Err(e) = settle_headless_trust(&host).await {
                 host.shutdown().await;
                 eprintln!("mare: {e:#}");
@@ -897,6 +899,14 @@ fn report_config_warnings(host: &Host, strict: bool) -> std::result::Result<(), 
         eprintln!("mare: config warning: {w}");
     }
     Ok(())
+}
+
+/// Headless / RPC: plugins that failed at startup without blocking requests (SPEC §3.3) are
+/// reported once on stderr; the run goes on without them.
+fn report_plugin_warnings(host: &Host) {
+    for w in host.plugin_warnings() {
+        eprintln!("mare: warning: {w}");
+    }
 }
 
 /// `mare mcp …`: a headless host whose `mcp` plugin answers the `mcp/cli` event.

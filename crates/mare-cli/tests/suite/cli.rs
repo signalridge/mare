@@ -227,6 +227,25 @@ fn headless_prints_config_warnings_and_strict_config_refuses() {
     assert!(err.contains("--strict-config") && err.contains("scrol_lines"), "{err}");
 }
 
+/// SPEC §3.3: a non-essential plugin that fails to start is a warning on stderr; the headless
+/// run goes on without it.
+#[test]
+fn headless_warns_about_a_failed_optional_plugin_and_runs() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("config/plugins/broken_optional");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("init.lua"),
+        "return { name = 'broken_optional', apply = function() error('optional sentinel') end }",
+    )
+    .unwrap();
+    let (code, out, err) = headless(home.path(), &["hi"], None);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(out.trim_end(), "echo: hi");
+    assert_eq!(err.matches("mare: warning: plugin broken_optional").count(), 1, "{err}");
+    assert!(err.contains("optional sentinel") && err.contains("/reload"), "{err}");
+}
+
 /// `--set` without `=` or with broken JSON is a usage error, also in `--json` (one settled line).
 #[test]
 fn invalid_set_values_are_usage_errors() {

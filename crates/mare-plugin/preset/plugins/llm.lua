@@ -627,6 +627,32 @@ return {
 			ctx:emit("llm/providers-changed")
 		end
 
+		--- why provider `name` is missing when that is a startup failure of its plugin (SPEC §3.3):
+		--- `provider-<name>` when it failed, otherwise every failed `provider-*` plugin (one plugin
+		--- may register several providers); nil when none failed or the provider is registered
+		local function provider_failure(name)
+			if providers[name] or not mare._plugin_failures then
+				return nil
+			end
+			local exact, any = nil, {}
+			for _, f in ipairs(mare._plugin_failures()) do
+				if f.plugin == "provider-" .. name then
+					exact = f
+				elseif f.plugin:sub(1, 9) == "provider-" then
+					any[#any + 1] = f
+				end
+			end
+			local list = exact and { exact } or any
+			if #list == 0 then
+				return nil
+			end
+			local parts = {}
+			for _, f in ipairs(list) do
+				parts[#parts + 1] = ("plugin %s %s"):format(f.plugin, f.error)
+			end
+			return ("provider %s is unavailable: %s — fix it and /reload"):format(name, table.concat(parts, "; "))
+		end
+
 		function llm.provider(_, _, name)
 			return providers[name]
 		end
@@ -744,6 +770,21 @@ return {
 					reasoning = p.default_reasoning,
 				}
 				return apply_overrides(m)
+			end
+			-- a model whose provider plugin failed at startup stays selectable (config, /model,
+			-- a resumed session) instead of silently falling back to another provider; requests
+			-- with it are refused by the request/ready vote below (SPEC §3.3)
+			local why = prov and provider_failure(prov)
+			if why then
+				return apply_overrides({
+					id = id,
+					name = id,
+					provider = prov,
+					ref = ref,
+					context_window = 128000,
+					max_output = 16384,
+					unavailable = why,
+				})
 			end
 			return nil
 		end
@@ -2298,6 +2339,16 @@ return {
 			ctx:spawn(function()
 				llm.refresh_catalog(llm, ctx, {})
 			end)
+		end)
+
+		-- the selected model's provider plugin failed at startup: refuse the request with the
+		-- reason (other models, and other failed plugins, don't block; SPEC §3.3)
+		ctx:on("request/ready", function(req)
+			local m = (type(req) == "table" and req.model) or llm.current(llm, ctx)
+			local why = m and (m.unavailable or provider_failure(m.provider))
+			if why then
+				return { decision = "deny", reason = ("model %s: %s"):format(m.ref, why) }
+			end
 		end)
 
 		-- mare.o.model / mare.o.effort = ... take effect immediately (SPEC §9.1)

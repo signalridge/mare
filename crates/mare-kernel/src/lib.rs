@@ -718,6 +718,11 @@ return setmetatable({}, {
         self.st().defs.iter().map(|d| d.name.clone()).collect()
     }
 
+    /// The registered definition named `name` (the one that runs or would run).
+    pub fn def(&self, name: &str) -> Option<PluginDef> {
+        self.st().defs.iter().find(|d| d.name == name).cloned()
+    }
+
     /// Plugin list with status, for `/plugins`.
     pub fn plugin_status(&self) -> Vec<(String, String, bool)> {
         let st = self.st();

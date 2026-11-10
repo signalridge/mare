@@ -785,28 +785,111 @@ async fn noninteractive_modes_block_requests_for_an_unavailable_package() {
     .await
 }
 
-/// A plugin that fails to start blocks requests the same way whether or not any package is
-/// declared; a full /reload after the fix lifts the block.
+/// Write `~/.config/mare/plugins/<name>/init.lua`.
+fn user_plugin(env: &TestEnv, name: &str, code: &str) -> std::path::PathBuf {
+    let plugin = env.config_dir().join("plugins").join(name).join("init.lua");
+    std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
+    std::fs::write(&plugin, code).unwrap();
+    plugin
+}
+
+/// SPEC §3.3: an optional plugin that fails to start doesn't block requests — it is a warning
+/// (problems, `/status`, the status line, headless stderr) until a full /reload succeeds.
 #[tokio::test]
-async fn a_failed_user_plugin_blocks_requests_without_packages_until_reload() {
+async fn a_failed_optional_user_plugin_warns_and_requests_continue() {
     local(async {
         let env = TestEnv::new().await;
-        let plugin = env.config_dir().join("plugins/broken_user/init.lua");
-        std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
-        std::fs::write(
-            &plugin,
+        let plugin = user_plugin(
+            &env,
+            "broken_user",
             "return { name = 'broken_user', apply = function() error('user plugin sentinel') end }",
-        )
-        .unwrap();
+        );
         std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }").unwrap();
         let opts = env.host().user_config(false).no_session().opts;
         let h = mare_host::Host::new(opts).await.expect("startup must not refuse a failed plugin");
-        let reason = blocked_reason(&h).await.expect("requests are blocked");
-        assert!(reason.contains("broken_user") && reason.contains("failed to start"), "{reason}");
+        assert_eq!(blocked_reason(&h).await, None, "an optional plugin doesn't block");
+        let warnings = h.plugin_warnings();
+        assert!(
+            warnings.len() == 1 && warnings[0].contains("broken_user") && warnings[0].contains("user plugin sentinel"),
+            "{warnings:?}"
+        );
+        assert!(warnings[0].contains("/reload"), "{warnings:?}");
+        assert!(h.kernel.problems().contains(&warnings[0]), "{:?}", h.kernel.problems());
+        let prompt = h.prompt("hello", json!({})).await.unwrap();
+        assert!(prompt["error"].is_null(), "{prompt}");
+        let failed: (String, bool) = eval(&h, "local f = mare._plugin_failures()[1]; return f.plugin, f.blocks").await;
+        assert_eq!(failed, ("broken_user".to_string(), false));
         std::fs::write(&plugin, "return { name = 'broken_user', apply = function() end }").unwrap();
         let out = h.reload_all().await.unwrap();
         assert_eq!(out["notices"], json!([]), "{out}");
-        assert_eq!(blocked_reason(&h).await, None, "a full reload lifts the block");
+        assert!(h.plugin_warnings().is_empty(), "a full reload clears the warning");
+        assert_eq!(eval::<usize>(&h, "return #mare._plugin_failures()").await, 0);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A plugin declaring `required = true`, and an essential one (here a replacement of the
+/// built-in `permissions`), block every request when they fail, until a full /reload succeeds.
+#[tokio::test]
+async fn required_and_essential_plugin_failures_block_requests_until_reload() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }").unwrap();
+        for (name, code) in [
+            ("must_have", "return { name = 'must_have', required = true, apply = function() error('required sentinel') end }"),
+            (
+                "permissions",
+                "return { name = 'permissions', provide = { 'permissions' }, apply = function() error('policy sentinel') end }",
+            ),
+        ] {
+            let plugin = user_plugin(&env, name, code);
+            let opts = env.host().user_config(false).no_session().opts;
+            let h = mare_host::Host::new(opts).await.expect("startup must not refuse a failed plugin");
+            let reason = blocked_reason(&h).await.unwrap_or_else(|| panic!("{name} must block"));
+            assert!(reason.contains(name) && reason.contains("failed to start"), "{reason}");
+            assert!(h.plugin_warnings().is_empty(), "a blocking failure is not a mere warning");
+            let prompt = h.prompt("hello", json!({})).await.unwrap();
+            assert!(prompt.to_string().contains("startup is incomplete"), "{prompt}");
+            std::fs::remove_dir_all(plugin.parent().unwrap()).unwrap();
+            h.reload_all().await.unwrap();
+            assert_eq!(blocked_reason(&h).await, None, "{name}: a full reload lifts the block");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+/// A failed provider plugin blocks only requests with the selected model of that provider:
+/// another model works; switching to one of its models blocks with the reason.
+#[tokio::test]
+async fn a_failed_provider_plugin_blocks_only_its_selected_models() {
+    local(async {
+        let env = TestEnv::new().await;
+        user_plugin(
+            &env,
+            "provider-other",
+            "return { name = 'provider-other', inject = { 'llm' }, apply = function() error('provider sentinel') end }",
+        );
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }").unwrap();
+        let opts = env.host().user_config(false).no_session().opts;
+        let h = mare_host::Host::new(opts).await.expect("startup must not refuse a failed plugin");
+        assert_eq!(blocked_reason(&h).await, None, "the selected model's provider works");
+        assert!(h.plugin_warnings().iter().any(|w| w.contains("provider-other")), "{:?}", h.plugin_warnings());
+        assert!(h.prompt("hello", json!({})).await.unwrap()["error"].is_null());
+        global(&h, "L", h.service_table("llm").unwrap());
+        let selected: String = eval(&h, "return L:set_model(nil, 'other/big', { save = false }).ref").await;
+        assert_eq!(selected, "other/big", "the model stays selectable, never a silent fallback");
+        let reason = blocked_reason(&h).await.expect("its provider failed");
+        assert!(
+            reason.contains("other/big") && reason.contains("provider-other") && reason.contains("provider sentinel"),
+            "{reason}"
+        );
+        let prompt = h.prompt("hello", json!({})).await.unwrap();
+        assert!(prompt.to_string().contains("provider other is unavailable"), "{prompt}");
+        exec(&h, "L:set_model(nil, 'faux/echo', { save = false })").await;
+        assert_eq!(blocked_reason(&h).await, None, "back on a working provider");
         h.shutdown().await;
     })
     .await
