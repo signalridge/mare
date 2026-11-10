@@ -129,11 +129,13 @@ async fn abort_mid_stream_ends_the_turn() {
         let env = TestEnv::new().await;
         let script = json!([{ "text": "x".repeat(4000), "delay_ms": 10 }, { "text": "next" }]);
         let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        exec(&h, "STREAM_STARTED = false; C:on('agent/stream', function(e) if e.type == 'text_delta' then STREAM_STARTED = true end end)").await;
         let h2 = h.clone();
         let run = tokio::task::spawn_local(async move { h2.prompt("long answer please", json!({})).await.unwrap() });
-        wait_until(5, "turn to start", || {
+        wait_until(5, "stream to start", || {
             let h = h.clone();
-            async move { h.is_busy().await }
+            async move { eval::<bool>(&h, "return STREAM_STARTED").await }
         })
         .await;
         h.abort().await.unwrap();
@@ -141,6 +143,7 @@ async fn abort_mid_stream_ends_the_turn() {
             tokio::time::timeout(std::time::Duration::from_secs(5), run).await.expect("abort was ignored").unwrap();
         assert_eq!(res["error"], "aborted", "{res}");
         assert!(!h.is_busy().await);
+        assert!(eval::<bool>(&h, "local lease=mare._request_lease(); if not lease then return false end; lease:release(); return true").await, "abort must release the request lease");
         // what was streamed is kept (marked interrupted) and the model sees an abort marker
         let msgs = res["messages"].as_array().unwrap();
         let partial = msgs.iter().find(|m| m["role"] == "assistant").expect("partial assistant kept");
@@ -150,6 +153,26 @@ async fn abort_mid_stream_ends_the_turn() {
         // the next prompt starts cleanly
         let res = h.prompt("again", json!({})).await.unwrap();
         assert_eq!(res["text"], "next", "{res}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cancelled_lua_request_scope_releases_its_lease() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let task =
+            h.lua().load("local lease <close> = assert(mare._request_lease()); mare.task.sleep(5000)").exec_async();
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(100), task).await.is_err());
+        assert!(
+            eval::<bool>(
+                &h,
+                "local lease=mare._request_lease(); if not lease then return false end; lease:release(); return true"
+            )
+            .await
+        );
         h.shutdown().await;
     })
     .await

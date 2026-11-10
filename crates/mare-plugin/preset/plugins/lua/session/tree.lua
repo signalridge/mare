@@ -7,6 +7,7 @@ return function(D)
 	local cfg = D.cfg
 	local session = D.session
 	local path_to = D.path_to
+	local abandoned_messages = D.abandoned_messages
 	local refuse_busy = D.refuse_busy
 	local summarize_branch = D.summarize_branch
 	local ensure_full = D.ensure_full
@@ -164,16 +165,7 @@ return function(D)
 	--- (no / yes / with your own instructions; pi), move, then summarize — Esc stops it.
 	--- Returns false when the user backed out.
 	local function navigate(target, editor_text)
-		local keep = {}
-		for _, x in ipairs(path_to(target)) do
-			keep[x.id] = true
-		end
-		local abandoned = {}
-		for _, x in ipairs(path_to(S.leaf)) do
-			if not keep[x.id] and x.type == "message" then
-				abandoned[#abandoned + 1] = x.message
-			end
-		end
+		local abandoned = abandoned_messages(target)
 		local summarize, instructions = false, nil
 		if #abandoned > 0 and cfg.branch_summary ~= false and ctx.llm then
 			local c = ui.select({

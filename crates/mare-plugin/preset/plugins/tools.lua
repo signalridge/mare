@@ -378,9 +378,10 @@ return {
 			return res
 		end
 
-		--- the policy version: a counter plus the session's current sandbox policy
+		--- the policy version: policy, sandbox, and host config/plugin reload state
 		local function policy_version()
-			return tostring(policy_gen) .. ":" .. tostring(mare.proc.sandbox.generation())
+			local reload = mare._reload_version and mare._reload_version() or ""
+			return tostring(policy_gen) .. ":" .. tostring(mare.proc.sandbox.generation()) .. ":" .. reload
 		end
 		--- canonical serialization for hashing: sorted keys, exact numbers. Not mare.json.encode
 		--- (which sorts keys too): encode turns NaN/±inf into `null` (so they'd hash like nil) and
@@ -530,7 +531,7 @@ return {
 
 		--- The guarded pipeline every tool call takes (SPEC §3.2 / §3.6; Codex hook_runtime →
 		--- exec_policy → orchestrator, dsh pipeline.ts argument freezing). It lives here, in the
-		--- host's tools service, so a plugin that replaces the agent loop can't skip it:
+		--- built-in Lua tools service, so an agent using this service takes the same checks:
 		---   1. `tool/rewrite` (strict chain) → schema validation;
 		---   2. freeze a snapshot {arguments, cwd, sandbox requirement, policy version, tool
 		---      definition version} + hash;
@@ -644,7 +645,7 @@ return {
 					tool_version = registry[call.name] and registry[call.name]._version,
 				}
 				if snapshot_hash(cur) == snap.hash and registry[call.name] == def then
-					return nil, frozen, sandbox, snap.arguments
+					return nil, frozen, sandbox, snap.arguments, snap.hash
 				end
 				def = registry[call.name]
 				if not def then
@@ -675,7 +676,7 @@ return {
 			return { content = code .. ": " .. why, is_error = true, error_code = code:lower() }
 		end
 
-		--- execute(call, opts) -> result, frozen_call. The one entry for running a tool (SPEC
+		--- execute(call, opts) -> result, frozen_call. The built-in tools service's entry (SPEC
 		--- §3.6 part one): rewrite, policy vote, approval, snapshot re-check, persistence hooks and
 		--- controlled execution all happen here. opts:
 		---   cancel (token) · on_update(partial) · sandbox (can only narrow the voted policy) ·
@@ -686,6 +687,21 @@ return {
 		--- it makes is checked against the sandbox policy.
 		function tools.execute(_, _, call, opts)
 			opts = opts or {}
+			-- A normal session must not silently skip the prepared/started persistence barrier
+			-- when a replacement agent calls this service directly. Ephemeral sessions (including
+			-- child mode) have no durable session log and intentionally allow an omitted callback.
+			if
+				(opts.on_state ~= nil and type(opts.on_state) ~= "function")
+				or (opts.on_state == nil and not ((mare.args and mare.args.no_session) or mare.mode == "child"))
+			then
+				return {
+					content = "Not run: persistent sessions require an on_state persistence callback for tool execution.",
+					is_error = true,
+					error_code = "persist_failed",
+					refused = true,
+				},
+					call
+			end
 			local def = registry[call.name]
 			if not def or (tools.is_disabled and tools.is_disabled(tools, ctx, call.name)) then
 				return { content = "Unknown tool: " .. tostring(call.name), is_error = true }
@@ -719,7 +735,7 @@ return {
 			if not pok then
 				return perr, call
 			end
-			local refused, frozen, sandbox, args = guarded(call, opts, def, info)
+			local refused, frozen, sandbox, args, approved_hash = guarded(call, opts, def, info)
 			if refused then
 				return refused, frozen or call
 			end
@@ -728,6 +744,28 @@ return {
 			local sok, serr = persisted("started", frozen)
 			if not sok then
 				return serr, frozen
+			end
+			local function approval_current()
+				return registry[call.name] == def
+					and snapshot_hash({
+							name = call.name,
+							arguments = frozen.arguments,
+							cwd = def.uses_shell_cwd and shell_cwd or mare.cwd,
+							sandbox = opts.sandbox,
+							policy_version = policy_version(),
+							tool_version = registry[call.name] and registry[call.name]._version,
+						})
+						== approved_hash
+			end
+			local function changed_refusal()
+				return {
+					content = "Tool call blocked: its approval changed before execution",
+					is_error = true,
+					refused = true,
+				}
+			end
+			if not approval_current() then
+				return changed_refusal(), frozen
 			end
 			-- per-call token: cancelled by the caller (Esc) or by the tool's owner being disposed
 			local tok = opts.cancel and opts.cancel:child() or mare.task.token()
@@ -753,6 +791,9 @@ return {
 			local timed_out = false
 			local which, ok, res = mare.task.select(function()
 				return mare.exec.run(ectx, function()
+					if not approval_current() then
+						return true, changed_refusal()
+					end
 					return pcall(def.execute, args, tctx)
 				end)
 			end, function()

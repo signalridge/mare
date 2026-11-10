@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use mlua::{AnyUserData, Function, MultiValue, ObjectLike, Table, Value};
+use mlua::{AnyUserData, Function, MetaMethod, MultiValue, ObjectLike, Table, UserData, UserDataMethods, Value};
 
 use mare_kernel::Kernel;
 use mare_plugin::loader;
@@ -35,6 +35,18 @@ pub struct Host {
     root: AnyUserData,
     /// what built the config, for `/reload config`
     reload: ReloadInfo,
+    /// Only one config/full reload may mutate the live Lua state at a time.
+    reload_gate: Arc<tokio::sync::Mutex<()>>,
+    reload_active: std::cell::Cell<bool>,
+    /// Plugins whose last config-driven reload failed or was cancelled must be retried.
+    reload_pending: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    reload_epoch: std::cell::Cell<u64>,
+    /// A full reload can also fail before/after plugin activation (packages and hooks).
+    reload_full_incomplete: std::cell::Cell<bool>,
+    /// Startup could not provide everything the first request needs (unavailable packages,
+    /// failed plugins or package hooks, SPEC §3.3): requests are refused with this reason until
+    /// a full /reload completes (whose own failures then block as `reload_full_incomplete`).
+    startup_blocked: std::cell::RefCell<Option<String>>,
     /// cancelled on shutdown: package operations (git) started by the host stop with it
     cancel: tokio_util::sync::CancellationToken,
     /// open `mare.ui.select/input/confirm` waits, so a sub-agent's approval dialog never replaces
@@ -63,6 +75,29 @@ impl UiWaits {
     }
 }
 
+struct RequestLease(Option<tokio::sync::OwnedMutexGuard<()>>);
+
+impl UserData for RequestLease {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method_mut("release", |_, this, ()| {
+            this.0.take();
+            Ok(())
+        });
+        methods.add_meta_method_mut(MetaMethod::Close, |_, this, _: Value| {
+            this.0.take();
+            Ok(())
+        });
+    }
+}
+
+struct ReloadActivity<'a>(&'a std::cell::Cell<bool>);
+
+impl Drop for ReloadActivity<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
 #[derive(Clone)]
 struct ReloadInfo {
     load_init: bool,
@@ -70,6 +105,76 @@ struct ReloadInfo {
     project_trusted: std::cell::Cell<bool>,
     no_user_plugins: bool,
     cli: serde_json::Value,
+}
+
+/// Restore the previous managed configuration when evaluation errors or its future is dropped.
+/// This covers registrations managed here, not arbitrary effects performed by executable Lua.
+struct ConfigEvalRollback {
+    lua: mlua::Lua,
+    mare: Table,
+    saved: Vec<(&'static str, Value)>,
+    previous_keymaps: Value,
+    restore_keymaps: Function,
+    keymap_snapshot: Value,
+    old_keymaps_removed: bool,
+    previous_components: Value,
+    undo: Table,
+    functions_snapshot: Table,
+    committed: bool,
+}
+
+impl Drop for ConfigEvalRollback {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        let report = |step: &str, result: mlua::Result<()>| {
+            if let Err(error) = result {
+                tracing::error!("config reload rollback ({step}): {error}");
+            }
+        };
+        report(
+            "keymaps",
+            (|| {
+                let current: Value = self.mare.get("_config_keymaps")?;
+                if current != self.previous_keymaps {
+                    let saved = if self.old_keymaps_removed { self.keymap_snapshot.clone() } else { Value::Nil };
+                    self.restore_keymaps.call::<()>((saved, current))?;
+                }
+                Ok(())
+            })(),
+        );
+        report(
+            "components",
+            (|| {
+                if let Value::Table(components) = self.mare.get::<Value>("_config_components")?
+                    && Value::Table(components.clone()) != self.previous_components
+                {
+                    for remove in components.sequence_values::<Function>() {
+                        remove?.call::<()>(())?;
+                    }
+                }
+                Ok(())
+            })(),
+        );
+        for index in (1..=self.undo.raw_len()).rev() {
+            report(
+                "plugin config API",
+                (|| {
+                    let entry: Table = self.undo.raw_get(index)?;
+                    let target: Table = entry.get("target")?;
+                    target.set(entry.get::<Value>("key")?, entry.get::<Value>("old")?)
+                })(),
+            );
+        }
+        for (key, value) in &self.saved {
+            report(key, self.mare.raw_set(*key, value.clone()));
+        }
+        report(
+            "function registry",
+            mare_shared::lua::restore_config_fn_registry(&self.lua, self.functions_snapshot.clone()),
+        );
+    }
 }
 
 /// The answer to the trust overlay (SPEC §3.3 part four, after Codex
@@ -91,6 +196,29 @@ impl Host {
     }
 
     pub async fn with_ui(opts: HostOptions, ui: Arc<UiShared>) -> Result<Arc<Self>> {
+        Self::with_ui_inherited(opts, ui, None, None).await
+    }
+
+    /// For the interactive frontend: signal when package installation would start, then wait for
+    /// the frontend to show its initial input frame before beginning any installation network I/O.
+    pub async fn with_ui_first_frame(
+        opts: HostOptions,
+        ui: Arc<UiShared>,
+        before_install: tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>,
+    ) -> Result<Arc<Self>> {
+        Self::with_ui_inherited(opts, ui, None, Some(before_install)).await
+    }
+
+    async fn new_child(opts: HostOptions, ceiling: Option<mare_binding::ossandbox::Policy>) -> Result<Arc<Self>> {
+        Self::with_ui_inherited(opts, UiShared::new(), Some(ceiling), None).await
+    }
+
+    async fn with_ui_inherited(
+        opts: HostOptions,
+        ui: Arc<UiShared>,
+        ceiling: Option<Option<mare_binding::ossandbox::Policy>>,
+        before_install: Option<tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>>,
+    ) -> Result<Arc<Self>> {
         let lua = lua::new_lua()?;
         let env = Env {
             cwd: opts.cwd.clone(),
@@ -102,6 +230,9 @@ impl Host {
         let _ = ui.hooks.set(mare_tui::hooks());
         mare_shared::profile::mark("host: before lua install");
         let mare = lua::install(&lua, &env)?;
+        if let Some(ceiling) = ceiling {
+            mare_binding::ossandbox::set_inherited_ceiling(&lua, ceiling);
+        }
         mare_shared::profile::mark("host: lua install");
         agent::install(&lua, &mare)?;
         mare.set("trusted", opts.project_trusted)?;
@@ -124,36 +255,77 @@ impl Host {
         };
         mare_shared::profile::record("init.lua", t_init.elapsed());
         // packages (SPEC §3.3): extras.json renames, missing packages installed before plugins
-        // load (lazy.nvim install.missing; offline → skipped with a notice), load problems
+        // load; enabled packages that cannot load prevent an incomplete first request.
         let cancel = tokio_util::sync::CancellationToken::new();
         let mut pkg_notices: Vec<String> = vec![];
+        let interactive_startup = before_install.is_some();
+        // SPEC §3.3: what the first request needs and couldn't get (unavailable packages, plugins
+        // whose definition, hooks or start failed) is reported and blocks requests until a
+        // full /reload succeeds; the host still starts so /pkg and /reload can repair it
+        // (offline with a newly declared package, mare must not refuse to start). Checked the
+        // same way whether or not any package is declared.
+        let mut blocked: Vec<String> = vec![];
         if opts.load_init && !opts.no_user_plugins {
-            pkg_notices = install_packages(&config, &cancel).await;
+            if interactive_startup && mare_pkg::needs_install(&config) {
+                let (shown, wait) = tokio::sync::oneshot::channel();
+                if let Some(notify) = before_install {
+                    notify.send(shown).map_err(|_| anyhow::anyhow!("startup UI closed before package installation"))?;
+                    wait.await.map_err(|_| anyhow::anyhow!("startup UI closed before first frame"))?;
+                }
+            }
+            pkg_notices = install_packages(&config, &cancel).await.0;
+            let unavailable = mare_pkg::unavailable(&config);
+            if !unavailable.is_empty() {
+                let details =
+                    if pkg_notices.is_empty() { String::new() } else { format!(" ({})", pkg_notices.join("; ")) };
+                blocked.push(format!(
+                    "required packages unavailable: {}{details} — run /pkg to install them, then /reload",
+                    unavailable.join(", ")
+                ));
+            }
             mare_shared::profile::mark("packages");
         }
         let kernel = Kernel::new(lua, config.clone())?;
+        let mut definition_errors = Vec::new();
         let defs = wanted_defs(&kernel, &config, &opts.cwd, opts.project_trusted, opts.no_user_plugins, &mut |e| {
             tracing::warn!("{e}");
             eprintln!("mare: {e}");
+            definition_errors.push(e);
         });
+        if !definition_errors.is_empty() {
+            blocked.push(format!("plugin definitions failed: {}", definition_errors.join("; ")));
+        }
         kernel.set_defs(defs);
         let root = mare_kernel::root_ctx(&kernel)?;
         // packages' `init(pkg)` (lazy.nvim `init`): before their plugins load
         if opts.load_init {
-            for p in package_hooks(&kernel, "init", &config).await {
+            let problems = package_hooks(&kernel, "init", &config).await;
+            if !problems.is_empty() {
+                blocked.push(format!("package initialization failed: {}", problems.join("; ")));
+            }
+            for p in problems {
                 kernel.add_problem(p);
             }
         }
         let t_plugins = std::time::Instant::now();
         kernel.start().await.context("starting plugins")?;
         mare_shared::profile::record("plugins (all)", t_plugins.elapsed());
+        let failed: Vec<_> =
+            kernel.plugin_status().into_iter().filter(|(_, _, active)| !active).map(|(name, _, _)| name).collect();
+        if !failed.is_empty() {
+            blocked.push(format!("plugins failed to start: {} ({})", failed.join(", "), kernel.problems().join("; ")));
+        }
         for n in pkg_notices {
             kernel.add_problem(n);
         }
         // packages' `config = function(pkg, opts)` (lazy.nvim `config`): after their plugins load,
         // only for packages that are installed and loaded
         if opts.load_init {
-            for p in package_hooks(&kernel, "config", &config).await {
+            let problems = package_hooks(&kernel, "config", &config).await;
+            if !problems.is_empty() {
+                blocked.push(format!("package configuration failed: {}", problems.join("; ")));
+            }
+            for p in problems {
                 kernel.add_problem(p);
             }
         }
@@ -168,10 +340,34 @@ impl Host {
             cli: opts.config.clone(),
         };
         let waits = std::rc::Rc::new(UiWaits::default());
+        let reload_gate = kernel.reload_gate();
         #[allow(clippy::arc_with_non_send_sync)]
-        let host = Arc::new(Self { kernel, ui, mode: opts.mode, cwd: opts.cwd, root, reload, cancel, waits });
+        let host = Arc::new(Self {
+            kernel,
+            ui,
+            mode: opts.mode,
+            cwd: opts.cwd,
+            root,
+            reload,
+            reload_gate,
+            reload_active: std::cell::Cell::new(false),
+            reload_pending: std::cell::RefCell::new(std::collections::BTreeSet::new()),
+            reload_epoch: std::cell::Cell::new(0),
+            reload_full_incomplete: std::cell::Cell::new(false),
+            startup_blocked: std::cell::RefCell::new(
+                (!blocked.is_empty())
+                    .then(|| format!("startup is incomplete: {}; fix it and retry /reload", blocked.join("; "))),
+            ),
+            cancel,
+            waits,
+        });
+        if let Some(reason) = host.startup_blocked.borrow().clone() {
+            tracing::warn!("{reason}");
+            host.kernel.add_problem(reason);
+        }
         host.lua().set_app_data(agent::ParentHost(Arc::downgrade(&host)));
         host.install_config_runtime()?;
+        host.install_reload_policy()?;
         // the network proxy's approver is process-wide: a child agent must not take it over (its
         // host goes away with it, and every later network approval of the parent would be
         // refused); a child's network requests are answered by the parent session
@@ -217,6 +413,88 @@ impl Host {
             }
         })?;
         ui.raw_set("_wait_hook", hook)?;
+        Ok(())
+    }
+
+    /// The built-in agent and tools consult these policies before model or tool execution.
+    /// A failed or incomplete config-driven plugin reload must not silently use mixed state.
+    fn reload_reason(&self) -> Option<String> {
+        if let Some(reason) = self.startup_blocked.borrow().clone() {
+            Some(reason)
+        } else if self.reload_active.get() {
+            Some("configuration reload is in progress; retry afterwards".to_string())
+        } else if self.reload_full_incomplete.get() {
+            Some("full reload is incomplete; fix its errors and retry /reload".to_string())
+        } else {
+            let pending = self.reload_pending.borrow();
+            if !pending.is_empty() {
+                Some(format!(
+                    "plugin reload is incomplete ({}); fix it and retry /reload config",
+                    pending.iter().cloned().collect::<Vec<_>>().join(", ")
+                ))
+            } else {
+                let incomplete = self.kernel.reload_incomplete();
+                (!incomplete.is_empty()).then(|| {
+                    format!("plugin reload is incomplete ({}); fix it and retry /reload", incomplete.join(", "))
+                })
+            }
+        }
+    }
+
+    fn install_reload_policy(self: &Arc<Self>) -> Result<()> {
+        let lua = self.lua().clone();
+        let weak = Arc::downgrade(self);
+        let version = lua.create_function(move |_, ()| {
+            let Some(host) = weak.upgrade() else { return Ok("closed".to_string()) };
+            let busy = host.reload_active.get();
+            Ok(format!(
+                "{}:{}:{busy}:{}:{:?}:{:?}",
+                host.reload_epoch.get(),
+                host.kernel.reload_generation(),
+                host.reload_full_incomplete.get(),
+                host.reload_pending.borrow(),
+                host.kernel.reload_incomplete()
+            ))
+        })?;
+        let mare: Table = lua.globals().get("mare")?;
+        mare.set("_reload_version", version)?;
+        let weak = Arc::downgrade(self);
+        mare.set(
+            "_request_lease",
+            lua.create_function(move |lua, ()| {
+                let Some(host) = weak.upgrade() else {
+                    return Ok((None, Some("host is shutting down".to_string())));
+                };
+                if let Some(reason) = host.reload_reason() {
+                    return Ok((None, Some(reason)));
+                }
+                match host.reload_gate.clone().try_lock_owned() {
+                    Ok(guard) => Ok((Some(lua.create_userdata(RequestLease(Some(guard)))?), None)),
+                    Err(_) => Ok((None, Some("another request is in progress; retry afterwards".to_string()))),
+                }
+            })?,
+        )?;
+        let weak = Arc::downgrade(self);
+        let vote = lua.create_function(move |lua, _: MultiValue| {
+            let Some(host) = weak.upgrade() else {
+                return Err(mlua::Error::runtime("host is shutting down"));
+            };
+            let reason = host.reload_reason();
+            if let Some(reason) = reason {
+                let result = lua.create_table()?;
+                result.set("decision", "deny")?;
+                result.set("reason", reason)?;
+                Ok(Value::Table(result))
+            } else {
+                Ok(Value::Nil)
+            }
+        })?;
+        let on: Function = self.root.get("on")?;
+        let opts = lua.create_table()?;
+        opts.set("priority", i64::MAX)?;
+        for event in ["request/ready", "tool/before"] {
+            let _: Function = on.call((self.root.clone(), event, vote.clone(), opts.clone()))?;
+        }
         Ok(())
     }
 
@@ -269,7 +547,12 @@ impl Host {
         // only use public API, so a replacement commands plugin can do the same)
         lua.load(
             r#"local mare = ...
-            function mare.config_sources() return rawget(mare, "_sources") or {} end
+            function mare.config_sources()
+              if mare._config_old_sources and not (mare._in_config and mare._config_coroutine == coroutine.running()) then
+                return mare._config_old_sources
+              end
+              return mare._sources or {}
+            end
             function mare.config_warnings() return rawget(mare, "_warnings") or {} end"#,
         )
         .set_name("=config_introspection")
@@ -557,6 +840,12 @@ impl Host {
     /// effective config, reload only plugins whose opts changed and notify changed core options.
     /// Returns `{changed = {...}, reloaded = {...}, warnings = {...}}`.
     pub async fn reload_config(self: &Arc<Self>) -> Result<serde_json::Value> {
+        let _reload_guard = self.reload_gate.try_lock().map_err(|_| {
+            anyhow::anyhow!("reload already in progress or a model request is active; retry afterwards")
+        })?;
+        self.reload_active.set(true);
+        let _activity = ReloadActivity(&self.reload_active);
+        self.reload_epoch.set(self.reload_epoch.get().wrapping_add(1));
         let (old, new, mut changed) = self.reevaluate().await?;
         // plugins whose opts changed → reload just those (and their dependents)
         let empty = serde_json::json!({});
@@ -568,20 +857,41 @@ impl Host {
                 names.extend(m.keys().cloned());
             }
         }
-        let mut reloaded = vec![];
-        for n in names {
-            if po.get(&n) != pn.get(&n) && self.kernel.def_names().contains(&n) {
+        names.extend(self.reload_pending.borrow().iter().cloned());
+        let definitions = self.kernel.def_names();
+        self.reload_pending.borrow_mut().retain(|name| definitions.contains(name));
+        for n in &names {
+            if po.get(n) != pn.get(n) && definitions.contains(n) {
                 changed.push(format!("plugins.{n}"));
-                match self.kernel.reload(Some(&n)).await {
-                    Ok(v) => reloaded.extend(v),
-                    Err(e) => tracing::warn!("reload {n}: {e}"),
+                // Mark every changed plugin before the first await so cancellation cannot lose
+                // work later in the list after the new config has already been committed.
+                self.reload_pending.borrow_mut().insert(n.clone());
+            }
+        }
+        let mut reloaded = vec![];
+        let mut failures = vec![];
+        for n in names {
+            if self.reload_pending.borrow().contains(&n) && definitions.contains(&n) {
+                match self.kernel.reload_report_in_host_transaction(Some(&n)).await {
+                    Ok(report) => {
+                        reloaded.extend(report.applied);
+                        if report.failures.is_empty() {
+                            self.reload_pending.borrow_mut().remove(&n);
+                        } else {
+                            failures.extend(report.failures);
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("reload {n}: {e}");
+                        failures.push(format!("plugin {n} reload failed: {e}"));
+                    }
                 }
             }
         }
         reloaded.sort();
         reloaded.dedup();
         let warnings = self.finish_reevaluate(&new, &changed)?;
-        Ok(serde_json::json!({ "changed": changed, "reloaded": reloaded, "warnings": warnings }))
+        Ok(serde_json::json!({ "changed": changed, "reloaded": reloaded, "warnings": warnings, "failures": failures }))
     }
 
     /// Full `/reload` (SPEC §3.2, §3.3 "`/reload` 也处理新增和删除的包", §3.6 part five): init.lua
@@ -590,6 +900,12 @@ impl Host {
     /// definition fails keeps its old one), then packages' `config()` runs again. Emits
     /// `reload/done {added, removed, reloaded, notices}`.
     pub async fn reload_all(self: &Arc<Self>) -> Result<serde_json::Value> {
+        let _reload_guard = self.reload_gate.try_lock().map_err(|_| {
+            anyhow::anyhow!("reload already in progress or a model request is active; retry afterwards")
+        })?;
+        self.reload_active.set(true);
+        let _activity = ReloadActivity(&self.reload_active);
+        self.reload_epoch.set(self.reload_epoch.get().wrapping_add(1));
         let mut notices: Vec<String> = vec![];
         let mut changed = vec![];
         let config = if self.reload.load_init {
@@ -599,8 +915,15 @@ impl Host {
         } else {
             self.kernel.config()
         };
+        self.reload_full_incomplete.set(true);
+        let mut incomplete = false;
+        // Full reload has several suspension points. If it fails or is cancelled, keep the
+        // affected definitions eligible for a later config reload even with unchanged options.
+        self.reload_pending.borrow_mut().extend(self.kernel.def_names());
         if self.reload.load_init && !self.reload.no_user_plugins {
-            notices.extend(install_packages(&config, &self.cancel).await);
+            let (package_notices, package_failed) = install_packages(&config, &self.cancel).await;
+            incomplete |= package_failed;
+            notices.extend(package_notices);
         }
         let defs = wanted_defs(
             &self.kernel,
@@ -608,17 +931,35 @@ impl Host {
             &self.cwd,
             self.reload.project_trusted.get(),
             self.reload.no_user_plugins,
-            &mut |e| notices.push(e),
+            &mut |e| {
+                incomplete = true;
+                notices.push(e)
+            },
         );
         let (added, removed, replaced) = self.kernel.sync_defs(defs).await;
         if self.reload.load_init {
-            notices.extend(package_hooks(&self.kernel, "init", &config).await);
+            let problems = package_hooks(&self.kernel, "init", &config).await;
+            incomplete |= !problems.is_empty();
+            notices.extend(problems);
         }
-        let reloaded = self.kernel.reload(None).await?;
+        let report = self.kernel.reload_report_in_host_transaction(None).await?;
+        let reloaded = report.applied;
+        if report.failures.is_empty() {
+            self.reload_pending.borrow_mut().clear();
+        } else {
+            incomplete = true;
+            notices.extend(report.failures);
+        }
         if self.reload.load_init {
-            notices.extend(package_hooks(&self.kernel, "config", &config).await);
+            let problems = package_hooks(&self.kernel, "config", &config).await;
+            incomplete |= !problems.is_empty();
+            notices.extend(problems);
             notices.extend(self.finish_reevaluate(&config, &changed)?);
         }
+        self.reload_full_incomplete.set(incomplete);
+        // a completed full reload replaces what startup couldn't do: its own failures (if any)
+        // keep blocking as an incomplete reload
+        self.startup_blocked.replace(None);
         let out = serde_json::json!({
             "added": added,
             "removed": removed,
@@ -639,19 +980,167 @@ impl Host {
         let lua = self.lua().clone();
         let mare: Table = lua.globals().get("mare")?;
         let old = self.kernel.config();
-        // drop mare.on subscriptions from the previous run; init.lua re-adds them
-        if let Ok(Value::Table(unsubs)) = mare.get::<Value>("_on_unsub") {
+        // Keep table identities and raw entries, including cycles and function values. Lua code
+        // can retain a direct reference to the committed config across a yielding evaluation;
+        // abort the replacement if such a reference was mutated instead of losing that update.
+        let unchanged: Function = lua
+            .load(r#"local root, options = ...
+              local records = {}
+              local pending = { root, options }
+              while #pending > 0 do
+                local t = table.remove(pending)
+                if type(t) == 'table' and not records[t] then
+                  local entries = {}
+                  records[t] = { entries = entries, mt = getmetatable(t) }
+                  for k, v in next, t do
+                    entries[k] = v
+                    if type(k) == 'table' then pending[#pending+1] = k end
+                    if type(v) == 'table' then pending[#pending+1] = v end
+                  end
+                end
+              end
+              return function()
+                for t, snapshot in pairs(records) do
+                  if not rawequal(getmetatable(t), snapshot.mt) then return false end
+                  local seen = 0
+                  for k, v in next, t do
+                    local old = snapshot.entries[k]
+                    if not rawequal(v, old) and not (type(v) == 'number' and type(old) == 'number' and v ~= v and old ~= old) then return false end
+                    seen = seen + 1
+                  end
+                  local count = 0
+                  for _ in next, snapshot.entries do count = count + 1 end
+                  if seen ~= count then return false end
+                end
+                return true
+              end"#)
+            .set_name("@core/config_conflict_snapshot")
+            .call((mare.get::<Value>("config")?, mare.get::<Value>("options")?))?;
+        // Preserve the live config API and subscriptions until the replacement has evaluated.
+        // Plugin config APIs may install functions in nested namespaces; their assignments are
+        // recorded separately so a failed evaluation can restore those namespaces too.
+        let fields = [
+            "config",
+            "_sources",
+            "_warnings",
+            "_layer",
+            "_on_now",
+            "_layer_runtime",
+            "_option_changed",
+            "_pending_on",
+            "_on_unsub",
+            "_config_keymaps",
+            "_config_components",
+            "_in_config",
+            "_config_coroutine",
+            "_plugin_defaults",
+            "_closest",
+            "_warn",
+            "_merge",
+            "_deepcopy",
+            "setup",
+            "plugin",
+            "packages",
+            "_finalize_packages",
+            "o",
+            "builtins",
+            "on",
+            "config_sensitive",
+            "config_sensitive_paths",
+            "_config_api_undo",
+            "_config_stage",
+            "_config_previous_keymaps",
+            "_config_old_sources",
+            "_config_current_view",
+        ];
+        let saved: Vec<(&str, Value)> =
+            fields.iter().map(|key| Ok((*key, mare.raw_get::<Value>(*key)?))).collect::<mlua::Result<_>>()?;
+        let previous_keymaps: Value = mare.get("_config_keymaps")?;
+        let keymap: Table = mare.get("keymap")?;
+        let snapshot: Function = keymap.get("_config_snapshot")?;
+        let keymap_snapshot: Value = snapshot.call(previous_keymaps.clone())?;
+        let functions_snapshot = mare_shared::lua::snapshot_config_fns(&lua)?;
+        let old_unsubs: Value = mare.get("_on_unsub")?;
+        let old_components: Value = mare.get("_config_components")?;
+        let undo = lua.create_table()?;
+        let mut rollback = ConfigEvalRollback {
+            lua: lua.clone(),
+            mare: mare.clone(),
+            saved,
+            previous_keymaps,
+            restore_keymaps: keymap.get("_config_restore")?,
+            keymap_snapshot,
+            old_keymaps_removed: false,
+            previous_components: old_components.clone(),
+            undo: undo.clone(),
+            functions_snapshot,
+            committed: false,
+        };
+        for k in ["_layer_runtime", "_option_changed"] {
+            mare.set(k, Value::Nil)?;
+        }
+        mare.set("_warnings", lua.create_table()?)?;
+        mare.set("_pending_on", lua.create_table()?)?;
+        mare.set("_plugin_defaults", lua.create_table()?)?;
+        mare.set("_config_api_undo", undo)?;
+        mare.set("_config_old_sources", mare.get::<Value>("_sources")?)?;
+        mare.set("_config_stage", lua.create_table()?)?;
+        mare.set("_config_previous_keymaps", rollback.previous_keymaps.clone())?;
+        let new = evaluate_config(&lua, &mare, &self.cwd, self.reload.project_trusted.get(), &self.reload.cli).await?;
+        if !unchanged.call::<bool>(())? {
+            anyhow::bail!("config changed during reload; retry after concurrent updates finish");
+        }
+        mare.set("_config_old_sources", Value::Nil)?;
+        mare.set("_config_api_undo", Value::Nil)?;
+        let stage: Table = mare.get("_config_stage")?;
+        for entry in stage.sequence_values::<Table>() {
+            let entry = entry?;
+            if let Some(validate) = entry.get::<Option<Function>>("validate")? {
+                validate.call::<()>(())?;
+            }
+        }
+        rollback.old_keymaps_removed = true;
+        if let Value::Table(previous) = &rollback.previous_keymaps {
+            let remove: Function = keymap.get("remove")?;
+            for handle in previous.sequence_values::<Value>() {
+                remove.call::<()>(handle?)?;
+            }
+        }
+        mare.set("_config_stage", Value::Nil)?;
+        for entry in stage.sequence_values::<Table>() {
+            entry?.get::<Function>("commit")?.call::<()>(())?;
+        }
+        mare.set("_config_previous_keymaps", Value::Nil)?;
+        if let Some(view) = mare.get::<Option<Table>>("_config_current_view")? {
+            let update: Function = lua
+                .load(
+                    r#"return function(mare, view)
+              local views = rawget(mare, '_config_views')
+              if not views then views = setmetatable({}, { __mode = 'k' }); rawset(mare, '_config_views', views) end
+              views[view] = true
+              for v in pairs(views) do rawset(v, 'config', mare.config) end
+            end"#,
+                )
+                .eval()?;
+            update.call::<()>((mare.clone(), view))?;
+            mare.set("_config_current_view", Value::Nil)?;
+        }
+        // There are no suspension points between committing and removing the old registrations.
+        rollback.committed = true;
+        if let Value::Table(components) = old_components {
+            for remove in components.sequence_values::<Function>().flatten() {
+                let _ = remove.call::<()>(());
+            }
+        }
+        if let Value::Table(unsubs) = old_unsubs {
             for f in unsubs.sequence_values::<Function>().flatten() {
                 let _ = f.call::<()>(());
             }
         }
-        // init.lua runs as the user/project layer again; install_config_runtime re-arms these
-        for k in ["_on_now", "_layer_runtime", "_option_changed"] {
-            mare.set(k, Value::Nil)?;
-        }
-        mare.set("_warnings", lua.create_table()?)?;
-        let new = evaluate_config(&lua, &mare, &self.cwd, self.reload.project_trusted.get(), &self.reload.cli).await?;
         self.kernel.set_config(new.clone());
+        // Publish config subscriptions in the same non-yielding commit as the other managed
+        // registrations; plugin reloads below may suspend for an arbitrary amount of time.
+        self.install_config_runtime()?;
         let mut changed = vec![];
         let keys: std::collections::BTreeSet<&String> = old
             .as_object()
@@ -667,13 +1156,11 @@ impl Host {
         Ok((old, new, changed))
     }
 
-    /// After [`Self::reevaluate`]: re-arm the runtime config API and report changed core options
-    /// (they take effect immediately: theme next frame, prompt sections next request). Returns
-    /// the config warnings.
+    /// After [`Self::reevaluate`], report changed core options (theme next frame, prompt
+    /// sections next request) and return the config warnings.
     fn finish_reevaluate(self: &Arc<Self>, new: &serde_json::Value, changed: &[String]) -> Result<Vec<String>> {
         let lua = self.lua().clone();
         let mare: Table = lua.globals().get("mare")?;
-        self.install_config_runtime()?;
         if let Ok(f) = mare.get::<Function>("_option_changed") {
             for k in changed {
                 if !k.starts_with("plugins.") {
@@ -682,6 +1169,7 @@ impl Host {
                 }
             }
         }
+        mare_shared::lua::retire_config_fns(&lua)?;
         Ok(mare.get::<Option<Vec<String>>>("_warnings")?.unwrap_or_default())
     }
 
@@ -717,6 +1205,7 @@ impl Host {
                         && let Err(e) = self.reload_config().await
                     {
                         self.kernel.add_problem(format!("project config: {e:#}"));
+                        return Err(e.context("loading trusted project configuration"));
                     }
                     let srcs = loader::dir_sources(
                         &self.cwd.join(".mare").join("plugins"),
@@ -727,15 +1216,29 @@ impl Host {
                     for src in &srcs {
                         match self.kernel.load_def(src) {
                             Ok(d) => defs.push(d),
-                            Err(e) => self.kernel.add_problem(format!("{e}")),
+                            Err(e) => {
+                                self.kernel.add_problem(format!("{e}"));
+                                return Err(e.context("loading trusted project plugin"));
+                            }
                         }
                     }
                     for name in self.kernel.merge_defs(defs) {
                         if let Err(e) = self.kernel.reload(Some(&name)).await {
                             self.kernel.add_problem(format!("{e}"));
+                            return Err(e.context("reloading trusted project plugin"));
                         }
                     }
                     self.kernel.start().await?;
+                    let failed: Vec<_> = self
+                        .kernel
+                        .plugin_status()
+                        .into_iter()
+                        .filter(|(_, origin, active)| origin == "project" && !active)
+                        .map(|(name, _, _)| name)
+                        .collect();
+                    if !failed.is_empty() {
+                        anyhow::bail!("trusted project plugins failed to start: {}", failed.join(", "));
+                    }
                     if self.kernel.def_names().iter().any(|n| n == "context")
                         && let Err(e) = self.kernel.reload(Some("context")).await
                     {
@@ -915,20 +1418,6 @@ end
 /// Evaluate the configuration in the host VM with the six layers of SPEC §9.1, low → high:
 /// option defaults < state.json < user init.lua < project .mare/init.lua < env `MARE_<OPTION>`
 /// < CLI (`--model`, `--set k=v`, …). Records each key's source in `mare._sources` for `/config`.
-async fn run_init_files(lua: &mlua::Lua, mare: &Table, files: &[(std::path::PathBuf, &str)]) -> Result<()> {
-    for (f, layer) in files.iter().filter(|(f, _)| f.exists()) {
-        mare.set("_layer", *layer)?;
-        let code = std::fs::read_to_string(f)?;
-        lua.load(&code)
-            .set_name(format!("@{}", f.display()))
-            .set_environment(mare_shared::lua::isolated_env(lua)?)
-            .exec_async()
-            .await
-            .map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?;
-    }
-    Ok(())
-}
-
 async fn evaluate_config(
     lua: &mlua::Lua,
     mare: &Table,
@@ -937,17 +1426,96 @@ async fn evaluate_config(
     cli: &serde_json::Value,
 ) -> Result<serde_json::Value> {
     mare_shared::lua::begin_config_eval(lua)?;
+    let old_options: Value = mare.get("o")?;
+    let old_config: Value = mare.get("config")?;
     let c = lua.create_table()?;
     mare.set("config", c.clone())?;
     mare.set("_sources", lua.create_table()?)?;
     lua.load(mare_config::CONFIG_API).set_name("@core/config_api").call::<()>((mare.clone(), c.clone()))?;
-    mare_plugin::config_load::install_plugin_config_apis(lua, mare, &c, cwd, project_trusted)?;
+    let new_options: Value = mare.get("o")?;
+    let mut options_proxy = None;
+    if !mare.get::<Value>("_config_stage")?.is_nil() && !old_options.is_nil() {
+        // Config executes in a Lua coroutine and may yield. Until commit, runtime reads must
+        // continue through the old option proxy while the config coroutine sees its own values.
+        let proxy: Table = lua
+            .load(
+                r#"local mare, old, new = ...
+                local function current()
+                  if mare._in_config and mare._config_coroutine == coroutine.running() then return new end
+                  return old
+                end
+                local wrapped = setmetatable({}, {__mode = 'k'})
+                local function readonly(value)
+                  if type(value) ~= 'table' then return value end
+                  if wrapped[value] then return wrapped[value] end
+                  local proxy = {}
+                  wrapped[value] = proxy
+                  return setmetatable(proxy, {
+                    __index = function(_, k) return readonly(value[k]) end,
+                    __newindex = function() error('option update unavailable during config reload; retry afterwards', 2) end,
+                    __len = function() return #value end,
+                    __pairs = function()
+                      local iter, state, key = pairs(value)
+                      return function()
+                        local k, v = iter(state, key)
+                        key = k
+                        if k ~= nil then return k, readonly(v) end
+                      end
+                    end,
+                  })
+                end
+                return setmetatable({}, {
+                  __index = function(_, k)
+                    local options = current()
+                    local value = options[k]
+                    if options == old then return readonly(value) end
+                    return value
+                  end,
+                  __newindex = function(_, k, v)
+                    local options = current()
+                    if options == old then error('option update unavailable during config reload; retry afterwards', 2) end
+                    options[k] = v
+                  end,
+                  __pairs = function()
+                    local options = current()
+                    if options ~= old then return pairs(options) end
+                    return pairs(readonly(options))
+                  end,
+                })"#,
+            )
+            .set_name("@core/config_options_stage")
+            .call((mare.clone(), old_options, new_options.clone()))?;
+        mare.set("o", proxy.clone())?;
+        options_proxy = Some(proxy);
+    }
+    let config_view: Option<Table> = if !mare.get::<Value>("_config_stage")?.is_nil() {
+        Some(
+            lua.load(
+                r#"local mare, config = ...
+          return setmetatable({ config = config, __mare_config_view = true }, {
+            __index = mare,
+            __newindex = function(_, k, v) mare[k] = v end,
+          })"#,
+            )
+            .call((mare.clone(), c.clone()))?,
+        )
+    } else {
+        None
+    };
+    let t_plugin_config = std::time::Instant::now();
+    mare_plugin::config_load::install_plugin_config_apis(lua, mare, &c, cwd, project_trusted, config_view.as_ref())?;
+    mare_shared::profile::record("config: plugin APIs", t_plugin_config.elapsed());
+    if config_view.is_some() {
+        // Leave the real table in place for concurrently running plugins, including rawget.
+        mare.set("config", old_config)?;
+    }
     let mut files = vec![(mare_config::user_init(), "user")];
     if project_trusted {
         files.push((cwd.join(".mare/init.lua"), "project"));
     }
     // keymaps bound by the previous evaluation are dropped so /reload config doesn't stack them
-    if let Ok(Value::Table(prev)) = mare.get::<Value>("_config_keymaps")
+    if mare.get::<Value>("_config_stage")?.is_nil()
+        && let Ok(Value::Table(prev)) = mare.get::<Value>("_config_keymaps")
         && let Ok(Value::Table(km)) = mare.get::<Value>("keymap")
         && let Ok(remove) = km.get::<Function>("remove")
     {
@@ -956,10 +1524,20 @@ async fn evaluate_config(
         }
     }
     mare.set("_config_keymaps", lua.create_table()?)?;
+    mare.set("_config_components", lua.create_table()?)?;
     mare.set("_in_config", true)?;
-    let r = run_init_files(lua, mare, &files).await;
+    let t_init_files = std::time::Instant::now();
+    let r = mare_plugin::config_load::run_init_files(lua, mare, cwd, &files, config_view.as_ref()).await;
+    mare_shared::profile::record("config: init files", t_init_files.elapsed());
     mare.set("_in_config", false)?;
     r?;
+    if let Some(view) = config_view {
+        mare.set("config", view.get::<Value>("config")?)?;
+        mare.set("_config_current_view", view)?;
+    }
+    if options_proxy.is_some_and(|proxy| mare.get::<Value>("o").ok() == Some(Value::Table(proxy))) {
+        mare.set("o", new_options)?;
+    }
     // the package declarations of every config file, merged (SPEC §3.3 合并规则)
     mare_plugin::config_load::finalize_packages(mare)?;
     let mut cfg = mare_config::Config {
@@ -1003,22 +1581,28 @@ async fn evaluate_config(
 }
 
 /// Packages before plugins load (SPEC §3.3 part three): extras.json renames, missing packages
-/// installed (offline → skipped with a notice), load problems. git runs on the blocking pool
+/// installed; return problems to the caller. git runs on the blocking pool
 /// and stops when `cancel` is cancelled (shutdown) or this future is dropped.
-async fn install_packages(config: &serde_json::Value, cancel: &tokio_util::sync::CancellationToken) -> Vec<String> {
+async fn install_packages(
+    config: &serde_json::Value,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> (Vec<String>, bool) {
     let c2 = config.clone();
     let token = cancel.child_token();
     let _guard = token.clone().drop_guard();
     tokio::task::spawn_blocking(move || {
         mare_pkg::with_cancel(&token, || {
             let mut n = mare_pkg::migrate_extras_for(&c2);
-            n.extend(mare_pkg::install_missing(&c2, &mut |name| tracing::info!("installed package {name}")));
-            n.extend(mare_pkg::problems(&c2));
-            n
+            let install = mare_pkg::install_missing(&c2, &mut |name| tracing::info!("installed package {name}"));
+            let problems = mare_pkg::problems(&c2);
+            let failed = !install.is_empty() || !problems.is_empty();
+            n.extend(install);
+            n.extend(problems);
+            (n, failed)
         })
     })
     .await
-    .unwrap_or_default()
+    .unwrap_or_else(|error| (vec![format!("package installation task failed: {error}")], true))
 }
 
 /// The plugin definitions this config asks for: every discovered source, minus plugins turned

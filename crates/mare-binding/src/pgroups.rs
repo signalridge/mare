@@ -125,7 +125,9 @@ mod imp {
                 else {
                     continue;
                 };
-                if pgid <= 1 {
+                // A corrupt registry must never turn a group signal into a positive PID signal
+                // through the u32 -> i32 cast (or overflow when negating i32::MIN).
+                if pgid <= 1 || pgid > i32::MAX as u32 {
                     continue;
                 }
                 let ours = match start_time(pgid) {
@@ -253,6 +255,19 @@ mod tests {
             let _ = c.kill();
             let _ = c.wait();
         }
+    }
+
+    #[test]
+    fn corrupt_group_ids_never_signal_an_unrelated_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut victim = group_child();
+        let pid = victim.id();
+        let forged = 0u32.wrapping_sub(pid);
+        std::fs::write(dir.path().join("stale"), format!("owner 0 0\n{forged} 1\n{} 1\n", 1u32 << 31)).unwrap();
+        assert!(sweep_in(dir.path()).is_empty());
+        assert!(victim.try_wait().unwrap().is_none(), "a corrupt group ID signalled an unrelated child");
+        let _ = victim.kill();
+        let _ = victim.wait();
     }
 
     /// `Registered` (proc.run / PTY / MCP children): on disk while the group lives, removed when

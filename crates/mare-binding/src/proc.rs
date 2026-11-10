@@ -55,9 +55,9 @@ pub(crate) fn parse_opts(t: &Table) -> mlua::Result<SpawnOpts> {
     })
 }
 
-pub(crate) fn build(o: &SpawnOpts, default_cwd: &str) -> mlua::Result<Command> {
+pub(crate) fn build(lua: &Lua, o: &SpawnOpts, default_cwd: &str) -> mlua::Result<Command> {
     let cwd = o.cwd.clone().unwrap_or_else(|| default_cwd.to_string());
-    let prepared = Prepared::new(&o.sandbox, std::path::Path::new(&cwd))?;
+    let prepared = Prepared::new(lua, &o.sandbox, std::path::Path::new(&cwd))?;
     let mut extra_env = vec![];
     let mut c = match &prepared {
         Some(sb) => {
@@ -308,10 +308,10 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
     let cwd2 = cwd.clone();
     t.set(
         "spawn",
-        lua.create_function(move |_, opts: Table| {
+        lua.create_function(move |lua, opts: Table| {
             let o = parse_opts(&opts)?;
             let mut child =
-                platform::spawn(&mut build(&o, &cwd2)?).map_err(|e| rt_err(format!("spawn {}: {e}", o.cmd)))?;
+                platform::spawn(&mut build(lua, &o, &cwd2)?).map_err(|e| rt_err(format!("spawn {}: {e}", o.cmd)))?;
             Ok(Process {
                 sandbox: o.prepared.take(),
                 pid: child.id(),
@@ -357,7 +357,7 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                 };
                 let token = opt_token(&Some(opts.clone()));
                 let so = SpawnOpts { stdin: input.is_some(), ..o };
-                let mut cmd = build(&so, &cwd)?;
+                let mut cmd = build(&lua, &so, &cwd)?;
                 let sandbox = so.prepared.take();
                 let mut child = platform::spawn(&mut cmd).map_err(|e| rt_err(format!("spawn: {e}")))?;
                 let pid = child.id();

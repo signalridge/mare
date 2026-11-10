@@ -56,6 +56,40 @@ Runtime choices (`/model`, `/thinking`) are stored in `~/.local/state/mare/state
 in `init.lua` win. Run `mare init` for a `.luarc.json` that gives LuaLS completion from
 `~/.local/share/mare/runtime/types`.
 
+Split user configuration into `~/.config/mare/lua/settings.lua` or
+`~/.config/mare/lua/settings/init.lua` and load it with `require("settings")`. Dots in a module
+name select subdirectories. During project config evaluation, trusted `.mare/lua/` modules take
+precedence over same-named user modules; otherwise user modules are used. Each config evaluation
+has separate user and project caches, and `/reload config` reevaluates these modules. Config
+modules do not replace plugin entries in `package.loaded`. When neither config directory contains
+one, the normal Lua `require` search and its cache apply. Those paths can include the current
+working directory, so the project-trust setting is not a sandbox for arbitrary Lua `require` calls.
+
+`/config` masks recognized credential fields and conservatively hides header and query-parameter
+values. Plugins should declare custom sensitive paths with
+`mare.config_sensitive("plugins.myplugin.private_value")`; the path and its descendants are hidden
+in `/config`. This does not encrypt config files or redact arbitrary plugin output. Prefer environment
+variables or a credential helper to literal credentials.
+
+Trusting a project directory also allows later changes to its project configuration and plugins;
+it is not an approval of a fixed set of file contents.
+
+When an enabled package is missing, the interactive startup screen accepts input before installation;
+submitted input waits for package/plugin loading, the trust decision and session startup. If an enabled
+package or its required plugin cannot load, startup reports the failure instead of sending a request
+with incomplete configuration. Currently every enabled package is treated as required; disable one
+explicitly if it must not block startup. The same package check applies to non-interactive Host modes.
+
+If `/reload config` fails while evaluating `init.lua`, mare restores the previous options, event
+subscriptions, configuration keymaps, registered renderers and status children. Configuration is
+executable Lua: direct changes to other UI state and external side effects (such as writing a file or
+starting a process) are not rolled back. Reload evaluation currently runs in the live Lua VM and is
+not an atomic transaction for concurrent readers.
+
+The `minimal` built-in profile keeps the permissions plugin enabled by default. Explicitly
+disabling it removes the built-in approval policy; if no other plugin sets a sandbox, tool calls
+run without a session sandbox. A replacement policy plugin can provide its own restrictions.
+
 ## Layout
 
 A Cargo workspace in the style of Yazi (`crates/mare-*`), dependencies pointing upward only:

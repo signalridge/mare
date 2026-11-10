@@ -275,6 +275,26 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
                 );
             }
             let lua = host.lua();
+            let policy = mare_binding::ossandbox::current(lua);
+            let sandbox = policy.as_ref().map_or("none", |p| p.level.as_str());
+            if host.service_table("permissions").is_some() {
+                let provider = host
+                    .kernel
+                    .service_provider("permissions")
+                    .map(|(name, origin)| format!("{name} ({})", origin.as_str()))
+                    .unwrap_or_else(|| "unknown provider".into());
+                let detail = format!(
+                    "permissions service: {provider}; session sandbox: {sandbox}; provider behavior is not verified; policy hooks may add restrictions"
+                );
+                r.check(policy.is_some(), policy.is_none(), "permission policy", &detail);
+            } else {
+                r.check(
+                    false,
+                    true,
+                    "permission policy",
+                    &format!("no permissions service; session sandbox: {sandbox}; built-in approvals unavailable; other policy hooks may apply"),
+                );
+            }
             let checks: Table = lua.create_table()?;
             // key bindings a terminal / multiplexer is known to take first (SPEC §5.1)
             {

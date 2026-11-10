@@ -52,7 +52,7 @@ static PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         ),
         (re(r"(?i)\b((?:set-)?cookie\s*[:=]\s*)[^\r\n]+"), "${1}[REDACTED]"),
         // pi bug-report.ts redactUrl: credentials in a URL's userinfo and secret query params
-        (re(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@"), "${1}[REDACTED]@"),
+        (re(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@?#]+@"), "${1}[REDACTED]@"),
         (
             re(r#"(?i)([?&](?:[a-z0-9_-]*(?:key|token|secret|password|auth)|sig|signature|code)=)[^&#\s"']+"#),
             "${1}[REDACTED]",
@@ -127,6 +127,12 @@ mod tests {
         assert_eq!(j["Api-Key"], REDACTED);
         assert_eq!(j["nested"]["refresh_token"], REDACTED);
         assert_eq!(j["nested"]["note"], "token=[REDACTED]");
+    }
+
+    #[test]
+    fn url_userinfo_is_redacted_even_without_a_password_and_inside_text() {
+        let text = redact_str("proxy https://FAKE_URL_TOKEN@example.invalid/path and https://example.invalid/path");
+        assert_eq!(text, "proxy https://[REDACTED]@example.invalid/path and https://example.invalid/path");
     }
 
     #[test]

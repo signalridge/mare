@@ -1335,14 +1335,23 @@ return {
 			return res
 		end
 
+		--- supports_remote_compact(model?) → whether compact_remote can work for the model: its
+		--- provider has a compaction endpoint and the model doesn't opt out (remote_compact = false).
+		--- The compact plugin checks this before preparing a remote request (offloading images).
+		function llm.supports_remote_compact(self, caller, model)
+			model = model or self:current(caller)
+			local p = model and providers[model.provider]
+			return (p and p.compact and model.remote_compact ~= false) and true or false
+		end
+
 		--- Provider-side compaction (SPEC §5.5.1: OpenAI /responses/compact). Returns
 		--- {items, model, provider} | nil, err ("unsupported" when the provider has none).
 		function llm.compact_remote(self, caller, req)
 			local model = req.model or self:current(caller)
-			local p = model and providers[model.provider]
-			if not (p and p.compact) or model.remote_compact == false then
+			if not self:supports_remote_compact(caller, model) then
 				return nil, "unsupported", "unsupported"
 			end
+			local p = providers[model.provider]
 			req.model = model
 			if req.effort == nil then
 				req.effort = self:clamp_effort(caller, model, state.effort)

@@ -7,6 +7,38 @@ use crate::common::*;
 use serde_json::json;
 
 #[tokio::test]
+async fn persistent_tool_execution_requires_a_state_callback() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        let (error, before, states, after): (String, i64, String, i64) = eval(
+            &h,
+            r#"RAN = 0
+               T:register(C, "contract_probe", {
+                 description = "probe", parameters = { type = "object" },
+                 execute = function() RAN = RAN + 1 return "ok" end,
+               })
+               local call = { id = "probe", name = "contract_probe", arguments = {} }
+               local denied = T:execute(nil, call, {})
+               local before = RAN
+               local states = {}
+               T:execute(nil, call, { on_state = function(_, state)
+                 states[#states + 1] = state return true
+               end })
+               return tostring(denied.error_code), before, table.concat(states, ","), RAN"#,
+        )
+        .await;
+        assert_eq!(error, "persist_failed");
+        assert_eq!(before, 0, "the tool must not run without the callback");
+        assert_eq!(states, "prepared,started");
+        assert_eq!(after, 1);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn tool_cannot_write_outside_the_workspace_by_any_route() {
     local(async {
         let env = TestEnv::new().await;

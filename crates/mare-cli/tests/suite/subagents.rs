@@ -100,11 +100,34 @@ async fn a_child_may_choose_a_stricter_preset() {
     .await
 }
 
+/// A caller's own stricter `permission_ceiling` is kept: the inherited preset never overwrites
+/// it, and a `permission` above that ceiling is narrowed to it.
+#[tokio::test]
+async fn a_caller_supplied_stricter_ceiling_is_kept() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = parent(&env, "auto", write_script("c.txt")).await;
+        let asked: usize = eval(
+            &h,
+            r#"ANSWER = "deny" LISTEN()
+               SPAWN({ prompt = "write c", permission_ceiling = "read-only", permission = "auto" })
+               return #ASKED"#,
+        )
+        .await;
+        assert_eq!(asked, 1, "the caller's read-only ceiling held under an auto parent: the write asked");
+        assert!(!env.cwd.join("c.txt").exists());
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn a_child_approval_reaches_the_parent_with_its_origin_and_allow_runs() {
     local(async {
         let env = TestEnv::new().await;
-        let h = parent(&env, "read-only", write_script("a.txt")).await;
+        // an auto parent and a read-only child: the write asks, and an allowed write fits inside
+        // the sandbox the child inherits (the parent's, a hard ceiling)
+        let h = parent(&env, "auto", write_script("a.txt")).await;
         let (label, task, agent_id, info_label, result_origin, decision): (
             String,
             String,
@@ -117,7 +140,7 @@ async fn a_child_approval_reaches_the_parent_with_its_origin_and_allow_runs() {
             r#"local result
                C:on("tool/approval-result", function(ev) result = ev end)
                LISTEN()
-               SPAWN({ prompt = "write the a file\nmore detail", label = "explorer" })
+               SPAWN({ prompt = "write the a file\nmore detail", label = "explorer", permission = "read-only" })
                local o = ASKED[1].origin
                return o.label, o.task, o.agent_id, ASKED[1].info_origin.label,
                       result.call.origin.label, result.decision"#,
@@ -130,6 +153,30 @@ async fn a_child_approval_reaches_the_parent_with_its_origin_and_allow_runs() {
         assert_eq!(result_origin, "explorer", "the parent's tool/approval-result names the origin");
         assert_eq!(decision, "allow");
         assert_eq!(std::fs::read_to_string(env.cwd.join("a.txt")).unwrap(), "hi", "allowed → the write ran");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The parent's sandbox is a hard ceiling for the child VM (per-VM policy state): an approval
+/// the parent gives answers the child's permission question, but it doesn't widen the inherited
+/// sandbox — under a read-only parent the approved write is still refused, visibly.
+#[tokio::test]
+async fn an_approved_child_call_stays_inside_the_inherited_sandbox() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = parent(&env, "read-only", write_script("r.txt")).await;
+        let (asked, messages): (usize, String) = eval(
+            &h,
+            r#"LISTEN()
+               local a = mare.agent.spawn({ prompt = "write r", cwd = CWD, no_session = true })
+               local ok, res = pcall(a.wait, a)
+               return #ASKED, mare.json.encode(ok and res.messages or res)"#,
+        )
+        .await;
+        assert_eq!(asked, 1, "the approval still reaches the parent");
+        assert!(!env.cwd.join("r.txt").exists(), "{messages}");
+        assert!(messages.contains("sandbox") || messages.contains("denied"), "the refusal is visible: {messages}");
         h.shutdown().await;
     })
     .await
@@ -154,13 +201,13 @@ async fn a_denied_child_approval_does_not_run() {
 async fn the_parent_dialog_shows_the_child_and_its_answer_is_honoured() {
     local(async {
         let env = TestEnv::new().await;
-        let h = parent(&env, "read-only", write_script("t.txt")).await;
+        let h = parent(&env, "auto", write_script("t.txt")).await;
         let title: String = eval(
             &h,
             r#"local title
                mare.ui.connected = function() return true end
                mare.ui.select = function(o) title = o.title return 1 end -- "Allow once"
-               SPAWN({ prompt = "write t", label = "explorer" })
+               SPAWN({ prompt = "write t", label = "explorer", permission = "read-only" })
                return title"#,
         )
         .await;
@@ -197,7 +244,7 @@ async fn concurrent_child_approvals_are_queued_not_lost() {
     local(async {
         let env = TestEnv::new().await;
         // both children run the same script: each writes c.txt once (the second one overwrites)
-        let h = parent(&env, "read-only", write_script("c.txt")).await;
+        let h = parent(&env, "auto", write_script("c.txt")).await;
         let (asked, max_open, labels): (usize, usize, String) = eval(
             &h,
             r#"local open, max_open, labels = 0, 0, {}
@@ -209,8 +256,10 @@ async fn concurrent_child_approvals_are_queued_not_lost() {
                    open = open - 1
                    return { decision = "allow" }
                end)
-               local a = mare.agent.spawn({ prompt = "one", label = "a", cwd = CWD, no_session = true })
-               local b = mare.agent.spawn({ prompt = "two", label = "b", cwd = CWD, no_session = true })
+               local a = mare.agent.spawn({ prompt = "one", label = "a", cwd = CWD, no_session = true,
+                 permission = "read-only" })
+               local b = mare.agent.spawn({ prompt = "two", label = "b", cwd = CWD, no_session = true,
+                 permission = "read-only" })
                a:wait() b:wait()
                table.sort(labels)
                return #labels, max_open, table.concat(labels, ",")"#,

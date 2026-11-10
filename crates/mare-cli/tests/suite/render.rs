@@ -84,6 +84,18 @@ const INFO_BRAND: &str = r#"BRAND = { version = "0.1.0", cwd = "~/src/mare", mod
 snap!(logo_full, 60, INFO_BRAND, "ui.Logo:render(BRAND)");
 snap!(logo_compact, 60, INFO_BRAND, "ui.Logo:compact(BRAND)");
 
+#[tokio::test]
+async fn full_logo_has_a_top_margin_but_compact_logo_does_not() {
+    local(async {
+        let env = TestEnv::new().await;
+        let full = render(&env, 60, INFO_BRAND, "ui.Logo:render(BRAND)").await;
+        let compact = render(&env, 60, INFO_BRAND, "ui.Logo:compact(BRAND)").await;
+        assert!(full.starts_with('\n'), "the full logo needs one blank line above it: {full:?}");
+        assert!(!compact.starts_with('\n'), "the compact form must stay one line: {compact:?}");
+    })
+    .await
+}
+
 /// accent2 replaces the former cyan/purple uses (search border, inline code) in both flavors
 #[tokio::test]
 async fn theme_accent2_drives_search_border_and_inline_code() {

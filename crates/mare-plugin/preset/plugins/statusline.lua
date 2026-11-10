@@ -217,8 +217,13 @@ return {
 		if not ctx.permissions then
 			-- disabled or removed in init.lua: a prominent warning on every launch (SPEC §5.9), in the
 			-- TUI and on stderr for headless / RPC runs
-			local WARN = "Permissions are off: commands run with full access (no sandbox, no approvals)"
 			ctx:on("app/ready", function()
+				local policy = mare.proc.sandbox.current()
+				local WARN = policy
+						and ("Built-in permissions service is off: sandbox %s is active; built-in approvals are unavailable. Other policy hooks may apply."):format(
+							tostring(policy.level or "custom")
+						)
+					or "Built-in permissions service is off: no session sandbox is set and built-in approvals are unavailable. Other policy hooks may apply."
 				if ui.connected() then
 					ui.notify(WARN, "error")
 				else

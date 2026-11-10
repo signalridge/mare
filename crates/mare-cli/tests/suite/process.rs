@@ -204,6 +204,53 @@ async fn foreground_timeout_moves_the_command_to_the_background() {
     .await
 }
 
+/// SPEC §7 daily-use acceptance: exercise the real 120-second default and completion wake-up.
+/// This intentionally takes over two minutes and uses only the local faux provider.
+#[tokio::test]
+#[ignore = "manual acceptance: runs a real command for over 120 seconds"]
+async fn default_timeout_backgrounds_a_command_over_two_minutes_and_wakes_agent() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "bash", "arguments": {
+                "command": "echo long-job-started; for i in 1 2 3 4 5 6; do sleep 20; echo progress-$i; done; sleep 3; echo long-job-finished" } }] },
+            { "text": "waiting for the background job" },
+            { "text": "background job completion received" }
+        ]);
+        let h = env.host().faux(script).build().await;
+        expose(&h);
+        let started = std::time::Instant::now();
+        let res = tokio::time::timeout(std::time::Duration::from_secs(130), h.prompt("run the long job", json!({})))
+            .await
+            .expect("foreground handoff timed out")
+            .unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        let results = tool_results(&h).await;
+        assert!(results.contains("[still running after 120000ms; moved to background job bash-"), "{results}");
+        assert!(results.contains("long-job-started"), "{results}");
+        assert!(started.elapsed() >= std::time::Duration::from_secs(120));
+        wait_until(15, "the long job completion notification and wake-up turn", || {
+            let h = h.clone();
+            async move {
+                eval::<bool>(
+                    &h,
+                    r#"local seen = false
+                       local m = A:messages(nil)
+                       for _, x in ipairs(m) do
+                         if x.notification and x.content[1].text:find("long-job-finished", 1, true) then seen = true end
+                       end
+                       return seen and not A:busy(nil) and m[#m].role == "assistant"
+                         and m[#m].content[1].text == "background job completion received""#,
+                )
+                .await
+            }
+        })
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn finished_jobs_beyond_the_cap_are_pruned_least_recently_used_first() {
     local(async {

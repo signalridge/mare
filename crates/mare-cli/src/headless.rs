@@ -165,7 +165,7 @@ pub fn parse_duration(s: &str) -> Result<std::time::Duration, String> {
 }
 
 /// Why `-c` / `--resume` found no session (the session plugin's `info().resume_error`).
-async fn resume_error(host: &Host) -> Option<String> {
+pub(crate) async fn resume_error(host: &Host) -> Option<String> {
     let s = host.service_table("session")?;
     let info = s.get::<mlua::Function>("info").ok()?;
     match info.call_async::<mlua::Value>((s, mlua::Value::Nil)).await {

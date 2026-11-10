@@ -10,14 +10,23 @@ return function(ctx, args)
 				return
 			end
 			local changed = res.changed or {}
+			local failures = res.failures or {}
+			local reloaded = res.reloaded or {}
 			ui.notify(
-				#changed == 0 and "Config reloaded: no changes"
+				#failures > 0 and "Config reloaded with plugin failures; check warnings"
+					or #changed == 0 and #reloaded > 0 and ("Config reloaded: retried %s"):format(
+						table.concat(reloaded, ", ")
+					)
+					or #changed == 0 and "Config reloaded: no changes"
 					or ("Config reloaded: %s changed; reloaded %s"):format(
 						table.concat(changed, ", "),
-						#(res.reloaded or {}) > 0 and table.concat(res.reloaded, ", ") or "no plugins"
+						#reloaded > 0 and table.concat(reloaded, ", ") or "no plugins"
 					),
-				"success"
+				#failures > 0 and "warning" or "success"
 			)
+			for _, failure in ipairs(failures) do
+				ui.notify(failure, "error")
+			end
 			for _, w in ipairs(res.warnings or {}) do
 				ui.notify(w, "warning")
 			end

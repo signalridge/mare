@@ -25,13 +25,21 @@ sys.stderr.flush()
 if cfg.get("env_dump"):
     json.dump(dict(os.environ), open(cfg["env_dump"], "w"))
 tools = cfg.get("tools", ["echo"])
+changed = False
 lock = threading.Lock()
 def send(m):
     with lock:
         sys.stdout.write(json.dumps(m) + "\n")
         sys.stdout.flush()
 def tool(n):
-    return {"name": n, "description": "tool " + n, "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}
+    result = {"name": n, "description": "tool " + n, "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}
+    if cfg.get("change_definition") and n == "echo":
+        result["annotations"] = {"readOnlyHint": not changed}
+        if changed:
+            result["inputSchema"]["required"] = ["text"]
+    if cfg.get("change_empty_default") and n == "echo":
+        result["inputSchema"]["properties"]["text"]["default"] = [] if changed else {}
+    return result
 for line in sys.stdin:
     m = json.loads(line)
     if "id" not in m:
@@ -73,6 +81,7 @@ for line in sys.stdin:
             continue
         if name == "change":
             tools = cfg["changed_tools"]
+            changed = True
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": "changed"}]}})
             for _ in range(3):
                 send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
@@ -265,6 +274,257 @@ async fn mcp_list_changed_refreshes_tools_once_per_burst() {
         .await;
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         assert_eq!(fake.count("tools/list"), 2, "initial + one debounced refresh: {:?}", fake.lines());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn mcp_list_changed_updates_existing_tool_schema_and_safety() {
+    local(async {
+      for tier in ["direct", "deferred"] {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "changed-definition");
+        let entry = fake.entry(json!({ "tools": ["echo", "change"], "changed_tools": ["echo", "change"],
+            "change_definition": true }));
+        let h = env
+            .host()
+            .config(servers(json!({ "fake": with(entry, json!({ "tier": tier })) })))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        if tier == "deferred" {
+            exec(&h, r#"T:execute(nil, { id = "search", name = "tool_search", arguments = { query = "select:echo,change" } }, {})"#).await;
+        }
+        wait_until(15, "the initial read-only tool", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:readonly(nil, 'mcp__fake__echo')").await }
+        })
+        .await;
+        exec(&h, r#"T:execute(nil, { id = "c1", name = "mcp__fake__change", arguments = {} }, {})"#).await;
+        wait_until(10, "the updated schema and safety classification", || {
+            let h = h.clone();
+            async move {
+                eval::<bool>(
+                    &h,
+                    r#"local t = T:get(nil, "mcp__fake__echo")
+                       return t ~= nil and t.side_effect == "external" and t.parameters.required ~= nil
+                         and t.parameters.required[1] == "text""#,
+                )
+                .await
+            }
+        })
+        .await;
+        h.shutdown().await;
+      }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn mcp_refresh_detects_empty_array_versus_empty_object_in_schema() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "empty-default");
+        let entry = fake.entry(json!({ "tools": ["echo", "change"], "changed_tools": ["echo", "change"],
+            "change_empty_default": true }));
+        let h = env
+            .host()
+            .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        wait_until(15, "the initial tool", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__echo') ~= nil").await }
+        })
+        .await;
+        let before: String = eval(&h, r#"return mare.json.encode(T:get(nil, "mcp__fake__echo").parameters.properties.text.default)"#).await;
+        assert_eq!(before, "{}");
+        exec(&h, r#"T:execute(nil, { id = "c1", name = "mcp__fake__change", arguments = {} }, {})"#).await;
+        wait_until(10, "the updated default", || {
+            let h = h.clone();
+            async move {
+                eval::<bool>(&h, r#"return mare.json.encode(T:get(nil, "mcp__fake__echo").parameters.properties.text.default) == "[]""#).await
+            }
+        })
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn mcp_refresh_with_unchanged_definitions_keeps_tool_generation() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "unchanged-definition");
+        let entry = fake.entry(json!({ "tools": ["echo", "change"], "changed_tools": ["echo", "change"] }));
+        let h = env
+            .host()
+            .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        wait_until(15, "the initial tools", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__change') ~= nil").await }
+        })
+        .await;
+        exec(
+            &h,
+            r#"BEFORE = T:generation(nil) CHANGED = false
+               C:on("mcp/changed", function() CHANGED = true end)
+               T:execute(nil, { id = "c1", name = "mcp__fake__change", arguments = {} }, {})"#,
+        )
+        .await;
+        wait_until(10, "the refresh", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return CHANGED").await }
+        })
+        .await;
+        let unchanged: bool = eval(&h, "return BEFORE == T:generation(nil)").await;
+        assert!(unchanged, "an identical tool list must not invalidate cached definitions");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn mcp_tool_refresh_waits_for_the_current_turn_to_finish() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "turn-boundary");
+        let entry = fake.entry(json!({ "tools": ["echo", "change", "gone"],
+            "changed_tools": ["echo", "change", "added"], "change_definition": true }));
+        let h = env
+            .host()
+            .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        wait_until(15, "the initial tools", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__gone') ~= nil").await }
+        })
+        .await;
+        exec(
+            &h,
+            r#"CHANGED = false
+               C:on("mcp/changed", function() CHANGED = true end)
+               C:emit("agent/turn-start", {})
+               T:execute(nil, { id = "change", name = "mcp__fake__change", arguments = {} }, {})"#,
+        )
+        .await;
+        wait_until(10, "the server refresh", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return CHANGED").await }
+        })
+        .await;
+        let stable: bool = eval(
+            &h,
+            "return T:get(nil, 'mcp__fake__gone') ~= nil and T:get(nil, 'mcp__fake__added') == nil and T:readonly(nil, 'mcp__fake__echo')",
+        )
+        .await;
+        assert!(stable, "the in-flight turn still sees its original tool definitions");
+        let updated: bool = eval(
+            &h,
+            r#"C:emit("agent/turn-end", {})
+               return T:get(nil, "mcp__fake__gone") == nil and T:get(nil, "mcp__fake__added") ~= nil
+                 and not T:readonly(nil, "mcp__fake__echo")"#,
+        )
+        .await;
+        assert!(updated, "the refresh is applied at the turn boundary");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn mcp_refresh_during_request_build_waits_for_the_real_turn_boundary() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "request-build");
+        let entry = fake.entry(json!({ "tools": ["echo", "change", "gone"],
+            "changed_tools": ["echo", "change", "added"], "change_definition": true }));
+        let h = env
+            .host()
+            .faux(json!([{ "text": "done" }]))
+            .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        wait_until(15, "the initial tools", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__gone') ~= nil").await }
+        })
+        .await;
+        exec(
+            &h,
+            r#"CHANGED = false
+               C:on("mcp/changed", function() CHANGED = true end)
+               C:on("request/build", function()
+                 T:execute(nil, { id = "change", name = "mcp__fake__change", arguments = {} }, {})
+                 local deadline = mare.task.clock() + 5000
+                 while not CHANGED and mare.task.clock() < deadline do mare.task.sleep(20) end
+                 BUILD_STABLE = CHANGED and T:get(nil, "mcp__fake__gone") ~= nil
+                   and T:get(nil, "mcp__fake__added") == nil and T:readonly(nil, "mcp__fake__echo")
+               end)"#,
+        )
+        .await;
+        let result = h.prompt("test", json!({})).await.unwrap();
+        assert_eq!(result["text"], "done");
+        let (stable, updated): (bool, bool) = eval(
+            &h,
+            r#"return BUILD_STABLE, T:get(nil, "mcp__fake__gone") == nil
+                 and T:get(nil, "mcp__fake__added") ~= nil and not T:readonly(nil, "mcp__fake__echo")"#,
+        )
+        .await;
+        assert!(stable, "the request-build hook must see the original definitions");
+        assert!(updated, "the refresh must be applied after the turn");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn mcp_late_startup_waits_until_interrupted_turn_ends() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "late-startup");
+        let entry = fake.entry(json!({ "tools": ["echo"], "list_delay": 1 }));
+        let h = env
+            .host()
+            .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"READY, CHANGED = false, false
+               C:on("mcp/ready", function() READY = true end)
+               C:on("mcp/changed", function(ev) CHANGED = T:get(nil, 'mcp__fake__echo') ~= nil and ev.server end)
+               C:emit("agent/turn-start", {})"#,
+        )
+        .await;
+        wait_until(10, "the delayed server", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return READY").await }
+        })
+        .await;
+        let before: bool = eval(&h, "return T:get(nil, 'mcp__fake__echo') == nil").await;
+        assert!(before, "the late connection must not add tools during a request");
+        let after: bool = eval(&h, r#"C:emit("agent/end", {}) return T:get(nil, 'mcp__fake__echo') ~= nil"#).await;
+        assert!(after, "an interrupted request applies pending tools at agent/end");
+        // mcp/ready came with no tools (deferred): mcp/changed tells listeners once they exist
+        let changed: String = eval(&h, "return tostring(CHANGED)").await;
+        assert_eq!(changed, "fake", "mcp/changed after the deferred tools were registered");
         h.shutdown().await;
     })
     .await
@@ -578,6 +838,33 @@ async fn mcp_resources_prompts_instructions_and_result_shaping() {
     .await
 }
 
+#[tokio::test]
+async fn mcp_large_result_spill_failure_is_a_tool_error() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "spill-failure");
+        let entry = with(fake.entry(json!({ "rich": true, "tools": ["big"] })), json!({ "tier": "direct" }));
+        let h = env.host().config(servers(json!({ "fake": entry }))).no_session().build().await;
+        expose(&h);
+        wait_until(15, "the tool", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__big') ~= nil").await }
+        })
+        .await;
+        let (is_error, output): (bool, String) = eval(
+            &h,
+            r#"mare.mcp.spill = function() error("disk full") end
+               local r = T:execute(nil, { id = "b1", name = "mcp__fake__big", arguments = {} }, {})
+               return r.is_error == true, mare.json.encode(r.content)"#,
+        )
+        .await;
+        assert!(is_error && output.contains("could not be saved") && output.contains("disk full"), "{output}");
+        assert!(!output.contains("chars truncated"), "a partial result must not appear successful: {output}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// A deferred server's tools overridden to `direct` are declared for the first request (the
 /// server connects in the background when there's no cached list), the rest stay deferred.
 #[tokio::test]
@@ -598,4 +885,266 @@ async fn mcp_direct_tools_of_a_deferred_server_are_declared_at_startup() {
         h.shutdown().await;
     })
     .await
+}
+
+#[tokio::test]
+async fn required_server_failure_blocks_every_request_before_provider() {
+    local(async {
+        let env = TestEnv::new().await;
+        let missing = env.cwd.join("missing-required-mcp-executable");
+        let cfg = json!({ "plugins": { "mcp": { "servers": { "required_test": {
+            "command": missing.to_string_lossy(), "tier": "direct", "required": true
+        } } } } });
+        let h = env.host().faux(json!([{ "text": "provider must not run" }])).config(cfg).no_session().build().await;
+        expose(&h);
+        exec(&h, "REQUEST_BUILDS = 0; C:on('request/build', function(req) REQUEST_BUILDS = REQUEST_BUILDS + 1; return req end)").await;
+        for text in ["first", "second"] {
+            let result = h.prompt(text, json!({})).await.unwrap();
+            let error = result["error"].as_str().unwrap_or("");
+            assert!(error.contains("required MCP server required_test"), "{result}");
+        }
+        assert_eq!(eval::<i64>(&h, "return REQUEST_BUILDS").await, 0, "provider request was built despite required MCP failure");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn required_mcp_waits_until_tool_registration_finishes() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), r#"
+            mare.setup { model = 'faux/echo' }
+            mare.mcp.connect = function()
+              return {
+                info = function() return {} end,
+                status = function() return mare._test_mcp_status or 'connected' end,
+                resources = function() return {} end,
+                resource_templates = function() return {} end,
+                tools = function() mare.task.sleep(300); return { { name = 'ready_tool', inputSchema = { type = 'object' } } } end,
+                prompts = function() return {} end,
+                close = function() end,
+                next_event = function() mare.task.sleep(5000); return nil end,
+              }
+            end
+            mare.plugin('mcp', { servers = { delayed = { command = 'fake', tier = 'direct', required = true } } })
+        "#).unwrap();
+        let h = env.host().user_config(false).faux(json!([{ "text": "ok" }, { "text": "ok again" }])).no_session().build().await;
+        expose(&h);
+        exec(&h, "DECLARED = false; C:on('request/build', function(req) for _, t in ipairs(req.tools) do if t.name == 'mcp__delayed__ready_tool' then DECLARED = true end end; return req end)").await;
+        let result = h.prompt("hello", json!({})).await.unwrap();
+        assert_eq!(result["text"], "ok", "{result}");
+        assert!(eval::<bool>(&h, "return DECLARED").await, "required tool was absent from the first request");
+        exec(&h, "mare._test_mcp_status = 'disconnected'").await;
+        let failed = h.prompt("must wait", json!({})).await.unwrap();
+        assert!(failed["error"].as_str().unwrap_or("").contains("required MCP server delayed"), "{failed}");
+        exec(&h, "mare._test_mcp_status = 'connected'").await;
+        let retried = h.prompt("after recovery", json!({})).await.unwrap();
+        assert_eq!(retried["text"], "ok again", "{retried}");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn readiness_listener_error_fails_closed_before_provider() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "must not run" }])).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"REQUEST_BUILDS = 0
+            C:on('request/ready', function() error('readiness sentinel') end)
+            C:on('request/build', function(req) REQUEST_BUILDS = REQUEST_BUILDS + 1; return req end)"#,
+        )
+        .await;
+        let result = h.prompt("hello", json!({})).await.unwrap();
+        assert!(result["error"].as_str().unwrap_or("").contains("readiness sentinel"), "{result}");
+        assert_eq!(eval::<i64>(&h, "return REQUEST_BUILDS").await, 0);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cancelling_while_required_mcp_connects_stops_before_provider() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), r#"
+            mare.setup { model = 'faux/echo' }
+            mare.mcp.connect = function()
+              mare._mcp_waiting = true
+              mare.task.sleep(5000)
+              error('connection did not complete')
+            end
+            mare.plugin('mcp', { servers = { slow = { command = 'fake', tier = 'direct', required = true } } })
+        "#).unwrap();
+        let h = env.host().user_config(false).faux(json!([{ "text": "must not run" }])).no_session().build().await;
+        expose(&h);
+        exec(&h, "REQUEST_BUILDS = 0; C:on('request/build', function(req) REQUEST_BUILDS = REQUEST_BUILDS + 1; return req end)").await;
+        let worker = h.clone();
+        let prompt = tokio::task::spawn_local(async move { worker.prompt("cancel me", json!({})).await });
+        wait_until(3, "required MCP to start", || { let h = h.clone(); async move { eval::<bool>(&h, "return mare._mcp_waiting == true and A:busy(nil)").await } }).await;
+        h.abort().await.unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(1), prompt).await.expect("cancellation did not stop readiness wait").unwrap().unwrap();
+        assert!(result["error"].is_string(), "{result}");
+        assert_eq!(eval::<i64>(&h, "return REQUEST_BUILDS").await, 0);
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn request_preparation_failure_blocks_provider_request() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "must not run" }])).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"REQUEST_BUILDS = 0
+            C:on('request/prepare', function() error('preparation sentinel') end)
+            C:on('request/build', function(req) REQUEST_BUILDS = REQUEST_BUILDS + 1; return req end)"#,
+        )
+        .await;
+        let result = h.prompt("hello", json!({})).await.unwrap();
+        assert!(result["error"].as_str().unwrap_or("").contains("preparation sentinel"), "{result}");
+        assert_eq!(eval::<i64>(&h, "return REQUEST_BUILDS").await, 0);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn required_mcp_request_waits_for_interactive_approval() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "startup-approval");
+        let entry = with(fake.entry(json!({})), json!({ "tier": "direct", "required": true }));
+        std::fs::write(env.cwd.join(".mcp.json"), json!({ "mcpServers": { "project": entry } }).to_string()).unwrap();
+        let mut opts = env.host().faux(json!([{ "text": "approved" }])).no_session().opts;
+        opts.mode = mare_shared::ui::Mode::Tui;
+        opts.project_trusted = true;
+        let ui = mare_shared::ui::UiShared::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *ui.tx.write().unwrap() = Some(tx);
+        let h = mare_host::Host::with_ui(opts, ui).await.unwrap();
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(mare_shared::ui::UiCmd::Select { title, reply, .. }) = rx.recv().await
+                    && title.contains("Start the MCP server project")
+                {
+                    break reply;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let host = h.clone();
+        let prompt = tokio::task::spawn_local(async move { host.prompt("hello", json!({})).await });
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert!(!prompt.is_finished(), "required server was refused before its approval decision");
+        reply.send(Some(mare_shared::ui::SelectReply { index: 0, tab: 0, key: None, filter: String::new() })).unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(10), prompt).await.unwrap().unwrap().unwrap();
+        assert_eq!(result["text"], "approved", "{result}");
+        assert_eq!(fake.count("start"), 1);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn declined_required_mcp_approval_blocks_request_without_hanging() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "startup-decline");
+        let entry = with(fake.entry(json!({})), json!({ "tier": "direct", "required": true }));
+        std::fs::write(env.cwd.join(".mcp.json"), json!({ "mcpServers": { "project": entry } }).to_string()).unwrap();
+        let mut opts = env.host().faux(json!([{ "text": "must not run" }])).no_session().opts;
+        opts.mode = mare_shared::ui::Mode::Tui;
+        opts.project_trusted = true;
+        let ui = mare_shared::ui::UiShared::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *ui.tx.write().unwrap() = Some(tx);
+        let h = mare_host::Host::with_ui(opts, ui).await.unwrap();
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(mare_shared::ui::UiCmd::Select { title, reply, .. }) = rx.recv().await
+                    && title.contains("Start the MCP server project")
+                {
+                    break reply;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let host = h.clone();
+        let prompt = tokio::task::spawn_local(async move { host.prompt("hello", json!({})).await });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!prompt.is_finished());
+        reply.send(Some(mare_shared::ui::SelectReply { index: 1, tab: 0, key: None, filter: String::new() })).unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(3), prompt).await.unwrap().unwrap().unwrap();
+        assert!(result["error"].as_str().unwrap_or("").contains("required MCP server project"), "{result}");
+        assert_eq!(fake.count("start"), 0);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn request_preparation_listener_timeout_blocks_provider() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "must not run" }])).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"REQUEST_BUILDS = 0
+            C:on('request/prepare', function() mare.task.sleep(5000) end, { timeout_ms = 50 })
+            C:on('request/build', function(req) REQUEST_BUILDS = REQUEST_BUILDS + 1; return req end)"#,
+        )
+        .await;
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), h.prompt("hello", json!({})))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(result["error"].as_str().unwrap_or("").contains("timed out"), "{result}");
+        assert_eq!(eval::<i64>(&h, "return REQUEST_BUILDS").await, 0);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn required_mcp_metadata_failure_never_marks_server_ready() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), r#"
+            mare.setup { model = 'faux/echo' }
+            mare.mcp.connect = function()
+              return {
+                info = function() return {} end,
+                status = function() return 'connected' end,
+                resources = function() return {} end,
+                resource_templates = function() return {} end,
+                tools = function() error('metadata sentinel') end,
+                prompts = function() return {} end,
+                close = function() mare._mcp_closed = true end,
+              }
+            end
+            mare.plugin('mcp', { servers = { broken = { command = 'fake', tier = 'direct', required = true } } })
+        "#).unwrap();
+        let h = env.host().user_config(false).faux(json!([{ "text": "must not run" }])).no_session().build().await;
+        expose(&h);
+        exec(&h, "REQUEST_BUILDS = 0; C:on('request/build', function(req) REQUEST_BUILDS = REQUEST_BUILDS + 1; return req end)").await;
+        for _ in 0..2 {
+            let result = h.prompt("hello", json!({})).await.unwrap();
+            let error = result["error"].as_str().unwrap_or("");
+            assert!(error.contains("required MCP server broken") && error.contains("metadata sentinel"), "{result}");
+        }
+        assert!(eval::<bool>(&h, "return mare._mcp_closed == true").await);
+        assert_eq!(eval::<i64>(&h, "return REQUEST_BUILDS").await, 0);
+        h.shutdown().await;
+    }).await
 }

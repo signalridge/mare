@@ -96,9 +96,21 @@ impl UserData for AgentHandle {
 
 const LEVEL_RANK: [(&str, u8); 3] = [("read-only", 1), ("workspace-write", 2), ("danger-full-access", 3)];
 
+/// The built-in presets by the sandbox level they expand to: the ranking used when the parent has
+/// no `permissions` service to describe its presets.
+fn builtin_rank(name: &str) -> Option<u8> {
+    let level = match name {
+        "read-only" => "read-only",
+        "auto" => "workspace-write",
+        "full-access" | "yolo" => "danger-full-access",
+        _ => return None,
+    };
+    LEVEL_RANK.iter().find(|(l, _)| *l == level).map(|(_, r)| *r)
+}
+
 /// The parent's effective preset and a ranking function (by the sandbox level each preset
 /// expands to; custom presets from `presets = {...}` included). `None` without a `permissions`
-/// service (the plugin is disabled: the parent itself is unrestricted, so is the child).
+/// service (the plugin is disabled).
 fn parent_permissions(lua: &Lua) -> Option<(String, impl Fn(&str) -> Option<u8>)> {
     let host = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade())?;
     let svc = host.service_table("permissions")?;
@@ -109,32 +121,32 @@ fn parent_permissions(lua: &Lua) -> Option<(String, impl Fn(&str) -> Option<u8>)
         let level: String = d?.get("level").ok()?;
         LEVEL_RANK.iter().find(|(l, _)| *l == level).map(|(_, r)| *r)
     };
-    // "custom" (the sandbox was changed by hand) ranks by the sandbox actually in force
-    let preset = if rank(&preset).is_some() {
-        preset
-    } else {
-        let level = lua
-            .load("local c = mare.proc.sandbox.current() return c and c.level")
-            .set_name("=agent_ceiling")
-            .eval::<Option<String>>()
-            .ok()
-            .flatten();
-        match level.as_deref() {
-            Some("read-only") => "read-only",
-            Some("workspace-write") => "auto",
-            _ => "full-access",
-        }
-        .to_string()
-    };
     Some((preset, rank))
 }
 
 /// SPEC §5.9 part six: a child inherits the parent's preset as its `permission_ceiling` and may
-/// only be stricter. A caller's own `permission_ceiling` / `permission` only narrow it; the
-/// child's permissions plugin rejects any later switch above the ceiling.
-fn inherit_permissions(lua: &Lua, spec: &mut serde_json::Value) {
-    let Some((parent, rank)) = parent_permissions(lua) else { return };
-    let Some(top) = rank(&parent) else { return };
+/// only be stricter. The parent's ceiling is the stricter of its permission preset and the
+/// sandbox actually in force for this call (`inherited`: the exec context / per-VM policy; a
+/// "custom" preset ranks by it). A caller's own `permission_ceiling` / `permission` only narrow
+/// it — never widen, never get overwritten by a looser inherited value; the child's permissions
+/// plugin rejects any later switch above the ceiling.
+fn inherit_permissions(lua: &Lua, spec: &mut serde_json::Value, inherited: &str) {
+    let svc = parent_permissions(lua);
+    let rank = |name: &str| -> Option<u8> {
+        match &svc {
+            Some((_, r)) => r(name).or_else(|| builtin_rank(name)),
+            None => builtin_rank(name),
+        }
+    };
+    // the sandbox in force always ranks (a built-in preset name)
+    let mut parent = (inherited.to_string(), builtin_rank(inherited).unwrap_or(1));
+    if let Some((preset, _)) = &svc
+        && let Some(r) = rank(preset)
+        && r <= parent.1
+    {
+        parent = (preset.clone(), r);
+    }
+    let (parent, top) = parent;
     let narrower = |key: &str, limit: u8| -> Option<(String, u8)> {
         let name = spec.get(key)?.as_str()?.to_string();
         let r = rank(&name)?;
@@ -142,6 +154,9 @@ fn inherit_permissions(lua: &Lua, spec: &mut serde_json::Value) {
     };
     let (ceiling, crank) = narrower("permission_ceiling", top).unwrap_or((parent, top));
     let permission = narrower("permission", crank).map(|(n, _)| n).unwrap_or_else(|| ceiling.clone());
+    if !spec.is_object() {
+        *spec = serde_json::json!({});
+    }
     spec["permission_ceiling"] = ceiling.into();
     spec["permission"] = permission.into();
 }
@@ -205,12 +220,24 @@ fn bridge_approvals(host: &Host, tx: mpsc::UnboundedSender<ChildEvent>, origin: 
 ///       messages = {...} (fork history), plugins_only = bool}
 fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
     let prompt: String = opts.get("prompt")?;
-    let cwd: PathBuf = opts
-        .get::<Option<String>>("cwd")?
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    let cwd: PathBuf = opts.get::<Option<String>>("cwd")?.map(PathBuf::from).unwrap_or_else(|| {
+        lua.globals()
+            .get::<Table>("mare")
+            .and_then(|m| m.get::<String>("cwd"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default())
+    });
+    // the sandbox in force for this call (a tool's narrowed exec context, else this VM's own
+    // policy): the child starts inside it and its ceiling never exceeds it
+    let parent_policy =
+        mare_binding::exec_ctx::active(lua)?.map(|a| a.policy).or_else(|| mare_binding::ossandbox::current(lua));
+    let inherited_preset = match parent_policy.as_ref().map(|p| p.level) {
+        Some(mare_binding::ossandbox::Level::ReadOnly) => "read-only",
+        Some(mare_binding::ossandbox::Level::WorkspaceWrite) => "auto",
+        _ => "full-access",
+    };
     let mut spec = lua_to_json(lua, Value::Table(opts.clone()))?;
-    inherit_permissions(lua, &mut spec);
+    inherit_permissions(lua, &mut spec, inherited_preset);
     // inherit parent config, overlay `config` from opts
     let mut config: serde_json::Value = lua
         .globals()
@@ -260,15 +287,18 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
             let local = tokio::task::LocalSet::new();
             let approvals = lifecycle.clone();
             let res: Result<serde_json::Value, String> = local.block_on(&rt, async move {
-                let host = Host::new(HostOptions {
-                    cwd,
-                    mode: mare_shared::ui::Mode::Child,
-                    config,
-                    load_init: false,
-                    project_trusted: false,
-                    args: spec.clone(),
-                    no_user_plugins: false,
-                })
+                let host = Host::new_child(
+                    HostOptions {
+                        cwd,
+                        mode: mare_shared::ui::Mode::Child,
+                        config,
+                        load_init: false,
+                        project_trusted: false,
+                        args: spec.clone(),
+                        no_user_plugins: false,
+                    },
+                    parent_policy,
+                )
                 .await
                 .map_err(|e| e.to_string())?;
                 // the child's identity (`mare.agent_id`): background jobs it starts belong to it,

@@ -243,6 +243,7 @@ async fn older_images_are_offloaded_to_files_not_dropped() {
         let cfg = json!({ "plugins": { "compact": { "stages": ["offload"] } } });
         let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
         expose(&h);
+        assert!(!eval::<bool>(&h, "return package.loaded['compact.projection'] ~= nil").await);
         // four images (base64 of "PNG-<n>"); the two most recent stay inline
         exec(
             &h,
@@ -278,9 +279,139 @@ async fn older_images_are_offloaded_to_files_not_dropped() {
         let mut contents: Vec<String> = refs.iter().map(|p| std::fs::read_to_string(p).unwrap()).collect();
         contents.sort();
         assert_eq!(contents, ["PNG-1", "PNG-2"], "the files hold the original image bytes");
+        assert!(eval::<bool>(&h, "return package.loaded['compact.projection'] ~= nil").await);
+        h.kernel.reload(Some("compact")).await.unwrap();
+        assert!(!eval::<bool>(&h, "return package.loaded['compact.projection'] ~= nil").await);
         h.shutdown().await;
     })
     .await
+}
+
+#[tokio::test]
+async fn offloaded_images_from_reused_positions_keep_their_own_contents() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "stages": ["offload"], "offload_keep_images": 0 } } });
+        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (first_path, second_path, first, second): (String, String, String, String) = eval(
+            &h,
+            r#"local function offload(bytes)
+                 A:set_messages(nil, {{ role = "user", content = {
+                   { type = "image", mime = "image/png", data = mare.crypto.base64_encode(bytes) }
+                 } }})
+                 K:run(nil, nil, { reason = "auto" })
+                 return A:messages(nil)[1].content[1].text:match("%[Attachment: (.-) %(read%-only")
+               end
+               local a = offload("FIRST-IMAGE")
+               local b = offload("SECOND-IMAGE")
+               return a, b, mare.fs.read(a), mare.fs.read(b)"#,
+        )
+        .await;
+        assert_ne!(first_path, second_path, "different contents must not share an attachment path");
+        assert_eq!(first, "FIRST-IMAGE");
+        assert_eq!(second, "SECOND-IMAGE");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A failed image write or projection record must not let the summary discard the image.
+#[tokio::test]
+async fn image_offload_failures_stop_before_summary_and_leave_context_intact() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "stages": ["local"], "keep_recent_tokens": 1 } } });
+        let h = env.host().faux(json!([{ "text": "must not be requested" }])).config(cfg).build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, RECORD_REQUESTS).await;
+        let (first, second, requests, intact): (String, String, i64, bool) = eval(
+            &h,
+            r#"local function history(data)
+                 A:set_messages(nil, {
+                   { role = "user", content = {{ type = "text", text = "look" }, { type = "image", mime = "image/png", data = data }} },
+                   { role = "assistant", content = {{ type = "text", text = "seen" }} },
+                   { role = "user", content = {{ type = "text", text = "latest" }} },
+                 })
+               end
+               history("")
+               local before = mare.json.encode(A:messages(nil))
+               local _, first = K:run(nil)
+               local intact1 = before == mare.json.encode(A:messages(nil))
+               history(mare.crypto.base64_encode("PNG"))
+               before = mare.json.encode(A:messages(nil))
+               S.append_prune = function() return nil, "disk full" end
+               local _, second = K:run(nil)
+               return tostring(first), tostring(second), #SENT, intact1 and before == mare.json.encode(A:messages(nil))"#,
+        )
+        .await;
+        assert!(first.contains("failed to offload"), "{first}");
+        assert!(second.contains("disk full"), "{second}");
+        assert_eq!(requests, 0);
+        assert!(intact);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn remote_compaction_offloads_input_images_before_sending() {
+    local(async {
+        // a provider with a compaction endpoint: every input image becomes a durable attachment
+        // reference before the request goes out
+        let (called, sent, live) = remote_with_image(true).await;
+        assert!(called, "the remote request was sent");
+        assert!(sent.contains("[Attachment:") && !sent.contains(r#""type":"image""#), "{sent}");
+        assert!(live.contains("[Attachment:"), "the completed offload remains after remote fails: {live}");
+    })
+    .await
+}
+
+/// A provider without remote compaction (Anthropic, Google, compat, faux): the remote stage
+/// stops before preparing anything — the images stay inline, nothing is sent.
+#[tokio::test]
+async fn remote_compaction_keeps_images_inline_when_the_provider_has_none() {
+    local(async {
+        let (called, _, live) = remote_with_image(false).await;
+        assert!(!called, "no remote request for an unsupported provider");
+        assert!(live.contains(r#""type":"image""#) && !live.contains("[Attachment:"), "{live}");
+    })
+    .await
+}
+
+/// One image turn, compacted with only the remote stage; `supported` stands in for the
+/// provider's compaction endpoint. → (compact_remote called, its messages, the context after)
+async fn remote_with_image(supported: bool) -> (bool, String, String) {
+    let env = TestEnv::new().await;
+    let cfg = json!({ "plugins": { "compact": { "stages": ["remote"] } } });
+    let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+    expose(&h);
+    global(&h, "K", h.service_table("compact").unwrap());
+    global(&h, "L", h.service_table("llm").unwrap());
+    global(&h, "SUPPORTED", supported);
+    let out: (bool, String, String) = eval(
+        &h,
+        r#"A:set_messages(nil, {
+             { role = "user", content = {{ type = "image", mime = "image/png", data = mare.crypto.base64_encode("PNG") }} },
+             { role = "assistant", content = {{ type = "text", text = "seen" }} },
+           })
+           if SUPPORTED then
+             L.supports_remote_compact = function() return true end
+           end
+           local called, sent = false, nil
+           L.compact_remote = function(_, _, req)
+             called, sent = true, mare.json.encode(req.messages)
+             return nil, "server down", "server"
+           end
+           K:run(nil)
+           return called, tostring(sent), mare.json.encode(A:messages(nil))"#,
+    )
+    .await;
+    h.shutdown().await;
+    out
 }
 
 #[tokio::test]

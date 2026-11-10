@@ -43,9 +43,10 @@ pub fn active(lua: &Lua) -> mlua::Result<Option<Active>> {
     // the sandbox off by omission or `false`; only an explicit danger-full-access policy (an
     // approved escalation, or the session's own preset) runs unconfined
     let policy = match exec_ctx::field(&ctx, "sandbox") {
-        Value::Nil | Value::Boolean(false) => crate::ossandbox::current(),
-        spec => Policy::from_lua(&spec, &cwd)?,
+        Value::Nil | Value::Boolean(false) => crate::ossandbox::current(lua),
+        spec => Policy::from_lua(lua, &spec, &cwd)?,
     };
+    let policy = crate::ossandbox::enforce_ceiling(lua, policy);
     Ok(policy.map(|policy| Active { ctx, policy, cwd }))
 }
 
@@ -115,7 +116,7 @@ pub fn spawn_sandbox(t: &Table, requested: Value) -> mlua::Result<Value> {
     let Some(a) = active(&lua)? else { return Ok(requested) };
     let policy = match requested {
         Value::Nil | Value::Boolean(false) => a.policy,
-        req => match Policy::from_lua(&req, &a.cwd)? {
+        req => match Policy::from_lua(&lua, &req, &a.cwd)? {
             // the tool's own policy can only narrow the context's: per-dimension intersection
             Some(own) => a.policy.intersect(&own),
             None => a.policy,

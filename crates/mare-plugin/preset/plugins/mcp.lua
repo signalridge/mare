@@ -537,17 +537,15 @@ return {
 				return text
 			end
 			local ok, path = pcall(mare.mcp.spill, text, "txt")
+			if not ok or type(path) ~= "string" or path == "" then
+				error("MCP result could not be saved; refusing to return a truncated result: " .. tostring(path))
+			end
 			local half = math.floor(limit / 2)
 			-- both cuts land on UTF-8 boundaries
 			local head = mare.text.cut(text, half)
 			local tail = mare.text.cut(text, half, { keep = "tail" })
 			local cut = #text - #head - #tail
-			return ("%s\n…%d chars truncated%s…\n%s"):format(
-				head,
-				cut,
-				ok and ("; the full result is in " .. path) or "",
-				tail
-			)
+			return ("%s\n…%d chars truncated%s…\n%s"):format(head, cut, "; the full result is in " .. path, tail)
 		end
 
 		local function content_of(server, result)
@@ -675,6 +673,38 @@ return {
 		end
 
 		local connect, apply_tools, apply_prompts, watch -- forward
+		local in_turn = false
+		local pending_tools = {}
+		local function flush_tool_updates()
+			-- apply_tools can yield: take the entries out first, so an update queued meanwhile
+			-- isn't lost or applied by a table traversal that was modified underneath it
+			local updates = {}
+			for name, update in pairs(pending_tools) do
+				updates[#updates + 1] = { name = name, update = update }
+			end
+			pending_tools = {}
+			for _, u in ipairs(updates) do
+				local e = servers[u.name]
+				if e and e.client == u.update.client then
+					apply_tools(e, u.update.tools)
+					-- the deferred tools are registered now: listeners that saw a server ready
+					-- with no tools (mcp/ready during a turn) learn about them
+					ctx:emit("mcp/changed", { server = u.name })
+				end
+			end
+		end
+		ctx:on("agent/turn-start", function()
+			in_turn = true
+		end)
+		ctx:on("agent/turn-end", function()
+			in_turn = false
+			flush_tool_updates()
+		end)
+		-- Failed or interrupted requests can exit without an agent/turn-end.
+		ctx:on("agent/end", function()
+			in_turn = false
+			flush_tool_updates()
+		end)
 
 		local function fail(e, err, quiet)
 			e.error = mare.mcp.redact(tostring(err))
@@ -692,7 +722,8 @@ return {
 		--- the client of a server, connecting on first use (non-direct tiers)
 		local function client_of(name)
 			local e = servers[name]
-			if e.client then
+			-- while connecting, `e.client` exists before its tools are registered: wait for it
+			if e.client and not e.connecting then
 				return e.client
 			end
 			local state, why = blocked(e)
@@ -700,7 +731,7 @@ return {
 				error(("MCP %s: %s"):format(name, why))
 			end
 			connect(name, true)
-			if not e.client then
+			if not e.client or e.connecting then
 				error(("MCP %s: %s"):format(name, e.error or "not connected"))
 			end
 			return e.client
@@ -734,12 +765,16 @@ return {
 				end,
 			})
 			e.registered[tname] = type(remove) == "function" and remove or function() end
+			-- Unlike the legacy approval hash, the definition fingerprint must preserve JSON
+			-- array/object distinctions (including empty arrays in schema defaults and enums).
+			e.registered_defs[tname] = mare.json.encode(t)
 			return tname
 		end
 		local function unregister(e, tname)
 			local remove = e.registered[tname]
 			if remove then
 				e.registered[tname] = nil
+				e.registered_defs[tname] = nil
 				owned[tname] = nil
 				pcall(remove)
 			end
@@ -754,10 +789,20 @@ return {
 			for _, t in ipairs(tools) do
 				keep[e.names[t.name]] = t
 			end
+			local replace = {}
 			for tname in pairs(e.registered) do
 				if not keep[tname] then
 					unregister(e, tname)
+				elseif e.registered_defs[tname] ~= mare.json.encode(keep[tname]) then
+					-- The name survived, but its schema, description or safety hints changed.
+					-- Re-register even a previously discovered deferred tool, so approval and
+					-- validation use the new definition instead of stale readOnlyHint data.
+					replace[#replace + 1] = tname
 				end
+			end
+			for _, tname in ipairs(replace) do
+				unregister(e, tname)
+				register(e, keep[tname])
 			end
 			if e.tier ~= "direct" then
 				pending_cache[e.name] = tools
@@ -948,7 +993,11 @@ return {
 						end
 						if rok then
 							local tools = client:tools()
-							apply_tools(e, tools)
+							if in_turn then
+								pending_tools[e.name] = { client = client, tools = tools }
+							else
+								apply_tools(e, tools)
+							end
 							apply_prompts(e, client:prompts())
 							e.resources = client:resources()
 							e.templates = client:resource_templates()
@@ -961,18 +1010,18 @@ return {
 			end)
 		end
 
-		connect = function(name, quiet)
+		connect = function(name, quiet, defer_if_busy)
 			local e = servers[name]
-			if e.client then
-				return true
-			end
 			if e.connecting then
-				-- someone else is connecting: wait for that attempt, not forever
+				-- A client can exist while its tools are still being registered.
 				local deadline = mare.task.clock() + spec_of(e).timeout_ms + 5000
 				while e.connecting and mare.task.clock() < deadline do
 					mare.task.sleep(20)
 				end
-				return e.client ~= nil
+				return e.client ~= nil and not e.connecting and e.state == "connected"
+			end
+			if e.client then
+				return true
 			end
 			if blocked(e) then
 				return false
@@ -983,22 +1032,50 @@ return {
 			end
 			e.connecting, e.error, e.state = true, nil, "connecting"
 			local ok, client = pcall(mare.mcp.connect, spec_of(e))
-			e.connecting = false
 			if not ok then
+				e.connecting = false
 				fail(e, client, quiet)
+				return false
+			end
+			-- A transport is not ready until its tools and prompts are available and registered.
+			-- These operations may yield: retain `connecting` through the entire sequence.
+			local previous = {}
+			for name in pairs(e.registered) do
+				previous[name] = true
+			end
+			local ready, direct = pcall(function()
+				local iok, info = pcall(client.info, client)
+				local resources = client:resources()
+				local templates = client:resource_templates()
+				local tools = client:tools()
+				local prompts = client:prompts()
+				e.client, e.info, e.resources, e.templates = client, iok and info or {}, resources, templates
+				local declared = {}
+				if in_turn and defer_if_busy then
+					pending_tools[e.name] = { client = client, tools = tools }
+				else
+					declared = apply_tools(e, tools)
+				end
+				apply_prompts(e, prompts)
+				watch(e, client)
+				return declared
+			end)
+			if not ready then
+				e.connecting, e.client = false, nil
+				pending_tools[e.name] = nil
+				for name in pairs(e.registered) do
+					if not previous[name] then
+						unregister(e, name)
+					end
+				end
+				pcall(client.close, client)
+				fail(e, direct, quiet)
 				return false
 			end
 			ctx:on_dispose(function()
 				pcall(client.close, client)
 			end)
-			e.client, e.state, e.told = client, "connected", nil
-			local iok, info = pcall(client.info, client)
-			e.info = iok and info or {}
-			e.resources = client:resources()
-			e.templates = client:resource_templates()
-			local direct = apply_tools(e, client:tools())
-			apply_prompts(e, client:prompts())
-			watch(e, client)
+			e.connecting, e.state, e.told = false, "connected", nil
 			ctx:emit("mcp/ready", { server = name, tools = direct })
 			return true
 		end
@@ -1025,6 +1102,7 @@ return {
 				tools = {},
 				names = {},
 				registered = {},
+				registered_defs = {},
 				prompt_cmds = {},
 				prompts = {},
 				resources = {},
@@ -1087,7 +1165,7 @@ return {
 				e.state = "connecting"
 				ctx:spawn(function()
 					e.connecting = false
-					connect(e.name)
+					connect(e.name, false, true)
 				end)
 			end
 		end
@@ -1117,6 +1195,9 @@ return {
 					after_approval(e)
 				end
 			else
+				for _, e in ipairs(waiting) do
+					e.approval_pending = true
+				end
 				ctx:spawn(function()
 					for _ = 1, 150 do
 						if mare.ui.connected() then
@@ -1125,6 +1206,9 @@ return {
 						mare.task.sleep(20)
 					end
 					if not mare.ui.connected() then
+						for _, e in ipairs(waiting) do
+							e.approval_pending = false
+						end
 						local names = {}
 						for _, e in ipairs(waiting) do
 							names[#names + 1] = e.name
@@ -1144,14 +1228,20 @@ return {
 									" "
 								))
 							or tostring(e.srv.url)
-						local i = mare.ui.select({
-							title = ("Start the MCP server %s from %s?"):format(e.name, e.file),
-							body = { what, "Approval is remembered until its configuration changes." },
-							items = { "Approve and start", "Not now" },
-						})
-						if i == 1 then
-							approve(e)
-							after_approval(e)
+						local ok, err = pcall(function()
+							local i = mare.ui.select({
+								title = ("Start the MCP server %s from %s?"):format(e.name, e.file),
+								body = { what, "Approval is remembered until its configuration changes." },
+								items = { "Approve and start", "Not now" },
+							})
+							if i == 1 then
+								approve(e)
+								after_approval(e)
+							end
+						end)
+						e.approval_pending = false
+						if not ok then
+							fail(e, err, true)
 						end
 					end
 				end)
@@ -1173,32 +1263,38 @@ return {
 		-- `direct` servers still connecting, at most ready_timeout_ms; `required` servers are
 		-- waited for until they connect or fail, and a failed one stops the request
 		local waited = false
-		ctx:on("request/prepare", function()
+		ctx:on("request/prepare", function(event)
 			flush_cache()
 			if waited then
 				return
 			end
-			waited = true
+			local cancel = event and event.cancel
 			local deadline = mare.task.clock() + (cfg.ready_timeout_ms or 10000)
 			local function pending()
-				local names, required = {}, false
+				local names, required, awaiting_approval = {}, false, false
 				for _, n in ipairs(order) do
 					local e = servers[n]
-					if e.connecting and eager(e) then
+					local approval = e.srv.required and e.approval_pending and mare.ui.connected() and enabled(e)
+					if (e.connecting and eager(e)) or approval then
 						names[#names + 1] = n
 						required = required or e.srv.required == true
+						awaiting_approval = awaiting_approval or approval
 					end
 				end
-				return names, required
+				return names, required, awaiting_approval
 			end
-			local names, required = pending()
+			local names, required, awaiting_approval = pending()
 			local shown = false
 			while #names > 0 and (required or mare.task.clock() < deadline) do
 				shown = true
-				pcall(mare.ui.working, "Connecting MCP: " .. table.concat(names, ", "))
-				mare.task.sleep(25)
-				names, required = pending()
+				local label = awaiting_approval and "Waiting for MCP approval: " or "Connecting MCP: "
+				pcall(mare.ui.working, label .. table.concat(names, ", "))
+				if not mare.task.sleep(25, cancel) then
+					return
+				end
+				names, required, awaiting_approval = pending()
 			end
+			waited = true
 			-- the turn is running (the ui plugin showed "Thinking" on agent/start): put that back
 			-- after our own label, never clear it — clearing hid the running turn whenever the first
 			-- request went out with nothing to wait for
@@ -1215,15 +1311,31 @@ return {
 					"warning"
 				)
 			end
+		end, { timeout_ms = false }) -- approvals may require human input; connection I/O has its own timeout
+
+		-- Recheck on every prompt, including after the first failed or cancelled attempt.
+		-- Unlike a normal event, a denial or listener error is propagated before provider I/O.
+		ctx:on("request/ready", function()
 			for _, n in ipairs(order) do
 				local e = servers[n]
-				if e.srv.required and enabled(e) and not e.client then
-					local msg = ("required MCP server %s is not available: %s"):format(n, e.error or e.state)
-					mare.ui.notify(msg, "error")
-					pcall(function()
-						ctx:inject("agent"):abort()
-					end)
-					error(msg)
+				if e.srv.required and enabled(e) then
+					local reason = e.error or e.state
+					local ready = e.client and not e.connecting and e.state == "connected"
+					if ready then
+						local ok, status = pcall(function()
+							return e.client:status()
+						end)
+						ready = ok and status == "connected"
+						if not ready then
+							reason = ok and tostring(status) or mare.mcp.redact(tostring(status))
+						end
+					end
+					if not ready then
+						return {
+							decision = "deny",
+							reason = ("required MCP server %s is not available: %s"):format(n, reason),
+						}
+					end
 				end
 			end
 		end)

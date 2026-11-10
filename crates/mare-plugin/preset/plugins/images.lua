@@ -21,11 +21,26 @@ return {
 		max_cols = 60,
 	},
 	apply = function(ctx, cfg)
+		-- only a TUI with an image protocol draws anything: headless output never loads the
+		-- renderer
+		local function enabled()
+			if mare.mode ~= "tui" or not mare.ui.connected() then
+				return false
+			end
+			local caps = mare.ui.caps and mare.ui.caps() or {}
+			return caps.images ~= nil and caps.images ~= "none"
+		end
+
 		-- drawing loads lua/images/render.lua, on the first content that carries an image
+		local render
 		local function show(content, indent)
+			if not enabled() then
+				return
+			end
 			for _, b in ipairs(content or {}) do
 				if type(b) == "table" and b.type == "image" and b.data then
-					return require("images.render")(cfg, content, indent)
+					render = render or require("images.render")(cfg)
+					return render(content, indent)
 				end
 			end
 		end

@@ -897,9 +897,23 @@ fn failures(results: Vec<(String, Result<()>)>) -> Result<()> {
     Err(anyhow::anyhow!(msg))
 }
 
+/// Whether startup would need to install any enabled remote package. This performs only local
+/// filesystem checks; callers can use it to show the first frame before starting network work.
+pub fn needs_install(cfg: &serde_json::Value) -> bool {
+    let all = specs(cfg);
+    migrate_legacy(&all);
+    all.into_iter().any(|s| s.dir.is_none() && !checkout_dir(&s.url).join(".git").exists())
+}
+
+/// Enabled packages which cannot currently be loaded, including missing or incompatible ones.
+pub fn unavailable(cfg: &serde_json::Value) -> Vec<String> {
+    let present: std::collections::HashSet<_> = installed(cfg).into_iter().map(|p| p.name).collect();
+    specs(cfg).into_iter().filter(|s| !present.contains(&s.name)).map(|s| s.name).collect()
+}
+
 /// Before plugins load: install declared packages that aren't there yet (lazy.nvim
 /// `install.missing`). A package that can't be installed (offline, bad URL, no credentials) is
-/// skipped; the rest of startup goes on. Returns the problems (installs that failed), in
+/// reported to the caller, which decides whether startup may continue. Returns failures in
 /// declaration order; successful installs are passed to `on_installed`.
 pub fn install_missing(cfg: &serde_json::Value, on_installed: &mut dyn FnMut(&str)) -> Vec<String> {
     let o = PkgOptions::from_config(cfg);
@@ -928,7 +942,7 @@ pub fn install_missing(cfg: &serde_json::Value, on_installed: &mut dyn FnMut(&st
                     continue;
                 }
                 let why = if msg.starts_with("authentication failed") { "" } else { " (offline?)" };
-                notices.push(format!("package {name} not installed{why}: {msg} — skipped this time"));
+                notices.push(format!("package {name} not installed{why}: {msg}"));
             }
         }
     }

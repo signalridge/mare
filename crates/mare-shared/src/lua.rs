@@ -90,16 +90,253 @@ fn fn_registry(lua: &Lua) -> mlua::Result<Table> {
     }
 }
 
+/// Save the current function mapping so an unsuccessful configuration evaluation cannot
+/// replace functions referenced by the active JSON configuration.
+pub fn snapshot_config_fns(lua: &Lua) -> mlua::Result<Table> {
+    let snapshot = lua.create_table()?;
+    for pair in fn_registry(lua)?.pairs::<Value, Value>() {
+        let (key, value) = pair?;
+        snapshot.raw_set(key, value)?;
+    }
+    Ok(snapshot)
+}
+
+/// Restore a mapping saved by [`snapshot_config_fns`].
+pub fn restore_config_fn_registry(lua: &Lua, snapshot: Table) -> mlua::Result<()> {
+    lua.set_named_registry_value(FN_REGISTRY, snapshot)
+}
+
+/// Retire mappings no longer produced by the current evaluation. Old callbacks remain available
+/// while some live Lua object still holds them, without keeping every past config alive forever.
+pub fn retire_config_fns(lua: &Lua) -> mlua::Result<()> {
+    let reg = fn_registry(lua)?;
+    let retired = lua.create_table()?;
+    let mt = lua.create_table()?;
+    mt.raw_set("__mode", "v")?;
+    retired.set_metatable(Some(mt))?;
+    if let Value::Table(previous) = reg.raw_get::<Value>("__retired")? {
+        for pair in previous.pairs::<Value, Value>() {
+            let (key, value) = pair?;
+            retired.raw_set(key, value)?;
+        }
+    }
+    let mut live = std::collections::HashSet::new();
+    if let Value::Table(seen) = reg.raw_get::<Value>("__seen")? {
+        for pair in seen.pairs::<Value, Value>() {
+            let (key, value) = pair?;
+            if matches!(key, Value::Function(_))
+                && let Value::String(id) = value
+            {
+                live.insert(id.to_str()?.to_string());
+            }
+        }
+    }
+    let mut stale = Vec::new();
+    for pair in reg.clone().pairs::<Value, Value>() {
+        let (key, value) = pair?;
+        if let (Value::String(id), Value::Function(f)) = (key, value)
+            && !live.contains(id.to_str()?.as_ref())
+        {
+            stale.push((id, f));
+        }
+    }
+    for (id, f) in stale {
+        retired.raw_set(id.clone(), f)?;
+        reg.raw_set(id, Value::Nil)?;
+    }
+    reg.raw_set("__retired", retired)
+}
+
 /// Start a config evaluation: sentinel ids restart, so the same definition site gets the same id
 /// on every evaluation (a `/reload config` without edits then shows no spurious changes).
 pub fn begin_config_eval(lua: &Lua) -> mlua::Result<()> {
-    fn_registry(lua)?.raw_set("__seen", lua.create_table()?)
+    let registry = fn_registry(lua)?;
+    let epoch = registry.raw_get::<Option<u64>>("__epoch")?.unwrap_or(0).wrapping_add(1);
+    registry.raw_set("__epoch", epoch)?;
+    registry.raw_set("__seen", lua.create_table()?)
+}
+
+/// The per-VM hash key prevents a config fingerprint from revealing low-entropy captured secrets.
+struct ConfigFingerprintKey(std::collections::hash_map::RandomState);
+
+/// Read one upvalue without exposing Lua's unsafe debug library to configuration code.
+fn config_upvalue(lua: &Lua, f: &mlua::Function, index: usize) -> mlua::Result<(Value, String)> {
+    // SAFETY: `exec_raw` supplies a locked Lua state and a protected stack. The first argument is
+    // the function, the second is an integer index, and `lua_getupvalue` pushes at most one value.
+    // Copy the upvalue name onto the Lua stack before removing the two arguments; mlua converts
+    // both results and restores the stack on return.
+    unsafe {
+        lua.exec_raw((f.clone(), index as i32), |state| {
+            let index = mlua::ffi::lua_tointeger(state, 2) as i32;
+            let name = mlua::ffi::lua_getupvalue(state, 1, index);
+            if name.is_null() {
+                mlua::ffi::lua_pushnil(state);
+                mlua::ffi::lua_pushliteral(state, c"");
+            } else {
+                mlua::ffi::lua_pushstring(state, name);
+            }
+            mlua::ffi::lua_remove(state, 1);
+            mlua::ffi::lua_remove(state, 1);
+        })
+    }
+}
+
+/// Deterministically encode a closure and its inspectable upvalues. `None` means the value could
+/// not be compared safely (cycle, alias, opaque handle, metatable, or size limit), so callers must
+/// conservatively treat it as changed on the next configuration evaluation.
+fn config_fingerprint_value(
+    lua: &Lua,
+    value: Value,
+    stack: &mut Vec<usize>,
+    seen: &mut std::collections::HashSet<usize>,
+    budget: &mut usize,
+    environment: bool,
+) -> mlua::Result<Option<Vec<u8>>> {
+    if *budget == 0 || stack.len() >= 32 {
+        return Ok(None);
+    }
+    *budget -= 1;
+    let mut result = Vec::new();
+    let mut append = |part: &[u8]| {
+        result.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        result.extend_from_slice(part);
+    };
+    match value {
+        Value::Nil => append(b"nil"),
+        Value::Boolean(v) => append(if v { b"true" } else { b"false" }),
+        Value::Integer(v) => {
+            append(b"integer");
+            append(&v.to_le_bytes());
+        }
+        Value::Number(v) => {
+            append(b"number");
+            append(&v.to_bits().to_le_bytes());
+        }
+        Value::String(v) => {
+            append(b"string");
+            append(v.as_bytes().as_ref());
+        }
+        Value::Table(t) => {
+            let isolated_environment = if environment {
+                if let Some(mt) = t.metatable() {
+                    let only_global_index = mt.raw_get::<Value>("__index")? == Value::Table(lua.globals())
+                        && mt.clone().pairs::<Value, Value>().count() == 1;
+                    only_global_index && t.raw_get::<Value>("_G")? == Value::Table(t.clone())
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if t.metatable().is_some() && !isolated_environment {
+                return Ok(None);
+            }
+            let pointer = t.to_pointer() as usize;
+            // A repeated reference can change equality even when both tables have the same
+            // contents. Treat aliases as opaque instead of collapsing their identities.
+            if !seen.insert(pointer) {
+                return Ok(None);
+            }
+            stack.push(pointer);
+            let mut entries = Vec::new();
+            for pair in t.pairs::<Value, Value>() {
+                let (key, value) = pair?;
+                // Isolated environments contain a self-reference and fall back to live globals.
+                if isolated_environment && matches!(&key, Value::String(s) if s.as_bytes().as_ref() == b"_G") {
+                    continue;
+                }
+                // Config chunks can bind a forwarding mare view in their private environment.
+                // It follows the live runtime after commit; its identity is not a captured value.
+                if isolated_environment
+                    && matches!(&key, Value::String(s) if s.as_bytes().as_ref() == b"mare")
+                    && matches!(&value, Value::Table(v) if v.raw_get::<Option<bool>>("__mare_config_view").ok().flatten() == Some(true))
+                {
+                    continue;
+                }
+                let Some(key) = config_fingerprint_value(lua, key, stack, seen, budget, false)? else {
+                    stack.pop();
+                    return Ok(None);
+                };
+                let Some(value) = config_fingerprint_value(lua, value, stack, seen, budget, false)? else {
+                    stack.pop();
+                    return Ok(None);
+                };
+                entries.push((key, value));
+            }
+            stack.pop();
+            entries.sort();
+            append(b"table");
+            for (key, value) in entries {
+                append(&key);
+                append(&value);
+            }
+        }
+        Value::Function(f) => {
+            let info = f.info();
+            if info.what == "C" {
+                return Ok(None);
+            }
+            let pointer = f.to_pointer() as usize;
+            // A repeated reference can change equality even when both tables have the same
+            // contents. Treat aliases as opaque instead of collapsing their identities.
+            if !seen.insert(pointer) {
+                return Ok(None);
+            }
+            stack.push(pointer);
+            append(b"function");
+            append(&f.dump(true));
+            for index in 1..=info.num_upvalues as usize {
+                let (value, name) = config_upvalue(lua, &f, index)?;
+                let Some(value) = config_fingerprint_value(lua, value, stack, seen, budget, name == "_ENV")? else {
+                    stack.pop();
+                    return Ok(None);
+                };
+                append(name.as_bytes());
+                append(&value);
+            }
+            stack.pop();
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(result))
+}
+
+fn config_function_fingerprint(lua: &Lua, reg: &Table, f: &mlua::Function) -> mlua::Result<u64> {
+    use std::hash::{BuildHasher, Hash, Hasher};
+    let key = match lua.app_data_ref::<ConfigFingerprintKey>() {
+        Some(key) => key.0.clone(),
+        None => {
+            let key = std::collections::hash_map::RandomState::new();
+            lua.set_app_data(ConfigFingerprintKey(key.clone()));
+            key
+        }
+    };
+    let mut hash = key.build_hasher();
+    match config_fingerprint_value(
+        lua,
+        Value::Function(f.clone()),
+        &mut Vec::new(),
+        &mut Default::default(),
+        &mut 4096,
+        false,
+    )? {
+        Some(value) => value.hash(&mut hash),
+        None => {
+            // For state that cannot be compared, never infer equality across evaluations.
+            f.dump(true).hash(&mut hash);
+            reg.raw_get::<Option<u64>>("__epoch")?.unwrap_or(0).hash(&mut hash);
+        }
+    }
+    Ok(hash.finish())
 }
 
 fn stash_fns(lua: &Lua, reg: &Table, v: Value, depth: usize) -> mlua::Result<Value> {
     Ok(match v {
         Value::Function(f) => {
-            // id = definition site + occurrence index within this evaluation
+            // The fingerprint covers bytecode and inspectable captured values. Unknown state
+            // is treated as changed rather than retaining an obsolete callback.
+            let body = config_function_fingerprint(lua, reg, &f)?;
+            // id = definition site + body + occurrence index within this evaluation
             let info = f.info();
             let site = format!("{}:{}", info.source.as_deref().unwrap_or("?"), info.line_defined.unwrap_or(0));
             let seen: Table = match reg.raw_get::<Value>("__seen")? {
@@ -116,7 +353,7 @@ fn stash_fns(lua: &Lua, reg: &Table, v: Value, depth: usize) -> mlua::Result<Val
                 None => {
                     let n = seen.raw_get::<Option<i64>>(site.clone())?.unwrap_or(0) + 1;
                     seen.raw_set(site.clone(), n)?;
-                    let id = format!("{site}#{n}");
+                    let id = format!("{site}#{n}:{body:016x}");
                     seen.raw_set(f.clone(), id.clone())?;
                     id
                 }
@@ -159,8 +396,14 @@ pub fn restore_config_fns(lua: &Lua, v: Value) -> mlua::Result<Value> {
     fn walk(reg: &Table, v: Value, depth: usize) -> mlua::Result<Value> {
         Ok(match v {
             Value::String(s) => match s.to_str().ok().and_then(|x| x.strip_prefix(FN_SENTINEL).map(str::to_string)) {
-                Some(id) => match reg.raw_get::<Value>(id)? {
-                    Value::Nil => Value::String(s),
+                Some(id) => match reg.raw_get::<Value>(id.as_str())? {
+                    Value::Nil => match reg.raw_get::<Value>("__retired")? {
+                        Value::Table(retired) => match retired.raw_get::<Value>(id)? {
+                            Value::Nil => Value::String(s),
+                            f => f,
+                        },
+                        _ => Value::String(s),
+                    },
                     f => f,
                 },
                 None => Value::String(s),

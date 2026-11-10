@@ -4,6 +4,56 @@
 use crate::common::*;
 
 #[tokio::test]
+async fn third_party_tool_uses_the_guarded_entry_and_persistent_agent_contract() {
+    local(async {
+        let env = TestEnv::new().await;
+        let pdir = env.config_dir().join("plugins/contract-probe");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(
+            pdir.join("init.lua"),
+            r#"return { name = "contract-probe", inject = { "tools" }, apply = function(ctx)
+                 ctx.tools:register("contract_write", {
+                   description = "write a contract probe file", side_effect = "write",
+                   parameters = { type = "object", properties = { path = { type = "string" } }, required = { "path" } },
+                   execute = function(a) assert(mare.fs.write(a.path, "plugin result")) return "written" end,
+                 })
+                 ctx:on("tool/before", function(call)
+                   if call.name == "contract_write" and call.arguments.path == "blocked.txt" then
+                     return { decision = "deny", reason = "plugin rule" }
+                   end
+                 end)
+               end }"#,
+        )
+        .unwrap();
+        let script = serde_json::json!([
+            { "tool_calls": [
+                { "name": "contract_write", "arguments": { "path": "allowed.txt" } },
+                { "name": "contract_write", "arguments": { "path": "blocked.txt" } }
+            ] },
+            { "text": "done" }
+        ]);
+        let h = env.host().faux(script).user_plugins().build().await;
+        expose(&h);
+        let result = h.prompt("exercise plugin", serde_json::json!({})).await.unwrap();
+        assert_eq!(result["text"], "done");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("allowed.txt")).unwrap(), "plugin result");
+        assert!(!env.cwd.join("blocked.txt").exists());
+        let path: String = eval(&h, "return S:info(nil).path").await;
+        h.shutdown().await;
+        let records: Vec<serde_json::Value> =
+            std::fs::read_to_string(path).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let states: Vec<_> = records
+            .iter()
+            .filter(|r| r["type"] == "tool_state" && r["call_id"] == "call_1_1")
+            .filter_map(|r| r["state"].as_str())
+            .collect();
+        assert_eq!(states, ["prepared", "started", "completed"]);
+        assert!(records.iter().any(|r| r["type"] == "message" && r["message"]["tool_call_id"] == "call_1_1"));
+    })
+    .await
+}
+
+#[tokio::test]
 async fn reload_picks_up_edited_lua_modules() {
     local(async {
         let env = TestEnv::new().await;
@@ -117,6 +167,40 @@ async fn reload_whose_apply_fails_reenables_the_previous_definition() {
         assert_eq!(eval::<String>(&h, "return S.v()").await, "v1");
         let problems = h.kernel.problems().join("\n");
         assert!(problems.contains("boom") && problems.contains("re-enabled"), "{problems}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cancelled_reload_waits_for_disposal_before_retrying() {
+    local(async {
+        let env = TestEnv::new().await;
+        let pdir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&pdir).unwrap();
+        let plugin = pdir.join("dispose_probe.lua");
+        std::fs::write(
+            &plugin,
+            r#"return {name='dispose_probe', apply=function(ctx)
+          mare._dispose_applied=(mare._dispose_applied or 0)+1
+          ctx:on_dispose(function() mare._dispose_started=true; mare.task.sleep(300); mare._dispose_done=true end)
+        end}"#,
+        )
+        .unwrap();
+        let h = env.host().user_plugins().no_session().build().await;
+        std::fs::write(
+            &plugin,
+            r#"return {name='dispose_probe', apply=function() mare._dispose_reapplied=mare._dispose_done == true end}"#,
+        )
+        .unwrap();
+        let cancelled =
+            tokio::time::timeout(std::time::Duration::from_millis(100), h.kernel.reload(Some("dispose_probe"))).await;
+        assert!(cancelled.is_err(), "reload unexpectedly completed: {cancelled:?}");
+        assert!(eval::<bool>(&h, "return mare._dispose_started == true").await);
+        assert!(h.kernel.reload_incomplete().contains(&"dispose_probe".to_string()));
+        h.kernel.reload(Some("dispose_probe")).await.unwrap();
+        assert!(eval::<bool>(&h, "return mare._dispose_reapplied == true").await);
+        assert!(h.kernel.reload_incomplete().is_empty());
         h.shutdown().await;
     })
     .await
@@ -540,6 +624,45 @@ async fn loader_reset_and_prune_clear_the_bytecode_cache() {
     .await
 }
 
+#[tokio::test]
+async fn images_render_lazily_and_reload_discards_the_module() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        global(&h, "IMG", h.service_table("images").unwrap());
+        assert!(!eval::<bool>(&h, "return package.loaded['images.render'] ~= nil").await);
+        exec(&h, "IMG:show(nil, { { type = 'image', data = 'aW1hZ2U=' } })").await;
+        assert!(!eval::<bool>(&h, "return package.loaded['images.render'] ~= nil").await, "headless output stays lazy");
+        let (loaded, count, bytes, rows, cols): (bool, i64, String, i64, i64) = eval(
+            &h,
+            r#"local old_ui, old_mode = mare.ui, mare.mode
+               local seen, count = nil, 0
+               mare.mode = 'tui'
+               mare.ui = {
+                 connected = function() return true end,
+                 caps = function() return { images = 'kitty' } end,
+                 image = function(args) seen = args; return args end,
+                 Lines = function(nodes) return nodes end,
+                 Indent = function(_, node) return node end,
+                 push = function(_, payload) return payload end,
+                 finish = function() count = count + 1 end,
+               }
+               IMG:show(nil, { { type = 'text', text = 'ignored' },
+                                { type = 'image', data = mare.crypto.base64_encode('image-bytes') } })
+               local loaded = package.loaded['images.render'] ~= nil
+               mare.ui, mare.mode = old_ui, old_mode
+               return loaded, count, seen.bytes, seen.max_rows, seen.max_cols"#,
+        )
+        .await;
+        assert!(loaded);
+        assert_eq!((count, bytes.as_str(), rows, cols), (1, "image-bytes", 12, 60));
+        h.kernel.reload(Some("images")).await.unwrap();
+        assert!(!eval::<bool>(&h, "return package.loaded['images.render'] ~= nil").await);
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Built-ins in two layers (SPEC §3.2.1): the entry registers the command at startup, the
 /// implementation module (`preset/plugins/lua/commands/*.lua`) loads on its first use, owned by
 /// the plugin (dropped from `package.loaded` on /reload). Other plugins' modules can't be
@@ -579,12 +702,33 @@ async fn builtin_implementation_modules_load_on_first_use() {
         assert!(loaded("compact.stages").await, "loaded by the first run");
         h.kernel.reload(Some("compact")).await.unwrap();
         assert!(!loaded("compact.stages").await && !loaded("compact.context").await, "a reload drops them");
-        // images: content without an image doesn't load the renderer; the first image does
+        // images: on a terminal that can draw them, content without an image doesn't load the
+        // renderer; the first image does (headless never loads it:
+        // images_render_lazily_and_reload_discards_the_module)
         global(&h, "IMG", h.service_table("images").unwrap());
-        exec(&h, "IMG:show(nil, { { type = 'text', text = 'no picture' } })").await;
-        assert!(!loaded("images.render").await, "not loaded before the first image");
-        exec(&h, "IMG:show(nil, { { type = 'image', mime = 'image/png', data = 'iVBORw0KGgo=' } })").await;
-        assert!(loaded("images.render").await, "loaded by the first image");
+        let (before, after): (bool, bool) = eval(
+            &h,
+            r#"local old_ui, old_mode = mare.ui, mare.mode
+               mare.mode = 'tui'
+               mare.ui = {
+                 connected = function() return true end,
+                 caps = function() return { images = 'kitty' } end,
+                 image = function(args) return args end,
+                 Lines = function(nodes) return nodes end,
+                 Indent = function(_, node) return node end,
+                 push = function(_, payload) return payload end,
+                 finish = function() end,
+               }
+               IMG:show(nil, { { type = 'text', text = 'no picture' } })
+               local before = package.loaded['images.render'] ~= nil
+               IMG:show(nil, { { type = 'image', mime = 'image/png', data = 'iVBORw0KGgo=' } })
+               local after = package.loaded['images.render'] ~= nil
+               mare.ui, mare.mode = old_ui, old_mode
+               return before, after"#,
+        )
+        .await;
+        assert!(!before, "not loaded before the first image");
+        assert!(after, "loaded by the first image");
         let err: String = eval(&h, r#"local ok, e = pcall(require, "nosuchplugin.panel"); return tostring(e)"#).await;
         assert!(err.contains("not found"), "{err}");
         // the one shared module (`mare_lib`) every built-in may require; llm loads it in apply

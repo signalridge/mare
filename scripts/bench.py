@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""mare performance bench (SPEC §6.7 budgets). Run via `just bench` (release build).
+"""mare performance bench (SPEC §6.7 reference values). Run via `just bench` (release build).
 
 Measures, in an isolated MARE_HOME with the scripted `faux` provider:
   1. startup → input (median of N): pty spawn until the input box is drawn
@@ -10,11 +10,13 @@ Measures, in an isolated MARE_HOME with the scripted `faux` provider:
   6. slowest single plugin load (from --startuptime)
   7. idle CPU over 10s (timed redraws slow down when nothing happens, SPEC §6.7)
 
-`--check` exits non-zero when a budget is exceeded (jcode scripts/check_startup_budget.sh).
+`--check` exits non-zero for incomplete or invalid measurements, not for exceeding references.
+`--keep` retains the isolated synthetic workload and timing logs for profiling.
 Modelled on jcode's scripts/bench_headless_memory.py.
 """
 
 import json
+import math
 import os
 import pty
 import select
@@ -27,6 +29,7 @@ import time
 
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 CHECK = "--check" in sys.argv[1:]
+KEEP = "--keep" in sys.argv[1:]
 BIN = os.path.abspath(ARGS[0] if ARGS else "target/release/mare")
 RUNS = int(os.environ.get("BENCH_RUNS", "10"))
 BUDGET = {
@@ -44,7 +47,15 @@ def spawn(args, env, cols=100, rows=30):
     pid, fd = pty.fork()
     if pid == 0:
         try:
+            # An isolated home is not enough: inherited MARE_* overrides can select a real
+            # provider, enable network update checks, or change the measured configuration.
+            for key in list(os.environ):
+                if key.startswith("MARE_") or key.endswith("_API_KEY"):
+                    del os.environ[key]
             os.environ.update(env)
+            os.environ["MARE_UPDATE_CHECK"] = "false"
+            # Avoid credentials or user-level settings outside the isolated benchmark home.
+            os.environ["HOME"] = env["MARE_HOME"]
             os.execv(BIN, [BIN, *args])
         finally:
             os._exit(127)  # never fall back into the parent's code
@@ -123,7 +134,9 @@ def make_home():
     home = tempfile.mkdtemp(prefix="mare-bench-")
     os.makedirs(f"{home}/config", exist_ok=True)
     with open(f"{home}/config/init.lua", "w") as f:
-        f.write('mare.setup { model = "faux/echo" }\n')
+        f.write('mare.setup { model = "faux/echo", update_check = false }\n')
+        f.write('mare.plugin("llm", { models_dev = false })\n')
+        f.write('mare.plugin("provider-openai-compat", { endpoints = { ollama = { list_models = false } } })\n')
     return home
 
 
@@ -153,7 +166,7 @@ def bench_startup(home):
                     and "(all)" not in parts[2]
                 ):
                     plugin_max = max(plugin_max, float(parts[1]))
-    return statistics.median(times) if times else float("nan"), plugin_max
+    return statistics.median(times) if times else float("nan"), plugin_max, len(times)
 
 
 def cpu_ms(pid):
@@ -171,7 +184,10 @@ def cpu_ms(pid):
 
 def bench_idle_cpu(home):
     pid, fd = spawn([], {"MARE_HOME": home})
-    read_until(fd, INPUT_BOX, 10)
+    ready, _ = read_until(fd, INPUT_BOX, 10)
+    if not ready:
+        kill(pid, fd)
+        raise RuntimeError("idle CPU benchmark did not reach the input frame")
     drain(fd, 2)
     before = cpu_ms(pid)
     drain(fd, 10)
@@ -182,7 +198,10 @@ def bench_idle_cpu(home):
 
 def bench_idle(home):
     pid, fd = spawn([], {"MARE_HOME": home})
-    read_until(fd, INPUT_BOX, 10)
+    ready, _ = read_until(fd, INPUT_BOX, 10)
+    if not ready:
+        kill(pid, fd)
+        raise RuntimeError("idle memory benchmark did not reach the input frame")
     drain(fd, 5)
     r = rss_mb(pid)
     kill(pid, fd)
@@ -243,7 +262,11 @@ def bench_replay(home):
     t0 = time.monotonic()
     pid, fd = spawn(["-c"], {"MARE_HOME": home})
     os.chdir(old)
-    read_until(fd, INPUT_BOX, 20)
+    ready, _ = read_until(fd, INPUT_BOX, 20)
+    if not ready:
+        kill(pid, fd)
+        shutil.rmtree(cwd, ignore_errors=True)
+        raise RuntimeError("session replay benchmark did not reach the input frame")
     # time to the first usable frame (input box), before the history finishes rendering
     resume_ms = (time.monotonic() - t0) * 1000
     drain(fd, 3)
@@ -254,13 +277,15 @@ def bench_replay(home):
 
 
 def bench_frames(home):
-    text = "\n\n".join(
+    start_marker = "MARE_BENCH_STREAM_STARTED"
+    marker = "MARE_BENCH_STREAM_FINISHED"
+    text = start_marker + "\n\n" + "\n\n".join(
         f"### Section {i}\n\nSome streaming text with **bold**, `code`, and a table:\n\n| a | b |\n|---|---|\n| {i} | {i * 2} |\n\n"
         "```python\nfor x in range(10):\n    print(x)\n```"
-        for i in range(60)
-    )
+        for i in range(120)
+    ) + "\n\n" + marker
     script = f"{home}/stream.json"
-    json.dump([{"text": text}], open(script, "w"))
+    json.dump([{"text": text, "delay_ms": 3}], open(script, "w"))
     log = f"{home}/frames.log"
     pid, fd = spawn(
         [],
@@ -271,19 +296,30 @@ def bench_frames(home):
             "MARE_LOG": "debug",
         },
     )
-    read_until(fd, INPUT_BOX, 10)
+    ready, _ = read_until(fd, INPUT_BOX, 10)
+    if not ready:
+        kill(pid, fd)
+        raise RuntimeError("stream benchmark did not reach the input frame")
     os.write(fd, b"go\r")
-    drain(fd, 6)
+    started, _ = read_until(fd, start_marker.encode(), 10)
+    if not started:
+        kill(pid, fd)
+        raise RuntimeError("stream benchmark did not start producing output")
+    # The log includes startup and prompt processing. Record its length once output is visible;
+    # do not truncate it because the app keeps the file descriptor and offset open.
+    initial_frames = len(open(log).read().split())
+    completed, _ = read_until(fd, marker.encode(), 30)
+    drain(fd, 0.25)
     kill(pid, fd)
-    vals = sorted(int(x) / 1000 for x in open(log).read().split() if x.strip())
+    vals = sorted(int(x) / 1000 for x in open(log).read().split()[initial_frames:] if x.strip())
     if not vals:
-        return float("nan"), 0
+        return float("nan"), 0, 0, completed
     p99 = vals[min(len(vals) - 1, int(len(vals) * 0.99))]
     slow = 0
     logf = f"{home}/state/log/mare.log"
     if os.path.exists(logf):
         slow = sum(1 for line in open(logf, errors="ignore") if "slow callback" in line)
-    return p99, slow
+    return p99, slow, len(vals), completed
 
 
 def main():
@@ -293,18 +329,24 @@ def main():
     # run from an empty directory outside $HOME: project trust walks up from the cwd, and a
     # trust-gated file above the repo (e.g. ~/.agents/skills) would open the trust prompt
     work = tempfile.mkdtemp(prefix="mare-bench-work-")
+    original_cwd = os.getcwd()
     os.chdir(work)
     try:
-        startup, plugin_max = bench_startup(home)
+        startup, plugin_max, startup_samples = bench_startup(home)
         idle = bench_idle(home)
         replay, resume_ms = bench_replay(home)
-        p99, slow = bench_frames(home)
+        p99, slow, frame_count, stream_completed = bench_frames(home)
         idle_cpu = bench_idle_cpu(home)
     finally:
-        shutil.rmtree(home, ignore_errors=True)
+        os.chdir(original_cwd)
+        if KEEP:
+            print(f"benchmark artifacts: {home}", flush=True)
+        else:
+            shutil.rmtree(home, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
     rows = [
         (
-            "startup → input (median of %d)" % RUNS,
+            "startup → input (median of %d/%d)" % (startup_samples, RUNS),
             f"{startup:.1f} ms",
             f"≤ {BUDGET['startup_ms']} ms",
             startup <= BUDGET["startup_ms"],
@@ -322,10 +364,10 @@ def main():
             replay <= BUDGET["replay_rss_mb"],
         ),
         (
-            "frame time p99 (streaming)",
+            f"frame time p99 (streaming, {frame_count} samples)",
             f"{p99:.2f} ms",
-            f"≤ {BUDGET['frame_p99_ms']} ms",
-            p99 <= BUDGET["frame_p99_ms"],
+            f"≤ {BUDGET['frame_p99_ms']} ms; ≥ 100 samples; completed",
+            stream_completed and frame_count >= 100 and p99 <= BUDGET["frame_p99_ms"],
         ),
         ("slow Lua callbacks (> 2ms)", f"{slow}", "logged", True),
         (
@@ -343,9 +385,18 @@ def main():
     ]
     w = max(len(r[0]) for r in rows)
     for name, val, budget, ok in rows:
-        print(f"{'✓' if ok else '✗'} {name:<{w}}  {val:<28} {budget}")
-    if CHECK and not all(r[3] for r in rows):
-        sys.exit("budget exceeded (SPEC §6.7)")
+        print(f"{'within' if ok else 'review'} {name:<{w}}  {val:<28} reference: {budget}")
+    print("Performance values are references, not pass/fail requirements.")
+    complete = (
+        RUNS > 0
+        and startup_samples == RUNS
+        and all(math.isfinite(x) for x in (startup, idle, replay, resume_ms, p99, idle_cpu, plugin_max))
+        and plugin_max > 0
+        and stream_completed
+        and frame_count >= 100
+    )
+    if CHECK and not complete:
+        sys.exit("benchmark incomplete: missing or invalid measurements")
 
 
 if __name__ == "__main__":

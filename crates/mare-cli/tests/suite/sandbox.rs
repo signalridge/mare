@@ -238,6 +238,38 @@ async fn seatbelt_network_goes_through_the_domain_filtering_proxy() {
     .await
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_sandbox_blocks_a_live_loopback_listener() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let mech = mechanism(&h).await;
+        if mech != "bwrap" && !mech.starts_with("landlock") {
+            return h.shutdown().await;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let baseline = std::net::TcpStream::connect(addr).expect("the local listener must be reachable");
+        drop(baseline);
+        let (accepted, _) = listener.accept().unwrap();
+        drop(accepted);
+        global(&h, "PORT", i64::from(addr.port()));
+        let (code, out): (i64, String) = eval(
+            &h,
+            r#"local cmd = 'printf SANDBOX_STARTED; printf x > /dev/tcp/127.0.0.1/' .. PORT
+               local r = mare.proc.run({ cmd = 'bash', args = { '-c', cmd },
+                 sandbox = { level = 'workspace-write', network = false } })
+               return r.code, (r.stdout or '') .. (r.stderr or '')"#,
+        )
+        .await;
+        assert!(out.contains("SANDBOX_STARTED"), "{mech} did not start the command: {out}");
+        assert_ne!(code, 0, "{mech} allowed the sandboxed process to connect: {out}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn missing_capabilities_refuse_unless_explicitly_accepted() {
     local(async {

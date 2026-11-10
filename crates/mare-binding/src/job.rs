@@ -377,7 +377,7 @@ impl UserData for Job {
 /// `spill`: a file that receives the complete output (both streams) while the ring keeps the tail.
 /// `input`: written to stdin, which is then closed (e.g. the command for a shell that reads its
 /// script from stdin, like the legacy WSL launcher).
-fn start(opts: &Table, cwd: &str) -> mlua::Result<Job> {
+fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
     let mut o = parse_opts(opts)?;
     let input: Option<mlua::LuaString> = opts.get("input")?;
     if input.is_some() {
@@ -394,7 +394,7 @@ fn start(opts: &Table, cwd: &str) -> mlua::Result<Job> {
         }
         None => None,
     };
-    let mut cmd = build(&o, cwd)?;
+    let mut cmd = build(lua, &o, cwd)?;
     let sandbox = o.prepared.take();
     let mut child = super::platform::spawn(&mut cmd).map_err(|e| rt_err(format!("spawn: {e}")))?;
     let pid = child.id();
@@ -516,7 +516,7 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
         });
     });
     let proc: Table = mare.get("proc")?;
-    proc.set("start", lua.create_function(move |_, opts: Table| start(&opts, &cwd))?)?;
+    proc.set("start", lua.create_function(move |lua, opts: Table| start(lua, &opts, &cwd))?)?;
     Ok(())
 }
 

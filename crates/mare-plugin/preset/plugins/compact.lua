@@ -25,7 +25,9 @@
 --
 -- Two layers (SPEC §3.2.1): this file registers the service, hooks, commands and config and
 -- keeps the cheap per-request measuring; the stages, summary requests and the run loop
--- (lua/compact/stages.lua) and the /context breakdown (lua/compact/context.lua) load on first use.
+-- (lua/compact/stages.lua, with prune / offload and their persistence in
+-- lua/compact/projection.lua) and the /context breakdown (lua/compact/context.lua) load on
+-- first use.
 
 return {
 	name = "compact",

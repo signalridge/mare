@@ -254,7 +254,7 @@ return {
 | 3. 第一帧 | 画出输入框和状态栏，**到这里计为“启动到可以输入”** |
 | 4. `ui/ready` | 第一帧画完、事件循环空闲后触发，用来启动**不影响第一次请求**的后台工作：预热到当前 provider 的 HTTP 连接（只做 DNS 和 TLS 握手，放进连接池；WebSocket 不预热，第一次请求时才建立，第 4 节）、刷新模型目录、后台更新 skills 和会话列表的索引（启动时先用磁盘缓存）、加载语法集 |
 
-**“能打字”和“能发送”分开**：第一帧之前**不等网络、不等可以推迟的项目扫描**；必要的本地读取（`state.json`、`init.lua`、插件字节码）计入启动预算。默认配置下满足第 6.7 节的启动预算；第三方插件和用户配置自己的耗时由 `/profile` 如实报告，不承诺任意配置都达到预算。画出第一帧就能打字；发送消息时才等一个就绪屏障（当前 provider 的认证、`direct` 级别的 MCP 工具、AGENTS.md、skills 的索引）。这些工作在第一帧之后立刻在后台并行开始；按下回车时还没就绪，状态栏显示正在等什么（如“正在连接 MCP: github”），就绪后自动发送。
+**“能打字”和“能发送”分开**：第一帧之前**不等网络、不等可以推迟的项目扫描**；必要的本地读取（`state.json`、`init.lua`、插件字节码）计入启动测量。第 6.7 节的性能数值仅供参考，不作为默认配置或项目完成的硬门槛；第三方插件和用户配置的耗时由 `/profile` 如实报告。画出第一帧就能打字；发送消息时才等一个就绪屏障（当前 provider 的认证、`direct` 级别的 MCP 工具、AGENTS.md、skills 的索引）。这些工作在第一帧之后立刻在后台并行开始；按下回车时还没就绪，状态栏显示正在等什么（如“正在连接 MCP: github”），就绪后自动发送。
 
 **真正可以推迟的工作**（第一次用到时才做）：
 
@@ -293,7 +293,7 @@ return {
 
 命令、快捷键、工具从启动起就都在（补全、`/help`、工具声明都完整，请求前缀稳定），只是实现推迟到第一次使用。
 
-**内置插件共用的 Lua 工具函数**放在一个共享模块里（`preset/plugins/lua/mare_lib.lua`，内置插件都可以 `require "mare_lib"`），用来去掉重复实现：`parse_args`（原来 3 份）、`retry_after_from_text`（2 份）、表复制 `copy_deep`（2 份）、相对路径 `rel`（2 份）、`load_state` / `save_state`（3 份）；字符串截断统一用 `mare.text.trunc_width` / `mare.text.cut`，`~` 展开统一用 `paths::expand`。**例外**：`tools.lua` 的 `canon()` 不改用 `mare.json.encode`，因为后者会把 NaN 和无穷大变成 `null`、还会丢掉 `x-mare-order`，拿来算审批哈希不等价；`mcp.lua` 的 `canon()` 也不改，它的哈希存在 `mcp-approvals.json` 里，改了会让已有的审批失效。内置插件里比较重的照这个结构拆分：已经拆了 `commands` 的命令处理函数、`mcp` 的 `/mcp` 面板、`session` 的 `/tree`；**`compact`、`shell-mode`、图片处理也必须拆**。
+**内置插件共用的 Lua 工具函数**放在一个共享模块里（`preset/plugins/lua/mare_lib.lua`，内置插件都可以 `require "mare_lib"`），用来去掉重复实现：`parse_args`（原来 3 份）、`retry_after_from_text`（2 份）、表复制 `copy_deep`（2 份）、相对路径 `rel`（2 份）、`load_state` / `save_state`（3 份）；字符串截断统一用 `mare.text.trunc_width` / `mare.text.cut`，`~` 展开统一用 `paths::expand`。**例外**：`tools.lua` 的 `canon()` 不改用 `mare.json.encode`，因为后者会把 NaN 和无穷大变成 `null`、还会丢掉 `x-mare-order`，拿来算审批哈希不等价；`mcp.lua` 的 `canon()` 也不改，它的哈希存在 `mcp-approvals.json` 里，改了会让已有的审批失效。内置插件里比较重的照这个结构拆分：已经拆了 `commands` 的命令处理函数、`mcp` 的 `/mcp` 面板、`session` 的 `/tree` 和会话选择器、`shell-mode` 的执行与渲染、图片渲染，以及 `compact` 的裁剪与图片卸载投影（`compact/projection`）、摘要阶段与运行循环（`compact/stages`）和 `/context` 明细（`compact/context`）。
 
 **不能推迟的**：核心插件、主题和快捷键（第一帧要用）、工具声明（第一次请求就要用，且要保证前缀稳定）。
 
@@ -372,7 +372,7 @@ mare.packages {
 
 **三、自动安装和管理**
 
-- **启动时自动安装缺的包**（lazy.nvim 的 `install.missing`）：在加载插件之前做；第一次没有网络就跳过这个包、提示一次，其余照常启动；安装进度显示在活动区；装不上的包作为启动问题列出，装好的只写日志；
+- **启动时自动安装缺的包**（lazy.nvim 的 `install.missing`）：在加载插件之前做；交互界面先显示可输入的启动画面，再在后台安装，安装期间的输入暂存。启用的必要包安装失败、超时或无法加载时必须明确报错并阻止首次请求，不能悄悄丢掉权限、工具或 provider 后继续；用户明确禁用的包不属于必要包。其余入口也必须在首次请求前检查这一条件。安装进度显示在活动区，装好的只写日志；（当前实现）交互启动已增加安装前画面；Host 在各入口检查启用包及插件启动失败（不论是否声明了包，插件定义、包钩子或启动失败都一样处理）：Host 照常启动，以便 `/pkg` 和 `/reload` 能修复（离线时新声明的包装不上也不会让 mare 无法启动），只是通过 `request/ready` 和 `tool/before` 拒绝请求并写明原因（如 “required packages unavailable: … — run /pkg”），完整的 `/reload` 成功后解除；但 provider、上下文和可替换服务的完整统一就绪契约仍待验证；
 - **`/pkg` 管理面板**（lazy.nvim 的 `:Lazy`，界面照第 6.3.1 节的列表风格）：列出每个包的状态（已装、有更新、出错、被禁用、本地目录），快捷键执行 安装 / 更新 / 同步 / 清理 / 回到 lock 的版本；
 - **命令行**：`mare pkg sync | upgrade [名字] | clean | restore`，headless 可用，方便在 dotfiles 的 bootstrap 脚本里跑（对应 lazy.nvim 的 `nvim --headless "+Lazy! sync" +qa`）；
 - **版本锁定**在 `~/.config/mare/mare-lock.json`，可以和 `init.lua` 一起放进 dotfiles。命令和 lock 的关系（照 lazy.nvim 的 `manage/init.lua`、`lock.lua` 和 Yazi `ya pkg` 的 `install.rs`、`upgrade.rs`）：
@@ -458,6 +458,8 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 
 ### 3.5.1 内置插件全部可以关掉或替换
 
+扩展接口按安全敏感执行契约、版本化会话格式、provider/传输接口和 UI 组件分别管理；当前稳定等级、已验证范围及拆分原则见 `docs/extension-contracts.md`。这些等级不会把可信 Lua 插件变成安全边界。
+
 内置插件只是“默认装好的插件”，和用户插件完全平等，没有任何一个写死在核心里。内置插件必须遵守三条规则：
 
 1. **没有特权**：只能使用公开的 `mare.*` 和 ctx 接口（`types/mare.lua` 里有类型定义的那些），不允许调用任何内部接口（照 Yazi 的 `preset/` 组件和 Neovim 的 runtime 插件）；内置插件能做到的，用户插件都能做到；
@@ -472,7 +474,9 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 | 覆盖局部 | 在 `init.lua` 里覆盖某个组件的方法、某个工具、某个命令或快捷键（第 6.6 节） | Neovim、Yazi |
 | 关掉 | `mare.plugin("jobs", { enabled = false })`，或一次关多个：`mare.builtins.disable { "jobs", "shell-mode" }` | lazy.nvim 的 `performance.rtp.disabled_plugins`、Neovim 的 `vim.g.loaded_xxx` |
 | 整个替换 | 在 `~/.config/mare/plugins/` 放同名插件，或注册同名服务 | Yazi、Neovim 的 runtimepath |
-| 精简模式 | `mare.builtins.profile = "minimal"`：只加载最基本的几个（agent、llm、当前 provider、tools、session、context、ui、statusline、commands、theme-default），其余内置插件全不加载，需要哪个再用 `mare.builtins.enable { ... }` 打开 | dsh 的 profile 和 bundle |
+| 精简模式 | `mare.builtins.profile = "minimal"`：只加载最基本的几个（agent、llm、当前 provider、tools、session、context、ui、statusline、commands、theme-default、permissions），其余内置插件全不加载，需要哪个再用 `mare.builtins.enable { ... }` 打开。默认保留权限插件；显式禁用仍然可用 | dsh 的 profile 和 bundle |
+
+`mare doctor` 分别显示当前 `permissions` 服务的插件来源和会话沙箱状态；替代服务的存在不等于其权限保证已被验证，其他策略监听器也可能生效。
 
 `provider-faux`（按脚本返回固定响应的假 provider）只用于测试，只在测试构建里打包，不进正式版。
 
@@ -486,13 +490,15 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 
 - **插件是可信的**：插件是用户自己写的或自己选择安装的，和用户同权限运行，插件自身的代码不做沙箱；
 - **要防的是模型发起的工具调用**，以及几类间接通道：工具返回内容诱导模型（提示注入）、HTTP 重定向和 DNS 指向内网、本机 Unix socket 上的 daemon、通过 peer socket 连进来的其他进程；
-- **“插件不能绕过”的范围**：保证针对**模型输入经过宿主的工具执行入口**（`tools:execute`）的那条路径。可信插件在工具调用之外自己调用 `mare.fs` 等不受限制。agent loop 是插件、可以被替换，所以策略投票、能力匹配、落盘顺序、受控执行都由这个入口在宿主里完成，替换 agent 的插件只要通过这个入口执行工具就跳不过这些步骤；不经过入口直接执行，是可信插件自己的行为，不在保证范围内；
-- **分工**：用什么策略（预设、规则、审批）由插件决定；但**已选策略由核心强制执行**：执行上下文、能力匹配、网络授权、持久化顺序都在宿主里，插件可以替换策略和工具实现，不能绕过这些步骤。“Rust 核心里没有权限逻辑”指前一半，后一半是核心的不变量；
+- **实际保证范围**：内置 Lua `tools` 服务的 `tools:execute` 实现改写、投票、审批、复查和建立受控执行上下文；Rust 原语在该上下文中强制文件、进程和网络策略。可信插件在工具调用之外自己调用 `mare.fs` 等不受限制。`tools` 服务本身和 agent 都可以替换，替换实现或绕过该入口时，这条管线及其持久化顺序目前**不是 Rust 核心强制的保证**；
+- **分工与待完成的核心边界**：预设、规则和审批策略由插件决定；当前 Rust 核心强制已建立的执行上下文和沙箱能力，但持久化顺序由内置 agent 与 tools 服务协作，不应宣称替换服务后仍自动成立。后续需要将稳定的工具执行和持久化契约下沉到宿主，同时保留工具实现与策略的可替换性；
 - 外部进程里执行的工具（MCP server、RPC 宿主注册的工具）不受本机沙箱约束，必须如实声明（见第二部分）。
 
-#### 二、统一的执行管线（宿主强制，插件不能绕过）
+#### 二、统一的执行管线（内置实现；核心强制边界待补全）
 
-这条管线在宿主的 `tools:execute`（tools 服务）里完成：调用方（agent loop 或替换它的插件）只提供持久化钩子 `on_state(call, "prepared" | "started", info)`（失败就拒绝这次调用）和可选的审批回调；调用方传入的 `sandbox` 只能收窄投票结果。所以替换了 agent 的插件调用 `tools:execute`，同样要经过改写、投票、审批、执行前复查和受控执行。
+当前管线由内置 Lua `tools:execute` 实现：普通持久会话要求调用方提供 `on_state(call, "prepared" | "started", info)`，缺失或返回失败就拒绝执行；调用方负责保证回调确实落盘，并负责持久化结果和 `completed`。`--no-session` 和 child 模式是无持久会话的例外，可省略回调，不提供崩溃恢复。调用方传入的 `sandbox` 只能收窄投票结果。内置 agent 使用这套接口；第三方 agent 只有继续使用内置 tools 服务并遵守上述回调契约时才享有相同的 Lua 层流程，替换服务或不经过入口不受此保证。
+
+内置 agent 在普通持久会话中要求持久化事件的监听器明确返回 `true`；没有监听器或没有得到确认时视为持久化故障，阻止工具执行，允许恢复后按顺序重试。`--no-session` 和 child 模式没有持久化监听器时可以继续。该确认是 Lua 插件契约，宿主不能验证第三方监听器是否真的持久化；`bail` 监听器报错会被记录并继续尝试后续监听器。
 
 每一次工具调用，不管来自内置工具、插件工具、MCP 还是 RPC 宿主，都按同一条单向管线走：
 
@@ -600,8 +606,13 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | AGENTS.md、CLAUDE.md | 每次都重新读；发现规则和大小上限见第 3.3 节 | 超出上限的部分截断并提示 |
 | skills 的名字和描述 | 用磁盘上的索引，但先逐个检查 SKILL.md 的修改时间；有变化的立即重新读 | 读取失败的 skill 跳过，并提示 |
 | provider 的认证 | 必须有效；token 快过期时先刷新 | 等待刷新；失败就提示重新登录 |
-| `direct` 级别的 MCP 工具 | 等它连上，最多 10 秒（照 pi） | 超时就不带这个 server 的工具发送，并提示 |
+| 非必需的 `direct` MCP 工具 | 等它完成连接和工具注册，最多 10 秒（照 pi） | 超时就不带这个 server 的工具发送，并提示 |
+| 标为 `required` 的 MCP server | 等它完成连接、工具注册并保持可用；每次请求前检查 | 失败或断线则拒绝请求并提示；用户可取消等待 |
 | 模型目录 | 用磁盘缓存，后台刷新 | — |
+
+内置 agent 先通过 `emit_checked` 发 `request/prepare` 刷新数据，再对 `request/ready` 做拒绝式 policy 投票；准备监听器报错或超时、就绪拒绝、就绪监听器报错或超时都在构建模型请求之前停止；等待用户交互的监听器可显式取消该监听器时限，但底层连接仍有自己的超时。MCP 插件在该投票中逐次检查必需 server，普通 `emit` 只记录监听器错误，不能单独充当阻断。这个流程由可替换的 Lua agent 调用，替换 agent 必须遵守同一契约；当前宿主不会强制阻止自行绕过它的第三方实现。
+
+宿主在 `request/ready` 和 `tool/before` 投票中拒绝配置重载进行中、插件重载失败待重试、或完整重载中的包/配置钩子失败未解决时的新请求和内置工具调用，并提示修复后重试；任何插件的失败都保守地视为可能影响请求或安全。内置 agent 在构建每个请求前取得与配置、完整及单插件重载共用的租约，直到 provider 流结束或请求取消才释放；租约期间尝试重载会提示请求进行中并要求重试。重载失败或取消后的插件清理继续运行，重试等待清理完成。重载版本参与内置工具的批准快照，持久化 `started` 后和实际执行前再次核对，版本或快照变化则拒绝执行。这些保证仍依赖 agent 和 tools 服务调用相应入口，不能阻止第三方替换实现自行绕过。
 
 请求一旦开始，这一轮里的后续更新都等到下一轮才生效。
 
@@ -631,7 +642,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 **扩展点**（第 1 节的要求）：
 
 - **能替换**：每个 provider 都是插件，通过 `llm:register_provider` 注册，可以整体换掉；
-- **能接入**：`request/build`（waterfall，协议无关的请求）→ `provider/request`（waterfall，发出前的线上请求 `{provider, url, headers, body, model}`，可以改写或注入请求头）→ `provider/transport`（bail，传输插件接管请求并返回带 `:next_event()` 的响应；WebSocket 传输从这里接入）→ `provider/event`（waterfall，每个原始流事件；只有有人监听时才派发）→ `llm/retry`、`llm/rate-limits`；
+- **能接入**：`agent/turn-start` 在上下文转换和 `request/build` 前触发，标记请求构建开始；`request/build`（waterfall，协议无关的请求）→ `provider/request`（waterfall，发出前的线上请求 `{provider, url, headers, body, model}`，可以改写或注入请求头）→ `provider/transport`（bail，传输插件接管请求并返回带 `:next_event()` 的响应；WebSocket 传输从这里接入）→ `provider/event`（waterfall，每个原始流事件；只有有人监听时才派发）→ `llm/retry`、`llm/rate-limits`；
 - **能增补**：`headers` 选项追加请求头；`transport` 选项选择传输（`auto` / `http` / 传输插件的名字）；模型表可以在 `models` 选项里追加或覆盖；
 - **格式能演进**：流事件里不认识的类型忽略；请求体里插件加的字段原样发出。
 
@@ -730,13 +741,13 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 - **生命周期**：
   - initialize 和 tools/list 都受启动超时约束，tools/list 最多翻 16 页（dsh `mcp-client/src/probe.ts:38`）；等别人连接时有截止时间；
   - 断线、stdio 进程退出、HTTP 会话 404 时自动重连，initialize 遇到 408/429/5xx 退避重试，`/mcp reconnect <名字>` 手动重连（Codex `rmcp_client.rs:1136`、`streamable_http_retry.rs:25`，pi `mcp.md:100`）；
-  - 处理 `notifications/tools/list_changed`：重新列出工具，新增的加入、去掉的撤下、刷新缓存，工具表照第 5.5 节只在两次请求之间变化（pi `mcp.md:100`、dsh）；
+  - 处理 `notifications/tools/list_changed`：重新列出工具，新增的加入、去掉的撤下、刷新缓存；同名工具的 schema、描述或安全提示变化时重新注册，已发现的 deferred 工具也更新，避免沿用旧的只读权限判断；轮次进行中到达的刷新以及延迟连上的后台服务器先暂存，在 `agent/turn-end` 应用，异常中断时在 `agent/end` 应用，失效连接的暂存结果丢弃；工具表照第 5.5 节只在两次请求之间变化（pi `mcp.md:100`、dsh）；
   - stdio server 用自己的进程组，退出时和 `mare.proc` 一样结束整个进程组；stderr 保留最后若干行，并写进 `mcp.log`；
 - **能力**：声明并实现 elicitation（界面里弹表单：接受、拒绝、取消；headless 下一律拒绝。Codex `rmcp_client.rs:70`、`:315`，Claude Code changelog）、roots（报告工作区根目录）、进度通知（收到进度就重置调用超时，pi `mcp.md:68`）、取消（超时或用户中断时发 `notifications/cancelled`）；**sampling 不做**（参考项目都没做）；
 - **resources**：`list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource` 三个工具（pi `mcp.md:240-250`、Codex `resource_client.rs:75`、`:99`、dsh `mcp-resources`）；
 - **prompts**：注册成斜杠命令 `/mcp__<server>__<prompt>`，参数照 prompt 的声明（Claude Code changelog）；
 - **工具名**：清洗后超过 64 个字符或和已有工具冲突时，加一段短哈希后缀；两个 server 清洗后同名时拒绝第二个并报错，绝不静默覆盖（Codex `codex-mcp/src/tools.rs:109-226`、pi `mcp.md:60`）；server 名比较时把 `-` 和 `_` 当成同一个字符（照 pi），工具名里保留 `-`；`tools.register` 返回一个移除函数，工具列表变化后用它撤下工具；`required = true` 的 server 连不上时，启动本身不阻塞（否则最长要卡满整个超时），第一次请求时报错并中止这一轮，`mare mcp list` 以退出码 1 退出；
-- **结果**：超过 20KB 的文本中间截断，完整内容写进临时文件并在结果里给出路径（pi `mcp.md:234`）；`resource_link` 显示成名字加地址；同时有文本和 `structuredContent` 时两者都给；音频等不支持的类型给出说明，不输出原始 JSON（dsh）；模型不支持图片时图片换成说明；
+- **结果**：超过 20KB 的文本中间截断，完整内容写进临时文件并在结果里给出路径（pi `mcp.md:234`）；完整内容无法落盘时返回工具错误，不静默返回不可恢复的截断结果；`resource_link` 显示成名字加地址；同时有文本和 `structuredContent` 时两者都给；音频等不支持的类型给出说明，不输出原始 JSON（dsh）；模型不支持图片时图片换成说明；
 - **server 的 `instructions`**：配置里没写 `description` 时，用 server 的 instructions 第一行作为系统提示词里的那一行描述（dsh、pi）；
 - **出错时**：server 启动或连接失败，在下一次请求里告诉模型一次“某某 server 不可用”（Claude Code changelog）；日志里的地址和 headers 经过脱敏；
 - **`/mcp` 界面**：列出每个 server 的状态（已连接、未连接、需要登录、出错）、来源（哪个配置文件）、传输方式和地址、工具列表、stderr 尾部；可以重连、启用和停用、登录和退出（pi `mcp.md:84-92`、Kimi `mcp.md:25`）；
@@ -881,7 +892,8 @@ pi 每轮发出去的上下文明显比 Claude Code、Codex 少，靠的是下�
 1. **修剪工具结果**（不调模型；dsh 的 `compaction-tool-result-pruner`，保护区参考 oh-my-pi 的 `pruneToolOutputs`）：
    - 保护最近的一段（默认最近 40k token）不动；更早的、超过预算的工具结果改成“开头 + 结尾 + 一行说明”，说明里写原文在会话日志里的位置（条目 id），模型需要时可以用工具读回来；
    - 只有能省下足够多（默认至少 20k token）才做，省得为一点点改动打破缓存；**不动已经命中缓存的前缀之前的内容**，修剪从缓存边界之后开始（oh-my-pi）；缓存边界之后省不到最小收益、而上下文已经超过阈值时，才修剪缓存前缀里的（反正接下来的摘要会让缓存整体失效，这一条是 mare 自己的）；默认值照 dsh（`compaction-tool-result-pruner/src/config.ts:11-13`）：超过 8192 个字符（按码点算）的工具结果保留前 4096、后 1024 个字符，中间换成标记和原文位置；
-2. **图片转存**（只处理输入消息，也就是用户消息和工具结果，assistant 的输出不动；摘要范围里的图片在摘要之前同样先写成文件；不调模型；Kimi 的 `mediaProjection`、dsh 的 `compaction-image-offload`）：除了最近 2 张，更早的图片换成“附件：路径（只读）”的文字；provider 因为图片超限报错时也走这一步。**图片不能静默丢掉**（mare 现在的摘要会悄悄忽略图片）；
+2. **图片转存**（只处理输入消息，也就是用户消息和工具结果，assistant 的输出不动；摘要范围里的图片在摘要之前同样先写成文件，服务端压缩替换整个上下文，因此先转存其中所有输入图片；不调模型；Kimi 的 `mediaProjection`、dsh 的 `compaction-image-offload`）：除了最近 2 张，更早的图片换成“附件：路径（只读）”的文字；provider 因为图片超限报错时也走这一步。**图片不能静默丢掉**：摘要范围内的图片写入失败或转存记录落盘失败时，停止压缩，不提交摘要；
+   附件名包含图片内容的 SHA-256，同一位置出现不同图片时不会复用旧路径；写入采用原子替换，即使同名文件已存在也重新写入，以修复外部修改过的内容。
 3. **摘要**：
    - **服务端压缩**（已实现）：用 OpenAI（Codex 订阅或 API key）时，先用 `/responses/compact`（Codex 的 `compact_remote.rs`）；它是通过 `register_stage` 注册的一个阶段，可以在 `stages` 里去掉。输入预算单独处理：发送前改写历史里的工具输出以装进窗口（Codex `compact_remote_request.rs:30` 的 `trim_function_call_history_to_fit_context_window`）；返回的条目逐条过滤校验（`compact_remote.rs:302` 的 `process_compacted_history` 和 `should_keep_compacted_history_item`），不套用本地摘要“从最旧处删除”的逻辑。只在可以回退的错误（不支持、服务端错误、结果不合格）上退回本地摘要；用户取消、策略拒绝、落盘失败立即停止；
    - **本地摘要**，见第三部分；
@@ -893,6 +905,7 @@ pi 每轮发出去的上下文明显比 Claude Code、Codex 少，靠的是下�
 - **摘要范围**（照 dsh `region.ts` 的 `selectCompactableRange`）：保留按 token 计价的最近尾部（`keep_recent_tokens`，这是 dsh 的做法），工具调用和它的结果永远在同一侧，system 消息不进范围；一轮在中途被切开时，前半部分单独摘要（pi 的 turn prefix）；
 - **增量摘要，输入有上界**（照 pi `compaction.ts` 的增量更新）：已经有上次摘要时，只把“上次摘要 + 之后新增的消息”交给模型，用 UPDATE 提示词合并成一份新摘要；所以摘要请求的输入有上界，不需要分窗折叠；
 - **摘要请求本身仍然超长时**（照 Codex `core/src/compact.rs:310-316` 遇到 `ContextWindowExceeded` 的处理）：从范围里最旧的条目开始删除再重试。**删除单位是完整的协议单元**：删掉一个工具调用就同时删掉它的结果，反过来也一样（Codex `context_manager/history.rs:190-202` 的 `remove_first_item` 加 `normalize::remove_corresponding_for`）；每次重试前重新校验调用和结果的配对。**这是有损降级**：
+  - 请求中存在没有 id 或没有结果的工具调用时，报告无效历史，不发请求，也不提交摘要；`summarize_only` 的错误类型为 `invalid_history`，插件仍可替换整个 `compact` 服务；
   - 上次摘要受保护，永远不删；
   - 删掉的 seq 区间记进 compaction 记录；摘要末尾附一句给模型：“最早的 seq a..b 没有进入摘要，原文在会话日志里，可以用 read 或 /tree 取回”，同时给用户一条通知；
   - 照常自动提交（不打断自主运行），但如实说明丢了哪一段；
@@ -913,7 +926,7 @@ pi 每轮发出去的上下文明显比 Claude Code、Codex 少，靠的是下�
 - 服务端压缩的结果按 provider 原生的条目存在 compaction 记录的 `remote` 字段里，只有同一家 provider 能重放；换到别家模型时，只看到一段占位文字和恢复指引；
 - 会话日志只追加，原文永远保留；修剪、转存、摘要各写一条记录，写明覆盖的条目范围（起止 id）、有损降级时删掉的 seq 区间、用的方法（`prune` / `offload` / `remote` / `local`）、压缩前后的 token 数；修剪记录引用原条目的 id（dsh 的 shadowing），重放是确定的；
 - 先落盘再替换上下文；落盘失败就不替换；
-- `/tree` 切换分支时的分支摘要用同样的预算和“从最旧处移除”，文件清单从以前的分支摘要累计（pi）。已接上：`session` 通过 `compact` 服务的 `run(prompt, { summarize_only = true })` 生成分支摘要（`session.lua` 约 2246–2267 行）。
+- `/tree` 切换分支时的分支摘要通过 `compact:run` 的 `summarize_only` 使用同样的预算和“从最旧处移除”，文件清单从以前的分支摘要累计（pi）；被移除的单元数和源分支写入摘要，提示用户和模型从会话记录恢复。Esc 会取消正在进行的摘要请求。禁用或替换 `compact` 时，`session` 保留直接摘要的回退路径。
 
 **五、可以配置和扩展**（第 1 节的扩展点要求）
 
@@ -1155,7 +1168,7 @@ mare.plugin("permissions", {
 
 #### 六、其他
 
-- 子代理继承父 agent 的预设，只能更严、不能更松；子代理的审批请求冒泡到主界面，标明来源；
+- 子代理继承父 agent 的预设，只能更严、不能更松；策略和版本号分别保存在各自的 Lua VM 中，子代理启动前由宿主捕获父级有效策略，作为子 VM 的不可放宽上限；工具执行上下文和 `set_current` 都与该上限取交集。父子或兄弟 VM 的后续切换互不修改对方的策略或版本。子代理的审批请求冒泡到主界面，标明来源；
 - plan 模式插件优先：plan 模式下，除了计划文件，所有写操作都被拦下；
 - 每一次越出沙箱的申请和结果都写进会话，`/permission log` 查看；
 - 每个会话的预设切换和保留规则见本节第一部分（照 dsh 的 `sandbox-policy`）；
@@ -1702,15 +1715,15 @@ xx...xx....xx. ........xx xx...... .xxxxxxx..
 - 推迟的工作，必须在被用到之前完成。**凡是影响请求内容的东西，第一次请求一定要等它就绪**，清单和等待上限见第 3.6 节第六部分；可以推迟的，只有不影响第一次请求的工作；
 - skills、会话列表这类索引，启动时先读磁盘上的缓存（按修改时间判断是否失效），保证第一次请求就有完整的内容；后台再刷新，有变化时照第 5.5 节的缓存规则作为新消息追加，不改动已经发出的前缀；
 - 提交进滚动历史的内容必须是最终效果，比如高亮必须已经就绪；
-- 预算是参考线，不是硬性限制：功能和预算冲突时，功能优先，但要实测，并在提交说明里写清楚代价；
+- 性能数值是参考线，不是硬性限制：功能优先；有条件时记录实测和明显的性能变化；
 - 缓存的上限可以在 `init.lua` 里调整。
 
 
 jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（pi 约 0.6 秒，Codex 约 0.9 秒，Claude Code 约 3.5 秒）。比较时要用 jcode 的测速脚本在同一台机器上把两者都测一遍，不直接比 README 里的数字。
 
-**预算**（超出预算的改动必须说明原因，照 jcode 的 `docs/MEMORY_BUDGET.md`）：
+**性能参考值**（2026-11-10 用户决定：性能指标用于观察和优化，不作为开发、提交或验收的硬门槛；测量不完整应如实报告）：
 
-| 指标 | 预算 | 怎么测 |
+| 指标 | 参考值 | 怎么测 |
 |---|---|---|
 | 启动到可以输入（中位数，10 次） | ≤ 30ms，目标 20ms | 在伪终端里启动，测到第一帧输入框出现的时间 |
 | 空闲时的常驻内存 | ≤ 50MB | 启动后空闲 5 秒，读 RSS |
@@ -1719,7 +1732,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 | 单次 Lua 回调 | 超过 2ms 记警告 | 内核计时 |
 | 单个插件的加载 | 超过 5ms 记警告；所有插件加起来超出启动预算时，再考虑按需加载 | `/profile` |
 
-测速脚本放在 justfile 里（`just bench`），参考 jcode 的 `scripts/bench_headless_memory.py`、`scripts/bench_startup.py`；`just bench --check` 对照预算判断是否超标（照 jcode 的 `scripts/check_startup_budget.sh`）；不放进 CI。
+测速脚本放在 justfile 里（`just bench`），参考 jcode 的 `scripts/bench_headless_memory.py`、`scripts/bench_startup.py`；`just bench --check` 检查测量是否完整有效，超过参考值只显示结果，不导致命令失败；不放进 CI。
 
 **计量和归因**（照 jcode）：
 - 启动分阶段打点，`mare --profile-startup` 输出每个阶段的耗时（jcode 的 `startup_profile.rs`）；
@@ -1962,7 +1975,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 | SSE 里的 JSON 解析不了被静默跳过 | 有类型的流（Anthropic、OpenAI Responses）：当 `malformed_response` 报错，不重试（dsh `sse.ts:14-17`）；兼容接口先跳过空的 `data:` 和 `[DONE]` 再解析 | 核（SSE 原语报错），插（是否容忍） |
 | Anthropic 的 `pause_turn`、`refusal` | 照 Kimi `anthropic.ts:62-91`：`pause_turn` → `paused`，原样把这一轮（包括服务端工具的原始块）再发回去继续，不追加用户消息（jcode `jcode-provider-anthropic/src/lib.rs:238-243,384`）；`refusal` → `filtered`，显示拒绝说明（pi `anthropic-messages.ts:1946-1949`），不重试；不认识的停止原因归为 `other`，不像 pi 那样直接抛错丢掉整个回复 | 插 |
 | Google 的 `promptFeedback.blockReason`（提示词被拦截） | 映射成 `refusal`，不重试（参考项目都没处理，这是 mare 自己的决定；以前会被当成断流重试 5 次） | 插（`provider-google`） |
-| 认证失败和传输方式回退 | WebSocket 重试用完后退回 HTTPS（Codex `responses_retry.rs:30-47`）（WebSocket 传输尚未实现；`provider/transport` 是接入点，实现时再做回退） | 插（`provider-openai`） |
+| 认证失败和传输方式回退 | WebSocket 重试用完后退回 HTTPS（Codex `responses_retry.rs:30-47`）；`provider-openai` 已实现 WebSocket 连接复用和 HTTP 回退，`provider/transport` 可替换传输方式 | 插（`provider-openai`） |
 | 重试抖动 | 对称 ±10%，在上限处截断（dsh `llm-retry/src/index.ts:59-64`、Codex `codex-client/src/retry.rs`） | 插 |
 
 **二、终端和界面**（放进渲染器那一批；全部在核心，表格类数据开放给插件追加）
@@ -1973,7 +1986,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 | 崩溃或被强杀后终端停在 Kitty 模式、光标隐藏 | 退出时按 jcode `docs/TERMINAL_CAPABILITIES.md` §5、§7 的清单复位（光标、备用屏幕、鼠标、粘贴、Kitty、SGR、`modifyOtherKeys`）；启动时**不盲目出栈**（可能弹掉父程序的），只在确认是自己上次残留时处理；崩溃报告里提示可以运行 `reset`（Alacritty、WezTerm 不会自动复位 Kitty 模式） |
 | 终端已经关掉却没收到 SIGHUP | 读 stdin 遇到 EOF 或 EIO 就按挂断处理，不在后台空跑；不做定期轮询（jcode `terminal_liveness.rs` 的轮询不照）。终端输入用 termina 的同步读取（第 2 节），它读到 EOF 时返回 `UnexpectedEof`，经 mare 自己的 `tty::Events` 交给事件循环按挂断处理（termina 的 `EventStream` 会吞掉这个错误，所以不用它）（换掉 crossterm 的原因：crossterm 0.29 在这里会忙循环，100% 占用 CPU，见第 2 节） |
 | 退出时还有后台任务 | 用户主动退出时（信号和终端关闭除外），设置了 exit guard 就发 `app/exit_requested`，由 `jobs` 插件弹窗确认（全部停止并退出 / 取消）；headless 不询问；续接时告诉模型哪些后台任务已经丢失 | 插（`jobs`），事件在核 |
-| macOS 上崩溃后留下的进程组 | `<state>/pgroups/<pid>` 登记表（带启动时间，防止 pid 复用），启动时清理上次崩溃留下的组；**登记表也要覆盖 `mare.proc.run`、PTY 和 MCP stdio 起的进程**（目前只覆盖一部分，要补） | 核 |
+| macOS 上崩溃后留下的进程组 | `<state>/pgroups/<pid>` 登记表（带启动时间，防止 pid 复用），启动时清理上次崩溃留下的组；登记覆盖 `mare.proc.run`、`mare.proc.spawn`、后台任务、PTY 和 MCP stdio 起的进程。读取残缺或损坏的登记表时拒绝超出正 `pid_t` 范围的组 ID，避免转换后误向单个进程发信号 | 核 |
 | 没有括号粘贴时多行粘贴被提交 | 照 Codex `bottom_pane/paste_burst.rs` 的粘贴连发判断；粘贴连发判断默认只在 Windows 打开（Windows 传统控制台没有括号粘贴），`paste_burst` 可以覆盖；Unix 上快速的按键流（比如 `tmux send-keys`）照常提交 |
 | 括号粘贴结束后多送一个 Enter（Windows Terminal、conhost） | 括号粘贴结束后 150ms 内的单独 Enter 忽略（jcode `app/input/paste_guard.rs:1-30`，#544） |
 | tmux 里 Shift+Enter 变成 Enter | 退路是行尾反斜杠加 Enter、Alt+Enter，`mare doctor` 检查 tmux 的 `extended-keys` 设置；tmux 的 `extended-keys-format` 是 `xterm` 时、以及在 iTerm2 里，不请求按键释放事件（Codex `tui/keyboard_modes.rs:145-165`）；`modifyOtherKeys` 的专门解析以后再做（第 5.3 节） |
@@ -2039,6 +2052,8 @@ end
 ```
 
 - 项目里的 `.mare/init.lua` 在用户配置之后执行，只在信任的项目里加载；
+- 用户配置可以通过 `require("settings")` 加载用户配置目录下 `lua/settings.lua` 或 `lua/settings/init.lua`；可信项目配置先查 `.mare/lua/`，再查用户目录。同一次配置求值按层缓存，`/reload config` 重新求值；配置缓存不覆盖插件的 `package.loaded`。都找不到时回退 Lua 普通 `require`，其搜索路径可能包含工作目录，因此目录信任本身不是任意 Lua 加载的沙箱；
+- 目录信任是对目录中允许加载的项目配置和插件的持续信任，不是对某次文件内容或完整依赖集合的固定批准；
 - **mare 在运行时修改的设置，不写回 `init.lua`**：比如 `/model`、`/effort` 选过的值，写进 `~/.local/state/mare/state.json`，下次启动时作为默认值，`init.lua` 里明确写了的值优先。这样 `init.lua` 可以完全交给 chezmoi 管理，不会被程序改动；
 - 类型定义（`types/mare.lua`）同样覆盖 `mare.setup`、`mare.plugin`、`mare.packages`、`mare.tool`，写配置时也有补全和检查。
 
@@ -2049,7 +2064,7 @@ end
 - **核心选项**照 Neovim 的 `vim.o`：`mare.o.model`、`mare.o.effort`、`mare.o.theme`、`mare.o.notify`（何时发终端通知）、`mare.o.scroll_lines`、`mare.o.editor`（Ctrl+G 用的编辑器）等。读写都用 `mare.o.xxx`，写入后立即生效；
 - **插件选项**放在每个插件的 `opts` 里，类型和默认值写进 `types/mare.lua`，写配置时有补全和类型检查。`mare.plugin(name, opts)` 做深度合并（照 lazy.nvim 的 `opts` 合并规则：表递归合并，列表整体替换）；
 - **不做强制的 schema 校验**（照 pi 和 dsh），但类型不对、名字拼错（不存在的选项）时给出警告，并提示最接近的正确名字；
-- **`/config`**：列出所有选项的当前值，以及这个值是从哪一层来的（默认值、用户配置、项目配置、命令行、运行时）。照 Neovim 的 `:verbose set`，能看到是哪个文件的哪一行设置的。
+- **`/config`**：列出所有选项的当前值，以及这个值是从哪一层来的（默认值、用户配置、项目配置、命令行、运行时）。照 Neovim 的 `:verbose set`，能看到是哪个文件的哪一行设置的。 列表、详情和筛选共用脱敏：递归遮盖凭据字段、通用 headers 和 query 参数；插件可用 `mare.config_sensitive("plugins.<name>.<path>")` 标记自定义敏感值。不能声称这会自动清理任意插件输出或外部日志。
 
 **二、配置分层，优先级从低到高**
 
@@ -2080,7 +2095,7 @@ end
 
 **四、改了马上生效**
 
-- `/reload config`：重新执行 `init.lua` 和项目配置，对比前后的差异，只重载受影响的插件，不用重启；
+- `/reload config`：重新执行 `init.lua` 和项目配置，对比前后的差异，只重载受影响的插件，不用重启；受管理配置应先暂存并校验，成功后提交，失败或取消时保留旧选项、事件、快捷键和组件注册；不能回滚配置 Lua 自行写文件、启动进程或发送请求等外部副作用。函数变更检测还要考虑捕获值；无法比较的状态可以保守触发重载。（当前实现）已覆盖若干错误和取消恢复及常见捕获值；快捷键、渲染器和状态栏注册在配置成功前暂存，事件订阅在提交时切换，其他协程创建的注册不会归属于该次配置；配置文件及其模块在求值期间使用独立的 `mare.config` 视图，运行中的插件仍读取已提交的真实配置表。配置环境中的 `mare` 是转发视图，表身份和对 `config` 以外字段的 `rawget(mare, ...)` 不等同于运行时的 `mare`。重新获取 `mare.o` 和调用 `mare.config_sources()` 时配置协程看到新值，其他协程看到旧值；通过选项代理（包括先前缓存的代理）或配置 API 的并发写入会报错并提示重试，直接修改已提交配置表或选项默认表被检测到时会中止重载而保留该修改。插件定义准备或 apply 失败会报告给调用方，失败或取消的插件会在下次重载时重试。但其他共享状态仍未全部隔离，也不能保证配置与所有插件状态作为一个事务共同回滚；
 - 写入 `mare.o.xxx` 立即生效；
 - 主题、样式、快捷键、提示词段落的修改，下一帧或者下一次请求就生效。注意：提示词段落一改，请求前缀就变了，缓存会失效一次。
 

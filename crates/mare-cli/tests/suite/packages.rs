@@ -85,14 +85,26 @@ async fn a_package_needing_a_newer_mare_is_not_loaded_and_says_why() {
         .unwrap();
         let mut b = env.host().user_config(false);
         b.opts.config = json!({ "model": "faux/echo" });
-        let h = mare_host::Host::new(b.opts).await.unwrap();
-        let problems = h.kernel.problems().join("\n");
-        assert!(problems.contains("me/future not loaded: needs mare >=99.0"), "{problems}");
-        let loaded: bool = eval(&h, "return mare.g.future == true").await;
-        assert!(!loaded);
+        // SPEC §3.3: reported clearly and the first request is blocked — mare still starts, so
+        // /pkg and /reload can repair it
+        let h = mare_host::Host::new(b.opts).await.expect("startup must not refuse an unavailable package");
+        let problem = blocked_reason(&h).await.expect("requests are blocked");
+        assert!(problem.contains("me/future") && problem.contains("needs mare >=99.0"), "{problem}");
+        assert!(problem.contains("/pkg"), "{problem}");
+        assert!(h.kernel.problems().iter().any(|p| p.contains("me/future")), "{:?}", h.kernel.problems());
+        let prompt = h.prompt("hello", json!({})).await.unwrap();
+        assert!(prompt.to_string().contains("required packages unavailable"), "{prompt}");
         h.shutdown().await;
     })
     .await
+}
+
+/// The `request/ready` deny reason (startup or reload incomplete), or None when requests may run.
+async fn blocked_reason(h: &mare_host::Host) -> Option<String> {
+    global(h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
+    let (decision, reason): (String, Option<String>) =
+        eval(h, "local v = RC:policy('request/ready', {}); return v.decision, v.reason").await;
+    (decision == "deny").then(|| reason.unwrap_or_default())
 }
 
 #[tokio::test]
@@ -490,7 +502,7 @@ mare.packages {{
   {{ "me/alpha", url = {:?},
      init = function(pkg) mare.g.init_before_apply = (mare.g.alpha == nil) end,
      config = function(pkg, opts) mare.g.config_runs = (mare.g.config_runs or 0) + 1 end }},
-  {{ "me/broken", url = {:?}, config = function() mare.g.broken_config = true end }},
+  {{ "me/broken", url = {:?}, enabled = false, config = function() mare.g.broken_config = true end }},
 }}
 "#,
             alpha.path().to_string_lossy(),
@@ -504,7 +516,7 @@ mare.packages {{
             eval(&h, "return mare.g.init_before_apply, mare.g.config_runs, mare.g.broken_config == true").await;
         assert!(before, "init runs before the package's plugins load");
         assert_eq!(runs, 1);
-        assert!(!broken, "config() of a package that failed to install doesn't run");
+        assert!(!broken, "config() of a disabled package doesn't run");
         // init.lua now declares beta instead of alpha: /reload installs beta, unloads alpha
         init(format!(
             r#"mare.setup {{ model = "faux/echo" }}
@@ -540,6 +552,239 @@ async fn mare_init_keeps_a_luarc_the_user_changed() {
         let out = mare_plugin::runtime::init().unwrap().join("\n");
         assert!(out.contains("kept") && out.contains(".luarc.json"), "{out}");
         assert_eq!(std::fs::read_to_string(&luarc).unwrap(), "{ \"mine\": true }\n");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn interactive_start_waits_for_first_frame_before_installing_required_package() {
+    local(async {
+        let env = TestEnv::new().await;
+        let repo = package_repo("startup_probe", None, "v1.0.0");
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            format!(
+                "mare.setup {{ model = 'faux/echo' }}; mare.packages {{ {{ 'me/startup', url = {:?} }} }}",
+                repo.path().to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let opts = env.host().user_config(false).no_session().opts;
+        let ui = mare_shared::ui::UiShared::new();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let startup = tokio::task::spawn_local(mare_host::Host::with_ui_first_frame(opts, ui, tx));
+        let release = tokio::time::timeout(std::time::Duration::from_secs(5), rx).await.unwrap().unwrap();
+        assert!(!startup.is_finished(), "host must wait for the input frame");
+        assert!(mare_pkg::installed(&json!({ "packages": [{ "name": "me/startup", "url": repo.path() }] })).is_empty());
+        release.send(()).unwrap();
+        let h = tokio::time::timeout(std::time::Duration::from_secs(30), startup).await.unwrap().unwrap().unwrap();
+        assert!(eval::<bool>(&h, "return mare.g.startup_probe == true").await);
+        assert!(h.kernel.plugin_status().iter().any(|(name, _, active)| name == "permissions" && *active));
+        assert!(h.prompt("hello", json!({})).await.unwrap()["error"].is_null());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn interactive_start_blocks_requests_for_a_missing_package() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        let missing = env.cwd.join("no-such-local-repo.git");
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            format!(
+                "mare.setup {{ model = 'faux/echo' }}; mare.packages {{ {{ 'me/missing', url = {:?} }} }}",
+                missing.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let opts = env.host().user_config(false).no_session().opts;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let startup =
+            tokio::task::spawn_local(mare_host::Host::with_ui_first_frame(opts, mare_shared::ui::UiShared::new(), tx));
+        tokio::time::timeout(std::time::Duration::from_secs(5), rx).await.unwrap().unwrap().send(()).unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(30), startup).await.unwrap().unwrap();
+        let h = result.expect("startup must not refuse a missing package");
+        let reason = blocked_reason(&h).await.expect("the first request is blocked");
+        assert!(reason.contains("required packages unavailable") && reason.contains("me/missing"), "{reason}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn interactive_frame_and_input_precede_slow_package_install() {
+    use std::io::{Read, Write};
+    use std::os::fd::{FromRawFd, RawFd};
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    local(async {
+        let env = TestEnv::new().await;
+        let repo = package_repo("slow_start", None, "v1.0.0");
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), format!(
+            "mare.setup {{ model = 'faux/echo', logo = false }}; mare.packages {{ {{ 'me/slow', url = {:?} }} }}",
+            repo.path().to_string_lossy()
+        )).unwrap();
+        let real_git = Command::new("which").arg("git").output().unwrap();
+        let real_git = String::from_utf8(real_git.stdout).unwrap().trim().to_string();
+        let bin = env.home.path().join("test-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let wrapper = bin.join("git");
+        std::fs::write(&wrapper, format!("#!/bin/sh\nprintf started > \"$MARE_TEST_GIT_STARTED\"\nwhile [ ! -f \"$MARE_TEST_GIT_RELEASE\" ]; do /bin/sleep 0.05; done\nexec {:?} \"$@\"\n", real_git)).unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = env.home.path().join("git-started");
+        let release = env.home.path().join("git-release");
+        let mut master: RawFd = -1;
+        let mut slave: RawFd = -1;
+        let mut size = libc::winsize { ws_row: 30, ws_col: 100, ws_xpixel: 0, ws_ypixel: 0 };
+        // SAFETY: openpty writes two descriptors and uses a valid winsize; the descriptors are
+        // transferred to owned File values exactly once below.
+        assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) }, 0);
+        // SAFETY: openpty returned valid owned descriptors; dup creates distinct owned handles.
+        let mut master = unsafe { std::fs::File::from_raw_fd(master) };
+        let slave = unsafe { std::fs::File::from_raw_fd(slave) };
+        let flags = unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&master), libc::F_GETFL) };
+        assert!(flags >= 0);
+        assert_eq!(unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&master), libc::F_SETFL, flags | libc::O_NONBLOCK) }, 0);
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let mut child = Command::new(mare_bin()).arg("--no-session")
+            .env("MARE_HOME", env.home.path()).env("MARE_NO_TERM_PROBE", "1")
+            .env("MARE_TEST_GIT_STARTED", &started).env("MARE_TEST_GIT_RELEASE", &release)
+            .env("PATH", path).env("TERM", "xterm-256color")
+            .current_dir(&env.cwd)
+            .stdin(Stdio::from(slave.try_clone().unwrap())).stdout(Stdio::from(slave.try_clone().unwrap())).stderr(Stdio::from(slave))
+            .spawn().unwrap();
+        let mut parser = vt100::Parser::new(std::num::NonZeroU16::new(30).unwrap(), std::num::NonZeroU16::new(100).unwrap(), 2000);
+        let mut bytes = [0u8; 8192];
+        let start = Instant::now();
+        let mut queued = false;
+        let mut released = false;
+        let mut answered = false;
+        while start.elapsed() < Duration::from_secs(30) {
+            match master.read(&mut bytes) {
+                Ok(n) if n > 0 => parser.process(&bytes[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {},
+                Ok(_) => {},
+                Err(e) => panic!("reading startup pty: {e}"),
+            }
+            let screen = parser.screen().contents();
+            if started.exists() && screen.contains("Installing required plugins") && !queued {
+                master.write_all(b"hello\r").unwrap();
+                queued = true;
+            }
+            if queued && screen.contains("1 queued") && !released {
+                assert!(!screen.contains("echo: hello"), "request started before installation: {screen}");
+                std::fs::write(&release, "go").unwrap();
+                released = true;
+            }
+            if released && screen.contains("echo: hello") { answered = true; break; }
+            if let Some(status) = child.try_wait().unwrap() { panic!("mare exited {status}; screen: {screen}"); }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let screen = parser.screen().contents();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(queued && released && answered, "queued={queued} released={released} answered={answered}; screen: {screen}");
+    }).await
+}
+
+#[tokio::test]
+async fn interactive_start_blocks_requests_for_a_failed_package_plugin() {
+    local(async {
+        let env = TestEnv::new().await;
+        let repo = package_repo("broken_start", None, "v1.0.0");
+        std::fs::write(
+            repo.path().join("plugins/broken_start/init.lua"),
+            "return { name = 'broken_start', apply = function() error('startup plugin sentinel') end }",
+        )
+        .unwrap();
+        git(repo.path(), &["add", "-A"]);
+        git(repo.path(), &["commit", "-q", "-m", "break plugin"]);
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            format!(
+                "mare.setup {{ model = 'faux/echo' }}; mare.packages {{ {{ 'me/broken', url = {:?}, branch = 'main' }} }}",
+                repo.path().to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let opts = env.host().user_config(false).no_session().opts;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let startup =
+            tokio::task::spawn_local(mare_host::Host::with_ui_first_frame(opts, mare_shared::ui::UiShared::new(), tx));
+        tokio::time::timeout(std::time::Duration::from_secs(5), rx).await.unwrap().unwrap().send(()).unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(30), startup).await.unwrap().unwrap();
+        let h = result.expect("startup must not refuse a failed plugin");
+        let reason = blocked_reason(&h).await.expect("the first request is blocked");
+        assert!(reason.contains("broken_start") && reason.contains("failed to start"), "{reason}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn noninteractive_modes_block_requests_for_an_unavailable_package() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        let missing = env.cwd.join("missing-required-directory");
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            format!(
+                "mare.setup {{ model = 'faux/echo' }}; mare.packages {{ {{ dir = {:?}, name = 'local-missing' }} }}",
+                missing.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        for mode in [
+            mare_shared::ui::Mode::Print,
+            mare_shared::ui::Mode::Json,
+            mare_shared::ui::Mode::Rpc,
+            mare_shared::ui::Mode::Acp,
+        ] {
+            let mut opts = env.host().user_config(false).no_session().opts;
+            opts.mode = mode;
+            let h = mare_host::Host::new(opts).await.expect("startup must not refuse a missing package");
+            let reason = blocked_reason(&h).await.unwrap_or_else(|| panic!("{mode:?} accepted a missing package"));
+            assert!(reason.contains("local-missing"), "{mode:?}: {reason}");
+            let prompt = h.prompt("hello", json!({})).await.unwrap();
+            assert!(prompt.to_string().contains("local-missing"), "{mode:?}: {prompt}");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+/// A plugin that fails to start blocks requests the same way whether or not any package is
+/// declared; a full /reload after the fix lifts the block.
+#[tokio::test]
+async fn a_failed_user_plugin_blocks_requests_without_packages_until_reload() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugin = env.config_dir().join("plugins/broken_user/init.lua");
+        std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
+        std::fs::write(
+            &plugin,
+            "return { name = 'broken_user', apply = function() error('user plugin sentinel') end }",
+        )
+        .unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }").unwrap();
+        let opts = env.host().user_config(false).no_session().opts;
+        let h = mare_host::Host::new(opts).await.expect("startup must not refuse a failed plugin");
+        let reason = blocked_reason(&h).await.expect("requests are blocked");
+        assert!(reason.contains("broken_user") && reason.contains("failed to start"), "{reason}");
+        std::fs::write(&plugin, "return { name = 'broken_user', apply = function() end }").unwrap();
+        let out = h.reload_all().await.unwrap();
+        assert_eq!(out["notices"], json!([]), "{out}");
+        assert_eq!(blocked_reason(&h).await, None, "a full reload lifts the block");
+        h.shutdown().await;
     })
     .await
 }
