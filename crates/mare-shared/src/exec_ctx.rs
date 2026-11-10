@@ -57,11 +57,42 @@ pub async fn run_in(lua: &Lua, ctx: Table, f: Function, args: MultiValue) -> mlu
 }
 
 /// `coroutine.create` / `coroutine.wrap` that propagate the caller's context to the new
-/// coroutine (installed over the stdlib versions).
+/// coroutine, and a `coroutine.resume` that lets async primitives work inside them (installed
+/// over the stdlib versions).
+///
+/// An async primitive (`mare.ui.confirm`, `mare.task.sleep`, …) waits by yielding mlua's
+/// "pending" marker to the poller of the async thread it runs in. Inside a coroutine the code
+/// made itself (a key binding written as `coroutine.wrap(function() … end)()`), that yield
+/// stopped at the nearest `resume` instead: the primitive "returned" the marker at once and its
+/// coroutine was never resumed — a dialog that opened but whose answer went nowhere. `resume`
+/// now passes the marker on up (while the caller can yield) and resumes the inner coroutine
+/// with whatever the poller sends back, so the wait goes through every level.
 pub fn install_coroutine_inheritance(lua: &Lua) -> mlua::Result<()> {
     let co: Table = lua.globals().get("coroutine")?;
     let create: Function = co.get("create")?;
-    let wrap_resume: Function = co.get("resume")?;
+    let raw_resume: Function = co.get("resume")?;
+    let transparent: Function = lua
+        .load(
+            r#"local resume, yield, isyieldable, status, PENDING = ...
+            local pack, unpack = table.pack, table.unpack
+            return function(co, ...)
+              local r = pack(resume(co, ...))
+              while r[1] and r.n == 2 and r[2] == PENDING and isyieldable() and status(co) == "suspended" do
+                r = pack(resume(co, yield(PENDING)))
+              end
+              return unpack(r, 1, r.n)
+            end"#,
+        )
+        .set_name("=coroutine.resume")
+        .call((
+            raw_resume,
+            co.get::<Function>("yield")?,
+            co.get::<Function>("isyieldable")?,
+            co.get::<Function>("status")?,
+            Value::LightUserData(Lua::poll_pending()),
+        ))?;
+    co.set("resume", transparent.clone())?;
+    let wrap_resume = transparent;
     co.set(
         "create",
         lua.create_function(move |lua, f: Function| {

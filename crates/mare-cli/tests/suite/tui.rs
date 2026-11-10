@@ -1870,3 +1870,39 @@ async fn dropped_image_paths_become_image_attachments() {
     })
     .await
 }
+
+/// A key binding written as a coroutine of its own (`coroutine.wrap(function() … end)()`) can
+/// wait on a dialog: the async wait passes through the inner coroutine (it used to end there —
+/// the dialog opened, but its answer went nowhere).
+#[tokio::test]
+async fn a_key_binding_can_wait_on_a_dialog_from_a_nested_coroutine() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        exec(
+            &t.vt.host,
+            r#"mare.keymap.set("editor", "<C-x>", function()
+                 coroutine.wrap(function()
+                   local ok = mare.ui.confirm("Nested?")
+                   mare.task.sleep(1)
+                   mare.g.nested = ok and "yes" or "no"
+                 end)()
+               end)"#,
+        )
+        .await;
+        t.step().await;
+        t.ctrl('x');
+        t.until("the dialog", |s| s.contains("Nested?")).await;
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.until("the dialog to close", |s| !s.contains("Nested?")).await;
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            t.step().await;
+            if eval::<Option<String>>(&t.vt.host, "return mare.g.nested").await.as_deref() == Some("yes") {
+                break;
+            }
+            assert!(Instant::now() < end, "the answer never reached the binding");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+}
