@@ -467,8 +467,23 @@ return {
 			U.finish(U.push(kind, t))
 		end
 
+		-- "⎿ Interrupted" already shown for the turn the next `<turn_aborted>` marker ends
+		local interrupted_shown = false
+
 		local function push_user(text)
+			interrupted_shown = false
 			push_done("user", { node = U.UserMessage:render(text) })
+		end
+
+		--- "⎿ Interrupted" under what the interrupted turn left (live and replayed alike)
+		local function push_interrupted()
+			interrupted_shown = true
+			push_done("info", {
+				node = ui.Line({
+					ui.Span("  ⎿  "):hl("MareToolGutter"),
+					ui.Span("Interrupted"):hl("MareWarning"),
+				}),
+			})
 		end
 
 		--- `!cmd` as the model sees it (shell-mode's `<bash command="…" exit_code="N">` message,
@@ -505,9 +520,14 @@ return {
 
 		--- a user-role message that isn't the user's prompt, shown as a notice: its first line
 		--- (a finished background job, …). The interrupt marker (`<turn_aborted>`, for the model
-		--- only) shows nothing: the answer it follows already reads "Interrupted".
+		--- only) never shows its text: it reads "Interrupted", unless the answer it follows
+		--- already does (a turn stopped mid-tool or before any reply has no such answer).
 		local function push_notification(m)
 			if m.turn_aborted then
+				if not interrupted_shown then
+					push_interrupted()
+				end
+				interrupted_shown = false
 				return
 			end
 			local first = string.match(user_text(m) or "", "^[^\n]*") or ""
@@ -610,6 +630,7 @@ return {
 		end
 
 		ctx:on("agent/start", function()
+			interrupted_shown = false
 			cur.out_chars = 0
 			cur.started = mare.task.now()
 			working("Thinking")
@@ -629,12 +650,7 @@ return {
 				if m.stop_reason == "error" then
 					push_done("error", { node = U.Notice:render(clean_error(m.error or "error"), "error") })
 				elseif m.stop_reason == "aborted" then
-					push_done("info", {
-						node = ui.Line({
-							ui.Span("  ⎿  "):hl("MareToolGutter"),
-							ui.Span("Interrupted"):hl("MareWarning"),
-						}),
-					})
+					push_interrupted()
 				end
 			end
 		end)
@@ -800,6 +816,7 @@ return {
 		ctx:on("session/loaded", function(ev)
 			U.clear()
 			group = nil -- its block went with the clear
+			interrupted_shown = false
 			local title = ev.name and ("Resumed: " .. ev.name)
 				or (ev.navigated and "Moved to branch" or "Resumed session")
 			push_done("info", { node = ui.Line({ ui.Span("⎯ " .. title .. " ⎯"):hl("MareDim") }) })
@@ -852,6 +869,9 @@ return {
 						elseif b.type == "tool_call" then
 							pending[b.id] = b
 						end
+					end
+					if m.stop_reason == "aborted" then
+						push_interrupted()
 					end
 				elseif m.role == "tool_result" then
 					local call = pending[m.tool_call_id] or { name = m.tool_name, arguments = {} }

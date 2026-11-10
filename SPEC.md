@@ -1860,7 +1860,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 
 **另外**：
 - **活动区有选区时 Ctrl+C 复制选区**，不清草稿、不中断（照 jcode `input.rs:2689`）；
-- **中断之后**：已经输出的半截回答保留并标成 `interrupted`，没跑完的工具调用补上“已中断”的结果；下一轮开头给模型一条 `<turn_aborted>` 说明（照 Codex `core/src/context/turn_aborted.rs:29`），**界面上不显示这条内部标记**，也不显示 shell 的内部起止标记（2026-11-09 实测发现会漏出 `__MARE_BASH_START_…__` 和原始的 `<turn_aborted>` 标签）；
+- **中断之后**：已经输出的半截回答保留并标成 `interrupted`，没跑完的工具调用补上“已中断”的结果；下一轮开头给模型一条 `<turn_aborted>` 说明（照 Codex `core/src/context/turn_aborted.rs:29`），**界面上不显示这条内部标记**（它所在的位置显示一行 `⎿ Interrupted`，实时和恢复会话重放时一样，每个被中断的轮次一行），也不显示 shell 的内部起止标记（2026-11-09 实测发现会漏出 `__MARE_BASH_START_…__` 和原始的 `<turn_aborted>` 标签）；
 - **底部提示**：模型输出期间显示 “esc to interrupt”；准备退出期间显示 “Press Ctrl+C again to exit”；停止工具期间显示 “stopping… (Ctrl+C again to force)”；
 - **卡住的子进程不能挡住退出**：退出时每个插件的退出钩子最多 2 秒，整体最多 4 秒；`job:stop` 等不到进程组清空就返回 `stop_unconfirmed`，照常退出并记日志（第 3.6 节第五部分）。
 

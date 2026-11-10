@@ -1327,7 +1327,9 @@ async fn ctrl_c_with_a_selection_copies_it() {
 }
 
 /// SPEC §6.8.1 "界面上不显示这条内部标记": replaying a session (resume, /tree) shows `!cmd`
-/// messages as commands, notifications as one-line notices, and never `<turn_aborted>`.
+/// messages as commands, notifications as one-line notices, and never `<turn_aborted>` — an
+/// interrupted turn reads "⎿ Interrupted" as it did live, once, whether it was cut off mid-answer
+/// or mid-tool (no aborted answer in front of the marker).
 #[tokio::test]
 async fn replayed_sessions_show_no_internal_markers() {
     local(async {
@@ -1337,16 +1339,28 @@ async fn replayed_sessions_show_no_internal_markers() {
             { "role": "assistant", "content": [{ "type": "text", "text": "half an answer" }], "stop_reason": "aborted" },
             { "role": "user", "notification": true, "turn_aborted": true, "content": [{ "type": "text",
               "text": "<turn_aborted>The user interrupted the previous turn.</turn_aborted>" }] },
+            { "role": "user", "content": [{ "type": "text", "text": "run a tool" }] },
+            { "role": "assistant", "content": [{ "type": "tool_call", "id": "c1", "name": "nap", "arguments": {} }],
+              "stop_reason": "tool_use" },
+            { "role": "tool_result", "tool_call_id": "c1", "tool_name": "nap", "is_error": true,
+              "content": [{ "type": "text", "text": "Aborted" }] },
+            { "role": "user", "notification": true, "turn_aborted": true, "content": [{ "type": "text",
+              "text": "<turn_aborted>The user interrupted the previous turn.</turn_aborted>" }] },
             { "role": "user", "shell": true, "content": [{ "type": "text",
               "text": "<bash command=\"echo hi\" exit_code=\"0\">\nhi\n</bash>" }] },
             { "role": "user", "notification": true, "content": [{ "type": "text",
               "text": "[background job bash-1 finished: completed — nap]\nmore detail" }] }
         ]);
         t.vt.host.emit_json("session/loaded", json!({ "messages": msgs })).await;
-        t.until("the replay", |s| s.contains("half an answer") && s.contains("background job bash-1")).await;
+        t.until("the replay", |s| s.contains("background job bash-1")).await;
         let h = t.history();
         assert!(!h.contains("turn_aborted") && !h.contains("<bash"), "{h}");
         assert!(h.contains("! echo hi") && !h.contains("more detail"), "{h}");
+        let marks: Vec<_> = h.lines().filter(|l| l.contains("Interrupted")).collect();
+        assert_eq!(marks.len(), 2, "one per interrupted turn:\n{h}");
+        let (answer, tool) = (h.find("half an answer").unwrap(), h.find("run a tool").unwrap());
+        let first = h.find("Interrupted").unwrap();
+        assert!(answer < first && first < tool && h.rfind("Interrupted").unwrap() > tool, "{h}");
     })
     .await
 }
