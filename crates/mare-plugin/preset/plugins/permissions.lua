@@ -1232,6 +1232,15 @@ return {
 				}
 			end
 
+			-- read-only: an approved write runs with the workspace writable, this call only; nothing
+			-- else (network, reads) widens with it. Decided before the rule and session checks, so
+			-- a repeat covered by "allow for this session" / a remembered rule runs the same way
+			-- as the call that was approved (instead of hitting the read-only sandbox)
+			if sandbox == nil and preset == "read-only" and info.side_effect == "write" then
+				local base = base_spec()
+				sandbox = base and writes_widened(base) or nil
+			end
+
 			-- rule allow / prompt
 			if rule and rule.decision == "allow" then
 				if rule.scope then
@@ -1255,13 +1264,7 @@ return {
 				return ask()
 			end
 			if preset == "read-only" and info.side_effect == "write" then
-				-- the approved write runs with the workspace writable, this call only; nothing else
-				-- (network, reads) widens with it
-				if sandbox == nil then
-					local base = base_spec()
-					sandbox = base and writes_widened(base) or nil
-				end
-				return ask()
+				return ask() -- with the workspace writable for this call (above)
 			end
 			if reused_scope then
 				return auto_allow("approved scope", sandbox, { scope = reused_scope })

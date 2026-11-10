@@ -1437,7 +1437,22 @@ struct PolicySnapshot {
     current: Option<Policy>,
     generation: u64,
     ceiling: Option<Policy>,
+    /// calls the parent's approval path approved above the ceiling (newest last, bounded)
+    lifts: Vec<Lift>,
 }
+
+/// A child call the parent's approval path approved (SPEC §5.9 part six): it runs with the policy
+/// it was approved under, not clipped to the inherited ceiling — the same escalation the main
+/// agent gets. `call_id = None` covers every identical call (an "allow for this session" or
+/// "remember" answer); `policy = None` = approved to run unconfined.
+#[derive(Clone)]
+struct Lift {
+    call_id: Option<String>,
+    key: String,
+    policy: Option<Policy>,
+}
+
+const MAX_LIFTS: usize = 64;
 
 pub fn current(lua: &Lua) -> Option<Policy> {
     lua.app_data_ref::<PolicyState>()
@@ -1465,6 +1480,36 @@ pub fn set_inherited_ceiling(lua: &Lua, policy: Option<Policy>) {
         g.ceiling = policy;
         g.generation = g.generation.wrapping_add(1);
     }
+}
+
+/// Record an approval answered by the parent for a child call (only meaningful under an
+/// inherited ceiling; host-side, so nothing in the child VM can grant itself one). `key` is the
+/// call's approval key (tool, arguments, cwd); `call_id = None` approves every identical call.
+pub fn lift_ceiling(lua: &Lua, call_id: Option<&str>, key: &str, policy: Option<Policy>) {
+    if let Some(state) = lua.app_data_ref::<PolicyState>() {
+        let mut g = state.0.write().unwrap_or_else(|e| e.into_inner());
+        if g.ceiling.is_none() {
+            return;
+        }
+        let call_id = call_id.map(str::to_string);
+        g.lifts.retain(|l| !(l.key == key && l.call_id == call_id));
+        g.lifts.push(Lift { call_id, key: key.to_string(), policy });
+        if g.lifts.len() > MAX_LIFTS {
+            g.lifts.remove(0);
+        }
+    }
+}
+
+/// The approved limit for a call running under a lifted ceiling: `Some(limit)` (where `None`
+/// inside means unconfined) or `None` when the ceiling applies as usual.
+pub fn lifted(lua: &Lua, call_id: Option<&str>, key: &str) -> Option<Option<Policy>> {
+    let state = lua.app_data_ref::<PolicyState>()?;
+    let g = state.0.read().unwrap_or_else(|e| e.into_inner());
+    g.lifts
+        .iter()
+        .rev()
+        .find(|l| l.key == key && (l.call_id.is_none() || l.call_id.as_deref() == call_id))
+        .map(|l| l.policy.clone())
 }
 
 pub fn enforce_ceiling(lua: &Lua, policy: Option<Policy>) -> Option<Policy> {

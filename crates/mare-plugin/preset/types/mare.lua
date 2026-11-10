@@ -2457,7 +2457,9 @@ function mare.keymap.list() end
 mare.exec = {}
 --- Run `fn(...)` tagged with `ctx` (an outer context is never replaced).
 ---@async
----@param ctx {tool: string, call_id?: string, cwd?: string, sandbox?: any, unconfined?: boolean}
+--- `approval_key` names the frozen call (tools service): in a sub-agent, a call the parent
+--- approved is matched by it and escapes the inherited ceiling (SPEC §5.9 part six).
+---@param ctx {tool: string, call_id?: string, approval_key?: string, cwd?: string, sandbox?: any, unconfined?: boolean}
 ---@param fn async fun(...): ...
 function mare.exec.run(ctx, fn, ...) end
 --- The calling code's context (nil outside tool calls). `denials` lists refusals so far.

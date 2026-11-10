@@ -42,11 +42,31 @@ pub fn active(lua: &Lua) -> mlua::Result<Option<Active>> {
     // `sandbox = false` in a context never means "off" (SPEC §5.9): a vote or tool can't switch
     // the sandbox off by omission or `false`; only an explicit danger-full-access policy (an
     // approved escalation, or the session's own preset) runs unconfined
-    let policy = match exec_ctx::field(&ctx, "sandbox") {
-        Value::Nil | Value::Boolean(false) => crate::ossandbox::current(lua),
-        spec => Policy::from_lua(lua, &spec, &cwd)?,
+    let (policy, explicit) = match exec_ctx::field(&ctx, "sandbox") {
+        Value::Nil | Value::Boolean(false) => (crate::ossandbox::current(lua), false),
+        spec => (Policy::from_lua(lua, &spec, &cwd)?, true),
     };
-    let policy = crate::ossandbox::enforce_ceiling(lua, policy);
+    // a child call the parent's approval path approved escalates like the main agent's (SPEC
+    // §5.9 part six): its own per-call policy, limited by what was approved instead of the
+    // inherited ceiling
+    let lift = match (explicit, exec_ctx::field(&ctx, "approval_key")) {
+        (true, Value::String(key)) => {
+            let id = match exec_ctx::field(&ctx, "call_id") {
+                Value::String(s) => Some(s.to_string_lossy()),
+                _ => None,
+            };
+            crate::ossandbox::lifted(lua, id.as_deref(), &key.to_string_lossy())
+        }
+        _ => None,
+    };
+    let policy = match lift {
+        Some(limit) => match (policy, limit) {
+            (p, None) => p,
+            (Some(p), Some(l)) => Some(l.intersect(&p)),
+            (None, Some(l)) => Some(l),
+        },
+        None => crate::ossandbox::enforce_ceiling(lua, policy),
+    };
     Ok(policy.map(|policy| Active { ctx, policy, cwd }))
 }
 

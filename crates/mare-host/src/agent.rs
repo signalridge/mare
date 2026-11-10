@@ -203,16 +203,56 @@ fn bridge_approvals(host: &Host, tx: mpsc::UnboundedSender<ChildEvent>, origin: 
                 serde_json::json!({ "decision": "deny", "unavailable": true,
                     "reason": "approval required but the parent session can't answer" })
             };
+            let (call, verdict) = (req.call.clone(), req.verdict.clone());
             let vote = if tx.send(ChildEvent::Approval(Box::new(req))).is_ok() {
                 rrx.await.unwrap_or_else(|_| gone())
             } else {
                 gone()
             };
+            if vote.get("decision").and_then(|d| d.as_str()) == Some("allow") {
+                lift_approved(&lua, &call, &verdict, vote.get("grant").and_then(|g| g.as_str()))?;
+            }
             json_to_lua(&lua, &vote)
         }
     })?;
     let on: Function = host.root.get("on")?;
     on.call::<Value>((host.root.clone(), "tool/approval", f))?;
+    Ok(())
+}
+
+/// SPEC §5.9 part six: a child call the parent's approval path approved runs the way the main
+/// agent's approved call does — with the per-call policy it was approved under (an escalation
+/// outside the sandbox included), not clipped to the inherited ceiling (Codex
+/// `codex_delegate.rs` answers a delegate's approval in the parent session and its orchestrator
+/// runs the same escalated retry). "Allow once" covers this call; "this session" / "remember"
+/// cover every identical call of this child. Recorded host-side: nothing in the child VM can
+/// grant itself a lift, and a vote with no per-call policy keeps the ceiling.
+fn lift_approved(
+    lua: &Lua,
+    call: &serde_json::Value,
+    verdict: &serde_json::Value,
+    grant: Option<&str>,
+) -> mlua::Result<()> {
+    let (Some(key), Some(spec)) = (
+        call.get("approval_key").and_then(|k| k.as_str()),
+        verdict.get("sandbox").filter(|s| !s.is_null() && **s != serde_json::Value::Bool(false)),
+    ) else {
+        // no per-call policy (`nil` / `false` = the current one): the ceiling applies as usual
+        return Ok(());
+    };
+    // resolved against the root the tool's execution context uses for the same spec
+    let cwd = lua
+        .globals()
+        .get::<Table>("mare")
+        .and_then(|m| m.get::<String>("cwd"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default());
+    let policy = mare_binding::ossandbox::Policy::from_lua(lua, &json_to_lua(lua, spec)?, &cwd)?;
+    let id = match grant {
+        Some("allow_session" | "allow_amend") => None,
+        _ => call.get("id").and_then(|i| i.as_str()),
+    };
+    mare_binding::ossandbox::lift_ceiling(lua, id, key, policy);
     Ok(())
 }
 

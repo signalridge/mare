@@ -597,12 +597,23 @@ return {
 					tool_version = def._version,
 				}
 				snap.hash = snapshot_hash(snap)
+				-- the same call independent of policy changes: a sub-agent's approved escalation
+				-- (answered by the parent) is recorded against it by the host (SPEC §5.9 part six)
+				local approval_key = snapshot_hash({
+					name = snap.name,
+					arguments = snap.arguments,
+					cwd = snap.cwd,
+					sandbox = snap.sandbox,
+					policy_version = "",
+					tool_version = snap.tool_version,
+				})
 				-- the frozen call: one table for the vote, the approval and its result event
 				local frozen = {
 					id = call.id,
 					name = call.name,
 					arguments = clone(snap.arguments),
 					snapshot = snap.hash,
+					approval_key = approval_key,
 					cwd = snap.cwd, -- permission rules with a `cwd` limit check this directory
 				}
 				local verdict = ctx:policy("tool/before", frozen, info)
@@ -670,7 +681,7 @@ return {
 					tool_version = registry[call.name] and registry[call.name]._version,
 				}
 				if snapshot_hash(cur) == snap.hash and registry[call.name] == def then
-					return nil, frozen, sandbox, snap.arguments, snap.hash
+					return nil, frozen, sandbox, snap.arguments, snap.hash, approval_key
 				end
 				def = registry[call.name]
 				if not def then
@@ -760,7 +771,7 @@ return {
 			if not pok then
 				return perr, call
 			end
-			local refused, frozen, sandbox, args, approved_hash = guarded(call, opts, def, info)
+			local refused, frozen, sandbox, args, approved_hash, approval_key = guarded(call, opts, def, info)
 			if refused then
 				return refused, frozen or call
 			end
@@ -806,6 +817,7 @@ return {
 			local ectx = {
 				tool = call.name,
 				call_id = call.id,
+				approval_key = approval_key,
 				cwd = mare.cwd,
 				sandbox = sandbox,
 				unconfined = def.unconfined,
