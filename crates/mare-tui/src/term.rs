@@ -334,6 +334,22 @@ impl Renderer {
             s.push_str("\x1b[?25l");
             self.cursor_visible = false;
         }
+        // a Kitty image that changed or left the live area is deleted by id (SPEC §6.5.1); one
+        // that moved into the scrollback or was redrawn elsewhere replaces its own placement
+        let raws = |rows: &[Vec<Cell>]| -> Vec<u32> {
+            rows.iter().flatten().filter_map(|c| c.raw.as_deref()).flat_map(super::image::kitty_ids).collect()
+        };
+        let old_ids = raws(&self.prev);
+        if !old_ids.is_empty() {
+            let mut keep = raws(&new);
+            keep.extend(commit.iter().filter_map(|l| l.raw.as_deref()).flat_map(super::image::kitty_ids));
+            let mut gone: Vec<u32> = old_ids.into_iter().filter(|id| !keep.contains(id)).collect();
+            gone.sort_unstable();
+            gone.dedup();
+            for id in gone {
+                s.push_str(&super::image::kitty_delete(id));
+            }
+        }
         let mut at = self.cursor_row; // the live-area row the cursor is on
         let h = self.height.max(1);
         let old_len = self.prev.len();
@@ -578,5 +594,30 @@ mod tests {
         assert_eq!(grow.matches("\r\n").count(), 2, "{grow:?}");
         let shrink = s(t.frame(&[], &lines(&["a"]), None));
         assert!(shrink.contains("\x1b[J"), "{shrink:?}");
+    }
+
+    #[test]
+    fn a_kitty_image_that_changes_or_leaves_the_live_area_is_deleted_by_id() {
+        let img = |id: u32| {
+            let mut l = Line::empty();
+            l.raw = Some(format!("\r\x1b_Ga=T,f=100,q=2,C=1,c=1,r=1,i={id},p=1;AAAA\x1b\\").into());
+            l
+        };
+        let del = |id: u32| format!("\x1b_Ga=d,d=i,i={id},p=1,q=2\x1b\\");
+        let mut t = r(20, 10);
+        t.frame(&[], &[Line::raw("a"), img(7)], None);
+        // redrawn one row lower: the same id replaces its placement, nothing is deleted
+        let moved = s(t.frame(&[], &[Line::raw("a"), Line::raw("b"), img(7)], None));
+        assert!(!moved.contains("a=d"), "{moved:?}");
+        // committed into the scrollback: still shown there, not deleted
+        let committed = s(t.frame(&[img(7)], &[Line::raw("c")], None));
+        assert!(!committed.contains("a=d"), "{committed:?}");
+        // changed to another picture, then removed: each old one is deleted once
+        t.frame(&[], &[img(8)], None);
+        let changed = s(t.frame(&[], &[img(9)], None));
+        assert_eq!(changed.matches(&del(8)).count(), 1, "{changed:?}");
+        assert!(crate::out::image_allowed(del(8).as_bytes()));
+        let removed = s(t.frame(&[], &[Line::raw("done")], None));
+        assert!(removed.contains(&del(9)) && !removed.contains(&del(8)), "{removed:?}");
     }
 }
