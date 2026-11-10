@@ -245,6 +245,9 @@ enum AppMsg {
     Caps(serde_json::Value),
     /// a held commit came back from `ui/commit:before` (None: keep the original lines)
     CommitReady(u64, Option<Vec<String>>),
+    /// Trust and startup session work completed; buffered input may now be dispatched.
+    StartupReady,
+    StartupFailed(String),
 }
 
 /// Lines waiting for `ui/commit:before` before they go into scrollback (shown in the live area
@@ -272,6 +275,9 @@ struct App {
     /// notification cards (newest last), auto-dismissed (SPEC §6.3.1)
     notices: Vec<(String, String, Instant)>,
     editor: Editor,
+    /// Input typed before trust and `app/ready` finish; no model request starts yet.
+    startup_pending: Option<Vec<(String, Vec<serde_json::Value>)>>,
+    startup_error: Option<String>,
     hint: Option<String>,
     modal: Option<Modal>,
     /// modals under the current one (`?` help opened from a list returns to it)
@@ -974,8 +980,29 @@ impl App {
         // the menu over the empty input (where Esc would only close it, SPEC §6.8.1 row 7)
         self.completion_seq += 1;
         let images = self.take_images(&text);
+        self.queue_or_submit(text, images);
+    }
+
+    fn queue_or_submit(&mut self, text: String, images: Vec<serde_json::Value>) {
+        if let Some(pending) = self.startup_pending.as_mut() {
+            pending.push((text, images));
+            if let Some(error) = self.startup_error.clone() {
+                self.push_notice((format!("Startup blocked: {error}"), "error".into(), Instant::now()));
+            }
+        } else {
+            let h = self.host.clone();
+            tokio::task::spawn_local(async move { h.submit_with(&text, images).await });
+        }
+    }
+
+    fn release_startup_input(&mut self) {
+        let Some(pending) = self.startup_pending.take() else { return };
         let h = self.host.clone();
-        tokio::task::spawn_local(async move { h.submit_with(&text, images).await });
+        tokio::task::spawn_local(async move {
+            for (text, images) in pending {
+                h.submit_with(&text, images).await;
+            }
+        });
     }
 
     fn request_completion(&mut self, force: bool) {
@@ -1117,7 +1144,11 @@ impl App {
                 let images = self.take_images(&text);
                 if !text.trim().is_empty() {
                     self.history.push(text.clone());
-                    self.emit("input/steer", serde_json::json!({ "text": text, "images": images }));
+                    if self.startup_pending.is_some() {
+                        self.queue_or_submit(text, images);
+                    } else {
+                        self.emit("input/steer", serde_json::json!({ "text": text, "images": images }));
+                    }
                 }
             }
             "history-search" => self.history_search(),
@@ -1126,7 +1157,11 @@ impl App {
                 self.editor.clear();
                 if !text.trim().is_empty() {
                     self.history.push(text.clone());
-                    self.emit("input/follow-up", serde_json::json!({ "text": text }));
+                    if self.startup_pending.is_some() {
+                        self.queue_or_submit(text, Vec::new());
+                    } else {
+                        self.emit("input/follow-up", serde_json::json!({ "text": text }));
+                    }
                 }
             }
             "complete" => {
@@ -2887,6 +2922,13 @@ impl App {
                 badge_end = left.len();
             }
         }
+        if self.startup_pending.as_ref().is_some_and(|pending| !pending.is_empty()) {
+            left.push(sep.clone());
+            left.push(Span::styled(
+                if self.startup_error.is_some() { "Startup blocked" } else { "Preparing session…" },
+                theme.fg("dim"),
+            ));
+        }
         if let Some(h) = &self.hint {
             left.push(sep.clone());
             left.push(Span::styled(h.clone(), theme.fg("dim")));
@@ -3140,6 +3182,74 @@ fn suspend(app: &mut App, guard: &TermGuard) {
     app.emit("ui/resume", serde_json::json!({}));
 }
 
+/// Input available while a missing package is being installed. No request can be dispatched until
+/// the full host (including configured plugins and permissions) has started successfully.
+struct StartupInput {
+    editor: Editor,
+    renderer: Renderer,
+    submitted: Vec<String>,
+    width: u16,
+    height: u16,
+    margin: usize,
+}
+
+impl StartupInput {
+    fn new(width: u16, height: u16, margin: usize) -> Self {
+        let mut renderer = Renderer::new((width as usize).saturating_sub(margin).max(1));
+        renderer.height = height as usize;
+        Self { editor: Editor::new(), renderer, submitted: Vec::new(), width, height, margin }
+    }
+
+    fn render(&mut self, ui: &UiShared) {
+        let theme = ui.theme.read().unwrap().clone();
+        let opts = EditorRenderOpts { placeholder: "Type while plugins install".into(), ..Default::default() };
+        let edit = self.editor.render(self.renderer.width, &theme, &opts);
+        let status = if self.submitted.is_empty() {
+            "Installing required plugins…".to_string()
+        } else {
+            format!("Installing required plugins… ({} queued)", self.submitted.len())
+        };
+        let mut lines = vec![Line::raw(status)];
+        lines.extend(edit.lines);
+        let cursor = Some((edit.cursor.0 as usize + 1, edit.cursor.1 as usize));
+        self.renderer.draw(&[], &lines, cursor);
+    }
+
+    /// Returns false when the user cancels startup.
+    fn handle(&mut self, event: Event) -> bool {
+        match event {
+            Event::Key(key) => {
+                if key.kind == KeyEventKind::Press && key.modifiers.contains(Modifiers::CONTROL) {
+                    if key.code == KeyCode::Char('c') {
+                        if self.editor.text().is_empty() {
+                            return false;
+                        }
+                        self.editor.clear_undoable();
+                        return true;
+                    }
+                    if key.code == KeyCode::Char('d') && self.editor.text().is_empty() {
+                        return false;
+                    }
+                }
+                if let EditorAction::Submit(text) = self.editor.handle_key(key)
+                    && !text.trim().is_empty()
+                {
+                    self.submitted.push(text);
+                }
+            }
+            Event::Paste(text) => self.editor.handle_paste(&text),
+            Event::WindowResized(size) => {
+                self.width = size.cols.max(1);
+                self.height = size.rows.max(1);
+                self.renderer.width = (self.width as usize).saturating_sub(self.margin).max(1);
+                self.renderer.height = self.height as usize;
+            }
+            _ => {}
+        }
+        true
+    }
+}
+
 /// Terminal modes for the TUI (`mare_tui::modes`: kitty keyboard owned and popped exactly
 /// once, handoff to editors and the shell, the exit reset list). Every byte goes through the
 /// single write exit.
@@ -3260,6 +3370,8 @@ impl App {
                 .into_iter()
                 .collect(),
             editor: Editor::new(),
+            startup_pending: Some(Vec::new()),
+            startup_error: None,
             hint: None,
             modal: None,
             modal_stack: vec![],
@@ -3328,7 +3440,7 @@ impl App {
 /// a normal select (so the same keys, hint bar and test harness apply) shown over the live first
 /// frame; the answer goes to [`Host::answer_trust`], which loads the project's resources on
 /// "Trust and load". Esc means "Not now".
-async fn ask_trust(host: &std::sync::Arc<Host>) {
+async fn ask_trust(host: &std::sync::Arc<Host>) -> Result<()> {
     use mare_host::TrustChoice;
     let cwd = host.cwd.display().to_string();
     let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
@@ -3377,9 +3489,7 @@ async fn ask_trust(host: &std::sync::Arc<Host>) {
         Some(r) if r.index == 1 => TrustChoice::DontTrust,
         _ => TrustChoice::NotNow,
     };
-    if let Err(e) = host.answer_trust(choice).await {
-        host.ui.send(mare_shared::ui::UiCmd::Notify { text: format!("trust: {e:#}"), level: "error".into() });
-    }
+    host.answer_trust(choice).await
 }
 
 pub async fn run(
@@ -3411,11 +3521,58 @@ pub async fn run(
     mare_tui::capture::start();
     // project trust still undecided: the overlay comes after the first frame (SPEC §3.3)
     let trust_pending = opts.args.get("trust_pending").and_then(|v| v.as_bool()).unwrap_or(false);
-    let host = match Host::with_ui(opts, ui.clone()).await {
-        Ok(h) => h,
-        Err(e) => {
-            drop(guard);
-            return Err(e);
+    let (waiting_tx, mut waiting_rx) = oneshot::channel();
+    let startup = Host::with_ui_first_frame(opts, ui.clone(), waiting_tx);
+    tokio::pin!(startup);
+    let mut boot_input: Option<StartupInput> = None;
+    let mut boot_events: Option<tty::Events> = None;
+    let mut waiting_notice = true;
+    let terminate = crate::signals::terminate();
+    tokio::pin!(terminate);
+    let host = loop {
+        tokio::select! {
+            result = &mut startup => {
+                match result {
+                    Ok(host) => break host,
+                    Err(e) => { drop(guard); return Err(e); }
+                }
+            }
+            notice = &mut waiting_rx, if waiting_notice => {
+                waiting_notice = false;
+                if let Ok(shown) = notice {
+                    let mut input = StartupInput::new(w, h, margin);
+                    input.render(&ui);
+                    mare_shared::profile::mark("first frame");
+                    boot_events = Some(tty::events()?);
+                    boot_input = Some(input);
+                    // The first frame must have reached the terminal before git can start.
+                    mare_tui::out::drained().await;
+                    if std::env::var_os("MARE_PROFILE_STARTUP_EXIT").is_some()
+                        && let Some(path) = &startuptime
+                    {
+                        std::fs::write(path, mare_shared::profile::render())?;
+                        drop(guard);
+                        return Ok(0);
+                    }
+                    let _ = shown.send(());
+                }
+            }
+            event = async {
+                match boot_events.as_mut() {
+                    Some(events) => events.next().await,
+                    None => std::future::pending().await,
+                }
+            }, if boot_events.is_some() => {
+                match event {
+                    Some(Ok(event)) => {
+                        let input = boot_input.as_mut().expect("startup input exists");
+                        if !input.handle(event) { drop(guard); return Ok(0); }
+                        input.render(&ui);
+                    }
+                    Some(Err(_)) | None => { drop(guard); return Ok(0); }
+                }
+            }
+            _ = &mut terminate => { drop(guard); return Ok(0); }
         }
     };
     // sudo prompts come back to the TUI's masked input box (SPEC §6.8)
@@ -3427,7 +3584,17 @@ pub async fn run(
     // keymap comes entirely from Lua (mare.keymap.set — defaults included); later changes
     // arrive as UiCmd::Bind / Unbind
     let (app_tx, mut app_rx) = mpsc::unbounded_channel();
+    let had_boot_frame = boot_input.is_some();
+    let (w, h) = boot_input.as_ref().map(|input| (input.width, input.height)).unwrap_or((w, h));
+    ui.width.store(w.saturating_sub(margin as u16).max(1), std::sync::atomic::Ordering::Relaxed);
+    ui.height.store(h, std::sync::atomic::Ordering::Relaxed);
     let mut app = App::new(host.clone(), ui.clone(), app_tx, w, h);
+    let mut boot_submitted = Vec::new();
+    if let Some(input) = boot_input {
+        app.editor = input.editor;
+        app.renderer = input.renderer;
+        boot_submitted = input.submitted;
+    }
     app.renderer.height = h as usize;
     app.margin = margin;
     app.width = app.layout_width(w) as usize;
@@ -3440,12 +3607,21 @@ pub async fn run(
         host.kernel.add_problem(m.clone());
         app.push_notice((m, "error".into(), Instant::now()));
     }
-    // submitted after askpass is set up (first frame): tool processes must inherit SUDO_ASKPASS
-    let mut initial_prompt = initial_prompt;
+    // Inputs stay buffered until trust and session startup finish after the first frame.
+    if let Some(prompt) = initial_prompt {
+        app.queue_or_submit(prompt, Vec::new());
+    }
+    for text in boot_submitted.drain(..) {
+        if app.history.last() != Some(&text) {
+            app.history.push(text.clone());
+            append_history(&text);
+        }
+        app.queue_or_submit(text, Vec::new());
+    }
 
     // created after the first frame: the terminal background query (OSC 11) must finish before
     // anything else reads the tty, and must not delay the first frame (SPEC §3.2.1, §6.3.1)
-    let mut events: Option<tty::Events> = None;
+    let mut events: Option<tty::Events> = boot_events;
     let mut esc_join = mare_tui::term_input::EscJoin::default();
     let mut bg_query: Option<tokio::task::JoinHandle<ProbeReply>> = None;
     // frame scheduling: ≤ 60 fps, input renders at once, backpressure from the write exit, the
@@ -3499,8 +3675,6 @@ pub async fn run(
     let mut frame_log = std::env::var_os("MARE_FRAME_LOG").and_then(|p| std::fs::File::create(p).ok());
     let mut input_closed = false;
     // SIGTERM / SIGHUP: leave through the normal quit path (terminal restored, app/shutdown)
-    let terminate = crate::signals::terminate();
-    tokio::pin!(terminate);
     // UI output queued while plugins loaded (welcome line, widgets, status) belongs in the very
     // first frame, not one frame-interval later
     while let Ok(c) = ui_rx.try_recv() {
@@ -3529,7 +3703,7 @@ pub async fn run(
                 ready_sent = true;
                 app.reflow.initial(app.width);
                 app.warn_key_conflicts();
-                mare_shared::profile::mark("first frame");
+                mare_shared::profile::mark(if had_boot_frame { "application frame" } else { "first frame" });
                 // before any tool process can start: sudo prompts come back to the TUI's
                 // masked input box (SPEC §6.8); other sessions can reach this one (SPEC §5.11)
                 #[cfg(unix)]
@@ -3540,24 +3714,20 @@ pub async fn run(
                 }
                 crate::start_peer(&host);
                 mare_shared::profile::mark("askpass + peer socket");
-                if trust_pending {
-                    // the trust question first; a prompt from the command line waits for it
-                    let (h2, p) = (host.clone(), initial_prompt.take());
-                    tokio::task::spawn_local(async move {
-                        ask_trust(&h2).await;
-                        if let Some(p) = p {
-                            h2.submit(&p).await;
-                        }
-                    });
-                } else if let Some(p) = initial_prompt.take() {
-                    let h2 = host.clone();
-                    tokio::task::spawn_local(async move { h2.submit(&p).await });
-                }
-                // phase 4: background work that doesn't affect the first request
+                // Trust and session restoration complete before dispatching buffered input.
                 let h = host.clone();
+                let ready_tx = app.app_tx.clone();
                 tokio::task::spawn_local(async move {
-                    // app/ready (session restore, welcome) runs after the input box is up
+                    if trust_pending && let Err(error) = ask_trust(&h).await {
+                        let _ = ready_tx.send(AppMsg::StartupFailed(format!("{error:#}")));
+                        return;
+                    }
                     h.emit_json("app/ready", serde_json::json!({})).await;
+                    if let Some(error) = crate::headless::resume_error(&h).await {
+                        let _ = ready_tx.send(AppMsg::StartupFailed(error));
+                        return;
+                    }
+                    let _ = ready_tx.send(AppMsg::StartupReady);
                     tokio::task::yield_now().await;
                     mare_shared::profile::mark("ui/ready");
                     h.emit_json("ui/ready", serde_json::json!({})).await;
@@ -3574,7 +3744,9 @@ pub async fn run(
                 let osc11 = flavor.as_deref().unwrap_or("auto") == "auto";
                 // (Unix: the batched probe; Windows: the background only, through the console
                 // handles — see below)
-                if cfg!(unix)
+                if events.is_some() {
+                    app.publish_caps(&Default::default());
+                } else if cfg!(unix)
                     && std::env::var_os("MARE_NO_TERM_PROBE").is_none()
                     && std::env::var_os("MARE_NO_OSC11").is_none()
                 {
@@ -3741,6 +3913,11 @@ pub async fn run(
             }
             Some(msg) = app_rx.recv() => {
                 match msg {
+                    AppMsg::StartupReady => app.release_startup_input(),
+                    AppMsg::StartupFailed(error) => {
+                        app.startup_error = Some(error.clone());
+                        app.push_notice((format!("Startup blocked: {error}"), "error".into(), Instant::now()));
+                    }
                     AppMsg::SetEditor(text) => app.editor.set_text(&text),
                     AppMsg::Caps(caps) => app.apply_caps(caps),
                     AppMsg::CommitReady(id, lines) => app.commit_ready(id, lines),
@@ -3889,13 +4066,26 @@ pub mod testkit {
                 self.started = true;
                 self.app.reflow.initial(self.app.width);
                 self.app.publish_caps(&Default::default());
-                if self.trust_pending {
-                    // as in `run`: the trust question right after the first frame
-                    let h = self.host.clone();
-                    tokio::task::spawn_local(async move { ask_trust(&h).await });
+                let h = self.host.clone();
+                let tx = self.app.app_tx.clone();
+                let trust_pending = self.trust_pending;
+                tokio::task::spawn_local(async move {
+                    if trust_pending && let Err(error) = ask_trust(&h).await {
+                        let _ = tx.send(AppMsg::StartupFailed(format!("{error:#}")));
+                        return;
+                    }
+                    h.emit_json("app/ready", serde_json::json!({})).await;
+                    if let Some(error) = crate::headless::resume_error(&h).await {
+                        let _ = tx.send(AppMsg::StartupFailed(error));
+                        return;
+                    }
+                    let _ = tx.send(AppMsg::StartupReady);
+                    h.emit_json("ui/ready", serde_json::json!({})).await;
+                });
+                for _ in 0..4 {
+                    tokio::task::yield_now().await;
+                    self.drain();
                 }
-                self.host.emit_json("app/ready", serde_json::json!({})).await;
-                self.host.emit_json("ui/ready", serde_json::json!({})).await;
                 self.drain();
                 self.app.render();
             }
@@ -3917,6 +4107,11 @@ pub mod testkit {
             }
             while let Ok(msg) = self.app_rx.try_recv() {
                 match msg {
+                    AppMsg::StartupReady => self.app.release_startup_input(),
+                    AppMsg::StartupFailed(error) => {
+                        self.app.startup_error = Some(error.clone());
+                        self.app.push_notice((format!("Startup blocked: {error}"), "error".into(), Instant::now()));
+                    }
                     AppMsg::SetEditor(text) => self.app.editor.set_text(&text),
                     AppMsg::Caps(caps) => self.app.apply_caps(caps),
                     AppMsg::CommitReady(id, lines) => self.app.commit_ready(id, lines),

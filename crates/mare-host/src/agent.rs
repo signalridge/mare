@@ -67,11 +67,25 @@ impl UserData for AgentHandle {
 ///       messages = {...} (fork history), plugins_only = bool}
 fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
     let prompt: String = opts.get("prompt")?;
-    let cwd: PathBuf = opts
-        .get::<Option<String>>("cwd")?
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-    let spec = lua_to_json(lua, Value::Table(opts.clone()))?;
+    let cwd: PathBuf = opts.get::<Option<String>>("cwd")?.map(PathBuf::from).unwrap_or_else(|| {
+        lua.globals()
+            .get::<Table>("mare")
+            .and_then(|m| m.get::<String>("cwd"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default())
+    });
+    let parent_policy =
+        mare_binding::exec_ctx::active(lua)?.map(|a| a.policy).or_else(|| mare_binding::ossandbox::current(lua));
+    let inherited_preset = match parent_policy.as_ref().map(|p| p.level) {
+        Some(mare_binding::ossandbox::Level::ReadOnly) => "read-only",
+        Some(mare_binding::ossandbox::Level::WorkspaceWrite) => "auto",
+        _ => "full-access",
+    };
+    let mut spec = lua_to_json(lua, Value::Table(opts.clone()))?;
+    if let Some(obj) = spec.as_object_mut() {
+        obj.insert("permission_ceiling".into(), inherited_preset.into());
+        obj.entry("permission").or_insert_with(|| inherited_preset.into());
+    }
     // inherit parent config, overlay `config` from opts
     let mut config: serde_json::Value = lua
         .globals()
@@ -114,15 +128,18 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
             };
             let local = tokio::task::LocalSet::new();
             let res: Result<serde_json::Value, String> = local.block_on(&rt, async move {
-                let host = Host::new(HostOptions {
-                    cwd,
-                    mode: mare_shared::ui::Mode::Child,
-                    config,
-                    load_init: false,
-                    project_trusted: false,
-                    args: spec.clone(),
-                    no_user_plugins: false,
-                })
+                let host = Host::new_child(
+                    HostOptions {
+                        cwd,
+                        mode: mare_shared::ui::Mode::Child,
+                        config,
+                        load_init: false,
+                        project_trusted: false,
+                        args: spec.clone(),
+                        no_user_plugins: false,
+                    },
+                    parent_policy,
+                )
                 .await
                 .map_err(|e| e.to_string())?;
                 // the child's identity (`mare.agent_id`): background jobs it starts belong to it,

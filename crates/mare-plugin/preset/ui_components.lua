@@ -15,6 +15,11 @@
 local mare = ...
 local ui = mare.ui
 
+-- Config Lua can yield; only registrations made by its own coroutine belong to its reload.
+local function in_config()
+	return rawget(mare, "_in_config") and rawget(mare, "_config_coroutine") == coroutine.running()
+end
+
 -- user style overrides survive theme (re)application: themes set defaults, then replay these
 ui._style_overrides = {}
 local raw_style = ui.style
@@ -59,15 +64,34 @@ function ui.get_renderer(kind)
 end
 --- renderer(kind, { compact = fn, expanded = fn }) -> remove()
 function ui.renderer(kind, r)
-	local st = ui._renderer_stacks[kind] or {}
-	ui._renderer_stacks[kind] = st
-	table.insert(st, r)
-	return function()
+	local st, cancelled
+	local function commit()
+		if cancelled then
+			return
+		end
+		st = ui._renderer_stacks[kind] or {}
+		ui._renderer_stacks[kind] = st
+		table.insert(st, r)
+	end
+	local function remove()
+		cancelled = true
+		if not st then
+			return
+		end
 		local i = table.find(st, r)
 		if i then
 			table.remove(st, i)
 		end
 	end
+	if in_config() and rawget(mare, "_config_components") then
+		table.insert(mare._config_components, remove)
+	end
+	if in_config() and rawget(mare, "_config_stage") then
+		table.insert(mare._config_stage, { commit = commit })
+	else
+		commit()
+	end
+	return remove
 end
 
 ---------------------------------------------------------------------------
@@ -262,15 +286,40 @@ ui.Status = { LEFT = 0, RIGHT = 1, _inc = 1000, _left = {}, _right = {}, sep = "
 --- children_add(fn, order, side) -> id.  fn() returns a node/Line/Span or nil to hide.
 function ui.Status:children_add(fn, order, side)
 	self._inc = self._inc + 1
-	local list = side == self.RIGHT and self._right or self._left
-	list[#list + 1] = { fn, id = self._inc, order = order or 1000 }
-	table.sort(list, function(a, b)
-		return a.order < b.order
-	end)
-	if ui.Status._redraw then
-		ui.Status._redraw()
+	local id = self._inc
+	local cancelled = false
+	local function commit()
+		if cancelled then
+			return
+		end
+		local list = side == self.RIGHT and self._right or self._left
+		list[#list + 1] = { fn, id = id, order = order or 1000 }
+		table.sort(list, function(a, b)
+			return a.order < b.order
+		end)
+		if ui.Status._redraw then
+			ui.Status._redraw()
+		end
 	end
-	return self._inc
+	if in_config() and rawget(mare, "_config_components") then
+		table.insert(mare._config_components, function()
+			cancelled = true
+			self:children_remove(id, side)
+		end)
+	end
+	if in_config() and rawget(mare, "_config_stage") then
+		table.insert(mare._config_stage, {
+			commit = commit,
+			status_id = id,
+			status_side = side == self.RIGHT and self.RIGHT or self.LEFT,
+			cancel = function()
+				cancelled = true
+			end,
+		})
+	else
+		commit()
+	end
+	return id
 end
 
 --- Status.set_redraw(fn): the function that pushes the rendered status bar to the core
@@ -280,6 +329,13 @@ function ui.Status.set_redraw(fn)
 end
 
 function ui.Status:children_remove(id, side)
+	if in_config() and rawget(mare, "_config_stage") then
+		for _, item in ipairs(mare._config_stage) do
+			if item.status_id == id and (side == nil or item.status_side == side) then
+				item.cancel()
+			end
+		end
+	end
 	for _, list in ipairs({ self._left, self._right }) do
 		if side == nil or list == (side == self.RIGHT and self._right or self._left) then
 			for i, c in ipairs(list) do
@@ -750,6 +806,7 @@ end
 --- full form: the pixel logo, then `mare <version>  <cwd>`, then model and key hints
 function ui.Logo:render(info)
 	local items = self:lines()
+	table.insert(items, 1, ui.Gap())
 	items[#items + 1] = ui.Gap()
 	items[#items + 1] = ui.Line({
 		ui.Span("mare"):bold(),
@@ -928,6 +985,72 @@ function mare.keymap.set(mode, key, action, opts)
 	if #modes == 0 then
 		modes = { "editor" }
 	end
+	local stage = in_config() and rawget(mare, "_config_stage")
+	if stage then
+		local requested_modes, requested_opts = {}, {}
+		for i, m in ipairs(modes) do
+			requested_modes[i] = m
+		end
+		for k, v in pairs(opts) do
+			requested_opts[k] = v
+		end
+		modes, opts = requested_modes, requested_opts
+		local handle = { key = key, _pending = true, _cancelled = false }
+		local item = { key = key, modes = modes, handle = handle }
+		local function validate()
+			if not opts.unique or handle._cancelled then
+				return
+			end
+			local previous = {}
+			for _, h in ipairs(mare._config_previous_keymaps or {}) do
+				for _, entry in ipairs(h.entries or { h.entry }) do
+					previous[entry] = true
+				end
+			end
+			local function check(entry)
+				for _, m in ipairs(modes) do
+					if entry.mode == m then
+						error(("mare.keymap.set: %s is already bound in mode %s (unique = true)"):format(key, m), 2)
+					end
+				end
+			end
+			for _, entry in ipairs(mare.keymap._maps[key] or {}) do
+				if not previous[entry] then
+					check(entry)
+				end
+			end
+			for _, other in ipairs(stage) do
+				if other == item then
+					break
+				end
+				if other.key == key and other.handle and not other.handle._cancelled then
+					for _, m in ipairs(other.modes) do
+						check({ mode = m })
+					end
+				end
+			end
+		end
+		item.validate = validate
+		item.commit = function()
+			if handle._cancelled then
+				return
+			end
+			local actual_opts = {}
+			for k, v in pairs(opts) do
+				actual_opts[k] = v
+			end
+			actual_opts.unique = false -- checked against the complete staged and runtime state
+			handle._actual = mare.keymap.set(modes, key, action, actual_opts)
+			handle.entry, handle.entries = handle._actual.entry, handle._actual.entries
+		end
+		function handle.remove(h)
+			mare.keymap.remove(h or handle)
+		end
+		validate()
+		table.insert(stage, item)
+		table.insert(mare._config_keymaps, handle)
+		return handle
+	end
 	if opts.unique then
 		for _, e in ipairs(mare.keymap._maps[key] or {}) do
 			for _, m in ipairs(modes) do
@@ -961,7 +1084,7 @@ function mare.keymap.set(mode, key, action, opts)
 		mare.keymap.remove(h or handle)
 	end
 	-- bindings from init.lua are tracked so /reload config can drop them before re-running it
-	if rawget(mare, "_in_config") and rawget(mare, "_config_keymaps") then
+	if in_config() and rawget(mare, "_config_keymaps") then
 		table.insert(mare._config_keymaps, handle)
 	end
 	return handle
@@ -980,6 +1103,13 @@ end
 
 --- remove(handle): remove a specific binding returned by set (plugin-scoped keys)
 function mare.keymap.remove(handle)
+	if handle._pending then
+		handle._cancelled = true
+		if handle._actual then
+			mare.keymap.remove(handle._actual)
+		end
+		return
+	end
 	local st = mare.keymap._maps[handle.key]
 	if not st then
 		return
@@ -995,6 +1125,47 @@ function mare.keymap.remove(handle)
 end
 
 mare.keymap._remove = mare.keymap.remove
+
+-- Capture only entries owned by the previous config evaluation. They can be restored
+-- at their original stack positions if evaluating the replacement config fails.
+function mare.keymap._config_snapshot(handles)
+	local owned, saved = {}, {}
+	for _, handle in ipairs(handles or {}) do
+		for _, entry in ipairs(handle.entries or { handle.entry }) do
+			owned[entry] = true
+		end
+	end
+	for key, stack in pairs(mare.keymap._maps) do
+		for index, entry in ipairs(stack) do
+			if owned[entry] then
+				saved[#saved + 1] =
+					{ key = key, index = index, entry = entry, callback = mare.keymap._fns[entry.action] }
+			end
+		end
+	end
+	return saved
+end
+
+function mare.keymap._config_restore(saved, current)
+	for _, handle in ipairs(current or {}) do
+		mare.keymap.remove(handle)
+	end
+	local keys = {}
+	for _, item in ipairs(saved or {}) do
+		local stack = mare.keymap._maps[item.key] or {}
+		mare.keymap._maps[item.key] = stack
+		if not table.find(stack, item.entry) then
+			table.insert(stack, math.min(item.index, #stack + 1), item.entry)
+		end
+		if item.callback then
+			mare.keymap._fns[item.entry.action] = item.callback
+		end
+		keys[item.key] = true
+	end
+	for key in pairs(keys) do
+		rebind(key)
+	end
+end
 
 --- callback(action_id) -> the Lua function bound under that action id (from set), or nil
 function mare.keymap.callback(id)

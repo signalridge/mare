@@ -87,6 +87,36 @@ fn doctor_reports_terminal_capabilities_and_key_conflicts() {
     assert!(out.contains("key conflicts"), "{out}");
 }
 
+#[test]
+fn doctor_reports_when_no_permissions_service_or_session_sandbox_is_active() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("init.lua"), "mare.plugin('permissions', { enabled = false })\n").unwrap();
+    let out = doctor(home.path(), &[]);
+    assert!(out.contains("no permissions service") && out.contains("session sandbox: none"), "{out}");
+    assert!(out.contains("other policy hooks may apply"), "{out}");
+}
+
+#[test]
+fn doctor_identifies_a_replacement_permission_provider_without_claiming_its_guarantees() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config");
+    let plugin = config.join("plugins/custom-permissions");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(config.join("init.lua"), "mare.plugin('permissions', { enabled = false })\n").unwrap();
+    std::fs::write(
+        plugin.join("init.lua"),
+        r#"return { name = 'custom-permissions', provide = { 'permissions' }, apply = function(ctx)
+             ctx:provide('permissions', { preset = function() return 'custom' end })
+           end }"#,
+    )
+    .unwrap();
+    let out = doctor(home.path(), &[]);
+    assert!(out.contains("permissions service: custom-permissions (user)"), "{out}");
+    assert!(out.contains("session sandbox: none") && out.contains("provider behavior is not verified"), "{out}");
+}
+
 /// Approval records pass the unified redactor before they reach the session file.
 #[tokio::test]
 async fn approval_records_are_redacted_in_the_session_file() {
@@ -217,6 +247,66 @@ async fn branch_summaries_drop_the_oldest_units_on_overflow() {
         assert!(summary.contains("BRANCH-SUMMARY"), "{summary}");
         assert!(dropped >= 1, "the oldest unit was dropped");
         assert_eq!(live, 0, "the live context is untouched");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn branch_summary_rejects_a_tool_call_without_its_result() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "should not be requested" }])).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        let (summary, error, kind, requests, live): (bool, String, String, i64, i64) = eval(
+            &h,
+            r#"local orig = L.complete
+               local n = 0
+               L.complete = function(...) n = n + 1 return orig(...) end
+               local msgs = {
+                 { role = "assistant", content = {{ type = "tool_call", id = "missing-result", name = "read", arguments = {} }} },
+               }
+               local s, err, kind = K:run(nil, "summarize", { summarize_only = true, messages = msgs })
+               return s ~= nil, tostring(err), tostring(kind), n, #A:messages(nil)"#,
+        )
+        .await;
+        assert!(!summary && error.contains("missing-result") && kind == "invalid_history", "{error}: {kind}");
+        assert_eq!(requests, 0, "invalid history must not reach the provider");
+        assert_eq!(live, 0);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Cancelling a branch summary interrupts the provider request and releases the compact service.
+#[tokio::test]
+async fn branch_summary_interrupt_cancels_the_request_and_allows_another_run() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([{ "text": "a slow branch summary", "delay_ms": 100 }, { "text": "NEXT-SUMMARY" }]))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (first, kind, handled, second, live): (bool, String, bool, String, i64) = eval(
+            &h,
+            r#"local msgs = {{ role = "user", content = {{ type = "text", text = "branch history" }} }}
+               local event = {}
+               local t = mare.task.spawn(function() mare.task.sleep(20) C:emit("key/interrupt", event) end)
+               local s, _, kind = K:run(nil, "summarize", { summarize_only = true, messages = msgs })
+               t:wait()
+               local next_summary = K:run(nil, "summarize", { summarize_only = true, messages = msgs })
+               return s ~= nil, tostring(kind), event.handled == true, tostring(next_summary), #A:messages(nil)"#,
+        )
+        .await;
+        assert!(!first && kind == "cancelled" && handled, "{first} {kind} {handled}");
+        assert_eq!(second, "NEXT-SUMMARY");
+        assert_eq!(live, 0);
         h.shutdown().await;
     })
     .await

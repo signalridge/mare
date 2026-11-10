@@ -6,6 +6,27 @@ use crate::common::*;
 use serde_json::{Value, json};
 
 #[tokio::test]
+async fn session_browser_loads_on_use_and_is_cleared_on_reload() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        assert!(!eval::<bool>(&h, "return package.loaded['session.browser'] ~= nil").await);
+        assert!(eval::<bool>(&h, "return CM:get(nil, 'resume') ~= nil").await);
+        exec(&h, "CM:run(nil, '/resume')").await;
+        wait_until(5, "the session browser to load", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return package.loaded['session.browser'] ~= nil").await }
+        })
+        .await;
+        h.kernel.reload(Some("session")).await.unwrap();
+        assert!(!eval::<bool>(&h, "return package.loaded['session.browser'] ~= nil").await);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn set_leaf_branches_in_place_and_fork_copies_the_path() {
     local(async {
         let env = TestEnv::new().await;
@@ -449,6 +470,84 @@ async fn branch_summary_entry_is_part_of_the_resumed_context() {
         h.continue_turn().await.unwrap();
         let last: String = eval(&h, "return LAST").await;
         assert!(last.contains("BRANCH-MARKER"), "{last}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn branch_summary_preserves_earlier_files_and_reports_dropped_history() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "2026-01-01T00-00-00_branch_files.jsonl",
+            &[
+                msg("u1", None, "user", "start"),
+                msg("a1", Some("u1"), "assistant", "ok"),
+                json!({ "type": "branch_summary", "id": "bs1", "parent": "a1", "from_id": "x9",
+                        "summary": "earlier work", "files": ["src/previous.rs"] }),
+                msg("u2", Some("bs1"), "user", "new work"),
+            ],
+        );
+        let overflow = json!({ "error": "context length exceeded", "kind": "context_overflow", "retryable": false });
+        let h = env.host().faux(json!([overflow, { "text": "new summary" }])).resume().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        let ok: bool = eval(&h, r#"return S:rewind_conversation(nil, "a1", { summarize = true }) == true"#).await;
+        assert!(ok);
+        let entries: Vec<serde_json::Value> =
+            std::fs::read_to_string(path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        let summary = entries.iter().rev().find(|entry| entry["type"] == "branch_summary").unwrap();
+        assert_eq!(summary["parent"], "a1");
+        assert_eq!(summary["files"], json!(["src/previous.rs"]));
+        let text = summary["summary"].as_str().unwrap();
+        assert!(text.contains("new summary") && text.contains("oldest 1") && text.contains("u2"), "{text}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn tree_branch_summary_carries_files_from_an_abandoned_summary() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "2026-01-01T00-00-00_tree_files.jsonl",
+            &[
+                msg("u1", None, "user", "start"),
+                msg("a1", Some("u1"), "assistant", "return here"),
+                json!({ "type": "branch_summary", "id": "bs1", "parent": "a1", "from_id": "x9",
+                        "summary": "earlier work", "files": ["src/previous.rs"] }),
+                msg("u2", Some("bs1"), "user", "new work"),
+            ],
+        );
+        let h = env.host().faux(json!([{ "text": "new summary" }])).resume().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        exec(
+            &h,
+            r#"mare.ui.select = function(o)
+                 if o.title:find("Session tree", 1, true) then
+                   for i, item in ipairs(o.items) do if item.label:find("return here", 1, true) then return i end end
+                 end
+                 return 2
+               end
+               CM:run(nil, "/tree")"#,
+        )
+        .await;
+        wait_until(5, "the branch summary", || {
+            let h = h.clone();
+            async move {
+                eval::<bool>(&h, r#"local p = S:path_to(nil, nil) return p[#p] and p[#p].type == "branch_summary" and p[#p].id ~= "bs1""#).await
+            }
+        })
+        .await;
+        let entries: Vec<Value> =
+            std::fs::read_to_string(path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        let summary = entries.iter().rev().find(|entry| entry["type"] == "branch_summary").unwrap();
+        assert_eq!(summary["parent"], "a1");
+        assert_eq!(summary["files"], json!(["src/previous.rs"]));
         h.shutdown().await;
     })
     .await

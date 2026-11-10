@@ -1478,8 +1478,8 @@ return {
 				set_preset("read-only", { source = "fallback" })
 			end
 		end
-		-- the sandbox policy is process-wide: put back what was there when this plugin goes away
-		-- (disable / reload / host shutdown)
+		-- Restore this VM's previous sandbox policy when the plugin goes away (disable / reload /
+		-- host shutdown); an inherited child ceiling still applies.
 		local before = mare.proc.sandbox.current()
 		ctx:on_dispose(function()
 			pcall(mare.proc.sandbox.set_current, before or false)

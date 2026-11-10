@@ -15,6 +15,7 @@ pub fn install_plugin_config_apis(
     c: &mlua::Table,
     cwd: &Path,
     project_trusted: bool,
+    config_view: Option<&mlua::Table>,
 ) -> Result<()> {
     let apis = lua.create_table()?;
     // plugin default opts, for typo / type warnings in mare.plugin(name, opts) (SPEC §9.1)
@@ -26,16 +27,20 @@ pub fn install_plugin_config_apis(
             t
         }
     };
-    for src in crate::loader::discover(&Value::Object(Map::new()), cwd, project_trusted, false) {
+    let t_discover = std::time::Instant::now();
+    let sources = crate::loader::discover(&Value::Object(Map::new()), cwd, project_trusted, false);
+    mare_shared::profile::record("config: discover plugin APIs", t_discover.elapsed());
+    let t_definitions = std::time::Instant::now();
+    for src in sources {
         let Ok(code) = src.bytes(lua) else { continue };
         let mode =
             if code.starts_with(b"\x1bLua") { mlua::chunk::ChunkMode::Binary } else { mlua::chunk::ChunkMode::Text };
-        let def: mlua::Result<mlua::Table> = lua
-            .load(&code[..])
-            .set_mode(mode)
-            .set_name(src.chunk_name())
-            .set_environment(mare_shared::lua::isolated_env(lua)?)
-            .eval();
+        let env = mare_shared::lua::isolated_env(lua)?;
+        if let Some(view) = config_view {
+            env.set("mare", view.clone())?;
+        }
+        let def: mlua::Result<mlua::Table> =
+            lua.load(&code[..]).set_mode(mode).set_name(src.chunk_name()).set_environment(env).eval();
         let Ok(def) = def else { continue };
         let name: String = def.get::<Option<String>>("name").ok().flatten().unwrap_or_else(|| src.name_hint.clone());
         let opts = match def.get::<mlua::Value>("config") {
@@ -47,6 +52,7 @@ pub fn install_plugin_config_apis(
             apis.push(api)?;
         }
     }
+    mare_shared::profile::record("config: evaluate plugin APIs", t_definitions.elapsed());
     lua.load(mare_config::PLUGIN_CONFIG_API).set_name("@core/plugin_config_api").call::<()>((
         mare.clone(),
         c.clone(),
@@ -61,6 +67,105 @@ pub fn finalize_packages(mare: &mlua::Table) -> mlua::Result<()> {
     if let Ok(f) = mare.get::<mlua::Function>("_finalize_packages") {
         f.call::<()>(())?;
     }
+    Ok(())
+}
+
+/// Execute config layers with private module caches. Config modules do not enter the shared
+/// `package.loaded`, whose entries belong to plugins and the Lua runtime.
+pub async fn run_init_files(
+    lua: &mlua::Lua,
+    mare: &mlua::Table,
+    cwd: &Path,
+    files: &[(PathBuf, &str)],
+    config_view: Option<&mlua::Table>,
+) -> Result<()> {
+    fn resolver(lua: &mlua::Lua, root: PathBuf) -> mlua::Result<mlua::Function> {
+        lua.create_function(move |lua, name: String| {
+            let mut relative = PathBuf::new();
+            for segment in name.split('.') {
+                if segment.is_empty() || !segment.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
+                    return Ok((None, None));
+                }
+                relative.push(segment);
+            }
+            let candidates = [root.join(&relative).with_extension("lua"), root.join(&relative).join("init.lua")];
+            for path in candidates {
+                match std::fs::metadata(&path) {
+                    Ok(metadata) if metadata.is_file() => {
+                        let code = std::fs::read(&path)
+                            .map_err(|e| mlua::Error::external(format!("{}: {e}", path.display())))?;
+                        return Ok((Some(lua.create_string(&code)?), Some(path.to_string_lossy().into_owned())));
+                    }
+                    Ok(_) => continue,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(mlua::Error::external(format!("{}: {error}", path.display()))),
+                }
+            }
+            Ok((None, None))
+        })
+    }
+    let user_root = mare_config::user_init().parent().unwrap_or_else(|| Path::new(".")).join("lua");
+    let project_root = cwd.join(".mare/lua");
+    let user_modules = user_root.is_dir();
+    let project_modules = project_root.is_dir();
+    let (user_require, project_require): (mlua::Function, mlua::Function) = lua
+        .load(
+            r#"
+        local user_resolve, project_resolve, config_mare = ...
+        local default_require = require
+        local function loader(resolve, fallback)
+          local loaded, loading = {}, {}
+          local require_config
+          require_config = function(name)
+            local cached = loaded[name]
+            if cached ~= nil and cached ~= false then return cached end
+            local code, path = resolve(name)
+            if code == nil then return fallback(name) end
+            if loading[name] then error('config module import cycle: ' .. name, 2) end
+            local env = setmetatable({}, { __index = _G })
+            env._G, env.require = env, require_config
+            if config_mare then env.mare = config_mare end
+            local chunk, err = load(code, '@' .. path, 't', env)
+            if not chunk then error(err, 0) end
+            loading[name] = true
+            local ok, value = pcall(chunk, name, path)
+            loading[name] = nil
+            if not ok then error(value, 0) end
+            if value == nil then value = true end
+            loaded[name] = value
+            return value
+          end
+          return require_config
+        end
+        local user = loader(user_resolve, default_require)
+        return user, loader(project_resolve, user)
+    "#,
+        )
+        .set_name("@core/config_require")
+        .call((resolver(lua, user_root)?, resolver(lua, project_root)?, config_view.cloned()))?;
+    // Mark the actual Lua coroutine executing a config layer. Other coroutines may register
+    // runtime UI components while a yielding init.lua is in progress; those must not become
+    // owned by the config transaction.
+    let run_layer: mlua::Function = lua
+        .load("return function(f, mare) mare._config_coroutine = coroutine.running(); return f() end")
+        .set_name("@core/config_layer")
+        .eval()?;
+    for (f, layer) in files.iter().filter(|(f, _)| f.exists()) {
+        mare.set("_layer", *layer)?;
+        let code = std::fs::read(f).with_context(|| format!("reading {}", f.display()))?;
+        let env = mare_shared::lua::isolated_env(lua)?;
+        if let Some(view) = config_view {
+            env.set("mare", view.clone())?;
+        }
+        if *layer == "project" && project_modules {
+            env.set("require", project_require.clone())?;
+        } else if user_modules {
+            env.set("require", user_require.clone())?;
+        }
+        let chunk = lua.load(&code).set_name(format!("@{}", f.display())).set_environment(env).into_function()?;
+        run_layer.call_async::<()>((chunk, mare.clone())).await.map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?;
+    }
+    mare.set("_config_coroutine", mlua::Value::Nil)?;
     Ok(())
 }
 
@@ -84,20 +189,10 @@ pub async fn load_files(cwd: &Path, files: &[PathBuf]) -> Result<Config> {
     };
     let mare = crate::install(&lua, &env)?;
     let trusted = files.len() > 1;
-    install_plugin_config_apis(&lua, &mare, &mare.get::<mlua::Table>("config")?, cwd, trusted)?;
-    for (i, f) in files.iter().enumerate() {
-        if !f.exists() {
-            continue;
-        }
-        mare.set("_layer", if i == 0 { "user" } else { "project" })?;
-        let code = std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?;
-        lua.load(&code)
-            .set_name(format!("@{}", f.display()))
-            .set_environment(mare_shared::lua::isolated_env(&lua)?)
-            .exec_async()
-            .await
-            .map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?;
-    }
+    install_plugin_config_apis(&lua, &mare, &mare.get::<mlua::Table>("config")?, cwd, trusted, None)?;
+    let layers: Vec<_> =
+        files.iter().enumerate().map(|(i, f)| (f.clone(), if i == 0 { "user" } else { "project" })).collect();
+    run_init_files(&lua, &mare, cwd, &layers, None).await?;
     finalize_packages(&mare)?;
     let c: mlua::Value = mare.get("config")?;
     let value = mare_shared::lua::lua_to_json(&lua, c)?;

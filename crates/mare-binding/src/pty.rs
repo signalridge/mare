@@ -349,11 +349,11 @@ fn pre_exec_restrict(w: &super::ossandbox::Wrapped) -> mlua::Result<Option<PreEx
 }
 
 /// spawn{cmd, args, cwd, env, cols=80, rows=24, sandbox?} -> Pty
-fn spawn(opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
+fn spawn(lua: &Lua, opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
     let s = spec(&opts, default_cwd)?;
     // the tool call's policy (or the caller's own `sandbox` option), exactly like mare.proc
     let requested = crate::exec_ctx::spawn_sandbox(&opts, opts.get::<Value>("sandbox")?)?;
-    let sandbox = Prepared::new(&requested, std::path::Path::new(&s.cwd))?;
+    let sandbox = Prepared::new(lua, &requested, std::path::Path::new(&s.cwd))?;
     let (tx, rx) = mpsc::unbounded_channel();
     let inner = match &sandbox {
         None => spawn_native(&s, &s.cmd, &s.args, &[], None, tx)?,
@@ -385,7 +385,7 @@ fn spawn(opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
 
 pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
     let t = lua.create_table()?;
-    t.set("spawn", lua.create_function(move |_, opts: Table| spawn(opts, &cwd))?)?;
+    t.set("spawn", lua.create_function(move |lua, opts: Table| spawn(lua, opts, &cwd))?)?;
     mare.set("pty", t)?;
     Ok(())
 }

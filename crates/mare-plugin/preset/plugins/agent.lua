@@ -331,7 +331,7 @@ return {
 			})
 		end
 
-		--- Run one tool call through the host's guarded entry (tools:execute: rewrite → frozen
+		--- Run one tool call through the built-in tools service (tools:execute: rewrite → frozen
 		--- snapshot → policy vote → approval → re-check → controlled execution, SPEC §3.6 part
 		--- one). The agent only supplies persistence: `prepared` / `started` records must reach
 		--- the session before the entry goes on (a failure refuses the call).
@@ -455,17 +455,45 @@ return {
 			-- freshness before the first request (SPEC §3.6 part 6): listeners refresh what the
 			-- request depends on (instruction files, skills, MCP servers marked `direct` — each
 			-- with its own cap, e.g. 10 s). Later updates wait for the next prompt.
-			ctx:emit("request/prepare", { model = ctx.llm:current() })
+			local prepared, prepare_error = pcall(function()
+				ctx:emit_checked("request/prepare", { model = ctx.llm:current(), cancel = token })
+			end)
+			-- Both preparation failures and readiness denials stop before request/build,
+			-- persistence or provider I/O. The readiness vote is repeated for every prompt.
+			if token:is_cancelled() then
+				run_error = "aborted"
+			elseif not prepared then
+				run_error = tostring(prepare_error)
+				ctx:emit("agent/error", { error = run_error })
+			else
+				local readiness = ctx:policy("request/ready", { model = ctx.llm:current() })
+				if not readiness or readiness.decision ~= "allow" then
+					run_error = (readiness and readiness.reason) or "request readiness was not approved"
+					ctx:emit("agent/error", { error = run_error })
+				end
+			end
 			-- the tool list is stable (SPEC §5.5): it's re-read between requests only when tools
 			-- were added or removed (e.g. MCP tools loaded by tool_search) or the model changed —
 			-- one provider cache invalidation, recorded in /profile; never inside a request
 			local tool_defs, tool_defs_model, tool_defs_gen = nil, nil, nil
-			while true do
+			while not run_error do
 				turns = turns + 1
 				if turns > cfg.max_turns then
 					run_error = "max turns exceeded"
 					break
 				end
+				-- A request owns the reload gate from assembly through streaming. Closing the Lua
+				-- scope (including cancellation/error) releases it; tool execution happens later.
+				local lease, lease_error = mare._request_lease()
+				if not lease then
+					run_error = lease_error or "request readiness was not approved"
+					ctx:emit("agent/error", { error = run_error })
+					break
+				end
+				local request_lease <close> = lease
+				-- Establish the turn boundary before context and request hooks can yield. Subscribers
+				-- such as MCP must not replace tools while this request is being assembled.
+				ctx:emit("agent/turn-start", { turn = turns })
 				local model = ctx.llm:current()
 				local system = opts.system or (ctx.context and ctx.context:system_prompt(model)) or ""
 				local history = repair_orphans(table.copy(A.messages))
@@ -495,7 +523,6 @@ return {
 					session_id = A.session_id,
 				}
 				req = ctx:waterfall("request/build", req) or req
-				ctx:emit("agent/turn-start", { turn = turns })
 				-- Deltas are coalesced and emitted in chunks (≤ ~20/s), never per token: listeners
 				-- (UI, RPC, ACP) see the same text with far fewer calls into Lua (SPEC §3.1 / §6.2).
 				local pend, last_emit = nil, 0
@@ -543,6 +570,7 @@ return {
 						== true
 				end
 				local msg = ctx.llm:stream(req, sink)
+				request_lease:release()
 				flush()
 				msg.timestamp = mare.task.now()
 				add_usage(usage, msg.usage)

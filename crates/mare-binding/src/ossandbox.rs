@@ -767,7 +767,7 @@ impl mlua::UserData for PolicyUd {}
 impl Policy {
     /// Parse the Lua `sandbox` option. `None` = unconfined (absent, `false`,
     /// `danger-full-access`). `"current"` = the session's current policy.
-    pub fn from_lua(v: &Value, cwd: &Path) -> mlua::Result<Option<Self>> {
+    pub fn from_lua(lua: &Lua, v: &Value, cwd: &Path) -> mlua::Result<Option<Self>> {
         let t = match v {
             Value::UserData(ud) if ud.is::<PolicyUd>() => return Ok(Some(ud.borrow::<PolicyUd>()?.0.clone())),
             Value::Nil | Value::Boolean(false) => return Ok(None),
@@ -776,7 +776,7 @@ impl Policy {
             Value::String(s) => {
                 let s = s.to_str()?;
                 if &*s == "current" {
-                    return Ok(current());
+                    return Ok(current(lua));
                 }
                 return match Level::parse(&s)? {
                     Level::FullAccess => Ok(None),
@@ -1341,32 +1341,69 @@ fn host_of(target: &str) -> String {
 // context ([`crate::exec_ctx`]). `None` = no sandbox (mare without a permissions plugin
 // behaves like `yolo`). Calls in flight keep the policy they started with.
 
-static CURRENT: RwLock<Option<Policy>> = RwLock::new(None);
+/// Each Lua VM owns its policy and generation. Child VMs run on separate threads but must never
+/// change their parent's or a sibling's state.
+#[derive(Default)]
+struct PolicyState(RwLock<PolicySnapshot>);
 
-pub fn current() -> Option<Policy> {
-    CURRENT.read().map(|g| g.clone()).unwrap_or_default()
+#[derive(Default)]
+struct PolicySnapshot {
+    current: Option<Policy>,
+    generation: u64,
+    ceiling: Option<Policy>,
 }
 
-/// Bumped on every change of the current policy: approvals are bound to the
-/// policy generation they were given under (SPEC §3.2 snapshot re-check).
-static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub fn current(lua: &Lua) -> Option<Policy> {
+    lua.app_data_ref::<PolicyState>()
+        .and_then(|state| state.0.read().unwrap_or_else(|e| e.into_inner()).current.clone())
+}
 
 /// The current policy generation (changes whenever `set_current` runs).
-pub fn generation() -> u64 {
-    GENERATION.load(std::sync::atomic::Ordering::SeqCst)
+pub fn generation(lua: &Lua) -> u64 {
+    lua.app_data_ref::<PolicyState>()
+        .map(|state| state.0.read().unwrap_or_else(|e| e.into_inner()).generation)
+        .unwrap_or_default()
 }
 
 /// Replace the current policy; takes effect from the next call.
-pub fn set_current(p: Option<Policy>) {
-    if let Ok(mut g) = CURRENT.write() {
-        *g = p;
+pub fn ceiling(lua: &Lua) -> Option<Policy> {
+    lua.app_data_ref::<PolicyState>()
+        .and_then(|state| state.0.read().unwrap_or_else(|e| e.into_inner()).ceiling.clone())
+}
+
+/// Install an immutable inherited ceiling before any child plugins are loaded.
+pub fn set_inherited_ceiling(lua: &Lua, policy: Option<Policy>) {
+    if let Some(state) = lua.app_data_ref::<PolicyState>() {
+        let mut g = state.0.write().unwrap_or_else(|e| e.into_inner());
+        g.current = policy.clone();
+        g.ceiling = policy;
+        g.generation = g.generation.wrapping_add(1);
     }
-    GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn enforce_ceiling(lua: &Lua, policy: Option<Policy>) -> Option<Policy> {
+    match (policy, ceiling(lua)) {
+        // `intersect` keeps the left-hand opaque Seatbelt profile when both sides have one:
+        // the inherited profile must therefore be the left side.
+        (Some(p), Some(limit)) => Some(limit.intersect(&p)),
+        (None, Some(limit)) => Some(limit),
+        (p, None) => p,
+    }
+}
+
+pub fn set_current(lua: &Lua, p: Option<Policy>) -> Option<Policy> {
+    let p = enforce_ceiling(lua, p);
+    if let Some(state) = lua.app_data_ref::<PolicyState>() {
+        let mut g = state.0.write().unwrap_or_else(|e| e.into_inner());
+        g.current = p.clone();
+        g.generation = g.generation.wrapping_add(1);
+    }
+    p
 }
 
 /// Check against the current policy (always allowed when unconfined).
-pub fn check_current(op: &str, target: &str, cwd: &Path) -> Result<(), Denial> {
-    match current() {
+pub fn check_current(lua: &Lua, op: &str, target: &str, cwd: &Path) -> Result<(), Denial> {
+    match current(lua) {
         Some(p) => p.check(op, target, cwd),
         None => Ok(()),
     }
@@ -1435,8 +1472,8 @@ impl Drop for Prepared {
 impl Prepared {
     /// Parse the `sandbox` option; `None` = run unconfined. Errors with `SANDBOX_UNAVAILABLE`
     /// when no backend can enforce the level, `SANDBOX_INVALID_ROOT` for a bad extra root.
-    pub fn new(v: &Value, cwd: &Path) -> mlua::Result<Option<Self>> {
-        let Some(policy) = Policy::from_lua(v, cwd)? else { return Ok(None) };
+    pub fn new(lua: &Lua, v: &Value, cwd: &Path) -> mlua::Result<Option<Self>> {
+        let Some(policy) = Policy::from_lua(lua, v, cwd)? else { return Ok(None) };
         Self::from_policy(policy, cwd).map(Some)
     }
 
@@ -1865,6 +1902,9 @@ fn is_drive_path(s: &str) -> bool {
 /// `mare.proc.sandbox`: `check`, `policy`, `current`, `set_current`, `escalate`, `marker`,
 /// `capabilities`. The same rules as the spawned sandbox.
 pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<()> {
+    if lua.app_data_ref::<PolicyState>().is_none() {
+        lua.set_app_data(PolicyState::default());
+    }
     let t = lua.create_table()?;
     let cwd_of = move |c: Option<String>| PathBuf::from(c.unwrap_or_else(|| default_cwd.clone()));
     // check(op, target, policy?, cwd?) -> true | false, reason, denial
@@ -1878,8 +1918,8 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
                 return Err(rt_err(format!("sandbox.check: unknown op `{op}` (write|read|network|exec)")));
             }
             let policy = match spec {
-                Value::Nil => current(),
-                s => Policy::from_lua(&s, &cwd)?,
+                Value::Nil => current(lua),
+                s => Policy::from_lua(lua, &s, &cwd)?,
             };
             let Some(p) = policy else { return Ok((true, None, None)) };
             match p.check(&op, &target, &cwd) {
@@ -1915,22 +1955,22 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
     t.set(
         "policy",
         lua.create_function(move |lua, (spec, cwd): (Value, Option<String>)| {
-            Policy::from_lua(&spec, &c2(cwd))?.map(|p| p.to_lua(lua)).transpose()
+            Policy::from_lua(lua, &spec, &c2(cwd))?.map(|p| p.to_lua(lua)).transpose()
         })?,
     )?;
     // generation() -> integer, changes whenever the current policy changes
-    t.set("generation", lua.create_function(|_, ()| Ok(generation()))?)?;
+    t.set("generation", lua.create_function(|lua, ()| Ok(generation(lua)))?)?;
     // current() -> the session policy enforced inside tool calls | nil (unconfined)
-    t.set("current", lua.create_function(|lua, ()| current().map(|p| p.to_lua(lua)).transpose())?)?;
+    t.set("current", lua.create_function(|lua, ()| current(lua).map(|p| p.to_lua(lua)).transpose())?)?;
     // set_current(spec|nil, cwd?) -> normalized policy | nil; validates (errors on a bad root);
     // takes effect from the next call
     let c3 = cwd_of.clone();
     t.set(
         "set_current",
         lua.create_function(move |lua, (spec, cwd): (Value, Option<String>)| {
-            let p = Policy::from_lua(&spec, &c3(cwd))?;
+            let p = Policy::from_lua(lua, &spec, &c3(cwd))?;
+            let p = set_current(lua, p);
             let out = p.as_ref().map(|p| p.to_lua(lua)).transpose()?;
-            set_current(p);
             Ok(out)
         })?,
     )?;
@@ -1940,7 +1980,7 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
         lua.create_function(|lua, (cur, req, why): (Option<String>, Option<String>, Option<String>)| {
             let cur = match cur {
                 Some(c) => Level::parse(&c)?,
-                None => current().map_or(Level::FullAccess, |p| p.level),
+                None => current(lua).map_or(Level::FullAccess, |p| p.level),
             };
             match escalate(cur, req.as_deref(), why.as_deref()) {
                 Ok(e) => {
@@ -1962,8 +2002,8 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
             let cwd = c4(cwd);
             let side = |v: &Value| -> mlua::Result<Option<Policy>> {
                 match v {
-                    Value::Nil | Value::Boolean(false) => Ok(current()),
-                    v => Policy::from_lua(v, &cwd),
+                    Value::Nil | Value::Boolean(false) => Ok(current(lua)),
+                    v => Policy::from_lua(lua, v, &cwd),
                 }
             };
             let p = match (side(&a)?, side(&b)?) {
@@ -2057,6 +2097,66 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn independent_lua_vms_keep_their_own_policies_when_threads_interleave() {
+        use std::sync::{Arc, Barrier};
+        let root = tempfile::tempdir().unwrap();
+        let dirs: Vec<_> = (0..3)
+            .map(|i| {
+                let p = root.path().join(i.to_string());
+                std::fs::create_dir(&p).unwrap();
+                p
+            })
+            .collect();
+        let barrier = Arc::new(Barrier::new(3));
+        let handles: Vec<_> = dirs
+            .into_iter()
+            .enumerate()
+            .map(|(i, dir)| {
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let lua = Lua::new();
+                    let proc = lua.create_table().unwrap();
+                    install(&lua, &proc, dir.to_string_lossy().into_owned()).unwrap();
+                    lua.globals().set("sandbox", proc.get::<Table>("sandbox").unwrap()).unwrap();
+                    lua.globals().set("target", dir.join("result.txt").to_string_lossy().into_owned()).unwrap();
+                    if i == 0 {
+                        lua.load(r#"sandbox.set_current({level="read-only"})"#).exec().unwrap();
+                    }
+                    barrier.wait();
+                    if i == 1 {
+                        lua.load(r#"sandbox.set_current({level="workspace-write", network=true})"#).exec().unwrap();
+                    }
+                    barrier.wait();
+                    let after_first: String =
+                        lua.load("local p = sandbox.current() return p and p.level or 'none'").eval().unwrap();
+                    let gen_before: u64 = lua.load("return sandbox.generation()").eval().unwrap();
+                    barrier.wait();
+                    if i == 2 {
+                        lua.load("sandbox.set_current(false)").exec().unwrap();
+                    }
+                    barrier.wait();
+                    let after_second: String =
+                        lua.load("local p = sandbox.current() return p and p.level or 'none'").eval().unwrap();
+                    let gen_after: u64 = lua.load("return sandbox.generation()").eval().unwrap();
+                    let can_write: bool = lua.load("return sandbox.check('write', target)").eval().unwrap();
+                    (after_first, after_second, gen_before, gen_after, can_write)
+                })
+            })
+            .collect();
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!((&*results[0].0, &*results[0].1), ("read-only", "read-only"), "parent policy changed");
+        assert_eq!(
+            (&*results[1].0, &*results[1].1),
+            ("workspace-write", "workspace-write"),
+            "first child policy changed"
+        );
+        assert_eq!(results[2].1, "none", "second child policy changed");
+        assert_eq!(results[0].2, results[0].3, "a sibling must not invalidate parent approvals");
+        assert_eq!(results[1].2, results[1].3, "a sibling must not invalidate child approvals");
+        assert!(!results[0].4 && results[1].4 && results[2].4, "each VM checks its own policy");
+    }
 
     fn ws(cwd: &Path, extra: &[&Path]) -> Policy {
         // network open: these tests are about file roots (a missing network would be blocked)

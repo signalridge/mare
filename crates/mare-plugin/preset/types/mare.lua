@@ -759,8 +759,10 @@ function ToolsService:definitions(model, names) end
 --- check → frozen snapshot + hash → `tool/before` vote → approval bound to the snapshot →
 --- re-check (hash, cwd, policy generation, tool definition; any change restarts from the
 --- rewrite, at most 3 times) → `on_state("started")` → controlled execution. Any caller —
---- including a replacement agent loop — goes through all of it. `opts.sandbox` can only narrow
---- the voted policy. Returns the result and the frozen call (`snapshot` = its hash).
+--- including a replacement agent loop using this service — goes through it. `on_state` is required
+--- for persistent sessions; `--no-session` and child mode may omit it. The caller must persist the
+--- result and completed marker; replacing this Lua service or bypassing it does not enforce this
+--- pipeline. `opts.sandbox` can only narrow the voted policy. Returns the result and frozen call.
 ---@param opts? {cancel?: mare.Token, on_update?: fun(partial: table), sandbox?: any, on_state?: fun(call: table, state: "prepared"|"started", info: table): boolean?, string?, approve?: fun(call: table, info: table, verdict: table): table}
 ---@return mare.ToolResult result
 ---@return table frozen
@@ -1060,8 +1062,10 @@ function CommandsService:list() end
 local CompactService = {}
 ---@async
 ---@param instructions? string extra focus for the summary
----@param opts? {cancel?: any, reason?: "auto"|"overflow"|"manual"}
----@return boolean|nil ok, string|nil reason
+--- With `summarize_only`, summarize the given messages without changing the live context; the
+--- result includes the number of oldest protocol units dropped to fit the summary budget.
+---@param opts? {cancel?: any, reason?: "auto"|"overflow"|"manual", summarize_only?: boolean, messages?: table[]}
+---@return boolean|string|nil result, string|{dropped: integer}|nil details, string|nil kind
 function CompactService:run(instructions, opts) end
 --- Add a stage or replace a built-in one (removed when the calling plugin is disposed). The order
 --- comes from the `stages` option. `fn(state) -> changed, reason`; `opts.summary`: counts as a
@@ -1149,6 +1153,12 @@ function Ctx:every(ms, fn) end
 ---@async
 ---@param event string
 function Ctx:emit(event, ...) end
+--- Emit in listener order and raise when a listener fails or times out. Uses the policy listener
+--- timeout (`timeout_ms = false` allows an interactive wait); `emit` remains best-effort.
+---@async
+---@param event string
+---@param ... any
+function Ctx:emit_checked(event, ...) end
 ---@async
 ---@param event string
 ---@return any first non-nil listener result
@@ -2023,11 +2033,19 @@ function mare.setup(opts) end
 ---@param name string
 ---@param overrides table
 function mare.plugin(name, overrides) end
+--- Hide a configuration path and all its descendants in `/config` diagnostics (for example,
+--- `plugins.myplugin.private_value`). This does not encrypt the configuration or redact arbitrary
+--- plugin output. Marks are retained during config reloads.
+---@param path string
+function mare.config_sensitive(path) end
+---@return table<string, boolean>
+function mare.config_sensitive_paths() end
 
 ---@class mare.OptionInfo
 ---@field type string
 ---@field default any
 ---@field desc string
+---@field sensitive? boolean hide this entire option in configuration diagnostics
 --- Registry of core options (name → type/default/description).
 ---@type table<string, mare.OptionInfo>
 mare.options = {}
@@ -2427,7 +2445,8 @@ function mare.loader.prune() end
 --   headless end, SIGTERM/SIGHUP — listeners are awaited), session/start {id, path, resumed},
 -- session/new {id, path}, session/loaded, session/changed {id, path, reason =
 --   "resume"|"new"|"fork"} (path = the session JSONL file, fixed before its first write),
--- agent/start {text, continue?, notification?, turn_id}, agent/turn-start {turn},
+-- agent/start {text, continue?, notification?, turn_id}, agent/turn-start {turn} (before
+-- context/transform and request/build),
 -- agent/turn-end {message, results, usage}, agent/stream (chunked), agent/message,
 -- agent/tool-start {call = {id, name, arguments}}, agent/tool-update, agent/tool-end,
 -- agent/end {messages, error}, agent/error {error},
@@ -2447,7 +2466,9 @@ function mare.loader.prune() end
 --   session and host:port in core), net/approval-result {host, port, decision},
 -- agent/tool-state (bail {call_id, name, state = "prepared"|"started"|"completed", side_effect,
 --   idempotent} -> true | {error}; the session stores it durably),
--- request/prepare {model} (before the first request of each prompt: refresh what it needs),
+-- request/prepare {model, cancel} (before the first request of each prompt: refresh what it needs),
+-- request/ready {model} (policy: a deny/error/timeout prevents the built-in agent from sending;
+--   replacement agents must call and honor it to provide the same readiness contract),
 -- tool/after (waterfall; result.sandbox_denials = refusals recorded by the core policy layer),
 -- workspace/changed, input/submit, input/follow-up, input/complete (bail),
 -- input/transform / context/transform / request/build / context/system (waterfall),

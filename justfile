@@ -34,8 +34,8 @@ shear:
 deny:
     if command -v cargo-deny >/dev/null; then cargo deny check; else echo "cargo-deny not installed (cargo install cargo-deny)" >&2; exit 1; fi
 
-# performance budgets (SPEC §6.7): startup, RSS, frame p99, plugin load — not run in CI
-# `just bench --check` fails when a §6.7 budget is exceeded
+# performance reference values (SPEC §6.7): startup, RSS, frame p99, plugin load — not run in CI
+# `just bench --check` fails only when measurements are incomplete or invalid
 bench *args:
     cargo build --release --features faux
     python3 scripts/bench.py target/release/mare {{args}}

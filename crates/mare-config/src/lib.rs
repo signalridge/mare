@@ -36,11 +36,24 @@ for _, api in ipairs(apis) do
     local parts = {}
     for seg in string.gmatch(path, "[^%.]+") do parts[#parts + 1] = seg end
     for i = 1, #parts - 1 do
-      t[parts[i]] = t[parts[i]] or {}
+      if not t[parts[i]] then
+        if mare._config_api_undo then
+          mare._config_api_undo[#mare._config_api_undo + 1] = { target = t, key = parts[i] }
+        end
+        t[parts[i]] = {}
+      end
       t = t[parts[i]]
     end
     last = parts[#parts]
-    t[last] = function(...) return fn(C, ...) end
+    if mare._config_api_undo then
+      mare._config_api_undo[#mare._config_api_undo + 1] = { target = t, key = last, old = t[last] }
+    end
+    t[last] = function(...)
+      if mare._config_stage and not (mare._in_config and mare._config_coroutine == coroutine.running()) then
+        error('config update unavailable during config reload; retry afterwards', 2)
+      end
+      return fn(C, ...)
+    end
   end
 end
 "#;
@@ -56,6 +69,18 @@ mare._warnings = mare._warnings or {}
 mare._layer = mare._layer or "user"
 mare._plugin_defaults = mare._plugin_defaults or {}
 mare._pending_on = mare._pending_on or {}
+-- Plugins may mark configuration paths as sensitive for user-facing diagnostics. Keep old
+-- marks across reloads: failing to unmark a field is safer than showing a previously hidden key.
+mare._sensitive_config = mare._sensitive_config or {}
+function mare.config_sensitive(path)
+  assert(type(path) == "string" and path ~= "", "config_sensitive expects a non-empty dotted path")
+  mare._sensitive_config[path] = true
+end
+function mare.config_sensitive_paths()
+  local out = {}
+  for path in pairs(mare._sensitive_config) do out[path] = true end
+  return out
+end
 
 --- Core options: name -> { type, default, desc }. Plugins' options live in their `config` (opts).
 mare.options = mare.options or {
@@ -173,6 +198,14 @@ local function record(key, layer, at)
   mare._sources[key] = { layer = layer or mare._layer, where = at }
 end
 
+-- Older option proxies can be retained by callers across a reload. They must not mutate the
+-- committed table while the replacement is being evaluated; the config coroutine may write.
+local function guard_option_write()
+  if mare._config_stage and not (mare._in_config and mare._config_coroutine == coroutine.running()) then
+    error('option update unavailable during config reload; retry afterwards', 3)
+  end
+end
+
 --- lazy.nvim opts merge: tables merge recursively, lists (and non-tables) replace
 local function is_list(t) return type(t) == "table" and (#t > 0 or next(t) == nil) end
 local function merge(dst, src)
@@ -188,6 +221,7 @@ mare._merge = merge
 
 --- mare.setup { model = ..., effort = ..., keys = {...}, theme = {...}, models = {...} }
 function mare.setup(t)
+  guard_option_write()
   local at = where()
   for k, v in pairs(t) do
     check_option(k, v)
@@ -198,6 +232,7 @@ end
 
 --- mare.plugin(name, opts): deep-merge over the plugin's default opts
 function mare.plugin(name, t)
+  guard_option_write()
   local at = where()
   local defaults = mare._plugin_defaults[name]
   if next(mare._plugin_defaults) ~= nil and defaults == nil then
@@ -509,6 +544,7 @@ add_decl = function(p, needer, depth)
 end
 
 function mare.packages(list)
+	guard_option_write()
 	C.packages = C.packages or {}
 	if type(list) ~= "table" then
 		warn("mare.packages takes a list of declarations")
@@ -720,6 +756,7 @@ option_proxy = function(name, path)
 			return d
 		end,
 		__newindex = function(_, k, v)
+			guard_option_write()
 			if type(C[name]) ~= "table" then
 				C[name] = {}
 			end
@@ -767,6 +804,7 @@ mare.o = setmetatable({}, {
 		return o and o.default or nil
 	end,
 	__newindex = function(_, name, value)
+		guard_option_write()
 		check_option(name, value)
 		C[name] = value
 		record(name, mare._layer_runtime or nil, where())
@@ -779,11 +817,13 @@ mare.o = setmetatable({}, {
 --- mare.builtins.disable { ... } / enable { ... } / mare.builtins.profile = "minimal"
 local builtins_api = {
   disable = function(names)
+    guard_option_write()
     C.builtins = C.builtins or {}
     C.builtins.disabled = C.builtins.disabled or {}
     for _, n in ipairs(names) do table.insert(C.builtins.disabled, n) end
   end,
   enable = function(names)
+    guard_option_write()
     C.builtins = C.builtins or {}
     C.builtins.enabled = C.builtins.enabled or {}
     for _, n in ipairs(names) do table.insert(C.builtins.enabled, n) end
@@ -795,6 +835,7 @@ mare.builtins = setmetatable({}, {
     return C.builtins and C.builtins[k] or nil
   end,
   __newindex = function(_, k, v)
+    guard_option_write()
     if k ~= "profile" then
       warn(("mare.builtins has no field `%s` (did you mean `profile`?)"):format(k))
     end
@@ -807,7 +848,8 @@ mare.builtins = setmetatable({}, {
 --- mare.on(event, fn): subscribe from init.lua (e.g. "model/changed" for per-model options);
 --- registered on the host once the kernel exists
 function mare.on(event, fn)
-  if mare._on_now then return mare._on_now(event, fn) end
+  local in_config = mare._in_config and mare._config_coroutine == coroutine.running()
+  if not in_config and mare._on_now then return mare._on_now(event, fn) end
   table.insert(mare._pending_on, { event, fn })
 end
 

@@ -1,0 +1,556 @@
+-- Session index, resume picker and search. Constructed on first use after the entry has
+-- registered its services and commands. The session state remains owned by the entry.
+return function(deps)
+	local ctx, S, dir = deps.ctx, deps.state, deps.dir
+	local msg_text, own_prompt, after_pick = deps.msg_text, deps.own_prompt, deps.after_pick
+
+	--- "just now", "5m ago", "3h ago", "2d ago", else a date (Claude Code / Kimi pickers)
+	local function relative_time(ms)
+		local d = (mare.task.now() - ms) / 1000
+		if d < 60 then
+			return "just now"
+		elseif d < 3600 then
+			return ("%dm ago"):format(d // 60)
+		elseif d < 86400 then
+			return ("%dh ago"):format(d // 3600)
+		elseif d < 7 * 86400 then
+			return ("%dd ago"):format(d // 86400)
+		end
+		return mare.date("%Y-%m-%d", ms)
+	end
+
+	--- a session the picker lists: its file still exists (a stale index line is skipped, never
+	--- resumed as a new empty session), it has messages, and it isn't a sub-agent's
+	local function listable(e, any)
+		if not e.path or e.path:find("[/\\]agents[/\\]") then
+			return false
+		end
+		if any then
+			return mare.fs.exists(e.path) -- resolving an id or name: empty sessions too
+		end
+		if e.messages ~= nil and e.messages == 0 then
+			return false
+		end
+		if e.messages == nil and not e.preview and not e.title then
+			return false
+		end
+		return mare.fs.exists(e.path)
+	end
+
+	--- index entries (newest first) of this directory, or of all with `all`
+	local function index_list(all, include_current, any)
+		local out = {}
+		for _, e in ipairs(mare.store.index_read()) do
+			if (all or e.cwd == mare.cwd) and (include_current or e.path ~= S.path) and listable(e, any) then
+				out[#out + 1] = e
+			end
+		end
+		return out
+	end
+
+	--- resolve_resume(arg, all) -> path, known | nil, err. `-N`: the Nth most recent session
+	--- here (Cursor `--resume -1`); a file path; otherwise an exact id, the session's name
+	--- (case-insensitive) or an id prefix — several matches are an error, never "the newest"
+	--- (SPEC §5.3.2; no substring match on paths)
+	local function resolve_resume(arg, all)
+		if arg == nil or arg == "" then
+			return nil, "no session given"
+		end
+		local n = tonumber(arg)
+		if n and n < 0 and math.floor(n) == n then
+			local list = index_list(all)
+			local s = list[-n]
+			if not s then
+				return nil,
+					("there %s only %d earlier session%s%s"):format(
+						#list == 1 and "is" or "are",
+						#list,
+						#list == 1 and "" or "s",
+						all and "" or " in this directory"
+					)
+			end
+			return s.path, s
+		end
+		if (arg:find("[/\\]") or arg:find("%.jsonl$")) and mare.fs.exists(arg) then
+			return mare.fs.resolve(arg)
+		end
+		local hits, seen = {}, {}
+		local lower = arg:lower()
+		for _, s in ipairs(index_list(true, true, true)) do
+			if s.id == arg then
+				return s.path, s
+			end
+			local by_name = s.title and s.title:lower() == lower
+			local by_id = s.id and s.id:sub(1, #arg) == arg
+			if (by_name or by_id) and not seen[s.path] then
+				seen[s.path] = true
+				hits[#hits + 1] = s
+			end
+		end
+		if #hits == 1 then
+			return hits[1].path, hits[1]
+		elseif #hits > 1 then
+			local names = {}
+			for i = 1, math.min(5, #hits) do
+				local s = hits[i]
+				names[#names + 1] = ("%s (%s)"):format(
+					s.title or mare.text.trunc_width(s.preview or "", 30),
+					s.id:sub(1, 8)
+				)
+			end
+			return nil,
+				("%q matches %d sessions: %s%s — give more of the id"):format(
+					arg,
+					#hits,
+					table.concat(names, ", "),
+					#hits > 5 and ", …" or ""
+				)
+		end
+		return nil, ("no session matches %q"):format(arg)
+	end
+
+	--- "Today" / "Yesterday" / "N days ago" (Cursor's /resume grouping)
+	local function day_group(ms)
+		local function day(t)
+			return mare.date("%Y-%m-%d", t)
+		end
+		local now = mare.task.now()
+		if day(ms) == day(now) then
+			return "Today"
+		elseif day(ms) == day(now - 86400000) then
+			return "Yesterday"
+		end
+		local d = math.max(2, math.floor((now - ms) / 86400000))
+		return d < 30 and (d .. " days ago") or mare.date("%Y-%m", ms)
+	end
+
+	--- delete a session file and everything that belongs to it, under its lock (refused while
+	--- another process has it open), then a tombstone in the index — never a rebuild, which
+	--- rescans every session file and loses what only the index knew (Codex delete_thread.rs)
+	local function delete_files(path, id)
+		local ok, err = mare.store.delete(path)
+		if not ok and not tostring(err):find("session file not found", 1, true) then
+			return nil, err
+		end
+		local tok, terr = pcall(mare.store.index_append, { id = id, path = path, deleted = true })
+		if not tok then
+			ctx:log("warn", "session index tombstone not written: " .. tostring(terr))
+		end
+		return true
+	end
+
+	local function delete_session(s)
+		if
+			not ui.confirm(("Delete session %q? This cannot be undone."):format(s.title or s.preview or s.id), false)
+		then
+			return false
+		end
+		local ok, err = delete_files(s.path, s.id)
+		if not ok then
+			ui.notify("Session not deleted: " .. tostring(err), "warning")
+			return false
+		end
+		ui.notify("Deleted session " .. string.sub(s.id or "?", 1, 8))
+		return true
+	end
+
+	--- rename a session from the picker: the index line (what the picker shows) and, when the
+	--- session isn't open elsewhere, a name entry in its file (so a resume keeps it)
+	local function rename_session(s, name)
+		local okf, f = pcall(mare.store.open, s.path, { existing = true })
+		if okf then
+			pcall(f.append, f, { type = "name", name = name }, { sync = true })
+			pcall(f.close, f)
+		end
+		local e = table.copy(s)
+		e.title = name
+		local ok, err = pcall(mare.store.index_append, e)
+		if not ok then
+			ui.notify("Not renamed: " .. tostring(err), "warning")
+		end
+	end
+
+	-- preview pane for a session row (multi-pane overlay, SPEC §6.3.1): the index fields at
+	-- once, the end of the conversation read only for the row the user is on (cached)
+	local tail_cache = {}
+	local function session_preview(s, with_tail)
+		local meta = function(k, v)
+			return ui.Line({ ui.Span(("%-9s"):format(k)):hl("MareDim"), ui.Span(tostring(v or "")) })
+		end
+		local items = {
+			ui.Line({ ui.Span(s.title or s.preview or "(empty)"):hl("MareTitle") }),
+			ui.Gap(1),
+			meta("updated", relative_time(s.updated or 0)),
+			meta("messages", s.messages or "?"),
+			meta("id", string.sub(s.id or "?", 1, 8)),
+		}
+		if s.cwd then
+			items[#items + 1] = meta("cwd", s.cwd)
+		end
+		if s.labels then
+			items[#items + 1] = meta("labels", table.concat(s.labels, ", "))
+		end
+		local tail = with_tail and tail_cache[s.path]
+		if with_tail and tail == nil then
+			local ok, entries = pcall(mare.store.read_tail, s.path, 40)
+			tail = {}
+			for _, e in ipairs(ok and entries or {}) do
+				local m = e.type == "message" and e.message
+				if m and (own_prompt(m) or m.role == "assistant") then
+					local t = msg_text(m)
+					if t ~= "" then
+						tail[#tail + 1] = { role = m.role, text = t }
+					end
+				end
+			end
+			while #tail > 6 do
+				table.remove(tail, 1)
+			end
+			tail_cache[s.path] = tail
+		end
+		if tail and #tail > 0 then
+			items[#items + 1] = ui.Gap(1)
+			for _, t in ipairs(tail) do
+				local who = t.role == "user" and "you  " or "mare "
+				items[#items + 1] = ui.Line({
+					ui.Span(who):hl(t.role == "user" and "MareAccent" or "MareDim"),
+					ui.Span(mare.text.trunc_width((t.text:gsub("%s+", " ")), 200)):hl("MareMuted"),
+				})
+			end
+		elseif s.preview and s.preview ~= s.title then
+			items[#items + 1] = ui.Gap(1)
+			items[#items + 1] = ui.Paragraph(ui.Line({ ui.Span(s.preview):hl("MareMuted") }))
+		end
+		return ui.Lines(items)
+	end
+
+	local PAGE = 100
+
+	--- the picker's rows: sorted by the chosen time, forks under their parent (the index
+	--- records it), only named sessions with `st.named`. "updated" keeps the index's order
+	--- (its monotonic `seq`, not wall-clock times: SPEC §8.1); `key` only labels day groups.
+	local function picker_rows(list, st)
+		local key = function(e)
+			return (st.sort == "created" and (e.created or e.updated) or e.updated) or 0
+		end
+		local rows, by_id, kids, pos = {}, {}, {}, {}
+		for _, e in ipairs(list) do
+			if not st.named or e.title then
+				rows[#rows + 1] = e
+				pos[e] = #rows
+				if e.id then
+					by_id[e.id] = e
+				end
+			end
+		end
+		-- table.sort isn't stable: equal keys fall back to the index position
+		table.sort(rows, function(a, b)
+			if st.sort == "created" and key(a) ~= key(b) then
+				return key(a) > key(b)
+			end
+			return pos[a] < pos[b]
+		end)
+		local roots = {}
+		for _, e in ipairs(rows) do
+			local p = e.parent_session and by_id[e.parent_session]
+			if p and p ~= e then
+				kids[p] = kids[p] or {}
+				table.insert(kids[p], e)
+			else
+				roots[#roots + 1] = e
+			end
+		end
+		local out, placed = {}, {}
+		local function put(e, depth, group)
+			if placed[e] then
+				return
+			end
+			placed[e] = true
+			out[#out + 1] = { s = e, depth = depth, group = group }
+			for _, k in ipairs(kids[e] or {}) do
+				put(k, depth + 1, group)
+			end
+		end
+		for _, e in ipairs(roots) do
+			put(e, 0, day_group(key(e)))
+		end
+		-- a fork cycle in a damaged index: list what's left flat
+		for _, e in ipairs(rows) do
+			put(e, 0, day_group(key(e)))
+		end
+		return out
+	end
+
+	--- select items for picker rows: day headings (not selectable), then the sessions; a
+	--- "load more" row past `limit` (the first page shows at once)
+	local function picker_items(rows, show_cwd, limit, deleting)
+		local items, map = {}, {}
+		local function row(item, action)
+			items[#items + 1] = item
+			map[#items] = action
+		end
+		local group = nil
+		for i, r in ipairs(rows) do
+			if i > limit then
+				row({
+					label = ("▼ %d more session%s — Enter to load"):format(
+						#rows - limit,
+						#rows - limit == 1 and "" or "s"
+					),
+				}, { more = true })
+				break
+			end
+			local s = r.s
+			if r.group ~= group and r.depth == 0 then
+				group = r.group
+				row({ label = "── " .. group .. " ──", header = true }, { header = true })
+			end
+			local label = s.title or s.preview or "(empty)"
+			local detail = relative_time(s.updated or 0)
+			-- typing filters on label + detail (Codex resume_picker: name and first message):
+			-- a named session shows its first message here so both can be searched
+			if s.title and s.preview and s.preview ~= s.title then
+				detail = mare.text.trunc_width(s.preview, 40) .. " · " .. detail
+			end
+			if s.messages then
+				detail = detail .. " · " .. s.messages .. " msgs"
+			end
+			if s.labels then
+				detail = detail .. " · " .. table.concat(s.labels, ", ")
+			end
+			if show_cwd and s.cwd then
+				detail = detail .. " · " .. s.cwd
+			end
+			local indent = r.depth > 0 and (string.rep("  ", r.depth - 1) .. "  ↳ ") or "  "
+			row({
+				label = (deleting and "✕ " or "") .. indent .. mare.text.trunc_width(label, 62 - 2 * r.depth),
+				detail = detail .. " · " .. string.sub(s.id or "?", 1, 8),
+				preview = session_preview(s, false),
+			}, { session = s })
+		end
+		return items, map
+	end
+
+	--- archived sessions (`/archive`): `<dir>/archive/*.jsonl` of this directory, or of all
+	local function archived_list(all)
+		local dirs = {}
+		if all then
+			for _, d in ipairs(mare.fs.list(mare.store.root) or {}) do
+				if d.kind == "dir" then
+					dirs[#dirs + 1] = mare.store.root .. "/" .. d.name
+				end
+			end
+		else
+			dirs[1] = dir
+		end
+		local out = {}
+		for _, d in ipairs(dirs) do
+			for _, s in ipairs(mare.store.list(d .. "/archive")) do
+				out[#out + 1] = s
+			end
+		end
+		table.sort(out, function(a, b)
+			return a.mtime > b.mtime
+		end)
+		return out
+	end
+
+	--- move an archived session back and index it again
+	local function unarchive(s)
+		local home = s.path:gsub("[/\\]archive([/\\][^/\\]+)$", "%1")
+		if home == s.path or mare.fs.exists(home) then
+			ui.notify("Can't unarchive: " .. home .. " exists", "warning")
+			return
+		end
+		mare.fs.rename(s.path, home)
+		local entries = mare.store.read(home, { lenient = true }) or {}
+		local h = s.header or {}
+		local e = { id = h.id, path = home, cwd = h.cwd, created = h.created, updated = s.mtime, messages = 0 }
+		e.parent_session = h.parent_session
+		for _, x in ipairs(entries) do
+			if x.type == "message" and x.message then
+				e.messages = e.messages + 1
+				if not e.preview and own_prompt(x.message) then
+					e.preview = msg_text(x.message)
+				end
+			elseif x.type == "name" then
+				e.title = x.name
+			end
+		end
+		if e.id then
+			pcall(mare.store.index_append, e)
+		end
+		ui.notify("Unarchived " .. (e.title or e.preview or home))
+	end
+
+	local function pick_archived(all)
+		local list = archived_list(all)
+		if #list == 0 then
+			ui.notify("No archived sessions")
+			return
+		end
+		local items = {}
+		for i, s in ipairs(list) do
+			local h = s.header or {}
+			items[i] = {
+				label = (s.path:match("([^/\\]+)%.jsonl$") or s.path),
+				detail = relative_time(s.mtime or 0) .. (all and h.cwd and (" · " .. h.cwd) or ""),
+			}
+		end
+		local i = ui.select({ title = "Archived sessions — Enter unarchives", items = items })
+		if i then
+			unarchive(list[i])
+		end
+	end
+
+	--- refuse a command that moves the session position while a turn runs (SPEC §5.3.2): the
+	--- running turn would write its messages under the moved leaf
+	local function refuse_busy(cmd)
+		if ctx.agent:busy() then
+			ui.notify(("A turn is running — interrupt it first (Esc), then %s"):format(cmd), "warning")
+			return true
+		end
+		return false
+	end
+
+	--- /resume picker (Codex resume_picker.rs, pi session-selector.ts, Cursor): reads only the
+	--- session index, never session files (the conversation tail of the highlighted row is
+	--- read lazily). Tabs: this directory │ all (←→, h/l); j/k with a count; typing searches
+	--- (`re:` regex, `"exact phrase"`; `/` first for a query starting with j/k/h/l/g); Ctrl
+	--- keys sort, filter to named sessions, rename, delete (asks first) and list the archive,
+	--- so letters always search. `fixed` = rows to show instead (search hits).
+	local function pick_session(all, opts)
+		opts = opts or {}
+		local st = { sort = "updated", named = false, filter = "", tab = all and 2 or 1, limit = PAGE }
+		local keys = {
+			{ key = "ctrl+d", label = "delete (asks first)" },
+			{ key = "ctrl+r", label = "rename" },
+			{ key = "ctrl+s", label = "sort by created / updated" },
+			{ key = "ctrl+n", label = "named only" },
+			{ key = "ctrl+a", label = "archived" },
+		}
+		while true do
+			local lists = opts.fixed and { opts.fixed } or { index_list(false), index_list(true) }
+			local tabs, maps, rowsets = {}, {}, {}
+			for t, l in ipairs(lists) do
+				local rows = picker_rows(l, st)
+				rowsets[t] = rows
+				local items, map = picker_items(rows, opts.fixed or t == 2, st.limit)
+				maps[t] = map
+				local sel = 1
+				for i, a in pairs(map) do
+					if a.session and st.sel_id and a.session.id == st.sel_id then
+						sel = i
+					end
+				end
+				tabs[t] = { name = t == 1 and "This directory" or "All", items = items, selected = sel }
+			end
+			if #rowsets[1] == 0 and (not rowsets[2] or #rowsets[2] == 0) and not st.named then
+				ui.notify(opts.fixed and "No matching sessions" or "No sessions found")
+				return
+			end
+			local title = (opts.title or "Resume session")
+				.. (st.named and " · named only" or "")
+				.. (st.sort == "created" and " · by creation" or "")
+			local spec = {
+				title = title,
+				vim = true,
+				filter = st.filter,
+				keys = keys,
+				on_highlight = function(i, t)
+					local a = maps[t] and maps[t][i]
+					return a and a.session and session_preview(a.session, true) or nil
+				end,
+			}
+			if #tabs > 1 then
+				spec.tabs, spec.tab = tabs, st.tab
+			else
+				spec.items, spec.selected = tabs[1].items, tabs[1].selected
+			end
+			local i, tab, key, filter = ui.select(spec)
+			if not i then
+				return
+			end
+			st.tab, st.filter = tab or 1, filter or ""
+			local a = maps[st.tab] and maps[st.tab][i]
+			if not a or a.header then
+				return
+			end
+			st.sel_id = a.session and a.session.id or st.sel_id
+			if a.more then
+				st.limit = st.limit + PAGE
+			elseif key == "ctrl+s" then
+				st.sort = st.sort == "updated" and "created" or "updated"
+			elseif key == "ctrl+n" then
+				st.named = not st.named
+			elseif key == "ctrl+a" then
+				pick_archived(st.tab == 2)
+			elseif key == "ctrl+d" and a.session then
+				if delete_session(a.session) then
+					tail_cache[a.session.path] = nil
+					if opts.fixed then
+						for k, s in ipairs(opts.fixed) do
+							if s == a.session then
+								table.remove(opts.fixed, k)
+								break
+							end
+						end
+					end
+				end
+			elseif key == "ctrl+r" and a.session then
+				local name = ui.input({ title = "Rename session", placeholder = a.session.title or "" })
+				if name and name ~= "" then
+					rename_session(a.session, name)
+					if opts.fixed then
+						a.session.title = name
+					end
+				end
+			elseif a.session then
+				if refuse_busy("/resume") then
+					return
+				end
+				return after_pick(a.session, opts)
+			end
+		end
+	end
+
+	--- /resume search <text>: streamed, cancellable (Esc) content search across sessions
+	local function search_sessions(query)
+		local list = index_list(true)
+		local hits, cancelled = {}, false
+		local off = ctx:on("key/interrupt", function()
+			cancelled = true
+		end)
+		for i, s in ipairs(list) do
+			if cancelled then
+				break
+			end
+			local snip = mare.store.search(s.path, query)
+			if snip then
+				local h = table.copy(s)
+				h.preview = snip -- the match in context, shown in the picker
+				hits[#hits + 1] = h
+			end
+			mare.ui.working(
+				("Searching sessions for %q"):format(query),
+				("%d/%d · %d found · esc to stop"):format(i, #list, #hits)
+			)
+		end
+		off()
+		mare.ui.working(nil)
+		pick_session(true, {
+			fixed = hits,
+			title = ("Sessions containing %q%s"):format(query, cancelled and " (stopped)" or ""),
+		})
+	end
+
+	return {
+		relative_time = relative_time,
+		index_list = index_list,
+		resolve_resume = resolve_resume,
+		delete_files = delete_files,
+		refuse_busy = refuse_busy,
+		pick_session = pick_session,
+		search_sessions = search_sessions,
+	}
+end

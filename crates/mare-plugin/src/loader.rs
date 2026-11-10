@@ -129,7 +129,7 @@ pub fn builtin_module_texts() -> Vec<(String, std::borrow::Cow<'static, str>)> {
 /// Core builtins kept by `mare.builtins.profile = "minimal"` (plus the provider of the
 /// configured model).
 pub const MINIMAL: &[&str] =
-    &["agent", "llm", "tools", "session", "context", "ui", "statusline", "commands", "theme-default"];
+    &["agent", "llm", "tools", "session", "context", "ui", "statusline", "commands", "theme-default", "permissions"];
 
 /// Which builtin plugins to load for this config: `mare.builtins.profile`, `.disable{}`,
 /// `.enable{}` and `mare.plugin(name, { enabled = false })` (SPEC §3.5.1).

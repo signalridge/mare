@@ -3,14 +3,76 @@
 return function(ctx, args)
 	local C = mare.config or {}
 	local sources = mare.config_sources()
-	local function show(v)
-		if v == nil then
-			return "nil"
+	-- Redact before encoding, truncating, filtering, or building a preview. Generic
+	-- headers and query parameters can contain credentials under arbitrary names.
+	local sensitive = mare.config_sensitive_paths()
+	local function hidden_key(key)
+		local k = tostring(key):lower():gsub("[^%w]", "")
+		return k:find("apikey", 1, true)
+			or (k:find("token", 1, true) and not k:find("tokens", 1, true))
+			or k:find("secret", 1, true)
+			or k:find("password", 1, true)
+			or k:find("credential", 1, true)
+			or k:find("privatekey", 1, true)
+			or k == "authorization"
+			or k == "cookie"
+			or k == "headers"
+			or k == "envhttpheaders"
+			or k == "queryparams"
+			or k == "queryparameters"
+			or k == "env"
+	end
+	local function marked(path)
+		for prefix in pairs(sensitive) do
+			if path == prefix or path:sub(1, #prefix + 1) == prefix .. "." then
+				return true
+			end
 		end
-		if type(v) == "table" then
-			return mare.text.trunc_width(mare.json.encode(v), 48)
+		return false
+	end
+	local function clean(path, v, force, seen)
+		if force or marked(path) or hidden_key(path:match("[^.]+$") or path) then
+			return "[REDACTED]"
 		end
-		return tostring(v)
+		if type(v) == "string" then
+			-- URLs may carry credentials in arbitrary query keys or userinfo.
+			if
+				v:match("%a[%w+%.%-]*://")
+				and (v:find("?", 1, true) or v:find("#", 1, true) or v:match("%a[%w+%.%-]*://[^/%s]*@"))
+			then
+				return "[REDACTED]"
+			end
+			return mare.text.redact(v)
+		end
+		if type(v) ~= "table" then
+			return v
+		end
+		seen = seen or {}
+		if seen[v] then
+			return "[recursive]"
+		end
+		seen[v] = true
+		local out = {}
+		for key, value in pairs(v) do
+			out[key] = clean(path .. "." .. tostring(key), value, hidden_key(key), seen)
+		end
+		seen[v] = nil
+		return out
+	end
+	local function show(path, v, def, truncate)
+		local ok, safe = pcall(clean, path, v, def and def.sensitive)
+		if not ok then
+			return "[REDACTED]"
+		end
+		if type(safe) == "table" then
+			ok, safe = pcall(mare.json.encode, safe)
+			if not ok then
+				return "[unavailable]"
+			end
+		else
+			safe = tostring(safe)
+		end
+		return truncate and mare.text.trunc_width(safe, 48) or safe
 	end
 	local function src(key)
 		local s = sources[key]
@@ -36,7 +98,7 @@ return function(ctx, args)
 			end
 			lines[#lines + 1] = ui.Line({
 				ui.Span(("%-24s "):format(k)):hl("MareAccent"),
-				ui.Span(("%-30s "):format(show(v))),
+				ui.Span(("%-30s "):format(show(k, v, mare.options[k], true))),
 				ui.Span(src(k)):hl("MareMuted"),
 			})
 		end
@@ -58,7 +120,7 @@ return function(ctx, args)
 				local v = C.plugins and C.plugins[name] and C.plugins[name][opt]
 				lines[#lines + 1] = ui.Line({
 					ui.Span(("%-24s "):format(k)):hl("MareAccent"),
-					ui.Span(("%-30s "):format(show(v))),
+					ui.Span(("%-30s "):format(show(k, v, nil, true))),
 					ui.Span(src(k)):hl("MareMuted"),
 				})
 			end
@@ -68,7 +130,7 @@ return function(ctx, args)
 	if #warns > 0 then
 		lines[#lines + 1] = ui.Gap()
 		for _, w in ipairs(warns) do
-			lines[#lines + 1] = ui.Line({ ui.Span("! " .. w):hl("MareWarning") })
+			lines[#lines + 1] = ui.Line({ ui.Span("! " .. mare.text.redact(w)):hl("MareWarning") })
 		end
 	end
 	lines[#lines + 1] = ui.Gap()
@@ -88,11 +150,11 @@ return function(ctx, args)
 		local pv = {
 			ui.Line({ ui.Span(k):hl("MareTitle") }),
 			ui.Gap(1),
-			meta("value", type(v) == "table" and mare.json.encode(v) or tostring(v)),
+			meta("value", show(k, v, def, false)),
 			meta("source", src(k)),
 		}
 		if def and def.default ~= nil then
-			pv[#pv + 1] = meta("default", tostring(def.default))
+			pv[#pv + 1] = meta("default", show(k, def.default, def, false))
 		end
 		if def and def.type then
 			pv[#pv + 1] = meta("type", def.type)
@@ -114,10 +176,11 @@ return function(ctx, args)
 		if v == nil then
 			v = def.default
 		end
-		local editable = def.type == "string" or def.type == "number" or def.type == "boolean"
+		local editable = not (def.sensitive or marked(k) or hidden_key(k))
+			and (def.type == "string" or def.type == "number" or def.type == "boolean")
 		opt_items[#opt_items + 1] = {
 			label = ("%-14s"):format(k),
-			detail = show(v),
+			detail = show(k, v, def, true),
 			preview = preview(k, v, def, editable and "Enter: change for this session" or nil),
 		}
 	end
@@ -125,11 +188,11 @@ return function(ctx, args)
 	for _, k in ipairs(pkeys) do
 		local _, name, opt = string.match(k, "^(plugins)%.([^%.]+)%.(.+)$")
 		local v = C.plugins and C.plugins[name] and C.plugins[name][opt]
-		plug_items[#plug_items + 1] = { label = k, detail = show(v), preview = preview(k, v) }
+		plug_items[#plug_items + 1] = { label = k, detail = show(k, v, nil, true), preview = preview(k, v) }
 	end
 	local warn_items = {}
 	for _, w in ipairs(warns) do
-		warn_items[#warn_items + 1] = { label = w }
+		warn_items[#warn_items + 1] = { label = mare.text.redact(w) }
 	end
 	local tabs = { { name = "Options", items = opt_items } }
 	if #plug_items > 0 then
@@ -144,14 +207,19 @@ return function(ctx, args)
 	end
 	local k = names[i]
 	local def = mare.options[k] or {}
-	if def.type ~= "string" and def.type ~= "number" and def.type ~= "boolean" then
+	if
+		def.sensitive
+		or marked(k)
+		or hidden_key(k)
+		or (def.type ~= "string" and def.type ~= "number" and def.type ~= "boolean")
+	then
 		return
 	end
 	local cur = C[k]
 	if cur == nil then
 		cur = def.default
 	end
-	local text = ui.input({ title = k .. " (now: " .. tostring(cur) .. ")", placeholder = def.desc or "" })
+	local text = ui.input({ title = k .. " (now: " .. show(k, cur, def, false) .. ")", placeholder = def.desc or "" })
 	if text == nil or text == "" then
 		return
 	end
@@ -163,6 +231,6 @@ return function(ctx, args)
 	end
 	if val ~= nil then
 		mare.o[k] = val
-		ui.notify(("%s = %s"):format(k, tostring(val)), "info")
+		ui.notify(("%s = %s"):format(k, show(k, val, def, false)), "info")
 	end
 end

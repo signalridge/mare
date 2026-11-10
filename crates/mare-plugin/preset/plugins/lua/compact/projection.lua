@@ -1,0 +1,203 @@
+-- Persisted projection stages for compaction. Created on first use so the entry keeps
+-- request-time registrations available without initializing image and prune implementations.
+return function(deps)
+	local ctx, cfg = deps.ctx, deps.cfg
+	local estimate, changed, msg_tokens, tokens = deps.estimate, deps.changed, deps.msg_tokens, deps.tokens
+	local cp_len, cp_head, cp_tail = deps.cp_len, deps.cp_head, deps.cp_tail
+	local id_of, session_path, usage_current = deps.id_of, deps.session_path, deps.usage_current
+
+	local function persist_projection(map, n, method, msgs)
+		local before = estimate(msgs)
+		local new
+		if ctx.session and ctx.session.append_prune then
+			local err
+			new, err = ctx.session:append_prune(map, { method = method, tokens_before = before })
+			if not new then
+				return nil, err
+			end
+		else
+			new = {}
+			for _, m in ipairs(msgs) do
+				if map[m] then
+					local c = table.copy(m)
+					c.content, c.pruned = map[m], true
+					new[#new + 1] = c
+				else
+					new[#new + 1] = m
+				end
+			end
+		end
+		ctx.agent:set_messages(new)
+		changed(new)
+		return new, before, estimate(new)
+	end
+
+	local stage_impl = {}
+	local PRUNE_MARK = "tool result middle pruned"
+
+	--- prune: old tool outputs above the size limit → head + tail + where the original is.
+	--- The most recent `prune_protect_tokens` stay; only done when it saves enough (it changes
+	--- the request prefix once). Messages after the prompt-cache boundary go first (oh-my-pi);
+	--- the cached prefix is touched only when that isn't enough and the context is over the
+	--- threshold anyway (a summary would break the cache entirely).
+	function stage_impl.prune(st)
+		local msgs = ctx.agent:messages()
+		local acc, protect_from = 0, #msgs + 1
+		for i = #msgs, 1, -1 do
+			acc = acc + msg_tokens(msgs[i])
+			if acc > cfg.prune_protect_tokens then
+				break
+			end
+			protect_from = i
+		end
+		local cached = 0
+		if ctx.usage and usage_current() then
+			cached = (ctx.usage:totals() or {}).last_cache_read or 0
+		end
+		local function plan(skip_cached)
+			local map, n, saved, offset = {}, 0, 0, 0
+			for i = 1, protect_from - 1 do
+				local m = msgs[i]
+				offset = offset + msg_tokens(m)
+				-- `m.pruned` only says the content was projected (prune or offload): a result whose
+				-- images were offloaded still has prunable text; text already pruned carries the
+				-- marker (dsh tool-result-pruner keeps the two apart)
+				if not (skip_cached and offset <= cached) and m.role == "tool_result" then
+					local content, gain = nil, 0
+					-- block by block: only text shrinks; images and other blocks stay as they are
+					-- (SPEC §5.5.1: images are never silently dropped)
+					for bi, b in ipairs(m.content or {}) do
+						local t = b.type == "text" and b.text or nil
+						local len = t and cp_len(t) or 0
+						if len > cfg.prune_tool_result_chars and not t:find(PRUNE_MARK, 1, true) then
+							local id = id_of(m)
+							local where = id
+									and ("session log %s, entry %s"):format(session_path() or "(this session)", id)
+								or "the session log"
+							-- dsh PRUNE_MARKER, plus where the original is (SPEC §5.5.1)
+							local note = ("\n\n[... %s (%d characters; the full output is in %s) ...]\n\n"):format(
+								PRUNE_MARK,
+								len - cfg.prune_head_chars - cfg.prune_tail_chars,
+								where
+							)
+							local text = cp_head(t, cfg.prune_head_chars) .. note .. cp_tail(t, cfg.prune_tail_chars)
+							content = content or table.copy(m.content)
+							content[bi] = { type = "text", text = text }
+							gain = gain + tokens(t) - tokens(text)
+						end
+					end
+					if content then
+						map[m] = content
+						n = n + 1
+						saved = saved + gain
+					end
+				end
+			end
+			return map, n, saved
+		end
+		local map, n, saved = plan(cached > 0)
+		if saved < cfg.prune_min_saving_tokens and cached > 0 and st.over then
+			map, n, saved = plan(false)
+		end
+		if n == 0 or (saved < cfg.prune_min_saving_tokens and not st.force_prune) then
+			return false, n == 0 and "no old tool output to prune" or "pruning would save too little"
+		end
+		local new, before, after = persist_projection(map, n, "prune", msgs)
+		if not new then
+			st.stop = before or "failed to persist pruning"
+			return false, st.stop
+		end
+		ctx:emit("compact/pruned", { count = n, tokens_before = before, tokens_after = after })
+		return true
+	end
+
+	local function attachment_dir()
+		local p = session_path()
+		if p then
+			return (p:gsub("%.jsonl$", "")) .. ".attachments"
+		end
+		return mare.paths.state .. "/attachments/" .. (ctx.session and ctx.session:info().id or "unsaved")
+	end
+	local EXT = { ["image/png"] = "png", ["image/jpeg"] = "jpg", ["image/gif"] = "gif", ["image/webp"] = "webp" }
+
+	--- write one image block to a file; returns the path or nil
+	local function write_image(b, stem)
+		local ok, bytes = pcall(mare.crypto.base64_decode, b.data or "")
+		if not ok or not bytes or bytes == "" then
+			return nil
+		end
+		local dir = attachment_dir()
+		mare.fs.mkdir(dir)
+		-- Unsaved messages have position-based stems that can be reused by later contexts.
+		-- Include the content digest so an older reference never points at another image, and
+		-- rewrite atomically even if the path exists (it might have been modified externally).
+		local path = ("%s/%s-%s.%s"):format(dir, stem, mare.crypto.sha256(bytes), EXT[b.mime or ""] or "bin")
+		if mare.fs.write(path, bytes, { atomic = true }) then
+			return path
+		end
+		return nil
+	end
+
+	--- images of `msgs` (except the most recent `keep`, or all when keep = 0) → file references.
+	--- Returns the replacement map and how many images were offloaded / couldn't be.
+	local function offload_plan(msgs, keep, from, to)
+		local seen, map, n, failed = 0, {}, 0, 0
+		for i = #msgs, 1, -1 do
+			local m = msgs[i]
+			-- dsh: only input messages (user / tool results); assistant output is never touched
+			local inside = i >= (from or 1) and i <= (to or #msgs) and m.role ~= "assistant"
+			local content, touched = nil, false
+			for bi = #(m.content or {}), 1, -1 do
+				local b = m.content[bi]
+				if b.type == "image" then
+					seen = seen + 1
+					if seen > keep and inside then
+						local stem = (id_of(m) or ("m" .. i)) .. "-" .. bi
+						local path = write_image(b, stem)
+						if path then
+							content = content or table.copy(m.content)
+							content[bi] = {
+								type = "text",
+								-- Kimi mediaProjection wording, with the file it was written to
+								text = ("[Attachment: %s (read-only image offloaded to save context; re-read the file to view it)]"):format(
+									path
+								),
+							}
+							touched = true
+							n = n + 1
+						else
+							failed = failed + 1
+						end
+					end
+				end
+			end
+			if touched then
+				map[m] = content
+			end
+		end
+		return map, n, failed
+	end
+
+	--- offload: images older than the most recent `offload_keep_images` → attachment files
+	function stage_impl.offload(st)
+		local msgs = ctx.agent:messages()
+		local map, n = offload_plan(msgs, cfg.offload_keep_images)
+		if n == 0 then
+			return false, "no older images to offload"
+		end
+		local new, before, after = persist_projection(map, n, "offload", msgs)
+		if not new then
+			st.stop = before or "failed to persist image offload"
+			return false, st.stop
+		end
+		ctx:emit("compact/offloaded", { count = n, tokens_before = before, tokens_after = after })
+		return true
+	end
+
+	return {
+		prune = stage_impl.prune,
+		offload = stage_impl.offload,
+		offload_plan = offload_plan,
+		persist_projection = persist_projection,
+	}
+end

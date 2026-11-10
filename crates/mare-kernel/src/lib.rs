@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use mlua::{
@@ -178,6 +179,10 @@ pub struct KernelInner {
     make_proxy: Function,
     /// number of reloads in progress: tool calls wait until it drops to 0 (SPEC §3.6)
     reloading: tokio::sync::watch::Sender<u32>,
+    reload_gate: Arc<tokio::sync::Mutex<()>>,
+    reload_generation: AtomicU64,
+    reload_incomplete: Mutex<std::collections::BTreeSet<String>>,
+    disposals: Mutex<HashMap<u64, tokio::sync::watch::Receiver<bool>>>,
 }
 
 #[derive(Default)]
@@ -231,6 +236,12 @@ fn builtin_may_require(name: &str, plugin: &str) -> bool {
 
 #[derive(Clone)]
 pub struct Kernel(pub Arc<KernelInner>);
+
+/// Outcome of a reload, including failures recovered by restoring an old definition.
+pub struct ReloadReport {
+    pub applied: Vec<String>,
+    pub failures: Vec<String>,
+}
 
 const PRELUDE: &str = r#"
 -- Service references resolve on every access and every call (SPEC §3.2): a proxy is bound to
@@ -298,6 +309,10 @@ impl Kernel {
             config: Mutex::new(config),
             make_proxy,
             reloading: tokio::sync::watch::channel(0).0,
+            reload_gate: Arc::new(tokio::sync::Mutex::new(())),
+            reload_generation: AtomicU64::new(0),
+            reload_incomplete: Mutex::new(std::collections::BTreeSet::new()),
+            disposals: Mutex::new(HashMap::new()),
         }));
         k.install_searcher()?;
         k.install_globals()?;
@@ -854,6 +869,39 @@ return setmetatable({}, {
     }
 
     pub async fn dispose_ctx(&self, id: u64) {
+        // A reload caller can be cancelled while a Lua disposal hook yields. Run cleanup in a
+        // detached local task and let a retry join it instead of treating a half-disposed context
+        // as active or ready. The reload failure marker remains set until the retry completes.
+        let mut done = {
+            let mut disposals = self.0.disposals.lock().unwrap();
+            if let Some(done) = disposals.get(&id) {
+                done.clone()
+            } else {
+                let (send, recv) = tokio::sync::watch::channel(false);
+                disposals.insert(id, recv.clone());
+                let kernel = self.clone();
+                tokio::task::spawn_local(async move {
+                    struct Finished {
+                        kernel: Kernel,
+                        id: u64,
+                        send: tokio::sync::watch::Sender<bool>,
+                    }
+                    impl Drop for Finished {
+                        fn drop(&mut self) {
+                            self.send.send_replace(true);
+                            self.kernel.0.disposals.lock().unwrap().remove(&self.id);
+                        }
+                    }
+                    let _finished = Finished { kernel: kernel.clone(), id, send };
+                    kernel.dispose_ctx_inner(id).await;
+                });
+                recv
+            }
+        };
+        let _ = done.wait_for(|finished| *finished).await;
+    }
+
+    async fn dispose_ctx_inner(&self, id: u64) {
         let (disposers, tasks, plugin) = {
             let mut st = self.st();
             let Some(c) = st.ctxs.get_mut(&id) else { return };
@@ -919,6 +967,43 @@ return setmetatable({}, {
     ///    runtime state and external side effects are not restored). One failure doesn't stop
     ///    the rest. Tool calls arriving meanwhile wait ([`Self::reload_barrier`]).
     pub async fn reload(&self, name: Option<&str>) -> anyhow::Result<Vec<String>> {
+        Ok(self.reload_report(name).await?.applied)
+    }
+
+    /// Reload while also returning failures which were recovered on a best-effort basis.
+    pub async fn reload_report(&self, name: Option<&str>) -> anyhow::Result<ReloadReport> {
+        let _gate = self
+            .0
+            .reload_gate
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("reload or model request already in progress; retry afterwards"))?;
+        self.reload_report_in_host_transaction(name).await
+    }
+
+    /// The host owns `reload_gate` across its wider configuration transaction.
+    pub fn reload_gate(&self) -> Arc<tokio::sync::Mutex<()>> {
+        self.0.reload_gate.clone()
+    }
+
+    pub fn reload_generation(&self) -> u64 {
+        self.0.reload_generation.load(Ordering::Relaxed)
+    }
+
+    /// Targets whose last reload failed or was interrupted; recovery requires another reload.
+    pub fn reload_incomplete(&self) -> Vec<String> {
+        self.0.reload_incomplete.lock().unwrap().iter().cloned().collect()
+    }
+
+    /// Caller must hold `reload_gate`; used to include plugin reload in the host transaction.
+    pub async fn reload_report_in_host_transaction(&self, name: Option<&str>) -> anyhow::Result<ReloadReport> {
+        if let Some(n) = name
+            && !self.st().defs.iter().any(|d| d.name == n)
+        {
+            anyhow::bail!("unknown plugin `{n}`");
+        }
+        let target = name.unwrap_or("<all>").to_string();
+        self.0.reload_incomplete.lock().unwrap().insert(target.clone());
+        self.0.reload_generation.fetch_add(1, Ordering::Relaxed);
         self.0.reloading.send_modify(|n| *n += 1);
         struct Done<'a>(&'a tokio::sync::watch::Sender<u32>);
         impl Drop for Done<'_> {
@@ -927,10 +1012,20 @@ return setmetatable({}, {
             }
         }
         let _done = Done(&self.0.reloading);
-        self.reload_inner(name).await
+        let result = self.reload_inner(name).await;
+        if result.as_ref().is_ok_and(|report| report.failures.is_empty()) {
+            let mut incomplete = self.0.reload_incomplete.lock().unwrap();
+            if name.is_none() {
+                incomplete.clear();
+            } else {
+                incomplete.remove(&target);
+            }
+        }
+        result
     }
 
-    async fn reload_inner(&self, name: Option<&str>) -> anyhow::Result<Vec<String>> {
+    async fn reload_inner(&self, name: Option<&str>) -> anyhow::Result<ReloadReport> {
+        let mut failures = Vec::new();
         let mut targets: Vec<String> = match name {
             None => self.st().defs.iter().map(|d| d.name.clone()).collect(),
             Some(n) => {
@@ -968,7 +1063,9 @@ return setmetatable({}, {
                         // the requested plugin can't be prepared: leave everything as it is
                         anyhow::bail!("reload of {} aborted, nothing changed: {e}", d.name);
                     }
-                    self.st().problems.push(format!("{e} (keeping the running definition)"));
+                    let message = format!("{e} (keeping the running definition)");
+                    self.st().problems.push(message.clone());
+                    failures.push(message);
                     kept.push(d.name.clone());
                     new_defs.push(d.clone());
                 }
@@ -989,9 +1086,9 @@ return setmetatable({}, {
                 if let Some(old) = old_defs.get(&n)
                     && old.table.to_pointer() != new_defs[*i].table.to_pointer()
                 {
-                    self.st()
-                        .problems
-                        .push(format!("plugin {n}: new definition can't start ({e}); keeping the running one"));
+                    let message = format!("plugin {n}: new definition can't start ({e}); keeping the running one");
+                    self.st().problems.push(message.clone());
+                    failures.push(message);
                     new_defs[*i] = old.clone();
                     kept.push(n);
                     swapped = true;
@@ -1010,11 +1107,10 @@ return setmetatable({}, {
         }
         // plugins whose new definition failed to prepare keep running untouched
         targets.retain(|t| !kept.contains(t));
-        let active = self.st().active.clone();
         for (i, e) in &failed {
-            if !active.contains_key(&new_defs[*i].name) {
-                self.st().problems.push(format!("plugin {} not started: {e}", new_defs[*i].name));
-            }
+            let message = format!("plugin {} not started: {e}", new_defs[*i].name);
+            self.st().problems.push(message.clone());
+            failures.push(message);
         }
 
         // 2. switch: dispose the targets, then apply the prepared definitions in order
@@ -1034,7 +1130,9 @@ return setmetatable({}, {
             match self.apply(d).await {
                 Ok(()) => applied.push(d.name.clone()),
                 Err(e) => {
-                    self.st().problems.push(format!("plugin {} failed: {e}", d.name));
+                    let message = format!("plugin {} failed: {e}", d.name);
+                    self.st().problems.push(message.clone());
+                    failures.push(message);
                     // best effort: the old definition as a fresh instance (no state restored)
                     if let Some(old) = old_defs.get(&d.name)
                         && old.table.to_pointer() != d.table.to_pointer()
@@ -1051,7 +1149,9 @@ return setmetatable({}, {
                                 applied.push(d.name.clone());
                             }
                             Err(e) => {
-                                self.st().problems.push(format!("plugin {} could not be re-enabled: {e}", d.name))
+                                let message = format!("plugin {} could not be re-enabled: {e}", d.name);
+                                self.st().problems.push(message.clone());
+                                failures.push(message);
                             }
                         }
                     }
@@ -1059,7 +1159,7 @@ return setmetatable({}, {
             }
         }
         self.emit("kernel/reloaded", MultiValue::new()).await;
-        Ok(applied)
+        Ok(ReloadReport { applied, failures })
     }
 
     // ------------------------------------------------------------------
@@ -1098,6 +1198,16 @@ return setmetatable({}, {
 
     pub fn service(&self, name: &str) -> Option<Value> {
         self.st().services.get(name).and_then(|v| v.last()).map(|e| e.value.clone())
+    }
+
+    /// The currently selected service provider, for diagnostics. This identifies who supplied
+    /// the service; it does not assert that the provider enforces a particular policy.
+    pub fn service_provider(&self, name: &str) -> Option<(String, Origin)> {
+        let st = self.st();
+        let service = st.services.get(name)?.last()?;
+        let ctx = st.ctxs.get(&service.ctx)?;
+        let def = st.defs.iter().find(|def| def.name == ctx.plugin)?;
+        Some((ctx.plugin.clone(), def.source.origin))
     }
 
     /// Service proxy bound to a caller ctx (methods receive `(impl, caller, ...)`).
@@ -1347,6 +1457,37 @@ return setmetatable({}, {
             }
             slow_callback(event, &plugin, busy);
         }
+    }
+
+    /// Like `emit`, but stop and return an error when a listener fails. Use this for preparation
+    /// whose failure must prevent the caller from proceeding (ordinary notifications remain best
+    /// effort). Listener order and once/disposal semantics match `emit`.
+    pub async fn emit_checked(&self, event: &str, args: MultiValue) -> mlua::Result<()> {
+        record_event(event);
+        self.tap_event(event, &args).await;
+        for (id, f, plugin) in self.listeners(event) {
+            if !self.alive(event, id) {
+                continue;
+            }
+            self.consume(event, id);
+            let call = f.call_async::<()>(args.clone());
+            let checked = async {
+                match self.listener_timeout(event, id) {
+                    Some(duration) => match tokio::time::timeout(duration, call).await {
+                        Ok(result) => result,
+                        Err(_) => Err(mlua::Error::runtime(format!("timed out after {}ms", duration.as_millis()))),
+                    },
+                    None => call.await,
+                }
+            };
+            let (result, busy) = timed(checked).await;
+            slow_callback(event, &plugin, busy);
+            if let Err(error) = result {
+                self.report(event, &plugin, &error);
+                return Err(mlua::Error::runtime(format!("{event} listener {plugin} failed: {error}")));
+            }
+        }
+        Ok(())
     }
 
     /// First listener returning a non-nil value wins.
@@ -1854,7 +1995,7 @@ impl UserData for Ctx {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         // ctx:on(event, fn [, {priority = n}]) -> unsubscribe()
         // ctx:on(event, fn [, {priority = n, timeout_ms = n, slot = s, once = true}]) -> unsubscribe()
-        // timeout_ms applies to policy / rewrite dispatch: absent = the default
+        // timeout_ms applies to policy / rewrite / checked dispatch: absent = the default
         // (`policy_timeout_ms`, 30 s), `0` or `false` = none (a listener that waits for a person)
         m.add_method("on", |lua, this, (event, func, opts): (String, Function, Option<Table>)| {
             let k = this.k()?;
@@ -1873,6 +2014,9 @@ impl UserData for Ctx {
             let k = this.k()?;
             k.emit(&event, args_from(&lua, rest)).await;
             Ok(())
+        });
+        m.add_async_method("emit_checked", |lua, this, (event, rest): (String, MultiValue)| async move {
+            this.k()?.emit_checked(&event, args_from(&lua, rest)).await
         });
         m.add_async_method("bail", |lua, this, (event, rest): (String, MultiValue)| async move {
             let k = this.k()?;
