@@ -504,8 +504,19 @@ return setmetatable({}, {
         })?;
         let package: Table = lua.globals().get("package")?;
         let searchers: Table = package.get("searchers")?;
-        // after the preload searcher, before the default file searchers
-        lua.load("local s, f = ...; table.insert(s, 2, f)").call::<()>((searchers, searcher))?;
+        // Only preload and mare's own module directories resolve `require` (SPEC §3.3: no
+        // luarocks, pure-Lua dependencies are packages). Lua's default file searchers would look
+        // in `package.path`, which starts with `./?.lua` — the working directory, i.e. an
+        // untrusted project could plant a module that a plugin's `require` then runs — and in
+        // system directories; the C searchers can't load anything in safe mode anyway.
+        lua.load(
+            r#"local s, f, package = ...
+               for i = #s, 2, -1 do s[i] = nil end
+               s[2] = f
+               package.path, package.cpath = "", """#,
+        )
+        .set_name("@core/searchers")
+        .call::<()>((searchers, searcher, package))?;
         Ok(())
     }
 

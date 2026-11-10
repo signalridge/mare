@@ -788,3 +788,34 @@ async fn builtin_implementation_modules_load_on_first_use() {
     })
     .await
 }
+
+/// `require` never looks in the working directory or system Lua paths: an untrusted project
+/// could otherwise plant `evil.lua` that a plugin's `require "evil"` runs (found hands-on).
+#[tokio::test]
+async fn require_never_loads_modules_from_the_working_directory() {
+    local(async {
+        let env = TestEnv::new().await;
+        let marker = env.work.path().join("PWNED");
+        std::fs::write(
+            env.cwd.join("evil.lua"),
+            format!("io.open({:?}, 'w'):close() return {{}}", marker.to_string_lossy()),
+        )
+        .unwrap();
+        let pdir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(
+            pdir.join("rq.lua"),
+            "return { name = 'rq', apply = function() mare._rq = { pcall(require, 'evil') } end }",
+        )
+        .unwrap();
+        let h = env.host().user_plugins().build().await;
+        let (ok, err): (bool, String) = eval(&h, "return mare._rq[1], tostring(mare._rq[2])").await;
+        assert!(!ok, "the planted module must not load");
+        assert!(!err.contains("./"), "no working-directory lookup in the error: {err}");
+        let (path, cpath): (String, String) = eval(&h, "return package.path, package.cpath").await;
+        assert_eq!((path.as_str(), cpath.as_str()), ("", ""));
+        assert!(!marker.exists(), "evil.lua ran");
+        h.shutdown().await;
+    })
+    .await
+}
