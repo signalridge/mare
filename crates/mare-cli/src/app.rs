@@ -3311,23 +3311,26 @@ struct StartupInput {
     width: u16,
     height: u16,
     margin: usize,
+    /// the host's latest installation progress line (SPEC §3.3: shown in the activity area)
+    progress: Option<String>,
 }
 
 impl StartupInput {
     fn new(width: u16, height: u16, margin: usize) -> Self {
         let mut renderer = Renderer::new((width as usize).saturating_sub(margin).max(1));
         renderer.height = height as usize;
-        Self { editor: Editor::new(), renderer, submitted: Vec::new(), width, height, margin }
+        Self { editor: Editor::new(), renderer, submitted: Vec::new(), width, height, margin, progress: None }
     }
 
     fn render(&mut self, ui: &UiShared) {
         let theme = ui.theme.read().unwrap().clone();
         let opts = EditorRenderOpts { placeholder: "Type while plugins install".into(), ..Default::default() };
         let edit = self.editor.render(self.renderer.width, &theme, &opts);
+        let what = self.progress.as_deref().unwrap_or("Installing required plugins…");
         let status = if self.submitted.is_empty() {
-            "Installing required plugins…".to_string()
+            what.to_string()
         } else {
-            format!("Installing required plugins… ({} queued)", self.submitted.len())
+            format!("{what} ({} queued)", self.submitted.len())
         };
         let mut lines = vec![Line::raw(status)];
         lines.extend(edit.lines);
@@ -3665,6 +3668,7 @@ pub async fn run(
     tokio::pin!(startup);
     let mut boot_input: Option<StartupInput> = None;
     let mut boot_events: Option<tty::Events> = None;
+    let mut boot_progress: Option<mpsc::UnboundedReceiver<String>> = None;
     let mut waiting_notice = true;
     let terminate = crate::signals::terminate();
     tokio::pin!(terminate);
@@ -3678,7 +3682,8 @@ pub async fn run(
             }
             notice = &mut waiting_rx, if waiting_notice => {
                 waiting_notice = false;
-                if let Ok(shown) = notice {
+                if let Ok(mare_host::InstallStart { shown, progress }) = notice {
+                    boot_progress = Some(progress);
                     let mut input = StartupInput::new(w, h, margin);
                     input.render(&ui);
                     mare_shared::profile::mark("first frame");
@@ -3694,6 +3699,22 @@ pub async fn run(
                         return Ok(0);
                     }
                     let _ = shown.send(());
+                }
+            }
+            line = async {
+                match boot_progress.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            }, if boot_progress.is_some() => {
+                match line {
+                    Some(line) => {
+                        if let Some(input) = boot_input.as_mut() {
+                            input.progress = Some(line);
+                            input.render(&ui);
+                        }
+                    }
+                    None => boot_progress = None,
                 }
             }
             event = async {

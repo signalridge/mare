@@ -14,6 +14,8 @@
 //! - `watched()` -> paths whose change means "/reload to apply" (init.lua, extras.json, the
 //!   trusted project's `.mare/init.lua`, and the `lua/` modules the last config evaluation
 //!   required)
+//! - `dirs(kind)` -> `{ {name, dir} }`: the installed packages' `skills/`, `prompts/`, `themes/`
+//!   or `types/` directories in load order (SPEC §3.3 part two; `plugins/` is the loader's)
 
 use mlua::{Function, Lua, Table, Value};
 use serde_json::{Value as J, json};
@@ -258,6 +260,26 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 v.extend(m.0.iter().map(|p| p.to_string_lossy().into_owned()));
             }
             Ok(v)
+        })?,
+    )?;
+    t.set(
+        "dirs",
+        lua.create_function(|lua, kind: String| {
+            if !mare_pkg::CONTENT_KINDS.contains(&kind.as_str()) {
+                return Err(mlua::Error::runtime(format!(
+                    "mare.pkg.dirs: unknown kind {kind} ({})",
+                    mare_pkg::CONTENT_KINDS.join(" | ")
+                )));
+            }
+            let cfg = current_config(lua)?;
+            let out = lua.create_table()?;
+            for (name, dir) in mare_pkg::content_dirs(&cfg, &kind) {
+                let row = lua.create_table()?;
+                row.set("name", name)?;
+                row.set("dir", dir.to_string_lossy().replace('\\', "/"))?;
+                out.push(row)?;
+            }
+            Ok(out)
         })?,
     )?;
     t.set("extras_repo", mare_pkg::EXTRAS_REPO)?;

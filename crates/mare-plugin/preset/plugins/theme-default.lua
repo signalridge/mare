@@ -315,6 +315,40 @@ return {
 		end
 		-- style sets: built-in (from the effective palette) < `flavors` option (add / override)
 		local flavors = {}
+		-- installed packages' `themes/<name>.lua` (SPEC §3.3 part two), chosen with
+		-- `mare.o.flavor = "<name>"`: a style set like a `flavors` entry, or
+		-- `{ base = "dark" | "light", palette = { accent = …, … } }` merged over that built-in
+		-- palette (and blended like it). A later package wins on a name; the built-ins and the
+		-- `flavors` option are never replaced by a package.
+		local bases = {} -- package palette theme -> the built-in flavor it extends (blending)
+		local ok_dirs, theme_dirs = pcall(function()
+			return mare.pkg and mare.pkg.dirs and mare.pkg.dirs("themes")
+		end)
+		for _, d in ipairs(ok_dirs and theme_dirs or {}) do
+			local files = {}
+			for _, e in ipairs(mare.fs.list(d.dir)) do
+				local name = e.kind == "file" and e.name:match("^(.+)%.lua$")
+				if name and not COLORS[name] then
+					files[#files + 1] = name
+				end
+			end
+			table.sort(files)
+			for _, name in ipairs(files) do
+				local path = d.dir .. "/" .. name .. ".lua"
+				local ok, t = pcall(function()
+					return assert(loadfile(path))()
+				end)
+				if not ok or type(t) ~= "table" then
+					ctx:log("warn", ("theme %s (package %s) not loaded: %s"):format(path, d.name, tostring(t)))
+				elseif type(t.palette) == "table" then
+					local base = COLORS[t.base] and t.base or "dark"
+					colors[name], bases[name] = merged(colors[base], t.palette), base
+				else
+					colors[name], bases[name] = nil, nil
+					flavors[name] = t
+				end
+			end
+		end
 		for name, c in pairs(colors) do
 			flavors[name] = palette(c)
 		end
@@ -330,7 +364,7 @@ return {
 			if c and not (cfg.flavors and cfg.flavors[name]) then
 				c = merged(c, nil)
 				if bg and cfg.blend_background then
-					c = blend(c, bg, name, ratios)
+					c = blend(c, bg, bases[name] or name, ratios)
 				end
 				c = ctx:waterfall("theme/palette", c, { flavor = name, background = bg }) or c
 				styles = palette(c)

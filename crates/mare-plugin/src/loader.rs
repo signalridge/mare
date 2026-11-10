@@ -1,5 +1,8 @@
 //! Plugin discovery. Load order (later overrides earlier on name clash):
 //! builtin (embedded) → installed packages → `~/.config/mare/plugins` → trusted `.mare/plugins`.
+//! A package's other directories (SPEC §3.3 part two) are picked up by the plugins that own
+//! them through `mare.pkg.dirs(kind)`: `skills/` and `prompts/` by context, `themes/` by
+//! theme-default; `types/` is mirrored for LuaLS ([`mare_pkg::refresh_types`]).
 
 use std::path::{Path, PathBuf};
 

@@ -107,6 +107,34 @@ return {
 		local omitted_docs = {} -- startup files left out because the budget ran out
 		local TRUNCATED = "\n[truncated: instruction files exceed the size limit]"
 
+		-- installed packages' `skills/` and `prompts/` (SPEC §3.3 part two); the package set
+		-- changes only on /reload, which applies this plugin again
+		local function package_dirs(kind)
+			local ok, rows = pcall(function()
+				return mare.pkg and mare.pkg.dirs and mare.pkg.dirs(kind)
+			end)
+			local out = {}
+			for _, r in ipairs(ok and rows or {}) do
+				out[#out + 1] = r.dir
+			end
+			return out
+		end
+		local pkg_skill_dirs, pkg_prompt_dirs = package_dirs("skills"), package_dirs("prompts")
+		--- every skill directory as {root, project}: the configured ones (project-level =
+		--- relative, loaded only in trusted projects), then the packages' (first name wins, so
+		--- the user's own skills shadow a package's)
+		local function skill_roots()
+			local out = {}
+			for _, dir in ipairs(cfg.skill_dirs or {}) do
+				local c = string.sub(dir, 1, 1)
+				out[#out + 1] = { root = mare.fs.resolve(dir), project = c ~= "~" and c ~= "/" }
+			end
+			for _, dir in ipairs(pkg_skill_dirs) do
+				out[#out + 1] = { root = dir, project = false }
+			end
+			return out
+		end
+
 		local warned_docs = {}
 		--- one instruction file (pi resource-loader, Codex agents_md): BOM stripped, invalid UTF-8
 		--- replaced; nil when missing, blank, or unreadable — a read error is logged (once per
@@ -251,11 +279,10 @@ return {
 				stat(mare.paths.config .. "/" .. name)
 				stat(mare.cwd .. "/.mare/" .. name)
 			end
-			for _, dir in ipairs(cfg.skill_dirs) do
-				local root = mare.fs.resolve(dir)
-				for _, e in ipairs(mare.fs.list(root)) do
+			for _, d in ipairs(skill_roots()) do
+				for _, e in ipairs(mare.fs.list(d.root)) do
 					if e.kind == "dir" then
-						stat(root .. "/" .. e.name .. "/SKILL.md")
+						stat(d.root .. "/" .. e.name .. "/SKILL.md")
 					end
 				end
 			end
@@ -283,11 +310,9 @@ return {
 		local function load_skills()
 			-- scans can overlap (reads yield): each collects its own list, published at the end
 			local skills, seen, real_seen, probs = {}, {}, {}, {}
-			for _, dir in ipairs(cfg.skill_dirs) do
-				-- project-level skill dirs (relative paths) load only in trusted projects
-				local project = string.sub(dir, 1, 1) ~= "~" and string.sub(dir, 1, 1) ~= "/"
-				local root = mare.fs.resolve(dir)
-				for _, e in ipairs((project and not mare.trusted) and {} or mare.fs.list(root)) do
+			for _, d in ipairs(skill_roots()) do
+				local root = d.root
+				for _, e in ipairs((d.project and not mare.trusted) and {} or mare.fs.list(root)) do
 					local p = root .. "/" .. e.name .. "/SKILL.md"
 					local s, err
 					if e.kind == "dir" then
@@ -862,9 +887,21 @@ return {
 		end
 		local function load_templates()
 			local out, seen = {}, {}
-			-- later directories win on a name clash (the project overrides the user)
+			-- later directories win on a name clash (the project overrides the user, the user
+			-- overrides a package)
+			local dirs = {}
+			for _, dir in ipairs(pkg_prompt_dirs) do
+				dirs[#dirs + 1] = { dir = dir, package = true }
+			end
 			for _, dir in ipairs(cfg.prompt_dirs or { mare.paths.config .. "/prompts", ".mare/prompts" }) do
-				local project = not dir:match("^~") and not dir:match("^/") and not dir:match("^%a:[/\\]")
+				dirs[#dirs + 1] = { dir = dir }
+			end
+			for _, d in ipairs(dirs) do
+				local dir = d.dir
+				local project = not d.package
+					and not dir:match("^~")
+					and not dir:match("^/")
+					and not dir:match("^%a:[/\\]")
 				if not project or mare.trusted then
 					local root = mare.fs.resolve(dir)
 					for _, e in ipairs(mare.fs.list(root)) do
