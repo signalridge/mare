@@ -715,6 +715,33 @@ async fn a_narrow_status_bar_keeps_the_mode_badge() {
     .await
 }
 
+/// Scrolling an info overlay past its end doesn't pile up: one Up moves back at once.
+#[tokio::test]
+async fn info_overlay_scroll_stops_at_the_end() {
+    local(async {
+        let mut t = Term::new(json!([]), 70, 14).await;
+        t.submit("/help").await;
+        t.until("the help overlay", |s| s.contains(" of ")).await;
+        let footer = |s: &str| {
+            let l = s.lines().find(|l| l.contains(" of ") && l.contains('╯')).unwrap_or_default().to_string();
+            let words: Vec<&str> = l.split_whitespace().collect();
+            let at = words.iter().position(|w| *w == "of").unwrap();
+            (words[at - 1].trim_start_matches('─').parse::<usize>().unwrap(), words[at + 1].parse::<usize>().unwrap())
+        };
+        for _ in 0..200 {
+            t.key(KeyCode::Down, Modifiers::NONE);
+        }
+        t.step().await;
+        let (shown, total) = footer(&t.screen());
+        assert_eq!(shown, total, "at the end");
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.step().await;
+        let (shown, _) = footer(&t.screen());
+        assert_eq!(shown, total - 1, "one Up moves back one line");
+    })
+    .await
+}
+
 /// Up/Down: a multi-line draft is never replaced by history; a recalled entry keeps browsing.
 #[tokio::test]
 async fn history_needs_an_empty_input_or_the_untouched_recalled_entry() {
@@ -748,34 +775,6 @@ async fn history_needs_an_empty_input_or_the_untouched_recalled_entry() {
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.until_vt("the picked entry", |t| t.vt.editor_text() == "first prompt").await;
         assert!(!t.screen().contains("Search history"));
-    })
-    .await
-}
-
-/// Up/Down: a multi-line draft is never replaced by history; a recalled entry keeps browsing.
-#[tokio::test]
-async fn history_needs_an_empty_input_or_the_untouched_recalled_entry() {
-    local(async {
-        let mut t = Term::new(json!([{ "text": "a" }, { "text": "b" }]), 70, 16).await;
-        t.submit("first prompt").await;
-        t.idle().await;
-        t.submit("second prompt").await;
-        t.idle().await;
-        // a draft: Up stays in it
-        t.vt.type_str("my draft");
-        t.key(KeyCode::Up, Modifiers::NONE);
-        t.key(KeyCode::Up, Modifiers::NONE);
-        assert_eq!(t.vt.editor_text(), "my draft");
-        // empty input: Up recalls, and the next Up keeps going back
-        t.key(KeyCode::End, Modifiers::NONE);
-        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
-        assert_eq!(t.vt.editor_text(), "");
-        t.key(KeyCode::Up, Modifiers::NONE);
-        assert_eq!(t.vt.editor_text(), "second prompt");
-        t.key(KeyCode::Up, Modifiers::NONE);
-        assert_eq!(t.vt.editor_text(), "first prompt");
-        t.key(KeyCode::Down, Modifiers::NONE);
-        assert_eq!(t.vt.editor_text(), "second prompt");
     })
     .await
 }
