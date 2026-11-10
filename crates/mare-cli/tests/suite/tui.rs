@@ -1933,7 +1933,9 @@ async fn an_answer_image_takes_its_rows_or_shows_a_placeholder() {
         let dir = tempfile::tempdir().unwrap();
         let pic = dir.path().join("pic.png");
         std::fs::write(&pic, TINY_PNG).unwrap();
-        let md = format!("before\n\n![pic]({})\n\nafter", pic.display());
+        // forward slashes: in Markdown `\.` is an escape, so a raw Windows path would lose its
+        // backslashes (Windows accepts `/` in paths)
+        let md = format!("before\n\n![pic]({})\n\nafter", pic.display().to_string().replace('\\', "/"));
 
         // no protocol: a one-line placeholder in its place
         let mut t = Term::new(json!([{ "text": md.clone() }]), 60, 20).await;
