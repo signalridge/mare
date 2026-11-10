@@ -110,6 +110,39 @@ return {
 			return out
 		end
 
+		--- diffs() -> turns() with each file's own change in that turn (oldest first): `old` = its
+		--- backup at the turn's start, `new` = its backup at the next turn that touched it, else the
+		--- file now; `adds` / `dels` counted; nothing loaded for `missing` files
+		function changes.diffs(_, _)
+			local list = changes.turns(changes, ctx)
+			for i, t in ipairs(list) do
+				for _, f in ipairs(t.files) do
+					if not f.missing then
+						f.old = f.before and mare.snapshot.content(f.before) or ""
+						local nxt
+						for j = i + 1, #list do
+							for _, g in ipairs(list[j].files) do
+								if g.path == f.path then
+									nxt = g
+									break
+								end
+							end
+							if nxt then
+								break
+							end
+						end
+						if nxt then
+							f.new = nxt.before and mare.snapshot.content(nxt.before) or ""
+						else
+							f.new = mare.fs.read(f.path) or ""
+						end
+						f.adds, f.dels = mare.text.diff_stats(f.old, f.new)
+					end
+				end
+			end
+			return list
+		end
+
 		--- rewind(turn, {force}) -> result table (restored, conflicts, missing, refused, failed)
 		function changes.rewind(_, _, turn, opts)
 			local r = mare.snapshot.restore(turn, opts or {})
@@ -132,21 +165,24 @@ return {
 		end
 		ctx:provide("changes", changes)
 
+		--- one file's change within its turn (from diffs())
 		local function file_node(f)
-			local old = f.before and mare.snapshot.content(f.before) or ""
-			local now = mare.fs.read(f.path) or ""
-			local head = ui.Line({ ui.Span(rel(f.path)):hl("MareHeading") })
+			local head = ui.Line({
+				ui.Span(rel(f.path)):hl("MareHeading"),
+				ui.Span(("  +%d"):format(f.adds or 0)):hl("MareDiffAddText"),
+				ui.Span((" −%d"):format(f.dels or 0)):hl("MareDiffDeleteText"),
+			})
 			if f.missing then
 				return ui.Lines({
 					head,
 					ui.Line({ ui.Span("  (no backup: too large, a link, or trimmed)"):hl("MareDim") }),
 				})
 			end
-			return ui.Lines({ head, ui.Diff({ old = old or "", new = now, path = rel(f.path) }), ui.Line({}) })
+			return ui.Lines({ head, ui.Diff({ old = f.old or "", new = f.new or "", path = rel(f.path) }), ui.Line({}) })
 		end
 
 		local function show_diff()
-			local list = changes.turns(changes, ctx)
+			local list = changes.diffs(changes, ctx)
 			if #list == 0 then
 				ui.notify("No file changes by tools in this session yet")
 				return

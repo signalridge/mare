@@ -100,17 +100,23 @@ return function(ctx, args)
 		items = items,
 		selected = sel,
 		filter = filter,
-		-- Tab: this model's parameters (reasoning effort), then switch to it (SPEC §6.8)
-		keys = { { key = "tab", label = "parameters" } },
+		-- Tab: this model's parameters (reasoning effort), then switch to it (SPEC §6.8);
+		-- Ctrl+S: switch for this session only (state.json's default stays)
+		keys = { { key = "tab", label = "parameters" }, { key = "ctrl+s", label = "this session only" } },
 	})
+	local E = require("commands.effort")
 	if i and key == "tab" then
 		local m = models[i]
-		if not m.reasoning then
+		local levels = E.levels(m)
+		if not levels then
 			ui.notify(m.ref .. " has no parameters to adjust (no reasoning effort)", "info")
 			return
 		end
-		local levels = m.efforts or { "low", "medium", "high" }
-		local now = ctx.llm:clamp_effort(m, ctx.llm:raw_effort())
+		-- the level this model would run at: the one remembered for it, else the current one
+		local now = E.remembered()[m.ref]
+		if not (now and table.find(levels, now)) then
+			now = ctx.llm:clamp_effort(m, ctx.llm:raw_effort())
+		end
 		local opts, at = {}, 1
 		for k, e in ipairs(levels) do
 			opts[k] = { label = e, detail = e == now and "current" or nil }
@@ -118,15 +124,21 @@ return function(ctx, args)
 				at = k
 			end
 		end
-		local j = ui.select({ title = "Reasoning effort · " .. m.ref, items = opts, selected = at })
+		local j, _, k2 = ui.select({
+			title = "Reasoning effort · " .. m.ref,
+			items = opts,
+			selected = at,
+			keys = { { key = "ctrl+s", label = "this session only" } },
+		})
 		if not j then
 			return
 		end
+		local session = k2 == "ctrl+s"
 		if not (m.ref == (cur and cur.ref)) then
-			ctx.llm:set_model(m.ref)
+			ctx.llm:set_model(m.ref, { save = not session })
 		end
-		ctx.llm:set_effort(levels[j])
-		ui.notify(("Model: %s · effort %s"):format(m.ref, levels[j]))
+		E.set(ctx, levels[j], { session = session, quiet = true })
+		ui.notify(("Model: %s · effort %s%s"):format(m.ref, levels[j], session and " (this session)" or ""))
 		return
 	end
 	if i then
@@ -140,6 +152,10 @@ return function(ctx, args)
 				return
 			end
 		end
-		ctx.llm:set_model(m.ref)
+		local session = key == "ctrl+s"
+		ctx.llm:set_model(m.ref, { save = not session })
+		if session then
+			ui.notify(("Model: %s (this session only)"):format(m.ref))
+		end
 	end
 end

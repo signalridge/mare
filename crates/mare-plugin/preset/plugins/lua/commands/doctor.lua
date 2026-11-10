@@ -1,0 +1,77 @@
+-- /doctor: implementation of the command registered by plugins/commands.lua; loaded on first use
+-- (SPEC §3.2.1). Runs in the commands plugin's env. The checks `mare doctor` gathers from
+-- plugins (the `doctor` event: credentials, MCP servers, packages, skills …) plus what the
+-- running session knows (plugin problems, config warnings, the terminal), as an overlay.
+-- Directory permissions and `--fix` stay with `mare doctor`.
+return function(ctx)
+	local checks = {}
+	local function add(ok, name, detail, warn)
+		checks[#checks + 1] = { ok = ok, name = name, detail = detail, warn = warn }
+	end
+	add(true, "version", "mare " .. tostring(mare.version))
+	local m = ctx.llm and ctx.llm:current()
+	add(m ~= nil, "model", m and m.ref or "none — /login, then /model")
+	local problems = ctx:problems()
+	add(#problems == 0, "plugins", #problems == 0 and (#ctx:plugins() .. " loaded") or table.concat(problems, "; "))
+	local warns = mare.config_warnings and mare.config_warnings() or {}
+	add(#warns == 0, "config", #warns == 0 and "no warnings" or table.concat(warns, "; "), #warns > 0)
+	if ui.caps then
+		local okc, c = pcall(ui.caps)
+		if okc and type(c) == "table" then
+			local term = (c.term_program ~= "" and c.term_program) or c.term or "?"
+			local mux = (c.multiplexer and c.multiplexer ~= "") and (" in " .. c.multiplexer) or ""
+			add(
+				true,
+				"terminal",
+				("%s%s · keyboard protocol %s · %s color · images %s"):format(
+					term,
+					mux,
+					c.kitty_keyboard and "on" or "off (/terminal-setup)",
+					c.truecolor and "true" or tostring(ui.color_depth and ui.color_depth() or "256"),
+					tostring(c.images or "none")
+				)
+			)
+		end
+	end
+	mare.ui.working("Running checks")
+	local plugin_checks = {}
+	local ok, err = pcall(ctx.emit, ctx, "doctor", plugin_checks)
+	mare.ui.working(nil)
+	if not ok then
+		add(false, "plugin checks", tostring(err))
+	end
+	for _, c in ipairs(plugin_checks) do
+		add(c.ok == true, tostring(c.name or "plugin check"), tostring(c.detail or ""), c.warn == true)
+	end
+	local lines, failed = {}, 0
+	for _, c in ipairs(checks) do
+		local mark, style = "✓", "MareSuccess"
+		if not c.ok then
+			mark, style = c.warn and "!" or "✗", c.warn and "MareWarning" or "MareError"
+			failed = failed + (c.warn and 0 or 1)
+		end
+		lines[#lines + 1] = ui.Paragraph(
+			ui.Line({
+				ui.Span(mark .. " "):hl(style),
+				ui.Span(("%-16s "):format(c.name)):hl("MareAccent"),
+				ui.Span(c.detail or ""):hl(c.ok and "MareMuted" or style),
+			}),
+			19
+		)
+	end
+	lines[#lines + 1] = ui.Gap()
+	lines[#lines + 1] = ui.Line({
+		ui.Span(
+			(failed == 0 and "All checks passed" or (failed .. " check(s) failed"))
+				.. " · directory permissions and --fix: `mare doctor`"
+		):hl("MareHint"),
+	})
+	if ui.connected() then
+		ui.overlay("Doctor", ui.Lines(lines))
+	else
+		for _, c in ipairs(checks) do
+			print(("%s %s: %s"):format(c.ok and "ok" or "FAIL", c.name, c.detail or ""))
+		end
+	end
+	return checks
+end

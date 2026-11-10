@@ -1033,7 +1033,8 @@ function ContextService:invalidate() end
 ---@class mare.CommandsService
 local CommandsService = {}
 ---@param name string
----@param def {description?: string, run: fun(args: string), complete?: fun(prefix: string): table[], local_only?: boolean}
+---@param def {description?: string, run: fun(args: string), complete?: fun(prefix: string): table[], local_only?: boolean, availability?: "always"|"idle", args?: string, auto_execute?: boolean}
+---`availability` (Codex `available_during_task`, Kimi idle-only): "idle" refuses the command while a turn runs (default "always"); arguments arrive trimmed
 ---`local_only`: only from the terminal UI's own input (e.g. /lua); RPC `command.run` and peer connections refuse it
 function CommandsService:register(name, def) end
 ---@param line string
@@ -1078,10 +1079,17 @@ function CompactService:abort() end
 
 ---@class mare.UsageService
 local UsageService = {}
----@return {input: integer, output: integer, cache_read: integer, cache_write: integer, cost: number, requests: integer}
+--- The session's totals: reset by a new session, recounted from the session file on resume.
+---@return {input: integer, output: integer, cache_read: integer, cache_write: integer, cost: number, requests: integer, subscription_requests: integer, side_requests: integer}
 function UsageService:totals() end
 ---@return integer
 function UsageService:context_tokens() end
+--- "$0.1234", "subscription, not billed", or both when the session mixes them.
+---@return string
+function UsageService:cost_text() end
+--- Latest subscription quota per provider (the `llm/rate-limits` event).
+---@return table<string, {primary?: {used_percent: number, window_minutes?: number, reset_at?: number}, secondary?: table, credits?: string, reached?: string, at: number}>
+function UsageService:rate_limits() end
 
 ---@class mare.UiService
 local UiService = {}
@@ -2006,7 +2014,7 @@ mare.ui = ui
 
 ---@class mare.SetupOpts
 ---@field model? string "provider/id"
----@field effort? "off"|"minimal"|"low"|"medium"|"high"|"xhigh"
+---@field effort? "off"|"minimal"|"low"|"medium"|"high"|"xhigh"|"max"
 ---@field theme? table<mare.StyleName, string|mare.Style>
 ---@field keys? table<string, string|false> key → action shorthand
 ---@field models? table<string, table> per-model overrides, e.g. ["openai/gpt-6.1-terra"] = { context_window = 921000 }

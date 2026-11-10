@@ -1,5 +1,56 @@
 -- /config: implementation of the command registered by plugins/commands.lua (the entry
 -- layer); loaded on the first /config (SPEC §3.2.1). Runs in the commands plugin's env.
+--- the allowed values an option's description lists ("…: always|unfocused|never",
+--- "auto (OSC 11 …)|dark|light"), or nil
+local function M_choices(def)
+	if def.type ~= "string" or type(def.desc) ~= "string" then
+		return nil
+	end
+	local d = string.gsub(def.desc, "%b()", "")
+	d = string.gsub(d, "%s*|%s*", "|")
+	local run = string.match(d, "([%w%-]+|[%w%-|]+)")
+	if not run then
+		return nil
+	end
+	local out = {}
+	for v in string.gmatch(run, "[^|]+") do
+		out[#out + 1] = v
+	end
+	return #out > 1 and out or nil
+end
+
+--- text → a value of the option's type | nil, why
+local function M_parse(def, text)
+	text = string.match(text, "^%s*(.-)%s*$")
+	if def.type == "number" then
+		local n = tonumber(text)
+		if not n then
+			return nil, ("%q is not a number"):format(text)
+		end
+		return n
+	elseif def.type == "boolean" then
+		local b = ({
+			["true"] = true,
+			yes = true,
+			on = true,
+			["1"] = true,
+			["false"] = false,
+			no = false,
+			off = false,
+			["0"] = false,
+		})[string.lower(text)]
+		if b == nil then
+			return nil, ("%q is not true or false"):format(text)
+		end
+		return b
+	end
+	local choices = M_choices(def)
+	if choices and not table.find(choices, text) then
+		return nil, ("%q is not one of %s"):format(text, table.concat(choices, ", "))
+	end
+	return text
+end
+
 return function(ctx, args)
 	local C = mare.config or {}
 	local sources = mare.config_sources()
@@ -118,7 +169,7 @@ return function(ctx, args)
 		opt_items[#opt_items + 1] = {
 			label = ("%-14s"):format(k),
 			detail = show(v),
-			preview = preview(k, v, def, editable and "Enter: change for this session" or nil),
+			preview = preview(k, v, def, editable and "Enter: change (saved to state.json)" or nil),
 		}
 	end
 	local plug_items = {}
@@ -151,18 +202,56 @@ return function(ctx, args)
 	if cur == nil then
 		cur = def.default
 	end
-	local text = ui.input({ title = k .. " (now: " .. tostring(cur) .. ")", placeholder = def.desc or "" })
-	if text == nil or text == "" then
+	local choices = M_choices(def)
+	local val
+	if def.type == "boolean" then
+		local j = ui.select({ title = k, items = { "true", "false" }, selected = cur == false and 2 or 1 })
+		if not j then
+			return
+		end
+		val = j == 1
+	elseif choices then
+		local at = table.find(choices, cur) or 1
+		local j = ui.select({ title = k .. " — " .. (def.desc or ""), items = choices, selected = at })
+		if not j then
+			return
+		end
+		val = choices[j]
+	else
+		local text = ui.input({ title = k .. " (now: " .. tostring(cur) .. ")", placeholder = def.desc or "" })
+		if text == nil or text == "" then
+			return
+		end
+		local err
+		val, err = M_parse(def, text)
+		if val == nil then
+			ui.notify(("%s: %s — not changed"):format(k, err), "warning")
+			return
+		end
+	end
+	-- applied now (mare.o checks the type), then saved to state.json so it survives a restart;
+	-- a value set in init.lua / the project / env / --set still wins there, and that is said
+	local ok, err = pcall(function()
+		mare.o[k] = val
+	end)
+	if not ok then
+		ui.notify(("%s: %s — not changed"):format(k, tostring(err)), "warning")
 		return
 	end
-	local val = text
-	if def.type == "number" then
-		val = tonumber(text)
-	elseif def.type == "boolean" then
-		val = text == "true" or text == "yes" or text == "1"
-	end
-	if val ~= nil then
-		mare.o[k] = val
-		ui.notify(("%s = %s"):format(k, tostring(val)), "info")
+	require("mare_lib").save_state(ctx, k, val, true)
+	local s = sources[k]
+	local layer = s and s.layer
+	if layer and layer ~= "default" and layer ~= "state" and layer ~= "state.json" then
+		ui.notify(
+			("%s = %s (saved; %s sets it too and wins on the next start%s)"):format(
+				k,
+				tostring(val),
+				layer,
+				s.where and (": " .. s.where) or ""
+			),
+			"warning"
+		)
+	else
+		ui.notify(("%s = %s (saved)"):format(k, tostring(val)), "info")
 	end
 end

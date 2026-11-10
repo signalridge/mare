@@ -318,6 +318,19 @@ return {
 			return "Unknown"
 		end
 
+		--- " (exit N)" for a failed command (Kimi shows the exit code in red; Codex "✗ (N)"),
+		--- " (failed)" for any other failed call, "" otherwise
+		local function failure_note(res)
+			if not (res and res.is_error) then
+				return ""
+			end
+			local code = type(res.details) == "table" and tonumber(res.details.code) or nil
+			if code and code ~= 0 then
+				return (" (exit %d)"):format(code)
+			end
+			return " (failed)"
+		end
+
 		local group = nil -- { id, items = { {call, res, kind, label} } }
 		local function close_group()
 			if group then
@@ -333,10 +346,12 @@ return {
 				end
 				return ui.Lines(nodes)
 			end
-			local running = false
+			local running, failed = false, false
 			for _, it in ipairs(group.items) do
 				if not it.res then
 					running = true
+				elseif it.res.is_error then
+					failed = true
 				end
 			end
 			-- merge consecutive calls of the same kind into one line ("Read a.rs, b.rs")
@@ -344,7 +359,12 @@ return {
 			local verbs = { Read = "Read", ListFiles = "List", Search = "Search" }
 			for _, it in ipairs(group.items) do
 				local label = it.label and tostring(it.label) or it.call.name
-				if prev and prev.kind == it.kind and it.kind == "Read" then
+				local note = failure_note(it.res)
+				if note ~= "" then
+					-- a failed call gets a line of its own, in the error style, with its exit code
+					prev = nil
+					lines[#lines + 1] = { kind = it.kind, labels = { label }, note = note }
+				elseif prev and prev.kind == it.kind and it.kind == "Read" then
 					prev.labels[#prev.labels + 1] = label
 				else
 					prev = { kind = it.kind, labels = { label } }
@@ -363,12 +383,16 @@ return {
 			for i, l in ipairs(lines) do
 				body[#body + 1] = ui.Line({
 					ui.Span(i == 1 and "  └ " or "    "):hl("MareToolGutter"),
-					ui.Span(verbs[l.kind] .. " "):hl("MareToolName"),
-					ui.Span(table.concat(l.labels, ", ")):hl("MareToolArgs"),
+					ui.Span(verbs[l.kind] .. " "):hl(l.note and "MareError" or "MareToolName"),
+					ui.Span(table.concat(l.labels, ", ")):hl(l.note and "MareError" or "MareToolArgs"),
+					ui.Span(l.note or ""):hl("MareError"),
 				})
 			end
 			local head = running and ui.Spinner({ ui.Span("Exploring"):hl("MareToolName") })
-				or ui.Line({ ui.Span("● "):hl("MareToolOk"), ui.Span("Explored"):hl("MareToolName") })
+				or ui.Line({
+					ui.Span("● "):hl(failed and "MareToolError" or "MareToolOk"),
+					ui.Span("Explored"):hl("MareToolName"),
+				})
 			if hidden > 0 then
 				table.insert(body, 1, ui.Line({ ui.Span(("    … %d earlier"):format(hidden)):hl("MareDim") }))
 			end
@@ -377,7 +401,8 @@ return {
 		end
 
 		--- single command (Codex): "Running cmd" → "Ran cmd", wrapped lines prefixed "  │ ",
-		--- output clipped to 5 lines with a "… +N lines" hint (ctrl+t shows everything)
+		--- output clipped to its last lines with a "… N more lines" hint above them (ctrl+o / ctrl+t
+		--- show everything); a failed command has the error style and its exit code
 		local function bash_node(call, res, expanded, live)
 			local cmd = (call.arguments or {}).command or ""
 			local cmd_lines = {}
@@ -387,6 +412,9 @@ return {
 			local state = res == nil and "running" or (res.is_error and "error" or "ok")
 			local head_spans =
 				{ ui.Span(state == "running" and "Running " or "Ran "):hl("MareToolName"), ui.Span(cmd_lines[1] or "") }
+			if state == "error" then
+				head_spans[#head_spans + 1] = ui.Span(failure_note(res)):hl("MareError")
+			end
 			local out = {}
 			out[1] = state == "running" and ui.Spinner(head_spans)
 				or ui.Line({
@@ -408,7 +436,9 @@ return {
 			if text ~= "" then
 				local para =
 					ui.Paragraph(ui.Line({ ui.Span(text):hl(state == "error" and "MareError" or "MareToolResult") }))
-				out[#out + 1] = U.ToolCall:body(expanded and para or ui.Clip(para, cfg.preview_lines, live ~= nil))
+				-- the last lines, not the first (Codex): the end of a command's output is what tells
+				-- how it went
+				out[#out + 1] = U.ToolCall:body(expanded and para or ui.Clip(para, cfg.preview_lines, true))
 			elseif res then
 				out[#out + 1] = U.ToolCall:body(ui.Line({ ui.Span("(no output)"):hl("MareDim") }))
 			end
@@ -551,6 +581,17 @@ return {
 			})
 		end
 
+		--- an error for the screen: no mlua "runtime error: " prefix and no stack traceback (a
+		--- dozen lines of plugin internals for an unreachable proxy)
+		local function clean_error(e)
+			e = tostring(e)
+			e = string.match(e, "^(.-)%s*stack traceback:") or e
+			while string.find(e, "^runtime error: ") do
+				e = string.sub(e, 16)
+			end
+			return (string.gsub(e, "%s+$", ""))
+		end
+
 		ctx:on("agent/start", function()
 			cur.out_chars = 0
 			cur.started = mare.task.now()
@@ -569,7 +610,7 @@ return {
 				finish_thinking()
 				finish_text()
 				if m.stop_reason == "error" then
-					push_done("error", { node = U.Notice:render(m.error or "error", "error") })
+					push_done("error", { node = U.Notice:render(clean_error(m.error or "error"), "error") })
 				elseif m.stop_reason == "aborted" then
 					push_done("info", {
 						node = ui.Line({
@@ -695,7 +736,7 @@ return {
 					end
 				end
 				if not shown then
-					push_done("error", { node = U.Notice:render(tostring(res.error), "error") })
+					push_done("error", { node = U.Notice:render(clean_error(res.error), "error") })
 				end
 			end
 			-- a dim closing line per turn (Codex "Worked for 5s • 02:45", Claude Code "Crunched
@@ -740,6 +781,7 @@ return {
 		-- replay history after resume / tree navigation
 		ctx:on("session/loaded", function(ev)
 			U.clear()
+			group = nil -- its block went with the clear
 			local title = ev.name and ("Resumed: " .. ev.name)
 				or (ev.navigated and "Moved to branch" or "Resumed session")
 			push_done("info", { node = ui.Line({ ui.Span("⎯ " .. title .. " ⎯"):hl("MareDim") }) })
@@ -796,10 +838,23 @@ return {
 				elseif m.role == "tool_result" then
 					local call = pending[m.tool_call_id] or { name = m.tool_name, arguments = {} }
 					local res = { content = m.content, is_error = m.is_error, details = m.details }
-					push_done("tool", { node = tool_node(call, res, false), expanded = tool_node(call, res, true) })
+					-- the same blocks the live view drew: exploration groups, "Ran cmd", tool cards
+					local kind, label = classify(call)
+					if kind ~= "Unknown" then
+						if not group then
+							group = { id = U.push("tool", {}), items = {} }
+						end
+						table.insert(group.items, { call = call, kind = kind, label = label, res = res })
+						U.update(group.id, { node = group_node(false), expanded = group_node(true) })
+					elseif call.name == "bash" then
+						push_done("tool", { node = bash_node(call, res, false), expanded = bash_node(call, res, true) })
+					else
+						push_done("tool", { node = tool_node(call, res, false), expanded = tool_node(call, res, true) })
+					end
 				end
 				::continue::
 			end
+			close_group()
 		end)
 
 		ctx:on("session/new", function()

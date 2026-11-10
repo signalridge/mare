@@ -3,6 +3,9 @@
 -- this plugin decides *where*: images the user pasted, images the read tool returned and images
 -- in other tools' results. On a terminal without an image protocol nothing extra is added (the
 -- transcript already says "[image]").
+--
+-- Two layers (SPEC §3.2.1): this file holds the config and the hooks; the drawing
+-- (lua/images/render.lua) loads on the first image.
 
 return {
 	name = "images",
@@ -18,41 +21,13 @@ return {
 		max_cols = 60,
 	},
 	apply = function(ctx, cfg)
-		local function enabled()
-			if mare.mode ~= "tui" or not mare.ui.connected() then
-				return false
-			end
-			local caps = mare.ui.caps and mare.ui.caps() or {}
-			return caps.images ~= nil and caps.images ~= "none"
-		end
-
-		local function nodes_for(content)
-			local out = {}
+		-- drawing loads lua/images/render.lua, on the first content that carries an image
+		local function show(content, indent)
 			for _, b in ipairs(content or {}) do
 				if type(b) == "table" and b.type == "image" and b.data then
-					local ok, bytes = pcall(mare.crypto.base64_decode, b.data)
-					if ok and bytes then
-						out[#out + 1] =
-							mare.ui.image({ bytes = bytes, max_rows = cfg.max_rows, max_cols = cfg.max_cols })
-					end
+					return require("images.render")(cfg, content, indent)
 				end
 			end
-			return out
-		end
-
-		local function show(content, indent)
-			if not enabled() then
-				return
-			end
-			local nodes = nodes_for(content)
-			if #nodes == 0 then
-				return
-			end
-			local node = mare.ui.Lines(nodes)
-			if indent then
-				node = mare.ui.Indent(indent, node, indent)
-			end
-			mare.ui.finish(mare.ui.push("image", { node = node }))
 		end
 
 		ctx:on("agent/message", function(ev)

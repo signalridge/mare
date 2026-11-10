@@ -470,6 +470,18 @@ return {
 				choices[#choices + 1] = "deny"
 				items[#items + 1] = "Deny and stop this turn"
 				choices[#choices + 1] = "abort"
+				-- what the call would change (Claude Code shows the diff in the dialog): a tool's
+				-- `preview(arguments) -> node` is shown next to (or under) the choices
+				local def = registry[call.name]
+				local pok, pv = false, nil
+				if def and def.preview then
+					pok, pv = pcall(def.preview, call.arguments or {})
+				end
+				if pok and pv then
+					for n, label in ipairs(items) do
+						items[n] = { label = label, preview = pv }
+					end
+				end
 				local i, _, key = mare.ui.select({
 					wait_kind = "approval", -- ui/wait-start {kind = "approval"} (status, notify, herdr)
 					title = ("Allow %s%s?%s"):format(
@@ -1175,6 +1187,11 @@ return {
 					}
 				end)
 			end,
+			-- the approval dialog's diff: the file as it is against the new content
+			preview = function(a)
+				local path = abs(a.path)
+				return edit_result_display(rel(path), mare.fs.read(path) or "", a.content or "")
+			end,
 			render = function(a, res, expanded)
 				if res.is_error then
 					return nil
@@ -1254,6 +1271,14 @@ return {
 					local out = ("Edited %s (+%d -%d)"):format(rel(path), add, del)
 					return { content = out, details = { path = path, old = old, new = new } }
 				end)
+			end,
+			-- the approval dialog's diff: the replacement applied in memory (nothing when it
+			-- wouldn't apply — the call then fails with its own error)
+			preview = function(a)
+				local path = abs(a.path)
+				local old = mare.fs.read(path)
+				local new = old and mare.text.replace(old, a.old_string or "", a.new_string or "", a.replace_all)
+				return new and edit_result_display(rel(path), old, new) or nil
 			end,
 			render = function(a, res)
 				if res.is_error then

@@ -558,12 +558,17 @@ return {
 						end
 					end
 				end
-				if st and st.kind ~= "dir" then
+				-- a file (existing, or one the command is about to create) is checked against its
+				-- parent directory: the grant is that directory
+				if not st or st.kind ~= "dir" then
 					abs = abs:match("^(.*)/[^/]*$") or abs
 					st = mare.fs.stat(abs)
+					if st and st.kind ~= "dir" then
+						st = nil
+					end
 				end
 				if not st then
-					return nil, "write scope: " .. path .. " does not exist"
+					return nil, "write scope: neither " .. path .. " nor its parent directory exists"
 				end
 				return { write = { abs } }
 			end
@@ -1501,28 +1506,29 @@ return {
 			end
 		end)
 
-		-- first launch: one line about the current preset and /permission
+		-- first launch: one notice about the current preset and /permission; on the Windows
+		-- default tier the network caveat joins it (one card, not a stack of first-run cards
+		-- that pushes the conversation into the scrollback)
 		ctx:on("app/ready", function()
 			if not mare.ui.connected() or child then
 				return
 			end
-			if win_default() and not (mare.state.read() or {}).sandbox_setup_hint_shown then
-				lib.save_state(ctx, "sandbox_setup_hint_shown", true)
-				mare.ui.notify(
-					"Sandbox: network is not controlled on this Windows tier (PARTIAL; file writes are still "
-						.. "restricted) — run `mare sandbox setup` once to add network control",
-					"warning"
+			local st = mare.state.read() or {}
+			local lines, level = {}, "info"
+			if not st.permissions_intro_shown then
+				lib.save_state(ctx, "permissions_intro_shown", true)
+				lines[#lines + 1] = ("Permissions: %s (%s) — /permission to change"):format(
+					LABEL[P.preset],
+					DESC[P.preset] or "custom"
 				)
 			end
-			if not (mare.state.read() or {}).permissions_intro_shown then
-				lib.save_state(ctx, "permissions_intro_shown", true)
-				mare.ui.notify(
-					("Permissions: %s (%s) — /permission to change"):format(
-						LABEL[P.preset],
-						DESC[P.preset] or "custom"
-					),
-					"info"
-				)
+			if win_default() and not st.sandbox_setup_hint_shown then
+				lib.save_state(ctx, "sandbox_setup_hint_shown", true)
+				lines[#lines + 1] = "Network isn't sandboxed on this tier (PARTIAL): `mare sandbox setup`"
+				level = "warning"
+			end
+			if #lines > 0 then
+				mare.ui.notify(table.concat(lines, "\n"), level)
 			end
 		end)
 

@@ -675,8 +675,9 @@ local LOGO_STYLE =
 
 --- the bitmap as text rows: two pixel rows per row with ▀ ▄ █; the shadow is the body shifted one
 --- pixel right and down, kept only where it lands on empty pixels (clipped to the bitmap height)
---- key hints under the full logo: { key, what }, joined with dim " · "
-ui.Logo.hints = { { "ctrl+o", "expand" }, { "?", "shortcuts" } }
+--- key hints under the full logo (SPEC §6.3.2): { key, what? }, key muted, what and the " · "
+--- separators dim: "/help · ! bash · ctrl+o"
+ui.Logo.hints = { { "/help" }, { "!", "bash" }, { "ctrl+o" } }
 
 function ui.Logo:lines()
 	local rows, h, w = self.bitmap, #self.bitmap, 0
@@ -756,14 +757,16 @@ function ui.Logo:render(info)
 		ui.Span(" " .. info.version):hl("MareDim"),
 		ui.Span("  " .. info.cwd):hl("MareMuted"),
 	})
-	-- model, then the key hints with dim separators ("ctrl+o expand · ? shortcuts")
+	-- model, then the key hints with dim separators ("/help · ! bash · ctrl+o")
 	local hint = { ui.Span((info.model or "no model configured — /login") .. "   "):hl("MareDim") }
 	for i, h in ipairs(ui.Logo.hints) do
 		if i > 1 then
 			hint[#hint + 1] = ui.Span(" · "):hl("MareDim")
 		end
 		hint[#hint + 1] = ui.Span(h[1]):hl("MareMuted")
-		hint[#hint + 1] = ui.Span(" " .. h[2]):hl("MareDim")
+		if h[2] then
+			hint[#hint + 1] = ui.Span(" " .. h[2]):hl("MareDim")
+		end
 	end
 	items[#items + 1] = ui.Line(hint)
 	return ui.Lines(items)

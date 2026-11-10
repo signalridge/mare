@@ -62,6 +62,27 @@ function M.rel(p)
 	return p
 end
 
+--- Read one runtime choice from state.json (the whole state table when `key` is nil); `default`
+--- when it is unset. A corrupt or unreadable file is never an error here: it is logged through
+--- `ctx` (when given) and the default comes back, so a plugin starts with its own default.
+function M.load_state(ctx, key, default)
+	local ok, st, err = pcall(mare.state.read)
+	if not ok or type(st) ~= "table" then
+		if ctx then
+			ctx:log("warn", "state.json: " .. tostring(ok and err or st))
+		end
+		return default
+	end
+	if key == nil then
+		return st
+	end
+	local v = st[key]
+	if v == nil then
+		return default
+	end
+	return v
+end
+
 --- Persist one runtime choice to state.json (mare.state locks, writes atomically and refuses to
 --- overwrite a corrupt file). Never from a child process. A failure is logged through `ctx`,
 --- and with `notify` also shown in the UI when one is connected.

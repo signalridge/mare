@@ -1,13 +1,8 @@
 -- /hotkeys: implementation of the command registered by plugins/commands.lua (the entry
 -- layer); loaded on the first /hotkeys (SPEC §3.2.1). Runs in the commands plugin's env.
-return function(ctx)
-	local lines = {}
-	for _, k in ipairs(mare.keymap.list()) do
-		lines[#lines + 1] = ui.Line({
-			ui.Span(("%-14s"):format(k.key)):hl("MareAccent"),
-			ui.Span(k.desc or ""):hl("MareMuted"),
-		})
-	end
+-- Every binding with its description, plus the editor's own keys (commands.keys).
+return function(_ctx)
+	local lines = require("commands.keys").lines(18)
 	lines[#lines + 1] = ui.Gap()
 	lines[#lines + 1] = ui.Line({
 		ui.Span('Change in init.lua: mare.keymap.set("editor", "<C-o>", "transcript")'):hl("MareDim"),

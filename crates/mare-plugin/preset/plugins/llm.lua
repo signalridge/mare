@@ -12,7 +12,9 @@
 --   sink = function(ev) with ev.type in text_delta | thinking_delta | tool_call_start | tool_call_delta
 --   errors: error({message=, retryable=bool, status=}) (a plain string is non-retryable)
 
-local EFFORTS = { "off", "minimal", "low", "medium", "high", "xhigh" }
+-- `max` is above xhigh (DeepSeek V4: low|high|max); a request is clamped to the model's own
+-- `efforts`, so a model that declares max gets max, never high (pi had that collapse)
+local EFFORTS = { "off", "minimal", "low", "medium", "high", "xhigh", "max" }
 
 -- ---- error classification (SPEC §8.1 part one) ------------------------------------------------
 -- One classifier for every provider, decided in order (pi `ai/src/utils/retry.ts:6-35`, MIT —
@@ -794,6 +796,12 @@ return {
 			effort = effort or state.effort
 			if not model or not model.reasoning then
 				return nil
+			end
+			-- a model's explicit mapping wins over the nearest-level rule (DeepSeek V4: its real
+			-- levels are low|high|max and its own API reads xhigh as max — not "the lower on a tie")
+			local mapped = model.effort_map and model.effort_map[effort]
+			if mapped then
+				return mapped
 			end
 			local avail = model.efforts or { "low", "medium", "high" }
 			local want = EFFORT_INDEX[effort] or EFFORT_INDEX.medium

@@ -143,12 +143,12 @@ local COLORS = {
 	light = {
 		accent = "#5558d6",
 		accent2 = "#d8604c",
-		text = "#4c4f69",
+		text = "#44475f", -- Catppuccin #4c4f69 darkened to ≥ 5 on the selected row
 		muted = "#585b6f",
 		dim = "#656879",
 		subtle = "#828493",
 		border = "#82839c",
-		selection = "#cdcfee",
+		selection = "#bbbdea", -- 22% accent is under the 1.6 floor on #eff1f5; 34% reaches it
 		code_bg = "#e5e7eb",
 		green = "#2f8a5c",
 		yellow = "#a0780f",
@@ -192,11 +192,12 @@ local RATIOS = {
 	code_light = 0.04,
 }
 
--- WCAG 2 contrast floors of the gray foregrounds against the background (SPEC §6.3.2); the
--- order text > muted > dim > subtle is kept
+-- WCAG 2 contrast floors against the background (SPEC §6.3.2); the order
+-- text > muted > dim > subtle is kept. `selection` is the selected-row background against the
+-- background, `on_selection` the body text on the selected row
 local FLOORS = {
-	dark = { muted = 7, dim = 4.5, subtle = 3, border = 3 },
-	light = { muted = 5.5, dim = 4.5, subtle = 3, border = 3 },
+	dark = { text = 4.5, muted = 7, dim = 4.5, subtle = 3, border = 3, selection = 1.6, on_selection = 5 },
+	light = { text = 4.5, muted = 5.5, dim = 4.5, subtle = 3, border = 3, selection = 1.6, on_selection = 5 },
 }
 
 local function luminance(c)
@@ -231,8 +232,8 @@ local function enforce(out, bg, flavor)
 	local floors = FLOORS[flavor] or FLOORS.dark
 	local toward = flavor == "light" and { 0, 0, 0 } or { 255, 255, 255 }
 	local prev = 1
-	-- subtle → dim → muted: each at least its floor and above the previous level
-	for _, k in ipairs({ "subtle", "dim", "muted" }) do
+	-- subtle → dim → muted → text: each at least its floor and above the previous level
+	for _, k in ipairs({ "subtle", "dim", "muted", "text" }) do
 		if out[k] then
 			local c = reach(rgb(out[k]), bg, math.max(floors[k], prev + 0.05), toward)
 			out[k] = hex(c)
@@ -242,6 +243,24 @@ local function enforce(out, bg, flavor)
 	if out.border then
 		out.border = hex(reach(rgb(out.border), bg, floors.border, toward))
 	end
+	-- body text on the selected row: moving it further from the background (same direction)
+	-- also keeps it above muted
+	if out.text and out.selection then
+		out.text = hex(reach(rgb(out.text), rgb(out.selection), floors.on_selection, toward))
+	end
+end
+
+--- the selected-row background: `ratio` of accent blended into bg, raised in 1% steps until it
+--- stands out from bg by the selection floor (same hue, only the blend amount moves)
+local function selection(bg, accent, ratio, flavor)
+	local floor = (FLOORS[flavor] or FLOORS.dark).selection
+	local t = ratio
+	local c = mix(bg, accent, t)
+	while contrast(c, bg) < floor and t < 1 do
+		t = math.min(1, t + 0.01)
+		c = mix(bg, accent, t)
+	end
+	return c
 end
 
 local function blend(c, bg, flavor, ratios)
@@ -255,7 +274,7 @@ local function blend(c, bg, flavor, ratios)
 	out.add_word, out.del_word = hex(mix(bg, g, ratios.word)), hex(mix(bg, r, ratios.word))
 	local sel = flavor == "light" and (ratios.selection_light or ratios.selection)
 		or (ratios.selection_dark or ratios.selection)
-	out.selection = hex(mix(bg, rgb(c.accent), sel))
+	out.selection = hex(selection(bg, rgb(c.accent), sel, flavor))
 	out.code_bg = hex(mix(bg, { 0, 0, 0 }, flavor == "light" and ratios.code_light or ratios.code_dark))
 	enforce(out, bg, flavor)
 	return out

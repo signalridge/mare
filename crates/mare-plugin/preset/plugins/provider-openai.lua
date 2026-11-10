@@ -8,7 +8,8 @@ local AUTH_BASE = "https://auth.openai.com"
 local REDIRECT_URI = "http://localhost:1455/auth/callback"
 local JWT_CLAIM = "https://api.openai.com/auth"
 
-local EFFORT_MAP = { off = "none", minimal = "minimal", low = "low", medium = "medium", high = "high", xhigh = "xhigh" }
+local EFFORT_MAP =
+	{ off = "none", minimal = "minimal", low = "low", medium = "medium", high = "high", xhigh = "xhigh", max = "max" }
 
 local M = {}
 
@@ -69,7 +70,11 @@ end
 --- Convert mare messages to Responses `input` items.
 --- model_id: the request model. Encrypted reasoning is only replayed to the model that produced
 --- it (pi transform-messages: reasoning is dropped when the model changes).
-function M.convert_messages(messages, model_id)
+--- provider: the request provider ("openai" when omitted). A reasoning item is replayed to the
+--- provider that produced it: opencode Go's items carry no encrypted_content, only the summary,
+--- which the gateway turns back into DeepSeek's `reasoning_content` (interleaved thinking: an
+--- assistant turn with tool calls must carry its reasoning in the next request).
+function M.convert_messages(messages, model_id, provider)
 	local input = {}
 	for _, m in ipairs(messages) do
 		if m.compaction and type(m.remote) == "table" and m.remote.provider == "openai" and m.remote.items then
@@ -96,7 +101,7 @@ function M.convert_messages(messages, model_id)
 			end
 			input[#input + 1] = { role = "user", content = content }
 		elseif m.role == "assistant" then
-			local same_provider = (m.provider == nil or m.provider == "openai")
+			local same_provider = (m.provider == nil or m.provider == (provider or "openai"))
 				and (model_id == nil or m.model == nil or m.model == model_id)
 			for _, b in ipairs(m.content) do
 				if b.type == "thinking" then
@@ -1092,7 +1097,7 @@ return {
 			local body = {
 				model = model.id,
 				instructions = req.system ~= "" and req.system or "You are a helpful assistant.",
-				input = M.convert_messages(req.messages, model.id),
+				input = M.convert_messages(req.messages, model.id, prov.name),
 				stream = true,
 				store = false,
 				tool_choice = req.tool_choice == "none" and "none" or "auto",
@@ -1539,6 +1544,12 @@ return {
 					context_window = 1000000,
 					max_output = 384000,
 					reasoning = true,
+					-- DeepSeek V4's levels are low|high|max (off → "none"); max is sent as max, never
+					-- collapsed to high, and xhigh maps to max as DeepSeek's own API reads it. The
+					-- reasoning comes back as a summary-only reasoning item, which the gateway turns
+					-- back into `reasoning_content` when it is replayed (interleaved thinking).
+					efforts = { "off", "low", "high", "max" },
+					effort_map = { xhigh = "max" },
 					cost = { input = 0.15, output = 0.60, cache_read = 0.003, cache_write = 0 },
 				},
 				-- still served by /models but no longer in the Go docs' model list

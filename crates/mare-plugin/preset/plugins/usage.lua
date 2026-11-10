@@ -1,8 +1,16 @@
--- usage: token + cost accounting per session; `/usage` shows a breakdown.
+-- usage: token + cost accounting per session; `/usage` shows a breakdown with the subscription
+-- quota windows (Codex rate_limits.rs headers, via the `llm/rate-limits` event).
+--
+-- The totals belong to the session: a new session starts at 0; resuming one (in-process
+-- /resume, `-c`, `-r`, a fork) recounts them from every assistant message in its file, so
+-- nothing carries over from the session before. Requests outside the conversation (compaction
+-- summaries, /btw) are added when the llm service reports them with `llm/usage`
+-- {usage, model, provider, subscription, purpose}; they aren't in the session file, so a resumed
+-- session counts only its conversation.
 return {
 	name = "usage",
 	inject = { "llm" },
-	optional = { "commands" },
+	optional = { "commands", "session" },
 	provide = { "usage" },
 	apply = function(ctx)
 		local U = {
@@ -12,9 +20,14 @@ return {
 			cache_write = 0,
 			cost = 0,
 			requests = 0,
+			-- requests billed to a subscription (ChatGPT plan): no per-token cost
+			subscription_requests = 0,
+			-- requests outside the conversation (compaction summaries …), included above
+			side_requests = 0,
 			last_context = 0,
 			last_cache_read = 0, -- prompt-cache prefix of the last request (compaction prunes after it)
 		}
+		local limits = {} -- provider -> latest rate-limit snapshot {primary, secondary, …, at}
 
 		local function cost_of(model, u)
 			local c = model and model.cost
@@ -29,6 +42,37 @@ return {
 			) / 1e6
 		end
 
+		local function zero()
+			for k in pairs(U) do
+				U[k] = 0
+			end
+		end
+
+		--- add one request's usage; `ctx_too` = it occupies the conversation's window
+		local function add(u, model, subscription, side)
+			U.input = U.input + (u.input or 0)
+			U.output = U.output + (u.output or 0)
+			U.cache_read = U.cache_read + (u.cache_read or 0)
+			U.cache_write = U.cache_write + (u.cache_write or 0)
+			U.requests = U.requests + 1
+			if subscription then
+				U.subscription_requests = U.subscription_requests + 1
+			else
+				U.cost = U.cost + cost_of(model, u)
+			end
+			if side then
+				U.side_requests = U.side_requests + 1
+			end
+		end
+
+		local function model_of(m)
+			return ctx.llm:resolve((m.provider or "") .. "/" .. (m.model or "")) or ctx.llm:current()
+		end
+
+		local function context_of(u)
+			return (u.input or 0) + (u.cache_read or 0) + (u.cache_write or 0) + (u.output or 0)
+		end
+
 		local usage = {}
 		function usage.totals(_, _)
 			return U
@@ -38,9 +82,7 @@ return {
 			return U.last_context
 		end
 		function usage.reset(_, _)
-			for k in pairs(U) do
-				U[k] = 0
-			end
+			zero()
 			ctx:emit("usage/changed", U)
 		end
 		function usage.set_context(_, _, n)
@@ -50,6 +92,27 @@ return {
 		usage.cost_of = function(_, _, model, u)
 			return cost_of(model, u)
 		end
+		--- rate_limits() -> { [provider] = {primary?, secondary?, credits?, limit_name?, reached?, at} }
+		function usage.rate_limits(_, _)
+			return limits
+		end
+		--- cost_text() -> "$0.1234", "subscription, not billed", or both when mixed
+		function usage.cost_text(_, _, fmt)
+			fmt = fmt or "$%.4f"
+			local billed = U.requests - U.subscription_requests
+			if U.subscription_requests > 0 and billed == 0 then
+				return "subscription, not billed"
+			end
+			local s = fmt:format(U.cost)
+			if U.subscription_requests > 0 then
+				s = s
+					.. (" (+%d subscription request%s, not billed)"):format(
+						U.subscription_requests,
+						U.subscription_requests == 1 and "" or "s"
+					)
+			end
+			return s
+		end
 		ctx:provide("usage", usage)
 
 		ctx:on("agent/message", function(ev)
@@ -58,26 +121,65 @@ return {
 				return
 			end
 			local u = m.usage
-			U.input = U.input + (u.input or 0)
-			U.output = U.output + (u.output or 0)
-			U.cache_read = U.cache_read + (u.cache_read or 0)
-			U.cache_write = U.cache_write + (u.cache_write or 0)
-			U.requests = U.requests + 1
-			local model = ctx.llm:resolve((m.provider or "") .. "/" .. (m.model or "")) or ctx.llm:current()
-			if not m.subscription then
-				U.cost = U.cost + cost_of(model, u)
-			end
-			U.last_context = (u.input or 0) + (u.cache_read or 0) + (u.cache_write or 0) + (u.output or 0)
+			add(u, model_of(m), m.subscription)
+			U.last_context = context_of(u)
 			U.last_cache_read = u.cache_read or 0
 			ctx:emit("usage/changed", U)
 		end)
+		-- requests outside the conversation (llm reports them; compaction summaries, /btw)
+		ctx:on("llm/usage", function(ev)
+			if type(ev) ~= "table" or type(ev.usage) ~= "table" or ev.purpose == "agent" then
+				return
+			end
+			local model = ev.model and ctx.llm:resolve(ev.model) or ctx.llm:current()
+			add(ev.usage, model, ev.subscription, true)
+			ctx:emit("usage/changed", U)
+		end)
+		ctx:on("llm/rate-limits", function(ev)
+			if type(ev) == "table" and type(ev.limits) == "table" then
+				local snap = table.copy(ev.limits)
+				snap.at = mare.task.now()
+				limits[ev.provider or "?"] = snap
+			end
+		end)
+
+		--- the session's messages: every assistant message in its file (all branches: tokens
+		--- spent on an abandoned branch were still spent), else the restored context
+		local function session_messages(ev)
+			local ok, entries = false, nil
+			if ctx.session and ctx.session.entries then
+				ok, entries = pcall(ctx.session.entries, ctx.session)
+			end
+			if ok and type(entries) == "table" and #entries > 0 then
+				local out = {}
+				for _, e in ipairs(entries) do
+					if e.type == "message" and e.message then
+						out[#out + 1] = e.message
+					end
+				end
+				return out
+			end
+			return ev.messages or {}
+		end
+
 		ctx:on("session/loaded", function(ev)
-			-- estimate context from the last assistant usage in the restored history
+			ev = ev or {}
+			-- /tree navigation stays in the same session: the totals stand, the window changes
+			if not ev.navigated then
+				zero()
+				for _, m in ipairs(session_messages(ev)) do
+					if m.role == "assistant" and type(m.usage) == "table" then
+						add(m.usage, model_of(m), m.subscription)
+					end
+				end
+			end
+			-- the context from the last assistant usage in the restored history
+			U.last_context, U.last_cache_read = 0, 0
 			for i = #(ev.messages or {}), 1, -1 do
 				local m = ev.messages[i]
 				if m.role == "assistant" and m.usage then
-					local u = m.usage
-					U.last_context = (u.input or 0) + (u.cache_read or 0) + (u.cache_write or 0) + (u.output or 0)
+					U.last_context = context_of(m.usage)
+					U.last_cache_read = m.usage.cache_read or 0
 					break
 				end
 			end
@@ -87,6 +189,78 @@ return {
 			usage.reset(usage, ctx)
 		end)
 
+		local function k(n)
+			return n >= 1000 and ("%.1fk"):format(n / 1000) or tostring(n)
+		end
+
+		--- "5h" / "weekly" / "2d" for a window length in minutes
+		local function window_name(mins)
+			if not mins then
+				return "window"
+			end
+			if mins >= 7 * 24 * 60 - 60 then
+				return "weekly"
+			end
+			if mins >= 24 * 60 then
+				return ("%dd"):format(math.floor(mins / 1440 + 0.5))
+			end
+			return ("%dh"):format(math.max(1, math.floor(mins / 60 + 0.5)))
+		end
+
+		local function reset_text(at)
+			if not at then
+				return ""
+			end
+			local left = at - mare.task.now()
+			if left <= 0 then
+				return " · resets now"
+			end
+			if left < 3600 then
+				return (" · resets in %dm"):format(math.ceil(left / 60))
+			end
+			if left < 48 * 3600 then
+				return (" · resets in %dh %dm"):format(math.floor(left / 3600), math.floor(left % 3600 / 60))
+			end
+			return (" · resets in %dd"):format(math.floor(left / 86400 + 0.5))
+		end
+
+		--- quota lines per provider (shared with /status): { {text, warning} }
+		function usage.quota_lines(_, _)
+			local out = {}
+			local names = {}
+			for p in pairs(limits) do
+				names[#names + 1] = p
+			end
+			table.sort(names)
+			for _, p in ipairs(names) do
+				local l = limits[p]
+				for _, key in ipairs({ "primary", "secondary" }) do
+					local w = l[key]
+					if w and w.used_percent then
+						local used = math.floor(w.used_percent + 0.5)
+						out[#out + 1] = {
+							text = ("%s %s: %d%% used, %d%% left%s"):format(
+								p,
+								window_name(w.window_minutes),
+								used,
+								math.max(0, 100 - used),
+								reset_text(w.reset_at)
+							),
+							warning = w.used_percent >= 90,
+							gauge = w.used_percent / 100,
+						}
+					end
+				end
+				if l.reached then
+					out[#out + 1] = { text = ("%s: limit reached (%s)"):format(p, tostring(l.reached)), warning = true }
+				end
+				if l.credits then
+					out[#out + 1] = { text = ("%s credits: %s"):format(p, tostring(l.credits)) }
+				end
+			end
+			return out
+		end
+
 		if ctx.commands then
 			if ctx.commands.alias then
 				ctx:on("app/ready", function()
@@ -94,22 +268,48 @@ return {
 				end)
 			end
 			ctx.commands:register("usage", {
-				description = "Token usage and cost for this session",
+				description = "Token usage, cost and subscription quota for this session",
 				run = function()
-					local function k(n)
-						return n >= 1000 and ("%.1fk"):format(n / 1000) or tostring(n)
+					local function row(name, v)
+						return ui.Line({ ui.Span(("%-13s"):format(name)):hl("MareMuted"), ui.Span(tostring(v)) })
 					end
-					ui.overlay(
-						"Usage",
-						ui.Lines({
-							ui.Line({ ui.Span("requests     "):hl("MareMuted"), tostring(U.requests) }),
-							ui.Line({ ui.Span("input        "):hl("MareMuted"), k(U.input) }),
-							ui.Line({ ui.Span("output       "):hl("MareMuted"), k(U.output) }),
-							ui.Line({ ui.Span("cache read   "):hl("MareMuted"), k(U.cache_read) }),
-							ui.Line({ ui.Span("cache write  "):hl("MareMuted"), k(U.cache_write) }),
-							ui.Line({ ui.Span("cost         "):hl("MareMuted"), ("$%.4f"):format(U.cost) }),
+					local lines = {
+						row(
+							"requests",
+							tostring(U.requests)
+								.. (
+									U.side_requests > 0
+										and ("  (%d outside the conversation)"):format(U.side_requests)
+									or ""
+								)
+						),
+						row("input", k(U.input)),
+						row("output", k(U.output)),
+						row("cache read", k(U.cache_read)),
+						row("cache write", k(U.cache_write)),
+						row("cost", usage.cost_text(usage, ctx)),
+					}
+					local q = usage.quota_lines(usage, ctx)
+					lines[#lines + 1] = ui.Gap()
+					lines[#lines + 1] = ui.Line({ ui.Span("Quota"):hl("MareHeading") })
+					if #q == 0 then
+						lines[#lines + 1] = ui.Line({
+							ui.Span("no quota reported yet (subscriptions report it with each response)"):hl("MareDim"),
 						})
-					)
+					end
+					for _, l in ipairs(q) do
+						local spans = {}
+						if l.gauge then
+							spans[#spans + 1] = ui.Span(ui.Gauge(l.gauge, 10) .. " ")
+								:hl(l.warning and "MareWarning" or "MareDim")
+						end
+						spans[#spans + 1] = ui.Span(l.text):hl(l.warning and "MareWarning" or "MareText")
+						lines[#lines + 1] = ui.Line(spans)
+					end
+					if ui.connected() then
+						ui.overlay("Usage", ui.Lines(lines))
+					end
+					return U
 				end,
 			})
 		end

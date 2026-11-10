@@ -1,28 +1,115 @@
 -- /status: implementation of the command registered by plugins/commands.lua (the entry
 -- layer); loaded on the first /status (SPEC §3.2.1). Runs in the commands plugin's env.
+-- Runtime state at a glance (Claude Code /status, Codex /status, Kimi /status): version, model,
+-- session, tokens and cost, context use, permission preset, subscription quota, MCP servers and
+-- every provider's login.
+local function svc(ctx, name)
+	local ok, s = pcall(ctx.inject, ctx, name)
+	return ok and s or nil
+end
+
+local function k(n)
+	if n >= 1e6 then
+		return ("%.1fM"):format(n / 1e6)
+	end
+	return n >= 1000 and ("%.1fk"):format(n / 1000) or tostring(n)
+end
+
 return function(ctx)
 	local m = ctx.llm and ctx.llm:current()
 	local s = ctx.session and ctx.session:info() or {}
 	local p = m and ctx.llm:provider(m.provider)
-	local function row(k, v)
-		return ui.Line({ ui.Span(("%-12s"):format(k)):hl("MareMuted"), tostring(v or "—") })
+	local usage, perms = svc(ctx, "usage"), svc(ctx, "permissions")
+	local function row(key, v, style)
+		return ui.Line({
+			ui.Span(("%-12s"):format(key)):hl("MareMuted"),
+			ui.Span(tostring(v or "—")):hl(style or "MareText"),
+		})
+	end
+	local function heading(t)
+		return ui.Line({ ui.Span(t):hl("MareTitle") })
 	end
 	local dirs = mare.workspace and table.concat(mare.workspace.dirs(), ", ") or mare.cwd
 	local lines = {
 		row("version", "mare " .. mare.version),
 		row("model", m and m.ref or "none (/login, /model)"),
-		row("effort", ctx.llm and ctx.llm:effort() or nil),
+		row("effort", ctx.llm and m and m.reasoning and ctx.llm:effort() or (m and "— (no reasoning effort)") or nil),
 		row("auth", p and p.auth_mode and p.auth_mode() or (p and "configured") or nil),
 		row("session", (s.name and (s.name .. "  ") or "") .. (s.id or "")),
 		row("file", s.path or "(not saved yet)"),
 		row("directory", dirs),
 		row("plugins", #ctx:plugins()),
 	}
+	-- permission preset (SPEC §5.9); without the plugin everything runs with full access
+	if perms then
+		local preset = perms:preset()
+		local d = perms.describe and perms:describe(preset)
+		lines[#lines + 1] = row("permissions", preset .. (d and d.desc and ("  — " .. d.desc) or ""))
+	else
+		lines[#lines + 1] = row("permissions", "off — no sandbox, no approvals", "MareWarning")
+	end
+	-- tokens, cost and the context window
+	if usage then
+		local t = usage:totals()
+		lines[#lines + 1] = ui.Gap()
+		lines[#lines + 1] = heading("Usage")
+		lines[#lines + 1] = row(
+			"tokens",
+			("%s in · %s out · %s cache read · %s cache write · %d request%s"):format(
+				k(t.input),
+				k(t.output),
+				k(t.cache_read),
+				k(t.cache_write),
+				t.requests,
+				t.requests == 1 and "" or "s"
+			)
+		)
+		lines[#lines + 1] = row("cost", usage.cost_text and usage:cost_text() or ("$%.4f"):format(t.cost))
+		local used = usage:context_tokens() or 0
+		local window = m and m.context_window
+		if window and window > 0 then
+			local frac = used / window
+			lines[#lines + 1] = row(
+				"context",
+				("%s %s / %s (%d%%) · /context for the breakdown"):format(
+					ui.Gauge(math.min(1, frac), 10),
+					k(used),
+					k(window),
+					math.floor(frac * 100 + 0.5)
+				),
+				frac >= 0.85 and "MareWarning" or nil
+			)
+		else
+			lines[#lines + 1] = row("context", k(used) .. " tokens")
+		end
+		-- subscription quota windows (rate-limit headers), when a provider reported them
+		local q = usage.quota_lines and usage:quota_lines() or {}
+		for i, l in ipairs(q) do
+			lines[#lines + 1] = row(i == 1 and "rate limits" or "", l.text, l.warning and "MareWarning" or nil)
+		end
+	end
+	-- MCP servers: the same lines `mare doctor` gets from the mcp plugin
+	local checks = {}
+	pcall(ctx.emit, ctx, "doctor", checks)
+	local mcp = {}
+	for _, c in ipairs(checks) do
+		if type(c.name) == "string" and string.find(c.name, "^mcp") then
+			mcp[#mcp + 1] = c
+		end
+	end
+	if #mcp > 0 then
+		lines[#lines + 1] = ui.Gap()
+		lines[#lines + 1] = heading("MCP")
+		for _, c in ipairs(mcp) do
+			lines[#lines + 1] =
+				row((string.gsub(c.name, "^mcp%s*", "")), tostring(c.detail or ""), c.ok and nil or "MareWarning")
+		end
+	end
 	-- every provider's login: method, account (masked), OAuth expiry, and sources that
 	-- are set but overridden (SPEC §3.3.2; Codex login.rs:424-469)
 	if ctx.llm and ctx.llm.status_lines then
 		lines[#lines + 1] = ui.Gap()
-		lines[#lines + 1] = ui.Line({ ui.Span("Logins"):hl("MareTitle") })
+		lines[#lines + 1] = heading("Logins")
 		for _, l in ipairs(ctx.llm:status_lines()) do
 			lines[#lines + 1] = ui.Line({
 				ui.Span(l.text):hl(l.warning and "MareWarning" or (l.logged_in and "MareText" or "MareMuted")),

@@ -12,6 +12,9 @@ return {
 		-- switch to the next favorite model (`mare.o.favorite_models`), else the next recently
 		-- used one, without opening the picker (SPEC §6.8)
 		model_cycle_key = "<M-m>",
+		-- one supported reasoning-effort level down / up (Codex Alt+, / Alt+.)
+		effort_down_key = "<M-,>",
+		effort_up_key = "<M-.>",
 	},
 	apply = function(ctx, cfg)
 		-- name -> stack of definitions; disposing an override restores the previous command
@@ -24,8 +27,30 @@ return {
 		})
 
 		local commands = {}
-		--- register(name, {description, run=function(args_string), complete=function(prefix) -> items})
+		-- availability (Codex `available_during_task`, Kimi idle-only commands): "always" (the
+		-- default) runs any time; "idle" is refused while a turn is running, with a notice
+		local AVAILABILITY = { always = true, idle = true }
+		--- true while the agent runs a turn (the agent service is looked up lazily: no load-order edge)
+		local function busy()
+			local ok, a = pcall(ctx.inject, ctx, "agent")
+			if not ok or not a then
+				return false
+			end
+			local okb, b = pcall(a.busy, a)
+			return okb and b == true
+		end
+		--- register(name, {description, run=function(args_string), complete=function(prefix) -> items,
+		---   availability = "always"|"idle"})
 		function commands.register(_, caller, name, def)
+			if def.availability ~= nil and not AVAILABILITY[def.availability] then
+				error(
+					('command /%s: availability must be "always" or "idle", not %s'):format(
+						name,
+						tostring(def.availability)
+					),
+					2
+				)
+			end
 			def.name = name
 			stacks[name] = stacks[name] or {}
 			local st = stacks[name]
@@ -45,10 +70,18 @@ return {
 			self.register(self, caller, name, {
 				alias_of = target,
 				description = "alias of /" .. target,
+				-- the target's availability applies (checked when the target runs)
 				run = function(args)
 					local d = registry[target]
 					if not d then
 						error("unknown command /" .. target)
+					end
+					if d.availability == "idle" and busy() then
+						ui.notify(
+							("/%s isn't available while a turn is running (Esc stops it)"):format(name),
+							"warning"
+						)
+						return
 					end
 					return d.run(args)
 				end,
@@ -72,13 +105,20 @@ return {
 		end
 		--- run("/name args") -> true if handled
 		function commands.run(self, caller, line)
-			local name, args = string.match(line, "^/([%w%-_:]+)%s*(.*)$")
-			if not name then
+			local name, args = string.match(line, "^/([%w%-_:]+)(.*)$")
+			if not name or not (args == "" or string.find(args, "^%s")) then
 				return false
 			end
+			-- arguments never carry the surrounding blanks (a trailing space after a completion,
+			-- a pasted newline): `/thinking high ` is `/thinking high`
+			args = string.match(args, "^%s*(.-)%s*$")
 			local def = registry[name]
 			if not def then
 				ui.notify("Unknown command: /" .. name, "warning")
+				return true
+			end
+			if def.availability == "idle" and busy() then
+				ui.notify(("/%s isn't available while a turn is running (Esc stops it)"):format(name), "warning")
 				return true
 			end
 			local ok, err = pcall(def.run, args)
@@ -111,6 +151,7 @@ return {
 				return nil
 			end
 			local items = {}
+			local running = busy()
 			for _, d in ipairs(commands.list(commands, ctx)) do
 				if string.find("/" .. d.name, tok, 1, true) == 1 then
 					-- `args` = grey hint ("[model]"); `auto_execute` defaults to true for commands
@@ -119,12 +160,13 @@ return {
 					if auto == nil then
 						auto = d.args == nil
 					end
+					local blocked = d.availability == "idle" and running
 					items[#items + 1] = {
 						icon = ui.icon("command"),
-						style = "MareAccent",
+						style = blocked and "MareDim" or "MareAccent",
 						label = "/" .. d.name,
 						insert = "/" .. d.name .. " ",
-						detail = d.description,
+						detail = blocked and ((d.description or "") .. " (after this turn)") or d.description,
 						hint = d.args,
 						auto_execute = auto,
 					}
@@ -201,21 +243,10 @@ return {
 					})
 				end
 				lines[#lines + 1] = ui.Gap()
-				lines[#lines + 1] = ui.Line({ ui.Span("Shortcuts"):hl("MareHeading") })
-				for _, k in ipairs(mare.keymap.list()) do
-					lines[#lines + 1] = ui.Line({
-						ui.Span(("%-16s"):format(k.key)):hl("MareAccent"),
-						ui.Span(k.desc or ""):hl("MareMuted"),
-					})
+				-- the bindings with their descriptions, the editor's own keys and the prefixes
+				for _, l in ipairs(require("commands.keys").lines(16)) do
+					lines[#lines + 1] = l
 				end
-				lines[#lines + 1] = ui.Line({
-					ui.Span(("%-16s"):format("!")):hl("MareAccent"),
-					ui.Span("bash mode: run a shell command (!! keeps it out of context)"):hl("MareMuted"),
-				})
-				lines[#lines + 1] = ui.Line({
-					ui.Span(("%-16s"):format("@")):hl("MareAccent"),
-					ui.Span("mention a file"):hl("MareMuted"),
-				})
 				ui.overlay("Help", ui.Lines(lines))
 			end,
 		})
@@ -230,6 +261,12 @@ return {
 		})
 		alias("quit", "exit")
 		alias("q", "exit")
+		-- /permissions = /permission (Claude Code's name), when the permissions plugin has one
+		ctx:on("app/ready", function()
+			if registry.permission and not registry.permissions then
+				alias("permissions", "permission")
+			end
+		end)
 
 		-- /status: runtime state at a glance (Claude Code /status, Kimi /status)
 		reg("status", {
@@ -243,6 +280,7 @@ return {
 		-- /init: generate AGENTS.md (Claude Code / Kimi Code)
 		reg("init", {
 			description = "Analyze the codebase and create or update AGENTS.md",
+			availability = "idle",
 			run = function()
 				local prompt = "Analyze this codebase and create (or update, if it exists) an AGENTS.md file at the "
 					.. "repository root for future coding agents. Include: build, lint and test commands (and how to run "
@@ -398,25 +436,85 @@ return {
 		})
 
 		reg("thinking", {
-			description = "Set reasoning effort (/thinking high)",
+			description = "Set reasoning effort (/thinking [level] [--session]; lists the model's levels)",
+			args = "[level]",
+			auto_execute = true,
+			complete = function(prefix)
+				local out = {}
+				local m = ctx.llm and ctx.llm:current()
+				for _, e in ipairs(require("commands.effort").levels(m) or {}) do
+					if string.find(e, prefix, 1, true) == 1 then
+						out[#out + 1] = { label = e, insert = e }
+					end
+				end
+				return out
+			end,
+			-- the implementation loads on first use (SPEC §3.2.1: entry layer + lua/)
 			run = function(args)
-				local levels = ctx.llm.EFFORTS
-				if args ~= "" then
-					ctx.llm:set_effort(args)
-					return
-				end
-				local cur = ctx.llm:raw_effort()
-				local sel = table.find(levels, cur) or 4
-				local i = ui.select({ title = "Reasoning effort", items = levels, selected = sel })
-				if i then
-					ctx.llm:set_effort(levels[i])
-				end
+				return require("commands.thinking")(ctx, args)
 			end,
 		})
-		commands.register(commands, ctx, "effort", {
-			description = "Alias of /thinking",
-			run = function(a)
-				registry.thinking.run(a)
+		alias("effort", "thinking")
+
+		-- Alt+, / Alt+.: one supported effort level down / up (Codex)
+		if ctx.llm then
+			for _, k in ipairs({ { cfg.effort_down_key, -1, "lower" }, { cfg.effort_up_key, 1, "raise" } }) do
+				if k[1] and k[1] ~= "" then
+					local h = mare.keymap.set("editor", k[1], function()
+						ctx:spawn(function()
+							require("commands.effort").step(ctx, k[2])
+						end)
+					end, { desc = k[3] .. " reasoning effort (the model's levels)" })
+					ctx:on_dispose(function()
+						mare.keymap._remove(h)
+					end)
+				end
+			end
+			-- per-model effort: a switch restores the level remembered for the model, or says
+			-- when the current one is adjusted (never a silent clamp)
+			ctx:on("model/changed", function(ev)
+				if type(ev) == "table" and ev.model then
+					require("commands.effort").on_model_changed(ctx, ev.model)
+				end
+			end)
+		end
+
+		-- /doctor in the TUI: the same checks as `mare doctor` (the `doctor` event), as an overlay
+		reg("doctor", {
+			description = "Check the installation, credentials, plugins and MCP servers",
+			run = function()
+				ctx:spawn(function()
+					require("commands.doctor")(ctx)
+				end)
+			end,
+		})
+
+		reg("theme", {
+			description = "Pick the theme flavor (auto / dark / light / installed flavors)",
+			args = "[flavor]",
+			auto_execute = true,
+			run = function(args)
+				ctx:spawn(function()
+					require("commands.theme")(ctx, args)
+				end)
+			end,
+		})
+
+		reg("terminal-setup", {
+			description = "Check this terminal's keys (Shift+Enter, Alt+Enter) and show how to fix them",
+			run = function()
+				require("commands.terminal_setup")(ctx)
+			end,
+		})
+
+		reg("memory", {
+			description = "Show the instruction files (AGENTS.md) in effect; /memory add [--user] <text>",
+			args = "[add [--user] <text>]",
+			auto_execute = true,
+			run = function(args)
+				ctx:spawn(function()
+					require("commands.memory")(ctx, args)
+				end)
 			end,
 		})
 

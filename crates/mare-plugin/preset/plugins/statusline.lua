@@ -11,7 +11,7 @@
 return {
 	name = "statusline",
 	inject = { "ui", "llm" },
-	optional = { "usage", "session", "status", "permissions" },
+	optional = { "usage", "session", "status", "permissions", "commands" },
 	config = {
 		command = nil, -- string (run via the shell) or argv table
 		command_timeout_ms = 1000,
@@ -24,8 +24,43 @@ return {
 		pr = true, -- the current branch's pull request via `gh pr view` (when gh is installed)
 		git_timeout_ms = 3000,
 		pr_timeout_ms = 5000,
+		-- segments not shown (`/statusline` toggles them and saves the choice in state.json):
+		-- mode, model, effort, context, cwd, branch, pr, changes, cost, quota
+		hidden = {},
 	},
 	apply = function(ctx, cfg)
+		-- the segment picker (/statusline; Claude Code /statusline, Codex status-line items)
+		local SEGMENTS = {
+			{ "mode", "permission mode capsule (READ / AUTO / FULL)" },
+			{ "model", "model name" },
+			{ "effort", "reasoning effort next to the model" },
+			{ "context", "context window gauge" },
+			{ "cwd", "working directory (wide terminals)" },
+			{ "branch", "git branch" },
+			{ "pr", "the branch's pull request (gh)" },
+			{ "changes", "number of changed files" },
+			{ "cost", "session cost" },
+			{ "quota", "subscription quota left" },
+		}
+		local hidden = {}
+		local function load_hidden()
+			hidden = {}
+			for _, n in ipairs(type(cfg.hidden) == "table" and cfg.hidden or {}) do
+				hidden[n] = true
+			end
+			local ok, st = pcall(mare.state.read)
+			local saved = ok and type(st) == "table" and st.statusline_hidden
+			if type(saved) == "table" then
+				hidden = {}
+				for _, n in ipairs(saved) do
+					hidden[n] = true
+				end
+			end
+		end
+		load_hidden()
+		local function shown(n)
+			return not hidden[n]
+		end
 		local function git_branch()
 			local dir = mare.cwd
 			while dir and dir ~= "" do
@@ -83,7 +118,7 @@ return {
 			order = 0,
 			render = function()
 				local segs = {}
-				if mode then
+				if mode and shown("mode") then
 					segs[#segs + 1] = partial
 							-- a restriction the backend can't enforce was accepted (Windows default tier)
 							and { text = "PARTIAL", style = "MareModeCustom" }
@@ -123,11 +158,14 @@ return {
 				if not m then
 					segs[#segs + 1] = { text = "no model · /login", style = "MareWarning" }
 				else
-					local e = ctx.llm:effort()
-					local text = (m.name or m.id) .. ((m.reasoning and e) and (" " .. e) or "")
-					segs[#segs + 1] = { text = text, style = "MareMuted" }
+					local e = shown("effort") and ctx.llm:effort() or nil
+					local text = shown("model") and (m.name or m.id) or ""
+					text = text .. ((m.reasoning and e) and ((text ~= "" and " " or "") .. e) or "")
+					if text ~= "" then
+						segs[#segs + 1] = { text = text, style = "MareMuted" }
+					end
 					local used = ctx.usage and ctx.usage:context_tokens() or 0
-					if m.context_window and used > 0 then
+					if m.context_window and used > 0 and shown("context") then
 						local frac = used / m.context_window
 						local pct = math.floor(frac * 100 + 0.5)
 						local color = pct >= 85 and "MareError" or (pct >= 65 and "MareWarning" or "MareStatusDim")
@@ -144,23 +182,28 @@ return {
 				end
 				-- the working directory, by the rule shared with the welcome line (`…/uxlab/repo`)
 				-- (only on wide terminals: the model, gauge and cost come first)
-				if ui.width() >= cfg.cwd_min_terminal_width then
+				if ui.width() >= cfg.cwd_min_terminal_width and shown("cwd") then
 					segs[#segs + 1] = { text = ui.display_path(mare.cwd, cfg.cwd_width), style = "MareDim" }
 				end
-				if branch then
+				if branch and shown("branch") then
 					segs[#segs + 1] = { text = ui.icon("branch") .. " " .. branch, style = "MareDim" }
 				end
-				local line = ui.Line(ui.Segments(segs, "right"))
 				-- the pull request (an OSC 8 link where supported) and the changed-file count
 				local extra = {}
-				if pr and pr_branch == branch then
+				if pr and pr_branch == branch and shown("pr") then
 					extra[#extra + 1] = ui.Span(ui.icon("pr") .. " #" .. tostring(pr.number)):hl("MareDim"):link(pr.url)
 				end
-				if changed and changed > 0 then
+				if changed and changed > 0 and shown("changes") then
 					extra[#extra + 1] = ui.Span(ui.icon("changes") .. " " .. changed):hl("MareDim")
 				end
-				for _, sp in ipairs(extra) do
-					table.insert(line.spans, ui.Span(" · "):hl("MareSubtle"))
+				if #segs == 0 and #extra == 0 then
+					return nil
+				end
+				local line = #segs > 0 and ui.Line(ui.Segments(segs, "right")) or ui.Line({})
+				for i, sp in ipairs(extra) do
+					if #segs > 0 or i > 1 then
+						table.insert(line.spans, ui.Span(" · "):hl("MareSubtle"))
+					end
 					table.insert(line.spans, sp)
 				end
 				return line
@@ -224,7 +267,7 @@ return {
 			order = 10,
 			render = function()
 				local t = ctx.usage and ctx.usage:totals()
-				if not t or t.cost <= 0 then
+				if not t or t.cost <= 0 or not shown("cost") then
 					return nil
 				end
 				return ui.Line({ ui.Span(("$%.2f"):format(t.cost)):hl("MareDim") })
@@ -251,7 +294,7 @@ return {
 			align = "right",
 			order = 5,
 			render = function()
-				if not limits then
+				if not limits or not shown("quota") then
 					return nil
 				end
 				local parts = {}
@@ -350,6 +393,47 @@ return {
 				end
 			end
 			ctx:on("app/ready", run_external)
+		end
+
+		local function invalidate_all()
+			for _, id in ipairs({ "left", "right", "cost", "quota" }) do
+				ctx.ui:invalidate(id)
+			end
+		end
+		if ctx.commands then
+			ctx.commands:register("statusline", {
+				description = "Choose the status bar's segments (saved)",
+				run = function()
+					ctx:spawn(function()
+						local at = 1
+						while true do
+							local items = {}
+							for i, sg in ipairs(SEGMENTS) do
+								items[i] = { label = (shown(sg[1]) and "[x] " or "[ ] ") .. sg[1], detail = sg[2] }
+							end
+							local i = ui.select({
+								title = "Status bar segments (Enter toggles, Esc closes)",
+								items = items,
+								selected = at,
+							})
+							if not i then
+								break
+							end
+							at = i
+							local n = SEGMENTS[i][1]
+							hidden[n] = not hidden[n] or nil
+							local list = {}
+							for _, sg in ipairs(SEGMENTS) do
+								if hidden[sg[1]] then
+									list[#list + 1] = sg[1]
+								end
+							end
+							require("mare_lib").save_state(ctx, "statusline_hidden", list, true)
+							invalidate_all()
+						end
+					end)
+				end,
+			})
 		end
 
 		local function refresh()
