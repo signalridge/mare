@@ -3,8 +3,9 @@
 //! (`coding-agent/src/utils/shell.ts`, logic only). Everything here is a pure function over an
 //! injected environment so the Windows rules are unit-tested on every platform.
 //!
-//! Lua: `mare.proc.shell{shell_path?}` → `{path, args, transport = "argv"|"stdin", kind}` or
-//! `nil, err` (the error lists every location checked); `mare.proc.powershell()` →
+//! Lua: `mare.proc.shell{shell_path?, model?}` → `{path, args, transport = "argv"|"stdin", kind}`
+//! or `nil, err` (the error lists every location checked; `model = true`: the default shell for
+//! model commands under the current sandbox, see [`model_shell`]); `mare.proc.powershell()` →
 //! `{path, args}` or `nil, err`; `mare.proc.wsl_path(p)` / `mare.proc.windows_path(p)`.
 
 use std::path::{Path, PathBuf};
@@ -184,6 +185,24 @@ pub fn find_powershell(env: &Env) -> Result<ShellConfig, String> {
     Err("no PowerShell found: install PowerShell 7 or put pwsh.exe / powershell.exe on PATH".into())
 }
 
+/// The shell model commands default to (SPEC §2.2, 2026-11-09): inside the Windows default-tier
+/// sandbox (`mechanism` = "windows-acl", a confined policy in effect) Git Bash can't start — its
+/// MSYS runtime is denied the signal pipe it creates — so the default is PowerShell; the enhanced
+/// tier ("windows-user"), no sandbox, or a configured `shell_path` keep [`find_shell`]. With no
+/// PowerShell on the host the bash answer stands (the bash tool then reports
+/// SANDBOX_MSYS_UNSUPPORTED itself).
+pub fn model_shell(shell_path: Option<&str>, env: &Env, mechanism: Option<&str>) -> Result<ShellConfig, String> {
+    let configured = shell_path.is_some_and(|p| !p.is_empty());
+    if env.windows
+        && !configured
+        && mechanism == Some("windows-acl")
+        && let Ok(ps) = find_powershell(env)
+    {
+        return Ok(ps);
+    }
+    find_shell(shell_path, env)
+}
+
 /// `C:\Users\me\x` → `/mnt/c/Users/me/x` (only the default `/mnt/<drive>` mount root, like pi).
 pub fn to_wsl_path(p: &str) -> Option<String> {
     let b = p.as_bytes();
@@ -229,7 +248,18 @@ pub fn install(lua: &Lua, proc_t: &Table) -> mlua::Result<()> {
         "shell",
         lua.create_function(|lua, opts: Option<Table>| {
             let sp: Option<String> = opts.as_ref().map(|t| t.get("shell_path")).transpose()?.flatten();
-            ret(lua, find_shell(sp.as_deref(), &Env::system()))
+            let model: bool =
+                opts.as_ref().map(|t| t.get::<Option<bool>>("model")).transpose()?.flatten() == Some(true);
+            if !model {
+                return ret(lua, find_shell(sp.as_deref(), &Env::system()));
+            }
+            // the sandbox mechanism of the current policy (Windows only: nothing else changes)
+            let mechanism = cfg!(windows)
+                .then(|| crate::ossandbox::current(lua))
+                .flatten()
+                .filter(|p| p.level != crate::ossandbox::Level::FullAccess)
+                .map(|_| crate::ossandbox::backend().name());
+            ret(lua, model_shell(sp.as_deref(), &Env::system(), mechanism))
         })?,
     )?;
     proc_t.set(
@@ -318,6 +348,34 @@ mod tests {
         let (v, e, p) = win_env(&vars, &files, &path);
         let env = Env { windows: true, var: &v, exists: &e, on_path: &p };
         assert_eq!(find_powershell(&env).unwrap().path, r"C:\tools\pwsh.exe");
+    }
+
+    /// SPEC §2.2: PowerShell by default inside the default-tier sandbox only; Git Bash with the
+    /// enhanced tier, without a sandbox, or when the user set the shell.
+    #[test]
+    fn model_shell_is_powershell_only_in_the_default_tier_sandbox() {
+        let vars = HashMap::from([("ProgramFiles", r"C:\Program Files"), ("SystemRoot", r"C:\Windows")]);
+        let bash = r"C:\Program Files\Git\bin\bash.exe";
+        let ps = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+        let none = HashMap::new();
+        let files = [bash, ps];
+        let (v, e, p) = win_env(&vars, &files, &none);
+        let env = Env { windows: true, var: &v, exists: &e, on_path: &p };
+        let kind = |sp: Option<&str>, m: Option<&str>| model_shell(sp, &env, m).unwrap().kind;
+        assert_eq!(kind(None, Some("windows-acl")), "powershell");
+        assert_eq!(model_shell(None, &env, Some("windows-acl")).unwrap().path, ps);
+        assert_eq!(kind(None, Some("windows-user")), "bash", "the enhanced tier runs Git Bash");
+        assert_eq!(kind(None, None), "bash", "no sandbox: Git Bash as before");
+        assert_eq!(kind(Some(bash), Some("windows-acl")), "bash", "a configured shell is the user's choice");
+        // no PowerShell at all: the bash answer stands
+        let only_bash = [bash];
+        let (v, e, p) = win_env(&vars, &only_bash, &none);
+        let env = Env { windows: true, var: &v, exists: &e, on_path: &p };
+        assert_eq!(model_shell(None, &env, Some("windows-acl")).unwrap().kind, "bash");
+        // never on Unix
+        let (v, e, p) = win_env(&vars, &files, &none);
+        let env = Env { windows: false, var: &v, exists: &e, on_path: &p };
+        assert_ne!(model_shell(None, &env, Some("windows-acl")).unwrap().kind, "powershell");
     }
 
     #[test]

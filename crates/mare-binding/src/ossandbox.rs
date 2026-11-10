@@ -58,20 +58,31 @@ pub fn is_msys_program(program: &Path, exists: impl Fn(&Path) -> bool) -> bool {
 }
 
 /// A sandboxed command whose MSYS2/Cygwin runtime couldn't initialise under the Windows
-/// sandbox's write-restricted token (it is denied creating its signal pipe / shared memory:
+/// sandbox's write-restricted token (it is denied opening the signal pipe it creates:
 /// `couldn't create signal pipe, Win32 error 5`, exit 0xC0000142; openai/codex#15016): the coded
 /// error to report instead of the raw crash. `mechanism` is the run's sandbox report mechanism;
 /// the program is MSYS when [`is_msys_program`] says so or the output carries the Cygwin
-/// runtime's own `*** fatal error -` line. `None` for everything else.
+/// runtime's own `*** fatal error -` line. `None` for everything else. The default tier can't
+/// run MSYS (SPEC §2.2): the message names the three ways out; the enhanced tier normally can,
+/// so a crash there points at a stale setup.
 pub fn msys_failure(mechanism: &str, code: Option<i64>, msys_program: bool, output: &str) -> Option<String> {
     let windows = matches!(mechanism, "windows-acl" | "windows-user");
     let dll_init = matches!(code, Some(c) if c == STATUS_DLL_INIT_FAILED || c == 0xC000_0142);
     let msys = msys_program || output.contains("*** fatal error -");
     (windows && dll_init && msys).then(|| {
-        format!(
-            "{SANDBOX_MSYS_UNSUPPORTED}: Git Bash/MSYS programs can't start inside the Windows sandbox; use the \
-             powershell tool, or approve running this command outside the sandbox"
-        )
+        if mechanism == "windows-user" {
+            format!(
+                "{SANDBOX_MSYS_UNSUPPORTED}: Git Bash/MSYS couldn't start inside the enhanced Windows sandbox; run \
+                 `mare sandbox setup` again (the installed setup may predate Git Bash support), use the powershell \
+                 tool, or approve running this command outside the sandbox"
+            )
+        } else {
+            format!(
+                "{SANDBOX_MSYS_UNSUPPORTED}: Git Bash/MSYS programs can't start inside the default Windows sandbox \
+                 tier; use the powershell tool, run `mare sandbox setup` once (as administrator) to enable the \
+                 enhanced tier where Git Bash works, or approve running this command outside the sandbox"
+            )
+        }
     })
 }
 
@@ -444,6 +455,60 @@ pub fn capability_summary() -> (bool, String) {
         );
     }
     (true, s)
+}
+
+/// `mare doctor` (SPEC §2.2): whether Git Bash can run in the sandbox here, as `(ok, warn,
+/// detail)`; `None` off Windows or without a sandbox backend. The enhanced tier runs it, which
+/// requires the sandbox directory and helper to be locked (`lock`: the `check_lock` outcome when a
+/// setup is installed); the default tier can't, so sandboxed commands default to PowerShell.
+pub fn msys_verdict(backend: Backend, lock: Option<Result<(), String>>) -> Option<(bool, bool, String)> {
+    match (backend, lock) {
+        (Backend::WinUser, Some(Ok(()))) => Some((
+            true,
+            false,
+            "Git Bash runs in the sandbox (enhanced tier: the sandbox account's own SID is a restricting SID; \
+             the sandbox directory and helper are writable only by SYSTEM and Administrators)"
+                .into(),
+        )),
+        // the account SID is in use: an unlocked directory is a real hole
+        (Backend::WinUser, lock) => Some((
+            false,
+            false,
+            format!(
+                "the enhanced sandbox's directory is not locked ({}): sandboxed commands could tamper with later \
+                 runs — run `mare sandbox setup` again",
+                lock.and_then(Result::err).unwrap_or_else(|| "no setup found".into())
+            ),
+        )),
+        (Backend::WinAcl, lock) => {
+            let mut s = String::from(
+                "default tier: Git Bash (MSYS) can't start inside the sandbox, so sandboxed commands default to \
+                 PowerShell; `mare sandbox setup` (once, as administrator) enables the enhanced tier, where Git \
+                 Bash works",
+            );
+            if let Some(Err(e)) = lock {
+                let _ = write!(s, " (the installed setup is not locked: {e}; run it again)");
+            }
+            Some((false, true, s))
+        }
+        _ => None,
+    }
+}
+
+/// [`msys_verdict`] for this host.
+pub fn msys_report() -> Option<(bool, bool, String)> {
+    #[cfg(windows)]
+    {
+        use crate::winsandbox_user as wsu;
+        let b = backend();
+        if !matches!(b, Backend::WinAcl | Backend::WinUser) {
+            return None;
+        }
+        let lock = wsu::SetupState::load(&wsu::sandbox_dir()).ok().flatten().map(|s| wsu::win::check_lock(&s));
+        msys_verdict(b, lock)
+    }
+    #[cfg(not(windows))]
+    None
 }
 
 /// SPEC §3.6: on the Windows tiers, the note that the private temp directory is not separately
@@ -1055,7 +1120,9 @@ impl Policy {
         self.level.marker()
     }
 
-    /// The marker for one denial (file accesses share [`Level::marker`]).
+    /// The marker for one denial: file accesses are [`Level::marker`] plus the access and the
+    /// denied path when the evidence names it (`[sandbox: file access denied under
+    /// workspace-write mode: write /etc/x]`), so the user and the model see what was refused.
     pub fn denial_marker(&self, d: &Denial) -> String {
         match d.kind {
             "network" => format!(
@@ -1067,6 +1134,11 @@ impl Policy {
             "insufficient" => format!(
                 "[sandbox: {SANDBOX_INSUFFICIENT} — {} not enforceable here]",
                 d.path.as_deref().unwrap_or("a required capability")
+            ),
+            kind @ ("write" | "read") if d.path.is_some() => format!(
+                "[sandbox: file access denied under {} mode: {kind} {}]",
+                self.level.as_str(),
+                d.path.as_deref().unwrap_or_default()
             ),
             _ => self.level.marker(),
         }
@@ -1597,6 +1669,8 @@ impl Prepared {
                     as_user: (self.backend == Backend::WinUser).then(|| {
                         if matches!(self.policy.network, Network::Open) { "online" } else { "offline" }.into()
                     }),
+                    // the outer runner hands the account SID to the inner one (winsandbox_user)
+                    account: None,
                     pty,
                 };
                 let mut a = vec![crate::winsandbox::RUNNER_ARG.to_string()];
@@ -2296,7 +2370,15 @@ mod tests {
         assert!(!p.can_write(Path::new("/usr/local/../escape")));
         assert!(p.can_write(Path::new("/dev/null")));
         let d = p.check("write", "/etc/mare-x", &cwd).unwrap_err();
-        assert_eq!(p.denial_marker(&d), "[sandbox: file access denied under workspace-write mode]");
+        // the resolved path (`/private/etc/…` on macOS) is named
+        let named = d.path.clone().unwrap();
+        assert!(named.ends_with("etc/mare-x"), "{named}");
+        assert_eq!(
+            p.denial_marker(&d),
+            format!("[sandbox: file access denied under workspace-write mode: write {named}]")
+        );
+        let unnamed = Denial { path: None, ..d.clone() };
+        assert_eq!(p.denial_marker(&unnamed), "[sandbox: file access denied under workspace-write mode]");
         let ro = p.with_level(Level::ReadOnly).unwrap();
         assert!(ro.check("write", "x.txt", &cwd).is_err());
         assert!(p.with_level(Level::FullAccess).is_none());
@@ -2397,13 +2479,32 @@ mod portable_tests {
         assert_eq!(STATUS_DLL_INIT_FAILED, -1073741502);
         let e = msys_failure("windows-acl", code, true, "").unwrap();
         assert!(e.starts_with("SANDBOX_MSYS_UNSUPPORTED: ") && e.contains("powershell"), "{e}");
-        // the runtime's own fatal line identifies MSYS even when the program wasn't recognised
-        assert!(msys_failure("windows-user", code, false, crash).is_some());
+        // SPEC §2.2: the three ways out — PowerShell, the enhanced tier, approval outside the sandbox
+        assert!(e.contains("mare sandbox setup") && e.contains("outside the sandbox"), "{e}");
+        // the runtime's own fatal line identifies MSYS even when the program wasn't recognised;
+        // the enhanced tier runs Git Bash, so a crash there points at the setup
+        let e = msys_failure("windows-user", code, false, crash).unwrap();
+        assert!(e.contains("`mare sandbox setup` again"), "{e}");
         assert!(msys_failure("windows-acl", Some(0xC000_0142), true, "").is_some(), "unsigned spelling");
         // not this failure: another exit code, a native program, another sandbox
         assert_eq!(msys_failure("windows-acl", Some(1), true, crash), None);
         assert_eq!(msys_failure("windows-acl", None, true, crash), None);
         assert_eq!(msys_failure("windows-acl", code, false, "ordinary output"), None);
         assert_eq!(msys_failure("seatbelt", code, true, crash), None);
+    }
+
+    /// `mare doctor`'s Git Bash line (SPEC §2.2): fine in a locked enhanced tier, a failure when
+    /// the enhanced tier runs with an unlocked directory, a warning naming the way out otherwise.
+    #[test]
+    fn doctor_reports_git_bash_per_tier() {
+        let (ok, warn, d) = msys_verdict(Backend::WinUser, Some(Ok(()))).unwrap();
+        assert!(ok && !warn && d.contains("Git Bash runs"), "{d}");
+        let (ok, warn, d) = msys_verdict(Backend::WinUser, Some(Err("Users may write".into()))).unwrap();
+        assert!(!ok && !warn && d.contains("Users may write"), "{d}");
+        let (ok, warn, d) = msys_verdict(Backend::WinAcl, None).unwrap();
+        assert!(!ok && warn && d.contains("PowerShell") && d.contains("mare sandbox setup"), "{d}");
+        let (_, warn, d) = msys_verdict(Backend::WinAcl, Some(Err("inherits".into()))).unwrap();
+        assert!(warn && d.contains("not locked: inherits"), "{d}");
+        assert_eq!(msys_verdict(Backend::Seatbelt, None), None);
     }
 }

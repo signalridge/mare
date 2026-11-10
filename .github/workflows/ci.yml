@@ -35,7 +35,8 @@ jobs:
         run: cargo nextest run -p mare-cli --profile ci --no-capture -E 'test(/suite::win_sandbox::/)'
       # enhanced tier (SPEC §2.2): GitHub's Windows runners are elevated, so setup runs
       # non-interactively; `status --require-full` fails unless the in-sandbox self-test passes
-      # (canary unreadable, writes outside roots fail, only the proxy range is reachable)
+      # (canary unreadable, writes outside roots fail, only the proxy range is reachable, the
+      # sandbox directory and helper not writable); then Git Bash under the enhanced tier
       - name: Windows sandbox (enhanced tier)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -43,6 +44,11 @@ jobs:
           cargo build -p mare-cli
           ./target/debug/mare.exe sandbox setup
           ./target/debug/mare.exe sandbox status --require-full
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # informational: the "sandbox git bash" line (other checks may fail on a bare runner)
+          ./target/debug/mare.exe doctor
+          cargo nextest run -p mare-cli --profile ci --no-capture -E 'test(/suite::win_sandbox::enhanced_/)'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./target/debug/mare.exe sandbox setup --remove
   deny:
     name: cargo-deny

@@ -605,7 +605,14 @@ return {
 				if sh then
 					local kind = sh.kind == "wsl" and "bash (legacy WSL launcher)" or sh.kind
 					lines[#lines + 1] = ("Shell for commands: %s (%s)"):format(kind, sh.path)
-					if mare.os == "windows" and sh.kind ~= "wsl" then
+					if sh.kind == "powershell" then
+						lines[#lines + 1] = "Use the powershell tool for commands (PowerShell syntax)."
+						if sh.msys_blocked then
+							-- the Windows default-tier sandbox (SPEC §2.2)
+							lines[#lines] = lines[#lines]
+								.. " Git Bash can't start inside this sandbox: the bash tool fails with SANDBOX_MSYS_UNSUPPORTED."
+						end
+					elseif mare.os == "windows" and sh.kind ~= "wsl" then
 						lines[#lines + 1] = "Commands run in Git Bash: use POSIX syntax and forward slashes;"
 							.. " Windows paths like C:\\x are /c/x there."
 					end

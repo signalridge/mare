@@ -387,20 +387,65 @@ async fn targeted_hint_only_with_sandbox_evidence() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
-        let (with, without): (String, String) = eval(
+        let (with, without, win, uncertain): (String, String, String, String) = eval(
             &h,
             r#"
             local call = { name = "bash", arguments = { command = "touch /etc/x" } }
             local a = C:waterfall("tool/after", { content = "touch: /etc/x: Operation not permitted", is_error = true,
                 details = { sandbox_denials = { { sandbox_denied = "write", path = "/etc/x" } } } }, call)
             local b = C:waterfall("tool/after", { content = "make: *** [all] Error 2", is_error = true }, call)
-            return a.content, b.content
+            local w = C:waterfall("tool/after", { content = "Access to the path 'C:\\Users\\me\\x.txt' is denied.", is_error = true,
+                details = { sandbox_denials = { { sandbox_denied = "write", path = "C:\\Users\\me\\x.txt" } } } }, call)
+            local u = C:waterfall("tool/after", { content = "Access is denied.", is_error = true }, call)
+            return a.content, b.content, w.content, u.content
             "#,
         )
         .await;
+        // the hint names what was refused and the narrowest scope to ask for
+        assert!(with.contains("[sandbox: write to /etc/x denied under"), "{with}");
         assert!(with.contains(r#"sandbox_permissions = "write:/etc""#), "{with}");
         assert!(with.contains("check the actual state"), "{with}");
         assert!(!without.contains("sandbox"), "{without}");
+        assert!(win.contains(r"write to C:\Users\me\x.txt denied"), "{win}");
+        assert!(win.contains(r#"sandbox_permissions = "write:C:\\Users\\me""#), "{win}");
+        // Windows' own wording without a path: only the uncertain note
+        assert!(uncertain.contains("the cause is uncertain"), "{uncertain}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The bash tool's persistent shell (the default) reports a sandbox refusal like a one-shot run:
+/// the result names the denied path (SPEC §5.9 part three, evidence-based hint).
+#[tokio::test]
+async fn a_denied_write_in_the_persistent_shell_names_the_path() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        let mech: String = eval(&h, "return mare.proc.sandbox.capabilities().mechanism").await;
+        if mech == "none" || cfg!(windows) {
+            // no sandbox here / Windows: cmd's "Access is denied." names no path (win_sandbox)
+            return h.shutdown().await;
+        }
+        let outside = std::path::PathBuf::from(std::env::var("HOME").unwrap())
+            .join(format!(".mare-sbx-hint-{}", std::process::id()));
+        global(&h, "OUTSIDE", outside.to_string_lossy().to_string());
+        let content: String = eval(
+            &h,
+            r#"assert(P:set(nil, "auto"))
+               local call = { id = "1", name = "bash", arguments = { command = "touch '" .. OUTSIDE .. "'" } }
+               local r = T:execute(nil, call, {
+                 approve = function() return { decision = "allow", source = "user" } end,
+               })
+               -- what the agent loop does with every result
+               r = C:waterfall("tool/after", r, call) or r
+               return tostring(r.content)"#,
+        )
+        .await;
+        let leaked = outside.exists();
+        let _ = std::fs::remove_file(&outside);
+        assert!(!leaked, "the write escaped the sandbox: {content}");
+        assert!(content.contains(&format!("[sandbox: write to {} denied under", outside.display())), "{content}");
         h.shutdown().await;
     })
     .await

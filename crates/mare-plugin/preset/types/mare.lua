@@ -402,11 +402,14 @@ function Task:done() end
 ---@field args string[] arguments before the command
 ---@field transport "argv"|"stdin" stdin: pass the command as `input` (legacy WSL launcher)
 ---@field kind "bash"|"zsh"|"sh"|"wsl"|"powershell"
+---@field msys_blocked? boolean ToolsService:shell() only: PowerShell because Git Bash cannot start in this sandbox
 
 --- Resolve the shell for commands. Unix: `shell_path`, $SHELL (bash/zsh), /bin/bash, bash, sh.
 --- Windows (pi's order): `shell_path` → %ProgramFiles%\Git\bin\bash.exe →
 --- %ProgramFiles(x86)%\Git\bin\bash.exe → bash.exe on PATH; the error lists every location checked.
----@param opts? {shell_path?: string}
+--- `model = true`: the default for model commands under the current sandbox — PowerShell inside
+--- the Windows default-tier sandbox (Git Bash cannot start there) unless `shell_path` is set.
+---@param opts? {shell_path?: string, model?: boolean}
 ---@return mare.ShellConfig|nil, string? err
 function mare.proc.shell(opts) end
 --- PowerShell 7 (pwsh) or Windows PowerShell with `-NoProfile -NonInteractive -ExecutionPolicy
@@ -819,7 +822,8 @@ function ToolsService:enable(name) end
 ---@param cmd string
 ---@return string shell, string[] args, string? input stdin for shells that read the script there
 function ToolsService:shell_command(cmd) end
---- The shell model commands run in (Windows: Git Bash, SPEC §2.2).
+--- The shell model commands default to (Windows: Git Bash; PowerShell, with `msys_blocked = true`,
+--- inside the default-tier sandbox where Git Bash cannot start — SPEC §2.2).
 ---@return mare.ShellConfig|nil, string? err
 function ToolsService:shell() end
 ---@return table<string, string> MARE_* environment for child processes

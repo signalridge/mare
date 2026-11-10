@@ -115,7 +115,11 @@ sandbox tier, `mare sandbox setup`) adapt Codex's elevated path in
 `codex-rs/windows-sandbox-rs/src`: dedicated sandbox accounts and group, DPAPI-protected
 credentials, persisted capability SIDs per writable root (`cap.rs`), deny-read ACLs
 (`deny_read_acl.rs`), WFP provider/sublayer/filters limiting the offline account to the local
-proxy (`wfp.rs`, `wfp_setup.rs`) and running commands as the sandbox user (`process.rs`).
+proxy (`wfp.rs`, `wfp_setup.rs`) and running commands as the sandbox user (`process.rs`); the
+sandbox account's own SID among the restricting SIDs (`token.rs`
+`create_workspace_write_token_with_caps_and_user_from` / `get_user_sid_bytes`, kept out of the
+default DACL) and the fresh SYSTEM / Administrators / read-only DACL on the sandbox and helper
+directories (`bin/setup_main/win.rs` `lock_sandbox_dir`).
 Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
 
 `crates/mare-binding/src/ptybridge.rs` and the PTY mode of the Windows sandbox runner
