@@ -733,6 +733,15 @@ async fn history_needs_an_empty_input_or_the_untouched_recalled_entry() {
         assert_eq!(t.vt.editor_text(), "first prompt");
         t.key(KeyCode::Down, Modifiers::NONE);
         assert_eq!(t.vt.editor_text(), "second prompt");
+        // while browsing, Ctrl+R searches the history (outside it, Ctrl+R is the review page):
+        // type to filter, Enter puts the entry in the input
+        t.ctrl('r');
+        t.until("the history search", |s| s.contains("Search history")).await;
+        t.vt.type_str("firs");
+        t.step().await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("the picked entry", |t| t.vt.editor_text() == "first prompt").await;
+        assert!(!t.screen().contains("Search history"));
     })
     .await
 }
