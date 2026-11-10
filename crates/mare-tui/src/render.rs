@@ -115,7 +115,10 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
                     return lines;
                 }
                 let hidden = lines.len() - max;
-                let hint = Line::styled(format!("… {hidden} more lines (ctrl+o to expand)"), theme.fg("dim"));
+                let hint = Line::styled(
+                    format!("… {hidden} more line{} (ctrl+o to expand)", if hidden == 1 { "" } else { "s" }),
+                    theme.fg("dim"),
+                );
                 if *tail {
                     let mut out = vec![hint];
                     out.extend(lines[hidden..].iter().cloned());
@@ -354,4 +357,23 @@ pub fn split_line(line: &Line) -> Vec<Line> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clipped_preview_counts_its_hidden_lines_in_the_right_number() {
+        let theme = Theme::default();
+        let text = |lines: &[Line]| {
+            lines.iter().map(|l| l.spans.iter().map(|s| s.text.as_str()).collect::<String>()).collect::<Vec<_>>()
+        };
+        let rows =
+            |n: usize| Box::new(Node::Lines((0..n).map(|i| Node::Line(Line::raw(format!("row {i}")))).collect()));
+        let one = text(&render_node(&Node::Clip { max: 2, tail: false, child: rows(3) }, 40, &theme, 0));
+        assert_eq!(one.last().unwrap(), "… 1 more line (ctrl+o to expand)");
+        let two = text(&render_node(&Node::Clip { max: 2, tail: true, child: rows(4) }, 40, &theme, 0));
+        assert_eq!(two[0], "… 2 more lines (ctrl+o to expand)");
+    }
 }

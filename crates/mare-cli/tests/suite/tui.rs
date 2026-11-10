@@ -475,6 +475,41 @@ async fn approval_keys_answer_without_moving_the_selection() {
     .await
 }
 
+/// A notification card never covers a popup (the startup "Permissions" toast hid the approval
+/// dialog's preview pane) and never grows the live area for it: with a dialog open it shows only
+/// in rows already above the dialog, else it waits and shows once the dialog closes.
+#[tokio::test]
+async fn notification_cards_stay_clear_of_an_open_dialog() {
+    local(async {
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "a.txt", "content": "PREVIEW-LINE" } }] },
+            { "text": "wrote a" }
+        ]);
+        let cfg = json!({ "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } });
+        let mut t = Term::with(script, cfg, 100, 30).await;
+        t.submit("write a").await;
+        t.until("the dialog", |s| s.contains("Allow once") && s.contains("PREVIEW-LINE")).await;
+        let before = t.screen();
+        exec(&t.vt.host, "mare.ui.notify('TOAST-MARK a notice while the dialog is open', 'info')").await;
+        for _ in 0..5 {
+            t.step().await;
+        }
+        let screen = t.screen();
+        let rows: Vec<&str> = screen.lines().collect();
+        let allow = rows.iter().position(|l| l.contains("Allow once")).unwrap();
+        let top =
+            (0..allow).rev().find(|&i| rows[i].trim_start().starts_with('╭') && !rows[i].starts_with("    ")).unwrap();
+        assert!(rows[top..].iter().all(|l| !l.contains("TOAST-MARK")), "no card over the dialog:\n{screen}");
+        assert!(screen.contains("PREVIEW-LINE") && screen.contains("Deny and stop"), "{screen}");
+        let at = |s: &str| s.lines().position(|l| l.contains("Allow once"));
+        assert_eq!(at(&screen), at(&before), "the dialog didn't move:\n{before}\n---\n{screen}");
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.idle().await;
+        t.until("the card, once the dialog is gone", |s| s.contains("TOAST-MARK")).await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn the_tree_overlay_lists_the_conversation() {
     local(async {
@@ -1327,7 +1362,9 @@ async fn ctrl_c_with_a_selection_copies_it() {
 }
 
 /// SPEC §6.8.1 "界面上不显示这条内部标记": replaying a session (resume, /tree) shows `!cmd`
-/// messages as commands, notifications as one-line notices, and never `<turn_aborted>`.
+/// messages as commands, notifications as one-line notices, and never `<turn_aborted>` — an
+/// interrupted turn reads "⎿ Interrupted" as it did live, once, whether it was cut off mid-answer
+/// or mid-tool (no aborted answer in front of the marker).
 #[tokio::test]
 async fn replayed_sessions_show_no_internal_markers() {
     local(async {
@@ -1337,16 +1374,28 @@ async fn replayed_sessions_show_no_internal_markers() {
             { "role": "assistant", "content": [{ "type": "text", "text": "half an answer" }], "stop_reason": "aborted" },
             { "role": "user", "notification": true, "turn_aborted": true, "content": [{ "type": "text",
               "text": "<turn_aborted>The user interrupted the previous turn.</turn_aborted>" }] },
+            { "role": "user", "content": [{ "type": "text", "text": "run a tool" }] },
+            { "role": "assistant", "content": [{ "type": "tool_call", "id": "c1", "name": "nap", "arguments": {} }],
+              "stop_reason": "tool_use" },
+            { "role": "tool_result", "tool_call_id": "c1", "tool_name": "nap", "is_error": true,
+              "content": [{ "type": "text", "text": "Aborted" }] },
+            { "role": "user", "notification": true, "turn_aborted": true, "content": [{ "type": "text",
+              "text": "<turn_aborted>The user interrupted the previous turn.</turn_aborted>" }] },
             { "role": "user", "shell": true, "content": [{ "type": "text",
               "text": "<bash command=\"echo hi\" exit_code=\"0\">\nhi\n</bash>" }] },
             { "role": "user", "notification": true, "content": [{ "type": "text",
               "text": "[background job bash-1 finished: completed — nap]\nmore detail" }] }
         ]);
         t.vt.host.emit_json("session/loaded", json!({ "messages": msgs })).await;
-        t.until("the replay", |s| s.contains("half an answer") && s.contains("background job bash-1")).await;
+        t.until("the replay", |s| s.contains("background job bash-1")).await;
         let h = t.history();
         assert!(!h.contains("turn_aborted") && !h.contains("<bash"), "{h}");
         assert!(h.contains("! echo hi") && !h.contains("more detail"), "{h}");
+        let marks: Vec<_> = h.lines().filter(|l| l.contains("Interrupted")).collect();
+        assert_eq!(marks.len(), 2, "one per interrupted turn:\n{h}");
+        let (answer, tool) = (h.find("half an answer").unwrap(), h.find("run a tool").unwrap());
+        let first = h.find("Interrupted").unwrap();
+        assert!(answer < first && first < tool && h.rfind("Interrupted").unwrap() > tool, "{h}");
     })
     .await
 }
@@ -1671,6 +1720,29 @@ async fn settle(vt: &mut Vt, parser: &mut vt100::Parser) {
         parser.process(&vt.output());
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+/// `mare -r <id>` that matches nothing says so once: the startup block names the reason; the
+/// session plugin adds no second warning toast with the same text.
+#[tokio::test]
+async fn a_resume_that_matches_nothing_says_so_once() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut opts = env.host().faux(json!([])).args(json!({ "resume": "nosuchid" })).opts;
+        opts.mode = Mode::Tui;
+        let mut vt = Vt::new(opts, 160, 24).await.unwrap();
+        let mut parser = vt100::Parser::new(nz(24), nz(160), 0);
+        pump_until(&mut vt, &mut parser, "the startup error", |_, s| s.contains("no session matches")).await;
+        for _ in 0..20 {
+            vt.frame().await;
+            parser.process(&vt.output());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let screen = parser.screen().contents();
+        assert_eq!(screen.matches("no session matches").count(), 1, "{screen}");
+        vt.host.shutdown().await;
+    })
+    .await
 }
 
 /// `mare -r` with the picker cancelled starts a new session: nothing is blocked (a cancelled

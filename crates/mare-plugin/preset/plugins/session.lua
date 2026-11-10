@@ -1679,7 +1679,9 @@ return {
 			end
 			if err then
 				S.resume_error = err
-				if interactive then
+				-- the TUI reports it itself, as the startup block (`resume_error`): one message,
+				-- not a second warning toast with the same text
+				if interactive and mare.mode ~= "tui" then
 					ui.notify(err, "warning")
 				else
 					ctx:log("warn", err)

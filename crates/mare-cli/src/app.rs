@@ -2960,6 +2960,8 @@ impl App {
             if self.modal.is_none() { Some((live.len() + r.cursor.0 as usize, r.cursor.1 as usize)) } else { None };
         live.extend(r.lines);
 
+        // the popup's first row: notification cards stay above it, never over a dialog
+        let mut pop_top: Option<usize> = None;
         if !boxed.is_empty() {
             let bw = boxed.iter().map(Line::width).max().unwrap_or(pop_w);
             // grow the live area if there is not enough room above the editor
@@ -2973,6 +2975,7 @@ impl App {
             }
             let x = (w.saturating_sub(bw)) / 2;
             let top = editor_top - boxed.len();
+            pop_top = Some(top);
             for (i, b) in boxed.iter().enumerate() {
                 live[top + i] = overlay_line(&live[top + i], x, b);
             }
@@ -2980,8 +2983,24 @@ impl App {
                 cursor = Some((top + 1 + cr, x + 2 + cc));
             }
         }
-        // notification cards at the right of the live area, newest at the top (Yazi notify)
+        for ((slot, _, _), n) in &self.widgets {
+            if slot == "below-editor" {
+                live.extend(render_node(n, w, &theme, frame));
+            }
+        }
+        // status bar
+        live.push(self.status_line(w, &theme, frame));
+        let max_h = self.height.saturating_sub(1).max(4);
+
+        // notification cards at the right of the live area, newest at the top (Yazi notify). With
+        // a popup open (an approval, a select, a picker) a card never covers it and never grows
+        // the live area (that would push the conversation into the scrollback): only the whole
+        // cards that fit in the rows already above the popup show, and the rest wait — they
+        // don't expire until the popup closes and they can be seen
         if !self.notices.is_empty() {
+            // the rows above the popup that stay on screen
+            let budget = pop_top.map(|top| top.saturating_sub(live.len().saturating_sub(max_h)));
+            let mut deferred = false;
             let cw = (w / 2).clamp(24, 44).min(w);
             // (x, row): a widened first-run card starts further left
             let mut cards: Vec<(usize, Line)> = vec![];
@@ -3016,9 +3035,14 @@ impl App {
                 let mut o = frame::BoxOpts::new(set, theme.style(style));
                 o.title = vec![Span::styled(format!("{icon} {name}"), theme.style(style))];
                 let x = w.saturating_sub(card_w);
-                cards.extend(frame::boxed(&body, card_w, &o).into_iter().map(|l| (x, l)));
+                let card = frame::boxed(&body, card_w, &o);
+                if budget.is_some_and(|b| cards.len() + card.len() > b) {
+                    deferred = true;
+                    break;
+                }
+                cards.extend(card.into_iter().map(|l| (x, l)));
             }
-            let room = editor_top;
+            let room = pop_top.unwrap_or(editor_top);
             if room < cards.len() {
                 let extra = cards.len() - room;
                 for _ in 0..extra {
@@ -3031,17 +3055,14 @@ impl App {
                 live[i] = overlay_line(&live[i], *x, c);
             }
             let _ = editor_top;
-        }
-        for ((slot, _, _), n) in &self.widgets {
-            if slot == "below-editor" {
-                live.extend(render_node(n, w, &theme, frame));
+            if deferred {
+                let now = Instant::now();
+                for n in &mut self.notices {
+                    n.2 = now;
+                }
             }
         }
-        // status bar
-        live.push(self.status_line(w, &theme, frame));
-
         // cap to the terminal height (keep the bottom: editor + status)
-        let max_h = self.height.saturating_sub(1).max(4);
         if live.len() > max_h {
             let cut = live.len() - max_h;
             live.drain(..cut);
