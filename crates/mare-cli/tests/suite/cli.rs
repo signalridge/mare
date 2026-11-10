@@ -227,6 +227,50 @@ fn headless_prints_config_warnings_and_strict_config_refuses() {
     assert!(err.contains("--strict-config") && err.contains("scrol_lines"), "{err}");
 }
 
+/// SPEC §3.3: a non-essential plugin that fails to start is a warning on stderr; the headless
+/// run goes on without it.
+#[test]
+fn headless_warns_about_a_failed_optional_plugin_and_runs() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("config/plugins/broken_optional");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("init.lua"),
+        "return { name = 'broken_optional', apply = function() error('optional sentinel') end }",
+    )
+    .unwrap();
+    // a definition error too: one line each, nothing raw (no loader text, no traceback)
+    std::fs::write(home.path().join("config/plugins/no_return.lua"), "local x = 1\n").unwrap();
+    let (code, out, err) = headless(home.path(), &["hi"], None);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(out.trim_end(), "echo: hi");
+    assert_eq!(err.matches("mare: warning: plugin `broken_optional` setup failed").count(), 1, "{err}");
+    assert!(err.contains("optional sentinel") && err.contains("/reload"), "{err}");
+    assert_eq!(err.matches("mare: warning: plugin `no_return` definition failed").count(), 1, "{err}");
+    assert!(!err.contains("stack traceback") && !err.contains("loading plugin"), "{err}");
+    assert_eq!(err.lines().count(), 2, "{err}");
+}
+
+/// SPEC §3.6: headless has no way to fix a broken init.lua, so it reports it and exits non-zero;
+/// the escape hatch `--clean` (`nvim --clean`, `wezterm --skip-config`) skips user config.
+#[test]
+fn a_broken_init_lua_stops_headless_and_clean_skips_it() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg = home.path().join("config");
+    std::fs::create_dir_all(cfg.join("plugins")).unwrap();
+    std::fs::write(cfg.join("init.lua"), "mare.setup {\n").unwrap();
+    std::fs::write(cfg.join("plugins/boom.lua"), "return { name = 'boom', apply = function() error('x') end }")
+        .unwrap();
+    let (code, out, err) = headless(home.path(), &["hi"], None);
+    assert_eq!(code, Some(2), "{err}");
+    assert_eq!(out, "");
+    assert!(err.contains("init.lua has an error") && err.contains("mare --clean"), "{err}");
+    let (code, out, err) = headless(home.path(), &["--clean", "hi"], None);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(out.trim_end(), "echo: hi");
+    assert!(!err.contains("warning"), "nothing of the user config ran: {err}");
+}
+
 /// `--set` without `=` or with broken JSON is a usage error, also in `--json` (one settled line).
 #[test]
 fn invalid_set_values_are_usage_errors() {

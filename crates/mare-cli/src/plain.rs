@@ -295,8 +295,8 @@ pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
 ) -> i32 {
     let mut p = Plain { out, ui, blocks: HashMap::new(), pending: None, working: None, quit: false };
     p.say("mare (plain mode for TERM=dumb) — type a message, Enter sends; /exit quits");
-    for p2 in host.kernel.problems() {
-        p.say(&format!("[warning] {p2}"));
+    for (p2, level) in host.startup_notices() {
+        p.say(&format!("[{level}] {p2}"));
     }
     {
         let h = host.clone();

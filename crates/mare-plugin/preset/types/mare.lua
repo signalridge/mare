@@ -1304,6 +1304,10 @@ function Ctx:problems() end
 ---@field inject? string[] required services
 ---@field optional? string[] optional services (applied after their providers)
 ---@field provide? string[]
+--- true: if this plugin fails to start, every request is refused (with the reason) until a full
+--- `/reload` succeeds — as for the built-in agent, llm, tools, permissions and session plugins
+--- and plugins from packages. Otherwise a failure only warns and requests continue without it.
+---@field required? boolean
 ---@field config? table defaults; overridden by [plugins.<name>] in config.toml
 ---@field apply? async fun(ctx: mare.Ctx, cfg: table)
 
@@ -2658,7 +2662,9 @@ function mare.loader.prune() end
 --   peer/rejected, peer/message (same
 --   payload; peer/message = handed to the agent inside a <peer-message> data boundary; SPEC §5.11),
 -- status/changed / status/session / status/exit {mare.Status} (the unified state, SPEC §5.10),
--- key/<action>, key/press, kernel/reloaded, kernel/error.
+-- key/<action>, key/press, kernel/reloaded,
+-- kernel/error {message, plugin, event} (a plugin's listener, task, timer or dispose hook failed:
+--   only its first error per plugin and handler; later ones are counted in ctx:problems()).
 
 --- The unified agent state (status builtin, SPEC §5.10).
 ---@class mare.Status

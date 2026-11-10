@@ -172,6 +172,66 @@ async fn reload_whose_apply_fails_reenables_the_previous_definition() {
     .await
 }
 
+/// SPEC §3.6 (WezTerm keeps the last good config): a full /reload whose new definition fails
+/// in `apply` keeps the plugin running on its previous definition and reports the error.
+#[tokio::test]
+async fn full_reload_whose_apply_fails_keeps_the_plugin_running() {
+    local(async {
+        let env = TestEnv::new().await;
+        let pdir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&pdir).unwrap();
+        let f = pdir.join("rel.lua");
+        std::fs::write(&f, COUNTER).unwrap();
+        let h = env.host().user_plugins().build().await;
+        write_bumped(&f, r#"return { name = "rel", provide = { "rel" }, apply = function() error("boom") end }"#, 2);
+        let out = h.reload_all().await.unwrap();
+        assert!(out["notices"].to_string().contains("boom"), "{out}");
+        assert!(h.kernel.is_active("rel"), "never left unloaded");
+        global(&h, "S", h.kernel.service("rel").unwrap());
+        assert_eq!(eval::<String>(&h, "return S.v()").await, "v1");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// SPEC §3.2 error isolation: a handler that keeps failing is notified once and counted after
+/// that (the plugin stays loaded); the count and error stay in the problems until a full /reload.
+#[tokio::test]
+async fn a_failing_handler_is_notified_once_and_counted() {
+    local(async {
+        let env = TestEnv::new().await;
+        let pdir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(
+            pdir.join("flaky.lua"),
+            r#"return { name = "flaky", apply = function(ctx)
+                 ctx:on("probe/ping", function() mare._pings = (mare._pings or 0) + 1; error("handler boom") end)
+               end }"#,
+        )
+        .unwrap();
+        let h = env.host().user_plugins().build().await;
+        expose(&h);
+        exec(&h, r#"mare._errors = 0; C:on("kernel/error", function() mare._errors = mare._errors + 1 end)"#).await;
+        for _ in 0..3 {
+            h.kernel.emit("probe/ping", mlua::MultiValue::new()).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(eval::<(i64, i64)>(&h, "return mare._pings, mare._errors").await, (3, 1), "one notification");
+        assert!(h.kernel.is_active("flaky"), "the plugin is not disabled");
+        let problems = h.kernel.problems();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].starts_with("plugin flaky: listener for `probe/ping` failed (3 times, the last)")
+                && problems[0].contains("handler boom"),
+            "{problems:?}"
+        );
+        h.reload_all().await.unwrap();
+        assert!(h.kernel.problems().is_empty(), "a full reload clears it: {:?}", h.kernel.problems());
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn cancelled_reload_waits_for_disposal_before_retrying() {
     local(async {

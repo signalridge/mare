@@ -627,6 +627,14 @@ return {
 			ctx:emit("llm/providers-changed")
 		end
 
+		--- why provider `name` is missing when its plugin failed (SPEC §3.3), else nil
+		local function provider_failure(name)
+			if providers[name] or not mare._plugin_failures or #mare._plugin_failures() == 0 then
+				return nil
+			end
+			return require("llm.provider_failure")(name)
+		end
+
 		function llm.provider(_, _, name)
 			return providers[name]
 		end
@@ -744,6 +752,21 @@ return {
 					reasoning = p.default_reasoning,
 				}
 				return apply_overrides(m)
+			end
+			-- a model whose provider plugin failed at startup stays selectable (config, /model,
+			-- a resumed session) instead of silently falling back to another provider; requests
+			-- with it are refused by the request/ready vote below (SPEC §3.3)
+			local why = prov and provider_failure(prov)
+			if why then
+				return apply_overrides({
+					id = id,
+					name = id,
+					provider = prov,
+					ref = ref,
+					context_window = 128000,
+					max_output = 16384,
+					unavailable = why,
+				})
 			end
 			return nil
 		end
@@ -2298,6 +2321,16 @@ return {
 			ctx:spawn(function()
 				llm.refresh_catalog(llm, ctx, {})
 			end)
+		end)
+
+		-- the selected model's provider plugin failed at startup: refuse the request with the
+		-- reason (other models, and other failed plugins, don't block; SPEC §3.3)
+		ctx:on("request/ready", function(req)
+			local m = (type(req) == "table" and req.model) or llm.current(llm, ctx)
+			local why = m and (m.unavailable or provider_failure(m.provider))
+			if why then
+				return { decision = "deny", reason = ("model %s: %s"):format(m.ref, why) }
+			end
 		end)
 
 		-- mare.o.model / mare.o.effort = ... take effect immediately (SPEC §9.1)

@@ -454,6 +454,8 @@ return {
 				append(note_message(drain(A.notes)))
 			end
 			local turns = 0
+			-- false while nothing went to the model: a refused readiness vote says "not sent"
+			local requested = false
 			-- consecutive context overflows answered by compaction (Kimi: at most 3, then stop)
 			local overflow_rounds = 0
 			local image_rounds = 0 -- image-limit offloads in a row (at most 2: older, then all)
@@ -498,6 +500,7 @@ return {
 				local request_lease <close> = lease
 				-- Establish the turn boundary before context and request hooks can yield. Subscribers
 				-- such as MCP must not replace tools while this request is being assembled.
+				requested = true
 				ctx:emit("agent/turn-start", { turn = turns })
 				local model = ctx.llm:current()
 				local system = opts.system or (ctx.context and ctx.context:system_prompt(model)) or ""
@@ -856,7 +859,16 @@ return {
 			local error_kind = run_error == "max turns exceeded" and "max_turns"
 				or run_error == "aborted" and "aborted"
 				or nil
-			return { text = last_text, messages = new_msgs, usage = usage, error = run_error, error_kind = error_kind }
+			return {
+				text = last_text,
+				messages = new_msgs,
+				usage = usage,
+				error = run_error,
+				error_kind = error_kind,
+				-- stopped before any request (preparation or readiness refused, e.g. a blocking
+				-- plugin failure): the frontend says "not sent", not how long it worked
+				not_sent = (run_error and run_error ~= "aborted" and not requested) or nil,
+			}
 		end
 
 		--- steer(text, opts?) / follow_up(text, opts?) — opts.images: image blocks

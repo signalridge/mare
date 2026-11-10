@@ -13,6 +13,10 @@ use mare_plugin::{self as lua, Env, Mode};
 use mare_shared::ui::UiShared;
 
 pub mod agent;
+mod plugin_failures;
+
+pub use plugin_failures::ESSENTIAL_PLUGINS;
+use plugin_failures::PluginFailure;
 
 /// What the interactive frontend gets when startup is about to install packages
 /// ([`Host::with_ui_first_frame`]): answer `shown` once its input frame is on screen; `progress`
@@ -47,15 +51,29 @@ pub struct Host {
     /// Only one config/full reload may mutate the live Lua state at a time.
     reload_gate: Arc<tokio::sync::Mutex<()>>,
     reload_active: std::cell::Cell<bool>,
-    /// Plugins whose last config-driven reload failed or was cancelled must be retried.
+    /// Plugins of a config-driven reload that is running or was cancelled (mixed state until
+    /// retried); a reload that finished takes its plugins off, failed or not.
     reload_pending: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    /// Plugins whose last reload finished with a failure: the next config reload retries them
+    /// even with unchanged options. Doesn't block requests by itself (SPEC §3.6 part five).
+    reload_retry: std::cell::RefCell<std::collections::BTreeSet<String>>,
     reload_epoch: std::cell::Cell<u64>,
     /// A full reload can also fail before/after plugin activation (packages and hooks).
     reload_full_incomplete: std::cell::Cell<bool>,
-    /// Startup could not provide everything the first request needs (unavailable packages,
-    /// failed plugins or package hooks, SPEC §3.3): requests are refused with this reason until
-    /// a full /reload completes (whose own failures then block as `reload_full_incomplete`).
-    startup_blocked: std::cell::RefCell<Option<String>>,
+    /// What startup couldn't provide besides plugins (unavailable packages, package hooks,
+    /// SPEC §3.3): requests are refused until a full /reload completes (whose own package
+    /// failures then block as `reload_full_incomplete`).
+    startup_blocked: std::cell::RefCell<Vec<String>>,
+    /// Config files and plugin definitions that failed (startup, then the last full /reload).
+    /// Together with the defined plugins that aren't active ([`Self::failures`]) they decide what
+    /// is blocked, and `mare._plugin_failures()` hands them to Lua (the llm plugin refuses
+    /// requests for a model whose provider plugin is among them).
+    plugin_failures: std::cell::RefCell<Vec<PluginFailure>>,
+    /// a full /reload has completed (the block reason then no longer says "startup")
+    reloaded: std::cell::Cell<bool>,
+    /// the problems startup reported: a successful full /reload drops them (and the counted
+    /// handler errors) — what still fails is reported again by that reload
+    startup_problems: std::cell::RefCell<Vec<String>>,
     /// cancelled on shutdown: package operations (git) started by the host stop with it
     cancel: tokio_util::sync::CancellationToken,
     /// open `mare.ui.select/input/confirm` waits, so a sub-agent's approval dialog never replaces
@@ -260,8 +278,11 @@ impl Host {
         // renderers — are live; data calls (setup/plugin/packages/tool.command) fill mare.config.
         mare_shared::profile::mark("rust init + primitives");
         let t_init = std::time::Instant::now();
+        // init.lua errors don't stop startup (WezTerm, Neovim): reported, defaults used
+        let mut config_errors = vec![];
         let config = if opts.load_init {
-            evaluate_config(&lua, &mare, &opts.cwd, opts.project_trusted, &opts.config).await?
+            evaluate_config(&lua, &mare, &opts.cwd, opts.project_trusted, &opts.config, Some(&mut config_errors))
+                .await?
         } else {
             opts.config.clone()
         };
@@ -271,11 +292,12 @@ impl Host {
         let cancel = tokio_util::sync::CancellationToken::new();
         let mut pkg_notices: Vec<String> = vec![];
         let interactive_startup = before_install.is_some();
-        // SPEC §3.3: what the first request needs and couldn't get (unavailable packages, plugins
-        // whose definition, hooks or start failed) is reported and blocks requests until a
-        // full /reload succeeds; the host still starts so /pkg and /reload can repair it
-        // (offline with a newly declared package, mare must not refuse to start). Checked the
-        // same way whether or not any package is declared.
+        // SPEC §3.3: what the first request needs and couldn't get (unavailable packages, package
+        // hooks, essential / required / package plugins whose definition or start failed) is
+        // reported and blocks requests until a full /reload succeeds; the host still starts so
+        // /pkg and /reload can repair it (offline with a newly declared package, mare must not
+        // refuse to start). Checked the same way whether or not any package is declared. Other
+        // plugin failures only warn ([`PluginFailure`]).
         let mut blocked: Vec<String> = vec![];
         if opts.load_init && !opts.no_user_plugins {
             let mut progress = None;
@@ -303,14 +325,26 @@ impl Host {
             mare_shared::profile::mark("packages");
         }
         let kernel = Kernel::new(lua, config.clone())?;
-        let mut definition_errors = Vec::new();
-        let defs = wanted_defs(&kernel, &config, &opts.cwd, opts.project_trusted, opts.no_user_plugins, &mut |e| {
-            tracing::warn!("{e}");
-            eprintln!("mare: {e}");
-            definition_errors.push(e);
-        });
-        if !definition_errors.is_empty() {
-            blocked.push(format!("plugin definitions failed: {}", definition_errors.join("; ")));
+        // SPEC §3.3: a failed plugin blocks requests only when it is essential, required or
+        // from a package ([`PluginFailure::new`]); the others are warnings
+        let mut failures: Vec<PluginFailure> = vec![];
+        for (file, e) in config_errors {
+            // Neovim's wording; the whole error stays in the problems (/plugins, doctor)
+            kernel.add_problem(format!("Error detected while processing {}: {e}", file.display()));
+            failures.push(PluginFailure::config_file(file, e));
+        }
+        let mut problems_seen = vec![];
+        let defs =
+            wanted_defs(&kernel, &config, &opts.cwd, opts.project_trusted, opts.no_user_plugins, &mut |src, e| {
+                // never printed here: the frontend shows it once (a TUI's screen must not get
+                // stray stderr lines), the log and the problems keep it whole
+                tracing::warn!("{e}");
+                // a definition that can't be read can't declare `required` either
+                failures.push(PluginFailure::plugin(&src.name_hint, "definition", e.clone(), Some(src), &[], false));
+                problems_seen.push(e);
+            });
+        for e in problems_seen {
+            kernel.add_problem(e);
         }
         kernel.set_defs(defs);
         let root = mare_kernel::root_ctx(&kernel)?;
@@ -327,10 +361,8 @@ impl Host {
         let t_plugins = std::time::Instant::now();
         kernel.start().await.context("starting plugins")?;
         mare_shared::profile::record("plugins (all)", t_plugins.elapsed());
-        let failed: Vec<_> =
-            kernel.plugin_status().into_iter().filter(|(_, _, active)| !active).map(|(name, _, _)| name).collect();
-        if !failed.is_empty() {
-            blocked.push(format!("plugins failed to start: {} ({})", failed.join(", "), kernel.problems().join("; ")));
+        for f in failures.iter().chain(plugin_failures::start_failures(&kernel).iter()) {
+            tracing::warn!("{}", f.notice());
         }
         for n in pkg_notices {
             kernel.add_problem(n);
@@ -369,19 +401,21 @@ impl Host {
             reload_gate,
             reload_active: std::cell::Cell::new(false),
             reload_pending: std::cell::RefCell::new(std::collections::BTreeSet::new()),
+            reload_retry: std::cell::RefCell::new(std::collections::BTreeSet::new()),
             reload_epoch: std::cell::Cell::new(0),
             reload_full_incomplete: std::cell::Cell::new(false),
-            startup_blocked: std::cell::RefCell::new(
-                (!blocked.is_empty())
-                    .then(|| format!("startup is incomplete: {}; fix it and retry /reload", blocked.join("; "))),
-            ),
+            startup_blocked: std::cell::RefCell::new(blocked),
+            plugin_failures: std::cell::RefCell::new(failures),
+            reloaded: std::cell::Cell::new(false),
+            startup_problems: std::cell::RefCell::new(vec![]),
             cancel,
             waits,
         });
-        if let Some(reason) = host.startup_blocked.borrow().clone() {
+        if let Some(reason) = host.blocked_reason() {
             tracing::warn!("{reason}");
             host.kernel.add_problem(reason);
         }
+        host.startup_problems.replace(host.kernel.problems());
         host.lua().set_app_data(agent::ParentHost(Arc::downgrade(&host)));
         host.install_config_runtime()?;
         host.install_reload_policy()?;
@@ -403,6 +437,42 @@ impl Host {
 
     pub fn lua(&self) -> &mlua::Lua {
         self.kernel.lua()
+    }
+
+    /// Startup's plugin failures that don't block requests (SPEC §3.3), one warning each, until
+    /// a full /reload completes; headless and RPC print them to stderr once.
+    pub fn plugin_warnings(&self) -> Vec<String> {
+        self.failures().iter().filter(|f| !f.blocks).map(PluginFailure::notice).collect()
+    }
+
+    /// A config file (init.lua) that failed at startup, as one line: headless and RPC have no
+    /// way to fix it from inside, so they report it and exit (SPEC §3.6 part five).
+    pub fn config_error(&self) -> Option<String> {
+        let errors: Vec<String> =
+            self.plugin_failures.borrow().iter().filter(|f| f.phase == "config").map(PluginFailure::summary).collect();
+        (!errors.is_empty())
+            .then(|| format!("{} — fix it and run again (or start clean: mare --clean)", errors.join("; ")))
+    }
+
+    /// Every failure that counts now: the recorded config files and definitions, and the
+    /// defined plugins that aren't active (after startup or any reload).
+    fn failures(&self) -> Vec<PluginFailure> {
+        let mut out = self.plugin_failures.borrow().clone();
+        out.extend(plugin_failures::start_failures(&self.kernel));
+        out
+    }
+
+    /// Why requests are refused because something failed (SPEC §3.3), if they are.
+    fn blocked_reason(&self) -> Option<String> {
+        plugin_failures::blocked_reason(&self.startup_blocked.borrow(), &self.failures(), self.reloaded.get())
+    }
+
+    /// What the frontend shows once at startup, each with its level: one short line per failed
+    /// plugin or config file (the reason requests are blocked, if they are), then the other
+    /// problems. Tracebacks stay in `/plugins`, `mare doctor` and the log.
+    pub fn startup_notices(&self) -> Vec<(String, &'static str)> {
+        let blocked = self.blocked_reason();
+        plugin_failures::startup_notices(&self.failures(), blocked.as_deref(), self.kernel.problems())
     }
 
     /// `mare.ui.select/input/confirm` (whoever implements them) report "waiting for the user" as
@@ -436,7 +506,7 @@ impl Host {
     /// The built-in agent and tools consult these policies before model or tool execution.
     /// A failed or incomplete config-driven plugin reload must not silently use mixed state.
     fn reload_reason(&self) -> Option<String> {
-        if let Some(reason) = self.startup_blocked.borrow().clone() {
+        if let Some(reason) = self.blocked_reason() {
             Some(reason)
         } else if self.reload_active.get() {
             Some("configuration reload is in progress; retry afterwards".to_string())
@@ -475,6 +545,16 @@ impl Host {
         })?;
         let mare: Table = lua.globals().get("mare")?;
         mare.set("_reload_version", version)?;
+        // `mare._plugin_failures()` -> {{plugin, error, blocks}}: startup's failed plugins until a
+        // full /reload completes (the llm plugin's provider check, /status, the status line)
+        let weak = Arc::downgrade(self);
+        mare.set(
+            "_plugin_failures",
+            lua.create_function(move |lua, ()| match weak.upgrade() {
+                Some(host) => plugin_failures::to_lua(lua, &host.failures()),
+                None => lua.create_table(),
+            })?,
+        )?;
         let weak = Arc::downgrade(self);
         mare.set(
             "_request_lease",
@@ -881,6 +961,8 @@ impl Host {
                 names.extend(m.keys().cloned());
             }
         }
+        let retry = self.reload_retry.take();
+        self.reload_pending.borrow_mut().extend(retry);
         names.extend(self.reload_pending.borrow().iter().cloned());
         let definitions = self.kernel.def_names();
         self.reload_pending.borrow_mut().retain(|name| definitions.contains(name));
@@ -897,15 +979,20 @@ impl Host {
         for n in names {
             if self.reload_pending.borrow().contains(&n) && definitions.contains(&n) {
                 match self.kernel.reload_report_in_host_transaction(Some(&n)).await {
+                    // finished, failed or not: what didn't start counts like a startup failure
+                    // (SPEC §3.3: blocks only when essential, required or from a package); a
+                    // plugin whose new definition failed keeps running on the old one
                     Ok(report) => {
-                        reloaded.extend(report.applied);
-                        if report.failures.is_empty() {
-                            self.reload_pending.borrow_mut().remove(&n);
-                        } else {
-                            failures.extend(report.failures);
+                        self.reload_pending.borrow_mut().remove(&n);
+                        if !report.failures.is_empty() {
+                            self.reload_retry.borrow_mut().insert(n.clone());
                         }
+                        reloaded.extend(report.applied);
+                        failures.extend(report.failures);
                     }
                     Err(e) => {
+                        self.reload_pending.borrow_mut().remove(&n);
+                        self.reload_retry.borrow_mut().insert(n.clone());
                         tracing::warn!("reload {n}: {e}");
                         failures.push(format!("plugin {n} reload failed: {e}"));
                     }
@@ -963,17 +1050,31 @@ impl Host {
             incomplete |= package_failed;
             notices.extend(package_notices);
         }
-        let defs = wanted_defs(
+        // a definition that no longer loads: a running plugin keeps its definition (and keeps
+        // running; WezTerm keeps the last good config), any other is recorded as failed
+        let mut definition_failures = vec![];
+        let mut kept = vec![];
+        let mut defs = wanted_defs(
             &self.kernel,
             &config,
             &self.cwd,
             self.reload.project_trusted.get(),
             self.reload.no_user_plugins,
-            &mut |e| {
-                incomplete = true;
-                notices.push(e)
+            &mut |src, e| {
+                let running = plugin_failures::running_def(&self.kernel, src);
+                let failure = PluginFailure::plugin(&src.name_hint, "definition", e.clone(), Some(src), &[], false);
+                match running {
+                    // the kernel's reload reports it ("keeping the running definition")
+                    Some(d) => kept.push(d),
+                    None => {
+                        self.kernel.add_problem(e);
+                        notices.push(failure.notice());
+                        definition_failures.push(failure);
+                    }
+                }
             },
         );
+        defs.extend(kept);
         let (added, removed, replaced) = self.kernel.sync_defs(defs).await;
         if self.reload.load_init {
             let problems = package_hooks(&self.kernel, "init", &config).await;
@@ -982,12 +1083,15 @@ impl Host {
         }
         let report = self.kernel.reload_report_in_host_transaction(None).await?;
         let reloaded = report.applied;
+        // finished: plugins that didn't start count like startup failures (SPEC §3.3), the rest
+        // kept or re-enabled their previous definition; only package failures block everything
+        self.reload_pending.borrow_mut().clear();
         if report.failures.is_empty() {
-            self.reload_pending.borrow_mut().clear();
+            self.reload_retry.borrow_mut().clear();
         } else {
-            incomplete = true;
-            notices.extend(report.failures);
+            self.reload_retry.borrow_mut().extend(self.kernel.def_names());
         }
+        notices.extend(plugin_failures::reload_notices(&self.kernel, &report.failures));
         if self.reload.load_init {
             let problems = package_hooks(&self.kernel, "config", &config).await;
             incomplete |= !problems.is_empty();
@@ -997,7 +1101,14 @@ impl Host {
         self.reload_full_incomplete.set(incomplete);
         // a completed full reload replaces what startup couldn't do: its own failures (if any)
         // keep blocking as an incomplete reload
-        self.startup_blocked.replace(None);
+        self.startup_blocked.replace(vec![]);
+        self.plugin_failures.replace(definition_failures);
+        self.reloaded.set(true);
+        if !incomplete {
+            let startup = self.startup_problems.take();
+            self.kernel.retain_problems(|p| !startup.iter().any(|s| s == p));
+            self.kernel.clear_handler_errors();
+        }
         let out = serde_json::json!({
             "added": added,
             "removed": removed,
@@ -1124,7 +1235,8 @@ impl Host {
         mare.set("_config_old_sources", mare.get::<Value>("_sources")?)?;
         mare.set("_config_stage", lua.create_table()?)?;
         mare.set("_config_previous_keymaps", rollback.previous_keymaps.clone())?;
-        let new = evaluate_config(&lua, &mare, &self.cwd, self.reload.project_trusted.get(), &self.reload.cli).await?;
+        let new =
+            evaluate_config(&lua, &mare, &self.cwd, self.reload.project_trusted.get(), &self.reload.cli, None).await?;
         if !unchanged.call::<bool>(())? {
             anyhow::bail!("config changed during reload; retry after concurrent updates finish");
         }
@@ -1579,6 +1691,7 @@ async fn evaluate_config(
     cwd: &std::path::Path,
     project_trusted: bool,
     cli: &serde_json::Value,
+    errors: Option<&mut Vec<(PathBuf, String)>>,
 ) -> Result<serde_json::Value> {
     mare_shared::lua::begin_config_eval(lua)?;
     let old_options: Value = mare.get("o")?;
@@ -1682,7 +1795,7 @@ async fn evaluate_config(
     mare.set("_config_components", lua.create_table()?)?;
     mare.set("_in_config", true)?;
     let t_init_files = std::time::Instant::now();
-    let r = mare_plugin::config_load::run_init_files(lua, mare, cwd, &files, config_view.as_ref()).await;
+    let r = mare_plugin::config_load::run_init_files(lua, mare, cwd, &files, config_view.as_ref(), errors).await;
     mare_shared::profile::record("config: init files", t_init_files.elapsed());
     mare.set("_in_config", false)?;
     r?;
@@ -1784,13 +1897,13 @@ fn wanted_defs(
     cwd: &std::path::Path,
     trusted: bool,
     no_user: bool,
-    on_error: &mut dyn FnMut(String),
+    on_error: &mut dyn FnMut(&mare_kernel::PluginSource, String),
 ) -> Vec<mare_kernel::PluginDef> {
     let mut defs = Vec::new();
     for s in &loader::discover(config, cwd, trusted, no_user) {
         match kernel.load_def(s) {
             Ok(d) => defs.push(d),
-            Err(e) => on_error(e.to_string()),
+            Err(e) => on_error(s, e.to_string()),
         }
     }
     let disabled: Vec<String> = config

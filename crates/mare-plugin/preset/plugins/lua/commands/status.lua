@@ -40,6 +40,23 @@ return function(ctx)
 		row("directory", dirs),
 		row("plugins", #ctx:plugins()),
 	}
+	-- plugins and config files that failed at startup (SPEC §3.3, §3.6), until a full /reload
+	-- succeeds; the tracebacks are in /plugins and `mare doctor`
+	for _, f in ipairs(mare._plugin_failures and mare._plugin_failures() or {}) do
+		lines[#lines + 1] = row(
+			"",
+			("%s — %s"):format(
+				f.summary,
+				f.blocks and "requests are blocked; /reload" or "requests continue without it; /reload"
+			),
+			f.blocks and "MareError" or "MareWarning"
+		)
+	end
+	-- every recorded problem: startup failures, handler errors (counted, notified once each)
+	local problems = ctx:problems()
+	if #problems > 0 then
+		lines[#lines + 1] = row("problems", #problems .. " · /plugins for details", "MareWarning")
+	end
 	-- permission preset (SPEC §5.9); without the plugin everything runs with full access
 	if perms then
 		local preset = perms:preset()

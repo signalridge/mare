@@ -600,9 +600,7 @@ return {
 			for _, n in ipairs(r.notices or {}) do
 				ui.notify(n, "warning")
 			end
-			for _, p in ipairs(ctx:problems()) do
-				ui.notify(p, "warning")
-			end
+			-- the notices name what still fails, one short line each (tracebacks: /plugins, doctor)
 		end)
 
 		reg("plugins", {

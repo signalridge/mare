@@ -18,6 +18,8 @@ use tokio::task::AbortHandle;
 
 use mare_shared::lua::{json_to_lua, lua_to_json};
 
+mod problems;
+
 /// Where a plugin definition came from (load order = precedence order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Origin {
@@ -167,6 +169,9 @@ struct State {
     taps: Vec<Tap>,
     /// failures / skips for diagnostics
     problems: Vec<String>,
+    /// (plugin, what failed) -> how often: a handler error is notified once and counted after
+    /// that (SPEC §3.2 错误隔离; deduplicated like WezTerm's single error window)
+    handler_errors: HashMap<(String, String), u32>,
 }
 
 pub struct KernelInner {
@@ -729,6 +734,11 @@ return setmetatable({}, {
         self.st().defs.iter().map(|d| d.name.clone()).collect()
     }
 
+    /// The registered definition named `name` (the one that runs or would run).
+    pub fn def(&self, name: &str) -> Option<PluginDef> {
+        self.st().defs.iter().find(|d| d.name == name).cloned()
+    }
+
     /// Plugin list with status, for `/plugins`.
     pub fn plugin_status(&self) -> Vec<(String, String, bool)> {
         let st = self.st();
@@ -1071,7 +1081,10 @@ return setmetatable({}, {
         self.0.reload_generation.load(Ordering::Relaxed)
     }
 
-    /// Targets whose last reload failed or was interrupted; recovery requires another reload.
+    /// Targets of a reload that is running or was interrupted (its future dropped mid-way, so
+    /// old and new state may be mixed); recovery requires another reload. A reload that ran to
+    /// the end clears its target whatever failed: a plugin it couldn't start is simply not
+    /// active, and the host decides whether that blocks requests (SPEC §3.3, §3.6 part five).
     pub fn reload_incomplete(&self) -> Vec<String> {
         self.0.reload_incomplete.lock().unwrap().iter().cloned().collect()
     }
@@ -1095,7 +1108,7 @@ return setmetatable({}, {
         }
         let _done = Done(&self.0.reloading);
         let result = self.reload_inner(name).await;
-        if result.as_ref().is_ok_and(|report| report.failures.is_empty()) {
+        {
             let mut incomplete = self.0.reload_incomplete.lock().unwrap();
             if name.is_none() {
                 incomplete.clear();
@@ -1485,6 +1498,10 @@ return setmetatable({}, {
 
     fn report(&self, event: &str, plugin: &str, e: &mlua::Error) {
         let msg = format!("[{plugin}] listener for `{event}` failed: {e}");
+        if !self.count_handler_error(plugin, &format!("listener for `{event}`"), &e.to_string()) {
+            tracing::debug!("{msg}");
+            return;
+        }
         tracing::warn!("{msg}");
         // a callback aborted by the watchdog marks its plugin as errored (shown by /status,
         // doctor and the UI's kernel/error notice)
@@ -1510,6 +1527,10 @@ return setmetatable({}, {
     /// and shown in the UI through `kernel/error` (SPEC §3.2 错误隔离).
     pub fn notify_error(&self, plugin: &str, what: &str, err: &str) {
         let msg = format!("[{plugin}] {what} failed: {err}");
+        if !self.count_handler_error(plugin, what, err) {
+            tracing::debug!("{msg}");
+            return;
+        }
         tracing::warn!("{msg}");
         if err.contains("watchdog:") {
             self.st().problems.push(format!("plugin {plugin} errored: aborted by the watchdog in a {what}"));
