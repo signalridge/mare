@@ -645,7 +645,7 @@ async fn interactive_frame_and_input_precede_slow_package_install() {
         let mut size = libc::winsize { ws_row: 30, ws_col: 100, ws_xpixel: 0, ws_ypixel: 0 };
         // SAFETY: openpty writes two descriptors and uses a valid winsize; the descriptors are
         // transferred to owned File values exactly once below.
-        assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) }, 0);
+        assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::addr_of_mut!(size)) }, 0);
         // SAFETY: openpty returned valid owned descriptors; dup creates distinct owned handles.
         let mut master = unsafe { std::fs::File::from_raw_fd(master) };
         let slave = unsafe { std::fs::File::from_raw_fd(slave) };

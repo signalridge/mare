@@ -610,7 +610,12 @@ async fn loader_reset_and_prune_clear_the_bytecode_cache() {
         mare_kernel::compile_cached(h.lua(), &gone, "@gone").unwrap();
         std::fs::remove_file(&gone).unwrap();
         let pruned: i64 = eval(&h, "return mare.loader.prune()").await;
-        assert_eq!(pruned, 1, "the entry of a deleted source goes");
+        // the count can include entries of modules other plugins compiled meanwhile (Linux CI
+        // under load): check this test's own entry instead of an exact count
+        assert!(pruned >= 1, "the entry of a deleted source goes: {pruned}");
+        global(&h, "GONE", gone.to_string_lossy().to_string());
+        let left: i64 = eval(&h, "return mare.loader.reset(GONE)").await;
+        assert_eq!(left, 0, "the deleted source's entry was pruned");
         global(&h, "SRC", src.to_string_lossy().to_string());
         let (one, rest): (i64, i64) = eval(&h, "return mare.loader.reset(SRC), mare.loader.reset()").await;
         assert_eq!(one, 1);
