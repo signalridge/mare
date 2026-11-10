@@ -312,6 +312,45 @@ fn doctor_reports_torn_and_damaged_session_files() {
     assert!(files["ok"] == false && files["detail"].as_str().unwrap().contains("bad.jsonl"), "{files}");
 }
 
+/// `mare doctor` reports the session index (SPEC §6.7): an unusable file is set aside and
+/// rebuilt from the session files (the old JSONL index imported and retired on the way), then
+/// it is ok, with as many rows as session files.
+#[test]
+fn doctor_reports_the_session_index_state() {
+    let home = tempfile::tempdir().unwrap();
+    let sessions = home.path().join("state/sessions");
+    for id in ["s1", "s2"] {
+        let dir = sessions.join("project");
+        std::fs::create_dir_all(&dir).unwrap();
+        let header = json!({"type":"session","version":2,"id":id,"cwd":"/x"});
+        std::fs::write(dir.join(format!("{id}.jsonl")), format!("{header}\n")).unwrap();
+    }
+    std::fs::write(sessions.join("index.sqlite"), "not a database, just some text long enough").unwrap();
+    let legacy = home.path().join("data/sessions/index.jsonl");
+    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    std::fs::write(&legacy, "{\"id\":\"s1\",\"seq\":1}\n").unwrap();
+    let index_check = || {
+        let out = Command::new(mare_bin())
+            .args(["doctor", "--json"])
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let report: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+        let checks = report.as_array().or(report["checks"].as_array()).cloned().unwrap_or_default();
+        checks.into_iter().find(|c| c["name"] == "session index").unwrap_or_else(|| panic!("{text}"))
+    };
+    let first = index_check();
+    let detail = first["detail"].as_str().unwrap();
+    assert!(first["ok"] == false && first["warn"] == true && detail.starts_with("rebuilt"), "{first}");
+    assert!(detail.contains("2 rows, 2 session files"), "{first}");
+    assert!(!legacy.exists() && legacy.with_extension("jsonl.migrated").exists(), "the old index is retired");
+    let second = index_check();
+    assert!(second["ok"] == true && second["detail"].as_str().unwrap().starts_with("ok: 2 rows"), "{second}");
+}
+
 /// `mare doctor --fix` only creates missing directories and tightens permissions (SPEC §5.1).
 #[cfg(unix)]
 #[test]

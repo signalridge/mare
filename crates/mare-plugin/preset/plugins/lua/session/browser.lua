@@ -19,33 +19,25 @@ return function(deps)
 		return mare.date("%Y-%m-%d", ms)
 	end
 
-	--- a session the picker lists: its file still exists (a stale index line is skipped, never
-	--- resumed as a new empty session), it has messages, and it isn't a sub-agent's
-	local function listable(e, any)
-		if not e.path or e.path:find("[/\\]agents[/\\]") then
-			return false
-		end
-		if any then
-			return mare.fs.exists(e.path) -- resolving an id or name: empty sessions too
-		end
-		if e.messages ~= nil and e.messages == 0 then
-			return false
-		end
-		if e.messages == nil and not e.preview and not e.title then
-			return false
-		end
-		return mare.fs.exists(e.path)
-	end
-
-	--- index entries (newest first) of this directory, or of all with `all`
-	local function index_list(all, include_current, any)
+	--- index rows (newest first) of this directory, or of all with `all`: sessions and forks
+	--- with messages (`any`: empty and archived ones too — resolving an id or a name), one page
+	--- of `limit` rows (nil: all). A row whose file is gone (deleted behind the index's back,
+	--- until the next reconcile) is skipped, never resumed as a new empty session. Returns the
+	--- rows and how many the index holds in all.
+	local function index_list(all, include_current, any, limit)
+		local rows, total = mare.store.index_read({
+			scope = all and "all" or "cwd",
+			archived = any and "any" or false,
+			nonempty = not any,
+			limit = limit,
+		})
 		local out = {}
-		for _, e in ipairs(mare.store.index_read()) do
-			if (all or e.cwd == mare.cwd) and (include_current or e.path ~= S.path) and listable(e, any) then
+		for _, e in ipairs(rows) do
+			if (include_current or e.id ~= S.id) and mare.fs.exists(e.path) then
 				out[#out + 1] = e
 			end
 		end
-		return out
+		return out, total or #out
 	end
 
 	--- resolve_resume(arg, all) -> path, known | nil, err. `-N`: the Nth most recent session
@@ -125,8 +117,8 @@ return function(deps)
 	end
 
 	--- delete a session file and everything that belongs to it, under its lock (refused while
-	--- another process has it open), then a tombstone in the index — never a rebuild, which
-	--- rescans every session file and loses what only the index knew (Codex delete_thread.rs)
+	--- another process has it open), then its index row — never a rebuild (Codex
+	--- delete_thread.rs)
 	local function delete_files(path, id)
 		local ok, err = mare.store.delete(path)
 		if not ok and not tostring(err):find("session file not found", 1, true) then
@@ -134,7 +126,7 @@ return function(deps)
 		end
 		local tok, terr = pcall(mare.store.index_append, { id = id, path = path, deleted = true })
 		if not tok then
-			ctx:log("warn", "session index tombstone not written: " .. tostring(terr))
+			ctx:log("warn", "session index row not removed: " .. tostring(terr))
 		end
 		return true
 	end
@@ -154,20 +146,35 @@ return function(deps)
 		return true
 	end
 
-	--- rename a session from the picker: the index line (what the picker shows) and, when the
-	--- session isn't open elsewhere, a name entry in its file (so a resume keeps it)
-	local function rename_session(s, name)
-		local okf, f = pcall(mare.store.open, s.path, { existing = true })
-		if okf then
-			pcall(f.append, f, { type = "name", name = name }, { sync = true })
-			pcall(f.close, f)
+	--- append an entry to a session that isn't open here (rename / unarchive from a picker),
+	--- then catch its index row up: the session file stays the source of truth, so a session
+	--- open in another process (its lock held) is refused — never an index-only edit
+	local function annotate(path, entry)
+		local okf, f = pcall(mare.store.open, path, { existing = true })
+		if not okf then
+			if tostring(f):find("session locked", 1, true) then
+				return nil, "the session is open in another window"
+			end
+			return nil, tostring(f)
 		end
-		local e = table.copy(s)
-		e.title = name
-		local ok, err = pcall(mare.store.index_append, e)
+		local ok, err = pcall(f.append, f, entry, { sync = true })
+		pcall(f.close, f)
 		if not ok then
-			ui.notify("Not renamed: " .. tostring(err), "warning")
+			return nil, tostring(err)
 		end
+		local iok, ierr = pcall(mare.store.index_append, { path = path })
+		if not iok then
+			ctx:log("warn", "session index not updated: " .. tostring(ierr))
+		end
+		return true
+	end
+
+	local function rename_session(s, name)
+		local ok, err = annotate(s.path, { type = "name", name = name })
+		if not ok then
+			ui.notify("Not renamed: " .. err, "warning")
+		end
+		return ok
 	end
 
 	-- preview pane for a session row (multi-pane overlay, SPEC §6.3.1): the index fields at
@@ -282,8 +289,9 @@ return function(deps)
 	end
 
 	--- select items for picker rows: day headings (not selectable), then the sessions; a
-	--- "load more" row past `limit` (the first page shows at once)
-	local function picker_items(rows, show_cwd, limit, deleting)
+	--- "load more" row past `limit` (the first page shows at once) or when the index holds
+	--- `more` rows beyond the page
+	local function picker_items(rows, show_cwd, limit, deleting, more)
 		local items, map = {}, {}
 		local function row(item, action)
 			items[#items + 1] = item
@@ -328,59 +336,34 @@ return function(deps)
 				preview = session_preview(s, false),
 			}, { session = s })
 		end
+		if more and more > 0 and #rows <= limit then
+			row({
+				label = ("▼ %d more session%s — Enter to load"):format(more, more == 1 and "" or "s"),
+			}, { more = true })
+		end
 		return items, map
 	end
 
-	--- archived sessions (`/archive`): `<dir>/archive/*.jsonl` of this directory, or of all
+	--- archived sessions (`/archive`) of this directory, or of all — from the index
 	local function archived_list(all)
-		local dirs = {}
-		if all then
-			for _, d in ipairs(mare.fs.list(mare.store.root) or {}) do
-				if d.kind == "dir" then
-					dirs[#dirs + 1] = mare.store.root .. "/" .. d.name
-				end
-			end
-		else
-			dirs[1] = dir
-		end
+		local rows = mare.store.index_read({ scope = all and "all" or "cwd", archived = true })
 		local out = {}
-		for _, d in ipairs(dirs) do
-			for _, s in ipairs(mare.store.list(d .. "/archive")) do
-				out[#out + 1] = s
+		for _, e in ipairs(rows) do
+			if mare.fs.exists(e.path) then
+				out[#out + 1] = e
 			end
 		end
-		table.sort(out, function(a, b)
-			return a.mtime > b.mtime
-		end)
 		return out
 	end
 
-	--- move an archived session back and index it again
+	--- unarchive: an archive entry {archived = false} in the session, then its row
 	local function unarchive(s)
-		local home = s.path:gsub("[/\\]archive([/\\][^/\\]+)$", "%1")
-		if home == s.path or mare.fs.exists(home) then
-			ui.notify("Can't unarchive: " .. home .. " exists", "warning")
+		local ok, err = annotate(s.path, { type = "archive", archived = false, timestamp = mare.task.now() })
+		if not ok then
+			ui.notify("Not unarchived: " .. err, "warning")
 			return
 		end
-		mare.fs.rename(s.path, home)
-		local entries = mare.store.read(home, { lenient = true }) or {}
-		local h = s.header or {}
-		local e = { id = h.id, path = home, cwd = h.cwd, created = h.created, updated = s.mtime, messages = 0 }
-		e.parent_session = h.parent_session
-		for _, x in ipairs(entries) do
-			if x.type == "message" and x.message then
-				e.messages = e.messages + 1
-				if not e.preview and own_prompt(x.message) then
-					e.preview = msg_text(x.message)
-				end
-			elseif x.type == "name" then
-				e.title = x.name
-			end
-		end
-		if e.id then
-			pcall(mare.store.index_append, e)
-		end
-		ui.notify("Unarchived " .. (e.title or e.preview or home))
+		ui.notify("Unarchived " .. (s.title or s.preview or s.path))
 	end
 
 	local function pick_archived(all)
@@ -391,10 +374,9 @@ return function(deps)
 		end
 		local items = {}
 		for i, s in ipairs(list) do
-			local h = s.header or {}
 			items[i] = {
-				label = (s.path:match("([^/\\]+)%.jsonl$") or s.path),
-				detail = relative_time(s.mtime or 0) .. (all and h.cwd and (" · " .. h.cwd) or ""),
+				label = s.title or s.preview or (s.path:match("([^/\\]+)%.jsonl$") or s.path),
+				detail = relative_time(s.archived_at or s.updated or 0) .. (all and s.cwd and (" · " .. s.cwd) or ""),
 			}
 		end
 		local i = ui.select({ title = "Archived sessions — Enter unarchives", items = items })
@@ -430,12 +412,21 @@ return function(deps)
 			{ key = "ctrl+a", label = "archived" },
 		}
 		while true do
-			local lists = opts.fixed and { opts.fixed } or { index_list(false), index_list(true) }
+			-- one page per tab from the index (`limit`), and how many more it holds
+			local lists, more = {}, {}
+			if opts.fixed then
+				lists[1], more[1] = opts.fixed, 0
+			else
+				for t, all in ipairs({ false, true }) do
+					local l, total = index_list(all, false, false, st.limit)
+					lists[t], more[t] = l, math.max(0, total - st.limit)
+				end
+			end
 			local tabs, maps, rowsets = {}, {}, {}
 			for t, l in ipairs(lists) do
 				local rows = picker_rows(l, st)
 				rowsets[t] = rows
-				local items, map = picker_items(rows, opts.fixed or t == 2, st.limit)
+				local items, map = picker_items(rows, opts.fixed or t == 2, st.limit, false, more[t])
 				maps[t] = map
 				local sel = 1
 				for i, a in pairs(map) do
@@ -500,8 +491,7 @@ return function(deps)
 			elseif key == "ctrl+r" and a.session then
 				local name = ui.input({ title = "Rename session", placeholder = a.session.title or "" })
 				if name and name ~= "" then
-					rename_session(a.session, name)
-					if opts.fixed then
+					if rename_session(a.session, name) and opts.fixed then
 						a.session.title = name
 					end
 				end

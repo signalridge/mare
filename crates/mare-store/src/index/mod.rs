@@ -1,0 +1,704 @@
+//! Session index (`<sessions dir>/index.sqlite`, under STATE next to the session files) — what
+//! `/resume`, `-c` and id lookups read, so they never open session files (SPEC §6.7 会话列表;
+//! the metadata-index idea of Codex `rollout/src/list.rs` and `codex-rs/state`).
+//!
+//! * the session JSONL files stay the only source of truth: every row is derived from its file
+//!   (`scan.rs`) and the whole database can be deleted and rebuilt; no transcript content, no
+//!   full-text search — metadata only
+//! * a write is "append the JSONL first, then catch the row up": the row keeps a watermark
+//!   (`indexed_len`, `indexed_mtime`) and a catch-up parses only the bytes appended after it.
+//!   An index failure is reported to the caller, which logs it; it never fails the session
+//! * sessions sort by `seq`, a counter handed out in the same transaction (`kv.seq`) whenever a
+//!   row is new or gained messages — not by wall-clock times, which a clock step back misorders
+//!   (SPEC §8.1). A rename, label or archive entry changes its column but not the order
+//! * one connection per process and database (`shared`), WAL (DELETE where WAL can't be
+//!   enabled, e.g. a network file system), `synchronous = NORMAL`, `busy_timeout = 5000`, writes
+//!   in `BEGIN IMMEDIATE`; several mare processes share the file safely
+//! * `user_version` other than [`SCHEMA_VERSION`], a failed `quick_check` or a file that isn't a
+//!   database: set aside as `index.sqlite.bad-<unix ts>` and rebuilt from the session files
+//! * first run after the upgrade: the order and the resume checkpoints of an old `index.jsonl`
+//!   (DATA or STATE) are imported, then it is renamed to `index.jsonl.migrated`
+//! * resume checkpoints (SPEC §3.6 part four) are the `verified_len` / `verified_mtime` columns
+
+mod legacy;
+mod scan;
+mod search;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use rusqlite::types::Value as Sql;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+
+pub use scan::{Row, git_branch, norm, project_root, session_files};
+pub use search::{content_snippet, file_contains};
+
+/// The database file's name in the sessions directory.
+pub const DB_NAME: &str = "index.sqlite";
+pub const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  parent_id TEXT, run_id TEXT,
+  cwd TEXT NOT NULL, project_root TEXT,
+  title TEXT, preview TEXT, labels TEXT NOT NULL DEFAULT '[]', archived_at INTEGER,
+  model TEXT, provider TEXT, git_branch TEXT,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, seq INTEGER NOT NULL UNIQUE,
+  message_count INTEGER NOT NULL DEFAULT 0, branch_count INTEGER NOT NULL DEFAULT 0,
+  tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0, cost_usd REAL NOT NULL DEFAULT 0,
+  format_version INTEGER NOT NULL,
+  indexed_len INTEGER NOT NULL, indexed_mtime INTEGER NOT NULL,
+  verified_len INTEGER, verified_mtime INTEGER
+);
+CREATE INDEX IF NOT EXISTS sessions_list ON sessions(kind, archived_at, seq DESC);
+CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project_root, seq DESC);
+CREATE INDEX IF NOT EXISTS sessions_cwd ON sessions(cwd, seq DESC);
+CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent_id);
+CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v);
+INSERT OR IGNORE INTO kv (k, v) VALUES ('seq', 0);
+";
+
+const COLS: &str = "id, path, kind, parent_id, run_id, cwd, project_root, title, preview, labels, archived_at, \
+    model, provider, git_branch, created_at, updated_at, seq, message_count, branch_count, tokens_in, tokens_out, \
+    cost_usd, format_version, indexed_len, indexed_mtime, verified_len, verified_mtime";
+
+/// How the database was opened in this process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    Ok,
+    /// a new database (first run, or the file was missing)
+    Created,
+    /// the old file was unusable (reason) and was set aside
+    Rebuilt(String),
+}
+
+/// Which kinds of session a [`Query`] returns.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Kinds {
+    /// what the picker lists: main sessions and forks
+    #[default]
+    Sessions,
+    Main,
+    Fork,
+    Agent,
+    Any,
+}
+
+/// A listing: newest first (`seq` descending).
+#[derive(Debug, Clone, Default)]
+pub struct Query {
+    pub kinds: Kinds,
+    /// `Some(false)` unarchived only, `Some(true)` archived only, `None` both
+    pub archived: Option<bool>,
+    pub cwd: Option<String>,
+    pub project_root: Option<String>,
+    /// only sessions with at least one message
+    pub nonempty: bool,
+    pub id: Option<String>,
+    pub id_prefix: Option<String>,
+    /// sessions whose parent (fork origin / sub-agent owner) is this id
+    pub parent: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: i64,
+}
+
+impl Query {
+    fn filter(&self) -> (String, Vec<Sql>) {
+        let mut w = String::from(" WHERE 1=1");
+        let mut p: Vec<Sql> = vec![];
+        w.push_str(match self.kinds {
+            Kinds::Sessions => " AND kind IN ('main', 'fork')",
+            Kinds::Main => " AND kind = 'main'",
+            Kinds::Fork => " AND kind = 'fork'",
+            Kinds::Agent => " AND kind = 'agent'",
+            Kinds::Any => "",
+        });
+        match self.archived {
+            Some(false) => w.push_str(" AND archived_at IS NULL"),
+            Some(true) => w.push_str(" AND archived_at IS NOT NULL"),
+            None => {}
+        }
+        let mut eq = |col: &str, v: &Option<String>| {
+            if let Some(v) = v {
+                w.push_str(" AND ");
+                w.push_str(col);
+                w.push_str(" = ?");
+                p.push(Sql::Text(v.clone()));
+            }
+        };
+        eq("cwd", &self.cwd);
+        eq("project_root", &self.project_root);
+        eq("id", &self.id);
+        eq("parent_id", &self.parent);
+        if let Some(pre) = &self.id_prefix {
+            w.push_str(" AND substr(id, 1, ?) = ?");
+            p.push(Sql::Integer(pre.chars().count() as i64));
+            p.push(Sql::Text(pre.clone()));
+        }
+        if self.nonempty {
+            w.push_str(" AND message_count > 0");
+        }
+        (w, p)
+    }
+
+    /// The same filter in memory (the degraded listing without a database).
+    fn matches(&self, r: &Row) -> bool {
+        let kind_ok = match self.kinds {
+            Kinds::Sessions => r.kind != "agent",
+            Kinds::Main => r.kind == "main",
+            Kinds::Fork => r.kind == "fork",
+            Kinds::Agent => r.kind == "agent",
+            Kinds::Any => true,
+        };
+        let eq = |want: &Option<String>, have: Option<&str>| want.as_deref().is_none_or(|w| Some(w) == have);
+        kind_ok
+            && self.archived.is_none_or(|a| a == r.archived_at.is_some())
+            && eq(&self.cwd, Some(&r.cwd))
+            && eq(&self.project_root, r.project_root.as_deref())
+            && eq(&self.id, Some(&r.id))
+            && eq(&self.parent, r.parent_id.as_deref())
+            && self.id_prefix.as_deref().is_none_or(|p| r.id.starts_with(p))
+            && (!self.nonempty || r.message_count > 0)
+    }
+}
+
+fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
+    let labels: String = r.get(9)?;
+    Ok(Row {
+        id: r.get(0)?,
+        path: r.get(1)?,
+        kind: r.get(2)?,
+        parent_id: r.get(3)?,
+        run_id: r.get(4)?,
+        cwd: r.get(5)?,
+        project_root: r.get(6)?,
+        title: r.get(7)?,
+        preview: r.get(8)?,
+        labels: serde_json::from_str(&labels).unwrap_or_default(),
+        archived_at: r.get(10)?,
+        model: r.get(11)?,
+        provider: r.get(12)?,
+        git_branch: r.get(13)?,
+        created_at: r.get(14)?,
+        updated_at: r.get(15)?,
+        seq: r.get(16)?,
+        message_count: r.get(17)?,
+        branch_count: r.get(18)?,
+        tokens_in: r.get(19)?,
+        tokens_out: r.get(20)?,
+        cost_usd: r.get(21)?,
+        format_version: r.get(22)?,
+        indexed_len: r.get(23)?,
+        indexed_mtime: r.get(24)?,
+        verified_len: r.get(25)?,
+        verified_mtime: r.get(26)?,
+    })
+}
+
+fn write_row(c: &Connection, r: &Row) -> rusqlite::Result<()> {
+    c.execute(
+        &format!(
+            "INSERT OR REPLACE INTO sessions ({COLS}) VALUES \
+             (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, \
+              ?23, ?24, ?25, ?26, ?27)"
+        ),
+        params![
+            r.id,
+            r.path,
+            r.kind,
+            r.parent_id,
+            r.run_id,
+            r.cwd,
+            r.project_root,
+            r.title,
+            r.preview,
+            serde_json::to_string(&r.labels).unwrap_or_else(|_| "[]".into()),
+            r.archived_at,
+            r.model,
+            r.provider,
+            r.git_branch,
+            r.created_at,
+            r.updated_at,
+            r.seq,
+            r.message_count,
+            r.branch_count,
+            r.tokens_in,
+            r.tokens_out,
+            r.cost_usd,
+            r.format_version,
+            r.indexed_len,
+            r.indexed_mtime,
+            r.verified_len,
+            r.verified_mtime,
+        ],
+    )?;
+    Ok(())
+}
+
+fn by_path(c: &Connection, path: &str) -> rusqlite::Result<Option<Row>> {
+    c.query_row(&format!("SELECT {COLS} FROM sessions WHERE path = ?1"), [path], row_of).optional()
+}
+
+/// The next `seq` (inside the caller's write transaction).
+fn next_seq(c: &Connection) -> rusqlite::Result<i64> {
+    c.query_row("UPDATE kv SET v = v + 1 WHERE k = 'seq' RETURNING v", [], |r| r.get(0))
+}
+
+fn kv_get(c: &Connection, k: &str) -> rusqlite::Result<Option<String>> {
+    c.query_row("SELECT CAST(v AS TEXT) FROM kv WHERE k = ?1", [k], |r| r.get(0)).optional()
+}
+
+fn kv_set(c: &Connection, k: &str, v: impl rusqlite::ToSql) -> rusqlite::Result<()> {
+    c.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?1, ?2)", params![k, v])?;
+    Ok(())
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// Why opening failed: an unusable file (set it aside and rebuild) or anything else (busy,
+/// permissions, I/O: leave the file alone and work without the index for now).
+enum OpenError {
+    Bad(String),
+    Other(anyhow::Error),
+}
+
+impl From<rusqlite::Error> for OpenError {
+    fn from(e: rusqlite::Error) -> Self {
+        use rusqlite::ffi::ErrorCode;
+        match e.sqlite_error_code() {
+            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => Self::Bad(e.to_string()),
+            _ => Self::Other(e.into()),
+        }
+    }
+}
+
+/// Open (creating the schema when the file is new). Returns the connection, whether the
+/// schema was just created, and the journal mode in effect.
+fn connect(db: &Path) -> std::result::Result<(Connection, bool, String), OpenError> {
+    let mut conn = Connection::open(db)?;
+    conn.busy_timeout(Duration::from_millis(5000))?;
+    let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+    let journal = if mode.eq_ignore_ascii_case("wal") {
+        "wal".to_string()
+    } else {
+        conn.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get::<_, String>(0))?.to_lowercase()
+    };
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let mut fresh = false;
+    if version == 0 {
+        // another process may be creating it at the same moment: one of us does, under the lock
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let v: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if v == 0 {
+            let has_tables: i64 = tx.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
+            if has_tables > 0 {
+                return Err(OpenError::Bad("tables without a schema version".into()));
+            }
+            tx.execute_batch(SCHEMA)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            fresh = true;
+        }
+        tx.commit()?;
+    } else if version != SCHEMA_VERSION {
+        return Err(OpenError::Bad(format!("schema version {version}, expected {SCHEMA_VERSION}")));
+    } else {
+        let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        if check != "ok" {
+            return Err(OpenError::Bad(format!("quick_check: {check}")));
+        }
+    }
+    Ok((conn, fresh, journal))
+}
+
+/// Move an unusable database out of the way (`index.sqlite.bad-<unix ts>`).
+fn set_aside(db: &Path) -> Result<PathBuf> {
+    let ts = now_ms() / 1000;
+    let mut bad = db.as_os_str().to_owned();
+    bad.push(format!(".bad-{ts}"));
+    let bad = PathBuf::from(bad);
+    std::fs::rename(db, &bad).with_context(|| format!("setting aside {}", db.display()))?;
+    for ext in ["-wal", "-shm"] {
+        let mut p = db.as_os_str().to_owned();
+        p.push(ext);
+        let _ = std::fs::remove_file(p);
+    }
+    Ok(bad)
+}
+
+/// Assign `seq` 1..n: rows the previous order knew keep their relative order; the others
+/// (never indexed) are merged in by time.
+fn assign_seq(rows: &mut [Row], prior: &[(String, i64)]) {
+    let pos: HashMap<&str, (usize, i64)> = prior.iter().enumerate().map(|(i, (p, t))| (p.as_str(), (i, *t))).collect();
+    let mut known: Vec<(usize, i64, usize)> = vec![];
+    let mut new: Vec<(i64, usize)> = vec![];
+    for (i, r) in rows.iter().enumerate() {
+        match pos.get(r.path.as_str()) {
+            Some(&(at, t)) => known.push((at, t, i)),
+            None => new.push((r.updated_at, i)),
+        }
+    }
+    known.sort();
+    new.sort();
+    let (mut a, mut b, mut seq) = (0, 0, 0);
+    let mut order = Vec::with_capacity(rows.len());
+    while a < known.len() || b < new.len() {
+        let take_known = b >= new.len() || (a < known.len() && known[a].1 <= new[b].0);
+        if take_known {
+            order.push(known[a].2);
+            a += 1;
+        } else {
+            order.push(new[b].1);
+            b += 1;
+        }
+    }
+    for i in order {
+        seq += 1;
+        rows[i].seq = seq;
+    }
+}
+
+pub struct Index {
+    conn: Connection,
+    root: PathBuf,
+    status: Status,
+    journal: String,
+}
+
+impl Index {
+    /// Open the index of the sessions under `root` (`root/index.sqlite`); an unusable file is set
+    /// aside and a new one created. Does not build it: see [`Index::ensure_built`].
+    pub fn open(root: &Path) -> Result<Self> {
+        std::fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
+        let db = root.join(DB_NAME);
+        let (conn, journal, status) = match connect(&db) {
+            Ok((c, fresh, j)) => (c, j, if fresh { Status::Created } else { Status::Ok }),
+            Err(OpenError::Other(e)) => return Err(e.context(format!("opening {}", db.display()))),
+            Err(OpenError::Bad(why)) => {
+                let bad = set_aside(&db)?;
+                let (c, _, j) = match connect(&db) {
+                    Ok(x) => x,
+                    Err(OpenError::Bad(e)) => anyhow::bail!("creating {}: {e}", db.display()),
+                    Err(OpenError::Other(e)) => return Err(e.context(format!("creating {}", db.display()))),
+                };
+                (c, j, Status::Rebuilt(format!("{why}; old file kept as {}", bad.display())))
+            }
+        };
+        Ok(Self { conn, root: root.to_path_buf(), status, journal })
+    }
+
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+
+    /// "wal", or "delete" where WAL couldn't be enabled
+    pub fn journal_mode(&self) -> &str {
+        &self.journal
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn built(c: &Connection) -> rusqlite::Result<bool> {
+        Ok(kv_get(c, "built")?.is_some())
+    }
+
+    /// Build the index from the session files unless it was built already (a new or rebuilt
+    /// database), importing the order and checkpoints of the old JSONL indexes in `legacy`.
+    /// Returns whether it built.
+    pub fn ensure_built(&mut self, legacy: &[PathBuf]) -> Result<bool> {
+        if Self::built(&self.conn)? {
+            return Ok(false);
+        }
+        self.build(Some(legacy))?;
+        Ok(true)
+    }
+
+    /// Rebuild every row from the session files in one transaction, keeping what the files
+    /// can't tell: the order (`seq`), resume checkpoints, and the directory a live writer
+    /// recorded. `legacy`: old JSONL indexes to import (first build only). Returns the row count.
+    pub fn rebuild(&mut self) -> Result<usize> {
+        self.build(None)
+    }
+
+    fn build(&mut self, legacy: Option<&[PathBuf]>) -> Result<usize> {
+        // parse outside the write lock (the slow part); ids seen twice keep the newest file
+        let mut seen = HashSet::new();
+        let mut rows: Vec<Row> = session_files(&self.root)
+            .iter()
+            .filter_map(|p| scan::parse_full(p).ok().flatten())
+            .filter(|r| seen.insert(r.id.clone()))
+            .collect();
+        let mut old = legacy::Legacy::default();
+        let existing: Vec<&PathBuf> = legacy.unwrap_or_default().iter().filter(|p| p.exists()).collect();
+        for p in &existing {
+            legacy::read(p, &mut old);
+        }
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if legacy.is_some() && Self::built(&tx)? {
+            return Ok(0); // another process built it meanwhile
+        }
+        let mut known: Vec<Row> = {
+            let mut st = tx.prepare(&format!("SELECT {COLS} FROM sessions ORDER BY seq"))?;
+            st.query_map([], row_of)?.collect::<rusqlite::Result<_>>()?
+        };
+        let prior: Vec<(String, i64)> =
+            if known.is_empty() { old.order } else { known.iter().map(|r| (r.path.clone(), r.updated_at)).collect() };
+        assign_seq(&mut rows, &prior);
+        let known: HashMap<String, Row> = known.drain(..).map(|r| (r.path.clone(), r)).collect();
+        for r in &mut rows {
+            if let Some(k) = known.get(&r.path) {
+                (r.verified_len, r.verified_mtime) = (k.verified_len, k.verified_mtime);
+                if !k.cwd.is_empty() {
+                    r.cwd = k.cwd.clone();
+                    r.project_root = k.project_root.clone();
+                }
+                r.git_branch = k.git_branch.clone();
+                r.cost_usd = k.cost_usd;
+            } else if let Some(&(len, mtime)) = old.checkpoints.get(&r.path) {
+                (r.verified_len, r.verified_mtime) = (Some(len), Some(mtime));
+            }
+        }
+        tx.execute("DELETE FROM sessions", [])?;
+        for r in &rows {
+            write_row(&tx, r)?;
+        }
+        kv_set(&tx, "seq", rows.len() as i64)?;
+        kv_set(&tx, "built", now_ms())?;
+        if !existing.is_empty() {
+            let names: Vec<String> = existing.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            kv_set(&tx, "imported_index_jsonl", names.join("\n"))?;
+        }
+        tx.commit()?;
+        for p in existing {
+            legacy::retire(p);
+        }
+        Ok(rows.len())
+    }
+
+    /// Bring the row of one session file up to date with the file (a catch-up from its
+    /// watermark, or a full parse), after the caller appended to it. `cwd`: the directory a live
+    /// writer runs in (else the row keeps its own, or the header's). The row moves to the top
+    /// (`seq`) when it is new or gained messages. A file that is gone loses its row. Returns the
+    /// row, or `None` when there is no session to index.
+    pub fn update(&mut self, path: &Path, cwd: Option<&str>) -> Result<Option<Row>> {
+        let key = norm(path);
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let old = by_path(&tx, &key)?;
+        if !path.exists() {
+            tx.execute("DELETE FROM sessions WHERE path = ?1", [&key])?;
+            tx.commit()?;
+            return Ok(None);
+        }
+        let (mut row, gained) = match old.clone() {
+            Some(mut r) => match scan::catch_up(&mut r, path)? {
+                scan::Progress::Grew(n) => (r, n),
+                scan::Progress::NeedFull => {
+                    let Some(mut r) = scan::parse_full(path)? else { return Ok(None) };
+                    let o = old.as_ref().expect("old row");
+                    (r.seq, r.verified_len, r.verified_mtime) = (o.seq, o.verified_len, o.verified_mtime);
+                    (r.git_branch, r.cost_usd) = (o.git_branch.clone(), o.cost_usd);
+                    if !o.cwd.is_empty() {
+                        (r.cwd, r.project_root) = (o.cwd.clone(), o.project_root.clone());
+                    }
+                    let gained = r.message_count - o.message_count;
+                    (r, gained)
+                }
+            },
+            None => match scan::parse_full(path)? {
+                Some(r) => (r, 1),
+                None => return Ok(None),
+            },
+        };
+        row.path = key.clone();
+        if let Some(c) = cwd.filter(|c| !c.is_empty()) {
+            let root = project_root(c);
+            row.git_branch = git_branch(&root);
+            (row.cwd, row.project_root) = (c.to_string(), Some(root));
+        }
+        // the same id under another path (a copied file): the first one keeps the row while it
+        // still exists
+        let other: Option<String> = tx
+            .query_row("SELECT path FROM sessions WHERE id = ?1 AND path <> ?2", params![row.id, key], |r| r.get(0))
+            .optional()?;
+        if let Some(o) = other {
+            if Path::new(&o).exists() {
+                return Ok(None);
+            }
+            tx.execute("DELETE FROM sessions WHERE path = ?1", [&o])?;
+        }
+        if old.is_none() || gained > 0 {
+            row.seq = next_seq(&tx)?;
+        }
+        if old.as_ref() != Some(&row) {
+            write_row(&tx, &row)?;
+        }
+        tx.commit()?;
+        Ok(Some(row))
+    }
+
+    /// Drop a session's row (its file was deleted), with its sub-agents' rows.
+    pub fn remove(&mut self, id: Option<&str>, path: Option<&Path>) -> Result<()> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(p) = path {
+            tx.execute("DELETE FROM sessions WHERE path = ?1", [norm(p)])?;
+        }
+        if let Some(id) = id {
+            tx.execute("DELETE FROM sessions WHERE id = ?1 OR (kind = 'agent' AND parent_id = ?1)", [id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The resume checkpoint recorded for a session file.
+    pub fn checkpoint(&self, path: &Path) -> Result<Option<crate::Checkpoint>> {
+        let r: Option<(Option<i64>, Option<i64>)> = self
+            .conn
+            .query_row("SELECT verified_len, verified_mtime FROM sessions WHERE path = ?1", [norm(path)], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        Ok(match r {
+            Some((Some(len), Some(m))) => Some(crate::Checkpoint { len: len as u64, mtime_ns: m as u64 }),
+            _ => None,
+        })
+    }
+
+    /// Record a resume checkpoint (catching the row up first, so it exists).
+    pub fn set_checkpoint(&mut self, path: &Path, c: &crate::Checkpoint) -> Result<()> {
+        self.update(path, None)?;
+        self.conn.execute(
+            "UPDATE sessions SET verified_len = ?2, verified_mtime = ?3 WHERE path = ?1",
+            params![norm(path), c.len as i64, c.mtime_ns as i64],
+        )?;
+        Ok(())
+    }
+
+    /// One page of sessions, newest first, and how many match in all.
+    pub fn list(&self, q: &Query) -> Result<(Vec<Row>, i64)> {
+        let (w, mut p) = q.filter();
+        let total: i64 =
+            self.conn.query_row(&format!("SELECT count(*) FROM sessions{w}"), rusqlite::params_from_iter(&p), |r| {
+                r.get(0)
+            })?;
+        p.push(Sql::Integer(q.limit.unwrap_or(-1)));
+        p.push(Sql::Integer(q.offset.max(0)));
+        let mut st =
+            self.conn.prepare(&format!("SELECT {COLS} FROM sessions{w} ORDER BY seq DESC LIMIT ? OFFSET ?"))?;
+        let rows = st.query_map(rusqlite::params_from_iter(&p), row_of)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((rows, total))
+    }
+
+    /// Number of rows.
+    pub fn count(&self) -> Result<i64> {
+        Ok(self.conn.query_row("SELECT count(*) FROM sessions", [], |r| r.get(0))?)
+    }
+
+    /// path → (indexed_len, indexed_mtime) of every row.
+    fn watermarks(&self) -> Result<HashMap<String, (i64, i64)>> {
+        let mut st = self.conn.prepare("SELECT path, indexed_len, indexed_mtime FROM sessions")?;
+        let out = st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect::<rusqlite::Result<_>>()?;
+        Ok(out)
+    }
+}
+
+/// One connection per database per process, shared by the Lua bindings and the background
+/// reconcile.
+pub type Shared = Arc<Mutex<Index>>;
+
+static OPEN: Mutex<Vec<(PathBuf, Shared)>> = Mutex::new(vec![]);
+
+/// The process's index of the sessions under `root` (opened on first use). An error means
+/// the index can't be used now ("degraded": list by scanning the files instead).
+pub fn shared(root: &Path) -> Result<Shared> {
+    let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, s)) = open.iter().find(|(r, _)| r == root) {
+        return Ok(s.clone());
+    }
+    let s = Arc::new(Mutex::new(Index::open(root)?));
+    open.push((root.to_path_buf(), s.clone()));
+    Ok(s)
+}
+
+/// [`shared`], built (first run: from the session files and the old JSONL indexes).
+pub fn ready(root: &Path, legacy: &[PathBuf]) -> Result<Shared> {
+    let s = shared(root)?;
+    s.lock().unwrap_or_else(|e| e.into_inner()).ensure_built(legacy)?;
+    Ok(s)
+}
+
+/// What a reconcile did.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Reconciled {
+    /// session files seen
+    pub files: usize,
+    /// rows caught up or added
+    pub updated: usize,
+    /// rows whose file is gone
+    pub removed: usize,
+    /// files that could not be indexed (unreadable, no header)
+    pub failed: usize,
+}
+
+/// Make the index agree with the session files: stat every file (never opened when its length
+/// and mtime match the row's watermark), catch up the rows of files that changed, add files the
+/// index doesn't know, drop rows whose file is gone. The index lock is taken per file, so
+/// listings in this process keep working meanwhile.
+pub fn reconcile(s: &Shared) -> Result<Reconciled> {
+    let lock = || s.lock().unwrap_or_else(|e| e.into_inner());
+    let (root, marks) = {
+        let ix = lock();
+        (ix.root.clone(), ix.watermarks()?)
+    };
+    let mut out = Reconciled::default();
+    let mut on_disk = HashSet::new();
+    for f in session_files(&root) {
+        out.files += 1;
+        let key = norm(&f);
+        let Ok(st) = crate::stamp(&f) else { continue };
+        on_disk.insert(key.clone());
+        if marks.get(&key).is_some_and(|&(len, m)| len == st.len as i64 && m == st.mtime_ns as i64) {
+            continue;
+        }
+        match lock().update(&f, None) {
+            Ok(Some(_)) => out.updated += 1,
+            Ok(None) => {}
+            Err(_) => out.failed += 1,
+        }
+    }
+    for path in marks.keys() {
+        if !on_disk.contains(path) && !Path::new(path).exists() {
+            lock().remove(None, Some(Path::new(path)))?;
+            out.removed += 1;
+        }
+    }
+    let ix = lock();
+    kv_set(&ix.conn, "reconciled_at", now_ms())?;
+    Ok(out)
+}
+
+/// The listing without a database (it can't be opened): every session file parsed, filtered
+/// in memory, newest activity first. Slower; for the degraded mode only.
+pub fn scan_list(root: &Path, q: &Query) -> (Vec<Row>, i64) {
+    let mut rows: Vec<Row> = session_files(root)
+        .iter()
+        .filter_map(|p| scan::parse_full(p).ok().flatten())
+        .filter(|r| q.matches(r))
+        .collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r.updated_at));
+    let total = rows.len() as i64;
+    let rows =
+        rows.into_iter().skip(q.offset.max(0) as usize).take(q.limit.map_or(usize::MAX, |l| l as usize)).collect();
+    (rows, total)
+}
+
+#[cfg(test)]
+mod tests;

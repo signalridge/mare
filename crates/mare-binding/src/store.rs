@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use mlua::{Lua, Table, UserData, UserDataMethods, Value};
 
 use mare_shared::lua::{json_to_lua, lua_to_json, rt_err};
+use mare_store::index::{Kinds, Query};
 use mare_store::{SessionFile, list_sessions};
 
 use std::sync::{Arc, Mutex};
@@ -90,11 +91,13 @@ impl LuaSessionFile {
     }
 }
 
-/// fsync, then record the file's resume checkpoint in the session index.
+/// fsync, then record the file's resume checkpoint in the session index (which also catches
+/// the session's row up with what was appended).
 fn record_checkpoint(f: &mut SessionFile) -> anyhow::Result<bool> {
     match f.checkpoint()? {
         Some(c) => {
-            mare_store::index::append_checkpoint(&index_path(), f.path(), &c)?;
+            let ix = mare_store::index::shared(&sessions_root())?;
+            ix.lock().unwrap_or_else(|e| e.into_inner()).set_checkpoint(f.path(), &c)?;
             Ok(true)
         }
         None => Ok(false),
@@ -114,8 +117,63 @@ impl Drop for LuaSessionFile {
     }
 }
 
-fn index_path() -> PathBuf {
-    mare_shared::paths::session_index_file()
+fn sessions_root() -> PathBuf {
+    mare_shared::paths::sessions_dir()
+}
+
+/// The session index, built on first use (from the session files and an old `index.jsonl`).
+fn ready_index() -> anyhow::Result<mare_store::index::Shared> {
+    mare_store::index::ready(&sessions_root(), &mare_shared::paths::legacy_session_indexes())
+}
+
+/// The resume checkpoint of a session file (none when the index can't be read: a full scan).
+fn read_checkpoint(path: &Path) -> Option<mare_store::Checkpoint> {
+    let ix = mare_store::index::shared(&sessions_root()).ok()?;
+    let ix = ix.lock().unwrap_or_else(|e| e.into_inner());
+    ix.checkpoint(path).ok().flatten()
+}
+
+/// `index_read` options: scope = "all" | "cwd" | "project" (default "all"; `cwd` defaults to
+/// `mare.cwd`), archived = false | true | "any" (default false), kind = "session" | "main" |
+/// "fork" | "agent" | "any" (default "session": main sessions and forks), nonempty, id,
+/// id_prefix, parent, limit, offset.
+fn query_of(lua: &Lua, opts: Option<Table>) -> mlua::Result<Query> {
+    let mut q = Query { archived: Some(false), ..Default::default() };
+    let Some(o) = opts else { return Ok(q) };
+    let s = |k: &str| o.get::<Option<String>>(k);
+    let cwd = match s("cwd")? {
+        Some(c) => c,
+        None => lua.globals().get::<Table>("mare")?.get::<Option<String>>("cwd")?.unwrap_or_default(),
+    };
+    match s("scope")?.as_deref() {
+        None | Some("all") => {}
+        Some("cwd") => q.cwd = Some(cwd),
+        Some("project") => q.project_root = Some(mare_store::index::project_root(&cwd)),
+        Some(other) => return Err(mlua::Error::runtime(format!("index_read: unknown scope {other:?}"))),
+    }
+    q.archived = match o.get::<Value>("archived")? {
+        Value::Nil | Value::Boolean(false) => Some(false),
+        Value::Boolean(true) => Some(true),
+        Value::String(x) if x.to_str()? == "any" => None,
+        other => return Err(mlua::Error::runtime(format!("index_read: archived = {other:?}"))),
+    };
+    q.kinds = match s("kind")?.as_deref() {
+        None | Some("session") => Kinds::Sessions,
+        Some("main") => Kinds::Main,
+        Some("fork") => Kinds::Fork,
+        Some("agent") => Kinds::Agent,
+        Some("any") => Kinds::Any,
+        Some(other) => return Err(mlua::Error::runtime(format!("index_read: unknown kind {other:?}"))),
+    };
+    q.nonempty = o.get::<Option<bool>>("nonempty")?.unwrap_or(false);
+    (q.id, q.id_prefix, q.parent) = (s("id")?, s("id_prefix")?, s("parent")?);
+    q.limit = o.get::<Option<i64>>("limit")?;
+    q.offset = o.get::<Option<i64>>("offset")?.unwrap_or(0);
+    Ok(q)
+}
+
+fn rows_to_lua(lua: &Lua, rows: &[mare_store::index::Row]) -> mlua::Result<Value> {
+    json_to_lua(lua, &serde_json::Value::Array(rows.iter().map(|r| r.to_json()).collect()))
 }
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
@@ -132,7 +190,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             crate::exec_ctx::check(lua, "write", &p)?;
             let existing = opts.and_then(|o| o.get::<Option<bool>>("existing").ok().flatten()).unwrap_or(false);
             // a matching checkpoint lets open validate only what was appended after it
-            let cp = mare_store::index::read_checkpoint(&index_path(), Path::new(&p));
+            let cp = read_checkpoint(Path::new(&p));
             let f = if existing {
                 SessionFile::open_existing(Path::new(&p), cp.as_ref())
             } else {
@@ -257,50 +315,85 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             json_to_lua(&lua, &serde_json::Value::Array(v))
         })?,
     )?;
-    // index_append(entry): one short O_APPEND line in ~/.local/share/mare/sessions/index.jsonl
+    // index_append(entry) -> row | nil: after appending to a session file, bring its index row
+    // up to date with the file ({path, cwd?}: every field comes from the file; `cwd` is the
+    // directory a live writer runs in). {id, path, deleted = true}: the session's files were
+    // deleted, drop its row (and its sub-agents'). Errors are the caller's to log: the session
+    // file stays the source of truth and a reconcile repairs the row.
     t.set(
         "index_append",
-        lua.create_async_function(|lua, v: Value| async move {
-            let j = lua_to_json(&lua, v)?;
-            tokio::task::spawn_blocking(move || {
-                let idx = index_path();
-                mare_store::index::append(&idx, &j)?;
-                if mare_store::index::needs_compaction(&idx) {
-                    let _ = mare_store::index::compact(&idx);
+        lua.create_async_function(|lua, entry: Table| async move {
+            let path: Option<String> = entry.get("path")?;
+            let id: Option<String> = entry.get("id")?;
+            let cwd: Option<String> = entry.get("cwd")?;
+            let deleted = entry.get::<Option<bool>>("deleted")?.unwrap_or(false);
+            let row = tokio::task::spawn_blocking(move || {
+                let ix = mare_store::index::shared(&sessions_root())?;
+                let mut ix = ix.lock().unwrap_or_else(|e| e.into_inner());
+                if deleted {
+                    ix.remove(id.as_deref(), path.as_deref().map(Path::new))?;
+                    return anyhow::Ok(None);
                 }
-                anyhow::Ok(())
+                let path = path.ok_or_else(|| anyhow::anyhow!("index_append: no path"))?;
+                ix.update(Path::new(&path), cwd.as_deref())
             })
             .await
             .map_err(rt_err)?
-            .map_err(rt_err)
+            .map_err(rt_err)?;
+            match row {
+                Some(r) => json_to_lua(&lua, &r.to_json()),
+                None => Ok(Value::Nil),
+            }
         })?,
     )?;
-    // index_read() -> sessions newest first (rebuilds the index from session files when it is
-    // missing); never opens session files otherwise
+    // index_read(opts?) -> rows, total: sessions newest first (`seq`), one page of them and how
+    // many match (options: `query_of`). Reads only the index (built from the session files on
+    // first use); when the index can't be opened, the session files are scanned instead
+    // (slower) and a warning is logged.
     t.set(
         "index_read",
-        lua.create_async_function(|lua, ()| async move {
-            let v = tokio::task::spawn_blocking(|| {
-                let idx = index_path();
-                if !idx.exists() {
-                    let _ = mare_store::index::rebuild(&mare_shared::paths::sessions_dir(), &idx);
+        lua.create_async_function(|lua, opts: Option<Table>| async move {
+            let q = query_of(&lua, opts)?;
+            let (rows, total) = tokio::task::spawn_blocking(move || match ready_index() {
+                Ok(ix) => ix.lock().unwrap_or_else(|e| e.into_inner()).list(&q),
+                Err(e) => {
+                    tracing::warn!("session index unavailable, scanning session files: {e:#}");
+                    Ok(mare_store::index::scan_list(&sessions_root(), &q))
                 }
-                mare_store::index::read(&idx)
             })
             .await
+            .map_err(rt_err)?
             .map_err(rt_err)?;
-            json_to_lua(&lua, &serde_json::Value::Array(v))
+            Ok((rows_to_lua(&lua, &rows)?, total))
         })?,
     )?;
+    // index_reconcile() -> {files, updated, removed, failed}: make the index agree with the
+    // session files (stat only for unchanged ones); the session plugin runs it in the
+    // background at startup
+    t.set(
+        "index_reconcile",
+        lua.create_async_function(|lua, ()| async move {
+            let r = tokio::task::spawn_blocking(|| mare_store::index::reconcile(&ready_index()?))
+                .await
+                .map_err(rt_err)?
+                .map_err(rt_err)?;
+            let t = lua.create_table()?;
+            t.set("files", r.files)?;
+            t.set("updated", r.updated)?;
+            t.set("removed", r.removed)?;
+            t.set("failed", r.failed)?;
+            Ok(t)
+        })?,
+    )?;
+    // index_rebuild() -> row count: every row re-derived from the session files (order and
+    // checkpoints kept)
     t.set(
         "index_rebuild",
         lua.create_async_function(|_, ()| async move {
-            tokio::task::spawn_blocking(|| {
-                mare_store::index::rebuild(&mare_shared::paths::sessions_dir(), &index_path())
-            })
-            .await
-            .map_err(rt_err)?
-            .map_err(rt_err)
+            tokio::task::spawn_blocking(|| ready_index()?.lock().unwrap_or_else(|e| e.into_inner()).rebuild())
+                .await
+                .map_err(rt_err)?
+                .map_err(rt_err)
         })?,
     )?;
     // file_contains(path, query) -> bool (streamed; for cancellable content search)

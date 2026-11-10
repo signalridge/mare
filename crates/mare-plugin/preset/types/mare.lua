@@ -2009,7 +2009,7 @@ function mare.store.list(dir) end
 function mare.store.files(path) end
 --- Delete a session and everything in `files(path)` under its lock: refused ("session locked
 --- by another process" / "already open in this process") while it is open. The index is the
---- caller's: append a tombstone `{id, deleted = true}` (never rebuild it).
+--- caller's: `index_append({id = id, path = path, deleted = true})` (never rebuild it).
 ---@async
 ---@param path string
 ---@return boolean ok, string? err
@@ -2028,16 +2028,63 @@ function mare.store.read_from_compaction(path) end
 ---@param n integer
 ---@return table[] last n entries
 function mare.store.read_tail(path, n) end
---- Append one short line to the session index (multi-process safe).
+--- A row of the session index (`<sessions dir>/index.sqlite`, SPEC §6.7): metadata derived
+--- from the session file, which stays the only source of truth (the index can be rebuilt).
+---@class mare.store.IndexRow
+---@field id string
+---@field path string
+---@field kind "main"|"fork"|"agent"
+---@field cwd string
+---@field project_root? string nearest ancestor of `cwd` holding `.git`
+---@field parent_session? string the fork origin / the sub-agent's owner
+---@field run_id? string sub-agent run
+---@field title? string the last `name` entry (a sub-agent: its label)
+---@field preview? string the first own prompt
+---@field labels? string[] the session tree's labels
+---@field archived boolean
+---@field archived_at? number ms
+---@field model? string
+---@field provider? string
+---@field git_branch? string
+---@field created number ms
+---@field updated number last message, ms
+---@field seq integer activity order (higher = more recent)
+---@field messages integer
+---@field branches integer
+---@field tokens_in integer
+---@field tokens_out integer
+---@field cost number
+--- After appending to a session file, bring its index row up to date with the file: every
+--- field is derived from the file (a catch-up parses only what was appended), `cwd` records
+--- where a live writer runs. The row moves to the top when it gained messages; a `name`,
+--- `label` or `archive` entry changes its column only. `{id, path, deleted = true}`: the
+--- session was deleted, drop its row (and its sub-agents'). Multi-process safe.
 ---@async
----@param entry {id: string, path?: string, cwd?: string, title?: string, preview?: string, updated?: number, messages?: integer, labels?: string[], deleted?: boolean}
+---@param entry {path?: string, cwd?: string, id?: string, deleted?: boolean}
+---@return mare.store.IndexRow? row
 function mare.store.index_append(entry) end
---- Sessions from the index, newest first (rebuilt from files if missing).
+--- Sessions from the index, newest first (by `seq`); built from the session files on first
+--- use. When the index can't be opened the session files are scanned instead (slower, logged).
+--- `scope`: "all" (default), "cwd" (`cwd`, default `mare.cwd`), "project" (the same
+--- `project_root`); `archived`: false (default), true, "any"; `kind`: "session" (default: main
+--- sessions and forks), "main", "fork", "agent", "any"; `nonempty`: only sessions with messages;
+--- `id`, `id_prefix`, `parent`: exact filters; `limit`, `offset`: one page. Returns the page and
+--- how many rows match in all.
 ---@async
----@return {id: string, path: string, cwd?: string, title?: string, preview?: string, updated?: number, messages?: integer, labels?: string[]}[]
-function mare.store.index_read() end
+---@param opts? {scope?: "all"|"cwd"|"project", cwd?: string, archived?: boolean|"any", kind?: "session"|"main"|"fork"|"agent"|"any", nonempty?: boolean, id?: string, id_prefix?: string, parent?: string, limit?: integer, offset?: integer}
+---@return mare.store.IndexRow[] rows
+---@return integer total
+function mare.store.index_read(opts) end
+--- Make the index agree with the session files: unchanged files are only stat'ed, changed ones
+--- caught up, unknown ones added, rows of deleted files dropped (the session plugin runs it in
+--- the background at startup).
 ---@async
----@return integer|nil count, nil when another process holds the lock
+---@return {files: integer, updated: integer, removed: integer, failed: integer}
+function mare.store.index_reconcile() end
+--- Re-derive every row from the session files in one transaction (order and resume
+--- checkpoints kept). Returns the row count.
+---@async
+---@return integer count
 function mare.store.index_rebuild() end
 ---@async
 ---@param path string

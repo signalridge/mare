@@ -40,9 +40,9 @@ shipped with syntect (MIT) — also one of two_face's / bat's bundled light them
 
 `crates/mare-store/src/reverse.rs` adapts the idea of Codex's
 `codex-rs/rollout/src/reverse_jsonl_scanner.rs` (reading a JSONL rollout backwards in chunks)
-and the session listing approach of `codex-rs/rollout/src/list.rs` (bounded head/tail reads,
-separate metadata) for `crates/mare-store/src/index.rs`. Copyright 2025 OpenAI, Apache-2.0
-(see the notice above).
+and the session listing approach of `codex-rs/rollout/src/list.rs` and `codex-rs/state`
+(metadata kept apart from the rollouts, paged listing) for `crates/mare-store/src/index/`
+(no code copied). Copyright 2025 OpenAI, Apache-2.0 (see the notice above).
 
 ## OpenAI Codex — command output and process hardening (Apache License 2.0)
 
@@ -665,13 +665,13 @@ Behaviour and structure ported, no code copied verbatim:
   `codex-rs/rollout/src/reverse_jsonl_scanner.rs`); `crates/mare-store/src/lib.rs` streams the
   strict validation and parse in bounded chunks the same way;
 - `crates/mare-store/src/lib.rs` `delete_session`: delete under the session's lock, refuse while
-  it is open elsewhere, take the sub-agent sessions along, and write an index tombstone instead
+  it is open elsewhere, take the sub-agent sessions along, and drop the index row instead
   of rebuilding the index (Codex `codex-rs/thread-store/src/local/delete_thread.rs`); `open_existing`: a resumed
   path must exist, never re-created headerless (pi `session-manager.ts` setSessionFile, Codex
   `rollout/src/session_index_tests.rs`); the parent-directory fsync after creating a session file (dsh
   `generation.ts`);
-- `crates/mare-store/src/index.rs`: an append starts on a fresh line after a torn one (Codex
-  `session_index_tests.rs`);
+- `crates/mare-store/src/index/scan.rs`: a torn last line is never indexed and waits for the
+  next catch-up (Codex `session_index_tests.rs`);
 - `crates/mare-plugin/preset/plugins/session.lua`: fork copies labels and prunes with the entries
   (pi `session-manager.ts` createBranchedSession, `labels.test.ts`); `set_leaf` refuses an unknown
   id (pi `branch()`); explicit lock release when a resume fails half-way (dsh `lease.ts`); a
@@ -685,6 +685,24 @@ Behaviour and structure ported, no code copied verbatim:
 
 Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section); Copyright (c) 2025 Mario Zechner,
 MIT (full text in the compaction section); DeepSeek Harness, MIT (license text in the dsh section).
+
+## SQLite (public domain) and rusqlite (MIT)
+
+The session metadata index (`crates/mare-store/src/index/`, SPEC §6.7) is an SQLite database
+accessed through rusqlite (https://github.com/rusqlite/rusqlite), a regular crates.io dependency
+of `mare-store`, with its `bundled` feature: libsqlite3-sys compiles the SQLite amalgamation
+(https://sqlite.org) into the mare binary.
+
+SQLite is in the public domain:
+
+    The author disclaims copyright to this source code. In place of a legal notice, here is a
+    blessing:
+        May you do good and not evil.
+        May you find forgiveness for yourself and forgive others.
+        May you share freely, never taking more than you give.
+
+rusqlite and libsqlite3-sys: Copyright (c) 2014-2021 The rusqlite developers. MIT License (full
+text as in the compaction section).
 
 ## termina (MIT OR MPL-2.0, used under MIT)
 

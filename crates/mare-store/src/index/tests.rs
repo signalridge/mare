@@ -1,0 +1,282 @@
+use super::*;
+use serde_json::{Value, json};
+use std::io::Write;
+
+fn append(p: &Path, lines: &[Value]) {
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(p).unwrap();
+    for l in lines {
+        writeln!(f, "{l}").unwrap();
+    }
+}
+
+fn header(id: &str, cwd: &str) -> Value {
+    json!({"type":"session","version":2,"id":id,"cwd":cwd,"created":1})
+}
+
+fn user(id: &str, text: &str, ts: i64) -> Value {
+    json!({"type":"message","id":id,"timestamp":ts,"message":{"role":"user","content":[{"type":"text","text":text}]}})
+}
+
+fn ids(rows: &[Row]) -> Vec<&str> {
+    rows.iter().map(|r| r.id.as_str()).collect()
+}
+
+fn all(ix: &Index) -> Vec<Row> {
+    ix.list(&Query { kinds: Kinds::Any, ..Default::default() }).unwrap().0
+}
+
+/// Order is the index's own counter: a row moves up when it gains messages (whatever the
+/// clock says), a rename / label / archive changes its column without reordering, and a
+/// session written while the index was offline is caught up from its watermark.
+#[test]
+fn rows_follow_their_files_and_sort_by_activity() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (a, b) = (root.join("--w--/a.jsonl"), root.join("--w--/b.jsonl"));
+    let mut ix = Index::open(root).unwrap();
+    assert_eq!(ix.status(), &Status::Created);
+    assert!(ix.ensure_built(&[]).unwrap());
+    append(&a, &[header("a", "/w"), user("1", "first", 2000)]);
+    append(&b, &[header("b", "/w"), user("1", "second", 1000)]); // the clock went back
+    ix.update(&a, Some("/w")).unwrap();
+    ix.update(&b, Some("/w")).unwrap();
+    assert_eq!(ids(&all(&ix)), ["b", "a"]);
+    append(&a, &[json!({"type":"name","name":"Named"}), json!({"type":"archive","archived":true,"timestamp":5})]);
+    let r = ix.update(&a, None).unwrap().unwrap();
+    assert_eq!((r.title.as_deref(), r.archived_at), (Some("Named"), Some(5)));
+    assert_eq!(ids(&all(&ix)), ["b", "a"], "a rename / archive doesn't reorder");
+    append(&a, &[user("2", "more", 10)]);
+    ix.update(&a, None).unwrap();
+    assert_eq!(ids(&all(&ix)), ["a", "b"], "new messages move it up");
+    assert_eq!(all(&ix)[0].message_count, 2);
+    // the live writer's directory is kept over the header's
+    assert_eq!(all(&ix)[0].cwd, "/w");
+    let unchanged = all(&ix);
+    ix.update(&a, None).unwrap();
+    assert_eq!(all(&ix), unchanged, "nothing appended: nothing changes");
+    // a file deleted behind the index's back loses its row on the next update
+    std::fs::remove_file(&b).unwrap();
+    assert_eq!(ix.update(&b, None).unwrap(), None);
+    assert_eq!(ids(&all(&ix)), ["a"]);
+}
+
+#[test]
+fn listing_filters_pages_and_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut ix = Index::open(root).unwrap();
+    ix.ensure_built(&[]).unwrap();
+    for (i, cwd) in ["/w", "/w", "/x", "/w"].iter().enumerate() {
+        let p = root.join(format!("--s--/{i}.jsonl"));
+        append(&p, &[header(&format!("id{i}"), cwd), user("1", "hi", i as i64)]);
+        ix.update(&p, None).unwrap();
+    }
+    let empty = root.join("--s--/empty.jsonl");
+    append(&empty, &[header("idE", "/w")]);
+    ix.update(&empty, None).unwrap();
+    let agent = root.join("--s--/agents/r/000-a.jsonl");
+    append(&agent, &[json!({"type":"session","id":"ag","parent_session":"id0","cwd":"/w"})]);
+    ix.update(&agent, None).unwrap();
+    append(&root.join("--s--/1.jsonl"), &[json!({"type":"archive","archived":true})]);
+    ix.update(&root.join("--s--/1.jsonl"), None).unwrap();
+
+    let q = |f: &dyn Fn(&mut Query)| {
+        let mut q = Query { archived: Some(false), ..Default::default() };
+        f(&mut q);
+        let (rows, total) = ix.list(&q).unwrap();
+        (ids(&rows).into_iter().map(str::to_string).collect::<Vec<_>>(), total)
+    };
+    assert_eq!(q(&|_| {}).0, ["idE", "id3", "id2", "id0"], "no agents, no archived");
+    assert_eq!(q(&|q| q.nonempty = true).0, ["id3", "id2", "id0"]);
+    assert_eq!(q(&|q| q.cwd = Some("/w".into())).0, ["idE", "id3", "id0"]);
+    assert_eq!(q(&|q| q.archived = Some(true)).0, ["id1"]);
+    assert_eq!(q(&|q| (q.limit, q.offset) = (Some(2), 1)), (vec!["id3".to_string(), "id2".to_string()], 4));
+    assert_eq!(q(&|q| q.id_prefix = Some("id2".into())).0, ["id2"]);
+    assert_eq!(q(&|q| (q.kinds, q.parent) = (Kinds::Agent, Some("id0".into()))).0, ["ag"]);
+    // the degraded listing (no database) filters the same way
+    let mut dq = Query { archived: Some(false), cwd: Some("/w".into()), ..Default::default() };
+    let (rows, _) = scan_list(root, &dq);
+    let mut got = ids(&rows);
+    got.sort();
+    assert_eq!(got, ["id0", "id3", "idE"]);
+    dq.kinds = Kinds::Agent;
+    assert_eq!(ids(&scan_list(root, &dq).0), ["ag"]);
+    // deleting a session drops its sub-agents' rows too
+    ix.remove(Some("id0"), None).unwrap();
+    assert!(all(&ix).iter().all(|r| r.id != "id0" && r.id != "ag"));
+}
+
+/// First run after the upgrade: rows come from the files; the old JSONL index lends its order
+/// and resume checkpoints and is renamed out of the way.
+#[test]
+fn first_build_imports_the_old_jsonl_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let (a, b, c) = (root.join("--w--/a.jsonl"), root.join("--w--/b.jsonl"), root.join("--w--/c.jsonl"));
+    append(&a, &[header("a", "/w"), user("1", "x", 3000)]);
+    append(&b, &[header("b", "/w"), user("1", "y", 1000)]);
+    append(&c, &[header("c", "/w"), user("1", "z", 2000)]);
+    let old = dir.path().join("data/index.jsonl");
+    let lines = [
+        json!({"id":"b","path":b,"seq":7,"updated":1000}),
+        json!({"id":"a","path":a,"seq":3,"updated":500}),
+        json!({"id":"gone","path":"/nowhere.jsonl","seq":9}),
+        json!({"checkpoint":b,"len":12,"mtime_ns":34}),
+    ];
+    append(&old, &lines);
+    let mut ix = Index::open(&root).unwrap();
+    assert!(ix.ensure_built(std::slice::from_ref(&old)).unwrap());
+    // a (seq 3) before b (seq 7); c, never indexed, merged in by its time (2000 > b's 1000)
+    assert_eq!(ids(&all(&ix)), ["c", "b", "a"]);
+    assert_eq!(ix.checkpoint(&b).unwrap(), Some(crate::Checkpoint { len: 12, mtime_ns: 34 }));
+    assert!(!old.exists() && dir.path().join("data/index.jsonl.migrated").exists());
+    assert!(!ix.ensure_built(&[]).unwrap(), "built once");
+    // an explicit rebuild keeps the order and the checkpoints
+    assert_eq!(ix.rebuild().unwrap(), 3);
+    assert_eq!(ids(&all(&ix)), ["c", "b", "a"]);
+    assert!(ix.checkpoint(&b).unwrap().is_some());
+}
+
+/// A file that isn't a database, or a schema version from elsewhere, is set aside and the
+/// index rebuilt from the session files.
+#[test]
+fn an_unusable_database_is_set_aside_and_rebuilt() {
+    for bad in [&b"not a database at all, just some text that is long enough to have a header"[..], &b"version"[..]] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let a = root.join("--w--/a.jsonl");
+        append(&a, &[header("a", "/w"), user("1", "x", 1)]);
+        let db = root.join(DB_NAME);
+        if bad == b"version" {
+            let c = Connection::open(&db).unwrap();
+            c.execute_batch("CREATE TABLE t (x); PRAGMA user_version = 99;").unwrap();
+        } else {
+            std::fs::write(&db, bad).unwrap();
+        }
+        let mut ix = Index::open(root).unwrap();
+        assert!(matches!(ix.status(), Status::Rebuilt(_)), "{:?}", ix.status());
+        assert!(ix.ensure_built(&[]).unwrap());
+        assert_eq!(ids(&all(&ix)), ["a"]);
+        let kept =
+            std::fs::read_dir(root).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(".bad-"));
+        assert!(kept, "the old file is kept aside");
+    }
+}
+
+/// Reconcile: unchanged files are only stat'ed, grown ones caught up, unknown ones added, rows
+/// of deleted files dropped.
+#[test]
+fn reconcile_brings_the_index_in_line_with_the_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let (a, b) = (root.join("--w--/a.jsonl"), root.join("--w--/b.jsonl"));
+    append(&a, &[header("a", "/w"), user("1", "x", 1)]);
+    append(&b, &[header("b", "/w"), user("1", "y", 2)]);
+    let s = ready(&root, &[]).unwrap();
+    assert_eq!(reconcile(&s).unwrap(), Reconciled { files: 2, ..Default::default() }, "nothing to do");
+    append(&a, &[user("2", "more", 3)]); // written by a mare that crashed before indexing it
+    std::fs::remove_file(&b).unwrap();
+    let c = root.join("--v--/c.jsonl");
+    append(&c, &[header("c", "/v")]);
+    let r = reconcile(&s).unwrap();
+    assert_eq!((r.files, r.updated, r.removed), (2, 2, 1));
+    let ix = s.lock().unwrap();
+    let rows = all(&ix);
+    assert_eq!(ids(&rows), ["a", "c"]);
+    assert_eq!(rows[0].message_count, 2);
+}
+
+const ROWS_PER_WRITER: usize = 25;
+
+/// Child mode: when MARE_INDEX_CHILD is set, this "test" is a writer process.
+#[test]
+fn index_writer_child() {
+    let Ok(root) = std::env::var("MARE_INDEX_CHILD") else { return };
+    let who = std::env::var("MARE_INDEX_WHO").unwrap_or_default();
+    let root = PathBuf::from(root);
+    let mut ix = Index::open(&root).unwrap();
+    for i in 0..ROWS_PER_WRITER {
+        let p = root.join(format!("--w{who}--/{i}.jsonl"));
+        append(&p, &[header(&format!("{who}-{i}"), "/w"), user("1", "x", i as i64)]);
+        ix.update(&p, None).unwrap();
+        append(&p, &[user("2", "y", i as i64)]);
+        ix.update(&p, None).unwrap();
+    }
+}
+
+/// Several processes writing at once: every row lands, every `seq` is distinct.
+#[test]
+fn concurrent_writers_from_processes() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    if std::env::var("MARE_INDEX_CHILD").is_ok() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let s = ready(&root, &[]).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let children: Vec<_> = (0..4)
+        .map(|w| {
+            std::process::Command::new(&exe)
+                .args(["--exact", "index::tests::index_writer_child", "--test-threads=1"])
+                .env("MARE_INDEX_CHILD", &root)
+                .env("MARE_INDEX_WHO", w.to_string())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    // reconcile concurrently: it must interleave, never lose a row
+    for _ in 0..5 {
+        let _ = reconcile(&s);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for mut c in children {
+        assert!(c.wait().unwrap().success());
+    }
+    let ix = s.lock().unwrap();
+    let rows = all(&ix);
+    assert_eq!(rows.len(), 4 * ROWS_PER_WRITER);
+    assert!(rows.iter().all(|r| r.message_count == 2), "every catch-up landed");
+    let seqs: HashSet<i64> = rows.iter().map(|r| r.seq).collect();
+    assert_eq!(seqs.len(), rows.len());
+}
+
+/// `cargo test -p mare-store bench_500 -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_500_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let proj = root.join("--w--");
+    for i in 0..500 {
+        let p = proj.join(format!("2026-01-01T00-{:02}-{:02}_s{i:04}.jsonl", i / 60, i % 60));
+        // every 50th session is big (~30MB): thousands of messages with padded text
+        let msgs = if i % 50 == 0 { 30_000 } else { 40 };
+        let mut lines = vec![header(&format!("s{i:04}"), "/w")];
+        for m in 0..msgs {
+            let text = format!("message {m} {}", "lorem ipsum ".repeat(if msgs > 1000 { 80 } else { 4 }));
+            lines.push(user(&format!("m{m}"), &text, m));
+        }
+        append(&p, &lines);
+    }
+    let total: u64 = session_files(&root).iter().map(|p| std::fs::metadata(p).unwrap().len()).sum();
+    let t = std::time::Instant::now();
+    let s = ready(&root, &[]).unwrap();
+    let build_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let t = std::time::Instant::now();
+    let r = reconcile(&s).unwrap();
+    let reconcile_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let t = std::time::Instant::now();
+    let (page, n) = s.lock().unwrap().list(&Query { limit: Some(100), ..Default::default() }).unwrap();
+    let list_ms = t.elapsed().as_secs_f64() * 1000.0;
+    eprintln!(
+        "500 sessions ({:.0} MB): build {build_ms:.0} ms · reconcile (unchanged) {reconcile_ms:.1} ms ({} files) · \
+         first page {list_ms:.2} ms ({} of {n})",
+        total as f64 / 1e6,
+        r.files,
+        page.len()
+    );
+    assert!(list_ms < 100.0);
+}

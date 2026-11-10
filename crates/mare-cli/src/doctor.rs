@@ -253,6 +253,7 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
                 &format!("half-written last entry, ignored and cut at the next resume: {}", torn.join("; ")),
             );
         }
+        session_index(&mut r, &root);
     }
 
     // runtime dir
@@ -388,6 +389,36 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
 /// The `permissions` plugin's configured writable directories (`writable`, and each extra preset's
 /// `writable`) that aren't existing directories, resolved like `mare.fs.resolve` (`~` expanded,
 /// relative to `cwd`). The plugin drops these from the sandbox roots without a word.
+/// The session index (`<sessions>/index.sqlite`, SPEC §6.7): ok / created / rebuilt (an
+/// unusable file set aside) / degraded (can't be opened: listings scan the session files), and
+/// its rows against the session files after a reconcile.
+fn session_index(r: &mut Report, root: &Path) {
+    let files = mare_store::index::session_files(root).len();
+    let s = match mare_store::index::ready(root, &mare_shared::paths::legacy_session_indexes()) {
+        Ok(s) => s,
+        Err(e) => {
+            r.line(false, "session index", &format!("degraded, /resume scans the session files: {e:#}"));
+            return;
+        }
+    };
+    let rec = mare_store::index::reconcile(&s);
+    let ix = s.lock().unwrap_or_else(|e| e.into_inner());
+    let rows = ix.count().unwrap_or(-1);
+    let (state, warn) = match ix.status() {
+        mare_store::index::Status::Ok => ("ok".to_string(), false),
+        mare_store::index::Status::Created => ("created".to_string(), false),
+        mare_store::index::Status::Rebuilt(why) => (format!("rebuilt ({why})"), true),
+    };
+    let note = match rec {
+        Ok(rec) if rec.failed > 0 => format!("; {} files without a session header aren't indexed", rec.failed),
+        Ok(_) => String::new(),
+        Err(e) => format!("; reconcile failed: {e:#}"),
+    };
+    let ok = !warn && note.is_empty() && rows == files as i64;
+    let detail = format!("{state}: {rows} rows, {files} session files ({} journal){note}", ix.journal_mode());
+    r.check(ok, true, "session index", &detail);
+}
+
 fn missing_writable_dirs(config: &serde_json::Value, cwd: &Path) -> Vec<String> {
     let Some(perm) = config.get("plugins").and_then(|p| p.get("permissions")) else { return vec![] };
     let mut lists = vec![perm.get("writable")];

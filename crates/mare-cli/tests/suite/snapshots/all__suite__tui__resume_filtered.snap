@@ -5,13 +5,13 @@ expression: t.snap().await
 ---
  ╭─ Resume session  This directory │ All ─────────────────────────────────────╮
  │ / flaky▏                                                                   │
- │   fix the flaky test  just now · sb                                        │
+ │   fix the flaky test  just now · 1 msgs · sb                               │
  ╰─────────────────────────────────────────────────────────────────── 1 of 1 ─╯
  ╭─ Preview ──────────────────────────────────────────────────────────────────╮
  │ fix the flaky test                                                         │
  │                                                                            │
  │ updated  just now                                                          │
- │ messages ?                                                                 │
+ │ messages 1                                                                 │
  │ id       sb                                                                │
  │ cwd      <tmp> │
  │                                                                            │
