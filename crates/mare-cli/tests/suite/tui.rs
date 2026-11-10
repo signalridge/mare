@@ -291,7 +291,10 @@ async fn resizing_rewraps_history_and_a_resize_mid_stream_loses_nothing() {
         assert!(screen.contains("zulu"), "{screen}");
         // resize while the second answer streams: it ends once, complete
         t.submit("second").await;
-        t.until("streaming to start", |s| s.contains("alpha bravo") && s.matches("alpha").count() >= 2).await;
+        // count in scrollback and screen: a first-run notice card (Windows) can push the first
+        // answer off the screen
+        t.until_vt("streaming to start", |t| format!("{}{}", t.history(), t.screen()).matches("alpha").count() >= 2)
+            .await;
         t.resize(70, 20).await;
         t.idle().await;
         let hist = t.history();
@@ -889,6 +892,10 @@ async fn no_color_writes_no_color_sequences() {
         t.submit("hi").await;
         t.idle().await;
         t.key(KeyCode::Char('?'), Modifiers::NONE);
+        // the menu can take more than one frame to appear (Windows CI): wait for it, then move the
+        // selection so the next frame redraws the selected row (waiting consumed earlier output)
+        t.until("the key menu", |s| s.contains("─ Keys ─")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
         t.vt.frame().await;
         let out = String::from_utf8_lossy(&t.vt.output()).into_owned();
         unsafe { std::env::remove_var("NO_COLOR") };

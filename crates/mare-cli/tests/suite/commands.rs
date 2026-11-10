@@ -357,8 +357,9 @@ async fn memory_add_appends_to_the_project_agents_md() {
             std::fs::read_to_string(env.cwd.join("AGENTS.md")).unwrap().contains("- use tabs")
         })
         .await;
+        // the notice follows the write: under load it can land a moment later
+        wait_until(5, "the next-session notice", || async { notices(&h).await.contains("next session") }).await;
         assert_eq!(std::fs::read_to_string(env.cwd.join("AGENTS.md")).unwrap(), "# Rules\n- old\n- use tabs\n");
-        assert!(notices(&h).await.contains("next session"));
         h.shutdown().await;
     })
     .await

@@ -109,7 +109,7 @@ async fn default_tier_runs_restricted_network_as_partial_via_permissions() {
     local(async {
         let mut env = TestEnv::new().await;
         env.set_var("MARE_SANDBOX_HELPER", mare_bin());
-        let mut b = env.host().config(serde_json::json!({ "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } }));
+        let mut b = env.host().no_session().config(serde_json::json!({ "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } }));
         b.opts.project_trusted = true;
         let h = b.build().await;
         let mech: String = eval(&h, "return mare.proc.sandbox.capabilities().mechanism").await;
@@ -151,8 +151,12 @@ async fn an_approved_write_lands_in_a_project_under_temp() {
         let temp = dunce::canonicalize(std::env::temp_dir()).unwrap();
         assert!(env.cwd.starts_with(&temp), "{} is not under %TEMP% ({})", env.cwd.display(), temp.display());
         let cwd = env.cwd.clone();
-        let h =
-            env.host().config(serde_json::json!({ "plugins": { "permissions": { "enabled": true } } })).build().await;
+        let h = env
+            .host()
+            .no_session()
+            .config(serde_json::json!({ "plugins": { "permissions": { "enabled": true } } }))
+            .build()
+            .await;
         expose(&h);
         let (content, asks): (String, i64) = eval(
             &h,
@@ -190,7 +194,8 @@ async fn an_approved_bash_write_lands_in_a_second_directory_under_temp() {
         // trusted (`auto`): a command asking for a second directory under %TEMP%
         let other = tempfile::tempdir().unwrap();
         let other = dunce::canonicalize(other.path()).unwrap();
-        let mut b = env.host().config(serde_json::json!({ "plugins": { "permissions": { "enabled": true } } }));
+        let mut b =
+            env.host().no_session().config(serde_json::json!({ "plugins": { "permissions": { "enabled": true } } }));
         b.opts.project_trusted = true;
         let h = b.build().await;
         expose(&h);
@@ -247,7 +252,7 @@ async fn an_approved_write_lands_in_a_workspace_containing_temp() {
         ));
 
         let h =
-            env.host().config(serde_json::json!({ "plugins": { "permissions": { "enabled": true } } })).build().await;
+            env.host().no_session().config(serde_json::json!({ "plugins": { "permissions": { "enabled": true } } })).build().await;
         expose(&h);
         exec(&h, r#"N = {}; mare.ui.notify = function(t) N[#N + 1] = tostring(t) end"#).await;
         // untrusted: the read-only preset; the approved write runs with the workspace writable
@@ -299,7 +304,8 @@ async fn git_bash_under_the_sandbox_works_or_reports_msys_unsupported() {
     local(async {
         let mut env = TestEnv::new().await;
         env.set_var("MARE_SANDBOX_HELPER", mare_bin());
-        let mut b = env.host().config(serde_json::json!({ "plugins": { "permissions": { "enabled": true } } }));
+        let mut b =
+            env.host().no_session().config(serde_json::json!({ "plugins": { "permissions": { "enabled": true } } }));
         b.opts.project_trusted = true;
         let h = b.build().await;
         expose(&h);
