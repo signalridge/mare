@@ -22,6 +22,10 @@
 //!   (Yazi `package.rs`); fetches run in parallel up to `mare.o.pkg.concurrency` (lazy.nvim
 //!   `concurrency`, default 8); a disabled package keeps its lock entry (lazy `lock.lua`);
 //! - missing packages are installed at startup before plugins load ([`install_missing`]);
+//! - a lock entry records a content hash of the checkout ([`content_hash`], Yazi `hash.rs`),
+//!   checked by `restore` and at startup; an older lock without one is accepted;
+//! - besides `plugins/`, a package's `skills/`, `prompts/`, `themes/` and `types/` are found
+//!   through [`content_dirs`] (`types/` mirrored for LuaLS by [`refresh_types`]);
 //! - a package's `mare-pkg.toml` may say `requires = ">=0.4"`; an unsatisfied requirement keeps
 //!   it from loading ([`problems`] says why); its `dependencies` order the load;
 //! - extras (SPEC §3.3 part 3.5, after LazyVim): the plugins of `signalridge/mare-plugins` (and
@@ -154,6 +158,10 @@ pub struct LockEntry {
     /// `lock.lua` records it too)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// `sha256:<hex>` of the checkout's files when it was locked (Yazi `hash.rs`), verified by
+    /// `restore` and at startup ([`problems`]); an older lock without one is accepted as is
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
 }
 
 /// A log line sink (the CLI prints; `/pkg` collects).
@@ -510,7 +518,206 @@ pub fn problems(cfg: &serde_json::Value) -> Vec<String> {
             out.push(format!("package {} not loaded: {why}", s.name));
         }
     }
+    out.extend(hash_problems(cfg));
     out
+}
+
+/// Startup check of the lock's content hashes (SPEC §3.3 lock): a checkout at its locked commit,
+/// with nothing changed per git, whose files still differ from the hash is reported. Checkouts
+/// with local edits, untracked files or another commit checked out are what `/pkg` flags
+/// already; an entry without a hash (an older lock) is accepted.
+fn hash_problems(cfg: &serde_json::Value) -> Vec<String> {
+    let Ok(lock) = read_lock() else { return vec![] };
+    let o = PkgOptions::from_config(cfg);
+    let mut seen = BTreeSet::new();
+    let mut out = vec![];
+    for s in specs(cfg).into_iter().filter(|s| s.dir.is_none()) {
+        let Some(e) = lock.packages.get(&s.name).filter(|e| e.url == s.url && e.hash.is_some()) else { continue };
+        let dir = checkout_dir(&s.url);
+        if !dir.join(".git").exists() || !seen.insert(dir.clone()) {
+            continue;
+        }
+        if let HashCheck::Mismatch(msg) = verify_hash(&o, &dir, e) {
+            out.push(format!("package {}: {msg}", s.name));
+        }
+    }
+    out
+}
+
+// ---- package contents (SPEC §3.3 part two) ------------------------------------------------------
+
+/// What a package may ship besides `plugins/`: `skills/`, `prompts/`, `themes/` and `types/`
+/// (LuaLS definitions).
+pub const CONTENT_KINDS: &[&str] = &["skills", "prompts", "themes", "types"];
+
+/// `(package, <root>/<kind>)` of the installed, loadable packages that have that directory, in
+/// load order. `only` narrows a package's plugins, not its other contents.
+pub fn content_dirs(cfg: &serde_json::Value, kind: &str) -> Vec<(String, PathBuf)> {
+    if !CONTENT_KINDS.contains(&kind) {
+        return vec![];
+    }
+    installed(cfg)
+        .into_iter()
+        .filter_map(|p| {
+            let d = p.dir.join(kind);
+            d.is_dir().then_some((p.name, d))
+        })
+        .collect()
+}
+
+/// Where the packages' `types/` are mirrored for LuaLS (`.luarc.json` `workspace.library` lists
+/// it next to the runtime types): one directory per package.
+pub fn types_dir() -> PathBuf {
+    mare_shared::paths::data_dir().join("package-types")
+}
+
+/// Mirror every installed package's `types/*.lua` into [`types_dir`]; files already identical
+/// are left alone and those of packages no longer installed are removed.
+pub fn refresh_types(cfg: &serde_json::Value) -> Result<()> {
+    let root = types_dir();
+    let mut want: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
+    for (name, dir) in content_dirs(cfg, "types") {
+        let seg: String =
+            name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect();
+        for (rel, f) in walk_files(&dir) {
+            if rel.ends_with(".lua") && f.is_file() {
+                want.insert(root.join(&seg).join(&rel), std::fs::read(&f)?);
+            }
+        }
+    }
+    if want.is_empty() && !root.exists() {
+        return Ok(());
+    }
+    for (_, f) in walk_files(&root) {
+        if !want.contains_key(&f) {
+            let _ = std::fs::remove_file(&f);
+            let mut p = f.parent().map(Path::to_path_buf);
+            while let Some(d) = p.filter(|d| *d != root && std::fs::remove_dir(d).is_ok()) {
+                p = d.parent().map(Path::to_path_buf);
+            }
+        }
+    }
+    for (p, bytes) in want {
+        if std::fs::read(&p).ok().as_deref() == Some(bytes.as_slice()) {
+            continue;
+        }
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&p, bytes).with_context(|| format!("writing {}", p.display()))?;
+    }
+    Ok(())
+}
+
+/// Every file under `dir` (symlinks not followed, `.git` skipped) as (`/`-separated relative
+/// path, full path), sorted by the relative path.
+fn walk_files(dir: &Path) -> Vec<(String, PathBuf)> {
+    fn go(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if e.file_name() == ".git" {
+                continue;
+            }
+            let p = e.path();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                go(base, &p, out);
+            } else {
+                let rel = p.strip_prefix(base).unwrap_or(&p);
+                let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+                out.push((rel.join("/"), p));
+            }
+        }
+    }
+    let mut out = vec![];
+    go(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+// ---- content hash (Yazi `hash.rs`) --------------------------------------------------------------
+
+/// `sha256:<hex>` over a checkout's files (paths and contents; a symlink by its target; `.git`
+/// left out): what the lock records next to the commit.
+pub fn content_hash(dir: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for (rel, p) in walk_files(dir) {
+        let meta = std::fs::symlink_metadata(&p)?;
+        if meta.file_type().is_symlink() {
+            let target = std::fs::read_link(&p)?;
+            h.update(b"L\0");
+            h.update(rel.as_bytes());
+            h.update(b"\0");
+            h.update(target.to_string_lossy().replace('\\', "/").as_bytes());
+        } else {
+            let bytes = std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?;
+            h.update(b"F\0");
+            h.update(rel.as_bytes());
+            h.update(b"\0");
+            h.update((bytes.len() as u64).to_le_bytes());
+            h.update(&bytes);
+        }
+        h.update(b"\0");
+    }
+    Ok(format!("sha256:{}", h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()))
+}
+
+/// Nothing in the checkout differs from its HEAD per git: no edits, no untracked or ignored
+/// files (a hash taken then is the commit's content).
+fn pristine(o: &PkgOptions, dir: &Path) -> bool {
+    o.git(Some(dir), &["status", "--porcelain", "--ignored", "--untracked-files=all"])
+        .is_ok_and(|s| s.trim().is_empty())
+}
+
+/// The hash to lock for a checkout at `commit`: taken when the checkout is pristine (and then it
+/// must match the previous entry's hash for the same commit — never silently re-locked);
+/// otherwise the previous entry's hash for the same commit is kept (none for a new commit).
+fn lock_hash(o: &PkgOptions, dir: &Path, commit: &str, prev: Option<&LockEntry>) -> Result<Option<String>> {
+    let prev = prev.filter(|e| e.commit == commit).and_then(|e| e.hash.clone());
+    if !pristine(o, dir) {
+        return Ok(prev);
+    }
+    let have = content_hash(dir)?;
+    if let Some(want) = prev
+        && want != have
+    {
+        bail!(
+            "content hash mismatch at the locked commit {} (lock {want}, checkout {have}): its files differ from what was locked — delete {} and run `mare pkg sync` to reinstall",
+            short(commit),
+            dir.display()
+        );
+    }
+    Ok(Some(have))
+}
+
+enum HashCheck {
+    /// matches, or there's no hash to compare (an older lock)
+    Ok,
+    /// not comparable: local edits / untracked files / another commit checked out
+    Skipped(String),
+    Mismatch(String),
+}
+
+fn verify_hash(o: &PkgOptions, dir: &Path, e: &LockEntry) -> HashCheck {
+    let Some(want) = &e.hash else { return HashCheck::Ok };
+    let have = match content_hash(dir) {
+        Ok(h) => h,
+        Err(err) => return HashCheck::Mismatch(format!("content hash not computed: {err:#}")),
+    };
+    if &have == want {
+        return HashCheck::Ok;
+    }
+    if head(o, dir).as_deref() != Some(e.commit.as_str()) {
+        return HashCheck::Skipped("not at the locked commit".into());
+    }
+    if !pristine(o, dir) {
+        return HashCheck::Skipped("local changes or untracked files".into());
+    }
+    HashCheck::Mismatch(format!(
+        "content hash mismatch at the locked commit {} (lock {want}, checkout {have}): its files differ from what was locked — delete {} and run `mare pkg sync` to reinstall",
+        short(&e.commit),
+        dir.display()
+    ))
 }
 
 // ---- lock ---------------------------------------------------------------------------------------
@@ -802,7 +1009,8 @@ fn install_one(o: &PkgOptions, s: &PackageSpec, lock: &SharedLock, log: Log) -> 
     flag_local_changes(o, &dir, log);
     log(format!("  ⎿ {}", short(&commit)));
     let branch = branch_of(o, &dir, &s.target);
-    lock.commit(&s.name, LockEntry { url: s.url.clone(), commit, rev: desc, branch })
+    let hash = lock_hash(o, &dir, &commit, locked.as_ref())?;
+    lock.commit(&s.name, LockEntry { url: s.url.clone(), commit, rev: desc, branch, hash })
 }
 
 /// Run `f` for each package on up to `concurrency` threads (lazy.nvim runs tasks in parallel;
@@ -916,6 +1124,16 @@ pub fn unavailable(cfg: &serde_json::Value) -> Vec<String> {
 /// reported to the caller, which decides whether startup may continue. Returns failures in
 /// declaration order; successful installs are passed to `on_installed`.
 pub fn install_missing(cfg: &serde_json::Value, on_installed: &mut dyn FnMut(&str)) -> Vec<String> {
+    install_missing_with_progress(cfg, on_installed, &mut |_| ())
+}
+
+/// [`install_missing`] reporting progress as it goes (SPEC §3.3: shown in the activity area):
+/// `Installing packages (0/2): a, b` first, then `(k/n)` and the package that just finished.
+pub fn install_missing_with_progress(
+    cfg: &serde_json::Value,
+    on_installed: &mut dyn FnMut(&str),
+    on_progress: &mut dyn FnMut(String),
+) -> Vec<String> {
     let o = PkgOptions::from_config(cfg);
     let all = specs(cfg);
     migrate_legacy(&all);
@@ -928,7 +1146,25 @@ pub fn install_missing(cfg: &serde_json::Value, on_installed: &mut dyn FnMut(&st
         Ok(l) => SharedLock(Mutex::new(l)),
         Err(e) => return vec![format!("packages not installed: {e:#}")],
     };
-    let results = run_each(&o, &missing, &mut |_| (), |s, log| install_one(&o, s, &lock, log));
+    let total = missing.len();
+    let shown = |s: &PackageSpec| s.display.clone().unwrap_or_else(|| s.name.clone());
+    on_progress(format!(
+        "Installing packages (0/{total}): {}",
+        missing.iter().map(shown).collect::<Vec<_>>().join(", ")
+    ));
+    let mut done = 0;
+    let results = run_each(
+        &o,
+        &missing,
+        &mut |l| {
+            // run_each opens each finished package's block with `● name`
+            if let Some(name) = l.strip_prefix("● ") {
+                done += 1;
+                on_progress(format!("Installing packages ({done}/{total}): {name} done"));
+            }
+        },
+        |s, log| install_one(&o, s, &lock, log),
+    );
     let mut notices = vec![];
     for (name, r) in results {
         match r {
@@ -1041,7 +1277,8 @@ pub fn upgrade(cfg: &serde_json::Value, only: Option<&str>, log: Log) -> Result<
             None => log(format!("  ⎿ {}", short(&commit))),
         }
         let branch = branch_of(&o, &dir, &s.target);
-        lock.commit(&s.name, LockEntry { url: s.url.clone(), commit, rev: s.target.descriptor(), branch })
+        let hash = lock_hash(&o, &dir, &commit, locked.as_ref().filter(|e| e.url == s.url))?;
+        lock.commit(&s.name, LockEntry { url: s.url.clone(), commit, rev: s.target.descriptor(), branch, hash })
     });
     let l = lock.into_inner();
     if !lock_file_exists() {
@@ -1083,7 +1320,14 @@ pub fn restore_only(cfg: &serde_json::Value, only: Option<&str>, log: Log) -> Re
             }
         };
         log(format!("  ⎿ {}", short(&commit)));
-        Ok(())
+        match verify_hash(&o, &dir, e) {
+            HashCheck::Ok => Ok(()),
+            HashCheck::Skipped(why) => {
+                log(format!("  ⎿ content hash not checked: {why}"));
+                Ok(())
+            }
+            HashCheck::Mismatch(msg) => Err(anyhow::anyhow!("{msg}")),
+        }
     });
     failures(results)
 }

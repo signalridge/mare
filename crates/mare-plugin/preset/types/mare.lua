@@ -2189,6 +2189,11 @@ function mare.pkg.set_extra(name, on) end
 function mare.pkg.fetch_catalog() end
 ---@return string text mare's NEWS.md
 function mare.pkg.mare_news() end
+--- The installed packages' `skills/`, `prompts/`, `themes/` or `types/` directories, in load
+--- order (SPEC §3.3 part two; context reads skills and prompts, theme-default themes).
+---@param kind "skills"|"prompts"|"themes"|"types"
+---@return {name: string, dir: string}[]
+function mare.pkg.dirs(kind) end
 ---@type string
 mare.pkg.extras_repo = "signalridge/mare-plugins"
 

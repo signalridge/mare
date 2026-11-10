@@ -159,9 +159,12 @@ mare.plugin("three", { k = 2 })
     .await
 }
 
-/// A fake extras catalog (the checkout of signalridge/mare-plugins) under this MARE_HOME.
-fn catalog(home: &Path) {
-    let root = home.join("data/packages/github.com/signalridge/mare-plugins");
+/// A fake extras catalog (SPEC §3.3 part 3.5 tests): a git repository in a temporary directory,
+/// reached through a `file://` address — git's `url.<file://…>.insteadOf` stands in for
+/// signalridge/mare-plugins — and fetched the way `/pkg` does. Keep the returned directory alive.
+fn catalog(env: &mut TestEnv) -> tempfile::TempDir {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
     for (name, toml) in [
         (
             "rust",
@@ -175,23 +178,32 @@ fn catalog(home: &Path) {
         std::fs::write(d.join("mare-pkg.toml"), toml).unwrap();
         std::fs::write(d.join("init.lua"), format!("return {{ name = {name:?} }}\n")).unwrap();
     }
-    std::fs::write(d(&root, "plugins/docs/NEWS.md"), "## 1.1.0\n- docs got better\n").unwrap();
+    std::fs::write(root.join("plugins/docs/NEWS.md"), "## 1.1.0\n- docs got better\n").unwrap();
     std::fs::write(
         root.join("extras.toml"),
         "[renamed]\n\"lang.rusty\" = \"lang.rust\"\n[deprecated]\n\"tools.old\" = \"merged into tools.docs\"\n",
     )
     .unwrap();
-}
-
-fn d(root: &Path, rel: &str) -> std::path::PathBuf {
-    root.join(rel)
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "catalog"]);
+    let url = format!("file://{}", root.display());
+    env.set_var("GIT_CONFIG_COUNT", "1");
+    env.set_var("GIT_CONFIG_KEY_0", format!("url.{url}.insteadOf"));
+    env.set_var("GIT_CONFIG_VALUE_0", "https://github.com/signalridge/mare-plugins.git");
+    let mut log = vec![];
+    let r = mare_pkg::fetch_catalog(&mut |l| log.push(l));
+    assert!(r.is_ok(), "{r:?} {log:?}");
+    let checkout = env.home.path().join("data/packages/github.com/signalridge/mare-plugins");
+    assert!(checkout.join(".git").exists() && checkout.join("plugins/rust/mare-pkg.toml").exists(), "{log:?}");
+    repo
 }
 
 #[tokio::test]
 async fn extras_are_recommended_by_project_markers_never_conflicting_and_renames_migrate() {
     local(async {
-        let env = TestEnv::new().await;
-        catalog(env.home.path());
+        let mut env = TestEnv::new().await;
+        let _catalog = catalog(&mut env);
         std::fs::write(env.cwd.join("Cargo.toml"), "[package]\n").unwrap();
         // recommended by the project's marker file; nothing enabled yet
         let list = mare_pkg::extras(&env.cwd).unwrap();
@@ -227,8 +239,8 @@ async fn extras_are_recommended_by_project_markers_never_conflicting_and_renames
 #[tokio::test]
 async fn news_is_shown_once_after_an_upgrade_and_not_on_a_fresh_install() {
     local(async {
-        let env = TestEnv::new().await;
-        catalog(env.home.path());
+        let mut env = TestEnv::new().await;
+        let _catalog = catalog(&mut env);
         mare_pkg::set_extra("tools.docs", true).unwrap();
         let h = env.host().no_session().build().await;
         global(&h, "P", h.service_table("pkg").unwrap());
@@ -574,11 +586,22 @@ async fn interactive_start_waits_for_first_frame_before_installing_required_pack
         let ui = mare_shared::ui::UiShared::new();
         let (tx, rx) = tokio::sync::oneshot::channel();
         let startup = tokio::task::spawn_local(mare_host::Host::with_ui_first_frame(opts, ui, tx));
-        let release = tokio::time::timeout(std::time::Duration::from_secs(5), rx).await.unwrap().unwrap();
+        let mare_host::InstallStart { shown, mut progress } =
+            tokio::time::timeout(std::time::Duration::from_secs(5), rx).await.unwrap().unwrap();
         assert!(!startup.is_finished(), "host must wait for the input frame");
         assert!(mare_pkg::installed(&json!({ "packages": [{ "name": "me/startup", "url": repo.path() }] })).is_empty());
-        release.send(()).unwrap();
+        shown.send(()).unwrap();
         let h = tokio::time::timeout(std::time::Duration::from_secs(30), startup).await.unwrap().unwrap().unwrap();
+        // the activity area's progress lines (SPEC §3.3), closed once installation is over
+        let mut lines = vec![];
+        while let Some(l) = progress.recv().await {
+            lines.push(l);
+        }
+        assert_eq!(
+            lines,
+            ["Installing packages (0/1): me/startup", "Installing packages (1/1): me/startup done"],
+            "{lines:?}"
+        );
         assert!(eval::<bool>(&h, "return mare.g.startup_probe == true").await);
         assert!(h.kernel.plugin_status().iter().any(|(name, _, active)| name == "permissions" && *active));
         assert!(h.prompt("hello", json!({})).await.unwrap()["error"].is_null());
@@ -605,7 +628,7 @@ async fn interactive_start_blocks_requests_for_a_missing_package() {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let startup =
             tokio::task::spawn_local(mare_host::Host::with_ui_first_frame(opts, mare_shared::ui::UiShared::new(), tx));
-        tokio::time::timeout(std::time::Duration::from_secs(5), rx).await.unwrap().unwrap().send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), rx).await.unwrap().unwrap().shown.send(()).unwrap();
         let result = tokio::time::timeout(std::time::Duration::from_secs(30), startup).await.unwrap().unwrap();
         let h = result.expect("startup must not refuse a missing package");
         let reason = blocked_reason(&h).await.expect("the first request is blocked");
@@ -674,7 +697,7 @@ async fn interactive_frame_and_input_precede_slow_package_install() {
                 Err(e) => panic!("reading startup pty: {e}"),
             }
             let screen = parser.screen().contents();
-            if started.exists() && screen.contains("Installing required plugins") && !queued {
+            if started.exists() && screen.contains("Installing packages (0/1): me/slow") && !queued {
                 master.write_all(b"hello\r").unwrap();
                 queued = true;
             }
@@ -719,7 +742,7 @@ async fn interactive_start_blocks_requests_for_a_failed_package_plugin() {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let startup =
             tokio::task::spawn_local(mare_host::Host::with_ui_first_frame(opts, mare_shared::ui::UiShared::new(), tx));
-        tokio::time::timeout(std::time::Duration::from_secs(5), rx).await.unwrap().unwrap().send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), rx).await.unwrap().unwrap().shown.send(()).unwrap();
         let result = tokio::time::timeout(std::time::Duration::from_secs(30), startup).await.unwrap().unwrap();
         let h = result.expect("startup must not refuse a failed plugin");
         let reason = blocked_reason(&h).await.expect("the first request is blocked");
@@ -785,6 +808,112 @@ async fn a_failed_user_plugin_blocks_requests_without_packages_until_reload() {
         assert_eq!(out["notices"], json!([]), "{out}");
         assert_eq!(blocked_reason(&h).await, None, "a full reload lifts the block");
         h.shutdown().await;
+    })
+    .await
+}
+
+/// SPEC §3.3 part two: a package's `skills/`, `prompts/`, `themes/` and `types/` are loaded
+/// besides its `plugins/` — skills and prompt templates by context (the user's own win on a
+/// name), themes by theme-default (`flavor = "<name>"`), types mirrored for LuaLS.
+#[tokio::test]
+async fn package_skills_prompts_themes_and_types_are_loaded() {
+    local(async {
+        let env = TestEnv::new().await;
+        let repo = tempfile::tempdir().unwrap();
+        let r = repo.path();
+        let put = |rel: &str, text: &str| {
+            std::fs::create_dir_all(r.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(r.join(rel), text).unwrap();
+        };
+        put("skills/pkg-skill/SKILL.md", "---\nname: pkg-skill\ndescription: from a package\n---\nbody\n");
+        put("skills/shadowed/SKILL.md", "---\nname: shadowed\ndescription: the package's\n---\n");
+        put("prompts/pkgprompt.md", "package prompt $1\n");
+        put("themes/pkgstyles.lua", "return { MareBorderSearch = { fg = '#123456' } }\n");
+        put("themes/pkgpal.lua", "return { base = 'light', palette = { accent2 = '#0000aa' } }\n");
+        put("types/pkg.lua", "---@meta\n---@class PkgThing\n");
+        git(r, &["init", "-q", "-b", "main"]);
+        git(r, &["add", "-A"]);
+        git(r, &["commit", "-q", "-m", "content"]);
+        let user_skill = env.config_dir().join("skills/shadowed/SKILL.md");
+        std::fs::create_dir_all(user_skill.parent().unwrap()).unwrap();
+        std::fs::write(&user_skill, "---\nname: shadowed\ndescription: the user's\n---\n").unwrap();
+        // the user's skill directory (absolute: `~/.config/mare/skills` is outside MARE_HOME)
+        let user_skills = env.config_dir().join("skills").to_string_lossy().into_owned();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            format!(
+                "mare.setup {{ model = 'faux/echo', flavor = 'pkgstyles' }}\nmare.plugin('context', {{ skill_dirs = {{ {user_skills:?} }} }})\nmare.packages {{ {{ 'me/content', url = {:?} }} }}\n",
+                format!("file://{}", r.display())
+            ),
+        )
+        .unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        global(&h, "X", h.service_table("context").unwrap());
+        let (skill, shadowed, prompt, border): (bool, String, bool, String) = eval(
+            &h,
+            r#"local skill, shadowed = false, nil
+               for _, s in ipairs(X:skills(nil)) do
+                 if s.name == "pkg-skill" then skill = true end
+                 if s.name == "shadowed" then shadowed = s.description end
+               end
+               local prompt = false
+               for _, t in ipairs(X:templates(nil)) do prompt = prompt or t.name == "pkgprompt" end
+               return skill, shadowed, prompt, tostring((mare.ui.style("MareBorderSearch") or {}).fg)"#,
+        )
+        .await;
+        assert!(skill, "the package's skill is listed");
+        assert_eq!(shadowed, "the user's", "the user's skill shadows the package's");
+        assert!(prompt, "the package's prompt template is listed");
+        assert_eq!(border.to_lowercase(), "#123456", "the package's theme is the chosen flavor");
+        // a palette theme: the built-in light palette with the package's accent2
+        exec(&h, "mare.o.flavor = 'pkgpal'").await;
+        h.kernel.emit_json("option/changed", json!({ "name": "flavor", "value": "pkgpal" })).await;
+        let border: String = eval(&h, "return tostring((mare.ui.style('MareBorderSearch') or {}).fg)").await;
+        assert_eq!(border.to_lowercase(), "#0000aa", "palette theme");
+        let types = mare_pkg::types_dir();
+        assert!(std::fs::read_dir(&types).unwrap().flatten().any(|d| d.path().join("pkg.lua").exists()), "{types:?}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// SPEC §3.3 lock: an entry carries the checkout's content hash; `restore` and startup verify it
+/// (a mismatch is a clear error), an older lock without one is accepted.
+#[tokio::test]
+async fn lock_content_hash_is_recorded_and_verified_by_restore_and_at_startup() {
+    local(async {
+        let _env = TestEnv::new().await;
+        let repo = package_repo("hashed", None, "v1.0.0");
+        let cfg = json!({ "packages": [{ "name": "me/hashed", "url": repo.path() }] });
+        mare_pkg::sync(&cfg, &mut |_| ()).unwrap();
+        let lock_path = mare_shared::paths::lock_file();
+        let read =
+            || -> serde_json::Value { serde_json::from_str(&std::fs::read_to_string(&lock_path).unwrap()).unwrap() };
+        let hash = read()["packages"]["me/hashed"]["hash"].as_str().unwrap().to_string();
+        assert!(hash.starts_with("sha256:") && hash.len() == 7 + 64, "{hash}");
+        assert!(mare_pkg::problems(&cfg).is_empty(), "{:?}", mare_pkg::problems(&cfg));
+        mare_pkg::restore(&cfg, &mut |_| ()).unwrap();
+        // a lock whose hash no longer matches the (unchanged per git) checkout
+        let mut lock = read();
+        lock["packages"]["me/hashed"]["hash"] = json!(format!("sha256:{}", "0".repeat(64)));
+        std::fs::write(&lock_path, lock.to_string()).unwrap();
+        let problems = mare_pkg::problems(&cfg).join("\n");
+        assert!(problems.contains("me/hashed") && problems.contains("content hash mismatch"), "{problems}");
+        let err = mare_pkg::restore(&cfg, &mut |_| ()).unwrap_err().to_string();
+        assert!(err.contains("content hash mismatch"), "{err}");
+        let err = mare_pkg::sync(&cfg, &mut |_| ()).unwrap_err().to_string();
+        assert!(err.contains("content hash mismatch"), "sync never re-locks over a mismatch: {err}");
+        // an older lock without a hash: accepted, nothing reported
+        lock["packages"]["me/hashed"].as_object_mut().unwrap().remove("hash");
+        std::fs::write(&lock_path, lock.to_string()).unwrap();
+        assert!(mare_pkg::problems(&cfg).is_empty(), "{:?}", mare_pkg::problems(&cfg));
+        mare_pkg::restore(&cfg, &mut |_| ()).unwrap();
+        // local edits are flagged elsewhere, not reported as a hash mismatch
+        mare_pkg::sync(&cfg, &mut |_| ()).unwrap();
+        assert!(read()["packages"]["me/hashed"]["hash"].is_string(), "sync adds the hash to an older entry");
+        let checkout = mare_pkg::checkout_dir(&repo.path().to_string_lossy());
+        std::fs::write(checkout.join("plugins/hashed/init.lua"), "return { name = 'hashed' }\n").unwrap();
+        assert!(mare_pkg::problems(&cfg).is_empty(), "{:?}", mare_pkg::problems(&cfg));
     })
     .await
 }

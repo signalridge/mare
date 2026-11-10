@@ -84,8 +84,8 @@ mare.setup {
 -- mare.keymap.set("editor", "<C-o>", "transcript")
 "##;
 
-/// `mare init`: default init.lua (never overwritten) + .luarc.json pointing at runtime/types
-/// (rewritten only while it is still mare's own).
+/// `mare init`: default init.lua (never overwritten) + .luarc.json pointing at runtime/types and
+/// the packages' mirrored types (rewritten only while it is still mare's own).
 pub fn init() -> Result<Vec<String>> {
     let rt = ensure()?;
     let cfg = mare_shared::paths::config_dir();
@@ -102,7 +102,8 @@ pub fn init() -> Result<Vec<String>> {
     let json = serde_json::json!({
         "$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
         "runtime.version": "Lua 5.5",
-        "workspace.library": [rt.join("types").to_string_lossy()],
+        // mare's own types, then the packages' `types/` (mirrored at startup, SPEC §3.3)
+        "workspace.library": [rt.join("types").to_string_lossy(), mare_pkg::types_dir().to_string_lossy()],
         "workspace.checkThirdParty": false,
         "diagnostics.globals": ["mare", "ui"],
     });

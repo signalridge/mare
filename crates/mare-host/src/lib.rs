@@ -14,6 +14,15 @@ use mare_shared::ui::UiShared;
 
 pub mod agent;
 
+/// What the interactive frontend gets when startup is about to install packages
+/// ([`Host::with_ui_first_frame`]): answer `shown` once its input frame is on screen; `progress`
+/// then carries the installation's progress lines for the activity area (SPEC §3.3) and closes
+/// when installation is over.
+pub struct InstallStart {
+    pub shown: tokio::sync::oneshot::Sender<()>,
+    pub progress: tokio::sync::mpsc::UnboundedReceiver<String>,
+}
+
 pub struct HostOptions {
     pub cwd: PathBuf,
     pub mode: Mode,
@@ -204,7 +213,7 @@ impl Host {
     pub async fn with_ui_first_frame(
         opts: HostOptions,
         ui: Arc<UiShared>,
-        before_install: tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>,
+        before_install: tokio::sync::oneshot::Sender<InstallStart>,
     ) -> Result<Arc<Self>> {
         Self::with_ui_inherited(opts, ui, None, Some(before_install)).await
     }
@@ -217,7 +226,7 @@ impl Host {
         opts: HostOptions,
         ui: Arc<UiShared>,
         ceiling: Option<Option<mare_binding::ossandbox::Policy>>,
-        before_install: Option<tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>>,
+        before_install: Option<tokio::sync::oneshot::Sender<InstallStart>>,
     ) -> Result<Arc<Self>> {
         let lua = lua::new_lua()?;
         let env = Env {
@@ -266,14 +275,19 @@ impl Host {
         // same way whether or not any package is declared.
         let mut blocked: Vec<String> = vec![];
         if opts.load_init && !opts.no_user_plugins {
+            let mut progress = None;
             if interactive_startup && mare_pkg::needs_install(&config) {
                 let (shown, wait) = tokio::sync::oneshot::channel();
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
                 if let Some(notify) = before_install {
-                    notify.send(shown).map_err(|_| anyhow::anyhow!("startup UI closed before package installation"))?;
+                    notify
+                        .send(InstallStart { shown, progress: rx })
+                        .map_err(|_| anyhow::anyhow!("startup UI closed before package installation"))?;
                     wait.await.map_err(|_| anyhow::anyhow!("startup UI closed before first frame"))?;
+                    progress = Some(tx);
                 }
             }
-            pkg_notices = install_packages(&config, &cancel).await.0;
+            pkg_notices = install_packages(&config, &cancel, progress).await.0;
             let unavailable = mare_pkg::unavailable(&config);
             if !unavailable.is_empty() {
                 let details =
@@ -921,7 +935,21 @@ impl Host {
         // affected definitions eligible for a later config reload even with unchanged options.
         self.reload_pending.borrow_mut().extend(self.kernel.def_names());
         if self.reload.load_init && !self.reload.no_user_plugins {
-            let (package_notices, package_failed) = install_packages(&config, &self.cancel).await;
+            // progress in the activity area while new packages install (SPEC §3.3)
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let ui = self.ui.clone();
+            let shown = async move {
+                let mut any = false;
+                while let Some(line) = rx.recv().await {
+                    any = true;
+                    ui.send(mare_shared::ui::UiCmd::Working { label: Some(line), detail: None });
+                }
+                if any {
+                    ui.send(mare_shared::ui::UiCmd::Working { label: None, detail: None });
+                }
+            };
+            let ((package_notices, package_failed), ()) =
+                tokio::join!(install_packages(&config, &self.cancel, Some(tx)), shown);
             incomplete |= package_failed;
             notices.extend(package_notices);
         }
@@ -1581,11 +1609,14 @@ async fn evaluate_config(
 }
 
 /// Packages before plugins load (SPEC §3.3 part three): extras.json renames, missing packages
-/// installed; return problems to the caller. git runs on the blocking pool
-/// and stops when `cancel` is cancelled (shutdown) or this future is dropped.
+/// installed (their progress lines go to `progress`, for the activity area; finished installs
+/// only to the log), the packages' `types/` mirrored for LuaLS; return problems to the caller.
+/// git runs on the blocking pool and stops when `cancel` is cancelled (shutdown) or this future
+/// is dropped.
 async fn install_packages(
     config: &serde_json::Value,
     cancel: &tokio_util::sync::CancellationToken,
+    progress: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 ) -> (Vec<String>, bool) {
     let c2 = config.clone();
     let token = cancel.child_token();
@@ -1593,7 +1624,19 @@ async fn install_packages(
     tokio::task::spawn_blocking(move || {
         mare_pkg::with_cancel(&token, || {
             let mut n = mare_pkg::migrate_extras_for(&c2);
-            let install = mare_pkg::install_missing(&c2, &mut |name| tracing::info!("installed package {name}"));
+            let install = mare_pkg::install_missing_with_progress(
+                &c2,
+                &mut |name| tracing::info!("installed package {name}"),
+                &mut |line| {
+                    if let Some(p) = &progress {
+                        let _ = p.send(line);
+                    }
+                },
+            );
+            drop(progress);
+            if let Err(e) = mare_pkg::refresh_types(&c2) {
+                tracing::warn!("package types not mirrored: {e:#}");
+            }
             let problems = mare_pkg::problems(&c2);
             let failed = !install.is_empty() || !problems.is_empty();
             n.extend(install);
