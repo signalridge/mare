@@ -361,7 +361,7 @@ mare.packages {
   - **内核**：事件监听支持 `once`；`ctx:after(ms, fn)`、`ctx:every(ms, fn)` 这类随插件一起回收的定时器（Cordis `events.ts`、`timer/index.ts`）；后台任务和 dispose 出错时在界面上提示，不只记日志；
   - **`mare.keymap.set`** 的选项写全：可以一次绑定多个模式，`desc`、`unique`，返回一个可以撤销绑定的句柄（Neovim `vim.keymap.set`）；
   - **`mare doctor`** 检查 git 是否可用及其版本、lock 能否解析、插件有没有重名；
-  - **配置文件变化提示**：`init.lua` 或 `extras.json` 被改动后提示用 `/reload`（lazy `core/config.lua:188` 的 change_detection，只提示不自动重载）；
+  - **配置文件变化提示**：`init.lua`、`extras.json` 或配置实际 `require` 到的 lua 模块被改动后（先比修改时间和大小，变了再比内容），提示用 `/reload`（lazy `core/config.lua:188` 的 change_detection，只提示不自动重载）；
   - **不做**：运行时 `require(url)` 式的插件引用（WezTerm），mare 只用声明式。
 
 **二、包的内容和清单**
