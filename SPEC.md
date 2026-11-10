@@ -66,9 +66,10 @@
 | 日志 | tracing、tracing-subscriber | 0.1 | 写进 `~/.local/state/mare/log`，不打扰 TUI |
 | 分配器 | mimalloc（默认）或 jemalloc（feature） | 0.1 / tikv-jemallocator 0.7 | 两个都保留，默认值按第 6.7 节实测决定；jcode 用 jemalloc 并做了回收调优 |
 | 字节扫描 | memchr | 2.8 | SSE 解码器找换行（移植自 `sse-stream` 0.3.0，第 8.1 节）；本来就在依赖树里（regex 引入），改成直接依赖 |
+| 会话索引 | rusqlite（`bundled`，SQLite 编进二进制） | 0.41 | 会话元数据索引（第 6.7 节“会话列表”）；SQLite 是公有领域、rusqlite 是 MIT。索引随时可以从会话文件重建，不放会话内容 |
 | PTY | 不用库：mare 自己实现（`mare_binding::platform::Terminal`） | — | Unix 用 openpty 加 `std::process::Command` 的 `pre_exec`，Windows 自己调 ConPTY 并放进 Job Object；portable-pty 已整个删掉（测试也不用）。理由和用户确认见依赖原则、第 8.1 节 |
 | 依赖审计 | cargo-deny（`deny.toml`，`just deny`；CI 里单独一个 ubuntu job） | 0.20 | 检查许可证、安全公告、来源和重复版本。许可证白名单是常规的 MIT、Apache-2.0、BSD、ISC、Unicode、Zlib 等，另加 MPL-2.0（`nucleo-matcher`、`option-ext`）、BSL-1.0（`arboard` 引入的 `clipboard-win`）、CDLA-Permissive-2.0（`webpki-root-certs`）；公告只忽略两个 ID，各自写明理由：RUSTSEC-2025-0141（bincode 停止维护，syntect 只用它读编进二进制的语法数据）、RUSTSEC-2024-0320（yaml-rust 停止维护，只在开发依赖里）；重复版本只警告 |
-| 存储 | 配置用 Lua（`init.lua`），会话用 JSONL，mare 自己的状态用 JSON | — | 一种语言管配置和插件 |
+| 存储 | 配置用 Lua（`init.lua`），会话用 JSONL，mare 自己的状态用 JSON；会话的元数据索引用 SQLite（只是会话文件的派生物，可以删掉重建） | — | 一种语言管配置和插件；会话文件是唯一的事实来源 |
 
 ### 2.1 仓库结构（照 Yazi）
 
@@ -111,7 +112,7 @@ strip = false
 | `mare-binding` | 暴露给 Lua 的原语：fs、http、proc、pty、task、text、store、image、workspace、sandbox | `yazi-binding` |
 | `mare-plugin` | Lua 运行时初始化；`preset/` 下放内置 Lua 插件、UI 组件和 `types/` | `yazi-plugin`（`preset/`） |
 | `mare-edit` | apply_patch 的解析和应用（纯函数，不碰文件系统，照 dsh 的 `fs-patch`）、字符串替换 | — |
-| `mare-store` | 会话 JSONL、格式迁移、崩溃安全的写入 | — |
+| `mare-store` | 会话 JSONL、格式迁移、崩溃安全的写入、会话元数据索引（SQLite，可重建） | — |
 | `mare-tui` | 渲染器、输入框、Markdown、高亮、diff、按键、样式、终端控制 | `yazi-tui`、`yazi-widgets`、`yazi-term` |
 | `mare-pkg` | 包管理（`mare pkg`） | `yazi-cli` 的 package 部分 |
 | `mare-host` | 把内核、插件和前端接起来；子代理运行器 | `yazi-core`、`yazi-boot` |
@@ -197,7 +198,7 @@ strip = false
 | `mare.text` | 正则、截断、token 估算 |
 | `mare.task` | spawn、channel、select、sleep、取消令牌 |
 | `mare.ui` | 组件树（`ui.Line` / `ui.Span` / `ui.Paragraph` / `ui.List` / `ui.Markdown` / `ui.Diff` …）、组件区 widget 和弹窗的注册、`invalidate`、状态栏 segment、输入框 hook、快捷键（详见第 6 节） |
-| `mare.store` | 会话 JSONL 的追加和读取 |
+| `mare.store` | 会话 JSONL 的追加和读取；会话索引的更新和查询（不暴露 SQL） |
 
 OAuth token 照 pi 存进 `~/.config/mare/auth.json`（权限 0600），不接系统钥匙串。
 
@@ -264,7 +265,7 @@ return {
 | 续接长会话 | 从文件末尾往前读到最近一次 compaction 为止，只加载模型需要的上下文（写入前要先通过第 3.6 节的完整性检查点）；更早的历史在 `Ctrl+T` 或 `/tree` 打开时才读 | Codex 的 `rollout/src/reverse_jsonl_scanner.rs`；pi 的会话上下文从最近一次 compaction 开始 |
 | 续接时重新显示历史 | 只渲染最近的几条消息；更早的在 `Ctrl+T` 时才渲染 | — |
 | `@` 文件补全的索引 | 第一次输入 `@` 时建立，之后靠文件变更增量更新 | — |
-| `/resume` 的会话列表 | 打开选择器时才读，只读会话索引文件（第 6.7 节“会话列表”），第一页立刻显示 | Codex 的 `rollout/src/list.rs` |
+| `/resume` 的会话列表 | 打开选择器时才读，只读会话索引（第 6.7 节“会话列表”），第一页立刻显示 | Codex 的 `rollout/src/list.rs`、`codex-rs/state` |
 | 少见语言的语法 | 第一次遇到时才从压缩的完整语法集里解压 | — |
 | 图片解码和剪贴板访问 | 第一次粘贴图片时 | — |
 | codemode 的白名单 VM、子代理的 VM | 第一次使用时创建 | — |
@@ -567,7 +568,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
   - **读取方从不取锁**（dsh、Codex）：只读查看和分叉打开文件时先记下当时的文件末尾位置，只读到这个位置为止（Codex 的 `reverse_jsonl_scanner.rs` 冻结末尾位置）；最后一条没有换行结尾的记录不算；**只读查看从不迁移和改写文件**（Kimi minidb 的 `recovery.ts`）；
   - **和写入方截断的关系**：写入方只会截掉**自己这一批没写成功的字节**，截断位置是加锁时记下的上一次提交的末尾（dsh `index.ts:1413-1450`、Kimi minidb 的 `wal.ts` poison 偏移、pi_agent_rust `session.rs:1848-1866`），已经提交的内容永远不会被截掉；读取方冻结的末尾可能落在随后被截掉的批次里，所以读前、读后各 stat 一次（inode、长度、修改时间；末尾不完整的那一行不算），不一致就重读一次，还不一致就**拒绝分叉**，只读查看照常显示但标成“不稳定”（dsh `storage.ts` 要求长度只增不减）；
   - 已经被别的进程打开时，提示用户选择“分叉成新会话”或“只读查看”；
-- **检查点**（性能优化，不是完整性校验；照 Kimi minidb `generation-loader.ts` 的锚点）：每次正常关闭和每次 compaction 后，在索引里记下会话文件已校验的长度和修改时间；续接时长度和修改时间都对得上（文件变长时只要求不短于检查点）就只解析检查点之后的部分；对不上就完整解析一遍，通过之前不允许写入；不计算内容哈希。**信任范围**：它建立在“会话文件只由 mare 追加”的前提上，快速续接发现不了旧前缀被外部改过；`mare doctor` 做全量扫描；“坏行进只读”只对实际解析过的区域成立；合法 JSON 里的位翻转这类记录内容完整性不在保证范围内，交给文件系统；`mare doctor` 严格解析全部会话文件，列出损坏的会话；
+- **检查点**（性能优化，不是完整性校验；照 Kimi minidb `generation-loader.ts` 的锚点）：每次正常关闭和每次 compaction 后，在会话索引里（这个会话那一行的 `verified_len`、`verified_mtime` 两列）记下会话文件已校验的长度和修改时间；索引重建时检查点照旧保留，丢了也只是下次续接完整解析一遍；续接时长度和修改时间都对得上（文件变长时只要求不短于检查点）就只解析检查点之后的部分；对不上就完整解析一遍，通过之前不允许写入；不计算内容哈希。**信任范围**：它建立在“会话文件只由 mare 追加”的前提上，快速续接发现不了旧前缀被外部改过；`mare doctor` 做全量扫描；“坏行进只读”只对实际解析过的区域成立；合法 JSON 里的位翻转这类记录内容完整性不在保证范围内，交给文件系统；`mare doctor` 严格解析全部会话文件，列出损坏的会话；
 - **迁移**：只读打开旧格式的会话时只在内存里迁移，不写文件；写入打开时（已持锁）先把原文件保留成一份 `<会话>.v<N>.bak`（N 是旧版本号，只留最近一份），再写临时文件 → fsync → rename → fsync 目录；
 - **续接时工作目录和会话记录的不一致**：照 Codex `tui/src/session_resume.rs`、`cwd_prompt.rs`：当前目录和会话记录的目录不同时，询问用“当前目录”还是“会话的目录”（`resume_cwd = "ask" | "current" | "session"`）；会话的目录已经不存在时（Codex 没有处理这种情况，采用 pi_agent_rust 的思路），不擅自替换，提示用户选择当前目录、别的目录或只读查看，原记录不改；
 - **落盘故障期间**：重试层、换凭据、换模型都不能自动进行（它们会重复已经发生的副作用，而记录已经过期）；
@@ -840,7 +841,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 
 ### 5.3.2 会话界面的完整要求（2026-11-09 逐项对照 pi、Codex、Kimi、Claude Code、Cursor）
 
-- **续接选择器**（`/resume`，照 Codex `tui/src/resume_picker.rs`、pi `session-selector.ts`）：按更新时间或创建时间排序（切换键）；只看有名字的会话（开关）；搜索支持 `re:<正则>` 和 `"精确短语"`；在选择器里重命名（写进索引）；删除用按键加确认，不用单独的模式行，删除写墓碑、不重建索引；fork 出来的会话缩进在父会话下面（索引记录父会话）；预览显示对话末尾几条（惰性加载）；分页：第一页立即显示，往下滚动再加载；分组标题行不可选中，选中也不清空搜索；已归档的会话可以单独列出并取消归档；实现：每页 100 行，最后一行是“加载更多”，预览按需加载；还没开始输入搜索词时，`j`/`k`/`h`/`l`/`g`/`G` 和数字前缀用来导航，开始输入后都当成搜索文字；操作都放在 Ctrl 键上：`Ctrl+D` 删除、`Ctrl+R` 重命名、`Ctrl+S` 排序、`Ctrl+N` 只看有名字的、`Ctrl+A` 归档；
+- **续接选择器**（`/resume`，照 Codex `tui/src/resume_picker.rs`、pi `session-selector.ts`）：按更新时间或创建时间排序（切换键）；只看有名字的会话（开关）；搜索支持 `re:<正则>` 和 `"精确短语"`；在选择器里重命名（先在会话文件里追加 `name` 记录，再更新索引；会话正被别的进程打开时拒绝，提示“已在另一个窗口打开”）；删除用按键加确认，不用单独的模式行，删除只在没有别的写入方持锁时进行：先删文件，再删索引行，不重建索引；fork 出来的会话缩进在父会话下面（索引记录父会话）；预览显示对话末尾几条（惰性加载）；分页：第一页立即显示，往下滚动再加载；分组标题行不可选中，选中也不清空搜索；已归档的会话可以单独列出并取消归档（归档和取消归档都是会话文件里的一条 `archive` 记录，文件不移动；同样要求会话没被别的进程打开）；实现：每页 100 行，最后一行是“加载更多”，预览按需加载；还没开始输入搜索词时，`j`/`k`/`h`/`l`/`g`/`G` 和数字前缀用来导航，开始输入后都当成搜索文字；操作都放在 Ctrl 键上：`Ctrl+D` 删除、`Ctrl+R` 重命名、`Ctrl+S` 排序、`Ctrl+N` 只看有名字的、`Ctrl+A` 归档；
 - **会话树**（`/tree`，照 pi `tree-selector.ts`）：显示**所有**节点（用户消息、回答、工具调用、压缩、分支摘要），按真正的树结构用连接线画，可以折叠和展开；过滤：默认、隐藏工具、只看用户消息、只看有标签的、全部，可以循环切换；搜索也匹配标签；每个节点显示时间，可以对选中的节点加或改标签；选中非用户节点时把叶子设到那里、输入框留空；切走时询问“不摘要 / 摘要 / 用自定义提示词摘要”，摘要过程中 Esc 可以中止；已经在选中的位置时提示“已经在这里”；树里的按键：`Ctrl+F` 过滤、`Ctrl+E` 折叠、`Ctrl+T` 标签、`Ctrl+Y` 复制；
 - **回到之前**（照 Codex `app_backtrack.rs:148-160`、Kimi `undo.ts`、Claude Code 的 rewind 选择器）：**只有输入框为空时**双击 Esc 才生效，**打开回退选择器**（用户 2026-11-09 决定：不直接回退一轮，避免误触丢掉最后一轮）；TUI 里不带参数的 `/undo` 同样打开选择器，可以一步步往前选，没有界面时等于 `/undo 1`；`/rewind` 增加“同时恢复代码和对话”的选项和“从这里开始总结”（Claude Code changelog）；
 - **所有改变会话位置的命令**（`/tree`、`/fork`、`/clone`、`/label`、`/resume`、`/undo`、`/retry`）在本轮还在进行时一律拒绝并提示先中断；往输入框放文字时，输入框里已有草稿就不覆盖（照 pi `interactive-mode.ts:5855`）；
@@ -1765,11 +1766,17 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 - 所有阻塞操作都走 `spawn_blocking`，单线程的运行时上不允许阻塞；
 - 会话写入：两次必须刷盘的时刻之间，记录只做 `O_APPEND` 写入、不 fsync（jcode 的日志追加就是这样，`jcode-storage/src/lib.rs:704-720`）；按第 3.6 节第四部分，在调用模型之前、有副作用的工具开始之前、每一步开始之前 fsync（dsh 的语义边界刷盘）。这样每一轮只有少数几次 fsync，崩溃安全也不变。**这里 mare 选 dsh 而不是 jcode**：jcode 的日志从不 fsync，崩溃时可能丢掉刚执行过的工具调用记录，和第 3.6 节的不变量冲突；
 
-**会话列表（`/resume`）**：pi 的 `/resume` 慢，因为 `PI/coding-agent/src/core/session-manager.ts` 的 `buildSessionInfo` 把每个会话文件的每一行都解析一遍（只为统计消息数、第一条消息和最后活动时间），还把所有消息文本留在内存里。Codex 快，因为 `CODEX/rollout/src/list.rs` 分页读取（固定条数、游标翻页）、每个文件只读开头 10 条记录、扫描文件数有上限、元数据另存一份。mare 照 Codex 做，但不用数据库：
+**会话列表（`/resume`）**：pi 的 `/resume` 慢，因为 `PI/coding-agent/src/core/session-manager.ts` 的 `buildSessionInfo` 把每个会话文件的每一行都解析一遍（只为统计消息数、第一条消息和最后活动时间），还把所有消息文本留在内存里。Codex 快，因为 `CODEX/rollout/src/list.rs` 分页读取（固定条数、游标翻页）、每个文件只读开头 10 条记录、扫描文件数有上限、元数据另存一份（`codex-rs/state` 用 SQLite）。mare 照 Codex 把元数据另存进一个 SQLite 索引，但**会话 JSONL 文件仍然是唯一的事实来源**：索引只是从会话文件派生出来的元数据，随时可以删掉重建；不放会话内容，不做全文索引：
 
-- **会话索引文件** `~/.local/state/mare/sessions/index.jsonl`（在 STATE 下，`index.rs` 的注释要同步）：每条带一个单调递增的 `seq`（最后一个号记在 `<index>.seq`），改名时 `seq` 不变；列表按 `seq` 排序，没有 `seq` 的旧条目排在后面、按 `updated` 排序；每个会话一行，包括 id、工作目录、标题、第一条用户消息的预览、最后活动时间、消息数、标签。每轮结束、改名、打标签时追加一行新记录（同一个 id 以最后一行为准），定期整理去重；
-- **打开 `/resume` 时只读这一个索引文件**，第一页立刻显示，往下翻再加载；
-- **索引缺失或损坏时可以重建**：按文件名里的时间倒序扫描会话文件，每个文件只读开头的几条记录，再用反向读取拿最后几条，不读全文；
+- **会话索引** `~/.local/state/mare/sessions/index.sqlite`（在 STATE 下，和会话文件放在一起；实现在 `mare-store` 的 `index/`）：一张 `sessions` 表，每个会话一行：id、路径、类型（`main` 主会话 / `fork` 分叉 / `agent` 子代理）、父会话和子代理的 run id、工作目录和项目根目录（向上找到的第一个带 `.git` 的目录）、标题（最后一条 `name` 记录）、预览（第一条用户自己的输入）、标签、归档时间、最后用的模型和 provider、git 分支、创建和最后活动时间、`seq`、消息数、分支数、输入和输出 token 数、费用、格式版本，再加两组位置：`indexed_len` / `indexed_mtime`（索引已经解析到文件的哪里，对账用）和 `verified_len` / `verified_mtime`（续接检查点，第 3.6 节第四部分）；另有一张 `kv` 表放 `seq` 计数器、是否已导入旧索引、上次对账时间。按类型和归档、项目、工作目录、父会话各建一个索引；
+- **连接**：每个进程对一个数据库只开一条连接；`journal_mode = WAL`（开不了 WAL 时，比如网络文件系统，退回 `DELETE`），`synchronous = NORMAL`，`busy_timeout = 5000`；写入一律 `BEGIN IMMEDIATE`，多个 mare 进程同时写是安全的。`PRAGMA user_version = 1`；版本对不上、`quick_check` 不通过或者根本不是数据库文件时，把它改名成 `index.sqlite.bad-<unix 时间戳>` 留着，再从会话文件重建；
+- **写入**：一律**先追加会话文件，再更新索引**；更新时只解析这个文件在 `indexed_len` 之后新追加的部分（文件变短、被改写、版本变了或者遇到标签记录时整个重新解析一遍），所以每次更新的开销和新写的内容成正比。行是新的或者多了消息时，在同一个事务里从 `kv` 取下一个 `seq`（`UPDATE kv SET v = v + 1 WHERE k = 'seq' RETURNING v`）；列表按 `seq` 排序，不按时间戳（时钟回拨或者同一毫秒的两次写入不会排错，第 8.1 节）。改名、打标签、归档只改对应的列，不改 `seq`。**索引更新失败只记日志，从不让会话操作失败**：下一次对账会从会话文件补上；
+- **改名、标签、归档**：`session` 插件先在会话文件里追加记录（`name`、`label`，以及新的 `archive` 记录 `{ type = "archive", archived = true | false }`），再更新索引。会话正被别的进程打开（锁被别人拿着）时拒绝操作，提示“已在另一个窗口打开”，**不做只改索引的编辑**：这样索引里的所有内容都能从会话文件重建，也不会有跨进程的更新丢失。`/archive` 不再移动文件；旧版本移进 `<会话目录>/archive/` 的文件当作已归档（文件里有 `archive` 记录时以记录为准）；
+- **删除**：只在没有别的写入方持锁时进行，先删会话文件（连同锁文件、附件、快照日志、子代理会话），再删索引行（连同子代理的行）；
+- **读取**：`/resume` 的列表是 `kind` 为主会话或分叉、未归档、（可选）同一工作目录或同一项目，按 `seq` 倒序分页（`LIMIT` / `OFFSET`），另给总数，选择器据此显示“还有 N 个”；`-c` 取当前目录最新的一个；按 id 前缀查找；按父会话列出子代理和分叉。打开 `/resume` 时只读索引，不打开会话文件；分组（今天、昨天、N 天前）和“当前目录 / 全部”切换照旧；
+- **对账和重建**：启动后在后台对账，从不阻塞选择器：遍历会话目录时只做 stat；长度或修改时间和索引记下的对不上的文件，只长长了就从 `indexed_len` 接着解析，否则整个重新解析；文件已经不在的行删掉；`agents/` 下的文件是子代理（父会话、run id、名称取自文件头）。整体重建在一个事务里完成，保留原来的 `seq` 顺序和检查点。**升级后第一次运行**：从会话文件建索引，同时导入旧 `index.jsonl`（DATA 或 STATE 下）里的顺序和检查点，然后把它改名成 `index.jsonl.migrated`；
+- **降级**：SQLite 完全打不开时，列表退回逐个扫描会话文件（慢一些），并在日志里警告；`mare doctor` 报告索引状态（正常 / 重建过 / 降级）、日志模式，以及索引行数和会话文件数是否一致；
+- **Lua 接口**（`mare.store`，不暴露 SQL）：`index_append({ path, cwd })` 追加之后让这一行跟上文件，`{ id, path, deleted = true }` 删除一行；`index_read({ scope = "all" | "cwd" | "project", archived = false | true | "any", kind, nonempty, id, id_prefix, parent, limit, offset })` 返回一页和总数；`index_reconcile()`、`index_rebuild()`；
 - **按内容搜索只在输入关键词时才做**：在后台流式扫描、结果边扫边显示、可以随时取消，不预先把全部文本读进内存；
 - 会话文件名带时间戳，排序不需要读文件内容。
 
@@ -1824,7 +1831,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 - **改动审查**：`Ctrl+R` 打开改动审查页，范围可以切换：本次会话、未暂存、已暂存、已提交；行内的改动区间用背景色高亮，自动适应真彩色和 256 色；lockfile 和超大的 diff 默认不展开。
 - **Markdown**：样式见第 6.5.3 节（代码块默认不显示行号，diff 仍然带行号）；链接用 OSC 8 终端超链接，并过滤链接里的控制字符；思考过程默认折叠成“思考了 N 秒”，最多显示 6 行，`/show-thinking` 打开后显示更多。
 - **状态栏**：工作目录、git 分支、PR 链接、已改动的文件数、模型、上下文用量的百分比。另外支持**用外部命令自定义状态栏**：mare 把会话 id、对话文件路径、宽度、工作目录、模型、上下文用量等信息作为 JSON 传给这个命令的 stdin，命令有超时（Claude Code 的 statusLine 也是这个做法）；Lua 插件也可以直接写 segment。
-- **会话列表快**：照 Cursor 的“每个会话一份小的元数据文件”，和 mare 的 `index.jsonl` 方案一致；`/resume` 按“今天、昨天、N 天前”分组，可以切换“当前工作区”和“全部”，删除前要求确认。
+- **会话列表快**：照 Cursor 的“每个会话一份元数据”，mare 用可重建的 SQLite 会话索引（第 6.7 节“会话列表”）；`/resume` 按“今天、昨天、N 天前”分组，可以切换“当前工作区”和“全部”，删除前要求确认。
 - **`/rewind`**：三项菜单：只恢复文件 / 恢复文件和对话 / 从这里开始总结（第 5.4.1 节）；只回退对话用 `/undo`（第 5.3.2 节）。
 - **通知**（补充）：`protocol` 可选 `osc9`、`osc777`、`osc99`、`bel`，`bell = false` 可以关掉响铃；终端从没报告过焦点时，焦点状态当作“未知”，这时也发通知（以免 `only_unfocused` 把通知全吞掉）；`notify.cmd` 在一轮结束或需要回应时执行外部程序，事件用 JSON 从 stdin 传入，字段照 Codex 的 `notify`（`config/src/config_toml.rs:211`、`hooks/src/legacy_notify.rs`）；
 - **通知**：需要你回应时才发；支持 OSC 9、OSC 777、kitty 的 OSC 99，在 tmux 和 screen 里自动加透传；只在终端失焦时发；短时间内的重复通知去重；可以在配置里关掉。
@@ -2200,7 +2207,7 @@ end
 | **apply_patch** | `CODEX/apply-patch/src`（`parser.rs`、`streaming_parser.rs`、`seek_sequence.rs`） | — |
 | **工具超时** | `DSH/guard/timeout-policy` | — |
 | **命令执行和进程管理**：PTY、进程组、超时后结束整个进程树、输出边跑边回传、长输出只留头尾 | `CODEX/core/src/unified_exec`（`process_manager.rs`、`process.rs`、`async_watcher.rs`、`head_tail_buffer.rs`）、`CODEX/core/src/exec.rs`、`CODEX/process-hardening/src` | `PI/coding-agent/src/core/tools/bash.ts`、`DSH/core/tool-executor-native` |
-| **会话落盘**：追加写、崩溃后恢复、多个进程同时写、按时间列出和搜索 | `CODEX/rollout/src`（`recorder.rs`、`reverse_jsonl_scanner.rs`、`session_index.rs`、`list.rs`、`search.rs`、`compression.rs`）、`CODEX/core/src/session/rollout_reconstruction.rs`。会话的树形结构仍然照 pi，崩溃检查点照 dsh 的 `session-checkpoint-policy`（第 3.6 节） | `DSH/session/session-persistence-jsonl` |
+| **会话落盘**：追加写、崩溃后恢复、多个进程同时写、按时间列出和搜索 | `CODEX/rollout/src`（`recorder.rs`、`reverse_jsonl_scanner.rs`、`session_index.rs`、`list.rs`、`search.rs`、`compression.rs`）、`CODEX/core/src/session/rollout_reconstruction.rs`；会话元数据索引看 `codex-rs/state`（SQLite 元数据另存、可以从 rollout 重建）。会话的树形结构仍然照 pi，崩溃检查点照 dsh 的 `session-checkpoint-policy`（第 3.6 节） | `DSH/session/session-persistence-jsonl` |
 | **审批流程**：执行前请用户批准、批准结果在会话内缓存（“这次会话都允许”）、命令前缀规则、网络访问单独审批 | `CODEX/core/src/tools/approvals.rs`、`network_approval.rs`、`CODEX/execpolicy/src`（`policy.rs`、`rule.rs`、`decision.rs`、`amend.rs`：批准后把规则追加进策略）、`CODEX/core/src/exec_policy.rs` | `DSH/interaction`（`user-approval`、`permission-presets`）、`DSH/sandbox/sandbox-policy` |
 | **命令解析**（前缀规则匹配、审批弹窗分段显示） | `CODEX/shell-command/src`（`bash.rs`、`powershell.rs`、`parse_command.rs`、`command_safety/`） | `KIMI/packages/tree-sitter-bash`（解析预算、失败即“无法分析”） |
 | **headless 和 JSON 事件流**（三家并列，取各自所长） | pi：`PI/coding-agent/src/modes/print-mode.ts`、`json-event.ts`、`docs/json.md`；dsh：`DSH/sdk/protocol/src`（事件和通知的类型定义）；Codex：`CODEX/exec/src`（`event_processor_with_jsonl_output.rs`、`exec_events.rs`：`codex exec --json` 的事件格式） | — |
