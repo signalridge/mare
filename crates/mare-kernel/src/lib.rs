@@ -232,6 +232,65 @@ fn builtin_may_require(name: &str, plugin: &str) -> bool {
 #[derive(Clone)]
 pub struct Kernel(pub Arc<KernelInner>);
 
+/// What a plugin file's top level may read (SPEC §3.2.1: it may only `return { ... }`): the
+/// pure standard library, enough for constant tables built from other constants.
+const TOP_LEVEL_GLOBALS: &[&str] = &[
+    "assert",
+    "error",
+    "getmetatable",
+    "ipairs",
+    "math",
+    "next",
+    "pairs",
+    "pcall",
+    "rawequal",
+    "rawget",
+    "rawlen",
+    "select",
+    "setmetatable",
+    "string",
+    "table",
+    "tonumber",
+    "tostring",
+    "type",
+    "utf8",
+    "xpcall",
+];
+
+/// The metatable a plugin's env carries while its file's top level runs ([`Kernel::load_def`]):
+/// reads outside [`TOP_LEVEL_GLOBALS`] and every global write raise. Built once per Lua state.
+fn top_level_guard(lua: &Lua) -> mlua::Result<Table> {
+    const KEY: &str = "mare.top_level_guard";
+    if let Ok(t) = lua.named_registry_value::<Table>(KEY) {
+        return Ok(t);
+    }
+    let allowed = lua.create_table()?;
+    for n in TOP_LEVEL_GLOBALS {
+        allowed.set(*n, true)?;
+    }
+    let meta: Table = lua
+        .load(
+            r#"local allowed, G = ...
+            local msg = "the top level of a plugin file may only `return { ... }` (it %s `%s`); "
+                .. "do that work in `apply` (SPEC §3.2.1)"
+            return {
+                __index = function(_, k)
+                    if allowed[k] then
+                        return G[k]
+                    end
+                    error(msg:format("reads", tostring(k)), 2)
+                end,
+                __newindex = function(_, k)
+                    error(msg:format("sets", tostring(k)), 2)
+                end,
+            }"#,
+        )
+        .set_name("=mare top-level guard")
+        .call((allowed, lua.globals()))?;
+    lua.set_named_registry_value(KEY, &meta)?;
+    Ok(meta)
+}
+
 const PRELUDE: &str = r#"
 -- Service references resolve on every access and every call (SPEC §3.2): a proxy is bound to
 -- (service name, caller ctx), not to one implementation, so when the provider is disposed or
@@ -534,13 +593,16 @@ return setmetatable({}, {
         let env = mare_shared::lua::isolated_env(lua)?;
         let mode =
             if code.starts_with(b"\x1bLua") { mlua::chunk::ChunkMode::Binary } else { mlua::chunk::ChunkMode::Text };
-        let table: Table = lua
-            .load(&code[..])
-            .set_mode(mode)
-            .set_name(src.chunk_name())
-            .set_environment(env.clone())
-            .eval()
-            .map_err(|e| anyhow::anyhow!("loading plugin {}: {e}", src.name_hint))?;
+        // SPEC §3.2.1 stage 2: a plugin file's top level may only `return { ... }`; the work goes
+        // in `apply`. While the chunk runs its env answers only pure standard-library names and
+        // refuses every other read (`mare`, `require`, io, ...) and every global write; the
+        // normal metatable comes back before anything in the returned table runs.
+        let normal = env.metatable();
+        env.set_metatable(Some(top_level_guard(lua)?))?;
+        let table =
+            lua.load(&code[..]).set_mode(mode).set_name(src.chunk_name()).set_environment(env.clone()).eval::<Table>();
+        env.set_metatable(normal)?;
+        let table = table.map_err(|e| anyhow::anyhow!("loading plugin {}: {e}", src.name_hint))?;
         let name: String = table.get::<Option<String>>("name")?.unwrap_or_else(|| src.name_hint.clone());
         let list = |key: &str| -> anyhow::Result<Vec<String>> {
             Ok(match table.get::<Value>(key)? {

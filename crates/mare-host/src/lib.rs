@@ -37,6 +37,30 @@ pub struct Host {
     reload: ReloadInfo,
     /// cancelled on shutdown: package operations (git) started by the host stop with it
     cancel: tokio_util::sync::CancellationToken,
+    /// open `mare.ui.select/input/confirm` waits, so a sub-agent's approval dialog never replaces
+    /// a dialog that is already open (the TUI shows one modal at a time)
+    waits: std::rc::Rc<UiWaits>,
+}
+
+#[derive(Default)]
+struct UiWaits {
+    open: std::cell::Cell<usize>,
+    /// waits started so far: a dialog that ended without an answer while another one started
+    /// was replaced, not answered
+    started: std::cell::Cell<u64>,
+    idle: tokio::sync::Notify,
+}
+
+impl UiWaits {
+    async fn until_idle(&self) {
+        loop {
+            let n = self.idle.notified();
+            if self.open.get() == 0 {
+                return;
+            }
+            n.await;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -143,10 +167,17 @@ impl Host {
             no_user_plugins: opts.no_user_plugins,
             cli: opts.config.clone(),
         };
+        let waits = std::rc::Rc::new(UiWaits::default());
         #[allow(clippy::arc_with_non_send_sync)]
-        let host = Arc::new(Self { kernel, ui, mode: opts.mode, cwd: opts.cwd, root, reload, cancel });
+        let host = Arc::new(Self { kernel, ui, mode: opts.mode, cwd: opts.cwd, root, reload, cancel, waits });
+        host.lua().set_app_data(agent::ParentHost(Arc::downgrade(&host)));
         host.install_config_runtime()?;
-        host.install_net_approver();
+        // the network proxy's approver is process-wide: a child agent must not take it over (its
+        // host goes away with it, and every later network approval of the parent would be
+        // refused); a child's network requests are answered by the parent session
+        if opts.mode != Mode::Child {
+            host.install_net_approver();
+        }
         host.install_wait_hook()?;
         host.forward_child_events();
         // The interactive TUI emits app/ready itself *after* its first frame, so session restore
@@ -168,8 +199,18 @@ impl Host {
         let lua = self.lua();
         let ui: Table = lua.globals().get::<Table>("mare")?.get("ui")?;
         let k = self.kernel.clone();
+        let waits = self.waits.clone();
         let hook = lua.create_async_function(move |_, (phase, info): (String, Value)| {
             let k = k.clone();
+            if phase == "start" {
+                waits.open.set(waits.open.get() + 1);
+                waits.started.set(waits.started.get() + 1);
+            } else if phase == "end" {
+                waits.open.set(waits.open.get().saturating_sub(1));
+                if waits.open.get() == 0 {
+                    waits.idle.notify_waiters();
+                }
+            }
             async move {
                 k.emit(&format!("ui/wait-{phase}"), MultiValue::from_vec(vec![info])).await;
                 Ok(())
@@ -272,6 +313,19 @@ impl Host {
         let rx =
             self.lua().app_data_ref::<agent::ChildEventsRx>().and_then(|r| r.0.lock().ok().and_then(|mut g| g.take()));
         let Some(mut rx) = rx else { return };
+        // child approvals: answered one at a time, in arrival order (queued, never dropped)
+        let (atx, mut arx) = tokio::sync::mpsc::unbounded_channel::<agent::ChildApproval>();
+        let weak = Arc::downgrade(self);
+        tokio::task::spawn_local(async move {
+            while let Some(a) = arx.recv().await {
+                match weak.upgrade() {
+                    Some(h) => h.answer_child_approval(a).await,
+                    None => {
+                        let _ = a.reply.send(child_unavailable("the parent session ended"));
+                    }
+                }
+            }
+        });
         let weak = Arc::downgrade(self);
         tokio::task::spawn_local(async move {
             while let Some(ev) = rx.recv().await {
@@ -283,9 +337,155 @@ impl Host {
                     agent::ChildEvent::End { id, ok } => {
                         h.kernel.emit_json("agent/child-end", serde_json::json!({ "id": id, "ok": ok })).await
                     }
+                    agent::ChildEvent::Approval(a) => {
+                        if let Err(e) = atx.send(*a) {
+                            let _ = e.0.reply.send(child_unavailable("the parent session ended"));
+                        }
+                    }
                 }
             }
         });
+    }
+
+    /// A sub-agent's approval request (SPEC §5.9 part six), answered with the parent's own rules:
+    /// its `tool/approval` listeners (RPC host, plugins) vote; without any, the interactive UI
+    /// asks the user (the dialog names the sub-agent and its task); otherwise (headless) it is
+    /// `unavailable`, i.e. denied. The call and info carry `origin`
+    /// (`{agent_id, id, label?, task?, run_id?, phase?}`); `agent/child-approval` announces the
+    /// request and the parent's `tool/approval-result` reports the outcome (with `call.origin`),
+    /// so `/permission log`, status integrations and headless exit codes see it like the
+    /// parent's own approvals. Ported from Claude Code (sub-agent prompts in the main session,
+    /// labelled with the agent) and Kimi CLI (`subagents/runner.py`: the root approval runtime
+    /// answers a subagent's requests, tagged with its source).
+    async fn answer_child_approval(self: &Arc<Self>, a: agent::ChildApproval) {
+        let agent::ChildApproval { origin, mut call, mut info, verdict, reply } = a;
+        if reply.is_closed() {
+            return; // the child stopped (cancelled) while queued
+        }
+        for v in [&mut call, &mut info] {
+            if !v.is_object() {
+                *v = serde_json::json!({});
+            }
+            v["origin"] = origin.clone();
+        }
+        let args = call.get("arguments").cloned().unwrap_or_default();
+        let s = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
+        self.kernel
+            .emit_json(
+                "agent/child-approval",
+                serde_json::json!({
+                    "origin": origin,
+                    "tool": call.get("name"),
+                    "command": s(&args, "command"),
+                    "path": s(&args, "path"),
+                    "reason": verdict.get("reason"),
+                }),
+            )
+            .await;
+        let (vote, source) = match self.decide_child_approval(&call, &info, &verdict).await {
+            Ok(v) => v,
+            Err(e) => (
+                serde_json::json!({ "decision": "deny", "reason": format!("sub-agent approval failed: {e}") }),
+                "error",
+            ),
+        };
+        let decision = match (s(&vote, "decision").as_deref(), vote.get("unavailable"), vote.get("abort")) {
+            (Some("allow"), _, _) => s(&vote, "grant").unwrap_or_else(|| "allow".into()),
+            (_, Some(serde_json::Value::Bool(true)), _) => "unavailable".into(),
+            (_, _, Some(serde_json::Value::Bool(true))) => "abort".into(),
+            _ => "deny".into(),
+        };
+        self.kernel
+            .emit_json(
+                "tool/approval-result",
+                serde_json::json!({
+                    "call": call,
+                    "info": info,
+                    "decision": decision,
+                    "amendment": vote.get("amendment"),
+                    "source": source,
+                    "reason": vote.get("reason"),
+                    "origin": origin,
+                }),
+            )
+            .await;
+        let _ = reply.send(vote);
+    }
+
+    /// -> (policy vote for the child, who answered: "policy" | "user" | "none")
+    async fn decide_child_approval(
+        self: &Arc<Self>,
+        call: &serde_json::Value,
+        info: &serde_json::Value,
+        verdict: &serde_json::Value,
+    ) -> mlua::Result<(serde_json::Value, &'static str)> {
+        let lua = self.lua();
+        let j = |v: &serde_json::Value| mare_shared::lua::json_to_lua(lua, v);
+        if self.kernel.listener_count("tool/approval") > 0 {
+            let v = self
+                .kernel
+                .policy("tool/approval", MultiValue::from_vec(vec![j(call)?, j(info)?, j(verdict)?]))
+                .await?;
+            let mut out = serde_json::json!({ "decision": v.get::<String>("decision")? });
+            if out["decision"] == "ask" {
+                // nobody decided: not an approval
+                out = serde_json::json!({ "decision": "deny", "reason": "nobody approved the request" });
+            }
+            for k in ["grant", "reason"] {
+                if let Some(x) = v.get::<Option<String>>(k)? {
+                    out[k] = x.into();
+                }
+            }
+            for k in ["abort", "unavailable"] {
+                if v.get::<Option<bool>>(k)?.unwrap_or(false) {
+                    out[k] = true.into();
+                }
+            }
+            if out["decision"] == "allow"
+                && let Value::Table(a) = v.get::<Value>("amendment")?
+            {
+                out["amendment"] = mare_shared::lua::lua_to_json(lua, Value::Table(a))?;
+            }
+            return Ok((out, "policy"));
+        }
+        let connected: bool = lua.load("return mare.ui.connected()").set_name("=child_approval").eval()?;
+        if !connected {
+            // SPEC §3.2: nobody can answer → `unavailable` (a recorded deny), same as the parent
+            return Ok((child_unavailable("approval required but nobody can answer (headless)"), "none"));
+        }
+        let dialog: Function = lua.load(CHILD_APPROVAL_DIALOG).set_name("=child_approval").eval()?;
+        // one dialog at a time: wait for open dialogs to close; if ours is replaced by another
+        // one (it ends without an answer while another started), ask again afterwards
+        for _ in 0..10 {
+            self.waits.until_idle().await;
+            let before = self.waits.started.get();
+            let (choice, key): (Option<String>, Option<String>) =
+                dialog.call_async((j(call)?, j(info)?, j(verdict)?)).await?;
+            let replaced = choice.is_none() && self.waits.started.get() > before + 1;
+            if replaced {
+                continue;
+            }
+            let d = if key.as_deref() == Some("ctrl+c") {
+                "abort".to_string()
+            } else {
+                choice.unwrap_or_else(|| "deny".into())
+            };
+            let vote = match d.as_str() {
+                "allow" | "allow_session" | "allow_amend" => {
+                    let mut v = serde_json::json!({ "decision": "allow", "grant": d });
+                    if d == "allow_amend"
+                        && let Some(a) = verdict.get("amendment").filter(|a| a.is_object())
+                    {
+                        v["amendment"] = a.clone();
+                    }
+                    v
+                }
+                "abort" => serde_json::json!({ "decision": "deny", "abort": true, "reason": "declined by the user" }),
+                _ => serde_json::json!({ "decision": "deny", "reason": "declined by the user" }),
+            };
+            return Ok((vote, "user"));
+        }
+        Ok((serde_json::json!({ "decision": "deny", "reason": "the approval dialog kept being replaced" }), "user"))
     }
 
     fn install_net_approver(self: &Arc<Self>) {
@@ -664,6 +864,53 @@ impl Host {
         }
     }
 }
+
+/// The vote a child gets when nobody can answer (SPEC §3.2: a recorded deny).
+fn child_unavailable(reason: &str) -> serde_json::Value {
+    serde_json::json!({ "decision": "deny", "unavailable": true, "reason": reason })
+}
+
+/// The parent's dialog for a sub-agent's approval: the same choices as the tools service's own
+/// dialog, titled with the sub-agent and its task. Returns (choice | nil, key).
+const CHILD_APPROVAL_DIALOG: &str = r#"
+return function(call, info, verdict)
+    local o = call.origin or {}
+    local who = tostring(o.label or o.agent_id or "sub-agent")
+    if o.task then
+        who = who .. " · " .. tostring(o.task)
+    end
+    local a = call.arguments or {}
+    local what = a.command or a.path
+    what = what and (": " .. tostring(what)) or ""
+    if #what > 120 then
+        what = what:sub(1, 119) .. "…"
+    end
+    local items = { "Allow once", "Allow for this session" }
+    local choices = { "allow", "allow_session" }
+    if verdict and verdict.amendment then
+        items[#items + 1] = "Allow and remember: " .. tostring(verdict.amendment.description or "this rule")
+        choices[#choices + 1] = "allow_amend"
+    end
+    items[#items + 1] = "Deny"
+    choices[#choices + 1] = "deny"
+    items[#items + 1] = "Deny and stop the sub-agent's turn"
+    choices[#choices + 1] = "abort"
+    local i, _, key = mare.ui.select({
+        wait_kind = "approval",
+        origin = o,
+        title = ("[%s] Allow %s%s%s?%s"):format(
+            who,
+            tostring(call.name),
+            what,
+            (info and info.unconfined) and " (runs outside the local sandbox)" or "",
+            (verdict and verdict.reason) and ("  " .. tostring(verdict.reason)) or ""
+        ),
+        items = items,
+        keys = { { key = "ctrl+c", label = "deny and stop" } },
+    })
+    return i and choices[i] or nil, key
+end
+"#;
 
 /// Evaluate the configuration in the host VM with the six layers of SPEC §9.1, low → high:
 /// option defaults < state.json < user init.lua < project .mare/init.lua < env `MARE_<OPTION>`

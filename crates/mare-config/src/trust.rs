@@ -119,12 +119,14 @@ pub enum Source {
     Saved,
     /// asked now (interactive) and saved
     Asked,
-    /// protected resources exist, nothing is saved and the TUI will ask (an overlay after the
-    /// first frame, SPEC §3.3 part four): untrusted until answered
+    /// nothing is saved and the TUI will ask (an overlay after the first frame, SPEC §3.3 part
+    /// four) — protected resources exist, or the folder is in a git repository: untrusted until
+    /// answered
     Pending,
     /// protected resources exist but nobody could be asked (headless, no terminal): untrusted
     Undecided,
-    /// no protected resources and nothing saved: no decision needed
+    /// no protected resources, nothing saved, and nobody to ask (or not a git repository): no
+    /// decision needed
     NotNeeded,
 }
 
@@ -149,8 +151,8 @@ impl Trust {
 }
 
 /// Resolve trust for `cwd` (pi security.md order): a command-line `--approve` / `--no-approve`
-/// first; otherwise, when protected resources exist, the nearest saved decision; otherwise the
-/// global default, which is to ask. Asking never happens here: `interactive` (the TUI) gives
+/// first; otherwise the nearest saved decision; otherwise the global default, which is to ask —
+/// when protected resources exist, and in the TUI also for any git repository (Codex onboarding). Asking never happens here: `interactive` (the TUI) gives
 /// [`Source::Pending`] and the TUI shows the trust overlay after its first frame (after Codex
 /// `onboarding/trust_directory.rs`); elsewhere nothing protected loads ([`Source::Undecided`]).
 /// Plugins can't take part: project plugins load only after this decision.
@@ -162,9 +164,21 @@ pub fn resolve_with(cwd: &Path, interactive: bool, cli: Option<bool>) -> Trust {
         return Trust { trusted: d, source: Source::Saved };
     }
     if protected_resources(cwd).is_empty() {
+        // a git repository asks on its first interactive run even without protected resources
+        // (Codex onboarding `trust_directory.rs`: an untrusted project starts read-only, and the
+        // user gets to choose); headless has nothing to skip, so nothing to report
+        if interactive && git_root(cwd).is_some() {
+            return Trust { trusted: false, source: Source::Pending };
+        }
         return Trust { trusted: false, source: Source::NotNeeded };
     }
     Trust { trusted: false, source: if interactive { Source::Pending } else { Source::Undecided } }
+}
+
+/// The git work tree `cwd` is in: the nearest directory (cwd or an ancestor) with a `.git`
+/// entry (a directory, or the pointer file of a worktree / submodule).
+pub fn git_root(cwd: &Path) -> Option<std::path::PathBuf> {
+    cwd.ancestors().find(|d| d.join(".git").exists()).map(Path::to_path_buf)
 }
 
 /// The protected resources in `cwd`, counted by category for the trust overlay:
@@ -236,6 +250,17 @@ mod tests {
         let plain = root.path().join("plain");
         std::fs::create_dir_all(&plain).unwrap();
         assert_eq!(resolve_with(&plain, false, None).state(), "none", "nothing protected, nothing saved");
+        assert_eq!(resolve_with(&plain, true, None).source, Source::NotNeeded, "not a repository: no question");
+        // a new git repository without protected resources: the TUI asks on its first run
+        // (Codex onboarding); headless has nothing to skip and says nothing
+        let repo = root.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        assert_eq!(git_root(&repo.join("src")).as_deref(), Some(repo.as_path()));
+        assert_eq!(resolve_with(&repo.join("src"), true, None), Trust { trusted: false, source: Source::Pending });
+        assert_eq!(resolve_with(&repo.join("src"), false, None).source, Source::NotNeeded);
+        set(&repo, false).unwrap();
+        assert_eq!(resolve_with(&repo.join("src"), true, None).source, Source::Saved, "answered once: never again");
 
         // trust.json is versioned, written atomically, keeps unknown fields and reads the flat v0
         let p = mare_shared::paths::trust_file();

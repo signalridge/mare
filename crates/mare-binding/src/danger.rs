@@ -7,6 +7,11 @@
 //! substitutions — and shell wrappers (`bash -c`, `sudo`, `env`, `trap`) are followed up to
 //! [`MAX_DEPTH`] levels. Non-literal arguments are skipped, a non-literal command name drops that
 //! command (Codex `parse_literal_command_from_node`).
+//!
+//! mare's addition (SPEC §5.9 part 5.5, after Claude Code; Codex has no equivalent): an `rm` whose
+//! operand is an unexpanded variable or a command substitution (`rm "$DIR"`, `rm $(cat list)`,
+//! ``rm `ls` ``) matches `forced_rm` even without `-f` — what it deletes can't be known up front.
+//! Internally such an argument is kept as the [`DYN`] placeholder; [`literal_commands`] drops it.
 
 use tree_sitter::{Node, Parser};
 
@@ -14,11 +19,14 @@ const MAX_DEPTH: usize = 8;
 /// Scripts longer than this aren't parsed (bounded work; the permissions plugin still asks for
 /// commands it can't analyze).
 const MAX_SCRIPT: usize = 64 * 1024;
+/// Placeholder for an argument whose value is only known at run time (`$VAR`, `${…}`, `$(…)`,
+/// backquotes, `<(…)`). NUL can't occur in a real argv, so it never collides with a literal.
+const DYN: &str = "\0dyn";
 
 /// The built-in rule that matched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Match {
-    /// `rm` with `-f` / `--force`
+    /// `rm` with `-f` / `--force`, or whose operand is an unexpanded variable / substitution
     ForcedRm,
     /// Windows: `Remove-Item … -Force`, `del /f`, `rd /s /q` (cmd or PowerShell)
     WindowsForceDelete,
@@ -33,9 +41,13 @@ impl Match {
     }
 }
 
-/// Every literal command in `script` (bash), as argv.
+/// Every literal command in `script` (bash), as argv (non-literal arguments left out).
 pub fn literal_commands(script: &str) -> Vec<Vec<String>> {
-    parse_literal(script).unwrap_or_default()
+    let mut cmds = parse_literal(script).unwrap_or_default();
+    for c in &mut cmds {
+        c.retain(|w| w != DYN);
+    }
+    cmds
 }
 
 /// `None` when the script is too long or doesn't parse (callers that decide safety must then
@@ -88,6 +100,8 @@ fn literal_command(cmd: Node, src: &str) -> Option<Vec<String>> {
             found = true;
         } else if found && let Some(w) = literal_word(child, src) {
             words.push(w);
+        } else if found && dynamic(child) {
+            words.push(DYN.to_string());
         }
     }
     found.then_some(words)
@@ -117,6 +131,19 @@ fn literal_word(node: Node, src: &str) -> Option<String> {
             (!s.is_empty()).then_some(s)
         }
         _ => None,
+    }
+}
+
+/// An argument whose value comes from an expansion or substitution (redirects and other
+/// non-argument children are not arguments).
+fn dynamic(node: Node) -> bool {
+    match node.kind() {
+        "simple_expansion" | "expansion" | "command_substitution" | "process_substitution" => true,
+        "string" | "concatenation" => {
+            let mut c = node.walk();
+            node.named_children(&mut c).any(dynamic)
+        }
+        _ => false,
     }
 }
 
@@ -150,11 +177,14 @@ pub fn dangerous(command: &str, powershell: bool, windows: bool) -> Option<Match
 /// this over-report, never hide a command.
 fn word_scan(script: &str, windows: bool) -> Option<Match> {
     let head = &script[..script.floor_char_boundary(MAX_SCRIPT * 4)];
+    // a backquote ends the segment before it: leave a `$` there so `rm `ls`` still shows an
+    // expanded operand
+    let head = head.replace('`', " $`");
     head.split([';', '&', '|', '\n', '\r', '(', ')', '`', '{', '}']).find_map(|seg| {
         let words: Vec<String> = seg
-            .split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '$' | '<' | '>'))
+            .split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>'))
             .filter(|w| !w.is_empty())
-            .map(str::to_string)
+            .map(|w| if w.contains('$') { DYN.to_string() } else { w.to_string() })
             .collect();
         (0..words.len()).find_map(|i| {
             exec_match(&words[i..], MAX_DEPTH, windows).filter(|_| {
@@ -199,14 +229,14 @@ fn exec_match(argv: &[String], depth: usize, windows: bool) -> Option<Match> {
         "trap" => {
             let i = usize::from(rest.first().is_some_and(|a| a == "--"));
             let action = rest.get(i).filter(|a| !a.starts_with('-'))?;
-            return literal_commands(action).iter().find_map(|c| exec_match(c, depth + 1, windows));
+            return parse_literal(action)?.iter().find_map(|c| exec_match(c, depth + 1, windows));
         }
         // bash -c / -lc '<script>' (and sh, zsh, …)
         "bash" | "sh" | "zsh" | "dash" | "ksh" => {
             if let Some(pos) = rest.iter().position(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c'))
                 && let Some(script) = rest.get(pos + 1)
             {
-                return literal_commands(script).iter().find_map(|c| exec_match(c, depth + 1, windows));
+                return parse_literal(script)?.iter().find_map(|c| exec_match(c, depth + 1, windows));
             }
         }
         _ => {}
@@ -272,10 +302,13 @@ fn wrapped_start(wrapper: &str, rest: &[String]) -> usize {
     i
 }
 
+/// `-f` / `--force` before `--`, or any operand that is an unexpanded variable / substitution.
 fn rm_forced(args: &[String]) -> bool {
-    args.iter()
-        .take_while(|a| a.as_str() != "--")
-        .any(|a| a == "--force" || a.strip_prefix('-').is_some_and(|f| !f.starts_with('-') && f.contains('f')))
+    args.iter().any(|a| a == DYN)
+        || args
+            .iter()
+            .take_while(|a| a.as_str() != "--")
+            .any(|a| a == "--force" || a.strip_prefix('-').is_some_and(|f| !f.starts_with('-') && f.contains('f')))
 }
 
 /// `cmd /c del /f …`, `cmd /c rd /s /q …` (Codex `is_dangerous_cmd`, force-delete part).
@@ -384,6 +417,44 @@ mod tests {
         ] {
             assert_eq!(bash(s), Some(Match::ForcedRm), "{s}");
         }
+    }
+
+    /// SPEC §5.9 part 5.5: a delete target that can't be resolved up front asks even without -f.
+    #[test]
+    fn rm_of_an_unexpanded_target_is_dangerous_without_force() {
+        for s in [
+            "rm $DIR",
+            "rm -r \"$TARGET\"",
+            "rm ${BUILD}/out",
+            "rm \"$HOME\"/x",
+            "rm -- $X",
+            "rm $(cat list)",
+            "rm `ls`",
+            "rm -r \"$(git rev-parse --show-toplevel)/tmp\"",
+            "for f in *.o; do rm \"$f\"; done",
+            "sudo rm $X",
+            "bash -c 'rm -r \"$X\"'",
+            "find . -exec rm $X \\;",
+            // unparsable: the word scan sees the expansion too
+            "rm $X; )",
+            "rm `ls`; )",
+            "rm \"$(ls)\"; )",
+        ] {
+            assert_eq!(bash(s), Some(Match::ForcedRm), "{s}");
+        }
+        for s in [
+            "rm x.o",
+            "rm -r build/*.o",
+            "echo $X; rm y",
+            "rm y > \"$LOG\"",
+            "X=1 rm y",
+            "rm y; )",
+            "ls $X | xargs echo",
+        ] {
+            assert_eq!(bash(s), None, "{s}");
+        }
+        // the argv handed to rule matching never carries the placeholder
+        assert_eq!(literal_commands("rm -r \"$X\" y"), vec![vec!["rm".to_string(), "-r".into(), "y".into()]]);
     }
 
     #[test]

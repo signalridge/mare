@@ -260,6 +260,20 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
             for p in &problems {
                 r.line(false, "  plugin", p);
             }
+            // configured writable directories that don't exist: the permissions plugin skips them
+            // (sandbox roots must be existing directories) — say so instead of silently
+            let missing = missing_writable_dirs(&host.kernel.config(), cwd);
+            if !missing.is_empty() {
+                r.check(
+                    false,
+                    true,
+                    "sandbox writable",
+                    &format!(
+                        "configured writable directories don't exist and are skipped (not writable in the sandbox): {}",
+                        missing.join(", ")
+                    ),
+                );
+            }
             let lua = host.lua();
             let checks: Table = lua.create_table()?;
             // key bindings a terminal / multiplexer is known to take first (SPEC §5.1)
@@ -329,6 +343,26 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
         println!("{} check(s) failed", r.failures);
         Ok(1)
     }
+}
+
+/// The `permissions` plugin's configured writable directories (`writable`, and each extra preset's
+/// `writable`) that aren't existing directories, resolved like `mare.fs.resolve` (`~` expanded,
+/// relative to `cwd`). The plugin drops these from the sandbox roots without a word.
+fn missing_writable_dirs(config: &serde_json::Value, cwd: &Path) -> Vec<String> {
+    let Some(perm) = config.get("plugins").and_then(|p| p.get("permissions")) else { return vec![] };
+    let mut lists = vec![perm.get("writable")];
+    if let Some(presets) = perm.get("presets").and_then(|p| p.as_object()) {
+        lists.extend(presets.values().map(|p| p.get("writable")));
+    }
+    let mut out: Vec<String> = vec![];
+    for raw in lists.into_iter().flatten().filter_map(|l| l.as_array()).flatten().filter_map(|v| v.as_str()) {
+        let p = mare_binding::ossandbox::expand(raw, cwd);
+        let shown = p.display().to_string();
+        if !p.is_dir() && !out.contains(&shown) {
+            out.push(shown);
+        }
+    }
+    out
 }
 
 /// Directory and permission checks; with `fix`, create missing directories and set 0700 / 0600.

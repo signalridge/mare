@@ -54,13 +54,17 @@ struct Cli {
     /// Shorthand for --mode json
     #[arg(long, conflicts_with = "mode")]
     json: bool,
+    /// With --json: also emit the streaming deltas (`agent/stream`, `agent/tool-update`);
+    /// without it the stream is item level (starts, messages, tool calls, usage)
+    #[arg(long)]
+    stream_deltas: bool,
     /// Bidirectional JSON-RPC 2.0 over stdin/stdout (same as --mode rpc; `mare rpc schema`)
     #[arg(long, conflicts_with_all = ["print", "json", "mode"])]
     rpc: bool,
     /// Model, e.g. openai/gpt-6.1-terra
     #[arg(short, long, global = true)]
     model: Option<String>,
-    /// Reasoning effort (off, minimal, low, medium, high, xhigh)
+    /// Reasoning effort (off, minimal, low, medium, high, xhigh, max)
     #[arg(short, long, global = true, visible_alias = "thinking")]
     effort: Option<String>,
     /// Only enable these tools (comma separated), e.g. --tools read,bash
@@ -717,7 +721,7 @@ async fn run(cli: Cli) -> Result<i32> {
             if cli.peer {
                 start_peer(&host);
             }
-            crate::headless::run(host, prompt, json, timeout).await
+            crate::headless::run(host, prompt, json, cli.stream_deltas, timeout).await
         }
         Mode::Rpc => {
             let host = Host::new(opts).await?;

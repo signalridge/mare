@@ -42,6 +42,8 @@ pub fn check(var: &dyn Fn(&str) -> Option<String>) -> Vec<(bool, &'static str, S
 }
 
 /// The first launch on Windows with a terminal problem shows one hint; never again after that.
+/// It is one short line (the TUI folds it into the first-run notice card, SPEC §2.2); `mare
+/// doctor` has the details and the configuration steps.
 pub fn first_launch_hint(state_dir: &Path) -> Option<String> {
     if !cfg!(windows) {
         return None;
@@ -51,11 +53,37 @@ pub fn first_launch_hint(state_dir: &Path) -> Option<String> {
         return None;
     }
     let var = |k: &str| std::env::var(k).ok();
-    let problems: Vec<String> = check(&var).into_iter().filter(|(ok, ..)| !ok).map(|(_, _, d)| d).collect();
+    let hint = short_hint(&check(&var));
     let _ = std::fs::create_dir_all(state_dir);
     let _ = std::fs::write(&marker, "");
-    if problems.is_empty() {
-        return None;
+    hint
+}
+
+/// The one-line form of [`check`]'s problems: what is wrong, and where to read more.
+fn short_hint(checks: &[(bool, &'static str, String)]) -> Option<String> {
+    let problems: Vec<&str> = checks
+        .iter()
+        .filter(|(ok, ..)| !ok)
+        .map(|(_, name, detail)| match *name {
+            "terminal" => "legacy console: use Windows Terminal",
+            _ if detail.starts_with("settings.json") => "Shift+Enter / Alt+Enter may not reach mare",
+            _ => "Shift+Enter / Alt+Enter not forwarded",
+        })
+        .collect();
+    (!problems.is_empty()).then(|| format!("{} (mare doctor)", problems.join(" · ")))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_first_launch_hint_is_one_short_line() {
+        let checks = vec![
+            (false, "terminal", "legacy console host: input may show ';0;rgb:' fragments".to_string()),
+            (true, "terminal keys", "Shift+Enter and Alt+Enter forwarded".to_string()),
+        ];
+        assert_eq!(super::short_hint(&checks).as_deref(), Some("legacy console: use Windows Terminal (mare doctor)"));
+        let keys = vec![(false, "terminal keys", "Alt+Enter not forwarded.\nsetup".to_string())];
+        assert_eq!(super::short_hint(&keys).as_deref(), Some("Shift+Enter / Alt+Enter not forwarded (mare doctor)"));
+        assert_eq!(super::short_hint(&[(true, "terminal", "modern terminal".into())]), None);
     }
-    Some(format!("{} (mare doctor shows this again)", problems.join(" · ").lines().next().unwrap_or_default()))
 }

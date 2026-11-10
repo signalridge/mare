@@ -1,7 +1,7 @@
 //! Headless mode: `mare -p "prompt"` prints the final text; `--json` streams the public event
 //! contract (`mare_protocol::headless`): a `session` record first, the public agent events one
 //! per line (pi json mode / Codex `exec --json`), `turn.failed` on failure and `settled` last.
-//! Internal plugin events are not forwarded.
+//! Internal plugin events are not forwarded; streaming deltas only with `--stream-deltas`.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -111,6 +111,22 @@ impl Outcome {
     }
 }
 
+/// An error as one clear line for stderr and the `settled` / `turn.failed` records: a Lua error
+/// that crossed the plugin boundary carries mlua's `runtime error: ` prefix and a stack traceback
+/// (a dozen lines of plugin internals for an unreachable proxy); both are dropped, the message
+/// itself is kept.
+pub fn clean_error(e: &str) -> String {
+    let msg = match e.find("stack traceback:") {
+        Some(i) => &e[..i],
+        None => e,
+    };
+    let mut msg = msg.trim();
+    while let Some(rest) = msg.strip_prefix("runtime error: ") {
+        msg = rest.trim_start();
+    }
+    msg.to_string()
+}
+
 /// Settled line for a run that never started (bad arguments or configuration): exit code 2.
 pub fn usage_error(json: bool, msg: &str) -> i32 {
     if json {
@@ -158,7 +174,23 @@ async fn resume_error(host: &Host) -> Option<String> {
     }
 }
 
-pub async fn run(host: Arc<Host>, prompt: String, json: bool, timeout: Option<std::time::Duration>) -> Result<i32> {
+/// Per-token (chunk) events: only with `--stream-deltas`. Plain `--json` is item level —
+/// starts, finished messages, tool calls and their results, usage (Codex `exec --json`; Claude
+/// Code keeps partial messages behind `--include-partial-messages`).
+const DELTA_EVENTS: &[&str] = &["agent/stream", "agent/tool-update"];
+
+/// Whether a public event goes to the `--json` stream.
+pub(crate) fn json_event(name: &str, extra: &[String], stream_deltas: bool) -> bool {
+    headless::is_public_with(name, extra) && (stream_deltas || !DELTA_EVENTS.contains(&name))
+}
+
+pub async fn run(
+    host: Arc<Host>,
+    prompt: String,
+    json: bool,
+    stream_deltas: bool,
+    timeout: Option<std::time::Duration>,
+) -> Result<i32> {
     // `--resume <unknown>` / `-c` with nothing to continue: an error (exit 1), never a silent
     // new session (SPEC §5.3.2)
     if let Some(err) = resume_error(&host).await {
@@ -198,7 +230,7 @@ pub async fn run(host: Arc<Host>, prompt: String, json: bool, timeout: Option<st
         {
             approval_unavailable = true;
         }
-        if json && headless::is_public_with(&ev.name, &extra) {
+        if json && json_event(&ev.name, &extra, stream_deltas) {
             write_line(&ev.name, ev.payload);
         }
     };
@@ -275,7 +307,7 @@ pub async fn run(host: Arc<Host>, prompt: String, json: bool, timeout: Option<st
     }
     let (mut settled, outcome) = match &res {
         Ok(v) => {
-            let error = v.get("error").and_then(|e| e.as_str()).map(str::to_string);
+            let error = v.get("error").and_then(|e| e.as_str()).map(clean_error);
             let kind = v.get("error_kind").and_then(|e| e.as_str());
             let text = v.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
             let outcome = match (forced, kind, &error) {
@@ -293,7 +325,7 @@ pub async fn run(host: Arc<Host>, prompt: String, json: bool, timeout: Option<st
             (headless::Settled { text, usage, error, ..Default::default() }, outcome)
         }
         Err(e) => (
-            headless::Settled { error: Some(format!("{e:#}")), ..Default::default() },
+            headless::Settled { error: Some(clean_error(&format!("{e:#}"))), ..Default::default() },
             forced.unwrap_or(Outcome::Error),
         ),
     };
@@ -317,4 +349,17 @@ pub async fn run(host: Arc<Host>, prompt: String, json: bool, timeout: Option<st
         eprintln!("mare: {e}");
     }
     Ok(settled.exit_code)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn errors_are_one_line_without_the_lua_traceback() {
+        let raw = "runtime error: transport: request failed: error sending request for url (https://x/v1)\n\
+                   stack traceback:\n\t[C]: in local 'poll'\n\t...llm.lua:1153: in function <...>";
+        assert_eq!(super::clean_error(raw), "transport: request failed: error sending request for url (https://x/v1)");
+        assert_eq!(super::clean_error("max turns reached"), "max turns reached");
+        assert!(super::json_event("agent/message", &[], false));
+        assert!(!super::json_event("agent/stream", &[], false) && super::json_event("agent/stream", &[], true));
+    }
 }

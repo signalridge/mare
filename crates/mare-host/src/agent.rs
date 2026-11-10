@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use mlua::{Lua, Table, UserData, UserDataMethods, Value};
+use mlua::{Function, Lua, MultiValue, ObjectLike, Table, UserData, UserDataMethods, Value};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
@@ -14,9 +14,40 @@ use mare_shared::lua::{json_to_lua, lua_to_json, rt_err};
 /// Lifecycle of child agents, sent to the parent host, which emits them as `agent/child-start`
 /// and `agent/child-end` (the status plugin reports `working` while any runs, SPEC §5.10).
 pub enum ChildEvent {
-    Start { id: u64, label: Option<String> },
-    End { id: u64, ok: bool },
+    Start {
+        id: u64,
+        label: Option<String>,
+    },
+    End {
+        id: u64,
+        ok: bool,
+    },
+    /// An approval the child needs (SPEC §5.9 part six): it bubbles up to the parent, which
+    /// answers it through its own approval path (see [`ChildApproval`]).
+    Approval(Box<ChildApproval>),
 }
+
+/// A child's `tool/approval` request, forwarded to the parent host. A child has no UI of its own;
+/// before this, everything it needed approved was `unavailable` (= denied). The parent answers
+/// with the same rules as its own calls: its `tool/approval` listeners (RPC host, plugins), else
+/// its interactive dialog, else `unavailable` (headless). Requests are answered one at a time, in
+/// arrival order (queued, never dropped). After Claude Code (a sub-agent's permission prompt
+/// shows in the main session with the agent's name) and Kimi CLI (`subagents/runner.py` routes a
+/// subagent's approval requests to the root session's approval runtime, tagged with the agent).
+pub struct ChildApproval {
+    /// where it comes from: `{agent_id = "agent-3", id = 3, label?, task?, run_id?, phase?}`;
+    /// added to the call and info as `origin`
+    pub origin: serde_json::Value,
+    pub call: serde_json::Value,
+    pub info: serde_json::Value,
+    pub verdict: serde_json::Value,
+    /// the policy vote the child's `tool/approval` dispatch receives:
+    /// `{decision = "allow", grant, amendment?}` | `{decision = "deny", abort?, unavailable?, reason?}`
+    pub reply: oneshot::Sender<serde_json::Value>,
+}
+
+/// The host that owns this VM, so `mare.agent.spawn` can read the parent's permission preset.
+pub struct ParentHost(pub std::sync::Weak<Host>);
 pub struct ChildEvents(pub mpsc::UnboundedSender<ChildEvent>);
 pub struct ChildEventsRx(pub std::sync::Mutex<Option<mpsc::UnboundedReceiver<ChildEvent>>>);
 static NEXT_CHILD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -63,6 +94,113 @@ impl UserData for AgentHandle {
     }
 }
 
+const LEVEL_RANK: [(&str, u8); 3] = [("read-only", 1), ("workspace-write", 2), ("danger-full-access", 3)];
+
+/// The parent's effective preset and a ranking function (by the sandbox level each preset
+/// expands to; custom presets from `presets = {...}` included). `None` without a `permissions`
+/// service (the plugin is disabled: the parent itself is unrestricted, so is the child).
+fn parent_permissions(lua: &Lua) -> Option<(String, impl Fn(&str) -> Option<u8>)> {
+    let host = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade())?;
+    let svc = host.service_table("permissions")?;
+    let preset: String = svc.get::<Function>("preset").ok()?.call((svc.clone(), Value::Nil)).ok()?;
+    let describe: Function = svc.get("describe").ok()?;
+    let rank = move |name: &str| -> Option<u8> {
+        let d: Option<Table> = describe.call((svc.clone(), Value::Nil, name)).ok()?;
+        let level: String = d?.get("level").ok()?;
+        LEVEL_RANK.iter().find(|(l, _)| *l == level).map(|(_, r)| *r)
+    };
+    // "custom" (the sandbox was changed by hand) ranks by the sandbox actually in force
+    let preset = if rank(&preset).is_some() {
+        preset
+    } else {
+        let level = lua
+            .load("local c = mare.proc.sandbox.current() return c and c.level")
+            .set_name("=agent_ceiling")
+            .eval::<Option<String>>()
+            .ok()
+            .flatten();
+        match level.as_deref() {
+            Some("read-only") => "read-only",
+            Some("workspace-write") => "auto",
+            _ => "full-access",
+        }
+        .to_string()
+    };
+    Some((preset, rank))
+}
+
+/// SPEC §5.9 part six: a child inherits the parent's preset as its `permission_ceiling` and may
+/// only be stricter. A caller's own `permission_ceiling` / `permission` only narrow it; the
+/// child's permissions plugin rejects any later switch above the ceiling.
+fn inherit_permissions(lua: &Lua, spec: &mut serde_json::Value) {
+    let Some((parent, rank)) = parent_permissions(lua) else { return };
+    let Some(top) = rank(&parent) else { return };
+    let narrower = |key: &str, limit: u8| -> Option<(String, u8)> {
+        let name = spec.get(key)?.as_str()?.to_string();
+        let r = rank(&name)?;
+        (r <= limit).then_some((name, r))
+    };
+    let (ceiling, crank) = narrower("permission_ceiling", top).unwrap_or((parent, top));
+    let permission = narrower("permission", crank).map(|(n, _)| n).unwrap_or_else(|| ceiling.clone());
+    spec["permission_ceiling"] = ceiling.into();
+    spec["permission"] = permission.into();
+}
+
+/// What the parent shows as the source of a child's approval requests.
+fn origin_of(child_id: u64, spec: &serde_json::Value) -> serde_json::Value {
+    let s = |k: &str| spec.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    // the task: an explicit `task` / `description`, else the prompt's first line (shortened)
+    let task = s("task").or_else(|| s("description")).or_else(|| {
+        let line = s("prompt")?.lines().find(|l| !l.trim().is_empty())?.trim().to_string();
+        Some(if line.chars().count() > 80 { format!("{}…", line.chars().take(79).collect::<String>()) } else { line })
+    });
+    let mut o = serde_json::json!({ "agent_id": format!("agent-{child_id}"), "id": child_id });
+    for (k, v) in
+        [("label", s("label").or_else(|| s("name"))), ("task", task), ("run_id", s("run_id")), ("phase", s("phase"))]
+    {
+        if let Some(v) = v {
+            o[k] = v.into();
+        }
+    }
+    o
+}
+
+/// The child's `tool/approval` listener: every request goes to the parent and waits for its
+/// answer. Parent gone / channel closed → `unavailable` (a recorded deny, SPEC §3.2).
+fn bridge_approvals(host: &Host, tx: mpsc::UnboundedSender<ChildEvent>, origin: serde_json::Value) -> mlua::Result<()> {
+    let lua = host.lua();
+    let f = lua.create_async_function(move |lua, args: MultiValue| {
+        let tx = tx.clone();
+        let origin = origin.clone();
+        async move {
+            let mut a: Vec<serde_json::Value> =
+                args.into_iter().map(|v| lua_to_json(&lua, v).unwrap_or(serde_json::Value::Null)).collect();
+            a.resize(3, serde_json::Value::Null);
+            let (rtx, rrx) = oneshot::channel();
+            let req = ChildApproval {
+                origin,
+                verdict: a.pop().unwrap_or_default(),
+                info: a.pop().unwrap_or_default(),
+                call: a.pop().unwrap_or_default(),
+                reply: rtx,
+            };
+            let gone = || {
+                serde_json::json!({ "decision": "deny", "unavailable": true,
+                    "reason": "approval required but the parent session can't answer" })
+            };
+            let vote = if tx.send(ChildEvent::Approval(Box::new(req))).is_ok() {
+                rrx.await.unwrap_or_else(|_| gone())
+            } else {
+                gone()
+            };
+            json_to_lua(&lua, &vote)
+        }
+    })?;
+    let on: Function = host.root.get("on")?;
+    on.call::<Value>((host.root.clone(), "tool/approval", f))?;
+    Ok(())
+}
+
 /// spawn{prompt, model, effort, system, cwd, config = {plugins = {...}}, tools = {"read",...},
 ///       messages = {...} (fork history), plugins_only = bool}
 fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
@@ -71,7 +209,8 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
         .get::<Option<String>>("cwd")?
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-    let spec = lua_to_json(lua, Value::Table(opts.clone()))?;
+    let mut spec = lua_to_json(lua, Value::Table(opts.clone()))?;
+    inherit_permissions(lua, &mut spec);
     // inherit parent config, overlay `config` from opts
     let mut config: serde_json::Value = lua
         .globals()
@@ -97,6 +236,12 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
         let label = spec.get("label").or_else(|| spec.get("name")).and_then(|v| v.as_str()).map(str::to_string);
         let _ = tx.send(ChildEvent::Start { id: child_id, label });
     }
+    let origin = origin_of(child_id, &spec);
+    if spec.get("agent_label").is_none()
+        && let Some(l) = origin.get("label").cloned()
+    {
+        spec["agent_label"] = l;
+    }
     let (steer_tx, mut steer_rx) = mpsc::unbounded_channel::<String>();
     let cancel = CancellationToken::new();
     let cancel2 = cancel.clone();
@@ -113,6 +258,7 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
                 }
             };
             let local = tokio::task::LocalSet::new();
+            let approvals = lifecycle.clone();
             let res: Result<serde_json::Value, String> = local.block_on(&rt, async move {
                 let host = Host::new(HostOptions {
                     cwd,
@@ -129,6 +275,13 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
                 // not to the main agent (SPEC §5.7)
                 if let Ok(m) = host.lua().globals().get::<Table>("mare") {
                     let _ = m.raw_set("agent_id", format!("agent-{child_id}"));
+                }
+                // approvals bubble up to the parent (SPEC §5.9 part six)
+                if let Some(tx) = approvals {
+                    // without the bridge nobody can answer: approvals stay `unavailable` (denied)
+                    if let Err(e) = bridge_approvals(&host, tx, origin) {
+                        tracing::warn!("sub-agent approvals: {e}");
+                    }
                 }
                 host.kernel.add_tap(ev_tx);
                 let h2 = host.clone();

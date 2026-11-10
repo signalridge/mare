@@ -14,7 +14,7 @@
 //!   network are not controlled). No usable backend → `SANDBOX_UNAVAILABLE`, never an unconfined
 //!   run;
 //! - capability matching (SPEC §3.6 part 2.4, §5.9 part one): a policy *requires* dimensions
-//!   (`fs_write`, `fs_read`, `net_block`, `net_proxy`, `unix_socket`); a backend *provides* some
+//!   (`fs_write`, `fs_read`, `net_block`, `net_proxy`, `unix_socket`, `spawn`); a backend *provides* some
 //!   ([`Backend::caps`]). A missing required dimension refuses the call with
 //!   `SANDBOX_INSUFFICIENT` naming it — unless the user explicitly accepted that weaker policy
 //!   (`accept_partial`), and only then does a call run and report `enforcement = "partial"`.
@@ -92,10 +92,14 @@ pub enum Cap {
     NetProxy,
     /// Unix sockets restricted (only explicitly listed ones reachable)
     UnixSocket,
+    /// process creation restricted (SPEC §5.9 part one). No backend implements it yet, so
+    /// [`probe_caps`] never declares it: a policy requiring it is refused unless accepted.
+    Spawn,
 }
 
 impl Cap {
-    pub const ALL: [Self; 5] = [Self::FsRead, Self::FsWrite, Self::NetBlock, Self::NetProxy, Self::UnixSocket];
+    pub const ALL: [Self; 6] =
+        [Self::FsRead, Self::FsWrite, Self::NetBlock, Self::NetProxy, Self::UnixSocket, Self::Spawn];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -104,6 +108,7 @@ impl Cap {
             Self::NetBlock => "net_block",
             Self::NetProxy => "net_proxy",
             Self::UnixSocket => "unix_socket",
+            Self::Spawn => "spawn",
         }
     }
 
@@ -114,6 +119,7 @@ impl Cap {
             Self::NetBlock => "the network blocked by the kernel",
             Self::NetProxy => "connections forced through the filtering proxy (proxy variables alone don't count)",
             Self::UnixSocket => "Unix sockets (local daemons) blocked except the listed ones",
+            Self::Spawn => "process creation restricted",
         }
     }
 
@@ -127,19 +133,21 @@ impl Cap {
             "net_block" => vec![Self::NetBlock],
             "net_proxy" => vec![Self::NetProxy],
             "unix_socket" | "unix" => vec![Self::UnixSocket],
+            "spawn" => vec![Self::Spawn],
             o => {
                 return Err(format!(
                     "accept_partial: unknown capability `{o}` (fs_read, fs_write, net_block, net_proxy, unix_socket, \
-                     network)"
+                     spawn, network)"
                 ));
             }
         })
     }
 }
 
-/// `MARE_SANDBOX_CAPS=fs_write,net_block` replaces the probed backend's capabilities (tests: a
-/// backend that declares only some dimensions; debugging). Never widens what is enforced — it can
-/// only make matching refuse more.
+/// `MARE_SANDBOX_CAPS=fs_write,net_block` narrows the probed backend's capabilities (tests: a
+/// backend that declares only some dimensions; debugging). It is intersected with the probed set
+/// ([`narrow`]), so naming a dimension the backend lacks never grants it (SPEC §5.9 part one) —
+/// it can only make matching refuse more.
 fn caps_override() -> Option<Vec<Cap>> {
     let v = std::env::var("MARE_SANDBOX_CAPS").ok()?;
     Some(
@@ -149,6 +157,14 @@ fn caps_override() -> Option<Vec<Cap>> {
             .flat_map(|n| Cap::parse_accept(n).unwrap_or_default())
             .collect(),
     )
+}
+
+/// The probed capabilities, narrowed to `over` when given (never widened).
+fn narrow(probed: Vec<Cap>, over: Option<&[Cap]>) -> Vec<Cap> {
+    match over {
+        Some(o) => probed.into_iter().filter(|c| o.contains(c)).collect(),
+        None => probed,
+    }
 }
 
 /// Ordered: a wider level compares greater.
@@ -277,14 +293,9 @@ impl Backend {
     /// probe showed it works ([`probe_caps`], once per process) — never from the backend name
     /// alone.
     pub fn caps(self) -> Vec<Cap> {
-        if let Some(over) = caps_override() {
-            return over;
-        }
         static CAPS: OnceLock<Vec<Cap>> = OnceLock::new();
-        if self != backend() {
-            return probe_caps(self);
-        }
-        CAPS.get_or_init(|| probe_caps(self)).clone()
+        let probed = if self != backend() { probe_caps(self) } else { CAPS.get_or_init(|| probe_caps(self)).clone() };
+        narrow(probed, caps_override().as_deref())
     }
 
     pub fn name(self) -> &'static str {
@@ -390,6 +401,9 @@ pub fn probe_caps(b: Backend) -> Vec<Cap> {
         #[allow(unreachable_patterns)]
         _ => {}
     }
+    // `spawn`: planned for every backend, implemented by none — so it is never declared here
+    // (SPEC §5.9 table: a planned dimension counts as absent until implemented and probed)
+    debug_assert!(!caps.contains(&Spawn));
     caps
 }
 
@@ -2037,7 +2051,7 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
             c.set("missing", Cap::ALL.iter().filter(|x| !caps.contains(x)).map(|x| x.name()).collect::<Vec<_>>())?;
             c.set("summary", capability_summary().1)?;
             c.set("network_scope", crate::netauth::GUARANTEE)?;
-            // MARE_SANDBOX_CAPS replaced the probed set (tests simulating another platform's tier)
+            // MARE_SANDBOX_CAPS narrowed the probed set (tests simulating another platform's tier)
             c.set("simulated", caps_override().is_some())?;
             c.set("network_filter", caps.contains(&Cap::NetProxy))?;
             c.set("network_block", caps.contains(&Cap::NetBlock))?;
@@ -2078,6 +2092,23 @@ mod tests {
         assert!(escalate(ReadOnly, None, Some("x")).is_err());
         assert!(escalate(ReadOnly, Some("workspace-write"), Some("  ")).is_err());
         assert_eq!(WorkspaceWrite.marker(), "[sandbox: file access denied under workspace-write mode]");
+    }
+
+    /// SPEC §5.9 part one: the MARE_SANDBOX_CAPS override is intersected with the probed set —
+    /// declaring a dimension the backend lacks never grants it.
+    #[test]
+    fn declared_capabilities_only_narrow_the_probed_set() {
+        use Cap::*;
+        // bubblewrap's probed set; the override names fs_read and net_proxy it can't enforce
+        let bwrap = vec![FsWrite, NetBlock, UnixSocket];
+        assert_eq!(narrow(bwrap.clone(), Some(&[FsRead, FsWrite, NetProxy, Spawn])), vec![FsWrite]);
+        assert_eq!(narrow(bwrap.clone(), Some(&[])), vec![]);
+        assert_eq!(narrow(bwrap.clone(), None), bwrap);
+        // no backend implements `spawn`: never probed, but a known accept_partial name
+        assert!(!probe_caps(backend()).contains(&Spawn));
+        assert!(!probe_caps(Backend::WinUser).contains(&Spawn));
+        assert_eq!(Cap::parse_accept("spawn").unwrap(), vec![Spawn]);
+        assert!(Cap::ALL.contains(&Spawn) && Spawn.name() == "spawn");
     }
 
     #[test]

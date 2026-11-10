@@ -60,7 +60,7 @@ mare._pending_on = mare._pending_on or {}
 --- Core options: name -> { type, default, desc }. Plugins' options live in their `config` (opts).
 mare.options = mare.options or {
   model = { type = "string", desc = "model as provider/id" },
-  effort = { type = "string", default = "medium", desc = "reasoning effort: off|minimal|low|medium|high|xhigh" },
+  effort = { type = "string", default = "medium", desc = "reasoning effort: off|minimal|low|medium|high|xhigh|max" },
   theme = { type = "table", desc = "named style overrides { MareX = spec }" },
   notify = { type = "string", default = "unfocused", desc = "terminal notifications: always|unfocused|never" },
   scroll_lines = { type = "number", default = 3, desc = "lines per scroll step in the transcript" },

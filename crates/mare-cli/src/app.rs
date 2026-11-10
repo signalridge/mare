@@ -133,6 +133,8 @@ static SHOW_THINKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 
 /// How long a notification card stays.
 const NOTICE_LIFE: Duration = Duration::from_secs(6);
+/// How long after startup the first-launch hint's card takes in the next notice.
+const STARTUP_MERGE: Duration = Duration::from_secs(3);
 /// Two Ctrl+C presses within this window exit (SPEC §6.8.1: pi, Kimi, jcode, Claude Code).
 const QUIT_WINDOW: Duration = Duration::from_secs(2);
 const QUIT_HINT: &str = "Press Ctrl+C again to exit";
@@ -271,6 +273,12 @@ struct App {
     working: Option<(String, Option<String>, Instant)>,
     /// notification cards (newest last), auto-dismissed (SPEC §6.3.1)
     notices: Vec<(String, String, Instant)>,
+    /// the first-launch terminal hint (Windows), while its card can still take in the next
+    /// startup notice: one first-run card, not a stack that pushes the conversation up
+    startup_card: Option<String>,
+    /// the first notice of the startup (the first-run card) and when the app started
+    first_card: Option<String>,
+    started_at: Instant,
     editor: Editor,
     hint: Option<String>,
     modal: Option<Modal>,
@@ -665,6 +673,22 @@ impl App {
     }
 
     fn push_notice(&mut self, n: (String, String, Instant)) {
+        let mut n = n;
+        // the first notice of the startup (the permissions intro) joins the first-launch
+        // terminal hint's card instead of stacking a second one
+        if let Some(hint) = self.startup_card.take()
+            && n.1 != "error"
+            && let Some(pos) = self.notices.iter().position(|(t, _, at)| *t == hint && at.elapsed() < STARTUP_MERGE)
+        {
+            let (_, level, _) = self.notices.remove(pos);
+            n.0 = format!("{}\n{hint}", n.0);
+            if level == "warning" {
+                n.1 = level;
+            }
+            self.first_card = Some(n.0.clone());
+        } else if self.started_at.elapsed() < STARTUP_MERGE && self.first_card.is_none() && n.1 != "error" {
+            self.first_card = Some(n.0.clone());
+        }
         // same text again: refresh instead of stacking a duplicate card
         self.notices.retain(|(t, _, _)| *t != n.0);
         self.notices.push(n);
@@ -2779,21 +2803,40 @@ impl App {
         // notification cards at the right of the live area, newest at the top (Yazi notify)
         if !self.notices.is_empty() {
             let cw = (w / 2).clamp(24, 44).min(w);
-            let mut cards: Vec<Line> = vec![];
+            // (x, row): a widened first-run card starts further left
+            let mut cards: Vec<(usize, Line)> = vec![];
             for (text, level, _) in self.notices.iter().rev() {
                 let (style, name, icon) = match level.as_str() {
                     "error" => ("MareNotifyError", "Error", icon_for(&theme, "error")),
                     "warning" | "warn" => ("MareNotifyWarn", "Warning", icon_for(&theme, "warn")),
                     _ => ("MareNotifyInfo", if level == "success" { "Done" } else { "Info" }, icon_for(&theme, "info")),
                 };
-                let mut body = vec![];
-                for part in text.lines().take(4) {
-                    body.extend(wrap_line(&Line::raw(expand_tabs(part)), cw - 4));
+                let body_at = |cw: usize| {
+                    let mut body = vec![];
+                    for part in text.lines().take(4) {
+                        body.extend(wrap_line(&Line::raw(expand_tabs(part)), cw - 4));
+                    }
+                    body
+                };
+                let mut card_w = cw;
+                let mut body = body_at(cw);
+                let mut max_rows = 5;
+                if self.first_card.as_deref() == Some(text.as_str()) && text.contains('\n') {
+                    // the first-run card with extra lines (the Windows network caveat and terminal
+                    // hint) is never taller than its first line alone: it widens instead, so a
+                    // first launch doesn't push the conversation into the scrollback
+                    let first = text.lines().next().unwrap_or_default();
+                    max_rows = wrap_line(&Line::raw(expand_tabs(first)), cw - 4).len().clamp(1, 5);
+                    while body.len() > max_rows && card_w < w {
+                        card_w = (card_w + 4).min(w);
+                        body = body_at(card_w);
+                    }
                 }
-                body.truncate(5);
+                body.truncate(max_rows);
                 let mut o = frame::BoxOpts::new(set, theme.style(style));
                 o.title = vec![Span::styled(format!("{icon} {name}"), theme.style(style))];
-                cards.extend(frame::boxed(&body, cw, &o));
+                let x = w.saturating_sub(card_w);
+                cards.extend(frame::boxed(&body, card_w, &o).into_iter().map(|l| (x, l)));
             }
             let room = editor_top;
             if room < cards.len() {
@@ -2804,9 +2847,8 @@ impl App {
                 editor_top += extra;
                 cursor = cursor.map(|(r, c)| (r + extra, c));
             }
-            let x = w.saturating_sub(cw);
-            for (i, c) in cards.iter().enumerate() {
-                live[i] = overlay_line(&live[i], x, c);
+            for (i, (x, c)) in cards.iter().enumerate() {
+                live[i] = overlay_line(&live[i], *x, c);
             }
             let _ = editor_top;
         }
@@ -3246,6 +3288,7 @@ impl App {
     /// [`testkit`] both start here).
     fn new(host: Arc<Host>, ui: Arc<UiShared>, app_tx: mpsc::UnboundedSender<AppMsg>, w: u16, h: u16) -> Self {
         let keymap = ui.keymap.read().unwrap().clone();
+        let startup_hint = crate::terminal::first_launch_hint(&mare_shared::paths::state_dir());
         let mut app = Self {
             host,
             ui,
@@ -3255,10 +3298,10 @@ impl App {
             status: BTreeMap::new(),
             working: None,
             // Windows: one-time hint about the console host / Windows Terminal keys (SPEC §2.2)
-            notices: crate::terminal::first_launch_hint(&mare_shared::paths::state_dir())
-                .map(|h| (h, "warning".to_string(), Instant::now()))
-                .into_iter()
-                .collect(),
+            notices: startup_hint.iter().map(|h| (h.clone(), "warning".to_string(), Instant::now())).collect(),
+            startup_card: startup_hint.clone(),
+            first_card: startup_hint,
+            started_at: Instant::now(),
             editor: Editor::new(),
             hint: None,
             modal: None,
@@ -3334,19 +3377,31 @@ async fn ask_trust(host: &std::sync::Arc<Host>) {
     let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
     // the same `~` + middle-elision rule as the welcome line and the status bar
     let shown = mare_shared::style::display_path(&cwd, &home, 56);
-    let mut body = vec![shown, String::new(), "This folder contains project resources:".to_string()];
-    for (cat, n) in mare_config::trust::summarize(&host.cwd) {
-        let cat = match (n, cat) {
-            (1, "plugins") => "plugin",
-            (1, "skills") => "skill",
-            (1, "prompt templates") => "prompt template",
-            (1, "system prompt files") => "system prompt file",
-            (_, c) => c,
-        };
-        body.push(format!("  • {n} {cat}"));
+    let mut body = vec![shown, String::new()];
+    let resources = mare_config::trust::summarize(&host.cwd);
+    if resources.is_empty() {
+        // a git repository without project resources (Codex onboarding): the question is about
+        // the permission preset sessions here start with
+        body.push(
+            "Untrusted folders start each session read-only: edits and commands ask first. \
+             Trusting applies from the next session."
+                .to_string(),
+        );
+    } else {
+        body.push("This folder contains project resources:".to_string());
+        for (cat, n) in resources {
+            let cat = match (n, cat) {
+                (1, "plugins") => "plugin",
+                (1, "skills") => "skill",
+                (1, "prompt templates") => "prompt template",
+                (1, "system prompt files") => "system prompt file",
+                (_, c) => c,
+            };
+            body.push(format!("  • {n} {cat}"));
+        }
+        body.push(String::new());
+        body.push("mare works without trusting it; these resources just don't load.".to_string());
     }
-    body.push(String::new());
-    body.push("mare works without trusting it; these resources just don't load.".to_string());
     let item = |label: &str, detail: &str| SelectItem {
         label: label.into(),
         detail: Some(detail.into()),
@@ -3818,11 +3873,32 @@ pub async fn run(
         app.renderer.draw(&commit, &[], None);
     }
     let _ = host.abort().await;
+    let hint = resume_hint(&host).await;
     drop(guard);
     let h2 = host.clone();
     // plugins' exit hooks get up to 2s each during app/shutdown; leave them room
     let _ = tokio::time::timeout(Duration::from_secs(4), async move { h2.shutdown().await }).await;
+    if let Some(h) = hint {
+        println!("{h}");
+    }
     Ok(0)
+}
+
+/// The line printed on exit (Claude Code "Resume this session with: claude --resume <id>",
+/// Codex, Kimi): only for a session that is on disk — nothing for `--no-session` or a session
+/// that never got a message.
+async fn resume_hint(host: &Host) -> Option<String> {
+    let s = host.service_table("session")?;
+    let info = s.get::<mlua::Function>("info").ok()?;
+    let mlua::Value::Table(t) = info.call_async::<mlua::Value>((s, mlua::Value::Nil)).await.ok()? else {
+        return None;
+    };
+    let path = t.get::<Option<String>>("path").ok().flatten()?;
+    if t.get::<Option<bool>>("ephemeral").ok().flatten().unwrap_or(false) || !std::path::Path::new(&path).exists() {
+        return None;
+    }
+    let id = t.get::<Option<String>>("id").ok().flatten()?;
+    Some(format!("Resume this session with: mare -r {id}"))
 }
 
 /// In-process driver for the TUI e2e tests (SPEC §8 "TUI 端到端测试", main layer; after Codex
@@ -3975,6 +4051,17 @@ pub mod testkit {
 
         pub fn busy(&self) -> bool {
             self.app.working.is_some()
+        }
+
+        /// The line `run` prints on exit (`Resume this session with: mare -r <id>`), if any.
+        pub async fn resume_hint(&self) -> Option<String> {
+            super::resume_hint(&self.host).await
+        }
+
+        /// Paste-burst detection on or off (the constructor turns it off: keys arrive here at
+        /// machine speed, which is paste speed).
+        pub fn set_paste_burst(&mut self, on: bool) {
+            self.app.burst_enabled = on;
         }
 
         /// Drop the time-based notice cards (they expire on a timer; snapshots must not depend
