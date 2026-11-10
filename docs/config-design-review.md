@@ -33,9 +33,14 @@ agent tool approval, persistence, model context, and first-request readiness.
 - The `/config` test uses fake sentinels and exercises full and filtered command views. It does not
   establish redaction for unrelated logs or diagnostic channels.
 - For a missing remote package the interactive frontend shows a provisional input frame before
-  installation and queues input until the host, trust decision and `app/ready` complete. Enabled
+  installation. Nothing typed there is queued or sent (user decision, after pi
+  `interactive-mode.ts` `handleStartupSubmit`; Codex's queue-until-configured is not followed):
+  Enter leaves the text in the input box and the status line says startup is still in progress;
+  once the host, trust decision and `app/ready` complete, nothing is sent until Enter is pressed
+  again. Enabled
   packages that cannot be loaded or whose plugins fail prevent startup in the tested Host modes.
-  A PTY test uses a delayed local Git wrapper and the faux provider. This is not proof of all
+  A PTY test uses a delayed local Git wrapper and the faux provider (Enter during the install
+  sends nothing, nothing is sent after it, a later Enter sends). This is not proof of all
   provider, direct MCP, project-context or replacement-plugin readiness paths; those remain to be
   verified. Terminal capability probing is currently skipped when the provisional input reader is
   already active.
