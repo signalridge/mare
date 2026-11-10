@@ -609,10 +609,16 @@ async fn loader_reset_and_prune_clear_the_bytecode_cache() {
         std::fs::write(&gone, "return 2").unwrap();
         mare_kernel::compile_cached(h.lua(), &gone, "@gone").unwrap();
         std::fs::remove_file(&gone).unwrap();
+        // the host's daily background prune may run first and take the entry itself, and the
+        // count can include other plugins' entries: check this test's own entries, not counts
+        // a fresh temp file is a write in progress (another process): prune leaves it alone
+        let luac = mare_shared::paths::cache_dir().join("luac");
+        std::fs::create_dir_all(&luac).unwrap();
+        let writing = luac.join("0000000000000000.luac.42.tmp");
+        std::fs::write(&writing, b"partial").unwrap();
         let pruned: i64 = eval(&h, "return mare.loader.prune()").await;
-        // the count can include entries of modules other plugins compiled meanwhile (Linux CI
-        // under load): check this test's own entry instead of an exact count
-        assert!(pruned >= 1, "the entry of a deleted source goes: {pruned}");
+        assert!(pruned >= 0);
+        assert!(writing.exists(), "a write in progress is not pruned");
         global(&h, "GONE", gone.to_string_lossy().to_string());
         let left: i64 = eval(&h, "return mare.loader.reset(GONE)").await;
         assert_eq!(left, 0, "the deleted source's entry was pruned");

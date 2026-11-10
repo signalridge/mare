@@ -1953,8 +1953,19 @@ pub fn loader_prune() -> usize {
     for e in std::fs::read_dir(luac_dir()).into_iter().flatten().flatten() {
         let p = e.path();
         if p.extension().is_none_or(|x| x != "luac") {
-            // a temporary file of an interrupted write
-            if p.extension().is_some_and(|x| x.to_string_lossy().starts_with("tmp")) && std::fs::remove_file(&p).is_ok()
+            // a temporary file of an interrupted write — only an old one: a fresh temp file is
+            // a write in progress (this process at startup, or another mare), and removing it
+            // makes that write's rename fail
+            let stale = || {
+                e.metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age > std::time::Duration::from_secs(600))
+            };
+            if p.extension().is_some_and(|x| x.to_string_lossy().starts_with("tmp"))
+                && stale()
+                && std::fs::remove_file(&p).is_ok()
             {
                 n += 1;
             }
