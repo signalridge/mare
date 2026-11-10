@@ -1723,6 +1723,29 @@ async fn pump_until(vt: &mut Vt, parser: &mut vt100::Parser, what: &str, mut don
     }
 }
 
+/// `mare -r <id>` that matches nothing says so once: the startup block names the reason; the
+/// session plugin adds no second warning toast with the same text.
+#[tokio::test]
+async fn a_resume_that_matches_nothing_says_so_once() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut opts = env.host().faux(json!([])).args(json!({ "resume": "nosuchid" })).opts;
+        opts.mode = Mode::Tui;
+        let mut vt = Vt::new(opts, 160, 24).await.unwrap();
+        let mut parser = vt100::Parser::new(nz(24), nz(160), 0);
+        pump_until(&mut vt, &mut parser, "the startup error", |_, s| s.contains("no session matches")).await;
+        for _ in 0..20 {
+            vt.frame().await;
+            parser.process(&vt.output());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let screen = parser.screen().contents();
+        assert_eq!(screen.matches("no session matches").count(), 1, "{screen}");
+        vt.host.shutdown().await;
+    })
+    .await
+}
+
 /// `mare -r` with the picker cancelled starts a new session: input typed meanwhile runs in it,
 /// nothing is blocked (a cancelled picker is not a failed startup).
 #[tokio::test]
