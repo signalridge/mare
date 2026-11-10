@@ -24,7 +24,25 @@ return function(deps)
 	--- of `limit` rows (nil: all). A row whose file is gone (deleted behind the index's back,
 	--- until the next reconcile) is skipped, never resumed as a new empty session. Returns the
 	--- rows and how many the index holds in all.
+	-- listings catch the index up with the session files first (stat only for unchanged files,
+	-- a few ms): sessions another mare process created, or written after this one started, show
+	-- up at once rather than after the next startup's background reconcile (Codex
+	-- `tui/src/lib.rs` ScanAndRepair). At most once per 2 s; a failure keeps the index as it is.
+	local caught_up_at
+	local function catch_up()
+		local now = mare.task.now()
+		if caught_up_at and now - caught_up_at < 2000 then
+			return
+		end
+		caught_up_at = now
+		local ok, err = pcall(mare.store.index_reconcile)
+		if not ok then
+			ctx:log("warn", "session index not reconciled: " .. tostring(err))
+		end
+	end
+
 	local function index_list(all, include_current, any, limit)
+		catch_up()
 		local rows, total = mare.store.index_read({
 			scope = all and "all" or "cwd",
 			archived = any and "any" or false,
@@ -346,6 +364,7 @@ return function(deps)
 
 	--- archived sessions (`/archive`) of this directory, or of all — from the index
 	local function archived_list(all)
+		catch_up()
 		local rows = mare.store.index_read({ scope = all and "all" or "cwd", archived = true })
 		local out = {}
 		for _, e in ipairs(rows) do
