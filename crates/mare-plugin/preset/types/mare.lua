@@ -616,7 +616,10 @@ function LlmService:clamp_effort(model, effort) end
 --- and the same budget for response headers; SSE lines / events over `sse_max_line_bytes` /
 --- `sse_max_event_bytes` (16 MiB each) are a malformed_response. The provider sees a converted copy of the history
 --- (SPEC §5.3.1); a request that crashed mare `crash_limit` times is refused (error_kind crash_limit).
----@param req {model?: mare.Model, system?: string, messages: mare.Message[], tools?: table[], effort?: string, cancel?: mare.Token, cache?: boolean, session_id?: string}
+--- `no_fallback`: never answer with `fallback_models` (the agent sets it during a persistence
+--- fault, SPEC §3.6 part four); `purpose`: reported with `llm/usage` ("agent" for the
+--- conversation's own requests, "compact", "title", …; default "other").
+---@param req {model?: mare.Model, system?: string, messages: mare.Message[], tools?: table[], effort?: string, cancel?: mare.Token, cache?: boolean, session_id?: string, no_fallback?: boolean, purpose?: string}
 ---@param sink? fun(ev: table)
 ---@return mare.Message
 function LlmService:stream(req, sink) end
@@ -630,7 +633,7 @@ function LlmService:classify(err, cancelled) end
 --- date, retry-after-ms), x-should-retry, context overflow, 413 body too large, 401/403 auth.
 ---@param label string e.g. "Anthropic"
 ---@param resp mare.Response
----@param opts? {overflow?: fun(msg: string, code?: string): boolean, map?: fun(err: table, api_err: table, body: any)}
+---@param opts? {overflow?: fun(msg: string, code?: string): boolean, image_limit?: fun(msg: string, code?: string): boolean, map?: fun(err: table, api_err: table, body: any)}
 ---@return table
 function LlmService:http_error(label, resp, opts) end
 --- Close a provider response now (its connection is released at once, not at GC); a response
@@ -850,8 +853,10 @@ function AgentService:set_tool_states(states) end
 --- Resume found a request marker without a reply (SPEC §3.6 part four): records `aborted`, counts
 --- the attempt (persisted first) and retries with the same request id — TUI automatically after a
 --- backoff, other frontends on `continue`; past `request_retries` it stays interrupted.
+--- `opts.clean`: the session was closed cleanly after the marker (no crash) — the attempt isn't counted.
 ---@param rec {request_id: string, attempt: integer}
-function AgentService:set_pending_request(rec) end
+---@param opts? {clean?: boolean}
+function AgentService:set_pending_request(rec, opts) end
 --- The interrupted request a resume will retry, if any.
 ---@return {id: string, attempt: integer}|nil
 function AgentService:pending_request() end
@@ -955,7 +960,9 @@ function SessionService:set_sandbox_mode(spec) end
 --- `readonly`: a read-only view; `unstable`: its end still moved on the re-read (SPEC §3.6)
 --- `planned`: where the file is or will be (fixed per session, before the first message);
 --- `resume_error`: why -c / --resume found nothing at startup (headless exits 1 on it)
----@return {id: string, path?: string, planned?: string, name?: string, leaf?: string, count: integer, ephemeral?: boolean, readonly?: boolean, unstable?: boolean, resume_error?: string}
+--- `crashed`: the run that last wrote this resumed session never closed it cleanly (no
+--- `{type="state", state="closed"}` after its last "running" marker, SPEC §3.6 part four)
+---@return {id: string, path?: string, planned?: string, name?: string, leaf?: string, count: integer, ephemeral?: boolean, readonly?: boolean, unstable?: boolean, resume_error?: string, crashed?: boolean}
 function SessionService:info() end
 --- A sub-session (e.g. a sub-agent conversation): `<session dir>/agents/<run_id>/<seq>-<label>.jsonl`
 --- in the normal session format, locked for writing like any session. The header records
@@ -1085,6 +1092,12 @@ function CompactService:register_stage(name, fn, opts) end
 ---@return integer
 function CompactService:measure() end
 function CompactService:abort() end
+--- The offload stage on its own, for a provider's `image_limit` error (SPEC §5.5.1): images older
+--- than the most recent `opts.keep` (default `offload_keep_images`; 0 = every image) become
+--- attachment files, persisted like the stage. Returns how many were offloaded (0 = none left).
+---@param opts? {keep?: integer}
+---@return integer|nil count, string|nil err
+function CompactService:offload_images(opts) end
 
 ---@class mare.UsageService
 local UsageService = {}
@@ -2470,7 +2483,7 @@ function mare.loader.prune() end
 -- agent/persist (bail {message, durable}: the session stores the message),
 -- agent/request / agent/request-end / agent/request-aborted (bail {request_id, attempt, durable}:
 --   the request markers the session stores, SPEC §3.6 part four), agent/request-resumed
---   {request_id, attempt}, repeat-guard/reminder {tool, count},
+--   {request_id, attempt, clean?}, repeat-guard/reminder {tool, count},
 -- agent/turn-stopping (bail: return a message to keep the loop going),
 -- tool/before (policy: (call, {side_effect, idempotent, unconfined}) — vote deny/ask/allow;
 --   an allow/ask vote may carry `sandbox` = the per-call policy), tool/approval (policy, same
@@ -2498,6 +2511,10 @@ function mare.loader.prune() end
 -- workspace/changed, input/submit, input/follow-up, input/complete (bail),
 -- input/transform / context/transform / request/build / context/system (waterfall),
 -- llm/model-changed, model/changed {model, ref, provider, id}, llm/retry, usage/changed,
+-- llm/usage {usage = {input, output, cache_read, cache_write}, model (ref), provider,
+--   subscription?, purpose, request_id?} (after every provider request that reported usage, each
+--   fallback attempt on its own; purpose "agent" = the conversation's requests, which also arrive
+--   on their assistant message — usage plugins count the others from here),
 -- tool/rewrite (strict chain, before voting: return new arguments or nil; see Ctx:rewrite),
 -- tool/snapshot-void {call, reason} (an approval was voided: the call changed before it ran),
 -- permission/parse (tighten only: listeners get a copy of the built-in shell_parse result and
@@ -2514,10 +2531,11 @@ function mare.loader.prune() end
 --   extra {flavor, background}),
 -- compact/before (bail {reason, tokens, threshold}: false cancels, any other value = handled
 --   by the plugin), compact/stage {stage, phase = "before"|"after", changed, reason, tokens_before,
---   tokens_after}, compact/pruned / compact/offloaded {count, tokens_before, tokens_after},
+--   tokens_after}, compact/pruned / compact/offloaded {count, tokens_before, tokens_after, reason?},
 --   compact/summary-error (waterfall {error, kind, messages} → return {summary = "..."} to
 --   substitute), compact/approaching {tokens, threshold}, compact/start, compact/end {summary,
---   tokens_before, tokens_after, error, changed}, compact/after {reason, ok, error, tokens_before,
+--   tokens_before, tokens_after, error, changed, split?, mid_turn? (mid-turn: the whole turn was
+--   summarized and the summary is the last message, Codex)}, compact/after {reason, ok, error, tokens_before,
 --   tokens_after}, ui/resize,
 -- ui/caps (waterfall: the capability table → return a modified table to add or override
 --   capabilities; `sync`, `scroll_region` and `truecolor` are applied by the renderer),

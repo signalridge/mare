@@ -126,6 +126,7 @@ return function(D)
 	--- one summary request; checks the result (empty / truncated / longer than its input, dsh)
 	local function request(req, input_tokens)
 		req.model = req.model or summary_model()
+		req.purpose = "compact" -- llm/usage: counted apart from the conversation
 		req.cancel = S.token
 		req.cache = "read" -- reuse the prompt cache, don't write it (pi)
 		req.session_id = ctx.session and ctx.session:info().id or nil
@@ -646,7 +647,18 @@ return function(D)
 		if #msgs < 3 then
 			return false, "nothing to compact"
 		end
-		local cut = cut_point(msgs, cfg.keep_recent_tokens)
+		-- mid-turn (Codex compact.rs InitialContextInjection::BeforeLastUserMessage): the agent is
+		-- inside a turn, between its tool results and the next request. The model is trained to
+		-- see the summary as the last item then, so nothing is kept after it: the whole turn goes
+		-- into the summary and its prompt stays verbatim among the preserved user messages,
+		-- before the summary. Codex re-inserts its initial context (instructions, environment)
+		-- before the last user message; mare's (system prompt, AGENTS.md, skills, tools) is not
+		-- part of the history but sent with every request, so it is in place already.
+		local mid_turn = st.reason ~= "manual"
+			and msgs[#msgs].role == "tool_result"
+			and ctx.agent.busy ~= nil
+			and ctx.agent:busy() == true
+		local cut = mid_turn and #msgs + 1 or cut_point(msgs, cfg.keep_recent_tokens)
 		if not cut or cut <= 1 then
 			return false, "nothing to compact"
 		end
@@ -662,7 +674,7 @@ return function(D)
 		if cut <= start then
 			return false, "nothing to compact"
 		end
-		local split = msgs[cut].role ~= "user"
+		local split = not mid_turn and msgs[cut].role ~= "user"
 		local history_end, turn = cut - 1, nil
 		if split then
 			local ts = turn_start(msgs, cut)
@@ -814,7 +826,7 @@ return function(D)
 			st.stop = cerr -- a persistence failure stops the compaction
 			return false, cerr
 		end
-		st.summary, st.split = full, split
+		st.summary, st.split, st.mid_turn = full, split, mid_turn or nil
 		return true
 	end
 
@@ -937,6 +949,7 @@ return function(D)
 			tokens_before = before,
 			tokens_after = after,
 			split = st.split,
+			mid_turn = st.mid_turn,
 			error = err,
 			changed = did,
 			cancelled = cancelled or nil,

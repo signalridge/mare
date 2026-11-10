@@ -285,6 +285,33 @@ fn headless_exit_codes_follow_the_outcome_and_are_in_settled() {
     assert_eq!((code, s["reason"].as_str()), (Some(2), Some("usage")), "{s}");
 }
 
+/// `mare doctor` lists a session's half-written last entry (a crash mid-write) as a warning and a
+/// damaged line in the middle as a failure (SPEC §3.6 part four).
+#[test]
+fn doctor_reports_torn_and_damaged_session_files() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("state/sessions/project");
+    std::fs::create_dir_all(&dir).unwrap();
+    let header = r#"{"type":"session","version":2,"id":"s1","cwd":"/x"}"#;
+    std::fs::write(dir.join("torn.jsonl"), format!("{header}\n{{\"type\":\"mess")).unwrap();
+    std::fs::write(dir.join("bad.jsonl"), format!("{header}\nnot json\n")).unwrap();
+    let out = Command::new(mare_bin())
+        .args(["doctor", "--json"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let report: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+    let checks = report.as_array().or(report["checks"].as_array()).unwrap_or_else(|| panic!("{text}"));
+    let check = |name: &str| checks.iter().find(|c| c["name"] == name).cloned();
+    let torn = check("session torn writes").expect("torn tail reported");
+    assert!(torn["warn"] == true && torn["detail"].as_str().unwrap().contains("torn.jsonl"), "{torn}");
+    let files = check("session files").unwrap();
+    assert!(files["ok"] == false && files["detail"].as_str().unwrap().contains("bad.jsonl"), "{files}");
+}
+
 /// `mare doctor --fix` only creates missing directories and tightens permissions (SPEC §5.1).
 #[cfg(unix)]
 #[test]

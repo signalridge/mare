@@ -8,6 +8,18 @@
 --   models = [{ id = "qwen3", context_window = 131072, reasoning = true }]
 -- Ref: pi-ai openai-completions.ts
 
+-- too many / too large images in one request (Chat Completions servers: OpenRouter passes the
+-- upstream wording through, Kimi / local servers use OpenAI's)
+local function IMAGE_LIMIT(msg, code)
+	local m = string.lower(tostring(msg or ""))
+	return code == "image_too_large"
+		or m:find("too many images", 1, true) ~= nil
+		or m:find("image too large", 1, true) ~= nil
+		or m:find("image is too large", 1, true) ~= nil
+		or m:find("image exceeds", 1, true) ~= nil
+		or m:find("number of images", 1, true) ~= nil
+end
+
 local function OVERFLOW(msg)
 	local m = string.lower(tostring(msg or ""))
 	return m:find("prompt is too long", 1, true) ~= nil
@@ -536,6 +548,7 @@ return {
 				end
 				local err_opts = {
 					overflow = OVERFLOW,
+					image_limit = IMAGE_LIMIT,
 					map = function(err, api)
 						local code = err.code or ""
 						if code == "insufficient_quota" or code == "exceeded_current_quota_error" then

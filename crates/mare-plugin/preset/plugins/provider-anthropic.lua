@@ -1,6 +1,16 @@
 -- provider-anthropic: Messages API with API key (the Claude subscription stays in Claude Code).
 -- Ref: pi-ai anthropic-messages.ts
 
+-- Anthropic's wording for too many / too large images in one request (Messages API limits)
+local function IMAGE_LIMIT(msg)
+	local m = string.lower(tostring(msg or ""))
+	return m:find("too many images", 1, true) ~= nil
+		or m:find("image exceeds", 1, true) ~= nil
+		or m:find("image dimensions exceed", 1, true) ~= nil
+		or m:find("many-image requests", 1, true) ~= nil
+		or (m:find("maximum of", 1, true) ~= nil and m:find("images", 1, true) ~= nil)
+end
+
 local function OVERFLOW(msg)
 	local m = string.lower(tostring(msg or ""))
 	return m:find("prompt is too long", 1, true) ~= nil
@@ -399,6 +409,7 @@ return {
 			end
 			local err_opts = {
 				overflow = OVERFLOW,
+				image_limit = IMAGE_LIMIT,
 				map = function(err, api)
 					-- the API's error type wins, except over a context overflow already detected
 					local kind = ERROR_KINDS[api.type]

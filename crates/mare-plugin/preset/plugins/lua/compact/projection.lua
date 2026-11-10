@@ -179,9 +179,10 @@ return function(deps)
 	end
 
 	--- offload: images older than the most recent `offload_keep_images` → attachment files
+	--- (`st.keep_images` overrides it: a provider's image-limit error offloads more)
 	function stage_impl.offload(st)
 		local msgs = ctx.agent:messages()
-		local map, n = offload_plan(msgs, cfg.offload_keep_images)
+		local map, n = offload_plan(msgs, st.keep_images or cfg.offload_keep_images)
 		if n == 0 then
 			return false, "no older images to offload"
 		end
@@ -190,7 +191,8 @@ return function(deps)
 			st.stop = before or "failed to persist image offload"
 			return false, st.stop
 		end
-		ctx:emit("compact/offloaded", { count = n, tokens_before = before, tokens_after = after })
+		ctx:emit("compact/offloaded", { count = n, tokens_before = before, tokens_after = after, reason = st.reason })
+		st.offloaded = n
 		return true
 	end
 

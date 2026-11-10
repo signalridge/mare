@@ -642,6 +642,37 @@ async fn overloaded_is_retried_but_only_a_few_times() {
     .await
 }
 
+/// "Too many images" is its own kind in every provider (SPEC §5.5.1: the agent offloads images
+/// and sends again) — not a rate limit ("too many"), not a context overflow, never retried as is.
+#[tokio::test]
+async fn too_many_images_is_an_image_limit_in_every_provider() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let anthropic = r#"{"type":"error","error":{"type":"invalid_request_error","message":"messages.0.content: Too many images in request. Maximum is 100."}}"#;
+        let openai = r#"{"error":{"message":"Too many images in request. Max is 500.","type":"invalid_request_error","code":null}}"#;
+        let google = r#"{"error":{"code":400,"message":"The number of images in the request exceeds the limit.","status":"INVALID_ARGUMENT"}}"#;
+        let compat = r#"{"error":{"message":"image exceeds the maximum allowed size"}}"#;
+        server.route("/anthropic", vec![Resp::status(400, anthropic)]);
+        server.route("/openai", vec![Resp::status(400, openai)]);
+        server.route("/google", vec![Resp::status(400, google)]);
+        server.route("/compat", vec![Resp::status(400, compat)]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        for (model, route) in [
+            ("anthropic/claude-sonnet-5-5", "/anthropic"),
+            ("openai/gpt-6.1-terra", "/openai"),
+            ("google/gemini-2.5-pro", "/google"),
+            ("deepseek/deepseek-reasoner", "/compat"),
+        ] {
+            let msg = stream(&h, model).await;
+            assert_eq!(msg["error_kind"], "image_limit", "{model}: {msg}");
+            assert_eq!(server.count(route), 1, "{model}: not retried as is");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn a_too_large_request_body_is_not_a_context_overflow() {
     local(async {

@@ -405,6 +405,92 @@ async fn failed_session_write_blocks_side_effecting_tools() {
     .await
 }
 
+/// During a persistence fault no fallback model answers (SPEC §3.6 part four: the retry layer,
+/// other credentials and other models must not run on their own while the record is stale).
+#[tokio::test]
+async fn a_persistence_fault_never_switches_to_a_fallback_model() {
+    local(async {
+        let env = TestEnv::new().await;
+        let quota = json!({ "error": "quota exhausted", "kind": "quota", "retryable": false });
+        let h = env
+            .host()
+            .faux(json!([quota, { "text": "from the fallback" }]))
+            .config(json!({ "fallback_models": ["faux/echo2"] }))
+            .build()
+            .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"FAIL, FALLBACKS = true, 0
+               C:on("agent/persist", function() if FAIL then return { error = "disk full" } end end, { priority = 1000 })
+               C:on("llm/fallback", function() FALLBACKS = FALLBACKS + 1 end)"#,
+        )
+        .await;
+        let res = h.prompt("first", json!({})).await.unwrap();
+        assert!(res["error"].is_string() && res["text"] == "", "the failed request stands: {res}");
+        assert_eq!(eval::<i64>(&h, "return FALLBACKS").await, 0, "no fallback during the fault");
+        // the fallback's scripted answer was never consumed: the next (healthy) request gets it
+        exec(&h, "FAIL = false").await;
+        let res = h.prompt("second", json!({})).await.unwrap();
+        assert_eq!(res["text"], "from the fallback", "{res}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Open / clean-close markers (SPEC §3.6 part four): a resume tells a crash from a clean exit,
+/// and a request left without a reply by a clean shutdown isn't counted as a crash.
+#[tokio::test]
+async fn a_clean_close_is_told_from_a_crash_on_resume() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "a" }])).build().await;
+        expose(&h);
+        h.prompt("hi", json!({})).await.unwrap();
+        let path: String = eval(&h, "return S:info(nil).path").await;
+        h.shutdown().await;
+        let lines =
+            |p: &str| -> Vec<String> { std::fs::read_to_string(p).unwrap().lines().map(String::from).collect() };
+        let mut file = lines(&path);
+        assert!(file.iter().any(|l| l.contains(r#""state":"running""#)), "{file:?}");
+        assert!(file.last().unwrap().contains(r#""state":"closed""#), "a clean close is the last record: {file:?}");
+        // a request marker without a reply, then the clean close (shutdown mid-request)
+        let marker = json!({ "type": "custom", "kind": "agent/request", "data": { "request_id": "r1", "attempt": 1 } });
+        file.insert(file.len() - 1, marker.to_string());
+        std::fs::write(&path, file.join("\n") + "\n").unwrap();
+
+        let h = env.host().faux(json!([])).resume().build().await;
+        expose(&h);
+        let (crashed, attempt): (bool, i64) =
+            eval(&h, "local p = A:pending_request(nil) return S:info(nil).crashed == true, p and p.attempt or -1")
+                .await;
+        assert!(!crashed);
+        assert_eq!(attempt, 1, "a clean shutdown doesn't count the attempt");
+        h.shutdown().await;
+
+        // the same, killed: no "closed" after the last "running"
+        let mut file = lines(&path);
+        assert!(file.pop().unwrap().contains(r#""state":"closed""#));
+        std::fs::write(&path, file.join("\n") + "\n").unwrap();
+        let h = env.host().faux(json!([])).resume().build().await;
+        expose(&h);
+        let (crashed, attempt): (bool, i64) =
+            eval(&h, "local p = A:pending_request(nil) return S:info(nil).crashed == true, p and p.attempt or -1")
+                .await;
+        assert!(crashed, "no clean close after the last open");
+        assert_eq!(attempt, 2, "a crash counts the attempt");
+        // the markers stay out of the tree (never copied into a fork)
+        let n: i64 = eval(
+            &h,
+            r#"local n = 0 for _, e in ipairs(S:entries(nil)) do if e.type == "state" then n = n + 1 end end return n"#,
+        )
+        .await;
+        assert_eq!(n, 0);
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// A persistence fault stops every tool — read-only ones too — and is cleared only after the
 /// records that failed are written again, in order (SPEC §3.6 part 4); a later successful write
 /// alone doesn't clear it.
@@ -1123,7 +1209,11 @@ async fn commands_that_move_the_session_refuse_while_a_turn_runs() {
             let h3 = h.clone();
             wait_until(5, cmd, move || {
                 let h = h3.clone();
-                async move { notices(&h).await.contains("interrupt it first") }
+                // `availability = "idle"` (commands) or the session's own check (/tree's actions)
+                async move {
+                    let n = notices(&h).await;
+                    n.contains("interrupt it first") || n.contains("isn't available while a turn is running")
+                }
             })
             .await;
         }

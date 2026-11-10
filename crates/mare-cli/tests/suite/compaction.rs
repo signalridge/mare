@@ -236,6 +236,106 @@ async fn the_most_recent_user_message_is_kept_and_truncated_to_the_budget() {
     .await
 }
 
+/// A provider's "too many images" (error kind image_limit, SPEC §5.5.1) goes through the image
+/// offload stage — the older images first — and the request is sent again.
+#[tokio::test]
+async fn an_image_limit_error_offloads_images_and_sends_again() {
+    local(async {
+        let env = TestEnv::new().await;
+        let refused = json!({ "error": "Too many images in request", "kind": "image_limit" });
+        let h = env.host().faux(json!([refused, { "text": "seen them" }])).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"local msgs = {}
+               for i = 1, 4 do
+                   msgs[#msgs + 1] = { role = "user", content = { { type = "text", text = "look " .. i },
+                       { type = "image", mime = "image/png", data = mare.crypto.base64_encode("PNG-" .. i) } } }
+                   msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "seen" } } }
+               end
+               A:set_messages(nil, msgs)"#,
+        )
+        .await;
+        let res = h.prompt("and now?", json!({})).await.unwrap();
+        assert_eq!(res["text"], "seen them", "{res}");
+        let (inline, refs, errors): (i64, i64, i64) = eval(
+            &h,
+            r#"local inline, refs, errors = 0, 0, 0
+               for _, m in ipairs(A:messages(nil)) do
+                   if m.stop_reason == "error" then errors = errors + 1 end
+                   for _, b in ipairs(m.content) do
+                       if b.type == "image" then inline = inline + 1 end
+                       if b.type == "text" and b.text:find("[Attachment:", 1, true) then refs = refs + 1 end
+                   end
+               end
+               return inline, refs, errors"#,
+        )
+        .await;
+        assert_eq!((inline, refs), (2, 2), "the older two images were offloaded, the latest two kept");
+        assert_eq!(errors, 0, "the refused reply is not kept");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Mid-turn compaction follows Codex (SPEC §5.5.1 part three): the whole turn goes into the
+/// summary, which is the last message; the turn's prompt is kept verbatim before it. The
+/// summary request reports its usage as `compact`, the conversation's as `agent`.
+#[tokio::test]
+async fn mid_turn_compaction_puts_the_summary_last() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "ls", "arguments": { "path": "." } }] },
+            { "text": "## Summary\nMID-TURN" },
+            { "text": "done" }
+        ]);
+        let h = env.host().faux(script).build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(
+            &h,
+            r#"PURPOSES, ORDER = {}, nil
+               C:on("llm/usage", function(ev) PURPOSES[#PURPOSES + 1] = ev.purpose end)
+               -- compact right before the request that follows the tool results (an overflow
+               -- there runs the same staged compaction)
+               C:on("context/transform", function(msgs)
+                   if msgs[#msgs].role ~= "tool_result" or DONE then return msgs end
+                   DONE = true
+                   assert(K:run(nil, nil, { reason = "overflow" }))
+                   local roles = {}
+                   for _, m in ipairs(A:messages(nil)) do
+                       roles[#roles + 1] = m.compaction and "summary" or m.role
+                   end
+                   ORDER = table.concat(roles, ",")
+                   return table.copy(A:messages(nil))
+               end, { priority = -10 })"#,
+        )
+        .await;
+        let res = h.prompt("go", json!({})).await.unwrap();
+        assert_eq!(res["text"], "done", "{res}");
+        let (order, purposes): (String, String) = eval(&h, "return ORDER, table.concat(PURPOSES, ',')").await;
+        assert_eq!(order, "user,summary", "the turn's prompt kept before the summary, nothing after it");
+        assert_eq!(purposes, "agent,compact,agent");
+        let kept: String = eval(&h, "return A:messages(nil)[1].content[1].text").await;
+        assert_eq!(kept, "go");
+        h.shutdown().await;
+        // the persisted compaction rebuilds the same context
+        let h = env.host().faux(json!([])).resume().build().await;
+        expose(&h);
+        let roles: String = eval(
+            &h,
+            r#"local roles = {}
+               for _, m in ipairs(A:messages(nil)) do roles[#roles + 1] = m.compaction and "summary" or m.role end
+               return table.concat(roles, ",")"#,
+        )
+        .await;
+        assert_eq!(roles, "user,summary,assistant");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn older_images_are_offloaded_to_files_not_dropped() {
     local(async {

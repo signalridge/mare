@@ -221,10 +221,17 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
     // strictly parses every session in full
     {
         let root = mare_shared::paths::sessions_dir();
-        let (mut checked, mut bad) = (0usize, vec![]);
+        let (mut checked, mut bad, mut torn) = (0usize, vec![], vec![]);
         for path in mare_store::index::session_files(&root) {
-            match mare_store::read_entries(&path) {
-                Ok(_) => checked += 1,
+            match mare_store::check_file(&path) {
+                Ok(n) => {
+                    checked += 1;
+                    // a half-written last entry (crash mid-write): normal, cut before the next
+                    // append — listed so a crash leaves a trace (SPEC §3.6 part four)
+                    if n > 0 {
+                        torn.push(format!("{} ({n} bytes)", path.display()));
+                    }
+                }
                 Err(e) => bad.push(format!("{}: {e}", path.display())),
             }
         }
@@ -232,6 +239,14 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
             r.line(true, "session files", &format!("{checked} parsed"));
         } else {
             r.line(false, "session files", &format!("damaged (view read-only or fork): {}", bad.join("; ")));
+        }
+        if !torn.is_empty() {
+            r.check(
+                false,
+                true,
+                "session torn writes",
+                &format!("half-written last entry, ignored and cut at the next resume: {}", torn.join("; ")),
+            );
         }
     }
 
