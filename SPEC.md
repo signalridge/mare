@@ -293,7 +293,7 @@ return {
 
 命令、快捷键、工具从启动起就都在（补全、`/help`、工具声明都完整，请求前缀稳定），只是实现推迟到第一次使用。
 
-**内置插件共用的 Lua 工具函数**放在一个共享模块里（`preset/plugins/lua/mare_lib.lua`，内置插件都可以 `require "mare_lib"`），用来去掉重复实现：`parse_args`（原来 3 份）、`retry_after_from_text`（2 份）、表复制 `copy_deep`（2 份）、相对路径 `rel`（2 份）、`load_state` / `save_state`（3 份）；字符串截断统一用 `mare.text.trunc_width` / `mare.text.cut`，`~` 展开统一用 `paths::expand`。**例外**：`tools.lua` 的 `canon()` 不改用 `mare.json.encode`，因为后者会把 NaN 和无穷大变成 `null`、还会丢掉 `x-mare-order`，拿来算审批哈希不等价；`mcp.lua` 的 `canon()` 也不改，它的哈希存在 `mcp-approvals.json` 里，改了会让已有的审批失效。内置插件里比较重的照这个结构拆分：已经拆了 `commands` 的命令处理函数、`mcp` 的 `/mcp` 面板、`session` 的 `/tree` 和会话选择器、`shell-mode` 的执行与渲染、图片渲染，以及 `compact` 的裁剪与图片卸载投影（`compact/projection`）、摘要阶段与运行循环（`compact/stages`）和 `/context` 明细（`compact/context`）。
+**内置插件共用的 Lua 工具函数**放在一个共享模块里（`preset/plugins/lua/mare_lib.lua`，内置插件都可以 `require "mare_lib"`），用来去掉重复实现：`parse_args`（原来 3 份）、`retry_after_from_text`（2 份）、表复制 `copy_deep`（2 份）、相对路径 `rel`（2 份）、`load_state` / `save_state`（3 份）；字符串截断统一用 `mare.text.trunc_width` / `mare.text.cut`，`~` 展开统一用 `paths::expand`。**例外**：`tools.lua` 的 `canon()` 不改用 `mare.json.encode`，因为后者会把 NaN 和无穷大变成 `null`、还会丢掉 `x-mare-order`，拿来算审批哈希不等价；`mcp.lua` 的 `canon()` 也不改，它的哈希存在 `mcp-approvals.json` 里，改了会让已有的审批失效。内置插件里比较重的照这个结构拆分：已经拆了 `commands` 的命令处理函数、`mcp` 的 `/mcp` 面板、`session` 的 `/tree` 和会话选择器、`shell-mode` 的执行与渲染、图片渲染，以及 `compact` 的裁剪与图片卸载投影（`compact/projection`）、摘要阶段与运行循环（`compact/stages`），以及按来源统计上下文占用的 `compact/context`（`measure({by_source})` 用；`/context` 命令只由 context 插件提供）。
 
 **不能推迟的**：核心插件、主题和快捷键（第一帧要用）、工具声明（第一次请求就要用，且要保证前缀稳定）。
 
@@ -1632,7 +1632,7 @@ xx...xx....xx. ........xx xx...... .xxxxxxx..
 - **安全**：图片序列只由核心的图片原语生成，经第 6.5 节的统一写出口放行（Kitty 的 APC `_G`、iTerm2 的 OSC 1337、sixel 的 DCS 只对核心自己的写出开放）；来自模型、工具、文件内容的这几类序列照常过滤掉；文件名、尺寸等元数据不进序列；单张图片的像素和字节有上限，超过的先缩小；
 - **原语和组件**：`mare.ui.image { path | bytes, max_rows, max_cols }` 组件节点，渲染器按能力表选择协议或占位；内置插件 `images` 决定在什么地方显示（第 5.2 节），插件仓库的 `mermaid` 等也用同一个原语；
 - **写出口的放行（实现）**：核心生成的每段图片序列登记在写出口（`out::allow_image`，最多 4096 条），最后一道检查只放行登记过的原样字节；核心自己写出的 DCS 只接受 tmux/screen 透传和 XTGETTCAP；上限见第 6.7 节；
-- **已知局限**：同一张图显示两份时共用一个 Kitty id；离开活动区的图片没有显式删除；sixel 假设画完后光标在下一行；还没在真实终端上验证（等 T1 的 herdr 层）；
+- **已知局限**：同一张图显示两份时共用一个 Kitty id；sixel 假设画完后光标在下一行；还没在真实终端上验证（等 T1 的 herdr 层）；
 - **测试**：同进程的虚拟终端测试检查占位和排版（第 8 节）；各协议的序列用固定图片做字节快照；真实终端效果在本地用 herdr（支持 Kitty）验证。
 
 ### 6.5.2 复制（核心的剪贴板原语加内置插件 `copy`）
