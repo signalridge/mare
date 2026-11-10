@@ -54,7 +54,8 @@ return {
 			if string.sub(tok, 1, 1) ~= "@" then
 				return nil
 			end
-			local q = string.sub(tok, 2)
+			-- `@"my dir/fi`: the quote only opens a path with spaces
+			local q = string.gsub(string.sub(tok, 2), '^"', "")
 			local items = {}
 			for _, p in ipairs(mare.text.fuzzy(q, all_files(), cfg.limit)) do
 				local ref = string.find(p, "%s") and ('@"' .. p .. '"') or ("@" .. p)

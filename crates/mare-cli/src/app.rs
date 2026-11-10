@@ -512,6 +512,13 @@ fn history_path() -> std::path::PathBuf {
     mare_shared::paths::state_dir().join("history.jsonl")
 }
 
+/// Input that is no message for the model: a slash command (the commands plugin's test: a
+/// leading `/` whose first word has no further `/`, so `/usr/bin/env …` stays a prompt) or `!cmd`.
+fn is_command_or_shell(text: &str) -> bool {
+    text.starts_with('!')
+        || text.strip_prefix('/').is_some_and(|rest| !rest.split_whitespace().next().unwrap_or("").contains('/'))
+}
+
 fn load_history() -> Vec<String> {
     std::fs::read_to_string(history_path())
         .map(|s| s.lines().filter_map(|l| serde_json::from_str::<String>(l).ok()).collect())
@@ -1032,7 +1039,8 @@ impl App {
     /// the draft goes into the history first and the editor's undo (Ctrl+_) brings it back.
     fn clear_draft(&mut self) {
         let text = self.editor.text();
-        if !text.trim().is_empty() && self.history.last() != Some(&text) {
+        // a bare `!` / `!!` (shell mode, nothing typed) is no entry worth keeping
+        if !matches!(text.trim(), "" | "!" | "!!") && self.history.last() != Some(&text) {
             self.history.push(text.clone());
             append_history(&text);
         }
@@ -1055,6 +1063,32 @@ impl App {
         self.completion_seq += 1;
         let images = self.take_images(&text);
         self.queue_or_submit(text, images);
+    }
+
+    /// Ctrl+S / Alt+Enter: `event` (`input/steer` or `input/follow-up`) with the input and its
+    /// images; a slash command or a `!cmd` goes through [`Self::submit`] like Enter instead.
+    fn send_special(&mut self, event: &'static str) {
+        let text = self.editor.text();
+        self.editor.clear();
+        if is_command_or_shell(&text) {
+            return self.submit(text);
+        }
+        if text.trim().is_empty() {
+            return;
+        }
+        if self.history.last() != Some(&text) {
+            self.history.push(text.clone());
+            append_history(&text);
+        }
+        self.hist_idx = None;
+        self.completion = None;
+        self.completion_seq += 1;
+        let images = self.take_images(&text);
+        if self.startup_pending.is_some() {
+            self.queue_or_submit(text, images);
+        } else {
+            self.emit(event, serde_json::json!({ "text": text, "images": images }));
+        }
     }
 
     fn queue_or_submit(&mut self, text: String, images: Vec<serde_json::Value>) {
@@ -1113,6 +1147,8 @@ impl App {
             return;
         };
         let (row, _) = self.editor.cursor();
+        // in shell mode the line starts after the `!` marks: a `/path` there is no command
+        let start = if row == 0 { start + self.editor.shell_level() as usize } else { start };
         let auto = token.starts_with('@') || (token.starts_with('/') && start == 0 && row == 0);
         if !auto && !force {
             self.completion = None;
@@ -1239,33 +1275,12 @@ impl App {
                     let _ = b;
                 }
             }
-            "steer" => {
-                // send now, injected into the running turn (Enter queues instead)
-                let text = self.editor.text();
-                self.editor.clear();
-                let images = self.take_images(&text);
-                if !text.trim().is_empty() {
-                    self.history.push(text.clone());
-                    if self.startup_pending.is_some() {
-                        self.queue_or_submit(text, images);
-                    } else {
-                        self.emit("input/steer", serde_json::json!({ "text": text, "images": images }));
-                    }
-                }
-            }
+            // Ctrl+S (steer: into the running turn) / Alt+Enter (follow-up): only a prompt goes to
+            // the agent's queues; a slash command or a `!cmd` is no message for the model and
+            // runs as Enter runs it; pasted images travel with either (SPEC §6.8)
+            "steer" => self.send_special("input/steer"),
             "history-search" => self.history_search(),
-            "follow-up" => {
-                let text = self.editor.text();
-                self.editor.clear();
-                if !text.trim().is_empty() {
-                    self.history.push(text.clone());
-                    if self.startup_pending.is_some() {
-                        self.queue_or_submit(text, Vec::new());
-                    } else {
-                        self.emit("input/follow-up", serde_json::json!({ "text": text }));
-                    }
-                }
-            }
+            "follow-up" => self.send_special("input/follow-up"),
             "complete" => {
                 if let Some(c) = self.completion.take() {
                     self.accept_completion(c);
@@ -2002,15 +2017,33 @@ impl App {
                     }
                     return;
                 }
-                // terminals paste dropped files as (quoted / backslash-escaped) paths
-                let trimmed = text.trim();
-                let unq = trimmed.trim_matches(|c| c == '\'' || c == '"').replace("\\ ", " ");
-                let p = std::path::Path::new(&unq);
-                if !unq.contains('\n') && mare_binding::image::is_image_path(p) && p.is_file() {
-                    match mare_binding::image::load_path(p, 2000) {
-                        Ok(img) => return self.attach(img),
-                        Err(e) => self.push_notice((format!("image: {e}"), "warning".into(), Instant::now())),
+                // terminals paste dropped files as (quoted / backslash-escaped / file://) paths,
+                // several at once separated by spaces: when every one is an image file, each
+                // becomes an `[Image #N]` attachment (SPEC §6.8); anything else is pasted text
+                let paths = mare_tui::paste::dropped_paths(text);
+                let images = !paths.is_empty()
+                    && paths.iter().all(|p| {
+                        let p = std::path::Path::new(p);
+                        mare_binding::image::is_image_path(p) && p.is_file()
+                    });
+                if images {
+                    let mut loaded = vec![];
+                    for p in &paths {
+                        match mare_binding::image::load_path(std::path::Path::new(p), 2000) {
+                            Ok(img) => loaded.push(img),
+                            Err(e) => {
+                                self.push_notice((format!("image: {e}"), "warning".into(), Instant::now()));
+                                return self.editor.handle_paste(text);
+                            }
+                        }
                     }
+                    for (i, img) in loaded.into_iter().enumerate() {
+                        if i > 0 {
+                            self.editor.insert_str(" ");
+                        }
+                        self.attach(img);
+                    }
+                    return;
                 }
                 self.editor.handle_paste(text)
             }
@@ -2887,10 +2920,17 @@ impl App {
         } else {
             self.editor_placeholder.clone().unwrap_or_else(|| "Ask mare anything… (@ files, / commands, ? keys)".into())
         };
-        // bash mode (Claude Code / Kimi): input starting with `!` gets a `!` prompt + accent border
-        let bash_mode = self.working.is_none() && self.editor.raw_text().starts_with('!');
+        // shell mode (SPEC §6.8, Claude Code bash mode): `!` on an empty input enters it; the
+        // marks become the prompt (`! ` / `!! `) and the border takes the accent color
+        let shell = self.editor.shell_level();
+        let bash_mode = shell > 0;
+        let placeholder = match shell {
+            0 => placeholder,
+            1 => "Shell command… (esc to leave shell mode)".into(),
+            _ => "Shell command, output kept out of the context… (esc to leave)".into(),
+        };
         let opts = EditorRenderOpts {
-            prompt: if bash_mode { "! ".into() } else { self.editor_prompt.clone() },
+            prompt: if bash_mode { format!("{} ", "!".repeat(shell as usize)) } else { self.editor_prompt.clone() },
             placeholder,
             max_height: (self.height / 3).max(3),
             border_color: if bash_mode { Some("MareAccent".into()) } else { self.editor_border.clone() },
@@ -3558,6 +3598,7 @@ impl App {
             sel_top: 1,
         };
         app.renderer.height = h as usize;
+        app.editor.enable_shell_mode();
         app
     }
 

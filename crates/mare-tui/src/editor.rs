@@ -181,8 +181,14 @@ pub struct Editor {
     kill_ring: Vec<String>,
     /// Buffer state before the last yank, so Alt+Y can replace the yanked text.
     yank_base: Option<(Vec<String>, usize, usize)>,
-    undo: Vec<(Vec<String>, usize, usize)>,
+    undo: Vec<(Vec<String>, usize, usize, u8)>,
     last_op: LastOp,
+    /// `!` shell mode (SPEC §6.8): a `!` typed on an empty input enters it (a second one makes
+    /// it `!!`, output kept out of the context); the marks are not in the buffer, the prompt
+    /// shows them. `text()` / `raw_text()` put them back in front, so a submit is `!cmd`.
+    shell: u8,
+    /// Whether `!` on an empty input enters shell mode (the main input only, not dialogs).
+    shell_enabled: bool,
     preferred_x: Option<usize>,
     /// The history entry last put in by `recall`: Up/Down keep browsing history only while the
     /// text still equals it and the cursor is at its start or end (or the input is empty).
@@ -210,6 +216,8 @@ impl Editor {
             yank_base: None,
             undo: Vec::new(),
             last_op: LastOp::Other,
+            shell: 0,
+            shell_enabled: false,
             preferred_x: None,
             recalled: None,
             last_width: Cell::new(0),
@@ -220,9 +228,25 @@ impl Editor {
 
     // ------------------------------------------------------------------ text
 
-    /// Raw buffer text (paste placeholders left as tokens).
+    /// Raw buffer text (paste placeholders left as tokens), shell-mode marks in front.
     pub fn raw_text(&self) -> String {
-        self.lines.join("\n")
+        let mut out = "!".repeat(self.shell as usize);
+        out.push_str(&self.lines.join("\n"));
+        out
+    }
+
+    /// Let `!` on an empty input enter shell mode (the main input; dialogs keep a literal `!`).
+    pub fn enable_shell_mode(&mut self) {
+        self.shell_enabled = true;
+    }
+
+    /// 0: normal input; 1: `!` shell mode; 2: `!!` (output kept out of the context).
+    pub fn shell_level(&self) -> u8 {
+        self.shell
+    }
+
+    fn buffer_empty(&self) -> bool {
+        self.lines.len() == 1 && self.lines[0].is_empty()
     }
 
     /// Buffer text with paste placeholders expanded to the pasted content. One pass over the
@@ -232,7 +256,7 @@ impl Editor {
         if self.pastes.is_empty() {
             return self.raw_text();
         }
-        let mut out = String::new();
+        let mut out = "!".repeat(self.shell as usize);
         for (r, line) in self.lines.iter().enumerate() {
             if r > 0 {
                 out.push('\n');
@@ -250,6 +274,13 @@ impl Editor {
 
     pub fn set_text(&mut self, text: &str) {
         self.snapshot();
+        // a `!cmd` (history, a queued message given back) comes back in shell mode
+        let mut text = text;
+        self.shell = 0;
+        while self.shell_enabled && self.shell < 2 && text.starts_with('!') {
+            self.shell += 1;
+            text = &text[1..];
+        }
         self.lines = normalize_newlines(text).split('\n').map(|l| expand_tabs_from(l, 0)).collect();
         self.row = self.lines.len() - 1;
         self.col = self.lines[self.row].len();
@@ -283,6 +314,7 @@ impl Editor {
     }
 
     pub fn clear(&mut self) {
+        self.shell = 0;
         self.lines = vec![String::new()];
         self.row = 0;
         self.col = 0;
@@ -307,7 +339,7 @@ impl Editor {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.lines.len() == 1 && self.lines[0].is_empty()
+        self.shell == 0 && self.buffer_empty()
     }
 
     /// (logical row, byte column within that row).
@@ -453,7 +485,7 @@ impl Editor {
     // ---------------------------------------------------------------- edits
 
     fn snapshot(&mut self) {
-        self.undo.push((self.lines.clone(), self.row, self.col));
+        self.undo.push((self.lines.clone(), self.row, self.col, self.shell));
         if self.undo.len() > 200 {
             self.undo.remove(0);
         }
@@ -508,8 +540,9 @@ impl Editor {
     }
 
     fn undo(&mut self) -> bool {
-        if let Some((lines, row, col)) = self.undo.pop() {
+        if let Some((lines, row, col, shell)) = self.undo.pop() {
             self.lines = lines;
+            self.shell = shell;
             self.row = row.min(self.lines.len() - 1);
             self.col = col.min(self.lines[self.row].len());
             self.last_op = LastOp::Other;
@@ -674,6 +707,11 @@ impl Editor {
                 self.begin(LastOp::Delete);
                 if self.backspace() { EditorAction::Changed } else { EditorAction::None }
             }
+            KeyCode::Backspace if self.shell > 0 && self.buffer_empty() => {
+                self.snapshot();
+                self.shell -= 1;
+                EditorAction::Changed
+            }
             KeyCode::Backspace => {
                 self.begin(LastOp::Delete);
                 if self.backspace() { EditorAction::Changed } else { EditorAction::None }
@@ -732,6 +770,12 @@ impl Editor {
                     EditorAction::None
                 }
             }
+            KeyCode::Char('!') if plain && self.shell_enabled && self.shell < 2 && self.buffer_empty() => {
+                self.snapshot();
+                self.last_op = LastOp::Other;
+                self.shell += 1;
+                EditorAction::Changed
+            }
             KeyCode::Char(c) if plain => {
                 // fish/pi-style undo units: whitespace starts a new unit, so one undo removes the
                 // last word together with the space before it (pi `insertCharacter`)
@@ -777,10 +821,10 @@ impl Editor {
         }
     }
 
-    /// Bracketed paste. Large pastes collapse into an atomic placeholder token.
+    /// Bracketed paste. Large pastes collapse into an atomic placeholder token. A pasted Tab
+    /// becomes two spaces wherever it sits (SPEC §6.8), not a jump to the next tab stop.
     pub fn handle_paste(&mut self, text: &str) {
-        let norm = normalize_newlines(text);
-        let norm: String = norm.split('\n').map(expand_tabs).collect::<Vec<_>>().join("\n");
+        let norm = normalize_newlines(text).replace('\t', "  ");
         let nlines = norm.split('\n').count();
         self.begin(LastOp::Other);
         if nlines > 10 || norm.chars().count() > 800 {
@@ -804,9 +848,16 @@ impl Editor {
     }
 
     /// Whitespace-delimited token before the cursor on the current line: (byte start, token).
+    /// An unclosed `@"path with spaces` (the quoted file reference) is one token.
     pub fn current_token(&self) -> Option<(usize, String)> {
         let line = &self.lines[self.row];
         let before = &line[..self.col];
+        if let Some(q) = before.rfind("@\"")
+            && (q == 0 || before[..q].ends_with(char::is_whitespace))
+            && !before[q + 2..].contains('"')
+        {
+            return Some((q, before[q..].to_string()));
+        }
         let start =
             before.rfind(char::is_whitespace).map(|i| i + before[i..].chars().next().unwrap().len_utf8()).unwrap_or(0);
         if start == self.col {
@@ -977,7 +1028,7 @@ impl Editor {
             } else {
                 l.push_str(&indent, Style::default());
             }
-            let content: Line = if self.is_empty() {
+            let content: Line = if self.buffer_empty() {
                 Line::styled(truncate_str(&opts.placeholder, cw, "…"), placeholder_style)
             } else {
                 self.styled_segment(*r, seg.clone(), token_style)
@@ -1116,6 +1167,40 @@ mod tests {
         assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::None);
         assert_eq!(e.cursor(), (1, 3), "bottom row: Down jumps to the end");
         assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::None);
+    }
+
+    #[test]
+    fn bang_on_an_empty_input_enters_shell_mode() {
+        let mut e = Editor::new();
+        typ(&mut e, "!");
+        assert_eq!((e.shell_level(), e.raw_text()), (0, "!".into()), "off unless enabled (dialogs)");
+        let mut e = Editor::new();
+        e.enable_shell_mode();
+        typ(&mut e, "!");
+        assert_eq!(e.shell_level(), 1);
+        assert!(!e.is_empty() && e.raw_text() == "!", "the mark counts as input");
+        typ(&mut e, "!ls !x");
+        assert_eq!(e.shell_level(), 2, "a second `!` first: `!!`");
+        assert_eq!(e.raw_text(), "!!ls !x", "later `!`s are text");
+        // Backspace on the empty line leaves one level at a time; undo brings it back
+        e.clear();
+        typ(&mut e, "!!");
+        e.handle_key(key(KeyCode::Backspace));
+        assert_eq!(e.shell_level(), 1);
+        e.handle_key(key(KeyCode::Backspace));
+        assert!(e.is_empty());
+        e.handle_key(ctrl('_'));
+        assert_eq!(e.shell_level(), 1);
+        // a submit is the `!cmd`; set_text / recall of one comes back in shell mode
+        typ(&mut e, "echo hi");
+        assert_eq!(e.handle_key(key(KeyCode::Enter)), EditorAction::Submit("!echo hi".into()));
+        assert_eq!(e.shell_level(), 0);
+        e.recall("!!git status", true);
+        assert_eq!((e.shell_level(), e.raw_text()), (2, "!!git status".into()));
+        e.clear_undoable();
+        assert!(e.is_empty());
+        e.handle_key(ctrl('_'));
+        assert_eq!(e.text(), "!!git status");
     }
 
     #[test]
@@ -1344,10 +1429,10 @@ mod tests {
         e.handle_key(key(KeyCode::Backspace));
         assert_eq!(e.raw_text(), "see  ok");
         assert_eq!(e.text(), "see  ok");
-        // small paste inserted inline, tabs expanded
+        // small paste inserted inline
         e.clear();
-        e.handle_paste("a\tb");
-        assert_eq!(e.raw_text(), "a   b");
+        e.handle_paste("a\tb\n\tc");
+        assert_eq!(e.raw_text(), "a  b\n  c", "a pasted Tab is two spaces");
     }
 
     #[test]
@@ -1361,5 +1446,14 @@ mod tests {
         assert_eq!(e.handle_key(key(KeyCode::Escape)), EditorAction::Unhandled);
         assert_eq!(e.handle_key(key(KeyCode::Tab)), EditorAction::Unhandled);
         assert_eq!(e.handle_key(ctrl('t')), EditorAction::Unhandled);
+        // a quoted reference keeps its spaces until the closing quote
+        e.clear();
+        typ(&mut e, "see @\"my dir/no");
+        assert_eq!(e.current_token(), Some((4, "@\"my dir/no".into())));
+        e.replace_current_token("@\"my dir/notes.md\" ");
+        assert_eq!(e.raw_text(), "see @\"my dir/notes.md\" ");
+        assert_eq!(e.current_token(), None);
+        typ(&mut e, "x\"y z");
+        assert_eq!(e.current_token(), Some((27, "z".into())), "a quote inside a word is no reference");
     }
 }

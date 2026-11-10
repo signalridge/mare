@@ -461,15 +461,17 @@ return {
 			end
 			if mare.ui.connected() then
 				local what = info.unconfined and " (runs outside the local sandbox)" or ""
-				local items = { "Allow once", "Allow for this session" }
+				-- the answer keys are on the items (the hint bar keeps Ctrl+C / Esc in view)
+				local items = { "Allow once (y)", "Allow for this session (a)" }
 				local choices = { "allow", "allow_session" }
 				if verdict.amendment then
-					items[#items + 1] = "Allow and remember: " .. tostring(verdict.amendment.description or "this rule")
+					items[#items + 1] = "Allow and remember (A): "
+						.. tostring(verdict.amendment.description or "this rule")
 					choices[#choices + 1] = "allow_amend"
 				end
-				items[#items + 1] = "Deny"
+				items[#items + 1] = "Deny, and tell the model why (n)"
 				choices[#choices + 1] = "deny"
-				items[#items + 1] = "Deny and stop this turn"
+				items[#items + 1] = "Deny and stop this turn (ctrl+c)"
 				choices[#choices + 1] = "abort"
 				-- what the call would change (Claude Code shows the diff in the dialog): a tool's
 				-- `preview(arguments) -> node` is shown next to (or under) the choices
@@ -483,6 +485,20 @@ return {
 						items[n] = { label = label, preview = pv }
 					end
 				end
+				-- one key per answer (Codex approval_overlay.rs: y / a / n): y once, a this session,
+				-- A remember the rule, n deny (then say why); SPEC §6.8.1 row 5: Esc denies this
+				-- call and the turn goes on, Ctrl+C denies and stops the turn (Claude Code; Codex)
+				local keys = {
+					{ key = "ctrl+c", label = "deny and stop" },
+					{ key = "y", label = "allow once" },
+					{ key = "a", label = "this session" },
+				}
+				local by_key = { y = "allow", a = "allow_session", n = "deny", ["ctrl+c"] = "abort" }
+				if verdict.amendment then
+					keys[#keys + 1] = { key = "A", label = "remember" }
+					by_key.A = "allow_amend"
+				end
+				keys[#keys + 1] = { key = "n", label = "deny" }
 				local i, _, key = mare.ui.select({
 					wait_kind = "approval", -- ui/wait-start {kind = "approval"} (status, notify, herdr)
 					title = ("Allow %s%s?%s"):format(
@@ -491,18 +507,27 @@ return {
 						verdict.reason and ("  " .. tostring(verdict.reason)) or ""
 					),
 					items = items,
-					-- SPEC §6.8.1 row 5: Esc denies this call and the turn goes on; Ctrl+C denies
-					-- and stops the turn (Claude Code; Codex approval_overlay.rs)
-					keys = { { key = "ctrl+c", label = "deny and stop" } },
+					keys = keys,
 				})
-				local d = i and choices[i] or "deny"
-				if key == "ctrl+c" then
-					d = "abort"
+				local d = (key and by_key[key]) or (i and choices[i]) or "deny"
+				local reason = (d == "deny" or d == "abort") and "declined by the user" or nil
+				-- an explicit Deny (not Esc, not Ctrl+C) asks why: the model reads the answer in the
+				-- tool result and can change course (Claude Code "No, and tell Claude what to do
+				-- differently"); Enter on an empty line or Esc skips it
+				if d == "deny" and (i or key) then
+					local why = mare.ui.input({
+						title = "Tell the model why (optional — Enter to skip)",
+						placeholder = "e.g. use the staging database instead",
+					})
+					why = type(why) == "string" and mare.text.sanitize(why):match("^%s*(.-)%s*$") or ""
+					if why ~= "" then
+						reason = "declined by the user: " .. why
+					end
 				end
 				return {
 					decision = d,
 					amendment = d == "allow_amend" and verdict.amendment or nil,
-					reason = (d == "deny" or d == "abort") and "declined by the user" or nil,
+					reason = reason,
 					source = "user",
 				}
 			end

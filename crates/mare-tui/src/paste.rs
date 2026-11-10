@@ -94,6 +94,75 @@ impl PasteGuard {
     }
 }
 
+/// Files dropped on the terminal arrive as a paste of their paths, written the way the terminal
+/// quotes them: `'…'` / `"…"`, backslash-escaped (`my\ file.png`), or `file://` URLs
+/// (percent-encoded), several separated by spaces or newlines. Returns the paths, or nothing
+/// when the text is no such list (a `\` that escapes nothing — a Windows path — stays a `\`).
+pub fn dropped_paths(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut started = false;
+    let mut chars = text.trim().chars().peekable();
+    let finish = |cur: &mut String, out: &mut Vec<String>| {
+        let p = std::mem::take(cur);
+        out.push(match p.strip_prefix("file://") {
+            Some(rest) => percent_decode(rest),
+            None => p,
+        });
+    };
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => cur.push(c),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                started = true;
+            }
+            (None, '\\') if chars.peek().is_some_and(|n| " '\"()&;$`!*?[]{}#<>|~\\".contains(*n)) => {
+                cur.push(chars.next().unwrap_or('\\'));
+                started = true;
+            }
+            (None, c) if c.is_whitespace() => {
+                if started {
+                    finish(&mut cur, &mut out);
+                    started = false;
+                }
+            }
+            (None, c) => {
+                cur.push(c);
+                started = true;
+            }
+        }
+    }
+    if quote.is_some() {
+        return Vec::new();
+    }
+    if started {
+        finish(&mut cur, &mut out);
+    }
+    out
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Ok(v) = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16)
+        {
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,6 +192,18 @@ mod tests {
             b.on_char(t0 + MS * i);
         }
         assert!(!b.enter_is_newline(t0 + Duration::from_millis(500)));
+    }
+
+    #[test]
+    fn dropped_files_paste_as_quoted_escaped_or_url_paths() {
+        assert_eq!(dropped_paths("/tmp/a.png"), vec!["/tmp/a.png"]);
+        assert_eq!(dropped_paths("'/tmp/my shot.png' "), vec!["/tmp/my shot.png"]);
+        assert_eq!(dropped_paths("/tmp/my\\ shot\\(1\\).png /tmp/b.jpg"), vec!["/tmp/my shot(1).png", "/tmp/b.jpg"]);
+        assert_eq!(dropped_paths("\"C:\\Users\\me\\a b.png\""), vec!["C:\\Users\\me\\a b.png"]);
+        assert_eq!(dropped_paths("C:\\Users\\me\\a.png"), vec!["C:\\Users\\me\\a.png"], "a Windows path keeps `\\`");
+        assert_eq!(dropped_paths("file:///tmp/a%20b.png\nfile:///tmp/c.png"), vec!["/tmp/a b.png", "/tmp/c.png"]);
+        assert!(dropped_paths("'unclosed").is_empty());
+        assert!(dropped_paths("  ").is_empty());
     }
 
     #[test]

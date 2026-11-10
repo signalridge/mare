@@ -430,14 +430,47 @@ async fn the_approval_dialog_allows_and_denies() {
         );
         t.submit("write b").await;
         t.until("the second dialog", |s| s.contains("Allow once")).await;
-        // move to "Deny": the fourth item, after once / session / remember
-        for _ in 0..3 {
-            t.key(KeyCode::Down, Modifiers::NONE);
-        }
-        t.step().await;
+        // `n` denies and asks why; the answer reaches the model in the tool result
+        t.key(KeyCode::Char('n'), Modifiers::NONE);
+        t.until("the reason prompt", |s| s.contains("Tell the model why")).await;
+        t.vt.type_str("use the scratch dir");
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.idle().await;
         assert!(!cwd.join("b.txt").exists(), "denied write must not run");
+        global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
+        let messages: String = eval(&t.vt.host, "return mare.json.encode(AG:messages(nil))").await;
+        assert!(messages.contains("declined by the user: use the scratch dir"), "{messages}");
+    })
+    .await
+}
+
+/// The approval keys (Codex approval_overlay.rs): `y` allows once, `a` for the session —
+/// whichever item is highlighted.
+#[tokio::test]
+async fn approval_keys_answer_without_moving_the_selection() {
+    local(async {
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "a.txt", "content": "A" } }] },
+            { "text": "wrote a" },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "b.txt", "content": "B" } }] },
+            { "text": "wrote b" }
+        ]);
+        let cfg = json!({ "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } });
+        let mut t = Term::with(script, cfg, 80, 24).await;
+        let cwd = t._env.cwd.clone();
+        t.submit("write a").await;
+        t.until("the dialog", |s| s.contains("Allow once")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Down, Modifiers::NONE); // on "Deny": the key still decides
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.idle().await;
+        assert!(cwd.join("a.txt").exists(), "y allowed it");
+        t.submit("write b").await;
+        t.until("the second dialog", |s| s.contains("Allow once")).await;
+        t.key(KeyCode::Char('a'), Modifiers::NONE);
+        t.idle().await;
+        assert!(cwd.join("b.txt").exists(), "a allowed it (for the session)");
     })
     .await
 }
@@ -682,29 +715,39 @@ async fn a_narrow_status_bar_keeps_the_mode_badge() {
     .await
 }
 
-/// Scrolling an info overlay past its end doesn't pile up: one Up moves back at once.
+/// Up/Down: a multi-line draft is never replaced by history; a recalled entry keeps browsing.
 #[tokio::test]
-async fn info_overlay_scroll_stops_at_the_end() {
+async fn history_needs_an_empty_input_or_the_untouched_recalled_entry() {
     local(async {
-        let mut t = Term::new(json!([]), 70, 14).await;
-        t.submit("/help").await;
-        t.until("the help overlay", |s| s.contains(" of ")).await;
-        let footer = |s: &str| {
-            let l = s.lines().find(|l| l.contains(" of ") && l.contains('╯')).unwrap_or_default().to_string();
-            let words: Vec<&str> = l.split_whitespace().collect();
-            let at = words.iter().position(|w| *w == "of").unwrap();
-            (words[at - 1].trim_start_matches('─').parse::<usize>().unwrap(), words[at + 1].parse::<usize>().unwrap())
-        };
-        for _ in 0..200 {
-            t.key(KeyCode::Down, Modifiers::NONE);
-        }
-        t.step().await;
-        let (shown, total) = footer(&t.screen());
-        assert_eq!(shown, total, "at the end");
+        let mut t = Term::new(json!([{ "text": "a" }, { "text": "b" }]), 70, 16).await;
+        t.submit("first prompt").await;
+        t.idle().await;
+        t.submit("second prompt").await;
+        t.idle().await;
+        // a draft: Up stays in it
+        t.vt.type_str("my draft");
         t.key(KeyCode::Up, Modifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "my draft");
+        // empty input: Up recalls, and the next Up keeps going back
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        assert_eq!(t.vt.editor_text(), "");
+        t.key(KeyCode::Up, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "second prompt");
+        t.key(KeyCode::Up, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "first prompt");
+        t.key(KeyCode::Down, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "second prompt");
+        // while browsing, Ctrl+R searches the history (outside it, Ctrl+R is the review page):
+        // type to filter, Enter puts the entry in the input
+        t.ctrl('r');
+        t.until("the history search", |s| s.contains("Search history")).await;
+        t.vt.type_str("firs");
         t.step().await;
-        let (shown, _) = footer(&t.screen());
-        assert_eq!(shown, total - 1, "one Up moves back one line");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("the picked entry", |t| t.vt.editor_text() == "first prompt").await;
+        assert!(!t.screen().contains("Search history"));
     })
     .await
 }
@@ -1743,6 +1786,124 @@ async fn blocked_startup_runs_slash_commands_and_new_unblocks_it() {
         let messages: String = eval(&vt.host, "return mare.json.encode(AG:messages(nil))").await;
         assert!(messages.contains("held prompt"), "{messages}");
         vt.host.shutdown().await;
+    })
+    .await
+}
+
+/// Ctrl+S (steer) and Alt+Enter (follow-up) send a prompt to the agent, but a slash command or a
+/// `!cmd` is no message for the model: it runs as Enter runs it.
+#[cfg(unix)]
+#[tokio::test]
+async fn ctrl_s_and_alt_enter_run_commands_and_shell_lines_like_enter() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 40).await;
+        t.vt.type_str("!echo steered-$((40+2))");
+        t.ctrl('s');
+        t.until("the shell output", |s| s.contains("steered-42")).await;
+        t.vt.type_str("/hotkeys");
+        t.key(KeyCode::Enter, Modifiers::ALT);
+        t.until("the /hotkeys overlay", |s| s.contains("Input editor")).await;
+        assert_eq!(t.vt.turns_ended(), 0, "nothing went to the model");
+        global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
+        let messages: String = eval(&t.vt.host, "return mare.json.encode(AG:messages(nil))").await;
+        assert!(!messages.contains("/hotkeys") && !messages.contains("!echo"), "{messages}");
+        assert!(messages.contains("steered-42"), "the !cmd output is context: {messages}");
+    })
+    .await
+}
+
+/// SPEC §6.8 `!` shell mode: `!` on an empty input becomes the prompt (never shown twice), a
+/// `/path` after it opens no command menu, Backspace on the empty line leaves the mode.
+#[tokio::test]
+async fn bang_on_an_empty_input_turns_the_prompt_into_shell_mode() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.vt.type_str("!");
+        t.until("the shell prompt", |s| s.contains("! Shell command")).await;
+        t.vt.type_str("/bin/ls");
+        t.step().await;
+        let s = t.screen();
+        assert!(s.contains("! /bin/ls") && !s.contains("!/bin") && !s.contains("/compact"), "{s}");
+        assert_eq!(t.vt.editor_text(), "!/bin/ls");
+        while t.vt.editor_text().len() > 1 {
+            t.key(KeyCode::Backspace, Modifiers::NONE);
+        }
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.until("the normal prompt", |s| s.contains("Ask mare")).await;
+        assert_eq!(t.vt.editor_text(), "");
+    })
+    .await
+}
+
+/// SPEC §6.8: dropped image files (pasted as escaped paths, several at once) become `[Image #N]`
+/// attachments that go out with the prompt; other dropped paths stay text.
+#[tokio::test]
+async fn dropped_image_paths_become_image_attachments() {
+    // 1×1 transparent PNG
+    const PNG: [u8; 67] = [
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
+        0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+        0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d,
+        0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    local(async {
+        let mut t = Term::new(json!([{ "text": "seen" }]), 80, 24).await;
+        let cwd = t._env.cwd.clone();
+        std::fs::write(cwd.join("my shot.png"), PNG).unwrap();
+        std::fs::write(cwd.join("b.png"), PNG).unwrap();
+        let a = cwd.join("my shot.png").display().to_string().replace(' ', "\\ ");
+        let b = cwd.join("b.png").display().to_string();
+        t.vt.paste(&format!("{a} '{b}' "));
+        assert_eq!(t.vt.editor_text(), "[Image #1] [Image #2]");
+        t.vt.paste(" /no/such/file.png");
+        assert_eq!(t.vt.editor_text(), "[Image #1] [Image #2] /no/such/file.png", "not a file: text");
+        tokio::time::sleep(Duration::from_millis(200)).await; // past the stray-Enter paste guard
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
+        let n: i64 = eval(
+            &t.vt.host,
+            "local n = 0; for _, m in ipairs(AG:messages(nil)) do for _, b in ipairs(type(m.content) == 'table' and m.content or {}) do if b.type == 'image' then n = n + 1 end end end; return n",
+        )
+        .await;
+        assert_eq!(n, 2, "both images went out with the prompt");
+    })
+    .await
+}
+
+/// A key binding written as a coroutine of its own (`coroutine.wrap(function() … end)()`) can
+/// wait on a dialog: the async wait passes through the inner coroutine (it used to end there —
+/// the dialog opened, but its answer went nowhere).
+#[tokio::test]
+async fn a_key_binding_can_wait_on_a_dialog_from_a_nested_coroutine() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        exec(
+            &t.vt.host,
+            r#"mare.keymap.set("editor", "<C-x>", function()
+                 coroutine.wrap(function()
+                   local ok = mare.ui.confirm("Nested?")
+                   mare.task.sleep(1)
+                   mare.g.nested = ok and "yes" or "no"
+                 end)()
+               end)"#,
+        )
+        .await;
+        t.step().await;
+        t.ctrl('x');
+        t.until("the dialog", |s| s.contains("Nested?")).await;
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.until("the dialog to close", |s| !s.contains("Nested?")).await;
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            t.step().await;
+            if eval::<Option<String>>(&t.vt.host, "return mare.g.nested").await.as_deref() == Some("yes") {
+                break;
+            }
+            assert!(Instant::now() < end, "the answer never reached the binding");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
     })
     .await
 }
