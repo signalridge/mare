@@ -1768,3 +1768,26 @@ async fn ctrl_s_and_alt_enter_run_commands_and_shell_lines_like_enter() {
     })
     .await
 }
+
+/// SPEC §6.8 `!` shell mode: `!` on an empty input becomes the prompt (never shown twice), a
+/// `/path` after it opens no command menu, Backspace on the empty line leaves the mode.
+#[tokio::test]
+async fn bang_on_an_empty_input_turns_the_prompt_into_shell_mode() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.vt.type_str("!");
+        t.until("the shell prompt", |s| s.contains("! Shell command")).await;
+        t.vt.type_str("/bin/ls");
+        t.step().await;
+        let s = t.screen();
+        assert!(s.contains("! /bin/ls") && !s.contains("!/bin") && !s.contains("/compact"), "{s}");
+        assert_eq!(t.vt.editor_text(), "!/bin/ls");
+        while t.vt.editor_text().len() > 1 {
+            t.key(KeyCode::Backspace, Modifiers::NONE);
+        }
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.until("the normal prompt", |s| s.contains("Ask mare")).await;
+        assert_eq!(t.vt.editor_text(), "");
+    })
+    .await
+}

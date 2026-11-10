@@ -1039,7 +1039,8 @@ impl App {
     /// the draft goes into the history first and the editor's undo (Ctrl+_) brings it back.
     fn clear_draft(&mut self) {
         let text = self.editor.text();
-        if !text.trim().is_empty() && self.history.last() != Some(&text) {
+        // a bare `!` / `!!` (shell mode, nothing typed) is no entry worth keeping
+        if !matches!(text.trim(), "" | "!" | "!!") && self.history.last() != Some(&text) {
             self.history.push(text.clone());
             append_history(&text);
         }
@@ -1146,6 +1147,8 @@ impl App {
             return;
         };
         let (row, _) = self.editor.cursor();
+        // in shell mode the line starts after the `!` marks: a `/path` there is no command
+        let start = if row == 0 { start + self.editor.shell_level() as usize } else { start };
         let auto = token.starts_with('@') || (token.starts_with('/') && start == 0 && row == 0);
         if !auto && !force {
             self.completion = None;
@@ -2891,10 +2894,17 @@ impl App {
         } else {
             self.editor_placeholder.clone().unwrap_or_else(|| "Ask mare anything… (@ files, / commands, ? keys)".into())
         };
-        // bash mode (Claude Code / Kimi): input starting with `!` gets a `!` prompt + accent border
-        let bash_mode = self.working.is_none() && self.editor.raw_text().starts_with('!');
+        // shell mode (SPEC §6.8, Claude Code bash mode): `!` on an empty input enters it; the
+        // marks become the prompt (`! ` / `!! `) and the border takes the accent color
+        let shell = self.editor.shell_level();
+        let bash_mode = shell > 0;
+        let placeholder = match shell {
+            0 => placeholder,
+            1 => "Shell command… (esc to leave shell mode)".into(),
+            _ => "Shell command, output kept out of the context… (esc to leave)".into(),
+        };
         let opts = EditorRenderOpts {
-            prompt: if bash_mode { "! ".into() } else { self.editor_prompt.clone() },
+            prompt: if bash_mode { format!("{} ", "!".repeat(shell as usize)) } else { self.editor_prompt.clone() },
             placeholder,
             max_height: (self.height / 3).max(3),
             border_color: if bash_mode { Some("MareAccent".into()) } else { self.editor_border.clone() },
@@ -3561,6 +3571,7 @@ impl App {
             sel_top: 1,
         };
         app.renderer.height = h as usize;
+        app.editor.enable_shell_mode();
         app
     }
 
