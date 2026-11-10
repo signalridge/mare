@@ -121,6 +121,12 @@ strip = false
 
 依赖方向只能自下而上：shared → macro / config / edit / store / protocol → binding / kernel → plugin → tui / host → cli。下层 crate 不能依赖上层。
 
+**模块结构（2026-11-11 用户要求，常设规则）**：开发时要为以后的开发着想，文件不能越写越肥，项目结构和模块划分要始终保持清楚：
+- 一个文件只做一件事；加新功能时先想它属于哪个模块，没有合适的模块就新建，而不是往最大的文件里追加；
+- Rust 照 Codex 的 `tui/src/chatwidget/`（按职责拆成目录加多个文件）和 Yazi 的多 crate 结构；内置 Lua 插件照第 3.2.1 节的两层结构（入口只做注册，实现放 `lua/<名字>/`，按需加载）；
+- 每一批改动的报告里列出新增和修改文件的行数；一个文件超过约 1000 行（Rust）或 800 行（Lua）时要说明为什么还不拆，或者在同一批里拆开；
+- 拆分本身不改行为：只搬代码、改可见性和模块路径，测试不改；拆分方案（目录结构和每个文件的职责）先给出，并说明参考了哪个项目的同类结构。
+
 ### 2.2 平台支持：macOS、Linux、Windows
 
 三个平台都正式支持，也支持在 WSL 里按 Linux 运行。参考：pi（`PI/coding-agent/docs/windows.md`、`src/core/tools/powershell.ts`、`src/utils/shell.ts`、`docs/terminal-setup.md`）、dsh（`DSH/sandbox/sandbox-windows-acl`、`DSH/shell/tool-pwsh`、`DSH/subprocess/win32-process`）、Codex（`CODEX/windows-sandbox-rs`）。
