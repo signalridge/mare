@@ -475,6 +475,41 @@ async fn approval_keys_answer_without_moving_the_selection() {
     .await
 }
 
+/// A notification card never covers a popup (the startup "Permissions" toast hid the approval
+/// dialog's preview pane) and never grows the live area for it: with a dialog open it shows only
+/// in rows already above the dialog, else it waits and shows once the dialog closes.
+#[tokio::test]
+async fn notification_cards_stay_clear_of_an_open_dialog() {
+    local(async {
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "a.txt", "content": "PREVIEW-LINE" } }] },
+            { "text": "wrote a" }
+        ]);
+        let cfg = json!({ "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } });
+        let mut t = Term::with(script, cfg, 100, 30).await;
+        t.submit("write a").await;
+        t.until("the dialog", |s| s.contains("Allow once") && s.contains("PREVIEW-LINE")).await;
+        let before = t.screen();
+        exec(&t.vt.host, "mare.ui.notify('TOAST-MARK a notice while the dialog is open', 'info')").await;
+        for _ in 0..5 {
+            t.step().await;
+        }
+        let screen = t.screen();
+        let rows: Vec<&str> = screen.lines().collect();
+        let allow = rows.iter().position(|l| l.contains("Allow once")).unwrap();
+        let top =
+            (0..allow).rev().find(|&i| rows[i].trim_start().starts_with('╭') && !rows[i].starts_with("    ")).unwrap();
+        assert!(rows[top..].iter().all(|l| !l.contains("TOAST-MARK")), "no card over the dialog:\n{screen}");
+        assert!(screen.contains("PREVIEW-LINE") && screen.contains("Deny and stop"), "{screen}");
+        let at = |s: &str| s.lines().position(|l| l.contains("Allow once"));
+        assert_eq!(at(&screen), at(&before), "the dialog didn't move:\n{before}\n---\n{screen}");
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.idle().await;
+        t.until("the card, once the dialog is gone", |s| s.contains("TOAST-MARK")).await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn the_tree_overlay_lists_the_conversation() {
     local(async {
