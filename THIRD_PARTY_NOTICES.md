@@ -142,6 +142,15 @@ patterns in `crates/mare-shared/src/redact.rs` (`sk-…`, `AKIA…`, `Bearer …
 `codex-rs/secrets/src/sanitizer.rs`. Copyright 2025 OpenAI, Apache-2.0 (see the first Codex
 section).
 
+## OpenAI Codex — code review prompts (Apache License 2.0)
+
+`crates/mare-plugin/preset/plugins/review.lua` adapts the review target prompts of Codex's
+`codex-rs/prompts/src/review_request.rs` (uncommitted changes, base branch with its merge base,
+commit with its title) and condenses the review rubric of `codex-rs/prompts/templates/review/rubric.md`
+(when to flag an issue, how to write the comment, P0–P3 priorities, the overall-correctness
+verdict; Markdown output instead of Codex's JSON schema). Copyright 2025 OpenAI, Apache-2.0 (see
+the first Codex section).
+
 ## Kimi Code — log redaction (MIT License)
 
 `crates/mare-shared/src/redact.rs` translates the key-name set and raw secret patterns of Kimi

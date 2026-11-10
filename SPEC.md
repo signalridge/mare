@@ -106,7 +106,7 @@ strip = false
 |---|---|---|
 | `mare-shared` | 路径、公共工具、错误类型 | `yazi-shared` |
 | `mare-macro` | 内置插件的嵌入宏（release 用 `include_bytes!`，debug 从磁盘读） | `yazi-macro` |
-| `mare-config` | Lua 配置 API、state.json、项目信任 | `yazi-config` |
+| `mare-config` | Lua 配置 API、项目信任（state.json 的读写在 `mare-binding/src/statefile.rs`，因为插件运行时要直接调用） | `yazi-config` |
 | `mare-kernel` | 插件内核：ctx、服务、事件、加载器、看门狗 | —（mare 独有，思路来自 Cordis） |
 | `mare-binding` | 暴露给 Lua 的原语：fs、http、proc、pty、task、text、store、image、workspace、sandbox | `yazi-binding` |
 | `mare-plugin` | Lua 运行时初始化；`preset/` 下放内置 Lua 插件、UI 组件和 `types/` | `yazi-plugin`（`preset/`） |
@@ -168,6 +168,10 @@ strip = false
   - **pi 本身没有沙箱**，Windows 沙箱只参考 dsh 和 Codex。
 
 **CI 和发布**：CI 增加 `windows-latest`（2026-11-09 用户决定：Windows 的实际运行测试就靠它，仓库推到私有的 `signalridge/mare` 后由 CI 跑全部测试，不另找实体机器）；发布增加 `x86_64-pc-windows-msvc` 和 `aarch64-pc-windows-msvc`。
+
+**沙箱里的 Git Bash（MSYS2）**（2026-11-09 调查后用户决定）：MSYS2 运行库启动时自己创建信号管道 `msys-<key>-<pid>-sigwait`，并显式给它设了只含“令牌用户、Administrators、SYSTEM”的 DACL，紧接着以写权限打开；WRITE_RESTRICTED 令牌的写访问还必须匹配某个 restricting SID，这三项都不在其中，于是被拒（Process Monitor 实测；改令牌默认 DACL、去掉 Low 完整性级别、设 MSYS/CYGWIN 环境变量都无效；Codex 同样的问题 openai/codex#15016 在非提权档至今未修）。因此：
+- **增强档**：照 Codex `windows-sandbox-rs/src/token.rs`（`create_readonly_token_with_caps_and_user_from`，只用于专用沙箱账户的后端），把沙箱账户自己的 SID 加进 restricting SIDs，Git Bash 可以在沙箱里运行；**前提**：沙箱账户对 `%ProgramData%\mare\sandbox` 和 helper（`bin\mare-sandbox.exe`）没有任何写权限（否则被沙箱的命令能篡改之后的运行），由 `mare sandbox setup` 设置、`mare doctor` 检查，并有测试；
+- **默认档**：不加真实用户的 SID（加了以后能写其他工作区、其他会话的临时目录，去掉 Low 后整个用户目录都能写，按目录划分的隔离就没了）。默认档沙箱里的 shell 工具**默认用 PowerShell**；模型明确调用 bash 而运行库起不来时，返回 `SANDBOX_MSYS_UNSUPPORTED`，提示三种办法：改用 PowerShell、`mare sandbox setup` 开增强档、或者批准这一次在沙箱外运行；不在沙箱里运行时（`full-access` 或批准沙箱外）照常默认 Git Bash。
 
 **排期**：这一批先把平台相关的部分抽象好（核心里不写死只有 Unix 才有的东西）；Windows 的后端（Git Bash 查找、`powershell` 工具、Job Object、ConPTY、ACL 沙箱、命名管道）单独一批，接在当前这批之后。
 
@@ -289,7 +293,7 @@ return {
 
 命令、快捷键、工具从启动起就都在（补全、`/help`、工具声明都完整，请求前缀稳定），只是实现推迟到第一次使用。
 
-**内置插件共用的 Lua 工具函数**放在一个共享模块里（`preset/plugins/lua/mare_util/…`，内置插件都可以 `require`），用来去掉重复实现：`parse_args`（原来 3 份）、`retry_after_from_text`（2 份）、表复制 `copy`（2 份）、相对路径 `rel`（2 份）、`load_state` / `save_state`（3 份）；字符串截断统一用 `mare.text.trunc_width` / `mare.text.cut`，`~` 展开统一用 `paths::expand`。**例外**：`tools.lua` 的 `canon()` 不改用 `mare.json.encode`，因为后者会把 NaN 和无穷大变成 `null`、还会丢掉 `x-mare-order`，拿来算审批哈希不等价；`mcp.lua` 的 `canon()` 也不改，它的哈希存在 `mcp-approvals.json` 里，改了会让已有的审批失效。内置插件里比较重的照这个结构拆分：已经拆了 `commands` 的命令处理函数、`mcp` 的 `/mcp` 面板、`session` 的 `/tree`；**`compact`、`shell-mode`、图片处理也必须拆**。
+**内置插件共用的 Lua 工具函数**放在一个共享模块里（`preset/plugins/lua/mare_lib.lua`，内置插件都可以 `require "mare_lib"`），用来去掉重复实现：`parse_args`（原来 3 份）、`retry_after_from_text`（2 份）、表复制 `copy_deep`（2 份）、相对路径 `rel`（2 份）、`load_state` / `save_state`（3 份）；字符串截断统一用 `mare.text.trunc_width` / `mare.text.cut`，`~` 展开统一用 `paths::expand`。**例外**：`tools.lua` 的 `canon()` 不改用 `mare.json.encode`，因为后者会把 NaN 和无穷大变成 `null`、还会丢掉 `x-mare-order`，拿来算审批哈希不等价；`mcp.lua` 的 `canon()` 也不改，它的哈希存在 `mcp-approvals.json` 里，改了会让已有的审批失效。内置插件里比较重的照这个结构拆分：已经拆了 `commands` 的命令处理函数、`mcp` 的 `/mcp` 面板、`session` 的 `/tree`；**`compact`、`shell-mode`、图片处理也必须拆**。
 
 **不能推迟的**：核心插件、主题和快捷键（第一帧要用）、工具声明（第一次请求就要用，且要保证前缀稳定）。
 
@@ -909,7 +913,7 @@ pi 每轮发出去的上下文明显比 Claude Code、Codex 少，靠的是下�
 - 服务端压缩的结果按 provider 原生的条目存在 compaction 记录的 `remote` 字段里，只有同一家 provider 能重放；换到别家模型时，只看到一段占位文字和恢复指引；
 - 会话日志只追加，原文永远保留；修剪、转存、摘要各写一条记录，写明覆盖的条目范围（起止 id）、有损降级时删掉的 seq 区间、用的方法（`prune` / `offload` / `remote` / `local`）、压缩前后的 token 数；修剪记录引用原条目的 id（dsh 的 shadowing），重放是确定的；
 - 先落盘再替换上下文；落盘失败就不替换；
-- `/tree` 切换分支时的分支摘要用同样的预算和“从最旧处移除”，文件清单从以前的分支摘要累计（pi）。现状：分支摘要由 `session` 直接发一次摘要请求（`compact` 服务不再提供 `fold`），“同样的预算和从最旧处移除”尚未接上。
+- `/tree` 切换分支时的分支摘要用同样的预算和“从最旧处移除”，文件清单从以前的分支摘要累计（pi）。已接上：`session` 通过 `compact` 服务的 `run(prompt, { summarize_only = true })` 生成分支摘要（`session.lua` 约 2246–2267 行）。
 
 **五、可以配置和扩展**（第 1 节的扩展点要求）
 
@@ -1494,14 +1498,14 @@ ctx:on("agent/progress", function(ev) update(state, ev); ctx.ui:invalidate("suba
 |---|---|---|---|
 | `accent` 主色 | `#a0a4ff` | `#5558d6` | 标记、spinner、标题、有焦点的边框、按键提示、提示符 |
 | `accent2` 撞色 | `#ffa38f` | `#d8604c` | logo 阴影、行内代码、搜索时的边框（替代原来的 `cyan`、`purple`） |
-| `text` | `#cdd6f4` | `#4c4f69` | 只用于需要明确前景色的地方，正文用终端默认色 |
+| `text` | `#cdd6f4` | `#44475f` | 只用于需要明确前景色的地方，正文用终端默认色 |
 | `muted` | `#b2b4d4` | `#585b6f` | 次要文字、列表项的说明（对比度 dark ≥ 7、light ≥ 5.5） |
 | `dim` | `#8f91b1` | `#656879` | 提示行、占位文字、版本号（对比度 ≥ 4.5，WCAG AA 正文） |
 | `subtle` | `#707388` | `#828493` | 分隔符等装饰（对比度 ≥ 3） |
 | `border` | `#707199` | `#82839c` | 没有焦点的边框（对比度 ≥ 3，WCAG 界面元素） |
 | `green` / `yellow` / `red` / `blue` | `#9cd8b0` / `#f0d38f` / `#f57fa0` / `#85c1f5` | `#2f8a5c` / `#a0780f` / `#c8406a` / `#2675c4` | 状态色；模式胶囊 READ 绿、AUTO 蓝、FULL 红、CUSTOM 黄 |
 | `on_color` | `#141626` | `#ffffff` | 胶囊上的文字 |
-| `selection` | `#464868` | `#cdcfee` | 选中行：背景色混入 dark 25%、light 22% 的 `accent`（和背景的对比度 ≥ 1.6，选中行上的正文 ≥ 5） |
+| `selection` | `#3f4062` | `#bbbdea` | 选中行：背景色混入 dark 25%、light 34% 的 `accent`（和背景的对比度 ≥ 1.6，选中行上的正文 ≥ 5；light 原来的 22% 只有 1.35，正文 `#4c4f69` 在选中行上只有 4.4，2026-11-09 实算后改为 34% 和 `#44475f`；实际背景更暗或更亮时，比如纯黑，运行时自动加大比例直到达标） |
 | `code_bg` | `#181825` | `#e5e7eb` | 代码块：背景色变暗，dark 20%、light 4% |
 | `add_bg` / `del_bg` | `#323c43` / `#402e40` | `#d0e1dd` / `#e9d5df` | diff 行：混入 16% 的 `green` / `red` |
 | `add_word` / `del_word` | `#465a58` / `#633d52` | `#b2d0c4` / `#e3b8c9` | diff 改动的词：混入 32% |
@@ -1569,7 +1573,7 @@ xx...xx....xx. ........xx xx...... .xxxxxxx..
 | 帧调度 | OpenTUI `renderer.ts:797`、`:1493`、`:1542` | pi-tui `tui.ts:346`、`:896`，Codex `frame_rate_limiter.rs` | 平时最多 60 帧，输入立刻渲染；输出端处理不过来时等它空闲再画，不靠固定轮询 |
 | 终端能力探测（Windows 上同样探测：照 Codex `tui/src/terminal_probe.rs:566` 起的 Windows 实现，打开 `ENABLE_VIRTUAL_TERMINAL_INPUT`，直接读写控制台句柄并设超时；终端输入库不提供这类查询，Unix 和 Windows 都由 mare 自己发查询、读应答） | Bubble Tea `tea.go:968-990`、`termcap.go`（只对白名单终端用 DECRQM 查询 2026 同步输出和 2027 字素宽度，用 XTGETTCAP 确认真彩色） | jcode `jcode-tui-style/src/color.rs:94-134`（环境变量判断）、`docs/TERMINAL_CAPABILITIES.md` | 静态能力表加运行时查询核对（第 5.1 节的终端能力表）；不支持同步输出时，画之前隐藏光标、画完再显示；Kitty 键盘协议先查询再启用，压栈和出栈用一个所有权标记保证只出栈一次（jcode `jcode-tui/src/tui/mod.rs:139-160`） |
 | 测试 | jcode `jcode-tui-markdown/src/render_core_adapter_tests.rs`、`docs/RENDER_PARITY_ACCEPTANCE_CRITERIA.md` | — | 解析和换行做成不依赖终端的纯函数（宽度通过一个 trait 传入）；换渲染器时用分层对比（文字、行结构、各宽度下的换行、样式）对照新旧输出，固定随机种子，只列出前几个失败 |
-| 缓存 | jcode（教训：缓存要有上限，满了按 LRU 淘汰，不要一次清空，命中时不要整份复制） | — | 代码块高亮、Markdown 渲染结果都按内容哈希缓存；`Ctrl+T` 完整记录浮层缓存已提交部分的渲染结果，不每帧全部重新渲染；上限见第 6.7 节的缓存表；实现：代码高亮用 `lru` crate，默认 256 条（`perf.highlight_cache`），只淘汰最久未用的，命中时仍复制一份（调用方会改写行）；按内容哈希的 Markdown 渲染缓存没单独做（流式按块缓存和完整记录浮层缓存已覆盖热路径），归 N3 |
+| 缓存 | jcode（教训：缓存要有上限，满了按 LRU 淘汰，不要一次清空，命中时不要整份复制） | — | 代码块高亮、Markdown 渲染结果都按内容哈希缓存；`Ctrl+T` 完整记录浮层缓存已提交部分的渲染结果，不每帧全部重新渲染；上限见第 6.7 节的缓存表；实现：代码高亮用 `lru` crate，默认 256 条（`perf.highlight_cache`），只淘汰最久未用的，命中时仍复制一份（调用方会改写行）；按内容哈希的 Markdown 渲染缓存已经做了（`mare-tui/src/render.rs`，`perf.markdown_cache`） |
 
 **扩展点**（第 1 节的要求）：组件、浮层、提示行都是可以替换的 Lua 组件；渲染器在提交进滚动历史前后发 `ui/commit:before`、`ui/commit:after`，插件可以改写或追加要提交的行；外部输出截获发 `ui/external_output`；能力探测结果通过 `mare.ui.caps()` 读取，插件可以通过 `ui/caps` 事件补充或覆盖；宽度规则、能力表、按键冲突表都可以在 `init.lua` 里追加。
 
@@ -1599,7 +1603,7 @@ xx...xx....xx. ........xx xx...... .xxxxxxx..
 
 - **截获外部输出并重放**（照 OpenTUI 的 `capture-stdout`）：mare 进程里写到 stdout、stderr 的内容（日志、panic 信息、插件的 `print`）也一并截获，规则见第 6.4.1 节“外部输出”一行（有上限的队列、子进程接 pipe 或 PTY、要交互的程序明确接管终端、绕过 mare 直接写终端设备的不在保证范围内）；截获的内容在下一帧输出到活动区上方并写进滚动历史，再重画活动区；
 - **活动区选区和 OSC 52 复制**：滚动历史里的内容用终端原生的选择和复制；活动区在不断重画，原生选区会被冲掉，所以活动区（正在输出的消息、浮层里的文本）支持鼠标拖选，复制时用 OSC 52 写进剪贴板（ssh 远程也能复制到本机），终端不支持 OSC 52 时退回系统剪贴板命令；默认不抢鼠标，按住修饰键或进入选择模式时才启用；实现：没开鼠标上报时检测不到“按住修饰键”，所以用 `Alt+S` 进入选择模式；
-- **窗口缩放后重放**：规则见第 6.4.1 节“窗口缩放”一行（以内存里的完整记录为准，照 Codex 的 `resize_reflow.rs`，75ms 防抖，重放行数按终端设上限；默认不用 `CSI 3J`，`mare.o.resize_replay`）；
+- **窗口缩放后重放**：规则见第 6.4.1 节“窗口缩放”一行（以内存里的完整记录为准，照 Codex 的 `resize_reflow.rs`，75ms 防抖，重放行数按终端设上限；总是用 `CSI 3J` 清屏后整体重放，`resize_replay` 选项已经去掉）；
 - **完整记录浮层可以搜索**：滚动历史里放的是精简版，展开的内容不在里面，终端原生搜索找不到；`Ctrl+T` 的完整记录浮层里用 `/` 搜索，`n` / `N` 跳到下一个、上一个匹配，匹配处高亮（和第 6.3.1 节列表搜索一样）。
 
 ### 6.5.1 终端里显示图片（核心原语加内置插件 `images`）
@@ -1640,7 +1644,7 @@ xx...xx....xx. ........xx xx...... .xxxxxxx..
   - 实现：选择器里 `w` 写文件、`a` 记住“总是复制完整回答”（存进 `state.json` 的 `copy_always_full`，`mare.o.copy.always_full` 和插件选项优先）；`mare.ui.select` 为此新增 `keys = { {key, label} }` 和 `body`，按下额外的键时返回第三个值 `key`；`/tree` 和 `Ctrl+T` 里都用 `y`，经事件 `copy/request {text, kind, from}` 交给 copy 插件；
   - 事件 `copy/done { method, bytes, target }`，插件可以监听；服务 `copy` 可以整个替换；
 - 原语的实现：`crates/mare-binding/src/clipboard.rs`，返回 `{ ok, method, verified, bytes, error? }`，OSC 52 时 `verified = false`；TUI 运行时 OSC 52 经 `UiHooks::osc52` 交给统一写出口，没有 TUI 时写 `/dev/tty`，从不写 stdout；
-- **活动区的鼠标选区复制**仍在核心渲染器里（第 6.5 节，照 OpenTUI，**还没实现，归 N3**），复制时用同一个剪贴板原语；滚动历史里的内容用终端原生的选择和复制。
+- **活动区的鼠标选区复制**在核心渲染器里（第 6.5 节，照 OpenTUI，已实现：`Alt+S` 或拖选，`app.rs` 的选区处理），复制时用同一个剪贴板原语；滚动历史里的内容用终端原生的选择和复制。
 
 ### 6.5.3 Markdown 的样式
 
@@ -1897,12 +1901,18 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
   - 热重载时新定义加载失败、apply 失败。
   - （流式输出过程中缩放窗口由下面 TUI 端到端测试的同进程虚拟终端层覆盖。）
 - **真实模型的端到端测试**（`just live`，手动触发，不进默认 CI）：
-  - 模型用 opencode Go 订阅的 `glm-5.3-flash`（2026-11-09 用户决定，替换原来的免费模型 `crouton-alpha-free`；上下文 1M、输出 131072、支持推理和工具；**不免费**，扣 Go 订阅的额度，models.dev 标价输入 $0.15、输出 $0.50 每百万 token，所以 live 和评测要控制次数；`glm-5.3-flash` 不可用时退到 `deepseek-v4.1-flash`（用户指定的后备，同样扣额度；V4.1 Flash 要求工作区隐私设置里开 Global 区域，当前账号实测可用）；`MARE_LIVE_MODEL` 可以换）。key 只在运行时由 `just live` 从 gopass `opencode-go/api_key` 读进环境变量，不写进仓库、日志和 fixture；没有 key 时这组测试跳过，不算失败；
+  - 模型用 opencode Go 订阅的 `glm-5.3-flash`（2026-11-09 用户决定，替换原来的免费模型 `crouton-alpha-free`；上下文 1M、输出 131072、支持推理和工具；**不免费**，扣 Go 订阅的额度，models.dev 标价输入 $0.15、输出 $0.50 每百万 token，所以 live 和评测要控制次数；`glm-5.3-flash` 不可用时退到 `deepseek-v4.1-flash`（用户指定的后备，同样扣额度；V4.1 Flash 要求工作区隐私设置里开 Global 区域，当前账号实测可用）；**推理题 candy 例外**（用户决定，glm-5.3-flash 大约 1/3 能答对）：固定用 `deepseek-v4.1-flash`，思考强度 `high`（用户决定：max 太强，没必要；实测接受 `reasoning_effort` 的 `high`/`max`；思考内容在 `reasoning_content` 字段，多轮时要原样带回）；`MARE_LIVE_MODEL` 可以换）。key 只在运行时由 `just live` 从 gopass `opencode-go/api_key` 读进环境变量，不写进仓库、日志和 fixture；没有 key 时这组测试跳过，不算失败；
   - 题目原样取自 codexradar.com 的本地题包（`/assets/local-task-pack/`），每题一个用例，headless 模式，在临时目录里跑：
     - **糖果**（`candy.txt`，推理）：判定最终答案是 15（codexradar 47 次作答里 43 次是 15，人工推导也是 15）；
     - **鹈鹕**（`pelican.txt`，“创建一个HTML，内容是SVG绘制一个鹈鹕骑自行车的2D动画”，工具链路）：判定工作目录里新建了一个 `.html` 文件，里面有 `<svg`，并且有动画（`<animate`、`@keyframes` 或 `requestAnimationFrame` 之一）；会话日志里每个工具调用都有配对的结果；退出码为 0；
   - 两题都检查：请求带了 `x-opencode-session`、同一会话内的值不变；流正常结束（收到终态事件）；用量被记录。不判作品好坏（codexradar 的鹈鹕评分靠模型评审，这里不做）；
   - **复杂测试统一用 Harbor**（Terminal-Bench 团队的 agent 评估框架，`harborframework.com`）：下面的两道大题、工具调用用例和 Terminal-Bench 子集都写成 Harbor 的题目格式（`instruction.md`、`environment/`、`tests/` 验收脚本），自己的题放在 `evals/tasks/`；mare 只写一个 Harbor 适配器（把 Linux 版 mare 装进题目容器、headless 执行题面），统一用 `just eval` 跑（需要 Docker，不进 CI）；验收脚本在容器里读文件和 mare 的会话日志来判定；同一批题可以直接换成 Harbor 自带的 Claude Code、Codex 适配器跑出对照分数。不另写一套 Rust 的复杂测试；Rust 里的 `just live` 只保留上面的糖果和鹈鹕，作为不需要 Docker、几十秒跑完的冒烟测试（检查 provider、会话头、终态这些底层链路）；**实现**：Harbor 适配器 `evals/agent/mare_agent.py`（`BaseInstalledAgent`）按容器的 `uname -m` 上传静态 musl 版 mare，`MARE_HOME=/logs/agent/mare`，key 只作为那一次 exec 的环境变量传入；验收在容器里读文件和会话日志；Terminal-Bench 组用 `permission = full-access`、`dangerous_guard = off`（容器本身就是沙箱）；庞贝的“读了 question.png”按任意打开它的工具调用计（模型可能用 bash 加 PIL，而不是 `read`）；
+  - **实际开发题**（2026-11-09 用户要求：原来的题偏推理和运维，缺“做一个应用、在已有项目里加功能、修 bug”这类日常开发）。四组，都是固定清单，默认模型 `glm-5.3-flash`、每题 1 次：
+    1. **自己出的 3 道**（`evals/tasks/dev-*`，Harbor 任务格式，判分全部用脚本、不靠模型评审）：`dev-todo-web` 从零做一个待办网页（静态 HTML/JS，加一个能增删改查的小后端 API，语言不限），判分时启动服务、用 HTTP 请求测接口、检查页面里有约定的元素和脚本；`dev-add-feature` 在给定的小仓库里加一个功能并补上测试，判分时跑隐藏的测试，原有的测试也要都过；`dev-multifile-bug` 修一个要改动多个文件的 bug，判分时跑隐藏的回归测试；
+    2. **SWE-bench Verified**（Harbor 数据集 `swe-bench/swe-bench-verified`）：固定 5 题，按官方难度标注选“<15 分钟”的那一档，分属不同的仓库，清单写在 `evals/swebench.txt`；
+    3. **FeatureBench-lite**（`featurebench/featurebench-lite`）：固定 3 题，选耗时最短的，清单写在 `evals/featurebench.txt`；
+    4. **Aider polyglot**（`aider/aider-polyglot`）：固定 4 题，Rust、Go、JavaScript、Python 各 1 题，清单写在 `evals/polyglot.txt`；
+    `just eval` 加上分组参数 `dev`、`swebench`、`featurebench`、`polyglot`（不带参数时跑全部），结果表里带费用和用时；选题的理由（为什么选这几题）写在清单文件的注释里；
   - **第一次基线**（2026-11-09，`opencode-go/crouton-alpha-free`）：自己的题 12 次过 10（秦始皇通过，答案 21；庞贝 2 次失败，一次模型没写答案就停了，一次为 `ls -la` 申请 `sandbox_permissions = "all"` 被 headless 拒绝；工具用例 1、2、3、5、6、7、8 通过，6 的三个读取 3/3 在同一条消息里发出；用例 4 失败，是 mare 的 bug）；Terminal-Bench 8 题过 5（通过：`build-pmars`、`fix-git`、`openssl-selfsigned-cert`、`log-summary-date-ranges`、`large-scale-text-editing`；失败：`build-cython-ext` 11 个测试过 10、`nginx-request-logging` 模型说了下一步就结束回合、`polyglot-c-py` 是 mare 的 bug）；评测抓到并已修复的 mare bug：opencode Go 拒收 `custom` 工具（第 5.1 节），没有 CA 证书时 HTTP 客户端只报 `builder error`（第 2 节）；
   - **两道大题**（同样原样取自 codexradar 题包；作品质量不判，只判能客观核对的部分；分数只报告、不作为失败条件，因为免费模型的能力会变）：
     - **秦始皇**（`combined.txt`，复杂 SVG 加一道变体糖果题）：判定当前目录有 `result.svg`、能按 XML 解析、根元素是 `svg`；回答里给出变体题的答案 21（圆形 9 个加五角星 12 个，穷举验证；原版 15 用同一程序验证过）；
@@ -1989,7 +1999,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 | 读二进制文件、命令输出二进制 | `read` 检测到二进制就拒绝，说明类型和大小（dsh `fs/fs/src/index.ts:226,235`）；命令输出里的二进制过滤后提示“输出包含二进制数据”（pi `bash-executor.ts:79` 的 `sanitizeBinaryOutput`） | 核（`mare.fs.sniff`），插（怎么提示） |
 | mare 被强杀时 Unix 上的子进程树残留（`atexit` 不会执行，`kill_on_drop` 只发给主进程） | Linux 上子进程设 `PR_SET_PDEATHSIG = SIGTERM`，并检查父进程是否已经换了（照 Codex `utils/pty/src/process_group.rs:23-50`）；macOS 没有这个机制，启动时清理上次残留的、登记过的进程组（mare 自己的） | 核；**PTY 子进程也一样**：不用 portable-pty 的 `CommandBuilder` 启动（它没有 pre-exec 钩子），照 Codex `utils/pty/src/pty.rs:295-320` 用 `std::process::Command` 加 `pre_exec` 启动（新会话、进程组、重置信号、`PR_SET_PDEATHSIG`）；Windows 上照 Codex `utils/pty/src/win/psuedocon.rs` 自己创建 ConPTY 进程，用 `CREATE_SUSPENDED` 启动、先放进 `KILL_ON_JOB_CLOSE` 的 Job Object 再恢复线程，不留孙进程逃出 Job 的窗口（Codex 是 Apache 许可，可以移植） |
 | 子进程还能碰到控制终端 | 用 `setsid` 建新会话，失败时退回 `setpgid`（照 Codex `process_group.rs:50`、dsh `spawn.ts` 的 `detached`），不只用 `process_group(0)` | 核 |
-| Windows 的 Job 设置失败没人知道；恢复挂起进程靠遍历线程快照 | `SetInformationJobObject` 失败就当成启动失败；用 `CreateProcess` 返回的主线程句柄恢复，不遍历线程快照（照 dsh `win32-process/src/process.ts:503-516`）；Windows 上的中断先发 `\x03`（Ctrl+C），宽限期后再结束 Job（照 dsh `terminal.ts:196-215`） | 核 |
+| Windows 的 Job 设置失败没人知道；恢复挂起进程靠遍历线程快照 | `SetInformationJobObject` 失败就当成启动失败；用 `CreateProcess` 返回的主线程句柄恢复，不遍历线程快照（照 dsh `win32-process/src/process.ts:503-516`；mare 自己创建的 ConPTY 进程已经这样做，普通子进程走 `tokio::process`，它不暴露主线程句柄，按第 2.2 节接受用线程快照，改成自己调 `CreateProcessW` 以后再做）；Windows 上的中断先发 `\x03`（Ctrl+C），宽限期后再结束 Job（照 dsh `terminal.ts:196-215`） | 核 |
 | 命令输出直接有损解码，不去 ANSI，不认 Windows 代码页 | 解码：先按 UTF-8，失败再按代码页（Windows 读当前控制台代码页，比如 GBK），跨块的多字节字符接上再解（照 pi-rust `rpi-tools/src/output_decode.rs`，MIT，可以移植；七方里只有它处理代码页）；其他平台无法判断时用 Codex `protocol/src/exec_output.rs:63-100` 的猜测；给模型的输出去掉 ANSI 和控制字符，跨块拆开的序列要接上（照 pi `coding-agent/src/utils/ansi.ts:55` 的 `splitIncompleteAnsiSuffix`；pi-rust 的 `shell_output.rs` 不跨块保存状态，不照它）；头尾截断时不在 UTF-8 字符中间切；除了字节上限再加行数上限（2000 行，照 pi `truncate.ts`），提示里写明显示的是哪几行、完整输出在哪个文件 | 核 |
 | 中断只会杀进程；headless 不处理 SIGINT | 先通过 PTY 发中断字符，宽限期后再结束进程组（Codex `unified_exec/process.rs:253-256`）；headless 处理 SIGINT：第一次取消这一轮，第二次退出；中断补上的结果写明“相关进程可能还在运行”（Codex `context/turn_aborted.rs:9-10`） | 核 |
 | shell 退出后后台子进程占着输出管道 | shell 本身退出后不再等管道关闭，如实报告“有后台进程仍在运行”，把它们登记成后台任务（pi `bash.ts:405-411`、`exec.ts:129`） | 核（进程原语） |
