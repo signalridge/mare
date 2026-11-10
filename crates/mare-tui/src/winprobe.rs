@@ -1,8 +1,10 @@
-//! Windows startup probe (SPEC §6.4.1 能力探测): the batched startup probe reads stdin directly,
-//! which is Unix-only, so the terminal's default background (OSC 11, for flavor = "auto" and the
-//! palette blend) is asked through the raw console handles: virtual-terminal input is switched on
-//! for the query, the reply is read under one deadline, and a console without OSC 10/11 falls
-//! back to its default colors from the screen buffer's color table.
+//! Windows startup probe (SPEC §6.4.1 能力探测): the Unix probe reads stdin directly, so on
+//! Windows the same batched query (`term_input::probe_query`: OSC 11 background, DECRQM
+//! 2026/2027 + XTGETTCAP on known terminals, XTVERSION, cell size, kitty keyboard flags, the
+//! cursor position report, fenced by DA1) goes through the raw console handles:
+//! virtual-terminal input is switched on for the query, the replies are read under one deadline
+//! until the DA1 fence arrives, and a console without OSC 10/11 falls back to its default
+//! colors from the screen buffer's color table.
 //!
 //! Ported from Codex `codex-rs/tui/src/terminal_probe.rs` (the `#[cfg(windows)] mod imp`, from
 //! line 566; Copyright 2025 OpenAI, Apache-2.0 — see THIRD_PARTY_NOTICES.md).
@@ -20,15 +22,29 @@ fn decode_color_ref(c: u32) -> [u8; 3] {
     [(c & 0xff) as u8, ((c >> 8) & 0xff) as u8, ((c >> 16) & 0xff) as u8]
 }
 
-/// The terminal's background color, if it can be found within `timeout`.
-pub fn background(timeout: Duration) -> Option<[u8; 3]> {
+/// Send `query` (a `term_input::probe_query`) and collect what comes back within `timeout`,
+/// stopping at the DA1 fence: the raw bytes (replies mixed with keys typed meanwhile), `None`
+/// when the console can't take virtual-terminal input.
+pub fn probe(query: &[u8], timeout: Duration) -> Option<Vec<u8>> {
     #[cfg(windows)]
     {
-        imp::background(timeout)
+        imp::probe(query, timeout)
     }
     #[cfg(not(windows))]
     {
-        let _ = timeout;
+        let _ = (query, timeout);
+        None
+    }
+}
+
+/// The console's default background from its color table (when OSC 11 got no answer).
+pub fn console_background() -> Option<[u8; 3]> {
+    #[cfg(windows)]
+    {
+        imp::console_background()
+    }
+    #[cfg(not(windows))]
+    {
         None
     }
 }
@@ -44,14 +60,14 @@ mod imp {
     };
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
-    pub fn background(timeout: Duration) -> Option<[u8; 3]> {
+    pub fn probe(query: &[u8], timeout: Duration) -> Option<Vec<u8>> {
         let output = std_handle(STD_OUTPUT_HANDLE)?;
-        if let Some(input) = std_handle(STD_INPUT_HANDLE)
-            && let Some(bg) = query_osc(input, output, timeout)
-        {
-            return Some(bg);
-        }
-        console_default(output)
+        let input = std_handle(STD_INPUT_HANDLE)?;
+        query_replies(input, output, query, timeout)
+    }
+
+    pub fn console_background() -> Option<[u8; 3]> {
+        console_default(std_handle(STD_OUTPUT_HANDLE)?)
     }
 
     fn std_handle(kind: u32) -> Option<HANDLE> {
@@ -90,18 +106,20 @@ mod imp {
         }
     }
 
-    fn query_osc(input: HANDLE, output: HANDLE, timeout: Duration) -> Option<[u8; 3]> {
+    fn query_replies(input: HANDLE, output: HANDLE, query: &[u8], timeout: Duration) -> Option<Vec<u8>> {
         let _vt = VtInput::enable(input)?;
-        write_all(output, b"\x1B]10;?\x1B\\\x1B]11;?\x1B\\")?;
+        // frames queued before the probe go out first, so the replies follow them
+        crate::out::wait_idle(Duration::from_millis(100));
+        write_all(output, query)?;
         let deadline = Instant::now() + timeout;
         let mut buf = Vec::new();
         loop {
-            if let Some(bg) = crate::term_input::parse_osc11(&String::from_utf8_lossy(&buf)) {
-                return Some(bg);
+            if crate::term_input::probe_complete(&buf) {
+                return Some(buf);
             }
             let now = Instant::now();
             if now >= deadline {
-                return None;
+                return Some(buf);
             }
             let ms = deadline.saturating_duration_since(now).as_millis().min(u32::MAX as u128) as u32;
             // SAFETY: waiting on / reading from the console input handle
@@ -113,12 +131,13 @@ mod imp {
                         ReadFile(input, chunk.as_mut_ptr().cast(), chunk.len() as u32, &mut read, std::ptr::null_mut())
                     } == 0
                     {
-                        return None;
+                        return Some(buf);
                     }
                     buf.extend_from_slice(&chunk[..read as usize]);
                 }
-                WAIT_TIMEOUT => return None,
-                _ => return None,
+                // whatever arrived before the deadline still counts
+                WAIT_TIMEOUT => return Some(buf),
+                _ => return Some(buf),
             }
         }
     }

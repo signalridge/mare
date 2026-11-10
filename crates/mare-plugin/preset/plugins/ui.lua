@@ -170,6 +170,18 @@ return {
 			end
 		end)
 		ctx:on("kernel/reloaded", redraw_all)
+		-- the capability table arrives after the first frame: a terminal that draws emoji one
+		-- cell wide (`emoji_wide = false`) gets the ASCII icons when icons = "auto"
+		ctx:on("ui/caps", function(caps)
+			local o = mare.o or mare.config or {}
+			if (o.icons == nil or o.icons == "auto") and type(caps) == "table" then
+				local icons = U.detect_icons(caps)
+				if icons ~= U.icon_set() then
+					U.set_icons(icons)
+					redraw_all()
+				end
+			end
+		end)
 
 		-- Lua functions bound with mare.keymap.set
 		ctx:on("key/press", function(ev)
@@ -674,7 +686,8 @@ return {
 			local node = call.name == "bash" and bash_node(call, nil, false) or tool_node(call, nil, false)
 			local id = U.push("tool", { node = node })
 			cur.tools[call.id] = { id = id, call = call, last = 0 }
-			working("Running " .. call.name)
+			-- the tool's verb in the present tense when it has one ("Editing", SPEC §6.8)
+			working(U.ToolCall:verb(call.name, "running") or ("Running " .. call.name))
 		end)
 
 		ctx:on("agent/tool-update", function(ev)

@@ -195,13 +195,47 @@ ui.ToolCall = { preview_lines = 2 }
 --- tools whose summary argument is a path (colored by file type)
 ui.ToolCall.file_tools = { read = true, edit = true, write = true, update = true, create = true, ls = true }
 
+--- tense of a tool's verb (SPEC §6.8 工具调用的显示): present while running, past when done —
+--- "Reading a.rs" → "Read a.rs". Keyed by the lower-cased tool name of the summary; a tool not
+--- listed keeps its "Name(args)" form. Add or replace entries to cover other tools.
+ui.ToolCall.tenses = {
+	read = { "Reading", "Read" },
+	write = { "Writing", "Wrote" },
+	edit = { "Editing", "Edited" },
+	patch = { "Patching", "Patched" },
+	list = { "Listing", "Listed" },
+	ls = { "Listing", "Listed" },
+	grep = { "Searching", "Searched" },
+	search = { "Searching", "Searched" },
+	find = { "Finding", "Found" },
+	glob = { "Finding", "Found" },
+	fetch = { "Fetching", "Fetched" },
+	web_fetch = { "Fetching", "Fetched" },
+}
+
+--- verb(name, state) -> the tool's verb in the tense for `state`, or nil when it has none
+function ui.ToolCall:verb(name, state)
+	local t = name and self.tenses and self.tenses[string.lower(name)]
+	return t and (state == "running" and t[1] or t[2]) or nil
+end
+
 function ui.ToolCall:header(summary, state)
 	local name, rest = string.match(summary, "^([%w_%-%.:]+)(%(.*)$")
-	local label = name and { ui.Span(name):hl("MareToolName"), ui.Span(rest):hl("MareToolArgs") }
-		or { ui.Span(summary):hl("MareToolName") }
+	local verb = self:verb(name, state)
+	-- a tool with a verb reads as a sentence: "Reading a.rs" (no parentheses)
+	local args = verb and string.match(rest, "^%((.*)%)$")
+	local label
+	if args then
+		label = { ui.Span(verb):hl("MareToolName"), ui.Span(args == "" and "" or " " .. args):hl("MareToolArgs") }
+	else
+		label = name and { ui.Span(name):hl("MareToolName"), ui.Span(rest):hl("MareToolArgs") }
+			or { ui.Span(summary):hl("MareToolName") }
+	end
 	-- file tools: the path in the file-type color (same as completion, SPEC §6.3.1)
 	local path = name and ui.ToolCall.file_tools[string.lower(name)] and string.match(rest, "^%(([^%s()]+)%)$")
-	if path then
+	if path and args then
+		label = { ui.Span(verb .. " "):hl("MareToolName"), ui.Span(path):hl(ui.filetype_style(path)) }
+	elseif path then
 		label = {
 			ui.Span(name):hl("MareToolName"),
 			ui.Span("("):hl("MareToolArgs"),
@@ -650,8 +684,9 @@ function ui.icon(name)
 end
 
 --- Detect the icon set: nerd fonts in terminals that usually ship them configured, unicode
---- with a UTF-8 locale, ascii otherwise (lazygit nerdFontsVersion / Yazi icon).
-function ui.detect_icons()
+--- with a UTF-8 locale, ascii otherwise (lazygit nerdFontsVersion / Yazi icon). `caps` is the
+--- capability table (default: mare.ui.caps()).
+function ui.detect_icons(caps)
 	local env = mare.env or function()
 		return nil
 	end
@@ -662,9 +697,22 @@ function ui.detect_icons()
 	if not locale:find("UTF%-?8") and (env("TERM") or "") == "linux" then
 		return "ascii"
 	end
-	-- Terminal.app draws emoji one cell wide, so emoji-ish icons misalign columns there: use the
-	-- ASCII-safe set (SPEC §8.1 part two 字符宽度; jcode TERMINAL_CAPABILITIES §2)
-	if env("TERM_PROGRAM") == "Apple_Terminal" then
+	-- a terminal that draws emoji one cell wide (Terminal.app before macOS Tahoe, screen)
+	-- misaligns columns with emoji-ish icons: use the ASCII-safe set (SPEC §8.1 part two
+	-- 字符宽度; jcode TERMINAL_CAPABILITIES §2). The capability table says so (`emoji_wide`,
+	-- overridable with `terminal_caps`); before it is published, Terminal.app is recognised by
+	-- its version the same way the table does.
+	if caps == nil and ui.caps then
+		local ok, c = pcall(ui.caps)
+		caps = ok and c or nil
+	end
+	if type(caps) == "table" and caps.emoji_wide ~= nil then
+		return caps.emoji_wide == false and "ascii" or "unicode"
+	end
+	if
+		env("TERM_PROGRAM") == "Apple_Terminal"
+		and (tonumber(string.match(env("TERM_PROGRAM_VERSION") or "", "^%d+")) or 0) < 460
+	then
 		return "ascii"
 	end
 	return "unicode"

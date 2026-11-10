@@ -149,8 +149,11 @@ function ui.Gauge(frac, width) end
 ---@param name string
 ---@return string
 function ui.icon(name) end
+--- The icon set for `icons = "auto"`; `caps` defaults to `mare.ui.caps()` (`emoji_wide = false`
+--- → "ascii").
+---@param caps? table
 ---@return "nerd"|"unicode"|"ascii"
-function ui.detect_icons() end
+function ui.detect_icons(caps) end
 --- Terminal color depth: "truecolor" | "256" | "16" | "none" (env MARE_COLOR overrides; NO_COLOR
 --- gives "none").
 ---@return "truecolor"|"256"|"16"|"none"
@@ -2335,7 +2338,13 @@ function ui.Notice:render(text, level) end
 ---@field live? string streaming output while running
 
 ---@class mare.ui.ToolCall
+---@field tenses table<string, string[]> lower-case tool name → { present, past } verb ("Reading", "Read")
 ui.ToolCall = {}
+--- The tool's verb for `state`: present while running, past when done; nil when it has none.
+---@param name string
+---@param state "running"|"ok"|"error"
+---@return string?
+function ui.ToolCall:verb(name, state) end
 ---@param summary string
 ---@param state "running"|"ok"|"error"
 ---@return mare.Node
@@ -2515,6 +2524,13 @@ function mare.loader.prune() end
 --   substitute), compact/approaching {tokens, threshold}, compact/start, compact/end {summary,
 --   tokens_before, tokens_after, error, changed}, compact/after {reason, ok, error, tokens_before,
 --   tokens_after}, ui/resize,
+-- trust/resolve (waterfall {cwd, resources = {category = count}, saved = true|false|nil,
+--   default = "ask"|"trust"|"distrust"} → set `decision = true|false` and return the table to
+--   decide this folder's project trust for the session; the first listener that decides owns it
+--   (after --approve/--no-approve, before saved decisions and `trust_default`; nothing is
+--   saved). Runs once user-level plugins have started; project plugins can't take part),
+-- trust/changed {trusted, saved, source? = "plugin"|"default"} (the trust overlay was answered,
+--   or a trust/resolve plugin / the configured default decided),
 -- ui/caps (waterfall: the capability table → return a modified table to add or override
 --   capabilities; `sync`, `scroll_region` and `truecolor` are applied by the renderer),
 -- ui/commit:before (waterfall {lines = {"plain text", ...}} → return {lines = {...}} to rewrite or
@@ -2640,8 +2656,11 @@ function ui.set_title(text) end
 ---@return boolean
 function ui.focused() end
 --- Terminal capabilities: static table + startup probe (DECRQM 2026/2027, XTGETTCAP, kitty
---- keyboard, cursor position) + the `terminal_caps` option + `ui/caps` listeners.
----@return {sync: boolean, scroll_region: boolean, position_known: boolean, truecolor: boolean, grapheme: boolean, kitty_keyboard: boolean, probed: boolean, term: string, term_program: string, multiplexer: ""|"tmux"|"zellij"|"screen", images: "kitty"|"iterm2"|"sixel"|"none", hyperlinks: boolean, xtversion: string, da1: integer[], cell_px?: integer[]}
+--- keyboard, cursor position) + the `terminal_caps` option + `ui/caps` listeners. `width_method`
+--- is the width rule ("unicode" = grapheme clusters, "wcwidth" = code point by code point; set it
+--- through `terminal_caps` or `MARE_WIDTH_METHOD`); `emoji_wide = false` switches `icons = "auto"`
+--- to the ASCII set.
+---@return {sync: boolean, scroll_region: boolean, position_known: boolean, truecolor: boolean, grapheme: boolean, kitty_keyboard: boolean, probed: boolean, term: string, term_program: string, multiplexer: ""|"tmux"|"zellij"|"screen", images: "kitty"|"iterm2"|"sixel"|"none", hyperlinks: boolean, xtversion: string, da1: integer[], cell_px?: integer[], emoji_wide: boolean, terminal: string, width_method: "unicode"|"wcwidth"}
 function ui.caps() end
 --- Frames that took longer than 16ms, newest last (128 kept): {at_ms, ms, what}.
 ---@return {at_ms: integer, ms: number, what: string}[]

@@ -395,9 +395,14 @@ verbatim copy (constants and rules are taken from the sources as noted in the mo
 - `crates/mare-tui/src/paste.rs` — the paste-burst thresholds and the "direct insert" Enter rule
   are ported from Codex `codex-rs/tui/src/bottom_pane/paste_burst.rs` (Apache-2.0); the 150 ms
   stray-Enter guard follows jcode `app/input/paste_guard.rs` (MIT).
-- `crates/mare-tui/src/winprobe.rs` — the Windows console probe (virtual-terminal input, OSC 10/11
-  read under a deadline, console color-table fallback) is ported from Codex
+- `crates/mare-tui/src/winprobe.rs` — the Windows console probe (virtual-terminal input, the
+  batched probe read under a deadline, console color-table fallback) is ported from Codex
   `codex-rs/tui/src/terminal_probe.rs` (`#[cfg(windows)] mod imp`, Apache-2.0).
+- `crates/mare-tui/src/termcaps.rs` (`width_method`) and `crates/mare-shared/src/style.rs`
+  (`WidthMethod`) — choosing a grapheme-cluster or per-code-point (`wcwidth`) width rule per
+  terminal, the mode 2027 reply and an environment override: behaviour after OpenTUI
+  `packages/native/src/terminal.zig` (`WidthMethod`, `OPENTUI_FORCE_WCWIDTH` /
+  `OPENTUI_FORCE_UNICODE`; MIT, Copyright (c) 2025 opentui); no code copied.
 - `crates/mare-tui/src/capture.rs` — capturing stdout/stderr while the TUI owns the terminal,
   `\r` resetting the current line and at most 8 lines per frame: OpenTUI `renderer.ts`
   capture-stdout (MIT, Copyright (c) 2025 opentui).

@@ -125,6 +125,8 @@ pub enum Source {
     Pending,
     /// protected resources exist but nobody could be asked (headless, no terminal): untrusted
     Undecided,
+    /// nothing saved: the global default (`trust_default = "trust"` / `"distrust"`) decided
+    Default,
     /// no protected resources, nothing saved, and nobody to ask (or not a git repository): no
     /// decision needed
     NotNeeded,
@@ -150,29 +152,83 @@ impl Trust {
     }
 }
 
+/// The global default when nothing is saved for a folder (pi `defaultProjectTrust`): ask (the
+/// default), trust, or distrust without asking.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DefaultTrust {
+    #[default]
+    Ask,
+    Trust,
+    Distrust,
+}
+
+impl DefaultTrust {
+    /// "ask" | "trust" | "distrust" (pi's "always" / "never" are accepted too).
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "ask" => Some(Self::Ask),
+            "trust" | "always" => Some(Self::Trust),
+            "distrust" | "never" => Some(Self::Distrust),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Trust => "trust",
+            Self::Distrust => "distrust",
+        }
+    }
+
+    /// The `trust_default` option as far as it is known before init.lua runs: the command line
+    /// (`--set trust_default=…`, in `cli`), then `MARE_TRUST_DEFAULT`, then state.json. A value
+    /// set in init.lua takes effect once the configuration is evaluated (the host settles the
+    /// pending decision then, `Host::settle_trust`).
+    pub fn before_config(cli: &serde_json::Value) -> Self {
+        let from = |v: Option<&serde_json::Value>| v.and_then(|v| v.as_str()).and_then(Self::parse);
+        from(cli.get("trust_default"))
+            .or_else(|| std::env::var("MARE_TRUST_DEFAULT").ok().as_deref().and_then(Self::parse))
+            .or_else(|| from(crate::read_state().as_ref().and_then(|s| s.get("trust_default"))))
+            .unwrap_or_default()
+    }
+}
+
 /// Resolve trust for `cwd` (pi security.md order): a command-line `--approve` / `--no-approve`
 /// first; otherwise the nearest saved decision; otherwise the global default, which is to ask —
 /// when protected resources exist, and in the TUI also for any git repository (Codex onboarding). Asking never happens here: `interactive` (the TUI) gives
 /// [`Source::Pending`] and the TUI shows the trust overlay after its first frame (after Codex
 /// `onboarding/trust_directory.rs`); elsewhere nothing protected loads ([`Source::Undecided`]).
-/// Plugins can't take part: project plugins load only after this decision.
+/// The plugin layer (`trust/resolve`, between the command line and saved decisions) runs once
+/// the user-level plugins have started: `Host::settle_trust`.
 pub fn resolve_with(cwd: &Path, interactive: bool, cli: Option<bool>) -> Trust {
+    resolve_with_default(cwd, interactive, cli, DefaultTrust::Ask)
+}
+
+/// [`resolve_with`] with the global default given: `Trust` / `Distrust` decide a folder that has
+/// nothing saved instead of asking ([`Source::Default`]).
+pub fn resolve_with_default(cwd: &Path, interactive: bool, cli: Option<bool>, default: DefaultTrust) -> Trust {
     if let Some(t) = cli {
         return Trust { trusted: t, source: Source::Cli };
     }
     if let Some(d) = decision(cwd) {
         return Trust { trusted: d, source: Source::Saved };
     }
+    let by_default = |asked: Source| match default {
+        DefaultTrust::Ask => Trust { trusted: false, source: asked },
+        DefaultTrust::Trust => Trust { trusted: true, source: Source::Default },
+        DefaultTrust::Distrust => Trust { trusted: false, source: Source::Default },
+    };
     if protected_resources(cwd).is_empty() {
         // a git repository asks on its first interactive run even without protected resources
         // (Codex onboarding `trust_directory.rs`: an untrusted project starts read-only, and the
         // user gets to choose); headless has nothing to skip, so nothing to report
         if interactive && git_root(cwd).is_some() {
-            return Trust { trusted: false, source: Source::Pending };
+            return by_default(Source::Pending);
         }
         return Trust { trusted: false, source: Source::NotNeeded };
     }
-    Trust { trusted: false, source: if interactive { Source::Pending } else { Source::Undecided } }
+    by_default(if interactive { Source::Pending } else { Source::Undecided })
 }
 
 /// The git work tree `cwd` is in: the nearest directory (cwd or an ancestor) with a `.git`
@@ -205,7 +261,7 @@ pub fn summarize(cwd: &Path) -> Vec<(&'static str, usize)> {
 
 /// [`resolve_with`] without a command-line override; just the answer.
 pub fn resolve(cwd: &Path, interactive: bool) -> bool {
-    resolve_with(cwd, interactive, None).trusted
+    resolve_with_default(cwd, interactive, None, DefaultTrust::before_config(&serde_json::Value::Null)).trusted
 }
 
 #[cfg(test)]
@@ -259,6 +315,17 @@ mod tests {
         assert_eq!(git_root(&repo.join("src")).as_deref(), Some(repo.as_path()));
         assert_eq!(resolve_with(&repo.join("src"), true, None), Trust { trusted: false, source: Source::Pending });
         assert_eq!(resolve_with(&repo.join("src"), false, None).source, Source::NotNeeded);
+        // the global default decides a folder with nothing saved (pi defaultProjectTrust)
+        let t = resolve_with_default(&other, false, None, DefaultTrust::Trust);
+        assert_eq!((t.trusted, t.source, t.state()), (true, Source::Default, "trusted"));
+        let t = resolve_with_default(&other, true, None, DefaultTrust::Distrust);
+        assert_eq!((t.trusted, t.source, t.state()), (false, Source::Default, "untrusted"), "no question");
+        let t = resolve_with_default(&child, true, None, DefaultTrust::Trust);
+        assert_eq!(t.source, Source::Saved, "a saved decision beats the default");
+        assert_eq!(resolve_with_default(&plain, true, None, DefaultTrust::Trust).source, Source::NotNeeded);
+        assert_eq!(DefaultTrust::parse("Always"), Some(DefaultTrust::Trust));
+        assert_eq!(DefaultTrust::parse("never"), Some(DefaultTrust::Distrust));
+        assert_eq!(DefaultTrust::parse("maybe"), None);
         set(&repo, false).unwrap();
         assert_eq!(resolve_with(&repo.join("src"), true, None).source, Source::Saved, "answered once: never again");
 

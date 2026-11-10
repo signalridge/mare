@@ -96,6 +96,43 @@ async fn full_logo_has_a_top_margin_but_compact_logo_does_not() {
     .await
 }
 
+/// A single tool call reads in the present tense while it runs and in the past tense once done
+/// (SPEC §6.8: "Reading" → "Read"); tools without a verb keep their `Name(args)` form.
+#[tokio::test]
+async fn tool_call_header_switches_from_present_to_past_tense() {
+    local(async {
+        let env = TestEnv::new().await;
+        let head = |summary: &str, state: &str| format!("ui.ToolCall:header({summary:?}, {state:?})");
+        let running = render(&env, 60, "", &head("Read(src/lib.rs)", "running")).await;
+        let done = render(&env, 60, "", &head("Read(src/lib.rs)", "ok")).await;
+        let edited = render(&env, 60, "", &head("Edit(a.rs)", "error")).await;
+        let other = render(&env, 60, "", &head("Probe(cargo test)", "ok")).await;
+        assert!(running.contains("Reading src/lib.rs"), "{running:?}");
+        assert!(done.contains("● Read src/lib.rs") && !done.contains("Reading"), "{done:?}");
+        assert!(edited.contains("Edited a.rs"), "{edited:?}");
+        assert!(other.contains("Probe(cargo test)"), "{other:?}");
+    })
+    .await
+}
+
+/// `icons = "auto"` follows the capability table: a terminal that draws emoji one cell wide
+/// (`emoji_wide = false`, e.g. Terminal.app before macOS Tahoe) gets the ASCII icons.
+#[tokio::test]
+async fn auto_icons_switch_to_ascii_when_emoji_are_narrow() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let (narrow, wide): (String, String) = eval(
+            &h,
+            "return mare.ui.detect_icons({ emoji_wide = false }), mare.ui.detect_icons({ emoji_wide = true })",
+        )
+        .await;
+        assert_eq!((narrow.as_str(), wide.as_str()), ("ascii", "unicode"));
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// accent2 replaces the former cyan/purple uses (search border, inline code) in both flavors
 #[tokio::test]
 async fn theme_accent2_drives_search_border_and_inline_code() {

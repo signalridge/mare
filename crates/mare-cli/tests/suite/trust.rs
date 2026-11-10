@@ -166,6 +166,66 @@ async fn trust_answers_save_and_load_project_plugins_only_when_trusted() {
     .await
 }
 
+/// The trust order after the command line (SPEC §3.3 part four, pi security.md): a
+/// `trust/resolve` plugin decides before saved decisions — trusting an undecided folder loads its
+/// plugins now, distrusting a saved-trusted one reloads without them — and nothing is saved;
+/// without a plugin, `trust_default` decides an undecided folder ("ask" leaves it to the overlay).
+#[tokio::test]
+async fn trust_resolve_plugins_and_the_default_settle_the_decision() {
+    local(async {
+        let loaded = |h: &mare_host::Host| h.kernel.plugin_status().iter().any(|(n, _, active)| n == "projplug" && *active);
+        // (plugin decision, saved decision, trust_source, trust_default) → (loaded, asks)
+        for (policy, saved, source, default, want_loaded, want_ask) in [
+            (Some(true), None, "undecided", "ask", true, false),
+            (Some(false), Some(true), "saved", "ask", false, false),
+            (None, None, "undecided", "trust", true, false),
+            (None, None, "pending", "distrust", false, false),
+            (None, None, "pending", "ask", false, true),
+        ] {
+            let env = TestEnv::new().await;
+            write(
+                &env.cwd.join(".mare/plugins/projplug.lua"),
+                "return { name = 'projplug', apply = function(ctx) end }",
+            );
+            if let Some(p) = policy {
+                write(
+                    &env.config_dir().join("plugins/policy.lua"),
+                    &format!(
+                        "return {{ name = 'policy', apply = function(ctx) ctx:on('trust/resolve', function(ev)
+                           assert(ev.resources.plugins == 1, 'resources are listed')
+                           ev.decision = {p}; return ev end) end }}"
+                    ),
+                );
+            }
+            if let Some(s) = saved {
+                mare_config::trust::set(&env.cwd, s).unwrap();
+            }
+            let trusted_at_start = saved == Some(true);
+            let mut b = env.host().faux(json!([])).user_plugins().config(json!({ "trust_default": default })).args(
+                json!({ "no_session": true, "trust": if trusted_at_start { "trusted" } else { "undecided" }, "trust_source": source }),
+            );
+            b.opts.project_trusted = trusted_at_start;
+            let h = b.build().await;
+            assert_eq!(loaded(&h), trusted_at_start);
+            let ask = h.settle_trust().await.unwrap();
+            let case = format!("{policy:?}/{saved:?}/{source}/{default}");
+            assert_eq!((loaded(&h), ask), (want_loaded, want_ask), "{case}");
+            let trust: String = eval(&h, "return tostring(mare.args.trust)").await;
+            let want = if want_loaded {
+                "trusted"
+            } else if want_ask {
+                "undecided"
+            } else {
+                "untrusted"
+            };
+            assert_eq!(trust, want, "{case}: mare.args.trust");
+            assert_eq!(mare_config::trust::decision(&env.cwd), saved, "{case}: nothing new is saved");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
 /// Headless never asks: with no saved decision the project resources stay unloaded and stderr
 /// says why (SPEC §3.3 part four).
 #[tokio::test]
