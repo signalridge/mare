@@ -88,21 +88,31 @@ return function(ctx)
 			lines[#lines + 1] = row(i == 1 and "rate limits" or "", l.text, l.warning and "MareWarning" or nil)
 		end
 	end
-	-- MCP servers: the same lines `mare doctor` gets from the mcp plugin
-	local checks = {}
-	pcall(ctx.emit, ctx, "doctor", checks)
+	-- MCP servers: the mcp plugin's status() snapshot (never connects a server, unlike a
+	-- full `doctor` round over every plugin)
 	local mcp = {}
-	for _, c in ipairs(checks) do
-		if type(c.name) == "string" and string.find(c.name, "^mcp") then
-			mcp[#mcp + 1] = c
+	local mcp_svc = svc(ctx, "mcp")
+	local mok, mst = false, nil
+	if mcp_svc then
+		mok, mst = pcall(mcp_svc.status, mcp_svc)
+	end
+	if mok and type(mst) == "table" then
+		for _, err in ipairs(mst.errors or {}) do
+			mcp[#mcp + 1] = { name = "config", ok = false, detail = err }
+		end
+		for _, sv in ipairs(mst.servers or {}) do
+			mcp[#mcp + 1] = {
+				name = sv.name,
+				ok = sv.error == nil,
+				detail = sv.error or ("%s, %s, %d tools"):format(sv.tier, sv.state, sv.tools),
+			}
 		end
 	end
 	if #mcp > 0 then
 		lines[#lines + 1] = ui.Gap()
 		lines[#lines + 1] = heading("MCP")
 		for _, c in ipairs(mcp) do
-			lines[#lines + 1] =
-				row((string.gsub(c.name, "^mcp%s*", "")), tostring(c.detail or ""), c.ok and nil or "MareWarning")
+			lines[#lines + 1] = row(c.name, tostring(c.detail or ""), c.ok and nil or "MareWarning")
 		end
 	end
 	-- every provider's login: method, account (masked), OAuth expiry, and sources that

@@ -46,6 +46,10 @@
 -- Events (emit): mcp/ready {server, tools}, mcp/error {server, error}, mcp/loaded {tools},
 -- mcp/codemode {server, tools}, mcp/changed {server}. Listens: mcp/cli {action, server, lines,
 -- code} (`mare mcp …`), doctor.
+--
+-- Service `mcp`: status() -> { servers = { { name, state, source, tier, transport, target,
+-- tools, error?, missing? }, … }, errors = { config error, … } }, sorted like `/mcp`. A read-only
+-- snapshot: it never connects a server (state is what `/mcp` and `mare doctor` show).
 
 local TIERS = { direct = true, deferred = true, codemode = true, hidden = true }
 local SOURCE_RANK = { project = 1, env = 2, user = 3, config = 4 }
@@ -156,6 +160,7 @@ return {
 	name = "mcp",
 	inject = { "tools" },
 	optional = { "commands", "context", "codemode", "agent", "llm" },
+	provide = { "mcp" },
 	config = {
 		-- name → { command, args?, env?, cwd? } | { url, headers?, bearer_token?, oauth? } plus
 		-- the keys listed at the top of this file
@@ -1914,6 +1919,29 @@ return {
 				req.code = 1
 			end
 		end)
+
+		ctx:provide("mcp", {
+			--- status() -> { servers = { … }, errors = { … } } (see the top of this file)
+			status = function()
+				local list = {}
+				for _, e in ipairs(sorted_entries()) do
+					local kind, where = transport_of(e)
+					local st = state_of(e)
+					list[#list + 1] = {
+						name = e.name,
+						state = st,
+						source = e.source,
+						tier = e.tier,
+						transport = kind,
+						target = where,
+						tools = #(e.tools or {}),
+						error = st ~= "connected" and e.error or nil,
+						missing = #(e.missing or {}) > 0 and { table.unpack(e.missing) } or nil,
+					}
+				end
+				return { servers = list, errors = { table.unpack(config_errors) } }
+			end,
+		})
 
 		-- `mare doctor`: one line per configured server
 		ctx:on("doctor", function(checks)

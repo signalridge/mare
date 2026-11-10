@@ -239,6 +239,54 @@ async fn mcp_reconnects_after_a_stdio_server_crash() {
     .await
 }
 
+/// The `mcp` service's status(): one row per server with state, tier, transport, tool count
+/// and the last error, without connecting anything itself (deferred servers stay idle).
+#[tokio::test]
+async fn mcp_service_status_reports_state_tools_and_last_error() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "status");
+        let cfg = servers(json!({
+            "ok": with(fake.entry(json!({ "tools": ["echo", "crash"] })), json!({ "tier": "direct" })),
+            "broken": { "command": "/nonexistent/mare-mcp-server", "tier": "direct" },
+            "lazy": fake.entry(json!({})),
+        }));
+        let h = env.host().config(cfg).no_session().build().await;
+        global(&h, "M", h.service_table("mcp").unwrap());
+        wait_until(15, "both direct servers settle", || {
+            let h = h.clone();
+            async move {
+                eval::<bool>(
+                    &h,
+                    r#"local by = {}
+                       for _, s in ipairs(M:status().servers) do by[s.name] = s end
+                       return by.ok.state == "connected" and by.broken.state == "error""#,
+                )
+                .await
+            }
+        })
+        .await;
+        let (rows, ok, broken, lazy): (String, String, String, String) = eval(
+            &h,
+            r#"local st = M:status()
+               local by, names = {}, {}
+               for _, s in ipairs(st.servers) do by[s.name] = s names[#names + 1] = s.name end
+               local function row(s)
+                 return table.concat({ s.state, s.tier, s.transport, tostring(s.tools), tostring(s.error ~= nil) }, " ")
+               end
+               return table.concat(names, ","), row(by.ok), row(by.broken), row(by.lazy)"#,
+        )
+        .await;
+        assert_eq!(rows, "broken,lazy,ok", "sorted like /mcp");
+        assert_eq!(ok, "connected direct stdio 2 false");
+        assert_eq!(broken, "error direct stdio 0 true");
+        assert_eq!(lazy, "idle deferred stdio 0 false");
+        assert_eq!(fake.count("start"), 1, "status() never connected the deferred server");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// tools/list_changed: three notifications in a burst are one refresh (300 ms debounce); new
 /// tools are declared, withdrawn ones removed.
 #[tokio::test]
