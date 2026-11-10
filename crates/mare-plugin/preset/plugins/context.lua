@@ -1156,8 +1156,8 @@ return {
 		}
 		if ctx.commands then
 			ctx.commands:register("context", context_def)
-			-- registered again once every plugin applied, so this one is on top of an older
-			-- /context (compact's toast) registered after it
+			-- registered again once every plugin applied, so this one stays on top of a /context
+			-- another plugin registered after it
 			ctx:on("app/ready", function()
 				if ctx.commands:get("context") ~= context_def then
 					ctx.commands:register("context", context_def)

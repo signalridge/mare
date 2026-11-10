@@ -1,6 +1,15 @@
 -- provider-google: Gemini via the Generative Language API (streamGenerateContent?alt=sse).
 -- Ref: pi-ai google-generative-ai.ts / google-shared.ts
 
+-- Gemini's wording for too many / too large images in one request
+local function IMAGE_LIMIT(msg)
+	local m = string.lower(tostring(msg or ""))
+	return m:find("too many images", 1, true) ~= nil
+		or m:find("number of images", 1, true) ~= nil
+		or m:find("image size exceeds", 1, true) ~= nil
+		or m:find("image is too large", 1, true) ~= nil
+end
+
 local function OVERFLOW(msg)
 	local m = string.lower(tostring(msg or ""))
 	return m:find("prompt is too long", 1, true) ~= nil
@@ -305,6 +314,7 @@ return {
 			end
 			local err_opts = {
 				overflow = OVERFLOW,
+				image_limit = IMAGE_LIMIT,
 				map = function(err, api)
 					-- RESOURCE_EXHAUSTED is a rate limit unless the wording says billing / account
 					-- (decided by the shared classifier's limit words)

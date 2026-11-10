@@ -26,7 +26,7 @@
 -- Two layers (SPEC §3.2.1): this file registers the service, hooks, commands and config and
 -- keeps the cheap per-request measuring; the stages, summary requests and the run loop
 -- (lua/compact/stages.lua, with prune / offload and their persistence in
--- lua/compact/projection.lua) and the /context breakdown (lua/compact/context.lua) load on
+-- lua/compact/projection.lua) and the per-source breakdown (lua/compact/context.lua) load on
 -- first use.
 
 return {
@@ -255,7 +255,7 @@ return {
 		stages["local"] = function(st)
 			return I().local_(st)
 		end
-		-- /context and measure({ by_source = true }) load lua/compact/context.lua
+		-- measure({ by_source = true }) loads lua/compact/context.lua
 		local by_source
 		local function breakdown_mod()
 			if not by_source then
@@ -293,6 +293,26 @@ return {
 				return breakdown_mod().breakdown()
 			end
 			return measure()
+		end
+
+		--- offload_images(opts?) -> count | nil, err: the offload stage on its own, for a
+		--- provider's image-limit error (SPEC §5.5.1: too many / too large images go through
+		--- image offload, then the request is sent again). opts.keep: images left inline
+		--- (default offload_keep_images; 0 = all). Persisted like the stage; nothing to offload → 0.
+		function compact.offload_images(_, _, opts)
+			opts = opts or {}
+			if S.busy then
+				return nil, "already compacting"
+			end
+			if not stages.offload then
+				return nil, "no offload stage"
+			end
+			local st = { reason = "image_limit", keep_images = opts.keep }
+			local ok, err = stages.offload(st)
+			if st.stop then
+				return nil, st.stop
+			end
+			return ok and (st.offloaded or 1) or 0, (not ok) and err or nil
 		end
 
 		--- abort(): cancel a running compaction
@@ -397,13 +417,8 @@ return {
 		end, { priority = 10 })
 
 		if ctx.commands then
-			-- /context (SPEC §5.2): where the context's tokens go, by source (local estimates)
-			ctx.commands:register("context", {
-				description = "Show what the context is made of (tokens by source)",
-				run = function()
-					return breakdown_mod().report()
-				end,
-			})
+			-- /context is the context plugin's (its own report view); compaction only provides
+			-- measure({ by_source = true }) for it
 			ctx.commands:register("compact", {
 				description = "Compact the conversation (/compact [focus])",
 				run = function(args)

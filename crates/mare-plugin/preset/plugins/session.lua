@@ -12,6 +12,9 @@
 --      method = "prune" (old tool outputs → head + tail, dsh tool-result pruner) | "offload"
 --      (images → attachment files, dsh image-offload); originals stay in the log
 --   {type="custom", kind, data}                                     plugin records (session:record)
+--   {type="state", state="running"|"closed"}   written when a writer opens / cleanly closes the
+--      file: a resume that finds no "closed" after the last "running" follows a crash (SPEC §3.6
+--      part four; pi counts only real crashes, never a clean shutdown — no pid check, pids recycle)
 
 return {
 	name = "session",
@@ -61,6 +64,8 @@ return {
 			local f = S.file
 			S.file = nil
 			if f and f.close then
+				-- a clean close (SPEC §3.6 part four): a resume tells it from a crash
+				pcall(f.append, f, { type = "state", state = "closed", timestamp = mare.task.now() }, { sync = true })
 				pcall(f.close, f)
 			end
 		end
@@ -84,6 +89,8 @@ return {
 			S.prunes = {} -- entry id -> replacement content (pruned tool outputs)
 			S.queue = nil
 			S.pending_request = nil -- the last request marker without a reply (SPEC §3.6 part four)
+			S.last_state = nil -- the last {type="state"} record read: "running" | "closed"
+			S.crashed = nil -- the run that wrote this session last ended without a clean close
 			S.parent_session = nil
 			S.created = mare.task.now()
 			S.id = mare.crypto.uuid()
@@ -124,6 +131,7 @@ return {
 			for _, e in ipairs(S.list) do
 				batch[#batch + 1] = stored_form(e)
 			end
+			batch[#batch + 1] = { type = "state", state = "running", timestamp = mare.task.now() }
 			local ok, err = pcall(f.append_batch, f, batch, { sync = true })
 			if not ok then
 				S.path = nil
@@ -430,6 +438,10 @@ return {
 					S.pending_request = e.data
 				elseif e.type == "custom" and e.kind == "agent/request-end" then
 					S.pending_request = nil
+				elseif e.type == "state" then
+					-- open / clean-close markers: never part of the tree or copied into a fork
+					S.last_state = e.state
+					goto next_entry
 				elseif e.type == "model" then
 					S.model_recs[#S.model_recs + 1] = e
 				elseif e.type == "prune" then
@@ -447,6 +459,7 @@ return {
 					end
 				end
 				table.insert(S.list, e)
+				::next_entry::
 			end
 		end
 
@@ -708,6 +721,13 @@ return {
 			end
 			if opened then
 				S.file = f
+				-- no clean close after the last open: that run crashed or was killed (an older
+				-- file without markers counts as one too — it can't prove otherwise)
+				S.crashed = S.last_state ~= "closed" or nil
+				local okm, merr = pcall(f.append, f, { type = "state", state = "running", timestamp = mare.task.now() })
+				if not okm then
+					ctx:log("warn", "session open marker not written: " .. tostring(merr))
+				end
 			elseif readonly then
 				S.readonly = true
 			end
@@ -756,7 +776,8 @@ return {
 			-- a request that never got a reply (crash mid-request): the agent records `aborted`
 			-- and retries it with the same request id (SPEC §3.6 part four)
 			if S.pending_request and S.file and ctx.agent.set_pending_request then
-				ctx.agent:set_pending_request(S.pending_request)
+				-- after a clean close the request was stopped, not crashed: it isn't counted
+				ctx.agent:set_pending_request(S.pending_request, { clean = not S.crashed })
 			end
 			S.pending_request = nil
 			changed("resume")
@@ -948,6 +969,8 @@ return {
 				readonly = S.readonly or nil,
 				-- read-only view of a file whose end still moved on the re-read (SPEC §3.6 part four)
 				unstable = S.unstable or nil,
+				-- the run that last wrote this (resumed) session ended without a clean close
+				crashed = S.crashed,
 				-- why -c / --resume found nothing to resume (headless exits 1 on it, SPEC §5.3.2)
 				resume_error = S.resume_error,
 			}
@@ -1670,6 +1693,9 @@ return {
 			})
 			reg("resume", {
 				description = "Resume a session (/resume all · /resume search <text>)",
+				-- refused while a turn runs (commands availability; the check inside stays for
+				-- callers of run() and for pickers that return after a turn started)
+				availability = "idle",
 				run = function(args)
 					if refuse_busy("/resume") then
 						return
@@ -1698,6 +1724,7 @@ return {
 			-- branch (/tree). No reference has the command; it is the existing tree fork.
 			reg("retry", {
 				description = "Regenerate the last answer (the old one stays on its branch: /tree)",
+				availability = "idle",
 				run = function()
 					if refuse_busy("/retry") then
 						return
@@ -1818,6 +1845,7 @@ return {
 						end
 					end
 					local res = ctx.llm:complete({
+						purpose = "branch_summary",
 						system = "You summarize coding session branches precisely.",
 						messages = {
 							{
@@ -1933,6 +1961,7 @@ return {
 			end
 			reg("undo", {
 				description = "Rewind the conversation to before a prompt (/undo picks one; /undo N: the Nth-last); files stay — /rewind restores them",
+				availability = "idle",
 				run = function(args)
 					if refuse_busy("/undo") then
 						return
@@ -2048,6 +2077,7 @@ return {
 			})
 			reg("fork", {
 				description = "Fork into a new session from an earlier message",
+				availability = "idle",
 				run = function()
 					if refuse_busy("/fork") then
 						return
@@ -2096,6 +2126,7 @@ return {
 			})
 			reg("clone", {
 				description = "Duplicate this session into a new one",
+				availability = "idle",
 				run = function()
 					if refuse_busy("/clone") then
 						return
@@ -2107,6 +2138,7 @@ return {
 			})
 			reg("label", {
 				description = "Label the current point in the session tree (/label <text>; empty clears)",
+				availability = "idle",
 				run = function(args)
 					if refuse_busy("/label") then
 						return
@@ -2181,6 +2213,7 @@ return {
 			})
 			reg("continue", {
 				description = "Continue an interrupted turn (after a crash or kill)",
+				availability = "idle",
 				run = function()
 					ctx:spawn(function()
 						local res = ctx.agent:continue()
@@ -2223,6 +2256,7 @@ return {
 						end
 						mare.ui.working("Answering the side question", "not added to the conversation")
 						local ok, res = pcall(ctx.llm.complete, ctx.llm, {
+							purpose = "btw",
 							system = "Answer the user's side question briefly, using the conversation for context.",
 							messages = {
 								{

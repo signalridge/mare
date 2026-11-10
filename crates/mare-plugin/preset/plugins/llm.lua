@@ -83,6 +83,9 @@ local FATAL_KINDS = {
 	malformed_response = true,
 	payload_too_large = true,
 	retry_delay_too_long = true,
+	-- too many / too large images (SPEC §5.5.1): not retried as is — the agent offloads images
+	-- to files first (the compact plugin's offload stage), then sends again
+	image_limit = true,
 }
 local RETRY_KINDS = {
 	rate_limit = true,
@@ -868,10 +871,16 @@ return {
 			return table.unpack(r, 2, r.n)
 		end
 
-		-- the provider-independent part of an API error's kind: context overflow, 413, auth, the
-		-- provider's own codes (`opts.map`), other 4xx → invalid
+		-- the provider-independent part of an API error's kind: too many / too large images,
+		-- context overflow, 413, auth, the provider's own codes (`opts.map`), other 4xx → invalid
 		local function api_kind(err, msg, code, status, api, j, opts)
 			local m = string.lower(tostring(msg))
+			-- the provider's image wording (`opts.image_limit`) is checked first: "too many images"
+			-- is neither a context overflow nor a rate limit ("too many")
+			if opts.image_limit and opts.image_limit(msg, code) then
+				err.kind = "image_limit"
+				return
+			end
 			local overflow = code == "context_length_exceeded"
 				or m:find("context window", 1, true)
 				or m:find("context_length_exceeded", 1, true)
@@ -1265,6 +1274,18 @@ return {
 			end
 			if not ok then
 				error(res, 0)
+			end
+			-- per-request token usage for usage / statusline plugins (each fallback attempt
+			-- reports its own); the conversation's requests carry purpose "agent"
+			if type(res) == "table" and type(res.usage) == "table" then
+				ctx:emit("llm/usage", {
+					usage = res.usage,
+					model = model.ref,
+					provider = model.provider,
+					subscription = res.subscription,
+					purpose = req.purpose or "other",
+					request_id = req.request_id,
+				})
 			end
 			return res
 		end

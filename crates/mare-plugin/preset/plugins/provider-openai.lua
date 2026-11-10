@@ -301,6 +301,24 @@ function M.classify(message, code, status, err)
 	local m = string.lower(tostring(message or ""))
 	code = code and tostring(code) or ""
 	local etype = err and err.type and tostring(err.type) or ""
+	-- too many / too large images (SPEC §5.5.1): its own kind, so the agent offloads images to
+	-- files and sends again; checked first — "too many" would otherwise read as a rate limit
+	if
+		code == "image_too_large"
+		or m:find("too many images", 1, true)
+		or m:find("image too large", 1, true)
+		or m:find("image is too large", 1, true)
+		or m:find("image size exceeds", 1, true)
+		or m:find("number of images", 1, true)
+	then
+		return {
+			message = message,
+			retryable = false,
+			kind = "image_limit",
+			status = status,
+			code = code ~= "" and code or nil,
+		}
+	end
 	if
 		code == "context_length_exceeded"
 		or m:find("context window", 1, true)

@@ -456,6 +456,7 @@ return {
 			local turns = 0
 			-- consecutive context overflows answered by compaction (Kimi: at most 3, then stop)
 			local overflow_rounds = 0
+			local image_rounds = 0 -- image-limit offloads in a row (at most 2: older, then all)
 			-- freshness before the first request (SPEC §3.6 part 6): listeners refresh what the
 			-- request depends on (instruction files, skills, MCP servers marked `direct` — each
 			-- with its own cap, e.g. 10 s). Later updates wait for the next prompt.
@@ -565,13 +566,23 @@ return {
 				local attempt0 = rr and rr.attempt or 0
 				persist({ kind = "request", durable = true, payload = { request_id = rid, attempt = attempt0 } })
 				req.request_id, req.attempt = rid, attempt0
+				req.purpose = req.purpose or "agent" -- llm/usage: the conversation's own requests
+				-- during a persistence fault neither the retry layer nor a fallback model may run
+				-- on their own (SPEC §3.6 part four: they would repeat what already happened while
+				-- the record is stale); llm reads `no_fallback` once the request has ended
+				req.no_fallback = A.persist_error ~= nil or nil
 				req.on_attempt = function(n)
 					-- no automatic retry during a persistence fault (SPEC §3.6 part four)
 					if A.persist_error then
+						req.no_fallback = true
 						return false
 					end
-					return persist({ kind = "request", durable = true, payload = { request_id = rid, attempt = n } })
+					local ok = persist({ kind = "request", durable = true, payload = { request_id = rid, attempt = n } })
 						== true
+					if not ok then
+						req.no_fallback = true
+					end
+					return ok
 				end
 				local msg = ctx.llm:stream(req, sink)
 				request_lease:release()
@@ -603,6 +614,32 @@ return {
 					end
 				elseif msg.stop_reason ~= "error" then
 					overflow_rounds = 0
+					image_rounds = 0
+				end
+				-- too many / too large images (SPEC §5.5.1): drop the failed reply, offload images to
+				-- files (the older ones first, then every one) and send again; nothing left to offload
+				-- → the error stands
+				local KI = msg.stop_reason == "error"
+					and msg.error_kind == "image_limit"
+					and image_rounds < 2
+					and ctx:inject("compact")
+				if KI and KI.offload_images then
+					local n = 0
+					while image_rounds < 2 and n == 0 do
+						image_rounds = image_rounds + 1
+						n = KI:offload_images({ keep = image_rounds > 1 and 0 or nil }) or 0
+					end
+					if n > 0 then
+						ctx:emit("agent/notice", {
+							level = "info",
+							text = ("the provider refused the images (%s); %d moved to files, sending again"):format(
+								tostring(msg.error),
+								n
+							),
+						})
+						turns = turns - 1
+						goto continue
+					end
 				end
 				-- an interrupted/failed response keeps what was streamed (marked interrupted, dsh);
 				-- one with nothing in it is not added to the history at all
@@ -1011,17 +1048,21 @@ return {
 		--- four): record `aborted`, count the attempt and persist it first, then retry with backoff
 		--- (TUI: automatically once idle; other frontends: on continue). Past `request_retries` it
 		--- stays "request interrupted" for the user. Half-written tool calls / thinking were never
-		--- stored, so nothing of it runs or is resent.
-		function agent.set_pending_request(self, caller, rec)
+		--- stored, so nothing of it runs or is resent. opts.clean: the session was closed cleanly
+		--- after the marker (shutdown mid-request) — not a crash, so the attempt isn't counted
+		--- (pi durable counts only real crashes).
+		function agent.set_pending_request(self, caller, rec, opts)
 			if type(rec) ~= "table" or type(rec.request_id) ~= "string" then
 				A.resume_request = nil
 				return
 			end
-			local attempt = math.floor(tonumber(rec.attempt) or 0) + 1
+			local prev = math.floor(tonumber(rec.attempt) or 0)
+			local clean = type(opts) == "table" and opts.clean == true
+			local attempt = clean and prev or prev + 1
 			persist({
 				kind = "request-aborted",
 				durable = true,
-				payload = { request_id = rec.request_id, attempt = attempt - 1 },
+				payload = { request_id = rec.request_id, attempt = prev },
 			})
 			if attempt > cfg.request_retries then
 				A.resume_request = nil
@@ -1029,14 +1070,14 @@ return {
 				ctx:emit("agent/notice", {
 					level = "warning",
 					text = ("the last request was interrupted %d times; not retried automatically — /continue or a new prompt"):format(
-						attempt - 1
+						prev
 					),
 				})
 				return
 			end
 			persist({ kind = "request", durable = true, payload = { request_id = rec.request_id, attempt = attempt } })
 			A.resume_request = { id = rec.request_id, attempt = attempt }
-			ctx:emit("agent/request-resumed", { request_id = rec.request_id, attempt = attempt })
+			ctx:emit("agent/request-resumed", { request_id = rec.request_id, attempt = attempt, clean = clean or nil })
 			if mare.mode == "tui" then
 				local delay = math.min(cfg.request_retry_base_ms * 2 ^ (attempt - 1), cfg.request_retry_max_ms)
 				ctx:spawn(function()

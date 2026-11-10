@@ -786,6 +786,15 @@ pub fn read_entries(path: &Path) -> Result<Vec<Value>> {
     Ok(e)
 }
 
+/// `mare doctor`'s full strict scan of one session file (SPEC §3.6 part four): every complete
+/// line must parse ([`CORRUPT`] otherwise); returns the bytes of a torn final write (an entry
+/// without its '\n', cut by the next writer before it appends), 0 when the file ends cleanly.
+/// Read-only, lock-free, streamed (no whole-file buffer).
+pub fn check_file(path: &Path) -> Result<u64> {
+    let (complete, end) = scan_file(path, 0)?;
+    Ok(end - complete)
+}
+
 /// [`read_entries`] with a stat before and after ([`stable_read`]): `false` when the file still
 /// changed on the re-read — mark a read-only view "unstable", never fork from it.
 pub fn read_entries_stable(path: &Path) -> Result<(Vec<Value>, bool)> {
@@ -994,6 +1003,7 @@ mod tests {
             let body = format!("{SESSION}{{\"type\":\"message\",\"id\":\"m1\"}}\n{tail}");
             std::fs::write(&p, &body).unwrap();
             assert_eq!(read_entries(&p).unwrap().len(), 2, "torn final entry not counted");
+            assert_eq!(check_file(&p).unwrap(), tail.len() as u64, "doctor sees the torn tail");
             assert_eq!(reverse::read_from_compaction(&p).unwrap().entries.len(), 2);
             let mut f = SessionFile::open(&p).unwrap();
             assert_eq!(f.stats().torn_bytes, tail.len() as u64);
@@ -1002,7 +1012,11 @@ mod tests {
             drop(f);
             let back = read_entries(&p).unwrap();
             assert_eq!(back.iter().map(|e| e["id"].as_str().unwrap()).collect::<Vec<_>>(), ["s", "m1", "m2"]);
+            assert_eq!(check_file(&p).unwrap(), 0, "repaired by the append");
         }
+        // a bad complete line is damage, not a torn tail
+        std::fs::write(&p, format!("{SESSION}not json\n")).unwrap();
+        assert!(check_file(&p).unwrap_err().to_string().contains(CORRUPT));
     }
 
     #[test]

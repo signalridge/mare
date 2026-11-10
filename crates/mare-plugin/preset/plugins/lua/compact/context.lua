@@ -1,5 +1,5 @@
--- /context (SPEC §5.2) and measure({ by_source = true }): the context split by source, for the
--- `compact` plugin (the entry layer, plugins/compact.lua); loaded on first use (SPEC §3.2.1).
+-- measure({ by_source = true }): the context split by source (what the context plugin's /context
+-- shows, SPEC §5.2), for the `compact` plugin (the entry layer, plugins/compact.lua); loaded on first use (SPEC §3.2.1).
 -- `D` carries the measuring helpers it shares with the entry (the same estimator as the
 -- compaction trigger).
 return function(D)
@@ -58,39 +58,5 @@ return function(D)
 		return out
 	end
 
-	--- /context: print the breakdown with percentages; emits context/report
-	local function report()
-		local b = breakdown()
-		local okm, model = pcall(ctx.llm.current, ctx.llm)
-		local window = okm and model and model.context_window or nil
-		local rows = {
-			{ "System prompt", b.system },
-			{ "Instructions (AGENTS.md)", b.instructions },
-			{ "Skills", b.skills },
-			{ "Tool definitions", b.tools },
-			{ "Messages", b.messages },
-			{ "Tool results", b.tool_results },
-			{ "Images (estimated)", b.images },
-		}
-		local lines = {}
-		for _, row in ipairs(rows) do
-			local pct = b.total > 0 and math.floor(row[2] * 100 / b.total + 0.5) or 0
-			lines[#lines + 1] = ("%-26s %8d  %3d%%"):format(row[1], row[2], pct)
-		end
-		local total = ("%-26s %8d"):format("Total", b.total)
-		if window then
-			total = total .. ("  of %d (%d%%)"):format(window, math.floor(b.total * 100 / window + 0.5))
-		end
-		lines[#lines + 1] = total
-		local text = table.concat(lines, "\n")
-		ctx:emit("context/report", b)
-		if mare.ui.connected() then
-			ui.notify(text, "info")
-		else
-			print(text)
-		end
-		return b
-	end
-
-	return { breakdown = breakdown, report = report }
+	return { breakdown = breakdown }
 end
