@@ -37,7 +37,8 @@ use windows_sys::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_LOCAL_MACHINE, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
 };
 use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, GetTokenInformation, LookupAccountNameW, NO_INHERITANCE, SID_NAME_USE,
+    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, GetTokenInformation, LookupAccountNameW,
+    NO_INHERITANCE, PROTECTED_DACL_SECURITY_INFORMATION, SE_DACL_PROTECTED, SID_NAME_USE,
     SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
 };
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
@@ -353,6 +354,158 @@ pub fn grant_group(group_sid: &str, writable: &[PathBuf], readable: &[PathBuf]) 
     Ok(())
 }
 
+/// Replace the DACL of `path` with a protected one (no inherited ACEs): SYSTEM and
+/// Administrators full control, Users and the sandbox group read + execute (Codex `setup_main`
+/// `lock_sandbox_dir`, with a protected DACL because %ProgramData% lets Users create files in its
+/// subdirectories). Children inherit it.
+fn lock(path: &Path, group_sid: &str) -> Result<(), String> {
+    const FULL: u32 = 0x001F_01FF;
+    let inherit = if path.is_dir() { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { NO_INHERITANCE };
+    let entries = [("S-1-5-18", FULL), ("S-1-5-32-544", FULL), ("S-1-5-32-545", READ_MASK), (group_sid, READ_MASK)];
+    let wpath = wide(path);
+    unsafe {
+        let mut sids: Vec<*mut c_void> = vec![];
+        let free = |sids: &[*mut c_void]| {
+            for s in sids {
+                LocalFree(*s as HLOCAL);
+            }
+        };
+        let mut eas = vec![];
+        for (sid, mask) in entries {
+            let mut psid: *mut c_void = null_mut();
+            if ConvertStringSidToSidW(wide(sid).as_ptr(), &mut psid) == 0 {
+                free(&sids);
+                return Err(last(&format!("ConvertStringSidToSidW({sid})")));
+            }
+            sids.push(psid);
+            eas.push(EXPLICIT_ACCESS_W {
+                grfAccessPermissions: mask,
+                grfAccessMode: GRANT_ACCESS,
+                grfInheritance: inherit,
+                Trustee: TRUSTEE_W {
+                    pMultipleTrustee: null_mut(),
+                    MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                    TrusteeForm: TRUSTEE_IS_SID,
+                    TrusteeType: TRUSTEE_IS_UNKNOWN,
+                    ptstrName: psid.cast(),
+                },
+            });
+        }
+        let mut dacl: *mut ACL = null_mut();
+        let rc = SetEntriesInAclW(eas.len() as u32, eas.as_ptr(), null(), &mut dacl);
+        free(&sids);
+        if rc != 0 {
+            return Err(format!("SetEntriesInAclW(lock {}) failed: {rc}", path.display()));
+        }
+        let rc = SetNamedSecurityInfoW(
+            wpath.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            dacl,
+            null(),
+        );
+        LocalFree(dacl as HLOCAL);
+        if rc != 0 {
+            return Err(format!("locking {}: SetNamedSecurityInfoW failed: {rc}", path.display()));
+        }
+    }
+    Ok(())
+}
+
+/// The DACL of `path` as (protected, [(ACE type, mask, SID)]) for [`super::lock_violations`].
+fn dacl_entries(path: &Path) -> Result<(bool, Vec<super::Ace>), String> {
+    let wpath = wide(path);
+    unsafe {
+        let (mut dacl, mut sd): (*mut ACL, *mut c_void) = (null_mut(), null_mut());
+        let rc = GetNamedSecurityInfoW(
+            wpath.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut dacl,
+            null_mut(),
+            &mut sd,
+        );
+        if rc != 0 {
+            return Err(format!("reading the DACL of {}: GetNamedSecurityInfoW failed: {rc}", path.display()));
+        }
+        let (mut control, mut rev) = (0u16, 0u32);
+        let protected =
+            GetSecurityDescriptorControl(sd, &mut control, &mut rev) != 0 && control & SE_DACL_PROTECTED != 0;
+        let mut aces = vec![];
+        if dacl.is_null() {
+            // a NULL DACL grants everyone everything
+            aces.push((0, 0x1000_0000, "S-1-1-0 (NULL DACL)".to_string()));
+        } else {
+            let base = dacl as *const u8;
+            let size = std::ptr::read_unaligned(base.add(2) as *const u16) as usize;
+            let count = std::ptr::read_unaligned(base.add(4) as *const u16) as usize;
+            let mut off = 8;
+            for _ in 0..count {
+                if off + 8 > size {
+                    break;
+                }
+                let t = *base.add(off);
+                let ace_size = std::ptr::read_unaligned(base.add(off + 2) as *const u16) as usize;
+                if ace_size < 8 || off + ace_size > size {
+                    break;
+                }
+                let mask = std::ptr::read_unaligned(base.add(off + 4) as *const u32);
+                let sid = match t {
+                    // ACCESS_ALLOWED / ACCESS_DENIED: the SID follows the mask
+                    0 | 1 => {
+                        let mut s: *mut u16 = null_mut();
+                        if ConvertSidToStringSidW(base.add(off + 8) as *mut c_void, &mut s) == 0 {
+                            "unreadable SID".to_string()
+                        } else {
+                            let mut len = 0;
+                            while *s.add(len) != 0 {
+                                len += 1;
+                            }
+                            let out = String::from_utf16_lossy(std::slice::from_raw_parts(s, len));
+                            LocalFree(s as HLOCAL);
+                            out
+                        }
+                    }
+                    // object / callback allow ACEs: a layout we don't parse — treat as a writer
+                    5 | 9 | 11 => format!("ACE type {t}"),
+                    _ => {
+                        off += ace_size;
+                        continue;
+                    }
+                };
+                let t = if matches!(t, 5 | 9 | 11) { 0 } else { t };
+                aces.push((t, mask, sid));
+                off += ace_size;
+            }
+        }
+        LocalFree(sd as HLOCAL);
+        Ok((protected, aces))
+    }
+}
+
+/// `mare doctor` (SPEC §2.2): the sandbox directory, `bin` and the helper must not be writable by
+/// anyone but SYSTEM and Administrators — the precondition for adding the sandbox account's SID to
+/// the restricting SIDs. `Err` names every problem.
+pub fn check_lock(state: &SetupState) -> Result<(), String> {
+    let dir = sandbox_dir();
+    let mut problems = vec![];
+    for p in [dir.clone(), dir.join("bin"), state.helper.clone()] {
+        match dacl_entries(&p) {
+            Ok((protected, aces)) => {
+                for v in super::lock_violations(protected, &aces) {
+                    problems.push(format!("{}: {v}", p.display()));
+                }
+            }
+            Err(e) => problems.push(e),
+        }
+    }
+    if problems.is_empty() { Ok(()) } else { Err(problems.join("; ")) }
+}
+
 // ---- WFP ---------------------------------------------------------------------------------------
 
 struct Engine(HANDLE);
@@ -583,7 +736,13 @@ pub fn setup(opts: &SetupOpts, log: &mut dyn FnMut(&str)) -> Result<SetupState, 
     std::fs::copy(&exe, &tmp).map_err(|e| format!("copying {}: {e}", exe.display()))?;
     mare_shared::paths::rename_retry(&tmp, &helper).map_err(|e| format!("installing {}: {e}", helper.display()))?;
     let helper_sha256 = sha256_file(&helper).ok_or("hashing the helper failed")?;
-    set_ace(&dir.join("bin"), &group_sid, GRANT_ACCESS, READ_MASK)?;
+    // nothing here may be writable by the sandbox accounts (their SID is a restricting SID):
+    // a fresh, protected DACL on the directory, `bin` and the helper (Codex lock_sandbox_dir;
+    // protected because %ProgramData% lets Users create files in its subdirectories)
+    for p in [dir.clone(), dir.join("bin"), helper.clone()] {
+        lock(&p, &group_sid)?;
+    }
+    log("sandbox directory locked (SYSTEM and Administrators write, everyone else read)");
 
     // canary the self-test must fail to read; the setup file itself is off limits too
     let canary_dir = dir.join("canary");
@@ -662,6 +821,7 @@ pub fn remove(log: &mut dyn FnMut(&str)) -> Result<(), String> {
     let g = wide(GROUP);
     unsafe { NetLocalGroupDel(null(), g.as_ptr()) };
     let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(super::selftest_workspace(&dir));
     Ok(())
 }
 
@@ -769,7 +929,9 @@ fn run_as(acct: &Account, helper: &Path, args: &[String], cwd: &Path, stdio: [HA
 pub fn run_outer(a: &RunnerArgs, which: &str) -> Result<i32, String> {
     let state = SetupState::load(&sandbox_dir())?.ok_or("the enhanced sandbox is not set up")?;
     let acct = state.account(which == "online");
-    let inner = RunnerArgs { as_user: None, ..a.clone() };
+    // the inner runner restricts to the account's own SID too (Git Bash, SPEC §2.2) after
+    // checking it really runs as that account
+    let inner = RunnerArgs { as_user: None, account: Some(acct.sid.clone()), ..a.clone() };
     let mut args = vec![crate::winsandbox::RUNNER_ARG.to_string()];
     args.extend(inner.to_args());
     let stdio = unsafe { [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|k| GetStdHandle(k)) };
@@ -799,8 +961,9 @@ impl SelfTester for RealTester {
     fn run(&self, s: &SetupState) -> Result<SelfTest, String> {
         use std::io::Read;
         use std::net::TcpListener;
-        // a scratch workspace the test may write to (granted like a real root)
-        let ws = sandbox_dir().join("selftest-ws");
+        // a scratch workspace the test may write to (granted like a real root), outside the
+        // locked sandbox directory
+        let ws = super::selftest_workspace(&sandbox_dir());
         std::fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
         let temp = crate::winsandbox::session_temp_dir()?;
         let sids = crate::winsandbox::prepare_grants(std::slice::from_ref(&ws), &temp)?;
@@ -831,13 +994,17 @@ impl SelfTester for RealTester {
             outside.to_string_lossy().into_owned(),
             outside_port.to_string(),
             inside_port.to_string(),
+            sandbox_dir().to_string_lossy().into_owned(),
+            s.helper.to_string_lossy().into_owned(),
         ];
+        // exactly the chain commands get: the account's SID among the restricting SIDs
         let inner = RunnerArgs {
             mode: "workspace-write".into(),
             sids,
             cwd: ws.clone(),
             argv: test_argv,
             as_user: None,
+            account: Some(s.offline.sid.clone()),
             pty: None,
         };
         let mut args = vec![crate::winsandbox::RUNNER_ARG.to_string()];

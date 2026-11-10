@@ -1385,19 +1385,29 @@ return {
 				if d.host or d.sandbox_denied == "network" then
 					scope = d.host and ("network:" .. d.host) or "network"
 				elseif d.path then
-					local dir = tostring(d.path):match("^(.*)/[^/]*$") or d.path
+					-- the parent directory, `/` or `\` separated (Windows paths)
+					local dir = tostring(d.path):match("^(.*)[/\\][^/\\]*$") or d.path
 					scope = "write:" .. dir
 				end
+				-- what was refused, by name: "write to /etc/x", "network access to example.com"
+				local what = d.host and ("network access to " .. d.host)
+					or d.path and (d.sandbox_denied == "read" and "read of " or "write to ") .. d.path
+					or "access"
 				if scope then
 					hint = ("[sandbox: %s denied under %s mode. To run it with more access, call the tool again with sandbox_permissions = %q and a justification. It may have partly run — check the actual state first.]"):format(
-						d.host or d.path or "access",
+						what,
 						LEVEL[P.preset] or "custom",
 						scope
 					)
 				end
 			elseif
 				res.is_error
-				and (text:find("Permission denied", 1, true) or text:find("Operation not permitted", 1, true))
+				and (
+					text:find("Permission denied", 1, true)
+					or text:find("Operation not permitted", 1, true)
+					-- Windows (cmd, native tools) when the output names no path
+					or text:find("Access is denied", 1, true)
+				)
 			then
 				hint = "[this may be related to the sandbox ("
 					.. (LEVEL[P.preset] or "custom")

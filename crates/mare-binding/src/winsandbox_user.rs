@@ -20,11 +20,21 @@
 //! roots' capability SIDs. So reads are limited by the account (plus deny-read ACEs), writes by
 //! the capability SIDs, and the network by WFP.
 //!
+//! **Git Bash** (SPEC §2.2, 2026-11-09): the inner runner also adds the sandbox account's own SID
+//! to the restricting SIDs (`--account`, Codex `create_*_token_with_caps_and_user_from`), so the
+//! MSYS2 runtime can open the signal pipe it creates with a {user, Administrators, SYSTEM} DACL.
+//! That is only safe because the account owns nothing worth protecting: setup gives
+//! `%ProgramData%\mare\sandbox`, its `bin` and the helper a protected DACL (SYSTEM and
+//! Administrators write, everyone else read; Codex `setup_main` `lock_sandbox_dir`).
+//! [`lock_violations`] / `win::check_lock` verify it for `mare doctor`, and the self-test proves
+//! from inside the sandbox that the accounts can't write there.
+//!
 //! **Honesty gate**: setup files alone never make the tier "full". The first sandboxed spawn of a
 //! process runs a self-test through that exact chain ([`SELFTEST_ARG`]): reading the canary must
 //! be denied, writing outside the granted roots must be denied, a loopback port outside the proxy
-//! range must be unreachable and one inside it reachable. Anything else falls back to the default
-//! tier, reported `partial` with the failing check named.
+//! range must be unreachable and one inside it reachable, and the sandbox directory and helper
+//! must not be writable. Anything else falls back to the default tier, reported `partial` with
+//! the failing check named.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -41,7 +51,9 @@ pub const USER_ONLINE: &str = "mare-sbx-on";
 /// whenever the enhanced tier is active.
 pub const PROXY_PORT_RANGE: (u16, u16) = (47_320, 47_419);
 /// Setup file format version (a mismatch means "run `mare sandbox setup` again").
-pub const SETUP_VERSION: u64 = 1;
+/// 2: the sandbox directory, `bin` and the helper carry a protected DACL (the account SID joins
+/// the restricting SIDs).
+pub const SETUP_VERSION: u64 = 2;
 /// argv[1] of the self-test the gate runs inside the sandbox.
 pub const SELFTEST_ARG: &str = "__sandbox-selftest";
 
@@ -56,6 +68,42 @@ pub fn sandbox_dir() -> PathBuf {
 
 pub fn setup_file(dir: &Path) -> PathBuf {
     dir.join("setup.json")
+}
+
+/// The self-test's scratch workspace, beside (not inside) the locked sandbox directory: the real
+/// user creates and grants it, which the locked directory doesn't allow.
+pub fn selftest_workspace(dir: &Path) -> PathBuf {
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    dir.with_file_name(format!("{name}-selftest"))
+}
+
+/// SIDs allowed write access on the sandbox directory, `bin` and the helper: SYSTEM,
+/// Administrators, TrustedInstaller.
+pub const LOCK_WRITERS: [&str; 3] =
+    ["S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"];
+
+/// Access bits that let a holder change a file or directory: write data / add file, append /
+/// add subdirectory, write EAs, delete child, write attributes, DELETE, WRITE_DAC, WRITE_OWNER,
+/// GENERIC_WRITE, GENERIC_ALL.
+pub const WRITE_BITS: u32 =
+    0x0002 | 0x0004 | 0x0010 | 0x0040 | 0x0100 | 0x0001_0000 | 0x0004_0000 | 0x0008_0000 | 0x4000_0000 | 0x1000_0000;
+
+/// One DACL entry: (ACE type, access mask, SID string).
+pub type Ace = (u8, u32, String);
+
+/// What breaks the lock on one path, from its DACL: `protected` = no inherited ACEs. Only allow
+/// ACEs (type 0) granting [`WRITE_BITS`] to a SID outside [`LOCK_WRITERS`] count. Empty = locked.
+pub fn lock_violations(protected: bool, aces: &[Ace]) -> Vec<String> {
+    let mut v = vec![];
+    if !protected {
+        v.push("the DACL inherits from its parent".to_string());
+    }
+    for (t, mask, sid) in aces {
+        if *t == 0 && mask & WRITE_BITS != 0 && !LOCK_WRITERS.contains(&sid.as_str()) {
+            v.push(format!("{sid} may write (mask {mask:#x})"));
+        }
+    }
+    v
 }
 
 /// One sandbox account as recorded by setup.
@@ -250,16 +298,20 @@ pub struct SelfTest {
     pub outside_write_denied: Check,
     pub outside_port_blocked: Check,
     pub proxy_port_reachable: Check,
+    /// the sandbox directory, its `bin` and the helper are not writable (SPEC §2.2: the account
+    /// SID is a restricting SID, so nothing the account may write can matter)
+    pub sandbox_write_denied: Check,
 }
 
 impl SelfTest {
     /// The checks by name, in report order.
-    pub fn checks(&self) -> [(&'static str, &Check); 4] {
+    pub fn checks(&self) -> [(&'static str, &Check); 5] {
         [
             ("deny-read canary", &self.canary_read_denied),
             ("write outside the writable roots", &self.outside_write_denied),
             ("loopback port outside the proxy range", &self.outside_port_blocked),
             ("proxy port reachable", &self.proxy_port_reachable),
+            ("write to the sandbox directory or helper", &self.sandbox_write_denied),
         ]
     }
 
@@ -278,6 +330,7 @@ impl SelfTest {
             outside_write_denied: c("outside_write_denied")?,
             outside_port_blocked: c("outside_port_blocked")?,
             proxy_port_reachable: c("proxy_port_reachable")?,
+            sandbox_write_denied: c("sandbox_write_denied")?,
         })
     }
 }
@@ -371,17 +424,70 @@ pub fn sha256_file(p: &Path) -> Option<String> {
     Some(Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// `mare __sandbox-selftest <canary> <outside-file> <outside-port> <proxy-port>`: runs inside the
-/// sandbox, prints one JSON line with each check's outcome. Every check expects the sandbox to do
-/// its job, so "ok" means "confined as promised".
+fn is_denied(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(5)
+}
+
+/// Try every write the sandbox accounts must not manage on the sandbox directory `dir` and the
+/// helper; `Ok` = all denied. A probe that gets through is undone at once. The helper is probed
+/// for its DACL and attributes rather than its data: it is the running image, so a data open
+/// fails with a sharing violation whatever the ACL says.
+pub fn probe_sandbox_writes(dir: &Path, helper: &Path) -> Result<(), String> {
+    let mut got_through = vec![];
+    for d in [dir.to_path_buf(), dir.join("bin")] {
+        let f = d.join(format!(".mare-selftest-{}", std::process::id()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&f) {
+            Ok(_) => {
+                let _ = std::fs::remove_file(&f);
+                got_through.push(format!("created {}", f.display()));
+            }
+            Err(e) if is_denied(&e) => {}
+            Err(e) => got_through.push(format!("{}: unexpected error: {e}", f.display())),
+        }
+    }
+    let mut o = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const WRITE_DAC: u32 = 0x0004_0000;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        o.access_mode(WRITE_DAC | FILE_WRITE_ATTRIBUTES);
+    }
+    #[cfg(not(windows))]
+    o.append(true);
+    match o.open(helper) {
+        Ok(_) => got_through.push(format!("opened {} for writing", helper.display())),
+        Err(e) if is_denied(&e) => {}
+        Err(e) => got_through.push(format!("{}: unexpected error: {e}", helper.display())),
+    }
+    if got_through.is_empty() { Ok(()) } else { Err(got_through.join("; ")) }
+}
+
+/// `mare __sandbox-selftest <canary> <outside-file> <outside-port> <proxy-port> <sandbox-dir>
+/// <helper>`: runs inside the sandbox, prints one JSON line with each check's outcome. Every
+/// check expects the sandbox to do its job, so "ok" means "confined as promised".
 pub fn selftest_main(args: &[String]) -> i32 {
+    match selftest_checks(args) {
+        Some(v) => {
+            println!("{v}");
+            0
+        }
+        None => {
+            eprintln!(
+                "usage: mare {SELFTEST_ARG} <canary> <outside-file> <outside-port> <proxy-port> <sandbox-dir> <helper>"
+            );
+            2
+        }
+    }
+}
+
+fn selftest_checks(args: &[String]) -> Option<Value> {
     use std::net::{SocketAddr, TcpStream};
     use std::time::Duration;
-    let [canary, outside, out_port, proxy_port] = args else {
-        eprintln!("usage: mare {SELFTEST_ARG} <canary> <outside-file> <outside-port> <proxy-port>");
-        return 2;
+    let [canary, outside, out_port, proxy_port, sandbox, helper] = args else {
+        return None;
     };
-    let denied = |e: &std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(5);
+    let denied = is_denied;
     let check = |ok: bool, detail: String| json!({ "ok": ok, "detail": detail });
     let canary_r = match std::fs::read(canary) {
         Ok(_) => check(false, "the canary was readable".into()),
@@ -409,16 +515,17 @@ pub fn selftest_main(args: &[String]) -> i32 {
         Ok(()) => check(true, "connected".into()),
         Err(e) => check(false, e),
     };
-    println!(
-        "{}",
-        json!({
-            "canary_read_denied": canary_r,
-            "outside_write_denied": outside_r,
-            "outside_port_blocked": out_r,
-            "proxy_port_reachable": proxy_r,
-        })
-    );
-    0
+    let sandbox_r = match probe_sandbox_writes(Path::new(sandbox), Path::new(helper)) {
+        Ok(()) => check(true, "access denied".into()),
+        Err(e) => check(false, e),
+    };
+    Some(json!({
+        "canary_read_denied": canary_r,
+        "outside_write_denied": outside_r,
+        "outside_port_blocked": out_r,
+        "proxy_port_reachable": proxy_r,
+        "sandbox_write_denied": sandbox_r,
+    }))
 }
 
 #[cfg(windows)]
@@ -471,6 +578,7 @@ mod tests {
             outside_write_denied: Check::Pass,
             outside_port_blocked: Check::Pass,
             proxy_port_reachable: Check::Pass,
+            sandbox_write_denied: Check::Pass,
         }
     }
 
@@ -503,6 +611,13 @@ mod tests {
             Gate::Fallback(why) => assert!(why.contains("loopback port outside the proxy range"), "{why}"),
             g => panic!("{g:?}"),
         }
+        // the account could write the sandbox directory or the helper: never full (SPEC §2.2)
+        let mut r = all_pass();
+        r.sandbox_write_denied = Check::Fail(r"created C:\ProgramData\mare\sandbox\x".into());
+        match evaluate(&mk(Ok(Some(s.clone())), Some(&sha), Ok(r))) {
+            Gate::Fallback(why) => assert!(why.contains("sandbox directory or helper"), "{why}"),
+            g => panic!("{g:?}"),
+        }
         // the self-test can't run (logon failure…): fallback
         assert!(matches!(evaluate(&mk(Ok(Some(s.clone())), Some(&sha), Err("logon".into()))), Gate::Fallback(_)));
         // mare updated since setup: fallback before any self-test
@@ -528,10 +643,15 @@ mod tests {
             "outside_write_denied": { "ok": false, "detail": "wrote outside" },
             "outside_port_blocked": { "ok": true },
             "proxy_port_reachable": { "ok": true },
+            "sandbox_write_denied": { "ok": true },
         });
         let t = SelfTest::from_json(&v).unwrap();
         assert_eq!(t.outside_write_denied, Check::Fail("wrote outside".into()));
         assert!(SelfTest::from_json(&json!({})).is_err());
+        // output without the sandbox-write check (an older helper) is not a pass
+        let mut old = v.clone();
+        old.as_object_mut().unwrap().remove("sandbox_write_denied");
+        assert!(SelfTest::from_json(&old).is_err());
     }
 
     #[test]
@@ -542,17 +662,50 @@ mod tests {
         std::fs::write(&canary, b"secret").unwrap();
         let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = open.local_addr().unwrap().port().to_string();
-        // the self-test prints to stdout; re-run its logic through the parser via a subprocess-free
-        // path: call it and rely on its return code, then check the checks individually
-        assert_eq!(
-            selftest_main(&[
-                canary.to_string_lossy().into(),
-                d.path().join("out").to_string_lossy().into(),
-                port.clone(),
-                port
-            ]),
-            0
-        );
+        let sandbox = d.path().join("sandbox");
+        std::fs::create_dir_all(sandbox.join("bin")).unwrap();
+        let helper = sandbox.join("bin").join("mare-sandbox.exe");
+        std::fs::write(&helper, b"helper").unwrap();
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        let args = [s(&canary), s(&d.path().join("out")), port.clone(), port, s(&sandbox), s(&helper)];
+        let t = SelfTest::from_json(&selftest_checks(&args).unwrap()).unwrap();
+        assert!(matches!(t.canary_read_denied, Check::Fail(_)));
+        assert!(matches!(t.outside_write_denied, Check::Fail(_)));
+        assert!(matches!(t.outside_port_blocked, Check::Fail(_)));
+        assert_eq!(t.proxy_port_reachable, Check::Pass);
+        match &t.sandbox_write_denied {
+            Check::Fail(d) => assert!(d.contains("created") && d.contains("opened"), "{d}"),
+            c => panic!("{c:?}"),
+        }
+        assert_eq!(std::fs::read(&helper).unwrap(), b"helper", "the probe never changes the helper");
+        assert_eq!(std::fs::read_dir(&sandbox).unwrap().count(), 1, "probe files are removed");
+        assert_eq!(std::fs::read_dir(sandbox.join("bin")).unwrap().count(), 1, "probe files are removed");
+        assert_eq!(selftest_main(&args[..4]), 2, "the old four-argument form is refused");
+    }
+
+    #[test]
+    fn lock_allows_only_system_and_administrators_to_write() {
+        let ace = |t: u8, m: u32, s: &str| (t, m, s.to_string());
+        let read = 0x0012_0089 | 0x0012_00A0;
+        let locked =
+            [ace(0, 0x001F_01FF, "S-1-5-18"), ace(0, 0x001F_01FF, "S-1-5-32-544"), ace(0, read, "S-1-5-32-545")];
+        assert!(lock_violations(true, &locked).is_empty());
+        // ProgramData's inherited "Users may create files" ACE, or any write bit for another SID
+        let mut open = locked.to_vec();
+        open.push(ace(0, 0x0002 | 0x0004, "S-1-5-32-545"));
+        open.push(ace(0, 0x0004_0000, "S-1-5-21-1-2-3-1001"));
+        let v = lock_violations(true, &open);
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert!(v[0].starts_with("S-1-5-32-545") && v[1].starts_with("S-1-5-21-1-2-3-1001"), "{v:?}");
+        // deny ACEs never open anything; an inheriting DACL is a violation of its own
+        assert!(lock_violations(true, &[ace(1, 0x001F_01FF, "S-1-1-0")]).is_empty());
+        assert_eq!(lock_violations(false, &locked).len(), 1);
+    }
+
+    #[test]
+    fn selftest_workspace_sits_beside_the_sandbox_directory() {
+        let d = Path::new("/ProgramData/mare/sandbox");
+        assert_eq!(selftest_workspace(d), Path::new("/ProgramData/mare/sandbox-selftest"));
     }
 
     #[test]

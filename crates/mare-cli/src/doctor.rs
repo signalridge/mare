@@ -169,6 +169,11 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
     // sandbox: the backend and the capability dimensions probed on this host (SPEC §5.9)
     let (ok, detail) = mare_binding::ossandbox::capability_summary();
     r.line(ok, "sandbox", &detail);
+    // Windows: Git Bash in the sandbox (SPEC §2.2) — the enhanced tier runs it with its directory
+    // locked against the sandbox accounts; the default tier can't, so commands default to PowerShell
+    if let Some((ok, warn, detail)) = mare_binding::ossandbox::msys_report() {
+        r.check(ok, warn, "sandbox git bash", &detail);
+    }
     // Windows: a workspace containing %TEMP% (home folder, `C:\`) shares its write access with
     // the private temp directory (SPEC §3.6) — allowed, reported
     let root = mare_binding::ossandbox::resolve(cwd);

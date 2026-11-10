@@ -71,6 +71,12 @@ pub struct RunnerArgs {
     pub argv: Vec<String>,
     /// enhanced tier: run the inner runner as this sandbox account ("offline" | "online")
     pub as_user: Option<String>,
+    /// enhanced tier, inner runner: the sandbox account's SID (`--account <SID>`). The runner
+    /// checks it is the token user, then adds it to the restricting SIDs so MSYS2 (Git Bash) can
+    /// open the signal pipe it creates with a {user, Administrators, SYSTEM} DACL (SPEC §2.2;
+    /// Codex `create_workspace_write_token_with_caps_and_user_from`). Never the real user's SID:
+    /// that would make every place the user can write writable again.
+    pub account: Option<String>,
     /// PTY mode (`--pty <cols>x<rows>`): the runner attaches the command to a ConPTY it creates
     /// and bridges it over its stdio (see [`crate::ptybridge`])
     pub pty: Option<(u16, u16)>,
@@ -83,6 +89,10 @@ impl RunnerArgs {
         if let Some(u) = &self.as_user {
             a.push("--as".into());
             a.push(u.clone());
+        }
+        if let Some(s) = &self.account {
+            a.push("--account".into());
+            a.push(s.clone());
         }
         if let Some((c, r)) = self.pty {
             a.push("--pty".into());
@@ -98,7 +108,7 @@ impl RunnerArgs {
     }
 
     pub fn parse(raw: &[String]) -> Result<Self, String> {
-        let (mut mode, mut cwd, mut sids, mut as_user, mut pty) = (None, None, vec![], None, None);
+        let (mut mode, mut cwd, mut sids, mut as_user, mut account, mut pty) = (None, None, vec![], None, None, None);
         let mut it = raw.iter();
         loop {
             let Some(k) = it.next() else { return Err("missing `--` before the command".into()) };
@@ -111,6 +121,7 @@ impl RunnerArgs {
                 "--cwd" => cwd = Some(PathBuf::from(v)),
                 "--sid" => sids.push(v.clone()),
                 "--as" if v == "offline" || v == "online" => as_user = Some(v.clone()),
+                "--account" if v.starts_with("S-1-5-") => account = Some(v.clone()),
                 "--pty" => pty = Some(crate::ptybridge::parse_size(v).ok_or_else(|| format!("bad --pty size {v}"))?),
                 _ => return Err(format!("unknown argument {k}")),
             }
@@ -127,7 +138,11 @@ impl RunnerArgs {
         if argv.is_empty() {
             return Err("missing command after --".into());
         }
-        Ok(Self { mode, sids, cwd: cwd.ok_or("missing --cwd")?, argv, as_user, pty })
+        if as_user.is_some() && account.is_some() {
+            // the outer runner (the real user) never restricts to an account SID itself
+            return Err("--account belongs to the inner runner, not with --as".into());
+        }
+        Ok(Self { mode, sids, cwd: cwd.ok_or("missing --cwd")?, argv, as_user, account, pty })
     }
 }
 
@@ -382,11 +397,11 @@ pub(crate) mod win {
     };
     use windows_sys::Win32::Security::{
         ACL, ACL_REVISION, AddMandatoryAce, CONTAINER_INHERIT_ACE, CopySid, CreateRestrictedToken, CreateWellKnownSid,
-        DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, GetLengthSid, GetTokenInformation, InitializeAcl,
+        DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, EqualSid, GetLengthSid, GetTokenInformation, InitializeAcl,
         LABEL_SECURITY_INFORMATION, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
         SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE,
-        TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenDefaultDacl, TokenGroups, TokenIntegrityLevel, WELL_KNOWN_SID_TYPE,
-        WRITE_RESTRICTED, WinLowLabelSid, WinWorldSid,
+        TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl, TokenGroups, TokenIntegrityLevel, TokenUser,
+        WELL_KNOWN_SID_TYPE, WRITE_RESTRICTED, WinLowLabelSid, WinWorldSid,
     };
     use windows_sys::Win32::System::Console::{
         GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
@@ -655,6 +670,44 @@ pub(crate) mod win {
         }
     }
 
+    /// The user SID of `token` (copied out of TOKEN_USER; Codex `get_user_sid_bytes`).
+    unsafe fn user_sid(token: HANDLE) -> Result<BufSid, String> {
+        unsafe {
+            let mut needed = 0u32;
+            GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
+            if needed == 0 {
+                return Err(last("GetTokenInformation(TokenUser) size"));
+            }
+            let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+            if GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), needed, &mut needed) == 0 {
+                return Err(last("GetTokenInformation(TokenUser)"));
+            }
+            let sid = (*(buf.as_ptr() as *const TOKEN_USER)).User.Sid;
+            let len = GetLengthSid(sid);
+            let mut out = vec![0u8; len as usize];
+            if CopySid(len, out.as_mut_ptr().cast(), sid) == 0 {
+                return Err(last("CopySid(user)"));
+            }
+            Ok(BufSid(out))
+        }
+    }
+
+    /// The token user when it is the sandbox account `expected` (enhanced tier): checked, so a
+    /// runner started as the real user by mistake fails closed instead of restricting to the real
+    /// user's SID.
+    unsafe fn account_sid(token: HANDLE, expected: &str) -> Result<BufSid, String> {
+        unsafe {
+            let want = LocalSid::parse(expected)?;
+            let user = user_sid(token)?;
+            if EqualSid(user.ptr(), want.0) == 0 {
+                return Err(format!(
+                    "the inner runner is not running as the sandbox account {expected}; refusing to add its SID"
+                ));
+            }
+            Ok(user)
+        }
+    }
+
     /// A default DACL granting the given SIDs full access to objects the confined process creates
     /// (pipes, events): without it PowerShell pipelines fail with ACCESS_DENIED (Codex token.rs).
     unsafe fn set_default_dacl(token: HANDLE, sids: &[*mut c_void]) -> Result<(), String> {
@@ -681,8 +734,9 @@ pub(crate) mod win {
         }
     }
 
-    /// Build the confined token: write-restricted to logon + Everyone + `caps`, Low integrity.
-    unsafe fn restricted_token(caps: &[LocalSid]) -> Result<HANDLE, String> {
+    /// Build the confined token: write-restricted to logon + Everyone + `caps` (+ the sandbox
+    /// account's own SID in the enhanced tier, see [`RunnerArgs::account`]), Low integrity.
+    unsafe fn restricted_token(caps: &[LocalSid], account: Option<&str>) -> Result<HANDLE, String> {
         unsafe {
             let mut base: HANDLE = std::ptr::null_mut();
             if OpenProcessToken(
@@ -701,6 +755,13 @@ pub(crate) mod win {
                     return Err(e);
                 }
             };
+            let user = match account.map(|a| account_sid(base, a)).transpose() {
+                Ok(u) => u,
+                Err(e) => {
+                    CloseHandle(base);
+                    return Err(e);
+                }
+            };
             let world = BufSid::well_known(WinWorldSid)?;
             let low = BufSid::well_known(WinLowLabelSid)?;
             let mut restrict: Vec<SID_AND_ATTRIBUTES> = vec![
@@ -708,6 +769,10 @@ pub(crate) mod win {
                 SID_AND_ATTRIBUTES { Sid: world.ptr(), Attributes: 0 },
             ];
             restrict.extend(caps.iter().map(|c| SID_AND_ATTRIBUTES { Sid: c.0, Attributes: 0 }));
+            // an identity, not a capability: kept out of the default DACL below (Codex)
+            if let Some(u) = &user {
+                restrict.push(SID_AND_ATTRIBUTES { Sid: u.ptr(), Attributes: 0 });
+            }
             let mut token: HANDLE = std::ptr::null_mut();
             let ok = CreateRestrictedToken(
                 base,
@@ -758,7 +823,7 @@ pub(crate) mod win {
         unsafe {
             // Ctrl+C belongs to the confined child; the runner stays to mirror its exit code
             SetConsoleCtrlHandler(None, 1);
-            let token = restricted_token(&caps)?;
+            let token = restricted_token(&caps, a.account.as_deref())?;
             let mut si: STARTUPINFOW = std::mem::zeroed();
             si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
             // PowerShell fails with STATUS_DLL_INIT_FAILED under a restricted token unless the
@@ -876,7 +941,7 @@ pub(crate) mod win {
                 CloseHandle(out_rd);
                 return Err(last("UpdateProcThreadAttribute(PSEUDOCONSOLE)"));
             }
-            let token = match restricted_token(caps) {
+            let token = match restricted_token(caps, a.account.as_deref()) {
                 Ok(t) => t,
                 Err(e) => {
                     DeleteProcThreadAttributeList(attrs);
@@ -1071,11 +1136,20 @@ mod tests {
             cwd: PathBuf::from("C:\\w"),
             argv: vec!["bash.exe".into(), "-c".into(), "echo --mode x".into()],
             as_user: None,
+            account: None,
             pty: None,
         };
         assert_eq!(RunnerArgs::parse(&a.to_args()).unwrap(), a);
         let b = RunnerArgs { as_user: Some("offline".into()), pty: Some((120, 40)), ..a.clone() };
         assert_eq!(RunnerArgs::parse(&b.to_args()).unwrap(), b);
+        // the inner runner of the enhanced tier: the account SID travels, a non-account SID doesn't
+        let c = RunnerArgs { account: Some("S-1-5-21-1-2-3-1001".into()), ..a.clone() };
+        assert_eq!(RunnerArgs::parse(&c.to_args()).unwrap(), c);
+        let mut bad = a.to_args();
+        bad.splice(0..0, ["--account".to_string(), "S-1-4-1-2".into()]);
+        assert!(RunnerArgs::parse(&bad).is_err(), "a capability SID is not an account");
+        let both = RunnerArgs { as_user: Some("offline".into()), ..c.clone() };
+        assert!(RunnerArgs::parse(&both.to_args()).is_err(), "the outer runner never takes --account");
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert!(RunnerArgs::parse(&s(&["--mode", "read-only", "--cwd", "x", "--sid", "S-1", "--", "a"])).is_err());
         assert!(RunnerArgs::parse(&s(&["--mode", "workspace-write", "--cwd", "x", "--", "a"])).is_err());

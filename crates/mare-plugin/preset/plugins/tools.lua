@@ -1339,8 +1339,27 @@ return {
 			return shell_cfg, shell_err
 		end
 
-		--- shell() -> {path, args, transport, kind} | nil, err — the shell model commands run in
+		-- the powershell tool's configuration (Windows; resolved below, where the tool registers)
+		local ps_cfg, ps_err
+
+		--- shell() -> {path, args, transport, kind} | nil, err — the shell model commands default
+		--- to: PowerShell when it replaces bash, or inside the Windows default-tier sandbox where
+		--- Git Bash can't start (SPEC §2.2; the bash tool then returns SANDBOX_MSYS_UNSUPPORTED);
+		--- otherwise the bash tool's shell
 		function tools.shell(_, _)
+			if mare.os == "windows" and ps_cfg then
+				if cfg.powershell == "replace" then
+					return ps_cfg
+				end
+				local sh = not cfg.shell and mare.proc.shell({ model = true })
+				if sh and sh.kind == "powershell" then
+					local c = { msys_blocked = true }
+					for k, v in pairs(ps_cfg) do
+						c[k] = v
+					end
+					return c
+				end
+			end
 			return shell_config()
 		end
 
@@ -2177,6 +2196,15 @@ return {
 							end
 						end
 						res.code, res.notes, res.fresh = tonumber(code), notes, fresh
+						-- a failure the sandbox caused, with the path or host it refused (the
+						-- permissions plugin's hint names it), like the one-shot runs. The shell's
+						-- proxy outlives commands: a refused host counts only when this output names it
+						if res.code ~= 0 and h.sandbox_denied then
+							local ok, d = pcall(h.sandbox_denied, h, res.out)
+							if ok and d and (not d.host or string.find(res.out, d.host, 1, true)) then
+								res.denial = d
+							end
+						end
 						return res
 					end
 				end
@@ -2313,6 +2341,7 @@ return {
 				exit_code = r.code, -- for the MSYS check only
 				program = r.program,
 				sandbox = r.sandbox,
+				denial = r.denial,
 				notes = notes,
 				failed = r.failed,
 				job_id = r.job_id,
@@ -2328,7 +2357,6 @@ return {
 		local want_ps = cfg.powershell == true
 			or cfg.powershell == "replace"
 			or (cfg.powershell == "auto" and mare.os == "windows")
-		local ps_cfg, ps_err
 		if want_ps then
 			ps_cfg, ps_err = mare.proc.powershell()
 			if not ps_cfg and cfg.powershell ~= "auto" then

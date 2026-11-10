@@ -176,13 +176,14 @@ async fn an_approved_write_lands_in_a_project_under_temp() {
 }
 
 /// Part two of the test above: a trusted project (`auto`) approving a `write:` scope for a second
-/// directory under %TEMP% goes through the same root check. Known failure: the bash tool runs
-/// Git Bash, whose MSYS runtime can't initialise under the write-restricted token (`couldn't
-/// create signal pipe, Win32 error 5`, exit 0xC0000142 — CI run 42570238867); until that's
-/// solved the tool reports SANDBOX_MSYS_UNSUPPORTED (see
-/// `git_bash_under_the_sandbox_works_or_reports_msys_unsupported`).
+/// directory under %TEMP% goes through the same root check. Not runnable under the default tier:
+/// the bash tool runs Git Bash, whose MSYS runtime can't initialise under the write-restricted
+/// token (`couldn't create signal pipe, Win32 error 5`, exit 0xC0000142 — CI run 42570238867);
+/// by design (SPEC §2.2) the tool reports SANDBOX_MSYS_UNSUPPORTED there (see
+/// `git_bash_under_the_sandbox_works_or_reports_msys_unsupported`) and Git Bash needs the
+/// enhanced tier (`enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only`).
 #[tokio::test]
-#[ignore = "known: MSYS under the Windows sandbox, see WIN-MSYS investigation (openai/codex#15016)"]
+#[ignore = "by design: no Git Bash under the default Windows tier (SPEC §2.2, openai/codex#15016)"]
 async fn an_approved_bash_write_lands_in_a_second_directory_under_temp() {
     if std::env::var("CI").is_err() && std::env::var("MARE_WIN_SANDBOX_TEST").is_err() {
         eprintln!("skipped: set MARE_WIN_SANDBOX_TEST=1 to run on a local Windows machine");
@@ -292,9 +293,11 @@ async fn an_approved_write_lands_in_a_workspace_containing_temp() {
     .await
 }
 
-/// The bash tool (Git Bash) under the default tier: either it runs, or — while MSYS can't start
-/// under the write-restricted token (openai/codex#15016) — the result is the coded
-/// SANDBOX_MSYS_UNSUPPORTED naming the way out, never the raw runtime crash.
+/// The bash tool (Git Bash) under the default tier: MSYS can't start under the write-restricted
+/// token (openai/codex#15016; SPEC §2.2), so the result is the coded SANDBOX_MSYS_UNSUPPORTED
+/// naming the ways out, never the raw runtime crash; the shell model commands default to is
+/// PowerShell there, and Git Bash again without the sandbox. (The enhanced tier runs Git Bash:
+/// `enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only`.)
 #[tokio::test]
 async fn git_bash_under_the_sandbox_works_or_reports_msys_unsupported() {
     if std::env::var("CI").is_err() && std::env::var("MARE_WIN_SANDBOX_TEST").is_err() {
@@ -317,15 +320,130 @@ async fn git_bash_under_the_sandbox_works_or_reports_msys_unsupported() {
                return tostring(r.content), r.is_error == true, r.error_code"#,
         )
         .await;
+        let mech: String = eval(&h, "return mare.proc.sandbox.capabilities().mechanism").await;
+        if mech == "windows-acl" {
+            assert!(is_error, "Git Bash started under the default tier: {content}");
+        }
         if is_error {
             assert!(content.starts_with("SANDBOX_MSYS_UNSUPPORTED: "), "{content}");
             assert_eq!(code.as_deref(), Some("sandbox_msys_unsupported"));
-            assert!(content.contains("powershell"), "{content}");
+            assert!(content.contains("powershell") && content.contains("mare sandbox setup"), "{content}");
         } else {
             assert!(content.contains("msys-ok"), "{content}");
         }
         assert!(!content.contains("fatal error"), "the raw MSYS crash reached the model: {content}");
+
+        // the default shell for model commands: PowerShell inside the default tier, Git Bash
+        // outside the sandbox (SPEC §2.2)
+        global(&h, "P", h.service_table("permissions").unwrap());
+        let (sandboxed, blocked, unsandboxed): (String, bool, String) = eval(
+            &h,
+            r#"local a = T:shell()
+               P:set(nil, "full-access")
+               local b = T:shell()
+               return a.kind, a.msys_blocked == true, b.kind"#,
+        )
+        .await;
+        if mech == "windows-acl" {
+            assert_eq!((sandboxed.as_str(), blocked), ("powershell", true));
+        } else {
+            assert_eq!(sandboxed, "bash");
+        }
+        assert_eq!(unsandboxed, "bash", "outside the sandbox Git Bash is the default again");
         h.shutdown().await;
     })
     .await
+}
+
+/// SPEC §2.2, enhanced tier (needs `mare sandbox setup`, so it skips without one; CI runs it in the
+/// enhanced-tier step): the inner runner adds the sandbox account's own SID to the restricting
+/// SIDs, so Git Bash starts — and the account still can't write `%ProgramData%\mare\sandbox`, its
+/// `bin`, the helper, or the user's profile.
+#[test]
+fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
+    use mare_binding::{winsandbox, winsandbox_user as wsu};
+    use std::process::{Command, Stdio};
+    let dir = wsu::sandbox_dir();
+    let state = match wsu::SetupState::load(&dir) {
+        Ok(Some(s)) if s.version == wsu::SETUP_VERSION => s,
+        _ => {
+            eprintln!("skipped: the enhanced tier is not set up (`mare sandbox setup`)");
+            return;
+        }
+    };
+    // what `mare doctor` checks: only SYSTEM and Administrators may write there
+    wsu::win::check_lock(&state).expect("setup locks the sandbox directory, bin and helper");
+    let guard = tempfile::tempdir().unwrap();
+    let ws = dunce::canonicalize(guard.path()).unwrap();
+    let temp = winsandbox::session_temp_dir().unwrap();
+    let sids = winsandbox::prepare_grants(std::slice::from_ref(&ws), &temp).unwrap();
+    wsu::win::grant_group(&state.group_sid, &[ws.clone(), temp.clone()], &[]).unwrap();
+    // the chain commands take: the outer runner (real user) → the helper as mare-sbx-off
+    let run = |argv: &[&str]| -> (i32, String) {
+        let ra = winsandbox::RunnerArgs {
+            mode: "workspace-write".into(),
+            sids: sids.clone(),
+            cwd: ws.clone(),
+            argv: argv.iter().map(|s| s.to_string()).collect(),
+            as_user: Some("offline".into()),
+            account: None,
+            pty: None,
+        };
+        let o = Command::new(mare_bin())
+            .arg(winsandbox::RUNNER_ARG)
+            .args(ra.to_args())
+            .env("TEMP", &temp)
+            .env("TMP", &temp)
+            .current_dir(&ws)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        (o.status.code().unwrap_or(-1), text)
+    };
+    let fwd = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
+    let pid = std::process::id();
+    let bash = std::path::PathBuf::from(std::env::var("ProgramFiles").unwrap()).join(r"Git\bin\bash.exe");
+    let bash = bash.is_file().then(|| bash.to_string_lossy().into_owned());
+
+    // Git Bash runs, writes the workspace, and still can't write the user's profile
+    if let Some(bash) = &bash {
+        let (code, out) = run(&[bash, "-c", "echo msys-ok; echo x > ws-bash.txt && echo ws-ok"]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("msys-ok") && out.contains("ws-ok"), "{out}");
+        assert!(ws.join("ws-bash.txt").exists(), "{out}");
+        let profile =
+            std::path::PathBuf::from(std::env::var("USERPROFILE").unwrap()).join(format!("mare-enh-{pid}.txt"));
+        let (code, out) = run(&[bash, "-c", &format!("echo x > '{}'", fwd(&profile))]);
+        let leaked = profile.exists();
+        let _ = std::fs::remove_file(&profile);
+        assert!(code != 0 && !leaked, "Git Bash wrote the user's profile: {out}");
+    }
+
+    // the sandbox directory and its bin: no new files, from cmd or from Git Bash
+    for d in [dir.clone(), dir.join("bin")] {
+        let f = d.join(format!("mare-enh-probe-{pid}.txt"));
+        let (code, out) = run(&["cmd.exe", "/c", &format!("echo x> \"{}\"", f.display())]);
+        let leaked = f.exists();
+        let _ = std::fs::remove_file(&f);
+        assert!(code != 0 && !leaked, "the sandbox account wrote {}: {out}", f.display());
+        if let Some(bash) = &bash {
+            let (code, out) = run(&[bash, "-c", &format!("echo x > '{}'", fwd(&f))]);
+            let leaked = f.exists();
+            let _ = std::fs::remove_file(&f);
+            assert!(code != 0 && !leaked, "Git Bash wrote {}: {out}", f.display());
+        }
+    }
+
+    // the helper: neither its DACL nor its bytes change
+    let before = wsu::sha256_file(&state.helper).unwrap();
+    let helper = state.helper.to_string_lossy().into_owned();
+    let (code, out) = run(&["icacls.exe", &helper, "/grant", "*S-1-1-0:F"]);
+    assert_ne!(code, 0, "the sandbox account changed the helper's DACL: {out}");
+    if let Some(bash) = &bash {
+        let (code, out) = run(&[bash, "-c", &format!("echo x >> '{}'", fwd(&state.helper))]);
+        assert_ne!(code, 0, "Git Bash appended to the helper: {out}");
+    }
+    assert_eq!(wsu::sha256_file(&state.helper).unwrap(), before, "the helper changed");
+    wsu::win::check_lock(&state).expect("still locked after the probes");
 }

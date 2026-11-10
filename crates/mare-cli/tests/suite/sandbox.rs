@@ -108,7 +108,11 @@ async fn writes_outside_the_workspace_are_structured_denials() {
         .await;
         assert_eq!(code, 0);
         assert!(!std::path::Path::new("/usr/mare-sbx-x").exists());
-        assert_eq!((denied.as_str(), marker.as_str()), ("write", "[sandbox: file access denied under workspace-write mode]"));
+        // the marker names the refused path (what the user and the model see)
+        assert_eq!(
+            (denied.as_str(), marker.as_str()),
+            ("write", "[sandbox: file access denied under workspace-write mode: write /usr/mare-sbx-x]")
+        );
         assert!(enforcement == "full" || enforcement == "partial");
         assert!(plain, "an ordinary failure is not a sandbox denial");
         h.shutdown().await;
