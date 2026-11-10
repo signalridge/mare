@@ -58,9 +58,11 @@ pub fn sessions_dir() -> PathBuf {
     state_dir().join("sessions")
 }
 
-/// Session index read by `/resume` (one line per session update; see mare-store::index).
-pub fn session_index_file() -> PathBuf {
-    data_dir().join("sessions").join("index.jsonl")
+/// Old JSONL session indexes (before the SQLite index in `sessions_dir()`; see
+/// mare-store::index): imported once on the first run after the upgrade, then renamed to
+/// `index.jsonl.migrated`. It lived under DATA; the STATE location is checked too.
+pub fn legacy_session_indexes() -> Vec<PathBuf> {
+    vec![data_dir().join("sessions").join("index.jsonl"), sessions_dir().join("index.jsonl")]
 }
 
 pub fn trust_file() -> PathBuf {

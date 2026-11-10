@@ -1021,12 +1021,13 @@ async fn notices(h: &mare_host::Host) -> String {
     eval(h, "return table.concat(N, '\\n')").await
 }
 
-fn index_lines() -> Vec<Value> {
-    std::fs::read_to_string(mare_shared::paths::session_index_file())
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect()
+/// Every row of the session index (all kinds, archived too), as the Lua side sees them.
+fn index_rows() -> Vec<Value> {
+    let root = mare_shared::paths::sessions_dir();
+    let ix = mare_store::index::ready(&root, &[]).unwrap();
+    let q = mare_store::index::Query { kinds: mare_store::index::Kinds::Any, ..Default::default() };
+    let rows = ix.lock().unwrap().list(&q).unwrap().0;
+    rows.iter().map(|r| r.to_json()).collect()
 }
 
 #[tokio::test]
@@ -1038,12 +1039,27 @@ async fn resuming_a_missing_file_or_a_stale_index_line_creates_nothing() {
         fake_ui(&h).await;
         let gone = env.home.path().join("state/sessions/nowhere/gone.jsonl");
         global(&h, "GONE", gone.to_string_lossy().to_string());
-        let (ok, err): (bool, String) = eval(&h, "local ok, e = pcall(S.load, S, nil, GONE) return ok, tostring(e)").await;
+        let (ok, err): (bool, String) =
+            eval(&h, "local ok, e = pcall(S.load, S, nil, GONE) return ok, tostring(e)").await;
         assert!(!ok && err.contains("not found"), "{err}");
         assert!(!gone.exists() && !gone.with_extension("jsonl.lock").exists());
-        // an index line whose file is gone: never listed, never resumed
-        exec(&h, "mare.store.index_append({ id = 'dead0000-1111', path = GONE, cwd = mare.cwd, preview = 'old', messages = 3, updated = 1 })")
-            .await;
+        // an index row whose file is gone (deleted behind the index's back): never listed,
+        // never resumed
+        let dead = env.home.path().join("state/sessions/nowhere/dead.jsonl");
+        std::fs::create_dir_all(dead.parent().unwrap()).unwrap();
+        std::fs::write(
+            &dead,
+            format!(
+                "{}\n{}\n",
+                json!({"type":"session","id":"dead0000-1111","cwd":"/w"}),
+                msg("m1", None, "user", "old")
+            ),
+        )
+        .unwrap();
+        global(&h, "DEAD", dead.to_string_lossy().to_string());
+        exec(&h, "mare.store.index_append({ path = DEAD })").await;
+        assert!(index_rows().iter().any(|r| r["id"] == "dead0000-1111"));
+        std::fs::remove_file(&dead).unwrap();
         global(&h, "CM", h.service_table("commands").unwrap());
         exec(&h, r#"CM:run(nil, "/resume dead0000")"#).await;
         wait_until(5, "the notice", || {
@@ -1112,7 +1128,7 @@ async fn deleting_a_session_takes_its_lock_and_writes_a_tombstone() {
         .await;
         assert!(std::path::Path::new(&keep_path).exists(), "a locked session stays");
         drop(lock);
-        // /delete of the current session: everything goes, the index gets a tombstone
+        // /delete of the current session: everything goes, and its index row
         global(&h, "P", path.clone());
         exec(&h, "S.load(S, nil, P)").await;
         exec(&h, r#"CM:run(nil, "/delete")"#).await;
@@ -1121,19 +1137,91 @@ async fn deleting_a_session_takes_its_lock_and_writes_a_tombstone() {
             async move { !std::path::Path::new(&p).exists() }
         })
         .await;
-        wait_until(5, "the tombstone", || {
+        wait_until(5, "the row removed", || {
             let id = id.clone();
-            async move { index_lines().iter().any(|l| l["id"] == id.as_str() && l["deleted"] == true) }
+            async move { index_rows().iter().all(|l| l["id"] != id.as_str()) }
         })
         .await;
         for gone in [format!("{base}.attachments"), format!("{path}.snapshots"), format!("{path}.lock")] {
             assert!(!std::path::Path::new(&gone).exists(), "{gone} left behind");
         }
         assert!(!run.exists(), "the sub-agent's session went with it");
-        // no rebuild: the other session's index line (with its message count) is untouched
-        let live = mare_store::index::read(&mare_shared::paths::session_index_file());
+        // the other session's row (with its message count) is untouched
+        let live = index_rows();
         let kept = live.iter().find(|e| e["id"] == keep_id.as_str()).expect("kept session still indexed");
         assert_eq!(kept["messages"], 2, "{kept}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Archive, unarchive and rename are entries in the session file first (the index is derived
+/// from it): /archive leaves the file where it is, Ctrl+A lists it and unarchives it, and a
+/// rename of a session another process holds open is refused instead of editing only the index.
+#[tokio::test]
+async fn archive_unarchive_and_rename_go_through_the_session_file() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "a" }, { "text": "b" }])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        h.prompt("archive me", json!({})).await.unwrap();
+        let (apath, aid): (String, String) = eval(&h, "return S:info(nil).path, S:info(nil).id").await;
+        exec(&h, r#"CM:run(nil, "/archive")"#).await;
+        let row = |id: String| async move { index_rows().into_iter().find(|r| r["id"] == id.as_str()) };
+        wait_until(5, "the archived row", || {
+            let aid = aid.clone();
+            async move { row(aid).await.is_some_and(|r| r["archived"] == true) }
+        })
+        .await;
+        let file = |p: &str| std::fs::read_to_string(p).unwrap();
+        assert!(file(&apath).contains(r#""type":"archive""#), "the archive is an entry in the session");
+        h.prompt("keep me", json!({})).await.unwrap();
+        let (bpath, bid): (String, String) = eval(&h, "return S:info(nil).path, S:info(nil).id").await;
+        exec(&h, r#"CM:run(nil, "/new")"#).await;
+        // the picker: the archived session isn't listed; B is open in "another process" → its
+        // rename is refused; then Ctrl+A lists the archive and Enter unarchives
+        let lock =
+            std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(format!("{bpath}.lock")).unwrap();
+        lock.try_lock().unwrap();
+        exec(
+            &h,
+            r#"SEEN, calls = {}, 0
+               mare.ui.input = function() return "Renamed" end
+               mare.ui.select = function(o)
+                 calls = calls + 1
+                 if o.title and o.title:find("Archived", 1, true) then
+                   ARCHIVED = o.items[1] and o.items[1].label
+                   return 1
+                 end
+                 local items = o.tabs and o.tabs[o.tab or 1].items or o.items
+                 local labels = {}
+                 for _, it in ipairs(items) do labels[#labels + 1] = it.label end
+                 SEEN[#SEEN + 1] = table.concat(labels, "\n")
+                 for i, it in ipairs(items) do
+                   if (it.label or ""):find("keep me", 1, true) then
+                     if calls == 1 then return i, 1, "ctrl+r", "" end
+                     if calls == 2 then return i, 1, "ctrl+a", "" end
+                   end
+                 end
+               end
+               CM:run(nil, "/resume")"#,
+        )
+        .await;
+        wait_until(5, "the unarchive", || {
+            let aid = aid.clone();
+            async move { row(aid).await.is_some_and(|r| r["archived"] == false) }
+        })
+        .await;
+        let seen: String = eval(&h, "return SEEN[1]").await;
+        assert!(seen.contains("keep me") && !seen.contains("archive me"), "archived sessions aren't listed:\n{seen}");
+        assert_eq!(eval::<String>(&h, "return ARCHIVED").await, "archive me");
+        assert!(notices(&h).await.contains("open in another window"), "{}", notices(&h).await);
+        assert!(!file(&bpath).contains("Renamed"), "nothing written to a session open elsewhere");
+        assert!(row(bid.clone()).await.unwrap().get("title").is_none(), "nor to its row");
+        assert!(file(&apath).contains(r#""archived":false"#));
+        drop(lock);
         h.shutdown().await;
     })
     .await
@@ -1167,7 +1255,8 @@ async fn a_fork_keeps_labels_prunes_the_model_and_the_message_count() {
         assert!(has(&|e| e["type"] == "prune" && e["targets"]["m2"][0]["text"] == "[pruned]"), "pruned stays pruned");
         assert!(has(&|e| e["type"] == "model" && e["effort"] == "high"));
         assert!(has(&|e| e["kind"] == "sandbox/mode"));
-        let line = index_lines().into_iter().rev().find(|l| l["path"] == fork.as_str()).expect("the fork is indexed");
+        let fork = mare_store::index::norm(std::path::Path::new(&fork));
+        let line = index_rows().into_iter().find(|l| l["path"] == fork.as_str()).expect("the fork is indexed");
         assert_eq!((line["messages"].as_i64(), line["preview"].as_str()), (Some(3), Some("first prompt")), "{line}");
         assert_eq!(line["parent_session"], "s1");
     })

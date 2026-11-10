@@ -384,35 +384,18 @@ return {
 			return messages
 		end
 
-		--- One line in the session index (what /resume reads; never the session files).
-		local function index_update(extra)
+		--- Bring the session's index row up to date (what /resume reads; never the session
+		--- files). Called after appending: every field comes from the file itself (SPEC §6.7),
+		--- the row only records where this process runs. A failure is logged, never fatal:
+		--- the next reconcile repairs the row from the file.
+		local function index_update()
 			if disabled or not S.path then
 				return
 			end
-			local labels = {}
-			for _, l in pairs(S.labels) do
-				labels[#labels + 1] = l
-			end
-			local e = {
-				id = S.id,
-				path = S.path,
-				cwd = mare.cwd,
-				title = S.name,
-				preview = S.preview,
-				updated = mare.task.now(),
-				messages = S.msg_count,
-				labels = #labels > 0 and labels or nil,
-				-- forks are listed under their parent in the /resume picker
-				parent_session = S.parent_session,
-				created = S.created,
-			}
-			for k, v in pairs(extra or {}) do
-				e[k] = v
-			end
+			local e = { id = S.id, path = S.path, cwd = mare.cwd }
 			ctx:spawn(function()
 				local ok, err = pcall(mare.store.index_append, e)
 				if not ok then
-					-- /resume reads only the index: a lost line hides the session there
 					ctx:log("warn", "session index not updated: " .. tostring(err))
 				end
 			end)
@@ -1270,7 +1253,7 @@ return {
 				return nil, "session write failed: " .. tostring(err)
 			end
 			S.name = name
-			index_update({ title = name })
+			index_update()
 			ctx:emit("session/named", { name = name })
 			return true
 		end
@@ -1592,10 +1575,8 @@ return {
 			if type(id) ~= "string" or not id:match("^[%w%-_]+$") or #id < 8 or #id > 64 then
 				return nil, ("--session-id %q: use 8-64 letters, digits, - or _ (e.g. a UUID)"):format(tostring(id))
 			end
-			for _, e in ipairs(mare.store.index_read()) do
-				if e.id == id then
-					return nil, ("a session with id %s already exists — resume it with --resume %s"):format(id, id)
-				end
+			if #mare.store.index_read({ id = id, kind = "any", archived = "any" }) > 0 then
+				return nil, ("a session with id %s already exists — resume it with --resume %s"):format(id, id)
 			end
 			S.id = id
 			S.planned = ("%s/%s_%s.jsonl"):format(dir, mare.date("%Y-%m-%dT%H-%M-%S"), string.sub(S.id, -8))
@@ -1608,21 +1589,24 @@ return {
 		-- session that can't be found is an error (headless exits 1), never a silent new one.
 		ctx:on("app/ready", function()
 			local args = mare.args or {}
+			-- the index follows the session files (SPEC §6.7): catch up whatever changed while
+			-- no mare was indexing it (a crash, an older mare), in the background — listings
+			-- read the index meanwhile and are never blocked by it
+			if not disabled then
+				ctx:spawn(function()
+					local ok, err = pcall(mare.store.index_reconcile)
+					if not ok then
+						ctx:log("warn", "session index not reconciled: " .. tostring(err))
+					end
+				end)
+			end
 			-- `mare session new`: an empty session (header only), indexed so --resume <id> finds it
 			if args.session_new then
 				if pcall(ensure_file) and S.path then
 					if args.name then
 						session.set_name(session, ctx, args.name)
 					end
-					pcall(mare.store.index_append, {
-						id = S.id,
-						path = S.path,
-						cwd = mare.cwd,
-						title = S.name,
-						created = S.created,
-						updated = mare.task.now(),
-						messages = 0,
-					})
+					pcall(mare.store.index_append, { id = S.id, path = S.path, cwd = mare.cwd })
 				end
 				return
 			end
@@ -1633,7 +1617,8 @@ return {
 				-- nothing is opened (SPEC §5.1: --no-session can't resume)
 				err = "--no-session: sessions are neither resumed nor written (drop -c / --resume or --no-session)"
 			elseif args.continue then
-				local list = index_list(args.all)
+				-- the latest few: rows whose file is gone are skipped
+				local list = index_list(args.all, nil, nil, 20)
 				if not list[1] then
 					-- not indexed yet (the index line is written in the background): the newest
 					-- session file here that has more than its header
@@ -2193,27 +2178,25 @@ return {
 			reg("archive", {
 				description = "Archive this session and start a new one",
 				run = function()
-					if not S.path or not mare.fs.exists(S.path) then
+					if not S.path or not mare.fs.exists(S.path) or not S.file then
 						ui.notify("Nothing saved to archive")
 						return
 					end
-					local adir = dir .. "/archive"
-					mare.fs.mkdir(adir)
-					local p = S.path
-					local name = string.match(p, "([^/]+)$")
-					index_update({ deleted = true, archived = adir .. "/" .. name })
 					if ctx.agent:busy() then
 						ctx.agent:abort()
 					end
-					-- release the file (and its lock) before moving it; nothing writes it after
+					-- an archive entry in the session itself (the index is rebuilt from it); the
+					-- file stays where it is
+					local ok, err = add({ type = "archive", archived = true, timestamp = mare.task.now() }, true, true)
+					if not ok then
+						ui.notify("Not archived: " .. tostring(err), "warning")
+						return
+					end
+					index_update()
+					local name = S.name or string.match(S.path, "([^/\\]+)$")
 					session.new(session, ctx)
 					ui.clear()
-					local ok, err = pcall(mare.fs.rename, p, adir .. "/" .. name)
-					pcall(mare.fs.remove, p .. ".lock")
-					ui.notify(
-						ok and ("Archived " .. name) or ("Not archived: " .. tostring(err)),
-						ok and "info" or "warning"
-					)
+					ui.notify("Archived " .. name .. " (/resume, Ctrl+A lists archived sessions)")
 				end,
 			})
 			reg("delete", {

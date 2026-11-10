@@ -136,6 +136,9 @@ encoding_rs = "0.8"
 chardetng = "1.0"
 codepage = "0.1"
 windows-sys = "0.61"
+# session metadata index (SPEC §6.7 会话列表): rebuildable from the session files; bundled SQLite
+# (public domain) so every platform gets the same version and no system library is needed
+rusqlite = { version = "0.41", features = ["bundled"] }
 landlock = "0.4"
 vt100 = "0.18"
 semver = "1.0"
