@@ -821,10 +821,10 @@ impl Editor {
         }
     }
 
-    /// Bracketed paste. Large pastes collapse into an atomic placeholder token.
+    /// Bracketed paste. Large pastes collapse into an atomic placeholder token. A pasted Tab
+    /// becomes two spaces wherever it sits (SPEC §6.8), not a jump to the next tab stop.
     pub fn handle_paste(&mut self, text: &str) {
-        let norm = normalize_newlines(text);
-        let norm: String = norm.split('\n').map(expand_tabs).collect::<Vec<_>>().join("\n");
+        let norm = normalize_newlines(text).replace('\t', "  ");
         let nlines = norm.split('\n').count();
         self.begin(LastOp::Other);
         if nlines > 10 || norm.chars().count() > 800 {
@@ -1422,10 +1422,10 @@ mod tests {
         e.handle_key(key(KeyCode::Backspace));
         assert_eq!(e.raw_text(), "see  ok");
         assert_eq!(e.text(), "see  ok");
-        // small paste inserted inline, tabs expanded
+        // small paste inserted inline
         e.clear();
-        e.handle_paste("a\tb");
-        assert_eq!(e.raw_text(), "a   b");
+        e.handle_paste("a\tb\n\tc");
+        assert_eq!(e.raw_text(), "a  b\n  c", "a pasted Tab is two spaces");
     }
 
     #[test]
