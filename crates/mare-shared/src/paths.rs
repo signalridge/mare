@@ -34,6 +34,12 @@ pub fn state_dir() -> PathBuf {
     mare_home().map(|h| h.join("state")).unwrap_or_else(|| env_dir("XDG_STATE_HOME", &[".local", "state"]))
 }
 
+/// The one state file (runtime choices persisted by plugins and the host). Every reader and
+/// writer goes through this, so the path is defined in exactly one place.
+pub fn state_file() -> PathBuf {
+    state_dir().join("state.json")
+}
+
 pub fn data_dir() -> PathBuf {
     mare_home().map(|h| h.join("data")).unwrap_or_else(|| env_dir("XDG_DATA_HOME", &[".local", "share"]))
 }
