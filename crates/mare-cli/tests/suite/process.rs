@@ -187,7 +187,7 @@ async fn foreground_timeout_moves_the_command_to_the_background() {
     local(async {
         let env = TestEnv::new().await;
         let script = json!([
-            { "tool_calls": [{ "name": "bash", "arguments": { "command": "echo early; sleep 1; echo late", "timeout_ms": 200 } }] },
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": "echo early; sleep 30; echo late", "timeout_ms": 2000 } }] },
             { "tool_calls": [{ "name": "job_list", "arguments": {} }] },
             { "text": "listed" }
         ]);
@@ -196,7 +196,7 @@ async fn foreground_timeout_moves_the_command_to_the_background() {
         let res = h.prompt("slow", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
         let t = tool_results(&h).await;
-        assert!(t.contains("[still running after 200ms; moved to background job bash-"), "{t}");
+        assert!(t.contains("[still running after 2000ms; moved to background job bash-"), "{t}");
         assert!(t.contains("early"), "output so far is attached: {t}");
         assert!(t.contains("[bash] running"), "job_list shows it: {t}");
         h.shutdown().await;

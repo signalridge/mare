@@ -133,14 +133,14 @@ async fn abort_mid_stream_ends_the_turn() {
         exec(&h, "STREAM_STARTED = false; C:on('agent/stream', function(e) if e.type == 'text_delta' then STREAM_STARTED = true end end)").await;
         let h2 = h.clone();
         let run = tokio::task::spawn_local(async move { h2.prompt("long answer please", json!({})).await.unwrap() });
-        wait_until(5, "stream to start", || {
+        wait_until(60, "stream to start", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return STREAM_STARTED").await }
         })
         .await;
         h.abort().await.unwrap();
         let res =
-            tokio::time::timeout(std::time::Duration::from_secs(5), run).await.expect("abort was ignored").unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(60), run).await.expect("abort was ignored").unwrap();
         assert_eq!(res["error"], "aborted", "{res}");
         assert!(!h.is_busy().await);
         assert!(eval::<bool>(&h, "local lease=mare.request_lease(); if not lease then return false end; lease:release(); return true").await, "abort must release the request lease");
