@@ -1219,6 +1219,60 @@ async fn streaming_keys_interrupt_and_give_queued_messages_back() {
     .await
 }
 
+/// SPEC §6.8: with messages queued, ↑ selects one (↑/↓ move), Enter loads it into the input,
+/// Enter saves it back at the same place, Esc puts it back unchanged and never interrupts the
+/// turn, Delete removes the selected one; the queue handed back by an interrupt is in order.
+#[tokio::test]
+async fn a_queued_message_is_chosen_and_edited_in_place() {
+    local(async {
+        let slow = "z".repeat(4000);
+        let mut t = Term::new(json!([{ "text": slow, "delay_ms": 20 }]), 80, 24).await;
+        t.submit("go slowly").await;
+        t.until("streaming", |s| s.contains("zzzzzzzz")).await;
+        for m in ["first", "second", "third"] {
+            t.vt.type_str(m);
+            t.key(KeyCode::Enter, Modifiers::NONE);
+            t.until("the message queued", |s| s.contains(&format!("↳ {m}"))).await;
+        }
+        // ↑ selects the newest, ↑ again the one before it
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.until("the newest selected", |s| s.contains("▸ third")).await;
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.until("the one before selected", |s| s.contains("▸ second") && s.contains("↳ third")).await;
+        // Enter loads it; Esc puts it back unchanged and the turn goes on
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("the message in the input", |t| t.vt.editor_text() == "second").await;
+        t.until("marked as being edited", |s| s.contains("✎ second") && s.contains("(editing)")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until_vt("the input empty again", |t| t.vt.editor_text().is_empty()).await;
+        t.until("the queue unchanged", |s| s.contains("↳ second") && !s.contains("(editing)")).await;
+        assert!(t.vt.busy(), "Esc on a queue edit never interrupts the turn");
+        // edit "second" and save it: same place, new text, nothing new queued
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("the message in the input", |t| t.vt.editor_text() == "second").await;
+        t.vt.type_str(" edited");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("the edit saved", |s| s.contains("↳ second edited") && !s.contains("(editing)")).await;
+        t.until_vt("the input empty", |t| t.vt.editor_text().is_empty()).await;
+        // Delete removes the selected one
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.until("the oldest selected", |s| s.contains("▸ first")).await;
+        t.key(KeyCode::Delete, Modifiers::NONE);
+        t.until("it removed", |s| !s.contains("first") && s.contains("▸ second edited")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        assert!(t.vt.busy(), "Esc leaves the selection without interrupting");
+        // the interrupt hands back what is left, in order
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until_vt("the turn to end", |t| !t.vt.busy()).await;
+        t.until_vt("the queue back in the input", |t| t.vt.editor_text() == "second edited\n\nthird").await;
+    })
+    .await
+}
+
 /// Row 4 (a command running): Esc interrupts and the working line says how to force the stop;
 /// Ctrl+C then forces it (the real SIGKILL is covered in tui_pty.rs).
 #[cfg(unix)]
@@ -1512,7 +1566,7 @@ async fn ctrl_b_moves_a_running_command_to_the_background() {
 }
 
 /// The resumed view is the live view (SPEC §6.8.1): `Ran cmd` (not `Bash(cmd)`), exploration
-/// grouped as `Explored`; a failed call has the error style and its exit code (Kimi, Codex); a
+/// grouped under a count header (`Read 1 file`); a failed call has the error style and its exit code (Kimi, Codex); a
 /// long output shows its last lines (Codex).
 #[tokio::test]
 async fn replayed_tool_calls_look_like_the_live_ones() {
@@ -1536,7 +1590,7 @@ async fn replayed_tool_calls_look_like_the_live_ones() {
         let h = t.history();
         assert!(h.contains("Ran seq 20") && !h.contains("Bash("), "the live form:\n{h}");
         assert!(h.contains("line 20") && !h.contains("line 1\n"), "the last lines, not the first:\n{h}");
-        assert!(h.contains("Explored") && h.contains("Read missing.txt (exit 1)"), "a failed read:\n{h}");
+        assert!(h.contains("Read 1 file") && h.contains("Read missing.txt (exit 1)"), "a failed read:\n{h}");
         assert!(h.contains("Ran make build (exit 2)"), "a failed command:\n{h}");
         // the exit code is in the error color
         let screen = t.parser.screen();
@@ -1547,6 +1601,32 @@ async fn replayed_tool_calls_look_like_the_live_ones() {
             screen.cell(r, row[..c].chars().count() as u16 + 1).map(|x| x.fgcolor())
         });
         assert!(matches!(red, Some(c) if c != vt100::Color::Default), "exit code uncolored: {red:?}");
+    })
+    .await
+}
+
+/// Consecutive reads, searches and listings are one group whose header counts them (Claude Code's
+/// "Read 3 files, searched 2 patterns"): a file read twice is one file, singular and plural.
+#[tokio::test]
+async fn an_exploration_group_header_counts_what_was_read_and_searched() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 30).await;
+        let call = |id: &str, cmd: &str| json!({ "type": "tool_call", "id": id, "name": "bash", "arguments": { "command": cmd } });
+        let result = |id: &str| json!({ "role": "tool_result", "tool_call_id": id, "tool_name": "bash",
+            "content": [{ "type": "text", "text": "ok" }], "is_error": false, "details": { "code": 0, "output": "ok" } });
+        let cmds = ["cat a.txt", "cat b.txt", "cat a.txt", "rg foo src", "ls docs"];
+        let calls: Vec<_> = cmds.iter().enumerate().map(|(i, c)| call(&format!("c{i}"), c)).collect();
+        let mut msgs = vec![
+            json!({ "role": "user", "content": [{ "type": "text", "text": "go" }] }),
+            json!({ "role": "assistant", "content": calls }),
+        ];
+        msgs.extend((0..cmds.len()).map(|i| result(&format!("c{i}"))));
+        msgs.push(json!({ "role": "assistant", "content": [{ "type": "text", "text": "all done" }] }));
+        t.vt.host.emit_json("session/loaded", json!({ "messages": msgs })).await;
+        t.until("the replay", |s| s.contains("all done")).await;
+        let h = t.history();
+        assert!(h.contains("Read 2 files, searched 1 pattern, listed 1 directory"), "the counts:\n{h}");
+        assert!(!h.contains("Explored"), "no bare header:\n{h}");
     })
     .await
 }
@@ -1902,6 +1982,56 @@ async fn the_resume_picker_refreshes_when_the_background_reconcile_finds_session
         // the refresh keeps the session the cursor was on (the newest then, "fix the flaky test"):
         // the new session lands above it, so the cursor is on the third row of four
         assert!(t.screen().contains("3 of 4"), "{}", t.screen());
+    })
+    .await
+}
+
+/// The refresh replaces the items of the open picker (`sel:update`) instead of opening another:
+/// what the user types the moment it opens is neither lost nor reset when the background
+/// reconcile lands, and once the search is cleared the new session is in the list.
+#[tokio::test]
+async fn typing_into_the_resume_picker_survives_the_background_refresh() {
+    local(async {
+        let mut t = Term::build(json!([]), json!({}), json!({}), 100, 24, write_two_sessions).await;
+        let end = Instant::now() + Duration::from_secs(10);
+        while eval::<i64>(&t.vt.host, "return select(2, mare.store.index_read({ scope = 'all' }))").await < 2 {
+            assert!(Instant::now() < end, "the startup reconcile never indexed the sessions");
+            t.step().await;
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let dir = t._env.home.path().join("state/sessions").join(mare_store::cwd_slug(&t._env.cwd));
+        let lines = [
+            json!({ "type": "session", "version": 2, "id": "sc", "cwd": t._env.cwd }),
+            json!({ "type": "message", "id": "sc-1", "parent": null,
+                "message": { "role": "user", "content": [{ "type": "text", "text": "write the changelog" }] } }),
+        ];
+        std::fs::write(
+            dir.join("2026-01-03T00-00-00_ccc.jsonl"),
+            lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+        )
+        .unwrap();
+        t.submit("/resume").await;
+        // typed the moment the picker is open: the refresh lands around these keys
+        t.until("the picker", |s| s.contains("Resume session")).await;
+        t.vt.type_str("flaky");
+        t.until("the picker narrowed to the typed search", |s| {
+            s.contains("fix the flaky test") && !s.contains("refactor the parser")
+        })
+        .await;
+        // let the refresh land, then clear the search: the session found meanwhile is listed
+        let end = Instant::now() + Duration::from_secs(10);
+        while eval::<i64>(&t.vt.host, "return select(2, mare.store.index_read({ scope = 'all' }))").await < 3 {
+            assert!(Instant::now() < end, "the reconcile never indexed the new session");
+            t.step().await;
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        t.step().await;
+        assert!(t.screen().contains("flaky") && !t.screen().contains("refactor the parser"), "{}", t.screen());
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the whole list with the new session", |s| {
+            s.contains("write the changelog") && s.contains("refactor the parser")
+        })
+        .await;
     })
     .await
 }

@@ -309,9 +309,12 @@ pub struct UiShared {
     /// the terminal has reported a focus change at least once: until then focus is unknown (many
     /// terminals never report it), and "only while unfocused" must not swallow everything
     pub focus_known: AtomicBool,
-    /// messages waiting in the agent's queue (set by the ui plugin): with an empty input, ↑ edits
-    /// the last queued message and Enter offers send-now / steer / interrupt (SPEC §6.8)
+    /// messages waiting in the agent's queue (set by the ui plugin): with an empty input, ↑ selects
+    /// a queued message and Enter offers send-now / steer / interrupt (SPEC §6.8)
     pub queued: std::sync::atomic::AtomicUsize,
+    /// the queue editing state (set by the ui plugin, assumed at once by the key handler):
+    /// 0 nothing selected, 1 a queued message selected, 2 one being edited (`queue_keys`)
+    pub queue_mode: std::sync::atomic::AtomicU8,
     /// title of the plugin-supplied transcript view while it is open (`mare.ui.transcript_title`)
     pub transcript_title: RwLock<Option<String>>,
     /// terminal capabilities (static table + startup probe + `ui/caps` listeners): `mare.ui.caps()`
@@ -350,6 +353,7 @@ impl UiShared {
             focused: AtomicBool::new(true),
             focus_known: AtomicBool::new(false),
             queued: std::sync::atomic::AtomicUsize::new(0),
+            queue_mode: std::sync::atomic::AtomicU8::new(0),
             transcript_title: RwLock::new(None),
             caps: RwLock::new(serde_json::Value::Object(Default::default())),
         })

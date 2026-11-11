@@ -478,6 +478,15 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
         })?,
     )?;
     let s = sh!();
+    // set_queue_mode(n): 0 nothing selected, 1 a queued message selected, 2 one being edited
+    ui.set(
+        "set_queue_mode",
+        lua.create_function(move |_, n: u8| {
+            s.queue_mode.store(n, Ordering::Relaxed);
+            Ok(())
+        })?,
+    )?;
+    let s = sh!();
     // focused() -> true / false, or nil while the terminal hasn't reported focus yet
     ui.set(
         "focused",

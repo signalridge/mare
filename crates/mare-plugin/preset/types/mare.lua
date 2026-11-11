@@ -358,10 +358,15 @@ function ui.set_editor(text, opts) end
 ---@param name string
 ---@param value boolean
 function ui.flag(name, value) end
---- How many messages wait in the agent queue (with an empty input, ↑ emits `input/queue-edit`
+--- How many messages wait in the agent queue (with an empty input, ↑ emits `input/queue-select`
 --- and Enter emits `input/queue-menu`).
 ---@param n integer
 function ui.set_queued(n) end
+--- The queue editing state the key handler routes by: 0 nothing selected, 1 a queued message
+--- selected (↑/↓ emit `input/queue-move`, Enter `input/queue-edit`, Delete `input/queue-remove`,
+--- Esc `input/queue-cancel`), 2 one being edited (Esc emits `input/queue-cancel`).
+---@param mode integer
+function ui.set_queue_mode(mode) end
 ---@param text string
 function ui.editor_hint(text) end
 ---@param key string e.g. "ctrl+x"

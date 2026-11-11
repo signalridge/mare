@@ -1550,29 +1550,30 @@ impl App {
             self.history_search();
             return;
         }
+        // queued messages (SPEC §6.8): ↑ selects one, Enter edits it in place (`queue_keys`)
+        match mare_tui::queue_keys::route(
+            self.ui.queue_mode.load(std::sync::atomic::Ordering::Relaxed),
+            self.ui.queued.load(std::sync::atomic::Ordering::Relaxed),
+            self.editor.is_empty(),
+            self.hist_idx.is_some(),
+            self.completion.is_some(),
+            &key,
+        ) {
+            mare_tui::queue_keys::Route::Pass => {}
+            mare_tui::queue_keys::Route::LeaveThenPass => {
+                self.ui.queue_mode.store(mare_tui::queue_keys::OFF, std::sync::atomic::Ordering::Relaxed);
+                self.emit("input/queue-cancel", serde_json::json!({}));
+            }
+            mare_tui::queue_keys::Route::Emit { event, delta, mode } => {
+                self.ui.queue_mode.store(mode, std::sync::atomic::Ordering::Relaxed);
+                self.emit(event, delta.map_or_else(|| serde_json::json!({}), |d| serde_json::json!({ "delta": d })));
+                return;
+            }
+        }
         if let Some(action) = self.keymap.get(&ks).cloned()
             && self.run_action(&action)
         {
             return;
-        }
-        // queued messages (SPEC §6.8): with an empty input, ↑ takes the last queued message back
-        // for editing and Enter opens send-now / steer / interrupt-and-send
-        if self.editor.is_empty()
-            && key.modifiers.is_empty()
-            && self.hist_idx.is_none()
-            && self.ui.queued.load(std::sync::atomic::Ordering::Relaxed) > 0
-        {
-            match key.code {
-                KeyCode::Up => {
-                    self.emit("input/queue-edit", serde_json::json!({}));
-                    return;
-                }
-                KeyCode::Enter => {
-                    self.emit("input/queue-menu", serde_json::json!({}));
-                    return;
-                }
-                _ => {}
-            }
         }
         // `?` on an empty input: all key bindings (Claude Code "? for shortcuts", lazygit menu)
         if self.editor.is_empty()
