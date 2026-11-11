@@ -559,7 +559,9 @@ async fn an_interrupted_persistent_shell_command_gets_sigint_and_the_next_call_k
         let r = call(&h, "bash", json!({ "command": "cd sub && export ESC_X=kept" })).await;
         assert!(text(&r).contains("[Command finished with exit code 0]"), "{r}");
         // the command answers SIGINT only: a stop that starts with SIGTERM never writes the file
-        let cmd = "touch started; sh -c 'trap \"echo int > got_int; exit 0\" INT; trap \"\" TERM; while :; do sleep 0.05; done'";
+        // `started` is written only once the traps are in place: a cancel that lands before them
+        // would end the shell on the default SIGINT and never write `got_int` (a race under load)
+        let cmd = "sh -c 'trap \"echo int > got_int; exit 0\" INT; trap \"\" TERM; touch started; while :; do sleep 0.05; done'";
         global(
             &h,
             "CALL",
