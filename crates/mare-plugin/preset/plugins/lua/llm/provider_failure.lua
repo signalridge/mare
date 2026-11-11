@@ -2,25 +2,82 @@
 -- (SPEC §3.3). Loaded only when a model's provider is missing and some plugin failed (SPEC
 -- §3.2.1: entry layer + lua/). Runs in the llm plugin's env.
 --
--- provider_failure(name) -> reason | nil: `provider-<name>` when that plugin failed, otherwise
--- every failed `provider-*` plugin (one plugin may register several providers); nil when no
--- provider plugin failed.
-return function(name)
-	local exact, any = nil, {}
-	for _, f in ipairs(mare._plugin_failures()) do
-		if f.plugin == "provider-" .. name then
-			exact = f
-		elseif f.plugin:sub(1, 9) == "provider-" then
-			any[#any + 1] = f
+-- provider_failure(name) -> reason | nil: blames the failed plugin that declares provider
+-- `name` — `provider-<name>`, or a plugin that registers several providers under names of its
+-- own (below) — and nobody else. nil when no failed plugin declares it: the model reference is
+-- then simply unknown (a misspelled provider), not "unavailable".
+--
+-- A failed plugin registered nothing, so the names it would have registered come from what it
+-- reads: provider-openai-compat registers one provider per endpoint (its built-in endpoints, the
+-- `endpoints` of its plugin config, and `mare.config.providers` entries speaking Chat Completions);
+-- provider-openai registers openai, opencode-go and the `wire_api = "responses"` entries. The
+-- built-in lists are checked against the plugins' own defaults by a test.
+local M = {}
+
+-- the endpoints provider-openai-compat ships (its `config.endpoints` defaults)
+M.COMPAT_BUILTIN = { "deepseek", "kimi", "openrouter", "ollama" }
+-- the names provider-openai registers on its own
+M.OPENAI_BUILTIN = { "openai", "opencode-go" }
+-- provider names owned by other plugins: never a Chat Completions / Responses endpoint
+local OTHER_BUILTIN = { anthropic = true, google = true, faux = true }
+
+local function listed(list, name)
+	for _, n in ipairs(list) do
+		if n == name then
+			return true
 		end
 	end
-	local list = exact and { exact } or any
-	if #list == 0 then
-		return nil
-	end
-	local parts = {}
-	for _, f in ipairs(list) do
-		parts[#parts + 1] = f.summary
-	end
-	return ("provider %s is unavailable: %s — fix it and /reload"):format(name, table.concat(parts, "; "))
+	return false
 end
+
+local function plugin_config(plugin)
+	local plugins = mare.config and mare.config.plugins
+	return type(plugins) == "table" and type(plugins[plugin]) == "table" and plugins[plugin] or {}
+end
+
+--- `mare.config.providers.<name>` entries: { base_url, wire_api = "chat" (default) | "responses" }
+local function declared_endpoint(name, wire)
+	local pc = mare.config and mare.config.providers and mare.config.providers[name]
+	return type(pc) == "table"
+		and type(pc.base_url) == "string"
+		and (pc.wire_api or "chat") == wire
+		and not OTHER_BUILTIN[name]
+		and not listed(M.OPENAI_BUILTIN, name)
+end
+
+--- does the failed plugin `plugin` declare provider `name`?
+function M.declares(plugin, name)
+	if plugin == "provider-" .. name then
+		return true
+	end
+	if plugin == "provider-openai-compat" then
+		local eps = plugin_config(plugin).endpoints
+		return listed(M.COMPAT_BUILTIN, name)
+			or (type(eps) == "table" and type(eps[name]) == "table")
+			or declared_endpoint(name, "chat")
+	elseif plugin == "provider-openai" then
+		return listed(M.OPENAI_BUILTIN, name) or declared_endpoint(name, "responses")
+	end
+	return false
+end
+
+setmetatable(M, {
+	__call = function(_, name)
+		local list = {}
+		for _, f in ipairs(mare._plugin_failures()) do
+			if f.plugin:sub(1, 9) == "provider-" and M.declares(f.plugin, name) then
+				list[#list + 1] = f
+			end
+		end
+		if #list == 0 then
+			return nil
+		end
+		local parts = {}
+		for _, f in ipairs(list) do
+			parts[#parts + 1] = f.summary
+		end
+		return ("provider %s is unavailable: %s — fix it and /reload"):format(name, table.concat(parts, "; "))
+	end,
+})
+
+return M
