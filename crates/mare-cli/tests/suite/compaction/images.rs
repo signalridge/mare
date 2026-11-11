@@ -1,0 +1,243 @@
+//! Images across compaction: offload to files, limits, estimates and pruning.
+
+use super::*;
+
+/// A provider's "too many images" (error kind image_limit, SPEC §5.5.1) goes through the image
+/// offload stage — the older images first — and the request is sent again.
+#[tokio::test]
+async fn an_image_limit_error_offloads_images_and_sends_again() {
+    local(async {
+        let env = TestEnv::new().await;
+        let refused = json!({ "error": "Too many images in request", "kind": "image_limit" });
+        let h = env.host().faux(json!([refused, { "text": "seen them" }])).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"local msgs = {}
+               for i = 1, 4 do
+                   msgs[#msgs + 1] = { role = "user", content = { { type = "text", text = "look " .. i },
+                       { type = "image", mime = "image/png", data = mare.crypto.base64_encode("PNG-" .. i) } } }
+                   msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "seen" } } }
+               end
+               A:set_messages(nil, msgs)"#,
+        )
+        .await;
+        let res = h.prompt("and now?", json!({})).await.unwrap();
+        assert_eq!(res["text"], "seen them", "{res}");
+        let (inline, refs, errors): (i64, i64, i64) = eval(
+            &h,
+            r#"local inline, refs, errors = 0, 0, 0
+               for _, m in ipairs(A:messages(nil)) do
+                   if m.stop_reason == "error" then errors = errors + 1 end
+                   for _, b in ipairs(m.content) do
+                       if b.type == "image" then inline = inline + 1 end
+                       if b.type == "text" and b.text:find("[Attachment:", 1, true) then refs = refs + 1 end
+                   end
+               end
+               return inline, refs, errors"#,
+        )
+        .await;
+        assert_eq!((inline, refs), (2, 2), "the older two images were offloaded, the latest two kept");
+        assert_eq!(errors, 0, "the refused reply is not kept");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn older_images_are_offloaded_to_files_not_dropped() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "stages": ["offload"] } } });
+        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        assert!(!eval::<bool>(&h, "return package.loaded['compact.projection'] ~= nil").await);
+        // four images (base64 of "PNG-<n>"); the two most recent stay inline
+        exec(
+            &h,
+            r#"local msgs = {}
+               for i = 1, 4 do
+                   msgs[#msgs + 1] = { role = "user", content = { { type = "text", text = "look " .. i },
+                       { type = "image", mime = "image/png", data = mare.crypto.base64_encode("PNG-" .. i) } } }
+                   msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "seen" } } }
+               end
+               A:set_messages(nil, msgs)"#,
+        )
+        .await;
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (ok, inline, refs): (bool, i64, Vec<String>) = eval(
+            &h,
+            r#"local ok = K:run(nil, nil, { reason = "auto" })
+               local inline, refs = 0, {}
+               for _, m in ipairs(A:messages(nil)) do
+                   for _, b in ipairs(m.content) do
+                       if b.type == "image" then inline = inline + 1 end
+                       if b.type == "text" then
+                           local p = b.text:match("%[Attachment: (.-) %(read%-only")
+                           if p then refs[#refs + 1] = p end
+                       end
+                   end
+               end
+               return ok == true, inline, refs"#,
+        )
+        .await;
+        assert!(ok);
+        assert_eq!(inline, 2, "the two most recent images stay");
+        assert_eq!(refs.len(), 2, "the older two became file references");
+        let mut contents: Vec<String> = refs.iter().map(|p| std::fs::read_to_string(p).unwrap()).collect();
+        contents.sort();
+        assert_eq!(contents, ["PNG-1", "PNG-2"], "the files hold the original image bytes");
+        assert!(eval::<bool>(&h, "return package.loaded['compact.projection'] ~= nil").await);
+        h.kernel.reload(Some("compact")).await.unwrap();
+        assert!(!eval::<bool>(&h, "return package.loaded['compact.projection'] ~= nil").await);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn offloaded_images_from_reused_positions_keep_their_own_contents() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "stages": ["offload"], "offload_keep_images": 0 } } });
+        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (first_path, second_path, first, second): (String, String, String, String) = eval(
+            &h,
+            r#"local function offload(bytes)
+                 A:set_messages(nil, {{ role = "user", content = {
+                   { type = "image", mime = "image/png", data = mare.crypto.base64_encode(bytes) }
+                 } }})
+                 K:run(nil, nil, { reason = "auto" })
+                 return A:messages(nil)[1].content[1].text:match("%[Attachment: (.-) %(read%-only")
+               end
+               local a = offload("FIRST-IMAGE")
+               local b = offload("SECOND-IMAGE")
+               return a, b, mare.fs.read(a), mare.fs.read(b)"#,
+        )
+        .await;
+        assert_ne!(first_path, second_path, "different contents must not share an attachment path");
+        assert_eq!(first, "FIRST-IMAGE");
+        assert_eq!(second, "SECOND-IMAGE");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A failed image write or projection record must not let the summary discard the image.
+#[tokio::test]
+async fn image_offload_failures_stop_before_summary_and_leave_context_intact() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "stages": ["local"], "keep_recent_tokens": 1 } } });
+        let h = env.host().faux(json!([{ "text": "must not be requested" }])).config(cfg).build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, RECORD_REQUESTS).await;
+        let (first, second, requests, intact): (String, String, i64, bool) = eval(
+            &h,
+            r#"local function history(data)
+                 A:set_messages(nil, {
+                   { role = "user", content = {{ type = "text", text = "look" }, { type = "image", mime = "image/png", data = data }} },
+                   { role = "assistant", content = {{ type = "text", text = "seen" }} },
+                   { role = "user", content = {{ type = "text", text = "latest" }} },
+                 })
+               end
+               history("")
+               local before = mare.json.encode(A:messages(nil))
+               local _, first = K:run(nil)
+               local intact1 = before == mare.json.encode(A:messages(nil))
+               history(mare.crypto.base64_encode("PNG"))
+               before = mare.json.encode(A:messages(nil))
+               S.append_prune = function() return nil, "disk full" end
+               local _, second = K:run(nil)
+               return tostring(first), tostring(second), #SENT, intact1 and before == mare.json.encode(A:messages(nil))"#,
+        )
+        .await;
+        assert!(first.contains("failed to offload"), "{first}");
+        assert!(second.contains("disk full"), "{second}");
+        assert_eq!(requests, 0);
+        assert!(intact);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// One estimator (pi compaction.ts:276-288, Codex truncate.rs:71-74): an image is a constant, not
+/// its base64; text is bytes / 4 (CJK isn't undercounted); /context's total equals measure().
+#[tokio::test]
+async fn the_estimate_counts_images_as_a_constant_cjk_by_bytes_and_matches_the_context_breakdown() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (empty, with_image, cjk, total, measured): (i64, i64, i64, i64, i64) = eval(
+            &h,
+            r#"local empty = K:measure()
+               A:set_messages(nil, { { role = "user", content = {
+                   { type = "text", text = "screenshot" },
+                   { type = "image", mime = "image/png", data = string.rep("A", 2000000) } } } })
+               local with_image = K:measure()
+               local b = K:measure(nil, { by_source = true })
+               return empty, with_image, mare.text.tokens(string.rep("中", 400)), b.total, K:measure()"#,
+        )
+        .await;
+        let image = with_image - empty;
+        assert!((1200..1300).contains(&image), "a 2 MB screenshot is ~1.2k tokens, not 500k: {image}");
+        assert_eq!(cjk, 300, "400 CJK characters = 1200 bytes / 4");
+        assert_eq!(total, measured, "/context and the compaction trigger agree");
+        assert!(empty > 500, "the system prompt and tool declarations count even with no messages: {empty}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Pruning shrinks text blocks one by one and keeps images (dsh tool-result-pruner.spec.ts:147-170);
+/// a result whose images were offloaded is still prunable (dsh :81).
+#[tokio::test]
+async fn pruning_keeps_images_and_still_prunes_results_whose_images_were_offloaded() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "stages": ["prune"], "prune_tool_result_chars": 2000,
+            "prune_head_chars": 500, "prune_tail_chars": 100, "prune_protect_tokens": 10, "prune_min_saving_tokens": 10 } } });
+        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"local big = "HEAD-ü " .. string.rep("ünïcödé ", 2000) .. " TAIL"
+               A:set_messages(nil, {
+                 { role = "user", content = { { type = "text", text = "go" } } },
+                 { role = "assistant", content = { { type = "tool_call", id = "a", name = "x", arguments = {} },
+                                                   { type = "tool_call", id = "b", name = "x", arguments = {} } } },
+                 { role = "tool_result", tool_call_id = "a", content = { { type = "text", text = big },
+                     { type = "image", mime = "image/png", data = mare.crypto.base64_encode("PNG") },
+                     { type = "text", text = "short note" } } },
+                 { role = "tool_result", tool_call_id = "b", pruned = true, content = { { type = "text", text = big },
+                     { type = "text", text = "[Attachment: /tmp/x.png (read-only image offloaded to save context; re-read the file to view it)]" } } },
+                 { role = "assistant", content = { { type = "text", text = "done" } } },
+                 { role = "user", content = { { type = "text", text = "next" } } },
+               })"#,
+        )
+        .await;
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (ok, a, b): (bool, String, String) = eval(
+            &h,
+            r#"local ok = K:run(nil, nil, { reason = "auto" })
+               local m = A:messages(nil)
+               return ok ~= nil, mare.json.encode(m[3].content), mare.json.encode(m[4].content)"#,
+        )
+        .await;
+        let _ = ok;
+        assert!(a.contains(r#""type":"image""#) && a.contains("short note"), "other blocks stay: {a}");
+        assert!(a.contains("tool result middle pruned") && a.contains("HEAD-ü") && a.contains("TAIL"), "{a}");
+        assert!(b.contains("tool result middle pruned") && b.contains("[Attachment:"), "offloaded, then pruned: {b}");
+        // a second prune leaves already pruned text alone
+        let again: String = eval(&h, r#"K:run(nil, nil, { reason = "auto" }) return mare.json.encode(A:messages(nil)[3].content)"#).await;
+        assert_eq!(again.matches("tool result middle pruned").count(), 1, "{again}");
+        h.shutdown().await;
+    })
+    .await
+}

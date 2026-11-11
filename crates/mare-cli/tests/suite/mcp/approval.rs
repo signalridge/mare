@@ -1,0 +1,191 @@
+//! Approval of project servers, the disabled state, and approval of required servers.
+
+use super::*;
+
+fn project_trusted(b: HostBuilder) -> HostBuilder {
+    let mut b = b;
+    b.opts.project_trusted = true;
+    b
+}
+
+/// Project servers (`.mcp.json`) start only once approved; the approval is keyed by name and a
+/// hash of the configuration, so changing the command asks again. `--approve-mcps` approves.
+#[tokio::test]
+async fn mcp_project_servers_need_approval_keyed_by_config_hash() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "approve");
+        let write = |extra: Value| {
+            let entry = with(fake.entry(json!({})), with(json!({ "tier": "direct" }), extra));
+            std::fs::write(env.cwd.join(".mcp.json"), json!({ "mcpServers": { "proj": entry } }).to_string()).unwrap();
+        };
+        write(json!({}));
+        let state = |h: std::sync::Arc<mare_host::Host>| async move {
+            eval::<String>(
+                &h,
+                r#"local req = { action = "list", lines = {}, code = 0 }
+                   C:emit("mcp/cli", req) return table.concat(req.lines, "\n")"#,
+            )
+            .await
+        };
+        // not approved: not started
+        let h = project_trusted(env.host().no_session()).build().await;
+        expose(&h);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(state(h.clone()).await.contains("needs_approval"));
+        assert_eq!(fake.count("start"), 0);
+        h.shutdown().await;
+        // --approve-mcps: approved and started; remembered
+        let h = project_trusted(env.host().args(json!({ "no_session": true, "approve_mcps": true }))).build().await;
+        expose(&h);
+        wait_until(15, "the approved server", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__proj__echo') ~= nil").await }
+        })
+        .await;
+        h.shutdown().await;
+        let approvals = std::fs::read_to_string(env.home.path().join("state/mcp-approvals.json")).unwrap();
+        assert!(approvals.contains("proj|"), "{approvals}");
+        let h = project_trusted(env.host().no_session()).build().await;
+        expose(&h);
+        wait_until(15, "the remembered approval", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__proj__echo') ~= nil").await }
+        })
+        .await;
+        h.shutdown().await;
+        // the command changed: asks again
+        write(json!({ "env": { "EXTRA": "1" } }));
+        let starts = fake.count("start");
+        let h = project_trusted(env.host().no_session()).build().await;
+        expose(&h);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(state(h.clone()).await.contains("needs_approval"));
+        assert_eq!(fake.count("start"), starts);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `disable` / `enable` are kept per project in `<state>/mcp-disabled.json`; the config file is
+/// never rewritten. The user-level `mcp.json` is a configuration source.
+#[tokio::test]
+async fn mcp_disabled_state_lives_in_the_state_dir_not_the_config() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "disable");
+        let cfg_path = env.config_dir().join("mcp.json");
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        let text =
+            json!({ "mcpServers": { "usr": with(fake.entry(json!({})), json!({ "tier": "direct" })) } }).to_string();
+        std::fs::write(&cfg_path, &text).unwrap();
+        let cli = |action: &'static str| {
+            format!(
+                r#"local req = {{ action = "{action}", server = "usr", lines = {{}}, code = 0 }}
+                   C:emit("mcp/cli", req) return table.concat(req.lines, "\n")"#
+            )
+        };
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        wait_until(15, "the user server", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__usr__echo') ~= nil").await }
+        })
+        .await;
+        let _: String = eval(&h, &cli("disable")).await;
+        assert!(eval::<bool>(&h, "return T:get(nil, 'mcp__usr__echo') == nil").await, "tools withdrawn");
+        h.shutdown().await;
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), text, "config untouched");
+        let state = std::fs::read_to_string(env.home.path().join("state/mcp-disabled.json")).unwrap();
+        assert!(state.contains("usr"), "{state}");
+        let starts = fake.count("start");
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(fake.count("start"), starts, "stays disabled");
+        let _: String = eval(&h, &cli("enable")).await;
+        wait_until(15, "the re-enabled server", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__usr__echo') ~= nil").await }
+        })
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn required_mcp_request_waits_for_interactive_approval() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "startup-approval");
+        let entry = with(fake.entry(json!({})), json!({ "tier": "direct", "required": true }));
+        std::fs::write(env.cwd.join(".mcp.json"), json!({ "mcpServers": { "project": entry } }).to_string()).unwrap();
+        let mut opts = env.host().faux(json!([{ "text": "approved" }])).no_session().opts;
+        opts.mode = mare_shared::ui::Mode::Tui;
+        opts.project_trusted = true;
+        let ui = mare_shared::ui::UiShared::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *ui.tx.write().unwrap() = Some(tx);
+        let h = mare_host::Host::with_ui(opts, ui).await.unwrap();
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(mare_shared::ui::UiCmd::Select { title, reply, .. }) = rx.recv().await
+                    && title.contains("Start the MCP server project")
+                {
+                    break reply;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let host = h.clone();
+        let prompt = tokio::task::spawn_local(async move { host.prompt("hello", json!({})).await });
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert!(!prompt.is_finished(), "required server was refused before its approval decision");
+        reply.send(Some(mare_shared::ui::SelectReply { index: 0, tab: 0, key: None, filter: String::new() })).unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(10), prompt).await.unwrap().unwrap().unwrap();
+        assert_eq!(result["text"], "approved", "{result}");
+        assert_eq!(fake.count("start"), 1);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn declined_required_mcp_approval_blocks_request_without_hanging() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "startup-decline");
+        let entry = with(fake.entry(json!({})), json!({ "tier": "direct", "required": true }));
+        std::fs::write(env.cwd.join(".mcp.json"), json!({ "mcpServers": { "project": entry } }).to_string()).unwrap();
+        let mut opts = env.host().faux(json!([{ "text": "must not run" }])).no_session().opts;
+        opts.mode = mare_shared::ui::Mode::Tui;
+        opts.project_trusted = true;
+        let ui = mare_shared::ui::UiShared::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *ui.tx.write().unwrap() = Some(tx);
+        let h = mare_host::Host::with_ui(opts, ui).await.unwrap();
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(mare_shared::ui::UiCmd::Select { title, reply, .. }) = rx.recv().await
+                    && title.contains("Start the MCP server project")
+                {
+                    break reply;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let host = h.clone();
+        let prompt = tokio::task::spawn_local(async move { host.prompt("hello", json!({})).await });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!prompt.is_finished());
+        reply.send(Some(mare_shared::ui::SelectReply { index: 1, tab: 0, key: None, filter: String::new() })).unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(3), prompt).await.unwrap().unwrap().unwrap();
+        assert!(result["error"].as_str().unwrap_or("").contains("required MCP server project"), "{result}");
+        assert_eq!(fake.count("start"), 0);
+        h.shutdown().await;
+    })
+    .await
+}

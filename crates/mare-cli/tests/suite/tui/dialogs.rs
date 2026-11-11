@@ -1,0 +1,260 @@
+//! Approval dialogs, exit confirmation, notification cards and Lua-driven selects.
+
+use super::*;
+
+/// The approval dialog (read-only preset, a write needs approval): allowing runs the tool,
+/// denying tells the model.
+#[tokio::test]
+async fn the_approval_dialog_allows_and_denies() {
+    local(async {
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "a.txt", "content": "A" } }] },
+            { "text": "wrote a" },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "b.txt", "content": "B" } }] },
+            { "text": "done b" }
+        ]);
+        let cfg = json!({ "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } });
+        let mut t = Term::with(script, cfg, 80, 24).await;
+        let cwd = t._env.cwd.clone();
+        t.submit("write a").await;
+        // the dialog and the running turn (spinner, queue placeholder) are separate events
+        t.until("the approval dialog over the running turn", |s| {
+            s.contains("Allow once") && s.contains("esc to interrupt")
+        })
+        .await;
+        insta::assert_snapshot!("approval_dialog", t.snap().await);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert_eq!(
+            std::fs::read_to_string(cwd.join("a.txt")).ok().as_deref(),
+            Some("A"),
+            "the allowed write didn't land in {}; screen:\n{}",
+            cwd.display(),
+            t.screen()
+        );
+        t.submit("write b").await;
+        t.until("the second dialog", |s| s.contains("Allow once")).await;
+        // `n` denies and asks why; the answer reaches the model in the tool result
+        t.key(KeyCode::Char('n'), Modifiers::NONE);
+        t.until("the reason prompt", |s| s.contains("Tell the model why")).await;
+        t.vt.type_str("use the scratch dir");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert!(!cwd.join("b.txt").exists(), "denied write must not run");
+        global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
+        let messages: String = eval(&t.vt.host, "return mare.json.encode(AG:messages(nil))").await;
+        assert!(messages.contains("declined by the user: use the scratch dir"), "{messages}");
+    })
+    .await
+}
+
+/// The approval keys (Codex approval_overlay.rs): `y` allows once, `a` for the session —
+/// whichever item is highlighted.
+#[tokio::test]
+async fn approval_keys_answer_without_moving_the_selection() {
+    local(async {
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "a.txt", "content": "A" } }] },
+            { "text": "wrote a" },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "b.txt", "content": "B" } }] },
+            { "text": "wrote b" }
+        ]);
+        let cfg = json!({ "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } });
+        let mut t = Term::with(script, cfg, 80, 24).await;
+        let cwd = t._env.cwd.clone();
+        t.submit("write a").await;
+        t.until("the dialog", |s| s.contains("Allow once")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Down, Modifiers::NONE); // on "Deny": the key still decides
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.idle().await;
+        assert!(cwd.join("a.txt").exists(), "y allowed it");
+        t.submit("write b").await;
+        t.until("the second dialog", |s| s.contains("Allow once")).await;
+        t.key(KeyCode::Char('a'), Modifiers::NONE);
+        t.idle().await;
+        assert!(cwd.join("b.txt").exists(), "a allowed it (for the session)");
+    })
+    .await
+}
+
+/// A notification card never covers a popup (the startup "Permissions" toast hid the approval
+/// dialog's preview pane) and never grows the live area for it: with a dialog open it shows only
+/// in rows already above the dialog, else it waits and shows once the dialog closes.
+#[tokio::test]
+async fn notification_cards_stay_clear_of_an_open_dialog() {
+    local(async {
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "a.txt", "content": "PREVIEW-LINE" } }] },
+            { "text": "wrote a" }
+        ]);
+        let cfg = json!({ "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } });
+        let mut t = Term::with(script, cfg, 100, 30).await;
+        t.submit("write a").await;
+        t.until("the dialog", |s| s.contains("Allow once") && s.contains("PREVIEW-LINE")).await;
+        let before = t.screen();
+        exec(&t.vt.host, "mare.ui.notify('TOAST-MARK a notice while the dialog is open', 'info')").await;
+        for _ in 0..5 {
+            t.step().await;
+        }
+        let screen = t.screen();
+        let rows: Vec<&str> = screen.lines().collect();
+        let allow = rows.iter().position(|l| l.contains("Allow once")).unwrap();
+        let top =
+            (0..allow).rev().find(|&i| rows[i].trim_start().starts_with('╭') && !rows[i].starts_with("    ")).unwrap();
+        assert!(rows[top..].iter().all(|l| !l.contains("TOAST-MARK")), "no card over the dialog:\n{screen}");
+        assert!(screen.contains("PREVIEW-LINE") && screen.contains("Deny and stop"), "{screen}");
+        let at = |s: &str| s.lines().position(|l| l.contains("Allow once"));
+        assert_eq!(at(&screen), at(&before), "the dialog didn't move:\n{before}\n---\n{screen}");
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.idle().await;
+        t.until("the card, once the dialog is gone", |s| s.contains("TOAST-MARK")).await;
+    })
+    .await
+}
+
+/// Exiting with a background job still running asks first and lists it; "no" stays, "yes"
+/// leaves; without jobs Ctrl+D leaves at once (SPEC §8.1, Kimi 23921e9f2).
+#[cfg(unix)]
+#[tokio::test]
+async fn exit_with_running_background_jobs_asks_first() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        let jobs = t.vt.host.service_table("jobs").unwrap();
+        t.vt.host.lua().globals().set("J", jobs).unwrap();
+        t.vt.host
+            .lua()
+            .load(r#"JOB = J:start(nil, { kind = "bash", description = "sleep 30", cmd = "sleep", args = { "30" }, background = true })"#)
+            .exec_async()
+            .await
+            .unwrap();
+        t.step().await;
+        // the startup notice card would cover the dialog
+        t.vt.dismiss_notices();
+        t.key(KeyCode::Char('d'), Modifiers::CONTROL);
+        t.until("the exit confirmation", |s| s.contains("1 background job is still") && s.contains("sleep 30")).await;
+        assert!(!t.vt.quit_requested());
+        t.key(KeyCode::Char('n'), Modifiers::NONE);
+        t.until("the dialog to close", |s| !s.contains("still running")).await;
+        assert!(!t.vt.quit_requested(), "answering no stays");
+        t.key(KeyCode::Char('d'), Modifiers::CONTROL);
+        t.until("the exit confirmation again", |s| s.contains("still running")).await;
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        let end = Instant::now() + WAIT;
+        while !t.vt.quit_requested() {
+            assert!(Instant::now() < end, "confirmed exit never quit; screen:\n{}", t.screen());
+            t.step().await;
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        t.vt.host.shutdown().await;
+    })
+    .await
+}
+
+/// Sub-agent approvals waiting behind the open one show as one line at the bottom
+/// (`agent/approval-queue`; Codex `pending_thread_approvals.rs`): the oldest and how many more;
+/// gone once nobody waits.
+#[tokio::test]
+async fn waiting_child_approvals_show_one_line_at_the_bottom() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        let pending = json!({ "pending": [{ "label": "explorer", "run_id": "2" }, { "agent_id": "agent-5" }] });
+        t.vt.host.emit_json("agent/approval-queue", pending).await;
+        t.until("the queue line", |s| s.contains("! approval needed: explorer · run 2 (+1)")).await;
+        t.vt.host.emit_json("agent/approval-queue", json!({ "pending": [] })).await;
+        t.until("the line to go", |s| !s.contains("approval needed")).await;
+    })
+    .await
+}
+
+/// A key binding written as a coroutine of its own (`coroutine.wrap(function() … end)()`) can
+/// wait on a dialog: the async wait passes through the inner coroutine (it used to end there —
+/// the dialog opened, but its answer went nowhere).
+#[tokio::test]
+async fn a_key_binding_can_wait_on_a_dialog_from_a_nested_coroutine() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        exec(
+            &t.vt.host,
+            r#"mare.keymap.set("editor", "<C-x>", function()
+                 coroutine.wrap(function()
+                   local ok = mare.ui.confirm("Nested?")
+                   mare.task.sleep(1)
+                   mare.g.nested = ok and "yes" or "no"
+                 end)()
+               end)"#,
+        )
+        .await;
+        t.step().await;
+        t.ctrl('x');
+        t.until("the dialog", |s| s.contains("Nested?")).await;
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.until("the dialog to close", |s| !s.contains("Nested?")).await;
+        let end = Instant::now() + WAIT;
+        loop {
+            t.step().await;
+            if eval::<Option<String>>(&t.vt.host, "return mare.g.nested").await.as_deref() == Some("yes") {
+                break;
+            }
+            assert!(Instant::now() < end, "the answer never reached the binding");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+}
+
+/// `mare.ui.select{on_open=…}` (W4): `sel:update(items)` replaces the open select's items in
+/// place — the search text, the searching state and the highlighted item (by id) stay — and the
+/// answer is an index into the latest items. A search given up front opens in searching mode:
+/// the first Esc clears it, the second closes the select.
+#[tokio::test]
+async fn an_open_select_updates_its_items_in_place() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"C:spawn(function()
+                 R = { mare.ui.select({
+                   title = "Pick one",
+                   items = { { id = "a", label = "alpha" }, { id = "b", label = "beta" }, { id = "c", label = "gamma" } },
+                   on_open = function(sel) H = sel end,
+                 }) }
+               end)"#,
+        )
+        .await;
+        t.until("the select", |s| s.contains("Pick one") && s.contains("gamma")).await;
+        // search "a" (every item matches), then move to beta
+        t.key(KeyCode::Char('/'), Modifiers::NONE);
+        t.vt.type_str("a");
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.step().await;
+        exec(
+            &t.vt.host,
+            r#"OPEN = H:update({ { id = "n", label = "a new one" }, { id = "c", label = "gamma" }, { id = "b", label = "beta (renamed)" } })"#,
+        )
+        .await;
+        t.until("the new items", |s| s.contains("a new one") && s.contains("beta (renamed)")).await;
+        assert!(!t.screen().contains("alpha"), "{}", t.screen());
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("the select closed", |s| !s.contains("Pick one")).await;
+        let answer: (Option<i64>, bool, bool) = eval(&t.vt.host, "return R and R[1], OPEN, H:update({ 'x' })").await;
+        assert_eq!(answer, (Some(3), true, false), "beta (renamed) is the 3rd new item; closed: no update");
+
+        // a search given up front: Esc clears it first
+        exec(
+            &t.vt.host,
+            r#"R2 = nil
+               C:spawn(function() R2 = { mare.ui.select({ title = "Prefilled", items = { "one", "two" }, filter = "tw" }) } end)"#,
+        )
+        .await;
+        t.until("the prefilled select", |s| s.contains("Prefilled") && s.contains("two") && !s.contains("one")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the cleared search", |s| s.contains("Prefilled") && s.contains("one")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("closed", |s| !s.contains("Prefilled")).await;
+        assert!(eval::<bool>(&t.vt.host, "return R2 ~= nil and R2[1] == nil").await);
+    })
+    .await
+}

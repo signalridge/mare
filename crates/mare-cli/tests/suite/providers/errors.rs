@@ -1,0 +1,226 @@
+//! Error classification: limits, oversize bodies, malformed streams and mid-stream error events.
+
+use super::*;
+
+#[tokio::test]
+async fn auth_error_is_surfaced_without_retry() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/compat", vec![Resp::status(401, r#"{"error":{"message":"bad key"}}"#)]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        let f = h.lua().load(STREAM).into_function().unwrap();
+        let err = f.call_async::<mlua::Value>("deepseek/deepseek-reasoner").await;
+        let text = match err {
+            Err(e) => e.to_string(),
+            Ok(v) => mare_shared::lua::lua_to_json(h.lua(), v).unwrap().to_string(),
+        };
+        assert!(text.contains("401") || text.contains("bad key"), "{text}");
+        assert_eq!(server.count("/compat"), 1, "4xx must not be retried");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// "Too many images" is its own kind in every provider (SPEC §5.5.1: the agent offloads images
+/// and sends again) — not a rate limit ("too many"), not a context overflow, never retried as is.
+#[tokio::test]
+async fn too_many_images_is_an_image_limit_in_every_provider() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let anthropic = r#"{"type":"error","error":{"type":"invalid_request_error","message":"messages.0.content: Too many images in request. Maximum is 100."}}"#;
+        let openai = r#"{"error":{"message":"Too many images in request. Max is 500.","type":"invalid_request_error","code":null}}"#;
+        let google = r#"{"error":{"code":400,"message":"The number of images in the request exceeds the limit.","status":"INVALID_ARGUMENT"}}"#;
+        let compat = r#"{"error":{"message":"image exceeds the maximum allowed size"}}"#;
+        server.route("/anthropic", vec![Resp::status(400, anthropic)]);
+        server.route("/openai", vec![Resp::status(400, openai)]);
+        server.route("/google", vec![Resp::status(400, google)]);
+        server.route("/compat", vec![Resp::status(400, compat)]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        for (model, route) in [
+            ("anthropic/claude-sonnet-5-5", "/anthropic"),
+            ("openai/gpt-6.1-terra", "/openai"),
+            ("google/gemini-2.5-pro", "/google"),
+            ("deepseek/deepseek-reasoner", "/compat"),
+        ] {
+            let msg = stream(&h, model).await;
+            assert_eq!(msg["error_kind"], "image_limit", "{model}: {msg}");
+            assert_eq!(server.count(route), 1, "{model}: not retried as is");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_too_large_request_body_is_not_a_context_overflow() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/compat", vec![Resp::status(413, r#"{"error":{"message":"Request Entity Too Large"}}"#)]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        let msg = stream(&h, "deepseek/deepseek-reasoner").await;
+        assert_eq!(msg["error_kind"], "payload_too_large", "{msg}");
+        assert!(msg["error"].as_str().unwrap().contains("remove large images"), "{msg}");
+        assert_eq!(server.count("/compat"), 1);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn anthropic_malformed_streams_fail_without_retry() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let no_id = "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"name\":\"read\"}}\n\n";
+        let garbage = "event: message_start\ndata: {not json\n\n";
+        server.route("/anthropic", vec![Resp::sse(no_id), Resp::sse(garbage)]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        for n in 1..=2 {
+            let msg = stream(&h, "anthropic/claude-sonnet-5-5").await;
+            assert_eq!(msg["error_kind"], "malformed_response", "{msg}");
+            assert_eq!(server.count("/anthropic"), n, "not retried");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_request_that_keeps_crashing_mare_is_not_sent_again() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/anthropic", vec![Resp::sse(fixture("anthropic.sse"))]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        // three runs died while this request was in flight (each left its mark): the guard is in
+        // core, so it holds whatever plugin sends the request
+        let msg: mlua::Value = h
+            .lua()
+            .load(r#"
+local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+local req = { model = m, session_id = "s1", messages = { { role = "user", content = { { type = "text", text = "boom" } } } } }
+local fp = LLM:fingerprint(nil, req)
+for _ = 1, 3 do mare.crash.begin(fp) end
+return LLM:stream(nil, req, function() end)
+"#)
+            .eval_async()
+            .await
+            .unwrap();
+        let msg = mare_shared::lua::lua_to_json(h.lua(), msg).unwrap();
+        assert_eq!(msg["error_kind"], "crash_limit", "{msg}");
+        assert!(msg["error"].as_str().unwrap().contains("crashed mare 3 times"), "{msg}");
+        assert_eq!(server.count("/anthropic"), 0, "not sent");
+        // asking again: still refused, and the refusal is not counted as another crash
+        let again: mlua::Value = h
+            .lua()
+            .load(r#"
+local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+return LLM:stream(nil, { model = m, session_id = "s1", messages = { { role = "user", content = { { type = "text", text = "boom" } } } } }, function() end)
+"#)
+            .eval_async()
+            .await
+            .unwrap();
+        let again = mare_shared::lua::lua_to_json(h.lua(), again).unwrap();
+        assert_eq!(again["error_kind"], "crash_limit", "{again}");
+        assert!(again["error"].as_str().unwrap().contains("crashed mare 3 times"), "{again}");
+        assert_eq!(server.count("/anthropic"), 0, "still not sent");
+        // a crash guard that can't write its state degrades to unguarded, it doesn't fail requests
+        let ok: mlua::Value = h
+            .lua()
+            .load(r#"
+mare.crash.begin = function() error("read-only state dir") end
+local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+return LLM:stream(nil, { model = m, messages = { { role = "user", content = { { type = "text", text = "other" } } } } }, function() end)
+"#)
+            .eval_async()
+            .await
+            .unwrap();
+        let ok = mare_shared::lua::lua_to_json(h.lua(), ok).unwrap();
+        assert!(ok.get("error").is_none_or(Value::is_null), "{ok}");
+        assert_eq!(server.count("/anthropic"), 1);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Error events inside a 200 stream keep their code / type / status (Codex
+/// sse/responses.rs:388-417): a 429 is a retried rate limit, an exhausted quota is final,
+/// response.failed with server_is_overloaded counts against overloaded_retries.
+#[tokio::test]
+async fn mid_stream_error_events_are_classified_by_their_code() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let rate = compat_events(&[json!({"error":{"message":"slow down please","code":429}})]);
+        let quota = compat_events(&[json!({"error":{"message":"no money","code":"insufficient_quota"}})]);
+        server.route("/compat", vec![Resp::sse(rate), Resp::sse(fixture("openai-compat.sse")), Resp::sse(quota)]);
+        let exhausted = "data: {\"error\":{\"code\":429,\"message\":\"Resource has been exhausted\",\"status\":\"RESOURCE_EXHAUSTED\"}}\n\n";
+        server.route("/google", vec![Resp::sse(exhausted), Resp::sse(fixture("google.sse"))]);
+        let overloaded = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n";
+        server.route("/anthropic", vec![Resp::sse(overloaded), Resp::sse(fixture("anthropic.sse"))]);
+        let failed = responses_event(
+            json!({"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"busy"}}}),
+        );
+        server.route("/openai", vec![Resp::sse(failed)]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+
+        assert_fixture_message("compat", &stream(&h, "deepseek/deepseek-reasoner").await, 0);
+        assert_eq!(server.count("/compat"), 2, "a mid-stream 429 is retried");
+        let msg = ask(&h, "deepseek/deepseek-chat").await;
+        assert_eq!(msg["error_kind"], "quota", "{msg}");
+        assert_eq!(server.count("/compat"), 3, "an exhausted quota is not retried");
+
+        assert_fixture_message("google", &stream(&h, "google/gemini-2.5-pro").await, 0);
+        assert_eq!(server.count("/google"), 2, "RESOURCE_EXHAUSTED mid-stream is a rate limit");
+
+        assert_fixture_message("anthropic", &stream(&h, "anthropic/claude-sonnet-5-5").await, 5);
+        assert_eq!(server.count("/anthropic"), 2);
+
+        let msg = ask(&h, "openai/gpt-6.1-terra").await;
+        assert_eq!(msg["error_kind"], "overloaded", "{msg}");
+        assert_eq!(server.count("/openai"), 4, "1 + overloaded_retries (3)");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Google: function calls without an id get distinct fallback ids; a blocked prompt is a
+/// refusal (not retried); a 200 with a JSON body instead of SSE is read as the chunks.
+#[tokio::test]
+async fn google_missing_call_ids_blocked_prompts_and_json_bodies() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let two_calls = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"read\",\"args\":{\"path\":\"a\"}}}]}}]}\n\n\
+                         data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"read\",\"args\":{\"path\":\"b\"}}}]},\"finishReason\":\"STOP\"}]}\n\n";
+        let blocked = "data: {\"promptFeedback\":{\"blockReason\":\"SAFETY\"},\"usageMetadata\":{\"promptTokenCount\":3}}\n\n";
+        let json_body = r#"[{"candidates":[{"content":{"parts":[{"text":"plain "}]}}]},{"candidates":[{"content":{"parts":[{"text":"json"}]},"finishReason":"STOP"}]}]"#;
+        server.route("/google", vec![Resp::sse(two_calls), Resp::sse(blocked), Resp::status(200, json_body)]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+
+        let msg = ask(&h, "google/gemini-2.5-pro").await;
+        let ids: Vec<&str> = msg["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| b["type"] == "tool_call")
+            .map(|b| b["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.len(), 2, "{msg}");
+        assert!(ids[0] != ids[1] && ids.iter().all(|i| i.starts_with("read_")), "{ids:?}");
+
+        let msg = ask(&h, "google/gemini-2.5-pro").await;
+        assert_eq!(msg["error_kind"], "refusal", "{msg}");
+        assert!(msg["error"].as_str().unwrap().contains("SAFETY"), "{msg}");
+        assert_eq!(server.count("/google"), 2, "a blocked prompt is not retried");
+
+        let msg = ask(&h, "google/gemini-2.5-pro").await;
+        assert_eq!(text_of(&msg), "plain json", "{msg}");
+        assert_eq!(server.count("/google"), 3);
+        h.shutdown().await;
+    })
+    .await
+}

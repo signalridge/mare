@@ -1,0 +1,232 @@
+//! Overlays and pickers: transcript, keys, tree, trust, info, model picker and Lua shells.
+
+use super::*;
+
+#[tokio::test]
+async fn the_transcript_overlay_opens_searches_and_closes() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "needle in the haystack" }]), 60, 14).await;
+        t.submit("find it").await;
+        t.idle().await;
+        t.key(KeyCode::Char('t'), Modifiers::CONTROL);
+        t.until("the transcript", |s| s.contains("needle in the haystack") && s.contains("find it")).await;
+        // `/` search inside the overlay
+        t.key(KeyCode::Char('/'), Modifiers::NONE);
+        t.vt.type_str("needle");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("a match count", |s| s.contains("/needle  1 of")).await;
+        insta::assert_snapshot!("transcript_search", t.snap().await);
+        // Esc clears the search, a second Esc closes the overlay
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the main screen", |s| s.contains('╰')).await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_key_menu_lists_keys() {
+    local(async {
+        let mut t = Term::new(json!([]), 70, 24).await;
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("the key menu", |s| s.contains("─ Keys ─") && s.contains(" of ")).await;
+        insta::assert_snapshot!("key_menu", t.snap().await);
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the menu to close", |s| !s.contains("─ Keys ─")).await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_tree_overlay_lists_the_conversation() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "first answer" }, { "text": "second answer" }]), 80, 24).await;
+        t.submit("question one").await;
+        t.idle().await;
+        t.submit("question two").await;
+        t.idle().await;
+        t.submit("/tree").await;
+        t.until("the tree overlay", |s| s.contains("question one") && s.contains("question two") && s.contains('╭'))
+            .await;
+        insta::assert_snapshot!("tree_overlay", t.snap().await);
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the overlay to close", |s| s.contains("Ask mare")).await;
+    })
+    .await
+}
+
+/// The trust overlay (SPEC §3.3 part four): a workspace with project resources and no saved
+/// decision asks after the first frame; Esc means "Not now".
+#[tokio::test]
+async fn the_trust_overlay_asks_about_a_folder_with_project_resources() {
+    local(async {
+        let mut t = Term::build(json!([]), json!({}), json!({ "trust_pending": true }), 80, 24, |env| {
+            let skill = env.cwd.join(".mare/skills/demo");
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(skill.join("SKILL.md"), "---\nname: demo\ndescription: d\n---\nbody\n").unwrap();
+        })
+        .await;
+        t.until("the trust overlay", |s| s.contains("Trust this folder?") && s.contains("Trust and load")).await;
+        insta::assert_snapshot!("trust_overlay", t.snap().await);
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the overlay to close", |s| !s.contains("Trust this folder?")).await;
+        drop(t);
+        // a git repository without project resources is asked too (Codex onboarding): the
+        // question is about the read-only start
+        let mut t = Term::build(json!([]), json!({}), json!({ "trust_pending": true }), 80, 24, |env| {
+            std::fs::create_dir_all(env.cwd.join(".git")).unwrap();
+        })
+        .await;
+        t.until("the trust overlay", |s| s.contains("Trust this folder?") && s.contains("start each session")).await;
+        assert!(!t.screen().contains("project resources"), "{}", t.screen());
+    })
+    .await
+}
+
+/// SPEC §6.8: Ctrl+O on a tool call that is already in the scrollback (which an inline UI can't
+/// redraw) opens the transcript, expanded and scrolled to that call, saying why.
+#[tokio::test]
+async fn ctrl_o_on_committed_tool_output_opens_the_transcript_at_it() {
+    local(async {
+        let script = json!([
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "notes.txt" } }] },
+            { "text": "read it" }
+        ]);
+        let mut t = Term::new(script, 80, 20).await;
+        let body: String = (1..=30).map(|i| format!("note line {i}\n")).collect();
+        std::fs::write(t._env.cwd.join("notes.txt"), body).unwrap();
+        t.submit("read the notes").await;
+        t.idle().await;
+        t.until("the answer", |s| s.contains("read it")).await;
+        t.key(KeyCode::Char('o'), Modifiers::CONTROL);
+        t.until("the transcript", |s| s.contains("Transcript")).await;
+        let s = t.screen();
+        assert!(s.contains("already in the scrollback"), "the header says why it opened:\n{s}");
+        assert!(!s.contains("Tool output: expanded"), "no claim that the scrollback was expanded:\n{s}");
+        assert!(s.contains("notes.txt"), "scrolled to the tool call:\n{s}");
+        // Esc returns to the main screen
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the main screen", |s| s.contains("Ask mare")).await;
+    })
+    .await
+}
+
+/// Scrolling an info overlay past its end doesn't pile up: one Up moves back at once.
+#[tokio::test]
+async fn info_overlay_scroll_stops_at_the_end() {
+    local(async {
+        let mut t = Term::new(json!([]), 70, 14).await;
+        t.submit("/help").await;
+        t.until("the help overlay", |s| s.contains(" of ")).await;
+        let footer = |s: &str| {
+            let l = s.lines().find(|l| l.contains(" of ") && l.contains('╯')).unwrap_or_default().to_string();
+            let words: Vec<&str> = l.split_whitespace().collect();
+            let at = words.iter().position(|w| *w == "of").unwrap();
+            (words[at - 1].trim_start_matches('─').parse::<usize>().unwrap(), words[at + 1].parse::<usize>().unwrap())
+        };
+        for _ in 0..200 {
+            t.key(KeyCode::Down, Modifiers::NONE);
+        }
+        t.step().await;
+        let (shown, total) = footer(&t.screen());
+        assert_eq!(shown, total, "at the end");
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.step().await;
+        let (shown, _) = footer(&t.screen());
+        assert_eq!(shown, total - 1, "one Up moves back one line");
+    })
+    .await
+}
+
+/// SPEC §6.3.1 "都是 Lua 组件": the key hint line, the select frame (search line, empty text) and
+/// the confirm dialog come from `mare.ui.KeyHints` / `Select` / `Confirm`; overriding them in Lua
+/// changes what the core draws.
+#[tokio::test]
+async fn overlay_shell_pieces_are_overridable_lua_components() {
+    local(async {
+        let mut t = Term::new(json!([]), 70, 24).await;
+        exec(
+            &t.vt.host,
+            r#"
+            mare.ui.KeyHints.sep = " ~ "
+            mare.ui.Select.empty = "(nothing here)"
+            function mare.ui.Confirm:render(c)
+                return mare.ui.Block(mare.ui.Line({ mare.ui.Span("custom " .. c.prompt) }), { title = "Sure?" })
+            end
+            "#,
+        )
+        .await;
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("the key menu", |s| s.contains("─ Keys ─") && s.contains(" of ")).await;
+        t.until("the hint line from KeyHints", |s| s.contains("run ~ type search ~ Esc back")).await;
+        t.vt.type_str("zzzzqq");
+        t.until("the empty text from Select", |s| s.contains("(nothing here)")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the menu to close", |s| !s.contains("(nothing here)")).await;
+        // a confirm dialog drawn by the replaced Confirm:render
+        let h = t.vt.host.clone();
+        let answer =
+            tokio::task::spawn_local(async move { eval::<bool>(&h, "return mare.ui.confirm('Delete it?')").await });
+        t.until("the custom dialog", |s| s.contains("custom Delete it?") && s.contains("Sure?")).await;
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.step().await;
+        assert!(answer.await.unwrap(), "y answers yes");
+    })
+    .await
+}
+
+/// SPEC §6.8: in the model picker Tab edits the highlighted model's reasoning effort; Alt+M
+/// cycles the favorite models without the picker.
+#[tokio::test]
+async fn model_picker_tab_edits_effort_and_alt_m_cycles_favorites() {
+    local(async {
+        let cfg = json!({ "favorite_models": ["faux/echo", "faux/echo2"], "effort": "low" });
+        let mut t = Term::with(json!([]), cfg, 100, 24).await;
+        t.key(KeyCode::Char('p'), Modifiers::ALT);
+        t.until("the model picker", |s| s.contains("Select model") && s.contains("Tab parameters")).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.until("the effort picker", |s| s.contains("Reasoning effort · faux/echo")).await;
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("effort high", |s| s.contains("Faux Echo high")).await;
+        t.key(KeyCode::Char('m'), Modifiers::ALT);
+        t.until("the next favorite", |s| s.contains("Model: faux/echo2 (2/2)")).await;
+        t.key(KeyCode::Char('m'), Modifiers::ALT);
+        t.until("back to the first", |s| s.contains("Model: faux/echo (1/2)")).await;
+    })
+    .await
+}
+
+// --- batch U2a: command overlays (the commands half; Lua-level tests are in suite::commands) ---
+
+/// /context is an overlay (it stayed 6 seconds as a toast before): the summary, free-space and
+/// total rows stay on screen until a key closes it.
+#[tokio::test]
+async fn context_is_an_overlay_with_free_space_and_a_total() {
+    local(async {
+        let mut t = Term::new(json!([]), 90, 30).await;
+        t.submit("/context").await;
+        t.until("the /context overlay", |s| s.contains("Free space") && s.contains("Compaction summary")).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        t.step().await;
+        assert!(t.screen().contains("Free space"), "still open: {}", t.screen());
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the overlay to close", |s| !s.contains("Free space")).await;
+    })
+    .await
+}
+
+/// /hotkeys lists each binding's description and the editor's own keys (Ctrl+W …), not action ids.
+#[tokio::test]
+async fn hotkeys_list_descriptions_and_the_editor_keys() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 60).await;
+        t.submit("/hotkeys").await;
+        t.until("the key list", |s| s.contains("Input editor")).await;
+        let s = t.screen();
+        assert!(s.contains("Ctrl+T") && s.contains("expanded transcript"), "{s}");
+        assert!(s.contains("Ctrl+W") && s.contains("delete the word before the cursor"), "{s}");
+        assert!(!s.contains("<C-t>"), "keys are written out: {s}");
+    })
+    .await
+}

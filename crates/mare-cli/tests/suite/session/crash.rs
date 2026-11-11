@@ -1,0 +1,356 @@
+//! Crash and clean close: what resume makes of a killed run.
+
+use super::*;
+
+#[tokio::test]
+async fn interrupted_turn_continues_without_a_new_prompt() {
+    local(async {
+        let env = TestEnv::new().await;
+        env.write_session("2026-01-01T00-00-00_test.jsonl", &[msg("u1", None, "user", "do the thing")]);
+        let h = env.host().resume().build().await;
+        assert_eq!(h.state().await["message_count"], 1);
+        let res = h.continue_turn().await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        assert_eq!(h.state().await["message_count"], 2, "continue adds the answer, no new user message");
+        assert_eq!(h.continue_turn().await.unwrap()["error"], "nothing to continue");
+        h.shutdown().await;
+    })
+    .await
+}
+
+// --- crash windows (SPEC §3.6 part 4, §8): a real `mare` process is killed (SIGKILL) at each
+// persistence window, then resumed with `-c`; the verdicts must be in the session file itself.
+
+/// Test-only user plugin: an external tool `effect` (declared idempotent — which must not
+/// matter), a read-only `peek`, and park points that write `ready` and sleep at one window.
+#[cfg(unix)]
+const FAULT_PLUGIN: &str = r#"
+return {
+  name = "fault",
+  inject = { "tools" },
+  apply = function(ctx)
+    local window, dir = mare.env("FAULT_WINDOW"), mare.env("FAULT_DIR")
+    local function park(tag)
+      if tag ~= window then return end
+      mare.fs.write(dir .. "/ready", tag)
+      while true do mare.task.sleep(1000) end
+    end
+    local function obj() return { type = "object", properties = {} } end
+    ctx.tools:register("effect", { description = "side effect", parameters = obj(),
+      side_effect = "external", idempotent = true,
+      execute = function()
+        local prev = mare.fs.read(dir .. "/effects") or ""
+        mare.fs.write(dir .. "/effects", prev .. "x")
+        park("effect")
+        return "effect ok"
+      end })
+    ctx.tools:register("peek", { description = "read", parameters = obj(), side_effect = "read",
+      readonly = true, execute = function() return "peeked" end })
+    ctx:on("tool/before", function(call) if call.name == "effect" then park("prepared") end end)
+    ctx:on("agent/tool-start", function(ev) if ev.call.name == "effect" then park("started") end end)
+    ctx:on("agent/message", function(ev)
+      local m = ev.message
+      if m.role == "tool_result" and m.tool_name == "effect" then park("result") end
+    end)
+  end,
+}
+"#;
+
+/// Run `mare` until it parks at `window`, kill -9 it, resume with `-c`, and return the tool
+/// results persisted in the session file (call id -> texts) plus how often `effect` ran.
+#[cfg(unix)]
+fn crash_and_resume(window: &str) -> (std::collections::HashMap<String, Vec<String>>, String) {
+    use std::process::{Command, Stdio};
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let cwd = dunce::canonicalize(work.path()).unwrap();
+    let dir = cwd.join(".fault");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
+    std::fs::write(home.path().join("config/plugins/fault.lua"), FAULT_PLUGIN).unwrap();
+    let script = |name: &str, v: Value| {
+        let p = dir.join(name);
+        std::fs::write(&p, v.to_string()).unwrap();
+        p
+    };
+    let first =
+        script("s1.json", json!([{ "tool_calls": [{ "name": "effect" }, { "name": "peek" }] }, { "text": "done" }]));
+    let second = script("s2.json", json!([{ "text": "ok" }]));
+    let run = |args: &[&str], faux: &std::path::Path, window: Option<&str>| {
+        let mut c = Command::new(mare_bin());
+        c.args(["--yolo", "--model", "faux/echo"])
+            .args(args)
+            .env("MARE_HOME", home.path())
+            .env("MARE_FAUX_SCRIPT", faux)
+            .env("FAULT_DIR", &dir)
+            .env_remove("FAULT_WINDOW")
+            .current_dir(&cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        if let Some(w) = window {
+            c.env("FAULT_WINDOW", w);
+        }
+        c
+    };
+    let mut child = run(&["-p", "go"], &first, Some(window)).spawn().unwrap();
+    let ready = dir.join("ready");
+    let t0 = std::time::Instant::now();
+    while !ready.exists() {
+        if let Some(st) = child.try_wait().unwrap() {
+            panic!("mare exited ({st}) before parking at {window}");
+        }
+        assert!(t0.elapsed() < std::time::Duration::from_secs(30), "never parked at {window}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    child.kill().unwrap(); // SIGKILL: no cleanup, no flush
+    child.wait().unwrap();
+    let out = run(&["-c", "-p", "what happened?"], &second, None).output().unwrap();
+    assert!(out.status.success(), "resume failed: {}", String::from_utf8_lossy(&out.stderr));
+
+    let mut results: std::collections::HashMap<String, Vec<String>> = Default::default();
+    let mut files = vec![];
+    let mut stack = vec![home.path().join("state/sessions")];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "jsonl") && !p.ends_with("index.jsonl") {
+                files.push(p);
+            }
+        }
+    }
+    for f in files {
+        for line in std::fs::read_to_string(&f).unwrap().lines() {
+            let Ok(e) = serde_json::from_str::<Value>(line) else { continue };
+            let m = &e["message"];
+            if e["type"] == "message" && m["role"] == "tool_result" {
+                let text =
+                    m["content"].as_array().map(|a| a.iter().filter_map(|b| b["text"].as_str()).collect::<String>());
+                results
+                    .entry(m["tool_call_id"].as_str().unwrap_or("").to_string())
+                    .or_default()
+                    .push(text.unwrap_or_default());
+            }
+        }
+    }
+    let effects = std::fs::read_to_string(dir.join("effects")).unwrap_or_default();
+    (results, effects)
+}
+
+#[cfg(unix)]
+fn only(results: &std::collections::HashMap<String, Vec<String>>, id: &str) -> String {
+    let v = results.get(id).unwrap_or_else(|| panic!("no persisted result for {id}: {results:?}"));
+    assert_eq!(v.len(), 1, "exactly one result per call in the session file: {results:?}");
+    v[0].clone()
+}
+
+#[cfg(unix)]
+#[test]
+fn killed_after_prepared_resumes_as_never_started() {
+    let (r, effects) = crash_and_resume("prepared");
+    assert!(only(&r, "call_1_1").starts_with("interrupted: this call never started"), "{r:?}");
+    assert!(only(&r, "call_1_2").starts_with("interrupted:"), "{r:?}");
+    assert_eq!(effects, "", "nothing ran, nothing replayed");
+}
+
+#[cfg(unix)]
+#[test]
+fn killed_after_started_resumes_as_outcome_unknown_even_if_idempotent() {
+    let (r, effects) = crash_and_resume("started");
+    assert!(only(&r, "call_1_1").starts_with("outcome_unknown:"), "{r:?}");
+    assert!(only(&r, "call_1_2").starts_with("interrupted:"), "read-only call: {r:?}");
+    assert_eq!(effects, "", "never auto-replayed");
+}
+
+#[cfg(unix)]
+#[test]
+fn killed_after_the_side_effect_resumes_as_outcome_unknown_not_replayed() {
+    let (r, effects) = crash_and_resume("effect");
+    assert!(only(&r, "call_1_1").starts_with("outcome_unknown:"), "{r:?}");
+    assert_eq!(effects, "x", "the effect happened once and was not replayed");
+}
+
+/// SPEC §3.6 part four: a resumed crashed session writes the results of its unfinished calls at
+/// once — before any prompt — so they are in the file, a second resume adds none, and a fork
+/// made right away carries them.
+#[tokio::test]
+async fn resuming_a_crash_mid_tool_persists_the_missing_results_once() {
+    local(async {
+        let env = TestEnv::new().await;
+        let call = |id: &str, name: &str| json!({ "type": "tool_call", "id": id, "name": name, "arguments": {} });
+        // no `state` record: written by a run that never closed it (a crash)
+        let path = env.write_session(
+            "2026-01-01T00-00-00_cr.jsonl",
+            &[
+                msg("m1", None, "user", "go"),
+                json!({ "type": "message", "id": "m2", "parent": "m1",
+                        "message": { "role": "assistant", "content": [call("c1", "bash"), call("c2", "read")] } }),
+                json!({ "type": "tool_state", "call_id": "c1", "name": "bash", "state": "started",
+                        "side_effect": "external" }),
+            ],
+        );
+        let results = |p: &std::path::Path| -> Vec<(String, String)> {
+            std::fs::read_to_string(p)
+                .unwrap()
+                .lines()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .filter(|e| e["type"] == "message" && e["message"]["role"] == "tool_result")
+                .map(|e| {
+                    let m = &e["message"];
+                    (m["tool_call_id"].as_str().unwrap().to_string(), m["content"][0]["text"].as_str().unwrap().into())
+                })
+                .collect()
+        };
+        let h = env.host().build().await;
+        expose(&h);
+        global(&h, "P", path.to_string_lossy().to_string());
+        let interrupted: bool = eval(&h, "S.load(S, nil, P) return A:interrupted(nil)").await;
+        assert!(interrupted, "the turn can be continued from the written results");
+        h.shutdown().await;
+        let r = results(&path);
+        assert_eq!(r.len(), 2, "one result per call, written at resume: {r:?}");
+        assert!(r[0].0 == "c1" && r[0].1.starts_with("outcome_unknown:"), "{r:?}");
+        assert!(r[1].0 == "c2" && r[1].1.starts_with("interrupted:"), "{r:?}");
+
+        // crash again (no clean close after the next open) and resume: nothing is added twice
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut f, b"{\"type\":\"state\",\"state\":\"running\"}\n").unwrap();
+        drop(f);
+        let h = env.host().build().await;
+        expose(&h);
+        global(&h, "P", path.to_string_lossy().to_string());
+        let _: bool = eval(&h, "S.load(S, nil, P) return true").await;
+        assert_eq!(results(&path).len(), 2, "a second resume adds nothing: {:?}", results(&path));
+        let fork: String = eval(&h, "S:fork(nil, nil, true) return S:info(nil).path").await;
+        h.shutdown().await;
+        assert_eq!(results(std::path::Path::new(&fork)), r, "the fork carries the results");
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[test]
+fn killed_after_the_result_keeps_the_result() {
+    let (r, effects) = crash_and_resume("result");
+    assert_eq!(only(&r, "call_1_1"), "effect ok", "a persisted result is the completion: {r:?}");
+    assert!(only(&r, "call_1_2").starts_with("interrupted:"), "{r:?}");
+    assert_eq!(effects, "x");
+}
+
+/// Open / clean-close markers (SPEC §3.6 part four): a resume tells a crash from a clean exit,
+/// and a request left without a reply by a clean shutdown isn't counted as a crash.
+#[tokio::test]
+async fn a_clean_close_is_told_from_a_crash_on_resume() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "a" }])).build().await;
+        expose(&h);
+        h.prompt("hi", json!({})).await.unwrap();
+        let path: String = eval(&h, "return S:info(nil).path").await;
+        h.shutdown().await;
+        let lines =
+            |p: &str| -> Vec<String> { std::fs::read_to_string(p).unwrap().lines().map(String::from).collect() };
+        let mut file = lines(&path);
+        assert!(file.iter().any(|l| l.contains(r#""state":"running""#)), "{file:?}");
+        assert!(file.last().unwrap().contains(r#""state":"closed""#), "a clean close is the last record: {file:?}");
+        // a request marker without a reply, then the clean close (shutdown mid-request)
+        let marker = json!({ "type": "custom", "kind": "agent/request", "data": { "request_id": "r1", "attempt": 1 } });
+        file.insert(file.len() - 1, marker.to_string());
+        std::fs::write(&path, file.join("\n") + "\n").unwrap();
+
+        let h = env.host().faux(json!([])).resume().build().await;
+        expose(&h);
+        let (crashed, attempt): (bool, i64) =
+            eval(&h, "local p = A:pending_request(nil) return S:info(nil).crashed == true, p and p.attempt or -1")
+                .await;
+        assert!(!crashed);
+        assert_eq!(attempt, 1, "a clean shutdown doesn't count the attempt");
+        h.shutdown().await;
+
+        // the same, killed: no "closed" after the last "running"
+        let mut file = lines(&path);
+        assert!(file.pop().unwrap().contains(r#""state":"closed""#));
+        std::fs::write(&path, file.join("\n") + "\n").unwrap();
+        let h = env.host().faux(json!([])).resume().build().await;
+        expose(&h);
+        let (crashed, attempt): (bool, i64) =
+            eval(&h, "local p = A:pending_request(nil) return S:info(nil).crashed == true, p and p.attempt or -1")
+                .await;
+        assert!(crashed, "no clean close after the last open");
+        assert_eq!(attempt, 2, "a crash counts the attempt");
+        // the markers stay out of the tree (never copied into a fork)
+        let n: i64 = eval(
+            &h,
+            r#"local n = 0 for _, e in ipairs(S:entries(nil)) do if e.type == "state" then n = n + 1 end end return n"#,
+        )
+        .await;
+        assert_eq!(n, 0);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A clean close in the middle of a model request ends the core crash-guard mark (`release`):
+/// the resumed retry of the same request counts no crash. A clean resume also ends a mark an
+/// older run left behind, keeping the count of earlier real crashes.
+#[tokio::test]
+async fn a_clean_close_mid_request_counts_no_crash() {
+    local(async {
+        let env = TestEnv::new().await;
+        let guard = env.home.path().join("state/crash-guard.json");
+        let inflight = |g: &std::path::Path| -> Vec<(String, bool, u64)> {
+            let v: Value =
+                std::fs::read_to_string(g).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+            v["entries"]
+                .as_object()
+                .map(|m| {
+                    m.iter()
+                        .filter(|(k, _)| k.starts_with("req:"))
+                        .map(|(k, e)| (k.clone(), e["inflight"] == true, e["crashes"].as_u64().unwrap_or(0)))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let h = env.host().faux(json!([{ "text": "x".repeat(40_000), "delay_ms": 10 }])).build().await;
+        expose(&h);
+        exec(&h, r#"C:spawn(function() A:prompt(nil, "go") end)"#).await;
+        wait_until(10, "the request in flight", || {
+            let g = guard.clone();
+            async move { inflight(&g).iter().any(|e| e.1) }
+        })
+        .await;
+        h.shutdown().await;
+        let entries = inflight(&guard);
+        assert!(
+            !entries.is_empty() && entries.iter().all(|e| !e.1 && e.2 == 0),
+            "released on the clean close: {entries:?}"
+        );
+
+        // a mark an older run left behind (one real crash before), then a clean close: the
+        // resume ends it and keeps the earlier count
+        let (id, ..) = entries[0].clone();
+        // the cut-off turn may still land its own `finish` after the shutdown: let it
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        mare_binding::crashguard::begin(&guard, &id).unwrap();
+        mare_binding::crashguard::begin(&guard, &id).unwrap();
+        let h = env.host().faux(json!([{ "text": "done" }])).resume().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"local orig = mare.crash.begin
+               mare.crash.begin = function(fp) local n = orig(fp) FP, CRASHES = fp, n return n end"#,
+        )
+        .await;
+        let pending: String = eval(&h, "local p = A:pending_request(nil) return p and ('req:' .. p.id) or ''").await;
+        assert_eq!(pending, id, "the interrupted request is picked up");
+        let res: String = eval(&h, "local r = A:continue(nil) return tostring(r.error)").await;
+        assert_eq!(res, "nil");
+        let (fp, crashes): (String, i64) = eval(&h, "return FP, CRASHES").await;
+        assert_eq!(fp, id);
+        assert_eq!(crashes, 1, "the earlier crash stays counted, the clean close adds none");
+        h.shutdown().await;
+    })
+    .await
+}

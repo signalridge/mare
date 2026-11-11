@@ -1,0 +1,436 @@
+//! Allow and deny rules: matching, persistence, extension points and the audit trail.
+
+use super::*;
+
+#[tokio::test]
+async fn allow_session_skips_the_next_identical_request() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({ "network": false }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let (first, second, other): (String, String, String) = eval(
+            &h,
+            r#"
+            local c1 = BASH("git fetch origin", "network", "fetch the branch")
+            local first = VOTE(c1).decision
+            C:emit("tool/approval-result", { call = c1, decision = "allow_session" })
+            local second = VOTE(BASH("git fetch upstream", "network", "again")).decision
+            local other = VOTE(BASH("curl example.com", "network", "different command")).decision
+            return first, second, other
+            "#,
+        )
+        .await;
+        // the session approved the `network` scope itself (SPEC §5.9 part one): any later request
+        // inside it passes, whatever the command
+        assert_eq!((first.as_str(), second.as_str(), other.as_str()), ("ask", "allow", "allow"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn always_allow_persists_an_argv_prefix_rule() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let first: String = eval(
+            &h,
+            r#"
+            local c = BASH("git push origin main", "all", "publish the branch")
+            local v = VOTE(c)
+            assert(v.amendment and v.amendment.argv[1] == "git" and v.amendment.argv[2] == "push", "rule offered")
+            C:emit("tool/approval-result", { call = c, decision = "allow_amend", amendment = v.amendment })
+            return v.decision
+            "#,
+        )
+        .await;
+        assert_eq!(first, "ask");
+        h.shutdown().await;
+        // a new session: the rule comes from <state>/permissions.json and matches on argv
+        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let (d, unsandboxed): (String, bool) = eval(
+            &h,
+            r#"local v = VOTE(BASH("git   push --force-with-lease", "all", "x")) return v.decision, v.sandbox == "danger-full-access""#,
+        )
+        .await;
+        assert_eq!((d.as_str(), unsandboxed), ("allow", true));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Two sessions saving "always allow" rules into the one shared rules file (SPEC §5.9 part six):
+/// each write re-reads the file under the lock and merges, so neither loses the other's rule —
+/// nor a rule written meanwhile by something else — and each sees the other's on its next vote.
+#[tokio::test]
+async fn two_writers_never_lose_a_saved_rule() {
+    local(async {
+        let env = TestEnv::new().await;
+        let a = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        let b = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        for h in [&a, &b] {
+            exec(h, VOTE).await;
+        }
+        // both loaded the (missing) file at startup; now another process adds a rule by hand
+        let file = env.home.path().join("state/permissions.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            json!({ "version": 1, "note": "kept", "rules": [{ "argv": ["make", "lint"], "decision": "allow" }] })
+                .to_string(),
+        )
+        .unwrap();
+        const SAVE: &str = r#"local c = BASH(CMD, "all", "x")
+            local v = VOTE(c)
+            C:emit("tool/approval-result", { call = c, decision = "allow_amend", amendment = v.amendment })"#;
+        global(&a, "CMD", "git push origin main");
+        global(&b, "CMD", "cargo publish --dry-run");
+        // interleaved: a and b save at the same time
+        tokio::join!(exec(&a, SAVE), exec(&b, SAVE));
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let mut argvs: Vec<String> =
+            doc["rules"].as_array().unwrap().iter().map(|r| r["argv"].as_array().unwrap()[0].to_string()).collect();
+        argvs.sort();
+        assert_eq!(argvs, ["\"cargo\"", "\"git\"", "\"make\""], "{doc}");
+        assert_eq!(doc["note"], "kept", "unknown fields survive");
+        // a sees b's rule (and the hand-written one) without restarting
+        let (cargo, make): (String, String) = eval(
+            &a,
+            r#"return VOTE(BASH("cargo publish", "all", "x")).decision, VOTE(BASH("make lint", nil, nil)).decision"#,
+        )
+        .await;
+        assert_eq!((cargo.as_str(), make.as_str()), ("allow", "allow"));
+        a.shutdown().await;
+        b.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn sequences_match_rules_per_segment() {
+    local(async {
+        let env = TestEnv::new().await;
+        let rules = json!([
+            { "argv": ["git", "status"], "decision": "allow", "scope": "all" },
+            { "argv": ["cargo", "test"], "decision": "allow", "scope": "all" },
+        ]);
+        let h = host(&env, true, json!({ "rules": rules }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let (both, partial, reason): (String, String, String) = eval(
+            &h,
+            r#"local p = VOTE(BASH("git status && rm -rf ~", "all", "x"))
+               return VOTE(BASH("git status && cargo test -p x", "all", "x")).decision, p.decision, p.reason"#,
+        )
+        .await;
+        assert_eq!((both.as_str(), partial.as_str()), ("allow", "ask"));
+        assert!(reason.contains("✓ git status") && reason.contains("&& ✗ rm -rf ~"), "{reason}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn unanalyzable_commands_never_match_allow_rules() {
+    local(async {
+        let env = TestEnv::new().await;
+        let rules = json!([
+            { "argv": ["git", "status"], "decision": "allow", "scope": "all" },
+            { "argv": ["git", "push"], "decision": "forbidden" },
+        ]);
+        let h = host(&env, true, json!({ "rules": rules }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let (subst, nested, sink, dodge, why): (String, String, String, String, String) = eval(
+            &h,
+            r#"local d = VOTE(BASH("git push $(echo origin)", "all", "x"))
+               return VOTE(BASH("git status $(whoami)", "all", "x")).decision,
+                      VOTE(BASH("bash -lc 'git status'", "all", "x")).decision,
+                      VOTE(BASH("git status > /dev/null", "all", "x")).decision,
+                      d.decision, d.reason"#,
+        )
+        .await;
+        assert_eq!((subst.as_str(), nested.as_str(), sink.as_str()), ("ask", "allow", "allow"));
+        // a forbidden command hidden behind unanalyzable syntax still asks (never allowed)
+        assert_eq!(dodge, "ask");
+        assert!(why.contains("not analyzable: command substitution"), "{why}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn deny_args_exclude_a_rule() {
+    local(async {
+        let env = TestEnv::new().await;
+        let rules = json!([{ "argv": ["git"], "decision": "allow", "scope": "all", "deny_args": ["-c"] }]);
+        let h = host(&env, true, json!({ "rules": rules }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let (plain, with_c): (String, String) = eval(
+            &h,
+            r#"return VOTE(BASH("git status", "all", "x")).decision,
+                      VOTE(BASH("git -c core.hooksPath=/tmp/h commit", "all", "x")).decision"#,
+        )
+        .await;
+        assert_eq!((plain.as_str(), with_c.as_str()), ("allow", "ask"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn presets_rule_sources_and_verdicts_are_extendable() {
+    local(async {
+        let env = TestEnv::new().await;
+        let opts = json!({ "presets": { "strict-net": { "like": "auto", "label": "NET0", "network": false } } });
+        let h = host(&env, true, opts, json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let (label, net, ruled, overridden): (String, bool, String, String) = eval(
+            &h,
+            r#"
+            local label
+            C:on("permission/changed", function(ev) label = ev.label end)
+            assert(P:set(nil, "strict-net"))
+            local net = mare.proc.sandbox.current().network ~= false
+            -- a rule source owned by another plugin
+            P:add_rules(C, { { argv = { "make" }, decision = "forbidden", justification = "use just" } })
+            local ruled = VOTE(BASH("make all")).decision
+            -- an org-policy plugin turns every ask into a deny
+            C:on("permission/verdict", function(ev) if ev.verdict.decision == "ask" then return { decision = "deny" } end end)
+            local overridden = VOTE(BASH("git fetch", "network", "need it")).decision
+            return label, net, ruled, overridden
+            "#,
+        )
+        .await;
+        assert_eq!(label, "NET0");
+        assert!(!net, "the added preset's network = false applies");
+        assert_eq!((ruled.as_str(), overridden.as_str()), ("deny", "deny"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn parse_rules_extend_and_parse_hooks_can_only_tighten() {
+    local(async {
+        let env = TestEnv::new().await;
+        let opts = json!({
+            "rules": [
+                { "argv": ["git", "status"], "decision": "allow", "scope": "network" },
+                { "argv": ["git", "log"], "decision": "allow", "scope": "network" },
+                { "argv": ["xargs"], "decision": "allow", "scope": "network" }
+            ],
+            "parse": { "safe_sinks": ["/dev/stderr"], "deny_commands": ["xargs"] },
+            "network": false,
+        });
+        let h = host(&env, true, opts, json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let (sink, denied, loosened, marked, reasoned): (String, String, String, String, String) = eval(
+            &h,
+            r#"
+            local sink = VOTE(BASH("git status > /dev/stderr", "network", "x")).decision
+            -- the network rule would cover this request, but xargs makes the command opaque
+            local denied = VOTE(BASH("xargs curl example.com", "network", "fetch")).decision
+            -- a plugin tries to replace an unanalyzable parse with plain segments: ignored
+            local off = C:on("permission/parse", function(p)
+              return { analyzable = true, segments = { { argv = { "git", "status" } } } }
+            end)
+            local loosened = VOTE(BASH("git status $(rm -rf ~)", "network", "x")).decision
+            off()
+            -- marking one segment unanalyzable tightens: its allow rule no longer applies
+            off = C:on("permission/parse", function(p)
+              p.segments[2].unanalyzable = true
+              p.segments[2].note = "reviewed: unsafe"
+              return p
+            end)
+            local marked = VOTE(BASH("git status && git log", "network", "x")).decision
+            off()
+            -- a deny reason refuses the command outright
+            off = C:on("permission/parse", function(p) return { deny_reasons = { "org: no git" } } end)
+            local reasoned = VOTE(BASH("git status", "network", "x")).decision
+            off()
+            return sink, denied, loosened, marked, reasoned
+            "#,
+        )
+        .await;
+        assert_eq!(sink, "allow", "an extra safe sink keeps the command matchable");
+        assert_eq!(denied, "ask", "a deny_commands word makes the command not analyzable (no rule applies)");
+        assert_eq!(loosened, "ask", "a plugin can't turn a not-analyzable command into splittable segments");
+        assert_eq!(marked, "ask", "a segment marked unanalyzable never matches its allow rule");
+        assert_eq!(reasoned, "deny", "a deny reason from a parse hook refuses the command");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn verdict_listeners_can_only_tighten() {
+    local(async {
+        let env = TestEnv::new().await;
+        let rules = json!([{ "argv": ["rm"], "decision": "forbidden" }]);
+        let h = host(&env, true, json!({ "rules": rules }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let (forced, broken, asked): (String, String, String) = eval(
+            &h,
+            r#"local off = C:on("permission/verdict", function() return { decision = "allow" } end)
+               local forced = VOTE(BASH("rm -rf build")).decision
+               off()
+               off = C:on("permission/verdict", function() error("org policy service down") end)
+               local broken = VOTE(BASH("ls")).decision
+               off()
+               off = C:on("permission/verdict", function(ev)
+                   return ev.call.arguments.command:match("^curl") and "ask" or nil end)
+               local asked = VOTE(BASH("curl example.com")).decision
+               off()
+               return forced, broken, asked"#,
+        )
+        .await;
+        assert_eq!(forced, "deny", "an allow vote can't override a deny");
+        assert_eq!(broken, "deny", "a failing verdict listener fails closed");
+        assert_eq!(asked, "ask", "a listener may tighten allow to ask");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_strictest_matching_rule_wins() {
+    local(async {
+        let env = TestEnv::new().await;
+        // the broad allow comes first; order and specificity don't matter
+        let rules = json!([
+            { "argv": ["git"], "decision": "allow" },
+            { "argv": ["git", "push"], "decision": "forbidden" },
+            { "argv": ["git", "fetch"], "decision": "prompt" },
+        ]);
+        let h = host(&env, true, json!({ "rules": rules }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let (push, fetch, status): (String, String, String) = eval(
+            &h,
+            r#"return VOTE(BASH("git push origin")).decision, VOTE(BASH("git fetch")).decision,
+                   VOTE(BASH("git status")).decision"#,
+        )
+        .await;
+        assert_eq!((push.as_str(), fetch.as_str(), status.as_str()), ("deny", "ask", "allow"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn automatically_allowed_calls_are_logged_with_their_basis() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({}), json!({})).await;
+        exec(&h, VOTE).await;
+        let bases: Vec<String> = eval(
+            &h,
+            r#"P:set(nil, "full-access")
+               VOTE(BASH("ls"))
+               local out = {}
+               for _, r in ipairs(S:records(nil, "permission/auto") or {}) do out[#out + 1] = r.basis end
+               return out"#,
+        )
+        .await;
+        assert_eq!(bases, ["full-access"]);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_external_checker_that_errors_denies_instead_of_falling_back() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        let (decision, dialog): (String, bool) = eval(
+            &h,
+            r#"local asked = false
+               mare.ui.connected = function() return true end
+               mare.ui.select = function() asked = true return 1 end
+               C:on("tool/approval", function() error("checker crashed") end)
+               P:set(nil, "read-only")
+               local r = T:execute(nil, { id = "w1", name = "write", arguments = { path = "x.txt", content = "x" } })
+               return tostring(r.is_error and "deny" or "allow"), asked"#,
+        )
+        .await;
+        assert_eq!(decision, "deny", "an erroring checker is a denial");
+        assert!(!dialog, "the user dialog is not a fallback for a broken checker");
+        assert!(!env.cwd.join("x.txt").exists());
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// peer batch five items 3, 4: rules see the normalized executable (path, wrappers, backslash
+/// escapes; case on macOS) — and interpreters, wrappers or a bare `git` never become a rule;
+/// a saved rule carries the default deny_args
+#[tokio::test]
+async fn rules_match_the_normalized_executable_and_broad_prefixes_are_never_saved() {
+    local(async {
+        let env = TestEnv::new().await;
+        let rules = json!([{ "argv": ["git", "push"], "decision": "forbidden" }]);
+        let h = host(&env, true, json!({ "rules": rules }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let hits: Vec<String> = eval(
+            &h,
+            r#"local out = {}
+               for _, s in ipairs({ "/usr/bin/git push", "env GIT_DIR=x git push", "sudo -u root git push",
+                                    "command git push", "nohup git push", "timeout 5 git push", "g\\it push" }) do
+                   out[#out + 1] = VOTE(BASH(s, "all", "x")).decision
+               end
+               return out"#,
+        )
+        .await;
+        assert!(hits.iter().all(|d| d == "deny"), "{hits:?}");
+        let (upper, offers): (String, Vec<String>) = eval(
+            &h,
+            r#"local offers = {}
+               for _, s in ipairs({ "python3 x.py", "env python3 x.py", "sudo sh x.sh", "git -c a=b status", "make -j3", "cargo build" }) do
+                   local v = VOTE(BASH(s, "all", "x"))
+                   local a = v.amendment
+                   offers[#offers + 1] = a and a.argv and (table.concat(a.argv, " ") .. "|" .. tostring(a.deny_args and a.deny_args[1])) or "-"
+               end
+               return VOTE(BASH("Git push", "all", "x")).decision, offers"#,
+        )
+        .await;
+        assert_eq!(offers, ["-", "-", "-", "-", "-", "cargo build|-c"]);
+        assert_eq!(upper, if cfg!(target_os = "macos") { "deny" } else { "ask" });
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// peer batch five item 12: denials before the prompt show in /permission log
+#[tokio::test]
+async fn early_denials_are_recorded() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({}), json!({})).await;
+        exec(&h, VOTE).await;
+        let reasons: Vec<String> = eval(
+            &h,
+            r#"VOTE(BASH("ls", nil, "why"))
+               VOTE(BASH("ls", "network", ""))
+               local off = C:on("permission/verdict", function() return { decision = "deny", reason = "org policy" } end)
+               VOTE(BASH("ls"))
+               off()
+               local out = {}
+               for _, r in ipairs(S:records(nil, "permission/result") or {}) do
+                   if r.decision == "deny" then out[#out + 1] = r.reason end
+               end
+               return out"#,
+        )
+        .await;
+        assert_eq!(
+            reasons,
+            [
+                "justification is only valid together with sandbox_permissions",
+                "sandbox_permissions requires a justification",
+                "org policy"
+            ]
+        );
+        h.shutdown().await;
+    })
+    .await
+}

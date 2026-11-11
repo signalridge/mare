@@ -1,0 +1,217 @@
+//! Pictures in answers and dropped image paths.
+
+use super::*;
+
+/// SPEC §6.8: dropped image files (pasted as escaped paths, several at once) become `[Image #N]`
+/// attachments that go out with the prompt; other dropped paths stay text.
+#[tokio::test]
+async fn dropped_image_paths_become_image_attachments() {
+    // 1×1 transparent PNG
+    const PNG: [u8; 67] = [
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
+        0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+        0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d,
+        0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    local(async {
+        let mut t = Term::new(json!([{ "text": "seen" }]), 80, 24).await;
+        let cwd = t._env.cwd.clone();
+        std::fs::write(cwd.join("my shot.png"), PNG).unwrap();
+        std::fs::write(cwd.join("b.png"), PNG).unwrap();
+        let a = cwd.join("my shot.png").display().to_string().replace(' ', "\\ ");
+        let b = cwd.join("b.png").display().to_string();
+        t.vt.paste(&format!("{a} '{b}' "));
+        assert_eq!(t.vt.editor_text(), "[Image #1] [Image #2]");
+        t.vt.paste(" /no/such/file.png");
+        assert_eq!(t.vt.editor_text(), "[Image #1] [Image #2] /no/such/file.png", "not a file: text");
+        tokio::time::sleep(Duration::from_millis(200)).await; // past the stray-Enter paste guard
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
+        let n: i64 = eval(
+            &t.vt.host,
+            "local n = 0; for _, m in ipairs(AG:messages(nil)) do for _, b in ipairs(type(m.content) == 'table' and m.content or {}) do if b.type == 'image' then n = n + 1 end end end; return n",
+        )
+        .await;
+        assert_eq!(n, 2, "both images went out with the prompt");
+    })
+    .await
+}
+
+/// A 4×4 PNG (what `mare_tui::image`'s byte snapshots use).
+const TINY_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 4, 8, 6, 0, 0, 0, 169, 241, 158,
+    126, 0, 0, 0, 79, 73, 68, 65, 84, 120, 1, 1, 68, 0, 187, 255, 0, 0, 0, 128, 255, 60, 0, 128, 255, 120, 0, 128, 255,
+    180, 0, 128, 255, 0, 0, 60, 128, 255, 60, 60, 128, 255, 120, 60, 128, 255, 180, 60, 128, 255, 0, 0, 120, 128, 255,
+    60, 120, 128, 255, 120, 120, 128, 255, 180, 120, 128, 255, 0, 0, 180, 128, 255, 60, 180, 128, 255, 120, 180, 128,
+    255, 180, 180, 128, 255, 57, 200, 35, 49, 117, 219, 213, 104, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+/// Rows of the screen between the line `from` and the line `to` (exclusive).
+fn rows_between(screen: &str, from: &str, to: &str) -> Vec<String> {
+    let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
+    let a = lines.iter().position(|l| l.ends_with(from)).unwrap_or_else(|| panic!("no {from:?}:\n{screen}"));
+    let b = lines.iter().position(|l| l.ends_with(to)).unwrap_or_else(|| panic!("no {to:?}:\n{screen}"));
+    lines[a + 1..b].iter().map(|l| l.trim().to_string()).collect()
+}
+
+/// SPEC §6.5.1 / §8: a Markdown image in an answer takes its rows in the layout (Kitty: the
+/// sequence rides on the last row, the screen text stays blank), and without a protocol it is
+/// one dim text line. The picture is prepared on the preprocessing queue (SPEC §6.7), not in the
+/// frame: it still arrives, and the finished answer isn't committed with its placeholder.
+#[tokio::test]
+async fn an_answer_image_takes_its_rows_or_shows_a_placeholder() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let pic = dir.path().join("pic.png");
+        std::fs::write(&pic, TINY_PNG).unwrap();
+        // forward slashes: in Markdown `\.` is an escape, so a raw Windows path would lose its
+        // backslashes (Windows accepts `/` in paths)
+        let md = format!("before\n\n![pic]({})\n\nafter", pic.display().to_string().replace('\\', "/"));
+
+        // no protocol: a one-line placeholder in its place
+        let mut t = Term::new(json!([{ "text": md.clone() }]), 60, 20).await;
+        mare_tui::image::set_protocol(mare_tui::image::Protocol::None);
+        t.submit("img").await;
+        t.idle().await;
+        assert_eq!(rows_between(&t.screen(), "before", "after"), ["", "[image: pic.png]", ""]);
+        drop(t);
+
+        // Kitty with 2×2-pixel cells: the 4×4 picture takes 2 rows; the sequence is written
+        let mut t = Term::new(json!([{ "text": md }]), 60, 20).await;
+        mare_tui::image::set_protocol(mare_tui::image::Protocol::Kitty);
+        mare_tui::image::set_cell_px(2, 2);
+        t.vt.output();
+        t.ended = t.vt.turns_ended();
+        t.vt.type_str("img");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        // the picture is prepared off the UI thread (SPEC §6.7): until it's ready its 2 rows are
+        // reserved, so every frame has the same layout — nothing jumps when it arrives
+        let mut bytes = Vec::new();
+        let end = Instant::now() + WAIT;
+        let placed = "\x1b_Ga=T,f=100,q=2,C=1,c=2,r=2,";
+        loop {
+            t.vt.frame().await;
+            let out = t.vt.output();
+            bytes.extend_from_slice(&out);
+            t.parser.process(&out);
+            let screen = t.screen();
+            if screen.lines().any(|l| l.trim_end().ends_with("before"))
+                && screen.lines().any(|l| l.trim_end().ends_with("after"))
+            {
+                assert_eq!(rows_between(&screen, "before", "after"), ["", "", "", ""], "the same rows in every frame");
+            }
+            let ended = t.vt.turns_ended() > t.ended && !t.vt.busy();
+            if ended && screen.contains("after") && String::from_utf8_lossy(&bytes).contains(placed) {
+                break;
+            }
+            assert!(Instant::now() < end, "turn never ended or the picture never arrived; screen:\n{screen}");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let screen = t.screen();
+        assert_eq!(rows_between(&screen, "before", "after"), ["", "", "", ""], "blank, 2 image rows, blank");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("\x1b_Ga=T,f=100,q=2,C=1,c=2,r=2,"), "kitty placement written");
+        assert!(!screen.contains("[image:"), "no text fallback:\n{screen}");
+        mare_tui::image::set_protocol(mare_tui::image::Protocol::None);
+        mare_tui::image::set_cell_px(9, 18);
+    })
+    .await
+}
+
+/// SPEC §6.5.1 / §6.7: a picture that takes a while to prepare has its final rows reserved from
+/// the first frame (read from the file header): the text around it never moves, and it's drawn
+/// in place when ready (pi `image.ts:98-111`, jcode `ui_inline_image.rs:990-997`).
+#[tokio::test]
+async fn a_slow_picture_keeps_its_rows_while_it_is_prepared() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let pic = dir.path().join("big.png");
+        // noise doesn't compress: decoding and scaling it takes a while
+        let mut x: u32 = 0x9e37_79b9;
+        let img = image::RgbImage::from_fn(1200, 1200, |_, _| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            let [a, b, c, _] = x.to_le_bytes();
+            image::Rgb([a, b, c])
+        });
+        img.save(&pic).unwrap();
+        let md = format!("before\n\n![big]({})\n\nafter", pic.display().to_string().replace('\\', "/"));
+        let mut t = Term::new(json!([{ "text": md }]), 60, 45).await;
+        mare_tui::image::set_protocol(mare_tui::image::Protocol::Kitty);
+        mare_tui::image::set_cell_px(8, 16);
+        t.vt.output();
+        t.ended = t.vt.turns_ended();
+        t.vt.type_str("img");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        let mut bytes = Vec::new();
+        let (mut rows, mut reserved_seen) = (None::<Vec<String>>, false);
+        let end = Instant::now() + WAIT;
+        loop {
+            // the startup notice card would cover the answer
+            t.vt.dismiss_notices();
+            t.vt.frame().await;
+            let out = t.vt.output();
+            bytes.extend_from_slice(&out);
+            t.parser.process(&out);
+            let screen = t.screen();
+            assert!(!screen.contains("[image:"), "no text placeholder while waiting:\n{screen}");
+            let placed = String::from_utf8_lossy(&bytes).contains("\x1b_Ga=T,f=100");
+            let has = |w: &str| screen.lines().any(|l| l.trim_end().ends_with(w));
+            if has("before") && has("after") {
+                let now = rows_between(&screen, "before", "after");
+                assert!(now.iter().all(String::is_empty), "{screen}");
+                match &rows {
+                    Some(r) => assert_eq!(r, &now, "the rows never change:\n{screen}"),
+                    None => rows = Some(now),
+                }
+                reserved_seen |= !placed;
+            }
+            if placed && t.vt.turns_ended() > t.ended && !t.vt.busy() && rows.is_some() {
+                break;
+            }
+            assert!(Instant::now() < end, "the picture never arrived; screen:\n{screen}");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(reserved_seen, "a frame drew the reserved rows before the picture was ready");
+        // 16 rows at most (Markdown images), blank lines around it
+        assert_eq!(rows.unwrap().len(), 16 + 2);
+        mare_tui::image::set_protocol(mare_tui::image::Protocol::None);
+        mare_tui::image::set_cell_px(9, 18);
+    })
+    .await
+}
+
+/// SPEC §6.5.1: an answer with more pictures than the encode cache holds (they keep evicting
+/// each other, so they're never all ready at once) still moves to the scrollback once it has
+/// waited the limit — the pictures not ready then are text lines.
+#[tokio::test]
+async fn an_answer_with_more_pictures_than_the_cache_is_committed() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let mut md = String::from("before\n\n");
+        for n in 0..40 {
+            let pic = dir.path().join(format!("p{n}.png"));
+            // a picture of its own: the same PNG with a different tail after IEND
+            let mut png = TINY_PNG.to_vec();
+            png.extend_from_slice(format!("pic-{n}").as_bytes());
+            std::fs::write(&pic, png).unwrap();
+            md += &["![p](", &pic.display().to_string().replace('\\', "/"), ")\n\n"].concat();
+        }
+        md.push_str("after");
+        let mut t = Term::new(json!([{ "text": md }]), 60, 20).await;
+        mare_tui::image::set_protocol(mare_tui::image::Protocol::Kitty);
+        mare_tui::image::set_cell_px(2, 2);
+        mare_tui::image_hold::set_wait_limit(Duration::from_millis(300));
+        t.submit("img").await;
+        t.until_vt("the answer reaches the scrollback", |t| {
+            t.vt.turns_ended() > t.ended && !t.vt.busy() && t.vt.live_blocks() == 0
+        })
+        .await;
+        mare_tui::image::set_protocol(mare_tui::image::Protocol::None);
+        mare_tui::image::set_cell_px(9, 18);
+    })
+    .await
+}

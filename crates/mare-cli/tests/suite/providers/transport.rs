@@ -1,0 +1,268 @@
+//! Transport: request and event hooks, proxy and CA settings, WebSocket and fresh connections.
+
+use super::*;
+
+/// extension points (SPEC §1): configured headers, `provider/request` rewrites the wire request,
+/// `provider/transport` can take it over (the WebSocket transport plugs in here), and
+/// `provider/event` sees raw stream events
+#[tokio::test]
+async fn openai_request_transport_and_event_hooks() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/openai", vec![Resp::sse(fixture("openai-responses.sse"))]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "provider-openai": { "headers": { "x-org": "acme" } } } }),
+        )
+        .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            EVENTS = 0
+            C:on("provider/request", function(w) w.headers["x-hooked"] = "1"; return w end)
+            C:on("provider/event", function(ev) EVENTS = EVENTS + 1 end)
+            "#,
+        )
+        .await;
+        openai_call(&h).await.unwrap();
+        let req = &server.requests()[0];
+        assert_eq!(req.header("x-org"), Some("acme"));
+        assert_eq!(req.header("x-hooked"), Some("1"));
+        assert!(eval::<i64>(&h, "return EVENTS").await > 0, "provider/event saw the stream");
+        // a transport plugin answers instead of HTTP (replays the recorded stream, text marked)
+        global(&h, "SSE", fixture("openai-responses.sse"));
+        exec(
+            &h,
+            r#"
+            C:on("provider/transport", function(t)
+                VIA_TRANSPORT = t.request and t.request.headers["x-hooked"] == "1"
+                local evs = {}
+                for block in (SSE .. "\n\n"):gmatch("(.-)\n\n") do
+                    local data = block:match("data: ([^\n]*)")
+                    if data then evs[#evs + 1] = { data = data } end
+                end
+                local i = 0
+                return { ok = true, status = 200, headers = {}, next_event = function() i = i + 1; return evs[i] end }
+            end)
+            "#,
+        )
+        .await;
+        let res = openai_call(&h).await.unwrap();
+        assert!(res.to_string().contains("Reading it now."), "{res}");
+        assert!(eval::<bool>(&h, "return VIA_TRANSPORT == true").await, "transport got the rewritten request");
+        assert_eq!(server.requests().len(), 1, "the transport took the request; no HTTP call");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn proxy_and_ca_misconfiguration_are_clear_errors() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("ALL_PROXY", "socks5://127.0.0.1:1080");
+        let h = env.host().no_session().build().await;
+        let err: String = eval(&h, r#"local ok, e = pcall(mare.http.request, { url = "http://127.0.0.1:9/", fresh = true }); return tostring(e)"#).await;
+        assert!(err.contains("SOCKS proxies are not supported"), "{err}");
+        h.shutdown().await;
+        env.set_var("ALL_PROXY", "");
+        env.set_var("MARE_CA_CERTIFICATE", env.cwd.join("missing.pem"));
+        let h = env.host().no_session().build().await;
+        let err: String = eval(&h, r#"local ok, e = pcall(mare.http.request, { url = "http://127.0.0.1:9/", fresh = true }); return tostring(e)"#).await;
+        assert!(err.contains("MARE_CA_CERTIFICATE") && err.contains("PEM file"), "{err}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A local Responses WebSocket server: counts connections, records each `response.create`
+/// frame and the handshake's `openai-beta` header, and answers every frame with the events of
+/// the SSE fixture as text frames (the connection stays open, like the real endpoint).
+async fn ws_server() -> (u16, Arc<std::sync::Mutex<(usize, Vec<Value>, Vec<String>)>>) {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(std::sync::Mutex::new((0usize, vec![], vec![])));
+    let events: Vec<String> =
+        fixture("openai-responses.sse").lines().filter_map(|l| l.strip_prefix("data: ").map(str::to_string)).collect();
+    let s2 = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((sock, _)) = listener.accept().await {
+            let seen = s2.clone();
+            let events = events.clone();
+            tokio::spawn(async move {
+                let beta = Arc::new(std::sync::Mutex::new(String::new()));
+                let b2 = beta.clone();
+                #[allow(clippy::result_large_err)] // the signature tungstenite's callback requires
+                let cb =
+                    move |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                          resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                        *b2.lock().unwrap() =
+                            req.headers().get("openai-beta").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                        Ok(resp)
+                    };
+                let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(sock, cb).await else { return };
+                {
+                    let mut g = seen.lock().unwrap();
+                    g.0 += 1;
+                    g.2.push(beta.lock().unwrap().clone());
+                }
+                while let Some(Ok(msg)) = ws.next().await {
+                    let Message::Text(t) = msg else { continue };
+                    seen.lock().unwrap().1.push(serde_json::from_str(t.as_str()).unwrap());
+                    for e in &events {
+                        if ws.send(Message::Text(e.clone().into())).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (port, seen)
+}
+
+/// SPEC §4: Responses over one WebSocket (Codex responses_websocket.rs): `response.create`
+/// frames with the Responses body, the beta header on the handshake, the connection reused by
+/// the next turn instead of a new handshake.
+#[tokio::test]
+async fn openai_websocket_transport_reuses_one_connection_across_turns() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let (port, seen) = ws_server().await;
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "provider-openai": {
+                "base_url": format!("http://127.0.0.1:{port}/openai"), "transport": "websocket" } } }),
+        )
+        .await;
+        let a = openai_call(&h).await.unwrap();
+        let b = openai_call(&h).await.unwrap();
+        assert_eq!(a["stop_reason"], b["stop_reason"]);
+        assert!(!a["content"].as_array().unwrap().is_empty(), "{a}");
+        let g = seen.lock().unwrap().clone();
+        assert_eq!(g.0, 1, "one connection for both turns");
+        assert_eq!(g.1.len(), 2);
+        assert_eq!(g.1[0]["type"], "response.create");
+        assert_eq!(g.1[0]["model"], "gpt-6.1-terra");
+        assert!(g.1[0]["input"].is_array());
+        assert_eq!(g.2[0], "responses_websockets=2026-02-06");
+        assert!(server.requests().is_empty(), "nothing went over HTTP");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// SPEC §4 / §8.1: a WebSocket that can't connect (no upgrade) falls back to HTTP streaming,
+/// and the rest of the session stays on HTTP (no second handshake attempt).
+#[tokio::test]
+async fn openai_websocket_falls_back_to_http_when_the_upgrade_fails() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/openai",
+            vec![
+                Resp::status(404, "no websockets here"),
+                Resp::sse(fixture("openai-responses.sse")),
+                Resp::sse(fixture("openai-responses.sse")),
+            ],
+        );
+        let h =
+            provider_host(&mut env, &server, json!({ "plugins": { "provider-openai": { "transport": "websocket" } } }))
+                .await;
+        openai_call(&h).await.unwrap();
+        openai_call(&h).await.unwrap();
+        let reqs = server.requests();
+        let upgrades = reqs.iter().filter(|r| r.header("upgrade").is_some()).count();
+        assert_eq!(upgrades, 1, "one handshake attempt, then HTTP for the session");
+        assert_eq!(reqs.len(), 3, "the failed handshake + two HTTP streams");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// SPEC §4 extension points on every provider (not only OpenAI): the `headers` option, the
+/// `provider/request` waterfall (here it injects a header) and `provider/event` (raw events).
+#[tokio::test]
+async fn anthropic_google_and_compat_share_the_request_and_event_hooks_and_headers() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/anthropic", vec![Resp::sse(fixture("anthropic.sse"))]);
+        server.route("/google", vec![Resp::sse(fixture("google.sse"))]);
+        server.route("/compat", vec![Resp::sse(fixture("openai-compat.sse"))]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": {
+                "provider-anthropic": { "headers": { "x-team": "blue" } },
+                "provider-google": { "headers": { "x-team": "blue" } },
+                "provider-openai-compat": { "headers": { "x-team": "blue" } },
+            } }),
+        )
+        .await;
+        expose(&h);
+        let counts: Vec<i64> = eval(
+            &h,
+            r#"local seen = {}
+               C:on("provider/request", function(w) w.headers["x-hooked"] = w.provider; return w end)
+               C:on("provider/event", function(ev, info) seen[info.provider] = (seen[info.provider] or 0) + 1 end)
+               local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
+               for _, ref in ipairs({ "anthropic/claude-sonnet-5-5", "google/gemini-2.5-pro", "deepseek/deepseek-reasoner" }) do
+                 local m = assert(LLM:resolve(nil, ref))
+                 LLM:stream(nil, { model = m, system = "S", messages = msgs }, function() end)
+               end
+               return { seen.anthropic or 0, seen.google or 0, seen.deepseek or 0 }"#,
+        )
+        .await;
+        assert!(counts.iter().all(|n| *n > 0), "provider/event fired for every provider: {counts:?}");
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 3);
+        for (r, prov) in reqs.iter().zip(["anthropic", "google", "deepseek"]) {
+            assert_eq!(r.header("x-team"), Some("blue"), "{}: headers option", r.path);
+            assert_eq!(r.header("x-hooked"), Some(prov), "{}: provider/request rewrote it", r.path);
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A transport failure (stream cut) retries on a new connection, never a pooled one; a rate
+/// limit retry keeps the pool (jcode; SPEC §8.1).
+#[tokio::test]
+async fn a_transport_retry_uses_a_fresh_connection() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let full = fixture("anthropic.sse");
+        let rate = r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#;
+        server.route(
+            "/anthropic",
+            vec![
+                Resp::sse(full.clone()).cut(full.len() / 2),
+                Resp::sse(full.clone()),
+                Resp::status(429, rate).header("retry-after", "0"),
+                Resp::sse(full),
+            ],
+        );
+        let h = provider_host(&mut env, &server, json!({})).await;
+        exec(&h, SPY_HTTP).await;
+        assert_fixture_message("anthropic", &stream(&h, "anthropic/claude-sonnet-5-5").await, 5);
+        assert_fixture_message("anthropic", &stream(&h, "anthropic/claude-sonnet-5-5").await, 5);
+        let fresh: Vec<bool> = eval::<mlua::Table>(&h, "return SEEN")
+            .await
+            .sequence_values::<mlua::Table>()
+            .map(|t| t.unwrap().get("fresh").unwrap())
+            .collect();
+        assert_eq!(fresh, [false, true, false, false], "only the retry after the cut stream is fresh");
+        h.shutdown().await;
+    })
+    .await
+}

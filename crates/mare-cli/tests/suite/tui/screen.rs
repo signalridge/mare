@@ -1,0 +1,256 @@
+//! What the screen shows: scrollback, resize, markdown, colour and motion settings.
+
+use super::*;
+
+#[tokio::test]
+async fn an_overflowing_answer_commits_to_scrollback_once_and_keeps_the_input_box() {
+    local(async {
+        let body: String = (1..=40).map(|i| format!("line {i:02}\n\n")).collect();
+        let mut t = Term::new(json!([{ "text": body }]), 50, 12).await;
+        t.submit("long please").await;
+        t.idle().await;
+        let hist = t.history();
+        for i in [1, 20, 40] {
+            let needle = format!("line {i:02}");
+            assert_eq!(hist.matches(&needle).count(), 1, "{needle} committed exactly once:\n{hist}");
+        }
+        // the earliest lines left the screen; the input box is still drawn at the bottom
+        let screen = t.screen();
+        assert!(!screen.contains("line 01"), "{screen}");
+        assert!(screen.contains('╰'), "input box at the bottom:\n{screen}");
+        insta::assert_snapshot!("overflow_screen", t.snap().await);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn resizing_rewraps_history_and_a_resize_mid_stream_loses_nothing() {
+    local(async {
+        let para = "alpha bravo charlie delta echo foxtrot golf hotel india juliett kilo lima mike \
+                    november oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu";
+        let slow = format!("{para} END-OF-STREAM");
+        let mut t = Term::new(json!([{ "text": para }, { "text": slow, "delay_ms": 5 }]), 90, 20).await;
+        t.submit("first").await;
+        t.idle().await;
+        t.resize(40, 20).await;
+        let screen = t.screen();
+        assert!(screen.lines().all(|l| l.trim_end().chars().count() <= 40), "rewrapped to 40:\n{screen}");
+        assert!(screen.contains("zulu"), "{screen}");
+        // resize while the second answer streams: it ends once, complete
+        t.submit("second").await;
+        // count in scrollback and screen: a first-run notice card (Windows) can push the first
+        // answer off the screen
+        t.until_vt("streaming to start", |t| format!("{}{}", t.history(), t.screen()).matches("alpha").count() >= 2)
+            .await;
+        t.resize(70, 20).await;
+        t.idle().await;
+        let hist = t.history();
+        assert_eq!(hist.matches("END-OF-STREAM").count(), 1, "{hist}");
+        insta::assert_snapshot!("after_resize_mid_stream", t.snap().await);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn wide_characters_and_emoji_take_two_columns() {
+    local(async {
+        // multi-byte characters stream across chunk boundaries (faux cuts ~8-byte chunks)
+        let mut t = Term::new(json!([{ "text": "中文😀ok 中文😀ok" }]), 50, 24).await;
+        t.submit("w").await;
+        t.idle().await;
+        t.until("the answer", |s| s.contains("中文")).await;
+        let screen = t.parser.screen();
+        let (rows, cols) = (screen.size().0.get(), screen.size().1.get());
+        let mut found = false;
+        for r in 0..rows {
+            for c in 0..cols {
+                if screen.cell(r, c).is_some_and(|x| x.contents() == "中") {
+                    found = true;
+                    let at = |dc: u16| screen.cell(r, c + dc).map(|x| x.contents().to_string()).unwrap_or_default();
+                    assert!(screen.cell(r, c).unwrap().is_wide(), "中 is wide");
+                    assert_eq!(at(2), "文", "文 starts two columns later");
+                    assert_eq!(at(4), "😀", "the emoji starts after two wide characters");
+                    assert_eq!(at(6), "o", "the emoji takes two columns");
+                }
+            }
+        }
+        assert!(found, "{}", t.screen());
+    })
+    .await
+}
+
+#[tokio::test]
+async fn markdown_answers_render_with_the_styled_elements() {
+    local(async {
+        let md = "# Title\n\nSome `code` here.\n\n- one\n  - nested\n\n```rust\nfn main() {}\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n> quoted";
+        let mut t = Term::new(json!([{ "text": md }]), 60, 30).await;
+        t.submit("md").await;
+        t.idle().await;
+        let screen = t.screen();
+        assert!(screen.contains("Title") && !screen.contains("# Title"), "headings without #:\n{screen}");
+        assert!(screen.contains("rust"), "code card language label:\n{screen}");
+        assert!(screen.contains('▎'), "quote bar:\n{screen}");
+        insta::assert_snapshot!("markdown_answer", t.snap().await);
+    })
+    .await
+}
+
+/// A user message is a full-width bar in the selection color, with the ❯ prompt.
+#[tokio::test]
+async fn user_messages_are_a_full_width_bar() {
+    local(async {
+        // This test checks the colored presentation even when the invoking shell uses NO_COLOR.
+        // Nextest runs each test in its own process, as required by this suite's environment setup.
+        let no_color = std::env::var_os("NO_COLOR");
+        unsafe { std::env::remove_var("NO_COLOR") };
+        let mut t = Term::new(json!([{ "text": "ok" }]), 60, 16).await;
+        if let Some(value) = no_color {
+            unsafe { std::env::set_var("NO_COLOR", value) };
+        }
+        t.submit("hello bar").await;
+        t.idle().await;
+        let screen = t.parser.screen();
+        let row = (0..16u16)
+            .find(|&r| screen.contents_between(r, 0, r, 60).contains("❯ hello bar"))
+            .expect("the user message row");
+        let bg = |c: u16| screen.cell(row, c).map(|c| c.bgcolor()).unwrap_or_default();
+        assert_ne!(bg(0), vt100::Color::Default, "the bar starts at the left edge");
+        assert_eq!(bg(0), bg(4), "under the text too");
+        assert_eq!(bg(0), bg(59), "and reaches the right edge");
+    })
+    .await
+}
+
+/// SPEC §6.5: NO_COLOR keeps every color out of the frames (bold and reverse stay).
+#[tokio::test]
+async fn no_color_writes_no_color_sequences() {
+    local(async {
+        unsafe { std::env::set_var("NO_COLOR", "1") };
+        let mut t = Term::new(json!([{ "text": "plain **bold** `code`" }]), 60, 16).await;
+        t.submit("hi").await;
+        t.idle().await;
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        // the menu can take more than one frame to appear (Windows CI): wait for it, then move the
+        // selection so the next frame redraws the selected row (waiting consumed earlier output)
+        t.until("the key menu", |s| s.contains("─ Keys ─")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.vt.frame().await;
+        let out = String::from_utf8_lossy(&t.vt.output()).into_owned();
+        unsafe { std::env::remove_var("NO_COLOR") };
+        for bad in ["[38;", "[48;", "[3m", "[2m"] {
+            assert!(!out.contains(bad), "{bad:?} in a NO_COLOR frame: {out:?}");
+        }
+        assert!(out.contains("\x1b[7m"), "the selected row is reverse video");
+    })
+    .await
+}
+
+/// SPEC §6.5: `reduce_motion` draws a static marker instead of the spinner.
+#[tokio::test]
+async fn reduce_motion_holds_the_spinner_still() {
+    local(async {
+        let slow: String = "word ".repeat(60);
+        let mut t =
+            Term::with(json!([{ "text": slow, "delay_ms": 30 }]), json!({ "reduce_motion": true }), 80, 16).await;
+        t.submit("go").await;
+        t.until("the working line", |s| {
+            s.lines().any(|l| l.trim_start().starts_with("• ") && l.contains("esc to interrupt"))
+        })
+        .await;
+        let spinning = |s: &str| s.chars().any(|c| mare_tui::render::SPINNER.iter().any(|g| g.starts_with(c)));
+        assert!(!spinning(&t.screen()), "no braille spinner:\n{}", t.screen());
+        t.idle().await;
+    })
+    .await
+}
+
+/// SPEC §6.5: TERM=dumb runs a plain line-by-line session — no escape sequences at all, the
+/// answer printed as text.
+#[tokio::test]
+async fn the_dumb_terminal_session_is_plain_text() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut b = env.host().faux(json!([{ "text": "Hello **there**\n\n- one\n- two" }]));
+        b.opts.mode = Mode::Tui;
+        let out = mare_cli::testkit::plain_session(b.opts, 60, "hi\n").await.unwrap();
+        assert!(!out.contains('\x1b'), "no escape sequences: {out:?}");
+        assert!(out.contains("Hello there") && out.contains("one") && out.contains("two"), "{out}");
+    })
+    .await
+}
+
+/// SPEC §6.4.1 "窗口缩放" (Codex): every resize clears the scrollback (CSI 3J) and replays the
+/// whole conversation at the new width — one copy of it in the terminal, however often the
+/// window changes (the old "visible" replay left a screenful behind per resize).
+#[tokio::test]
+async fn resizing_keeps_one_copy_of_the_conversation() {
+    local(async {
+        let para = "alpha bravo charlie delta echo foxtrot golf hotel india juliett kilo lima mike \
+                    november oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu";
+        let mut t = Term::new(json!([{ "text": para }, { "text": "second answer" }]), 90, 12).await;
+        t.submit("first").await;
+        t.idle().await;
+        t.submit("second").await;
+        t.idle().await;
+        for (w, h) in [(40, 12), (90, 12), (60, 10), (90, 12)] {
+            t.resize(w, h).await;
+            let hist = t.history();
+            assert_eq!(hist.matches("zulu").count(), 1, "{w}x{h}:\n{hist}");
+            assert_eq!(hist.matches("second answer").count(), 1, "{w}x{h}:\n{hist}");
+        }
+        t.vt.dismiss_notices();
+        t.step().await;
+        insta::assert_snapshot!("resize_full_replay", trimmed(&t.history()));
+    })
+    .await
+}
+
+/// Consecutive reads, searches and listings are one group whose header counts them (Claude Code's
+/// "Read 3 files, searched 2 patterns"): a file read twice is one file, singular and plural.
+#[tokio::test]
+async fn an_exploration_group_header_counts_what_was_read_and_searched() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 30).await;
+        let call = |id: &str, cmd: &str| json!({ "type": "tool_call", "id": id, "name": "bash", "arguments": { "command": cmd } });
+        let result = |id: &str| json!({ "role": "tool_result", "tool_call_id": id, "tool_name": "bash",
+            "content": [{ "type": "text", "text": "ok" }], "is_error": false, "details": { "code": 0, "output": "ok" } });
+        let cmds = ["cat a.txt", "cat b.txt", "cat a.txt", "rg foo src", "ls docs"];
+        let calls: Vec<_> = cmds.iter().enumerate().map(|(i, c)| call(&format!("c{i}"), c)).collect();
+        let mut msgs = vec![
+            json!({ "role": "user", "content": [{ "type": "text", "text": "go" }] }),
+            json!({ "role": "assistant", "content": calls }),
+        ];
+        msgs.extend((0..cmds.len()).map(|i| result(&format!("c{i}"))));
+        msgs.push(json!({ "role": "assistant", "content": [{ "type": "text", "text": "all done" }] }));
+        t.vt.host.emit_json("session/loaded", json!({ "messages": msgs })).await;
+        t.until("the replay", |s| s.contains("all done")).await;
+        let h = t.history();
+        assert!(h.contains("Read 2 files, searched 1 pattern, listed 1 directory"), "the counts:\n{h}");
+        assert!(!h.contains("Explored"), "no bare header:\n{h}");
+    })
+    .await
+}
+
+/// SPEC §3.6 part five (Claude Code's hook errors): a handler that fails during a turn is shown
+/// under that turn's prompt as one short line, every turn, with no notice card and no traceback;
+/// outside a turn it is the one-line notice.
+#[tokio::test]
+async fn a_failing_hook_is_shown_under_each_prompt() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "one" }, { "text": "two" }]), 90, 30).await;
+        expose(&t.vt.host);
+        exec(&t.vt.host, r#"C:on("agent/start", function() error("hook boom") end)"#).await;
+        for prompt in ["first", "second"] {
+            t.submit(prompt).await;
+            t.idle().await;
+        }
+        t.until("two inline lines", |s| s.matches("hook `agent/start` failed: ").count() == 2).await;
+        let screen = t.screen();
+        assert!(screen.contains("⎿  plugin `") && screen.contains("hook boom"), "{screen}");
+        assert!(!screen.contains("see /plugins") && !screen.contains("traceback"), "no card, no traceback:\n{screen}");
+        exec(&t.vt.host, r#"C:on("probe/idle", function() error("idle boom") end)"#).await;
+        t.vt.host.kernel.emit("probe/idle", mlua::MultiValue::new()).await;
+        t.until("the notice outside a turn", |s| s.contains("idle boom") && s.contains("see /plugins")).await;
+    })
+    .await
+}
