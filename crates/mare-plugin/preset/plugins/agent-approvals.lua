@@ -1,6 +1,6 @@
 -- agent-approvals: how a sub-agent's approval request looks in the parent (SPEC §5.9 part six) —
--- the dialog titled with the sub-agent, its run and task, and the text of the rule it offers to
--- remember.
+-- the dialog titled with the sub-agent, its run and task, the text of the rule it offers to
+-- remember, and the line under the editor listing the requests waiting their turn.
 --
 -- Presentation only (dsh `client/ui-approval` beside the `ApprovalService` policy): the host keeps
 -- the queue (one dialog at a time, in arrival order), the rule snapshot and its one-time token,
@@ -12,12 +12,34 @@
 -- dialog; `rule` is a copy of what the host stores, whatever the answer carries.
 return {
 	name = "agent-approvals",
-	desc = "the parent's dialog for sub-agent approvals",
+	optional = { "ui" },
+	desc = "the parent's dialog and waiting line for sub-agent approvals",
 	apply = function(ctx)
 		local dialog = require("agent-approvals.dialog")
+		local line = require("agent-approvals.line")
 
 		ctx:on("agent/approval-dialog", function(ev)
 			return dialog.ask(ev)
+		end)
+
+		if not ctx.ui then
+			return
+		end
+		local waiting = {}
+		ctx.ui:widget("agent-approvals", {
+			slot = "below-editor",
+			-- after any other widget there (where the line has always been)
+			order = 1000,
+			render = function()
+				return line.render(waiting)
+			end,
+		})
+		ctx:on("agent/approval-queue", function(ev)
+			waiting = {}
+			for i, o in ipairs(type(ev) == "table" and ev.pending or {}) do
+				waiting[i] = line.label_of(o)
+			end
+			ctx.ui:invalidate("agent-approvals")
 		end)
 	end,
 }

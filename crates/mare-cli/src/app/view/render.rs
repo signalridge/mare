@@ -313,9 +313,6 @@ impl App {
                 live.extend(render_node(n, w, &theme, frame));
             }
         }
-        if let Some(l) = self.pending_approvals.line(&theme) {
-            live.extend(wrap_line(&l, w));
-        }
         // status bar
         live.push(self.status_line(w, &theme, frame));
         let max_h = self.height.saturating_sub(1).max(4);

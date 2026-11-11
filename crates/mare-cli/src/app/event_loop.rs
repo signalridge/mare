@@ -490,7 +490,6 @@ pub async fn run(
                     AppMsg::StartupReady => app.startup_ready(),
                     AppMsg::StartupFailed(error, kind) => app.startup_failed(error, kind),
                     AppMsg::StartupRecovered => app.startup_recovered(),
-                    AppMsg::PendingApprovals(l) => app.pending_approvals.set(l),
                     AppMsg::SetEditor(text) => app.editor.set_text(&text),
                     AppMsg::Caps(caps) => app.apply_caps(caps),
                     AppMsg::CommitReady(id, lines) => app.commit_ready(id, lines),
