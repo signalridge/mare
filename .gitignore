@@ -1,3 +1,6 @@
 /target
 # an agent-local cargo target dir (never commit; safe to delete)
 /target-wt
+
+# eval fixtures may legitimately be logs; a global "*.log" ignore must not drop them
+!/evals/tasks/**/*.log
