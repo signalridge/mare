@@ -34,7 +34,7 @@ pub use lua_env::watchdog::install_watchdog;
 pub use plugins::ctx_api::{DEFAULT_POLICY_TIMEOUT, root_ctx};
 pub use plugins::overrides::OverrideRefusal;
 pub use plugins::reload::ReloadReport;
-pub use source::{Origin, PluginDef, PluginSource};
+pub use source::{Declared, Origin, PluginDef, PluginSource};
 
 struct Listener {
     id: u64,
@@ -71,6 +71,9 @@ struct CtxState {
 struct State {
     next_id: u64,
     defs: Vec<PluginDef>,
+    /// what every definition read for the current config declares, the ones left out
+    /// (`enabled = false`, `mare.builtins`) included ([`Kernel::set_declared`])
+    declared: Vec<Declared>,
     /// plugin name -> ctx id (active only)
     active: HashMap<String, u64>,
     /// activation order (names)

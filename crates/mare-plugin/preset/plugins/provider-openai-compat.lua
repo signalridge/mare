@@ -328,6 +328,8 @@ local EFFORTS = { "low", "medium", "high" }
 return {
 	name = "provider-openai-compat",
 	inject = { "llm" },
+	-- a provider: the minimal profile keeps it (SPEC §3.5.1)
+	tags = { "provider" },
 	config = {
 		headers = {}, -- extra request headers for every endpoint (SPEC §4 "能增补"); per-endpoint `headers` win
 		transport = "auto", -- "auto" | "http" | a transport plugin's name (`provider/transport`)

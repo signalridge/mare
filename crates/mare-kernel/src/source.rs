@@ -76,6 +76,12 @@ pub struct PluginDef {
     pub inject: Vec<String>,
     pub optional: Vec<String>,
     pub provide: Vec<String>,
+    /// `tags = { "provider", … }`: what kind of plugin it is (SPEC §3.5.1); `mare.builtins.profile
+    /// = "minimal"` keeps the built-ins tagged `provider`
+    pub tags: Vec<String>,
+    /// `wires = { "<wire>", … }`: the llm wire formats it registers (`llm:register_wire`), so a
+    /// route can name the wire's plugin while that plugin is turned off or failed
+    pub wires: Vec<String>,
     /// `override = true`: may replace a same-name definition from a lower origin (SPEC §3.5.1)
     pub overrides: bool,
     /// the origin of the definition this one replaced (set when the definitions are merged)
@@ -85,7 +91,22 @@ pub struct PluginDef {
     pub replaced_provide: Vec<String>,
 }
 
+/// What a definition declares about itself (`tags`, `wires`), kept for every definition read
+/// for the current config, the ones turned off included: a route can still name the plugin of
+/// a wire whose plugin is off (dsh reads a package's metadata without running it).
+#[derive(Clone, Debug, Default)]
+pub struct Declared {
+    pub name: String,
+    pub tags: Vec<String>,
+    pub wires: Vec<String>,
+}
+
 impl PluginDef {
+    /// What it declares about itself.
+    pub fn declared(&self) -> Declared {
+        Declared { name: self.name.clone(), tags: self.tags.clone(), wires: self.wires.clone() }
+    }
+
     /// The services this plugin is responsible for: the ones it declares in `provide` and the
     /// ones declared by the definitions it replaced (`override = true`).
     pub fn services(&self) -> Vec<String> {
