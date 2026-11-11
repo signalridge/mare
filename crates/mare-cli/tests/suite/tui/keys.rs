@@ -203,8 +203,10 @@ async fn a_running_command_stops_on_esc_and_ctrl_c_forces_it() {
     local(async {
         // The shell runs `trap` before it starts the sleep, so a process whose whole command line
         // is this (odd) `sleep` says the traps are in place: a stop sent earlier kills the shell
-        // at once and never shows "stopping…" (a race under load). The tool's sandbox lets the
-        // command write no marker file, and its output is shown only when it ends.
+        // at once and never shows "stopping…" (a race under load). The workspace is untrusted
+        // here, so the permissions plugin runs read-only whatever the config says (permissions.lua
+        // clamps an untrusted project to read-only; the status line shows READ): the tool's sandbox
+        // lets the command write no marker file, and its output is shown only when it ends.
         const NAP: &str = "sleep 30.25";
         let script = json!([
             // the traps run in the persistent shell itself, which shares its process group with
@@ -214,7 +216,7 @@ async fn a_running_command_stops_on_esc_and_ctrl_c_forces_it() {
             { "tool_calls": [{ "name": "bash", "arguments": { "command": format!("trap '' INT TERM HUP; {NAP}"), "description": "nap" } }] },
             { "text": "unreachable" }
         ]);
-        let cfg = json!({ "plugins": { "permissions": { "preset": "full-access" } } });
+        let cfg = json!({ "plugins": { "permissions": { "preset": "read-only" } } });
         let mut t = Term::with(script, cfg, 80, 20).await;
         t.submit("nap").await;
         t.until("the command running", |s| s.contains("esc to interrupt") && s.contains("nap")).await;
@@ -222,8 +224,10 @@ async fn a_running_command_stops_on_esc_and_ctrl_c_forces_it() {
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("the stopping hint", |s| s.contains("stopping… (Ctrl+C again to force)")).await;
         // a forced stop reaches only trees already registered (or registering within 3 s). The
-        // window lasts the whole polite stop; it was once a bare 500 ms SIGTERM grace that a
-        // loaded runner could sleep through (CI: "interrupted after 0s", never seen active)
+        // window lasts the whole polite stop. (A past CI failure, "interrupted after 0s" with the
+        // stop never seen active, was not a too-short grace: under bubblewrap the process group
+        // was led by bwrap's monitor, so the polite SIGINT killed the whole sandbox at once; fixed
+        // in platform/process.rs, e860379.)
         t.until_vt("the cancellation to reach the command's process tree", |_| mare_binding::stopping::active()).await;
         t.ctrl('c');
         t.until_vt("the turn to end", |t| !t.vt.busy()).await;
