@@ -1,4 +1,5 @@
 -- Default UI components (Yazi-style) and UI functions (Neovim vim.ui-style).
+-- Kept as one file on purpose: it is the single reference users read when overriding components (SPEC §6.6).
 -- Installed by the core before init.lua runs, so users can override or wrap any of them:
 --
 --   function mare.ui.ToolCall:header(call, state) ... end          -- override
