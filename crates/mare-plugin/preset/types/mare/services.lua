@@ -60,6 +60,8 @@
 --- Provider-side compaction (SPEC §5.5.1, e.g. OpenAI /responses/compact): returns the replacement
 --- history as provider-native items, replayed by the provider's own message conversion.
 ---@field compact? fun(req: {model: mare.Model, system: string, tools: table[], messages: mare.Message[], session_id?: string, cancel?: any}): ({items: table[], model: string}|nil), string|nil
+--- the wire route its requests take (model parameters map to fields per route)
+---@field route? "responses"|"anthropic"|"chat"|"google"
 
 ---@class mare.LlmService
 ---@field EFFORTS string[]
@@ -91,6 +93,59 @@ function LlmService:set_effort(effort) end
 ---@param effort? string
 ---@return string|nil
 function LlmService:clamp_effort(model, effort) end
+--- Every effort value defined for the model (built-in levels plus options rules add).
+---@param model? mare.Model
+---@return string[]|nil
+function LlmService:effort_options(model) end
+
+--- Model parameters (SPEC §3.3.2 模型参数; engine in plugins/lua/llm/params.lua).
+--- A plugin's parameters and wire mappings (provider layer, or "user" for its own config);
+--- dropped when the plugin is disposed.
+---@param rule mare.ParamRule|{when?: fun(model: mare.Model): boolean, where?: string}
+---@param layer? "provider"|"user"
+function LlmService:define_params(rule, layer) end
+--- The model's parameter definitions in order ({id, name, type, list = offered values, options,
+--- default, cycleable, statusline, visible, tooltip}).
+---@param model? mare.Model
+---@return table[]
+function LlmService:param_list(model) end
+--- Every parameter's value by layer and the unsupported-option policy.
+---@param model? mare.Model
+---@param opts? {request?: table<string, any>, only?: table<string, boolean>}
+---@return {params: table<string, any>, sources: table<string, {layer: string, where?: string}>, wanted: table<string, any>, notes: table[], error?: string, route?: string}
+function LlmService:resolve_params(model, opts) end
+--- Writes the request's parameters into wire.body / wire.headers (providers, while building a request).
+---@param req table {model, effort?, params?}
+---@param wire {body: table, headers?: table}
+---@param route string
+---@param opts? {only?: table<string, boolean>, ctx?: table}
+function LlmService:apply_params(req, wire, route, opts) end
+--- Sets a parameter of the current model for this session (remembered in state.json
+--- `model_params` unless opts.save == false); an option it doesn't offer becomes the nearest.
+---@param name string
+---@param value any
+---@param opts? {save?: boolean}
+---@return any|nil used, string|nil err
+function LlmService:set_param(name, value, opts) end
+--- The next offered option of a `cycleable` parameter (dir +1 / -1, wrapping).
+---@return any|nil value, string|nil err
+function LlmService:cycle_param(name, dir) end
+--- The effective parameters of a model: value, source layer, the exact wire fields, options.
+---@param ref? string|mare.Model
+function LlmService:explain_params(ref) end
+---@param ref? string|mare.Model
+---@return string[]
+function LlmService:explain_lines(ref) end
+--- Remembers a parameter value for a model (state.json `model_params`; effort also in the
+--- older `model_efforts`). Never from a child process.
+function LlmService:remember_param(ref, name, value) end
+--- Records an adjustment (shown in /profile, event `llm/params-adjusted`).
+---@param model mare.Model
+---@param note {param: string, from: any, to: any, kind: string}
+function LlmService:note_param(model, note) end
+--- Recent adjustments (clamped / passed as is / on a model switch), oldest first.
+---@return {at_ms: number, model: string, param: string, from: any, to: any, kind: string}[]
+function LlmService:params_log() end
 ---@async
 --- Retries per SPEC §8.1 (shared classifier; Retry-After over `retry_after_max_ms` fails at once;
 --- overloaded at most `overloaded_retries`; ±10% jitter; transport retries on a fresh connection);

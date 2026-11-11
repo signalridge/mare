@@ -22,8 +22,19 @@ return function(ctx, args)
 		return
 	end
 	local m = ctx.llm:current()
-	local levels = E.levels(m)
+	local levels = E.levels(m, ctx.llm)
 	if not levels then
+		local others = {}
+		for _, d in ipairs(m and ctx.llm.param_list and ctx.llm:param_list(m) or {}) do
+			others[#others + 1] = d.id
+		end
+		if #others > 0 then
+			ui.notify(
+				("%s has no effort parameter; its parameters: %s"):format(m.ref, table.concat(others, ", ")),
+				"info"
+			)
+			return
+		end
 		ui.notify((m and m.ref or "No model selected") .. ": no reasoning effort to set", "info")
 		return
 	end

@@ -1,0 +1,209 @@
+//! Golden wire bodies: the exact request body every provider sends for a fixed matrix of models
+//! and reasoning efforts (the session effort clamped to the model, an explicit per-request
+//! effort sent as it is, output caps and provider config). The model-parameters engine must
+//! reproduce these bytes; `MARE_UPDATE_GOLDEN=1` rewrites the files (review the diff).
+
+use std::fmt::Write as _;
+
+use super::*;
+
+const EFFORTS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// Runs every case in order; each one sends exactly one request (no retries, no fallback).
+/// A case: {ref, mode = "default" | "session" | "request" | "compact", effort?, max_tokens?}.
+const DRIVER: &str = r#"
+local cases = mare.json.decode(...)
+local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
+for _, c in ipairs(cases) do
+  local m = assert(LLM:resolve(nil, c.ref), "unknown model " .. c.ref)
+  local req = { model = m, system = "S", session_id = "sess-golden", messages = msgs,
+    max_tokens = c.max_tokens, no_fallback = true }
+  if c.mode == "session" then
+    LLM:set_effort(nil, c.effort, { save = false })
+  elseif c.mode == "request" then
+    req.effort = c.effort
+  end
+  if c.mode == "compact" then
+    req.effort = c.effort
+    LLM:compact_remote(nil, req)
+  else
+    LLM:stream(nil, req, function() end)
+  end
+end
+"#;
+
+fn case(r: &str, mode: &str, effort: Option<&str>, max_tokens: Option<i64>) -> Value {
+    json!({ "ref": r, "mode": mode, "effort": effort, "max_tokens": max_tokens })
+}
+
+async fn golden_host(env: &mut TestEnv, server: &MockServer, extra: Value) -> Arc<Host> {
+    env.set_var("OPENCODE_API_KEY", "test-opencode");
+    env.set_var("OPENROUTER_API_KEY", "test-openrouter");
+    env.set_var("MYRESP_KEY", "test-myresp");
+    let base = &server.base;
+    let ok_responses = || (0..400).map(|_| Resp::sse(responses_text("ok"))).collect::<Vec<_>>();
+    server.route("/openai/responses/compact", vec![Resp::status(200, r#"{"output":[]}"#)]);
+    server.route("/openai", ok_responses());
+    server.route("/og", ok_responses());
+    server.route("/myresp", ok_responses());
+    server.route("/anthropic", vec![Resp::sse(fixture("anthropic-text.sse"))]);
+    server.route("/google", vec![Resp::sse(fixture("google.sse"))]);
+    let compat = Resp::sse(compat_events(&[compat_text("ok"), compat_stop()]));
+    for p in ["/compat", "/openrouter", "/localre"] {
+        server.route(p, vec![compat.clone()]);
+    }
+    let config = json!({
+        "providers": { "myresp": { "wire_api": "responses", "base_url": format!("{base}/myresp"), "api_key_env": "MYRESP_KEY" } },
+        "plugins": {
+            "llm": { "retries": 0 },
+            "provider-openai": { "opencode_go": { "base_url": format!("{base}/og") } },
+            "provider-openai-compat": { "endpoints": {
+                "openrouter": { "base_url": format!("{base}/openrouter") },
+                "localre": { "base_url": format!("{base}/localre"), "no_key": true, "effort_param": "reasoning_effort",
+                    "models": [{ "id": "qwen3", "context_window": 32000, "max_output": 8000, "reasoning": true }] },
+            } },
+        },
+    });
+    let mut config = config;
+    merge(&mut config, extra);
+    provider_host(env, server, config).await
+}
+
+/// JSON objects merge recursively; anything else replaces.
+fn merge(dst: &mut Value, src: Value) {
+    match (dst, src) {
+        (Value::Object(d), Value::Object(s)) => {
+            for (k, v) in s {
+                merge(d.entry(k).or_insert(Value::Null), v);
+            }
+        }
+        (d, s) if !s.is_null() => *d = s,
+        _ => {}
+    }
+}
+
+/// Sends every case, then compares (or with `MARE_UPDATE_GOLDEN=1` writes) the golden file:
+/// per case a `# label` line, the request path and the raw body bytes.
+async fn check(h: &Host, server: &MockServer, cases: &[Value], name: &str) {
+    let f = h.lua().load(DRIVER).into_function().unwrap();
+    f.call_async::<()>(Value::Array(cases.to_vec()).to_string()).await.unwrap_or_else(|e| panic!("{name}: {e}"));
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), cases.len(), "{name}: one request per case");
+    let mut out = String::new();
+    for (c, r) in cases.iter().zip(&reqs) {
+        let label = [&c["ref"], &c["mode"], &c["effort"], &c["max_tokens"]]
+            .iter()
+            .filter(|v| !v.is_null())
+            .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let _ = writeln!(out, "# {label}\nPOST {}\n{}\n", r.path, r.body);
+    }
+    assert!(!out.contains(&server.base), "{name}: no host-specific address in the golden file");
+    let path = format!("{}/tests/fixtures/golden-wire/{name}.txt", env!("CARGO_MANIFEST_DIR"));
+    if std::env::var_os("MARE_UPDATE_GOLDEN").is_some() {
+        std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
+        std::fs::write(&path, &out).unwrap();
+        return;
+    }
+    let want =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e} (MARE_UPDATE_GOLDEN=1 writes it)"));
+    if want != out {
+        let (w, o): (Vec<&str>, Vec<&str>) = (want.lines().collect(), out.lines().collect());
+        let at = w.iter().zip(&o).position(|(a, b)| a != b).unwrap_or(w.len().min(o.len()));
+        panic!(
+            "{name}: wire bodies differ from the golden file at line {}\n  golden: {}\n  now:    {}",
+            at + 1,
+            w.get(at).unwrap_or(&"<end>"),
+            o.get(at).unwrap_or(&"<end>")
+        );
+    }
+}
+
+/// Models whose thinking fields differ by provider, mapping style and declared levels.
+const MATRIX: [&str; 13] = [
+    "openai/gpt-6.1-terra",
+    "openai/gpt-6-luna",
+    "opencode-go/glm-5.3-flash",
+    "opencode-go/deepseek-v4.1-flash",
+    "myresp/some-model",
+    "anthropic/claude-sonnet-5-5",
+    "anthropic/claude-sonnet-4-5",
+    "google/gemini-3-pro-preview",
+    "google/gemini-2.5-pro",
+    "google/gemini-2.5-flash",
+    "deepseek/deepseek-reasoner",
+    "openrouter/anthropic/claude-sonnet-5-5",
+    "localre/qwen3",
+];
+
+/// Default config: the built-in default effort (medium), every session effort clamped to each
+/// model, every explicit request effort, non-reasoning models, output caps and /responses/compact.
+#[tokio::test]
+async fn wire_bodies_match_the_golden_file() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = golden_host(&mut env, &server, Value::Null).await;
+        let mut cases = vec![];
+        for r in MATRIX.iter().chain(&["deepseek/deepseek-chat", "openrouter/deepseek/deepseek-chat"]) {
+            cases.push(case(r, "default", None, None));
+        }
+        for mode in ["session", "request"] {
+            for r in MATRIX {
+                for e in EFFORTS {
+                    cases.push(case(r, mode, Some(e), None));
+                }
+            }
+        }
+        cases.push(case("deepseek/deepseek-chat", "request", Some("high"), None));
+        for (r, n) in [
+            ("anthropic/claude-sonnet-4-5", 2000),
+            ("anthropic/claude-sonnet-4-5", 30000),
+            ("anthropic/claude-sonnet-5-5", 2000),
+            ("openai/gpt-6.1-terra", 1000),
+            ("google/gemini-2.5-pro", 1000),
+            ("deepseek/deepseek-reasoner", 1000),
+        ] {
+            cases.push(case(r, "request", Some("high"), Some(n)));
+        }
+        for e in [None, Some("off"), Some("high"), Some("max")] {
+            cases.push(case("openai/gpt-6.1-terra", "compact", e, None));
+        }
+        check(&h, &server, &cases, "default").await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Provider and global config that reach the wire: the configured default effort, the
+/// Responses verbosity override, Anthropic's thinking budgets and answer headroom.
+#[tokio::test]
+async fn wire_bodies_with_provider_config_match_the_golden_file() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let extra = json!({
+            "effort": "high",
+            "plugins": {
+                "provider-openai": { "verbosity": "medium" },
+                "provider-anthropic": {
+                    "thinking_budgets": { "minimal": 1100, "low": 1200, "medium": 3000, "high": 4000, "xhigh": 5000 },
+                    "answer_headroom": 10,
+                },
+            },
+        });
+        let h = golden_host(&mut env, &server, extra).await;
+        let mut cases = vec![];
+        for r in MATRIX {
+            cases.push(case(r, "default", None, None));
+        }
+        for e in EFFORTS {
+            cases.push(case("anthropic/claude-sonnet-4-5", "session", Some(e), None));
+            cases.push(case("anthropic/claude-sonnet-4-5", "request", Some(e), Some(3500)));
+        }
+        check(&h, &server, &cases, "config").await;
+        h.shutdown().await;
+    })
+    .await
+}

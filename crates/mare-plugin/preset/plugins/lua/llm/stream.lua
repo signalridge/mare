@@ -2,8 +2,9 @@
 -- part of the `llm` plugin (plugins/llm.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
-	local providers, state, lib, llm = D.providers, D.state, D.lib, D.llm
+	local providers, lib, llm = D.providers, D.lib, D.llm
 	local IDLE_MULT = D.IDLE_MULT
+	local params = D.params
 	local classify = D.errors.classify
 	local transform_messages = D.history.transform_messages
 
@@ -101,8 +102,26 @@ return function(D)
 			req = copy
 		end
 		req.model = model
+		-- the model's parameters by layer (llm/params): the effort the session / config / model
+		-- default asks for, adjusted to what the model offers (never silently: llm/params-adjusted
+		-- and /profile); an explicit req.effort is sent as it is
 		if req.effort == nil then
-			req.effort = self:clamp_effort(caller, model, state.effort)
+			local sel = params.select(model, { only = { effort = true } })
+			for _, n in ipairs(sel.notes) do
+				params.note(model, n)
+			end
+			if sel.error then
+				return {
+					role = "assistant",
+					content = {},
+					stop_reason = "error",
+					error = sel.error,
+					error_kind = "invalid",
+					model = model.id,
+					provider = model.provider,
+				}
+			end
+			req.effort = sel.params.effort
 		end
 		-- text streamed so far in the current attempt: an aborted / failed response keeps it,
 		-- marked interrupted (dsh interruptedBlocks). Thinking and partial tool calls are not
@@ -414,7 +433,7 @@ return function(D)
 		local p = providers[model.provider]
 		req.model = model
 		if req.effort == nil then
-			req.effort = self:clamp_effort(caller, model, state.effort)
+			req.effort = self:clamp_effort(caller, model)
 		end
 		local ok, res, err, kind = pcall(p.compact, req)
 		if not ok then

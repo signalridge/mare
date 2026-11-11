@@ -121,6 +121,30 @@ return {
 						})
 					end
 				end
+				-- model parameters adjusted to what a model offers (llm/params: clamped, dropped,
+				-- passed as is) — never silent (SPEC §3.3.2 模型参数)
+				local okl, L = pcall(ctx.inject, ctx, "llm")
+				local adj = okl and L and L.params_log and L:params_log() or {}
+				if #adj > 0 then
+					lines[#lines + 1] = ui.Gap()
+					lines[#lines + 1] =
+						ui.Line({ ui.Span(("model parameter adjustments: %d"):format(#adj)):hl("MareAccent") })
+					for i = #adj, math.max(1, #adj - 19), -1 do
+						local r = adj[i]
+						lines[#lines + 1] = ui.Line({
+							ui.Span(mare.date("%H:%M:%S  ", r.at_ms)):hl("MareMuted"),
+							ui.Span(
+								("%s %s %s→%s (%s)"):format(
+									tostring(r.model),
+									tostring(r.param),
+									tostring(r.from),
+									tostring(r.to),
+									tostring(r.kind)
+								)
+							):hl("MareText"),
+						})
+					end
+				end
 				ui.overlay("Profile", ui.Lines(lines))
 			end,
 		})

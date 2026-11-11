@@ -185,10 +185,12 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     .exec()?;
     // mare._where(): "file:line" of the nearest caller outside the core prelude (for `/config`
     // sources, Neovim `:verbose set` style). The debug library isn't loaded, so ask mlua.
+    // `mare._where(skip)` skips that many more frames first: a plugin's `config_api` function
+    // names its caller's line, not its own.
     mare.set(
         "_where",
-        lua.create_function(|lua, ()| {
-            for level in 1..32 {
+        lua.create_function(|lua, skip: Option<usize>| {
+            for level in 1 + skip.unwrap_or(0).min(16)..32 {
                 let found = lua.inspect_stack(level, |d| {
                     let src = d.source();
                     let s = src.source.as_deref().unwrap_or("");

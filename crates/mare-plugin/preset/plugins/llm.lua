@@ -1,4 +1,4 @@
--- llm: provider registry, model catalog, effort levels, request retry.
+-- llm: provider registry, model catalog, model parameters (effort …), request retry.
 --
 -- Message format (provider-agnostic, pi-style):
 --   user:        {role="user", content={ {type="text", text=...}, {type="image", data=, mime=} }}
@@ -43,7 +43,42 @@ return {
 			if type(def.alias) == "string" and def.alias ~= "" then
 				C.model_aliases = C.model_aliases or {}
 				C.model_aliases[def.alias] = ref
+				-- an alias with plain parameter values pins them: `/model glm-deep` = the model with
+				-- effort deep (Cursor makes such variants separate model ids)
+				local pinned
+				for k, v in pairs(type(def.params) == "table" and def.params or {}) do
+					if type(v) ~= "table" then
+						pinned = pinned or {}
+						pinned[k] = v
+					end
+				end
+				if pinned then
+					C.model_alias_params = C.model_alias_params or {}
+					C.model_alias_params[def.alias] = pinned
+					local defs = {}
+					for k, v in pairs(def.params) do
+						if type(v) == "table" then
+							defs[k] = v
+						end
+					end
+					C.models[ref].params = next(defs) and defs or nil
+				end
 			end
+		end,
+		--- mare.params { match = "provider/glob" | provider = | family = | route =, define = {...},
+		---   remove = {...}, on_unsupported = "clamp" | "error" | "as_is" } — model parameters and
+		--- their wire mappings (SPEC §3.3.2 模型参数; the shape is in plugins/lua/llm/params.lua).
+		--- A trusted project's .mare/init.lua rules are the project layer.
+		params = function(C, rule)
+			assert(type(rule) == "table", "mare.params needs a table")
+			local r = {}
+			for k, v in pairs(rule) do
+				r[k] = v
+			end
+			r._layer = mare._layer == "project" and "project" or "user"
+			r._where = mare._where and mare._where(1) or nil
+			C.param_rules = C.param_rules or {}
+			C.param_rules[#C.param_rules + 1] = r
 		end,
 		--- mare.provider(name, { base_url = ..., api_key = "ENV_NAME" | { cmd = {...} } | "literal",
 		---   headers = { name = value (same forms) }, query_params = {...}, retries = n,
@@ -96,7 +131,14 @@ return {
 		local overrides = (mare.config.models or {})
 		local state = {
 			model = mare.config.model,
-			effort = mare.config.effort or "medium",
+			-- the chosen effort (unclamped); nil: the model's default from the parameter rules
+			-- (built-in "medium"). effort_src = "session" once set at runtime
+			effort = mare.config.effort,
+			effort_src = nil,
+			-- other parameters chosen in this session, per model ref (`llm:set_param`)
+			params = {},
+			-- state.json `model_params` (remembered per model, below init.lua's values)
+			remembered = type(mare.config.model_params) == "table" and mare.config.model_params or nil,
 			-- models picked with set_model, most recent first (state.json `recent_models`)
 			recent = type(mare.config.recent_models) == "table" and mare.config.recent_models or {},
 		}
@@ -120,12 +162,15 @@ return {
 			lib = lib,
 			llm = llm,
 			EFFORT_INDEX = EFFORT_INDEX,
+			EFFORTS = EFFORTS,
 			IDLE_MULT = IDLE_MULT,
 		}
 		D.errors = require("llm.errors")
 		D.history = require("llm.history")
 		D.catalog = require("llm.catalog")(D)
+		D.params = require("llm.params")(D)
 		D.models = require("llm.models")(D)
+		require("llm.params_api")(D)
 		require("llm.api_errors")(D)
 		require("llm.stream")(D)
 		D.auth_store = require("llm.auth_store")(D)
