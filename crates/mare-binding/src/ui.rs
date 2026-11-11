@@ -557,6 +557,12 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
             async move {
                 let title: String = t.get::<Option<String>>("title")?.unwrap_or_default();
                 let theme = s.theme.read().unwrap().clone();
+                // title_right = "Sort: Updated" (muted) | a ui.Line the plugin styled itself
+                let title_right = match t.get::<Value>("title_right")? {
+                    Value::Nil => vec![],
+                    Value::String(r) => vec![Span::styled(r.to_str()?.to_string(), theme.style("MareMuted"))],
+                    v => spans_from(&theme, v)?,
+                };
                 let parse_items = |list: Option<Table>| crate::ui_select::parse_items(&theme, list);
                 let selected = t.get::<Option<usize>>("selected")?.unwrap_or(1).saturating_sub(1);
                 let items = parse_items(t.get("items")?)?;
@@ -610,6 +616,7 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                 let (tx, mut rx) = oneshot::channel();
                 let cmd = UiCmd::Select {
                     title,
+                    title_right,
                     items,
                     selected,
                     filter,

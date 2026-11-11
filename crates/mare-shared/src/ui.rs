@@ -197,6 +197,9 @@ pub enum UiCmd {
     },
     Select {
         title: String,
+        /// embedded at the right of the top border (`Sort: Updated · Filter: Cwd`, Codex's
+        /// picker header); cut first when the width runs out
+        title_right: Vec<Span>,
         items: Vec<SelectItem>,
         selected: usize,
         /// initial filter text (`/model son` opens the picker already filtered)

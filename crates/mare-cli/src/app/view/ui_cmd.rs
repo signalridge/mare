@@ -87,6 +87,7 @@ impl App {
             UiCmd::Notify { text, level } => self.push_notice((text, level, Instant::now())),
             UiCmd::Select {
                 title,
+                title_right,
                 mut items,
                 selected,
                 filter,
@@ -113,6 +114,7 @@ impl App {
                 selected = skip_headers(&items, &filter_items(&items, &filter), selected, true);
                 self.modal = Some(Modal::Select {
                     title,
+                    title_right,
                     items,
                     filter,
                     selected,

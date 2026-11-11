@@ -5,6 +5,8 @@ use crate::app::*;
 pub(in crate::app) enum Modal {
     Select {
         title: String,
+        /// at the right of the top border (`mare.ui.select{title_right=…}`)
+        title_right: Vec<Span>,
         items: Vec<SelectItem>,
         filter: String,
         selected: usize,
@@ -184,7 +186,7 @@ impl App {
                     boxed = frame::boxed(&content, pop_w, &o);
                 }
             }
-            Some(Modal::Select { title, items, filter, selected, tabs, tab, searching, body, .. }) => {
+            Some(Modal::Select { title, title_right, items, filter, selected, tabs, tab, searching, body, .. }) => {
                 let preview = filter_items(items, filter).get(*selected).and_then(|&i| items[i].preview.as_ref());
                 let wide = w >= 84;
                 if preview.is_some() {
@@ -213,6 +215,7 @@ impl App {
                 }
                 let mut o = frame::BoxOpts::new(set, theme.style(&fr.border));
                 o.title = fr.title.clone();
+                o.title_right = title_right.clone();
                 o.footer = (n > 0).then(|| format!("{} of {n}", (*selected + 1).min(n)));
                 o.footer_style = theme.style(&fr.footer_style);
                 o.scroll = Some(scroll);

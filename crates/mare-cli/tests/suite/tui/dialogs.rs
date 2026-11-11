@@ -350,7 +350,8 @@ async fn the_ask_dialog_answers_over_a_transcript_search() {
 }
 
 /// S2: a select item's `lines` are drawn instead of its label (a card), the list scrolls by whole
-/// cards keeping the highlighted one in full view, and the search still matches the label.
+/// cards keeping the highlighted one in full view, and the search still matches the label. S3:
+/// `title_right` ends the top border.
 #[tokio::test]
 async fn select_items_of_several_lines_scroll_and_search() {
     local(async {
@@ -366,11 +367,12 @@ async fn select_items_of_several_lines_scroll_and_search() {
                    "  › first prompt " .. i,
                  } }
                end
-               C:spawn(function() R = { mare.ui.select({ title = "Cards", items = items }) } end)"#,
+               C:spawn(function() R = { mare.ui.select({ title = "Cards", title_right = "Sort: Updated", items = items }) } end)"#,
         )
         .await;
         t.until("the cards", |s| s.contains("card 1  2h ago") && s.contains("› first prompt 1")).await;
         assert!(!t.screen().contains("session 1"), "the label is not drawn: {}", t.screen());
+        assert!(t.screen().contains("Sort: Updated ─╮"), "title_right on the top border: {}", t.screen());
         for _ in 0..6 {
             t.key(KeyCode::Down, Modifiers::NONE);
         }

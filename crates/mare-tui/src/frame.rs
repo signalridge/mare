@@ -42,6 +42,9 @@ pub struct BoxOpts {
     pub border_style: Style,
     /// spans embedded in the top border after `─ ` (already styled)
     pub title: Vec<Span>,
+    /// spans embedded at the right end of the top border (`Sort: Updated`): shortened, then
+    /// left out, when the title leaves too little room — the title always wins
+    pub title_right: Vec<Span>,
     /// text embedded at the right of the bottom border (`3 of 42`)
     pub footer: Option<String>,
     pub footer_style: Style,
@@ -55,6 +58,7 @@ impl BoxOpts {
             border,
             border_style,
             title: vec![],
+            title_right: vec![],
             footer: None,
             footer_style: border_style,
             scroll: None,
@@ -92,7 +96,20 @@ pub fn boxed(content: &[Line], width: usize, o: &BoxOpts) -> Vec<Line> {
         top.push(Span::raw(" "));
         used += 1;
     }
-    top.push(Span::styled(format!("{}{}", b.h.repeat(width.saturating_sub(used + 1)), b.tr), bs));
+    // ` right ─╮` after at least one fill character; under RIGHT_MIN columns it isn't worth it
+    const RIGHT_MIN: usize = 8;
+    let room = width.saturating_sub(used + 1 + 1 + 2 + 1);
+    if o.title_right.is_empty() || room < RIGHT_MIN {
+        top.push(Span::styled(format!("{}{}", b.h.repeat(width.saturating_sub(used + 1)), b.tr), bs));
+    } else {
+        let right = truncate_line(&Line::new(o.title_right.clone()), room);
+        let fill = width.saturating_sub(used + right.width() + 4);
+        top.push(Span::styled(b.h.repeat(fill), bs));
+        top.push(Span::raw(" "));
+        top.spans.extend(right.spans);
+        top.push(Span::raw(" "));
+        top.push(Span::styled(format!("{}{}", b.h, b.tr), bs));
+    }
     out.push(top);
     let bar = o.scroll.map(thumb).unwrap_or(0..0);
     for (i, l) in content.iter().enumerate() {
@@ -394,6 +411,25 @@ mod tests {
         let bold: String = h.spans.iter().filter(|s| s.style.bold).map(|s| s.text.as_str()).collect();
         assert_eq!(bold, "bc");
         assert!(h.spans[0].style.italic && !h.spans[0].style.bold, "{:?}", h.spans);
+    }
+
+    /// S3: `title_right` sits at the right end of the top border; a narrower box shortens it,
+    /// then leaves it out, and the title is never cut for it.
+    #[test]
+    fn title_right_gives_way_to_the_title() {
+        let mut o = BoxOpts::new(BorderSet::named("rounded"), Style::new());
+        o.title = vec![Span::raw("Resume session")];
+        o.title_right = vec![Span::raw("Sort: Updated · Filter: Cwd")];
+        let top = |o: &BoxOpts, w: usize| text(&boxed(&[], w, o)[0]);
+        assert_eq!(top(&o, 60), "╭─ Resume session ─────────── Sort: Updated · Filter: Cwd ─╮");
+        assert_eq!(top(&o, 40), "╭─ Resume session ─ Sort: Updated · … ─╮");
+        assert_eq!(top(&o, 26), "╭─ Resume session ───────╮", "under 8 columns left: no right part");
+        assert_eq!(top(&o, 14), "╭─ Resume … ─╮", "the title is cut as before");
+        for w in [14, 26, 40, 60] {
+            assert_eq!(boxed(&[], w, &o)[0].width(), w);
+        }
+        o.title_right.clear();
+        assert_eq!(top(&o, 30), "╭─ Resume session ───────────╮", "none: the border as before");
     }
 
     #[test]
