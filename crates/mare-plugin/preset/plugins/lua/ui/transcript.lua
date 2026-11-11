@@ -1,0 +1,451 @@
+-- ui.transcript: agent events -> transcript blocks (streaming, tools, turn end, replay);
+-- part of the `ui` plugin (plugins/ui.lua), loaded at the start of its apply (SPEC §3.2.1).
+return function(D)
+	local ctx, cfg, U = D.ctx, D.cfg, D.U
+	local classify = D.classify.classify
+	local group_node, bash_node, tool_node = D.tool_nodes.group_node, D.tool_nodes.bash_node, D.tool_nodes.tool_node
+
+	---------------------------------------------------------------------------
+	-- transcript rendering
+	---------------------------------------------------------------------------
+	local cur = { text = nil, thinking = nil, thinking_start = 0, tools = {}, out_chars = 0, last_working = 0 }
+
+	local function user_text(m)
+		local parts = {}
+		for _, b in ipairs(m.content or {}) do
+			if b.type == "text" then
+				parts[#parts + 1] = b.text
+			elseif b.type == "image" then
+				parts[#parts + 1] = "[image]"
+			end
+		end
+		return table.concat(parts, "\n")
+	end
+
+	local group = nil -- { id, items = { {call, res, kind, label} } }
+	local function close_group()
+		if group then
+			U.finish(group.id)
+			group = nil
+		end
+	end
+
+	local function push_done(kind, t)
+		close_group()
+		U.finish(U.push(kind, t))
+	end
+
+	-- "⎿ Interrupted" already shown for the turn the next `<turn_aborted>` marker ends
+	local interrupted_shown = false
+
+	local function push_user(text)
+		interrupted_shown = false
+		push_done("user", { node = U.UserMessage:render(text) })
+	end
+
+	--- "⎿ Interrupted" under what the interrupted turn left (live and replayed alike)
+	local function push_interrupted()
+		interrupted_shown = true
+		push_done("info", {
+			node = ui.Line({
+				ui.Span("  ⎿  "):hl("MareToolGutter"),
+				ui.Span("Interrupted"):hl("MareWarning"),
+			}),
+		})
+	end
+
+	--- `!cmd` as the model sees it (shell-mode's `<bash command="…" exit_code="N">` message,
+	--- appended or steered) → command, exit code, output; nil for any other text
+	local function parse_shell(text)
+		local cmd, code, body =
+			string.match(text or "", '^<bash command="(.-)" exit_code="(%-?%d+)">\n?(.-)\n?</bash>%s*$')
+		if not cmd then
+			return nil
+		end
+		return (string.gsub(cmd, "&quot;", '"')), tonumber(code), body
+	end
+
+	--- a replayed `!cmd`: "! cmd" with its output hanging below, the way shell-mode showed it
+	--- live — never the raw tag (SPEC §6.8.1: no internal markers on screen)
+	local function push_shell(cmd, code, body)
+		local head = ui.Line({
+			ui.Span("! "):hl(code == 0 and "MareAccent" or "MareError"),
+			ui.Span(cmd):hl("MareToolName"),
+		})
+		local text = string.gsub(body or "", "%s+$", "")
+		if text == "" then
+			text = "(no output)"
+		end
+		local function node(expanded)
+			local b = U.ToolCall:result_text(text, code ~= 0, true)
+			if not expanded then
+				b = ui.Clip(b, cfg.preview_lines)
+			end
+			return ui.Lines({ head, U.ToolCall:body(b) })
+		end
+		push_done("tool", { node = node(false), expanded = node(true) })
+	end
+
+	--- a user-role message that isn't the user's prompt, shown as a notice: its first line
+	--- (a finished background job, …). The interrupt marker (`<turn_aborted>`, for the model
+	--- only) never shows its text: it reads "Interrupted", unless the answer it follows
+	--- already does (a turn stopped mid-tool or before any reply has no such answer).
+	local function push_notification(m)
+		if m.turn_aborted then
+			if not interrupted_shown then
+				push_interrupted()
+			end
+			interrupted_shown = false
+			return
+		end
+		local first = string.match(user_text(m) or "", "^[^\n]*") or ""
+		push_done("info", { node = U.Notice:render(first, "info") })
+	end
+
+	local function finish_thinking()
+		if not cur.thinking then
+			return
+		end
+		local secs = (mare.task.clock() - cur.thinking_start) / 1000
+		U.update(cur.thinking.id, {
+			node = U.Thinking:render(cur.thinking.text, secs),
+			expanded = U.Thinking:expanded(cur.thinking.text, secs),
+		})
+		U.finish(cur.thinking.id)
+		cur.thinking = nil
+	end
+
+	local function finish_text()
+		if not cur.text then
+			return
+		end
+		local r = U.get_renderer("message:assistant")
+		local render = (r and r.compact) or U.AssistantMessage.render
+		if render then
+			local ok, node = pcall(render, U.AssistantMessage, cur.text.text)
+			if ok and node then
+				U.update(cur.text.id, { node = node })
+			end
+		end
+		U.finish(cur.text.id)
+		cur.text = nil
+	end
+
+	local function working(label)
+		local tokens = cur.out_chars // 4
+		U.working(
+			label,
+			tokens > 0
+					and ("↓ %s tokens"):format(tokens >= 1000 and ("%.1fk"):format(tokens / 1000) or tostring(tokens))
+				or nil
+		)
+	end
+
+	--- an error for the screen: no mlua "runtime error: " prefix and no stack traceback (a
+	--- dozen lines of plugin internals for an unreachable proxy)
+	local function clean_error(e)
+		e = tostring(e)
+		e = string.match(e, "^(.-)%s*stack traceback:") or e
+		while string.find(e, "^runtime error: ") do
+			e = string.sub(e, 16)
+		end
+		return (string.gsub(e, "%s+$", ""))
+	end
+
+	ctx:on("agent/start", function(ev)
+		interrupted_shown = false
+		-- the user's prompt, given back to the input box if it isn't sent
+		cur.prompt = type(ev) == "table" and not ev.source and ev.text or nil
+		cur.out_chars = 0
+		cur.started = mare.task.now()
+		working("Thinking")
+	end)
+
+	ctx:on("agent/message", function(ev)
+		local m = ev.message
+		if m.role == "user" and (m.shell or parse_shell(user_text(m))) then
+			-- `!cmd` output (appended, or steered into a running turn): shell-mode showed it
+		elseif m.role == "user" and (m.notification or m.turn_aborted) then
+			push_notification(m)
+		elseif m.role == "user" then
+			push_user(user_text(m))
+		elseif m.role == "assistant" then
+			finish_thinking()
+			finish_text()
+			if m.stop_reason == "error" then
+				push_done("error", { node = U.Notice:render(clean_error(m.error or "error"), "error") })
+			elseif m.stop_reason == "aborted" then
+				push_interrupted()
+			end
+		end
+	end)
+
+	-- agent/stream arrives in chunks (the agent coalesces deltas), not per token
+	ctx:on("agent/stream", function(ev)
+		if ev.type == "text_delta" then
+			finish_thinking()
+			if not cur.text then
+				close_group()
+				cur.text = { id = U.push("assistant", { markdown = "" }), text = "" }
+			end
+			cur.text.text = cur.text.text .. ev.delta
+			U.append(cur.text.id, ev.delta)
+			cur.out_chars = cur.out_chars + #ev.delta
+		elseif ev.type == "thinking_delta" then
+			if not cur.thinking then
+				close_group()
+				cur.thinking_start = mare.task.clock()
+				cur.thinking = { id = U.push("thinking", { markdown = "" }), text = "" }
+			end
+			cur.thinking.text = cur.thinking.text .. ev.delta
+			U.append(cur.thinking.id, ev.delta)
+			cur.out_chars = cur.out_chars + #ev.delta
+		elseif ev.type == "tool_call_start" then
+			finish_thinking()
+			finish_text()
+		elseif ev.type == "tool_call_delta" then
+			cur.out_chars = cur.out_chars + #(ev.delta or "")
+		end
+		local now = mare.task.clock()
+		if now - cur.last_working > cfg.working_interval_ms then
+			cur.last_working = now
+			working(cur.thinking and "Thinking" or "Responding")
+		end
+	end)
+
+	ctx:on("agent/tool-start", function(ev)
+		local call = ev.call
+		local kind, label = classify(call)
+		if kind ~= "Unknown" then
+			-- joins (or starts) the exploration group; no separate block
+			local item = { call = call, kind = kind, label = label }
+			if not group then
+				group = { id = U.push("tool", {}), items = {} }
+			end
+			table.insert(group.items, item)
+			U.update(group.id, { node = group_node(group, false) })
+			cur.tools[call.id] = { id = group.id, call = call, last = 0, item = item }
+			working("Exploring")
+			return
+		end
+		close_group()
+		local node = call.name == "bash" and bash_node(call, nil, false) or tool_node(call, nil, false)
+		local id = U.push("tool", { node = node })
+		cur.tools[call.id] = { id = id, call = call, last = 0 }
+		-- the tool's verb in the present tense when it has one ("Editing", SPEC §6.8)
+		working(U.ToolCall:verb(call.name, "running") or ("Running " .. call.name))
+	end)
+
+	ctx:on("agent/tool-update", function(ev)
+		local t = cur.tools[ev.call.id]
+		if not t or not ev.partial or not ev.partial.output then
+			return
+		end
+		-- live output throttled (default ~10 times per second)
+		local now = mare.task.clock()
+		if now - t.last < cfg.tool_update_interval_ms then
+			return
+		end
+		t.last = now
+		if t.item then
+			return -- exploration calls show no live output
+		end
+		local out = string.gsub(mare.text.sanitize(ev.partial.output), "%s+$", "")
+		local node = t.call.name == "bash" and bash_node(t.call, nil, false, out) or tool_node(t.call, nil, false, out)
+		U.update(t.id, { node = node })
+	end)
+
+	ctx:on("agent/tool-end", function(ev)
+		local call, res = ev.call, ev.result
+		local t = cur.tools[call.id]
+		if not t then
+			return
+		end
+		cur.tools[call.id] = nil
+		if t.item then
+			t.item.res = res
+			if group and group.id == t.id then
+				U.update(group.id, { node = group_node(group, false), expanded = group_node(group, true) })
+			end
+		elseif call.name == "bash" then
+			U.update(t.id, { node = bash_node(call, res, false), expanded = bash_node(call, res, true) })
+			U.finish(t.id)
+		else
+			U.update(t.id, { node = tool_node(call, res, false), expanded = tool_node(call, res, true) })
+			U.finish(t.id)
+		end
+		working("Thinking")
+	end)
+
+	ctx:on("agent/end", function(res)
+		finish_thinking()
+		finish_text()
+		close_group()
+		U.working(nil)
+		for _, t in pairs(cur.tools) do
+			U.finish(t.id)
+		end
+		cur.tools = {}
+		if res and res.error and res.error ~= "aborted" then
+			local shown = false
+			for _, m in ipairs(res.messages or {}) do
+				if m.stop_reason == "error" then
+					shown = true
+				end
+			end
+			if not shown then
+				local text = clean_error(res.error)
+				push_done("error", { node = U.Notice:render(res.not_sent and ("not sent: " .. text) or text, "error") })
+			end
+		end
+		-- a dim closing line per turn (Codex "Worked for 5s • 02:45", Claude Code "Crunched
+		-- for 4s"): "worked 4s · 1.2k tokens · 02:46", or "interrupted after 4s"
+		-- nothing was sent: no "stopped after 0s" line under the "not sent" notice
+		if res and res.not_sent then
+			cur.started = nil
+			-- "not sent: <reason>" above, the prompt back in the input box, in front of
+			-- anything typed since (SPEC §3.6 part five; Claude Code, Kimi restoreInput)
+			if cur.prompt and cur.prompt ~= "" then
+				U.set_editor(cur.prompt, { prepend = true })
+			end
+		end
+		cur.prompt = nil
+		if cur.started then
+			local secs = (mare.task.now() - cur.started) / 1000
+			cur.started = nil
+			local node = U.TurnEnd:render({
+				secs = secs,
+				interrupted = res and res.error == "aborted",
+				failed = res and res.error and res.error ~= "aborted",
+				output_tokens = res and res.usage and res.usage.output or 0,
+				clock = os.date("%H:%M"),
+			})
+			if node then
+				push_done("info", { node = node })
+			end
+		end
+	end)
+
+	ctx:on("llm/retry", function(ev)
+		if ev.reset then
+			-- the partial answer is discarded and the request re-sent: drop what was streamed
+			if cur.text then
+				U.remove(cur.text.id)
+				cur.text = nil
+			end
+			if cur.thinking then
+				U.remove(cur.thinking.id)
+				cur.thinking = nil
+			end
+		end
+		U.notify(("Retrying (%d) in %.0fs: %s"):format(ev.attempt, ev.delay_ms / 1000, ev.error), "warning")
+	end)
+	ctx:on("agent/notice", function(ev)
+		U.notify(ev.message or ev.text or tostring(ev), ev.level or "warning")
+	end)
+	-- a failing handler: under the turn's prompt during a turn, a notice outside one
+	-- (plugins/lua/ui/handler_errors.lua); the traceback is in /plugins, doctor and the log
+	local handler_errors
+	local function errors()
+		handler_errors = handler_errors
+			or require("ui.handler_errors")({ U = U, push_done = push_done, clean_error = clean_error })
+		return handler_errors
+	end
+	ctx:on("kernel/error", function(ev)
+		errors().on_error(ev)
+	end)
+	ctx:on("agent/start", function()
+		errors().turn_start()
+	end)
+	ctx:on("agent/end", function()
+		errors().turn_end()
+	end)
+
+	-- replay history after resume / tree navigation
+	ctx:on("session/loaded", function(ev)
+		U.clear()
+		group = nil -- its block went with the clear
+		interrupted_shown = false
+		local title = ev.name and ("Resumed: " .. ev.name) or (ev.navigated and "Moved to branch" or "Resumed session")
+		push_done("info", { node = ui.Line({ ui.Span("⎯ " .. title .. " ⎯"):hl("MareDim") }) })
+		local pending = {}
+		-- render only the most recent messages (SPEC §3.2.1); start at a user message so
+		-- tool results never lose their calls; older ones stay in the session / Ctrl+T
+		local all_msgs = ev.messages or {}
+		local first = 1
+		local limit = 30
+		if #all_msgs > limit then
+			first = #all_msgs - limit + 1
+			while first > 1 and all_msgs[first].role ~= "user" do
+				first = first - 1
+			end
+			push_done("info", {
+				node = ui.Line({
+					ui.Span(("… %d earlier messages (/tree to browse)"):format(first - 1)):hl("MareDim"),
+				}),
+			})
+		end
+		for idx, m in ipairs(all_msgs) do
+			if idx < first then
+				goto continue
+			end
+			if m.role == "user" then
+				if m.compaction then
+					push_done("info", {
+						node = ui.Line({
+							ui.Span("◆ "):hl("MareMark"),
+							ui.Span("Conversation compacted"):hl("MareDim"),
+						}),
+						expanded = ui.Markdown(m.summary or user_text(m)),
+					})
+				elseif m.notification or m.turn_aborted then
+					push_notification(m)
+				else
+					local cmd, code, body = parse_shell(user_text(m))
+					if cmd then
+						push_shell(cmd, code, body)
+					else
+						push_user(user_text(m))
+					end
+				end
+			elseif m.role == "assistant" then
+				for _, b in ipairs(m.content or {}) do
+					if b.type == "text" and b.text ~= "" then
+						local render = U.AssistantMessage.render
+						local node = render and render(U.AssistantMessage, b.text) or nil
+						push_done("assistant", node and { node = node } or { markdown = b.text })
+					elseif b.type == "tool_call" then
+						pending[b.id] = b
+					end
+				end
+				if m.stop_reason == "aborted" then
+					push_interrupted()
+				end
+			elseif m.role == "tool_result" then
+				local call = pending[m.tool_call_id] or { name = m.tool_name, arguments = {} }
+				local res = { content = m.content, is_error = m.is_error, details = m.details }
+				-- the same blocks the live view drew: exploration groups, "Ran cmd", tool cards
+				local kind, label = classify(call)
+				if kind ~= "Unknown" then
+					if not group then
+						group = { id = U.push("tool", {}), items = {} }
+					end
+					table.insert(group.items, { call = call, kind = kind, label = label, res = res })
+					U.update(group.id, { node = group_node(group, false), expanded = group_node(group, true) })
+				elseif call.name == "bash" then
+					push_done("tool", { node = bash_node(call, res, false), expanded = bash_node(call, res, true) })
+				else
+					push_done("tool", { node = tool_node(call, res, false), expanded = tool_node(call, res, true) })
+				end
+			end
+			::continue::
+		end
+		close_group()
+	end)
+
+	ctx:on("session/new", function()
+		push_done("info", { node = ui.Line({ ui.Span("⎯ New session ⎯"):hl("MareDim") }) })
+	end)
+
+	return { push_done = push_done }
+end

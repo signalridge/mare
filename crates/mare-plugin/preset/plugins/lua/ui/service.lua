@@ -1,0 +1,215 @@
+-- ui.service: the `ui` service (widgets, status segments, keys, renderers, styles), the
+-- interface shell options and the `keys` config bindings;
+-- part of the `ui` plugin (plugins/ui.lua), loaded at the start of its apply (SPEC §3.2.1).
+return function(D)
+	local ctx, cfg, U = D.ctx, D.cfg, D.U
+
+	local widgets = {} -- id -> def
+
+	local service = {}
+
+	--- rows currently available to the widget area (re-evaluated on every draw / resize)
+	local function widget_max_height()
+		local h = U.height()
+		return math.max(1, math.floor(h * cfg.widget_area_ratio) - cfg.widget_reserved_rows)
+	end
+
+	--- widget(id, {slot="above-editor"|"below-editor", order=,
+	---              render=function(width, max_height) -> node})
+	function service.widget(_, caller, id, def)
+		widgets[id] = def
+		def.draw = function()
+			local ok, node = pcall(def.render, U.width(), widget_max_height())
+			if ok then
+				U.set_widget(id, def.slot, node, def.order)
+			else
+				ctx:log("warn", "widget " .. id .. ": " .. tostring(node))
+			end
+		end
+		def.draw()
+		caller:on_dispose(function()
+			if widgets[id] == def then
+				widgets[id] = nil
+				U.set_widget(id, def.slot, nil)
+			end
+		end)
+	end
+
+	-- status bar = mare.ui.Status (children_add / children_remove); redraw pushes it to the core
+	local function redraw_status()
+		local ok, left, right = pcall(U.Status.render, U.Status)
+		if ok then
+			U.set_status("left", "left", left, 0)
+			U.set_status("right", "right", right, 0)
+		end
+	end
+	U.Status.set_redraw(redraw_status)
+
+	--- status(id, {align="left"|"right", order=, render=function() -> node}) — a Status child
+	local status_ids = {}
+	function service.status(_, caller, id, def)
+		local side = def.align == "right" and U.Status.RIGHT or U.Status.LEFT
+		if status_ids[id] then
+			U.Status:children_remove(status_ids[id].cid)
+		end
+		local cid = U.Status:children_add(function()
+			return def.render(U.width())
+		end, def.order or 1000, side)
+		status_ids[id] = { cid = cid, def = def }
+		caller:on_dispose(function()
+			if status_ids[id] and status_ids[id].cid == cid then
+				U.Status:children_remove(cid)
+				status_ids[id] = nil
+			end
+		end)
+	end
+
+	--- invalidate(id): re-run render() once and cache the result in the core
+	function service.invalidate(_, _, id)
+		if widgets[id] then
+			widgets[id].draw()
+		elseif status_ids[id] then
+			redraw_status()
+		end
+	end
+
+	--- key(key, fn, description) — a plugin-scoped binding; disposing the plugin restores
+	--- whatever the key was bound to before (e.g. the user's init.lua binding)
+	function service.key(_, caller, key, fn, desc)
+		local h = mare.keymap.set("editor", key, fn, { desc = desc })
+		caller:on_dispose(function()
+			mare.keymap.remove(h)
+		end)
+	end
+
+	--- renderer(kind, r) — plugin-scoped mare.ui.renderer
+	function service.renderer(_, caller, kind, r)
+		local remove = U.renderer(kind, r)
+		caller:on_dispose(remove)
+	end
+
+	--- style(name, spec) — plugin-scoped mare.ui.style; the previous value returns on dispose
+	function service.style(_, caller, name, spec)
+		local prev = U.style(name)
+		U.style(name, spec)
+		caller:on_dispose(function()
+			U.reset_style(name, prev)
+		end)
+	end
+
+	-- passthrough helpers (dynamic lookup: replaced mare.ui.select etc. are honoured)
+	for _, k in ipairs({
+		"notify",
+		"select",
+		"input",
+		"confirm",
+		"overlay",
+		"print",
+		"set_editor",
+		"working",
+		"width",
+	}) do
+		service[k] = function(_, _, ...)
+			return U[k](...)
+		end
+	end
+
+	ctx:provide("ui", service)
+
+	local function redraw_all()
+		for _, d in pairs(widgets) do
+			d.draw()
+		end
+		redraw_status()
+	end
+	ctx:on("ui/resize", redraw_all)
+
+	-- interface shell options (SPEC §6.3.1): border charset and icon set
+	local function apply_shell()
+		local o = mare.o or mare.config or {}
+		U.set_border(o.border or "rounded")
+		local icons = o.icons
+		if icons == nil or icons == "auto" then
+			icons = U.detect_icons()
+		end
+		U.set_icons(icons)
+		-- Markdown glyphs / line numbers and ambiguous-width characters (SPEC §6.5.3)
+		U.set_markdown(o.markdown or {})
+		U.set_ambiwidth(o.ambiwidth or "single")
+		-- no spinner animation: a static marker and static status text (SPEC §6.5)
+		U.flag("reduce_motion", o.reduce_motion == true)
+		redraw_all()
+	end
+	apply_shell()
+	local SHELL_OPTS = { border = true, icons = true, markdown = true, ambiwidth = true, reduce_motion = true }
+	ctx:on("option/changed", function(ev)
+		if SHELL_OPTS[ev.name] then
+			apply_shell()
+		end
+	end)
+	ctx:on("kernel/reloaded", redraw_all)
+	-- the capability table arrives after the first frame: a terminal that draws emoji one
+	-- cell wide (`emoji_wide = false`) gets the ASCII icons when icons = "auto"
+	ctx:on("ui/caps", function(caps)
+		local o = mare.o or mare.config or {}
+		if (o.icons == nil or o.icons == "auto") and type(caps) == "table" then
+			local icons = U.detect_icons(caps)
+			if icons ~= U.icon_set() then
+				U.set_icons(icons)
+				redraw_all()
+			end
+		end
+	end)
+
+	-- Lua functions bound with mare.keymap.set
+	ctx:on("key/press", function(ev)
+		local fn = mare.keymap.callback(ev.action)
+		if fn then
+			local ok, err = pcall(fn)
+			if not ok then
+				U.notify("keymap: " .. tostring(err), "error")
+			end
+		end
+	end)
+	-- mare.setup { keys = { ["<C-o>"] = "transcript" } } shorthand. Two spellings of one key
+	-- with different actions ("<C-o>" and "ctrl+o") are ambiguous — Lua tables have no order,
+	-- so which one won would be random: an error at load, and neither is bound (SPEC §8.1)
+	local by_key, names = {}, {}
+	for key, action in pairs(mare.config.keys or {}) do
+		local k = U.normalize_key(key)
+		by_key[k] = by_key[k] or {}
+		table.insert(by_key[k], { key = key, action = action })
+	end
+	for k in pairs(by_key) do
+		names[#names + 1] = k
+	end
+	table.sort(names)
+	for _, k in ipairs(names) do
+		local list = by_key[k]
+		local actions = {}
+		for _, e in ipairs(list) do
+			actions[tostring(e.action)] = true
+		end
+		if next(actions, next(actions)) ~= nil then
+			local spell = {}
+			for _, e in ipairs(list) do
+				spell[#spell + 1] = ("%s = %s"):format(e.key, tostring(e.action))
+			end
+			table.sort(spell)
+			local msg = ("ambiguous key binding in `keys`: %s are the same key — neither is bound"):format(
+				table.concat(spell, ", ")
+			)
+			ctx:log("error", msg)
+			U.notify(msg, "error")
+		else
+			local action = list[1].action
+			if action == false or action == "none" then
+				mare.keymap.del("editor", list[1].key)
+			else
+				mare.keymap.set("editor", list[1].key, action)
+			end
+		end
+	end
+
+	return { service = service, redraw_status = redraw_status }
+end
