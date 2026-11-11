@@ -556,7 +556,9 @@ function SessionService:info() end
 function SessionService:available() end
 --- A sub-session (e.g. a sub-agent conversation): `<session dir>/agents/<run_id>/<seq>-<label>.jsonl`
 --- in the normal session format, locked for writing like any session. The header records
---- `parent_session`, `run_id`, `label`, `meta`. Closed when the caller is disposed.
+--- `parent_session`, `run_id`, `label`, `meta`; then `{type="state", state="running"}`, and
+--- "closed" when the handle closes (the agents list reads running / done / crashed from them).
+--- Closed when the caller is disposed. `meta` the agents list reads: `phase`, `task`, `type`.
 ---@param spec {run_id: string, seq?: integer, label?: string, meta?: table}
 ---@return {path: string, id: string, append: fun(entry: table, opts?: {sync?: boolean}), close: fun()}
 function SessionService:child(spec) end

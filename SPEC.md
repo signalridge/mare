@@ -777,6 +777,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | `jobs`：后台任务，照 dsh 的 `jobs/jobs`、`jobs/tool-jobs`、`shell/tool-bash` 实现，设计见第 5.7 节 | dsh | 二 |
 | `/debug`：查看日志和最近的崩溃记录 | pi | 二 |
 | `status`：统一的 agent 状态，以及 Lua、shell、RPC 三种回调，设计见第 5.10 节 | herdr、Claude Code 的 hook | 二 |
+| `agents`：`/agents`——本会话的子代理和 workflow 成员（运行 → 阶段 → 成员，加 jobs）、只读实时的子代理对话视图、`Peers` 标签（本机别的会话）；空输入框按 `←` 打开，设计见第 5.12 节第四部分第 3 条 | Codex `/agent`、Claude Code 的 `←`、Kimi | 二 |
 | `repeat-guard`：连续重复调用时提醒，设计见第 8.1 节第三部分 | dsh `guard/repeat-tool-reminder` | 一 |
 | `images`：在对话里显示图片的缩略图：用户粘贴或拖入的图片、`read` 读到的图片、工具返回的图片；按第 6.5.1 节的图片原语显示，终端不支持时显示 `[image: 路径 宽×高]`；`mare.o.images = false` 可以关 | pi、jcode、Yazi | 一 |
 | `copy`：`/copy` 复制回答，设计见第 6.5.2 节 | Claude Code、Codex、pi | 一 |
@@ -1413,13 +1414,13 @@ return { reviewed = #reviews, confirmed = verified }
   003 ✓ Completed  1m12s                         004 ✗ Rate limited
  Verify
   005 [⣶⣀⣀⣀⣀⣀⣀⣀] Trying to refute #3…
- ◐ Working…  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  5/9 · 3m04s   ↓ 查看
+ ◐ Working…  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  5/9 · 3m04s   ← for agents
 ```
 
 - **标题行**：渐变色的 workflow name，后面是 description、模型和 effort。
 - **按阶段分组**：每个阶段一个小标题，下面是成员网格。每格显示编号或 label、braille 进度条，以及最新一句输出或当前状态（✓ 完成加耗时、✗ 失败原因、⊘ 已取消、排队中）。进度条按工具调用次数估算，照 Kimi 的 estimator。
 - **自适应**：列数随终端宽度变化，每格首选 30 列宽。可用高度不够时按顺序压缩：先把已完成的成员合成一行 `✓ 6 completed`，再把格子缩成只有进度条，最后折叠成 `+N more`。面板最多占终端高度的 1/3，可以配置。
-- **底部状态行**：总状态（Orchestrating… / Working… / Completed. / Failed. / Aborted.）、总进度条、完成数和总数、已用时间，以及“↓ 查看”提示。
+- **底部状态行**：总状态（Orchestrating… / Working… / Completed. / Failed. / Aborted.）、总进度条、完成数和总数、已用时间，以及 `← for agents` 提示（键名用 `keys_for("agents")` 反查）。
 - **动画**：80ms 一帧，只在运行时开。全部结束后进度条填满（约 360ms），面板收起，往滚动历史里提交一条摘要（见第 2 层）。
 - **少量子代理**：只有 1 到 3 个普通 `agent` 调用时不用网格，改用 Kimi 的 Agent 分组：每个子代理一行，例如 `⠋ explore  正在读 src/tui/…  42s`。
 - **后台运行**（`run_in_background`，照 dsh）：不占输入框上方的面板，只在后台任务列表里占一行，进度显示当前阶段；`phase`、`log` 和成员的开始、结束都写进这个任务的输出，可以用 `job_output` 查看，用 `job_kill` 或列表里的停止键取消。
@@ -1430,12 +1431,18 @@ return { reviewed = #reviews, confirmed = verified }
 - 展开版（Ctrl+O，或在 Ctrl+T 浮层里看）：按阶段分组，每个成员一行，显示 label、状态、耗时、token 用量，以及结果的第一行。被中断的成员标成 `interrupted`。
 - `/resume` 之后照样能看到，内容从第三部分的记录重建。
 
-**3. 查看单个子代理：Agents 浮层**
+**3. 查看单个子代理：`/agents`（内置插件 `agents`，2026-11-12 用户决定；设计 agents-ui `design.md`、`lua-batch.md`）**
 
-- **打开方式**：输入框为空时按 `↓`（照 Claude Code 的 “↓ to manage”），或者 `/agents`。
-- **布局**：左边是一棵树，层级是“运行 → 阶段 → 成员”，后台任务（jobs）也放在这个列表里（第 6.8 节）；右边是选中成员的预览，显示它最新的几行输出。
-- **查看对话**：`Enter` 打开该子代理的对话视图。它和 `Ctrl+T` 的 transcript 浮层是同一个组件，只读，实时追加输出，支持 `/` 搜索；`Esc` 返回上一层（插件用 `mare.ui.transcript_close(title)` 关掉自己的视图再打开列表；给了标题时只关这个标题的视图）。
-- **其他按键**：`x` 取消选中的成员，`X` 取消整个运行，`Tab` 在“运行中”和“全部”之间切换。
+- **打开方式**：输入框为空时按 `←`（照 Claude Code 的行为；默认绑定 `mare.keymap.set("editor", "<Left>", "agents", { when = "editor_empty" })`，输入框有字时 `←` 照旧移动光标；没有任何可列的东西时动作放行），或者 `/agents`。底栏提示 `← for agents`（statusline 的提示行，键名用 `keys_for("agents")` 反查，只在这个动作有绑定、而且本会话有子代理时显示；改键、解绑后跟着变）。面板底行的“↓ 查看”同样改用这个键。
+- **两个屏、互相链接**：`/agents` 管本会话里的子代理和别的会话，`/resume` 管磁盘上的过去会话；两边的 `Ctrl+G` 互相跳转。
+- **标签** `This session │ Peers`（标题、标签嵌在边框里，右端写 `N agents · M waiting · K sessions · J held`）：
+  - `This session`：层级是“运行 → 阶段 → 成员”（运行和阶段是不能选中的标题行；只有一个成员、没有阶段的普通子代理调用不加运行标题），后台任务（jobs，第 6.8 节）放在末尾。顺序是第一次出现的顺序（Codex `app/agent_navigation.rs:18-20`），不重排。成员来自本会话的子会话文件（头里 `parent_session` 是本会话），状态按文件里的打开 / 关闭标记：运行中 `●`、完成 `✓`、失败 `✗`（`agent/child-end ok=false` 或 workflow 报告失败）、上次没有关闭 `⚠`（标记早于本进程）；没有落盘的子代理（只收到 `agent/child-start`）也列出，标 `no transcript`。**等审批的成员行首是 `!`**，写出它在按到达顺序回答的队列里的位置（`approval open` / `approval #N`；来自 `agent/child-approval`、`agent/approval-queue` 的 origin）；审批照旧一次一个、按到达顺序，审批框叠在浮层上（C4）。
+  - `Peers`：本机别的 mare 会话（peer 登记，第 5.11 节）：名字、目录、忙 / 闲（统一状态）、等用户答复的外来消息数（`plugins.status.held`，有就标 `!`），以及那边打开的会话（`plugins.session`）。只读；`Enter` 交给 `/peers <名字>`（插件仓库的 `peers` 插件）去发消息。
+- **预览**：只在宽终端（默认 ≥ 84 列，并排）给：成员的任务、运行 / 阶段、开始时间和对话末尾几行（只读高亮的那一行）；peer 的目录、会话、状态、扣住的消息数、pid。窄终端不给，免得预览堆在列表下面。
+- **实时**：列表打开时每 `refresh_ms`（默认 1 秒）重算一次，有变化才原地替换（`sel:update`），选中项按 id 保持。
+- **查看对话**：`Enter` 打开该子代理的对话视图（`session:open_transcript`，和 `Ctrl+T` 的 transcript 浮层是同一个组件），只读，实时追加，停在底部时跟随、往上翻就不动，支持 `/` 搜索；**不能给子代理发消息**。视图里 `Esc` 回到列表（插件用 `mare.ui.transcript_close(title)` 关掉自己的视图再打开列表，停在这个成员上），`Alt+←` / `Alt+→` 按列表顺序切到上一个 / 下一个有对话的成员（照 Codex `multi_agents.rs:105-111`）；这三个键绑在 `transcript` 层，只在本插件打开的视图里生效，别的视图里放行（`Esc` 照旧是 `view.back`）。
+- **键可配**：`mare.plugin("agents", { keys = { open = "<Left>", back = "<Esc>", prev = "<M-Left>", next = "<M-Right>" } })`，`false` 不绑；动作名 `agents`、`agents.back`、`agents.prev`、`agents.next` 也能直接用 `mare.keymap.set` 绑。
+- **还没有的**：`x` 取消选中的成员、`X` 取消整个运行要派生方（插件仓库的 `subagents` / `workflow`）提供句柄，等它们接入；“运行中 / 全部”过滤不做（列表本来就按状态标出）。
 - 运行结束后照样能打开，内容读自子会话文件。
 
 #### 五、可定制（照第 6.6 节）

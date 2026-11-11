@@ -20,7 +20,7 @@ end
 M.key_for = key_for
 
 --- hints for the current state, most important first: { text, … }
---- st: { running = bool, queued = n, agents = n }; opts: the look (agents_key fallback)
+--- st: { running = bool, queued = n, agents = n }; opts: the look
 function M.list(st, opts)
 	local out = {}
 	local function add(action, what, fallback)
@@ -36,10 +36,10 @@ function M.list(st, opts)
 			out[#out + 1] = "↑ to edit queued"
 		end
 	end
-	-- subagents or peer sessions: the agents screen (bound by the agents plugin; until it exists,
-	-- `agents_key` names the key the hint should show)
+	-- sub-agents: the agents screen, only while the `agents` action has a key (the agents
+	-- plugin binds ← on an empty input; unbound or rebound, the hint follows)
 	if (st.agents or 0) > 0 then
-		add("agents", "for agents", opts.agents_key)
+		add("agents", "for agents")
 	end
 	if not st.running then
 		add("keymap-help", "for shortcuts", opts.shortcuts_key or "/hotkeys")
