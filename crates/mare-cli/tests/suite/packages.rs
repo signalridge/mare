@@ -1016,7 +1016,7 @@ async fn a_failed_multi_provider_plugin_is_blamed_only_for_the_providers_it_decl
         user_plugin(
             &env,
             "provider-openai-compat",
-            "return { name = 'provider-openai-compat', inject = { 'llm' }, apply = function() error('compat sentinel') end }",
+            "return { name = 'provider-openai-compat', override = true, inject = { 'llm' }, apply = function() error('compat sentinel') end }",
         );
         user_plugin(
             &env,
