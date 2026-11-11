@@ -405,7 +405,7 @@ impl App {
         }
     }
 
-    fn status_line(&self, w: usize, theme: &Theme, frame: usize) -> Line {
+    pub(super) fn status_line(&self, w: usize, theme: &Theme, frame: usize) -> Line {
         // an overlay is open: the status bar becomes its key hints (lazygit options bar)
         let mut hints: Vec<(String, String)> =
             self.modal_hints().into_iter().map(|(k, d)| (k.to_string(), d.to_string())).collect();

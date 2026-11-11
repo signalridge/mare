@@ -97,6 +97,9 @@ impl App {
         self.tsearch = None;
         self.transcript_src = None;
         *self.ui.transcript_title.write().unwrap() = None;
+        if std::mem::take(&mut self.tcursor) {
+            mare_tui::out::write(b"\x1b[?25l".to_vec());
+        }
         mare_tui::modes::set_alt_screen(false);
         self.renderer.invalidate();
     }
@@ -239,14 +242,15 @@ impl App {
         let hl = theme.style("MareAccent").reverse();
         // the screen as rows of bytes, diffed against the last frame: scrolling or a streaming
         // block rewrites only the rows that changed, an unchanged frame writes nothing
-        let mut frame: Vec<String> = vec![String::new(); page + 1];
+        let mut screen: Vec<Line> = vec![Line::empty(); page + 1];
         for (i, l) in lines.iter().skip(top).take(rows).enumerate() {
-            let shown = if query.is_empty() { l.clone() } else { mare_tui::search::highlight(l, query, hl) };
-            frame[i] = line_to_ansi(&shown, self.width, color);
+            screen[i] = if query.is_empty() { l.clone() } else { mare_tui::search::highlight(l, query, hl) };
         }
         if let Some(st) = status {
-            frame[page] = line_to_ansi(&st, self.width, color);
+            screen[page] = st;
         }
+        let cursor = self.overlay_modal(&mut screen, &theme);
+        let frame: Vec<String> = screen.iter().map(|l| line_to_ansi(l, self.width, color)).collect();
         let full = self.tframe.len() != frame.len() || self.tframe_width != self.width;
         let mut s = String::new();
         for (i, row) in frame.iter().enumerate() {
@@ -262,11 +266,47 @@ impl App {
         }
         self.tframe = frame;
         self.tframe_width = self.width;
+        // an input modal's cursor (the ask dialog's reason): parked after the rows are written,
+        // hidden again once the modal closes
+        match cursor {
+            Some((r, c)) if !s.is_empty() || !self.tcursor => {
+                let _ = std::fmt::Write::write_fmt(&mut s, format_args!("\x1b[{};{}H\x1b[?25h", r + 1, c + 1));
+                self.tcursor = true;
+            }
+            None if self.tcursor => {
+                s.push_str("\x1b[?25l");
+                self.tcursor = false;
+            }
+            _ => {}
+        }
         if s.is_empty() {
             return;
         }
         s.insert_str(0, "\x1b[?2026h");
         s.push_str("\x1b[?2026l");
         mare_tui::out::write(s.into_bytes());
+    }
+
+    /// The open modal drawn over the overlay's bottom rows, its key hints on the last row
+    /// (SPEC §6.1: a modal is on top of whatever is on screen, the transcript or a child's view,
+    /// and takes the keys; the overlay stays open underneath). Returns the cursor of an input.
+    fn overlay_modal(&mut self, screen: &mut [Line], theme: &Theme) -> Option<(usize, usize)> {
+        if self.modal.is_none() || screen.is_empty() {
+            return None;
+        }
+        let (w, frame) = (self.width.max(10), self.anim_frame());
+        let (boxed, cursor, _) = self.modal_box(w, theme, frame);
+        let last = screen.len() - 1;
+        screen[last] = self.status_line(w, theme, frame);
+        let bw = boxed.iter().map(Line::width).max().unwrap_or(0);
+        let x = w.saturating_sub(bw) / 2;
+        let shown = boxed.len().min(last);
+        let top = last - shown;
+        // too tall for the screen: its bottom (the options, the input) stays visible
+        for (i, b) in boxed.iter().skip(boxed.len() - shown).enumerate() {
+            screen[top + i] = overlay_line(&screen[top + i], x, b);
+        }
+        let skipped = boxed.len() - shown;
+        cursor.and_then(|(r, c)| (r + 1).checked_sub(skipped).map(|r| (top + r, x + 2 + c)))
     }
 }

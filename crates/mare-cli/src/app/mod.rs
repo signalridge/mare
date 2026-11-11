@@ -168,6 +168,8 @@ struct App {
     /// the transcript's last drawn rows (diffed against the next frame) and their width
     tframe: Vec<String>,
     tframe_width: usize,
+    /// the transcript shows the terminal cursor (an input modal over it)
+    tcursor: bool,
     /// plugin-supplied transcript content (mare.ui.transcript) shown instead of the blocks
     transcript_src: Option<(String, Node)>,
     editor_prompt: String,

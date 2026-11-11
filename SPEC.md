@@ -1474,6 +1474,7 @@ mare.ui.renderer("workflow/panel", function(run, width, max_height) --[[ 整块�
 - **已经结束的内容写进终端原生的滚动历史**，所以终端的搜索、滚动、复制全部可用；
 - **底部维护一块活动区**：正在流式输出的消息、输入框上方的组件区、输入框、状态栏都在这里，用差量渲染加同步输出（CSI 2026）更新，避免闪烁；
 - **弹窗、选择框、浮层叠加在活动区上合成**，需要时可以临时撑高（pi-tui 的 `showOverlay` 就是这么做的）；
+- **弹窗永远在最上层**（用户 2026-11-12 决定）：`Ctrl+T` transcript 浮层或子代理对话视图打开时，审批、追问（“Tell the model why”）等任何弹窗照样画在浮层底部、先拿按键，Esc 只回答弹窗（和平时一样），不关浮层，回答完仍在浮层里（含正在输入的 `/` 搜索）。这是核心的通用叠放规则，不针对审批。参考：Kimi 把审批面板挂在输入框位置并夺焦点（`kimi-tui.ts:4025-4054`）；Claude Code 在主会话里显示后台代理的审批（`CHANGELOG.md:1869`）；Codex 浮层打开时推迟审批（`codex-rs/tui/src/app/input.rs:102/120/194`），但它切换线程而不是用浮层，还常驻一行 “Approval needed in …”，不照；
 - **折叠和展开**：写进历史的是精简版（连续的读文件和搜索合并成一组，长输出截断），完整内容保存在内存和会话里；按 `Ctrl+T` 临时进入 alternate screen，打开展开版的 transcript 浮层，Esc 退出；
 - **只做主屏幕模式，不做全屏模式**。组件和渲染器仍然保持解耦（参考 Kimi Code），这样组件代码不会和具体的渲染方式绑死。
 
@@ -1915,7 +1916,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 | 3. 模型正在输出 | 中断本轮；排队的消息放回输入框 | 有草稿先清草稿，否则中断本轮；中断之后再按才开始“准备退出” | **忽略**，提示 “Ctrl+C to stop” | Codex `chatwidget/interaction.rs:382`、Kimi；pi 的“排队消息放回输入框”（`interactive-mode.ts:3796`）；Codex 在这里按 Ctrl+D 会退出，不照 |
 | 4. 工具或命令正在运行 | 中断：进程组先 SIGINT，1 秒后 SIGTERM，宽限期后 SIGKILL | 同 Esc；**停止过程中再按一次 Ctrl+C，立即 SIGKILL 整个进程组**，不再等宽限期；底部提示 “stopping… (Ctrl+C again to force)” | 同状态 3 | mare 已有的逐级升级（第 3.6 节第五部分）；Codex、pi 直接 `killpg(SIGKILL)` |
 | 5. 审批弹窗 | **拒绝这一次调用**，本轮继续 | 拒绝并中断本轮 | 无动作 | Claude Code（Esc 拒绝该工具）；Codex `approval_overlay.rs:576`（Ctrl+C 取消本轮） |
-| 6. 浮层、选择器打开（`/resume`、`/model`、`Ctrl+T`） | 关闭最上层 | 关闭最上层 | 无动作 | Codex `bottom_pane/mod.rs:627`、pi、Kimi |
+| 6. 浮层、选择器打开（`/resume`、`/model`、`Ctrl+T`；浮层上叠着弹窗时最上层是弹窗，见第 6.1 节） | 关闭最上层 | 关闭最上层 | 无动作 | Codex `bottom_pane/mod.rs:627`、pi、Kimi |
 | 4b. 前台命令正在运行 | — | — | — | **Ctrl+B 把它转成后台任务**（Kimi `foreground-task.ts`、`shell-run.ts:177` 的 “ctrl+b to run in background”，Claude Code changelog），运行中的命令下方提示这个键；在 tmux 里 Ctrl+B 是前缀键，要按两次（tmux 会把第二次转给程序），这时显示按键冲突提示 |
 | 3b. 选中或正在编辑一条排队消息（状态 3 的子状态） | 退出选择，或放弃修改（原文留在队列里），**不中断本轮**；再按一次 Esc 才是状态 3 的中断 | 同状态 3 | 同状态 3 | Claude Code `CHANGELOG.md:794`；第 6.8 节 |
 | 7. `/`、`@` 补全菜单打开 | 只关菜单，**绝不中断** | 关菜单 | 无动作 | Codex `bottom_pane/mod.rs:1349`、Cursor |
