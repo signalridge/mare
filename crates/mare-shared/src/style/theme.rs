@@ -55,82 +55,93 @@ const ALIASES: &[(&str, &str)] = &[
 
 impl Default for Theme {
     fn default() -> Self {
-        let rgb = |r, g, b| Color::Rgb(r, g, b);
+        // The `theme-default` plugin's dark flavor (its `COLORS.dark` through `palette()`,
+        // preset/plugins/theme-default.lua) before any background is measured: the frame drawn
+        // before Lua runs, the startup-failure dialog and a session with theme-default turned off
+        // look the same as the default theme (render test `the_rust_fallback_palette_matches_…`).
+        let hex = |h: u32| Color::Rgb((h >> 16) as u8, (h >> 8) as u8, h as u8);
+        let accent = hex(0xa0a4ff);
+        let accent2 = hex(0xffa38f);
+        let text = hex(0xcdd6f4);
+        let muted = hex(0xb2b4d4);
+        let dim = hex(0x8f91b1);
+        let subtle = hex(0x707388);
+        let border = hex(0x707199);
+        let selection = hex(0x3f4062);
+        let code_bg = hex(0x181825);
+        let (green, yellow, red, blue) = (hex(0x9cd8b0), hex(0xf0d38f), hex(0xf57fa0), hex(0x85c1f5));
+        let (add_bg, del_bg, add_word, del_word) = (hex(0x323c43), hex(0x402e40), hex(0x465a58), hex(0x633d52));
+        let on_color = hex(0x141626);
         let fg = |c| Style::new().fg(c);
+        let bg = |c| Style::new().bg(c);
         let mut styles = HashMap::new();
         let mut set = |k: &str, st: Style| {
             styles.insert(k.to_string(), st);
         };
-        // Restrained palette: default fg + grays + one accent.
         set("MareText", Style::new());
-        set("MareAccent", fg(rgb(0xd7, 0x87, 0x5f)));
-        set("MareMuted", fg(rgb(0x8a, 0x8a, 0x8a)));
-        set("MareDim", fg(rgb(0x6c, 0x6c, 0x6c)));
-        set("MareSubtle", fg(rgb(0x4e, 0x4e, 0x4e)));
-        set("MareBorder", fg(rgb(0x5f, 0x5f, 0x5f)));
-        set("MareError", fg(rgb(0xe0, 0x6c, 0x75)));
-        set("MareWarning", fg(rgb(0xe5, 0xc0, 0x7b)));
-        set("MareSuccess", fg(rgb(0x98, 0xc3, 0x79)));
-        set("MareInfo", fg(rgb(0x61, 0xaf, 0xef)));
-        set("MareUserMessage", fg(rgb(0x8a, 0x8a, 0x8a)));
-        set("MareUserPrompt", fg(rgb(0x8a, 0x8a, 0x8a)));
+        set("MareAccent", fg(accent));
+        set("MareMuted", fg(muted));
+        set("MareDim", fg(dim));
+        set("MareSubtle", fg(subtle));
+        set("MareBorder", fg(border));
+        set("MareError", fg(red));
+        set("MareWarning", fg(yellow));
+        set("MareSuccess", fg(green));
+        set("MareInfo", fg(blue));
+        // the user's message: a full-width bar in the selection color, default text color
+        set("MareUserMessage", bg(selection));
+        set("MareUserPrompt", fg(accent).bg(selection));
         set("MareAssistantMarker", Style::new());
-        set("MareThinking", fg(rgb(0x6c, 0x6c, 0x6c)).italic());
+        set("MareThinking", fg(dim).italic());
         set("MareToolName", Style::new().bold());
         set("MareToolArgs", Style::new());
-        set("MareToolOk", fg(rgb(0x98, 0xc3, 0x79)));
-        set("MareToolError", fg(rgb(0xe0, 0x6c, 0x75)));
-        set("MareToolPending", fg(rgb(0xd7, 0x87, 0x5f)));
-        set("MareToolResult", fg(rgb(0x8a, 0x8a, 0x8a)));
-        set("MareToolGutter", fg(rgb(0x6c, 0x6c, 0x6c)));
-        set("MareCodeBlock", Style::new().bg(rgb(0x26, 0x26, 0x26)));
-        set("MareInlineCode", fg(rgb(0xc6, 0xa0, 0xf6)));
-        set("MareLink", fg(rgb(0x61, 0xaf, 0xef)));
-        set("MareHeading", fg(rgb(0xd7, 0x87, 0x5f)).bold());
-        set("MareQuote", fg(rgb(0x8a, 0x8a, 0x8a)));
-        set("MareDiffAdd", Style::new().bg(rgb(0x1f, 0x3a, 0x26)));
-        set("MareDiffDelete", Style::new().bg(rgb(0x45, 0x21, 0x25)));
-        set("MareDiffAddText", fg(rgb(0x98, 0xc3, 0x79)));
-        set("MareDiffDeleteText", fg(rgb(0xe0, 0x6c, 0x75)));
-        set("MareDiffAddWord", Style::new().bg(rgb(0x2e, 0x5c, 0x3a)));
-        set("MareDiffDeleteWord", Style::new().bg(rgb(0x6e, 0x30, 0x36)));
-        set("MareSelection", Style::new().bg(rgb(0x3a, 0x3a, 0x3a)));
-        set("MareSpinner", fg(rgb(0xd7, 0x87, 0x5f)));
-        set("MareStatus", fg(rgb(0x8a, 0x8a, 0x8a)));
-        set("MareStatusDim", fg(rgb(0x6c, 0x6c, 0x6c)));
-        set("MarePopupTitle", fg(rgb(0xd7, 0x87, 0x5f)).bold());
-        set("MarePopupSelected", fg(rgb(0xd7, 0x87, 0x5f)).bold());
-        set("MareHint", fg(rgb(0x6c, 0x6c, 0x6c)));
+        set("MareToolOk", fg(green));
+        set("MareToolError", fg(red));
+        set("MareToolPending", fg(accent));
+        set("MareToolResult", fg(muted));
+        set("MareToolGutter", fg(dim));
+        set("MareCodeBlock", bg(code_bg));
+        set("MareInlineCode", fg(accent2));
+        set("MareLink", fg(blue));
+        set("MareHeading", fg(accent).bold());
+        set("MareQuote", fg(muted));
+        set("MareDiffAdd", bg(add_bg));
+        set("MareDiffDelete", bg(del_bg));
+        set("MareDiffAddText", fg(green));
+        set("MareDiffDeleteText", fg(red));
+        set("MareDiffAddWord", bg(add_word));
+        set("MareDiffDeleteWord", bg(del_word));
+        set("MareSelection", bg(selection));
+        set("MareSpinner", fg(accent));
+        set("MareStatus", fg(muted));
+        set("MareStatusDim", fg(dim));
+        set("MarePopupTitle", fg(accent).bold());
+        set("MarePopupSelected", fg(accent).bold());
+        set("MareHint", fg(dim));
         // interface shell (SPEC §6.3.1, after lazygit / Yazi)
-        set("MareBorderActive", fg(rgb(0xd7, 0x87, 0x5f)).bold());
-        set("MareBorderSearch", fg(rgb(0x56, 0xb6, 0xc2)).bold());
-        set("MareTitle", fg(rgb(0xd7, 0x87, 0x5f)).bold());
+        set("MareBorderActive", fg(accent).bold());
+        set("MareBorderSearch", fg(accent2).bold());
+        set("MareTitle", fg(accent).bold());
         set("MareSelectionInactive", Style::new().bold());
-        set("MareKeyHint", fg(rgb(0xd7, 0x87, 0x5f)));
+        set("MareKeyHint", fg(accent));
         // permission preset capsules (SPEC §5.9): READ / AUTO / FULL / CUSTOM
-        set("MareModeReadOnly", fg(rgb(0x1c, 0x1c, 0x1c)).bg(rgb(0x98, 0xc3, 0x79)).bold());
-        set("MareModeAuto", fg(rgb(0x1c, 0x1c, 0x1c)).bg(rgb(0x61, 0xaf, 0xef)).bold());
-        set("MareModeFull", fg(rgb(0xff, 0xff, 0xff)).bg(rgb(0xd7, 0x3a, 0x49)).bold());
-        set("MareModeCustom", fg(rgb(0x1c, 0x1c, 0x1c)).bg(rgb(0xe5, 0xc0, 0x7b)).bold());
-        set("MareNotifyInfo", fg(rgb(0x98, 0xc3, 0x79)).bold());
-        set("MareNotifyWarn", fg(rgb(0xe5, 0xc0, 0x7b)).bold());
-        set("MareNotifyError", fg(rgb(0xe0, 0x6c, 0x75)).bold());
-        set("MareScrollbar", fg(rgb(0x8a, 0x8a, 0x8a)));
-        // Markdown elements (SPEC §6.5.3); theme-default maps them onto the palette
-        let accent = rgb(0xd7, 0x87, 0x5f);
-        let accent2 = rgb(0xc6, 0xa0, 0xf6);
-        let (muted, dim, border) = (rgb(0x8a, 0x8a, 0x8a), rgb(0x6c, 0x6c, 0x6c), rgb(0x5f, 0x5f, 0x5f));
-        let code_bg = rgb(0x26, 0x26, 0x26);
-        let (green, yellow, red, blue) =
-            (rgb(0x98, 0xc3, 0x79), rgb(0xe5, 0xc0, 0x7b), rgb(0xe0, 0x6c, 0x75), rgb(0x61, 0xaf, 0xef));
+        set("MareModeReadOnly", fg(on_color).bg(green).bold());
+        set("MareModeAuto", fg(on_color).bg(blue).bold());
+        set("MareModeFull", fg(on_color).bg(red).bold());
+        set("MareModeCustom", fg(on_color).bg(yellow).bold());
+        set("MareNotifyInfo", fg(green).bold());
+        set("MareNotifyWarn", fg(yellow).bold());
+        set("MareNotifyError", fg(red).bold());
+        set("MareScrollbar", fg(muted));
+        // Markdown elements (SPEC §6.5.3)
         set("md.h1", fg(accent).bold()); // no underline: it read as a link (SPEC §6.5.3)
         set("md.h2", fg(accent).bold());
-        set("md.h3", Style::new().bold());
+        set("md.h3", fg(text).bold());
         for h in ["md.h4", "md.h5", "md.h6"] {
             set(h, fg(muted).bold());
         }
         set("md.code", fg(accent2).bg(code_bg));
-        set("md.code_block", Style::new().bg(code_bg));
+        set("md.code_block", bg(code_bg));
         set("md.code_edge", fg(code_bg));
         set("md.code_lang", fg(dim));
         set("md.code_line_nr", fg(dim));

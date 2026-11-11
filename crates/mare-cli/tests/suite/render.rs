@@ -256,3 +256,28 @@ async fn gray_foregrounds_reach_their_contrast_floors_on_common_backgrounds() {
     })
     .await
 }
+
+/// Q5: the Rust fallback palette (`Theme::default()`: the frame before any Lua runs, the
+/// startup-failure dialog, `theme-default` turned off) and `theme-default`'s dark flavor agree
+/// on every style both define, so the fallback never shows a different look.
+#[tokio::test]
+async fn the_rust_fallback_palette_matches_theme_default_dark() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().config(serde_json::json!({ "flavor": "dark" })).no_session().build().await;
+        let lua = h.ui.theme.read().unwrap().clone();
+        let rust = mare_shared::style::Theme::default();
+        let mut drift = vec![];
+        for name in rust.names() {
+            if let Some(l) = lua.styles.get(&name) {
+                let r = rust.styles[&name];
+                if (r.fg, r.bg, r.bold, r.italic, r.underline) != (l.fg, l.bg, l.bold, l.italic, l.underline) {
+                    drift.push(format!("{name}: rust {r:?} lua {l:?}"));
+                }
+            }
+        }
+        assert!(drift.is_empty(), "{} styles drifted:\n{}", drift.len(), drift.join("\n"));
+        h.shutdown().await;
+    })
+    .await
+}
