@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use mlua::{Function, MultiValue, Value};
 
-use crate::approvals::{approval_queue, proposed_rule, shared_rule};
-use crate::{Host, agent};
+use crate::Host;
+use crate::approvals::{approval_queue, child_events, proposed_rule, shared_rule};
 
 impl Host {
     /// Network approval (SPEC §5.9): a sandboxed process asking for a host outside the allow
@@ -16,12 +16,14 @@ impl Host {
     /// Child-agent lifecycle (mare.agent.spawn) → `agent/child-start {id, label}` /
     /// `agent/child-end {id, ok}` on this host's kernel.
     pub(crate) fn forward_child_events(self: &Arc<Self>) {
-        let rx =
-            self.lua().app_data_ref::<agent::ChildEventsRx>().and_then(|r| r.0.lock().ok().and_then(|mut g| g.take()));
+        let rx = self
+            .lua()
+            .app_data_ref::<child_events::ChildEventsRx>()
+            .and_then(|r| r.0.lock().ok().and_then(|mut g| g.take()));
         let Some(mut rx) = rx else { return };
         // child approvals: answered one at a time, in arrival order (queued, never dropped)
         // (the waiting ones are announced as `agent/approval-queue`, see approval_queue.rs)
-        let (atx, mut arx) = tokio::sync::mpsc::unbounded_channel::<(u64, agent::ChildApproval)>();
+        let (atx, mut arx) = tokio::sync::mpsc::unbounded_channel::<(u64, child_events::ChildApproval)>();
         let queue = std::rc::Rc::new(approval_queue::ApprovalQueue::default());
         let weak = Arc::downgrade(self);
         let q = queue.clone();
@@ -44,19 +46,19 @@ impl Host {
             while let Some(ev) = rx.recv().await {
                 let Some(h) = weak.upgrade() else { break };
                 match ev {
-                    agent::ChildEvent::Start { id, label } => {
+                    child_events::ChildEvent::Start { id, label } => {
                         h.kernel.emit_json("agent/child-start", serde_json::json!({ "id": id, "label": label })).await
                     }
-                    agent::ChildEvent::End { id, ok } => {
+                    child_events::ChildEvent::End { id, ok } => {
                         h.kernel.emit_json("agent/child-end", serde_json::json!({ "id": id, "ok": ok })).await
                     }
-                    agent::ChildEvent::RuleCheck(r) => {
+                    child_events::ChildEvent::RuleCheck(r) => {
                         tokio::task::spawn_local(async move {
                             let v = shared_rule::evaluate(&h, &r.call, &r.info).await;
                             let _ = r.reply.send(v.unwrap_or_default());
                         });
                     }
-                    agent::ChildEvent::Approval(a) => {
+                    child_events::ChildEvent::Approval(a) => {
                         // announced before it can be dequeued: the answering side's removal is
                         // always the later event
                         let ticket = queue.push(&a.origin);
@@ -81,8 +83,8 @@ impl Host {
     /// parent's own approvals. Ported from Claude Code (sub-agent prompts in the main session,
     /// labelled with the agent) and Kimi CLI (`subagents/runner.py`: the root approval runtime
     /// answers a subagent's requests, tagged with its source).
-    async fn answer_child_approval(self: &Arc<Self>, a: agent::ChildApproval) {
-        let agent::ChildApproval { origin, mut call, mut info, verdict, shares_rules, reply } = a;
+    async fn answer_child_approval(self: &Arc<Self>, a: child_events::ChildApproval) {
+        let child_events::ChildApproval { origin, mut call, mut info, verdict, shares_rules, reply } = a;
         if reply.is_closed() {
             return; // the child stopped (cancelled) while queued
         }
