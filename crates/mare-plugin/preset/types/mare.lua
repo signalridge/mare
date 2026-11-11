@@ -2247,10 +2247,6 @@ function mare.builtins.enable(names) end
 function mare.on(event, fn) end
 
 mare.prompt = {}
----@class mare.PromptSection
----@field name string
----@field text string|fun(): string?
----@field order? integer
 --- Add (or replace) a system-prompt section.
 ---@param def mare.PromptSection
 function mare.prompt.section(def) end
