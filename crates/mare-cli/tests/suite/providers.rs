@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 mod auth;
 mod errors;
+mod golden_wire;
 mod models;
 mod openai;
 mod opencode_go;
