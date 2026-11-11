@@ -295,6 +295,16 @@ return {
 			return measure()
 		end
 
+		--- threshold(model?) -> tokens at which auto compaction triggers for `model` (default: the
+		--- current one), or nil when auto compaction is off or the model's budgets are invalid
+		--- (the status bar warns when usage nears it, SPEC §5.5.1)
+		function compact.threshold(_, _, model)
+			if not cfg.auto then
+				return nil
+			end
+			return (threshold(model))
+		end
+
 		--- offload_images(opts?) -> count | nil, err: the offload stage on its own, for a
 		--- provider's image-limit error (SPEC §5.5.1: too many / too large images go through
 		--- image offload, then the request is sent again). opts.keep: images left inline

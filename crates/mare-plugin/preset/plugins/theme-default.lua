@@ -179,7 +179,7 @@ local function mix(a, b, t) -- a + (b - a) * t
 end
 
 --- blend(colors, bg) -> colors with diff / selection / code backgrounds derived from bg
---- (16% green/red for diff lines, 32% for changed words, 25% (dark) / 22% (light) accent for
+--- (16% green/red for diff lines, 32% for changed words, 25% (dark) / 34% (light) accent for
 --- selection, bg darkened 20% (dark) / 4% (light) for code blocks), and the gray foregrounds
 --- raised to their contrast floors against bg (SPEC §6.3.2); replace this function in a theme
 --- package
@@ -187,7 +187,7 @@ local RATIOS = {
 	diff = 0.16,
 	word = 0.32,
 	selection_dark = 0.25,
-	selection_light = 0.22,
+	selection_light = 0.34,
 	code_dark = 0.20,
 	code_light = 0.04,
 }
