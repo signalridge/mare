@@ -179,9 +179,13 @@ end
 
 --- the whole line for `info`
 function M.row(L, data, info)
+	-- any part may be nil (no glyph, no tail): keep the others in order
+	local parts = { M.glyph(L, data, info), M.label(L, data, info), M.tail(L, info) }
 	local items = {}
-	for _, n in ipairs({ M.glyph(L, data, info), M.label(L, data, info), M.tail(L, info) }) do
-		items[#items + 1] = n
+	for i = 1, 3 do
+		if parts[i] then
+			items[#items + 1] = parts[i]
+		end
 	end
 	return ui.Row(items)
 end

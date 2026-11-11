@@ -138,17 +138,17 @@ async fn statusline_picker_hides_a_segment_and_saves_it() {
     .await
 }
 
-/// The combined layout (a candidate; the classic bar stays the default): the mode capsule and
-/// Codex's hint row on the left, the model and mare's context gauge on the right.
+/// A layout is data: the segments, their sides and order come from the config.
 #[tokio::test]
-async fn the_combined_layout_draws_hints_left_and_status_right() {
+async fn a_statusline_layout_from_config_is_honoured() {
     local(async {
-        let cfg = json!({ "plugins": { "statusline": { "layout": "combined" } } });
+        let look = json!({ "left": ["model"], "right": ["hints"], "drop": [], "hints": true });
+        let cfg = json!({ "plugins": { "statusline": { "layout": look } } });
         let mut t = Term::with(json!([]), cfg, 120, 20).await;
-        t.until("the combined bar", |s| {
+        t.until("model left, hints right", |s| {
             s.lines().any(|l| {
-                let (hint, model) = (l.find("for shortcuts"), l.find("Faux Echo"));
-                hint.zip(model).is_some_and(|(h, m)| h < m) && l.contains("▱")
+                let (model, hint) = (l.find("Faux Echo"), l.find("for shortcuts"));
+                model.zip(hint).is_some_and(|(m, h)| m < h)
             })
         })
         .await;
