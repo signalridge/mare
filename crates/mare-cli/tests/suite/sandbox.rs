@@ -313,12 +313,12 @@ async fn missing_capabilities_refuse_unless_explicitly_accepted() {
 }
 
 /// SPEC §5.9 part one: `MARE_SANDBOX_CAPS` only narrows the probed set — declaring a dimension the
-/// backend lacks (`spawn` everywhere; `fs_read`/`net_proxy` on bubblewrap) doesn't grant it.
+/// backend lacks (`fs_read`/`net_proxy` on bubblewrap) doesn't grant it.
 #[tokio::test]
 async fn declared_capabilities_never_widen_the_probed_set() {
     local(async {
         let mut env = TestEnv::new().await;
-        env.set_var("MARE_SANDBOX_CAPS", "fs_read,fs_write,net_block,net_proxy,unix_socket,spawn");
+        env.set_var("MARE_SANDBOX_CAPS", "fs_read,fs_write,net_block,net_proxy,unix_socket");
         let h = host(&env).await;
         let m = mechanism(&h).await;
         if m == "none" {
@@ -332,12 +332,12 @@ async fn declared_capabilities_never_widen_the_probed_set() {
         )
         .await;
         assert!(simulated);
-        assert!(!caps.contains("spawn") && missing.contains("spawn"), "caps={caps} missing={missing}");
+        assert!(!caps.contains("spawn") && !missing.contains("spawn"), "caps={caps} missing={missing}");
         if m == "bwrap" {
             assert!(!caps.contains("fs_read") && !caps.contains("net_proxy"), "{caps}");
         }
-        // `spawn` is a known accept_partial name (an unknown one would be an error)
-        assert!(!refused.contains("unknown capability"), "{refused}");
+        // process spawning is not a sandbox dimension (SPEC §5.9): `spawn` is an unknown name
+        assert!(refused.contains("unknown capability"), "{refused}");
         h.shutdown().await;
     })
     .await

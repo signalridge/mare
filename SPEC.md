@@ -522,7 +522,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
    - **参数 JSON 解析失败不能静默换成 `{}`**：不执行，把解析错误和原始参数作为这次调用的错误结果交给模型；截断响应里的调用，结果写明“参数可能不完整，未执行”；
 2. **调度**：标为并发安全的调用可以有限并行（默认最多 10 个，照 dsh 的 `maxParallel`）；没有声明、或有副作用的调用作为独占屏障；结果按模型给出的顺序提交；取消时每个没执行的调用都有明确的结果，并**写进会话历史**（不只补在发给模型的请求里）；
 3. **策略和审批**：见第三部分；
-4. **能力匹配**（第 5.9 节第一部分）：沙箱按维度建模：文件读、文件写、网络完全阻断、强制经代理、Unix socket、进程派生。每次执行前比较“这次调用要求的约束”和“后端实际能提供的能力”，**缺任何一项必需能力就拒绝执行**；`partial` 只在 `accept_partial` 生效时出现：要么是用户的显式配置（`mare.plugin("permissions", { accept_partial = { "network" } })`），要么是 **Windows 默认档的内置默认**（第 5.9 节第一部分，用户已经决定的例外）；内置默认不算用户显式接受，所以界面上始终标出 `PARTIAL` 和哪一项没生效，不能再声称原来的限制已实施。**`read-only` 预设（包括未信任项目）在网络不受控时**：既然“联网要问”无法由沙箱强制，就改由审批兜底：每一条 shell 命令都先询问，审批弹窗写明“网络不受控，这条命令可能联网”；已经批准的范围（`allow` 规则、本会话允许）照常生效，不再重复询问（照 Codex 的会话审批缓存和 Claude Code 的允许规则；这些批准本来就是在同样的提示下给出的）；`auto` 预设本来允许联网，不受影响（参考项目里没有对应做法，这是 mare 为了不让 read-only 的承诺落空而定的规则）；（实现）Landlock 下的子进程总是装上基础 seccomp，拦截 `ptrace`、`process_vm_*`（照 Codex `linux-sandbox/src/landlock.rs:179-184`）；bwrap 依靠 `--unshare-pid` 隔离外部进程，只在需要限制 socket 时装 seccomp（设 `no_new_privs` 会破坏 setuid 的 bwrap）；PTY 子进程同样处理：Landlock 规则集和 seccomp 过滤器在 mare 自己的 PTY 启动的 `pre_exec` 最后一步装上（会话、信号、描述符设置之后），和 `mare.proc` 完全一致，Landlock 另外允许写 `/dev/tty`（程序按名字重新打开自己的控制终端，比如 ssh、sudo、编辑器）；不加 `--new-session`：proc 子进程本来各自 `setsid`、没有控制终端，TIOCSTI 碰不到用户终端，PTY 子进程用 mare 自己分配的 pty，加了会破坏 `^C` 和作业控制；Windows 上私有临时目录（`%TEMP%\mare-sbx\<pid>-<id>`）和可写根目录不能互相嵌套（照 dsh `sandbox-windows-acl/src/path-boundary.ts:22-40`：嵌套时一方会继承另一方的写权限，临时目录就失去“用完即收回”的特性）。**例外**（2026-11-09 用户决定）：可写根目录包含 `%TEMP%` 时（在用户主目录、`C:\` 或 `%TEMP%` 里启动 mare），照 Codex 的做法，不再单独建可收回的临时目录写权限，私有临时目录直接用可写根目录的写权限（这时它本来就可写），不拒绝执行；`/permission caps` 和 `mare doctor`（警告）如实标出“临时目录没有单独隔离”。反过来（私有临时目录包含可写根目录）不会发生，因为私有临时目录是新建的；比较路径只看规范化后的身份，大小写和 8.3 短名不同不算不同，只拒绝真正的符号链接和 junction。
+4. **能力匹配**（第 5.9 节第一部分）：沙箱按维度建模：文件读、文件写、网络完全阻断、强制经代理、Unix socket（不限制派生进程，见第 5.9 节第一部分）。每次执行前比较“这次调用要求的约束”和“后端实际能提供的能力”，**缺任何一项必需能力就拒绝执行**；`partial` 只在 `accept_partial` 生效时出现：要么是用户的显式配置（`mare.plugin("permissions", { accept_partial = { "network" } })`），要么是 **Windows 默认档的内置默认**（第 5.9 节第一部分，用户已经决定的例外）；内置默认不算用户显式接受，所以界面上始终标出 `PARTIAL` 和哪一项没生效，不能再声称原来的限制已实施。**`read-only` 预设（包括未信任项目）在网络不受控时**：既然“联网要问”无法由沙箱强制，就改由审批兜底：每一条 shell 命令都先询问，审批弹窗写明“网络不受控，这条命令可能联网”；已经批准的范围（`allow` 规则、本会话允许）照常生效，不再重复询问（照 Codex 的会话审批缓存和 Claude Code 的允许规则；这些批准本来就是在同样的提示下给出的）；`auto` 预设本来允许联网，不受影响（参考项目里没有对应做法，这是 mare 为了不让 read-only 的承诺落空而定的规则）；（实现）Landlock 下的子进程总是装上基础 seccomp，拦截 `ptrace`、`process_vm_*`（照 Codex `linux-sandbox/src/landlock.rs:179-184`）；bwrap 依靠 `--unshare-pid` 隔离外部进程，只在需要限制 socket 时装 seccomp（设 `no_new_privs` 会破坏 setuid 的 bwrap）；PTY 子进程同样处理：Landlock 规则集和 seccomp 过滤器在 mare 自己的 PTY 启动的 `pre_exec` 最后一步装上（会话、信号、描述符设置之后），和 `mare.proc` 完全一致，Landlock 另外允许写 `/dev/tty`（程序按名字重新打开自己的控制终端，比如 ssh、sudo、编辑器）；不加 `--new-session`：proc 子进程本来各自 `setsid`、没有控制终端，TIOCSTI 碰不到用户终端，PTY 子进程用 mare 自己分配的 pty，加了会破坏 `^C` 和作业控制；Windows 上私有临时目录（`%TEMP%\mare-sbx\<pid>-<id>`）和可写根目录不能互相嵌套（照 dsh `sandbox-windows-acl/src/path-boundary.ts:22-40`：嵌套时一方会继承另一方的写权限，临时目录就失去“用完即收回”的特性）。**例外**（2026-11-09 用户决定）：可写根目录包含 `%TEMP%` 时（在用户主目录、`C:\` 或 `%TEMP%` 里启动 mare），照 Codex 的做法，不再单独建可收回的临时目录写权限，私有临时目录直接用可写根目录的写权限（这时它本来就可写），不拒绝执行；`/permission caps` 和 `mare doctor`（警告）如实标出“临时目录没有单独隔离”。反过来（私有临时目录包含可写根目录）不会发生，因为私有临时目录是新建的；比较路径只看规范化后的身份，大小写和 8.3 短名不同不算不同，只拒绝真正的符号链接和 junction。
 5. **网络授权的保证范围**（如实区分，照 Codex `network-proxy`：它检查 CONNECT 和 SOCKS 请求的目标主机和解析出的地址，不解析 SNI，透传的隧道对它是不透明的）：
    - **能保证的**：代理请求里的目标域名和端口在规则内；解析出的地址不是本机或内网；实际连接的就是检查过的地址；
    - **不能保证的**：透传的 HTTPS 隧道里，应用层真正访问的域名（比如共享 CDN 地址上的域前置）；要保证这一点需要 TLS 终止，有证书、隐私和兼容性代价，mare 不做；文档、`/permission` 和 `mare doctor` 里写明“域名规则限制的是连接目标，不是 HTTPS 里的应用域名”；
@@ -1064,16 +1064,15 @@ mare.tool.command {
 
 1. **沙箱**，实现照 dsh（`DSH/sandbox/sandbox`、`sandbox-local`、`sandbox-policy`、`fs-sandbox`、`bash-sandbox`）：
    - **后端**照 `sandbox-local`：Linux 依次尝试 bubblewrap 和 Landlock，有多个可用时各探测一次，选第一个能用的并缓存结果；macOS 用 Seatbelt，配置是“默认允许，`deny file-write*`，再按白名单放开写入”，所有路径先解析成真实路径（Seatbelt 按真实路径匹配，`/tmp` 实际是 `/private/tmp`）；bubblewrap 的配置是只读的宿主根目录、新的 `/dev`、私有 PID 命名空间里的 `/proc`，`workspace-write` 下再加一个临时的 `/tmp` 和可写目录的绑定；
-   - **按能力维度匹配，不只看有没有后端**（第 3.6 节第二部分）：后端声明自己能提供哪些能力：`fs_read`（限制读）、`fs_write`（限制写）、`net_block`（完全断网）、`net_proxy`（只能经 mare 的代理出网，直连被内核挡住）、`unix_socket`（限制 Unix socket）、`spawn`（限制派生进程）。各后端的实际能力：
+   - **按能力维度匹配，不只看有没有后端**（第 3.6 节第二部分）：后端声明自己能提供哪些能力：`fs_read`（限制读）、`fs_write`（限制写）、`net_block`（完全断网）、`net_proxy`（只能经 mare 的代理出网，直连被内核挡住）、`unix_socket`（限制 Unix socket）。**不限制派生进程**（2026-11-11 用户决定，同 Codex `sandboxing/src/seatbelt_base_policy.sbpl:10-12` 允许 fork/exec、dsh `sandbox/src/index.ts:25-28` 不管进程）；Linux 上 setuid 提权由 `no_new_privs` 挡住。各后端的实际能力：
      **能力以后端运行时实际探测到的为准，不按后端名字推断**；下表分开写“现在已经实现的”和“计划实现的”，计划中的能力在实现并通过探测之前一律按“没有”处理：
-     | 后端 | fs_read | fs_write | net_block | net_proxy | unix_socket | spawn |
-     |---|---|---|---|---|---|---|
-     | Seatbelt（macOS） | ✓ 已实现 | ✓ 已实现 | ✓ 已实现 | ✓ 已实现（只允许连本机代理端口） | ✓ 已实现（只放行明确列出的 socket，比如 sudo 密码助手） | ✗ 未实现 |
-     | bubblewrap（Linux） | ✗（`--ro-bind / /` 只防写，不防读）；计划：敏感目录用 tmpfs 遮住 | ✓ 已实现 | ✓ 已实现（`--unshare-net`） | ✗；计划：独立网络命名空间里只桥接到 mare 的代理（pasta 或 slirp4netns 一类） | ✓ 已实现（seccomp 禁止创建 AF_UNIX；探测：带过滤器启动子进程成功） | ✗ 未实现 |
-     | Landlock（Linux） | 计划（ABI 支持时） | ✓ 已实现 | ✓ 已实现（seccomp 禁止创建 AF_INET/AF_INET6） | ✗ | ✓ 已实现（seccomp 禁止创建 AF_UNIX；探测：带过滤器启动子进程成功） | ✗ 未实现 |
-     | Windows 默认档 | ✗ | ✓ 已实现 | ✗ | ✗（默认 `accept_partial = { "network" }`，见第 2.2 节） | — | ✗ 未实现 |
-     | Windows 增强档 | ✓ 已实现 | ✓ 已实现 | ✓ 已实现 | ✓ 已实现（WFP） | — | ✗ 未实现 |
-     `spawn` 一列（2026-11-11 核对）：本节只给了名字“限制派生进程”，没有写它限制什么（禁止 fork、只禁止 exec 新程序、只禁止 setuid 提权）、哪个预设要求它、一次调用怎样申请它；三个预设都不要求它，参考实现也都不限制（Codex 的 Seatbelt 基础配置明写 `(allow process-exec)` `(allow process-fork)`，Linux seccomp 只禁 `ptrace`、`process_vm_*`、`io_uring`；dsh 的 `SandboxMode` 注释写明网络和进程可见性不在它的范围内）。所以各后端都不声明它，`mare doctor` 和 `/permission caps` 把它列在 “not enforceable” 里；目前没有调用会要求它，也就不会因它被拒；含义和要求它的策略待定，定下之前按“没有”处理；
+     | 后端 | fs_read | fs_write | net_block | net_proxy | unix_socket |
+     |---|---|---|---|---|---|
+     | Seatbelt（macOS） | ✓ 已实现 | ✓ 已实现 | ✓ 已实现 | ✓ 已实现（只允许连本机代理端口） | ✓ 已实现（只放行明确列出的 socket，比如 sudo 密码助手） |
+     | bubblewrap（Linux） | ✗（`--ro-bind / /` 只防写，不防读）；计划：敏感目录用 tmpfs 遮住 | ✓ 已实现 | ✓ 已实现（`--unshare-net`） | ✗；计划：独立网络命名空间里只桥接到 mare 的代理（pasta 或 slirp4netns 一类） | ✓ 已实现（seccomp 禁止创建 AF_UNIX；探测：带过滤器启动子进程成功） |
+     | Landlock（Linux） | 计划（ABI 支持时） | ✓ 已实现 | ✓ 已实现（seccomp 禁止创建 AF_INET/AF_INET6） | ✗ | ✓ 已实现（seccomp 禁止创建 AF_UNIX；探测：带过滤器启动子进程成功） |
+     | Windows 默认档 | ✗ | ✓ 已实现 | ✗ | ✗（默认 `accept_partial = { "network" }`，见第 2.2 节） | — |
+     | Windows 增强档 | ✓ 已实现 | ✓ 已实现 | ✓ 已实现 | ✓ 已实现（WFP） | — |
      每一格都要写清楚**探测条件**（比如 bubblewrap 能创建网络命名空间、Landlock 的 ABI 版本）和**拒绝条件**（这次调用要求了这一项、探测结果是“没有”）；探测结果在 `mare doctor` 和 `/permission` 里显示；
      代理环境变量（`HTTP_PROXY` 等）**不算** `net_proxy`，程序可以不理会；
      **`accept_partial` 的默认值**：没有设置时，Windows 默认档（探测不到 `net_block`、`net_proxy`）取 `{ "network" }`，这是**内置默认，不算用户显式接受**，所以界面上必须标明（见第 2.2 节）；其他平台取 `{}`；用户显式写 `{}` 一律严格拒绝。只有当前策略确实要求限制网络、而这一项没生效时才显示 `PARTIAL`（`auto` 预设本身允许联网，仍显示 `AUTO`）；
@@ -1081,7 +1080,7 @@ mare.tool.command {
    - **策略层和内核配置一致**：策略层拒绝的东西（比如 `unix:` 目标），内核配置里也不能放行；
    - **每次调用如实报告执行情况**：`full` 表示要求的限制全部生效；`partial` **只在用户显式接受较弱策略时出现**（`accept_partial = { "network" }` 之类），并写明哪一项没有生效；环境变量 `MARE_SANDBOX_CAPS` 只能把探测结果收窄（声明比实际更少的能力），供测试用，不能放宽；**区分“沙箱本身启动失败”和“命令被沙箱拒绝”**，两者的错误标记不同，不会把坏掉的沙箱当成被拒的命令；
    - **策略的维度和组合**（照 Codex 的 `protocol/src/permissions.rs`、`sandboxing/src/policy_transforms.rs`、`core/src/tools/handlers/mod.rs`、`core/src/session/mod.rs:2762-2790`；dsh 的 `sandbox/src/escalation.ts`；Cursor CLI 本机安装包里按模式区分的沙箱策略）：
-     - **维度彼此独立**：文件（读的范围、写的根目录）、网络（关闭 / 只经代理并附域名规则 / 开放）、Unix socket 白名单、进程派生；**网络不并进文件档位里**（Codex、dsh 都把网络单独处理；Cursor 的策略也把 `networkPolicy` 和读写路径分开）；
+     - **维度彼此独立**：文件（读的范围、写的根目录）、网络（关闭 / 只经代理并附域名规则 / 开放）、Unix socket 白名单；**网络不并进文件档位里**（Codex、dsh 都把网络单独处理；Cursor 的策略也把 `networkPolicy` 和读写路径分开）；
      - **每个维度缺省取最严**：网络缺省 `Restricted`、文件缺省只读（Codex `permissions.rs:78-81, 397-401`；dsh 的默认 `read-only`）；不能把“没写”解释成“开放”；
      - **越出沙箱的申请是按维度的增量**，不是一整份新策略：`{ network = ..., file_system = { write = { 路径 } } }`，只写申请的那几项（Codex 的 `AdditionalPermissionProfile`）；网络只在基础策略已经允许、或者这次增量明确批准时才打开，所以**批准写一个路径不会顺带打开网络**（Codex `effective_network_sandbox_policy`）；
      - **用户的批准要和申请取交集再保存**：用户只能把申请收窄（比如只批准其中一个路径），不能放宽（Codex `session/mod.rs:2762-2790`）；交集按维度算：网络要两边都允许，路径只保留在申请范围内的（`policy_transforms.rs:126-175`）；

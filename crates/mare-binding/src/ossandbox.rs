@@ -103,14 +103,10 @@ pub enum Cap {
     NetProxy,
     /// Unix sockets restricted (only explicitly listed ones reachable)
     UnixSocket,
-    /// process creation restricted (SPEC §5.9 part one). No backend implements it yet, so
-    /// [`probe_caps`] never declares it: a policy requiring it is refused unless accepted.
-    Spawn,
 }
 
 impl Cap {
-    pub const ALL: [Self; 6] =
-        [Self::FsRead, Self::FsWrite, Self::NetBlock, Self::NetProxy, Self::UnixSocket, Self::Spawn];
+    pub const ALL: [Self; 5] = [Self::FsRead, Self::FsWrite, Self::NetBlock, Self::NetProxy, Self::UnixSocket];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -119,7 +115,6 @@ impl Cap {
             Self::NetBlock => "net_block",
             Self::NetProxy => "net_proxy",
             Self::UnixSocket => "unix_socket",
-            Self::Spawn => "spawn",
         }
     }
 
@@ -130,7 +125,6 @@ impl Cap {
             Self::NetBlock => "the network blocked by the kernel",
             Self::NetProxy => "connections forced through the filtering proxy (proxy variables alone don't count)",
             Self::UnixSocket => "Unix sockets (local daemons) blocked except the listed ones",
-            Self::Spawn => "process creation restricted",
         }
     }
 
@@ -144,11 +138,10 @@ impl Cap {
             "net_block" => vec![Self::NetBlock],
             "net_proxy" => vec![Self::NetProxy],
             "unix_socket" | "unix" => vec![Self::UnixSocket],
-            "spawn" => vec![Self::Spawn],
             o => {
                 return Err(format!(
                     "accept_partial: unknown capability `{o}` (fs_read, fs_write, net_block, net_proxy, unix_socket, \
-                     spawn, network)"
+                     network)"
                 ));
             }
         })
@@ -412,9 +405,6 @@ pub fn probe_caps(b: Backend) -> Vec<Cap> {
         #[allow(unreachable_patterns)]
         _ => {}
     }
-    // `spawn`: planned for every backend, implemented by none — so it is never declared here
-    // (SPEC §5.9 table: a planned dimension counts as absent until implemented and probed)
-    debug_assert!(!caps.contains(&Spawn));
     caps
 }
 
@@ -2320,14 +2310,11 @@ mod tests {
         use Cap::*;
         // bubblewrap's probed set; the override names fs_read and net_proxy it can't enforce
         let bwrap = vec![FsWrite, NetBlock, UnixSocket];
-        assert_eq!(narrow(bwrap.clone(), Some(&[FsRead, FsWrite, NetProxy, Spawn])), vec![FsWrite]);
+        assert_eq!(narrow(bwrap.clone(), Some(&[FsRead, FsWrite, NetProxy])), vec![FsWrite]);
         assert_eq!(narrow(bwrap.clone(), Some(&[])), vec![]);
         assert_eq!(narrow(bwrap.clone(), None), bwrap);
-        // no backend implements `spawn`: never probed, but a known accept_partial name
-        assert!(!probe_caps(backend()).contains(&Spawn));
-        assert!(!probe_caps(Backend::WinUser).contains(&Spawn));
-        assert_eq!(Cap::parse_accept("spawn").unwrap(), vec![Spawn]);
-        assert!(Cap::ALL.contains(&Spawn) && Spawn.name() == "spawn");
+        // process spawning is not a sandbox dimension (SPEC §5.9): not a capability name
+        assert!(Cap::parse_accept("spawn").is_err());
     }
 
     #[test]
