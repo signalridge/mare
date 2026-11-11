@@ -9,10 +9,6 @@ use crate::Host;
 use crate::approvals::{approval_queue, child_events, proposed_rule, shared_rule};
 
 impl Host {
-    /// Network approval (SPEC §5.9): a sandboxed process asking for a host outside the allow
-    /// list becomes a `net/approval` policy vote (fail-closed; nobody listening = refused).
-    /// `allow_session` / `allow_amend` are cached per session and host:port (Codex
-    /// `HostApprovalKey`); every outcome is reported as `net/approval-result`.
     /// Child-agent lifecycle (mare.agent.spawn) → `agent/child-start {id, label}` /
     /// `agent/child-end {id, ok}` on this host's kernel.
     pub(crate) fn forward_child_events(self: &Arc<Self>) {
