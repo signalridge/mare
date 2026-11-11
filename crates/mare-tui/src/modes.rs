@@ -11,6 +11,8 @@
 //! - **Exit** resets what mare may have changed (jcode `docs/TERMINAL_CAPABILITIES.md` §5/§7):
 //!   SGR, cursor visibility, alternate screen (only if mare is in it), mouse and paste modes,
 //!   focus reporting, our kitty entry. Startup never pops blindly.
+//! - **Crash leftovers**: a marker file per push (`kitty_marker`) lets the next start pop the
+//!   entry a dead mare left on this terminal, and only that.
 //! - **Hangup**: a closed terminal that sent no SIGHUP shows up as EOF / EIO on stdin, which ends
 //!   the TUI like SIGHUP (no polling).
 //!
@@ -68,7 +70,7 @@ pub fn enter() {
 pub fn enable_kitty() {
     KITTY_SUPPORTED.store(true, Ordering::SeqCst);
     if !HANDED_OFF.load(Ordering::SeqCst) && !KITTY_PUSHED.swap(true, Ordering::SeqCst) {
-        crate::out::write_own(KITTY_PUSH.to_vec());
+        crate::out::write_own(crate::kitty_marker::push_bytes());
     }
 }
 
@@ -91,6 +93,9 @@ pub fn leave() {
     let pushed = KITTY_PUSHED.swap(false, Ordering::SeqCst);
     let alt = IN_ALT.swap(false, Ordering::SeqCst);
     crate::out::write_own(leave_bytes(pushed, alt));
+    if pushed {
+        crate::kitty_marker::popped();
+    }
     crate::out::wait_idle(std::time::Duration::from_secs(1));
     // the other program (or the parent shell) writes to the terminal again, not into the capture
     crate::capture::pause();
@@ -101,7 +106,10 @@ pub fn resume() {
     HANDED_OFF.store(false, Ordering::SeqCst);
     crate::capture::resume();
     let kitty = KITTY_SUPPORTED.load(Ordering::SeqCst) && !KITTY_PUSHED.swap(true, Ordering::SeqCst);
-    let mut b = enter_bytes(kitty);
+    let mut b = enter_bytes(false);
+    if kitty {
+        b.extend_from_slice(&crate::kitty_marker::push_bytes());
+    }
     if MOUSE.load(Ordering::SeqCst) {
         b.extend_from_slice(MOUSE_ON);
     }

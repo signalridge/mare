@@ -21,6 +21,9 @@ import termios
 import time
 
 INPUT_BOX = "╰".encode()
+# every wait below returns the moment its condition holds, so a generous limit costs nothing on a
+# quiet machine and only matters when the machine is loaded
+SLOW = 60
 
 
 def run(binary, keys):
@@ -55,7 +58,7 @@ def run(binary, keys):
     os.close(slave)
     out = b""
 
-    def pump(until, secs=10):
+    def pump(until, secs=SLOW):
         nonlocal out
         end = time.time() + secs
         while time.time() < end:
@@ -73,18 +76,24 @@ def run(binary, keys):
     first_box = out.find(INPUT_BOX)
     question = out.find(b"Trust this folder?")
     assert 0 <= first_box < question, "the first frame (input box) comes before the question"
+    before = out
     os.write(master, keys)
     trust_file = os.path.join(home, "state", "trust.json")
     # wait for the answer's effects (a saved decision / the project plugin), not for fixed time:
     # loading the project resources takes longer on a busy machine
     want_effect = keys == b"\r"
-    end = time.time() + 10
-    while time.time() < end:
-        pump(lambda o: False, 0.1)
-        if not want_effect or (os.path.exists(trust_file) and os.path.exists(marker)):
-            break
-    if not want_effect:
-        pump(lambda o: False, 0.8)  # give a wrongly-saving Esc time to show up
+    end = time.time() + SLOW
+    if want_effect:
+        while time.time() < end:
+            pump(lambda o: False, 0.1)
+            if os.path.exists(trust_file) and os.path.exists(marker):
+                break
+    else:
+        # Esc must have been handled before we look for a wrongly saved decision, and keys are
+        # handled in order: once the overlay is gone, text typed after the Esc reaches the input
+        # box, so its echo proves the Esc (and anything it might have saved) is done. No sleep.
+        os.write(master, b"zq7")
+        assert pump(lambda o: b"zq7" in o[len(before):]), "the input box never took keys after Esc"
     # how mare quits isn't under test here: end it cleanly with SIGTERM (graceful shutdown).
     # Keep reading the pty while waiting: closing a terminal waits until its output is read, so
     # a process whose last writes nobody drains never finishes exiting.
@@ -95,9 +104,9 @@ def run(binary, keys):
         return p.poll() is not None
 
     p.terminate()
-    if not reap(10):
+    if not reap(SLOW):
         p.kill()
-        reap(10)
+        reap(SLOW)
     try:
         os.close(master)
     except OSError:

@@ -20,6 +20,22 @@ use futures_util::{Stream, TryStream};
 mod parser;
 use parser::Parser;
 
+#[cfg(test)]
+thread_local! {
+    /// Test seam: bytes handed to the line-end scans on this thread. The linear-time regression
+    /// test counts this instead of timing the decoder, so machine load can't flip it.
+    static SCANNED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Count `n` bytes given to a line-end scan (test builds only).
+#[inline]
+fn note_scanned(n: usize) {
+    #[cfg(test)]
+    SCANNED.with(|c| c.set(c.get() + n as u64));
+    #[cfg(not(test))]
+    let _ = n;
+}
+
 /// A raw SSE event block as the parser returns it: fields are not inherited from earlier blocks
 /// and metadata-only blocks are returned too (sse-stream `Sse`).
 #[derive(Default, Debug, PartialEq, Eq, Hash, Clone)]
@@ -126,6 +142,7 @@ impl CapCounter {
             if self.line == 0 {
                 self.comment = b[pos] == b':';
             }
+            note_scanned(b.len() - pos);
             let end = memchr::memchr2(b'\n', b'\r', &b[pos..]);
             let n = end.unwrap_or(b.len() - pos);
             if self.line + n > self.caps.line {

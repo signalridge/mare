@@ -26,6 +26,7 @@ pub fn hooks() -> mare_shared::ui::UiHooks {
 }
 pub mod capture;
 pub mod keyconflict;
+pub mod kitty_marker;
 pub mod paste;
 pub mod reflow;
 pub mod search;

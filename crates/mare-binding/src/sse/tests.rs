@@ -363,26 +363,28 @@ fn lines_and_events_over_their_caps_are_errors() {
 /// [eventsource-parser] stream with huge data chunks (a multi-MiB event in small chunks).
 #[test]
 fn a_long_data_line_in_small_chunks_decodes_in_linear_time() {
-    fn time(mib: usize) -> std::time::Duration {
+    // Work is counted, not timed: every byte handed to a line-end scan. Re-parsing the buffer
+    // per chunk (the quadratic bug) makes 4x the data cost ~16x the scanned bytes, linear
+    // decoding exactly 4x, and no machine load changes either number.
+    fn scanned(mib: usize) -> (u64, usize) {
         let mut body = b"data: ".to_vec();
         body.resize(6 + mib * 1024 * 1024, b'x');
         body.extend_from_slice(b"\n\n");
         let chunks: Vec<&[u8]> = body.chunks(256).collect();
-        let t0 = std::time::Instant::now();
+        super::SCANNED.with(|c| c.set(0));
         let out = run(&chunks);
-        let el = t0.elapsed();
+        let n = super::SCANNED.with(|c| c.get());
         assert_eq!(out.error, None);
         assert_eq!(out.events.iter().map(|e| e.data.len()).collect::<Vec<_>>(), [mib * 1024 * 1024]);
-        el
+        (n, body.len())
     }
-    // best of three each: the minimum is the least disturbed by tests running in parallel
-    let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
-    for _ in 0..3 {
-        small = small.min(time(1));
-        large = large.min(time(4));
-    }
-    let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-6);
-    assert!(ratio <= 6.0, "1 MiB {small:?}, 4 MiB {large:?}: ratio {ratio:.1}");
+    let (small, small_len) = scanned(1);
+    let (large, large_len) = scanned(4);
+    assert!(small >= small_len as u64, "the counter sees the scans: {small} for {small_len} bytes");
+    // a small constant number of passes over the input (cap counter + parser), whatever the size
+    assert!(large <= 3 * large_len as u64, "4 MiB scanned {large} bytes for {large_len} bytes of input");
+    let ratio = large as f64 / small as f64;
+    assert!(ratio <= 4.5, "1 MiB scanned {small}, 4 MiB scanned {large}: ratio {ratio:.2}");
 }
 
 #[tokio::test]
