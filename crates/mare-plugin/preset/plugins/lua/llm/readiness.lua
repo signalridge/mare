@@ -8,7 +8,8 @@
 --   3. its provider is registered;
 --   4. the provider has credentials (pi agent-session.ts:2247-2259 checks auth before sending);
 --   5. the provider's `prepare` (run in request/prepare: e.g. refreshing a ChatGPT token that is
---      about to expire, Codex login/src/auth/manager.rs `auth()`) didn't refuse.
+--      about to expire, Codex login/src/auth/manager.rs `auth()`) didn't refuse; a temporary
+--      failure is retried a little first (llm.prepare).
 -- Only the active `llm` service judges: a replacement llm owns its own readiness.
 local M = {}
 
@@ -49,14 +50,9 @@ function M.new(env)
 		if not p or not p.prepare or M.missing_credentials(p, provider_cfg(m.provider), env.how_to_login) then
 			return
 		end
-		local ok, err = pcall(p.prepare, m, { cancel = type(event) == "table" and event.cancel or nil })
-		if not ok then
-			local msg = type(err) == "table" and tostring(err.message or err.kind) or tostring(err)
-			-- a failure the user must log in again for says how (SPEC §3.6 part six)
-			if type(err) == "table" and err.kind == "auth" then
-				msg = msg .. " — " .. env.how_to_login(m.provider)
-			end
-			refused = { ref = m.ref, reason = msg }
+		local why = require("llm.prepare").run(p, m, type(event) == "table" and event.cancel or nil, env.how_to_login)
+		if why then
+			refused = { ref = m.ref, reason = why }
 		end
 	end
 

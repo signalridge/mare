@@ -11,7 +11,8 @@ use mare_kernel::Kernel;
 /// SPEC §3.3: the built-in plugins whose loss would silently drop safety or function — the
 /// agent loop, model access, tool execution, the permission and sandbox policy, the session
 /// store. A failure of one of them, or of any plugin providing one of their services (a
-/// replacement), blocks every request; so does a failure of a plugin declaring `required = true`
+/// replacement, declared in `provide` or found when it called `ctx:provide`), blocks every
+/// request; so does a failure of a plugin declaring `required = true`
 /// or one belonging to an enabled package. Any other failure only warns, except that the llm
 /// plugin refuses requests for the selected model while its provider plugin is failed.
 pub const ESSENTIAL_PLUGINS: &[&str] = &["agent", "llm", "tools", "permissions", "session"];
@@ -179,11 +180,28 @@ pub(crate) fn start_failures(kernel: &Kernel) -> Vec<PluginFailure> {
         out.push(match kernel.def(&name) {
             Some(d) => {
                 let required = matches!(d.table.get::<Value>("required"), Ok(Value::Boolean(true)));
-                PluginFailure::plugin(&name, phase, error, Some(&d.source), &d.provide, required)
+                PluginFailure::plugin(
+                    &name,
+                    phase,
+                    error,
+                    Some(&d.source),
+                    &provides(kernel, &name, &d.provide),
+                    required,
+                )
             }
-            None => PluginFailure::plugin(&name, phase, error, None, &[], false),
+            None => PluginFailure::plugin(&name, phase, error, None, &kernel.provided(&name), false),
         });
     }
+    out
+}
+
+/// The services a plugin replaces: the ones it declares in `provide` and the ones it called
+/// `ctx:provide` for at runtime, refused or not (dsh: cordis `ctx.provide` marks the provider
+/// when it runs, `reflect.ts`) — so a plugin replacing a core service without declaring it
+/// blocks requests when it fails, like one that declares it.
+fn provides(kernel: &Kernel, name: &str, declared: &[String]) -> Vec<String> {
+    let mut out = declared.to_vec();
+    out.extend(kernel.provided(name).into_iter().filter(|s| !declared.contains(s)));
     out
 }
 

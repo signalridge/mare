@@ -427,8 +427,8 @@ async fn refresh_failures_are_classified() {
 
 /// SPEC §3.6 part six: a ChatGPT token about to expire is refreshed before the prompt's first
 /// request. A refresh that needs a new login refuses the prompt ("not sent", saying how to log
-/// in) before anything goes to the model; a temporary failure is left to the request, which
-/// refreshes again and goes out.
+/// in) before anything goes to the model; a temporary failure is tried again before the prompt
+/// (llm.prepare), which then goes out.
 #[tokio::test]
 async fn an_expired_login_is_refreshed_before_the_prompt_or_refuses_it() {
     local(async {
@@ -463,7 +463,7 @@ async fn an_expired_login_is_refreshed_before_the_prompt_or_refuses_it() {
         let prompt = h.prompt("hello", json!({})).await.unwrap();
         // (the fixture asks for a tool on every turn: the run ends at the turn limit)
         assert!(prompt["not_sent"].is_null(), "a temporary failure doesn't refuse: {}", prompt["error"]);
-        assert_eq!(server.count("/auth/oauth/token"), 2, "the request refreshed again");
+        assert_eq!(server.count("/auth/oauth/token"), 2, "the 429 was tried again");
         assert!(server.count("/codex") >= 1, "the prompt went out");
         h.shutdown().await;
     })

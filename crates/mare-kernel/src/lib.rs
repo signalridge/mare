@@ -172,6 +172,10 @@ struct State {
     order: Vec<String>,
     listeners: HashMap<String, Vec<Listener>>,
     services: HashMap<String, Vec<ServiceEntry>>,
+    /// plugin name -> the services it called `ctx:provide` for since its latest apply, declared
+    /// or not (refused): kept after a failure, so the host can tell a failed replacement of a
+    /// core service (dsh/cordis marks a provider when `ctx.provide` runs)
+    provided: HashMap<String, Vec<String>>,
     ctxs: HashMap<u64, CtxState>,
     taps: Vec<Tap>,
     /// failures / skips for diagnostics
@@ -904,6 +908,7 @@ return setmetatable({}, {
             let id = st.next_id;
             st.next_id += 1;
             let index = st.defs.iter().position(|x| x.name == d.name).unwrap_or(usize::MAX);
+            st.provided.remove(&d.name);
             st.ctxs.insert(
                 id,
                 CtxState {
@@ -1277,6 +1282,12 @@ return setmetatable({}, {
             Some(c) if !c.disposed => (c.rank, c.plugin.clone()),
             _ => return Err(mlua::Error::runtime("ctx is disposed")),
         };
+        if plugin != "<root>" {
+            let names = st.provided.entry(plugin.clone()).or_default();
+            if !names.iter().any(|n| n == name) {
+                names.push(name.to_string());
+            }
+        }
         if plugin != "<root>"
             && let Some(d) = st.defs.iter().find(|d| d.name == plugin)
             && !d.provide.iter().any(|p| p == name)
@@ -1296,6 +1307,12 @@ return setmetatable({}, {
             Some(c) if !c.disposed => Ok(()),
             _ => Err(mlua::Error::runtime("ctx is disposed")),
         }
+    }
+
+    /// The services plugin `plugin` called `ctx:provide` for since its latest apply, including
+    /// ones refused for not being declared in `provide`.
+    pub fn provided(&self, plugin: &str) -> Vec<String> {
+        self.st().provided.get(plugin).cloned().unwrap_or_default()
     }
 
     pub fn service(&self, name: &str) -> Option<Value> {

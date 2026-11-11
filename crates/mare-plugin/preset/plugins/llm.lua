@@ -627,12 +627,14 @@ return {
 			ctx:emit("llm/providers-changed")
 		end
 
-		--- why provider `name` is missing when its plugin failed (SPEC §3.3), else nil
+		--- why provider `name` is missing when its plugin failed or is disabled (SPEC §3.3), else nil
 		local function provider_failure(name)
-			if providers[name] or not mare._plugin_failures or #mare._plugin_failures() == 0 then
+			if providers[name] then
 				return nil
 			end
-			return require("llm.provider_failure")(name)
+			local pf = require("llm.provider_failure")
+			local failed = mare._plugin_failures and #mare._plugin_failures() > 0 and pf(name)
+			return failed or pf.disabled(name)
 		end
 
 		function llm.provider(_, _, name)
@@ -733,13 +735,30 @@ return {
 			if target and target ~= ref then
 				return llm.resolve(llm, caller, target)
 			end
+			local prov, id = string.match(ref, "^([^/]+)/(.+)$")
+			-- a model whose provider plugin failed at startup or is disabled stays selectable
+			-- (config, /model, a resumed session) instead of silently falling back to another
+			-- provider; requests with it are refused by the request/ready vote below (SPEC §3.3) —
+			-- also before a bare id of another provider matches (openrouter lists
+			-- `anthropic/claude-…`)
+			local why = prov and provider_failure(prov)
+			if why then
+				return apply_overrides({
+					id = id,
+					name = id,
+					provider = prov,
+					ref = ref,
+					context_window = 128000,
+					max_output = 16384,
+					unavailable = why,
+				})
+			end
 			-- bare id: first match across providers
 			for _, m in pairs(models) do
 				if m.id == ref then
 					return m
 				end
 			end
-			local prov, id = string.match(ref, "^([^/]+)/(.+)$")
 			if prov and providers[prov] then
 				local p = providers[prov]
 				local m = {
@@ -752,21 +771,6 @@ return {
 					reasoning = p.default_reasoning,
 				}
 				return apply_overrides(m)
-			end
-			-- a model whose provider plugin failed at startup stays selectable (config, /model,
-			-- a resumed session) instead of silently falling back to another provider; requests
-			-- with it are refused by the request/ready vote below (SPEC §3.3)
-			local why = prov and provider_failure(prov)
-			if why then
-				return apply_overrides({
-					id = id,
-					name = id,
-					provider = prov,
-					ref = ref,
-					context_window = 128000,
-					max_output = 16384,
-					unavailable = why,
-				})
 			end
 			return nil
 		end

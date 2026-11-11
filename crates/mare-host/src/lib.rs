@@ -15,6 +15,7 @@ use mare_shared::ui::UiShared;
 pub mod agent;
 mod approval_queue;
 mod config_error;
+mod plugin_disabled;
 mod plugin_failures;
 mod proposed_rule;
 mod request_gate;
@@ -524,6 +525,7 @@ impl Host {
         let lua = self.lua().clone();
         let mare: Table = lua.globals().get("mare")?;
         request_gate::install(self, &mare)?;
+        plugin_disabled::install(self, &mare)?;
         // `mare._plugin_failures()` -> {{plugin, error, blocks}}: startup's failed plugins until a
         // full /reload completes (the llm plugin's provider check, /status, the status line)
         let weak = Arc::downgrade(self);

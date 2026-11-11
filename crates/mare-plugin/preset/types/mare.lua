@@ -604,8 +604,9 @@ function Regex:split(s) end
 ---@field is_configured? fun(): boolean
 --- Called in request/prepare for the selected model before a prompt's first request (e.g. refresh
 --- a token about to expire; SPEC §3.6 part six). Raising refuses the prompt ("not sent: model
---- <ref>: <message>"; kind "auth" adds how to log in again); return normally for a temporary
---- failure the request itself can retry.
+--- <ref>: <message>"; kind "auth" adds how to log in again); an error with `retryable = true`
+--- (a temporary failure: network, 429, 5xx; optional `retry_after_ms`) is tried again up to 2
+--- times within a few seconds (Esc cancels the wait), then the prompt goes on.
 ---@field prepare? async fun(model: mare.Model, opts: {cancel?: any})
 --- tool call id rules of this API: ids are sanitized to [A-Za-z0-9_-] and cut to `max` (made
 --- unique) before every request (SPEC §5.3.1, Kimi tool-call-id.ts)

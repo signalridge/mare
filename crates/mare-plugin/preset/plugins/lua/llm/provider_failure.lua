@@ -1,6 +1,6 @@
--- llm: why a provider that isn't registered is unavailable, when a provider plugin failed
--- (SPEC §3.3). Loaded only when a model's provider is missing and some plugin failed (SPEC
--- §3.2.1: entry layer + lua/). Runs in the llm plugin's env.
+-- llm: why a provider that isn't registered is unavailable, when a provider plugin failed or is
+-- disabled (SPEC §3.3). Loaded only when a model's provider is missing (SPEC §3.2.1: entry
+-- layer + lua/). Runs in the llm plugin's env.
 --
 -- provider_failure(name) -> reason | nil: blames the failed plugin that declares provider
 -- `name` — `provider-<name>`, or a plugin that registers several providers under names of its
@@ -59,6 +59,26 @@ function M.declares(plugin, name)
 		return listed(M.OPENAI_BUILTIN, name) or declared_endpoint(name, "responses")
 	end
 	return false
+end
+
+--- disabled(name) -> reason | nil: provider `name` is missing because the plugin that declares
+--- it is turned off (`enabled = false`, `mare.builtins.disable`, the minimal profile). The same
+--- rule as a failed one: the model stays selected and its prompts are refused, never a silent
+--- switch to another provider (Codex core/src/session/mod.rs:1322-1340 keeps a session's
+--- model; Kimi provider-manager.ts:96-104 refuses a model whose provider isn't there).
+function M.disabled(name)
+	if not mare._plugin_disabled then
+		return nil
+	end
+	for _, plugin in ipairs({ "provider-" .. name, "provider-openai-compat", "provider-openai" }) do
+		if mare._plugin_disabled(plugin) and M.declares(plugin, name) then
+			return ("provider %s is disabled (plugin %s) — enable it or pick another model with /model"):format(
+				name,
+				plugin
+			)
+		end
+	end
+	return nil
 end
 
 setmetatable(M, {
