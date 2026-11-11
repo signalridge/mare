@@ -254,6 +254,11 @@ pub enum UiCmd {
         title: String,
         node: Node,
     },
+    /// close the plugin transcript view — only while it shows `title`, when given (a stale task
+    /// never closes a view the user opened since); the Ctrl+T transcript isn't a plugin view
+    TranscriptClose {
+        title: Option<String>,
+    },
     SetEditor {
         text: String,
         /// leave a non-empty input alone (pi interactive-mode.ts: /tree, /fork and /undo never

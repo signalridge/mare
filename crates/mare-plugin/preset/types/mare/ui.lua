@@ -370,6 +370,11 @@ function ui.transcript(title, node) end
 --- Title of the plugin transcript view while it's open, else nil.
 ---@return string|nil
 function ui.transcript_title() end
+--- Close the plugin transcript view (e.g. Esc in a child's view going back to a list); with
+--- `title`, only while it shows that title. The Ctrl+T transcript is left alone. Commands keep
+--- their order: `ui.transcript_close(t); ui.select{…}` opens the list on the main screen.
+---@param title? string
+function ui.transcript_close(title) end
 --- `keep_draft = true`: leave a non-empty input alone (the user's draft wins; /tree, /fork, /undo).
 ---@param text string
 ---@param opts? {keep_draft?: boolean}

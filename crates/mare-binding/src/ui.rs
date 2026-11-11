@@ -723,6 +723,15 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
     // transcript_title() -> title of the plugin transcript view while open, else nil
     let s = sh!();
     ui.set("transcript_title", lua.create_function(move |_, ()| Ok(s.transcript_title.read().unwrap().clone()))?)?;
+    // transcript_close(title?): close the plugin transcript view (only while it shows `title`)
+    let s = sh!();
+    ui.set(
+        "transcript_close",
+        lua.create_function(move |_, title: Option<String>| {
+            s.send(UiCmd::TranscriptClose { title });
+            Ok(())
+        })?,
+    )?;
     let s = sh!();
     ui.set(
         "set_editor",

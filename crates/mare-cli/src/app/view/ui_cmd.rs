@@ -174,6 +174,13 @@ impl App {
                     self.transcript = Some(n.saturating_sub(page));
                 }
             }
+            UiCmd::TranscriptClose { title } => {
+                let open = self.transcript.is_some()
+                    && self.transcript_src.as_ref().is_some_and(|(t, _)| title.as_ref().is_none_or(|w| w == t));
+                if open {
+                    self.close_transcript();
+                }
+            }
             UiCmd::SetEditor { text, keep_draft, prepend } => {
                 if prepend {
                     crate::not_sent::restore(&mut self.editor, &text);
