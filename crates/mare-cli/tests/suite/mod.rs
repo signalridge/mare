@@ -24,6 +24,7 @@ mod plugins;
 mod policy;
 mod process;
 mod prompt;
+mod prompt_registry;
 mod providers;
 mod readiness;
 mod render;

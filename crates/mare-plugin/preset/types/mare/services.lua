@@ -522,6 +522,13 @@ function ContextService:section(def) end
 --- disposed; sections registered under that name later stay hidden too.
 ---@param name string
 function ContextService:remove(name) end
+--- A `{{name}}` for interpolated sections (name: ^[a-z][a-z0-9_]*$), withdrawn when the caller is
+--- disposed; registered twice is an error. Built in: model, provider, cwd, os, shell.
+---@param name string
+---@param fn fun(info: {agent?: string, model?: table, scope: string}): any
+function ContextService:variable(name, fn) end
+--- The assembled prompt (cached per model and agent); raises when it can't be built.
+--- `agent` defaults to this VM's own (a sub-agent's label, nil in the main session).
 ---@param model? mare.Model
 ---@param agent? string
 ---@return string
@@ -856,12 +863,20 @@ local PkgService = {}
 ---@return string[] titles shown
 function PkgService:news() end
 
--- context service: system-prompt sections (dsh-style)
+-- context service: the system-prompt section registry (dsh-style, SPEC §5.5). Each plugin
+-- registers its own sections; they are withdrawn when it is disposed. Layers, farthest first:
+-- global (plugins), user (`scope = "user"`: mare.prompt.section), agent (a sub-agent's own,
+-- `scope = "agent"`; `agent = "<name>"` for one named agent). A name registered twice in one
+-- layer is an error; a nearer layer shadows a farther one. Sections are sorted by (order, tag).
+-- Legacy names: "preamble" is "persona", "addendum" is "persona_suffix" (same tags).
 ---@class mare.PromptSection
----@field name string
----@field order? number lower first; volatile runtime facts use >= 10000
----@field text string|fun(model: table, info: {agent?: string}): string|nil
+---@field name string unique per layer
+---@field order? number lower first (default 500); 0–999 stable general sections, 1000–9999 plugin sections, >= 10000 runtime facts
+---@field text string|fun(model: table, info: {agent?: string, model?: table, scope: string}): string|nil nil or "" skips the section
+---@field tag? string the XML tag the model sees (default: name)
 ---@field when? fun(model: table): boolean
----@field agent? string agent-scoped override of the same-named global section
----@field complete? boolean replaces the whole prompt
----@field raw? boolean don't wrap in <name> tags
+---@field scope? "global"|"user"|"agent" the layer (default global)
+---@field agent? string only for the agent of this name (agent layer)
+---@field complete? boolean this section is the whole prompt; two active complete sections fail the assembly
+---@field raw? boolean don't wrap in <tag> tags
+---@field interpolate? boolean default true: `{{var}}` replaced strictly (an unknown or malformed variable, or one without a value, fails the assembly: the request is "not sent"); file, user and third-party text uses false
