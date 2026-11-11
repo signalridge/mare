@@ -137,25 +137,24 @@ impl Host {
             failures.push(PluginFailure::config_file(file, e));
         }
         let mut unread = vec![];
-        let defs =
-            wanted_defs(&kernel, &config, &opts.cwd, opts.project_trusted, opts.no_user_plugins, &mut |src, e| {
+        let defs = wanted_defs(
+            &kernel,
+            &config,
+            &opts.cwd,
+            opts.project_trusted,
+            opts.no_user_plugins,
+            &mut |src, e, slot| {
                 // never printed here: the frontend shows it once (a TUI's screen must not get
                 // stray stderr lines), the log and the problems keep it whole
                 tracing::warn!("{e}");
-                unread.push((src.clone(), e));
-            });
-        for (src, e) in unread {
+                unread.push((src.clone(), e, slot.to_vec()));
+            },
+        );
+        for (src, e, slot) in unread {
             // a definition that can't be read can't declare `required` or `provide` either: it
-            // is responsible for what the same-name definition it would replace provides
-            let same_name = defs.iter().find(|d| d.name == src.name_hint).map(|d| d.services()).unwrap_or_default();
-            failures.push(PluginFailure::plugin(
-                &src.name_hint,
-                "definition",
-                e.clone(),
-                Some(&src),
-                &same_name,
-                false,
-            ));
+            // is responsible for what the same-name definition it would replace provides (a
+            // left-out built-in included: it holds that built-in's slot)
+            failures.push(PluginFailure::plugin(&src.name_hint, "definition", e.clone(), Some(&src), &slot, false));
             kernel.add_problem(e);
         }
         // a same-name definition without `override = true` is refused (the kernel recorded the

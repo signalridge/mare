@@ -14,7 +14,9 @@ use mare_kernel::Kernel;
 /// plugins depend on Service Definitions, never concrete providers", `packages/README.md:99`):
 /// a failed plugin blocks every request when it is responsible for one of them — declared in
 /// `provide`, provided at runtime with `ctx:provide`, or inherited from the definition it
-/// replaced with `override = true` ([`mare_kernel::PluginDef::services`]) — whatever its name.
+/// replaced with `override = true` ([`mare_kernel::PluginDef::services`]), or inherited from the
+/// left-out built-in whose slot (name) it holds (`crate::plugins::defs::wanted_defs`) — whatever
+/// its name; a built-in left out with no slot-holder is a deliberate disable and blocks nothing.
 /// So does a failure of a plugin declaring `required = true` or one belonging to an enabled
 /// package. Any other failure only warns, except that the llm plugin refuses requests for the
 /// selected model while its provider plugin is failed.
@@ -39,6 +41,8 @@ pub(crate) struct PluginFailure {
     pub(crate) path: Option<PathBuf>,
     /// blocks every request (see [`ESSENTIAL_SERVICES`]); otherwise a warning
     pub(crate) blocks: bool,
+    /// the essential services it was responsible for, named in its summary
+    pub(crate) essential: Vec<String>,
 }
 
 impl PluginFailure {
@@ -50,11 +54,11 @@ impl PluginFailure {
         services: &[String],
         required: bool,
     ) -> Self {
-        let blocks = services.iter().any(|s| ESSENTIAL_SERVICES.contains(&s.as_str()))
-            || src.is_some_and(|s| s.origin == mare_kernel::Origin::Package)
-            || required;
+        let essential: Vec<String> =
+            services.iter().filter(|s| ESSENTIAL_SERVICES.contains(&s.as_str())).cloned().collect();
+        let blocks = !essential.is_empty() || src.is_some_and(|s| s.origin == mare_kernel::Origin::Package) || required;
         let path = src.and_then(|s| s.path.clone());
-        Self { plugin: plugin.to_string(), phase, error, path, blocks }
+        Self { plugin: plugin.to_string(), phase, error, path, blocks, essential }
     }
 
     /// A definition refused for colliding with an earlier one without `override = true` (SPEC
@@ -67,6 +71,7 @@ impl PluginFailure {
             error: r.message(),
             path: r.source.path.clone(),
             blocks: false,
+            essential: vec![],
         }
     }
 
@@ -76,7 +81,7 @@ impl PluginFailure {
     pub(crate) fn config_file(path: PathBuf, error: String) -> Self {
         let user = mare_config::user_init();
         let plugin = if path == user { "init.lua".to_string() } else { ".mare/init.lua".to_string() };
-        Self { plugin, phase: "config", error, path: Some(path), blocks: true }
+        Self { plugin, phase: "config", error, path: Some(path), blocks: true, essential: vec![] }
     }
 
     /// One line: what failed, in which phase and where, and the error without its traceback —
@@ -96,11 +101,21 @@ impl PluginFailure {
             _ => None,
         };
         let place = place.map(|p| format!(" ({p})")).unwrap_or_default();
+        // what it leaves unprovided (its name is the slot it holds): "… — essential service
+        // `permissions` has no provider"
+        let essential = match self.essential.as_slice() {
+            [] => String::new(),
+            e => {
+                let names: Vec<String> = e.iter().map(|s| format!("`{s}`")).collect();
+                let (noun, verb) = if e.len() == 1 { ("service", "has") } else { ("services", "have") };
+                format!(" — essential {noun} {} {verb} no provider", names.join(", "))
+            }
+        };
         match self.phase {
             "config" => format!("{} has an error{place}: {msg}", self.plugin),
             "override" => self.error.clone(),
-            "start" => format!("plugin `{}` not started: {msg}", self.plugin),
-            phase => format!("plugin `{}` {phase} failed{place}: {msg}", self.plugin),
+            "start" => format!("plugin `{}` not started: {msg}{essential}", self.plugin),
+            phase => format!("plugin `{}` {phase} failed{place}: {msg}{essential}", self.plugin),
         }
     }
 
