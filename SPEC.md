@@ -1534,7 +1534,7 @@ ctx:on("agent/progress", function(ev) update(state, ev); ctx.ui:invalidate("suba
 - 代码块有语法高亮（syntect）：常用语言的语法直接嵌入；完整的语法集压缩后也嵌进二进制，遇到少见的语言时再解压加载。不为了控制体积牺牲高亮；
 - truecolor 优先，终端不支持时退回 256 色；
 - 不闪烁：差量渲染加同步输出（CSI 2026），窗口缩放时重新排版活动区；
-- 动效克制：spinner 平滑，不做其他动画。
+- 动效克制：spinner 平滑；只有工作行的文字可以做扫光，其他地方不做动画；开了减少动效时一律静止。
 
 ### 6.3.1 界面外壳：照 Yazi 和 lazygit
 
