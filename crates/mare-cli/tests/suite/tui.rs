@@ -2213,3 +2213,27 @@ async fn an_answer_image_takes_its_rows_or_shows_a_placeholder() {
     })
     .await
 }
+
+/// SPEC §3.6 part five (Claude Code's hook errors): a handler that fails during a turn is shown
+/// under that turn's prompt as one short line, every turn, with no notice card and no traceback;
+/// outside a turn it is the one-line notice.
+#[tokio::test]
+async fn a_failing_hook_is_shown_under_each_prompt() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "one" }, { "text": "two" }]), 90, 30).await;
+        expose(&t.vt.host);
+        exec(&t.vt.host, r#"C:on("agent/start", function() error("hook boom") end)"#).await;
+        for prompt in ["first", "second"] {
+            t.submit(prompt).await;
+            t.idle().await;
+        }
+        t.until("two inline lines", |s| s.matches("hook `agent/start` failed: ").count() == 2).await;
+        let screen = t.screen();
+        assert!(screen.contains("⎿  plugin `") && screen.contains("hook boom"), "{screen}");
+        assert!(!screen.contains("see /plugins") && !screen.contains("traceback"), "no card, no traceback:\n{screen}");
+        exec(&t.vt.host, r#"C:on("probe/idle", function() error("idle boom") end)"#).await;
+        t.vt.host.kernel.emit("probe/idle", mlua::MultiValue::new()).await;
+        t.until("the notice outside a turn", |s| s.contains("idle boom") && s.contains("see /plugins")).await;
+    })
+    .await
+}

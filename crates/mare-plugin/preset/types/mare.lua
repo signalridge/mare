@@ -2690,8 +2690,10 @@ function mare.loader.prune() end
 --   payload; peer/message = handed to the agent inside a <peer-message> data boundary; SPEC §5.11),
 -- status/changed / status/session / status/exit {mare.Status} (the unified state, SPEC §5.10),
 -- key/<action>, key/press, kernel/reloaded,
--- kernel/error {message, plugin, event} (a plugin's listener, task, timer or dispose hook failed:
---   only its first error per plugin and handler; later ones are counted in ctx:problems()).
+-- kernel/error {message, plugin, event, what, error} (a plugin's listener, task, timer or dispose
+--   hook failed, every time: `what` is "hook `<event>`" for a listener, else "task", "timer", …;
+--   `error` is the first line without the traceback; ctx:problems() keeps the latest per handler.
+--   The ui plugin shows it under the turn's prompt during a turn, as a notice outside one).
 
 --- The unified agent state (status builtin, SPEC §5.10).
 ---@class mare.Status

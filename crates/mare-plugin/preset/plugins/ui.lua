@@ -816,10 +816,22 @@ return {
 		ctx:on("agent/notice", function(ev)
 			U.notify(ev.message or ev.text or tostring(ev), ev.level or "warning")
 		end)
-		-- one line per failing handler (the kernel notifies the first error only and counts the
-		-- rest); the traceback is in /plugins, `mare doctor` and the log
+		-- a failing handler: under the turn's prompt during a turn, a notice outside one
+		-- (plugins/lua/ui/handler_errors.lua); the traceback is in /plugins, doctor and the log
+		local handler_errors
+		local function errors()
+			handler_errors = handler_errors
+				or require("ui.handler_errors")({ U = U, push_done = push_done, clean_error = clean_error })
+			return handler_errors
+		end
 		ctx:on("kernel/error", function(ev)
-			U.notify(clean_error(ev.message) .. " — see /plugins", "error")
+			errors().on_error(ev)
+		end)
+		ctx:on("agent/start", function()
+			errors().turn_start()
+		end)
+		ctx:on("agent/end", function()
+			errors().turn_end()
 		end)
 
 		-- replay history after resume / tree navigation
