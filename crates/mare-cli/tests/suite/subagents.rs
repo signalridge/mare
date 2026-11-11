@@ -465,9 +465,10 @@ async fn a_shared_allow_escalates_a_second_child() {
     .await
 }
 
-/// Under a shared allow a deny rule still refuses the command, and a ceiling that restricts
-/// reads keeps the child capped (Codex `sandboxing.rs:246-252`: a deny-read policy is never run
-/// unsandboxed).
+/// Under a shared allow a deny rule still refuses the command, and under a ceiling that restricts
+/// reads the escalation widens only what the rule grants and stays sandboxed (Codex
+/// `sandboxing.rs:246-252`: a deny-read policy is never run unsandboxed; the denied reads
+/// themselves: `suite::deny_read`).
 #[tokio::test]
 async fn deny_rules_and_read_restrictions_still_hold_under_a_shared_allow() {
     local(async {
@@ -501,7 +502,8 @@ async fn deny_rules_and_read_restrictions_still_hold_under_a_shared_allow() {
         assert!(env.cwd.join("w.txt").exists(), "the shared tool rule escalated the write: {messages}");
         assert!(messages.contains("forbidden by a permission rule"), "{messages}");
         assert!(!env.cwd.join("blocked.txt").exists());
-        // the same shared rule under a ceiling that restricts reads: capped
+        // the same shared rule under a ceiling that restricts reads: the write is granted (the
+        // workspace is readable), sandboxed with the reads kept
         std::fs::remove_file(env.cwd.join("w.txt")).unwrap();
         let messages: String = eval(
             &h,
@@ -510,8 +512,8 @@ async fn deny_rules_and_read_restrictions_still_hold_under_a_shared_allow() {
                return mare.json.encode(a:wait().messages)"#,
         )
         .await;
-        assert!(!env.cwd.join("w.txt").exists(), "{messages}");
-        assert!(messages.contains("sandbox"), "{messages}");
+        assert!(env.cwd.join("w.txt").exists(), "{messages}");
+        assert!(messages.contains("forbidden by a permission rule"), "{messages}");
         h.shutdown().await;
     })
     .await
