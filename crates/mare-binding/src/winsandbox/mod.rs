@@ -23,6 +23,10 @@
 //!
 //! The pure parts (SID derivation, runner arguments, helper lookup) build on every platform and
 //! are unit-tested everywhere; the Win32 calls live in [`win`].
+//!
+//! This module holds both Windows tiers: the default tier above (`grants`, `temp`,
+//! `runner_args`, `runner`, and `win` for Win32) and the enhanced tier in [`enhanced`]
+//! (`enhanced_win` for Win32), still reachable as `crate::winsandbox_user`.
 
 pub mod enhanced;
 mod grants;

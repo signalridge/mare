@@ -45,6 +45,8 @@ impl Policy {
     /// What this policy enforces on this platform (SPEC §5.9 "如实报告"): every required
     /// dimension is either `enforced` or `unavailable`; `partial` only when something required is
     /// unavailable, which [`ensure_supported`] allows only for dimensions in `accept_partial`.
+    ///
+    /// [`ensure_supported`]: crate::ossandbox::ensure_supported
     pub fn report(&self, lua: &Lua, proxy: Option<&ProxyHandle>) -> mlua::Result<Table> {
         let t = lua.create_table()?;
         t.set("level", self.level.as_str())?;

@@ -26,6 +26,8 @@ pub struct RunnerArgs {
 
 impl RunnerArgs {
     /// Arguments after [`RUNNER_ARG`].
+    ///
+    /// [`RUNNER_ARG`]: crate::winsandbox::RUNNER_ARG
     pub fn to_args(&self) -> Vec<String> {
         let mut a = vec!["--mode".into(), self.mode.clone(), "--cwd".into(), self.cwd.to_string_lossy().into_owned()];
         if let Some(u) = &self.as_user {

@@ -82,6 +82,8 @@ pub const TEMP_NOT_ISOLATED: &str = "temp directory not separately isolated (a w
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TempGrant {
     /// its own revocable identity ([`temp_write_sid`]), disjoint from every writable root
+    ///
+    /// [`temp_write_sid`]: crate::winsandbox::temp_write_sid
     Isolated,
     /// this writable root contains %TEMP% (mare started in the home folder, at `C:\` or in
     /// %TEMP%): the private temp directory is already writable through the root's grant, so it

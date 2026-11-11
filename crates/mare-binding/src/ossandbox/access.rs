@@ -46,6 +46,8 @@ impl Policy {
     /// The marker for one denial: file accesses are [`Level::marker`] plus the access and the
     /// denied path when the evidence names it (`[sandbox: file access denied under
     /// workspace-write mode: write /etc/x]`), so the user and the model see what was refused.
+    ///
+    /// [`Level::marker`]: crate::ossandbox::Level::marker
     pub fn denial_marker(&self, d: &Denial) -> String {
         match d.kind {
             "network" => format!(

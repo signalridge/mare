@@ -1,7 +1,8 @@
 //! Platform backends (SPEC §2.2): process management (spawn isolation + process-tree kill),
-//! PTY, the OS sandbox probe and local IPC each sit behind a trait. Every `cfg(unix)` /
-//! `cfg(windows)` split of the primitives lives here (plus the sandbox profiles in
-//! [`crate::ossandbox`]); the Lua APIs are identical on every platform.
+//! PTY and local IPC each sit behind a trait; the OS sandbox probe is
+//! [`crate::ossandbox::SandboxBackend`]. Every `cfg(unix)` / `cfg(windows)` split of the
+//! primitives lives here (plus the sandbox code in [`crate::ossandbox`] and
+//! [`crate::winsandbox`]); the Lua APIs are identical on every platform.
 //!
 //! - Unix: process groups + signals, Unix domain sockets, Unix PTYs ([`Terminal`]: openpty +
 //!   `std::process::Command` with a pre-exec hook, after Codex `utils/pty`).

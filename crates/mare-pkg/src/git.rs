@@ -199,7 +199,7 @@ pub fn is_auth_failure(msg: &str) -> bool {
 /// timeout or cancellation ends the whole tree, like the process group on Unix (SPEC §3.3 part
 /// one: a requirement). git starts suspended and runs only once it is inside the job, so nothing
 /// it starts can escape (dsh `win32-process`, Codex `process.rs`; same scheme as mare-binding
-/// `platform.rs`, whose job support is tied to its tokio spawn path in a crate above this one).
+/// `platform/`, whose job support is tied to its tokio spawn path in a crate above this one).
 /// A job that can't be set up fails the command — git never runs uncontained. No
 /// KILL_ON_JOB_CLOSE: a normal exit leaves e.g. a detached `git gc --auto` alone, as on Unix.
 #[cfg(windows)]
