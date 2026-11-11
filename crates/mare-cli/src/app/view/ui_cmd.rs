@@ -137,7 +137,7 @@ impl App {
                     && *t == token
                     && token != 0
                 {
-                    crate::select_update::apply(items, selected, tabs, *tab, filter, new, new_tabs);
+                    super::select_update::apply(items, selected, tabs, *tab, filter, new, new_tabs);
                     *last_hl = None;
                     self.notify_highlight();
                 }

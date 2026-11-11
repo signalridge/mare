@@ -7,6 +7,7 @@ mod notices;
 mod render;
 pub(in crate::app) mod scrollback;
 pub(in crate::app) mod select_filter;
+mod select_update;
 pub(in crate::app) mod selection;
 pub(in crate::app) mod transcript;
 mod ui_cmd;

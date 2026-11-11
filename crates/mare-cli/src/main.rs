@@ -23,7 +23,6 @@ mod peer;
 mod plain;
 mod rpc;
 mod sandbox_cmd;
-mod select_update;
 mod signals;
 mod startup_error;
 mod terminal;
