@@ -1078,3 +1078,37 @@ async fn replacing_a_provider_openai_wire_function_reaches_its_internal_calls() 
     })
     .await
 }
+
+/// Lua code loads source text only: `load`, `loadfile` and `dofile` refuse a binary chunk from a
+/// string or a file whatever mode they are asked for (only the host loads bytecode it compiled
+/// itself — built-ins, the module cache, functions carried to a sub-agent); text still loads,
+/// with an explicit environment.
+#[tokio::test]
+async fn lua_code_cannot_load_binary_chunks() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let code = h.lua().load("return 42").into_function().unwrap().dump(false);
+        let path = env.cwd.join("chunk.luac");
+        std::fs::write(&path, &code).unwrap();
+        global(&h, "BC", h.lua().create_string(&code).unwrap());
+        global(&h, "PATH", path.to_string_lossy().to_string());
+        let got: String = eval(
+            &h,
+            r#"local out = {}
+               local function refused(f, e) return f == nil and tostring(e):find("binary chunk", 1, true) ~= nil end
+               out[#out + 1] = tostring(refused(load(BC)))
+               out[#out + 1] = tostring(refused(load(BC, "x", "b")))
+               out[#out + 1] = tostring(refused(load(BC, "x", "bt", {})))
+               out[#out + 1] = tostring(refused(loadfile(PATH, "b")))
+               local ok, err = pcall(dofile, PATH)
+               out[#out + 1] = tostring(not ok and tostring(err):find("binary chunk", 1, true) ~= nil)
+               out[#out + 1] = tostring(load("return X", "=t", "b", { X = 7 })())
+               return table.concat(out, " ")"#,
+        )
+        .await;
+        assert_eq!(got, "true true true true true 7");
+        h.shutdown().await;
+    })
+    .await
+}
