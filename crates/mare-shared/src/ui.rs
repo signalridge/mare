@@ -305,9 +305,16 @@ pub struct UiShared {
     pub transcript_title: RwLock<Option<String>>,
     /// terminal capabilities (static table + startup probe + `ui/caps` listeners): `mare.ui.caps()`
     pub caps: RwLock<serde_json::Value>,
-    /// injected by the layer that owns the renderer (mare-host → mare-tui), so lower crates
-    /// can render nodes / normalize keys without depending on the TUI
-    pub hooks: std::sync::OnceLock<UiHooks>,
+}
+
+/// The TUI layer's functions, installed once by the binary (or a test harness) that links the
+/// TUI, so lower crates (host, bindings) can render nodes / normalize keys without depending on it.
+static HOOKS: std::sync::OnceLock<UiHooks> = std::sync::OnceLock::new();
+
+/// Install the TUI layer's hooks (first call wins). Without them nodes render to nothing and key
+/// names are only lower-cased.
+pub fn install_hooks(hooks: UiHooks) {
+    let _ = HOOKS.set(hooks);
 }
 
 /// Functions provided by the TUI layer.
@@ -334,7 +341,6 @@ impl UiShared {
             queued: std::sync::atomic::AtomicUsize::new(0),
             transcript_title: RwLock::new(None),
             caps: RwLock::new(serde_json::Value::Object(Default::default())),
-            hooks: std::sync::OnceLock::new(),
         })
     }
     pub fn send(&self, cmd: UiCmd) -> bool {
@@ -349,18 +355,18 @@ impl UiShared {
     /// Render a node with the injected renderer (plain fallback without a TUI layer).
     pub fn render(&self, node: &Node, width: usize) -> Vec<Line> {
         let theme = self.theme.read().unwrap().clone();
-        match self.hooks.get() {
+        match HOOKS.get() {
             Some(h) => (h.render)(node, width, &theme),
             None => vec![],
         }
     }
     /// OSC 52 through the write exit; `None` when no TUI layer is attached.
     pub fn osc52(&self, text: &str) -> Option<bool> {
-        self.hooks.get().map(|h| (h.osc52)(text))
+        HOOKS.get().map(|h| (h.osc52)(text))
     }
     /// Canonical key name ("<C-t>" → "ctrl+t") via the injected normalizer.
     pub fn normalize_key(&self, k: &str) -> String {
-        match self.hooks.get() {
+        match HOOKS.get() {
             Some(h) => (h.normalize_key)(k),
             None => k.trim().trim_start_matches('<').trim_end_matches('>').to_lowercase(),
         }

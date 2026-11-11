@@ -1991,7 +1991,6 @@ dependencies = [
  "mare-pkg",
  "mare-plugin",
  "mare-shared",
- "mare-tui",
  "mlua",
  "serde_json",
  "tokio",
