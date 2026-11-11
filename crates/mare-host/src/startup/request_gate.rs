@@ -2,7 +2,7 @@
 //! first in the readiness contract's order; `mare.request_lease()` hands a model
 //! request the reload gate for as long as it is assembled and streamed, and
 //! `mare.reload_version()` names the host's reload state, so cached decisions (tool approvals)
-//! can tell a reload happened. Both are public (`types/mare.lua`); the old underscore names stay
+//! can tell a reload happened. Both are public (`types/mare/loader.lua`); the old underscore names stay
 //! one release as deprecated aliases.
 
 use std::sync::{Arc, Weak};

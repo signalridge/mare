@@ -18,7 +18,7 @@
   2. **能接入**：关键步骤前后都发事件或 hook（审批前后、渲染提交前后、请求发出前、命令解析后）。插件可以观察、修改、拦截。
   3. **能增补**：表格类的数据都允许插件追加或覆盖（终端能力表、按键冲突表、预设、配色、logo 位图、命令解析规则、provider 的传输方式）。
   4. **格式能演进**：会话记录、配置、RPC 消息都带版本号；读到不认识的字段时原样保留，不报错、不丢弃；新增字段不破坏旧插件。
-  5. **类型和文档同步**：扩展点写进 LuaLS 类型定义（`preset/types/mare.lua`）；RPC 的变化写进 `docs/rpc.md`。
+  5. **类型和文档同步**：扩展点写进 LuaLS 类型定义（`preset/types/`：入口 `mare.lua`，各命名空间在 `mare/*.lua`）；RPC 的变化写进 `docs/rpc.md`。
 
 **非目标**
 - 不做 Web UI，不做 client/server，是单进程。
@@ -49,7 +49,7 @@
 | 语言 | Rust stable，edition 2024 | 1.99 | |
 | 异步运行时 | tokio | 1.54 | |
 | 插件引擎 | mlua，Lua 5.5（`lua55`、`vendored`、`async`、`serde`、`macros`、`error-send`、`userdata-wrappers` feature，和 Yazi 一致） | 0.12 | 和 Yazi 同一个后端，绑定代码和异步集成方式可以直接照搬；async 和 coroutine 天然对接 |
-| 插件类型提示 | LuaLS 的 `---@meta` 类型定义文件 | — | 同 Yazi、Neovim；仓库里提供 `types/mare.lua` |
+| 插件类型提示 | LuaLS 的 `---@meta` 类型定义文件 | — | 同 Yazi、Neovim；仓库里提供 `types/`（入口 `mare.lua` + 按命名空间的 `mare/*.lua`） |
 | HTTP | reqwest（`rustls`、`stream`、`json`；0.13 的 `rustls` 特性已经通过 `rustls-platform-verifier` 使用系统证书库，含企业 CA，所以不另加 `rustls-native-certs`） | 0.13 | 流式响应和 SSE；用系统和企业的根证书（照 Codex `http-client` 的 `rustls-tls-native-roots`，公司的 TLS 中间人代理下才能握手）；代理和 `NO_PROXY` 匹配直接用 reqwest 自带的 `NoProxy`（照 Codex `outbound_proxy.rs`，不自己写匹配器）；自定义 CA 先读 `MARE_CA_CERTIFICATE`、再读 `SSL_CERT_FILE`（照 Codex `custom_ca.rs`）；传给子进程的代理变量和默认不走代理的列表在代码里处理；**不内置备用根证书**（照 Codex：`codex-rs/Cargo.toml:452` 只用 `rustls-tls-native-roots`，不带 webpki-roots）；所有 HTTP 客户端经同一个构造函数创建，报错带完整错误链；系统里没有 CA 证书、也没设自定义 CA 时，提示安装 `ca-certificates` 或设置 `MARE_CA_CERTIFICATE` / `SSL_CERT_FILE`（Terminal-Bench 的 `polyglot-c-py` 镜像就是这种情况） |
 | 终端输入 | termina（Helix 团队） | 0.4 | 只用它的同步读取接口 `EventReader`、按键解析、raw mode 和终端尺寸，**不用它的 `EventStream`**（2026-11-09 核实源码：`event/stream.rs:91` 的辅助线程遇到读错误只会重试、不唤醒任务，EOF 和 EIO 传不出来，照样空转）。异步部分由 mare 自己的小适配器 `mare-tui/src/tty.rs` 的 `Events` 提供：EOF 和 EIO 交给事件循环按挂断处理；只在事件循环要输入时才读终端，所以交给外部编辑器时按键归编辑器；总是唤醒最新的等待者。**尺寸**：termina 在写端（stdout）上取尺寸（`terminal/unix.rs:177`），mare 运行期间为了捕获输出把 fd 1 重定向到管道，所以改在保存下来的终端 fd 上取，SIGWINCH 时也一样（否则会报“not a terminal”被当成挂断，一缩放就退出；回归测试 `pty_terminal.py` 的 `resize_redraws_at_the_new_width`）。**已接受的行为变化**：termina 用 TCSAFLUSH 进入 raw 模式，启动前提前敲的键会丢掉；输出由 mare 自己的行式渲染器直接写（移植 pi-tui），不用 ratatui。选它而不是 crossterm：termina 0.4.0（2026-08-31）的同步读取在终端消失后返回 `UnexpectedEof`（提交 309350ba54，`event/source/unix.rs:119`），不再忙循环，而 crossterm 0.29 至今没修（crossterm#793，PR #1067 未合并且错误到不了 `EventStream`；Codex 同样中招，codex#11077）；termina 在 Windows 上默认用 ConPTY 的 VT 输入并可选传统控制台 API，支持 Kitty 键盘协议、括号粘贴、原始转义序列，Ratatui 官方支持它，Helix 在生产中使用（2026-11-09 用户决定换掉 crossterm；crossterm 已经全部去掉，`vendor/` 和 `[patch]` 也删了） |
 | Markdown | pulldown-cmark（开启 GFM 表格、删除线、任务列表） | 0.13 | 快，事件流式解析，适合流式渲染 |
@@ -464,11 +464,11 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 - **打包进二进制（照 Yazi 的 preset）**：release 构建用 `include_bytes!` 把 `plugins/*.lua` 和默认 UI 组件编进二进制；**debug 构建自动改为从源码目录读取**，改完 `/reload` 立刻生效（参考 `YAZI/yazi-macro/src/asset.rs` 的 `plugin_preset!`）。`MARE_DEV_PLUGINS=<目录>` 保留，让 release 版本也从磁盘读取。
 - **运行时目录（照 Neovim 的 `$VIMRUNTIME`）**：启动时如果版本变了，就把内置插件的源码和类型定义解压到 `~/.local/share/mare/runtime/`（只读副本，只用来阅读和复制，mare 仍从二进制里加载）。`mare runtime` 打印这个路径。
 - **覆盖（照 Yazi 和 Neovim 的 runtimepath）**：想改某个内置插件，就从运行时目录复制到 `~/.config/mare/plugins/` 改副本；同名插件要在定义里写 `override = true` 才会替换内置的，否则不加载并报错（第 3.2 节“同名插件必须显式声明覆盖”）。也可以只在 `init.lua` 里覆盖组件的某个方法（第 6.6 节）。
-- **类型定义（照 Neovim 的 `runtime/lua/vim/_meta` 和 Yazi 的 `.luarc.json`）**：随运行时目录解压到 `~/.local/share/mare/runtime/types/`。用户的 `~/.config/mare/.luarc.json` 里把 `workspace.library` 指向这个目录，就有补全和检查。`mare init` 生成默认的 `init.lua` 和 `.luarc.json`。
+- **类型定义（照 Neovim 的 `runtime/lua/vim/_meta` 和 Yazi 的 `.luarc.json`）**：随运行时目录解压到 `~/.local/share/mare/runtime/types/`：入口 `mare.lua`（`---@class mare` 和标量字段），各命名空间一个 `mare/<命名空间>.lua`（`---@meta _`，照 Neovim `_meta/*.lua`）；版本变化时删掉不再提供的旧文件。用户的 `~/.config/mare/.luarc.json` 里把 `workspace.library` 指向这个目录，就有补全和检查。`mare init` 生成默认的 `init.lua` 和 `.luarc.json`。
 
 ### 3.5.1 内置插件全部可以关掉或替换
 
-**扩展接口的稳定等级**：按下表分别管理。这些等级描述当前的兼容意图及其边界，不会把可信 Lua 插件变成安全边界；可调用的接口以 `preset/types/mare.lua` 为准。
+**扩展接口的稳定等级**：按下表分别管理。这些等级描述当前的兼容意图及其边界，不会把可信 Lua 插件变成安全边界；可调用的接口以 `preset/types/` 为准。
 
 | 接口 | 等级 | 当前契约和依据 |
 |---|---|---|
@@ -482,8 +482,8 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 
 内置插件只是“默认装好的插件”，和用户插件完全平等，没有任何一个写死在核心里。内置插件必须遵守三条规则：
 
-1. **没有特权**：只能使用公开的 `mare.*` 和 ctx 接口（`types/mare.lua` 里有类型定义的那些），不允许调用任何内部接口（照 Yazi 的 `preset/` 组件和 Neovim 的 runtime 插件）；内置插件能做到的，用户插件都能做到；
-2. **单一职责，靠服务对接**：每个内置插件只做一件事；插件之间只通过服务的接口互相调用，不直接引用对方的内部；关掉或替换一个不会连带弄坏别的。服务的接口写进 `types/mare.lua`；
+1. **没有特权**：只能使用公开的 `mare.*` 和 ctx 接口（`types/` 里有类型定义的那些），不允许调用任何内部接口（照 Yazi 的 `preset/` 组件和 Neovim 的 runtime 插件）；内置插件能做到的，用户插件都能做到；
+2. **单一职责，靠服务对接**：每个内置插件只做一件事；插件之间只通过服务的接口互相调用，不直接引用对方的内部；关掉或替换一个不会连带弄坏别的。服务的接口写进 `types/mare/services.lua`；
 3. **默认值全部可改**：不写死常量，超时、上限、样式、快捷键都放在 `opts` 里，用户在 `init.lua` 里可覆盖。
 
 用户有五种定制方式，从轻到重：
@@ -658,7 +658,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 - **可替换服务**：每一段只在自己是当前的服务提供者时判断（`ctx:service("llm") == llm`、`ctx:service("context") == context`）；`llm` 或 `context` 被替换后由替换的实现负责自己的就绪检查（内置的不会拿自己的模型、provider 和凭据去拒绝替换实现的请求）。替换插件失败按第 1 步阻止；`/reload` 中途换了提供者由第 1 步的重载状态和下一个提示的重新检查覆盖（服务引用每次调用都解析到当前提供者）。
 - **provider 的 `prepare`**：`mare.Provider` 的可选字段 `prepare(model, {cancel})`，抛错就拒绝（错误的 `kind = "auth"` 时附上登录提示）；临时失败抛带 `retryable = true`（可带 `retry_after_ms`）的错误，由 `plugins/lua/llm/prepare.lua` 按上面的规则重试，用完后照常发送。
 
-宿主在 `request/ready` 和 `tool/before` 投票中拒绝配置重载进行中、重载被中断待重试、或完整重载中的包/配置钩子失败未解决时的新请求和内置工具调用，并提示修复后重试；重载跑完后没能运行的插件和启动时一样按第 3.3 节区分是否阻止（见第五部分“重载和启动用同一条阻止规则”）。内置 agent 在构建每个请求前取得与配置、完整及单插件重载共用的租约，直到 provider 流结束或请求取消才释放；租约期间尝试重载会提示请求进行中并要求重试。租约和重载版本都是公开接口（第 3.5.1 节规则 1：内置插件只用公开接口），类型写在 `types/mare.lua`：`mare.request_lease() -> lease | nil, reason`（拒绝时返回原因；`lease:release()` 或放进 `<close>` 变量释放），`mare.reload_version() -> string`（不透明字符串，每次重载、重载进行中或未完成时都会变）；旧的 `mare._request_lease` / `mare._reload_version` 作为弃用别名保留一个版本（mare 0.2 删除），调用时经 `mare.deprecate` 提示。重载失败或取消后的插件清理继续运行，重试等待清理完成。重载版本参与内置工具的批准快照，持久化 `started` 后和实际执行前再次核对，版本或快照变化则拒绝执行。这些保证仍依赖 agent 和 tools 服务调用相应入口，不能阻止第三方替换实现自行绕过。
+宿主在 `request/ready` 和 `tool/before` 投票中拒绝配置重载进行中、重载被中断待重试、或完整重载中的包/配置钩子失败未解决时的新请求和内置工具调用，并提示修复后重试；重载跑完后没能运行的插件和启动时一样按第 3.3 节区分是否阻止（见第五部分“重载和启动用同一条阻止规则”）。内置 agent 在构建每个请求前取得与配置、完整及单插件重载共用的租约，直到 provider 流结束或请求取消才释放；租约期间尝试重载会提示请求进行中并要求重试。租约和重载版本都是公开接口（第 3.5.1 节规则 1：内置插件只用公开接口），类型写在 `types/mare/loader.lua`：`mare.request_lease() -> lease | nil, reason`（拒绝时返回原因；`lease:release()` 或放进 `<close>` 变量释放），`mare.reload_version() -> string`（不透明字符串，每次重载、重载进行中或未完成时都会变）；旧的 `mare._request_lease` / `mare._reload_version` 作为弃用别名保留一个版本（mare 0.2 删除），调用时经 `mare.deprecate` 提示。重载失败或取消后的插件清理继续运行，重试等待清理完成。重载版本参与内置工具的批准快照，持久化 `started` 后和实际执行前再次核对，版本或快照变化则拒绝执行。这些保证仍依赖 agent 和 tools 服务调用相应入口，不能阻止第三方替换实现自行绕过。
 
 请求一旦开始，这一轮里的后续更新都等到下一轮才生效。
 
@@ -1229,7 +1229,7 @@ mare.plugin("permissions", {
 - **能接入**：`tool/before`（policy 分发，任何插件都能投票）→ `permission/parse`（**只能收紧和补充显示**：内置的 tree-sitter-bash 解析结果是唯一权威的，插件不能提供替代的解析，也**不能把“无法分析”改成可以拆段**；插件拿到的是内置解析结果的**副本**，只有收紧生效：`analyzable = false`、`segments[i].unanalyzable`、`deny_reasons`（直接拒绝），以及显示用的 `notes`、`segments[i].note`；其余改动和替代解析一律忽略；照 Codex：解析器固定、插件不能提供解析，解析失败时 `used_complex_parsing = true` 关掉自动放行，`exec_policy.rs:845`；Kimi 和 Cursor CLI 解析失败一律询问）→ `permission/verdict`（**policy 投票**，不是 waterfall：参与者只能收紧结果，比如组织策略把 ask 改成 deny，不能把 deny 改成 allow；出错、超时、返回无效结果都算拒绝）→ `tool/approval`（审批投票）→ `tool/approval-result`（审批结果）；预设变化发 `permission/changed`；
 - **能增补**：`presets = { 名字 = { like, level, label, desc, writable, readable, network } }` 追加或覆盖预设。**`like` 只决定审批行为**（什么时候问），**沙箱一律从这个预设展开后的有效策略计算**（`level`、`writable`、`readable`、`network`），不能因为 `like = "full-access"` 就关掉沙箱；`like = "full-access", level = "read-only"` 的含义是“不问，但仍然只读”；规则来源有 `rules` 选项、`permissions.json` 和其他插件通过 `add_rules` 提供的规则（插件卸载时一起撤销）；`parse = { safe_sinks, deny_commands }` 追加可以放行的重定向目标和必须当作“无法分析”的命令；
 - **格式能演进**：`permissions.json` 带 `version`，改写时保留不认识的顶层字段和规则字段；规则里不认识的 `decision` 一律按没匹配处理（不会因此放行）；
-- **类型和文档**：`PermissionsService`、`permission/*` 事件写在 `types/mare.lua`。
+- **类型和文档**：`PermissionsService`、`permission/*` 事件写在 `types/mare/services.lua` 和 `types/mare/events.lua`。
 
 ### 5.10 通用状态报告和回调（内置插件 `status`）
 
@@ -1603,7 +1603,7 @@ xx...xx....xx. ........xx xx...... .xxxxxxx..
 - **能替换**：`theme-default` 是普通插件，主题包可以整体替换；`ui.Logo`（`bitmap`、`render`、`compact`、`lines`）和提示符都是可以覆盖的 Lua 组件和选项；
 - **能接入**：`theme/palette`（waterfall）在混色之后、生成命名样式之前改写调色板；背景变化发 `ui/background {dark, r, g, b}`；
 - **能增补**：`mare.plugin("theme-default", { colors = { dark = { accent = … } }, ratios = { … }, flavors = { 名字 = {样式表} } })` 追加或覆盖调色板的键、混色比例和整套 flavor；单个样式仍可用 `mare.ui.style` 或 `theme` 选项覆盖，优先级最高；
-- **类型和文档**：`ui.Logo`、`ui.color_depth`、`theme/palette` 写在 `types/mare.lua`。
+- **类型和文档**：`ui.Logo`、`ui.color_depth`、`theme/palette` 写在 `types/mare/ui.lua`。
 
 ### 6.4 参考
 
@@ -2134,14 +2134,14 @@ end
 - 用户配置可以通过 `require("settings")` 加载用户配置目录下 `lua/settings.lua` 或 `lua/settings/init.lua`；可信项目配置先查 `.mare/lua/`，再查用户目录。同一次配置求值按层缓存，`/reload config` 重新求值；配置缓存不覆盖插件的 `package.loaded`。都找不到时回退 Lua 普通 `require`，其搜索路径可能包含工作目录，因此目录信任本身不是任意 Lua 加载的沙箱；
 - 目录信任是对目录中允许加载的项目配置和插件的持续信任，不是对某次文件内容或完整依赖集合的固定批准；
 - **mare 在运行时修改的设置，不写回 `init.lua`**：比如 `/model`、`/effort` 选过的值，写进 `~/.local/state/mare/state.json`，下次启动时作为默认值，`init.lua` 里明确写了的值优先。这样 `init.lua` 可以完全交给 chezmoi 管理，不会被程序改动；
-- 类型定义（`types/mare.lua`）同样覆盖 `mare.setup`、`mare.plugin`、`mare.packages`、`mare.tool`，写配置时也有补全和检查。
+- 类型定义（`types/mare/config.lua`）同样覆盖 `mare.setup`、`mare.plugin`、`mare.packages`、`mare.tool`，写配置时也有补全和检查。
 
 ### 9.1 高度可配置（照 Neovim、WezTerm、Yazi）
 
 **一、所有可调的值都是选项，并且能查**
 
 - **核心选项**照 Neovim 的 `vim.o`：`mare.o.model`、`mare.o.effort`、`mare.o.theme`、`mare.o.notify`（何时发终端通知）、`mare.o.scroll_lines`、`mare.o.editor`（Ctrl+G 用的编辑器）等。读写都用 `mare.o.xxx`，写入后立即生效；
-- **插件选项**放在每个插件的 `opts` 里，类型和默认值写进 `types/mare.lua`，写配置时有补全和类型检查。`mare.plugin(name, opts)` 做深度合并（照 lazy.nvim 的 `opts` 合并规则：表递归合并，列表整体替换）；
+- **插件选项**放在每个插件的 `opts` 里，类型和默认值写进 `types/`，写配置时有补全和类型检查。`mare.plugin(name, opts)` 做深度合并（照 lazy.nvim 的 `opts` 合并规则：表递归合并，列表整体替换）；
 - **不做强制的 schema 校验**（照 pi 和 dsh），但类型不对、名字拼错（不存在的选项）时给出警告，并提示最接近的正确名字；
 - **`/config`**：列出所有选项的当前值，以及这个值是从哪一层来的（默认值、用户配置、项目配置、命令行、运行时）。照 Neovim 的 `:verbose set`，能看到是哪个文件的哪一行设置的。 列表、详情和筛选共用脱敏：递归遮盖凭据字段、通用 headers 和 query 参数；插件可用 `mare.config_sensitive("plugins.<name>.<path>")` 标记自定义敏感值。不能声称这会自动清理任意插件输出或外部日志。
 

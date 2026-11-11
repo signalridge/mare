@@ -1,0 +1,34 @@
+---@meta _
+-- LuaLS definitions: sub-agents and the codemode sandbox VM (entry: types/mare.lua)
+
+mare.agent = {}
+--- Run an independent agent loop in a new VM + thread.
+---@param opts {prompt: string, model?: string, effort?: string, system?: string, cwd?: string, tools?: string[], messages?: table[], config?: table}
+---@return {next_event: async fun(self): {name: string, payload: any}|nil, wait: async fun(self): {text: string, messages: table[], usage: table, error?: string}, cancel: fun(self), steer: fun(self, text: string): boolean}
+function mare.agent.spawn(opts) end
+--- The sub-agent rule the parent's approval dialog showed and the user chose to remember, once,
+--- by the `rule_token` of its `tool/approval-result` (the permissions plugin persists it).
+---@param token integer
+---@return table|nil rule
+function mare.agent.take_rule(token) end
+--- In a sub-agent sharing its parent's permission configuration (the tools service calls it):
+--- lift the inherited ceiling for this allowed call when the parent's rules allow it too.
+---@async
+---@param call table the frozen call (id, approval_key, name, arguments, cwd)
+---@param info table
+---@return boolean lifted
+function mare.agent.rule_lift(call, info) end
+
+---@class mare.Sandbox
+local Sandbox = {}
+---@async
+---@param code string
+---@return {result: any, output: string}|nil result
+---@return string|nil err
+function Sandbox:run(code) end
+
+mare.sandbox = {}
+--- Whitelist VM for codemode: only table/string/math/utf8/coroutine + exposed functions.
+---@param opts? {expose?: table<string, any>, timeout_ms?: number}
+---@return mare.Sandbox
+function mare.sandbox.new(opts) end

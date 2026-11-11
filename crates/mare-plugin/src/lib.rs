@@ -23,8 +23,29 @@ pub fn ui_components() -> std::borrow::Cow<'static, str> {
 pub fn news_text() -> std::borrow::Cow<'static, str> {
     mare_macro::preset_text!("NEWS.md")
 }
-pub fn types_text() -> std::borrow::Cow<'static, str> {
-    mare_macro::preset_text!("types/mare.lua")
+/// LuaLS definitions, `(path under types/, text)`: the entry `mare.lua` (`---@class mare` and
+/// its scalar fields) and one `mare/<namespace>.lua` per namespace. A test keeps the list
+/// equal to `preset/types/` (`tests::types_list_matches_the_directory`).
+pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
+    vec![
+        ("mare.lua", mare_macro::preset_text!("types/mare.lua")),
+        ("mare/agent.lua", mare_macro::preset_text!("types/mare/agent.lua")),
+        ("mare/config.lua", mare_macro::preset_text!("types/mare/config.lua")),
+        ("mare/events.lua", mare_macro::preset_text!("types/mare/events.lua")),
+        ("mare/fs.lua", mare_macro::preset_text!("types/mare/fs.lua")),
+        ("mare/keymap.lua", mare_macro::preset_text!("types/mare/keymap.lua")),
+        ("mare/loader.lua", mare_macro::preset_text!("types/mare/loader.lua")),
+        ("mare/mcp.lua", mare_macro::preset_text!("types/mare/mcp.lua")),
+        ("mare/net.lua", mare_macro::preset_text!("types/mare/net.lua")),
+        ("mare/pkg.lua", mare_macro::preset_text!("types/mare/pkg.lua")),
+        ("mare/proc.lua", mare_macro::preset_text!("types/mare/proc.lua")),
+        ("mare/services.lua", mare_macro::preset_text!("types/mare/services.lua")),
+        ("mare/std.lua", mare_macro::preset_text!("types/mare/std.lua")),
+        ("mare/store.lua", mare_macro::preset_text!("types/mare/store.lua")),
+        ("mare/task.lua", mare_macro::preset_text!("types/mare/task.lua")),
+        ("mare/text.lua", mare_macro::preset_text!("types/mare/text.lua")),
+        ("mare/ui.lua", mare_macro::preset_text!("types/mare/ui.lua")),
+    ]
 }
 
 pub struct Env {
@@ -155,7 +176,7 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
             Ok(z.strftime(fmt.as_deref().unwrap_or("%Y-%m-%d %H:%M:%S")).to_string())
         })?,
     )?;
-    // small std additions used by plugins (documented in types/mare.lua)
+    // small std additions used by plugins (documented in types/mare/std.lua)
     lua.load(
         "function table.copy(t) local o = {} for k, v in pairs(t) do o[k] = v end return o end\n\
          function table.find(t, x) for i, v in ipairs(t) do if v == x then return i end end return nil end",
@@ -236,4 +257,34 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     lua.globals().set("ui", mare.get::<Table>("ui")?)?;
     freeze_stdlib(lua)?;
     Ok(mare)
+}
+
+#[cfg(test)]
+mod tests {
+    /// `types_texts()` ships exactly the files in `preset/types/` (a new namespace file must be
+    /// listed, a removed one dropped), and each listed text is that file.
+    #[test]
+    fn types_list_matches_the_directory() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/types");
+        let mut on_disk = vec![];
+        let mut stack = vec![root.clone()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "lua") {
+                    on_disk.push(p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        on_disk.sort();
+        let listed = super::types_texts();
+        let mut names: Vec<String> = listed.iter().map(|(n, _)| n.to_string()).collect();
+        names.sort();
+        assert_eq!(names, on_disk);
+        for (rel, text) in &listed {
+            assert_eq!(text.as_ref(), std::fs::read_to_string(root.join(rel)).unwrap(), "{rel}");
+        }
+    }
 }

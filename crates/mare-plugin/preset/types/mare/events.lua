@@ -1,0 +1,136 @@
+---@meta _
+-- LuaLS definitions: kernel events and the unified status (entry: types/mare.lua)
+
+-- Events (ctx:on): app/ready, app/shutdown (every clean exit: /quit, Ctrl+D, double Ctrl+C,
+--   headless end, SIGTERM/SIGHUP — listeners are awaited), session/start {id, path, resumed},
+-- session/new {id, path}, session/loaded, session/changed {id, path, reason =
+--   "resume"|"new"|"fork"} (path = the session JSONL file, fixed before its first write),
+-- agent/start {text, continue?, notification?, turn_id}, agent/turn-start {turn} (before
+-- context/transform and request/build),
+-- agent/turn-end {message, results, usage}, agent/stream (chunked), agent/message,
+-- agent/tool-start {call = {id, name, arguments}}, agent/tool-update, agent/tool-end,
+-- agent/end {messages, error}, agent/error {error},
+-- agent/persist (bail {message, durable}: the session stores the message),
+-- agent/request / agent/request-end / agent/request-aborted (bail {request_id, attempt, durable}:
+--   the request markers the session stores, SPEC §3.6 part four), agent/request-resumed
+--   {request_id, attempt, clean?}, repeat-guard/reminder {tool, count},
+-- agent/turn-stopping (bail: return a message to keep the loop going),
+-- tool/before (policy: (call, {side_effect, idempotent, unconfined}) — vote deny/ask/allow;
+--   an allow/ask vote may carry `sandbox` = the per-call policy), tool/approval (policy, same
+--   args + the tool/before verdict: answers an "ask" with allow | allow_session | allow_amend
+--   (+ amendment) | deny | abort; without listeners the TUI asks, headless denies; an RPC host
+--   with capabilities.approvals answers via approval.request),
+-- tool/approval-result {call, info, decision, amendment?, source = "policy"|"user"|"none"|"rule",
+--   rule_token? (a sub-agent's remembered rule: see mare.agent.take_rule)}
+--   (what was decided — the permissions plugin caches allow_session / persists amendments),
+-- net/approval (policy {host, port}: a sandboxed command wants a host outside the network
+--   allow list; nobody listening = refused; allow_session / allow_amend are cached per
+--   session and host:port in core), net/approval-result {host, port, decision},
+-- agent/tool-state (bail {call_id, name, state = "prepared"|"started"|"completed", side_effect,
+--   idempotent}; the session stores it durably),
+--   PERSISTENCE ACKNOWLEDGEMENT: a listener of agent/persist, agent/request,
+--   agent/request-end, agent/request-aborted or agent/tool-state that stores the record must
+--   return exactly `true` (stored) or `{error = "..."}` (failed). Any other value — `nil`,
+--   `{ok = true}`, a string — counts as "not acknowledged": in a persistent session (anything but
+--   --no-session and child agents) that is a persistence fault — the record is kept and retried,
+--   no automatic request retry happens and every tool call is refused ("Not run: the session
+--   can't be saved") until a write is acknowledged. A replacement session store must follow this.
+-- request/prepare {model, cancel} (before the first request of each prompt: refresh what it needs),
+-- request/ready {model} (policy: a deny/error/timeout prevents the built-in agent from sending;
+--   replacement agents must call and honor it to provide the same readiness contract). Both run
+--   in a fixed order (SPEC §3.6 part six): the host's vote (priority math.maxinteger: config error,
+--   packages, blocking plugin failures, reloads), then llm (300: model, provider, credentials,
+--   token refresh), mcp (200: required servers), context (100: the system prompt), then listeners
+--   without a priority (0) — the first deny is the reason shown as "not sent: <reason>",
+-- tool/after (waterfall; result.sandbox_denials = refusals recorded by the core policy layer),
+-- workspace/changed, input/submit, input/follow-up, input/complete (bail),
+-- input/transform / context/transform / request/build / context/system (waterfall),
+-- llm/model-changed, model/changed {model, ref, provider, id}, llm/retry, usage/changed,
+-- llm/usage {usage = {input, output, cache_read, cache_write}, model (ref), provider,
+--   subscription?, purpose, request_id?} (after every provider request that reported usage, each
+--   fallback attempt on its own; purpose "agent" = the conversation's requests, which also arrive
+--   on their assistant message — usage plugins count the others from here),
+-- tool/rewrite (strict chain, before voting: return new arguments or nil; see Ctx:rewrite),
+-- tool/snapshot-void {call, reason} (an approval was voided: the call changed before it ran),
+-- permission/parse (tighten only: listeners get a copy of the built-in shell_parse result and
+--   may set analyzable = false (+ reason), segments[i].unanalyzable / .note, deny_reasons = {...},
+--   notes = {...}; any other change, or a different parse, is ignored; extra {command, tool, shell}),
+-- permission/verdict (policy vote, {call, info, preset, verdict}: participants can only tighten
+--   the permissions plugin's verdict — deny, or ask instead of allow; allow votes change nothing;
+--   errors, timeouts and invalid results count as deny),
+-- provider/request (waterfall {provider, url, headers, body, model}: the wire request before it is
+--   sent), provider/transport (bail {provider, transport, request, cancel} -> a response with
+--   `:next_event()` to take over the transport, e.g. WebSocket), provider/event (waterfall: each raw
+--   stream event; dispatched only while someone listens),
+-- theme/palette (waterfall: the palette of a flavor after blending, before styles are built;
+--   extra {flavor, background}),
+-- compact/before (bail {reason, tokens, threshold}: false cancels, any other value = handled
+--   by the plugin), compact/stage {stage, phase = "before"|"after", changed, reason, tokens_before,
+--   tokens_after}, compact/pruned / compact/offloaded {count, tokens_before, tokens_after, reason?},
+--   compact/summary-error (waterfall {error, kind, messages} → return {summary = "..."} to
+--   substitute), compact/approaching {tokens, threshold}, compact/start, compact/end {summary,
+--   tokens_before, tokens_after, error, changed, split?, mid_turn? (mid-turn: the whole turn was
+--   summarized and the summary is the last message, Codex)}, compact/after {reason, ok, error, tokens_before,
+--   tokens_after}, ui/resize,
+-- trust/resolve (waterfall {cwd, resources = {category = count}, saved = true|false|nil,
+--   default = "ask"|"trust"|"distrust"} → set `decision = true|false` and return the table to
+--   decide this folder's project trust for the session; the first listener that decides owns it
+--   (after --approve/--no-approve, before saved decisions and `trust_default`; nothing is
+--   saved). Runs once user-level plugins have started; project plugins can't take part),
+-- trust/changed {trusted, saved, source? = "plugin"|"default"} (the trust overlay was answered,
+--   or a trust/resolve plugin / the configured default decided),
+-- ui/caps (waterfall: the capability table → return a modified table to add or override
+--   capabilities; `sync`, `scroll_region` and `truecolor` are applied by the renderer),
+-- ui/commit:before (waterfall {lines = {"plain text", ...}} → return {lines = {...}} to rewrite or
+--   append lines before they go into scrollback; unchanged entries keep their styles, new text may
+--   carry SGR colors; held at most 2s), ui/commit:after {lines} (what went into scrollback),
+-- fs/observed {path, observation} (read-before-edit records), fs/edit-intent / fs/write-intent
+--   {path, tool, exists, observation} (policy events before edit tools write — SPEC §5.4),
+-- fs/changes-inexact {tool, paths} (an edit's effect is uncertain — a write errored and the file
+--   changed: drop or recompute change summaries / diffs derived from these files),
+-- changes/rewound {turn, restored, conflicts, missing, refused, failed} (/rewind restored files)
+-- pkg/done {action, ok}; pkg/extra {name, enabled} (the /pkg panel)
+-- ui/wait-start / ui/wait-end {kind = "select"|"input"|"confirm"|"approval"|"sudo"|..., title} (callers pass `wait_kind` to name it) (waiting for
+--   the user; emitted around mare.ui.select/input/confirm whoever implements them — other waits
+--   such as approvals or sudo prompts emit them with their own kind),
+-- jobs/changed {job = {id, kind, label, description, status = "running"|"completed"|"failed"|
+--   "killed"|"interrupted", background}},
+-- mcp/ready {server, tools}, mcp/error {server, error}, mcp/exit {server} (builtin `mcp` plugin:
+--   stdio MCP servers from `mare.plugin("mcp", { servers = { name = { command, args?, env?, cwd? } } })`;
+--   their tools are registered as unconfined `mcp__<server>__<tool>`),
+-- peer/inbound {id, from = {name, pid, cwd?, sessionId?}, text, policy?, policy_verified = false,
+--   notify_when_idle} (bail: a message from another session via the peer socket; `from` and
+--   `policy` are self-reported — display only (the socket admits only the same OS user). Return a
+--   value to take it over; otherwise core holds it for the user), peer/held, peer/released,
+--   peer/rejected, peer/message (same
+--   payload; peer/message = handed to the agent inside a <peer-message> data boundary; SPEC §5.11),
+-- status/changed / status/session / status/exit {mare.Status} (the unified state, SPEC §5.10),
+-- key/<action>, key/press, kernel/reloaded,
+-- kernel/error {message, plugin, event, what, error} (a plugin's listener, task, timer or dispose
+--   hook failed, every time: `what` is "hook `<event>`" for a listener, else "task", "timer", …;
+--   `error` is the first line without the traceback; ctx:problems() keeps the latest per handler.
+--   The ui plugin shows it under the turn's prompt during a turn, as a notice outside one).
+
+--- The unified agent state (status builtin, SPEC §5.10).
+---@class mare.Status
+---@field state "idle"|"working"|"blocked"
+---@field message string what it is doing ("bash: cargo test") or waiting for ("waiting: …")
+---@field session {id?: string, path?: string, resume?: string[]} resume = {"mare", "-r", id}
+---@field cwd string
+---@field model? string
+---@field pid integer
+---@field seq integer strictly increasing
+
+---@class StatusService
+local StatusService = {}
+---@return mare.Status
+function StatusService:get() end
+
+mare.status = {}
+--- Run a command when the unified state changes ("status"), on session start/resume/fork/switch
+--- ("session") and on exit ("exit", awaited with a timeout). The state goes to stdin as JSON and
+--- into MARE_STATE, MARE_MESSAGE, MARE_SESSION_ID, MARE_SESSION_PATH, MARE_CWD, MARE_MODEL.
+--- "status" runs are coalesced (at most one per throttle_ms, latest state wins) and skipped when
+--- state and message are unchanged; a run is killed after timeout_ms; failures are only logged.
+---@param def {on?: ("status"|"session"|"exit")[], cmd: string[]|fun(s: mare.Status): string[], throttle_ms?: integer, timeout_ms?: integer}
+function mare.status.hook(def) end
