@@ -437,6 +437,20 @@ async fn ctrl_b_moves_a_running_command_to_the_background() {
     .await
 }
 
+/// `mare.ui.working(label, nil, {background = true})` is what earns the background-key hint;
+/// the core does not look at the label.
+#[tokio::test]
+async fn the_background_hint_follows_the_flag_not_the_label() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 20).await;
+        exec(&t.vt.host, r#"mare.ui.working("Sleeping on it", nil, { background = true })"#).await;
+        t.until("the hint", |s| s.contains("Sleeping on it") && s.contains("to run in background")).await;
+        exec(&t.vt.host, r#"mare.ui.working("Running bash")"#).await;
+        t.until("no hint", |s| s.contains("Running bash") && !s.contains("to run in background")).await;
+    })
+    .await
+}
+
 /// The Lua action contract (design note B1 §4.2): an action that returns `false` declines and
 /// the key goes on to the editor; one that yields first has taken the key and still finishes; an
 /// error takes the key and shows a notice.

@@ -109,7 +109,7 @@ struct App {
     committed: usize,
     widgets: BTreeMap<(String, i64, String), Node>,
     status: BTreeMap<(String, i64, String), Node>,
-    working: Option<(String, Option<String>, Instant)>,
+    working: Option<(String, Option<String>, Instant, bool)>,
     /// notification cards (newest last), auto-dismissed (SPEC §6.3.1)
     notices: Vec<(String, String, Instant)>,
     /// the first-launch terminal hint (Windows), while its card can still take in the next

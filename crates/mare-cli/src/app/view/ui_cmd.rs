@@ -77,10 +77,10 @@ impl App {
                     self.status.insert((align, order, id), n);
                 }
             }
-            UiCmd::Working { label, detail } => match label {
+            UiCmd::Working { label, detail, background } => match label {
                 Some(l) => {
                     let started = self.working.as_ref().map(|w| w.2).unwrap_or_else(Instant::now);
-                    self.working = Some((l, detail, started));
+                    self.working = Some((l, detail, started, background));
                 }
                 None => self.working = None,
             },

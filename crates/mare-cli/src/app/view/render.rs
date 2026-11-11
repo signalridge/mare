@@ -16,8 +16,8 @@ impl App {
     /// shell command, the key that moves it to the background. Inside tmux Ctrl+B is the prefix:
     /// tmux passes it on only when pressed twice (prefix, prefix), so the hint says so and names
     /// the conflict.
-    fn background_hint(&self, label: &str) -> Option<String> {
-        if !matches!(label, "Running bash" | "Running powershell") {
+    fn background_hint(&self, background: bool) -> Option<String> {
+        if !background {
             return None;
         }
         let key = *self.keymap.keys_for("background", Layer::Editor).first()?;
@@ -148,9 +148,9 @@ impl App {
                 Span::styled(format!("{} ", spinner_glyph(frame)), theme.fg("MareSpinner")),
                 Span::styled(STOP_HINT, theme.fg("dim")),
             ]));
-        } else if let Some((label, detail, started)) = &self.working {
+        } else if let Some((label, detail, started, background)) = &self.working {
             let secs = started.elapsed().as_secs();
-            let bg = self.background_hint(label);
+            let bg = self.background_hint(*background);
             // a plugin's `mare.ui.Working:render` draws it (animated by the core); without one,
             // the built-in line
             if let Some(n) = self.working_node(label, detail.as_deref(), secs, bg.as_slice(), &theme) {

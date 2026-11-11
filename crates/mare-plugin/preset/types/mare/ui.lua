@@ -310,7 +310,8 @@ function ui.set_widget(id, slot, node, order) end
 function ui.set_status(id, align, node, order) end
 ---@param label string|nil
 ---@param detail? string
-function ui.working(label, detail) end
+---@param opts? { background?: boolean } `background`: a shell command the background key can move aside (the core shows the key hint)
+function ui.working(label, detail, opts) end
 ---@param text string
 ---@param level? "info"|"success"|"warning"|"error"
 function ui.notify(text, level) end

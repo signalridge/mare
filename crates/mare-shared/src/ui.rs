@@ -190,6 +190,8 @@ pub enum UiCmd {
     Working {
         label: Option<String>,
         detail: Option<String>,
+        /// a shell command the background key can move aside (the core words the key hint)
+        background: bool,
     },
     Notify {
         text: String,

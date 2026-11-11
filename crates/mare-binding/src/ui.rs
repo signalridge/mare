@@ -406,12 +406,14 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
             Ok(())
         })?,
     )?;
-    // working(label|nil, detail)
+    // working(label|nil, detail, {background = true}) — `background`: a shell command the
+    // background key can move aside
     let s = sh!();
     ui.set(
         "working",
-        lua.create_function(move |_, (label, detail): (Option<String>, Option<String>)| {
-            s.send(UiCmd::Working { label, detail });
+        lua.create_function(move |_, (label, detail, opts): (Option<String>, Option<String>, Option<Table>)| {
+            let background = opts.and_then(|o| o.get::<Option<bool>>("background").ok().flatten()).unwrap_or(false);
+            s.send(UiCmd::Working { label, detail, background });
             Ok(())
         })?,
     )?;

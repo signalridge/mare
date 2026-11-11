@@ -119,10 +119,10 @@ impl Host {
                 let mut any = false;
                 while let Some(line) = rx.recv().await {
                     any = true;
-                    ui.send(mare_shared::ui::UiCmd::Working { label: Some(line), detail: None });
+                    ui.send(mare_shared::ui::UiCmd::Working { label: Some(line), detail: None, background: false });
                 }
                 if any {
-                    ui.send(mare_shared::ui::UiCmd::Working { label: None, detail: None });
+                    ui.send(mare_shared::ui::UiCmd::Working { label: None, detail: None, background: false });
                 }
             };
             let ((package_notices, package_failed), ()) =
