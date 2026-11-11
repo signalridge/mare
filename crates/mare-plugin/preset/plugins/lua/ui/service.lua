@@ -141,6 +141,12 @@ return function(D)
 			icons = U.detect_icons()
 		end
 		U.set_icons(icons)
+		-- glyphs of the core-drawn spinners (data in the theme; nil restores the braille)
+		local sp = o.spinner
+		if type(sp) == "table" and sp.frames == nil then
+			sp = { frames = sp }
+		end
+		U.set_spinner(sp and sp.frames, sp and sp.still)
 		-- Markdown glyphs / line numbers and ambiguous-width characters (SPEC §6.5.3)
 		U.set_markdown(o.markdown or {})
 		U.set_ambiwidth(o.ambiwidth or "single")
@@ -157,6 +163,7 @@ return function(D)
 		icons = true,
 		markdown = true,
 		ambiwidth = true,
+		spinner = true,
 		reduce_motion = true,
 		working_indicator = true,
 	}

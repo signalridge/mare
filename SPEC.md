@@ -1555,6 +1555,7 @@ ctx:on("agent/progress", function(ev) update(state, ev); ctx.ui:invalidate("suba
 - **确认框和输入框**：确认框居中显示，圆角，带标题，按钮写成 `[Y]es` `[N]o`，当前选中的按钮反色（照 Yazi 的 `confirm` 和 `input`）。权限审批用的也是这个确认框。
 - **补全弹窗**：`@` 文件补全和 `/` 命令补全都用圆角弹窗，每项前面带图标，区分文件、目录和命令（照 Yazi 的 `cmp`）。文件名按类型着色（照 Yazi 的 `filetype`），`read`、`edit` 工具摘要里的路径也用同样的颜色。
 - **图标**：`mare.o.icons = "nerd" | "unicode" | "ascii"`，默认值自动检测（照 lazygit 的 `nerdFontsVersion` 和 Yazi 的 `icon`）。
+- **spinner 字形**：核心画的 spinner（工具行、默认工作行、`stopping…` 行）的字形是主题数据：`mare.o.spinner = { "⠋", … }` 或 `{ frames = {…}, still = "•" }`（`still` 是 `reduce_motion` 下的静止标记），由 `ui` 插件经 `mare.ui.set_spinner` 写进 `Theme`；默认是盲文点阵和 `•`，仍留在 Rust（第一帧先于任何 Lua，同第 6.3.1 节的边框和图标）。渲染只读 `Theme`，每帧不调 Lua。空列表或空字形等于没设置。
 - **主题包（flavor）**：主题包的结构照 Yazi 的 flavor，一个包里有 dark 和 light 两套，启动时用 OSC 11 查询终端背景色，自动选择其中一套。内置一套默认主题，其余主题通过包管理安装。
 - **新增的命名样式**（第 6.6 节）：`MareBorder`、`MareBorderActive`、`MareBorderSearch`、`MareTitle`、`MareSelection`、`MareSelectionInactive`、`MareKeyHint`、`MareModeReadOnly`、`MareModeAuto`、`MareModeFull`、`MareModeCustom`、`MareNotifyInfo`、`MareNotifyWarn`、`MareNotifyError`、`MareScrollbar`。
 - **都是 Lua 组件**：边框、标签、列表、按键提示行、状态栏分段都是默认 `ui` 插件里的 Lua 组件，可以覆盖、包装和替换（第 6.6 节）（按键提示行、标签、选择面板的边框和确认弹窗已是 `ui_components.lua` 里的组件 `KeyHints`、`Tabs`、`Select`、`Confirm`；列表行、过滤和虚拟滚动仍在核心）。核心只负责“怎么画”：边框字符集、浮层合成、列表的虚拟滚动。

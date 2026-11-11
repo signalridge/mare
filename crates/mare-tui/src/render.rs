@@ -6,8 +6,6 @@ use super::style::*;
 use super::{diff, frame, highlight, markdown};
 use mare_shared::ui::Node;
 
-pub const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-
 /// The animation frame that means "no motion" (`mare.o.reduce_motion`, SPEC §6.5): spinners draw
 /// a static marker instead of cycling.
 pub const STATIC_FRAME: usize = usize::MAX;
@@ -18,9 +16,10 @@ pub fn anim_millis() -> u64 {
     T0.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
 }
 
-/// The spinner glyph for an animation frame (a static `•` for [`STATIC_FRAME`]).
-pub fn spinner_glyph(frame: usize) -> &'static str {
-    if frame == STATIC_FRAME { "•" } else { SPINNER[frame % SPINNER.len()] }
+/// The spinner glyph for an animation frame: the theme's frames (`mare.o.spinner`), or its
+/// still marker for [`STATIC_FRAME`]. Data read from the theme; no Lua on the frame path.
+pub fn spinner_glyph(theme: &Theme, frame: usize) -> &str {
+    theme.spinner_glyph(frame, frame == STATIC_FRAME)
 }
 
 pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Vec<Line> {
@@ -95,7 +94,7 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
             vec![truncate_line(&l, width)]
         }
         Node::Spinner(label) => {
-            let g = spinner_glyph(frame);
+            let g = spinner_glyph(theme, frame);
             let mut l = Line::new(vec![Span::styled(format!("{g} "), theme.fg("accent"))]);
             l.spans.extend(label.spans.iter().cloned());
             vec![truncate_line(&l, width)]

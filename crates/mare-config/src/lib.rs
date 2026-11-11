@@ -54,6 +54,7 @@ pub const CORE_OPTIONS: &[&str] = &[
     "border",
     "icons",
     "ambiwidth",
+    "spinner",
     "markdown",
     "images_protocol",
     "copy",

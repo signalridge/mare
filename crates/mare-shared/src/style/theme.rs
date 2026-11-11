@@ -11,9 +11,17 @@ pub struct Theme {
     pub border: String,
     /// icon set: nerd | unicode | ascii
     pub icons: String,
+    /// spinner glyphs, one per animation step (`mare.o.spinner`; default braille)
+    pub spinner: Vec<String>,
+    /// the marker drawn instead of cycling under `reduce_motion`
+    pub spinner_still: String,
     /// Markdown rendering options (SPEC §6.5.3): glyph overrides, line numbers, OSC 8 links
     pub md: MdConfig,
 }
+
+/// The built-in spinner (what `mare.o.spinner` unset draws) and its `reduce_motion` marker.
+pub const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+pub const SPINNER_STILL: &str = "•";
 
 /// Markdown options from `mare.o.markdown` plus what the terminal supports (OSC 8).
 #[derive(Clone, Debug, Default)]
@@ -166,13 +174,24 @@ impl Default for Theme {
         set("md.html", fg(dim));
         set("md.strike", fg(dim));
         set("md.image", fg(dim));
-        Self { styles, border: "rounded".into(), icons: "unicode".into(), md: MdConfig::default() }
+        Self {
+            styles,
+            border: "rounded".into(),
+            icons: "unicode".into(),
+            spinner: SPINNER_FRAMES.iter().map(|g| g.to_string()).collect(),
+            spinner_still: SPINNER_STILL.into(),
+            md: MdConfig::default(),
+        }
     }
 }
 
 impl Theme {
     fn canonical<'a>(&self, name: &'a str) -> &'a str {
         ALIASES.iter().find(|(a, _)| *a == name).map(|(_, m)| *m).unwrap_or(name)
+    }
+    /// The spinner glyph for an animation frame; `still` is the no-motion frame.
+    pub fn spinner_glyph(&self, frame: usize, still: bool) -> &str {
+        if still || self.spinner.is_empty() { &self.spinner_still } else { &self.spinner[frame % self.spinner.len()] }
     }
     /// Full named style (`MareXxx` or a short alias); unknown names parse as a color.
     pub fn style(&self, name: &str) -> Style {
