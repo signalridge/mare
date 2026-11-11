@@ -103,6 +103,23 @@ function M.save_state(ctx, key, value, notify)
 	end
 end
 
+--- Register a system prompt section owned by a plugin that applies before `context` or doesn't
+--- depend on it (tools, permissions): now, if the `context` service is up, and again whenever
+--- `context` is applied anew (`context/sections`) — once per context instance. The section is
+--- withdrawn when the calling plugin is disposed.
+function M.prompt_section(ctx, def)
+	local into = nil -- the context instance holding the section
+	local function register()
+		local svc = ctx:service("context")
+		if svc and svc ~= into then
+			into = svc
+			ctx:inject("context"):section(def)
+		end
+	end
+	register()
+	ctx:on("context/sections", register)
+end
+
 --- The readiness contract's order (SPEC §3.6 part six): the built-in listeners of request/prepare
 --- and request/ready run in these priority bands, higher first, so the order stays the same
 --- whatever the load order and across reloads. The host's vote (failed plugins, packages,

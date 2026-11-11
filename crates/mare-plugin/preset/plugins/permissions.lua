@@ -155,5 +155,6 @@ return {
 		require("permissions.approvals")(D)
 		require("permissions.lifecycle")(D)
 		require("permissions.command")(D)
+		require("permissions.prompt")(D)
 	end,
 }

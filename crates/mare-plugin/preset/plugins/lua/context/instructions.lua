@@ -1,5 +1,5 @@
 -- context.instructions: AGENTS.md / CLAUDE.md reading, the shared size budget, the
--- project_context section text and the subdirectory instruction files appended to reads;
+-- project_context section and the subdirectory instruction files appended to reads;
 -- part of the `context` plugin (plugins/context.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
@@ -239,6 +239,14 @@ return function(D)
 		end
 		return res
 	end
+
+	-- AGENTS.md text is file text: verbatim, never interpolated
+	D.context.section(D.context, ctx, {
+		name = "project_context",
+		order = 900,
+		interpolate = false,
+		text = project_context_text,
+	})
 
 	return {
 		read_context_files = read_context_files,

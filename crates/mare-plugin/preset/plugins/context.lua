@@ -1,10 +1,9 @@
 -- context: system prompt assembly, pi-style (SPEC §5.5): a short preamble, one-line tool
 -- snippets, rules, AGENTS.md / CLAUDE.md, skills as name + description only, cwd.
 -- The prompt is built once per session/model and never changes mid-session (cache-friendly):
--- no dates or other per-turn data.
-
-local PREAMBLE = "You are a coding assistant running inside mare, a coding agent harness. "
-	.. "Help users inspect files, run commands, and modify code."
+-- no dates or other per-turn data. It keeps the section registry (context.registry); every
+-- section is registered by the plugin that owns it (tools: the tool list, permissions: the
+-- sandbox, tools-apply-patch, mcp, user-config) and assembled in (order, tag) order.
 
 --- frontmatter(text) -> fields, body, warning?: SKILL.md and prompt templates share one real YAML
 --- parser (SPEC §5.5, Agent Skills spec): `>` / `|` blocks, quoted escapes, maps, comments.
@@ -67,10 +66,6 @@ local function xml(s)
 	)
 end
 
-local function section(name, body)
-	return ("<%s>\n%s\n</%s>"):format(name, body, name)
-end
-
 return {
 	name = "context",
 	provide = { "context" },
@@ -93,107 +88,43 @@ return {
 	apply = function(ctx, cfg)
 		local cache = nil
 
-		---------------------------------------------------------------------------
-		-- Sections (dsh-style): plugins contribute ordered sections; an agent-scoped section
-		-- shadows the global one of the same name; a `complete` section replaces everything.
-		-- Content stays pi-short; volatile runtime facts go last (order >= 10000).
-		---------------------------------------------------------------------------
-		local sections = {} -- name -> list of defs (last registered wins)
-
 		local context = {}
-
-		--- section{ name, order, text = string|fun(model, info): string?, when = fun(model): boolean,
-		---          agent = "name"?, complete = bool?, raw = bool? }
-		function context.section(_, caller, def)
-			assert(def.name, "section needs a name")
-			def.order = def.order or 500
-			local list = sections[def.name] or {}
-			table.insert(list, def)
-			sections[def.name] = list
-			cache = nil
-			caller:on_dispose(function()
-				local l = sections[def.name] or {}
-				local i = table.find(l, def)
-				if i then
-					table.remove(l, i)
-				end
-				cache = nil
-			end)
-		end
-
-		local removed = {} -- name -> count of active removals
-
-		--- remove(name): hide a section in every scope (global and agent-specific) until the
-		--- caller is disposed — sections registered later under that name stay hidden too.
-		function context.remove(_, caller, name)
-			removed[name] = (removed[name] or 0) + 1
-			cache = nil
-			caller:on_dispose(function()
-				removed[name] = (removed[name] or 1) - 1
-				if removed[name] <= 0 then
-					removed[name] = nil
-				end
-				cache = nil
-			end)
-		end
-
-		local function assemble(model, agent)
-			local chosen = {}
-			for name, list in pairs(sections) do
-				if removed[name] then
-					goto continue
-				end
-				local pick
-				for i = #list, 1, -1 do
-					local d = list[i]
-					if d.agent == agent and agent ~= nil then
-						pick = d
-						break
-					end
-				end
-				if not pick then
-					for i = #list, 1, -1 do
-						if list[i].agent == nil then
-							pick = list[i]
-							break
-						end
-					end
-				end
-				if pick and (not pick.when or pick.when(model)) then
-					local text = pick.text
-					if type(text) == "function" then
-						text = text(model, { agent = agent })
-					end
-					if text and text ~= "" then
-						if pick.complete then
-							return text
-						end
-						chosen[#chosen + 1] = { name = name, order = pick.order, text = text, raw = pick.raw }
-					end
-				end
-				::continue::
-			end
-			table.sort(chosen, function(x, y)
-				if x.order ~= y.order then
-					return x.order < y.order
-				end
-				return x.name < y.name
-			end)
-			local parts = {}
-			for _, c in ipairs(chosen) do
-				parts[#parts + 1] = c.raw and c.text or section(c.name, c.text)
-			end
-			return table.concat(parts, "\n\n")
-		end
 
 		-- structural submodules (plugins/lua/context/), loaded here in dependency order; they
 		-- share the file-level helpers above and the `context` service table
 		local D = { ctx = ctx, cfg = cfg, context = context }
-		D.PREAMBLE, D.frontmatter, D.lossy, D.one_line, D.xml = PREAMBLE, frontmatter, lossy, one_line, xml
+		D.invalidate = function()
+			cache = nil
+		end
+		D.frontmatter, D.lossy, D.one_line, D.xml = frontmatter, lossy, one_line, xml
 		D.name_problems, D.MAX_DESCRIPTION, D.MAX_COMPATIBILITY = name_problems, MAX_DESCRIPTION, MAX_COMPATIBILITY
+		-- the section registry (SPEC §5.5, dsh-style): every plugin registers its own sections
+		local registry = require("context.registry")(D)
+		D.registry = registry
+
+		--- section{ name, order, text = string|fun(model, info): string?, when = fun(model): boolean,
+		---          tag?, raw?, complete?, interpolate?, scope = nil|"user"|"agent", agent? }
+		function context.section(_, caller, def)
+			registry.section(caller, def)
+		end
+		--- remove(name): hide a section in every layer until the caller is disposed — sections
+		--- registered later under that name stay hidden too.
+		function context.remove(_, caller, name)
+			registry.remove(caller, name)
+		end
+		--- variable(name, fn(info) -> value?): a `{{name}}` for interpolated sections
+		function context.variable(_, caller, name, fn)
+			registry.variable(caller, name, fn)
+		end
+
+		-- this plugin's sections: persona and suffix, rules, project context, skills, runtime
+		-- facts, then a sub-agent's own layer (tools and sandbox belong to their plugins)
+		require("context.persona")(D)
+		require("context.rules")(D)
 		D.instructions = require("context.instructions")(D)
 		D.skills = require("context.skills")(D)
-		require("context.sections")(D)
+		require("context.runtime")(D)
+		require("context.agent_layer")(D)
 		local read_context_files = D.instructions.read_context_files
 		local load_skills, freshness_stamp = D.skills.load_skills, D.skills.freshness_stamp
 
@@ -207,13 +138,16 @@ return {
 			cache = nil
 		end
 
+		-- a sub-agent's own name: its prompt is assembled for it unless a caller names another
+		local own_agent = mare.mode == "child" and mare.args and mare.args.agent_label or nil
 		--- Built once per session/model/agent; never changes mid-session (cache-friendly).
 		function context.system_prompt(_, _, model, agent)
+			agent = agent or own_agent
 			local key = (model and model.ref or "") .. "|" .. (agent or "")
 			if cache and cache.key == key then
 				return cache.text
 			end
-			local text = assemble(model, agent)
+			local text = registry.assemble(model, agent)
 			text = ctx:waterfall("context/system", text, model) or text
 			cache = { key = key, text = text }
 			return text
@@ -264,6 +198,10 @@ return {
 			cache = nil
 		end)
 		ctx:provide("context", context)
+		-- plugins that own a section but apply before this one, or don't depend on it (tools,
+		-- permissions), register it now — and again whenever this plugin is applied anew. Not an
+		-- optional dependency the other way: `/reload context` must not reload them.
+		ctx:emit("context/sections", context)
 
 		-- subdirectory instruction files (SPEC §3.3; context.instructions), registered here so
 		-- each listener keeps its place among this plugin's session/changed listeners

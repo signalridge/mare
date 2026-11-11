@@ -41,7 +41,14 @@ return {
 		end
 		if ctx.context then
 			for _, sec in pairs(C.prompt_sections or {}) do
-				ctx.context:section({ name = sec.name, order = sec.order or 500, text = sec.text })
+				-- the user layer shadows a plugin's section of the same name; user text is verbatim
+				ctx.context:section({
+					name = sec.name,
+					order = sec.order or 500,
+					text = sec.text,
+					scope = "user",
+					interpolate = false,
+				})
 			end
 			-- hides the section in every scope, including agent-specific ones and sections
 			-- registered later (e.g. after a plugin reload)

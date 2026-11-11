@@ -45,6 +45,8 @@
 -- tool/after (waterfall; result.sandbox_denials = refusals recorded by the core policy layer),
 -- workspace/changed, input/submit, input/follow-up, input/complete (bail),
 -- input/transform / context/transform / request/build / context/system (waterfall),
+-- context/sections (context) (the context plugin was applied: plugins that own a prompt section
+--   but apply before it or don't depend on it — tools, permissions — register it again),
 -- llm/model-changed, model/changed {model, ref, provider, id}, llm/retry, usage/changed,
 -- llm/usage {usage = {input, output, cache_read, cache_write}, model (ref), provider,
 --   subscription?, purpose, request_id?} (after every provider request that reported usage, each

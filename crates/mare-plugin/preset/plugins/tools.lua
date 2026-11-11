@@ -89,5 +89,6 @@ return {
 		local tools = D.registry.tools
 
 		ctx:provide("tools", tools)
+		require("tools.prompt")(D)
 	end,
 }

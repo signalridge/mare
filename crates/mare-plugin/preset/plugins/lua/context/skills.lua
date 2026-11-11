@@ -1,10 +1,11 @@
 -- context.skills: skill and package directories, the SKILL.md scan and its problems (/skills,
--- `mare doctor`), and the freshness stamp of the prompt's sources;
+-- `mare doctor`), the skills section, and the freshness stamp of the prompt's sources;
 -- part of the `context` plugin (plugins/context.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
 	local ctx, cfg, context = D.ctx, D.cfg, D.context
 	local frontmatter, name_problems = D.frontmatter, D.name_problems
 	local MAX_DESCRIPTION, MAX_COMPATIBILITY = D.MAX_DESCRIPTION, D.MAX_COMPATIBILITY
+	local xml = D.xml
 
 	-- installed packages' `skills/` and `prompts/` (SPEC §3.3 part two); the package set
 	-- changes only on /reload, which applies this plugin again
@@ -185,6 +186,41 @@ return function(D)
 				.. (#lines > 0 and ("; " .. table.concat(lines, "; ")) or ""),
 		}
 	end)
+
+	-- the skills section: name, description and location of each model-invocable skill
+	-- (descriptions are file text: verbatim, never interpolated)
+	context.section(context, ctx, {
+		name = "skills",
+		order = 950,
+		interpolate = false,
+		text = function()
+			local visible = {}
+			for _, sk in ipairs(load_skills()) do
+				if sk.model_invocation then
+					visible[#visible + 1] = sk
+				end
+			end
+			if #visible == 0 then
+				return nil
+			end
+			local s = {
+				"The following skills provide specialized instructions for specific tasks.",
+				"Use the read tool to load a skill's file when the task matches its description.",
+				"Resolve relative paths against the skill's directory (parent of SKILL.md).",
+				"",
+				"<available_skills>",
+			}
+			for _, sk in ipairs(visible) do
+				s[#s + 1] = ("  <skill>\n    <name>%s</name>\n    <description>%s</description>\n    <location>%s</location>\n  </skill>"):format(
+					xml(sk.name),
+					xml(sk.description),
+					xml(sk.path)
+				)
+			end
+			s[#s + 1] = "</available_skills>"
+			return table.concat(s, "\n")
+		end,
+	})
 
 	return {
 		pkg_prompt_dirs = pkg_prompt_dirs,
