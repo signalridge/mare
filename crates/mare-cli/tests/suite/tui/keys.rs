@@ -436,3 +436,35 @@ async fn ctrl_b_moves_a_running_command_to_the_background() {
     })
     .await
 }
+
+/// The Lua action contract (design note B1 §4.2): an action that returns `false` declines and
+/// the key goes on to the editor; one that yields first has taken the key and still finishes; an
+/// error takes the key and shows a notice.
+#[tokio::test]
+async fn lua_actions_decline_yield_or_fail_and_the_key_follows() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        exec(
+            &t.vt.host,
+            r#"mare.keymap.action("t.decline", function(ev) mare.g.ev = ev.mode .. " " .. ev.key; return false end)
+               mare.keymap.action("t.later", function() mare.task.sleep(1); mare.g.later = true end)
+               mare.keymap.action("t.boom", function() error("boom") end)
+               mare.keymap.set("editor", "x", "t.decline")
+               mare.keymap.set("editor", "y", "t.later")
+               mare.keymap.set("editor", "z", "t.boom")"#,
+        )
+        .await;
+        t.step().await;
+        t.vt.type_str("xyz");
+        assert_eq!(t.vt.editor_text(), "x", "a declined key reaches the editor, a taken one doesn't");
+        t.until("the error notice", |s| s.contains("keymap:") && s.contains("boom")).await;
+        let end = Instant::now() + WAIT;
+        while eval::<Option<bool>>(&t.vt.host, "return mare.g.later").await != Some(true) {
+            assert!(Instant::now() < end, "the action's part after its yield never ran");
+            t.step().await;
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert_eq!(eval::<String>(&t.vt.host, "return mare.g.ev").await, "editor x");
+    })
+    .await
+}

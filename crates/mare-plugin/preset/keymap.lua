@@ -17,7 +17,7 @@ end
 -- or Lua functions. Modes are the core's layers: "editor" (the input) and "transcript" (Ctrl+T
 -- and plugin views); a binding's `when` names predicates the core evaluates (no Lua per key).
 ---------------------------------------------------------------------------
-mare.keymap = { _maps = {}, _fns = {}, _n = 0, _seq = 0 }
+mare.keymap = { _maps = {}, _fns = {}, _n = 0, _seq = 0, _actions = {} }
 
 -- the core keeps a copy of each layer's stack (preset entries live here, in `_maps[key]`, with
 -- their mode): after a change the key's whole stack goes to the core, layer by layer
@@ -183,7 +183,7 @@ function mare.keymap.set(mode, key, action, opts)
 		local entry = {
 			mode = m,
 			action = id,
-			desc = opts.desc or (type(action) == "string" and action or nil),
+			desc = opts.desc,
 			when = opts.when,
 			seq = mare.keymap._seq,
 			_all = all,
@@ -291,6 +291,59 @@ function mare.keymap.callback(id)
 	return mare.keymap._fns[id]
 end
 
+-- the newest registration of a named action
+local function named(name)
+	local st = mare.keymap._actions[name]
+	return st and st[#st]
+end
+
+--- action(name, fn, opts) -> handle: a named Lua action (what a key does; which key is the
+--- binding's business: `mare.keymap.set(mode, key, name)`), so users rebind it by name,
+--- `keys_for(name)` finds its keys and lists show `opts.desc`. `fn(ev)` gets `{key, mode}`;
+--- returning exactly `false` declines: the key goes on to the binding below it, then the editor.
+--- It runs at once, up to its first yield: decide before waiting on anything (a dialog, a
+--- sleep), as the rest runs on its own. An error swallows the key and shows a notice.
+--- Registering a name again shadows the previous action until the handle removes it.
+function mare.keymap.action(name, fn, opts)
+	if type(name) ~= "string" or type(fn) ~= "function" then
+		error("mare.keymap.action: expected (name, function, opts?)", 2)
+	end
+	local st = mare.keymap._actions[name] or {}
+	mare.keymap._actions[name] = st
+	local a = { fn = fn, desc = opts and opts.desc }
+	st[#st + 1] = a
+	local handle = { name = name }
+	function handle.remove()
+		local i = table.find(st, a)
+		if i then
+			table.remove(st, i)
+		end
+		if #st == 0 and mare.keymap._actions[name] == st then
+			mare.keymap._actions[name] = nil
+		end
+	end
+	return handle
+end
+
+-- Called by the core for a binding whose action isn't a core one: true = took the key,
+-- false = declined, nil = no such Lua action (the core then emits `key/<name>`).
+function mare.keymap._invoke(id, ev)
+	local fn = mare.keymap._fns[id]
+	if not fn then
+		local a = named(id)
+		fn = a and a.fn
+	end
+	if not fn then
+		return nil
+	end
+	local ok, r = pcall(fn, ev)
+	if not ok then
+		ui.notify("keymap: " .. tostring(r), "error")
+		return true
+	end
+	return r ~= false
+end
+
 --- list() -> { {key, mode, desc, action, when} }: the topmost binding of each key in each mode
 function mare.keymap.list()
 	local out = {}
@@ -300,7 +353,13 @@ function mare.keymap.list()
 			local m = st[i]
 			if not seen[m.mode] then
 				seen[m.mode] = true
-				out[#out + 1] = { key = k, mode = m.mode, desc = m.desc or m.action, action = m.action, when = m.when }
+				out[#out + 1] = {
+					key = k,
+					mode = m.mode,
+					desc = m.desc or (named(m.action) or {}).desc or m.action,
+					action = m.action,
+					when = m.when,
+				}
 			end
 		end
 	end

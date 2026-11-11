@@ -30,6 +30,16 @@ function mare.keymap.list() end
 ---@param mode? mare.KeyMode
 ---@return string[]
 function mare.keymap.keys_for(action, mode) end
+--- A named Lua action, bound by name: `mare.keymap.set("editor", "<M-c>", "copy.last")`.
+--- `fn(ev)` runs as the key is handled, up to its first yield: returning exactly `false` declines
+--- (the key goes on to the binding below, then the editor), anything else takes the key; decide
+--- before waiting on anything. An error takes the key and shows a notice. The handle removes it
+--- (`ctx.ui:action` does that when the plugin is disposed).
+---@param name string
+---@param fn fun(ev: {key?: string, mode?: mare.KeyMode}): boolean?
+---@param opts? {desc?: string}
+---@return {name: string, remove: fun()}
+function mare.keymap.action(name, fn, opts) end
 
 --- Remove a specific binding returned by `set`.
 ---@param handle {key: string, entry: table, entries?: table[]}

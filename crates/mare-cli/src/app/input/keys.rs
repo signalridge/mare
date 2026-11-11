@@ -4,7 +4,13 @@ use crate::app::view::modal::HelpAct;
 use crate::app::*;
 
 impl App {
+    /// Run an action (core, Lua, or `key/<name>` for a plugin): false when it declined the key.
     pub(in crate::app) fn run_action(&mut self, action: &str) -> bool {
+        self.run_action_on(action, None)
+    }
+
+    /// [`Self::run_action`] for a key pressed in a layer (a Lua action gets `{key, mode}`).
+    pub(in crate::app) fn run_action_on(&mut self, action: &str, key: Option<(&str, Layer)>) -> bool {
         match action {
             // Esc (SPEC §6.8.1): a completion menu only closes (row 7); `!` with nothing after it
             // leaves shell mode (row 8, pi interactive-mode.ts onEscape); otherwise the plugins
@@ -117,22 +123,9 @@ impl App {
             // Ctrl+B: move the running foreground command to the background (`key/background`,
             // the tools plugin); with nothing running the key stays the editor's (cursor left)
             "background" if self.working.is_none() => return false,
-            other => self.emit_key(other),
+            other => return self.lua_action(other, key),
         }
         true
-    }
-
-    fn emit_key(&self, action: &str) {
-        let h = self.host.clone();
-        let action = action.to_string();
-        tokio::task::spawn_local(async move {
-            if action.starts_with("fn:") {
-                // Lua function bound with mare.keymap.set
-                h.emit_json("key/press", serde_json::json!({ "action": action })).await
-            } else {
-                h.emit_json(&format!("key/{action}"), serde_json::json!({})).await
-            }
-        });
     }
 
     pub(in crate::app) fn handle_key(&mut self, key: KeyEvent) {

@@ -2,11 +2,24 @@
 //! top, skipping bindings whose `when` doesn't hold; an action that declines (`run_action` →
 //! false) passes the key to the next binding, and when the stack runs out the layer's fallback
 //! gets it (the editor, or nothing in the transcript). Typing and unbound keys never reach Lua
-//! (SPEC §6.2).
+//! (SPEC §6.2): only a key bound to a Lua action calls into it.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::future::Future;
+use std::task::{Context, Poll, Waker};
 
 use mare_shared::bindings::{COMPLETION_OPEN, EDITOR_EMPTY, PASTE_BURST, WORKING};
 
 use crate::app::*;
+
+/// A Lua action's part before its first yield should take well under 1 ms; past half a 60 Hz
+/// frame it is logged, once per action (nothing interrupts it: Lua has no cheap preemption).
+const SLOW_ACTION: Duration = Duration::from_millis(8);
+
+thread_local! {
+    static SLOW_LOGGED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
 
 impl App {
     /// Run `key`'s bindings in `layer`; false when none took it.
@@ -18,7 +31,7 @@ impl App {
         // the predicates are read only for a stack that has a condition
         let state = if stack.iter().all(|e| e.when.always()) { 0 } else { self.key_state() };
         let actions: Vec<String> = self.keymap.candidates(layer, key, state).map(str::to_owned).collect();
-        actions.iter().any(|a| self.run_action(a))
+        actions.iter().any(|a| self.run_action_on(a, Some((key, layer))))
     }
 
     /// The `when` predicates that hold now, as bits (`mare_shared::bindings`).
@@ -28,5 +41,59 @@ impl App {
             | bit(self.completion.is_some(), COMPLETION_OPEN)
             | bit(self.burst_enabled && self.burst.active(Instant::now()), PASTE_BURST)
             | bit(self.working.is_some(), WORKING)
+    }
+
+    /// An action that isn't a core one: a Lua action (`mare.keymap.action`, or a function bound
+    /// with `set`) runs now; any other name is the event `key/<name>` for plugins (which can't
+    /// decline). False when the Lua action declined.
+    pub(super) fn lua_action(&mut self, action: &str, key: Option<(&str, Layer)>) -> bool {
+        match self.invoke_lua(action, key) {
+            Ok(Some(taken)) => taken,
+            // a function binding whose function is gone: the key is still taken
+            Ok(None) if action.starts_with("fn:") => true,
+            Ok(None) => {
+                let h = self.host.clone();
+                let event = format!("key/{action}");
+                tokio::task::spawn_local(async move { h.emit_json(&event, serde_json::json!({})).await });
+                true
+            }
+            Err(e) => {
+                self.push_notice((format!("keymap: {e}"), "error".into(), Instant::now()));
+                true
+            }
+        }
+    }
+
+    /// `mare.keymap._invoke(action, ev)`, run synchronously up to its first yield (poll once with
+    /// a no-op waker): what it returned decides the key, like a Neovim `expr` mapping or a DOM
+    /// handler's `preventDefault`. An action still pending (it waits on a dialog or a timer) has
+    /// taken the key, and the rest of it runs as a task, which polls it again with a real waker.
+    fn invoke_lua(&self, action: &str, key: Option<(&str, Layer)>) -> mlua::Result<Option<bool>> {
+        let lua = self.host.lua();
+        let invoke: mlua::Function =
+            lua.globals().get::<mlua::Table>("mare")?.get::<mlua::Table>("keymap")?.get("_invoke")?;
+        let ev = lua.create_table()?;
+        if let Some((k, layer)) = key {
+            ev.set("key", k)?;
+            ev.set("mode", layer.name())?;
+        }
+        let started = Instant::now();
+        let mut call = Box::pin(invoke.call_async::<Option<bool>>((action, ev)));
+        let polled = call.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        let took = started.elapsed();
+        if took > SLOW_ACTION && SLOW_LOGGED.with(|s| s.borrow_mut().insert(action.to_string())) {
+            tracing::warn!("keymap action {action} took {took:?} before its first yield (keep it under 1 ms)");
+        }
+        match polled {
+            Poll::Ready(r) => r,
+            Poll::Pending => {
+                tokio::task::spawn_local(async move {
+                    if let Err(e) = call.await {
+                        tracing::warn!("keymap action: {e}");
+                    }
+                });
+                Ok(Some(true))
+            }
+        }
     }
 }

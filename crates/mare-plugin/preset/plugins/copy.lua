@@ -336,14 +336,12 @@ return {
 			})
 		end
 		-- a keymap action users can bind, no default key: mare.keymap.set("editor", "<M-c>", "copy.last")
-		-- (unknown action names arrive as key/press)
-		ctx:on("key/press", function(ev)
-			if type(ev) == "table" and ev.action == "copy.last" then
-				ctx:spawn(function()
-					M.last(M, nil, 1)
-				end)
-			end
-		end)
+		local action = mare.keymap.action("copy.last", function()
+			ctx:spawn(function()
+				M.last(M, nil, 1)
+			end)
+		end, { desc = "copy the last response" })
+		ctx:on_dispose(action.remove)
 		-- other views ask for a copy: the Ctrl+T overlay (`y`) and /tree (`y`)
 		ctx:on("copy/request", function(ev)
 			if type(ev) == "table" and type(ev.text) == "string" and ev.text ~= "" then
