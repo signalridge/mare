@@ -168,6 +168,7 @@ return {
 		D.errors = require("llm.errors")
 		D.history = require("llm.history")
 		D.catalog = require("llm.catalog")(D)
+		D.routes = require("llm.routes")(D)
 		D.params = require("llm.params")(D)
 		D.models = require("llm.models")(D)
 		require("llm.params_api")(D)

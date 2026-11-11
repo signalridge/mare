@@ -1,5 +1,5 @@
--- provider-openai.requests: endpoints, streaming and /responses/compact requests, and the
--- openai / opencode-go / `wire_api = "responses"` provider registrations;
+-- provider-openai.requests: endpoints, streaming and /responses/compact requests, the openai and
+-- `wire_api = "responses"` provider registrations and the "openai-responses" wire (M.stream);
 -- part of the `provider-openai` plugin (plugins/provider-openai.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
 	local ctx, cfg, M = D.ctx, D.cfg, D.M
@@ -93,7 +93,7 @@ return function(D)
 	end)
 
 	-- the provider this request goes to: OpenAI (API key or ChatGPT subscription) by default,
-	-- or another Responses endpoint registered below (opencode Go)
+	-- or another Responses endpoint (M.stream below: opencode Go)
 	local OPENAI = { name = "openai", label = "OpenAI", codex_headers = true, websocket = true }
 	local function session_value(req)
 		return req.session_id
@@ -282,6 +282,30 @@ return function(D)
 	local function stream(req, sink)
 		return stream_for(OPENAI, req, sink)
 	end
+
+	--- M.stream(endpoint, req, sink): one Responses request on another provider's endpoint, the
+	--- wire "openai-responses" (provider-opencode-go routes models over it). endpoint = {provider,
+	--- label, url (…/responses), headers (auth included), session_header, drop_fields,
+	--- custom_tools}; Codex-only headers and the WebSocket stay with OpenAI
+	function M.stream(e, req, sink)
+		return stream_for({
+			name = e.provider,
+			label = e.label or e.provider,
+			session_header = e.session_header,
+			drop_fields = e.drop_fields,
+			custom_tools = e.custom_tools,
+			endpoint = function()
+				local h = {}
+				for k, v in pairs(e.headers or {}) do
+					h[k] = v
+				end
+				return e.url, h, false
+			end,
+		}, req, sink)
+	end
+	llm:register_wire("openai-responses", function(e, req, sink)
+		return M.stream(e, req, sink)
+	end)
 
 	--- /responses/compact (Codex endpoint/compact.rs + compact_remote.rs): the server compacts
 	--- the whole input into a replacement history. Returns {items, model} | nil, err.
@@ -499,97 +523,6 @@ return function(D)
 		},
 	})
 
-	-- opencode Go subscription (SPEC §5.1): Responses API with an API key; every request of a
-	-- session carries the same `x-opencode-session` (opencode docs console/go)
-	local og = cfg.opencode_go or {}
-	local OPENCODE = {
-		name = "opencode-go",
-		label = "opencode Go",
-		session_header = og.session_header or "x-opencode-session",
-		drop_fields = og.drop_fields or {},
-		-- the endpoint rejects `custom` (freeform) tools with a 400 (found by the Harbor evals)
-		custom_tools = og.custom_tools == true,
-		endpoint = function()
-			local key = llm:api_key("opencode-go", { "OPENCODE_API_KEY" })
-			if not key then
-				error({
-					message = "opencode Go is not configured: run /login opencode-go or set OPENCODE_API_KEY",
-					retryable = false,
-					kind = "auth",
-				})
-			end
-			return llm:base_url("opencode-go", og.base_url or "https://opencode.ai/inference/go/openai/v1")
-				.. "/responses",
-				{ ["authorization"] = "Bearer " .. key, ["accept"] = "text/event-stream" },
-				false
-		end,
-	}
-	llm:register_provider({
-		name = "opencode-go",
-		label = "opencode Go",
-		models_dev = "opencode",
-		login = function(lio)
-			llm:login_api_key("opencode-go", "opencode Go API key", lio)
-		end,
-		list_models = function()
-			return list_models_at(
-				"opencode-go",
-				llm:base_url("opencode-go", og.base_url or "https://opencode.ai/inference/go/openai/v1"),
-				llm:api_key("opencode-go", { "OPENCODE_API_KEY" })
-			)
-		end,
-		login_label = "opencode Go subscription (API key)",
-		default_model = "glm-5.3-flash",
-		default_context = 1000000,
-		default_max_output = 32000,
-		tool_id_policy = { max = 64 },
-		default_reasoning = true,
-		is_configured = function()
-			return llm:has_api_key("opencode-go", { "OPENCODE_API_KEY" })
-		end,
-		auth_mode = function()
-			return llm:has_api_key("opencode-go", { "OPENCODE_API_KEY" }) and "api_key" or nil
-		end,
-		route = "responses",
-		stream = function(req, sink)
-			return stream_for(OPENCODE, req, sink)
-		end,
-		models = {
-			-- models.dev (2026-11): billed against the Go subscription (billing_source "go")
-			{
-				id = "glm-5.3-flash",
-				name = "GLM 5.3 Flash",
-				context_window = 1000000,
-				max_output = 131072,
-				reasoning = true,
-				cost = { input = 0.15, output = 0.50, cache_read = 0.03, cache_write = 0 },
-			},
-			{
-				id = "deepseek-v4.1-flash",
-				name = "DeepSeek V4.1 Flash",
-				context_window = 1000000,
-				max_output = 384000,
-				reasoning = true,
-				-- DeepSeek V4's levels are low|high|max (off → "none"); max is sent as max, never
-				-- collapsed to high, and xhigh maps to max as DeepSeek's own API reads it. The
-				-- reasoning comes back as a summary-only reasoning item, which the gateway turns
-				-- back into `reasoning_content` when it is replayed (interleaved thinking).
-				efforts = { "off", "low", "high", "max" },
-				effort_map = { xhigh = "max" },
-				cost = { input = 0.15, output = 0.60, cache_read = 0.003, cache_write = 0 },
-			},
-			-- still served by /models but no longer in the Go docs' model list
-			{
-				id = "crouton-alpha-free",
-				name = "Crouton Alpha (free)",
-				context_window = 1000000,
-				max_output = 32000,
-				reasoning = true,
-				cost = { input = 0, output = 0, cache_read = 0, cache_write = 0 },
-			},
-		},
-	})
-
 	-- mare.provider(name, { base_url = ..., wire_api = "responses", api_key = ... }): another
 	-- Responses endpoint under its own name (SPEC §3.3.2: a second account of a service is a
 	-- second provider name, Kimi `providers.<name>`); `wire_api = "chat"` (the default) is
@@ -600,7 +533,7 @@ return function(D)
 			and pc.wire_api == "responses"
 			and type(pc.base_url) == "string"
 			and name ~= "openai"
-			and name ~= "opencode-go"
+			and name ~= "opencode-go" -- provider-opencode-go's
 		then
 			local envs = type(pc.api_key_env) == "string" and { pc.api_key_env } or {}
 			local PROV = {

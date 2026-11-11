@@ -48,11 +48,22 @@ return function(D)
 					efforts = type(l.efforts) == "table" and l.efforts or nil,
 					input = type(l.input) == "table" and l.input or nil,
 					cost = type(l.cost) == "table" and l.cost or nil,
+					-- models.dev's wire protocol for the model (llm/routes layer 4)
+					protocol = type(l.protocol) == "string" and l.protocol or nil,
 				})
 			end
 		end
 		return added
 	end
+
+	-- models.dev v1 SDK packages → wire protocols (the v2 protocol keys; pi
+	-- catalog/providers/opencode.ts:46-76 maps them the same way)
+	local NPM_PROTOCOL = {
+		["@ai-sdk/openai"] = "responses",
+		["@ai-sdk/anthropic"] = "messages",
+		["@ai-sdk/openai-compatible"] = "chat-completions",
+		["@ai-sdk/google"] = "generate-content",
+	}
 
 	-- models.dev (SPEC §3.3.2; the source pi / opencode use for their catalogues): only read
 	-- when a provider list is refreshed (background), never on the startup path
@@ -84,7 +95,10 @@ return function(D)
 						local ms = {}
 						for id, e in pairs(pv.models) do
 							if type(e) == "table" then
+								-- a model's own `provider.npm` overrides the provider's
+								local npm = type(e.provider) == "table" and e.provider.npm or pv.npm
 								ms[id] = {
+									protocol = NPM_PROTOCOL[npm or ""],
 									name = e.name,
 									reasoning = e.reasoning,
 									limit = e.limit,
@@ -116,6 +130,7 @@ return function(D)
 		l.name = l.name or (type(e.name) == "string" and e.name or nil)
 		l.context_window = l.context_window or tonumber(lim.context)
 		l.max_output = l.max_output or tonumber(lim.output)
+		l.protocol = l.protocol or (type(e.protocol) == "string" and e.protocol or nil)
 		if l.reasoning == nil and e.reasoning ~= nil then
 			l.reasoning = e.reasoning == true
 		end

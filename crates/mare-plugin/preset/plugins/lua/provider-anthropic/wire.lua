@@ -1,0 +1,330 @@
+-- provider-anthropic.wire: the Anthropic Messages wire format — history and tool conversion,
+-- the SSE parser, stop reasons, error kinds and the overflow / image-limit wording; part of the
+-- `provider-anthropic` plugin (plugins/provider-anthropic.lua), bound to the definition's `M`
+-- at the start of its apply (SPEC §3.5: built-in internals stay overridable).
+
+-- Anthropic's wording for too many / too large images in one request (Messages API limits)
+local function IMAGE_LIMIT(msg)
+	local m = string.lower(tostring(msg or ""))
+	return m:find("too many images", 1, true) ~= nil
+		or m:find("image exceeds", 1, true) ~= nil
+		or m:find("image dimensions exceed", 1, true) ~= nil
+		or m:find("many-image requests", 1, true) ~= nil
+		or (m:find("maximum of", 1, true) ~= nil and m:find("images", 1, true) ~= nil)
+end
+
+local function OVERFLOW(msg)
+	local m = string.lower(tostring(msg or ""))
+	return m:find("prompt is too long", 1, true) ~= nil
+		or m:find("context_length_exceeded", 1, true) ~= nil
+		or m:find("maximum context length", 1, true) ~= nil
+		or m:find("context window", 1, true) ~= nil
+		or m:find("exceeds the maximum number of tokens", 1, true) ~= nil
+		or m:find("input token count", 1, true) ~= nil
+end
+
+local VERSION = "2023-06-01"
+
+local M = {}
+
+local function clean_id(id)
+	return (string.gsub(id or "", "[^%w_%-]", "_"))
+end
+
+--- convert_messages(messages, no_cache, opts?) — opts.provider: the request's provider (thinking
+--- and server blocks are replayed only to the provider that produced them; "anthropic" when
+--- omitted); opts.replay_unsigned: thinking without a signature (opencode Go's gateway returns it
+--- so) goes back as it came, but only within the current tool loop — the assistant messages after
+--- the last user message (Anthropic keeps thinking only for the turn's tool use; an earlier
+--- turn's is dropped, like CLIProxyAPI's `is-compat` keeps empty-signature blocks)
+function M.convert_messages(messages, no_cache, opts)
+	opts = opts or {}
+	local provider = opts.provider or "anthropic"
+	local turn_start = 0
+	if opts.replay_unsigned then
+		for i, m in ipairs(messages) do
+			if m.role == "user" then
+				turn_start = i
+			end
+		end
+	end
+	local out = {}
+	local function push(role, blocks)
+		if #blocks == 0 then
+			return
+		end
+		local last = out[#out]
+		-- merge consecutive same-role messages (e.g. several tool results)
+		if last and last.role == role then
+			for _, b in ipairs(blocks) do
+				table.insert(last.content, b)
+			end
+		else
+			out[#out + 1] = { role = role, content = blocks }
+		end
+	end
+	for i, m in ipairs(messages) do
+		if m.role == "user" then
+			local blocks = {}
+			for _, b in ipairs(m.content) do
+				if b.type == "text" and b.text ~= "" then
+					blocks[#blocks + 1] = { type = "text", text = b.text }
+				elseif b.type == "image" then
+					blocks[#blocks + 1] = {
+						type = "image",
+						source = { type = "base64", media_type = b.mime or "image/png", data = b.data },
+					}
+				end
+			end
+			push("user", blocks)
+		elseif m.role == "assistant" then
+			local same = m.provider == nil or m.provider == provider
+			local unsigned_ok = same and opts.replay_unsigned and i > turn_start
+			local blocks = {}
+			for _, b in ipairs(m.content) do
+				if b.type == "thinking" then
+					if same and b.redacted then
+						blocks[#blocks + 1] = { type = "redacted_thinking", data = b.signature }
+					elseif same and b.signature and b.signature ~= "" then
+						blocks[#blocks + 1] = { type = "thinking", thinking = b.text or "", signature = b.signature }
+					elseif unsigned_ok and b.text and b.text ~= "" then
+						blocks[#blocks + 1] = { type = "thinking", thinking = b.text, signature = "" }
+					end
+				elseif b.type == "text" and b.text ~= "" then
+					blocks[#blocks + 1] = { type = "text", text = b.text }
+				elseif b.type == "tool_call" then
+					local input = b.arguments
+					if type(input) ~= "table" or next(input) == nil then
+						input = setmetatable({}, nil)
+					end
+					blocks[#blocks + 1] = { type = "tool_use", id = clean_id(b.id), name = b.name, input = input }
+				elseif b.type == "provider_raw" and same and b.provider == "anthropic" then
+					-- server-side tool blocks (server_tool_use, web_search_tool_result, …) go back
+					-- verbatim, e.g. when continuing a `pause_turn` (jcode provider-anthropic:238-243)
+					blocks[#blocks + 1] = b.raw
+				end
+			end
+			push("assistant", blocks)
+		elseif m.role == "tool_result" then
+			local parts = {}
+			for _, b in ipairs(m.content) do
+				if b.type == "text" then
+					parts[#parts + 1] = b.text
+				end
+			end
+			push("user", {
+				{
+					type = "tool_result",
+					tool_use_id = clean_id(m.tool_call_id),
+					content = table.concat(parts, "\n"),
+					is_error = m.is_error or false,
+				},
+			})
+		end
+	end
+	-- prompt caching: breakpoint on the last block of the last user message
+	for i = #out, 1, -1 do
+		if no_cache then
+			break
+		end
+		if out[i].role == "user" then
+			local blocks = out[i].content
+			blocks[#blocks].cache_control = { type = "ephemeral" }
+			break
+		end
+	end
+	return out
+end
+
+function M.convert_tools(tools)
+	local out = {}
+	for _, t in ipairs(tools or {}) do
+		out[#out + 1] = { name = t.name, description = t.description, input_schema = t.parameters }
+	end
+	return out
+end
+
+-- stop reasons (Kimi `anthropic.ts:62-91`, MIT): `pause_turn` → the turn continues as-is;
+-- `refusal` → filtered, not retried; anything unknown is "other" (never drop the whole reply)
+local STOPS = {
+	end_turn = "stop",
+	stop_sequence = "stop",
+	tool_use = "tool_use",
+	max_tokens = "length",
+	model_context_window_exceeded = "length",
+	pause_turn = "paused",
+	refusal = "filtered",
+}
+
+local function malformed(what)
+	-- typed stream: a malformed event is a protocol error, not retried (dsh sse.ts:14-17)
+	error({ message = "Anthropic: malformed stream: " .. what, kind = "malformed_response" })
+end
+
+-- Anthropic error types → the shared kinds (HTTP errors and mid-stream `error` events alike)
+local ERROR_KINDS = {
+	overloaded_error = "overloaded",
+	rate_limit_error = "rate_limit",
+	api_error = "server",
+	authentication_error = "auth",
+	permission_error = "auth",
+	invalid_request_error = "invalid",
+}
+
+--- new_parser(sink, on_error?) — `on_error(api_err)` turns a mid-stream `error` event into the
+--- error raised (the provider passes llm:stream_error, the same mapping as HTTP errors).
+function M.new_parser(sink, on_error)
+	local P = {
+		blocks = {},
+		usage = { input = 0, output = 0, cache_read = 0, cache_write = 0 },
+		stop = nil,
+		error = nil,
+		done = false,
+	}
+
+	function P.feed(ev)
+		local d = mare.json.decode(ev.data)
+		if type(d) ~= "table" then
+			malformed("unparseable event data")
+		end
+		local t = d.type or ev.event
+		if t == "message_start" then
+			local u = d.message and d.message.usage or {}
+			P.usage.input = u.input_tokens or 0
+			P.usage.cache_read = u.cache_read_input_tokens or 0
+			P.usage.cache_write = u.cache_creation_input_tokens or 0
+			P.usage.output = u.output_tokens or 0
+		elseif t == "content_block_start" then
+			local cb = d.content_block or {}
+			local b
+			if cb.type == "text" then
+				b = { type = "text", text = cb.text or "" }
+			elseif cb.type == "thinking" then
+				b = { type = "thinking", text = cb.thinking or "", signature = cb.signature or "" }
+			elseif cb.type == "redacted_thinking" then
+				b = { type = "thinking", text = "", redacted = true, signature = cb.data }
+			elseif cb.type == "tool_use" then
+				-- blocks are typed here: a tool call without id or name is a protocol error
+				-- (dsh translate.ts:57-60,123-134), never guessed
+				if type(cb.id) ~= "string" or cb.id == "" or type(cb.name) ~= "string" or cb.name == "" then
+					malformed("tool_use block without id or name")
+				end
+				b = { type = "tool_call", id = cb.id, name = cb.name, json = "" }
+				sink({ type = "tool_call_start", id = cb.id, name = cb.name })
+			elseif cb.type then
+				-- server-side tool blocks: kept raw for replay
+				b = { type = "provider_raw", provider = "anthropic", raw = cb, json = "" }
+			end
+			P.blocks[(d.index or 0) + 1] = b
+		elseif t == "content_block_delta" then
+			local b = P.blocks[(d.index or 0) + 1]
+			local delta = d.delta or {}
+			if not b then
+				malformed("delta before its content_block_start")
+			end
+			if delta.type == "text_delta" then
+				b.text = b.text .. delta.text
+				sink({ type = "text_delta", delta = delta.text })
+			elseif delta.type == "thinking_delta" then
+				b.text = b.text .. delta.thinking
+				sink({ type = "thinking_delta", delta = delta.thinking })
+			elseif delta.type == "signature_delta" then
+				b.signature = (b.signature or "") .. delta.signature
+			elseif delta.type == "input_json_delta" then
+				b.json = (b.json or "") .. delta.partial_json
+				if b.type == "tool_call" then
+					sink({ type = "tool_call_delta", id = b.id, delta = delta.partial_json })
+				end
+			end
+		elseif t == "content_block_stop" then
+			local b = P.blocks[(d.index or 0) + 1]
+			if b and b.type == "tool_call" then
+				local args, perr = require("mare_lib").parse_args(b.json)
+				b.arguments, b.parse_error = args, perr
+				b.raw_arguments = perr and b.json or nil
+				b.json = nil
+			elseif b and b.type == "provider_raw" then
+				if b.json ~= "" then
+					b.raw.input = mare.json.decode(b.json) or b.raw.input
+				end
+				b.json = nil
+			end
+		elseif t == "message_delta" then
+			local sr = d.delta and d.delta.stop_reason
+			if sr then
+				P.stop = STOPS[sr] or "other"
+				P.raw_stop = sr
+			end
+			-- each field only when present: proxies omit input / cache counts here, and the
+			-- values from message_start stand (pi anthropic-messages.ts:1096-1125, MIT)
+			local u = type(d.usage) == "table" and d.usage or {}
+			local function num(v)
+				return type(v) == "number" and v or nil
+			end
+			P.usage.input = num(u.input_tokens) or P.usage.input
+			P.usage.output = num(u.output_tokens) or P.usage.output
+			P.usage.cache_read = num(u.cache_read_input_tokens) or P.usage.cache_read
+			P.usage.cache_write = num(u.cache_creation_input_tokens) or P.usage.cache_write
+			local details = type(u.output_tokens_details) == "table" and u.output_tokens_details or {}
+			P.usage.reasoning = num(details.thinking_tokens) or P.usage.reasoning
+		elseif t == "message_stop" then
+			P.done = true -- Anthropic's end signal
+		elseif t == "error" then
+			P.error = type(d.error) == "table" and d.error or { message = ev.data }
+		end
+	end
+
+	function P.finish()
+		if P.error then
+			if on_error then
+				error(on_error(P.error))
+			end
+			local et = P.error.type
+			error({
+				message = "Anthropic: " .. tostring(P.error.message or mare.json.encode(P.error)),
+				kind = ERROR_KINDS[et],
+				type = et,
+			})
+		end
+		if not P.done then
+			-- no message_stop: the stream was cut, a half answer is never a success (Codex
+			-- protocol/src/error.rs:376, pi utils/retry.ts) — retryable
+			error({ message = "Anthropic: stream closed before message_stop", kind = "stream_closed" })
+		end
+		local keys = {}
+		for k in pairs(P.blocks) do
+			keys[#keys + 1] = k
+		end
+		table.sort(keys)
+		local content = {}
+		for _, k in ipairs(keys) do
+			content[#content + 1] = P.blocks[k]
+		end
+		local msg = { role = "assistant", content = content, usage = P.usage, stop_reason = P.stop or "stop" }
+		if P.stop == "filtered" then
+			-- show the refusal (pi anthropic-messages.ts:1946-1949); there may be no text at all
+			msg.error = "the model declined to answer (refusal)"
+		elseif P.stop == "other" then
+			msg.raw_stop_reason = P.raw_stop
+		end
+		return msg
+	end
+
+	return P
+end
+
+M.VERSION = VERSION
+M.OVERFLOW = OVERFLOW
+M.IMAGE_LIMIT = IMAGE_LIMIT
+M.ERROR_KINDS = ERROR_KINDS
+
+-- binds the plugin definition's `M` to this very table (as provider-openai.wire does): the
+-- functions are copied into it and the upvalue every function above closes over becomes it, so
+-- replacing `def.M.fn` after apply reaches the wire's own internal calls
+return function(target)
+	for k, v in pairs(M) do
+		target[k] = v
+	end
+	M = target
+	return M
+end

@@ -91,7 +91,10 @@ return function(D)
 			for k, v in pairs(req) do
 				copy[k] = v
 			end
-			copy.messages = transform_messages(req.messages or {}, model, req.tools, p.tool_id_policy)
+			-- a provider with several routes: thinking from another route of the same model is not
+			-- replayed (a message without one went over the provider's default route)
+			local route = p.routes and D.routes.route_of(model) or nil
+			copy.messages = transform_messages(req.messages or {}, model, req.tools, p.tool_id_policy, route, p.route)
 			-- every request of a session carries its id, auxiliary ones (summaries, titles)
 			-- included: providers key per-session headers on it (opencode Go `x-opencode-session`)
 			if copy.session_id == nil then

@@ -18,6 +18,7 @@ mod params;
 mod reasoning;
 mod request_shape;
 mod retry;
+mod routes;
 mod streaming;
 mod transport;
 

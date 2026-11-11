@@ -1,0 +1,98 @@
+-- llm.routes: per-model routes and the wire registry (SPEC §5.1 opencode Go; after pi's per-model
+-- `api`, ai/src/types.ts:853, and opencode's per-model `npm`, provider.ts:1267-1274 — a route is a
+-- property of the model, a provider only supplies the gateway, auth and session header). Part of
+-- the `llm` plugin (plugins/llm.lua), loaded at the start of its apply.
+--
+-- A provider with several routes declares `routes = { <route> = true, … }` (the configured ones),
+-- `route` (its default) and optionally `model_routes = { ["<glob>"] = route }` and
+-- `models_dev_routes = true`. A model's route, first that applies:
+--   1. `mare.model{ route = }` (the user, per model);
+--   2. the provider's `model_routes` glob, the longest pattern winning;
+--   3. the built-in catalogue entry's `route` (measured values only);
+--   4. models.dev's protocol for the model (responses / messages → anthropic /
+--      chat-completions → chat), only when the provider turns it on and only onto a configured
+--      route — the chat route is never picked here unless configured;
+--   5. the provider's default route.
+-- A provider without `routes` always uses its `route`.
+return function(D)
+	local providers, llm = D.providers, D.llm
+
+	local R = {}
+
+	-- models.dev protocol keys → route names
+	local PROTOCOL = { responses = "responses", messages = "anthropic", ["chat-completions"] = "chat" }
+	R.PROTOCOL = PROTOCOL
+
+	local function glob(p)
+		return "^" .. p:gsub("[%^%$%(%)%%%.%[%]%+%-]", "%%%0"):gsub("%*", ".*"):gsub("%?", ".") .. "$"
+	end
+
+	--- route_of(model) -> route, source (nil when the provider is unknown)
+	function R.route_of(model)
+		local p = model and providers[model.provider]
+		if not p then
+			return nil
+		end
+		if type(p.routes) ~= "table" then
+			return p.route, "provider"
+		end
+		local user = (mare.config.models or {})[model.ref]
+		if type(user) == "table" and type(user.route) == "string" then
+			return user.route, "mare.model"
+		end
+		local best, best_len
+		for pat, r in pairs(type(p.model_routes) == "table" and p.model_routes or {}) do
+			local target = pat:find("/", 1, true) and model.ref or model.id
+			if type(r) == "string" and tostring(target or ""):match(glob(pat)) then
+				-- longest pattern wins; equal lengths: the lower pattern, so the choice is stable
+				if not best_len or #pat > best_len or (#pat == best_len and pat < best.pat) then
+					best, best_len = { pat = pat, route = r }, #pat
+				end
+			end
+		end
+		if best then
+			return best.route, ('model_routes "%s"'):format(best.pat)
+		end
+		if type(model.route) == "string" then
+			return model.route, "built-in catalogue"
+		end
+		local via = p.models_dev_routes and PROTOCOL[model.protocol or ""]
+		if via and p.routes[via] then
+			return via, ("models.dev (%s)"):format(model.protocol)
+		end
+		return p.route, "provider default"
+	end
+
+	--- route_of(model?) -> route, source: the route a model's requests take and which layer chose it
+	function llm.route_of(self, caller, model)
+		model = model or self:current(caller)
+		return R.route_of(model)
+	end
+
+	-- wires: name → { stream = fn(endpoint, req, sink), plugin }. A provider plugin that speaks a
+	-- wire format registers it; a provider routing a model over that format looks it up per request,
+	-- so a disabled or failed wire plugin only affects the models on its route.
+	local wires = {}
+
+	--- register_wire(name, stream) — stream(endpoint, req, sink) -> assistant message; dropped when
+	--- the registering plugin is disposed
+	function llm.register_wire(_, caller, name, stream)
+		local w = { stream = stream, plugin = caller and caller.name }
+		wires[name] = w
+		if caller and caller.on_dispose then
+			caller:on_dispose(function()
+				if wires[name] == w then
+					wires[name] = nil
+				end
+			end)
+		end
+	end
+
+	--- wire(name) -> stream, plugin | nil
+	function llm.wire(_, _, name)
+		local w = wires[name]
+		return w and w.stream, w and w.plugin
+	end
+
+	return R
+end

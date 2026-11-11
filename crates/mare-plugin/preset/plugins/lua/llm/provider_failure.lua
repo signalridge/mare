@@ -10,16 +10,17 @@
 -- A failed plugin registered nothing, so the names it would have registered come from what it
 -- reads: provider-openai-compat registers one provider per endpoint (its built-in endpoints, the
 -- `endpoints` of its plugin config, and `mare.config.providers` entries speaking Chat Completions);
--- provider-openai registers openai, opencode-go and the `wire_api = "responses"` entries. The
+-- provider-openai registers openai and the `wire_api = "responses"` entries (opencode-go is
+-- provider-opencode-go's, matched by its name). The
 -- built-in lists are checked against the plugins' own defaults by a test.
 local M = {}
 
 -- the endpoints provider-openai-compat ships (its `config.endpoints` defaults)
 M.COMPAT_BUILTIN = { "deepseek", "kimi", "openrouter", "ollama" }
 -- the names provider-openai registers on its own
-M.OPENAI_BUILTIN = { "openai", "opencode-go" }
+M.OPENAI_BUILTIN = { "openai" }
 -- provider names owned by other plugins: never a Chat Completions / Responses endpoint
-local OTHER_BUILTIN = { anthropic = true, google = true, faux = true }
+local OTHER_BUILTIN = { anthropic = true, google = true, faux = true, ["opencode-go"] = true }
 
 local function listed(list, name)
 	for _, n in ipairs(list) do

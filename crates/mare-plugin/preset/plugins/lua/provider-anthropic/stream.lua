@@ -1,0 +1,135 @@
+-- provider-anthropic.stream: one Messages API request on an endpoint — build the body, apply the
+-- model's parameters, send it (provider/request, provider/transport, HTTP SSE), map the errors and
+-- parse the stream. Shared by the `anthropic` provider and any provider that routes a model over
+-- the Anthropic wire (llm wire "anthropic-messages"; provider-opencode-go). Part of the
+-- `provider-anthropic` plugin (plugins/provider-anthropic.lua), loaded in its apply.
+--
+-- endpoint = { provider, label, url, key, auth = "x-api-key" (default) | "bearer",
+--   headers = { extra request headers, merged last }, transport, drop_fields = { body fields the
+--   endpoint rejects },
+--   replay_unsigned_thinking = replay unsigned thinking within the current tool loop }
+return function(D)
+	local ctx, cfg, llm, M = D.ctx, D.cfg, D.llm, D.M
+
+	local function stream(endpoint, req, sink)
+		local model = req.model
+		local max_tokens = req.max_tokens or model.max_output or cfg.default_max_output
+		local body = {
+			model = model.id,
+			max_tokens = max_tokens,
+			stream = true,
+			messages = M.convert_messages(
+				req.messages,
+				req.cache == false or req.cache == "read",
+				{ provider = endpoint.provider, replay_unsigned = endpoint.replay_unsigned_thinking }
+			),
+		}
+		if req.system and req.system ~= "" then
+			-- req.cache == false (compaction summaries): don't write the prompt cache
+			body.system = {
+				{
+					type = "text",
+					text = req.system,
+					cache_control = (req.cache ~= false and req.cache ~= "read") and { type = "ephemeral" } or nil,
+				},
+			}
+		end
+		local tools = M.convert_tools(req.tools)
+		if #tools > 0 then
+			body.tools = tools
+			if req.tool_choice == "none" then
+				body.tool_choice = { type = "none" } -- summary requests (SPEC §5.5.1)
+			end
+		end
+		local headers = {
+			["anthropic-version"] = M.VERSION,
+			["accept"] = "text/event-stream",
+		}
+		if endpoint.auth == "bearer" then
+			headers["authorization"] = "Bearer " .. endpoint.key
+		else
+			headers["x-api-key"] = endpoint.key
+		end
+		-- the model's parameters (effort → adaptive thinking or a thinking budget; the
+		-- mappings are registered by the plugins that own the route)
+		llm:apply_params(req, { body = body, headers = headers }, "anthropic")
+		for _, f in ipairs(endpoint.drop_fields or {}) do
+			body[f] = nil
+		end
+		-- extension points (SPEC §4 "能接入", like provider-openai): rewrite the wire request,
+		-- let a transport plugin take it (bail → a response with :next_event()), else HTTP SSE
+		for k, v in pairs(endpoint.headers or {}) do
+			headers[k] = v
+		end
+		local wire = {
+			provider = endpoint.provider,
+			url = endpoint.url,
+			headers = headers,
+			body = body,
+			model = model.id,
+		}
+		wire = ctx:waterfall("provider/request", wire) or wire
+		local custom = ctx:bail(
+			"provider/transport",
+			{ provider = endpoint.provider, transport = endpoint.transport, request = wire, cancel = req.cancel }
+		)
+		local ok, resp
+		if custom ~= nil then
+			ok, resp = true, custom
+		else
+			ok, resp = pcall(mare.http.request, {
+				method = "POST",
+				url = wire.url,
+				headers = wire.headers,
+				json = wire.body,
+				cancel = req.cancel,
+				fresh = req.fresh_connection,
+				-- mare.provider{ proxy, connect_timeout_ms } (set by llm on provider/request)
+				proxy = wire.proxy,
+				connect_timeout_ms = wire.connect_timeout_ms,
+				idle_timeout_ms = req.idle_timeout_ms,
+				header_timeout_ms = req.header_timeout_ms,
+				sse_max_line_bytes = req.sse_max_line_bytes,
+				sse_max_event_bytes = req.sse_max_event_bytes,
+			})
+		end
+		if not ok then
+			error({ message = tostring(resp) })
+		end
+		local err_opts = {
+			overflow = M.OVERFLOW,
+			image_limit = M.IMAGE_LIMIT,
+			map = function(err, api)
+				-- the API's error type wins, except over a context overflow already detected
+				local kind = M.ERROR_KINDS[api.type]
+				if kind and not (kind == "invalid" and err.kind) then
+					err.kind = kind
+				end
+			end,
+		}
+		if not resp.ok then
+			error(llm:http_error(endpoint.label, resp, err_opts))
+		end
+		local P = M.new_parser(sink, function(e)
+			return llm:stream_error(endpoint.label, e, err_opts)
+		end)
+		-- raw stream events for observers, only dispatched when someone listens (per chunk)
+		local hook_events = ctx:has_listeners("provider/event")
+		-- closed on every exit (end, error, cancel): the connection is released now, not at GC
+		return llm:with_response(resp, function()
+			while true do
+				local ev = resp:next_event()
+				if not ev then
+					break
+				end
+				if hook_events then
+					ev = ctx:waterfall("provider/event", ev, { provider = endpoint.provider }) or ev
+				end
+				P.feed(ev)
+			end
+			return P.finish()
+		end)
+	end
+
+	return stream
+end

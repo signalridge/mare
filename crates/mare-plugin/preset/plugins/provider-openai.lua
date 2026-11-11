@@ -31,14 +31,8 @@ return {
 		-- request header carrying the session id on every request of a session (main and
 		-- auxiliary: compaction, summaries), for endpoints that require one; nil = none
 		session_header = nil,
-		-- opencode Go subscription (SPEC §5.1): the same Responses wire format with an API key,
-		-- plus a stable per-session `x-opencode-session` header (400 MissingSessionID without it)
-		opencode_go = {
-			base_url = "https://opencode.ai/inference/go/openai/v1",
-			session_header = "x-opencode-session",
-			-- request fields this endpoint rejects (dropped before sending; measured live)
-			drop_fields = {},
-		},
+		-- opencode Go moved to provider-opencode-go (SPEC §5.1); its `opencode_go = { base_url }`
+		-- here is still read there, as the responses route's address (deprecated)
 	},
 	M = M,
 	apply = function(ctx, cfg)

@@ -22,6 +22,7 @@ macro_rules! builtins {
             "provider-anthropic",
             "provider-openai-compat",
             "provider-google",
+            "provider-opencode-go",
             "session",
             "context",
             "tools",
