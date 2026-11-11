@@ -1,0 +1,187 @@
+-- mcp.startup: the server entries, cached direct tools, eager starts, startup approvals
+-- and trust/changed;
+-- part of the `mcp` plugin (plugins/mcp.lua), loaded at the start of its apply (SPEC §3.2.1).
+return function(D)
+	local ctx = D.ctx
+	local servers, config_errors, load_cache = D.servers, D.config_errors, D.load_cache
+	local approve = D.approvals.approve
+	local merged, order, resolve, server_tier, blocked =
+		D.config.merged, D.config.order, D.config.resolve, D.config.server_tier, D.config.blocked
+	local name_tools, tool_tier, has_direct_tools, eager, filter_tools =
+		D.exposure.name_tools,
+		D.exposure.tool_tier,
+		D.exposure.has_direct_tools,
+		D.exposure.eager,
+		D.exposure.filter_tools
+	local connect, register, fail = D.connection.connect, D.connection.register, D.connection.fail
+
+	-- ---- build the entries ------------------------------------------------------------
+
+	local norm_owner = {}
+	table.sort(order)
+	for _, name in ipairs(order) do
+		local m = merged[name]
+		local e = {
+			name = name,
+			raw = m.raw,
+			source = m.source,
+			file = m.file,
+			tools = {},
+			names = {},
+			registered = {},
+			registered_defs = {},
+			prompt_cmds = {},
+			prompts = {},
+			resources = {},
+			templates = {},
+			state = "idle",
+		}
+		e.srv = resolve(e)
+		e.tier = server_tier(name, e.srv)
+		-- names that differ only in - and _ sanitize alike: the second is rejected (pi)
+		local key = name:gsub("%-", "_")
+		if norm_owner[key] then
+			e.rejected = ("server name %s collides with %s after sanitizing; rename one"):format(name, norm_owner[key])
+			config_errors[#config_errors + 1] = e.rejected
+		else
+			norm_owner[key] = name
+		end
+		if type(e.srv.type) == "string" and e.srv.type:lower() == "sse" then
+			e.rejected = "the legacy SSE transport isn't supported; use the server's streamable HTTP endpoint "
+				.. "(commonly /mcp instead of /sse)"
+		elseif not (type(e.srv.command) == "string" or type(e.srv.url) == "string") then
+			e.rejected = "needs `command` (stdio) or `url` (streamable HTTP)"
+		end
+		servers[name] = e
+		local st, why = blocked(e)
+		if st then
+			e.state, e.error = st, (st ~= "disabled") and why or nil
+		end
+		if e.tier ~= "direct" then
+			e.tools = filter_tools(e, load_cache(name) or {})
+			e.names = name_tools(e, e.tools)
+			e.cached = #e.tools > 0
+		end
+	end
+	-- direct tools of a non-direct server, from its cached list: declared from the first
+	-- request on (calling one connects the server)
+	for _, name in ipairs(order) do
+		local e = servers[name]
+		if e.cached and not blocked(e) and has_direct_tools(e) then
+			for _, t in ipairs(e.tools) do
+				if tool_tier(e, t.name) == "direct" then
+					register(e, t)
+				end
+			end
+		end
+	end
+	for _, err in ipairs(config_errors) do
+		mare.mcp.log("config", "error", err)
+	end
+
+	--- start the servers that connect at startup: `direct` and `required` ones
+	local function start(e)
+		if blocked(e) or e.client or e.connecting then
+			return
+		end
+		if eager(e) then
+			e.connecting = true -- a required server is waited for from the start
+			e.state = "connecting"
+			ctx:spawn(function()
+				e.connecting = false
+				connect(e.name, false, true)
+			end)
+		end
+	end
+	for _, name in ipairs(order) do
+		start(servers[name])
+	end
+
+	-- approvals at startup: `--approve-mcps` approves all; the TUI asks; headless says how
+	local waiting = {}
+	for _, name in ipairs(order) do
+		if servers[name].state == "needs_approval" then
+			waiting[#waiting + 1] = servers[name]
+		end
+	end
+	local function after_approval(e)
+		e.state, e.error = "idle", nil
+		local st, why = blocked(e)
+		if st then
+			e.state, e.error = st, why
+		end
+		start(e)
+	end
+	if #waiting > 0 then
+		if mare.args and mare.args.approve_mcps then
+			for _, e in ipairs(waiting) do
+				approve(e)
+				after_approval(e)
+			end
+		else
+			for _, e in ipairs(waiting) do
+				e.approval_pending = true
+			end
+			ctx:spawn(function()
+				for _ = 1, 150 do
+					if mare.ui.connected() then
+						break
+					end
+					mare.task.sleep(20)
+				end
+				if not mare.ui.connected() then
+					for _, e in ipairs(waiting) do
+						e.approval_pending = false
+					end
+					local names = {}
+					for _, e in ipairs(waiting) do
+						names[#names + 1] = e.name
+					end
+					mare.ui.notify(
+						("MCP servers not approved yet (not started): %s — pass --approve-mcps or run /mcp approve <name>"):format(
+							table.concat(names, ", ")
+						),
+						"warning"
+					)
+					return
+				end
+				for _, e in ipairs(waiting) do
+					local what = e.srv.command
+							and (e.srv.command .. " " .. table.concat(
+								type(e.srv.args) == "table" and e.srv.args or {},
+								" "
+							))
+						or tostring(e.srv.url)
+					local ok, err = pcall(function()
+						local i = mare.ui.select({
+							title = ("Start the MCP server %s from %s?"):format(e.name, e.file),
+							body = { what, "Approval is remembered until its configuration changes." },
+							items = { "Approve and start", "Not now" },
+						})
+						if i == 1 then
+							approve(e)
+							after_approval(e)
+						end
+					end)
+					e.approval_pending = false
+					if not ok then
+						fail(e, err, true)
+					end
+				end
+			end)
+		end
+	end
+	-- a project trusted mid-session: its approved stdio servers may start now
+	ctx:on("trust/changed", function(ev)
+		if type(ev) == "table" and ev.trusted then
+			for _, name in ipairs(order) do
+				local e = servers[name]
+				if e.state == "untrusted" and mare.trusted then
+					after_approval(e)
+				end
+			end
+		end
+	end)
+
+	return { after_approval = after_approval }
+end

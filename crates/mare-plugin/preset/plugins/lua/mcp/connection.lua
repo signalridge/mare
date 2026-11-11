@@ -1,0 +1,325 @@
+-- mcp.connection: connect / watch / disconnect, tool (un)registration and the in-turn queue
+-- of tool updates;
+-- part of the `mcp` plugin (plugins/mcp.lua), loaded at the start of its apply (SPEC §3.2.1).
+return function(D)
+	local ctx, cfg = D.ctx, D.cfg
+	local servers, owned, codemode, startup_cap = D.servers, D.owned, D.codemode, D.startup_cap
+	local agent_notify, pending_cache = D.agent_notify, D.pending_cache
+	local blocked = D.config.blocked
+	local name_tools, tool_tier, filter_tools = D.exposure.name_tools, D.exposure.tool_tier, D.exposure.filter_tools
+	local content_of = D.results.content_of
+	local elicit = D.elicit.elicit
+	local apply_prompts = D.prompts.apply_prompts
+
+	-- ---- connecting ---------------------------------------------------------------
+
+	local function spec_of(e)
+		local srv = e.srv
+		local oauth = nil
+		if srv.oauth then
+			oauth = type(srv.oauth) == "table" and table.copy(srv.oauth) or {}
+			oauth.key = e.name
+		end
+		local timeout = math.min(srv.startup_timeout_ms or cfg.startup_timeout_ms or 60000, startup_cap)
+		-- the same environment filter as bash (SPEC §3.6 part two.6): the tools plugin's
+		-- policy, then the server's own env_include / env_exclude
+		local include, exclude = {}, {}
+		local pok, pol = pcall(function()
+			return ctx.tools:env_policy()
+		end)
+		for _, src in ipairs({ pok and pol or {}, { env_include = srv.env_include, env_exclude = srv.env_exclude } }) do
+			for _, n in ipairs(type(src.env_include) == "table" and src.env_include or {}) do
+				include[#include + 1] = n
+			end
+			for _, n in ipairs(type(src.env_exclude) == "table" and src.env_exclude or {}) do
+				exclude[#exclude + 1] = n
+			end
+		end
+		return {
+			name = e.name,
+			type = srv.type,
+			command = srv.command,
+			args = srv.args,
+			env = srv.env,
+			env_include = include,
+			env_exclude = exclude,
+			cwd = srv.command and (srv.cwd or mare.cwd) or nil,
+			roots = { mare.cwd },
+			url = srv.url,
+			headers = srv.headers,
+			bearer_token = srv.bearer_token,
+			oauth = oauth,
+			tls = srv.tls,
+			timeout_ms = timeout,
+		}
+	end
+
+	local connect, apply_tools, watch -- forward
+	local in_turn = false
+	local pending_tools = {}
+	local function flush_tool_updates()
+		-- apply_tools can yield: take the entries out first, so an update queued meanwhile
+		-- isn't lost or applied by a table traversal that was modified underneath it
+		local updates = {}
+		for name, update in pairs(pending_tools) do
+			updates[#updates + 1] = { name = name, update = update }
+		end
+		pending_tools = {}
+		for _, u in ipairs(updates) do
+			local e = servers[u.name]
+			if e and e.client == u.update.client then
+				apply_tools(e, u.update.tools)
+				-- the deferred tools are registered now: listeners that saw a server ready
+				-- with no tools (mcp/ready during a turn) learn about them
+				ctx:emit("mcp/changed", { server = u.name })
+			end
+		end
+	end
+	ctx:on("agent/turn-start", function()
+		in_turn = true
+	end)
+	ctx:on("agent/turn-end", function()
+		in_turn = false
+		flush_tool_updates()
+	end)
+	-- Failed or interrupted requests can exit without an agent/turn-end.
+	ctx:on("agent/end", function()
+		in_turn = false
+		flush_tool_updates()
+	end)
+
+	local function fail(e, err, quiet)
+		e.error = mare.mcp.redact(tostring(err))
+		e.state = (e.error:find("not logged in", 1, true) or e.error:find("401", 1, true)) and "needs_login" or "error"
+		ctx:emit("mcp/error", { server = e.name, error = e.error })
+		mare.mcp.log(e.name, "error", e.error)
+		if not quiet and not e.told then
+			-- the model hears once that the server is gone (Claude Code changelog)
+			e.told = true
+			agent_notify(("MCP server %s is unavailable: %s"):format(e.name, e.error))
+		end
+	end
+
+	--- the client of a server, connecting on first use (non-direct tiers)
+	local function client_of(name)
+		local e = servers[name]
+		-- while connecting, `e.client` exists before its tools are registered: wait for it
+		if e.client and not e.connecting then
+			return e.client
+		end
+		local state, why = blocked(e)
+		if state then
+			error(("MCP %s: %s"):format(name, why))
+		end
+		connect(name, true)
+		if not e.client or e.connecting then
+			error(("MCP %s: %s"):format(name, e.error or "not connected"))
+		end
+		return e.client
+	end
+
+	--- register one tool of a server (declared from the next request on)
+	local function register(e, t)
+		local tname = e.names[t.name]
+		if not tname or e.registered[tname] then
+			return tname
+		end
+		owned[tname] = e.name
+		local remove = ctx.tools:register(tname, {
+			description = ("[MCP %s] %s"):format(e.name, t.description or t.name),
+			parameters = type(t.inputSchema) == "table" and t.inputSchema or { type = "object" },
+			unconfined = true,
+			side_effect = (type(t.annotations) == "table" and t.annotations.readOnlyHint) and "read" or "external",
+			summary = function()
+				return ("%s:%s"):format(e.name, t.name)
+			end,
+			execute = function(a)
+				local timeout = e.srv.call_timeout_ms or cfg.call_timeout_ms
+				local cok, r = pcall(function()
+					local client = client_of(e.name)
+					return client:call(t.name, a or {}, { timeout_ms = timeout })
+				end)
+				if not cok then
+					return { content = ("MCP %s: %s"):format(e.name, tostring(r)), is_error = true }
+				end
+				return { content = content_of(e.name, r), is_error = r.isError == true }
+			end,
+		})
+		e.registered[tname] = type(remove) == "function" and remove or function() end
+		-- Unlike the legacy approval hash, the definition fingerprint must preserve JSON
+		-- array/object distinctions (including empty arrays in schema defaults and enums).
+		e.registered_defs[tname] = mare.json.encode(t)
+		return tname
+	end
+	local function unregister(e, tname)
+		local remove = e.registered[tname]
+		if remove then
+			e.registered[tname] = nil
+			e.registered_defs[tname] = nil
+			owned[tname] = nil
+			pcall(remove)
+		end
+	end
+
+	--- a (new) tool list: add new tools, withdraw removed ones, refresh the cache
+	apply_tools = function(e, tools)
+		tools = filter_tools(e, tools)
+		e.tools = tools
+		e.names = name_tools(e, tools)
+		local keep = {}
+		for _, t in ipairs(tools) do
+			keep[e.names[t.name]] = t
+		end
+		local replace = {}
+		for tname in pairs(e.registered) do
+			if not keep[tname] then
+				unregister(e, tname)
+			elseif e.registered_defs[tname] ~= mare.json.encode(keep[tname]) then
+				-- The name survived, but its schema, description or safety hints changed.
+				-- Re-register even a previously discovered deferred tool, so approval and
+				-- validation use the new definition instead of stale readOnlyHint data.
+				replace[#replace + 1] = tname
+			end
+		end
+		for _, tname in ipairs(replace) do
+			unregister(e, tname)
+			register(e, keep[tname])
+		end
+		if e.tier ~= "direct" then
+			pending_cache[e.name] = tools
+		end
+		local direct, cm = {}, {}
+		for _, t in ipairs(tools) do
+			local tt = tool_tier(e, t.name)
+			if tt == "direct" then
+				direct[#direct + 1] = register(e, t)
+			elseif tt == "codemode" and codemode then
+				cm[#cm + 1] = t
+			end
+		end
+		if #cm > 0 then
+			ctx:emit("mcp/codemode", { server = e.name, tools = cm })
+		end
+		return direct
+	end
+	--- server events: list_changed (debounced in the core), reconnects, elicitation
+	watch = function(e, client)
+		ctx:spawn(function()
+			while true do
+				local ok, ev = pcall(client.next_event, client)
+				if not ok or ev == nil or e.client ~= client then
+					break
+				end
+				if ev.type == "elicit" then
+					ctx:spawn(elicit, e, client, ev)
+				else
+					local rok, err = true, nil
+					if ev.type ~= "reconnected" then
+						rok, err = pcall(client.refresh, client)
+					end
+					if rok then
+						local tools = client:tools()
+						if in_turn then
+							pending_tools[e.name] = { client = client, tools = tools }
+						else
+							apply_tools(e, tools)
+						end
+						apply_prompts(e, client:prompts())
+						e.resources = client:resources()
+						e.templates = client:resource_templates()
+						ctx:emit("mcp/changed", { server = e.name })
+					else
+						mare.mcp.log(e.name, "warn", "refresh after " .. ev.type .. ": " .. tostring(err))
+					end
+				end
+			end
+		end)
+	end
+
+	connect = function(name, quiet, defer_if_busy)
+		local e = servers[name]
+		if e.connecting then
+			-- A client can exist while its tools are still being registered.
+			local deadline = mare.task.clock() + spec_of(e).timeout_ms + 5000
+			while e.connecting and mare.task.clock() < deadline do
+				mare.task.sleep(20)
+			end
+			return e.client ~= nil and not e.connecting and e.state == "connected"
+		end
+		if e.client then
+			return true
+		end
+		if blocked(e) then
+			return false
+		end
+		if e.srv.oauth and e.srv.url and not mare.mcp.has_credentials(name, e.srv.url) then
+			e.state, e.error = "needs_login", ("not logged in — run /mcp login %s"):format(name)
+			return false
+		end
+		e.connecting, e.error, e.state = true, nil, "connecting"
+		local ok, client = pcall(mare.mcp.connect, spec_of(e))
+		if not ok then
+			e.connecting = false
+			fail(e, client, quiet)
+			return false
+		end
+		-- A transport is not ready until its tools and prompts are available and registered.
+		-- These operations may yield: retain `connecting` through the entire sequence.
+		local previous = {}
+		for name in pairs(e.registered) do
+			previous[name] = true
+		end
+		local ready, direct = pcall(function()
+			local iok, info = pcall(client.info, client)
+			local resources = client:resources()
+			local templates = client:resource_templates()
+			local tools = client:tools()
+			local prompts = client:prompts()
+			e.client, e.info, e.resources, e.templates = client, iok and info or {}, resources, templates
+			local declared = {}
+			if in_turn and defer_if_busy then
+				pending_tools[e.name] = { client = client, tools = tools }
+			else
+				declared = apply_tools(e, tools)
+			end
+			apply_prompts(e, prompts)
+			watch(e, client)
+			return declared
+		end)
+		if not ready then
+			e.connecting, e.client = false, nil
+			pending_tools[e.name] = nil
+			for name in pairs(e.registered) do
+				if not previous[name] then
+					unregister(e, name)
+				end
+			end
+			pcall(client.close, client)
+			fail(e, direct, quiet)
+			return false
+		end
+		ctx:on_dispose(function()
+			pcall(client.close, client)
+		end)
+		e.connecting, e.state, e.told = false, "connected", nil
+		ctx:emit("mcp/ready", { server = name, tools = direct })
+		return true
+	end
+
+	local function disconnect(e)
+		local c = e.client
+		e.client = nil
+		if c then
+			pcall(c.close, c)
+		end
+	end
+
+	return {
+		connect = connect,
+		client_of = client_of,
+		register = register,
+		unregister = unregister,
+		fail = fail,
+		disconnect = disconnect,
+	}
+end
