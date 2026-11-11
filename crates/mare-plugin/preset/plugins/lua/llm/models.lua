@@ -1,0 +1,284 @@
+-- llm.models: provider registry, model lookup and aliases, current model and effort;
+-- part of the `llm` plugin (plugins/llm.lua), loaded at the start of its apply (SPEC §3.2.1).
+return function(D)
+	local ctx = D.ctx
+	local providers, models, overrides, state, lib, llm = D.providers, D.models, D.overrides, D.state, D.lib, D.llm
+	local EFFORT_INDEX = D.EFFORT_INDEX
+	local apply_overrides, read_catalog, add_listed =
+		D.catalog.apply_overrides, D.catalog.read_catalog, D.catalog.add_listed
+
+	function llm.register_provider(_, caller, p)
+		providers[p.name] = p
+		for _, m in ipairs(p.models or {}) do
+			m.provider = p.name
+			m.ref = p.name .. "/" .. m.id
+			models[m.ref] = apply_overrides(m)
+		end
+		-- user-defined models for this provider: [models."provider/id"]
+		for ref, o in pairs(overrides) do
+			local prov, id = string.match(ref, "^([^/]+)/(.+)$")
+			if prov == p.name and not models[ref] then
+				local m = {
+					id = id,
+					name = o.name or id,
+					provider = prov,
+					ref = ref,
+					context_window = 128000,
+					max_output = 16384,
+				}
+				models[ref] = apply_overrides(m)
+			end
+		end
+		if p.list_models then
+			local c = read_catalog(p.name)
+			add_listed(p, c and c.models)
+		end
+		caller:on_dispose(function()
+			providers[p.name] = nil
+			for ref, m in pairs(models) do
+				if m.provider == p.name then
+					models[ref] = nil
+				end
+			end
+		end)
+		ctx:emit("llm/providers-changed")
+	end
+
+	--- why provider `name` is missing when its plugin failed or is disabled (SPEC §3.3), else nil
+	local function provider_failure(name)
+		if providers[name] then
+			return nil
+		end
+		local pf = require("llm.provider_failure")
+		local failed = mare._plugin_failures and #mare._plugin_failures() > 0 and pf(name)
+		return failed or pf.disabled(name)
+	end
+
+	function llm.provider(_, _, name)
+		return providers[name]
+	end
+	function llm.providers(_, _)
+		local out = {}
+		for _, p in pairs(providers) do
+			out[#out + 1] = p
+		end
+		table.sort(out, function(a, b)
+			return a.name < b.name
+		end)
+		return out
+	end
+
+	function llm.models(_, _)
+		local out = {}
+		for _, m in pairs(models) do
+			if not m.hidden then
+				out[#out + 1] = m
+			end
+		end
+		table.sort(out, function(a, b)
+			return a.ref < b.ref
+		end)
+		return out
+	end
+
+	--- model aliases (SPEC §3.3.2): `mare.model{ alias = "fast", ... }` first, then the built-in
+	--- family names, each pointing at the newest model of that family the catalogue knows
+	--- (Claude Code `sonnet` / `opus` / `haiku`)
+	local BUILTIN_ALIASES = {
+		sonnet = { provider = "anthropic", family = "sonnet" },
+		opus = { provider = "anthropic", family = "opus" },
+		haiku = { provider = "anthropic", family = "haiku" },
+	}
+	local function version_key(id)
+		local out = {}
+		for n in id:gmatch("%d+") do
+			-- a date suffix (20250514) is not a version number
+			if #n < 8 then
+				out[#out + 1] = tonumber(n)
+			end
+		end
+		return out
+	end
+	local function newer_version(a, b)
+		local x, y = version_key(a), version_key(b)
+		for i = 1, math.max(#x, #y) do
+			if (x[i] or -1) ~= (y[i] or -1) then
+				return (x[i] or -1) > (y[i] or -1)
+			end
+		end
+		return a < b
+	end
+	function llm.alias_target(_, _, name)
+		local user = (mare.config.model_aliases or {})[name]
+		if type(user) == "string" then
+			return user
+		end
+		local b = BUILTIN_ALIASES[name]
+		if not b then
+			return nil
+		end
+		local best
+		for _, m in pairs(models) do
+			if
+				m.provider == b.provider
+				and not m.hidden
+				and m.id:find("%f[%w]" .. b.family .. "%f[%W]")
+				and (not best or newer_version(m.id, best.id))
+			then
+				best = m
+			end
+		end
+		return best and best.ref or nil
+	end
+	function llm.aliases(_, caller)
+		local out = {}
+		for a in pairs(BUILTIN_ALIASES) do
+			out[a] = llm.alias_target(llm, caller, a)
+		end
+		for a, ref in pairs(mare.config.model_aliases or {}) do
+			out[a] = ref
+		end
+		return out
+	end
+
+	function llm.resolve(_, caller, ref)
+		if not ref or ref == "" then
+			return nil
+		end
+		if models[ref] then
+			return models[ref]
+		end
+		local target = llm.alias_target(llm, caller, ref)
+		if target and target ~= ref then
+			return llm.resolve(llm, caller, target)
+		end
+		local prov, id = string.match(ref, "^([^/]+)/(.+)$")
+		-- a model whose provider plugin failed at startup or is disabled stays selectable
+		-- (config, /model, a resumed session) instead of silently falling back to another
+		-- provider; requests with it are refused by the request/ready vote below (SPEC §3.3) —
+		-- also before a bare id of another provider matches (openrouter lists
+		-- `anthropic/claude-…`)
+		local why = prov and provider_failure(prov)
+		if why then
+			return apply_overrides({
+				id = id,
+				name = id,
+				provider = prov,
+				ref = ref,
+				context_window = 128000,
+				max_output = 16384,
+				unavailable = why,
+			})
+		end
+		-- bare id: first match across providers
+		for _, m in pairs(models) do
+			if m.id == ref then
+				return m
+			end
+		end
+		if prov and providers[prov] then
+			local p = providers[prov]
+			local m = {
+				id = id,
+				name = id,
+				provider = prov,
+				ref = ref,
+				context_window = p.default_context or 128000,
+				max_output = p.default_max_output or 16384,
+				reasoning = p.default_reasoning,
+			}
+			return apply_overrides(m)
+		end
+		return nil
+	end
+
+	function llm.current(self, caller)
+		local m = self:resolve(caller, state.model)
+		if not m then
+			-- fall back to the first provider that reports being configured
+			for _, p in ipairs(self:providers(caller)) do
+				if p.default_model and (not p.is_configured or p.is_configured()) then
+					m = self:resolve(caller, p.name .. "/" .. p.default_model)
+					if m then
+						break
+					end
+				end
+			end
+		end
+		return m
+	end
+
+	--- set_model(ref, opts?) — opts.save = false: this session only (restored on resume), the
+	--- default in state.json stays as it is
+	function llm.set_model(self, caller, ref, opts)
+		local m = self:resolve(caller, ref)
+		if not m then
+			error("unknown model: " .. tostring(ref))
+		end
+		state.model = m.ref
+		if not (opts and opts.save == false) then
+			lib.save_state(ctx, "model", m.ref, true)
+			-- most recent first, at most 8 (the model-cycle key's list without favorites)
+			local recent = { m.ref }
+			for _, r in ipairs(state.recent) do
+				if r ~= m.ref and #recent < 8 then
+					recent[#recent + 1] = r
+				end
+			end
+			state.recent = recent
+			lib.save_state(ctx, "recent_models", recent, true)
+		end
+		ctx:emit("llm/model-changed", { model = m, effort = self:effort(caller) })
+		-- user-facing event for per-model settings: mare.on("model/changed", fn) (SPEC §9.1)
+		ctx:emit("model/changed", { model = m, ref = m.ref, provider = m.provider, id = m.id })
+		return m
+	end
+
+	--- recent() -> refs of recently chosen models, most recent first
+	function llm.recent(_, _)
+		return { table.unpack(state.recent) }
+	end
+
+	function llm.clamp_effort(_, _, model, effort)
+		effort = effort or state.effort
+		if not model or not model.reasoning then
+			return nil
+		end
+		-- a model's explicit mapping wins over the nearest-level rule (DeepSeek V4: its real
+		-- levels are low|high|max and its own API reads xhigh as max — not "the lower on a tie")
+		local mapped = model.effort_map and model.effort_map[effort]
+		if mapped then
+			return mapped
+		end
+		local avail = model.efforts or { "low", "medium", "high" }
+		local want = EFFORT_INDEX[effort] or EFFORT_INDEX.medium
+		local best, bestd = nil, math.huge
+		for _, e in ipairs(avail) do
+			local d = math.abs((EFFORT_INDEX[e] or 4) - want)
+			-- prefer the lower level on ties
+			if d < bestd or (d == bestd and (EFFORT_INDEX[e] or 0) < (EFFORT_INDEX[best] or 0)) then
+				best, bestd = e, d
+			end
+		end
+		return best
+	end
+
+	function llm.effort(self, caller)
+		return self:clamp_effort(caller, self:current(caller), state.effort) or state.effort
+	end
+	function llm.raw_effort(_, _)
+		return state.effort
+	end
+	function llm.set_effort(self, caller, e, opts)
+		if not EFFORT_INDEX[e] then
+			error("unknown effort: " .. tostring(e))
+		end
+		state.effort = e
+		if not (opts and opts.save == false) then
+			lib.save_state(ctx, "effort", e, true)
+		end
+		ctx:emit("llm/model-changed", { model = self:current(caller), effort = self:effort(caller) })
+	end
+
+	return { provider_failure = provider_failure }
+end
