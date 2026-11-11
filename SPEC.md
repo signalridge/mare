@@ -1064,7 +1064,7 @@ mare.tool.command {
 
 1. **沙箱**，实现照 dsh（`DSH/sandbox/sandbox`、`sandbox-local`、`sandbox-policy`、`fs-sandbox`、`bash-sandbox`）：
    - **后端**照 `sandbox-local`：Linux 依次尝试 bubblewrap 和 Landlock，有多个可用时各探测一次，选第一个能用的并缓存结果；macOS 用 Seatbelt，配置是“默认允许，`deny file-write*`，再按白名单放开写入”，所有路径先解析成真实路径（Seatbelt 按真实路径匹配，`/tmp` 实际是 `/private/tmp`）；bubblewrap 的配置是只读的宿主根目录、新的 `/dev`、私有 PID 命名空间里的 `/proc`，`workspace-write` 下再加一个临时的 `/tmp` 和可写目录的绑定；
-   - **按能力维度匹配，不只看有没有后端**（第 3.6 节第二部分）：后端声明自己能提供哪些能力：`fs_read`（限制读）、`fs_write`（限制写）、`net_block`（完全断网）、`net_proxy`（只能经 mare 的代理出网，直连被内核挡住）、`unix_socket`（限制 Unix socket）。**不限制派生进程**（2026-11-11 用户决定，同 Codex `sandboxing/src/seatbelt_base_policy.sbpl:10-12` 允许 fork/exec、dsh `sandbox/src/index.ts:25-28` 不管进程）；Linux 上 setuid 提权由 `no_new_privs` 挡住。各后端的实际能力：
+   - **按能力维度匹配，不只看有没有后端**（第 3.6 节第二部分）：后端声明自己能提供哪些能力：`fs_read`（限制读）、`fs_write`（限制写）、`net_block`（完全断网）、`net_proxy`（只能经 mare 的代理出网，直连被内核挡住）、`unix_socket`（限制 Unix socket）。**不限制派生进程**（2026-11-11 用户决定，同 Codex `sandboxing/src/seatbelt_base_policy.sbpl:10-12` 允许 fork/exec、dsh `sandbox/src/index.ts:25-28` 不管进程）；Linux 上 Landlock 和 bwrap 两条路径都由 `no_new_privs` 挡住 setuid 提权（bwrap 自己给沙箱子进程设，`bubblewrap.c:2907-2909`，实测子进程 `NoNewPrivs: 1`）。各后端的实际能力：
      **能力以后端运行时实际探测到的为准，不按后端名字推断**；下表分开写“现在已经实现的”和“计划实现的”，计划中的能力在实现并通过探测之前一律按“没有”处理：
      | 后端 | fs_read | fs_write | net_block | net_proxy | unix_socket |
      |---|---|---|---|---|---|
