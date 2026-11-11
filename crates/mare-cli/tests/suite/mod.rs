@@ -23,6 +23,7 @@ mod permissions;
 mod plugins;
 mod policy;
 mod process;
+mod prompt;
 mod providers;
 mod readiness;
 mod render;
