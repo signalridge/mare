@@ -41,5 +41,19 @@ return {
 			end
 			ctx.ui:invalidate("agent-approvals")
 		end)
+		-- a widget's styles are resolved when it is drawn: redraw after theme-default re-applies
+		-- the theme (a new terminal background, `mare.o.flavor` / `mare.o.theme`; lower priority =
+		-- after it), so a visible line never keeps the old colors
+		local function retheme()
+			if waiting[1] then
+				ctx.ui:invalidate("agent-approvals")
+			end
+		end
+		ctx:on("ui/background", retheme, { priority = -100 })
+		ctx:on("option/changed", function(ev)
+			if type(ev) == "table" and (ev.name == "flavor" or ev.name == "theme") then
+				retheme()
+			end
+		end, { priority = -100 })
 	end,
 }
