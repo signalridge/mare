@@ -241,7 +241,6 @@ impl Host {
             config: opts.config.clone(),
             args: opts.args.clone(),
         };
-        let _ = ui.hooks.set(mare_tui::hooks());
         mare_shared::profile::mark("host: before lua install");
         let mare = lua::install(&lua, &env)?;
         if let Some(ceiling) = ceiling {

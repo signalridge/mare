@@ -434,6 +434,7 @@ pub fn main() -> Result<()> {
     }
     // before any thread exists: no core dumps / debugger attach / LD_* or DYLD_* injection
     hardening::apply();
+    mare_shared::ui::install_hooks(mare_tui::hooks());
     mare_shared::profile::start();
     // sandbox capability probes (child processes) run while the rest of startup proceeds
     mare_binding::ossandbox::warm();

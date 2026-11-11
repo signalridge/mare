@@ -40,6 +40,7 @@ pub struct TestEnv {
 
 impl TestEnv {
     pub async fn new() -> Self {
+        mare_shared::ui::install_hooks(mare_tui::hooks());
         let lock = env_lock().lock_owned().await;
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();

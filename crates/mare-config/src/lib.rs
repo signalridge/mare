@@ -937,10 +937,6 @@ pub fn user_init() -> PathBuf {
     mare_shared::paths::config_dir().join("init.lua")
 }
 
-pub fn state_file() -> PathBuf {
-    mare_shared::paths::state_dir().join("state.json")
-}
-
 impl Config {
     /// Fill unset keys from state.json (runtime choices persisted by plugins, e.g. `/model`).
     /// Generic: whatever top-level keys plugins stored there; explicit init.lua values win.
@@ -979,7 +975,7 @@ impl Config {
 /// state.json's contents; a file that can't be parsed is reported (log) and ignored, never
 /// treated as an empty state that a later write would replace (writers refuse it: `mare.state`).
 pub fn read_state() -> Option<Value> {
-    let s = std::fs::read_to_string(state_file()).ok()?;
+    let s = std::fs::read_to_string(mare_shared::paths::state_file()).ok()?;
     if s.trim().is_empty() {
         return None;
     }
@@ -988,7 +984,7 @@ pub fn read_state() -> Option<Value> {
         Err(e) => {
             tracing::warn!(
                 "{} is corrupt (not valid JSON: {e}); saved runtime choices are ignored",
-                state_file().display()
+                mare_shared::paths::state_file().display()
             );
             None
         }

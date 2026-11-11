@@ -160,16 +160,10 @@ return {
 				pcall(ctx.session.record, ctx.session, "permission/" .. kind, data)
 			end
 		end
+		-- missing roots are skipped with a one-time notice (permissions.writable_roots)
+		local roots = require("permissions.writable_roots")
 		local function existing_dirs(list)
-			local out = {}
-			for _, p in ipairs(list or {}) do
-				local abs = mare.fs.resolve(p)
-				local st = mare.fs.stat(abs)
-				if st and st.kind == "dir" then
-					out[#out + 1] = abs
-				end
-			end
-			return out
+			return roots.existing(ctx, list)
 		end
 		local copy = lib.copy_deep
 
@@ -1570,6 +1564,9 @@ return {
 				lib.save_state(ctx, "sandbox_setup_hint_shown", true)
 				lines[#lines + 1] = "Network isn't sandboxed on this tier (PARTIAL): `mare sandbox setup`"
 				level = "warning"
+			end
+			for _, msg in ipairs(roots.ready()) do
+				mare.ui.notify(msg, "warning")
 			end
 			if #lines > 0 then
 				mare.ui.notify(table.concat(lines, "\n"), level)

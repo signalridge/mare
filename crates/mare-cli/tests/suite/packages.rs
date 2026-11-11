@@ -1005,6 +1005,78 @@ async fn a_failed_provider_plugin_blocks_only_its_selected_models() {
     .await
 }
 
+/// provider-openai-compat registers several providers: when it fails, only the names it declares
+/// (its built-in endpoints, its configured endpoints, `providers.<name>` over Chat Completions)
+/// are blamed on it — another failed provider plugin is not, and a misspelled provider is an
+/// unknown model, not an unavailable one.
+#[tokio::test]
+async fn a_failed_multi_provider_plugin_is_blamed_only_for_the_providers_it_declares() {
+    local(async {
+        let env = TestEnv::new().await;
+        user_plugin(
+            &env,
+            "provider-openai-compat",
+            "return { name = 'provider-openai-compat', inject = { 'llm' }, apply = function() error('compat sentinel') end }",
+        );
+        user_plugin(
+            &env,
+            "provider-other",
+            "return { name = 'provider-other', inject = { 'llm' }, apply = function() error('other sentinel') end }",
+        );
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { model = 'faux/echo',\n\
+               providers = { acct2 = { base_url = 'http://localhost:1/v1' } } }\n\
+             mare.plugin('provider-openai-compat', { endpoints = { myserver = { base_url = 'http://localhost:2/v1', models = {} } } })",
+        )
+        .unwrap();
+        let opts = env.host().user_config(false).no_session().opts;
+        let h = mare_host::Host::new(opts).await.expect("startup must not refuse a failed plugin");
+        global(&h, "L", h.service_table("llm").unwrap());
+        for declared in ["deepseek/x", "myserver/x", "acct2/x"] {
+            exec(&h, &format!("L:set_model(nil, '{declared}', {{ save = false }})")).await;
+            let reason = blocked_reason(&h).await.unwrap_or_else(|| panic!("{declared} must be unavailable"));
+            assert!(reason.contains("compat sentinel"), "{declared}: {reason}");
+            assert!(!reason.contains("other sentinel"), "{declared}: provider-other is not blamed: {reason}");
+        }
+        // its own plugin is still exact
+        exec(&h, "L:set_model(nil, 'other/x', { save = false })").await;
+        let reason = blocked_reason(&h).await.expect("provider-other failed");
+        assert!(reason.contains("other sentinel") && !reason.contains("compat sentinel"), "{reason}");
+        // a misspelled provider is unknown, whoever failed
+        let err: String = eval(&h, "local ok, e = pcall(L.set_model, L, nil, 'deepseeek/x', { save = false }); return tostring(e)").await;
+        assert!(err.contains("unknown model: deepseeek/x"), "{err}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The built-in endpoint names `llm.provider_failure` knows are the ones the plugin ships.
+#[tokio::test]
+async fn provider_failure_knows_the_endpoints_openai_compat_ships() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).no_session().build().await;
+        global(&h, "SRC", mare_plugin::loader::builtin_text("provider-openai-compat").unwrap().into_owned());
+        let (shipped, known): (Vec<String>, Vec<String>) = eval(
+            &h,
+            r#"
+            local def = load(SRC)()
+            local names = {}
+            for n in pairs(def.config.endpoints) do names[#names + 1] = n end
+            table.sort(names)
+            local known = { table.unpack(require("llm.provider_failure").COMPAT_BUILTIN) }
+            table.sort(known)
+            return names, known
+            "#,
+        )
+        .await;
+        assert_eq!(shipped, known);
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// SPEC §3.3 part two: a package's `skills/`, `prompts/`, `themes/` and `types/` are loaded
 /// besides its `plugins/` — skills and prompt templates by context (the user's own win on a
 /// name), themes by theme-default (`flavor = "<name>"`), types mirrored for LuaLS.

@@ -19,10 +19,6 @@ use mlua::{Function, Lua, Table, Value};
 
 use mare_shared::lua::{json_to_lua, lua_to_json, nil_err, rt_err};
 
-pub fn state_file() -> PathBuf {
-    mare_shared::paths::state_dir().join("state.json")
-}
-
 /// Parse the state file: `Ok(None)` when it is missing or empty, `Err` when it is corrupt.
 pub fn read(path: &Path) -> Result<Option<serde_json::Map<String, serde_json::Value>>, String> {
     let s = match std::fs::read_to_string(path) {
@@ -140,7 +136,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let t = lua.create_table()?;
     t.set(
         "read",
-        lua.create_function(|lua, ()| match read(&state_file()) {
+        lua.create_function(|lua, ()| match read(&mare_shared::paths::state_file()) {
             Ok(m) => Ok(mlua::MultiValue::from_vec(vec![json_to_lua(
                 lua,
                 &serde_json::Value::Object(m.unwrap_or_default()),
@@ -148,7 +144,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             Err(e) => nil_err(lua, e),
         })?,
     )?;
-    t.set("update", lua.create_function(|lua, f: Function| update(lua, state_file(), f))?)?;
+    t.set("update", lua.create_function(|lua, f: Function| update(lua, mare_shared::paths::state_file(), f))?)?;
     t.set(
         "set",
         lua.create_function(|lua, (key, value): (String, Value)| {
@@ -156,11 +152,11 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 t.set(key.as_str(), value.clone())?;
                 Ok(())
             })?;
-            update(lua, state_file(), f)?;
+            update(lua, mare_shared::paths::state_file(), f)?;
             Ok(())
         })?,
     )?;
-    t.set("path", state_file().to_string_lossy().into_owned())?;
+    t.set("path", mare_shared::paths::state_file().to_string_lossy().into_owned())?;
     mare.set("state", t)?;
     Ok(())
 }

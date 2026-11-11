@@ -60,7 +60,7 @@ pub trait ProcessBackend {
     fn exit_signal(status: &std::process::ExitStatus) -> Option<i32>;
 }
 
-/// A connected local IPC stream (Unix domain socket; a named pipe on Windows later).
+/// A connected local IPC stream (Unix domain socket; a named pipe on Windows).
 pub trait IpcStream: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> IpcStream for T {}
 
