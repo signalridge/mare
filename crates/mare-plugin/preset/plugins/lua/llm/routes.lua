@@ -69,15 +69,17 @@ return function(D)
 		return R.route_of(model)
 	end
 
-	-- wires: name → { stream = fn(endpoint, req, sink), plugin }. A provider plugin that speaks a
-	-- wire format registers it; a provider routing a model over that format looks it up per request,
-	-- so a disabled or failed wire plugin only affects the models on its route.
+	-- wires: name → { stream = fn(endpoint, req, sink), plugin, describe }. A provider plugin that
+	-- speaks a wire format registers it; a provider routing a model over that format looks it up
+	-- per request, so a disabled or failed wire plugin only affects the models on its route.
 	local wires = {}
 
-	--- register_wire(name, stream) — stream(endpoint, req, sink) -> assistant message; dropped when
-	--- the registering plugin is disposed
-	function llm.register_wire(_, caller, name, stream)
-		local w = { stream = stream, plugin = caller and caller.name }
+	--- register_wire(name, stream, describe?) — stream(endpoint, req, sink) -> assistant message;
+	--- describe = { route (the params route its requests use), path (appended to a gateway
+	--- route's address), auth = { header styles, the default first } }. Dropped when the
+	--- registering plugin is disposed
+	function llm.register_wire(_, caller, name, stream, describe)
+		local w = { stream = stream, plugin = caller and caller.name, describe = describe or {} }
 		wires[name] = w
 		if caller and caller.on_dispose then
 			caller:on_dispose(function()
@@ -92,6 +94,50 @@ return function(D)
 	function llm.wire(_, _, name)
 		local w = wires[name]
 		return w and w.stream, w and w.plugin
+	end
+
+	--- describe_wire(name) -> the registered wire's describe table (a copy) | nil
+	function llm.describe_wire(_, _, name)
+		local w = wires[name]
+		if not w then
+			return nil
+		end
+		local out = {}
+		for k, v in pairs(w.describe) do
+			out[k] = v
+		end
+		return out
+	end
+
+	--- wire_owner(name) -> the plugin that registered wire `name`, else the first plugin whose
+	--- definition declares it (`wires = { name }`, also while that plugin is off or failed) | nil
+	function llm.wire_owner(_, _, name)
+		local w = wires[name]
+		if w then
+			return w.plugin
+		end
+		return (mare.plugins and mare.plugins.declaring("wires", name) or {})[1]
+	end
+
+	--- known_routes() -> { route = true }: the routes something provides — a registered wire's
+	--- `describe.route`, a registered provider's `route` / `routes` (llm/params checks init.lua
+	--- rules against these)
+	function R.known_routes()
+		local out = {}
+		for _, w in pairs(wires) do
+			if type(w.describe.route) == "string" then
+				out[w.describe.route] = true
+			end
+		end
+		for _, p in pairs(providers) do
+			if type(p.route) == "string" then
+				out[p.route] = true
+			end
+			for r in pairs(type(p.routes) == "table" and p.routes or {}) do
+				out[r] = true
+			end
+		end
+		return out
 	end
 
 	return R

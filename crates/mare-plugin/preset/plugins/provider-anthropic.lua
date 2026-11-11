@@ -11,6 +11,10 @@ local M = {}
 return {
 	name = "provider-anthropic",
 	inject = { "llm" },
+	-- a provider: the minimal profile keeps it (SPEC §3.5.1)
+	tags = { "provider" },
+	-- the llm wire it registers (llm:register_wire), known even while this plugin is off
+	wires = { "anthropic-messages" },
 	config = {
 		base_url = "https://api.anthropic.com",
 		-- thinking budget per effort (non-adaptive models) and the room kept for the answer
@@ -32,9 +36,10 @@ return {
 		-- Messages request every provider on the Anthropic wire shares
 		require("provider-anthropic.wire")(M)
 		M.stream = require("provider-anthropic.stream")({ ctx = ctx, cfg = cfg, llm = llm, M = M })
+		-- Messages requests: {url}/v1/messages, the key as x-api-key (or Bearer: endpoint.auth)
 		llm:register_wire("anthropic-messages", function(e, req, sink)
 			return M.stream(e, req, sink)
-		end)
+		end, { route = "anthropic", path = "/v1/messages", auth = { "x-api-key", "bearer" } })
 
 		local function stream(req, sink)
 			local key = api_key()

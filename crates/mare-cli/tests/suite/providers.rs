@@ -21,6 +21,7 @@ mod retry;
 mod routes;
 mod streaming;
 mod transport;
+mod wires;
 
 /// Replays one request through `llm:stream` with a tool-call history (exercises tool results).
 const STREAM: &str = r#"

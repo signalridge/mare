@@ -12,6 +12,10 @@ local M = {}
 return {
 	name = "provider-openai",
 	inject = { "llm" },
+	-- a provider: the minimal profile keeps it (SPEC §3.5.1)
+	tags = { "provider" },
+	-- the llm wire it registers (llm:register_wire), known even while this plugin is off
+	wires = { "openai-responses" },
 	config = {
 		base_url = nil, -- API-key endpoint override (default https://api.openai.com/v1)
 		codex_base_url = "https://chatgpt.com/backend-api",

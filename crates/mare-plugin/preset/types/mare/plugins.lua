@@ -12,6 +12,8 @@
 ---@field origin? "builtin"|"package"|"user"|"project" where the registered definition comes from
 ---@field overrides? "builtin"|"package"|"user"|"project" the origin of the same-name definition it replaced (`override = true`)
 ---@field provide string[] the services its definition declares
+---@field tags string[] its definition's `tags` (also for a definition turned off by the config)
+---@field wires string[] its definition's `wires` (also for a definition turned off by the config)
 ---@field failure? mare.PluginFailure its latest startup or reload failure, until a full /reload succeeds
 
 --- A plugin or config file that failed at startup or in the latest full /reload (kept until a
@@ -39,3 +41,11 @@ function mare.plugins.list() end
 --- could not be read) and config files.
 ---@return mare.PluginFailure[]
 function mare.plugins.failures() end
+
+--- The plugins whose definition declares `value` in `field` ("tags" or "wires"): the defined
+--- ones in definition order, then the ones turned off by the config (`enabled = false`,
+--- `mare.builtins`). Read from the definitions, so a plugin that is off or failed still counts.
+---@param field "tags"|"wires"
+---@param value string
+---@return string[]
+function mare.plugins.declaring(field, value) end

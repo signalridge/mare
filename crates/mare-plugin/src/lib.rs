@@ -269,6 +269,21 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
 
 #[cfg(test)]
 mod tests {
+    /// `mare.builtins.profile = "minimal"` keeps a built-in by its definition's `tags`, not by a
+    /// `provider-` name: a tagged provider with any name stays, an untagged `provider-*` goes.
+    #[test]
+    fn the_minimal_profile_keeps_builtins_tagged_provider() {
+        use crate::loader::builtin_enabled;
+        let minimal = serde_json::json!({ "builtins": { "profile": "minimal" } });
+        let provider = ["provider".to_string()];
+        assert!(builtin_enabled("bedrock", &provider, &minimal), "tagged, any name");
+        assert!(!builtin_enabled("provider-x", &[], &minimal), "the name alone doesn't count");
+        assert!(builtin_enabled("llm", &[], &minimal), "a core built-in");
+        assert!(builtin_enabled("bedrock", &[], &serde_json::json!({})), "every built-in without a profile");
+        let off = serde_json::json!({ "builtins": { "profile": "minimal", "disabled": ["bedrock"] } });
+        assert!(!builtin_enabled("bedrock", &provider, &off), "an explicit disable still wins");
+    }
+
     /// `types_texts()` ships exactly the files in `preset/types/` (a new namespace file must be
     /// listed, a removed one dropped), and each listed text is that file.
     #[test]

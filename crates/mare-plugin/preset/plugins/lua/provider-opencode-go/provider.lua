@@ -47,33 +47,46 @@ return function(D)
 		return legacy.base_url or llm:base_url(NAME, cfg.base_url .. (rc.path or "/openai/v1"))
 	end
 
-	--- the endpoint of `route` for the request (the wire's `endpoint` table)
+	--- the address of `route` without the wire's own path (the responses route keeps its legacy
+	--- and `mare.provider` addresses)
+	local function route_base(route, rc)
+		if route == "responses" then
+			return responses_base(rc)
+		end
+		return cfg.base_url .. (rc.path or "")
+	end
+
+	--- the address of `route`: its base and the wire's path (`describe`); nil while the wire
+	--- isn't registered
+	local function route_url(route, rc)
+		local d = llm:describe_wire(rc.wire)
+		return d and (route_base(route, rc) .. (d.path or ""))
+	end
+
+	--- the endpoint of `route` for the request (the wire's `endpoint` table): the same fields
+	--- on every route; the gateway takes the key as Bearer unless the route says otherwise
 	local function endpoint(route, rc, req, key)
 		local e = {
 			provider = NAME,
 			label = LABEL,
 			route = route,
+			url = route_url(route, rc),
+			key = key,
+			auth = rc.auth or "bearer",
+			transport = "auto",
+			headers = {},
 			session_header = session_header,
 			drop_fields = rc.drop_fields or (route == "responses" and legacy.drop_fields) or {},
 			custom_tools = custom_tools,
 		}
-		if rc.wire == "openai-responses" then
-			e.url = responses_base(rc) .. "/responses"
-			e.headers = { ["authorization"] = "Bearer " .. key, ["accept"] = "text/event-stream" }
+		if session_header and req.session_id then
+			e.headers[session_header] = req.session_id
+		end
+		local m = req.model
+		if m.replay_unsigned_thinking ~= nil then
+			e.replay_unsigned_thinking = m.replay_unsigned_thinking
 		else
-			e.url = cfg.base_url .. (rc.path or "") .. "/v1/messages"
-			e.key, e.auth = key, rc.auth or "bearer"
-			e.transport = "auto"
-			e.headers = {}
-			if session_header and req.session_id then
-				e.headers[session_header] = req.session_id
-			end
-			local m = req.model
-			if m.replay_unsigned_thinking ~= nil then
-				e.replay_unsigned_thinking = m.replay_unsigned_thinking
-			else
-				e.replay_unsigned_thinking = rc.replay_unsigned_thinking == true
-			end
+			e.replay_unsigned_thinking = rc.replay_unsigned_thinking == true
 		end
 		return e
 	end
@@ -94,9 +107,10 @@ return function(D)
 		if llm:wire(rc.wire) then
 			return nil
 		end
-		local plugin = rc.plugin or "?"
+		-- the plugin declaring the wire (`wires = { … }` in its definition), even while it is off
+		local plugin = llm:wire_owner(rc.wire)
 		local why
-		local st = mare.plugins and mare.plugins.status(plugin)
+		local st = plugin and mare.plugins and mare.plugins.status(plugin)
 		if st and st.disabled then
 			why = ("plugin %s is disabled"):format(plugin)
 		elseif st and st.failure then
@@ -257,17 +271,17 @@ return function(D)
 		},
 	})
 
-	-- `mare doctor` / `/doctor`: each route's address and wire, and the deprecated config
+	-- `mare doctor` / `/doctor`: each route's address and wire, and the deprecated config (a
+	-- route whose wire isn't registered shows its base address)
 	ctx:on("doctor", function(checks)
 		local parts = {}
 		for name, rc in pairs(routes()) do
-			local ok = llm:wire(rc.wire) ~= nil
+			local url = route_url(name, rc)
 			parts[#parts + 1] = ("%s → %s (%s%s)"):format(
 				name,
-				rc.wire == "openai-responses" and (responses_base(rc) .. "/responses")
-					or (cfg.base_url .. (rc.path or "") .. "/v1/messages"),
+				url or route_base(name, rc),
 				tostring(rc.wire),
-				ok and "" or ", unavailable"
+				url and "" or ", unavailable"
 			)
 		end
 		table.sort(parts)
