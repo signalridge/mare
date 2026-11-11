@@ -59,6 +59,7 @@ impl App {
             editor_prompt: "❯ ".into(),
             editor_placeholder: None,
             editor_busy_placeholder: None,
+            shell_style: None,
             editor_border: None,
             attachments: vec![],
             image_counter: 0,
@@ -91,7 +92,6 @@ impl App {
             sel_top: 1,
         };
         app.renderer.height = h as usize;
-        app.editor.enable_shell_mode();
         app
     }
 }

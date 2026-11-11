@@ -159,6 +159,15 @@ pub struct SelectReply {
     pub filter: String,
 }
 
+/// How the input looks in shell mode (SPEC §6.8, Claude Code bash mode): set by the plugin that
+/// owns shell mode through `mare.ui.editor_config{ shell = … }`.
+#[derive(Debug, Clone, Default)]
+pub struct ShellStyle {
+    pub placeholder: String,
+    pub private_placeholder: String,
+    pub border: Option<String>,
+}
+
 pub enum UiCmd {
     BlockPush {
         id: u64,
@@ -186,10 +195,14 @@ pub enum UiCmd {
         align: String,
         order: i64,
         node: Option<Node>,
+        /// a left segment that stays whole on a narrow terminal (the rest gives way first)
+        keep: bool,
     },
     Working {
         label: Option<String>,
         detail: Option<String>,
+        /// a shell command the background key can move aside (the core words the key hint)
+        background: bool,
     },
     Notify {
         text: String,
@@ -273,6 +286,9 @@ pub enum UiCmd {
         placeholder: Option<String>,
         busy_placeholder: Option<String>,
         border: Option<String>,
+        /// `Some(Some(style))` turns shell mode (`!` / `!!` on an empty input) on with that look,
+        /// `Some(None)` turns it off; without a plugin that sets it there is no shell mode
+        shell: Option<Option<ShellStyle>>,
     },
     EditorHint {
         text: String,

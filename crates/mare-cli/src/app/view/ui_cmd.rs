@@ -71,16 +71,16 @@ impl App {
                     self.widgets.insert((slot, order, id), n);
                 }
             }
-            UiCmd::Status { id, align, order, node } => {
+            UiCmd::Status { id, align, order, node, keep } => {
                 self.status.retain(|k, _| k.2 != id);
                 if let Some(n) = node {
-                    self.status.insert((align, order, id), n);
+                    self.status.insert((align, order, id), (n, keep));
                 }
             }
-            UiCmd::Working { label, detail } => match label {
+            UiCmd::Working { label, detail, background } => match label {
                 Some(l) => {
                     let started = self.working.as_ref().map(|w| w.2).unwrap_or_else(Instant::now);
-                    self.working = Some((l, detail, started));
+                    self.working = Some((l, detail, started, background));
                 }
                 None => self.working = None,
             },
@@ -197,7 +197,7 @@ impl App {
                     self.editor.set_text(&text)
                 }
             }
-            UiCmd::EditorConfig { prompt, placeholder, busy_placeholder, border } => {
+            UiCmd::EditorConfig { prompt, placeholder, busy_placeholder, border, shell } => {
                 if let Some(p) = prompt {
                     self.editor_prompt = p;
                 }
@@ -209,6 +209,17 @@ impl App {
                 }
                 if border.is_some() {
                     self.editor_border = border;
+                }
+                match shell {
+                    Some(Some(style)) => {
+                        self.editor.enable_shell_mode();
+                        self.shell_style = Some(style);
+                    }
+                    Some(None) => {
+                        self.editor.disable_shell_mode();
+                        self.shell_style = None;
+                    }
+                    None => {}
                 }
             }
             UiCmd::EditorHint { text } => self.hint = if text.is_empty() { None } else { Some(text) },

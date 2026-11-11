@@ -132,13 +132,14 @@ return function(D)
 		cur.text = nil
 	end
 
-	local function working(label)
+	local function working(label, background)
 		local tokens = cur.out_chars // 4
 		U.working(
 			label,
 			tokens > 0
 					and ("↓ %s tokens"):format(tokens >= 1000 and ("%.1fk"):format(tokens / 1000) or tostring(tokens))
-				or nil
+				or nil,
+			background and { background = true } or nil
 		)
 	end
 
@@ -234,10 +235,13 @@ return function(D)
 		local id = U.push("tool", { node = node })
 		cur.tools[call.id] = { id = id, call = call, last = 0 }
 		-- the tool's verb in the present tense when it has one ("Editing", SPEC §6.8)
-		-- shell commands keep "Running bash" unless `verbs.shell` says otherwise: the core offers
-		-- the background key under that label
+		-- shell commands carry `background`: the core offers the background key under them,
+		-- whatever `verbs.shell` words the label
 		local shell = call.name == "bash" or call.name == "powershell"
-		working(W.verb(shell and "shell" or "tool", U.ToolCall:verb(call.name, "running") or ("Running " .. call.name)))
+		working(
+			W.verb(shell and "shell" or "tool", U.ToolCall:verb(call.name, "running") or ("Running " .. call.name)),
+			shell
+		)
 	end)
 
 	ctx:on("agent/tool-update", function(ev)

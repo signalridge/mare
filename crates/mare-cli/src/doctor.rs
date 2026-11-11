@@ -295,20 +295,6 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
                 };
                 r.line(true, "  override", &format!("{name} overrides {what} {name}"));
             }
-            // configured writable directories that don't exist: the permissions plugin skips them
-            // (sandbox roots must be existing directories) — say so instead of silently
-            let missing = missing_writable_dirs(&host.kernel.config(), cwd);
-            if !missing.is_empty() {
-                r.check(
-                    false,
-                    true,
-                    "sandbox writable",
-                    &format!(
-                        "configured writable directories don't exist and are skipped (not writable in the sandbox): {}",
-                        missing.join(", ")
-                    ),
-                );
-            }
             let lua = host.lua();
             let policy = mare_binding::ossandbox::current(lua);
             let sandbox = policy.as_ref().map_or("none", |p| p.level.as_str());
@@ -400,9 +386,6 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
     }
 }
 
-/// The `permissions` plugin's configured writable directories (`writable`, and each extra preset's
-/// `writable`) that aren't existing directories, resolved like `mare.fs.resolve` (`~` expanded,
-/// relative to `cwd`). The plugin drops these from the sandbox roots without a word.
 /// The session index (`<sessions>/index.sqlite`, SPEC §6.7): ok / created / rebuilt (an
 /// unusable file set aside) / degraded (can't be opened: listings scan the session files), and
 /// its rows against the session files after a reconcile.
@@ -431,23 +414,6 @@ fn session_index(r: &mut Report, root: &Path) {
     let ok = !warn && note.is_empty() && rows == files as i64;
     let detail = format!("{state}: {rows} rows, {files} session files ({} journal){note}", ix.journal_mode());
     r.check(ok, true, "session index", &detail);
-}
-
-fn missing_writable_dirs(config: &serde_json::Value, cwd: &Path) -> Vec<String> {
-    let Some(perm) = config.get("plugins").and_then(|p| p.get("permissions")) else { return vec![] };
-    let mut lists = vec![perm.get("writable")];
-    if let Some(presets) = perm.get("presets").and_then(|p| p.as_object()) {
-        lists.extend(presets.values().map(|p| p.get("writable")));
-    }
-    let mut out: Vec<String> = vec![];
-    for raw in lists.into_iter().flatten().filter_map(|l| l.as_array()).flatten().filter_map(|v| v.as_str()) {
-        let p = mare_binding::ossandbox::expand(raw, cwd);
-        let shown = p.display().to_string();
-        if !p.is_dir() && !out.contains(&shown) {
-            out.push(shown);
-        }
-    }
-    out
 }
 
 /// Directory and permission checks; with `fix`, create missing directories and set 0700 / 0600.

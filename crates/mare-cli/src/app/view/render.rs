@@ -16,8 +16,8 @@ impl App {
     /// shell command, the key that moves it to the background. Inside tmux Ctrl+B is the prefix:
     /// tmux passes it on only when pressed twice (prefix, prefix), so the hint says so and names
     /// the conflict.
-    fn background_hint(&self, label: &str) -> Option<String> {
-        if !matches!(label, "Running bash" | "Running powershell") {
+    fn background_hint(&self, background: bool) -> Option<String> {
+        if !background {
             return None;
         }
         let key = *self.keymap.keys_for("background", Layer::Editor).first()?;
@@ -148,9 +148,9 @@ impl App {
                 Span::styled(format!("{} ", spinner_glyph(frame)), theme.fg("MareSpinner")),
                 Span::styled(STOP_HINT, theme.fg("dim")),
             ]));
-        } else if let Some((label, detail, started)) = &self.working {
+        } else if let Some((label, detail, started, background)) = &self.working {
             let secs = started.elapsed().as_secs();
-            let bg = self.background_hint(label);
+            let bg = self.background_hint(*background);
             // a plugin's `mare.ui.Working:render` draws it (animated by the core); without one,
             // the built-in line
             if let Some(n) = self.working_node(label, detail.as_deref(), secs, bg.as_slice(), &theme) {
@@ -264,20 +264,27 @@ impl App {
         } else {
             self.editor_placeholder.clone().unwrap_or_else(|| "Ask mare anything… (@ files, / commands, ? keys)".into())
         };
-        // shell mode (SPEC §6.8, Claude Code bash mode): `!` on an empty input enters it; the
-        // marks become the prompt (`! ` / `!! `) and the border takes the accent color
+        // shell mode (SPEC §6.8, Claude Code bash mode; the look comes from the plugin that owns
+        // it): `!` on an empty input enters it; the marks become the prompt (`! ` / `!! `)
         let shell = self.editor.shell_level();
-        let bash_mode = shell > 0;
-        let placeholder = match shell {
-            0 => placeholder,
-            1 => "Shell command… (esc to leave shell mode)".into(),
-            _ => "Shell command, output kept out of the context… (esc to leave)".into(),
+        let style = self.shell_style.as_ref().filter(|_| shell > 0);
+        let placeholder = match style {
+            None => placeholder,
+            Some(s) if shell == 1 => s.placeholder.clone(),
+            Some(s) => s.private_placeholder.clone(),
         };
         let opts = EditorRenderOpts {
-            prompt: if bash_mode { format!("{} ", "!".repeat(shell as usize)) } else { self.editor_prompt.clone() },
+            prompt: if style.is_some() {
+                format!("{} ", "!".repeat(shell as usize))
+            } else {
+                self.editor_prompt.clone()
+            },
             placeholder,
             max_height: (self.height / 3).max(3),
-            border_color: if bash_mode { Some("MareAccent".into()) } else { self.editor_border.clone() },
+            border_color: match style {
+                Some(s) => s.border.clone(),
+                None => self.editor_border.clone(),
+            },
         };
         let r = self.editor.render(w, &theme, &opts);
         let mut editor_top = live.len();
@@ -438,9 +445,9 @@ impl App {
         let sep = Span::styled(" · ", theme.fg("subtle"));
         let mut left: Vec<Span> = vec![Span::raw("  ")];
         let mut right: Vec<Span> = vec![];
-        // spans of the first left segment (the permission-mode badge): kept when narrow
+        // the left segments flagged `keep` (the permission-mode badge): whole when narrow
         let mut badge_end = 0;
-        for ((align, _, _), n) in &self.status {
+        for ((align, _, _), (n, keep)) in &self.status {
             let spans: Vec<Span> =
                 render_node(n, w, theme, frame).into_iter().next().map(|l| l.spans).unwrap_or_default();
             if spans.is_empty() {
@@ -451,7 +458,7 @@ impl App {
                 target.push(sep.clone());
             }
             target.extend(spans);
-            if align != "right" && badge_end == 0 {
+            if align != "right" && *keep {
                 badge_end = left.len();
             }
         }

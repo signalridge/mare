@@ -163,6 +163,12 @@ impl Editor {
         self.shell_enabled = true;
     }
 
+    /// Back to a literal `!` (the plugin that owns shell mode went away); leaves shell mode.
+    pub fn disable_shell_mode(&mut self) {
+        self.shell_enabled = false;
+        self.shell = 0;
+    }
+
     /// 0: normal input; 1: `!` shell mode; 2: `!!` (output kept out of the context).
     pub fn shell_level(&self) -> u8 {
         self.shell

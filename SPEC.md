@@ -1660,7 +1660,7 @@ xx...xx....xx. ........xx xx...... .xxxxxxx..
 - **工作目录只有一条显示规则**（`mare.ui.display_path`）：家目录写成 `~`，太长时保留最后几级、前面写 `…/`（照 Codex，2026-11-09 实测发现原来从末尾截断把最有用的部分截掉了）；状态栏、启动画面、信任浮层都用它；状态栏只在宽度 ≥100 时显示目录段；
 - **每轮结束加一行暗色收尾**：`worked 4s · 1.2k tokens · 02:46`（tokens 是本轮的输出 token），中断时显示 `interrupted after 4s`（照 Claude Code 的 “Crunched for 4s”、Codex 的 “Worked for 11s”）；
 - **用户消息用整行选中色背景**，保留 `❯` 提示符（照 Codex，回看滚动历史时容易找到）；
-- **状态栏太窄时**：权限模式徽标保持完整，先截左侧其余内容，再从右侧末尾截断（照 Codex `footer.rs:1993`）；
+- **状态栏太窄时**：权限模式徽标保持完整，先截左侧其余内容，再从右侧末尾截断（照 Codex `footer.rs:1993`）；“保持完整”由状态段的 `keep` 标志声明（`mare.ui.set_status(id, align, node, order, keep)`，`ui` 插件的左侧段带它），核心不再把“第一个左段”当作徽标；
 
 **可访问性和降级**：遵守 `NO_COLOR`（不输出颜色，只保留粗体、下划线和反色；反色要保留，否则选中行看不出来）、`TERM=dumb`（不用任何光标移动，退回一行一行的纯文本输出）；`mare.o.reduce_motion = true` 关掉 spinner 动画和 logo 动效，改成静态的状态文字；界面文字用英文，提示词和文档的语言跟随用户配置。
 
@@ -1923,7 +1923,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 | 4. 工具或命令正在运行 | 中断：进程组先 SIGINT，1 秒后 SIGTERM，宽限期后 SIGKILL | 同 Esc；**停止过程中再按一次 Ctrl+C，立即 SIGKILL 整个进程组**，不再等宽限期；底部提示 “stopping… (Ctrl+C again to force)” | 同状态 3 | mare 已有的逐级升级（第 3.6 节第五部分）；Codex、pi 直接 `killpg(SIGKILL)` |
 | 5. 审批弹窗 | **拒绝这一次调用**，本轮继续 | 拒绝并中断本轮 | 无动作 | Claude Code（Esc 拒绝该工具）；Codex `approval_overlay.rs:576`（Ctrl+C 取消本轮） |
 | 6. 浮层、选择器打开（`/resume`、`/model`、`Ctrl+T`；浮层上叠着弹窗时最上层是弹窗，见第 6.1 节） | 关闭最上层 | 关闭最上层 | 无动作 | Codex `bottom_pane/mod.rs:627`、pi、Kimi |
-| 4b. 前台命令正在运行 | — | — | — | **Ctrl+B 把它转成后台任务**（Kimi `foreground-task.ts`、`shell-run.ts:177` 的 “ctrl+b to run in background”，Claude Code changelog），运行中的命令下方提示这个键；在 tmux 里 Ctrl+B 是前缀键，要按两次（tmux 会把第二次转给程序），这时显示按键冲突提示 |
+| 4b. 前台命令正在运行 | — | — | — | **Ctrl+B 把它转成后台任务**（Kimi `foreground-task.ts`、`shell-run.ts:177` 的 “ctrl+b to run in background”，Claude Code changelog），运行中的命令下方提示这个键（由 `mare.ui.working(label, detail, {background = true})` 的标志决定，核心不看标签文字；`shell-mode` 的 `!` 输入模式及其占位符、边框由该插件用 `mare.ui.editor_config{ shell = … }` 开启和描述，关掉插件即没有 shell 模式）；在 tmux 里 Ctrl+B 是前缀键，要按两次（tmux 会把第二次转给程序），这时显示按键冲突提示 |
 | 3b. 选中或正在编辑一条排队消息（状态 3 的子状态） | 退出选择，或放弃修改（原文留在队列里），**不中断本轮**；再按一次 Esc 才是状态 3 的中断 | 同状态 3 | 同状态 3 | Claude Code `CHANGELOG.md:794`；第 6.8 节 |
 | 7. `/`、`@` 补全菜单打开 | 只关菜单，**绝不中断** | 关菜单 | 无动作 | Codex `bottom_pane/mod.rs:1349`、Cursor |
 | 8. `!` shell 模式 | 输入为空时退出 shell 模式；命令运行中时中止命令 | 中止正在运行的命令；空闲时同状态 1、2 | 同状态 1、2 | pi `interactive-mode.ts:3186-3213`、Codex `chat_composer.rs:3279` |
