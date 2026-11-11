@@ -13,6 +13,7 @@ use mare_plugin::{self as lua, Env, Mode};
 use mare_shared::ui::UiShared;
 
 pub mod agent;
+mod approval_queue;
 mod plugin_failures;
 
 pub use plugin_failures::ESSENTIAL_PLUGINS;
@@ -694,12 +695,19 @@ impl Host {
             self.lua().app_data_ref::<agent::ChildEventsRx>().and_then(|r| r.0.lock().ok().and_then(|mut g| g.take()));
         let Some(mut rx) = rx else { return };
         // child approvals: answered one at a time, in arrival order (queued, never dropped)
-        let (atx, mut arx) = tokio::sync::mpsc::unbounded_channel::<agent::ChildApproval>();
+        // (the waiting ones are announced as `agent/approval-queue`, see approval_queue.rs)
+        let (atx, mut arx) = tokio::sync::mpsc::unbounded_channel::<(u64, agent::ChildApproval)>();
+        let queue = std::rc::Rc::new(approval_queue::ApprovalQueue::default());
         let weak = Arc::downgrade(self);
+        let q = queue.clone();
         tokio::task::spawn_local(async move {
-            while let Some(a) = arx.recv().await {
+            while let Some((ticket, a)) = arx.recv().await {
+                q.remove(ticket);
                 match weak.upgrade() {
-                    Some(h) => h.answer_child_approval(a).await,
+                    Some(h) => {
+                        h.kernel.emit_json("agent/approval-queue", q.event()).await;
+                        h.answer_child_approval(a).await
+                    }
                     None => {
                         let _ = a.reply.send(child_unavailable("the parent session ended"));
                     }
@@ -718,8 +726,13 @@ impl Host {
                         h.kernel.emit_json("agent/child-end", serde_json::json!({ "id": id, "ok": ok })).await
                     }
                     agent::ChildEvent::Approval(a) => {
-                        if let Err(e) = atx.send(*a) {
-                            let _ = e.0.reply.send(child_unavailable("the parent session ended"));
+                        // announced before it can be dequeued: the answering side's removal is
+                        // always the later event
+                        let ticket = queue.push(&a.origin);
+                        h.kernel.emit_json("agent/approval-queue", queue.event()).await;
+                        if let Err(e) = atx.send((ticket, *a)) {
+                            queue.remove(ticket);
+                            let _ = e.0.1.reply.send(child_unavailable("the parent session ended"));
                         }
                     }
                 }
@@ -1617,7 +1630,15 @@ fn child_unavailable(reason: &str) -> serde_json::Value {
 const CHILD_APPROVAL_DIALOG: &str = r#"
 return function(call, info, verdict)
     local o = call.origin or {}
+    -- the source agent (Codex names the thread an approval comes from): label, the run it
+    -- belongs to (a workflow's run / phase) and its task
     local who = tostring(o.label or o.agent_id or "sub-agent")
+    if o.run_id then
+        who = who .. " · run " .. tostring(o.run_id)
+    end
+    if o.phase then
+        who = who .. " · " .. tostring(o.phase)
+    end
     if o.task then
         who = who .. " · " .. tostring(o.task)
     end

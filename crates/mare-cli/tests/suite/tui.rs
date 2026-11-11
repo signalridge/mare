@@ -1923,6 +1923,22 @@ async fn dropped_image_paths_become_image_attachments() {
     .await
 }
 
+/// Sub-agent approvals waiting behind the open one show as one line at the bottom
+/// (`agent/approval-queue`; Codex `pending_thread_approvals.rs`): the oldest and how many more;
+/// gone once nobody waits.
+#[tokio::test]
+async fn waiting_child_approvals_show_one_line_at_the_bottom() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        let pending = json!({ "pending": [{ "label": "explorer", "run_id": "2" }, { "agent_id": "agent-5" }] });
+        t.vt.host.emit_json("agent/approval-queue", pending).await;
+        t.until("the queue line", |s| s.contains("! approval needed: explorer · run 2 (+1)")).await;
+        t.vt.host.emit_json("agent/approval-queue", json!({ "pending": [] })).await;
+        t.until("the line to go", |s| !s.contains("approval needed")).await;
+    })
+    .await
+}
+
 /// A key binding written as a coroutine of its own (`coroutine.wrap(function() … end)()`) can
 /// wait on a dialog: the async wait passes through the inner coroutine (it used to end there —
 /// the dialog opened, but its answer went nowhere).
