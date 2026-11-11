@@ -83,23 +83,31 @@ async fn cancelling_during_the_prepare_backoff_stops_at_once() {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "must not run" }])).no_session().build().await;
         expose(&h);
-        // the server asks for 1.5 s between tries: two of them would take 3 s
-        let slow = "{ message = 'rate limited', kind = 'rate_limit', retryable = true, retry_after_ms = 1500 }";
+        // The server asks for 30 s between tries. llm/prepare only honours a wait up to MAX_WAIT_MS
+        // (2 s) within BUDGET_MS (5 s), so lift both for this test: the abort then lands inside the
+        // first backoff however slow the runner is, and a backoff that ignored the cancel would be
+        // caught by the latency bound below.
+        exec(&h, "local p = require('llm.prepare'); p.MAX_WAIT_MS, p.BUDGET_MS = 600000, 600000").await;
+        let slow = "{ message = 'rate limited', kind = 'rate_limit', retryable = true, retry_after_ms = 30000 }";
         stub_prepare(&h, slow, "true").await;
         exec(&h, "REQUEST_BUILDS = 0; C:on('request/build', function(req) REQUEST_BUILDS = REQUEST_BUILDS + 1; return req end)").await;
         let worker = h.clone();
         let prompt = tokio::task::spawn_local(async move { worker.prompt("cancel me", json!({})).await });
-        wait_until(5, "the first prepare", || {
+        wait_until(WAIT_SECS, "the first prepare", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return PREPARES == 1 and A:busy(nil)").await }
         })
         .await;
+        // the ceiling only guards a hang; "at once" is the separate latency bound below
+        let aborted_at = std::time::Instant::now();
         h.abort().await.unwrap();
-        let result = tokio::time::timeout(std::time::Duration::from_secs(1), prompt)
+        let result = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), prompt)
             .await
             .expect("Esc did not end the backoff")
             .unwrap()
             .unwrap();
+        let stop = aborted_at.elapsed();
+        assert!(stop < std::time::Duration::from_secs(5), "the backoff took {stop:?} to stop after the abort");
         assert!(result["error"].as_str().is_some_and(|e| e.contains("abort")), "{result}");
         assert!(result["not_sent"].is_null(), "cancelled, not refused: {result}");
         assert_eq!(eval::<i64>(&h, "return PREPARES").await, 1, "no attempt after the cancel");

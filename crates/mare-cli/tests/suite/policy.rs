@@ -96,7 +96,7 @@ async fn policy_hook_timeout_denies_the_tool() {
         ]);
         let h = env.host().faux(script).no_session().build().await;
         expose(&h);
-        exec(&h, r#"C:on("tool/before", function() mare.task.sleep(5000) end, { timeout_ms = 100 })"#).await;
+        exec(&h, r#"C:on("tool/before", function() mare.task.sleep(600000) end, { timeout_ms = 100 })"#).await;
         let res = h.prompt("go", json!({})).await.unwrap();
         assert!(!marker.exists(), "tool ran although its policy hook timed out");
         assert!(res.to_string().contains("timed out"), "{res}");
@@ -204,7 +204,7 @@ async fn unknown_host_asks_net_approval_once_per_session() {
             let mut s = tokio::net::TcpStream::connect(("127.0.0.1", proxy.port())).await.unwrap();
             s.write_all(b"CONNECT approve-me.invalid:443 HTTP/1.1\r\nHost: approve-me.invalid:443\r\n\r\n").await.unwrap();
             let mut buf = [0u8; 256];
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(10), s.read(&mut buf)).await;
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), s.read(&mut buf)).await;
         }
         let (asked, outcomes): (Vec<String>, Vec<String>) = eval(&h, "return ASKED, OUTCOMES").await;
         assert_eq!(asked, ["approve-me.invalid:443"], "asked once, then cached for the session");

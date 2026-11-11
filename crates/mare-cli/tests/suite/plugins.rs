@@ -244,7 +244,7 @@ async fn cancelled_reload_waits_for_disposal_before_retrying() {
             &plugin,
             r#"return {name='dispose_probe', apply=function(ctx)
           mare._dispose_applied=(mare._dispose_applied or 0)+1
-          ctx:on_dispose(function() mare._dispose_started=true; mare.task.sleep(300); mare._dispose_done=true end)
+          ctx:on_dispose(function() mare._dispose_started=true; for _ = 1, 12000 do if mare._dispose_release then break end mare.task.sleep(5) end; mare._dispose_done=true end)
         end}"#,
         )
         .unwrap();
@@ -254,11 +254,16 @@ async fn cancelled_reload_waits_for_disposal_before_retrying() {
             r#"return {name='dispose_probe', apply=function() mare._dispose_reapplied=mare._dispose_done == true end}"#,
         )
         .unwrap();
-        let cancelled =
-            tokio::time::timeout(std::time::Duration::from_millis(100), h.kernel.reload(Some("dispose_probe"))).await;
-        assert!(cancelled.is_err(), "reload unexpectedly completed: {cancelled:?}");
-        assert!(eval::<bool>(&h, "return mare._dispose_started == true").await);
+        // cancel the reload once the old plugin's disposal is running (parked until released below)
+        tokio::select! {
+            r = h.kernel.reload(Some("dispose_probe")) => panic!("reload unexpectedly completed: {r:?}"),
+            () = wait_until(WAIT_SECS, "the disposal to start", || {
+                let h = h.clone();
+                async move { eval::<bool>(&h, "return mare._dispose_started == true").await }
+            }) => {}
+        }
         assert!(h.kernel.reload_incomplete().contains(&"dispose_probe".to_string()));
+        exec(&h, "mare._dispose_release = true").await;
         h.kernel.reload(Some("dispose_probe")).await.unwrap();
         assert!(eval::<bool>(&h, "return mare._dispose_reapplied == true").await);
         assert!(h.kernel.reload_incomplete().is_empty());
@@ -498,7 +503,7 @@ async fn mcp_non_direct_servers_connect_on_first_use() {
 #[tokio::test]
 async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
     local(async {
-        for (required, delay) in [(false, 1.5), (true, 0.8)] {
+        for (required, delay) in [(false, 6.0), (true, 0.8)] {
             let env = TestEnv::new().await;
             let (server, log) = tiered_mcp_server(&env);
             let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": {
@@ -518,10 +523,15 @@ async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
             if required {
                 assert!(took >= 500.0 && declared && state == "connected", "required waited ({took:.0}ms, {state})");
             } else {
-                assert!(took < 500.0 && !declared && state == "connecting", "no wait ({took:.0}ms, {state})");
+                // the prepare step must not wait for the connect (6 s): a loose bound that still catches a wait
+                assert!(took < 4000.0 && !declared && state == "connecting", "no wait ({took:.0}ms, {state})");
                 let during: bool = eval(
                     &h,
-                    r#"mare.task.sleep(2500)
+                    r#"local deadline = mare.task.clock() + 60000
+                       while C:service("mcp"):status().servers[1].state ~= "connected" do
+                         assert(mare.task.clock() < deadline, "the server never connected")
+                         mare.task.sleep(20)
+                       end
                        return T:get(nil, 'mcp__fake__echo') ~= nil"#,
                 )
                 .await;

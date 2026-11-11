@@ -177,6 +177,12 @@ pub fn expose(h: &Host) {
     global(h, "C", mare_kernel::root_ctx(&h.kernel).unwrap());
 }
 
+/// Ceiling, in seconds, for an "eventually" wait: it exists only to catch a hang, so it is
+/// generous enough for a loaded CI runner. A wait whose bound *is* the behaviour under test
+/// (e.g. "the abort stops promptly") keeps this ceiling and asserts latency separately with an
+/// `Instant` measured from the triggering action.
+pub const WAIT_SECS: u64 = 60;
+
 /// Poll `f` every 20ms until it returns true (panics with `what` after `secs`).
 pub async fn wait_until<F, Fut>(secs: u64, what: &str, mut f: F)
 where

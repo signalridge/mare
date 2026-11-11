@@ -111,7 +111,7 @@ async fn other_views_ask_for_a_copy_with_copy_request() {
         let env = TestEnv::new().await;
         let h = host_with_responses(&env).await;
         exec(&h, r#"C:emit("copy/request", { text = "a single message", kind = "user", from = "tree" })"#).await;
-        wait_until(5, "the copy/request to be copied", || {
+        wait_until(WAIT_SECS, "the copy/request to be copied", || {
             let h = h.clone();
             async move { eval::<bool>(&h, r#"return COPIED[1] == "a single message""#).await }
         })

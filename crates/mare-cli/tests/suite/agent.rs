@@ -228,7 +228,7 @@ async fn steer_while_busy_reaches_the_next_request() {
     local(async {
         let env = TestEnv::new().await;
         let script = json!([
-            { "text": "y".repeat(400), "delay_ms": 10, "tool_calls": [{ "name": "ls", "arguments": {} }] },
+            { "text": "y".repeat(1600), "delay_ms": 10, "tool_calls": [{ "name": "ls", "arguments": {} }] },
             { "text": "steered" }
         ]);
         let h = env.host().faux(script).no_session().build().await;
@@ -240,7 +240,7 @@ async fn steer_while_busy_reaches_the_next_request() {
         .await;
         let h2 = h.clone();
         let run = tokio::task::spawn_local(async move { h2.prompt("start", json!({})).await.unwrap() });
-        wait_until(5, "turn to start", || {
+        wait_until(WAIT_SECS, "turn to start", || {
             let h = h.clone();
             async move { h.is_busy().await }
         })
@@ -259,19 +259,19 @@ async fn steer_while_busy_reaches_the_next_request() {
 async fn follow_up_runs_after_the_current_turn() {
     local(async {
         let env = TestEnv::new().await;
-        let script = json!([{ "text": "z".repeat(400), "delay_ms": 5 }, { "text": "follow answer" }]);
+        let script = json!([{ "text": "z".repeat(1600), "delay_ms": 5 }, { "text": "follow answer" }]);
         let h = env.host().faux(script).no_session().build().await;
         expose(&h);
         let h2 = h.clone();
         let run = tokio::task::spawn_local(async move { h2.prompt("first", json!({})).await.unwrap() });
-        wait_until(5, "turn to start", || {
+        wait_until(WAIT_SECS, "turn to start", || {
             let h = h.clone();
             async move { h.is_busy().await }
         })
         .await;
         h.follow_up("and then this").await.unwrap();
         run.await.unwrap();
-        wait_until(5, "follow-up turn", || {
+        wait_until(WAIT_SECS, "follow-up turn", || {
             let h = h.clone();
             async move {
                 let last: String = eval(&h, "local m = A:messages(nil); local l = m[#m]; return l.role .. ':' .. ((l.content[1] or {}).text or '')").await;

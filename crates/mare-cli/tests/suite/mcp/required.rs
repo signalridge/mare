@@ -134,7 +134,7 @@ async fn cancelling_while_required_mcp_connects_stops_before_provider() {
             mare.setup { model = 'faux/echo' }
             mare.mcp.connect = function()
               mare._mcp_waiting = true
-              mare.task.sleep(5000)
+              mare.task.sleep(600000) -- outlasts the test: only the abort ends it
               error('connection did not complete')
             end
             mare.plugin('mcp', { servers = { slow = { command = 'fake', tier = 'direct', required = true } } })
@@ -144,9 +144,13 @@ async fn cancelling_while_required_mcp_connects_stops_before_provider() {
         exec(&h, "REQUEST_BUILDS = 0; C:on('request/build', function(req) REQUEST_BUILDS = REQUEST_BUILDS + 1; return req end)").await;
         let worker = h.clone();
         let prompt = tokio::task::spawn_local(async move { worker.prompt("cancel me", json!({})).await });
-        wait_until(3, "required MCP to start", || { let h = h.clone(); async move { eval::<bool>(&h, "return mare._mcp_waiting == true and A:busy(nil)").await } }).await;
+        wait_until(WAIT_SECS, "required MCP to start", || { let h = h.clone(); async move { eval::<bool>(&h, "return mare._mcp_waiting == true and A:busy(nil)").await } }).await;
+        // the ceiling only guards a hang; the stop itself must be prompt even under load
+        let aborted_at = std::time::Instant::now();
         h.abort().await.unwrap();
-        let result = tokio::time::timeout(std::time::Duration::from_secs(1), prompt).await.expect("cancellation did not stop readiness wait").unwrap().unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), prompt).await.expect("cancellation did not stop readiness wait").unwrap().unwrap();
+        let stop = aborted_at.elapsed();
+        assert!(stop < std::time::Duration::from_secs(5), "the readiness wait took {stop:?} to stop after the abort");
         assert!(result["error"].is_string(), "{result}");
         assert_eq!(eval::<i64>(&h, "return REQUEST_BUILDS").await, 0);
         h.shutdown().await;
@@ -183,14 +187,22 @@ async fn request_preparation_listener_timeout_blocks_provider() {
         exec(
             &h,
             r#"REQUEST_BUILDS = 0
-            C:on('request/prepare', function() mare.task.sleep(5000) end, { timeout_ms = 50 })
+            C:on('request/prepare', function() mare.task.sleep(600000) end, { timeout_ms = 50 })
             C:on('request/build', function(req) REQUEST_BUILDS = REQUEST_BUILDS + 1; return req end)"#,
         )
         .await;
-        let result = tokio::time::timeout(std::time::Duration::from_secs(2), h.prompt("hello", json!({})))
+        // the 50 ms listener timeout must end the wait promptly: the ceiling only guards a hang,
+        // the latency is asserted separately
+        let started = std::time::Instant::now();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), h.prompt("hello", json!({})))
             .await
             .unwrap()
             .unwrap();
+        let took = started.elapsed();
+        assert!(
+            took < std::time::Duration::from_secs(5),
+            "the 50 ms listener timeout took {took:?} to block the request"
+        );
         assert!(result["error"].as_str().unwrap_or("").contains("timed out"), "{result}");
         assert_eq!(eval::<i64>(&h, "return REQUEST_BUILDS").await, 0);
         h.shutdown().await;

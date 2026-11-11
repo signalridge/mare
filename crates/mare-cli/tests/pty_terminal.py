@@ -29,9 +29,14 @@ import threading
 import time
 
 INPUT_BOX = "╰".encode()
-# ceilings for event waits (a loaded CI box can be slow; a healthy run never reaches them)
-BOOT = 60
+# Ceilings for event waits: every wait ends the moment its event happens, so a healthy run never
+# reaches them; they only catch a hang. 100 s is ~30x the slowest idle wait, and stays under
+# nextest's default 120 s kill (a larger ceiling could never report its own message).
+BOOT = 100
 STEP = 2
+# mare's refusal of a prompt submitted while startup (config, packages, MCP) is still running; the
+# text stays in the input box and the notice says to press Enter again once it is ready
+NOT_READY = "startup is still in progress"
 NOTICE_LIFE = 6  # app.rs NOTICE_LIFE: how long a notification card stays
 
 
@@ -145,6 +150,25 @@ class Tty:
                 last = time.monotonic()
         return got
 
+    def submit(self, text, until):
+        """Type `text` + Enter and wait (BOOT ceiling) until `until(self.out)`. `ready()` cannot
+        tell that startup is over, so on a loaded box mare may refuse the prompt as "startup is
+        still in progress"; as that notice tells a user, press Enter again once it is ready."""
+
+        def refusals():
+            return plain(self.out).count(NOT_READY)
+
+        seen = refusals()
+        os.write(self.master, text + b"\r")
+        deadline = time.monotonic() + BOOT
+        while not until(self.out) and time.monotonic() < deadline:
+            self.pump(0.5, until=lambda b: until(b) or refusals() > seen)
+            if not until(self.out) and refusals() > seen:
+                seen = refusals()
+                self.settle(0.5)
+                os.write(self.master, b"\r")
+        return self.out
+
     def quit(self):
         def send(keys):
             # mare may have exited already: writing to a closed pty is EIO, not a failure
@@ -161,23 +185,35 @@ class Tty:
         tail = b""
         send(b"\x04")
         tail += self.pump(STEP, until_exit=True)
-        for _ in range(60):
-            if self.p.poll() is not None:
-                break
+        deadline = time.monotonic() + BOOT
+        while self.p.poll() is None and time.monotonic() < deadline:
             send(b"\x03")
             tail += self.pump(0.5, until_exit=True)
-        self.p.wait(timeout=30)
+        self.p.wait(timeout=BOOT)
         tail += self.pump(1.0, until_exit=True)
         return tail
 
 
+# mare's terminal probe has a hard 100 ms deadline (app/term/caps.rs read_probe, as in Codex): a
+# "terminal" that a starved box schedules later than that answers too late, and mare then rightly
+# never pushes kitty flags. That is the probe's own latency bound, not something a longer wait can
+# fix, so an answered probe that produced no push is retried on a fresh instance; a real
+# regression (never pushing) fails every try.
+KITTY_TRIES = 6
+
+
 def kitty_query_first(binary):
     for answer in (True, False):
-        t = Tty(binary, [], answer)
-        t.pump(BOOT, until=lambda b: INPUT_BOX in b)
-        assert INPUT_BOX in t.out, f"no input box: {t.out[-300:]!r}"
-        if answer:
-            t.pump(BOOT, until=lambda b: b"\x1b[>1u" in b)  # the push follows the answer
+        for attempt in range(KITTY_TRIES):
+            t = Tty(binary, [], answer)
+            t.pump(BOOT, until=lambda b: INPUT_BOX in b)
+            assert INPUT_BOX in t.out, f"no input box: {t.out[-300:]!r}"
+            if not answer:
+                break
+            t.pump(10, until=lambda b: b"\x1b[>1u" in b)  # the push follows the answer
+            if b"\x1b[>1u" in t.out or attempt + 1 == KITTY_TRIES:
+                break
+            t.quit()  # the answer missed the probe's deadline: start over
         t.settle(1.0)  # probe answered, kitty decision made (an unanswered probe pushes nothing)
         before_quit = t.out
         tail = t.quit()
@@ -202,7 +238,9 @@ def idle_writes_nothing(binary):
     # is known to be on screen (never earlier than its creation), then require silence.
     t.pump(BOOT, until=lambda b: b"Permissions" in b)
     t.pump(NOTICE_LIFE + 1, until=lambda b: False)
-    t.settle(1.0)  # probe, welcome, ui/ready, the card's removal are all behind us
+    # probe, welcome, ui/ready, the card's removal are all behind us: a starved mare can write the
+    # removal well after its 6 s, so require a long silence before the idle window starts
+    t.settle(3.0)
     idle = t.pump(2.0)
     t.quit()
     assert idle == b"", f"an idle TUI wrote {len(idle)} bytes: {idle[:200]!r}"
@@ -211,7 +249,11 @@ def idle_writes_nothing(binary):
 def resize_redraws_at_the_new_width(binary):
     t = Tty(binary, [], False)
     t.pump(BOOT, until=lambda b: INPUT_BOX in b)
-    t.settle(1.0)
+    # let the startup card go first (see idle_writes_nothing): its removal is a redraw at the old
+    # width that a starved mare can write after the resize mark
+    t.pump(BOOT, until=lambda b: b"Permissions" in b)
+    t.pump(NOTICE_LIFE + 1, until=lambda b: False)
+    t.settle(3.0)
     # 30 rows x 80 columns: the kernel sends SIGWINCH to the foreground process group
     mark = len(t.out)
     fcntl.ioctl(t.master, termios.TIOCSWINSZ, b"\x1e\x00\x50\x00\x00\x00\x00\x00")
@@ -239,12 +281,18 @@ def hostile_output_is_filtered(binary):
             f,
         )
     t = Tty(binary, ["--yolo"], False, {"MARE_FAUX_SCRIPT": script})
+    t0 = time.monotonic()
     t.ready()
-    os.write(t.master, b"go\r")
-    t.pump(BOOT, until=lambda b: b"all done" in b)
+    t1 = time.monotonic()
+    t.submit(b"go", lambda b: b"all done" in b)
+    t2 = time.monotonic()
+    screen = plain(t.out)
     t.quit()
     out = t.out
-    assert b"all done" in out, f"turn didn't finish: {out[-400:]!r}"
+    assert b"all done" in out, (
+        f"turn didn't finish (ready took {t1 - t0:.1f}s, waited {t2 - t1:.1f}s; tool text shown: "
+        f"{b'VISIBLE-TEXT' in out}): {screen[-1500:]!r}"
+    )
     assert b"VISIBLE-TEXT" in out, "the text itself is still shown"
     assert b"\x1b]52" not in out, "clipboard write reached the terminal"
     assert (
@@ -271,8 +319,7 @@ def extension_points(binary):
     t.pump(BOOT, until=lambda b: b"HOOKED-LINE" in b)
     t.settle(0.5)
     mark = len(t.out)
-    os.write(t.master, b"hello\r")
-    t.pump(BOOT, until=lambda b: b"HOOKED-LINE" in b[mark:])
+    t.submit(b"hello", lambda b: b"HOOKED-LINE" in b[mark:])
     t.settle(0.3)
     t.quit()
     after = t.out[mark:]

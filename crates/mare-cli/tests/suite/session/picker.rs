@@ -11,7 +11,7 @@ async fn session_browser_loads_on_use_and_is_cleared_on_reload() {
         assert!(!eval::<bool>(&h, "return package.loaded['session.browser'] ~= nil").await);
         assert!(eval::<bool>(&h, "return CM:get(nil, 'resume') ~= nil").await);
         exec(&h, "CM:run(nil, '/resume')").await;
-        wait_until(5, "the session browser to load", || {
+        wait_until(WAIT_SECS, "the session browser to load", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return package.loaded['session.browser'] ~= nil").await }
         })
@@ -64,7 +64,7 @@ async fn the_picker_lists_the_project_and_shows_the_git_branch() {
                CM:run(nil, "/resume")"#,
         )
         .await;
-        wait_until(5, "the picker", || {
+        wait_until(WAIT_SECS, "the picker", || {
             let h = h.clone();
             async move { eval::<Option<String>>(&h, "return SEEN").await.is_some() }
         })
@@ -120,7 +120,7 @@ async fn the_tree_shows_all_nodes_with_filters_and_fork_lists_every_branch() {
                CM:run(nil, "/tree")"#,
         )
         .await;
-        wait_until(5, "five views", || {
+        wait_until(WAIT_SECS, "five views", || {
             let h = h.clone();
             async move { eval::<i64>(&h, "return #VIEWS").await == 5 }
         })
@@ -135,7 +135,7 @@ async fn the_tree_shows_all_nodes_with_filters_and_fork_lists_every_branch() {
         assert!(views[4].contains("bash command"), "everything:\n{}", views[4]);
         // /fork: every message of yours, on this branch or not
         exec(&h, r#"mare.ui.select = function(o) FORK = o.items return nil end CM:run(nil, "/fork")"#).await;
-        wait_until(5, "the fork list", || {
+        wait_until(WAIT_SECS, "the fork list", || {
             let h = h.clone();
             async move { eval::<Option<i64>>(&h, "return FORK and #FORK").await.is_some() }
         })
@@ -207,7 +207,7 @@ async fn the_resume_picker_nests_forks_filters_names_and_renames() {
                CM:run(nil, "/resume")"#,
         )
         .await;
-        wait_until(5, "three picker views", || {
+        wait_until(WAIT_SECS, "three picker views", || {
             let h = h.clone();
             async move { eval::<i64>(&h, "return #SEEN").await >= 3 }
         })

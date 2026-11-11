@@ -30,6 +30,23 @@ mare.keymap.set("editor", "<C-y>", "transcript")
 mare.prompt.remove("probe-sec")
 "#;
 
+/// Ends the park of an `init.lua` / plugin / hook that waits in Lua for `mare._reload_release`
+/// (`for _ = 1, 12000 do if mare._reload_release then break end mare.task.sleep(5) end`: the 60 s
+/// cap only catches a test that never releases it).
+async fn release_reload(h: &Host) {
+    exec(h, "mare._reload_release = true").await
+}
+
+/// Wait until Lua has set `mare.<flag>` to true.
+async fn wait_flag(h: &Host, flag: &str) {
+    let code = format!("return mare.{flag} == true");
+    wait_until(WAIT_SECS, flag, || {
+        let code = code.clone();
+        async move { eval::<bool>(h, &code).await }
+    })
+    .await;
+}
+
 /// state.json < user init.lua < project .mare/init.lua < env MARE_SCROLL_LINES < CLI (`editor`)
 async fn setup(env: &mut TestEnv) -> Arc<Host> {
     env.set_var("MARE_SCROLL_LINES", "9");

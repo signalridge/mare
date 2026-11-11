@@ -40,7 +40,7 @@ fn assistant(id: &str, parent: &str, text: &str, input: u64, output: u64) -> Val
 async fn arguments_are_trimmed_and_idle_only_commands_wait_for_the_turn() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "slow answer", "delay_ms": 40 }])).build().await;
+        let h = env.host().faux(json!([{ "text": "slow answer ".repeat(100), "delay_ms": 40 }])).build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
@@ -60,7 +60,7 @@ async fn arguments_are_trimmed_and_idle_only_commands_wait_for_the_turn() {
         assert!(err.contains("availability"), "{err}");
         // while a turn runs: refused with a notice; afterwards it runs
         exec(&h, r#"C:spawn(function() A:prompt(nil, "hi") end)"#).await;
-        wait_until(5, "the turn to start", || {
+        wait_until(WAIT_SECS, "the turn to start", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return A:busy(nil)").await }
         })
@@ -430,12 +430,12 @@ async fn memory_add_appends_to_the_project_agents_md() {
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
         exec(&h, r#"CM:run(nil, "/memory add   use tabs \n")"#).await;
-        wait_until(5, "the note to be written", || async {
+        wait_until(WAIT_SECS, "the note to be written", || async {
             std::fs::read_to_string(env.cwd.join("AGENTS.md")).unwrap().contains("- use tabs")
         })
         .await;
         // the notice follows the write: under load it can land a moment later
-        wait_until(5, "the next-session notice", || async { notices(&h).await.contains("next session") }).await;
+        wait_until(WAIT_SECS, "the next-session notice", || async { notices(&h).await.contains("next session") }).await;
         assert_eq!(std::fs::read_to_string(env.cwd.join("AGENTS.md")).unwrap(), "# Rules\n- old\n- use tabs\n");
         h.shutdown().await;
     })

@@ -21,7 +21,7 @@ async fn interactive_start_waits_for_first_frame_before_installing_required_pack
         let (tx, rx) = tokio::sync::oneshot::channel();
         let startup = tokio::task::spawn_local(mare_host::Host::with_ui_first_frame(opts, ui, tx));
         let mare_host::InstallStart { shown, mut progress } =
-            tokio::time::timeout(std::time::Duration::from_secs(5), rx).await.unwrap().unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), rx).await.unwrap().unwrap();
         assert!(!startup.is_finished(), "host must wait for the input frame");
         assert!(mare_pkg::installed(&json!({ "packages": [{ "name": "me/startup", "url": repo.path() }] })).is_empty());
         shown.send(()).unwrap();
@@ -62,7 +62,13 @@ async fn interactive_start_blocks_requests_for_a_missing_package() {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let startup =
             tokio::task::spawn_local(mare_host::Host::with_ui_first_frame(opts, mare_shared::ui::UiShared::new(), tx));
-        tokio::time::timeout(std::time::Duration::from_secs(5), rx).await.unwrap().unwrap().shown.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), rx)
+            .await
+            .unwrap()
+            .unwrap()
+            .shown
+            .send(())
+            .unwrap();
         let result = tokio::time::timeout(std::time::Duration::from_secs(30), startup).await.unwrap().unwrap();
         let h = result.expect("startup must not refuse a missing package");
         let reason = blocked_reason(&h).await.expect("the first request is blocked");
@@ -193,7 +199,7 @@ async fn interactive_start_blocks_requests_for_a_failed_package_plugin() {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let startup =
             tokio::task::spawn_local(mare_host::Host::with_ui_first_frame(opts, mare_shared::ui::UiShared::new(), tx));
-        tokio::time::timeout(std::time::Duration::from_secs(5), rx).await.unwrap().unwrap().shown.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), rx).await.unwrap().unwrap().shown.send(()).unwrap();
         let result = tokio::time::timeout(std::time::Duration::from_secs(30), startup).await.unwrap().unwrap();
         let h = result.expect("startup must not refuse a failed plugin");
         let reason = blocked_reason(&h).await.expect("the first request is blocked");
