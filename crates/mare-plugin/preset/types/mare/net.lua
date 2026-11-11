@@ -96,8 +96,8 @@ mare.http = {}
 --- including invalid UTF-8) or `aborted` (cancelled). `idle_timeout_ms`: no bytes at all for this
 --- long fails the read (heartbeat comments count as activity); `header_timeout_ms`: wait for the
 --- response headers; `fresh`: a new connection instead of a pooled one. Proxies come from
---- HTTP(S)_PROXY / ALL_PROXY / NO_PROXY (SOCKS and PAC are a clear error); a custom CA bundle from
---- MARE_CA_CERTIFICATE, else SSL_CERT_FILE. `proxy`: this request's own HTTP(S) proxy (NO_PROXY
+--- HTTP(S)_PROXY / ALL_PROXY / NO_PROXY (SOCKS and PAC are a clear error); custom CAs from
+--- MARE_CA_CERTIFICATE, else SSL_CERT_FILE plus SSL_CERT_DIR (a directory of PEM / .crt files). `proxy`: this request's own HTTP(S) proxy (NO_PROXY
 --- still applies); `connect_timeout_ms`: its connect timeout (default 30 s). `sse_max_line_bytes`
 --- / `sse_max_event_bytes`: `next_event` fails with `malformed_response` once one SSE line, or one
 --- event's lines together, exceed this many bytes (default 16 MiB each).
