@@ -143,7 +143,7 @@ async fn abort_mid_stream_ends_the_turn() {
             tokio::time::timeout(std::time::Duration::from_secs(5), run).await.expect("abort was ignored").unwrap();
         assert_eq!(res["error"], "aborted", "{res}");
         assert!(!h.is_busy().await);
-        assert!(eval::<bool>(&h, "local lease=mare._request_lease(); if not lease then return false end; lease:release(); return true").await, "abort must release the request lease");
+        assert!(eval::<bool>(&h, "local lease=mare.request_lease(); if not lease then return false end; lease:release(); return true").await, "abort must release the request lease");
         // what was streamed is kept (marked interrupted) and the model sees an abort marker
         let msgs = res["messages"].as_array().unwrap();
         let partial = msgs.iter().find(|m| m["role"] == "assistant").expect("partial assistant kept");
@@ -164,15 +164,56 @@ async fn cancelled_lua_request_scope_releases_its_lease() {
         let env = TestEnv::new().await;
         let h = env.host().no_session().build().await;
         let task =
-            h.lua().load("local lease <close> = assert(mare._request_lease()); mare.task.sleep(5000)").exec_async();
+            h.lua().load("local lease <close> = assert(mare.request_lease()); mare.task.sleep(5000)").exec_async();
         assert!(tokio::time::timeout(std::time::Duration::from_millis(100), task).await.is_err());
         assert!(
             eval::<bool>(
                 &h,
-                "local lease=mare._request_lease(); if not lease then return false end; lease:release(); return true"
+                "local lease=mare.request_lease(); if not lease then return false end; lease:release(); return true"
             )
             .await
         );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The request gate's public API (SPEC §3.6 part five): one lease at a time, released by
+/// `:release()`; `mare.reload_version()` moves with every reload; the old underscore names are
+/// deprecated aliases for one release (they warn, naming the new name).
+#[tokio::test]
+async fn request_lease_and_reload_version_are_public_with_deprecated_aliases() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let (busy, again): (String, bool) = eval(
+            &h,
+            r#"local a = assert(mare.request_lease())
+               local b, why = mare.request_lease()
+               assert(b == nil)
+               a:release()
+               local c = mare.request_lease()
+               if c then c:release() end
+               return why, c ~= nil"#,
+        )
+        .await;
+        assert!(busy.contains("another request is in progress"), "{busy}");
+        assert!(again, "a released lease can be taken again");
+        let v1: String = eval(&h, "return mare.reload_version()").await;
+        h.kernel.reload(Some("copy")).await.unwrap();
+        assert_ne!(eval::<String>(&h, "return mare.reload_version()").await, v1, "a reload changes the version");
+        let (same, warned): (bool, String) = eval(
+            &h,
+            r#"local seen = {}
+               mare.ui.notify = function(m) seen[#seen + 1] = m end
+               local d = mare._request_lease(); if d then d:release() end
+               local same = d ~= nil and mare._reload_version() == mare.reload_version()
+               return same, table.concat(seen, "\n")"#,
+        )
+        .await;
+        assert!(same, "the aliases still work");
+        assert!(warned.contains("mare._request_lease is deprecated, use mare.request_lease instead"), "{warned}");
+        assert!(warned.contains("mare._reload_version is deprecated, use mare.reload_version instead"), "{warned}");
         h.shutdown().await;
     })
     .await

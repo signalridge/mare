@@ -142,108 +142,11 @@ return {
 		local apply_truncation_policy -- defined below (needs ctx.llm)
 		local wake_if_noted -- defined below (needs run)
 
-		--- Result text for a call that has no result (crash or kill mid-run), by its recorded state
-		--- (SPEC §3.6): never auto-replayed; side-effecting non-idempotent calls that had
-		--- started are `outcome_unknown` — the model must check the real state first.
-		local function orphan_text(call)
-			-- judged by evidence, not declarations (SPEC §3.6 part 4): only the persisted result
-			-- proves completion. `completed` without a result, `started`, or no record at all
-			-- (older session) all mean the call may have run.
-			local st = A.tool_states[call.id]
-			if st and st.state == "prepared" then
-				return "interrupted: this call never started; it is safe to run it again if still needed."
-			end
-			local se = st and st.side_effect
-			if not se and ctx.tools.side_effect then
-				se = ctx.tools:side_effect(call.name)
-			end
-			if (se or "external") ~= "read" then
-				-- idempotent or not: never replayed automatically
-				return "outcome_unknown: this call may or may not have completed, and processes it started may still be running; check the actual state before re-running it."
-			end
-			return "interrupted: this call did not finish; it is safe to run it again."
-		end
-
-		--- Every tool call needs a result, or the API rejects the request (e.g. after a crash
-		--- mid-tool): missing results become "aborted" (Codex ensure_call_outputs_present) and
-		--- results without a matching call are dropped (remove_orphan_outputs). Request copy only;
-		--- stored history is untouched.
-		local function repair_orphans(history)
-			local have, calls = {}, {}
-			for _, m in ipairs(history) do
-				if m.role == "tool_result" and m.tool_call_id then
-					have[m.tool_call_id] = true
-				elseif m.role == "assistant" then
-					for _, b in ipairs(m.content or {}) do
-						if b.type == "tool_call" then
-							calls[b.id] = true
-						end
-					end
-				end
-			end
-			local out, changed = {}, false
-			local i = 1
-			while i <= #history do
-				local m = history[i]
-				if m.role == "tool_result" and not calls[m.tool_call_id] then
-					changed = true -- orphan output: dropped
-				else
-					out[#out + 1] = m
-					if m.role == "assistant" then
-						-- keep the results that directly follow, then add the missing ones
-						while history[i + 1] and history[i + 1].role == "tool_result" do
-							i = i + 1
-							out[#out + 1] = history[i]
-						end
-						for _, b in ipairs(m.content or {}) do
-							if b.type == "tool_call" and not have[b.id] then
-								changed = true
-								out[#out + 1] = {
-									role = "tool_result",
-									tool_call_id = b.id,
-									tool_name = b.name,
-									content = { { type = "text", text = orphan_text(b) } },
-									is_error = true,
-								}
-							end
-						end
-					end
-				end
-				i = i + 1
-			end
-			return changed and out or history
-		end
-
-		--- Calls left without a result (crash, kill, dispose mid-run) get their result written
-		--- into the history — not only patched into the request (SPEC §3.6 part 4). Only for the
-		--- last assistant message followed by nothing but its results (anything else stays a
-		--- request-time repair: results must directly follow their calls).
-		local function settle_orphans()
-			local n = #A.messages
-			local k = n
-			while k >= 1 and A.messages[k].role == "tool_result" do
-				k = k - 1
-			end
-			local m = A.messages[k]
-			if not m or m.role ~= "assistant" then
-				return
-			end
-			local have = {}
-			for i = k + 1, n do
-				have[A.messages[i].tool_call_id or ""] = true
-			end
-			for _, b in ipairs(m.content or {}) do
-				if b.type == "tool_call" and not have[b.id] then
-					append({
-						role = "tool_result",
-						tool_call_id = b.id,
-						tool_name = b.name,
-						content = { { type = "text", text = orphan_text(b) } },
-						is_error = true,
-						timestamp = mare.task.now(),
-					})
-				end
-			end
+		-- calls left without a result (crash, kill, dispose mid-run): plugins/lua/agent/orphans.lua
+		local orphans_impl
+		local function orphans()
+			orphans_impl = orphans_impl or require("agent.orphans")({ ctx = ctx, A = A, append = append })
+			return orphans_impl
 		end
 
 		local function tool_calls(msg)
@@ -445,7 +348,7 @@ return {
 			A.run_msgs = {}
 			A.halt = nil
 			-- a previous run that died mid-tool (crash, kill, dispose): record what is known
-			settle_orphans()
+			orphans().settle()
 			if first_user then
 				append(first_user)
 			end
@@ -460,8 +363,9 @@ return {
 			local overflow_rounds = 0
 			local image_rounds = 0 -- image-limit offloads in a row (at most 2: older, then all)
 			-- freshness before the first request (SPEC §3.6 part 6): listeners refresh what the
-			-- request depends on (instruction files, skills, MCP servers marked `direct` — each
-			-- with its own cap, e.g. 10 s). Later updates wait for the next prompt.
+			-- request depends on (instruction files, skills; MCP servers marked `required = true`
+			-- are waited for without a cap, `direct` ones are not waited for). Later updates wait
+			-- for the next prompt.
 			local prepared, prepare_error = pcall(function()
 				ctx:emit_checked("request/prepare", { model = ctx.llm:current(), cancel = token })
 			end)
@@ -491,7 +395,7 @@ return {
 				end
 				-- A request owns the reload gate from assembly through streaming. Closing the Lua
 				-- scope (including cancellation/error) releases it; tool execution happens later.
-				local lease, lease_error = mare._request_lease()
+				local lease, lease_error = mare.request_lease()
 				if not lease then
 					run_error = lease_error or "request readiness was not approved"
 					ctx:emit("agent/error", { error = run_error })
@@ -504,7 +408,7 @@ return {
 				ctx:emit("agent/turn-start", { turn = turns })
 				local model = ctx.llm:current()
 				local system = opts.system or (ctx.context and ctx.context:system_prompt(model)) or ""
-				local history = repair_orphans(table.copy(A.messages))
+				local history = orphans().repair(table.copy(A.messages))
 				history = ctx:waterfall("context/transform", history, model) or history
 				local req = {
 					model = model,
@@ -1146,6 +1050,19 @@ return {
 		end)
 
 		ctx:provide("agent", agent)
+
+		-- a resumed crashed session or a fork writes its missing tool results at once (SPEC §3.6 part 4)
+		local load_reason -- `session/changed` names why the next `session/loaded` comes
+		ctx:on("session/changed", function(ev)
+			load_reason = ev and ev.reason
+		end)
+		ctx:on("session/loaded", function(ev)
+			local why = load_reason
+			load_reason = nil
+			if why == "resume" or why == "fork" then
+				orphans().on_loaded(ev, why)
+			end
+		end)
 
 		-- frontend contract: the host (TUI, print, RPC, ACP, child agents) speaks these events
 		-- instead of calling this service directly, so another plugin can implement the loop

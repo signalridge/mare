@@ -380,7 +380,7 @@ return {
 
 		--- the policy version: policy, sandbox, and host config/plugin reload state
 		local function policy_version()
-			local reload = mare._reload_version and mare._reload_version() or ""
+			local reload = mare.reload_version and mare.reload_version() or ""
 			return tostring(policy_gen) .. ":" .. tostring(mare.proc.sandbox.generation()) .. ":" .. reload
 		end
 		--- canonical serialization for hashing: sorted keys, exact numbers. Not mare.json.encode
