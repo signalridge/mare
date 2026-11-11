@@ -13,6 +13,9 @@ return {
 	config = {
 		-- compact view (Ctrl+O toggles): lines of command / output shown per tool call
 		preview_lines = 2,
+		-- a compact edit / write / apply_patch diff keeps this many rows, then "… N more lines"
+		-- (Kimi 10, jcode 12; nil = always in full, today and Codex). Ctrl+O / Ctrl+T show all.
+		diff_fold_lines = nil,
 		-- an exploration group keeps this many merged lines; older ones become "N earlier"
 		group_lines = 4,
 		working_interval_ms = 250, -- status "Thinking/Responding" refresh while streaming
@@ -26,6 +29,7 @@ return {
 	apply = function(ctx, cfg)
 		local U = mare.ui
 		U.ToolCall.preview_lines = cfg.preview_lines
+		U.ToolCall.diff_fold = cfg.diff_fold_lines
 		-- structural submodules (plugins/lua/ui/), loaded here in dependency order
 		local D = { ctx = ctx, cfg = cfg, U = U }
 		D.service = require("ui.service")(D)

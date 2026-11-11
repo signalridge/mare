@@ -137,3 +137,21 @@ async fn statusline_picker_hides_a_segment_and_saves_it() {
     })
     .await
 }
+
+/// A layout is data: the segments, their sides and order come from the config.
+#[tokio::test]
+async fn a_statusline_layout_from_config_is_honoured() {
+    local(async {
+        let look = json!({ "left": ["model"], "right": ["hints"], "drop": [], "hints": true });
+        let cfg = json!({ "plugins": { "statusline": { "layout": look } } });
+        let mut t = Term::with(json!([]), cfg, 120, 20).await;
+        t.until("model left, hints right", |s| {
+            s.lines().any(|l| {
+                let (model, hint) = (l.find("Faux Echo"), l.find("for shortcuts"));
+                model.zip(hint).is_some_and(|(m, h)| m < h)
+            })
+        })
+        .await;
+    })
+    .await
+}

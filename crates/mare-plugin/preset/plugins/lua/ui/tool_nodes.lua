@@ -71,7 +71,7 @@ return function(D)
 		end
 		-- the header counts what was read / searched / listed (plugins/lua/ui/explore_summary.lua)
 		local summary = require("ui.explore_summary").text(group.items, running)
-		local head = running and ui.Spinner({ ui.Span(summary):hl("MareToolName") })
+		local head = running and U.ToolCall:running({ ui.Span(summary):hl("MareToolName") })
 			or ui.Line({
 				ui.Span("● "):hl(failed and "MareToolError" or "MareToolOk"),
 				ui.Span(summary):hl("MareToolName"),
@@ -99,7 +99,7 @@ return function(D)
 			head_spans[#head_spans + 1] = ui.Span(failure_note(res)):hl("MareError")
 		end
 		local out = {}
-		out[1] = state == "running" and ui.Spinner(head_spans)
+		out[1] = state == "running" and U.ToolCall:running(head_spans)
 			or ui.Line({
 				ui.Span("● "):hl(state == "error" and "MareToolError" or "MareToolOk"),
 				table.unpack(head_spans),

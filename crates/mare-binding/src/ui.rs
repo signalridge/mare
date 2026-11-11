@@ -188,6 +188,28 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
             max_cols: t.get::<Option<usize>>("max_cols")?.unwrap_or(80),
         },
         "spinner" => Node::Spinner(Line::new(spans_from(theme, t.get("label")?)?)),
+        "frames" => {
+            let mut frames = vec![];
+            if let Some(items) = t.get::<Option<Table>>("frames")? {
+                for v in items.sequence_values::<Value>() {
+                    frames.push(node_from(theme, v?)?);
+                }
+            }
+            let still = match t.get::<Value>("still")? {
+                Value::Nil => frames.first().cloned().unwrap_or(Node::Empty),
+                v => node_from(theme, v)?,
+            };
+            Node::Frames { frames, ms: t.get::<Option<u64>>("ms")?.unwrap_or(100).max(16), still: Box::new(still) }
+        }
+        "row" => {
+            let mut out = vec![];
+            if let Some(items) = t.get::<Option<Table>>("items")? {
+                for v in items.sequence_values::<Value>() {
+                    out.push(node_from(theme, v?)?);
+                }
+            }
+            Node::Row(out)
+        }
         "block" => Node::Block {
             title: match t.get::<Value>("title")? {
                 Value::String(s) => vec![Span::styled(s.to_str()?.to_string(), theme.style("MareTitle"))],

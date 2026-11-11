@@ -164,6 +164,45 @@ async fn reduce_motion_holds_the_spinner_still() {
     .await
 }
 
+/// The working line is the ui plugin's (`mare.ui.Working`, drawn with ui.Frames): its glyph
+/// frames come from the option's data, not from the core.
+#[tokio::test]
+async fn the_working_line_draws_glyph_frames_from_data() {
+    local(async {
+        let slow: String = "word ".repeat(60);
+        let script = json!([{ "text": slow, "delay_ms": 30 }]);
+        let look = json!({ "working_indicator": { "preset": "wave", "frames": { "frames": ["<>"], "ms": 100 } } });
+        let mut t = Term::with(script, look, 80, 16).await;
+        t.submit("go").await;
+        t.until("the data-driven glyph", |s| s.lines().any(|l| l.starts_with("<> Responding…"))).await;
+        t.idle().await;
+    })
+    .await
+}
+
+/// A notification card never covers the working line (it used to overlay the right of the live
+/// area, cutting "… esc to interrupt)" off): the live area grows above the line instead.
+#[tokio::test]
+async fn a_notification_card_never_covers_the_working_line() {
+    local(async {
+        let slow: String = "word ".repeat(60);
+        let mut t = Term::with(json!([{ "text": slow, "delay_ms": 30 }]), json!({}), 80, 24).await;
+        t.submit("go").await;
+        t.until("the working line under the startup card", |s| s.contains("Info") && s.contains("Responding…")).await;
+        // every frame while the card shows: the working line is whole
+        let end = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < end {
+            let s = t.screen();
+            if let Some(l) = s.lines().find(|l| l.contains("Responding…")) {
+                assert!(l.contains("esc to interrupt)"), "the card covers the working line:\n{s}");
+            }
+            t.step().await;
+        }
+        t.idle().await;
+    })
+    .await
+}
+
 /// SPEC §6.5: TERM=dumb runs a plain line-by-line session — no escape sequences at all, the
 /// answer printed as text.
 #[tokio::test]

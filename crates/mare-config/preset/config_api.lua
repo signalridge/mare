@@ -52,6 +52,7 @@ mare.options = mare.options or {
     desc = "packages (SPEC §3.3): { url_format = \"https://github.com/%s.git\" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), extras_sources = { \"owner/repo\", … } (more extras catalogs) }" },
   public_events = { type = "table", desc = "extra event names (or prefix*) added to the public headless/RPC event stream" },
   reduce_motion = { type = "boolean", default = false, desc = "no spinner animation or other motion: static status text instead (SPEC §6.5)" },
+  working_indicator = { default = "spinner", desc = "the working line: a preset (spinner | codex | cc | kimi | combined | shimmer | pulse | dots) optionally followed by element overrides \"combined,glyph=braille,label=accent,time=codex,tokens=on,esc=on,sep=dot\"; or a table { preset = …, glyph = …, …, verbs = { thinking, responding, tool, exploring } }; everything holds still under reduce_motion" },
   favorite_models = { type = "table", desc = "models (provider/id or alias) the model-cycle key steps through; without it, the recently used models" },
   trust_default = { type = "string", default = "ask", desc = "project trust for a folder with no saved decision (after --approve/--no-approve and trust/resolve plugins): ask|trust|distrust" },
 }

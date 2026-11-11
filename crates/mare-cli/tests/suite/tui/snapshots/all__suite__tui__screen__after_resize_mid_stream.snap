@@ -1,9 +1,7 @@
 ---
-source: crates/mare-cli/tests/suite/tui.rs
-assertion_line: 278
+source: crates/mare-cli/tests/suite/tui/screen.rs
 expression: t.snap().await
 ---
-worked Ns · 41 tokens · HH:MM
 
 ❯ second
 

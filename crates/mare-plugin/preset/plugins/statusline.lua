@@ -27,6 +27,14 @@ return {
 		-- segments not shown (`/statusline` toggles them and saves the choice in state.json):
 		-- mode, model, effort, context, cwd, branch, pr, changes, cost, quota
 		hidden = {},
+		-- the bar's layout (statusline.looks; a candidate set, the classic bar stays the default):
+		-- nil/"classic" | "codex" | "kimi" | "combined" | a name in `looks` | a look table.
+		-- `layout_opts` overrides single elements of it (`{ sep = "space", flash = 0 }`) and
+		-- `looks` adds or replaces named looks (segments, order and drop priority are data).
+		layout = nil,
+		layout_opts = nil,
+		looks = nil,
+		layout_margin = 2, -- cells kept free at the right edge when fitting a layout
 	},
 	apply = function(ctx, cfg)
 		-- the segment picker (/statusline; Claude Code /statusline, Codex status-line items)
@@ -342,40 +350,47 @@ return {
 			end
 			return ("%dh"):format(math.max(1, math.floor(m / 60 + 0.5)))
 		end
+		-- "wk 40% · 5h 80% left", low? (nil when nothing is known)
+		local function quota_text()
+			if not limits then
+				return nil
+			end
+			local parts = {}
+			for _, key in ipairs({ "primary", "secondary" }) do
+				local w = limits[key]
+				if w and w.used_percent then
+					local left = math.max(0, 100 - w.used_percent)
+					local label = window_label(w)
+					parts[#parts + 1] = ("%s%d%%"):format(label and (label .. " ") or "", math.floor(left + 0.5))
+				end
+			end
+			if #parts == 0 then
+				return nil
+			end
+			local low = false
+			for _, key in ipairs({ "primary", "secondary" }) do
+				local w = limits[key]
+				if w and w.used_percent and w.used_percent >= 90 then
+					low = true
+				end
+			end
+			return table.concat(parts, " · ") .. " left", low
+		end
 		ctx.ui:status("quota", {
 			align = "right",
 			order = 5,
 			render = function()
-				if not limits or not shown("quota") then
+				local text, low = quota_text()
+				if not text or not shown("quota") then
 					return nil
 				end
-				local parts = {}
-				for _, key in ipairs({ "primary", "secondary" }) do
-					local w = limits[key]
-					if w and w.used_percent then
-						local left = math.max(0, 100 - w.used_percent)
-						local label = window_label(w)
-						parts[#parts + 1] = ("%s%d%%"):format(label and (label .. " ") or "", math.floor(left + 0.5))
-					end
-				end
-				if #parts == 0 then
-					return nil
-				end
-				local low = false
-				for _, key in ipairs({ "primary", "secondary" }) do
-					local w = limits[key]
-					if w and w.used_percent and w.used_percent >= 90 then
-						low = true
-					end
-				end
-				return ui.Line({
-					ui.Span(table.concat(parts, " · ") .. " left"):hl(low and "MareWarning" or "MareDim"),
-				})
+				return ui.Line({ ui.Span(text):hl(low and "MareWarning" or "MareDim") })
 			end,
 		})
 		ctx:on("llm/rate-limits", function(ev)
 			limits = ev and ev.limits
 			ctx.ui:invalidate("quota")
+			ctx.ui:invalidate("right")
 		end)
 
 		local external = nil -- last output line of the external command
@@ -559,5 +574,44 @@ return {
 			end
 			refresh_git()
 		end)
+
+		-- a layout other than the classic bar (statusline.looks): the same state, read through
+		-- this probe, drawn by statusline.layout
+		local look = require("statusline.looks").resolve(cfg)
+		if look then
+			require("statusline.layout").install(ctx, cfg, {
+				shown = shown,
+				fmt_k = fmt_k,
+				MODE_TEXT = MODE_TEXT,
+				MODE_STYLE = MODE_STYLE,
+				mode = function()
+					return ctx.permissions and mode or "full-access", partial
+				end,
+				ephemeral = function()
+					return ephemeral
+				end,
+				readonly = function()
+					return readonly_view
+				end,
+				mcp_connecting = mcp_connecting,
+				jobs = function()
+					local n = 0
+					for _ in pairs(jobs_running) do
+						n = n + 1
+					end
+					return n
+				end,
+				branch = function()
+					return branch
+				end,
+				changed = function()
+					return changed
+				end,
+				pr = function()
+					return pr_branch == branch and pr or nil
+				end,
+				quota = quota_text,
+			}, look)
+		end
 	end,
 }

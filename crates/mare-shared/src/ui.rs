@@ -73,6 +73,17 @@ pub enum Node {
     },
     /// Animated spinner glyph followed by a label (animated by the core).
     Spinner(Line),
+    /// A frame animation drawn by the core: `frames` shown `ms` apart by wall-clock time (a
+    /// slower redraw skips frames, it never slows the motion); `still` under reduce_motion.
+    /// What the frames contain is the plugin's: glyphs, colour sweeps, anything.
+    Frames {
+        frames: Vec<Self>,
+        ms: u64,
+        still: Box<Self>,
+    },
+    /// Children laid side by side on one row (the first line of each), e.g. an animated glyph,
+    /// a label and a plain tail.
+    Row(Vec<Self>),
     /// Truncate to at most `max` lines with a "… N more lines" hint.
     Clip {
         max: usize,

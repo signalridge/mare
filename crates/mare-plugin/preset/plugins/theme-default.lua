@@ -44,6 +44,8 @@ local function palette(p)
 		MareDiffDeleteWord = { bg = p.del_word },
 		MareSelection = { bg = p.selection },
 		MareSpinner = { fg = p.accent },
+		-- the highlight sweeping the working label (mare.o.working_indicator = "cc" / "combined")
+		MareSpinnerGlint = { fg = p.accent2 },
 		MareStatus = { fg = p.muted },
 		MareStatusDim = { fg = p.dim },
 		MarePopupTitle = { fg = p.accent, bold = true },

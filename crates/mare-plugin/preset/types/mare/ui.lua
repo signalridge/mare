@@ -110,6 +110,16 @@ function ui.Gap(n) end
 ---@param label (mare.Span|string)[]
 ---@return mare.Node
 function ui.Spinner(label) end
+--- A frame animation the core plays by wall-clock time (`still` under reduce_motion).
+---@param frames mare.Node[]
+---@param ms integer
+---@param still? mare.Node
+---@return mare.Node
+function ui.Frames(frames, ms, still) end
+--- Nodes side by side on one row (the first line of each).
+---@param items mare.Node[]
+---@return mare.Node
+function ui.Row(items) end
 ---@param child mare.Node
 ---@param max integer
 ---@param tail? boolean
@@ -225,6 +235,14 @@ function ui.icon_set() end
 function ui.set_icons(name) end
 ---@param name "rounded"|"single"|"double"|"thick"|"hidden"
 function ui.set_border(name) end
+--- The working line (SPEC §6.3): `render(info)` returns a node (usually a Row of Frames) or nil
+--- for the core's built-in line. info = { label, detail?, secs, hints = {…}, color =
+--- "truecolor"|"256"|"none" }; asked again only when one of them changes. The `ui` plugin sets
+--- it from `mare.o.working_indicator` (plugins/lua/ui/working.lua); replace it to draw your own.
+ui.Working = {}
+---@param info {label: string, detail?: string, secs: integer, hints: string[], color: string}
+---@return mare.Node|nil
+function ui.Working:render(info) end
 --- Markdown rendering options (SPEC §6.5.3; the ui plugin applies `mare.o.markdown`): glyph
 --- overrides by key (bullet1/2/3, rule, quote, code_top, code_bottom, streaming, task_done,
 --- task_todo, table_rule, note, tip, important, warning, caution) and code line numbers.

@@ -12,6 +12,12 @@ pub const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", 
 /// a static marker instead of cycling.
 pub const STATIC_FRAME: usize = usize::MAX;
 
+/// Milliseconds on the animation clock ([`Node::Frames`] picks its frame by it).
+pub fn anim_millis() -> u64 {
+    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    T0.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
 /// The spinner glyph for an animation frame (a static `•` for [`STATIC_FRAME`]).
 pub fn spinner_glyph(frame: usize) -> &'static str {
     if frame == STATIC_FRAME { "•" } else { SPINNER[frame % SPINNER.len()] }
@@ -70,6 +76,23 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
                 (None, None) => return vec![],
             };
             super::image::render(&src, *max_rows, (*max_cols).min(width), width, theme)
+        }
+        Node::Frames { frames, ms, still } => {
+            let pick = if frame == STATIC_FRAME || frames.is_empty() {
+                still.as_ref()
+            } else {
+                &frames[(anim_millis() / (*ms).max(1)) as usize % frames.len()]
+            };
+            render_node(pick, width, theme, frame)
+        }
+        Node::Row(items) => {
+            let mut l = Line::new(vec![]);
+            for n in items {
+                if let Some(first) = render_node(n, width, theme, frame).into_iter().next() {
+                    l.spans.extend(first.spans);
+                }
+            }
+            vec![truncate_line(&l, width)]
         }
         Node::Spinner(label) => {
             let g = spinner_glyph(frame);
@@ -280,7 +303,13 @@ pub mod cache {
                 hash_node(child, h)?;
             }
             Node::Gap(k) => k.hash(h),
-            Node::Image { .. } | Node::Spinner(_) => return None,
+            Node::Image { .. } | Node::Spinner(_) | Node::Frames { .. } => return None,
+            Node::Row(items) => {
+                items.len().hash(h);
+                for i in items {
+                    hash_node(i, h)?;
+                }
+            }
             Node::Clip { max, tail, child } => {
                 (max, tail).hash(h);
                 hash_node(child, h)?;
@@ -379,5 +408,23 @@ mod tests {
         assert_eq!(one.last().unwrap(), "… 1 more line (ctrl+o to expand)");
         let two = text(&render_node(&Node::Clip { max: 2, tail: true, child: rows(4) }, 40, &theme, 0));
         assert_eq!(two[0], "… 2 more lines (ctrl+o to expand)");
+    }
+
+    #[test]
+    fn frames_play_by_the_clock_hold_still_and_sit_in_a_row() {
+        let theme = Theme::default();
+        let line = |s: &str| Node::Line(Line::raw(s));
+        let anim = Node::Frames { frames: vec![line("a"), line("b")], ms: 1_000_000, still: Box::new(line("=")) };
+        let row = Node::Row(vec![anim, line(" label"), Node::Lines(vec![line(" tail"), line("dropped")])]);
+        let text = |frame| {
+            render_node(&row, 40, &theme, frame)
+                .iter()
+                .map(|l| l.spans.iter().map(|s| s.text.as_str()).collect::<String>())
+                .collect::<Vec<_>>()
+        };
+        // one row; the first line of each child; frame by wall clock (a 1000 s frame: still "a")
+        assert_eq!(text(0), ["a label tail"]);
+        assert_eq!(text(STATIC_FRAME), ["= label tail"], "reduce_motion: the still frame");
+        assert!(cache::node_key(&row, 40).is_none(), "an animation is never cached");
     }
 }

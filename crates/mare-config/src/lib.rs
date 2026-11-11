@@ -70,6 +70,7 @@ pub const CORE_OPTIONS: &[&str] = &[
     "pkg",
     "public_events",
     "reduce_motion",
+    "working_indicator",
     "favorite_models",
     "trust_default",
 ];

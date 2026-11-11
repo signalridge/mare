@@ -214,6 +214,21 @@ ui.ToolCall.tenses = {
 	web_fetch = { "Fetching", "Fetched" },
 }
 
+--- running(label) -> the head of a running call: a spinner, or (`still`, set from
+--- `mare.o.working_indicator`, so the working line is the only thing that moves) a steady
+--- pending dot
+ui.ToolCall.still = false
+function ui.ToolCall:running(label)
+	if not self.still then
+		return ui.Spinner(label)
+	end
+	local spans = { ui.Span("● "):hl("MareToolPending") }
+	for _, s in ipairs(label) do
+		spans[#spans + 1] = s
+	end
+	return ui.Line(spans)
+end
+
 --- verb(name, state) -> the tool's verb in the tense for `state`, or nil when it has none
 function ui.ToolCall:verb(name, state)
 	local t = name and self.tenses and self.tenses[string.lower(name)]
@@ -245,7 +260,7 @@ function ui.ToolCall:header(summary, state)
 		}
 	end
 	if state == "running" then
-		return ui.Spinner(label)
+		return self:running(label)
 	end
 	local spans = { ui.Span("● "):hl(state == "error" and "MareToolError" or "MareToolOk") }
 	for _, s in ipairs(label) do
@@ -273,6 +288,25 @@ function ui.ToolCall:result_text(text, is_error, expanded)
 end
 
 --- render(call, result, expanded, ctx) → full node. ctx = { summary, tool (definition) }
+--- rows a compact diff keeps before "… N more lines" (nil: diffs always show in full, today)
+ui.ToolCall.diff_fold = nil
+
+--- has_diff(node) -> the node is, or holds, a diff (edit / write / apply_patch results)
+function ui.ToolCall:has_diff(node)
+	if type(node) ~= "table" then
+		return false
+	end
+	if node.type == "diff" or node.type == "unified" then
+		return true
+	end
+	for _, c in ipairs(node.items or node) do
+		if type(c) == "table" and (c.type == "diff" or c.type == "unified") then
+			return true
+		end
+	end
+	return false
+end
+
 function ui.ToolCall:render(call, result, expanded, info)
 	local state = result == nil and "running" or (result.is_error and "error" or "ok")
 	local head = self:header(info.summary, state)
@@ -304,6 +338,11 @@ function ui.ToolCall:render(call, result, expanded, info)
 		if ok then
 			node = n
 		end
+	end
+	-- a long diff folds like command output (`diff_fold` rows, then "… N more lines"; nil keeps
+	-- today's full diff). The expanded view (ctrl+o, the Ctrl+T transcript) always shows it all.
+	if node ~= nil and not expanded and self.diff_fold and self:has_diff(node) then
+		node = ui.Clip(node, self.diff_fold, false)
 	end
 	if node == nil then
 		node = self:result_text(info.text, result.is_error, expanded)
@@ -437,6 +476,14 @@ end
 
 --- KeyHints: the status bar while an overlay is open (lazygit options bar).
 --- render(hints) -> Line, hints = { {key=, desc=}, ... }
+--- the working line (SPEC §6.3): nil = the core's built-in line (today's braille spinner). The
+--- ui plugin installs a renderer for `mare.o.working_indicator` (plugins/lua/ui/working.lua);
+--- info = { label, detail, secs, hints, color = "truecolor" | "256" | "none" }
+ui.Working = {}
+function ui.Working:render(_info)
+	return nil
+end
+
 ui.KeyHints = { lead = " ", sep = " │ ", key_style = "MareKeyHint", desc_style = "MareDim", sep_style = "MareSubtle" }
 function ui.KeyHints:render(hints)
 	local spans = { ui.Span(self.lead) }
