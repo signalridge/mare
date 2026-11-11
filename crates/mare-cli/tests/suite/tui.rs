@@ -575,19 +575,7 @@ async fn double_esc_never_overwrites_a_draft() {
 async fn resume_picker_headings_are_never_selected() {
     local(async {
         let mut t = Term::new(json!([]), 80, 24).await;
-        let dir = t._env.home.path().join("state/sessions").join(mare_store::cwd_slug(&t._env.cwd));
-        std::fs::create_dir_all(&dir).unwrap();
-        for (file, id, text) in [
-            ("2026-01-01T00-00-00_aaa.jsonl", "sa", "refactor the parser"),
-            ("2026-01-02T00-00-00_bbb.jsonl", "sb", "fix the flaky test"),
-        ] {
-            let lines = [
-                json!({ "type": "session", "version": 2, "id": id, "cwd": t._env.cwd }),
-                json!({ "type": "message", "id": format!("{id}-1"), "parent": null,
-                    "message": { "role": "user", "content": [{ "type": "text", "text": text }] } }),
-            ];
-            std::fs::write(dir.join(file), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
-        }
+        write_two_sessions(&t._env);
         t.submit("/resume").await;
         t.until("the picker on the first session", |s| s.contains("2 of 3")).await;
         t.key(KeyCode::Up, Modifiers::NONE);
@@ -606,21 +594,7 @@ async fn resume_picker_headings_are_never_selected() {
 async fn resume_lists_sessions_and_filters_by_text() {
     local(async {
         let mut t = Term::new(json!([]), 80, 24).await;
-        // two earlier sessions of this workspace, with distinct ids
-        let dir = t._env.home.path().join("state/sessions").join(mare_store::cwd_slug(&t._env.cwd));
-        std::fs::create_dir_all(&dir).unwrap();
-        for (file, id, text) in [
-            ("2026-01-01T00-00-00_aaa.jsonl", "sa", "refactor the parser"),
-            ("2026-01-02T00-00-00_bbb.jsonl", "sb", "fix the flaky test"),
-        ] {
-            let lines = [
-                json!({ "type": "session", "version": 2, "id": id, "cwd": t._env.cwd }),
-                json!({ "type": "message", "id": format!("{id}-1"), "parent": null,
-                    "message": { "role": "user", "content": [{ "type": "text", "text": text }] } }),
-            ];
-            let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
-            std::fs::write(dir.join(file), body).unwrap();
-        }
+        write_two_sessions(&t._env);
         t.submit("/resume").await;
         t.until("the resume picker", |s| s.contains("refactor the parser") && s.contains("fix the flaky test")).await;
         t.vt.type_str("flaky");
