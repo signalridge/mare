@@ -14,7 +14,8 @@ end
 -- keymaps (vim.keymap-style). Actions are core action names ("transcript", "interrupt",
 -- "follow-up", "complete", "newline", "clear-or-quit", "quit-if-empty", "quit", "redraw",
 -- "suspend", "steer", "history-search", "external-editor", "paste-image", "select-mode")
--- or Lua functions.
+-- or Lua functions. Modes are the core's layers: "editor" (the input) and "transcript" (Ctrl+T
+-- and plugin views); a binding's `when` names predicates the core evaluates (no Lua per key).
 ---------------------------------------------------------------------------
 mare.keymap = { _maps = {}, _fns = {}, _n = 0, _seq = 0 }
 
@@ -30,8 +31,8 @@ local function rebind(key)
 	for _, layer in ipairs(LAYERS) do
 		local list = {}
 		for _, e in ipairs(st or {}) do
-			if (e.mode == "transcript") == (layer == "transcript") then
-				list[#list + 1] = { action = e.action, seq = e.seq }
+			if e.mode == layer then
+				list[#list + 1] = { action = e.action, seq = e.seq, all = e._all, none = e._none }
 			end
 		end
 		ui._set_bindings(layer, key, list)
@@ -66,15 +67,31 @@ local function normalize_seq(key)
 	return table.concat(tokens, " ")
 end
 
+-- the condition bits of a binding in `mode`; an unknown mode or predicate is an error at the
+-- caller (Neovim refuses unknown modes too)
+local function check(fn, mode, key, when, level)
+	local all, none, err = ui._keymap_check(tostring(mode), key, when)
+	if not all then
+		error(("mare.keymap.%s: %s"):format(fn, err), level + 1)
+	end
+	return all, none
+end
+
 --- opts (Neovim `vim.keymap.set`): `desc`; `unique = true` refuses a key already bound in one
---- of the modes (an error, like Neovim). `mode` may be a list of modes. The returned handle undoes
---- the binding: `handle:remove()` or `mare.keymap.remove(handle)`.
+--- of the modes (an error, like Neovim); `when` = a predicate or a list of them, all of which must
+--- hold for the binding to take the key ("editor_empty", "completion_open", "paste_burst",
+--- "working"; "!x" negates). `mode` may be a list of modes. The returned handle undoes the
+--- binding: `handle:remove()` or `mare.keymap.remove(handle)`.
 function mare.keymap.set(mode, key, action, opts)
 	opts = opts or {}
 	key = normalize_seq(key)
 	local modes = type(mode) == "table" and mode or { mode or "editor" }
 	if #modes == 0 then
 		modes = { "editor" }
+	end
+	local conds = {}
+	for i, m in ipairs(modes) do
+		conds[i] = { check("set", m, key, opts.when, 2) }
 	end
 	local stage = in_config() and rawget(mare, "_config_stage")
 	if stage then
@@ -160,13 +177,17 @@ function mare.keymap.set(mode, key, action, opts)
 	local st = mare.keymap._maps[key] or {}
 	mare.keymap._maps[key] = st
 	local entries = {}
-	for _, m in ipairs(modes) do
+	for i, m in ipairs(modes) do
 		mare.keymap._seq = mare.keymap._seq + 1
+		local all, none = conds[i][1], conds[i][2]
 		local entry = {
 			mode = m,
 			action = id,
 			desc = opts.desc or (type(action) == "string" and action or nil),
+			when = opts.when,
 			seq = mare.keymap._seq,
+			_all = all,
+			_none = none,
 		}
 		table.insert(st, entry)
 		entries[#entries + 1] = entry
@@ -183,13 +204,18 @@ function mare.keymap.set(mode, key, action, opts)
 	return handle
 end
 
---- del(mode, key): remove the current (topmost) binding of key; the previous one comes back.
-function mare.keymap.del(_, key)
+--- del(mode, key): remove the current (topmost) binding of key in mode; the previous one comes back.
+function mare.keymap.del(mode, key)
+	mode = mode or "editor"
 	key = normalize_seq(key)
-	local st = mare.keymap._maps[key]
-	if st and #st > 0 then
-		local e = table.remove(st)
-		mare.keymap._fns[e.action] = nil
+	check("del", mode, key, nil, 2)
+	local st = mare.keymap._maps[key] or {}
+	for i = #st, 1, -1 do
+		if st[i].mode == mode then
+			local e = table.remove(st, i)
+			mare.keymap._fns[e.action] = nil
+			break
+		end
 	end
 	rebind(key)
 end
@@ -265,19 +291,53 @@ function mare.keymap.callback(id)
 	return mare.keymap._fns[id]
 end
 
---- list() -> { {key, mode, desc} } (active bindings)
+--- list() -> { {key, mode, desc, action, when} }: the topmost binding of each key in each mode
 function mare.keymap.list()
 	local out = {}
 	for k, st in pairs(mare.keymap._maps) do
-		local m = st[#st]
-		if m then
-			out[#out + 1] = { key = k, mode = m.mode, desc = m.desc or m.action }
+		local seen = {}
+		for i = #st, 1, -1 do
+			local m = st[i]
+			if not seen[m.mode] then
+				seen[m.mode] = true
+				out[#out + 1] = { key = k, mode = m.mode, desc = m.desc or m.action, action = m.action, when = m.when }
+			end
 		end
 	end
 	table.sort(out, function(a, b)
-		return a.key < b.key
+		return a.key < b.key or (a.key == b.key and a.mode < b.mode)
 	end)
 	return out
+end
+
+--- keys_for(action, mode?) -> { "ctrl+b", … }: the keys that run `action` in mode (default
+--- "editor"), newest binding first, so a hint follows a rebind. A binding under an unconditional
+--- one in its stack never fires and isn't listed; one with a `when` is.
+function mare.keymap.keys_for(action, mode)
+	mode = mode or "editor"
+	local found = {}
+	for k, st in pairs(mare.keymap._maps) do
+		for i = #st, 1, -1 do
+			local e = st[i]
+			if e.mode == mode then
+				if e.action == action then
+					found[#found + 1] = { key = k, seq = e.seq }
+					break
+				end
+				if e._all == 0 and e._none == 0 then
+					break
+				end
+			end
+		end
+	end
+	table.sort(found, function(a, b)
+		return a.seq > b.seq
+	end)
+	local keys = {}
+	for i, f in ipairs(found) do
+		keys[i] = f.key
+	end
+	return keys
 end
 
 -- default bindings go through the same API, so they can be changed or deleted

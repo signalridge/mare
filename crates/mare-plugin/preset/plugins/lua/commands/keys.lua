@@ -83,7 +83,9 @@ end
 function M.groups()
 	local bound = {}
 	for _, k in ipairs(mare.keymap.list()) do
-		bound[#bound + 1] = { M.pretty(k.key), k.desc or "" }
+		if k.mode == "editor" then
+			bound[#bound + 1] = { M.pretty(k.key), k.desc or "" }
+		end
 	end
 	local taken = {}
 	for _, b in ipairs(bound) do

@@ -47,11 +47,63 @@ impl Layer {
     }
 }
 
+/// The predicates a binding's `when` may name: a closed set the core reads from its own state,
+/// one bit each (design note B1 §3). Plugins can't add Lua predicates: that would put Lua back on
+/// every key (SPEC §6.2); an action that declines covers the rare complex case.
+pub const EDITOR_EMPTY: u8 = 1;
+pub const COMPLETION_OPEN: u8 = 2;
+pub const PASTE_BURST: u8 = 4;
+pub const WORKING: u8 = 8;
+const PREDICATES: [(&str, u8); 4] = [
+    ("editor_empty", EDITOR_EMPTY),
+    ("completion_open", COMPLETION_OPEN),
+    ("paste_burst", PASTE_BURST),
+    ("working", WORKING),
+];
+
+/// A binding's condition: every predicate of `all` holds and none of `none` does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct When {
+    pub all: u8,
+    pub none: u8,
+}
+
+impl When {
+    /// `when = "editor_empty"` or `{ "editor_empty", "!completion_open" }`: all must hold, `!`
+    /// negates, there is no "or" (bind twice instead).
+    pub fn parse<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<Self, String> {
+        let mut w = Self::default();
+        for name in names {
+            let (neg, bare) = name.strip_prefix('!').map_or((false, name), |b| (true, b));
+            let Some(&(_, bit)) = PREDICATES.iter().find(|(n, _)| *n == bare) else {
+                let known: Vec<&str> = PREDICATES.iter().map(|(n, _)| *n).collect();
+                return Err(format!("unknown predicate \"{bare}\" in `when` — known: {}", known.join(", ")));
+            };
+            if neg {
+                w.none |= bit;
+            } else {
+                w.all |= bit;
+            }
+        }
+        Ok(w)
+    }
+
+    pub fn holds(self, state: u8) -> bool {
+        state & self.all == self.all && state & self.none == 0
+    }
+
+    /// no condition: the binding always takes the key (and hides those below it)
+    pub fn always(self) -> bool {
+        self.all == 0 && self.none == 0
+    }
+}
+
 /// One binding of a key in a layer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     /// a core action ("transcript"), a named Lua action, or a Lua function id ("fn:3")
     pub action: String,
+    pub when: When,
     /// order of binding across all keys (newest is highest): `keys_for` lists newest first
     pub seq: u64,
 }
@@ -109,9 +161,9 @@ impl Keymap {
         !l.binds.contains_key(key) && l.prefixes.contains(key)
     }
 
-    /// The actions to try for `key`, top of the stack first.
-    pub fn candidates(&self, layer: Layer, key: &str) -> impl Iterator<Item = &str> {
-        self.stack(layer, key).iter().rev().map(|e| e.action.as_str())
+    /// The actions to try for `key` in this state (predicate bits), top of the stack first.
+    pub fn candidates(&self, layer: Layer, key: &str, state: u8) -> impl Iterator<Item = &str> {
+        self.stack(layer, key).iter().rev().filter(move |e| e.when.holds(state)).map(|e| e.action.as_str())
     }
 
     /// Every bound key of `layer` with its topmost action, sorted by key.
@@ -130,8 +182,14 @@ impl Keymap {
     pub fn keys_for(&self, action: &str, layer: Layer) -> Vec<&str> {
         let mut found: Vec<(u64, &str)> = vec![];
         for (key, stack) in &self.layers[layer.index()].binds {
-            if let Some(e) = stack.iter().rev().take(1).find(|e| e.action == action) {
-                found.push((e.seq, key));
+            for e in stack.iter().rev() {
+                if e.action == action {
+                    found.push((e.seq, key));
+                    break;
+                }
+                if e.when.always() {
+                    break;
+                }
             }
         }
         found.sort_by(|a, b| b.cmp(a));
@@ -144,7 +202,11 @@ mod tests {
     use super::*;
 
     fn e(action: &str, seq: u64) -> Entry {
-        Entry { action: action.into(), seq }
+        Entry { action: action.into(), when: When::default(), seq }
+    }
+
+    fn w(action: &str, seq: u64, when: &[&str]) -> Entry {
+        Entry { action: action.into(), when: When::parse(when.iter().copied()).unwrap(), seq }
     }
 
     #[test]
@@ -152,8 +214,8 @@ mod tests {
         let mut km = Keymap::default();
         km.set(Layer::Editor, "q".into(), vec![e("quit", 1)]);
         km.set(Layer::Transcript, "q".into(), vec![e("view.close", 2)]);
-        assert_eq!(km.candidates(Layer::Editor, "q").collect::<Vec<_>>(), ["quit"]);
-        assert_eq!(km.candidates(Layer::Transcript, "q").collect::<Vec<_>>(), ["view.close"]);
+        assert_eq!(km.candidates(Layer::Editor, "q", 0).collect::<Vec<_>>(), ["quit"]);
+        assert_eq!(km.candidates(Layer::Transcript, "q", 0).collect::<Vec<_>>(), ["view.close"]);
         km.set(Layer::Transcript, "q".into(), vec![]);
         assert!(km.stack(Layer::Transcript, "q").is_empty());
         assert_eq!(km.bindings(Layer::Editor), [("q".to_string(), "quit".to_string())]);
@@ -167,5 +229,37 @@ mod tests {
         assert!(!km.is_prefix(Layer::Transcript, "ctrl+x"));
         km.set(Layer::Editor, "ctrl+x g".into(), vec![]);
         assert!(!km.is_prefix(Layer::Editor, "ctrl+x"));
+    }
+
+    #[test]
+    fn a_failing_condition_falls_through_to_the_binding_below() {
+        let mut km = Keymap::default();
+        let stack = vec![e("user", 1), w("keymap-help", 2, &["editor_empty", "!completion_open"])];
+        km.set(Layer::Editor, "?".into(), stack);
+        let try_ = |state| km.candidates(Layer::Editor, "?", state).collect::<Vec<_>>();
+        assert_eq!(try_(EDITOR_EMPTY), ["keymap-help", "user"]);
+        assert_eq!(try_(EDITOR_EMPTY | COMPLETION_OPEN), ["user"], "a negated predicate");
+        assert_eq!(try_(0), ["user"], "a missing predicate");
+    }
+
+    #[test]
+    fn keys_for_skips_shadowed_bindings_and_lists_the_newest_first() {
+        let mut km = Keymap::default();
+        km.set(Layer::Editor, "ctrl+b".into(), vec![e("background", 1)]);
+        km.set(Layer::Editor, "ctrl+j".into(), vec![e("background", 5)]);
+        // under a conditional binding it still fires when the condition fails
+        km.set(Layer::Editor, "left".into(), vec![e("background", 3), w("agents", 4, &["editor_empty"])]);
+        // under an unconditional one it never fires
+        km.set(Layer::Editor, "ctrl+k".into(), vec![e("background", 2), e("kill", 6)]);
+        assert_eq!(km.keys_for("background", Layer::Editor), ["ctrl+j", "left", "ctrl+b"]);
+        assert!(km.keys_for("background", Layer::Transcript).is_empty());
+    }
+
+    #[test]
+    fn when_and_modes_reject_unknown_names() {
+        assert_eq!(When::parse(["working", "!paste_burst"]), Ok(When { all: WORKING, none: PASTE_BURST }));
+        assert!(When::parse(["typing"]).unwrap_err().contains("editor_empty"), "the error lists the known ones");
+        assert!(Layer::parse("n").unwrap_err().contains("\"editor\""), "names what to write instead");
+        assert!(Layer::parse("select").is_err(), "modal layers are reserved");
     }
 }
