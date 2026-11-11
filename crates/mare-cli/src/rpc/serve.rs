@@ -1,0 +1,346 @@
+//! The connection loop: stdio and peer entry points, bounded line reads, the request / response
+//! select loop.
+
+use super::dispatch::handle;
+use super::forward_ui::restore_ui;
+use super::inbound::fire_idle;
+use super::*;
+
+pub async fn run(host: Arc<Host>) -> Result<i32> {
+    // with --peer the stdio session is also reachable over its socket (SPEC §5.11)
+    // SIGTERM / SIGHUP and SIGINT (Ctrl+C in the host's terminal) all stop the running turn and
+    // shut down normally, so plugins still see app/shutdown (headless does the same, headless.rs)
+    let stop = async {
+        tokio::select! {
+            _ = crate::signals::terminate() => {}
+            _ = tokio::signal::ctrl_c() => {}
+        }
+    };
+    serve(host, tokio::io::stdin(), tokio::io::stdout(), true, stop).await;
+    Ok(0)
+}
+
+/// Serve one RPC connection until the peer closes it (or `stop` resolves, e.g. on SIGTERM).
+/// `primary`: the session's own frontend — it may forward UI, and when it ends the session ends.
+pub async fn serve<R, W>(
+    host: Arc<Host>,
+    reader: R,
+    writer: W,
+    primary: bool,
+    stop: impl std::future::Future<Output = ()>,
+) where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    serve_inner(host, reader, writer, primary, None, stop).await
+}
+
+/// A peer socket connection (SPEC §5.11): secondary, default methods only (the socket already
+/// admitted only the same OS user). `peer_pid`: the connecting process from the socket
+/// credentials, when known.
+pub async fn serve_peer<R, W>(host: Arc<Host>, reader: R, writer: W, peer_pid: Option<u32>)
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    serve_inner(host, reader, writer, false, peer_pid, std::future::pending()).await
+}
+
+/// Longest accepted request line (64 MiB: room for base64 images in a prompt). A longer line is
+/// skipped up to its newline and answered with -32600, never buffered without limit.
+pub(crate) const MAX_LINE: usize = 64 * 1024 * 1024;
+/// Longest request line on a peer socket: its default methods carry short texts, so any process
+/// of the user can't make the session buffer 64 MiB per line.
+pub(crate) const PEER_MAX_LINE: usize = 1024 * 1024;
+
+/// Requests handled concurrently; more are refused with -32001 (Codex error_code.rs:7 overloaded).
+const MAX_INFLIGHT: usize = 256;
+
+/// What reading one line produced.
+enum Line {
+    Text(String),
+    /// longer than [`MAX_LINE`] (the rest of it was discarded)
+    TooLong,
+    Eof,
+    Error(std::io::Error),
+}
+
+/// Read one line (without the trailing newline), at most `max` bytes.
+async fn next_line<R: AsyncRead + Unpin>(r: &mut BufReader<R>, max: usize) -> Line {
+    let mut buf = Vec::new();
+    let mut too_long = false;
+    loop {
+        let chunk = match r.fill_buf().await {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Line::Error(e),
+        };
+        if chunk.is_empty() {
+            if too_long {
+                return Line::TooLong;
+            }
+            if buf.is_empty() {
+                return Line::Eof;
+            }
+            break;
+        }
+        let (take, done) = match chunk.iter().position(|b| *b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (chunk.len(), false),
+        };
+        if !too_long {
+            if buf.len() + take > max + 2 {
+                too_long = true;
+                buf = Vec::new();
+            } else {
+                buf.extend_from_slice(&chunk[..take]);
+            }
+        }
+        r.consume(take);
+        if done {
+            break;
+        }
+    }
+    if too_long {
+        return Line::TooLong;
+    }
+    while matches!(buf.last(), Some(b'\n' | b'\r')) {
+        buf.pop();
+    }
+    if buf.len() > max {
+        return Line::TooLong;
+    }
+    Line::Text(String::from_utf8_lossy(&buf).into_owned())
+}
+
+async fn serve_inner<R, W>(
+    host: Arc<Host>,
+    reader: R,
+    writer: W,
+    primary: bool,
+    peer_pid: Option<u32>,
+    stop: impl std::future::Future<Output = ()>,
+) where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    // single writer: protocol messages only
+    let (out_tx, mut out_rx) = mpsc::channel::<String>(OUT_QUEUE);
+    let writer = tokio::spawn(async move {
+        let mut w = writer;
+        while let Some(line) = out_rx.recv().await {
+            if w.write_all(line.as_bytes()).await.is_err() || w.write_all(b"\n").await.is_err() {
+                break;
+            }
+            let _ = w.flush().await;
+        }
+    });
+
+    let Ok(ctx) = mare_kernel::root_ctx(&host.kernel) else { return };
+    let Ok(ctx_id) = ctx.borrow::<mare_kernel::Ctx>().map(|c| c.id) else { return };
+    let conn = Rc::new(Conn {
+        host: host.clone(),
+        out: out_tx.clone(),
+        pending: RefCell::new(HashMap::new()),
+        next_id: Cell::new(1),
+        caps: RefCell::new(proto::ClientCapabilities::default()),
+        timeout: Cell::new(Duration::from_millis(proto::DEFAULT_CALLBACK_TIMEOUT_MS)),
+        include: RefCell::new(None),
+        exclude: RefCell::new(vec![]),
+        ctx,
+        ctx_id,
+        saved_ui: RefCell::new(vec![]),
+        shutdown: Cell::new(false),
+        closed: Cell::new(false),
+        overflowed: Cell::new(false),
+        overflow_notify: tokio::sync::Notify::new(),
+        inflight: Cell::new(0),
+        primary,
+        peer_pid,
+        idle_waiters: Cell::new(0),
+        seq: Cell::new(0),
+        session_id: RefCell::new(None),
+        turn_id: RefCell::new(None),
+    });
+
+    // event stream → `event` notifications (same shape as `mare -p --json`)
+    let (tap_tx, mut tap_rx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
+    host.kernel.add_tap(tap_tx);
+    let ev_conn = conn.clone();
+    let events = tokio::task::spawn_local(async move {
+        while let Some(ev) = tap_rx.recv().await {
+            if ev.name == methods::STATUS_CHANGED {
+                ev_conn.notify(methods::STATUS_CHANGED, ev.payload.clone());
+                if ev.payload.get("state").and_then(J::as_str) == Some("idle") {
+                    fire_idle(&ev_conn, "idle");
+                }
+            }
+            if ev.name == "app/shutdown" {
+                fire_idle(&ev_conn, "exited");
+            }
+            // track the ids every event is tagged with
+            match ev.name.as_str() {
+                "session/changed" | "session/start" => {
+                    if let Some(id) = ev.payload.get("id").and_then(|v| v.as_str()) {
+                        *ev_conn.session_id.borrow_mut() = Some(id.to_string());
+                    }
+                }
+                "agent/start" => {
+                    *ev_conn.turn_id.borrow_mut() =
+                        ev.payload.get("turn_id").and_then(|v| v.as_str()).map(str::to_string);
+                }
+                _ => {}
+            }
+            if ev_conn.gets_events() && ev_conn.wants(&ev.name) {
+                let seq = ev_conn.seq.get() + 1;
+                ev_conn.seq.set(seq);
+                let p = proto::EventParams {
+                    kind: ev.name.clone(),
+                    data: ev.payload.clone(),
+                    session_id: ev_conn.session_id.borrow().clone(),
+                    turn_id: ev_conn.turn_id.borrow().clone(),
+                    seq,
+                };
+                ev_conn.notify(methods::EVENT, serde_json::to_value(p).unwrap_or(J::Null));
+            }
+            if ev.name == "agent/end" {
+                *ev_conn.turn_id.borrow_mut() = None;
+            }
+        }
+    });
+
+    let mut reader = BufReader::new(reader);
+    let max_line = if primary { MAX_LINE } else { PEER_MAX_LINE };
+    let term = stop;
+    tokio::pin!(term);
+    let mut signaled = false;
+    loop {
+        if conn.overflowed.get() {
+            break;
+        }
+        let line = tokio::select! {
+            r = next_line(&mut reader, max_line) => match r {
+                Line::Text(l) => l,
+                Line::Eof => break,
+                Line::TooLong => {
+                    conn.send(&Message::error(
+                        None,
+                        codes::INVALID_REQUEST,
+                        format!("request line longer than {} MiB", max_line / (1024 * 1024)),
+                    ));
+                    continue;
+                }
+                // a read error is not a clean EOF: say so (stderr and log), then disconnect
+                Line::Error(e) => {
+                    tracing::warn!("rpc: reading the request stream failed: {e}");
+                    if primary {
+                        eprintln!("mare: rpc: reading stdin failed: {e}");
+                    }
+                    break;
+                }
+            },
+            _ = conn.overflow_notify.notified() => break,
+            _ = &mut term => {
+                signaled = true;
+                break;
+            }
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let msg: Message = match serde_json::from_str(&line) {
+            Ok(m) => m,
+            Err(e) => {
+                conn.send(&Message::error(None, codes::PARSE_ERROR, format!("parse error: {e}")));
+                continue;
+            }
+        };
+        match (msg.method.clone(), msg.id.clone()) {
+            // response to one of our callbacks
+            (None, Some(id)) => {
+                let key = match &id {
+                    RequestId::String(s) => s.clone(),
+                    RequestId::Number(n) => n.to_string(),
+                };
+                if let Some(tx) = conn.pending.borrow_mut().remove(&key) {
+                    let _ = tx.send(match msg.error {
+                        Some(e) => Err(e),
+                        None => Ok(msg.result.unwrap_or(J::Null)),
+                    });
+                }
+            }
+            // request: handled concurrently so callbacks can be answered meanwhile
+            (Some(method), Some(id)) => {
+                if conn.inflight.get() >= MAX_INFLIGHT {
+                    conn.send(&Message::error(
+                        Some(id),
+                        codes::BUSY,
+                        format!("server overloaded: {MAX_INFLIGHT} requests in flight; retry later"),
+                    ));
+                    continue;
+                }
+                conn.inflight.set(conn.inflight.get() + 1);
+                let c = conn.clone();
+                let params = msg.params.clone();
+                tokio::task::spawn_local(async move {
+                    let reply = match handle(&c, &method, &params).await {
+                        Ok(v) => Message::response(id, v),
+                        Err((code, m)) => Message::error(Some(id), code, m),
+                    };
+                    c.inflight.set(c.inflight.get().saturating_sub(1));
+                    c.send(&reply);
+                });
+            }
+            // notification from the host: nothing defined yet (ignored, forward compatible)
+            (Some(_), None) => {}
+            (None, None) => {
+                conn.send(&Message::error(None, codes::INVALID_REQUEST, "neither a request nor a response"));
+            }
+        }
+        if conn.shutdown.get() {
+            break;
+        }
+        // let spawned handlers run (e.g. shutdown) before reading the next line
+        tokio::task::yield_now().await;
+        if conn.shutdown.get() {
+            break;
+        }
+    }
+
+    // callbacks still waiting on the host fail now (policy hooks deny, tools error, UI cancels:
+    // SPEC §3.6) — the running turn must not wait for a host that is gone
+    let fail_pending = |conn: &Rc<Conn>| {
+        for (_, tx) in conn.pending.borrow_mut().drain() {
+            let _ = tx.send(Err(proto::RpcError {
+                code: codes::INTERNAL_ERROR,
+                message: "disconnected".into(),
+                data: None,
+            }));
+        }
+    };
+    conn.closed.set(true);
+    fail_pending(&conn);
+    // disconnect / shutdown: the primary frontend finishes a running turn first; a peer
+    // connection just leaves (the session keeps running)
+    if primary {
+        if signaled {
+            let _ = host.abort().await;
+        } else if !conn.shutdown.get() {
+            while host.is_busy().await {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        } else if host.is_busy().await {
+            let _ = host.abort().await;
+        }
+    }
+    fail_pending(&conn);
+    restore_ui(&conn);
+    host.kernel.dispose_ctx(conn.ctx_id).await;
+    events.abort();
+    if primary {
+        host.shutdown().await;
+    }
+    drop(conn);
+    drop(out_tx);
+    let _ = tokio::time::timeout(Duration::from_millis(500), writer).await;
+}

@@ -1,0 +1,374 @@
+use super::*;
+
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, Modifiers::NONE)
+}
+fn ctrl(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), Modifiers::CONTROL)
+}
+fn alt(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, Modifiers::ALT)
+}
+fn typ(e: &mut Editor, s: &str) {
+    for c in s.chars() {
+        e.handle_key(key(KeyCode::Char(c)));
+    }
+}
+
+#[test]
+fn cjk_and_emoji_cursor() {
+    let mut e = Editor::new();
+    typ(&mut e, "中文👍🏽x");
+    assert_eq!(e.cursor(), (0, "中文👍🏽x".len()));
+    e.handle_key(key(KeyCode::Left));
+    e.handle_key(key(KeyCode::Left)); // skin-toned emoji is one grapheme
+    assert_eq!(e.cursor(), (0, "中文".len()));
+    e.handle_key(key(KeyCode::Backspace));
+    assert_eq!(e.raw_text(), "中👍🏽x");
+    e.handle_key(key(KeyCode::Delete));
+    assert_eq!(e.raw_text(), "中x");
+}
+
+#[test]
+fn word_ops() {
+    let mut e = Editor::new();
+    typ(&mut e, "foo bar.baz qux");
+    e.handle_key(alt(KeyCode::Left));
+    assert_eq!(e.cursor().1, "foo bar.baz ".len());
+    e.handle_key(alt(KeyCode::Char('b')));
+    assert_eq!(e.cursor().1, "foo bar.".len());
+    e.handle_key(KeyEvent::new(KeyCode::Right, Modifiers::CONTROL));
+    assert_eq!(e.cursor().1, "foo bar.baz".len());
+    e.handle_key(ctrl('w'));
+    assert_eq!(e.raw_text(), "foo bar. qux");
+    e.handle_key(ctrl('e'));
+    e.handle_key(ctrl('y'));
+    assert_eq!(e.raw_text(), "foo bar. quxbaz");
+    e.handle_key(ctrl('a'));
+    e.handle_key(ctrl('k'));
+    assert_eq!(e.raw_text(), "");
+    e.handle_key(ctrl('z'));
+    assert_eq!(e.raw_text(), "foo bar. quxbaz");
+    typ(&mut e, "x");
+    e.handle_key(ctrl('u'));
+    assert_eq!(e.raw_text(), "foo bar. quxbaz");
+}
+
+#[test]
+fn backslash_enter_and_submit() {
+    let mut e = Editor::new();
+    typ(&mut e, "a\\");
+    assert_eq!(e.handle_key(key(KeyCode::Enter)), EditorAction::Changed);
+    typ(&mut e, "b");
+    assert_eq!(e.raw_text(), "a\nb");
+    e.handle_key(KeyEvent::new(KeyCode::Enter, Modifiers::SHIFT));
+    typ(&mut e, "c");
+    assert_eq!(e.handle_key(key(KeyCode::Enter)), EditorAction::Submit("a\nb\nc".into()));
+    assert!(e.is_empty());
+}
+
+#[test]
+fn history_signals() {
+    let mut e = Editor::new();
+    assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::HistoryPrev);
+    assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::HistoryNext);
+    // a typed (not recalled) draft: Up/Down move the cursor and never leave the draft
+    e.set_text("one\ntwo");
+    assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
+    assert_eq!(e.cursor(), (0, 3));
+    assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
+    assert_eq!(e.cursor(), (0, 0), "top row: Up jumps to the start");
+    assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None, "draft gate: no history");
+    assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::None);
+    assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::None);
+    assert_eq!(e.cursor(), (1, 3), "bottom row: Down jumps to the end");
+    assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::None);
+}
+
+#[test]
+fn bang_on_an_empty_input_enters_shell_mode() {
+    let mut e = Editor::new();
+    typ(&mut e, "!");
+    assert_eq!((e.shell_level(), e.raw_text()), (0, "!".into()), "off unless enabled (dialogs)");
+    let mut e = Editor::new();
+    e.enable_shell_mode();
+    typ(&mut e, "!");
+    assert_eq!(e.shell_level(), 1);
+    assert!(!e.is_empty() && e.raw_text() == "!", "the mark counts as input");
+    typ(&mut e, "!ls !x");
+    assert_eq!(e.shell_level(), 2, "a second `!` first: `!!`");
+    assert_eq!(e.raw_text(), "!!ls !x", "later `!`s are text");
+    // Backspace on the empty line leaves one level at a time; undo brings it back
+    e.clear();
+    typ(&mut e, "!!");
+    e.handle_key(key(KeyCode::Backspace));
+    assert_eq!(e.shell_level(), 1);
+    e.handle_key(key(KeyCode::Backspace));
+    assert!(e.is_empty());
+    e.handle_key(ctrl('_'));
+    assert_eq!(e.shell_level(), 1);
+    // a submit is the `!cmd`; set_text / recall of one comes back in shell mode
+    typ(&mut e, "echo hi");
+    assert_eq!(e.handle_key(key(KeyCode::Enter)), EditorAction::Submit("!echo hi".into()));
+    assert_eq!(e.shell_level(), 0);
+    e.recall("!!git status", true);
+    assert_eq!((e.shell_level(), e.raw_text()), (2, "!!git status".into()));
+    e.clear_undoable();
+    assert!(e.is_empty());
+    e.handle_key(ctrl('_'));
+    assert_eq!(e.text(), "!!git status");
+}
+
+#[test]
+fn multiline_history_recall_gate() {
+    let mut e = Editor::new();
+    // Up-recall of a multi-line entry: cursor at the start, the next Up keeps browsing
+    e.recall("first\nsecond\nthird", true);
+    assert_eq!(e.cursor(), (0, 0));
+    assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::HistoryPrev);
+    // Down-recall: cursor at the end, Down keeps browsing
+    e.recall("a\nb", false);
+    assert_eq!(e.cursor(), (1, 1));
+    assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::HistoryNext);
+    // moving into the middle of the entry: Up/Down move within it
+    e.recall("first\nsecond\nthird", true);
+    e.handle_key(key(KeyCode::Right));
+    assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::None);
+    assert_eq!(e.cursor().0, 1);
+    assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
+    assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
+    assert_eq!(e.cursor(), (0, 0));
+    // back at the start of the untouched entry: history again
+    assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::HistoryPrev);
+    // an edited entry is a draft: no history even at the edges
+    e.recall("abc", false);
+    typ(&mut e, "d");
+    assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
+    assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
+    assert_eq!(e.raw_text(), "abcd");
+}
+
+#[test]
+fn tabs_expand_on_insert_and_set_text() {
+    let mut e = Editor::new();
+    e.set_text("a\tb\n\tc");
+    assert_eq!(e.raw_text(), "a   b\n    c");
+    e.clear();
+    typ(&mut e, "ab");
+    e.insert_str("\tx\n\ty");
+    // the first tab counts from the cursor's column: "ab" + 2 spaces to the stop at 4
+    assert_eq!(e.raw_text(), "ab  x\n    y");
+    // a typed Tab key is the app's (completion), not text
+    assert_eq!(e.handle_key(key(KeyCode::Tab)), EditorAction::Unhandled);
+    // CJK counts two columns toward the tab stop
+    e.clear();
+    e.insert_str("中\tz");
+    assert_eq!(e.raw_text(), "中  z");
+    // rendering aligns: every rendered row keeps the box width
+    let th = Theme::default();
+    let r = e.render(20, &th, &EditorRenderOpts::default());
+    assert!(r.lines.iter().all(|l| l.width() == 20));
+    assert!(!r.lines.iter().any(|l| l.plain().contains('\t')));
+}
+
+#[test]
+fn cjk_word_motion() {
+    // every ideograph is its own word (Unicode word bounds), punctuation splits words
+    let mut e = Editor::new();
+    typ(&mut e, "你好世界 foo.bar");
+    e.handle_key(alt(KeyCode::Left));
+    assert_eq!(e.cursor().1, "你好世界 foo.".len());
+    e.handle_key(alt(KeyCode::Left));
+    assert_eq!(e.cursor().1, "你好世界 foo".len());
+    e.handle_key(alt(KeyCode::Left));
+    assert_eq!(e.cursor().1, "你好世界 ".len());
+    e.handle_key(alt(KeyCode::Left));
+    assert_eq!(e.cursor().1, "你好世".len());
+    e.handle_key(alt(KeyCode::Left));
+    assert_eq!(e.cursor().1, "你好".len());
+    e.handle_key(KeyEvent::new(KeyCode::Right, Modifiers::CONTROL));
+    assert_eq!(e.cursor().1, "你好世".len());
+    e.handle_key(ctrl('w'));
+    assert_eq!(e.raw_text(), "你好界 foo.bar");
+    // Japanese kana/kanji and Hangul: word motion never splits a grapheme
+    e.set_text("日本語テキスト 한국어");
+    for _ in 0..10 {
+        e.handle_key(alt(KeyCode::Left));
+        let (_, c) = e.cursor();
+        assert!(e.raw_text().is_char_boundary(c));
+    }
+    assert_eq!(e.cursor().1, 0);
+}
+
+#[test]
+fn kill_ring_accumulates_and_yank_pops() {
+    let mut e = Editor::new();
+    typ(&mut e, "one two three");
+    // consecutive backward kills join into one entry
+    e.handle_key(ctrl('w'));
+    e.handle_key(ctrl('w'));
+    assert_eq!(e.raw_text(), "one ");
+    e.handle_key(ctrl('y'));
+    assert_eq!(e.raw_text(), "one two three");
+    // a movement breaks accumulation: a new entry
+    e.handle_key(ctrl('a'));
+    e.handle_key(alt(KeyCode::Char('d')));
+    assert_eq!(e.raw_text(), " two three");
+    e.handle_key(ctrl('e'));
+    e.handle_key(ctrl('y'));
+    assert_eq!(e.raw_text(), " two threeone");
+    // Alt+Y right after a yank swaps in the older entry, and cycles
+    e.handle_key(alt(KeyCode::Char('y')));
+    assert_eq!(e.raw_text(), " two threetwo three");
+    e.handle_key(alt(KeyCode::Char('y')));
+    assert_eq!(e.raw_text(), " two threeone");
+    // not after a yank: Alt+Y does nothing
+    e.handle_key(key(KeyCode::Left));
+    assert_eq!(e.handle_key(alt(KeyCode::Char('y'))), EditorAction::None);
+    // forward kills append: Ctrl+K at line end joins the next line into the same entry
+    let mut e = Editor::new();
+    e.set_text("ab\ncd");
+    e.handle_key(key(KeyCode::Up));
+    e.handle_key(ctrl('a'));
+    e.handle_key(ctrl('k'));
+    e.handle_key(ctrl('k'));
+    e.handle_key(ctrl('k'));
+    assert_eq!(e.raw_text(), "");
+    e.handle_key(ctrl('y'));
+    assert_eq!(e.raw_text(), "ab\ncd");
+}
+
+#[test]
+fn undo_by_words() {
+    let mut e = Editor::new();
+    typ(&mut e, "hello big world");
+    e.handle_key(ctrl('z'));
+    assert_eq!(e.raw_text(), "hello big");
+    e.handle_key(ctrl('z'));
+    assert_eq!(e.raw_text(), "hello");
+    e.handle_key(ctrl('z'));
+    assert_eq!(e.raw_text(), "");
+    // a movement in between starts a new unit even mid-word
+    typ(&mut e, "abc");
+    e.handle_key(key(KeyCode::Left));
+    typ(&mut e, "X");
+    e.handle_key(ctrl('z'));
+    assert_eq!(e.raw_text(), "abc");
+}
+
+#[test]
+fn paste_placeholders_expand_by_position() {
+    let big = |tag: &str| (0..12).map(|i| format!("{tag}{i}\n")).collect::<String>();
+    let mut e = Editor::new();
+    // pasted content that contains the next placeholder's text is not expanded twice
+    let tricky = format!("{}[Pasted text #2 +13 lines]", big("x"));
+    e.handle_paste(&tricky);
+    typ(&mut e, " ");
+    e.handle_paste(&big("y"));
+    let raw = e.raw_text();
+    assert!(raw.starts_with("[Pasted text #1 +13 lines] [Pasted text #2 +13 lines]"), "{raw}");
+    assert_eq!(e.text(), format!("{} {}", tricky, big("y")));
+    // a duplicated placeholder (killed and yanked twice) expands both times
+    e.handle_key(ctrl('w'));
+    e.handle_key(ctrl('y'));
+    e.handle_key(ctrl('y'));
+    assert_eq!(e.text(), format!("{} {}{}", tricky, big("y"), big("y")));
+    // deleting one placeholder (atomically) leaves the others intact
+    e.handle_key(key(KeyCode::Backspace));
+    assert_eq!(e.text(), format!("{} {}", tricky, big("y")));
+    e.handle_key(ctrl('a'));
+    e.handle_key(key(KeyCode::Delete));
+    assert_eq!(e.raw_text(), " [Pasted text #2 +13 lines]");
+    assert_eq!(e.text(), format!(" {}", big("y")));
+    // numbers never repeat, so a new paste can't collide with a surviving placeholder
+    e.handle_key(ctrl('e'));
+    e.handle_paste(&big("z"));
+    assert!(e.raw_text().ends_with("[Pasted text #3 +13 lines]"));
+    assert_eq!(e.text(), format!(" {}{}", big("y"), big("z")));
+    // a placeholder broken by hand is plain text
+    let mut e = Editor::new();
+    e.handle_paste(&big("q"));
+    let raw = e.raw_text();
+    e.set_text(&raw[..raw.len() - 1]);
+    assert_eq!(e.text(), raw[..raw.len() - 1]);
+}
+
+#[test]
+fn wrap_cursor_cjk() {
+    let mut e = Editor::new();
+    // width 14 -> content width 14 - 4 - 2 = 8 cells = 4 CJK chars per row
+    typ(&mut e, "一二三四五六");
+    let th = Theme::default();
+    let r = e.render(14, &th, &EditorRenderOpts { max_height: 0, ..Default::default() });
+    assert_eq!(r.lines.len(), 4); // top, 2 content rows, bottom
+    assert_eq!(r.cursor, (2, 2 + 2 + 4));
+    assert!(r.lines.iter().all(|l| l.width() == 14));
+    e.handle_key(key(KeyCode::Up));
+    assert_eq!(e.cursor(), (0, "一二".len()));
+    // full row: cursor wraps onto a fresh row
+    e.set_text("一二三四");
+    let r = e.render(14, &th, &EditorRenderOpts { max_height: 0, ..Default::default() });
+    assert_eq!(r.cursor, (2, 4));
+}
+
+#[test]
+fn render_scroll_and_placeholder() {
+    let th = Theme::default();
+    let mut e = Editor::new();
+    let r = e.render(20, &th, &EditorRenderOpts { placeholder: "Ask anything".into(), ..Default::default() });
+    assert!(r.lines[1].plain().contains("Ask anything"));
+    assert_eq!(r.cursor, (1, 4));
+    e.set_text("1\n2\n3\n4\n5");
+    let r = e.render(20, &th, &EditorRenderOpts { max_height: 2, ..Default::default() });
+    assert_eq!(r.lines.len(), 4);
+    assert!(r.lines[2].plain().contains('5'));
+    assert_eq!(r.cursor.0, 2);
+}
+
+#[test]
+fn paste_folding_roundtrip() {
+    let mut e = Editor::new();
+    typ(&mut e, "see ");
+    let big: String = (0..20).map(|i| format!("line {i}\r\n")).collect();
+    e.handle_paste(&big);
+    typ(&mut e, " ok");
+    let expected_content = big.replace("\r\n", "\n");
+    assert!(e.raw_text().starts_with("see [Pasted text #1 +21 lines] ok"));
+    assert_eq!(e.text(), format!("see {expected_content} ok"));
+    // cursor can't land inside the token
+    for _ in 0..4 {
+        e.handle_key(key(KeyCode::Left));
+    }
+    assert_eq!(e.cursor().1, 4);
+    e.handle_key(key(KeyCode::Right));
+    assert_eq!(e.cursor().1, "see [Pasted text #1 +21 lines]".len());
+    e.handle_key(key(KeyCode::Backspace));
+    assert_eq!(e.raw_text(), "see  ok");
+    assert_eq!(e.text(), "see  ok");
+    // small paste inserted inline
+    e.clear();
+    e.handle_paste("a\tb\n\tc");
+    assert_eq!(e.raw_text(), "a  b\n  c", "a pasted Tab is two spaces");
+}
+
+#[test]
+fn tokens_for_completion() {
+    let mut e = Editor::new();
+    typ(&mut e, "look at @src/ma");
+    assert_eq!(e.current_token(), Some((8, "@src/ma".into())));
+    e.replace_current_token("@src/main.rs ");
+    assert_eq!(e.raw_text(), "look at @src/main.rs ");
+    assert_eq!(e.current_token(), None);
+    assert_eq!(e.handle_key(key(KeyCode::Escape)), EditorAction::Unhandled);
+    assert_eq!(e.handle_key(key(KeyCode::Tab)), EditorAction::Unhandled);
+    assert_eq!(e.handle_key(ctrl('t')), EditorAction::Unhandled);
+    // a quoted reference keeps its spaces until the closing quote
+    e.clear();
+    typ(&mut e, "see @\"my dir/no");
+    assert_eq!(e.current_token(), Some((4, "@\"my dir/no".into())));
+    e.replace_current_token("@\"my dir/notes.md\" ");
+    assert_eq!(e.raw_text(), "see @\"my dir/notes.md\" ");
+    assert_eq!(e.current_token(), None);
+    typ(&mut e, "x\"y z");
+    assert_eq!(e.current_token(), Some((27, "z".into())), "a quote inside a word is no reference");
+}

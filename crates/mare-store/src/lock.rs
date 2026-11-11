@@ -1,0 +1,158 @@
+//! The writer's lock: a non-blocking flock on `<session>.lock` re-checked against the inode,
+//! the in-process registry of open sessions, file identity, and private dirs and files.
+
+use super::*;
+
+/// fsync the directory holding `path` (Unix; a no-op elsewhere): makes a newly created or
+/// renamed entry in it durable.
+pub fn sync_dir(path: &Path) {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+        if let Ok(d) = File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// The lock file of a session: `<session>.jsonl.lock`. Separate from the session file so that
+/// rewriting the session (migration: temp file + rename) never invalidates the lock.
+pub fn lock_path(path: &Path) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(".lock");
+    PathBuf::from(s)
+}
+
+/// The OS lock on a session plus its entry in the in-process registry (removed on drop).
+pub struct LockGuard {
+    _file: File,
+    key: PathBuf,
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        if let Ok(mut g) = OPEN.lock()
+            && let Some(set) = g.as_mut()
+        {
+            set.remove(&self.key);
+        }
+    }
+}
+
+/// Sessions this process has open for writing (keyed by the canonical lock path).
+static OPEN: std::sync::Mutex<Option<std::collections::HashSet<PathBuf>>> = std::sync::Mutex::new(None);
+
+/// Identity of an open file: device + inode on Unix; volume serial number + file index on
+/// Windows (`GetFileInformationByHandle`; std's `MetadataExt::{volume_serial_number,
+/// file_index}` are unstable). Taken from the handle, not the path, so the lock re-check
+/// compares what we locked with what the path names now.
+pub(crate) fn file_id(f: &File) -> std::io::Result<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = f.metadata()?;
+        Ok((m.dev(), m.ino()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: a valid handle owned by `f`; `info` is a properly sized out parameter
+        if unsafe { GetFileInformationByHandle(f.as_raw_handle() as _, &mut info) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok((info.dwVolumeSerialNumber as u64, ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = f;
+        Ok((0, 0))
+    }
+}
+
+/// The identity of the file at `path` as "dev:ino" (Windows: "volume:index"), for keys that must
+/// not depend on how the path is spelled (symlinks, case-insensitive file systems; dsh fs uses
+/// the file identity). None when the file doesn't exist.
+pub fn file_identity(path: &Path) -> Option<String> {
+    path_id(path).ok().map(|(d, i)| format!("{d}:{i}"))
+}
+
+/// [`file_id`] of the file currently at `path`.
+fn path_id(path: &Path) -> std::io::Result<(u64, u64)> {
+    file_id(&File::open(path)?)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// test seam: runs between opening the lock file and locking it (to stage the race the
+    /// inode re-check exists for)
+    pub(crate) static BETWEEN_OPEN_AND_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Non-blocking exclusive flock on `lp`, then one check that the file at `lp` is still the one
+/// locked (a lock names an inode, not a path: unlinked and recreated meanwhile → lock the new
+/// one; dsh `lease.ts`). One retry: a lock file that keeps being replaced is an error.
+fn lock_file(lp: &Path) -> Result<File> {
+    for _ in 0..2 {
+        let f = private_file(OpenOptions::new().create(true).truncate(false).read(true).write(true)).open(lp)?;
+        #[cfg(test)]
+        if let Some(hook) = BETWEEN_OPEN_AND_LOCK.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
+        match f.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!("{LOCKED}: {}", lp.display()),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+        if path_id(lp).ok() == Some(file_id(&f)?) {
+            return Ok(f);
+        }
+    }
+    anyhow::bail!("{LOCKED}: lock file {} keeps changing", lp.display())
+}
+
+/// Session directories are private (SPEC §3.3.1): created 0700 on Unix (existing ones untouched;
+/// `mare doctor --fix` tightens those).
+pub fn private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(dir)
+}
+
+/// Session and lock files are created 0600 on Unix (SPEC §3.3.1).
+pub(crate) fn private_file(o: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    o
+}
+
+/// Take the session's lock for writing. Order for writers (SPEC §3.6): lock → read / validate →
+/// migrate → write. A session this process already has open is refused ([`OPEN_HERE`]).
+pub fn lock_session(path: &Path) -> Result<LockGuard> {
+    if let Some(dir) = path.parent() {
+        private_dir(dir)?;
+    }
+    let lp = lock_path(path);
+    let key = dunce::canonicalize(path.parent().unwrap_or(Path::new(".")))
+        .map(|d| d.join(lp.file_name().unwrap_or_default()))
+        .unwrap_or_else(|_| lp.clone());
+    let mut g = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    let set = g.get_or_insert_with(Default::default);
+    if set.contains(&key) {
+        anyhow::bail!("{OPEN_HERE}: {}", path.display());
+    }
+    let f = lock_file(&lp)?;
+    set.insert(key.clone());
+    Ok(LockGuard { _file: f, key })
+}
