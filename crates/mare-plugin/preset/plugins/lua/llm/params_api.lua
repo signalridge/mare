@@ -298,6 +298,48 @@ return function(D)
 		return P.log()
 	end
 
+	--- where the config's Lua functions in parameter rules are (`mare.params{}` mappings and
+	--- `when`, `mare.model{ params = }` mappings). A sub-agent's config crosses to its VM as JSON
+	--- (mare-host agent.rs `spawn`), which drops functions, so a sub-agent on the same model can
+	--- send other fields than its parent until the child loads the rules itself.
+	local function config_functions()
+		local out = {}
+		local function scan_define(define, where)
+			for name, d in pairs(type(define) == "table" and define or {}) do
+				if type(d) == "table" then
+					local fn = false
+					for _, m in pairs(type(d.wire) == "table" and d.wire or {}) do
+						fn = fn or type(m) == "function"
+					end
+					for _, o in ipairs(type(d.options) == "table" and d.options or {}) do
+						for _, m in pairs(type(o) == "table" and type(o.wire) == "table" and o.wire or {}) do
+							fn = fn or type(m) == "function"
+						end
+					end
+					if fn then
+						out[#out + 1] = ("%s (%s)"):format(name, where)
+					end
+				end
+			end
+		end
+		for i, r in ipairs(type(mare.config.param_rules) == "table" and mare.config.param_rules or {}) do
+			if type(r) == "table" then
+				local where = r._where or ("mare.params #" .. i)
+				scan_define(r.define, where)
+				if type(r.when) == "function" then
+					out[#out + 1] = ("when (%s)"):format(where)
+				end
+			end
+		end
+		for ref, mdef in pairs(type(mare.config.models) == "table" and mare.config.models or {}) do
+			if type(mdef) == "table" then
+				scan_define(mdef.params, "mare.model " .. tostring(ref))
+			end
+		end
+		table.sort(out)
+		return out
+	end
+
 	-- `mare doctor` / `/doctor`: the current model's effective parameters and rule problems
 	ctx:on("doctor", function(checks)
 		local m = llm.current(llm, ctx)
@@ -319,12 +361,15 @@ return function(D)
 			table.insert(parts, 1, ("route %s (%s)"):format(tostring(e.route), e.route_source))
 		end
 		local probs = P.problems()
+		local fns = config_functions()
+		local warn = #fns > 0 and ("sub-agents don't inherit function mappings yet: %s"):format(table.concat(fns, ", "))
 		checks[#checks + 1] = {
 			name = "model params",
 			ok = #probs == 0,
-			warn = #probs > 0,
+			warn = #probs > 0 or warn ~= false,
 			detail = (#parts > 0 and table.concat(parts, "; ") or "none")
-				.. (#probs > 0 and (" · " .. table.concat(probs, "; ")) or ""),
+				.. (#probs > 0 and (" · " .. table.concat(probs, "; ")) or "")
+				.. (warn and (" · " .. warn) or ""),
 		}
 	end)
 end

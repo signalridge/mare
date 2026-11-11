@@ -336,3 +336,43 @@ async fn init_lua_rules_are_the_user_and_project_layers() {
     })
     .await
 }
+
+/// A sub-agent's config crosses to its VM as JSON, which drops Lua functions: until the child
+/// loads the init.lua rules itself, `mare doctor`'s "model params" line warns whenever the config
+/// has a function mapping (or `when`). Built-in plugins' function mappings (the Anthropic thinking
+/// budget) are re-created in the child and don't warn.
+#[tokio::test]
+async fn doctor_warns_that_sub_agents_lose_function_mappings() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = params_host(&mut env, &server, json!({})).await;
+        global(&h, "C", mare_kernel::root_ctx(&h.kernel).unwrap());
+        const DOCTOR: &str = r#"local checks = {} C:emit("doctor", checks)
+            for _, c in ipairs(checks) do
+              if c.name == "model params" then return c.warn == true, c.detail end
+            end"#;
+        exec(&h, r#"LLM:set_model(nil, "anthropic/claude-sonnet-4-5", { save = false })"#).await;
+        let (warn, detail): (bool, String) = eval(&h, DOCTOR).await;
+        assert!(!warn && !detail.contains("sub-agents"), "built-in functions only: {detail}");
+        exec(
+            &h,
+            r#"mare.config.param_rules = {
+                 { _where = "init.lua:7", match = "anthropic/*", define = { effort = { wire = { anthropic = function() end } } } },
+               }
+               mare.config.models = { ["openai/gpt-6.1-terra"] = { params = { effort = { options = {
+                 { value = "deep", wire = { responses = function() end } } } } } } }"#,
+        )
+        .await;
+        let (warn, detail): (bool, String) = eval(&h, DOCTOR).await;
+        assert!(warn, "{detail}");
+        assert!(
+            detail.ends_with(
+                "sub-agents don't inherit function mappings yet: effort (init.lua:7), effort (mare.model openai/gpt-6.1-terra)"
+            ),
+            "{detail}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

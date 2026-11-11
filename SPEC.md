@@ -691,7 +691,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
   - 每个选项按线路（responses / anthropic / chat / google）映射到请求字段：字段表（点路径；`"$value"` 代入选项值；`false` 删除；`{ at_least = n }` 至少抬到 n；`{ value = v }` 原样写入 v，包括 `false`）或者 Lua 函数 `function(req, ctx)`（改 `req.body` 和 `req.headers`）；一个选项可以同时设多个字段（例如预算加 `max_tokens`）。选项自己没有映射时用参数级的映射。
   - 内置映射放在各 provider 插件里（`llm:define_params`），值就是原来写死的常量，wire body 和改动前逐字节一致（`tests/fixtures/golden-wire/` 的 golden 测试守着）；内置 effort 的兜底默认 `medium` 在内置层。出处见 prompt 设计 5.4：CLIProxyAPI `internal/thinking`、pi-ai 各 provider、dsh `serialize.ts` 和 `catalog.ts`、Codex 模型元数据。
   - 用户用 `mare.params{ match/provider/family/route =, define =, remove =, on_unsupported = }` 和 `mare.model{ params = }` 增加参数或选项、改映射、删掉不支持的选项，不用写代码；`mare.model{ alias =, params = { effort = "…" } }` 的别名固定这些值。规则写错（未知线路、未知类型、选项值和类型不符）时不生效，`mare doctor` 和 `/doctor` 写明原因和位置。
-  - **Lua 函数映射的权限和 `provider/request` 钩子相同**（它本来就是用户代码）；但受信任项目（`.mare/init.lua`）里的函数映射不能写 `authorization` / `x-api-key` 请求头，写了会被还原并记日志。
+  - **Lua 函数映射的权限和 `provider/request` 钩子相同**（它本来就是用户代码）；但受信任项目（`.mare/init.lua`）里的函数映射不能写 `authorization` / `x-api-key` 请求头，写了会被还原并记日志。子代理的配置以 JSON 传给它的 VM（mare-host `agent.rs` 的 `spawn`），函数在转换中丢失，同一模型上的子代理可能发出和父会话不同的字段；在子 VM 自己加载这些规则之前，`init.lua` 里只要有函数映射（或 `when`），`mare doctor` / `/doctor` 的 “model params” 一项就给出警告并列出位置（内置插件的函数映射会在子 VM 里重新注册，不算）。
   - 选择存进 `state.json` 的 `model_params`（按模型记；effort 同时写旧的 `model_efforts`，旧数据照常读取）。
   - 优先级：内置 < provider < 模型 < 用户配置（同层里 provider < 线路 < 家族或 glob < 具体模型；`init.lua` 写明的值优先于 `state.json` 记住的值）< 受信任项目 < agent 预设或子代理（`agent_params`）< 本会话 < 单次请求。
   - 换模型时当前选项不被支持：默认 `clamp` 夹到最近的一档（平局取低）；也可以设成 `error`（请求不发出，写明可选项）或 `as_is`（当前线路有 `$value` 映射时原样发，没有就退回 clamp）；每次调整都写进 `/profile`、发 `llm/params-adjusted`，不悄悄改。
