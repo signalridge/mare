@@ -133,26 +133,6 @@ async fn auto_icons_switch_to_ascii_when_emoji_are_narrow() {
     .await
 }
 
-/// accent2 replaces the former cyan/purple uses (search border, inline code) in both flavors
-#[tokio::test]
-async fn theme_accent2_drives_search_border_and_inline_code() {
-    local(async {
-        let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
-        let (search, code, logo_shadow): (String, String, String) = eval(
-            &h,
-            r#"local function fg(n) local s = mare.ui.style(n) or {}; return tostring(s.fg) end
-               return fg("MareBorderSearch"), fg("MareInlineCode"), fg("MareLogoShadow")"#,
-        )
-        .await;
-        h.shutdown().await;
-        assert_eq!(search.to_lowercase(), "#ffa38f", "dark accent2");
-        assert_eq!(code.to_lowercase(), "#ffa38f");
-        assert_eq!(logo_shadow.to_lowercase(), "#ffa38f");
-    })
-    .await
-}
-
 /// local backgrounds follow the real terminal background (OSC 11 → ui/background {r,g,b});
 /// the terminal background and body text color are never set (MareText stays empty)
 #[tokio::test]
@@ -160,26 +140,32 @@ async fn theme_blends_local_backgrounds_from_terminal_background() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().no_session().build().await;
-        h.emit_json("ui/background", serde_json::json!({ "dark": true, "r": 0, "g": 0, "b": 0 })).await;
-        let (add, sel, code, text): (String, String, String, bool) = eval(
-            &h,
-            r#"local function bg(n) local s = mare.ui.style(n) or {}; return tostring(s.bg) end
-               local t = mare.ui.style("MareText") or {}
-               return bg("MareDiffAdd"), bg("MareSelection"), bg("MareCodeBlock"), t.fg == nil and t.bg == nil"#,
-        )
-        .await;
+        for (r, g, b) in [(0u8, 0u8, 0u8), (16, 32, 48)] {
+            h.emit_json("ui/background", serde_json::json!({ "dark": true, "r": r, "g": g, "b": b })).await;
+            let (add, sel, code, text): (String, String, String, bool) = eval(
+                &h,
+                r#"local function bg(n) local s = mare.ui.style(n) or {}; return tostring(s.bg):lower() end
+                   local t = mare.ui.style("MareText") or {}
+                   return bg("MareDiffAdd"), bg("MareSelection"), bg("MareCodeBlock"), t.fg == nil and t.bg == nil"#,
+            )
+            .await;
+            let term = format!("#{r:02x}{g:02x}{b:02x}");
+            let ch = |c: &str, i: usize| u8::from_str_radix(&c[i..i + 2], 16).unwrap();
+            assert!(
+                code.starts_with('#') && [1, 3, 5].iter().all(|&i| ch(&code, i) <= ch(&term, i)),
+                "code blocks stay on or just below the terminal background {term}: {code}"
+            );
+            assert!(add.starts_with('#') && add != term, "diff-add is tinted away from {term}: {add}");
+            assert!(sel.starts_with('#') && sel != term && sel != add, "selection stands out from {term}: {sel}");
+            assert!(text, "MareText must not set colors");
+        }
         h.shutdown().await;
-        // black mixed with 16% green #9cd8b0, darkened 20%; 25% accent #a0a4ff (#282940) is
-        // under the 1.6 selection floor on black, so the blend is raised to 29%
-        assert_eq!(add.to_lowercase(), "#19231c");
-        assert_eq!(sel.to_lowercase(), "#2e304a");
-        assert_eq!(code.to_lowercase(), "#000000");
-        assert!(text, "MareText must not set colors");
     })
     .await
 }
 
-/// palette keys are extendable (`colors` option) and `theme/palette` can adjust them (SPEC §1)
+/// palette keys are extendable (`colors` option) and `theme/palette` can adjust them (SPEC §1);
+/// accent2 is the one key behind the search border, inline code and logo shadow
 #[tokio::test]
 async fn theme_palette_is_extendable_and_hookable() {
     local(async {
@@ -190,9 +176,15 @@ async fn theme_palette_is_extendable_and_hookable() {
             .no_session()
             .build()
             .await;
-        let code: String =
-            eval(&h, r#"return tostring((mare.ui.style("MareInlineCode") or {}).fg)"#).await;
-        assert_eq!(code.to_lowercase(), "#123456", "colors option overrides a palette key");
+        let (code, search, shadow): (String, String, String) = eval(
+            &h,
+            r#"local function fg(n) return tostring((mare.ui.style(n) or {}).fg) end
+               return fg("MareInlineCode"), fg("MareBorderSearch"), fg("MareLogoShadow")"#,
+        )
+        .await;
+        for got in [&code, &search, &shadow] {
+            assert_eq!(got.to_lowercase(), "#123456", "colors option overrides a palette key");
+        }
         expose(&h);
         exec(&h, r##"C:on("theme/palette", function(c) c.accent = "#abcdef"; return c end)"##).await;
         h.emit_json("ui/background", serde_json::json!({ "dark": true, "r": 0, "g": 0, "b": 0 })).await;

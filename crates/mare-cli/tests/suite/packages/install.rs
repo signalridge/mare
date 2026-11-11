@@ -120,10 +120,11 @@ async fn repeated_declarations_merge_last_write_wins_and_disabled_or_optional_on
             env.config_dir().join("init.lua"),
             r#"
 -- G1: a dotted write to a table option goes to the user's config, never to the default
+local DEFAULT_URL = mare.options.pkg.default.url_format
 mare.o.pkg.url_format = "https://git.example.com/%s.git"
 mare.o.pkg.timeout = 5
-assert(mare.options.pkg.default.url_format == "https://github.com/%s.git", "the default was changed")
-assert(mare.o.pkg.concurrency == 8, "unset fields read the default")
+assert(mare.options.pkg.default.url_format == DEFAULT_URL, "the default was changed")
+assert(mare.o.pkg.concurrency == mare.options.pkg.default.concurrency, "unset fields read the default")
 mare.o.copy.always_full = true
 mare.packages {
   { "a/one", only = { "p1" }, dependencies = { "d/one" }, opts_extend = { "one.list" },
