@@ -1,18 +1,17 @@
 -- statusline.hints: Codex's instructional / contextual hint row (codex-rs tui/src/bottom_pane/
 -- footer.rs:1-45; dim hints joined by " · ", :306-343), in priority order so the narrowest
 -- terminal keeps the most useful one (the collapse rules at footer.rs:21-37). Key names come
--- from the live keymap (`mare.ui.keymap()`), so a rebind changes the text; a hint whose action
--- isn't bound is left out.
+-- from the live keymap (`mare.keymap.keys_for`), so a rebind changes the text; a hint whose action
+-- isn't bound is left out (or shows the look's fallback key).
 local M = {}
 
 local PRETTY = { esc = "esc", left = "←", right = "→", up = "↑", down = "↓", enter = "enter", tab = "tab" }
 
---- the first key bound to `action` ("ctrl+s"), as shown in a hint
+--- the shortest key bound to `action` in the input ("ctrl+s"), as shown in a hint
 local function key_for(action)
-	local ok, km = pcall(mare.ui.keymap)
 	local best
-	for k, a in pairs(ok and type(km) == "table" and km or {}) do
-		if a == action and (not best or #k < #best or (#k == #best and k < best)) then
+	for _, k in ipairs(mare.keymap.keys_for(action, "editor")) do
+		if not best or #k < #best or (#k == #best and k < best) then
 			best = k
 		end
 	end
@@ -43,7 +42,7 @@ function M.list(st, opts)
 		add("agents", "for agents", opts.agents_key)
 	end
 	if not st.running then
-		add("shortcuts", "for shortcuts", opts.shortcuts_key or "/hotkeys")
+		add("keymap-help", "for shortcuts", opts.shortcuts_key or "/hotkeys")
 	end
 	return out
 end

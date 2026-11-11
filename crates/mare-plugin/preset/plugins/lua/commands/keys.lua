@@ -26,7 +26,6 @@ M.PREFIXES = {
 	{ "/", "command (/help lists them)" },
 	{ "!", "on an empty line: shell mode (!! keeps the output out of the context)" },
 	{ "@", "mention a file" },
-	{ "?", "on an empty line: all key bindings" },
 }
 
 local NAMES = {

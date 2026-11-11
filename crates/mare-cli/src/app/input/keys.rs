@@ -25,6 +25,9 @@ impl App {
                 }
             }
             "transcript" => self.transcript_overlay(),
+            // all key bindings, searchable (Claude Code "? for shortcuts", lazygit menu); `?`
+            // runs it on an empty input (its default binding's `when`)
+            "keymap-help" => self.open_keymap_help(),
             "toggle-expand" => {
                 // the latest tool call / thinking is already in the scrollback, which an inline
                 // UI can't redraw: show it in the Ctrl+T transcript instead (expanded, scrolled
@@ -246,16 +249,6 @@ impl App {
             }
         }
         if self.run_bindings(Layer::Editor, &ks) {
-            return;
-        }
-        // `?` on an empty input: all key bindings (Claude Code "? for shortcuts", lazygit menu)
-        if self.editor.is_empty()
-            && self.completion.is_none()
-            && !(self.burst_enabled && self.burst.active(now))
-            && key.code == KeyCode::Char('?')
-            && !key.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT)
-        {
-            self.open_keymap_help();
             return;
         }
         match self.editor.handle_key(key) {

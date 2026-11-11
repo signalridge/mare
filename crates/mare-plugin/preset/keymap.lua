@@ -420,6 +420,14 @@ local defaults = {
 	-- SPEC §6.5: the mouse is the terminal's until asked; then a drag selects live-area text and
 	-- releasing copies it (OSC 52 over SSH)
 	{ "<M-s>", "select-mode", "select text in the live area with the mouse, release copies" },
+	-- Claude Code "? for shortcuts": only on an empty input, so `?` still types into a draft, a
+	-- completion query and a fast unbracketed paste (Codex chat_composer.rs:3635-3637)
+	{
+		"?",
+		"keymap-help",
+		"all key bindings (on an empty input)",
+		when = { "editor_empty", "!completion_open", "!paste_burst" },
+	},
 }
 -- Windows (SPEC §2.2): the terminal owns Ctrl+V (text paste), so images paste with Alt+V
 -- (like Kimi Code); Ctrl+Z can't suspend there and only explains why
@@ -435,5 +443,5 @@ if mare.os == "windows" then
 	end
 end
 for _, d in ipairs(defaults) do
-	mare.keymap.set("editor", d[1], d[2], { desc = d[3] })
+	mare.keymap.set("editor", d[1], d[2], { desc = d[3], when = d.when })
 end
