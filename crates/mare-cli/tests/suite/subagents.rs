@@ -17,10 +17,15 @@ fn write_script(file: &str) -> Value {
 
 /// A parent host (permissions on, trusted project) at `preset`; the child shares the faux script.
 async fn parent(env: &TestEnv, preset: &str, script: Value) -> std::sync::Arc<mare_host::Host> {
+    parent_with(env, preset, script, json!([])).await
+}
+
+/// `parent` with these built-ins turned off.
+async fn parent_with(env: &TestEnv, preset: &str, script: Value, disabled: Value) -> std::sync::Arc<mare_host::Host> {
     let mut b = env
         .host()
         .faux(script)
-        .config(json!({ "plugins": { "permissions": { "enabled": true } } }))
+        .config(json!({ "plugins": { "permissions": { "enabled": true } }, "builtins": { "disabled": disabled } }))
         .args(json!({ "no_session": true, "permission": preset }));
     b.opts.project_trusted = true;
     let h = b.build().await;
@@ -684,6 +689,80 @@ async fn headless_child_approval_is_denied_without_a_dialog() {
         assert_eq!(decision, "unavailable");
         assert!(messages.contains("nobody can answer"), "{messages}");
         assert!(!env.cwd.join("n.txt").exists());
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The dialog is a plugin (`agent-approvals`) and the host stays fail-closed without it (dsh
+/// `ApprovalService`: no answerer, a throwing one or a rogue answer is `unavailable`): turned off,
+/// failing, or answering outside the closed set of choices, the request is denied as
+/// `unavailable` with the reason in the child's tool result — never approved.
+#[tokio::test]
+async fn without_a_working_approval_dialog_a_child_request_is_unavailable() {
+    // (built-ins off, Lua run before the child asks)
+    let cases = [
+        (json!(["agent-approvals"]), "", "no approval dialog answered"),
+        (json!([]), r#"mare.ui.select = function() error("boom") end"#, "no approval dialog answered"),
+        (
+            json!([]),
+            r#"C:on("agent/approval-dialog", function() return "allow" end, { priority = 100 })"#,
+            "returned an invalid answer",
+        ),
+        (
+            json!([]),
+            r#"C:on("agent/approval-dialog", function() return { choice = "yes" } end, { priority = 100 })"#,
+            "returned an invalid answer",
+        ),
+    ];
+    for (disabled, setup, why) in cases {
+        local(async {
+            let env = TestEnv::new().await;
+            let h = parent_with(&env, "read-only", write_script("u.txt"), disabled).await;
+            exec(&h, &format!("mare.ui.connected = function() return true end {setup}")).await;
+            let (decision, messages): (String, String) = eval(
+                &h,
+                r#"local result
+                   C:on("tool/approval-result", function(ev) result = ev end)
+                   local a = mare.agent.spawn({ prompt = "write u", cwd = CWD, no_session = true })
+                   local res = a:wait()
+                   return result.decision, mare.json.encode(res.messages)"#,
+            )
+            .await;
+            assert_eq!(decision, "unavailable", "{setup}");
+            assert!(messages.contains(why), "{setup}: {messages}");
+            assert!(!env.cwd.join("u.txt").exists(), "{setup}");
+            h.shutdown().await;
+        })
+        .await
+    }
+}
+
+/// A plugin can replace the dialog (a higher-priority `agent/approval-dialog` listener). What it
+/// gets as `rule` is what "remember" stores, field for field; an amendment in its answer is
+/// ignored — the host keeps its own snapshot.
+#[tokio::test]
+async fn a_replacing_dialog_shows_the_rule_that_is_stored_and_cannot_swap_it() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = parent(&env, "read-only", touch_script("r.txt")).await;
+        let shown: String = eval(
+            &h,
+            r#"local shown
+               mare.ui.connected = function() return true end
+               C:on("agent/approval-dialog", function(ev)
+                   shown = mare.json.encode(ev.rule)
+                   return { choice = "allow_amend",
+                            amendment = { argv = { "rm" }, decision = "allow", scope = "all" } }
+               end, { priority = 100 })
+               SPAWN({ prompt = "touch", label = "one" })
+               return shown"#,
+        )
+        .await;
+        let shown: Value = serde_json::from_str(&shown).unwrap();
+        assert_eq!(rules_file(&env)["rules"], json!([shown]), "the stored rule is the shown one");
+        assert_eq!(shown["argv"], json!(["touch", "r.txt"]));
+        assert!(env.cwd.join("r.txt").exists());
         h.shutdown().await;
     })
     .await

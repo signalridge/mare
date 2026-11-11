@@ -32,6 +32,7 @@ macro_rules! builtins {
             "agent",
             "repeat-guard",
             "permissions",
+            "agent-approvals",
             "commands",
             "review",
             "changes",
@@ -136,8 +137,19 @@ pub fn builtin_module_texts() -> Vec<(String, std::borrow::Cow<'static, str>)> {
 /// `provider` (`tags = { "provider" }` in its definition): a session or `/model` may pick any of
 /// them, so the profile never decides which provider is there (Codex profiles only choose the
 /// model; every built-in provider is always merged in, `core/src/config/mod.rs:3655-3656`).
-pub const MINIMAL: &[&str] =
-    &["agent", "llm", "tools", "session", "context", "ui", "statusline", "commands", "theme-default", "permissions"];
+pub const MINIMAL: &[&str] = &[
+    "agent",
+    "llm",
+    "tools",
+    "session",
+    "context",
+    "ui",
+    "statusline",
+    "commands",
+    "theme-default",
+    "permissions",
+    "agent-approvals",
+];
 
 /// Which builtin plugins to load for this config: `mare.builtins.profile`, `.disable{}`,
 /// `.enable{}` and `mare.plugin(name, { enabled = false })` (SPEC §3.5.1); `tags` are the ones
