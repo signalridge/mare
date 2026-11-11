@@ -949,7 +949,7 @@ async fn required_and_essential_plugin_failures_block_requests_until_reload() {
             ("must_have", "return { name = 'must_have', required = true, apply = function() error('required sentinel') end }"),
             (
                 "permissions",
-                "return { name = 'permissions', provide = { 'permissions' }, apply = function() error('policy sentinel') end }",
+                "return { name = 'permissions', override = true, provide = { 'permissions' }, apply = function() error('policy sentinel') end }",
             ),
         ] {
             let plugin = user_plugin(&env, name, code);
@@ -1149,6 +1149,57 @@ async fn lock_content_hash_is_recorded_and_verified_by_restore_and_at_startup() 
         let checkout = mare_pkg::checkout_dir(&repo.path().to_string_lossy());
         std::fs::write(checkout.join("plugins/hashed/init.lua"), "return { name = 'hashed' }\n").unwrap();
         assert!(mare_pkg::problems(&cfg).is_empty(), "{:?}", mare_pkg::problems(&cfg));
+    })
+    .await
+}
+
+/// A host with `me/review` (a package whose plugin is named like the built-in `review`) installed.
+async fn review_package_host(env: &TestEnv, pkg: &str, repo: &Path) -> std::sync::Arc<mare_host::Host> {
+    std::fs::create_dir_all(env.config_dir()).unwrap();
+    std::fs::write(
+        env.config_dir().join("init.lua"),
+        format!("mare.packages {{ {{ \"{pkg}\", url = {:?} }} }}\n", repo.to_string_lossy()),
+    )
+    .unwrap();
+    let mut b = env.host().user_config(false).no_session();
+    b.opts.config = json!({ "model": "faux/echo" });
+    mare_host::Host::new(b.opts).await.unwrap()
+}
+
+/// SPEC §3.2 (user decision C9): a package plugin named like a built-in needs `override = true`
+/// too; refused, it is a warning (the built-in stays, even though it is a package plugin), with
+/// it the package plugin wins.
+#[tokio::test]
+async fn a_package_plugin_colliding_with_a_builtin_needs_override() {
+    local(async {
+        let env = TestEnv::new().await;
+        let repo = package_repo("review", None, "v1.0.0");
+        let h = review_package_host(&env, "me/review", repo.path()).await;
+        let (_, origin, active) = h.kernel.plugin_status().into_iter().find(|p| p.0 == "review").unwrap();
+        assert_eq!((origin.as_str(), active), ("builtin", true), "the built-in stays");
+        assert!(!eval::<bool>(&h, "return mare.g.review == true").await, "the package plugin didn't run");
+        let warnings = h.plugin_warnings();
+        assert!(warnings.len() == 1 && warnings[0].contains("built-in `review`"), "{warnings:?}");
+        assert!(warnings[0].contains("override = true") && warnings[0].contains("requests continue"), "{warnings:?}");
+        assert_eq!(blocked_reason(&h).await, None, "a refused collision doesn't block");
+        h.shutdown().await;
+
+        // the same plugin with `override = true`
+        let repo = package_repo("review", None, "v1.0.0");
+        std::fs::write(
+            repo.path().join("plugins/review/init.lua"),
+            "return { name = 'review', override = true, apply = function() mare.g.review = true end }",
+        )
+        .unwrap();
+        git(repo.path(), &["add", "-A"]);
+        git(repo.path(), &["commit", "-q", "-m", "override"]);
+        git(repo.path(), &["tag", "-f", "v1.0.0"]);
+        let h = review_package_host(&env, "me/review2", repo.path()).await;
+        let (_, origin, active) = h.kernel.plugin_status().into_iter().find(|p| p.0 == "review").unwrap();
+        assert_eq!((origin.as_str(), active), ("package", true));
+        assert!(eval::<bool>(&h, "return mare.g.review == true").await);
+        assert_eq!(h.kernel.plugin_overrides().len(), 1);
+        h.shutdown().await;
     })
     .await
 }

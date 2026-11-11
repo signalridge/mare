@@ -333,7 +333,9 @@ impl Host {
         for e in problems_seen {
             kernel.add_problem(e);
         }
-        kernel.set_defs(defs);
+        // a same-name definition without `override = true` is refused (the kernel recorded the
+        // problem); the earlier one stays, so it only warns
+        failures.extend(kernel.set_defs(defs).iter().map(PluginFailure::override_refused));
         let root = mare_kernel::root_ctx(&kernel)?;
         // packages' `init(pkg)` (lazy.nvim `init`): before their plugins load
         if opts.load_init {
@@ -1045,7 +1047,9 @@ impl Host {
             },
         );
         defs.extend(kept);
-        let (added, removed, replaced) = self.kernel.sync_defs(defs).await;
+        let (added, removed, replaced, refused) = self.kernel.sync_defs(defs).await;
+        notices.extend(refused.iter().map(|r| PluginFailure::override_refused(r).notice()));
+        definition_failures.extend(refused.iter().map(PluginFailure::override_refused));
         if self.reload.load_init {
             let problems = package_hooks(&self.kernel, "init", &config).await;
             incomplete |= !problems.is_empty();
@@ -1355,7 +1359,9 @@ impl Host {
                 }
             }
         }
-        for name in self.kernel.merge_defs(defs) {
+        let (replaced, refused) = self.kernel.merge_defs(defs);
+        self.plugin_failures.borrow_mut().extend(refused.iter().map(PluginFailure::override_refused));
+        for name in replaced {
             if let Err(e) = self.kernel.reload(Some(&name)).await {
                 self.kernel.add_problem(format!("{e}"));
                 return Err(e.context("reloading trusted project plugin"));

@@ -18,7 +18,10 @@ use tokio::task::AbortHandle;
 
 use mare_shared::lua::{json_to_lua, lua_to_json};
 
+mod overrides;
 mod problems;
+
+pub use overrides::OverrideRefusal;
 
 /// Where a plugin definition came from (load order = precedence order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -90,6 +93,10 @@ pub struct PluginDef {
     pub inject: Vec<String>,
     pub optional: Vec<String>,
     pub provide: Vec<String>,
+    /// `override = true`: may replace a same-name definition from a lower origin (SPEC §3.5.1)
+    pub overrides: bool,
+    /// the origin of the definition this one replaced (set when the definitions are merged)
+    pub replaced: Option<Origin>,
 }
 
 struct Listener {
@@ -654,52 +661,46 @@ return setmetatable({}, {
         let inject = list("inject")?;
         let optional = list("optional")?;
         let provide = list("provide")?;
-        Ok(PluginDef { name, source: src.clone(), table, env, inject, optional, provide })
+        let overrides = table.get::<Option<bool>>("override")?.unwrap_or(false);
+        Ok(PluginDef { name, source: src.clone(), table, env, inject, optional, provide, overrides, replaced: None })
     }
 
-    /// Register definitions; a later definition with the same name replaces an earlier one.
-    pub fn set_defs(&self, defs: Vec<PluginDef>) {
+    /// Register definitions. A later definition with the same name replaces an earlier one
+    /// only with `override = true` ([`OverrideRefusal`]); the refused ones are recorded as
+    /// problems and returned (a warning, not an essential-plugin failure).
+    pub fn set_defs(&self, defs: Vec<PluginDef>) -> Vec<OverrideRefusal> {
         let mut out: Vec<PluginDef> = Vec::new();
-        for d in defs {
-            if let Some(pos) = out.iter().position(|x| x.name == d.name) {
-                out.remove(pos);
-            }
-            out.push(d);
-        }
-        self.st().defs = out;
+        let (_, refused) = overrides::merge(&mut out, defs);
+        let mut st = self.st();
+        st.defs = out;
+        st.problems.extend(refused.iter().map(OverrideRefusal::message));
+        refused
     }
 
-    /// Add definitions to the running set (a later source of the same name replaces the current
-    /// definition, as in [`Self::set_defs`]). Returns the names that replaced a definition; the
-    /// caller reloads those ([`Self::reload`]) and starts the new ones ([`Self::start`] skips
-    /// active plugins). Used when a project becomes trusted mid-session (SPEC §3.3 part four).
-    pub fn merge_defs(&self, defs: Vec<PluginDef>) -> Vec<String> {
+    /// Add definitions to the running set (same-name rule as [`Self::set_defs`]). Returns the
+    /// names that replaced a definition (the caller reloads those, [`Self::reload`], and starts
+    /// the new ones, [`Self::start`] skips active plugins) and the refusals. Used when a project
+    /// becomes trusted mid-session (SPEC §3.3 part four).
+    pub fn merge_defs(&self, defs: Vec<PluginDef>) -> (Vec<String>, Vec<OverrideRefusal>) {
         let mut st = self.st();
-        let mut replaced = vec![];
-        for d in defs {
-            if let Some(pos) = st.defs.iter().position(|x| x.name == d.name) {
-                replaced.push(d.name.clone());
-                st.defs[pos] = d;
-            } else {
-                st.defs.push(d);
-            }
-        }
-        replaced
+        let (replaced, refused) = overrides::merge(&mut st.defs, defs);
+        st.problems.extend(refused.iter().map(OverrideRefusal::message));
+        (replaced, refused)
     }
 
     /// Make the definition set match `defs` (a full `/reload` after packages changed, SPEC §3.3
     /// "`/reload` 也处理新增和删除的包"): plugins no longer defined are disposed and dropped,
     /// new ones are added (the caller starts them), and a name now coming from another source
     /// (a package plugin removed, so the builtin is back) gets that definition. Returns
-    /// (added, removed, replaced).
-    pub async fn sync_defs(&self, defs: Vec<PluginDef>) -> (Vec<String>, Vec<String>, Vec<String>) {
+    /// (added, removed, replaced, refused); the refusals ([`OverrideRefusal`]) are also recorded
+    /// as problems.
+    pub async fn sync_defs(
+        &self,
+        defs: Vec<PluginDef>,
+    ) -> (Vec<String>, Vec<String>, Vec<String>, Vec<OverrideRefusal>) {
         let mut wanted: Vec<PluginDef> = Vec::new();
-        for d in defs {
-            if let Some(pos) = wanted.iter().position(|x| x.name == d.name) {
-                wanted.remove(pos);
-            }
-            wanted.push(d);
-        }
+        let (_, refused) = overrides::merge(&mut wanted, defs);
+        self.st().problems.extend(refused.iter().map(OverrideRefusal::message));
         let current = self.st().defs.clone();
         let removed: Vec<String> =
             current.iter().filter(|c| !wanted.iter().any(|w| w.name == c.name)).map(|c| c.name.clone()).collect();
@@ -727,7 +728,7 @@ return setmetatable({}, {
                 }
             }
         }
-        (added, removed, replaced)
+        (added, removed, replaced, refused)
     }
 
     pub fn def_names(&self) -> Vec<String> {
@@ -737,6 +738,12 @@ return setmetatable({}, {
     /// The registered definition named `name` (the one that runs or would run).
     pub fn def(&self, name: &str) -> Option<PluginDef> {
         self.st().defs.iter().find(|d| d.name == name).cloned()
+    }
+
+    /// The plugins that replaced a same-name definition (`override = true`): (name, the origin
+    /// they replaced), for `/plugins` and `mare doctor`.
+    pub fn plugin_overrides(&self) -> Vec<(String, Origin)> {
+        self.st().defs.iter().filter_map(|d| d.replaced.map(|o| (d.name.clone(), o))).collect()
     }
 
     /// Plugin list with status, for `/plugins`.
@@ -2221,11 +2228,15 @@ impl UserData for Ctx {
         m.add_method("plugins", |lua, this, ()| {
             let k = this.k()?;
             let t = lua.create_table()?;
+            let overrides = k.plugin_overrides();
             for (i, (name, origin, active)) in k.plugin_status().into_iter().enumerate() {
                 let e = lua.create_table()?;
-                e.set("name", name)?;
+                e.set("name", name.as_str())?;
                 e.set("origin", origin)?;
                 e.set("active", active)?;
+                if let Some((_, o)) = overrides.iter().find(|(n, _)| *n == name) {
+                    e.set("overrides", o.as_str())?;
+                }
                 t.set(i + 1, e)?;
             }
             Ok(t)

@@ -247,7 +247,8 @@ return {
   - `waterfall`：依次改写，用于 `request/build`、`context/transform`。**和安全有关的扩展点一律用 `policy`，不用 `waterfall` 或 `bail`**：`waterfall` 里回调出错会保留之前的值、后面的回调可以把 deny 改回 allow，不满足 fail-closed。
 - **JSON 编码稳定**：Lua 表转 JSON 时对象的键一律排序，相同内容得到相同的字节：会话记录、索引、快照哈希、provider 请求的前缀都依赖这一点（前缀字节不稳定会让 prompt cache 失效）；
 - **热重载**：`/reload [plugin]`，流程见第 3.6 节第五部分。只做启动时的静态依赖解析（拓扑排序，循环依赖直接报错），**不做**运行时响应式的服务替换。
-- **加载顺序**：内置插件（打包进二进制）→ 已安装的包（`~/.local/share/mare/packages/*`）→ `~/.config/mare/plugins/*` → 项目里的 `.mare/plugins/*`（只有信任的项目才加载，第 3.3 节）。同名插件后加载的覆盖先加载的。
+- **加载顺序**：内置插件（打包进二进制）→ 已安装的包（`~/.local/share/mare/packages/*`）→ `~/.config/mare/plugins/*` → 项目里的 `.mare/plugins/*`（只有信任的项目才加载，第 3.3 节）。
+- **同名插件必须显式声明覆盖（用户决定 C9）**：后加载的来源和先加载的同名时，只有插件定义里写了 `override = true` 才会替换；没写就**不加载**这个后来的定义，先加载的（比如内置插件）继续生效。这条对所有来源一致：包 → 内置、用户 → 内置或包、项目 → 内置、包或用户都一样（SPEC 原先没有区分来源，这里统一按“任何低优先级的同名定义”处理）；同一来源里的重名（两个包目录里各有一个同名插件）仍然后加载的覆盖先加载的。拒绝加载按普通插件失败处理（第 3.3 节）：报错点名被撞的内置插件，并给两个办法——加 `override = true`，或用 `mare.builtins.disable { "名字" }` 关掉内置的；它**不属于关键插件失败**（被撞的插件还在，请求照常），只是警告，出现在 `/plugins` 和 `mare doctor` 的问题列表里。写了 `override = true` 的，`/plugins` 和 `mare doctor` 显示“overrides built-in <名字>”（被覆盖的不是内置插件时显示它的来源）。依据：Kimi Code 目录里发现的 agent 文件只有 frontmatter 写了 `override: true` 才能替换同名内置 agent（`docs/en/customization/agents.md:76`、`:81`），插件提供的 agent 替换内置 agent 同样需要（`docs/en/customization/plugins.md:416`）；dsh 的内置组成只能靠按 id 指定的补丁改（`packages/boot/app-boot/src/index.ts:505-512`、`packages/boot/plugin-manager/src/patch.ts:16-26`），重复的 id 一律拒绝而不是替换（`packages/extensions/tool-cordis/src/api-catalog.ts:3518`、`:4306`）。
 
 ### 3.2.1 启动流程（暂不做按需加载）
 
@@ -462,7 +463,7 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 
 - **打包进二进制（照 Yazi 的 preset）**：release 构建用 `include_bytes!` 把 `plugins/*.lua` 和默认 UI 组件编进二进制；**debug 构建自动改为从源码目录读取**，改完 `/reload` 立刻生效（参考 `YAZI/yazi-macro/src/asset.rs` 的 `plugin_preset!`）。`MARE_DEV_PLUGINS=<目录>` 保留，让 release 版本也从磁盘读取。
 - **运行时目录（照 Neovim 的 `$VIMRUNTIME`）**：启动时如果版本变了，就把内置插件的源码和类型定义解压到 `~/.local/share/mare/runtime/`（只读副本，只用来阅读和复制，mare 仍从二进制里加载）。`mare runtime` 打印这个路径。
-- **覆盖（照 Yazi 和 Neovim 的 runtimepath）**：想改某个内置插件，就从运行时目录复制到 `~/.config/mare/plugins/` 改副本；同名插件后加载的覆盖先加载的。也可以只在 `init.lua` 里覆盖组件的某个方法（第 6.6 节）。
+- **覆盖（照 Yazi 和 Neovim 的 runtimepath）**：想改某个内置插件，就从运行时目录复制到 `~/.config/mare/plugins/` 改副本；同名插件要在定义里写 `override = true` 才会替换内置的，否则不加载并报错（第 3.2 节“同名插件必须显式声明覆盖”）。也可以只在 `init.lua` 里覆盖组件的某个方法（第 6.6 节）。
 - **类型定义（照 Neovim 的 `runtime/lua/vim/_meta` 和 Yazi 的 `.luarc.json`）**：随运行时目录解压到 `~/.local/share/mare/runtime/types/`。用户的 `~/.config/mare/.luarc.json` 里把 `workspace.library` 指向这个目录，就有补全和检查。`mare init` 生成默认的 `init.lua` 和 `.luarc.json`。
 
 ### 3.5.1 内置插件全部可以关掉或替换
@@ -482,7 +483,7 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 | 改配置 | `mare.plugin("jobs", { wait_timeout_ms = 60000 })` | lazy.nvim 的 `opts` |
 | 覆盖局部 | 在 `init.lua` 里覆盖某个组件的方法、某个工具、某个命令或快捷键（第 6.6 节） | Neovim、Yazi |
 | 关掉 | `mare.plugin("jobs", { enabled = false })`，或一次关多个：`mare.builtins.disable { "jobs", "shell-mode" }` | lazy.nvim 的 `performance.rtp.disabled_plugins`、Neovim 的 `vim.g.loaded_xxx` |
-| 整个替换 | 在 `~/.config/mare/plugins/` 放同名插件，或注册同名服务 | Yazi、Neovim 的 runtimepath |
+| 整个替换 | 在 `~/.config/mare/plugins/` 放同名插件并写 `override = true`（不写不加载，报错会提示这一条或 `mare.builtins.disable { ... }`），或注册同名服务 | Yazi、Neovim 的 runtimepath |
 | 精简模式 | `mare.builtins.profile = "minimal"`：只加载最基本的几个（agent、llm、当前 provider、tools、session、context、ui、statusline、commands、theme-default、permissions），其余内置插件全不加载，需要哪个再用 `mare.builtins.enable { ... }` 打开。默认保留权限插件；显式禁用仍然可用 | dsh 的 profile 和 bundle |
 
 `mare doctor` 分别显示当前 `permissions` 服务的插件来源和会话沙箱状态；替代服务的存在不等于其权限保证已被验证，其他策略监听器也可能生效。
@@ -1195,7 +1196,7 @@ mare.plugin("permissions", {
 
 #### 七、扩展点（第 1 节的要求）
 
-- **能替换**：整个插件可以在 `init.lua` 里关掉或换成同名插件；对外只通过服务 `permissions`（`preset`、`set`、`presets`、`describe`、`rules`、`add_rules`、`check`）和事件交互；核心不决定权限偏好，但强制执行插件给出的策略（第 3.6 节）；
+- **能替换**：整个插件可以在 `init.lua` 里关掉或换成带 `override = true` 的同名插件；对外只通过服务 `permissions`（`preset`、`set`、`presets`、`describe`、`rules`、`add_rules`、`check`）和事件交互；核心不决定权限偏好，但强制执行插件给出的策略（第 3.6 节）；
 - **能接入**：`tool/before`（policy 分发，任何插件都能投票）→ `permission/parse`（**只能收紧和补充显示**：内置的 tree-sitter-bash 解析结果是唯一权威的，插件不能提供替代的解析，也**不能把“无法分析”改成可以拆段**；插件拿到的是内置解析结果的**副本**，只有收紧生效：`analyzable = false`、`segments[i].unanalyzable`、`deny_reasons`（直接拒绝），以及显示用的 `notes`、`segments[i].note`；其余改动和替代解析一律忽略；照 Codex：解析器固定、插件不能提供解析，解析失败时 `used_complex_parsing = true` 关掉自动放行，`exec_policy.rs:845`；Kimi 和 Cursor CLI 解析失败一律询问）→ `permission/verdict`（**policy 投票**，不是 waterfall：参与者只能收紧结果，比如组织策略把 ask 改成 deny，不能把 deny 改成 allow；出错、超时、返回无效结果都算拒绝）→ `tool/approval`（审批投票）→ `tool/approval-result`（审批结果）；预设变化发 `permission/changed`；
 - **能增补**：`presets = { 名字 = { like, level, label, desc, writable, readable, network } }` 追加或覆盖预设。**`like` 只决定审批行为**（什么时候问），**沙箱一律从这个预设展开后的有效策略计算**（`level`、`writable`、`readable`、`network`），不能因为 `like = "full-access"` 就关掉沙箱；`like = "full-access", level = "read-only"` 的含义是“不问，但仍然只读”；规则来源有 `rules` 选项、`permissions.json` 和其他插件通过 `add_rules` 提供的规则（插件卸载时一起撤销）；`parse = { safe_sinks, deny_commands }` 追加可以放行的重定向目标和必须当作“无法分析”的命令；
 - **格式能演进**：`permissions.json` 带 `version`，改写时保留不认识的顶层字段和规则字段；规则里不认识的 `decision` 一律按没匹配处理（不会因此放行）；

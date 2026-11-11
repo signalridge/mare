@@ -1308,6 +1308,11 @@ function Ctx:problems() end
 --- `/reload` succeeds — as for the built-in agent, llm, tools, permissions and session plugins
 --- and plugins from packages. Otherwise a failure only warns and requests continue without it.
 ---@field required? boolean
+--- true: this definition may replace a same-name built-in (or other lower-precedence) plugin.
+--- Without it the definition is not loaded and the earlier one stays; the error names the two
+--- fixes (`override = true`, or `mare.builtins.disable { name }`). `/plugins` and `mare doctor`
+--- show "overrides built-in <name>".
+---@field override? boolean
 ---@field config? table defaults; overridden by [plugins.<name>] in config.toml
 ---@field apply? async fun(ctx: mare.Ctx, cfg: table)
 

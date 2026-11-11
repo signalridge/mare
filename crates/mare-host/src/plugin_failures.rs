@@ -54,6 +54,19 @@ impl PluginFailure {
         Self { plugin: plugin.to_string(), phase, error, path, blocks }
     }
 
+    /// A definition refused for colliding with an earlier one without `override = true` (SPEC
+    /// §3.5.1): the earlier definition stays active, so this only warns, whatever the plugin's
+    /// name or origin.
+    pub(crate) fn override_refused(r: &mare_kernel::OverrideRefusal) -> Self {
+        Self {
+            plugin: r.name.clone(),
+            phase: "override",
+            error: r.message(),
+            path: r.source.path.clone(),
+            blocks: false,
+        }
+    }
+
     /// A config file that failed at startup: mare still starts (WezTerm, Neovim, pi) so slash
     /// commands and /reload can repair it, but every model request is refused until a reload
     /// succeeds (Codex's caution: a half-read configuration may lack the user's limits).
@@ -82,6 +95,7 @@ impl PluginFailure {
         let place = place.map(|p| format!(" ({p})")).unwrap_or_default();
         match self.phase {
             "config" => format!("{} has an error{place}: {msg}", self.plugin),
+            "override" => self.error.clone(),
             "start" => format!("plugin `{}` not started: {msg}", self.plugin),
             phase => format!("plugin `{}` {phase} failed{place}: {msg}", self.plugin),
         }
