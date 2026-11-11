@@ -253,6 +253,8 @@ enum AppMsg {
     /// What blocked startup was fixed (a session was started or loaded, or a reload succeeded):
     /// the block lifts (nothing is sent on its own).
     StartupRecovered,
+    /// sub-agents waiting for an approval behind the open one (approvals.rs)
+    PendingApprovals(Vec<String>),
 }
 
 /// Why startup was blocked, which decides what lifts the block: a `-c` / `--resume` that found
@@ -322,6 +324,8 @@ struct App {
     widgets: BTreeMap<(String, i64, String), Node>,
     status: BTreeMap<(String, i64, String), Node>,
     working: Option<(String, Option<String>, Instant)>,
+    /// sub-agent approvals waiting their turn: one line above the status bar (approvals.rs)
+    pending_approvals: crate::approvals::PendingApprovals,
     /// notification cards (newest last), auto-dismissed (SPEC §6.3.1)
     notices: Vec<(String, String, Instant)>,
     /// the first-launch terminal hint (Windows), while its card can still take in the next
@@ -2988,6 +2992,9 @@ impl App {
                 live.extend(render_node(n, w, &theme, frame));
             }
         }
+        if let Some(l) = self.pending_approvals.line(&theme) {
+            live.extend(wrap_line(&l, w));
+        }
         // status bar
         live.push(self.status_line(w, &theme, frame));
         let max_h = self.height.saturating_sub(1).max(4);
@@ -3635,9 +3642,16 @@ impl App {
             select: None,
             sel_live: vec![],
             sel_top: 1,
+            pending_approvals: Default::default(),
         };
         app.renderer.height = h as usize;
         app.editor.enable_shell_mode();
+        let tx = app.app_tx.clone();
+        if let Err(e) = crate::approvals::listen(&app.host, move |l| {
+            let _ = tx.send(AppMsg::PendingApprovals(l));
+        }) {
+            tracing::warn!("approval queue listener: {e}");
+        }
         app
     }
 
@@ -4171,6 +4185,7 @@ pub async fn run(
                     AppMsg::StartupReady => app.startup_ready(),
                     AppMsg::StartupFailed(error, kind) => app.startup_failed(error, kind),
                     AppMsg::StartupRecovered => app.startup_recovered(),
+                    AppMsg::PendingApprovals(l) => app.pending_approvals.set(l),
                     AppMsg::SetEditor(text) => app.editor.set_text(&text),
                     AppMsg::Caps(caps) => app.apply_caps(caps),
                     AppMsg::CommitReady(id, lines) => app.commit_ready(id, lines),
@@ -4381,6 +4396,7 @@ pub mod testkit {
                     AppMsg::StartupReady => self.app.startup_ready(),
                     AppMsg::StartupFailed(error, kind) => self.app.startup_failed(error, kind),
                     AppMsg::StartupRecovered => self.app.startup_recovered(),
+                    AppMsg::PendingApprovals(l) => self.app.pending_approvals.set(l),
                     AppMsg::SetEditor(text) => self.app.editor.set_text(&text),
                     AppMsg::Caps(caps) => self.app.apply_caps(caps),
                     AppMsg::CommitReady(id, lines) => self.app.commit_ready(id, lines),

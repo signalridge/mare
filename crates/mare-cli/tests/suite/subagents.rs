@@ -26,6 +26,7 @@ async fn parent(env: &TestEnv, preset: &str, script: Value) -> std::sync::Arc<ma
     let h = b.build().await;
     expose(&h);
     global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+    global(&h, "P", h.service_table("permissions").unwrap());
     // SPAWN(opts) runs a child to the end in this workspace (no session of its own)
     exec(
         &h,
@@ -243,11 +244,11 @@ async fn the_parent_dialog_shows_the_child_and_its_answer_is_honoured() {
             r#"local title
                mare.ui.connected = function() return true end
                mare.ui.select = function(o) title = o.title return 1 end -- "Allow once"
-               SPAWN({ prompt = "write t", label = "explorer", permission = "read-only" })
+               SPAWN({ prompt = "write t", label = "explorer", run_id = "7", permission = "read-only" })
                return title"#,
         )
         .await;
-        assert!(title.starts_with("[explorer · write t] Allow write: t.txt"), "{title}");
+        assert!(title.starts_with("[explorer · run 7 · write t] Allow write: t.txt"), "{title}");
         assert!(env.cwd.join("t.txt").exists());
         h.shutdown().await;
     })
@@ -343,6 +344,146 @@ async fn concurrent_child_approvals_are_queued_not_lost() {
         assert_eq!(max_open, 1, "one at a time");
         assert_eq!(labels, "a,b");
         assert!(env.cwd.join("c.txt").exists());
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// "Always allow" in a sub-agent's approval writes the rule to the shared table exactly as the
+/// main agent's does (SPEC §5.9 part six; Codex `core/src/exec_policy.rs:437-484`: the parent
+/// appends the amendment): the parent writes it, rebuilt from the approved call, and the parent,
+/// a second child and the rules file all have it — the second child isn't asked.
+#[tokio::test]
+async fn a_child_always_allow_is_shared_with_the_parent_and_other_children() {
+    local(async {
+        let env = TestEnv::new().await;
+        let touch = json!({ "tool_calls": [{ "name": "bash", "arguments": { "command": "touch made.txt",
+            "sandbox_permissions": "all", "justification": "make the file" } }] });
+        let h = parent(&env, "auto", json!([touch, { "text": "done" }])).await;
+        let (dialogs, parent_vote): (usize, String) = eval(
+            &h,
+            r#"local n = 0
+               mare.ui.connected = function() return true end
+               mare.ui.select = function() n = n + 1 return nil, nil, "A" end -- remember
+               SPAWN({ prompt = "touch", label = "one", permission = "read-only" })
+               SPAWN({ prompt = "touch", label = "two", permission = "read-only" })
+               local v = P:check(nil, { name = "bash", arguments = { command = "touch made.txt",
+                   sandbox_permissions = "all", justification = "x" } }, { side_effect = "external" })
+               return n, v.decision"#,
+        )
+        .await;
+        assert_eq!(dialogs, 1, "the second child used the shared rule");
+        assert_eq!(parent_vote, "allow", "the parent sees the child's rule");
+        let file = env.home.path().join("state/permissions.json");
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let rules = doc["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 1, "written once, by the parent: {doc}");
+        assert_eq!(rules[0]["argv"], json!(["touch", "made.txt"]));
+        assert_eq!(rules[0]["scope"], "all");
+        assert!(rules[0]["deny_args"].as_array().is_some_and(|a| !a.is_empty()), "the parent's deny_args: {doc}");
+        assert!(env.cwd.join("made.txt").exists());
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// "Allow for this session" and session-scoped rules from a child stay with that child: nothing
+/// reaches the parent's session or the shared rules file; a rule the child offers that doesn't
+/// match its call (a forged amendment) is never saved.
+#[tokio::test]
+async fn a_child_session_grant_and_a_forged_rule_stay_out_of_the_shared_table() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = parent(&env, "read-only", write_script("l.txt")).await;
+        let parent_vote: String = eval(
+            &h,
+            r#"mare.ui.connected = function() return true end
+               mare.ui.select = function() return nil, nil, "A" end -- "allow all write calls this session"
+               SPAWN({ prompt = "write l", label = "one" })
+               return P:check(nil, { name = "write", arguments = { path = "l.txt", content = "x" } },
+                   { side_effect = "write" }).decision"#,
+        )
+        .await;
+        assert_eq!(parent_vote, "ask", "the child's session rule didn't reach the parent");
+        assert!(env.cwd.join("l.txt").exists());
+        // a forged amendment arriving with a child's call: `rm` for a `touch` call
+        exec(
+            &h,
+            r#"C:emit("tool/approval-result", {
+                   call = { name = "bash", origin = { label = "x" }, arguments = { command = "touch a" } },
+                   decision = "allow_amend",
+                   amendment = { argv = { "rm" }, decision = "allow", scope = "all" } })"#,
+        )
+        .await;
+        assert!(!env.home.path().join("state/permissions.json").exists(), "nothing was saved");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Concurrent sub-agent approvals: one dialog at a time, in order; while one is open the others
+/// are announced as waiting (`agent/approval-queue`, the TUI's "approval needed: <child> (+N)"
+/// line; Codex `pending_thread_approvals.rs`), and the dialog's title names the child.
+#[tokio::test]
+async fn waiting_child_approvals_are_announced_while_one_dialog_is_open() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = parent(&env, "auto", write_script("q.txt")).await;
+        let seen: String = eval(
+            &h,
+            r#"local pending, seen = {}, {}
+               C:on("agent/approval-queue", function(ev)
+                   pending = {}
+                   for _, o in ipairs(ev.pending) do pending[#pending + 1] = o.label end
+               end)
+               mare.ui.connected = function() return true end
+               mare.ui.select = function(o)
+                   -- the first dialog waits until the other child's request has queued up
+                   for _ = 1, 200 do
+                       if #seen > 0 or #pending > 0 then break end
+                       mare.task.sleep(10)
+                   end
+                   seen[#seen + 1] = o.title:match("^%[(%a)") .. ":" .. table.concat(pending, ",")
+                   return 1
+               end
+               local a = mare.agent.spawn({ prompt = "one", label = "a", cwd = CWD, no_session = true,
+                 permission = "read-only" })
+               local b = mare.agent.spawn({ prompt = "two", label = "b", cwd = CWD, no_session = true,
+                 permission = "read-only" })
+               a:wait() b:wait()
+               return table.concat(seen, " ")"#,
+        )
+        .await;
+        // whichever asked first: its dialog lists the other as waiting; the second lists nobody
+        assert!(seen == "a:b b:" || seen == "b:a a:", "{seen}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Headless (no UI, no approval listener): a child's approval is denied without any dialog, the
+/// child's tool result says nobody could answer, and the parent reports `unavailable` (what
+/// headless exit code 3 counts).
+#[tokio::test]
+async fn headless_child_approval_is_denied_without_a_dialog() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = parent(&env, "read-only", write_script("n.txt")).await;
+        let (dialogs, decision, messages): (usize, String, String) = eval(
+            &h,
+            r#"local n, result = 0, nil
+               mare.ui.connected = function() return false end
+               mare.ui.select = function() n = n + 1 return 1 end
+               C:on("tool/approval-result", function(ev) result = ev end)
+               local a = mare.agent.spawn({ prompt = "write n", cwd = CWD, no_session = true })
+               local res = a:wait()
+               return n, result.decision, mare.json.encode(res.messages)"#,
+        )
+        .await;
+        assert_eq!(dialogs, 0);
+        assert_eq!(decision, "unavailable");
+        assert!(messages.contains("nobody can answer"), "{messages}");
+        assert!(!env.cwd.join("n.txt").exists());
         h.shutdown().await;
     })
     .await
