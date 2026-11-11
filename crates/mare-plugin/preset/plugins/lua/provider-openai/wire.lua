@@ -1,6 +1,6 @@
 -- provider-openai.wire: the Responses wire format (input/tool conversion, compaction trim,
--- rate limits, error classification, the stream parser); pure functions, copied into the
--- plugin definition's `M` by apply;
+-- rate limits, error classification, the stream parser); pure functions, bound to the plugin
+-- definition's `M` by apply (see the end of this file);
 -- part of the `provider-openai` plugin (plugins/provider-openai.lua), loaded at the start of its apply (SPEC §3.2.1).
 local M = {}
 
@@ -513,4 +513,14 @@ function M.new_parser(sink)
 	return P
 end
 
-return M
+-- binds the plugin definition's `M` to this very table: the functions are copied into it and the
+-- upvalue every function above closes over becomes it, so replacing `def.M.fn` after apply
+-- reaches wire's own internal calls, as before the split (SPEC §3.5: built-in internals stay
+-- overridable)
+return function(target)
+	for k, v in pairs(M) do
+		target[k] = v
+	end
+	M = target
+	return M
+end

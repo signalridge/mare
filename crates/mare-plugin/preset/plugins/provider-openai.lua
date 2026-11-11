@@ -43,10 +43,8 @@ return {
 	M = M,
 	apply = function(ctx, cfg)
 		-- structural submodules (plugins/lua/provider-openai/), loaded here in dependency order;
-		-- the definition's `M` gets the wire-format functions here (empty before apply)
-		for k, v in pairs(require("provider-openai.wire")) do
-			M[k] = v
-		end
+		-- the definition's `M` becomes the wire module's own table here (empty before apply)
+		require("provider-openai.wire")(M)
 		local D = { ctx = ctx, cfg = cfg, M = M, CLIENT_ID = CLIENT_ID, AUTH_BASE = AUTH_BASE }
 		D.auth = require("provider-openai.auth")(D)
 		D.login = require("provider-openai.login")(D)
