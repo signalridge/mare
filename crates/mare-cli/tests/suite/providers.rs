@@ -14,6 +14,7 @@ mod golden_wire;
 mod models;
 mod openai;
 mod opencode_go;
+mod params;
 mod reasoning;
 mod request_shape;
 mod retry;

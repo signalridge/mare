@@ -487,21 +487,12 @@ return {
 				if req.max_tokens then
 					body.max_tokens = req.max_tokens
 				end
-				if model.reasoning and req.effort and req.effort ~= "off" then
-					if ep.effort_param == "openrouter" then
-						body.reasoning = {
-							effort = (req.effort == "xhigh" and "high")
-								or (req.effort == "minimal" and "low")
-								or req.effort,
-						}
-					elseif ep.effort_param == "reasoning_effort" then
-						body.reasoning_effort = req.effort
-					end
-				end
 				local headers = { accept = "text/event-stream" }
 				if key then
 					headers.authorization = "Bearer " .. key
 				end
+				-- the model's parameters (effort → the endpoint's `effort_param` field; below)
+				llm:apply_params(req, { body = body, headers = headers }, "chat")
 				-- plugin-wide headers first, the endpoint's own win
 				for k, v in pairs(cfg.headers or {}) do
 					headers[k] = v
@@ -584,8 +575,33 @@ return {
 				end)
 			end
 
+			-- the endpoint's effort mapping (llm/params, SPEC §3.3.2 模型参数): OpenRouter's
+			-- `reasoning.effort` (xhigh → high, minimal → low) or `reasoning_effort`; off and an
+			-- endpoint without `effort_param` send nothing
+			local EFFORT_WIRE = {
+				openrouter = {
+					options = {
+						{ value = "off", wire = { chat = {} } },
+						{ value = "minimal", wire = { chat = { ["reasoning.effort"] = "low" } } },
+						{ value = "xhigh", wire = { chat = { ["reasoning.effort"] = "high" } } },
+					},
+					wire = { chat = { ["reasoning.effort"] = "$value" } },
+				},
+				reasoning_effort = {
+					options = { { value = "off", wire = { chat = {} } } },
+					wire = { chat = { reasoning_effort = "$value" } },
+				},
+			}
+			if EFFORT_WIRE[ep.effort_param] then
+				llm:define_params({
+					provider = name,
+					route = "chat",
+					define = { effort = EFFORT_WIRE[ep.effort_param] },
+				})
+			end
 			llm:register_provider({
 				name = name,
+				route = "chat",
 				-- a keyless endpoint (ollama) is no reason to skip the first-run guide
 				no_key = ep.no_key or nil,
 				login = not ep.no_key and function(lio)

@@ -8,15 +8,27 @@ return function(D)
 	local login, revoke = D.login.login, D.login.revoke
 	local ws_off, ws_wanted, ws_response = D.websocket.ws_off, D.websocket.ws_wanted, D.websocket.ws_response
 
-	local EFFORT_MAP = {
-		off = "none",
-		minimal = "minimal",
-		low = "low",
-		medium = "medium",
-		high = "high",
-		xhigh = "xhigh",
-		max = "max",
-	}
+	-- the Responses route's parameter mappings (llm/params, SPEC §3.3.2 模型参数): the effort
+	-- level as `reasoning.effort`, off as "none" (Codex client.rs); verbosity as
+	-- `text.verbosity`, for models whose metadata has one (Codex models.json)
+	llm:define_params({
+		route = "responses",
+		define = {
+			effort = {
+				options = { { value = "off", wire = { responses = { ["reasoning.effort"] = "none" } } } },
+				wire = { responses = { ["reasoning.effort"] = "$value" } },
+			},
+			verbosity = { wire = { responses = { ["text.verbosity"] = "$value" } } },
+		},
+	})
+	-- `verbosity = "…"` in this plugin's config overrides every model's default (user layer)
+	if cfg.verbosity ~= nil then
+		llm:define_params({
+			route = "responses",
+			where = "plugins.provider-openai.verbosity",
+			define = { verbosity = { default = cfg.verbosity } },
+		}, "user")
+	end
 
 	--- GET {base}/models with an API key (a ChatGPT login keeps the built-in list)
 	local function list_models_at(name, base, key)
@@ -100,11 +112,6 @@ return function(D)
 			parallel_tool_calls = true,
 			include = { "reasoning.encrypted_content" },
 		}
-		-- Codex client.rs: verbosity only for models that support it (model default unless
-		-- configured); reasoning.summary only when the model supports summaries; no service_tier
-		if model.verbosity then
-			body.text = { verbosity = cfg.verbosity or model.verbosity }
-		end
 		if req.session_id and req.cache ~= false then
 			body.prompt_cache_key = req.session_id
 		end
@@ -135,11 +142,12 @@ return function(D)
 		if #tools > 0 then
 			body.tools = tools
 		end
-		if model.reasoning and req.effort then
-			body.reasoning = { effort = EFFORT_MAP[req.effort] or req.effort }
-			if model.reasoning_summary then
-				body.reasoning.summary = cfg.reasoning_summary or "auto"
-			end
+		-- the model's parameters (effort → reasoning.effort, verbosity → text.verbosity, only
+		-- for models that have them; Codex client.rs); reasoning.summary only when the model
+		-- supports summaries; no service_tier
+		llm:apply_params(req, { body = body, headers = headers }, "responses")
+		if body.reasoning and model.reasoning_summary then
+			body.reasoning.summary = cfg.reasoning_summary or "auto"
 		end
 		if not codex and req.max_tokens then
 			body.max_output_tokens = req.max_tokens
@@ -296,9 +304,7 @@ return function(D)
 		if #tools > 0 then
 			body.tools = tools
 		end
-		if model.reasoning and req.effort then
-			body.reasoning = { effort = EFFORT_MAP[req.effort] or req.effort }
-		end
+		llm:apply_params(req, { body = body, headers = headers }, "responses", { only = { effort = true } })
 		if req.session_id then
 			body.prompt_cache_key = req.session_id
 			headers["session-id"] = req.session_id
@@ -402,6 +408,7 @@ return function(D)
 		auth_mode = function()
 			return oauth() and "chatgpt" or (has_key() and "api_key" or nil)
 		end,
+		route = "responses",
 		stream = stream,
 		models = {
 			-- context_window = measured input limit, not the spec-sheet number (SPEC §4)
@@ -543,6 +550,7 @@ return function(D)
 		auth_mode = function()
 			return llm:has_api_key("opencode-go", { "OPENCODE_API_KEY" }) and "api_key" or nil
 		end,
+		route = "responses",
 		stream = function(req, sink)
 			return stream_for(OPENCODE, req, sink)
 		end,
@@ -623,6 +631,7 @@ return function(D)
 				is_configured = function()
 					return llm:has_api_key(name, envs)
 				end,
+				route = "responses",
 				stream = function(req, sink)
 					return stream_for(PROV, req, sink)
 				end,

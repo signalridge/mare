@@ -260,24 +260,13 @@ return {
 				body.systemInstruction = { parts = { { text = req.system } } }
 			end
 			body.tools = M.convert_tools(req.tools)
-			if model.reasoning and req.effort then
-				if req.effort == "off" then
-					if not model.thinking_level then
-						body.generationConfig.thinkingConfig = { thinkingBudget = 0 }
-					end
-				elseif model.thinking_level then
-					body.generationConfig.thinkingConfig =
-						{ includeThoughts = true, thinkingLevel = LEVELS[req.effort] or "high" }
-				else
-					body.generationConfig.thinkingConfig =
-						{ includeThoughts = true, thinkingBudget = BUDGETS[req.effort] or 8192 }
-				end
-			end
 			local url = ("%s/models/%s:streamGenerateContent?alt=sse"):format(
 				llm:base_url("google", cfg.base_url),
 				model.id
 			)
 			local headers = { ["x-goog-api-key"] = key, accept = "text/event-stream" }
+			-- the model's parameters (effort → thinkingLevel or thinkingBudget; mappings below)
+			llm:apply_params(req, { body = body, headers = headers }, "google")
 			-- extension points (SPEC §4 "能接入", like provider-openai): rewrite the wire request,
 			-- let a transport plugin take it (bail → a response with :next_event()), else HTTP SSE
 			for k, v in pairs(cfg.headers or {}) do
@@ -361,6 +350,47 @@ return {
 			end)
 		end
 
+		-- the Google route's effort mappings (llm/params, SPEC §3.3.2 模型参数), today's constants
+		-- as data: thinkingLevel models (unknown level → high; off sends nothing) and budget
+		-- models (thinkingBudget, unknown level → 8192; off = budget 0)
+		local TC = "generationConfig.thinkingConfig."
+		local leveled = { { value = "off", wire = { google = {} } } }
+		local budgeted = { { value = "off", wire = { google = { [TC .. "thinkingBudget"] = 0 } } } }
+		for _, e in ipairs({ "minimal", "low", "medium", "high", "xhigh" }) do
+			leveled[#leveled + 1] = {
+				value = e,
+				wire = { google = { [TC .. "includeThoughts"] = true, [TC .. "thinkingLevel"] = LEVELS[e] } },
+			}
+			budgeted[#budgeted + 1] = {
+				value = e,
+				wire = { google = { [TC .. "includeThoughts"] = true, [TC .. "thinkingBudget"] = BUDGETS[e] } },
+			}
+		end
+		llm:define_params({
+			route = "google",
+			when = function(m)
+				return m.thinking_level
+			end,
+			define = {
+				effort = {
+					options = leveled,
+					wire = { google = { [TC .. "includeThoughts"] = true, [TC .. "thinkingLevel"] = "high" } },
+				},
+			},
+		})
+		llm:define_params({
+			route = "google",
+			when = function(m)
+				return not m.thinking_level
+			end,
+			define = {
+				effort = {
+					options = budgeted,
+					wire = { google = { [TC .. "includeThoughts"] = true, [TC .. "thinkingBudget"] = 8192 } },
+				},
+			},
+		})
+
 		local efforts = { "off", "minimal", "low", "medium", "high", "xhigh" }
 		llm:register_provider({
 			warm_url = function()
@@ -415,6 +445,7 @@ return {
 			is_configured = function()
 				return llm:has_api_key("google", { "GEMINI_API_KEY", "GOOGLE_API_KEY" })
 			end,
+			route = "google",
 			stream = stream,
 			models = {
 				{

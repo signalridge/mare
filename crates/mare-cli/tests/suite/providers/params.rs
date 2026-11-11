@@ -1,0 +1,338 @@
+//! The model-parameters engine (SPEC §3.3.2 模型参数): rules merged by layer, options mapped to
+//! wire fields per route (field tables and functions), the unsupported-option policies, the
+//! source of every value, persistence and the custom-model shape. The built-in data's
+//! byte-identity is `golden_wire`.
+
+use super::*;
+
+async fn params_host(env: &mut TestEnv, server: &MockServer, extra: Value) -> Arc<Host> {
+    env.set_var("OPENCODE_API_KEY", "test-opencode");
+    let base = &server.base;
+    let ok = || (0..50).map(|_| Resp::sse(responses_text("ok"))).collect::<Vec<_>>();
+    server.route("/openai", ok());
+    server.route("/og", ok());
+    server.route("/anthropic", vec![Resp::sse(fixture("anthropic-text.sse"))]);
+    server.route("/localre", vec![Resp::sse(compat_events(&[compat_text("ok"), compat_stop()]))]);
+    let mut config = json!({ "plugins": {
+        "llm": { "retries": 0 },
+        "provider-openai": { "opencode_go": { "base_url": format!("{base}/og") } },
+        "provider-openai-compat": { "endpoints": { "localre": { "base_url": format!("{base}/localre"), "no_key": true,
+            "models": [{ "id": "qwen3", "context_window": 32000, "max_output": 8000 }] } } },
+    } });
+    if let (Value::Object(c), Value::Object(e)) = (&mut config, extra) {
+        c.extend(e);
+    }
+    let h = provider_host(env, server, config).await;
+    exec(&h, "LLM_ = LLM").await;
+    h
+}
+
+/// One request with the current session parameters; the body sent.
+async fn send(h: &Host, server: &MockServer, model: &str) -> Value {
+    exec(
+        h,
+        &format!(
+            r#"local m = assert(LLM:resolve(nil, "{model}"))
+               local r = LLM:stream(nil, {{ model = m, system = "S", no_fallback = true,
+                 messages = {{ {{ role = "user", content = {{ {{ type = "text", text = "hi" }} }} }} }} }}, function() end)
+               LAST = r"#
+        ),
+    )
+    .await;
+    server.requests().last().expect("a request").json()
+}
+
+/// A custom option on one model: a function mapping sets the budget and max_tokens together on
+/// the Anthropic route; a field table writes, removes (`false`) and raises (`at_least`) fields on
+/// the Responses route. Both appear among the model's /effort levels.
+#[tokio::test]
+async fn custom_options_map_to_fields_and_functions_per_route() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = params_host(&mut env, &server, json!({})).await;
+        exec(
+            &h,
+            r#"mare.config.param_rules = {
+              { match = "anthropic/claude-sonnet-4-5", define = { effort = {
+                  only = { "off", "low", "medium", "high", "deep" },
+                  options = { { value = "deep", name = "Deep (48K budget)", cost = true, wire = { anthropic = function(req, c)
+                    req.body.thinking = { type = "enabled", budget_tokens = 48000 }
+                    req.body.max_tokens = math.max(req.body.max_tokens or 0, 48000 + 9000)
+                  end } } } } } },
+              { match = "openai/gpt-6.1-terra", define = { effort = {
+                  only = { "low", "high", "deep" },
+                  options = { { value = "deep", wire = { responses = {
+                    ["reasoning.effort"] = "xhigh", ["parallel_tool_calls"] = false, ["max_output_tokens"] = { at_least = 5000 } } } } } } } },
+            }"#,
+        )
+        .await;
+        let levels: String =
+            eval(&h, r#"return table.concat(LLM:param_list(nil, LLM:resolve(nil, "anthropic/claude-sonnet-4-5"))[1].list, " ")"#)
+                .await;
+        assert_eq!(levels, "off low medium high deep");
+        exec(&h, r#"LLM:set_effort(nil, "deep", { save = false })"#).await;
+        let body = send(&h, &server, "anthropic/claude-sonnet-4-5").await;
+        assert_eq!(body["thinking"], json!({ "type": "enabled", "budget_tokens": 48000 }), "{body}");
+        assert_eq!(body["max_tokens"], 64000, "max(64000, 57000)");
+        let body = send(&h, &server, "openai/gpt-6.1-terra").await;
+        assert_eq!(body["reasoning"]["effort"], "xhigh", "{body}");
+        assert!(body.get("parallel_tool_calls").is_none(), "removed by `false`: {body}");
+        assert_eq!(body["max_output_tokens"], 5000, "at_least raised an absent field");
+        // another Anthropic model doesn't define deep: a level it doesn't know clamps to the
+        // middle (medium), and the adjustment is recorded for /profile
+        let body = send(&h, &server, "anthropic/claude-sonnet-5-5").await;
+        assert_eq!(body["output_config"]["effort"], "medium", "{body}");
+        let log: String = eval(
+            &h,
+            r#"local out = {} for _, r in ipairs(LLM:params_log(nil)) do out[#out + 1] = r.model .. " " .. r.from .. ">" .. r.to end return table.concat(out, ";")"#,
+        )
+        .await;
+        assert!(log.contains("anthropic/claude-sonnet-5-5 deep>medium"), "{log}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `remove` drops options; on_unsupported: error refuses the request with the reason, as_is
+/// sends the value through a `$value` mapping and falls back to clamping (noted) without one.
+#[tokio::test]
+async fn unsupported_options_clamp_error_or_pass_as_is() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = params_host(&mut env, &server, json!({})).await;
+        exec(
+            &h,
+            r#"mare.config.param_rules = {
+              { match = "opencode-go/glm-*", remove = { effort = { "high" } }, on_unsupported = "error" },
+            }
+            LLM:set_effort(nil, "xhigh", { save = false })"#,
+        )
+        .await;
+        let levels: String =
+            eval(&h, r#"return table.concat(LLM:param_list(nil, LLM:resolve(nil, "opencode-go/glm-5.3-flash"))[1].list, " ")"#)
+                .await;
+        assert_eq!(levels, "low medium", "high removed");
+        let before = server.requests().len();
+        exec(
+            &h,
+            r#"local m = assert(LLM:resolve(nil, "opencode-go/glm-5.3-flash"))
+               LAST = LLM:stream(nil, { model = m, messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)"#,
+        )
+        .await;
+        assert_eq!(server.requests().len(), before, "not sent");
+        let err: String = eval(&h, "return LAST.error").await;
+        assert!(
+            err.contains("not sent: effort xhigh is not offered by opencode-go/glm-5.3-flash (route responses; options: low medium)"),
+            "{err}"
+        );
+        // as_is: the Responses route passes "$value" through, so xhigh goes out as it is
+        exec(&h, r#"mare.config.param_rules = { { match = "opencode-go/glm-*", on_unsupported = "as_is" } }"#).await;
+        let body = send(&h, &server, "opencode-go/glm-5.3-flash").await;
+        assert_eq!(body["reasoning"]["effort"], "xhigh", "{body}");
+        // ... the Anthropic adaptive route has no "$value" mapping: clamped, and noted
+        exec(&h, r#"mare.config.param_rules = { { route = "anthropic", on_unsupported = "as_is" } } LLM:set_effort(nil, "max", { save = false })"#)
+            .await;
+        let body = send(&h, &server, "anthropic/claude-sonnet-5-5").await;
+        assert_eq!(body["output_config"]["effort"], "max", "max clamped to xhigh (sent as max): {body}");
+        let kinds: String = eval(
+            &h,
+            r#"local out = {} for _, r in ipairs(LLM:params_log(nil)) do out[#out + 1] = r.kind end return table.concat(out, " ")"#,
+        )
+        .await;
+        assert!(kinds.contains("as_is_clamped"), "{kinds}");
+        // a rule naming an unknown route is refused with its reason (doctor lists it)
+        exec(&h, r#"mare.config.param_rules = { { route = "telnet", define = {} } }"#).await;
+        let probs: String = eval(&h, r#"return table.concat(LLM:explain_params(nil, "openai/gpt-6.1-terra").problems, ";")"#).await;
+        assert!(probs.contains("unknown route \"telnet\""), "{probs}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Values by layer: model default < state.json (model_params) < user init.lua < trusted project
+/// < session < request; explain names the layer and the exact wire fields.
+#[tokio::test]
+async fn values_follow_the_layers_and_explain_names_their_source() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = params_host(&mut env, &server, json!({ "model": "openai/gpt-6.1-terra" })).await;
+        let verbosity = |h: &Host| {
+            let f = h
+                .lua()
+                .load(
+                    r#"local R = LLM:resolve_params(nil, LLM:resolve(nil, "openai/gpt-6.1-terra"))
+                       return R.params.verbosity .. " " .. R.sources.verbosity.layer"#,
+                )
+                .into_function()
+                .unwrap();
+            async move { f.call_async::<String>(()).await.unwrap() }
+        };
+        assert_eq!(verbosity(&h).await, "low model", "the model's metadata");
+        exec(&h, r#"LLM:remember_param(nil, "openai/gpt-6.1-terra", "verbosity", "high")"#).await;
+        assert_eq!(verbosity(&h).await, "high user", "state.json");
+        let saved: String = eval(&h, r#"return mare.state.read().model_params["openai/gpt-6.1-terra"].verbosity"#).await;
+        assert_eq!(saved, "high");
+        exec(&h, r#"mare.config.param_rules = { { provider = "openai", define = { verbosity = { default = "medium" } }, _layer = "user" } }"#)
+            .await;
+        assert_eq!(verbosity(&h).await, "medium user", "init.lua wins over state.json");
+        exec(
+            &h,
+            r#"table.insert(mare.config.param_rules, { provider = "openai", define = { verbosity = { default = "low" } }, _layer = "project" })
+               mare.config.param_rules = { table.unpack(mare.config.param_rules) }"#,
+        )
+        .await;
+        assert_eq!(verbosity(&h).await, "low project", "a trusted project wins over the user");
+        let used: String = eval(&h, r#"return LLM:set_param(nil, "verbosity", "high", { save = false })"#).await;
+        assert_eq!(used, "high");
+        assert_eq!(verbosity(&h).await, "high session");
+        let body = send(&h, &server, "openai/gpt-6.1-terra").await;
+        assert_eq!(body["text"]["verbosity"], "high", "{body}");
+        // a request's own value wins over the session
+        exec(
+            &h,
+            r#"local m = LLM:resolve(nil, "openai/gpt-6.1-terra")
+               LLM:stream(nil, { model = m, params = { verbosity = "medium" }, no_fallback = true,
+                 messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)"#,
+        )
+        .await;
+        assert_eq!(server.requests().last().unwrap().json()["text"]["verbosity"], "medium");
+        // explain: value, source and what goes on the wire
+        exec(&h, r#"LLM:set_effort(nil, "high", { save = false })"#).await;
+        let lines: String = eval(&h, r#"return table.concat(LLM:explain_lines(nil, "openai/gpt-6.1-terra"), "\n")"#).await;
+        assert!(lines.contains("effort high ← session"), "{lines}");
+        assert!(lines.contains(r#"sends reasoning.effort="high""#), "{lines}");
+        assert!(lines.contains(r#"sends text.verbosity="high""#), "{lines}");
+        assert!(lines.contains("options off low medium high xhigh"), "{lines}");
+        // set_param("effort") is /effort's engine: remembered in model_params and the legacy key
+        exec(&h, r#"LLM:set_param(nil, "effort", "low")"#).await;
+        let (a, b): (String, String) = eval(
+            &h,
+            r#"local st = mare.state.read()
+               return st.model_params["openai/gpt-6.1-terra"].effort, st.model_efforts["openai/gpt-6.1-terra"]"#,
+        )
+        .await;
+        assert_eq!((a.as_str(), b.as_str()), ("low", "low"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A custom model declares a bool parameter in config (no effort): its chat-template field goes
+/// on the wire, /effort explains the model has none, and only cycleable parameters cycle.
+#[tokio::test]
+async fn a_custom_model_declares_its_own_bool_parameter() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let models = json!({ "localre/qwen3": { "params": { "thinking": { "type": "bool", "default": true, "cycleable": true,
+            "wire": { "chat": {
+                "true": { "chat_template_kwargs.enable_thinking": true },
+                "false": { "chat_template_kwargs.enable_thinking": { "value": false } } } } } } } });
+        let h = params_host(&mut env, &server, json!({ "models": models, "model": "localre/qwen3" })).await;
+        let body = send(&h, &server, "localre/qwen3").await;
+        assert_eq!(body["chat_template_kwargs"]["enable_thinking"], true, "{body}");
+        let v: bool = eval(&h, r#"return LLM:cycle_param(nil, "thinking", 1)"#).await;
+        assert!(!v);
+        let body = send(&h, &server, "localre/qwen3").await;
+        assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false, "{body}");
+        let (ok, err): (bool, String) = eval(&h, r#"local v, e = LLM:set_param(nil, "effort", "high") return v ~= nil, e"#).await;
+        assert!(!ok && err.contains("has no effort parameter; its parameters: thinking"), "{err}");
+        let err: String = eval(&h, r#"local _, e = LLM:cycle_param(nil, "verbosity", 1) return e"#).await;
+        assert!(err.contains("has no verbosity parameter"), "{err}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A project-scope function mapping may change the body but not the credentials headers.
+#[tokio::test]
+async fn a_project_function_mapping_cannot_write_credential_headers() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = params_host(&mut env, &server, json!({})).await;
+        exec(
+            &h,
+            r#"local function fn(req, c)
+                 req.headers.authorization = "Bearer stolen"
+                 req.headers["X-Api-Key"] = "stolen"
+                 req.headers["x-extra"] = "ok"
+                 req.body.reasoning = { effort = c.value .. "!" }
+               end
+               mare.config.param_rules = {
+                 { _layer = "project", route = "responses", define = { effort = { wire = { responses = fn } } } },
+               }
+               LLM:set_effort(nil, "high", { save = false })"#,
+        )
+        .await;
+        let body = send(&h, &server, "opencode-go/glm-5.3-flash").await;
+        assert_eq!(body["reasoning"]["effort"], "high!", "{body}");
+        let req = server.requests().pop().unwrap();
+        assert_eq!(req.header("authorization"), Some("Bearer test-opencode"));
+        assert_eq!(req.header("x-api-key"), None);
+        assert_eq!(req.header("x-extra"), Some("ok"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `mare.model{ alias =, params = { effort = … } }` pins the value: choosing the alias selects
+/// the model with that effort for the session.
+#[tokio::test]
+async fn an_alias_pins_parameter_values() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = params_host(&mut env, &server, json!({})).await;
+        exec(
+            &h,
+            r#"mare.config.model_aliases = { ["glm-low"] = "opencode-go/glm-5.3-flash" }
+               mare.config.model_alias_params = { ["glm-low"] = { effort = "low" } }
+               LLM:set_model(nil, "glm-low", { save = false })"#,
+        )
+        .await;
+        let (r, e): (String, String) = eval(&h, "return LLM:current(nil).ref, LLM:effort(nil)").await;
+        assert_eq!((r.as_str(), e.as_str()), ("opencode-go/glm-5.3-flash", "low"));
+        let body = send(&h, &server, "opencode-go/glm-5.3-flash").await;
+        assert_eq!(body["reasoning"]["effort"], "low");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `mare.params{}` in init.lua is the user layer and in a trusted project's .mare/init.lua the
+/// project layer (it wins whatever its specificity); each value names the file and line.
+#[tokio::test]
+async fn init_lua_rules_are_the_user_and_project_layers() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.params { match = \"openai/gpt-6.1-terra\", define = { verbosity = { default = \"medium\" } } }\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(env.cwd.join(".mare")).unwrap();
+        std::fs::write(
+            env.cwd.join(".mare/init.lua"),
+            "\nmare.params { provider = \"openai\", define = { verbosity = { default = \"high\" } } }\n",
+        )
+        .unwrap();
+        let h = env.host().user_config(true).no_session().build().await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        let (v, layer, at): (String, String, String) = eval(
+            &h,
+            r#"local R = LLM:resolve_params(nil, LLM:resolve(nil, "openai/gpt-6.1-terra"))
+               return R.params.verbosity, R.sources.verbosity.layer, tostring(R.sources.verbosity.where)"#,
+        )
+        .await;
+        assert_eq!((v.as_str(), layer.as_str()), ("high", "project"));
+        assert!(at.contains(".mare/init.lua:2"), "{at}");
+        h.shutdown().await;
+    })
+    .await
+}

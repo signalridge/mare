@@ -136,9 +136,57 @@ function mare.tools.disable(names) end
 ---@field efforts? string[]
 ---@field cost? {input?: number, output?: number, cache_read?: number, cache_write?: number} USD per 1M tokens
 ---@field edit_tool? "apply_patch"|"replace"
+---@field alias? string another name: `/model <alias>`; with plain `params` values it pins them
+--- this model's parameters: a definition (mare.ParamDef) adds or changes one, a plain value is
+--- its default (or, with `alias`, the value the alias pins)
+---@field params? table<string, mare.ParamDef|string|boolean>
 --- Add a model or override fields of a built-in one.
 ---@param def mare.ModelDef
 function mare.model(def) end
+
+--- One option of an enum parameter.
+---@class mare.ParamOption
+---@field value string
+---@field name? string shown name
+---@field tooltip? string
+---@field cost? boolean increases cost (marked in /model)
+--- per route: a field table (`["a.b"] = v`, `"$value"`, `false` removes, `{at_least = n}` raises,
+--- `{value = v}` writes v as it is) or `function(req, ctx)` editing req.body / req.headers
+---@field wire? table<"responses"|"anthropic"|"chat"|"google", table|fun(req: {body: table, headers: table}, ctx: {model: mare.Model, route: string, param: string, value: any, params: table})>
+
+--- A model parameter (Cursor's ModelParameterDefinition shape). Without `type` it only changes a
+--- parameter another layer defines.
+---@class mare.ParamDef
+---@field type? "enum"|"bool"
+---@field name? string
+---@field tooltip? string
+---@field default? string|boolean
+---@field options? (string|mare.ParamOption)[] ordered: cycling and clamping follow it
+---@field only? string[] the options this model offers, in its order
+---@field aliases? table<string, string> a value read as another (DeepSeek: xhigh = max)
+---@field cycleable? boolean a key can cycle it (`commands.param_cycle_keys`; effort: Alt+, / Alt+.)
+---@field statusline? boolean
+---@field visible? boolean
+---@field on_unsupported? "clamp"|"error"|"as_is"
+--- the parameter's mapping per route, for values whose option has none (`"$value"` passes the
+--- value through; a bool parameter's is keyed by true / false)
+---@field wire? table<"responses"|"anthropic"|"chat"|"google", table|function>
+
+---@class mare.ParamRule
+---@field match? string provider/id glob ("opencode-go/glm-*"; without "/" the model id)
+---@field provider? string
+---@field family? string
+---@field route? "responses"|"anthropic"|"chat"|"google"
+---@field define? table<string, mare.ParamDef>
+---@field remove? string[]|table<string, string[]> whole parameters, or options of one
+---@field on_unsupported? "clamp"|"error"|"as_is" default clamp (nearest option, lower on a tie)
+--- Model parameters and their wire mappings (SPEC §3.3.2 模型参数). Layers, low → high:
+--- built-in < provider < model < user (init.lua; provider < route < family/glob < one model;
+--- state.json's remembered values below init.lua's) < trusted project (.mare/init.lua) < agent
+--- < session (/model, /effort, keys) < request. Function mappings run with the trust of
+--- provider/request hooks; from project scope they can't write authorization / x-api-key.
+---@param rule mare.ParamRule
+function mare.params(rule) end
 
 ---@class mare.ProviderOpts
 ---@field base_url? string e.g. a proxy

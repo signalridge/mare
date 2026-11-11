@@ -4,6 +4,7 @@ return function(D)
 	local ctx = D.ctx
 	local providers, models, overrides, state, lib, llm = D.providers, D.models, D.overrides, D.state, D.lib, D.llm
 	local EFFORT_INDEX = D.EFFORT_INDEX
+	local params = D.params
 	local apply_overrides, read_catalog, add_listed =
 		D.catalog.apply_overrides, D.catalog.read_catalog, D.catalog.add_listed
 
@@ -216,6 +217,19 @@ return function(D)
 			error("unknown model: " .. tostring(ref))
 		end
 		state.model = m.ref
+		-- an alias with pinned parameters (`mare.model{ alias =, params = { effort = "deep" } }`)
+		-- sets them for this session
+		local pinned = (mare.config.model_alias_params or {})[ref]
+		if type(pinned) == "table" then
+			for k, v in pairs(pinned) do
+				if k == "effort" then
+					state.effort, state.effort_src = v, "session"
+				else
+					state.params[m.ref] = state.params[m.ref] or {}
+					state.params[m.ref][k] = v
+				end
+			end
+		end
 		if not (opts and opts.save == false) then
 			lib.save_state(ctx, "model", m.ref, true)
 			-- most recent first, at most 8 (the model-cycle key's list without favorites)
@@ -239,41 +253,63 @@ return function(D)
 		return { table.unpack(state.recent) }
 	end
 
+	--- clamp_effort(model, effort?) -> the effort `model` runs at (nil: it has no effort
+	--- parameter). The model-parameters engine (llm/params): a model's explicit mapping
+	--- (effort_map: DeepSeek V4 reads xhigh as max) wins over the nearest-level rule, lower on a
+	--- tie; without `effort`, the value chosen by layer (session, config, the model's default)
 	function llm.clamp_effort(_, _, model, effort)
-		effort = effort or state.effort
-		if not model or not model.reasoning then
+		if not model then
 			return nil
 		end
-		-- a model's explicit mapping wins over the nearest-level rule (DeepSeek V4: its real
-		-- levels are low|high|max and its own API reads xhigh as max — not "the lower on a tie")
-		local mapped = model.effort_map and model.effort_map[effort]
-		if mapped then
-			return mapped
+		local d = params.defs(model).effort
+		if not d then
+			return nil
 		end
-		local avail = model.efforts or { "low", "medium", "high" }
-		local want = EFFORT_INDEX[effort] or EFFORT_INDEX.medium
-		local best, bestd = nil, math.huge
-		for _, e in ipairs(avail) do
-			local d = math.abs((EFFORT_INDEX[e] or 4) - want)
-			-- prefer the lower level on ties
-			if d < bestd or (d == bestd and (EFFORT_INDEX[e] or 0) < (EFFORT_INDEX[best] or 0)) then
-				best, bestd = e, d
-			end
+		if effort == nil then
+			return params.select(model, { only = { effort = true } }).params.effort
 		end
-		return best
+		return params.clamp(d, effort)
+	end
+
+	--- effort_options(model?) -> every effort value defined for the model (the built-in levels
+	--- plus options a rule adds), lowest first; nil when it has no effort parameter
+	function llm.effort_options(self, caller, model)
+		model = model or self:current(caller)
+		local d = model and params.defs(model).effort
+		if not d then
+			return nil
+		end
+		local out = {}
+		for _, o in ipairs(d.options) do
+			out[#out + 1] = o.value
+		end
+		return out
 	end
 
 	function llm.effort(self, caller)
-		return self:clamp_effort(caller, self:current(caller), state.effort) or state.effort
+		return self:clamp_effort(caller, self:current(caller)) or self:raw_effort(caller)
 	end
-	function llm.raw_effort(_, _)
-		return state.effort
+	--- the chosen effort before clamping (the session's, the configured one, else the current
+	--- model's default)
+	function llm.raw_effort(self, caller)
+		if state.effort ~= nil then
+			return state.effort
+		end
+		local m = self:current(caller)
+		local w = m and params.select(m, { only = { effort = true } }).wanted.effort
+		return w or params.builtin_default("effort")
 	end
 	function llm.set_effort(self, caller, e, opts)
-		if not EFFORT_INDEX[e] then
+		local valid = EFFORT_INDEX[e] or params.known_option("effort", e)
+		if not valid then
+			local m = self:current(caller)
+			local d = m and params.defs(m).effort
+			valid = d and d.index[e] ~= nil
+		end
+		if not valid then
 			error("unknown effort: " .. tostring(e))
 		end
-		state.effort = e
+		state.effort, state.effort_src = e, "session"
 		if not (opts and opts.save == false) then
 			lib.save_state(ctx, "effort", e, true)
 		end

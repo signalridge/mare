@@ -349,24 +349,14 @@ return {
 					body.tool_choice = { type = "none" } -- summary requests (SPEC §5.5.1)
 				end
 			end
-			if model.reasoning and req.effort and req.effort ~= "off" then
-				if model.adaptive then
-					body.thinking = { type = "adaptive" }
-					body.output_config = { effort = ADAPTIVE[req.effort] or "high" }
-				else
-					local budgets = cfg.thinking_budgets or BUDGETS
-					local budget = budgets[req.effort] or budgets.medium
-					if max_tokens <= budget then
-						body.max_tokens = budget + cfg.answer_headroom
-					end
-					body.thinking = { type = "enabled", budget_tokens = budget }
-				end
-			end
 			local headers = {
 				["x-api-key"] = key,
 				["anthropic-version"] = VERSION,
 				["accept"] = "text/event-stream",
 			}
+			-- the model's parameters (effort → adaptive thinking or a thinking budget; the
+			-- mappings are registered below)
+			llm:apply_params(req, { body = body, headers = headers }, "anthropic")
 			-- extension points (SPEC §4 "能接入", like provider-openai): rewrite the wire request,
 			-- let a transport plugin take it (bail → a response with :next_event()), else HTTP SSE
 			for k, v in pairs(cfg.headers or {}) do
@@ -442,6 +432,53 @@ return {
 			end)
 		end
 
+		-- the Anthropic route's effort mappings (llm/params, SPEC §3.3.2 模型参数), today's
+		-- constants as data. Adaptive models: thinking.type adaptive + output_config.effort
+		-- (minimal → low, xhigh → max, any other level → high); off sends no thinking.
+		local adaptive = { { value = "off", wire = { anthropic = {} } } }
+		for _, e in ipairs({ "minimal", "low", "medium", "high", "xhigh" }) do
+			adaptive[#adaptive + 1] = {
+				value = e,
+				wire = { anthropic = { ["thinking.type"] = "adaptive", ["output_config.effort"] = ADAPTIVE[e] } },
+			}
+		end
+		llm:define_params({
+			route = "anthropic",
+			when = function(m)
+				return m.adaptive
+			end,
+			define = {
+				effort = {
+					options = adaptive,
+					wire = { anthropic = { ["thinking.type"] = "adaptive", ["output_config.effort"] = "high" } },
+				},
+			},
+		})
+		-- budget models: thinking.type enabled + budget_tokens from `thinking_budgets` (unknown
+		-- level → medium's), max_tokens raised to budget + answer_headroom when it doesn't exceed
+		-- the budget
+		llm:define_params({
+			route = "anthropic",
+			when = function(m)
+				return not m.adaptive
+			end,
+			define = {
+				effort = {
+					options = { { value = "off", wire = { anthropic = {} } } },
+					wire = {
+						anthropic = function(req, c)
+							local budgets = cfg.thinking_budgets or BUDGETS
+							local budget = budgets[c.value] or budgets.medium
+							if req.body.max_tokens <= budget then
+								req.body.max_tokens = budget + cfg.answer_headroom
+							end
+							req.body.thinking = { type = "enabled", budget_tokens = budget }
+						end,
+					},
+				},
+			},
+		})
+
 		local efforts = { "off", "low", "medium", "high", "xhigh" }
 		llm:register_provider({
 			warm_url = function()
@@ -491,6 +528,7 @@ return {
 			is_configured = function()
 				return llm:has_api_key("anthropic", { "ANTHROPIC_API_KEY" })
 			end,
+			route = "anthropic",
 			stream = stream,
 			models = {
 				{
