@@ -192,6 +192,8 @@ enum Modal {
         highlight: Option<tokio::sync::mpsc::UnboundedSender<(usize, usize)>>,
         last_hl: Option<(usize, usize)>,
         reply: Option<oneshot::Sender<Option<SelectReply>>>,
+        /// names it for `UiCmd::SelectUpdate` (0: none)
+        token: u64,
     },
     /// `?`: every key of the current context, searchable; Enter runs it (lazygit keybindings menu)
     Help {
@@ -868,7 +870,10 @@ impl App {
                 vim,
                 highlight,
                 reply,
+                token,
             } => {
+                // a search given up front is a search: the first Esc clears it
+                let searching = !filter.is_empty();
                 // with an initial filter, start at the best match
                 let mut selected = if filter.is_empty() { selected } else { 0 };
                 let tab = tab.min(tabs.len().saturating_sub(1));
@@ -888,14 +893,26 @@ impl App {
                     kind,
                     keys,
                     body,
-                    searching: false,
+                    searching,
                     vim,
                     count: 0,
                     highlight,
                     last_hl: None,
                     reply: Some(reply),
+                    token,
                 });
                 self.notify_highlight();
+            }
+            UiCmd::SelectUpdate { token, items: new, tabs: new_tabs } => {
+                if let Some(Modal::Select { token: t, items, filter, selected, tabs, tab, last_hl, .. }) =
+                    self.modal.as_mut()
+                    && *t == token
+                    && token != 0
+                {
+                    crate::select_update::apply(items, selected, tabs, *tab, filter, new, new_tabs);
+                    *last_hl = None;
+                    self.notify_highlight();
+                }
             }
             UiCmd::SelectPreview { tab: t, index, node } => {
                 if let Some(Modal::Select { items, tabs, tab, .. }) = self.modal.as_mut() {
@@ -1378,6 +1395,7 @@ impl App {
             highlight: None,
             last_hl: None,
             reply: Some(tx),
+            token: 0,
         });
         let app_tx = self.app_tx.clone();
         tokio::task::spawn_local(async move {
@@ -3274,7 +3292,7 @@ fn key_name(c: char) -> String {
 
 /// The nearest selectable (non-heading) position from `at` in `visible`, searching down (or up)
 /// first, then the other way; `at` itself when nothing is selectable.
-fn skip_headers(items: &[SelectItem], visible: &[usize], at: usize, down: bool) -> usize {
+pub(crate) fn skip_headers(items: &[SelectItem], visible: &[usize], at: usize, down: bool) -> usize {
     let ok = |p: usize| visible.get(p).is_some_and(|&i| !items[i].header);
     if ok(at) || visible.is_empty() {
         return at;
@@ -3287,7 +3305,7 @@ fn skip_headers(items: &[SelectItem], visible: &[usize], at: usize, down: bool) 
 /// Rows matching the search text. Fuzzy by default; `re:<regex>` is a case-insensitive regular
 /// expression and `"exact phrase"` a case-insensitive substring (SPEC §5.3.2, the /resume and
 /// /tree searches). Group headings only show without a search.
-fn filter_items(items: &[SelectItem], filter: &str) -> Vec<usize> {
+pub(crate) fn filter_items(items: &[SelectItem], filter: &str) -> Vec<usize> {
     use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
     use nucleo_matcher::{Config, Matcher, Utf32Str};
     if filter.trim().is_empty() {
@@ -3727,6 +3745,7 @@ async fn ask_trust(host: &std::sync::Arc<Host>) -> Result<()> {
         vim: false,
         highlight: None,
         reply: tx,
+        token: 0,
     });
     let choice = match if sent { rx.await.ok().flatten() } else { None } {
         Some(r) if r.index == 0 => TrustChoice::Trust,

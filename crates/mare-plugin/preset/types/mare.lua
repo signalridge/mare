@@ -309,9 +309,31 @@ function ui.notify(text, level) end
 --- count prefix), g/G and h/l (tabs) move when typed before a search; ←/→ switch tabs anyway.
 --- `on_highlight(index, tab) -> node|nil` builds the preview of the highlighted item lazily.
 --- The 4th result is the search text then (re-open a picker after an action without losing it).
----@param t {title?: string, items?: (string|{label: string, detail?: string, preview?: mare.Node, header?: boolean})[], selected?: integer, filter?: string, tabs?: {name: string, items: (string|{label: string, detail?: string, preview?: mare.Node, header?: boolean})[], selected?: integer}[], tab?: integer, kind?: "list"|"confirm", keys?: (string|{key: string, label?: string})[], body?: string|string[], vim?: boolean, on_highlight?: fun(index: integer, tab: integer): mare.Node|nil}
+--- A `filter` given up front opens in searching mode: the first Esc clears the search, the next
+--- one closes the select.
+--- `on_open(sel)` is called once the select is open with its handle: `sel:update(items)` replaces
+--- the items in place while the user is in it (an index that caught up, a list still loading),
+--- keeping the search text, the searching state and the highlighted item — found again by the
+--- item's `id`, else by its label. The index the select returns refers to the latest items.
+---@param t {title?: string, items?: mare.SelectItem[], selected?: integer, filter?: string, tabs?: {name: string, items: mare.SelectItem[], selected?: integer}[], tab?: integer, kind?: "list"|"confirm", keys?: (string|{key: string, label?: string})[], body?: string|string[], vim?: boolean, on_highlight?: fun(index: integer, tab: integer): mare.Node|nil, on_open?: fun(sel: mare.SelectHandle)}
 ---@return integer|nil index, integer|nil tab, string|nil key, string|nil filter
 function ui.select(t) end
+
+---@alias mare.SelectItem string|{label: string, detail?: string, preview?: mare.Node, header?: boolean, id?: string|integer}
+
+--- The handle of an open `ui.select` (its `on_open`). Only the TUI updates in place; elsewhere
+--- (plain mode, RPC) `update` does nothing visible.
+---@class mare.SelectHandle
+local SelectHandle = {}
+--- Replace the open select's items: a list of items, `{items = …}`, or `{tabs = {{name, items}, …}}`
+--- for a tabbed select (each tab keeps its highlighted item). Returns false once the select has
+--- closed (nothing is sent then).
+---@param t mare.SelectItem[]|{items?: mare.SelectItem[], tabs?: {name: string, items: mare.SelectItem[]}[]}
+---@return boolean open
+function SelectHandle:update(t) end
+--- Whether the select is still open.
+---@return boolean
+function SelectHandle:is_open() end
 ---@async
 ---@param t {title?: string, placeholder?: string, secret?: boolean}
 ---@return string|nil

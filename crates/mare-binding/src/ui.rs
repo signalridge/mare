@@ -520,41 +520,11 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
             async move {
                 let title: String = t.get::<Option<String>>("title")?.unwrap_or_default();
                 let theme = s.theme.read().unwrap().clone();
-                let parse_items = |list: Option<Table>| -> mlua::Result<Vec<SelectItem>> {
-                    let mut items = vec![];
-                    for v in list.into_iter().flat_map(|l| l.sequence_values::<Value>().collect::<Vec<_>>()) {
-                        match v? {
-                            Value::String(s) => {
-                                items.push(SelectItem { label: s.to_str()?.to_string(), ..Default::default() })
-                            }
-                            Value::Table(it) => items.push(SelectItem {
-                                label: it.get::<Option<String>>("label")?.unwrap_or_default(),
-                                detail: it.get("detail")?,
-                                preview: match it.get::<Value>("preview")? {
-                                    Value::Nil => None,
-                                    v => Some(node_from(&theme, v)?),
-                                },
-                                header: it.get::<Option<bool>>("header")?.unwrap_or(false),
-                            }),
-                            _ => {}
-                        }
-                    }
-                    Ok(items)
-                };
+                let parse_items = |list: Option<Table>| crate::ui_select::parse_items(&theme, list);
                 let selected = t.get::<Option<usize>>("selected")?.unwrap_or(1).saturating_sub(1);
                 let items = parse_items(t.get("items")?)?;
                 // tabs = { {name=, items=, selected=}, ... }, tab = 1-based initial tab
-                let mut tabs = vec![];
-                if let Some(list) = t.get::<Option<Table>>("tabs")? {
-                    for v in list.sequence_values::<Table>() {
-                        let v = v?;
-                        tabs.push(SelectTab {
-                            name: v.get::<Option<String>>("name")?.unwrap_or_default(),
-                            items: parse_items(v.get("items")?)?,
-                            selected: v.get::<Option<usize>>("selected")?.unwrap_or(1).saturating_sub(1),
-                        });
-                    }
-                }
+                let tabs = crate::ui_select::parse_tabs(&theme, t.get("tabs")?)?;
                 let tab = t.get::<Option<usize>>("tab")?.unwrap_or(1).saturating_sub(1);
                 let kind = t.get::<Option<String>>("kind")?.unwrap_or_else(|| "list".into());
                 let filter: String = t.get::<Option<String>>("filter")?.unwrap_or_default();
@@ -596,6 +566,10 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                 let on_highlight = t.get::<Option<mlua::Function>>("on_highlight")?;
                 let (htx, mut hrx) = tokio::sync::mpsc::unbounded_channel::<(usize, usize)>();
                 let highlight = on_highlight.is_some().then_some(htx);
+                // on_open(sel): the handle whose :update(items) replaces the items in place
+                let on_open = t.get::<Option<mlua::Function>>("on_open")?;
+                let token = if on_open.is_some() { s.next_id.fetch_add(1, Ordering::Relaxed) } else { 0 };
+                let open = Arc::new(std::sync::atomic::AtomicBool::new(true));
                 let (tx, mut rx) = oneshot::channel();
                 let cmd = UiCmd::Select {
                     title,
@@ -610,9 +584,14 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                     vim,
                     highlight,
                     reply: tx,
+                    token,
                 };
                 if !s.send(cmd) {
                     return Ok((None, None, None, None));
+                }
+                if let Some(f) = &on_open {
+                    let handle = crate::ui_select::SelectHandle { token, ui: s.clone(), open: open.clone() };
+                    f.call_async::<()>(handle).await?;
                 }
                 let reply = loop {
                     tokio::select! {
@@ -633,6 +612,7 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                         }
                     }
                 };
+                open.store(false, Ordering::SeqCst);
                 // -> index (1-based), tab (1-based), key (when an extra key chose the item), and
                 // the search text then (re-open a picker after an action without losing it)
                 Ok(match reply {

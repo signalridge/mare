@@ -2275,3 +2275,58 @@ async fn a_failing_hook_is_shown_under_each_prompt() {
     })
     .await
 }
+
+/// `mare.ui.select{on_open=…}` (W4): `sel:update(items)` replaces the open select's items in
+/// place — the search text, the searching state and the highlighted item (by id) stay — and the
+/// answer is an index into the latest items. A search given up front opens in searching mode:
+/// the first Esc clears it, the second closes the select.
+#[tokio::test]
+async fn an_open_select_updates_its_items_in_place() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"C:spawn(function()
+                 R = { mare.ui.select({
+                   title = "Pick one",
+                   items = { { id = "a", label = "alpha" }, { id = "b", label = "beta" }, { id = "c", label = "gamma" } },
+                   on_open = function(sel) H = sel end,
+                 }) }
+               end)"#,
+        )
+        .await;
+        t.until("the select", |s| s.contains("Pick one") && s.contains("gamma")).await;
+        // search "a" (every item matches), then move to beta
+        t.key(KeyCode::Char('/'), Modifiers::NONE);
+        t.vt.type_str("a");
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.step().await;
+        exec(
+            &t.vt.host,
+            r#"OPEN = H:update({ { id = "n", label = "a new one" }, { id = "c", label = "gamma" }, { id = "b", label = "beta (renamed)" } })"#,
+        )
+        .await;
+        t.until("the new items", |s| s.contains("a new one") && s.contains("beta (renamed)")).await;
+        assert!(!t.screen().contains("alpha"), "{}", t.screen());
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("the select closed", |s| !s.contains("Pick one")).await;
+        let answer: (Option<i64>, bool, bool) = eval(&t.vt.host, "return R and R[1], OPEN, H:update({ 'x' })").await;
+        assert_eq!(answer, (Some(3), true, false), "beta (renamed) is the 3rd new item; closed: no update");
+
+        // a search given up front: Esc clears it first
+        exec(
+            &t.vt.host,
+            r#"R2 = nil
+               C:spawn(function() R2 = { mare.ui.select({ title = "Prefilled", items = { "one", "two" }, filter = "tw" }) } end)"#,
+        )
+        .await;
+        t.until("the prefilled select", |s| s.contains("Prefilled") && s.contains("two") && !s.contains("one")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the cleared search", |s| s.contains("Prefilled") && s.contains("one")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("closed", |s| !s.contains("Prefilled")).await;
+        assert!(eval::<bool>(&t.vt.host, "return R2 ~= nil and R2[1] == nil").await);
+    })
+    .await
+}
