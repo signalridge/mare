@@ -1,0 +1,464 @@
+-- agent.loop: the agent loop (run: requests, retries, tool dispatch, steering); part of the `agent` plugin (plugins/agent.lua), loaded at the start of its apply (SPEC §3.2.1).
+return function(D)
+	local ctx, cfg, A = D.ctx, D.cfg, D.A
+	local orphans, append, persist = D.persist.orphans, D.persist.append, D.persist.persist
+	local tool_calls, result_message = D.tool_exec.tool_calls, D.tool_exec.result_message
+	local tool_state, run_tool = D.tool_exec.tool_state, D.tool_exec.run_tool
+	local text_msg, drain, note_message = D.inputs.text_msg, D.inputs.drain, D.inputs.note_message
+	local build_user, build_queued = D.inputs.build_user, D.inputs.build_queued
+
+	local function add_usage(total, u)
+		if not u then
+			return
+		end
+		for k, v in pairs(u) do
+			if type(v) == "number" then
+				total[k] = (total[k] or 0) + v
+			end
+		end
+	end
+
+	--- Run the loop until the model stops and the follow-up queue is empty.
+	local function run(first_user, opts)
+		local new_msgs = {}
+		local usage = {}
+		local last_text, run_error = "", nil
+		local token = A.token
+		A.run_msgs = {}
+		A.halt = nil
+		-- a previous run that died mid-tool (crash, kill, dispose): record what is known
+		orphans().settle()
+		local turns = 0
+		-- false while nothing went to the model: a refused readiness vote says "not sent"
+		local requested = false
+		-- consecutive context overflows answered by compaction (Kimi: at most 3, then stop)
+		local overflow_rounds = 0
+		local image_rounds = 0 -- image-limit offloads in a row (at most 2: older, then all)
+		-- freshness before the first request (SPEC §3.6 part 6): listeners refresh what the
+		-- request depends on (instruction files, skills; MCP servers marked `required = true`
+		-- are waited for without a cap, `direct` ones are not waited for). Later updates wait
+		-- for the next prompt.
+		local prepared, prepare_error = pcall(function()
+			ctx:emit_checked("request/prepare", { model = ctx.llm:current(), cancel = token })
+		end)
+		-- Both preparation failures and readiness denials stop before request/build,
+		-- persistence or provider I/O. The readiness vote is repeated for every prompt.
+		if token:is_cancelled() then
+			run_error = "aborted"
+		elseif not prepared then
+			run_error = tostring(prepare_error)
+			ctx:emit("agent/error", { error = run_error })
+		else
+			local readiness = ctx:policy("request/ready", { model = ctx.llm:current() })
+			if not readiness or readiness.decision ~= "allow" then
+				run_error = (readiness and readiness.reason) or "request readiness was not approved"
+				ctx:emit("agent/error", { error = run_error })
+			end
+		end
+		-- a refused prompt (preparation or readiness: a blocking plugin failure, an init.lua
+		-- error, a hook's veto) is not part of the conversation: the frontend gives its text
+		-- back to the input box (SPEC §3.6 part five, Claude Code), so sending it again
+		-- doesn't repeat it. An interrupt keeps it, as does a turn of notifications (no one
+		-- would send those again); pending notifications wait for the next prompt.
+		local refused = run_error and run_error ~= "aborted"
+		if first_user and (not refused or first_user.notification) then
+			append(first_user)
+		end
+		-- notifications that waited for this prompt go in before the first request
+		if not refused and #A.notes > 0 then
+			append(note_message(drain(A.notes)))
+		end
+		-- the tool list is stable (SPEC §5.5): it's re-read between requests only when tools
+		-- were added or removed (e.g. MCP tools loaded by tool_search) or the model changed —
+		-- one provider cache invalidation, recorded in /profile; never inside a request
+		local tool_defs, tool_defs_model, tool_defs_gen = nil, nil, nil
+		while not run_error do
+			turns = turns + 1
+			if turns > cfg.max_turns then
+				run_error = "max turns exceeded"
+				break
+			end
+			-- A request owns the reload gate from assembly through streaming. Closing the Lua
+			-- scope (including cancellation/error) releases it; tool execution happens later.
+			local lease, lease_error = mare.request_lease()
+			if not lease then
+				run_error = lease_error or "request readiness was not approved"
+				ctx:emit("agent/error", { error = run_error })
+				break
+			end
+			local request_lease <close> = lease
+			-- Establish the turn boundary before context and request hooks can yield. Subscribers
+			-- such as MCP must not replace tools while this request is being assembled.
+			requested = true
+			ctx:emit("agent/turn-start", { turn = turns })
+			local model = ctx.llm:current()
+			local system = opts.system or (ctx.context and ctx.context:system_prompt(model)) or ""
+			local history = orphans().repair(table.copy(A.messages))
+			history = ctx:waterfall("context/transform", history, model) or history
+			local req = {
+				model = model,
+				system = system,
+				messages = history,
+				tools = (function()
+					local gen = ctx.tools.generation and ctx.tools:generation() or 0
+					if not tool_defs or tool_defs_model ~= (model and model.ref) or tool_defs_gen ~= gen then
+						tool_defs, tool_defs_model = ctx.tools:definitions(model, opts.tools), model and model.ref
+						tool_defs_gen = gen
+						local names = {}
+						for _, d in ipairs(tool_defs or {}) do
+							names[#names + 1] = d.name or ""
+						end
+						local sig = table.concat(names, ",")
+						if A.tools_sig and A.tools_sig ~= sig then
+							ctx:profile_mark("prompt cache invalidated: tool list changed")
+						end
+						A.tools_sig = sig
+					end
+					return tool_defs
+				end)(),
+				cancel = token,
+				session_id = A.session_id,
+			}
+			req = ctx:waterfall("request/build", req) or req
+			-- Deltas are coalesced and emitted in chunks (≤ ~20/s), never per token: listeners
+			-- (UI, RPC, ACP) see the same text with far fewer calls into Lua (SPEC §3.1 / §6.2).
+			local pend, last_emit = nil, 0
+			local function flush()
+				if pend then
+					local ev = pend
+					pend = nil
+					last_emit = mare.task.clock()
+					ctx:emit("agent/stream", ev)
+				end
+			end
+			local function sink(ev)
+				local t = ev.type
+				if t == "text_delta" or t == "thinking_delta" or t == "tool_call_delta" then
+					if pend and (pend.type ~= t or pend.id ~= ev.id) then
+						flush()
+					end
+					if not pend then
+						pend = { type = t, id = ev.id, delta = "" }
+					end
+					pend.delta = pend.delta .. (ev.delta or "")
+					if mare.task.clock() - last_emit >= 50 then
+						flush()
+					end
+				else
+					flush()
+					ctx:emit("agent/stream", ev)
+				end
+			end
+			-- request marker (SPEC §3.6 part four): a stable id, generated on the first submission
+			-- and reused by network retries (llm) and crash retries (resume); written durably
+			-- before the request is sent. Only the marker — never streamed partial replies.
+			local rr = A.resume_request
+			A.resume_request = nil
+			local rid = rr and rr.id or mare.crypto.random_hex(12)
+			local attempt0 = rr and rr.attempt or 0
+			persist({ kind = "request", durable = true, payload = { request_id = rid, attempt = attempt0 } })
+			req.request_id, req.attempt = rid, attempt0
+			req.purpose = req.purpose or "agent" -- llm/usage: the conversation's own requests
+			-- during a persistence fault neither the retry layer nor a fallback model may run
+			-- on their own (SPEC §3.6 part four: they would repeat what already happened while
+			-- the record is stale); llm reads `no_fallback` once the request has ended
+			req.no_fallback = A.persist_error ~= nil or nil
+			req.on_attempt = function(n)
+				-- no automatic retry during a persistence fault (SPEC §3.6 part four)
+				if A.persist_error then
+					req.no_fallback = true
+					return false
+				end
+				local ok = persist({ kind = "request", durable = true, payload = { request_id = rid, attempt = n } })
+					== true
+				if not ok then
+					req.no_fallback = true
+				end
+				return ok
+			end
+			local msg = ctx.llm:stream(req, sink)
+			request_lease:release()
+			flush()
+			msg.timestamp = mare.task.now()
+			add_usage(usage, msg.usage)
+			if msg.stop_reason == "error" then
+				ctx:emit("agent/request-error", { error = msg.error, kind = msg.error_kind })
+			end
+			-- context overflow (pi/dsh/Codex/Kimi): drop the failed reply, run the staged
+			-- compaction (SPEC §5.5.1) and retry — at most `max_overflow_compactions` rounds in
+			-- a row, then stop with an error
+			-- (compact injects agent, so it's looked up at call time, not declared as a dependency)
+			local K = msg.stop_reason == "error" and msg.error_kind == "context_overflow" and ctx:inject("compact")
+			if K then
+				local max_rounds = cfg.max_overflow_compactions or 3
+				if overflow_rounds < max_rounds then
+					overflow_rounds = overflow_rounds + 1
+					local ok = K:run(nil, { cancel = token, reason = "overflow" })
+					if ok then
+						turns = turns - 1
+						goto continue
+					end
+				else
+					msg.error = ("the context still exceeds the model's window after %d compactions in a row (%s)"):format(
+						max_rounds,
+						tostring(msg.error)
+					)
+				end
+			elseif msg.stop_reason ~= "error" then
+				overflow_rounds = 0
+				image_rounds = 0
+			end
+			-- too many / too large images (SPEC §5.5.1): drop the failed reply, offload images to
+			-- files (the older ones first, then every one) and send again; nothing left to offload
+			-- → the error stands
+			local KI = msg.stop_reason == "error"
+				and msg.error_kind == "image_limit"
+				and image_rounds < 2
+				and ctx:inject("compact")
+			if KI and KI.offload_images then
+				local n = 0
+				while image_rounds < 2 and n == 0 do
+					image_rounds = image_rounds + 1
+					n = KI:offload_images({ keep = image_rounds > 1 and 0 or nil }) or 0
+				end
+				if n > 0 then
+					ctx:emit("agent/notice", {
+						level = "info",
+						text = ("the provider refused the images (%s); %d moved to files, sending again"):format(
+							tostring(msg.error),
+							n
+						),
+					})
+					turns = turns - 1
+					goto continue
+				end
+			end
+			-- an interrupted/failed response keeps what was streamed (marked interrupted, dsh);
+			-- one with nothing in it is not added to the history at all
+			local empty = #(msg.content or {}) == 0
+			if not (empty and (msg.stop_reason == "error" or msg.stop_reason == "aborted")) then
+				append(msg)
+			else
+				-- the request ended without a reply message: not a crash on the next resume
+				persist({ kind = "request-end", payload = { request_id = rid } })
+			end
+			local truncated = msg.stop_reason == "length"
+			if truncated then
+				-- Codex: say so instead of silently stopping
+				local note = "Response truncated (max output tokens reached)."
+				ctx:emit("agent/notice", { level = "warning", text = note })
+				if mare.ui.connected() then
+					mare.ui.notify(note, "warning")
+				end
+			end
+			if msg.stop_reason == "error" then
+				run_error = msg.error or "model error"
+				ctx:emit("agent/error", { error = run_error })
+				break
+			end
+			if msg.stop_reason == "aborted" or token:is_cancelled() then
+				run_error = "aborted"
+				break
+			end
+			if msg.stop_reason == "paused" then
+				-- Anthropic pause_turn (Kimi anthropic.ts:62-91, jcode provider-anthropic:384): send
+				-- the turn back as it is to let the server continue — no user message is added
+				goto continue
+			end
+			if msg.stop_reason == "filtered" then
+				-- refused / content-filtered: say so, never retried (pi anthropic-messages.ts:1946)
+				local note = tostring(msg.error or "the model declined to answer")
+				ctx:emit("agent/notice", { level = "warning", text = note })
+				if mare.ui.connected() then
+					mare.ui.notify(note, "warning")
+				end
+			end
+			local text = ctx.llm:text_of(msg)
+			if text ~= "" then
+				last_text = text
+			end
+			local calls = tool_calls(msg)
+			local results = {}
+			local images = {}
+			-- Consecutive read-only calls run concurrently; anything with side effects runs alone,
+			-- in order (so writes — including to the same file — are serialized). Results keep the
+			-- original call order.
+			local function run_one(call)
+				if truncated then
+					-- pi failToolCallsFromTruncatedMessage: the arguments may be cut off mid-way
+					return {
+						content = "Not run: the response hit the output token limit, so this call's arguments may be incomplete. Retry with a smaller step.",
+						is_error = true,
+					}
+				elseif call.parse_error then
+					-- never run with silently-empty arguments (SPEC §3.6)
+					return {
+						content = "Not run: the arguments are not valid JSON ("
+							.. tostring(call.parse_error)
+							.. "): "
+							.. tostring(call.raw_arguments or ""):sub(1, 500),
+						is_error = true,
+					}
+				elseif token:is_cancelled() then
+					return { content = "Aborted by user.", is_error = true }
+				elseif A.halt then
+					return { content = "Not run: " .. tostring(A.halt), is_error = true }
+				elseif #A.steer > 0 then
+					return { content = "Skipped: the user sent a new message.", is_error = true }
+				end
+				return run_tool(call, token)
+			end
+			local function commit(k, res)
+				-- image blocks can't go in every provider's tool result: keep the text there and
+				-- attach the images in a user message right after this turn's results
+				local rm = result_message(calls[k], res)
+				local kept = {}
+				for _, b in ipairs(rm.content) do
+					if b.type == "image" then
+						images[#images + 1] = b
+					else
+						kept[#kept + 1] = b
+					end
+				end
+				rm.content = kept
+				append(rm)
+				results[k] = rm
+				-- one logical commit: the result, then the completion marker
+				local st = A.tool_states[calls[k].id]
+				if st and st.state == "started" then
+					tool_state(calls[k], "completed", st)
+				end
+			end
+			-- dsh tool-executor-native: consecutive concurrency-safe calls (decided per call from its
+			-- arguments) overlap, at most cfg.max_parallel at a time; anything else is an exclusive
+			-- barrier and runs alone. Results are committed one by one in the model's order as soon as
+			-- every earlier call has finished.
+			local function safe(call)
+				if ctx.tools.concurrency_safe then
+					return ctx.tools:concurrency_safe(call)
+				end
+				return ctx.tools:readonly(call.name)
+			end
+			local i = 1
+			while i <= #calls do
+				local j = i
+				if not truncated and safe(calls[i]) then
+					while j + 1 <= #calls and safe(calls[j + 1]) do
+						j = j + 1
+					end
+				end
+				if j == i then
+					commit(i, run_one(calls[i]))
+				else
+					local done_tx, done_rx = mare.task.channel()
+					local batch, next_launch, next_commit, running = {}, i, i, 0
+					local function launch()
+						local k = next_launch
+						next_launch = next_launch + 1
+						running = running + 1
+						-- tasks belong to the plugin's ctx: disposing the agent cancels them
+						ctx:spawn(function()
+							local ok, res = pcall(run_one, calls[k])
+							done_tx:send({
+								k = k,
+								res = ok and res or { content = "Tool error: " .. tostring(res), is_error = true },
+							})
+						end)
+					end
+					local limit = math.max(1, tonumber(cfg.max_parallel) or 10)
+					while next_launch <= j and running < limit do
+						launch()
+					end
+					while next_commit <= j do
+						local d = done_rx:recv()
+						running = running - 1
+						batch[d.k] = d.res
+						while batch[next_commit] do
+							commit(next_commit, batch[next_commit])
+							next_commit = next_commit + 1
+						end
+						if next_launch <= j then
+							launch()
+						end
+					end
+				end
+				i = j + 1
+			end
+			if #images > 0 then
+				local note = text_msg("user", "[image output from the tool calls above]")
+				for _, img in ipairs(images) do
+					table.insert(note.content, img)
+				end
+				append(note)
+			end
+			ctx:emit("agent/turn-end", { message = msg, results = results, usage = msg.usage })
+			if A.halt then
+				run_error = A.halt
+				ctx:emit("agent/error", { error = run_error })
+				break
+			end
+			if token:is_cancelled() then
+				run_error = "aborted"
+				break
+			end
+			local steered = drain(A.steer)
+			for _, s in ipairs(steered) do
+				append(build_queued(s))
+			end
+			-- notifications that arrived meanwhile join this step as one message
+			local noted = #A.notes > 0
+			if noted then
+				append(note_message(drain(A.notes)))
+			end
+			if #calls == 0 and #steered == 0 and not noted then
+				local follow = drain(A.follow)
+				if #follow == 0 then
+					-- agent/turn-stopping (bail): a listener may keep the loop going (goal / Ralph loop)
+					-- by returning a message (string or {message=}) that is appended as a user message
+					local cont = ctx:bail("agent/turn-stopping", { message = msg, turn = turns })
+					if type(cont) == "table" then
+						cont = cont.message
+					end
+					if type(cont) ~= "string" or cont == "" then
+						break
+					end
+					append(build_user(cont))
+				else
+					for _, f in ipairs(follow) do
+						append(build_queued(f))
+					end
+				end
+			end
+			::continue::
+		end
+		if run_error == "aborted" then
+			-- Codex: a model-visible marker, so the next turn knows the previous one was cut off
+			-- (calls that didn't finish already carry "Aborted" results)
+			local m = text_msg(
+				"user",
+				"<turn_aborted>The user interrupted the previous turn. Anything not reported as done above did not complete.</turn_aborted>"
+			)
+			m.notification = true
+			m.turn_aborted = true
+			append(m)
+		end
+		new_msgs = A.run_msgs or {}
+		A.run_msgs = nil
+		-- `error_kind` lets frontends map the outcome (headless exit code 4 for the turn limit)
+		local error_kind = run_error == "max turns exceeded" and "max_turns"
+			or run_error == "aborted" and "aborted"
+			or nil
+		return {
+			text = last_text,
+			messages = new_msgs,
+			usage = usage,
+			error = run_error,
+			error_kind = error_kind,
+			-- stopped before any request (preparation or readiness refused, e.g. a blocking
+			-- plugin failure): the frontend says "not sent", not how long it worked
+			not_sent = (run_error and run_error ~= "aborted" and not requested) or nil,
+		}
+	end
+
+	return { run = run }
+end

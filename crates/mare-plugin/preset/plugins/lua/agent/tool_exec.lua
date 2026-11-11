@@ -1,0 +1,146 @@
+-- agent.tool_exec: tool call extraction, result messages, model truncation policy, call states
+-- and run_tool; part of the `agent` plugin (plugins/agent.lua), loaded at the start of its apply (SPEC §3.2.1).
+return function(D)
+	local ctx, A = D.ctx, D.A
+	local flush_pending, persist = D.persist.flush_pending, D.persist.persist
+
+	local apply_truncation_policy -- defined below (needs ctx.llm)
+	local function tool_calls(msg)
+		local out = {}
+		for _, b in ipairs(msg.content or {}) do
+			if b.type == "tool_call" then
+				out[#out + 1] = b
+			end
+		end
+		return out
+	end
+
+	local function result_message(call, res)
+		local content = res.content
+		if type(content) == "string" then
+			content = { { type = "text", text = content } }
+		end
+		return {
+			role = "tool_result",
+			tool_call_id = call.id,
+			tool_name = call.name,
+			content = content or {},
+			is_error = res.is_error or false,
+			details = res.details,
+			timestamp = mare.task.now(),
+		}
+	end
+
+	--- Model-specific output budget (Codex models.json truncation_policy): GPT models use a
+	--- token budget (e.g. 10000 tokens ≈ 4 bytes/token); others keep the tools plugin's
+	--- 2000 lines / 50KB. Keeps head and tail like the generic truncation.
+	apply_truncation_policy = function(res)
+		local m = ctx.llm and ctx.llm:current()
+		local pol = m and m.truncation
+		if not pol or not pol.limit or res.no_truncate then
+			return res
+		end
+		local max_bytes = pol.mode == "tokens" and pol.limit * 4 or pol.limit
+		local function cut(text)
+			if #text <= max_bytes then
+				return text
+			end
+			local t, info = mare.text.truncate(text, { max_lines = 1e9, max_bytes = max_bytes, keep = "middle" })
+			return t
+				.. ("\n[output truncated to the model's %d-%s budget: %d of %d lines shown]"):format(
+					pol.limit,
+					pol.mode == "tokens" and "token" or "byte",
+					info.shown_lines,
+					info.total_lines
+				)
+		end
+		if type(res.content) == "string" then
+			res.content = cut(res.content)
+		elseif type(res.content) == "table" then
+			for _, b in ipairs(res.content) do
+				if type(b) == "table" and b.type == "text" and type(b.text) == "string" then
+					b.text = cut(b.text)
+				end
+			end
+		end
+		return res
+	end
+
+	--- record a tool call state durably (prepared → started → completed); nil, err on failure
+	local function tool_state(call, state, info)
+		local st = A.tool_states[call.id] or {}
+		st.state, st.side_effect, st.idempotent = state, info.side_effect, info.idempotent
+		A.tool_states[call.id] = st
+		return persist({
+			kind = "state",
+			payload = {
+				call_id = call.id,
+				name = call.name,
+				state = state,
+				side_effect = info.side_effect,
+				idempotent = info.idempotent,
+			},
+		})
+	end
+
+	--- Run one tool call through the built-in tools service (tools:execute: rewrite → frozen
+	--- snapshot → policy vote → approval → re-check → controlled execution, SPEC §3.6 part
+	--- one). The agent only supplies persistence: `prepared` / `started` records must reach
+	--- the session before the entry goes on (a failure refuses the call).
+	local function run_tool(call, token)
+		-- persistence fault: every tool stops (read-only ones also write prepared + result)
+		-- until the missing records are written again (SPEC §3.6 part 4)
+		local function not_saved(err)
+			A.halt = "the session can't be saved (" .. tostring(err) .. ")"
+			return {
+				content = "Not run: the session can't be saved ("
+					.. tostring(err)
+					.. "); no tool runs until session writes work again.",
+				is_error = true,
+			}
+		end
+		if A.persist_error and not flush_pending() then
+			return not_saved(A.persist_error)
+		end
+		local ok, res = pcall(function()
+			return ctx.tools:execute(call, {
+				cancel = token,
+				on_state = function(c, state, info)
+					local sok, serr = tool_state(c, state, info)
+					if sok and state == "started" then
+						ctx:emit("agent/tool-start", { call = c, info = info })
+					end
+					return sok, serr
+				end,
+				on_update = function(partial)
+					ctx:emit("agent/tool-update", { call = call, partial = partial })
+				end,
+			})
+		end)
+		if not ok then
+			res = { content = "Tool error: " .. tostring(res), is_error = true }
+		end
+		if res.error_code == "persist_failed" then
+			A.halt = A.halt or "the session can't be saved"
+			return res
+		end
+		if res.refused then
+			-- never started (denied, invalid, blocked): no tool/after, no truncation
+			res.refused = nil
+			return res
+		end
+		res = ctx:waterfall("tool/after", res, call) or res
+		res = apply_truncation_policy(res)
+		-- `completed` is written with the result (commit below): result first, then the
+		-- marker; recovery goes by whether the result exists (SPEC §3.6 part 4)
+		ctx:emit("agent/tool-end", { call = call, result = res })
+		return res
+	end
+
+	return {
+		tool_calls = tool_calls,
+		result_message = result_message,
+		tool_state = tool_state,
+		run_tool = run_tool,
+	}
+end
