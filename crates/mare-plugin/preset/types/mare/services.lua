@@ -21,6 +21,13 @@
 ---@field verbosity? "low"|"medium"|"high" default `text.verbosity`; omitted when nil
 ---@field truncation? {mode: "tokens"|"bytes", limit: integer} tool-output budget (Codex truncation_policy)
 ---@field images? boolean false: the model takes no images — they become "Attachment: <path>" text (SPEC §5.3.1)
+--- a provider with several routes: the catalogue's route for this model (llm/routes layer 3)
+---@field route? "responses"|"anthropic"|"chat"|"google"
+--- models.dev's wire protocol for a listed model (llm/routes layer 4, when the provider uses it)
+---@field protocol? "responses"|"messages"|"chat-completions"|"generate-content"
+--- Anthropic route: replay thinking without a signature within the current tool loop (overrides
+--- the route's setting)
+---@field replay_unsigned_thinking? boolean
 
 ---@class mare.Message
 ---@field role "user"|"assistant"|"tool_result"
@@ -36,6 +43,9 @@
 ---@field tool_call_id? string
 ---@field tool_name? string
 ---@field is_error? boolean
+--- assistant messages of a provider with several routes: the route it came over (thinking from
+--- another route is not replayed)
+---@field route? string
 
 ---@class mare.Provider
 ---@field name string
@@ -60,8 +70,17 @@
 --- Provider-side compaction (SPEC §5.5.1, e.g. OpenAI /responses/compact): returns the replacement
 --- history as provider-native items, replayed by the provider's own message conversion.
 ---@field compact? fun(req: {model: mare.Model, system: string, tools: table[], messages: mare.Message[], session_id?: string, cancel?: any}): ({items: table[], model: string}|nil), string|nil
---- the wire route its requests take (model parameters map to fields per route)
+--- the wire route its requests take (model parameters map to fields per route); with `routes`,
+--- the default route
 ---@field route? "responses"|"anthropic"|"chat"|"google"
+--- per-model routes (llm/routes, SPEC §5.1): the configured route names; a model's route comes
+--- from mare.model{route=}, `model_routes`, the catalogue, models.dev (`models_dev_routes`), `route`
+---@field routes? table<string, boolean>
+---@field model_routes? table<string, string> glob over model ids (or provider/id) → route; longest wins
+---@field models_dev_routes? boolean take a listed model's route from its models.dev protocol
+--- why this model can't be sent now (e.g. its route's wire plugin is disabled), or nil; the
+--- readiness contract refuses the prompt with it
+---@field unavailable_for? fun(model: mare.Model): string|nil
 
 ---@class mare.LlmService
 ---@field EFFORTS string[]
@@ -136,6 +155,23 @@ function LlmService:explain_params(ref) end
 ---@param ref? string|mare.Model
 ---@return string[]
 function LlmService:explain_lines(ref) end
+--- The route a model's requests take and the layer that chose it ("mare.model",
+--- `model_routes "<glob>"`, "built-in catalogue", "models.dev (<protocol>)", "provider default",
+--- or "provider" for a provider with one route).
+---@param model? mare.Model
+---@return string|nil route, string|nil source
+function LlmService:route_of(model) end
+--- Registers a wire format another provider can route models over ("openai-responses",
+--- "anthropic-messages"); dropped when the plugin is disposed. `stream(endpoint, req, sink)`:
+--- endpoint = {provider, label, url, headers, key?, auth? = "x-api-key"|"bearer",
+--- session_header?, drop_fields?, custom_tools?, transport?, replay_unsigned_thinking?}.
+---@param name string
+---@param stream fun(endpoint: table, req: table, sink: fun(ev: table)): mare.Message
+function LlmService:register_wire(name, stream) end
+--- The registered wire `name` and the plugin that registered it, or nil.
+---@param name string
+---@return (fun(endpoint: table, req: table, sink: fun(ev: table)): mare.Message)|nil, string|nil
+function LlmService:wire(name) end
 --- Remembers a parameter value for a model (state.json `model_params`; effort also in the
 --- older `model_efforts`). Never from a child process.
 function LlmService:remember_param(ref, name, value) end

@@ -32,6 +32,9 @@ return {
 		-- Messages request every provider on the Anthropic wire shares
 		require("provider-anthropic.wire")(M)
 		M.stream = require("provider-anthropic.stream")({ ctx = ctx, cfg = cfg, llm = llm, M = M })
+		llm:register_wire("anthropic-messages", function(e, req, sink)
+			return M.stream(e, req, sink)
+		end)
 
 		local function stream(req, sink)
 			local key = api_key()

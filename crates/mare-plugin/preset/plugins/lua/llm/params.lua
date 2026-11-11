@@ -13,7 +13,7 @@
 --   remove = { "<param>" } | { <param> = { values } }, on_unsupported = "clamp"|"error"|"as_is" }
 -- A partial definition (no `type`) only changes a parameter some layer defines.
 return function(D)
-	local ctx, state, llm, providers = D.ctx, D.state, D.llm, D.providers
+	local ctx, state, llm = D.ctx, D.state, D.llm
 
 	local LAYERS = { "builtin", "provider", "model", "user", "project", "agent", "session", "request" }
 	local RANK = {}
@@ -145,9 +145,9 @@ return function(D)
 		return d and d.default
 	end
 
+	-- the route a model's requests take (llm/routes: per model for a provider with several)
 	local function route_of(model)
-		local p = model and providers[model.provider]
-		return p and p.route or nil
+		return (D.routes.route_of(model))
 	end
 	P.route_of = route_of
 

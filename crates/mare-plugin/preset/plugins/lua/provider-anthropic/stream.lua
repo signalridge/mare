@@ -5,7 +5,9 @@
 -- `provider-anthropic` plugin (plugins/provider-anthropic.lua), loaded in its apply.
 --
 -- endpoint = { provider, label, url, key, auth = "x-api-key" (default) | "bearer",
---   headers = { extra request headers, merged last }, transport }
+--   headers = { extra request headers, merged last }, transport, drop_fields = { body fields the
+--   endpoint rejects },
+--   replay_unsigned_thinking = replay unsigned thinking within the current tool loop }
 return function(D)
 	local ctx, cfg, llm, M = D.ctx, D.cfg, D.llm, D.M
 
@@ -16,7 +18,11 @@ return function(D)
 			model = model.id,
 			max_tokens = max_tokens,
 			stream = true,
-			messages = M.convert_messages(req.messages, req.cache == false or req.cache == "read"),
+			messages = M.convert_messages(
+				req.messages,
+				req.cache == false or req.cache == "read",
+				{ provider = endpoint.provider, replay_unsigned = endpoint.replay_unsigned_thinking }
+			),
 		}
 		if req.system and req.system ~= "" then
 			-- req.cache == false (compaction summaries): don't write the prompt cache
@@ -47,6 +53,9 @@ return function(D)
 		-- the model's parameters (effort → adaptive thinking or a thinking budget; the
 		-- mappings are registered by the plugins that own the route)
 		llm:apply_params(req, { body = body, headers = headers }, "anthropic")
+		for _, f in ipairs(endpoint.drop_fields or {}) do
+			body[f] = nil
+		end
 		-- extension points (SPEC §4 "能接入", like provider-openai): rewrite the wire request,
 		-- let a transport plugin take it (bail → a response with :next_event()), else HTTP SSE
 		for k, v in pairs(endpoint.headers or {}) do

@@ -31,7 +31,23 @@ local function clean_id(id)
 	return (string.gsub(id or "", "[^%w_%-]", "_"))
 end
 
-function M.convert_messages(messages, no_cache)
+--- convert_messages(messages, no_cache, opts?) — opts.provider: the request's provider (thinking
+--- and server blocks are replayed only to the provider that produced them; "anthropic" when
+--- omitted); opts.replay_unsigned: thinking without a signature (opencode Go's gateway returns it
+--- so) goes back as it came, but only within the current tool loop — the assistant messages after
+--- the last user message (Anthropic keeps thinking only for the turn's tool use; an earlier
+--- turn's is dropped, like CLIProxyAPI's `is-compat` keeps empty-signature blocks)
+function M.convert_messages(messages, no_cache, opts)
+	opts = opts or {}
+	local provider = opts.provider or "anthropic"
+	local turn_start = 0
+	if opts.replay_unsigned then
+		for i, m in ipairs(messages) do
+			if m.role == "user" then
+				turn_start = i
+			end
+		end
+	end
 	local out = {}
 	local function push(role, blocks)
 		if #blocks == 0 then
@@ -47,7 +63,7 @@ function M.convert_messages(messages, no_cache)
 			out[#out + 1] = { role = role, content = blocks }
 		end
 	end
-	for _, m in ipairs(messages) do
+	for i, m in ipairs(messages) do
 		if m.role == "user" then
 			local blocks = {}
 			for _, b in ipairs(m.content) do
@@ -62,7 +78,8 @@ function M.convert_messages(messages, no_cache)
 			end
 			push("user", blocks)
 		elseif m.role == "assistant" then
-			local same = m.provider == nil or m.provider == "anthropic"
+			local same = m.provider == nil or m.provider == provider
+			local unsigned_ok = same and opts.replay_unsigned and i > turn_start
 			local blocks = {}
 			for _, b in ipairs(m.content) do
 				if b.type == "thinking" then
@@ -70,6 +87,8 @@ function M.convert_messages(messages, no_cache)
 						blocks[#blocks + 1] = { type = "redacted_thinking", data = b.signature }
 					elseif same and b.signature and b.signature ~= "" then
 						blocks[#blocks + 1] = { type = "thinking", thinking = b.text or "", signature = b.signature }
+					elseif unsigned_ok and b.text and b.text ~= "" then
+						blocks[#blocks + 1] = { type = "thinking", thinking = b.text, signature = "" }
 					end
 				elseif b.type == "text" and b.text ~= "" then
 					blocks[#blocks + 1] = { type = "text", text = b.text }

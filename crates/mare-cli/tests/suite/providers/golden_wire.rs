@@ -83,8 +83,9 @@ fn merge(dst: &mut Value, src: Value) {
 }
 
 /// Sends every case, then compares (or with `MARE_UPDATE_GOLDEN=1` writes) the golden file:
-/// per case a `# label` line, the request path and the raw body bytes.
-async fn check(h: &Host, server: &MockServer, cases: &[Value], name: &str) {
+/// per case a `# label` line, the request path, the `headers` named (in that order; a secret
+/// value is masked) and the raw body bytes.
+async fn check(h: &Host, server: &MockServer, cases: &[Value], name: &str, headers: &[&str]) {
     let f = h.lua().load(DRIVER).into_function().unwrap();
     f.call_async::<()>(Value::Array(cases.to_vec()).to_string()).await.unwrap_or_else(|e| panic!("{name}: {e}"));
     let reqs = server.requests();
@@ -97,9 +98,20 @@ async fn check(h: &Host, server: &MockServer, cases: &[Value], name: &str) {
             .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
             .collect::<Vec<_>>()
             .join(" ");
-        let _ = writeln!(out, "# {label}\nPOST {}\n{}\n", r.path, r.body);
+        let _ = writeln!(out, "# {label}\nPOST {}", r.path);
+        for name in headers {
+            let shown = match (*name, r.header(name)) {
+                (_, None) => "<absent>".to_string(),
+                ("authorization", Some(v)) => v.split_once(' ').map_or("***".into(), |(s, _)| format!("{s} ***")),
+                ("x-api-key", Some(_)) => "***".to_string(),
+                (_, Some(v)) => v.to_string(),
+            };
+            let _ = writeln!(out, "{name}: {shown}");
+        }
+        let _ = writeln!(out, "{}\n", r.body);
     }
     assert!(!out.contains(&server.base), "{name}: no host-specific address in the golden file");
+    assert!(!out.contains("test-opencode"), "{name}: no key in the golden file");
     let path = format!("{}/tests/fixtures/golden-wire/{name}.txt", env!("CARGO_MANIFEST_DIR"));
     if std::env::var_os("MARE_UPDATE_GOLDEN").is_some() {
         std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
@@ -170,7 +182,7 @@ async fn wire_bodies_match_the_golden_file() {
         for e in [None, Some("off"), Some("high"), Some("max")] {
             cases.push(case("openai/gpt-6.1-terra", "compact", e, None));
         }
-        check(&h, &server, &cases, "default").await;
+        check(&h, &server, &cases, "default", &[]).await;
         h.shutdown().await;
     })
     .await
@@ -202,7 +214,48 @@ async fn wire_bodies_with_provider_config_match_the_golden_file() {
             cases.push(case("anthropic/claude-sonnet-4-5", "session", Some(e), None));
             cases.push(case("anthropic/claude-sonnet-4-5", "request", Some(e), Some(3500)));
         }
-        check(&h, &server, &cases, "config").await;
+        check(&h, &server, &cases, "config", &[]).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// opencode Go over both routes (SPEC §5.1): glm by a `model_routes` glob and deepseek by
+/// `mare.model{route=}` on the Anthropic route (`/anthropic/v1/messages`, Bearer auth, the session
+/// header, adaptive thinking with `output_config.effort`, off → disabled), crouton on the default
+/// Responses route under the new gateway root. The Responses golden files above keep the legacy
+/// `opencode_go.base_url` and stay byte-identical.
+#[tokio::test]
+async fn wire_bodies_on_the_opencode_go_routes_match_the_golden_file() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENCODE_API_KEY", "test-opencode");
+        let server = MockServer::start().await;
+        let base = &server.base;
+        server.route("/gw/anthropic", (0..60).map(|_| Resp::sse(fixture("anthropic-text.sse"))).collect());
+        server.route("/gw/openai", (0..60).map(|_| Resp::sse(responses_text("ok"))).collect());
+        let config = json!({
+            "models": { "opencode-go/deepseek-v4.1-flash": { "route": "anthropic" } },
+            "plugins": {
+                "llm": { "retries": 0 },
+                "provider-opencode-go": { "base_url": format!("{base}/gw"), "model_routes": { "glm-*": "anthropic" } },
+            },
+        });
+        let h = provider_host(&mut env, &server, config).await;
+        let mut cases = vec![];
+        for r in ["opencode-go/glm-5.3-flash", "opencode-go/deepseek-v4.1-flash", "opencode-go/crouton-alpha-free"] {
+            cases.push(case(r, "default", None, None));
+        }
+        for mode in ["session", "request"] {
+            for r in ["opencode-go/glm-5.3-flash", "opencode-go/deepseek-v4.1-flash"] {
+                for e in EFFORTS {
+                    cases.push(case(r, mode, Some(e), None));
+                }
+            }
+        }
+        cases.push(case("opencode-go/glm-5.3-flash", "request", Some("high"), Some(2000)));
+        let headers = ["authorization", "x-api-key", "anthropic-version", "accept", "x-opencode-session"];
+        check(&h, &server, &cases, "opencode-go-routes", &headers).await;
         h.shutdown().await;
     })
     .await

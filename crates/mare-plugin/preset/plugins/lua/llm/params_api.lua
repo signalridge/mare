@@ -192,7 +192,8 @@ return function(D)
 		return out, a and { where = a.where, fn = a.fn }
 	end
 
-	--- explain_params(ref?) -> {model, route, rows, notes, problems}; a row per parameter:
+	--- explain_params(ref?) -> {model, route, route_source?, rows, notes, problems}; route_source
+	--- only for a provider with several routes; a row per parameter:
 	--- {param, name, value, wanted, source = {layer, where}, sends = {"path=json"}, by = {where, fn},
 	--- options = {values}, cost = {value = true}, default, cycleable, statusline}
 	function llm.explain_params(self, caller, ref)
@@ -232,7 +233,18 @@ return function(D)
 				tooltip = d.tooltip,
 			}
 		end
-		return { model = m.ref, route = R.route, rows = rows, notes = R.notes, error = R.error, problems = P.problems() }
+		-- a provider with several routes: which layer chose this model's (llm/routes)
+		local p = D.providers[m.provider]
+		local route_source = p and type(p.routes) == "table" and select(2, D.routes.route_of(m)) or nil
+		return {
+			model = m.ref,
+			route = R.route,
+			route_source = route_source,
+			rows = rows,
+			notes = R.notes,
+			error = R.error,
+			problems = P.problems(),
+		}
 	end
 
 	--- explain_lines(ref?) -> plain text lines (/model preview, /doctor, `mare doctor`)
@@ -242,6 +254,9 @@ return function(D)
 			return {}
 		end
 		local out = {}
+		if e.route_source then
+			out[#out + 1] = ("route %s ← %s"):format(tostring(e.route), e.route_source)
+		end
 		for _, r in ipairs(e.rows) do
 			local val = tostring(r.value)
 			if r.wanted ~= nil and r.wanted ~= r.value then
@@ -299,6 +314,9 @@ return function(D)
 				src,
 				#r.sends > 0 and (" → " .. table.concat(r.sends, " ")) or ""
 			)
+		end
+		if e and e.route_source then
+			table.insert(parts, 1, ("route %s (%s)"):format(tostring(e.route), e.route_source))
 		end
 		local probs = P.problems()
 		checks[#checks + 1] = {

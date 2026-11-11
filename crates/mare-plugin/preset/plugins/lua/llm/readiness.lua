@@ -6,7 +6,9 @@
 --   1. a model is selected (pi agent-session.ts:2243 "No model selected" before the prompt is taken);
 --   2. its provider plugin hasn't failed (SPEC §3.3; llm.provider_failure blames the exact plugin);
 --   3. its provider is registered;
---   4. the provider has credentials (pi agent-session.ts:2247-2259 checks auth before sending);
+--   4. the provider has credentials (pi agent-session.ts:2247-2259 checks auth before sending),
+--      and can serve this model (`unavailable_for(model)`: e.g. the wire plugin of the model's
+--      route is disabled or failed — only the models on that route are refused);
 --   5. the provider's `prepare` (run in request/prepare: e.g. refreshing a ChatGPT token that is
 --      about to expire, Codex login/src/auth/manager.rs `auth()`) didn't refuse; a temporary
 --      failure is retried a little first (llm.prepare).
@@ -69,6 +71,7 @@ function M.new(env)
 			or env.provider_failure(m.provider)
 			or (not p and ("provider %s is not available"):format(tostring(m.provider)))
 			or M.missing_credentials(p, provider_cfg(m.provider), env.how_to_login)
+			or (p.unavailable_for and p.unavailable_for(m))
 			or (refused and refused.ref == m.ref and refused.reason)
 		if why then
 			return { decision = "deny", reason = ("model %s: %s"):format(m.ref, why) }
