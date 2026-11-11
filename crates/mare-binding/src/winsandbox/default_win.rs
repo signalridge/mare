@@ -1,0 +1,660 @@
+//! Default tier, Win32 side: restricted token, ACL grants, the runner and its ConPTY.
+
+use std::ffi::c_void;
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
+    SetHandleInformation,
+};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSidToSidW, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, NO_MULTIPLE_TRUSTEE,
+    SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+};
+use windows_sys::Win32::Security::{
+    ACL, ACL_REVISION, AddMandatoryAce, CONTAINER_INHERIT_ACE, CopySid, CreateRestrictedToken, CreateWellKnownSid,
+    DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, EqualSid, GetLengthSid, GetTokenInformation, InitializeAcl,
+    LABEL_SECURITY_INFORMATION, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl, TokenGroups, TokenIntegrityLevel, TokenUser,
+    WELL_KNOWN_SID_TYPE, WRITE_RESTRICTED, WinLowLabelSid, WinWorldSid,
+};
+use windows_sys::Win32::System::Console::{
+    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
+};
+use windows_sys::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcess,
+    OpenProcessToken, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
+    WaitForSingleObject,
+};
+
+use super::{RunnerArgs, argv_to_command_line};
+
+// not in the windows-sys features this crate enables (winnt.h values)
+const SE_GROUP_INTEGRITY: u32 = 0x0000_0020;
+const SE_GROUP_LOGON_ID: u32 = 0xC000_0000;
+const SYSTEM_MANDATORY_LABEL_NO_WRITE_UP: u32 = 0x1;
+const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+const ACCESS_DENIED_ACE_TYPE: u8 = 1;
+const SYSTEM_MANDATORY_LABEL_ACE_TYPE: u8 = 0x11;
+const FILE_GENERIC_WRITE: u32 = 0x0012_0116;
+const DELETE: u32 = 0x0001_0000;
+const FILE_DELETE_CHILD: u32 = 0x0000_0040;
+const STANDARD_RIGHTS_WRITE: u32 = 0x0002_0000;
+const GENERIC_ALL: u32 = 0x1000_0000;
+/// dsh's grant: write + delete, without READ_CONTROL (reads come from the user SID)
+const GRANT_MASK: u32 = (FILE_GENERIC_WRITE | DELETE | FILE_DELETE_CHILD) & !STANDARD_RIGHTS_WRITE;
+
+fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+    s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
+}
+
+fn last(what: &str) -> String {
+    format!("{what} failed: {}", std::io::Error::from_raw_os_error(unsafe { GetLastError() } as i32))
+}
+
+pub fn pid_alive(pid: u32) -> bool {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            // a process we may not open (another user's, protected) exists all the same
+            return GetLastError() == 5; // ERROR_ACCESS_DENIED
+        }
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(h, &mut code) != 0;
+        CloseHandle(h);
+        ok && code == 259 // STILL_ACTIVE
+    }
+}
+
+/// A SID owned by this process (`ConvertStringSidToSidW` → `LocalFree`).
+struct LocalSid(*mut c_void);
+impl LocalSid {
+    fn parse(s: &str) -> Result<Self, String> {
+        let mut p: *mut c_void = std::ptr::null_mut();
+        if unsafe { ConvertStringSidToSidW(wide(s).as_ptr(), &mut p) } == 0 {
+            return Err(last(&format!("ConvertStringSidToSidW({s})")));
+        }
+        Ok(Self(p))
+    }
+}
+impl Drop for LocalSid {
+    fn drop(&mut self) {
+        unsafe { LocalFree(self.0 as HLOCAL) };
+    }
+}
+
+/// A SID in a byte buffer (well-known SIDs, a copied logon SID).
+struct BufSid(Vec<u8>);
+impl BufSid {
+    fn well_known(kind: WELL_KNOWN_SID_TYPE) -> Result<Self, String> {
+        let mut buf = vec![0u8; SECURITY_MAX_SID_SIZE as usize];
+        let mut size = SECURITY_MAX_SID_SIZE;
+        if unsafe { CreateWellKnownSid(kind, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) } == 0 {
+            return Err(last("CreateWellKnownSid"));
+        }
+        buf.truncate(size as usize);
+        Ok(Self(buf))
+    }
+    fn ptr(&self) -> *mut c_void {
+        self.0.as_ptr() as *mut c_void
+    }
+}
+
+fn explicit(sid: *mut c_void, mode: i32, mask: u32, inherit: u32) -> EXPLICIT_ACCESS_W {
+    EXPLICIT_ACCESS_W {
+        grfAccessPermissions: mask,
+        grfAccessMode: mode,
+        grfInheritance: inherit,
+        Trustee: TRUSTEE_W {
+            pMultipleTrustee: std::ptr::null_mut(),
+            MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+            TrusteeForm: TRUSTEE_IS_SID,
+            TrusteeType: TRUSTEE_IS_UNKNOWN,
+            ptstrName: sid.cast(),
+        },
+    }
+}
+
+/// Does `acl` already hold this exact ACE (type, flags, mask, SID)? (dsh `hasExactEntry`)
+unsafe fn has_exact(acl: *const ACL, ace_type: u8, flags: u8, mask: u32, sid: *mut c_void) -> bool {
+    if acl.is_null() {
+        return false;
+    }
+    unsafe {
+        let base = acl as *const u8;
+        let size = std::ptr::read_unaligned(base.add(2) as *const u16) as usize;
+        let count = std::ptr::read_unaligned(base.add(4) as *const u16) as usize;
+        if !(8..=1 << 20).contains(&size) {
+            return false;
+        }
+        let sid_len = GetLengthSid(sid) as usize;
+        let want = std::slice::from_raw_parts(sid as *const u8, sid_len);
+        let mut off = 8;
+        for _ in 0..count {
+            if off + 8 > size {
+                return false;
+            }
+            let ace_size = std::ptr::read_unaligned(base.add(off + 2) as *const u16) as usize;
+            if ace_size < 8 || off + ace_size > size {
+                return false;
+            }
+            let exact = *base.add(off) == ace_type
+                && *base.add(off + 1) == flags
+                && std::ptr::read_unaligned(base.add(off + 4) as *const u32) == mask
+                && ace_size >= 8 + sid_len
+                && std::slice::from_raw_parts(base.add(off + 8), sid_len) == want;
+            if exact {
+                return true;
+            }
+            off += ace_size;
+        }
+        false
+    }
+}
+
+/// Grant `sid` write access under `path` (inheritable), deny ambient child deletes for
+/// Everyone and label the tree Low (dsh `grantWrite`). Idempotent: an exact standing grant is
+/// left alone (no tree-wide re-propagation).
+pub fn grant_write(path: &Path, sid: &str) -> Result<(), String> {
+    let cap = LocalSid::parse(sid)?;
+    let low = BufSid::well_known(WinLowLabelSid)?;
+    let world = BufSid::well_known(WinWorldSid)?;
+    let wpath = wide(path);
+    unsafe {
+        let (mut dacl, mut sacl, mut sd): (*mut ACL, *mut ACL, *mut c_void) =
+            (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        let rc = GetNamedSecurityInfoW(
+            wpath.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut dacl,
+            &mut sacl,
+            &mut sd,
+        );
+        if rc != 0 {
+            return Err(format!("GetNamedSecurityInfoW({}) failed: {rc}", path.display()));
+        }
+        let standing =
+            has_exact(dacl, ACCESS_ALLOWED_ACE_TYPE, SUB_CONTAINERS_AND_OBJECTS_INHERIT as u8, GRANT_MASK, cap.0)
+                && has_exact(dacl, ACCESS_DENIED_ACE_TYPE, CONTAINER_INHERIT_ACE as u8, FILE_DELETE_CHILD, world.ptr())
+                && has_exact(
+                    sacl,
+                    SYSTEM_MANDATORY_LABEL_ACE_TYPE,
+                    SUB_CONTAINERS_AND_OBJECTS_INHERIT as u8,
+                    SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
+                    low.ptr(),
+                );
+        if standing {
+            LocalFree(sd as HLOCAL);
+            return Ok(());
+        }
+        // Low mandatory label ACL: header + one mandatory ACE (8 bytes + SID), 4-aligned
+        let low_len = GetLengthSid(low.ptr());
+        let acl_len = (8 + 8 + low_len).next_multiple_of(4);
+        let mut label_buf = vec![0u32; acl_len as usize / 4];
+        let label = label_buf.as_mut_ptr() as *mut ACL;
+        if InitializeAcl(label, acl_len, ACL_REVISION) == 0
+            || AddMandatoryAce(
+                label,
+                ACL_REVISION,
+                SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+                SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
+                low.ptr(),
+            ) == 0
+        {
+            let e = last("building the Low label ACL");
+            LocalFree(sd as HLOCAL);
+            return Err(e);
+        }
+        let entries = [
+            explicit(world.ptr(), DENY_ACCESS, FILE_DELETE_CHILD, CONTAINER_INHERIT_ACE),
+            explicit(cap.0, GRANT_ACCESS, GRANT_MASK, SUB_CONTAINERS_AND_OBJECTS_INHERIT),
+        ];
+        let mut new_dacl: *mut ACL = std::ptr::null_mut();
+        let rc = SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), dacl, &mut new_dacl);
+        LocalFree(sd as HLOCAL);
+        if rc != 0 {
+            return Err(format!("SetEntriesInAclW({}) failed: {rc}", path.display()));
+        }
+        let rc = SetNamedSecurityInfoW(
+            wpath.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            new_dacl,
+            label,
+        );
+        LocalFree(new_dacl as HLOCAL);
+        if rc != 0 {
+            return Err(format!("SetNamedSecurityInfoW({}) failed: {rc}", path.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Can this process mint the confined token? (its token carries a logon SID)
+pub fn probe() -> bool {
+    unsafe {
+        let mut base: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut base) == 0 {
+            return false;
+        }
+        let ok = logon_sid(base).is_ok();
+        CloseHandle(base);
+        ok
+    }
+}
+
+/// The logon SID of `token` (copied out of TOKEN_GROUPS).
+unsafe fn logon_sid(token: HANDLE) -> Result<BufSid, String> {
+    unsafe {
+        let mut needed = 0u32;
+        GetTokenInformation(token, TokenGroups, std::ptr::null_mut(), 0, &mut needed);
+        if needed == 0 {
+            return Err(last("GetTokenInformation(TokenGroups) size"));
+        }
+        // u64 buffer: TOKEN_GROUPS holds pointers
+        let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+        if GetTokenInformation(token, TokenGroups, buf.as_mut_ptr().cast(), needed, &mut needed) == 0 {
+            return Err(last("GetTokenInformation(TokenGroups)"));
+        }
+        let groups = buf.as_ptr() as *const windows_sys::Win32::Security::TOKEN_GROUPS;
+        let count = (*groups).GroupCount as usize;
+        let first = std::ptr::addr_of!((*groups).Groups) as *const SID_AND_ATTRIBUTES;
+        for i in 0..count {
+            let g = *first.add(i);
+            if g.Attributes & SE_GROUP_LOGON_ID == SE_GROUP_LOGON_ID {
+                let len = GetLengthSid(g.Sid);
+                let mut out = vec![0u8; len as usize];
+                if CopySid(len, out.as_mut_ptr().cast(), g.Sid) == 0 {
+                    return Err(last("CopySid(logon)"));
+                }
+                return Ok(BufSid(out));
+            }
+        }
+        Err("no logon SID on the current token".into())
+    }
+}
+
+/// The user SID of `token` (copied out of TOKEN_USER; Codex `get_user_sid_bytes`).
+unsafe fn user_sid(token: HANDLE) -> Result<BufSid, String> {
+    unsafe {
+        let mut needed = 0u32;
+        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
+        if needed == 0 {
+            return Err(last("GetTokenInformation(TokenUser) size"));
+        }
+        let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+        if GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), needed, &mut needed) == 0 {
+            return Err(last("GetTokenInformation(TokenUser)"));
+        }
+        let sid = (*(buf.as_ptr() as *const TOKEN_USER)).User.Sid;
+        let len = GetLengthSid(sid);
+        let mut out = vec![0u8; len as usize];
+        if CopySid(len, out.as_mut_ptr().cast(), sid) == 0 {
+            return Err(last("CopySid(user)"));
+        }
+        Ok(BufSid(out))
+    }
+}
+
+/// The token user when it is the sandbox account `expected` (enhanced tier): checked, so a
+/// runner started as the real user by mistake fails closed instead of restricting to the real
+/// user's SID.
+unsafe fn account_sid(token: HANDLE, expected: &str) -> Result<BufSid, String> {
+    unsafe {
+        let want = LocalSid::parse(expected)?;
+        let user = user_sid(token)?;
+        if EqualSid(user.ptr(), want.0) == 0 {
+            return Err(format!(
+                "the inner runner is not running as the sandbox account {expected}; refusing to add its SID"
+            ));
+        }
+        Ok(user)
+    }
+}
+
+/// A default DACL granting the given SIDs full access to objects the confined process creates
+/// (pipes, events): without it PowerShell pipelines fail with ACCESS_DENIED (Codex token.rs).
+unsafe fn set_default_dacl(token: HANDLE, sids: &[*mut c_void]) -> Result<(), String> {
+    unsafe {
+        let entries: Vec<EXPLICIT_ACCESS_W> = sids.iter().map(|s| explicit(*s, GRANT_ACCESS, GENERIC_ALL, 0)).collect();
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let rc = SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), std::ptr::null(), &mut dacl);
+        if rc != 0 {
+            return Err(format!("SetEntriesInAclW(default DACL) failed: {rc}"));
+        }
+        let info = TOKEN_DEFAULT_DACL { DefaultDacl: dacl };
+        let ok = SetTokenInformation(
+            token,
+            TokenDefaultDacl,
+            &info as *const _ as *const c_void,
+            std::mem::size_of::<TOKEN_DEFAULT_DACL>() as u32,
+        );
+        LocalFree(dacl as HLOCAL);
+        if ok == 0 {
+            return Err(last("SetTokenInformation(TokenDefaultDacl)"));
+        }
+        Ok(())
+    }
+}
+
+/// Build the confined token: write-restricted to logon + Everyone + `caps` (+ the sandbox
+/// account's own SID in the enhanced tier, see [`RunnerArgs::account`]), Low integrity.
+unsafe fn restricted_token(caps: &[LocalSid], account: Option<&str>) -> Result<HANDLE, String> {
+    unsafe {
+        let mut base: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ADJUST_DEFAULT | TOKEN_ASSIGN_PRIMARY,
+            &mut base,
+        ) == 0
+        {
+            return Err(last("OpenProcessToken"));
+        }
+        let logon = logon_sid(base);
+        let logon = match logon {
+            Ok(l) => l,
+            Err(e) => {
+                CloseHandle(base);
+                return Err(e);
+            }
+        };
+        let user = match account.map(|a| account_sid(base, a)).transpose() {
+            Ok(u) => u,
+            Err(e) => {
+                CloseHandle(base);
+                return Err(e);
+            }
+        };
+        let world = BufSid::well_known(WinWorldSid)?;
+        let low = BufSid::well_known(WinLowLabelSid)?;
+        let mut restrict: Vec<SID_AND_ATTRIBUTES> = vec![
+            SID_AND_ATTRIBUTES { Sid: logon.ptr(), Attributes: 0 },
+            SID_AND_ATTRIBUTES { Sid: world.ptr(), Attributes: 0 },
+        ];
+        restrict.extend(caps.iter().map(|c| SID_AND_ATTRIBUTES { Sid: c.0, Attributes: 0 }));
+        // an identity, not a capability: kept out of the default DACL below (Codex)
+        if let Some(u) = &user {
+            restrict.push(SID_AND_ATTRIBUTES { Sid: u.ptr(), Attributes: 0 });
+        }
+        let mut token: HANDLE = std::ptr::null_mut();
+        let ok = CreateRestrictedToken(
+            base,
+            DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED,
+            0,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            restrict.len() as u32,
+            restrict.as_ptr(),
+            &mut token,
+        );
+        CloseHandle(base);
+        if ok == 0 {
+            return Err(last("CreateRestrictedToken"));
+        }
+        let mut dacl_sids = vec![logon.ptr(), world.ptr()];
+        dacl_sids.extend(caps.iter().map(|c| c.0));
+        let fail = |e: String| {
+            CloseHandle(token);
+            Err(e)
+        };
+        if let Err(e) = set_default_dacl(token, &dacl_sids) {
+            return fail(e);
+        }
+        let label =
+            TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: low.ptr(), Attributes: SE_GROUP_INTEGRITY } };
+        if SetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            &label as *const _ as *const c_void,
+            (std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32) + GetLengthSid(low.ptr()),
+        ) == 0
+        {
+            return fail(last("SetTokenInformation(TokenIntegrityLevel)"));
+        }
+        Ok(token)
+    }
+}
+
+/// The runner: start `a.argv` under the confined token on this process's stdio, wait, return
+/// its exit code. With `--pty` the command gets a ConPTY instead ([`run_pty`]).
+pub fn run(a: &RunnerArgs) -> Result<i32, String> {
+    let caps: Vec<LocalSid> = a.sids.iter().map(|s| LocalSid::parse(s)).collect::<Result<_, _>>()?;
+    if let Some(size) = a.pty {
+        return run_pty(a, &caps, size);
+    }
+    unsafe {
+        // Ctrl+C belongs to the confined child; the runner stays to mirror its exit code
+        SetConsoleCtrlHandler(None, 1);
+        let token = restricted_token(&caps, a.account.as_deref())?;
+        let mut si: STARTUPINFOW = std::mem::zeroed();
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        // PowerShell fails with STATUS_DLL_INIT_FAILED under a restricted token unless the
+        // desktop is named explicitly (Codex process.rs)
+        let mut desktop = wide("winsta0\\default");
+        si.lpDesktop = desktop.as_mut_ptr();
+        let std = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|k| GetStdHandle(k));
+        if std.iter().all(|h| !h.is_null() && *h != INVALID_HANDLE_VALUE) {
+            for h in std {
+                SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+            }
+            si.dwFlags |= STARTF_USESTDHANDLES;
+            si.hStdInput = std[0];
+            si.hStdOutput = std[1];
+            si.hStdError = std[2];
+        }
+        let mut cmdline = wide(argv_to_command_line(&a.argv));
+        let cwd = wide(&a.cwd);
+        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+        // environment: inherited from the runner (proxy variables, TEMP/TMP → private temp)
+        let ok = CreateProcessAsUserW(
+            token,
+            std::ptr::null(),
+            cmdline.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+            CREATE_NO_WINDOW,
+            std::ptr::null(),
+            cwd.as_ptr(),
+            &si,
+            &mut pi,
+        );
+        CloseHandle(token);
+        if ok == 0 {
+            return Err(last(&format!("starting {:?} confined (CreateProcessAsUserW)", a.argv[0])));
+        }
+        CloseHandle(pi.hThread);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        let mut code = 1u32;
+        GetExitCodeProcess(pi.hProcess, &mut code);
+        CloseHandle(pi.hProcess);
+        Ok(code as i32)
+    }
+}
+
+/// PTY mode (SPEC §2.2, after Codex `conpty/mod.rs` + `stdio_bridge.rs`): the confined
+/// command can't attach to a console mare owns, so the runner creates the ConPTY, starts the
+/// command on it under the confined token, and bridges it over its own stdio — framed input
+/// and resizes in ([`crate::ptybridge`]), the terminal's raw output out.
+fn run_pty(a: &RunnerArgs, caps: &[LocalSid], (cols, rows): (u16, u16)) -> Result<i32, String> {
+    use std::io::{Read, Write};
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::System::Console::{
+        COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole,
+    };
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+    use windows_sys::Win32::System::Threading::{
+        DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList,
+        LPPROC_THREAD_ATTRIBUTE_LIST, STARTUPINFOEXW, UpdateProcThreadAttribute,
+    };
+    // winbase.h ProcThreadAttributeValue(22, FALSE, TRUE, FALSE)
+    const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x0002_0016;
+    let coord = |c: u16, r: u16| COORD { X: c.min(i16::MAX as u16) as i16, Y: r.min(i16::MAX as u16) as i16 };
+    unsafe {
+        SetConsoleCtrlHandler(None, 1);
+        // pipes: (pty input: we write, ConPTY reads) and (pty output: ConPTY writes, we read)
+        let (mut in_rd, mut in_wr, mut out_rd, mut out_wr): (HANDLE, HANDLE, HANDLE, HANDLE) =
+            (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        if CreatePipe(&mut in_rd, &mut in_wr, std::ptr::null(), 0) == 0 {
+            return Err(last("CreatePipe (pty input)"));
+        }
+        if CreatePipe(&mut out_rd, &mut out_wr, std::ptr::null(), 0) == 0 {
+            CloseHandle(in_rd);
+            CloseHandle(in_wr);
+            return Err(last("CreatePipe (pty output)"));
+        }
+        let mut hpc: HPCON = std::mem::zeroed();
+        let hr = CreatePseudoConsole(coord(cols, rows), in_rd, out_wr, 0, &mut hpc);
+        // the ConPTY holds its own references now
+        CloseHandle(in_rd);
+        CloseHandle(out_wr);
+        if hr < 0 {
+            CloseHandle(in_wr);
+            CloseHandle(out_rd);
+            return Err(format!("CreatePseudoConsole failed: HRESULT {hr:#x}"));
+        }
+        let close_all = |hpc: HPCON| {
+            ClosePseudoConsole(hpc);
+        };
+        // attribute list carrying the pseudoconsole
+        let mut size = 0usize;
+        InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size);
+        let mut attr_buf = vec![0u8; size];
+        let attrs = attr_buf.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
+        if InitializeProcThreadAttributeList(attrs, 1, 0, &mut size) == 0 {
+            close_all(hpc);
+            CloseHandle(in_wr);
+            CloseHandle(out_rd);
+            return Err(last("InitializeProcThreadAttributeList"));
+        }
+        if UpdateProcThreadAttribute(
+            attrs,
+            0,
+            PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+            hpc as *const c_void,
+            std::mem::size_of::<HPCON>(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        ) == 0
+        {
+            DeleteProcThreadAttributeList(attrs);
+            close_all(hpc);
+            CloseHandle(in_wr);
+            CloseHandle(out_rd);
+            return Err(last("UpdateProcThreadAttribute(PSEUDOCONSOLE)"));
+        }
+        let token = match restricted_token(caps, a.account.as_deref()) {
+            Ok(t) => t,
+            Err(e) => {
+                DeleteProcThreadAttributeList(attrs);
+                close_all(hpc);
+                CloseHandle(in_wr);
+                CloseHandle(out_rd);
+                return Err(e);
+            }
+        };
+        let mut si: STARTUPINFOEXW = std::mem::zeroed();
+        si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+        let mut desktop = wide("winsta0\\default");
+        si.StartupInfo.lpDesktop = desktop.as_mut_ptr();
+        // no inherited stdio: the console is the pseudoconsole (Codex)
+        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        si.StartupInfo.hStdInput = INVALID_HANDLE_VALUE;
+        si.StartupInfo.hStdOutput = INVALID_HANDLE_VALUE;
+        si.StartupInfo.hStdError = INVALID_HANDLE_VALUE;
+        si.lpAttributeList = attrs;
+        let mut cmdline = wide(argv_to_command_line(&a.argv));
+        let cwd = wide(&a.cwd);
+        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+        let ok = CreateProcessAsUserW(
+            token,
+            std::ptr::null(),
+            cmdline.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            EXTENDED_STARTUPINFO_PRESENT,
+            std::ptr::null(),
+            cwd.as_ptr(),
+            &si.StartupInfo,
+            &mut pi,
+        );
+        CloseHandle(token);
+        DeleteProcThreadAttributeList(attrs);
+        if ok == 0 {
+            let e = last(&format!("starting {:?} confined on a ConPTY (CreateProcessAsUserW)", a.argv[0]));
+            close_all(hpc);
+            CloseHandle(in_wr);
+            CloseHandle(out_rd);
+            return Err(e);
+        }
+        CloseHandle(pi.hThread);
+
+        // bridge: terminal output → our stdout
+        let out_pipe = std::fs::File::from_raw_handle(out_rd as _);
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let mut out_pipe = out_pipe;
+            let mut stdout = std::io::stdout();
+            let mut buf = [0u8; 8192];
+            loop {
+                match out_pipe.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if stdout.write_all(&buf[..n]).is_err() || stdout.flush().is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = done_tx.send(());
+        });
+        // bridge: framed stdin → terminal input / resizes (the HPCON crosses as an integer)
+        let in_pipe = std::fs::File::from_raw_handle(in_wr as _);
+        let hpc_bits: usize = std::mem::transmute_copy(&hpc);
+        std::thread::spawn(move || {
+            let mut in_pipe = in_pipe;
+            let mut dec = crate::ptybridge::Decoder::default();
+            let mut stdin = std::io::stdin();
+            let mut buf = [0u8; 8192];
+            loop {
+                let n = match stdin.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                let Ok(frames) = dec.push(&buf[..n]) else { break };
+                for f in frames {
+                    match f {
+                        crate::ptybridge::Frame::Data(d) => {
+                            if in_pipe.write_all(&d).is_err() {
+                                return;
+                            }
+                        }
+                        crate::ptybridge::Frame::Resize(c, r) => {
+                            let h: HPCON = std::mem::transmute_copy(&hpc_bits);
+                            ResizePseudoConsole(h, coord(c, r));
+                        }
+                    }
+                }
+            }
+            // stdin closed: the terminal's input closes with it (dropping in_pipe)
+        });
+
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        let mut code = 1u32;
+        GetExitCodeProcess(pi.hProcess, &mut code);
+        CloseHandle(pi.hProcess);
+        // closing the pseudoconsole ends its output stream; let the tail drain (bounded)
+        close_all(hpc);
+        let _ = done_rx.recv_timeout(std::time::Duration::from_secs(5));
+        Ok(code as i32)
+    }
+}

@@ -574,7 +574,7 @@ fn selftest_checks(args: &[String]) -> Option<Value> {
 }
 
 #[cfg(windows)]
-#[path = "winsandbox_user_win.rs"]
+#[path = "enhanced_win.rs"]
 pub mod win; // used by `mare sandbox` (mare-cli)
 
 #[cfg(test)]

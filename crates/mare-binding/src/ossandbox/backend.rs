@@ -1,0 +1,236 @@
+//! Backend and capability probing: which mechanism confines processes here and what it enforces.
+
+use std::sync::OnceLock;
+
+#[cfg(unix)]
+use super::bwrap::BWRAP_BASE;
+use super::caps::{Cap, caps_override, narrow};
+#[cfg(unix)]
+use super::landlock::landlock_abi;
+#[cfg(target_os = "linux")]
+use super::prexec::{SocketBlock, child_restrict, seccomp_filter};
+#[cfg(unix)]
+use super::seatbelt::SEATBELT_EXEC;
+use super::{Backend, Policy};
+use crate::platform::Host;
+
+impl Backend {
+    /// What this backend actually enforces on this host (SPEC §5.9 table, "implemented" cells):
+    /// each dimension is declared only when its mechanism is implemented here *and* a runtime
+    /// probe showed it works ([`probe_caps`], once per process) — never from the backend name
+    /// alone.
+    pub fn caps(self) -> Vec<Cap> {
+        static CAPS: OnceLock<Vec<Cap>> = OnceLock::new();
+        let probed = if self != backend() { probe_caps(self) } else { CAPS.get_or_init(|| probe_caps(self)).clone() };
+        narrow(probed, caps_override().as_deref())
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Seatbelt => "seatbelt",
+            Self::Bwrap => "bwrap",
+            Self::Landlock { .. } => "landlock",
+            Self::WinAcl => "windows-acl",
+            Self::WinUser => "windows-user",
+            Self::None => "none",
+        }
+    }
+}
+
+/// Start probing the backend and its capabilities on a background thread, so the first caller
+/// (the permissions plugin, at load) usually finds the result ready instead of paying for the
+/// probe processes on the startup path. Same probes, same once-per-process cache.
+pub fn warm() {
+    let _ = std::thread::Builder::new().name("sandbox-probe".into()).spawn(|| {
+        let _ = backend().caps();
+    });
+}
+
+/// The usable backend, probed once per process. `MARE_SANDBOX_BACKEND=none` forces "none"
+/// (to check the refusal path).
+pub fn backend() -> Backend {
+    if std::env::var("MARE_SANDBOX_BACKEND").as_deref() == Ok("none") {
+        return Backend::None;
+    }
+    static B: OnceLock<Backend> = OnceLock::new();
+    *B.get_or_init(<Sandbox as SandboxBackend>::probe)
+}
+
+/// Probe each capability dimension of `b` on this host (SPEC §5.9 part one: capabilities come
+/// from probing). A dimension whose probe fails is simply not declared, so a policy requiring it
+/// is refused with `SANDBOX_INSUFFICIENT` instead of running weaker.
+pub fn probe_caps(b: Backend) -> Vec<Cap> {
+    use Cap::*;
+    #[allow(unused_mut)]
+    let mut caps = vec![];
+    match b {
+        Backend::None => {}
+        #[cfg(unix)]
+        Backend::Seatbelt => {
+            let ok = |profile: &str| {
+                std::process::Command::new(SEATBELT_EXEC)
+                    .args(["-p", profile, "/usr/bin/true"])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            };
+            // the write allowlist profile is what backend() probed already
+            caps.push(FsWrite);
+            // the three probes are independent processes: run them side by side (startup cost)
+            let (read, net, unix) = std::thread::scope(|sc| {
+                let r = sc.spawn(|| ok("(version 1)(allow default)(deny file-read* (subpath \"/private/var/empty\"))"));
+                let n = sc.spawn(|| {
+                    ok("(version 1)(allow default)(deny network*)(allow network-outbound (remote ip \"localhost:9\"))")
+                });
+                let u = sc.spawn(|| {
+                    ok("(version 1)(allow default)(deny network*)(allow network-outbound (remote unix-socket (path-literal \"/dev/null\")))")
+                });
+                (r.join().unwrap_or(false), n.join().unwrap_or(false), u.join().unwrap_or(false))
+            });
+            if read {
+                caps.push(FsRead);
+            }
+            if net {
+                caps.extend([NetBlock, NetProxy]);
+            }
+            if unix {
+                caps.push(UnixSocket);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Backend::Bwrap => {
+            caps.push(FsWrite);
+            let mut args: Vec<&str> = BWRAP_BASE.to_vec();
+            args.extend(["--unshare-net", "--", "true"]);
+            if run_ok("bwrap", &args, SocketBlock::default()) {
+                caps.push(NetBlock);
+            }
+            // reads: an empty root with only the allowed roots bound (crate::read_mask)
+            let read = crate::read_mask::bwrap_probe_args(BWRAP_BASE);
+            if run_ok("bwrap", &read.iter().map(String::as_str).collect::<Vec<_>>(), SocketBlock::default()) {
+                caps.push(FsRead);
+            }
+            // seccomp on bwrap itself (inherited by the command) blocks AF_UNIX
+            if run_ok("true", &[], SocketBlock { unix: true, inet: false }) {
+                caps.push(UnixSocket);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Backend::Landlock { .. } => {
+            caps.push(FsWrite);
+            // Landlock doesn't cover sockets here: seccomp on the socket families does
+            if run_ok("true", &[], SocketBlock { unix: true, inet: true }) {
+                caps.extend([NetBlock, UnixSocket]);
+            }
+            // reads: rights beneath the allowed roots only (crate::read_mask)
+            if crate::read_mask::landlock_probe() {
+                caps.push(FsRead);
+            }
+        }
+        // restricted token + ACLs: writes only; no Unix-socket daemons to guard on Windows
+        Backend::WinAcl => caps.extend([FsWrite, UnixSocket]),
+        // sandbox account + deny-read ACLs + WFP: only reported after the in-sandbox self-test
+        // passed (crate::winsandbox_user::gate), which probes reads, writes and the network
+        Backend::WinUser => caps.extend([FsRead, FsWrite, NetBlock, NetProxy, UnixSocket]),
+        #[allow(unreachable_patterns)]
+        _ => {}
+    }
+    caps
+}
+
+/// Linux probe helper: run `prog args` with the seccomp socket filter (if any) applied in the
+/// child; true when it exits 0.
+#[cfg(target_os = "linux")]
+fn run_ok(prog: &str, args: &[&str], block: SocketBlock) -> bool {
+    use std::os::unix::process::CommandExt;
+    let mut c = std::process::Command::new(prog);
+    c.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if block.any() {
+        let Ok(f) = seccomp_filter(block) else { return false };
+        // SAFETY: only prctl syscalls in the child (filter built here)
+        unsafe {
+            c.pre_exec(move || child_restrict(None, Some(&f)));
+        }
+    }
+    c.status().is_ok_and(|s| s.success())
+}
+
+/// Unix probe: Seatbelt on macOS; bubblewrap, then Landlock on Linux.
+#[cfg(unix)]
+pub(crate) fn probe_unix() -> Backend {
+    use std::process::{Command, Stdio};
+    let ok = |prog: &str, args: &[&str]| {
+        Command::new(prog)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    if cfg!(target_os = "macos") {
+        if ok(SEATBELT_EXEC, &["-p", "(version 1)(allow default)(deny file-write*)", "/usr/bin/true"]) {
+            return Backend::Seatbelt;
+        }
+        return Backend::None;
+    }
+    if cfg!(target_os = "linux") {
+        let mut args: Vec<&str> = BWRAP_BASE.to_vec();
+        args.extend(["--", "true"]);
+        if ok("bwrap", &args) {
+            return Backend::Bwrap;
+        }
+        if let Some(abi) = landlock_abi() {
+            // ABI 3 adds truncate; older kernels leave a file effect uncovered
+            return Backend::Landlock { partial: abi < 3 };
+        }
+    }
+    Backend::None
+}
+
+impl Policy {
+    /// Required dimensions `backend` can't enforce.
+    pub fn missing(&self, backend: Backend) -> Vec<Cap> {
+        let have = backend.caps();
+        self.required().into_iter().filter(|c| !have.contains(c)).collect()
+    }
+}
+
+/// OS sandbox backends (SPEC §5.9): which mechanism can confine processes here.
+pub trait SandboxBackend {
+    fn probe() -> crate::ossandbox::Backend;
+}
+
+/// Sandbox backend of this build.
+pub type Sandbox = Host;
+
+#[cfg(unix)]
+impl SandboxBackend for Host {
+    fn probe() -> crate::ossandbox::Backend {
+        probe_unix()
+    }
+}
+
+/// Windows: the enhanced tier ([`crate::winsandbox_user`]: sandbox accounts, deny-read ACLs,
+/// WFP) when `mare sandbox setup` installed it *and* its self-test passes in this process;
+/// else the restricted-token + ACL default tier ([`crate::winsandbox`]) when the current token
+/// can be restricted (it needs a logon SID); otherwise confined levels fail with
+/// `SANDBOX_UNAVAILABLE` instead of running unconfined.
+#[cfg(windows)]
+impl SandboxBackend for Host {
+    fn probe() -> crate::ossandbox::Backend {
+        if crate::winsandbox::win::probe() {
+            if matches!(crate::winsandbox_user::gate(), crate::winsandbox_user::Gate::Full(_)) {
+                return crate::ossandbox::Backend::WinUser;
+            }
+            crate::ossandbox::Backend::WinAcl
+        } else {
+            crate::ossandbox::Backend::None
+        }
+    }
+}

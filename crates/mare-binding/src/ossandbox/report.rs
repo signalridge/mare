@@ -1,0 +1,123 @@
+//! Honest reporting: the capability summary, a policy's report, the temp-isolation note.
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
+use mlua::{Lua, Table};
+
+use super::backend::backend;
+use super::caps::Cap;
+use super::level::Level;
+use super::{Backend, Network, Policy, SANDBOX_UNAVAILABLE};
+use crate::netproxy::ProxyHandle;
+
+/// One line for `mare doctor` / `/permission`: the backend and the dimensions it enforces here.
+pub fn capability_summary() -> (bool, String) {
+    let b = backend();
+    if b == Backend::None {
+        return (false, format!("no sandbox backend usable — confined calls are refused ({SANDBOX_UNAVAILABLE})"));
+    }
+    let have = b.caps();
+    let missing: Vec<&str> = Cap::ALL.iter().filter(|c| !have.contains(c)).map(|c| c.name()).collect();
+    let mut s = format!("{}: {}", b.name(), have.iter().map(|c| c.name()).collect::<Vec<_>>().join(", "));
+    if !missing.is_empty() {
+        let _ = write!(
+            s,
+            "; not enforceable: {} (calls requiring them are refused unless accept_partial)",
+            missing.join(", ")
+        );
+    }
+    (true, s)
+}
+
+/// SPEC §3.6: on the Windows tiers, the note that the private temp directory is not separately
+/// isolated because one of the writable `roots` contains %TEMP% (mare started in the home folder,
+/// at `C:\` or in %TEMP%); `None` elsewhere.
+pub fn temp_isolation_note(roots: &[PathBuf]) -> Option<&'static str> {
+    if !matches!(backend(), Backend::WinAcl | Backend::WinUser) {
+        return None;
+    }
+    matches!(crate::winsandbox::session_temp_grant(roots), Ok(crate::winsandbox::TempGrant::Shared(_)))
+        .then_some(crate::winsandbox::TEMP_NOT_ISOLATED)
+}
+
+impl Policy {
+    /// What this policy enforces on this platform (SPEC §5.9 "如实报告"): every required
+    /// dimension is either `enforced` or `unavailable`; `partial` only when something required is
+    /// unavailable, which [`ensure_supported`] allows only for dimensions in `accept_partial`.
+    ///
+    /// [`ensure_supported`]: crate::ossandbox::ensure_supported
+    pub fn report(&self, lua: &Lua, proxy: Option<&ProxyHandle>) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        t.set("level", self.level.as_str())?;
+        let enforced = lua.create_table()?;
+        let unavailable = lua.create_table()?;
+        let b = backend();
+        let missing = self.missing(b);
+        for c in self.required() {
+            if missing.contains(&c) { unavailable.push(c.name())? } else { enforced.push(c.name())? }
+        }
+        match &self.network {
+            Network::Open => t.set("network", "open")?,
+            Network::Proxy(p) => t.set("network", if p.is_deny_all() { "blocked" } else { "filtered" })?,
+        }
+        if let Some(p) = proxy {
+            t.set("proxy", format!("127.0.0.1:{}", p.port()))?;
+        }
+        if b == Backend::WinAcl {
+            // honest reporting (dsh): reads are never restricted by the default tier
+            t.set("reads", "not controlled")?;
+            if !matches!(self.network, Network::Open) {
+                t.set("network_control", "not controlled (no WFP filters; proxy variables only)")?;
+            }
+            // installed but untrustworthy enhanced tier: say why it isn't used
+            #[cfg(windows)]
+            if let Some(why) = crate::winsandbox_user::fallback_reason() {
+                t.set("enhanced", why)?;
+            }
+        }
+        if b == Backend::WinUser {
+            t.set("reads", "controlled (sandbox account + deny-read ACLs; self-test passed)")?;
+            if !matches!(self.network, Network::Open) {
+                t.set("network_control", "WFP: loopback proxy ports only (self-test passed)")?;
+            }
+        }
+        if self.restrict_read
+            && let Some(note) = crate::read_mask::reads_note(b)
+        {
+            t.set("reads", note)?;
+        }
+        if b == (Backend::Landlock { partial: true }) {
+            // older ABI (< 3): truncate(2) isn't covered — still write-restricted otherwise
+            t.set("note", "landlock ABI < 3: file truncation is not restricted")?;
+        }
+        // read-only `.git` / `.mare`: Seatbelt and bubblewrap carve them out of the writable
+        // roots; Landlock can't (it only adds grants) and the Windows ACL tier doesn't deny-ACL
+        // them, so there only mare's own file tools enforce it
+        if self.level == Level::WorkspaceWrite
+            && matches!(b, Backend::Landlock { .. } | Backend::WinAcl | Backend::WinUser)
+        {
+            t.set("protected_paths", "policy layer only (processes can still write .git/.mare)")?;
+        }
+        if self.level == Level::WorkspaceWrite
+            && let Some(note) = temp_isolation_note(&self.workspace_roots())
+        {
+            t.set("temp", note)?;
+        }
+        if !missing.is_empty() {
+            let acc = lua.create_table()?;
+            for c in &missing {
+                acc.push(c.name())?;
+            }
+            t.set("accepted_partial", acc)?;
+        }
+        if self.reads_pinned {
+            t.set("reads_kept", "escalated, kept sandboxed: the session's denied reads still apply")?;
+        }
+        t.set("mechanism", b.name())?;
+        t.set("enforcement", if missing.is_empty() { "full" } else { "partial" })?;
+        t.set("enforced", enforced)?;
+        t.set("unavailable", unavailable)?;
+        Ok(t)
+    }
+}

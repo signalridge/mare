@@ -25,49 +25,10 @@
 //! one, an approved escalation runs with the session's sandbox; with the built-in defaults alone
 //! (`~/.ssh`, `~/.aws`, …) it leaves the sandbox as approved ([`decide`]).
 
-use std::path::PathBuf;
-
 use mlua::Lua;
 
-use crate::ossandbox::{Backend, Cap, Policy, SANDBOX_INSUFFICIENT, SANDBOX_UNAVAILABLE, dedup};
-
-impl Policy {
-    /// The roots a process may read besides the system roots; `None` = reads unrestricted.
-    pub fn read_roots(&self) -> Option<Vec<PathBuf>> {
-        if !self.restrict_read {
-            return None;
-        }
-        let mut v = self.readable.clone();
-        if !self.reads_pinned {
-            v.extend(self.writable.iter().cloned());
-        }
-        Some(dedup(v))
-    }
-}
-
-/// Roots of `a` inside some root of `b`, and roots of `b` inside some root of `a`: the paths
-/// both sides cover.
-pub(crate) fn within(a: &[PathBuf], b: &[PathBuf]) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = a.iter().filter(|x| b.iter().any(|y| x.starts_with(y))).cloned().collect();
-    v.extend(b.iter().filter(|y| a.iter().any(|x| y.starts_with(x))).cloned());
-    dedup(v)
-}
-
-/// [`Policy::intersect`] with a pinned side: the result reads only where both sides read, and
-/// stays pinned (a tool's own policy never widens an escalation's kept reads).
-pub(crate) fn intersect_pinned(a: &Policy, b: &Policy, out: &mut Policy) {
-    if !(a.reads_pinned || b.reads_pinned) {
-        return;
-    }
-    let roots = match (a.read_roots(), b.read_roots()) {
-        (Some(x), Some(y)) => within(&x, &y),
-        (Some(x), None) | (None, Some(x)) => x,
-        (None, None) => return,
-    };
-    out.restrict_read = true;
-    out.readable = roots;
-    out.reads_pinned = true;
-}
+use super::policy::within;
+use crate::ossandbox::{Backend, Cap, Policy, SANDBOX_INSUFFICIENT, SANDBOX_UNAVAILABLE};
 
 /// A tool call's effective policy with the session's denied reads kept (called last by
 /// [`crate::exec_ctx::active`]). `None` in and out = unconfined.
@@ -185,6 +146,7 @@ mod tests {
     use crate::ossandbox::Network;
     use mlua::{Lua, Value};
     use std::path::Path;
+    use std::path::PathBuf;
 
     fn policy(lua: &Lua, spec: &str, cwd: &Path) -> Option<Policy> {
         let v: Value = lua.load(spec).eval().unwrap();

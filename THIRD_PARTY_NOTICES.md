@@ -55,7 +55,7 @@ Apache-2.0 (see the first Codex section).
 
 ## OpenAI Codex — process sandbox and network proxy (Apache License 2.0)
 
-`crates/mare-binding/src/ossandbox.rs` follows Codex's `codex-rs/sandboxing` (sandbox levels
+`crates/mare-binding/src/ossandbox/` follows Codex's `codex-rs/sandboxing` (sandbox levels
 read-only / workspace-write / full-access, seatbelt rules allowing outbound connections only to the
 proxy's loopback port). `crates/mare-binding/src/netproxy.rs` adapts the host policy of
 `codex-rs/network-proxy/src/policy.rs` (host normalization, `*.`/`**.` domain patterns, rejecting a
@@ -103,14 +103,15 @@ resource tools, server-name collision rule and `mcp.log` rotation from pi
 No code was copied from Cursor; its CLI was consulted for design only (approvals keyed by a
 configuration hash, the separate disabled-state file).
 
-`crates/mare-binding/src/winsandbox.rs` (Windows default sandbox tier) adapts Codex's
+`crates/mare-binding/src/winsandbox/` (Windows default sandbox tier) adapts Codex's
 `codex-rs/windows-sandbox-rs/src/token.rs` (the write-restricted token with logon + Everyone +
 capability restricting SIDs and the permissive default DACL so confined PowerShell pipelines can
 create pipes), `process.rs` (`CreateProcessAsUserW` with an explicit `winsta0\default` desktop)
-and `winutil.rs` (`quote_windows_arg` / `argv_to_command_line`). Copyright 2025 OpenAI,
+and `winutil.rs` (`quote_windows_arg` / `argv_to_command_line`, in
+`crates/mare-binding/src/platform/cmdline.rs`). Copyright 2025 OpenAI,
 Apache-2.0 (see the first Codex section).
 
-`crates/mare-binding/src/winsandbox_user.rs` and `winsandbox_user_win.rs` (Windows enhanced
+`crates/mare-binding/src/winsandbox/enhanced.rs` and `enhanced_win.rs` (Windows enhanced
 sandbox tier, `mare sandbox setup`) adapt Codex's elevated path in
 `codex-rs/windows-sandbox-rs/src`: dedicated sandbox accounts and group, DPAPI-protected
 credentials, persisted capability SIDs per writable root (`cap.rs`), deny-read ACLs
@@ -123,7 +124,7 @@ directories (`bin/setup_main/win.rs` `lock_sandbox_dir`).
 Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
 
 `crates/mare-binding/src/ptybridge.rs` and the PTY mode of the Windows sandbox runner
-(`winsandbox.rs`, `run_pty`) adapt Codex's `codex-rs/windows-sandbox-rs/src/conpty/mod.rs` (the
+(`winsandbox/default_win.rs`, `run_pty`) adapt Codex's `codex-rs/windows-sandbox-rs/src/conpty/mod.rs` (the
 runner creates the ConPTY and starts the confined command with
 `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE`, std handles invalid) and `stdio_bridge.rs` (forwarding the
 session over the runner's stdio). Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
@@ -203,7 +204,8 @@ The following follow Codex (`openai/codex`, `codex-rs/`) behaviour; text marked 
 
 ## OpenAI Codex — protected workspace metadata (Apache License 2.0)
 
-`crates/mare-binding/src/ossandbox.rs` (`protected_subpaths`, `gitdir_from_file`) follows Codex
+`crates/mare-binding/src/ossandbox/policy.rs` (`protected_subpaths`) and `realpath.rs`
+(`gitdir_from_file`) follow Codex
 `codex-rs/protocol/src/permissions.rs` (`default_read_only_subpaths_for_writable_root`,
 `resolve_gitdir_from_file`): `.git` (or a worktree `.git` pointer file and the gitdir it names)
 stays read-only inside writable roots; mare protects `.mare` the way Codex protects `.codex`.
@@ -217,7 +219,7 @@ the prefixes never offered as "always allow" rules (`codex-rs/core/src/exec_poli
 prefix suggestions), and the executable lookup key — basename, case-folded where the file system
 is (`codex-rs/execpolicy/src/policy.rs`, `shell-command/src/command_safety/is_dangerous_command.rs`).
 The wrapper table in `crates/mare-binding/src/danger.rs` extends the same port. The base seccomp
-set (`ptrace`, `process_vm_readv`, `process_vm_writev`) in `ossandbox.rs` follows
+set (`ptrace`, `process_vm_readv`, `process_vm_writev`) in `ossandbox/prexec.rs` follows
 `codex-rs/linux-sandbox/src/landlock.rs`, and the post-run removal of protected paths a
 bubblewrap / Landlock / Windows command created follows `codex-rs/linux-sandbox/src/bwrap.rs`
 (protected-path handling). Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
@@ -253,7 +255,7 @@ counting one file once by path or content from DeepSeek Harness `context/agent-i
 
 ## DeepSeek Harness (dsh) — process sandbox (MIT License)
 
-`crates/mare-binding/src/ossandbox.rs` adapts the logic of dsh's `packages/sandbox`
+`crates/mare-binding/src/ossandbox/` adapts the logic of dsh's `packages/sandbox`
 (`sandbox/src/escalation.ts`, `sandbox/src/roots.ts`, `sandbox-local/src/profiles.ts`,
 `sandbox-policy`): the read-only → workspace-write → danger-full-access ladder and its
 one-call escalation rules, the denial marker text, the extra-writable-root validation, the
@@ -261,8 +263,8 @@ Seatbelt / bubblewrap / Landlock profiles and the `SANDBOX_UNAVAILABLE` refusal.
 system-prompt sandbox nudge in `crates/mare-plugin/preset/plugins/context.lua` with `crates/mare-plugin/preset/plugins/lua/context/` follows dsh's
 finding. Physical path resolution (`ossandbox::resolve`: a symlink is followed before a following `..`,
 the way the kernel resolves it) follows dsh `sandbox/src/fs-sandbox/index.ts`, and the
-temp/workspace disjointness check in `winsandbox.rs` follows `sandbox-windows-acl/src/path-boundary.ts`.
-`crates/mare-binding/src/winsandbox.rs` adapts `packages/sandbox/sandbox-windows-acl`
+temp/workspace disjointness check in `winsandbox/temp.rs` follows `sandbox-windows-acl/src/path-boundary.ts`.
+`crates/mare-binding/src/winsandbox/` adapts `packages/sandbox/sandbox-windows-acl`
 (`workspace-sid.ts`: deterministic per-workspace and per-temp-directory capability SIDs;
 `acl.ts` `grantWrite`: the inheritable write grant, the Everyone child-delete deny and the Low
 mandatory label with an exact-ACE skip; `token.ts`: the write-restricted, Low-integrity token;
@@ -454,10 +456,10 @@ conversion), `provider-anthropic.lua`, `provider-openai-compat.lua`, `provider-g
 - The persistent bash shell in `crates/mare-plugin/preset/plugins/lua/tools/bash_run.lua` (`run_persistent`:
   nonce markers around `eval -- $'…'`, exit code in the end marker, "reset, don't repair") follows
   DeepSeek Harness `shell/tool-bash-persistent/src/index.ts`. MIT License, same notice.
-- `crates/mare-binding/src/platform.rs` `isolate` ports Codex `utils/pty/src/process_group.rs`
+- `crates/mare-binding/src/platform/process.rs` `isolate` ports Codex `utils/pty/src/process_group.rs`
   (`set_parent_death_signal`, `detach_from_tty`). Copyright 2025 OpenAI, Apache-2.0 (see the first
   Codex section).
-- `crates/mare-binding/src/platform.rs` `Terminal` (PTY children mare starts itself, SPEC §2.2 /
+- `crates/mare-binding/src/platform/` `Terminal` (PTY children mare starts itself, SPEC §2.2 /
   §8.1): the Unix side ports Codex `utils/pty/src/pty.rs` (`spawn_process_preserving_fds`:
   `std::process::Command` with a pre-exec hook — signal reset, `setsid`, `TIOCSCTTY` — and
   `open_unix_pty` with close-on-exec ends; `close_inherited_fds_except`) plus `process_group.rs`
@@ -549,7 +551,7 @@ SOFTWARE.
   a `core.sshCommand` from the user's git config is kept (batch mode appended), not overridden,
   and a lone `GIT_SSH` (git's precedence: `GIT_SSH_COMMAND` > `core.sshCommand` > `GIT_SSH`) is left alone.
   The Windows timeout kill (git started suspended, put in a Job Object, then resumed) follows the
-  same scheme as `crates/mare-binding/src/platform.rs`: DeepSeek Harness
+  same scheme as `crates/mare-binding/src/platform/`: DeepSeek Harness
   `packages/subprocess/win32-process` (MIT, see the DeepSeek Harness section) and Codex
   `windows-sandbox-rs` `process.rs` (Apache-2.0, see the first Codex section); no code was copied.
 

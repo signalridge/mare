@@ -1,0 +1,82 @@
+//! Capability dimensions (SPEC §5.9 part one) and the `MARE_SANDBOX_CAPS` narrowing.
+
+/// One capability dimension of a sandbox (SPEC §5.9 part one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Cap {
+    /// reads restricted to allowed roots
+    FsRead,
+    /// writes restricted to allowed roots
+    FsWrite,
+    /// network fully blocked by the kernel
+    NetBlock,
+    /// outbound connections only to mare's local proxy, enforced by the kernel
+    NetProxy,
+    /// Unix sockets restricted (only explicitly listed ones reachable)
+    UnixSocket,
+}
+
+impl Cap {
+    pub const ALL: [Self; 5] = [Self::FsRead, Self::FsWrite, Self::NetBlock, Self::NetProxy, Self::UnixSocket];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::FsRead => "fs_read",
+            Self::FsWrite => "fs_write",
+            Self::NetBlock => "net_block",
+            Self::NetProxy => "net_proxy",
+            Self::UnixSocket => "unix_socket",
+        }
+    }
+
+    pub(super) fn why(self) -> &'static str {
+        match self {
+            Self::FsRead => "reads restricted to the allowed roots",
+            Self::FsWrite => "writes restricted to the writable roots",
+            Self::NetBlock => "the network blocked by the kernel",
+            Self::NetProxy => "connections forced through the filtering proxy (proxy variables alone don't count)",
+            Self::UnixSocket => "Unix sockets (local daemons) blocked except the listed ones",
+        }
+    }
+
+    /// `accept_partial` entries: capability names, plus the coarse groups "network" (net_block,
+    /// net_proxy, unix_socket), "read" and "write".
+    pub fn parse_accept(name: &str) -> Result<Vec<Self>, String> {
+        Ok(match name {
+            "network" => vec![Self::NetBlock, Self::NetProxy, Self::UnixSocket],
+            "read" | "fs_read" => vec![Self::FsRead],
+            "write" | "fs_write" => vec![Self::FsWrite],
+            "net_block" => vec![Self::NetBlock],
+            "net_proxy" => vec![Self::NetProxy],
+            "unix_socket" | "unix" => vec![Self::UnixSocket],
+            o => {
+                return Err(format!(
+                    "accept_partial: unknown capability `{o}` (fs_read, fs_write, net_block, net_proxy, unix_socket, \
+                     network)"
+                ));
+            }
+        })
+    }
+}
+
+/// `MARE_SANDBOX_CAPS=fs_write,net_block` narrows the probed backend's capabilities (tests: a
+/// backend that declares only some dimensions; debugging). It is intersected with the probed set
+/// ([`narrow`]), so naming a dimension the backend lacks never grants it (SPEC §5.9 part one) —
+/// it can only make matching refuse more.
+pub(super) fn caps_override() -> Option<Vec<Cap>> {
+    let v = std::env::var("MARE_SANDBOX_CAPS").ok()?;
+    Some(
+        v.split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .flat_map(|n| Cap::parse_accept(n).unwrap_or_default())
+            .collect(),
+    )
+}
+
+/// The probed capabilities, narrowed to `over` when given (never widened).
+pub(super) fn narrow(probed: Vec<Cap>, over: Option<&[Cap]>) -> Vec<Cap> {
+    match over {
+        Some(o) => probed.into_iter().filter(|c| o.contains(c)).collect(),
+        None => probed,
+    }
+}

@@ -1,0 +1,260 @@
+//! A command wrapped for its backend: capability matching, proxy, grants, the per-backend wrapper.
+
+use std::path::{Path, PathBuf};
+
+use mare_shared::lua::rt_err;
+use mlua::{Lua, Table, Value};
+
+use super::backend::backend;
+use super::caps::Cap;
+use super::classify::classify;
+use super::level::Level;
+use super::prexec::SocketBlock;
+use super::seatbelt::SEATBELT_EXEC;
+use super::{Backend, Denial, Network, Policy, SANDBOX_INSUFFICIENT, SANDBOX_UNAVAILABLE};
+use crate::netproxy::ProxyHandle;
+
+/// How a command is wrapped for its backend.
+pub struct Wrapped {
+    pub prog: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    /// Landlock: the grants, applied in the child right before exec
+    pub landlock: Option<crate::read_mask::LandlockGrants>,
+    /// Linux: socket families blocked in the child (seccomp)
+    pub socket_block: SocketBlock,
+}
+
+/// A parsed policy plus the proxy serving it, owned by the spawned process.
+pub struct Prepared {
+    pub policy: Policy,
+    pub proxy: Option<ProxyHandle>,
+    pub cwd: PathBuf,
+    pub backend: Backend,
+    /// Windows: capability SIDs granted on the writable roots (the runner restricts to them)
+    pub win_sids: Vec<String>,
+    /// Protected paths (`.git`, `.mare`) that didn't exist when the command started, on backends
+    /// that can't mount over a missing path (bwrap, Landlock, Windows): if the command creates
+    /// one it is removed when the command ends (Codex linux-sandbox protected create targets +
+    /// `cleanup_protected_create_targets`)
+    pub protected_missing: Vec<PathBuf>,
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        for p in &self.protected_missing {
+            let Ok(m) = std::fs::symlink_metadata(p) else { continue };
+            let r = if m.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+            tracing::warn!(
+                "sandbox: a command created the protected path {} — removed ({})",
+                p.display(),
+                if r.is_ok() { "ok" } else { "failed" }
+            );
+            let _ = r;
+        }
+    }
+}
+
+impl Prepared {
+    /// Parse the `sandbox` option; `None` = run unconfined. Errors with `SANDBOX_UNAVAILABLE`
+    /// when no backend can enforce the level, `SANDBOX_INVALID_ROOT` for a bad extra root.
+    pub fn new(lua: &Lua, v: &Value, cwd: &Path) -> mlua::Result<Option<Self>> {
+        let Some(policy) = Policy::from_lua(lua, v, cwd)? else { return Ok(None) };
+        Self::from_policy(policy, cwd).map(Some)
+    }
+
+    pub fn from_policy(policy: Policy, cwd: &Path) -> mlua::Result<Self> {
+        let backend = ensure_supported(&policy)?;
+        policy.revalidate().map_err(rt_err)?;
+        if backend == Backend::Bwrap {
+            crate::read_mask::bwrap_check(&policy).map_err(rt_err)?;
+        }
+        let proxy = match &policy.network {
+            Network::Proxy(np) => {
+                let range = (backend == Backend::WinUser).then_some(crate::winsandbox_user::PROXY_PORT_RANGE);
+                Some(ProxyHandle::start_in(np.clone(), range).map_err(|e| rt_err(format!("sandbox proxy: {e}")))?)
+            }
+            Network::Open => None,
+        };
+        let win = matches!(backend, Backend::WinAcl | Backend::WinUser);
+        let win_sids = if win && policy.level == Level::WorkspaceWrite {
+            let temp = crate::winsandbox::session_temp_dir()
+                .map_err(|e| rt_err(format!("{}{e}", crate::winsandbox::RUNNER_SIGNATURE)))?;
+            crate::winsandbox::prepare_grants(&policy.workspace_roots(), &temp).map_err(|e| {
+                rt_err(format!("{}granting the writable roots: {e}", crate::winsandbox::RUNNER_SIGNATURE))
+            })?
+        } else {
+            vec![]
+        };
+        // enhanced tier: the sandbox accounts must also pass the normal access check
+        #[cfg(windows)]
+        if backend == Backend::WinUser
+            && let crate::winsandbox_user::Gate::Full(s) = crate::winsandbox_user::gate()
+        {
+            let mut writable = if policy.level == Level::WorkspaceWrite { policy.workspace_roots() } else { vec![] };
+            // a root containing %TEMP% already covers the private temp directory (SPEC §3.6)
+            if policy.level == Level::WorkspaceWrite
+                && let Ok(t) = crate::winsandbox::session_temp_dir()
+                && crate::winsandbox::session_temp_grant(&writable) == Ok(crate::winsandbox::TempGrant::Isolated)
+            {
+                writable.push(t);
+            }
+            let mut readable = policy.readable.clone();
+            readable.push(cwd.to_path_buf());
+            crate::winsandbox_user::win::grant_group(&s.group_sid, &writable, &readable).map_err(|e| {
+                rt_err(format!("{}granting the sandbox accounts: {e}", crate::winsandbox::RUNNER_SIGNATURE))
+            })?;
+        }
+        // Seatbelt denies the protected paths by name, existing or not; the other backends can't
+        // mount over / deny a missing path, so creating one is undone when the command ends
+        let protected_missing = if policy.level == Level::WorkspaceWrite && backend != Backend::Seatbelt {
+            let granted = policy.granted_in_protected();
+            policy
+                .protected_subpaths()
+                .into_iter()
+                .filter(|p| std::fs::symlink_metadata(p).is_err() && !granted.iter().any(|g| p.starts_with(g)))
+                .collect()
+        } else {
+            vec![]
+        };
+        Ok(Self { policy, proxy, cwd: cwd.to_path_buf(), backend, win_sids, protected_missing })
+    }
+
+    /// The command to run in place of `cmd args…`, plus extra environment.
+    pub fn wrap(&self, cmd: &str, args: &[String]) -> Wrapped {
+        self.wrap_with(cmd, args, None)
+    }
+
+    /// Like [`Prepared::wrap`]; `pty = Some((cols, rows))` asks the Windows runner to attach the
+    /// command to a ConPTY and bridge it (Unix wrappers run inside the caller's PTY as they are).
+    pub fn wrap_with(&self, cmd: &str, args: &[String], pty: Option<(u16, u16)>) -> Wrapped {
+        let env = self.proxy.as_ref().map(ProxyHandle::env).unwrap_or_default();
+        let restricted_net = matches!(self.policy.network, Network::Proxy(_));
+        let blocked_net = matches!(&self.policy.network, Network::Proxy(n) if n.is_deny_all());
+        match self.backend {
+            Backend::Bwrap => {
+                let mut a = self.policy.bwrap_args(&self.cwd);
+                a.push("--".into());
+                a.push(cmd.into());
+                a.extend(args.iter().cloned());
+                Wrapped {
+                    prog: "bwrap".into(),
+                    args: a,
+                    env,
+                    landlock: None,
+                    // the network namespace handles inet; Unix sockets on the (read-only) host
+                    // filesystem are still reachable without seccomp
+                    socket_block: SocketBlock { unix: restricted_net, inet: false },
+                }
+            }
+            Backend::Landlock { .. } => Wrapped {
+                prog: cmd.into(),
+                args: args.to_vec(),
+                env,
+                landlock: Some(self.policy.landlock_grants()),
+                socket_block: SocketBlock { unix: restricted_net, inet: blocked_net },
+            },
+            Backend::WinAcl | Backend::WinUser => {
+                let mut env = env;
+                if let Ok(t) = crate::winsandbox::session_temp_dir() {
+                    let t = t.to_string_lossy().into_owned();
+                    env.push(("TEMP".into(), t.clone()));
+                    env.push(("TMP".into(), t));
+                }
+                let mut argv = vec![cmd.to_string()];
+                argv.extend(args.iter().cloned());
+                let ra = crate::winsandbox::RunnerArgs {
+                    mode: if self.policy.level == Level::WorkspaceWrite { "workspace-write" } else { "read-only" }
+                        .into(),
+                    sids: self.win_sids.clone(),
+                    cwd: self.cwd.clone(),
+                    argv,
+                    as_user: (self.backend == Backend::WinUser).then(|| {
+                        if matches!(self.policy.network, Network::Open) { "online" } else { "offline" }.into()
+                    }),
+                    // the outer runner hands the account SID to the inner one (winsandbox_user)
+                    account: None,
+                    pty,
+                };
+                let mut a = vec![crate::winsandbox::RUNNER_ARG.to_string()];
+                a.extend(ra.to_args());
+                Wrapped {
+                    prog: crate::winsandbox::helper_exe().to_string_lossy().into_owned(),
+                    args: a,
+                    env,
+                    landlock: None,
+                    socket_block: SocketBlock::default(),
+                }
+            }
+            // ensure_supported refused Backend::None; seatbelt is the remaining case
+            Backend::Seatbelt | Backend::None => {
+                let profile = self.policy.seatbelt(self.proxy.as_ref().map(ProxyHandle::port));
+                let mut a = vec!["-p".to_string(), profile, cmd.to_string()];
+                a.extend(args.iter().cloned());
+                Wrapped {
+                    prog: SEATBELT_EXEC.into(),
+                    args: a,
+                    env,
+                    landlock: None,
+                    socket_block: SocketBlock::default(),
+                }
+            }
+        }
+    }
+
+    pub fn report(&self, lua: &Lua) -> mlua::Result<Table> {
+        self.policy.report(lua, self.proxy.as_ref())
+    }
+
+    /// The sandbox itself failed to start (as opposed to denying the command): the runner's own
+    /// diagnostic on stderr with a non-zero exit.
+    pub fn start_failure(&self, code: Option<i32>, stderr: &str) -> Option<String> {
+        if matches!(code, None | Some(0)) {
+            return None;
+        }
+        let sig = match self.backend {
+            Backend::Seatbelt => "sandbox-exec: ",
+            Backend::Bwrap => "bwrap: ",
+            Backend::WinAcl | Backend::WinUser if code == Some(crate::winsandbox::RUNNER_FAILURE_EXIT) => {
+                crate::winsandbox::RUNNER_SIGNATURE
+            }
+            _ => return None,
+        };
+        stderr.lines().find(|l| l.to_ascii_lowercase().starts_with(sig)).map(str::to_string)
+    }
+
+    pub fn classify(&self, output: &str) -> Option<Denial> {
+        let host = self.proxy.as_ref().and_then(|p| p.denied().into_iter().next()).map(|(h, _)| h);
+        classify(&self.policy, &self.cwd, output, host, self.backend)
+    }
+}
+
+/// Match `policy` against the usable backend (SPEC §3.6 part 2.4): no backend →
+/// `SANDBOX_UNAVAILABLE`; a required dimension the backend can't enforce and the user didn't
+/// accept → `SANDBOX_INSUFFICIENT` naming it. Never silently runs with weaker constraints.
+pub fn ensure_supported(policy: &Policy) -> mlua::Result<Backend> {
+    let b = backend();
+    if b == Backend::None {
+        return Err(rt_err(format!(
+            "{SANDBOX_UNAVAILABLE}: a confined sandbox level is requested but no sandbox backend is usable on this \
+             host; refusing to run the command unconfined. Install bubblewrap or use a Landlock-enabled kernel \
+             (Linux), make sure sandbox-exec works (macOS), or switch to danger-full-access{}",
+            if cfg!(windows) { " (Windows: the restricted-token backend could not be used on this host)" } else { "" }
+        )));
+    }
+    let refused: Vec<Cap> = policy.missing(b).into_iter().filter(|c| !policy.accept_partial.contains(c)).collect();
+    if policy.reads_pinned && refused.contains(&Cap::FsRead) {
+        return Err(rt_err(crate::deny_read::refusal(b)));
+    }
+    if !refused.is_empty() {
+        let dims = refused.iter().map(|c| format!("{} ({})", c.name(), c.why())).collect::<Vec<_>>().join(", ");
+        return Err(rt_err(format!(
+            "{SANDBOX_INSUFFICIENT}: the {} sandbox can't enforce what this call requires: {dims}; refusing to run \
+             with weaker constraints. To run anyway with these left unenforced, accept them explicitly: \
+             mare.plugin(\"permissions\", {{ accept_partial = {{ {} }} }})",
+            b.name(),
+            refused.iter().map(|c| format!("\"{}\"", c.name())).collect::<Vec<_>>().join(", ")
+        )));
+    }
+    Ok(b)
+}

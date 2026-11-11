@@ -1,0 +1,167 @@
+//! OS process sandbox (SPEC §5.9 core primitive): the `sandbox` option of `mare.proc.spawn/run`
+//! and `mare.proc.sandbox.*`.
+//!
+//! Modelled on dsh's `packages/sandbox` (MIT — logic adapted, see THIRD_PARTY_NOTICES.md):
+//! - three levels on one ladder: `read-only` → `workspace-write` → `danger-full-access`
+//!   (`full-access` is accepted as an alias). Escalation only goes up, one call at a time
+//!   ([`escalate`]); the session's level ([`current`]) changes only through [`set_current`];
+//! - writable roots = workspace + explicit extra directories + platform temp areas, all
+//!   canonical. Extra directories must be existing absolute physical paths and are re-validated
+//!   at every spawn (a directory swapped for a symlink between calls is refused);
+//! - backends: macOS Seatbelt ("allow default + deny file-write* + write allowlist"); Linux
+//!   bubblewrap, then Landlock — each probed once and cached; Windows a write-restricted,
+//!   Low-integrity token with ACL grants ([`crate::winsandbox`], reported `partial`: reads and the
+//!   network are not controlled). No usable backend → `SANDBOX_UNAVAILABLE`, never an unconfined
+//!   run;
+//! - capability matching (SPEC §3.6 part 2.4, §5.9 part one): a policy *requires* dimensions
+//!   (`fs_write`, `fs_read`, `net_block`, `net_proxy`, `unix_socket`, `spawn`); a backend *provides* some
+//!   ([`Backend::caps`]). A missing required dimension refuses the call with
+//!   `SANDBOX_INSUFFICIENT` naming it — unless the user explicitly accepted that weaker policy
+//!   (`accept_partial`), and only then does a call run and report `enforcement = "partial"`.
+//!   Proxy environment variables never count as `net_proxy`;
+//! - "the sandbox failed to start" and "the sandbox denied the command" are distinct results.
+//!
+//! Network-by-domain (not dsh's) is the local proxy in [`crate::netproxy`] (after Codex's
+//! network-proxy): `network` is `true` (open), `false` (blocked) or `{ allow, deny, default,
+//! allow_local }`.
+//!
+//! The session's current policy is enforced by core for every primitive called inside a tool
+//! execution context ([`crate::exec_ctx`], SPEC §3.6).
+
+use std::path::PathBuf;
+
+use mlua::{Lua, Table};
+
+use crate::netproxy::NetPolicy;
+
+mod access;
+mod backend;
+mod bwrap;
+mod caps;
+mod classify;
+pub mod deny_read;
+mod landlock;
+mod level;
+mod lua_api;
+mod msys;
+mod policy;
+mod prepared;
+mod prexec;
+pub mod read_mask;
+mod report;
+mod roots;
+mod seatbelt;
+mod session;
+mod spec;
+
+pub use backend::{Sandbox, SandboxBackend, backend, probe_caps, warm};
+pub use caps::Cap;
+pub use classify::classify;
+pub(crate) use classify::path_candidates;
+pub use level::{Escalation, Level, escalate};
+pub use lua_api::install;
+pub use msys::{
+    SANDBOX_MSYS_UNSUPPORTED, STATUS_DLL_INIT_FAILED, is_msys_program, msys_failure, msys_report, msys_verdict,
+};
+pub use prepared::{Prepared, Wrapped, ensure_supported};
+pub use prexec::SocketBlock;
+#[cfg(target_os = "linux")]
+pub use prexec::{child_restrict, landlock_restrict, seccomp_filter};
+pub use report::{capability_summary, temp_isolation_note};
+pub use roots::validate_root;
+pub(crate) use roots::{SYSTEM_READ_ROOTS, passthrough_dirs};
+pub use session::{
+    ceiling, check_current, current, enforce_ceiling, generation, lift_ceiling, lifted, set_current,
+    set_inherited_ceiling,
+};
+pub use spec::PolicyUd;
+
+pub use crate::realpath::{canonical_path_key, dangling_link, expand, gitdir_from_file, path_within, resolve};
+
+/// Error code prefix when no backend can enforce a confined level.
+pub const SANDBOX_UNAVAILABLE: &str = "SANDBOX_UNAVAILABLE";
+/// Error code prefix for a refused extra writable directory.
+pub const SANDBOX_INVALID_ROOT: &str = "SANDBOX_INVALID_ROOT";
+/// Error code prefix when the backend lacks a capability the call requires (SPEC §5.9).
+pub const SANDBOX_INSUFFICIENT: &str = "SANDBOX_INSUFFICIENT";
+
+/// Environment variable naming the sudo askpass socket (set by the TUI; always reachable from a
+/// sandbox so sudo prompts keep working — it is listed explicitly, never a blanket allow).
+pub const ASKPASS_SOCK_ENV: &str = "MARE_ASKPASS_SOCK";
+
+#[derive(Clone, Debug)]
+pub enum Network {
+    Open,
+    /// filtered through the local proxy (a blocked network is a proxy that denies everything)
+    Proxy(NetPolicy),
+}
+
+#[derive(Clone, Debug)]
+pub struct Policy {
+    pub level: Level,
+    /// canonical workspace root (writable under workspace-write unless explicit roots replace it)
+    pub root: PathBuf,
+    /// extra writable directories as validated (canonical, absolute, physical)
+    pub extra: Vec<PathBuf>,
+    /// whether the workspace root is part of the writable set (legacy `write = {...}` replaces it)
+    pub root_writable: bool,
+    /// every canonical writable root (root + extra + temp areas); empty under read-only
+    pub writable: Vec<PathBuf>,
+    pub readable: Vec<PathBuf>,
+    pub restrict_read: bool,
+    /// the read set is `readable` alone: writable roots granted on top don't add reads (an
+    /// escalation kept sandboxed for the session's denied reads, [`crate::deny_read`])
+    pub reads_pinned: bool,
+    pub network: Network,
+    /// raw seatbelt profile override (macOS only)
+    pub profile: Option<String>,
+    /// Unix sockets reachable while the network is restricted (canonical paths; the askpass
+    /// socket is added implicitly). Policy layer and kernel configuration use the same list.
+    pub unix_sockets: Vec<PathBuf>,
+    /// dimensions the user explicitly accepted as unenforced (`accept_partial`)
+    pub accept_partial: Vec<Cap>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    Seatbelt,
+    Bwrap,
+    /// `partial` = an older Landlock ABI that can't cover every file effect
+    Landlock {
+        partial: bool,
+    },
+    /// Windows default tier: restricted token + ACL grants (writes only; partial)
+    WinAcl,
+    /// Windows enhanced tier: sandbox account + deny-read ACLs + WFP, self-test passed (full)
+    WinUser,
+    None,
+}
+
+/// A structured sandbox denial (only produced when the sandbox — not the program — refused).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Denial {
+    /// "write" | "read" | "network" | "unavailable"
+    pub kind: &'static str,
+    pub path: Option<String>,
+    pub host: Option<String>,
+}
+
+impl Denial {
+    pub fn to_lua(&self, lua: &Lua) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        t.set("sandbox_denied", self.kind)?;
+        t.set("path", self.path.clone())?;
+        t.set("host", self.host.clone())?;
+        Ok(t)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests;
+
+#[cfg(all(test, windows))]
+mod win_tests;
+
+/// Platform-independent pieces (run on every OS).
+#[cfg(test)]
+mod portable_tests;
