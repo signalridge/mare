@@ -176,9 +176,9 @@ struct State {
     taps: Vec<Tap>,
     /// failures / skips for diagnostics
     problems: Vec<String>,
-    /// (plugin, what failed) -> how often: a handler error is notified once and counted after
-    /// that (SPEC §3.2 错误隔离; deduplicated like WezTerm's single error window)
-    handler_errors: HashMap<(String, String), u32>,
+    /// (plugin, what failed) with a problem line: every handler error is notified (SPEC §3.6
+    /// part five); the line keeps the latest one
+    handler_errors: std::collections::HashSet<(String, String)>,
 }
 
 pub struct KernelInner {
@@ -1504,52 +1504,13 @@ return setmetatable({}, {
     }
 
     fn report(&self, event: &str, plugin: &str, e: &mlua::Error) {
-        let msg = format!("[{plugin}] listener for `{event}` failed: {e}");
-        if !self.count_handler_error(plugin, &format!("listener for `{event}`"), &e.to_string()) {
-            tracing::debug!("{msg}");
-            return;
-        }
-        tracing::warn!("{msg}");
-        // a callback aborted by the watchdog marks its plugin as errored (shown by /status,
-        // doctor and the UI's kernel/error notice)
-        if e.to_string().contains("watchdog:") {
-            self.st().problems.push(format!("plugin {plugin} errored: aborted by the watchdog in `{event}`"));
-        }
-        if event != "kernel/error" {
-            let lua = self.lua();
-            if let Ok(t) = lua.create_table() {
-                let _ = t.set("message", msg.clone());
-                let _ = t.set("plugin", plugin);
-                let _ = t.set("event", event);
-                let k = self.clone();
-                // fire and forget to avoid recursion depth issues
-                tokio::task::spawn_local(async move {
-                    k.emit("kernel/error", MultiValue::from_vec(vec![Value::Table(t)])).await;
-                });
-            }
-        }
+        self.handler_failed(plugin, &format!("listener for `{event}`"), Some(event), &e.to_string());
     }
 
     /// A failure outside an event callback (a background task, a timer, a dispose hook): logged
     /// and shown in the UI through `kernel/error` (SPEC §3.2 错误隔离).
     pub fn notify_error(&self, plugin: &str, what: &str, err: &str) {
-        let msg = format!("[{plugin}] {what} failed: {err}");
-        if !self.count_handler_error(plugin, what, err) {
-            tracing::debug!("{msg}");
-            return;
-        }
-        tracing::warn!("{msg}");
-        if err.contains("watchdog:") {
-            self.st().problems.push(format!("plugin {plugin} errored: aborted by the watchdog in a {what}"));
-        }
-        let Ok(t) = self.lua().create_table() else { return };
-        let _ = t.set("message", msg);
-        let _ = t.set("plugin", plugin);
-        let _ = t.set("event", what);
-        let k = self.clone();
-        tokio::task::spawn_local(async move {
-            k.emit("kernel/error", MultiValue::from_vec(vec![Value::Table(t)])).await;
-        });
+        self.handler_failed(plugin, what, None, err);
     }
 
     /// Notify every listener in order; return values are ignored.

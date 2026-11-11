@@ -194,10 +194,11 @@ async fn full_reload_whose_apply_fails_keeps_the_plugin_running() {
     .await
 }
 
-/// SPEC §3.2 error isolation: a handler that keeps failing is notified once and counted after
-/// that (the plugin stays loaded); the count and error stay in the problems until a full /reload.
+/// SPEC §3.6 part five: a handler that keeps failing is notified every time (Claude Code shows a
+/// hook error under every prompt), the plugin stays loaded, and its latest error stays in the
+/// problems (one line per handler) until a full /reload.
 #[tokio::test]
-async fn a_failing_handler_is_notified_once_and_counted() {
+async fn a_failing_handler_is_notified_every_time() {
     local(async {
         let env = TestEnv::new().await;
         let pdir = env.config_dir().join("plugins");
@@ -216,12 +217,12 @@ async fn a_failing_handler_is_notified_once_and_counted() {
             h.kernel.emit("probe/ping", mlua::MultiValue::new()).await;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert_eq!(eval::<(i64, i64)>(&h, "return mare._pings, mare._errors").await, (3, 1), "one notification");
+        assert_eq!(eval::<(i64, i64)>(&h, "return mare._pings, mare._errors").await, (3, 3), "every time");
         assert!(h.kernel.is_active("flaky"), "the plugin is not disabled");
         let problems = h.kernel.problems();
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(
-            problems[0].starts_with("plugin flaky: listener for `probe/ping` failed (3 times, the last)")
+            problems[0].starts_with("plugin flaky: listener for `probe/ping` failed: ")
                 && problems[0].contains("handler boom"),
             "{problems:?}"
         );

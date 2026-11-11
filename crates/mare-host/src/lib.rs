@@ -14,9 +14,11 @@ use mare_shared::ui::UiShared;
 
 pub mod agent;
 mod approval_queue;
+mod config_error;
 mod plugin_failures;
 mod request_gate;
 
+pub use config_error::ConfigError;
 pub use plugin_failures::ESSENTIAL_PLUGINS;
 use plugin_failures::PluginFailure;
 

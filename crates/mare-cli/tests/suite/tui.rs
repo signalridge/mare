@@ -1694,7 +1694,7 @@ async fn startup_input_is_not_sent_while_project_trust_is_undecided() {
         assert_eq!(vt.turns_ended(), 0, "prompt ran before trust was decided");
         vt.key(KeyEvent::new(KeyCode::Escape, Modifiers::NONE));
         pump_until(&mut vt, &mut parser, "startup did not finish", |vt, _| !vt.starting()).await;
-        pump_until(&mut vt, &mut parser, "the notice", |_, s| s.contains("Startup is still in progress")).await;
+        pump_until(&mut vt, &mut parser, "the notice", |_, s| s.contains("not sent: startup is still")).await;
         settle(&mut vt, &mut parser).await;
         assert_eq!(vt.turns_ended(), 0, "nothing is sent on its own once startup is ready");
         assert_eq!(vt.editor_text(), "typed while trusting");
@@ -2257,6 +2257,123 @@ async fn an_answer_image_takes_its_rows_or_shows_a_placeholder() {
         assert!(!screen.contains("[image:"), "no text fallback:\n{screen}");
         mare_tui::image::set_protocol(mare_tui::image::Protocol::None);
         mare_tui::image::set_cell_px(9, 18);
+    })
+    .await
+}
+
+/// SPEC §3.6 part five (Claude Code, Kimi `restoreInput`): a prompt a hook refuses is "not sent:
+/// <reason>" in the transcript, is not added to the conversation, and its text goes back into the
+/// input box — in front of what was typed since.
+#[tokio::test]
+async fn a_refused_prompt_goes_back_into_the_input_box() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "answered" }]), 90, 30).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"mare._veto = true
+               C:on("request/ready", function()
+                 if mare._veto then return { decision = "deny", reason = "held by the test hook" } end
+               end)"#,
+        )
+        .await;
+        t.submit("please refactor").await;
+        t.idle().await;
+        t.until("the refusal", |s| s.contains("not sent: held by the test hook")).await;
+        assert_eq!(t.vt.editor_text(), "please refactor");
+        let messages: String = eval(&t.vt.host, "return mare.json.encode(A:messages(nil))").await;
+        assert!(!messages.contains("please refactor"), "a refused prompt is not in the conversation: {messages}");
+        // typed meanwhile: the refused text goes in front of it
+        t.key(KeyCode::Char('c'), Modifiers::CONTROL);
+        t.ended = t.vt.turns_ended();
+        exec(&t.vt.host, r#"A:prompt(nil, "from a plugin")"#).await;
+        t.vt.type_str("new draft");
+        t.idle().await;
+        assert_eq!(t.vt.editor_text(), "from a plugin\n\nnew draft");
+        exec(&t.vt.host, "mare._veto = false").await;
+        t.key(KeyCode::Char('c'), Modifiers::CONTROL);
+        t.submit("please refactor").await;
+        t.idle().await;
+        t.until("the answer", |s| s.contains("answered")).await;
+    })
+    .await
+}
+
+/// SPEC §3.6 part five (Claude Code's hook errors): a handler that fails during a turn is shown
+/// under that turn's prompt as one short line, every turn, with no notice card and no traceback;
+/// outside a turn it is the one-line notice.
+#[tokio::test]
+async fn a_failing_hook_is_shown_under_each_prompt() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "one" }, { "text": "two" }]), 90, 30).await;
+        expose(&t.vt.host);
+        exec(&t.vt.host, r#"C:on("agent/start", function() error("hook boom") end)"#).await;
+        for prompt in ["first", "second"] {
+            t.submit(prompt).await;
+            t.idle().await;
+        }
+        t.until("two inline lines", |s| s.matches("hook `agent/start` failed: ").count() == 2).await;
+        let screen = t.screen();
+        assert!(screen.contains("⎿  plugin `") && screen.contains("hook boom"), "{screen}");
+        assert!(!screen.contains("see /plugins") && !screen.contains("traceback"), "no card, no traceback:\n{screen}");
+        exec(&t.vt.host, r#"C:on("probe/idle", function() error("idle boom") end)"#).await;
+        t.vt.host.kernel.emit("probe/idle", mlua::MultiValue::new()).await;
+        t.until("the notice outside a turn", |s| s.contains("idle boom") && s.contains("see /plugins")).await;
+    })
+    .await
+}
+
+/// `mare.ui.select{on_open=…}` (W4): `sel:update(items)` replaces the open select's items in
+/// place — the search text, the searching state and the highlighted item (by id) stay — and the
+/// answer is an index into the latest items. A search given up front opens in searching mode:
+/// the first Esc clears it, the second closes the select.
+#[tokio::test]
+async fn an_open_select_updates_its_items_in_place() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"C:spawn(function()
+                 R = { mare.ui.select({
+                   title = "Pick one",
+                   items = { { id = "a", label = "alpha" }, { id = "b", label = "beta" }, { id = "c", label = "gamma" } },
+                   on_open = function(sel) H = sel end,
+                 }) }
+               end)"#,
+        )
+        .await;
+        t.until("the select", |s| s.contains("Pick one") && s.contains("gamma")).await;
+        // search "a" (every item matches), then move to beta
+        t.key(KeyCode::Char('/'), Modifiers::NONE);
+        t.vt.type_str("a");
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.step().await;
+        exec(
+            &t.vt.host,
+            r#"OPEN = H:update({ { id = "n", label = "a new one" }, { id = "c", label = "gamma" }, { id = "b", label = "beta (renamed)" } })"#,
+        )
+        .await;
+        t.until("the new items", |s| s.contains("a new one") && s.contains("beta (renamed)")).await;
+        assert!(!t.screen().contains("alpha"), "{}", t.screen());
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("the select closed", |s| !s.contains("Pick one")).await;
+        let answer: (Option<i64>, bool, bool) = eval(&t.vt.host, "return R and R[1], OPEN, H:update({ 'x' })").await;
+        assert_eq!(answer, (Some(3), true, false), "beta (renamed) is the 3rd new item; closed: no update");
+
+        // a search given up front: Esc clears it first
+        exec(
+            &t.vt.host,
+            r#"R2 = nil
+               C:spawn(function() R2 = { mare.ui.select({ title = "Prefilled", items = { "one", "two" }, filter = "tw" }) } end)"#,
+        )
+        .await;
+        t.until("the prefilled select", |s| s.contains("Prefilled") && s.contains("two") && !s.contains("one")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the cleared search", |s| s.contains("Prefilled") && s.contains("one")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("closed", |s| !s.contains("Prefilled")).await;
+        assert!(eval::<bool>(&t.vt.host, "return R2 ~= nil and R2[1] == nil").await);
     })
     .await
 }

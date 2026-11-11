@@ -192,6 +192,8 @@ enum Modal {
         highlight: Option<tokio::sync::mpsc::UnboundedSender<(usize, usize)>>,
         last_hl: Option<(usize, usize)>,
         reply: Option<oneshot::Sender<Option<SelectReply>>>,
+        /// names it for `UiCmd::SelectUpdate` (0: none)
+        token: u64,
     },
     /// `?`: every key of the current context, searchable; Enter runs it (lazygit keybindings menu)
     Help {
@@ -868,7 +870,10 @@ impl App {
                 vim,
                 highlight,
                 reply,
+                token,
             } => {
+                // a search given up front is a search: the first Esc clears it
+                let searching = !filter.is_empty();
                 // with an initial filter, start at the best match
                 let mut selected = if filter.is_empty() { selected } else { 0 };
                 let tab = tab.min(tabs.len().saturating_sub(1));
@@ -888,14 +893,26 @@ impl App {
                     kind,
                     keys,
                     body,
-                    searching: false,
+                    searching,
                     vim,
                     count: 0,
                     highlight,
                     last_hl: None,
                     reply: Some(reply),
+                    token,
                 });
                 self.notify_highlight();
+            }
+            UiCmd::SelectUpdate { token, items: new, tabs: new_tabs } => {
+                if let Some(Modal::Select { token: t, items, filter, selected, tabs, tab, last_hl, .. }) =
+                    self.modal.as_mut()
+                    && *t == token
+                    && token != 0
+                {
+                    crate::select_update::apply(items, selected, tabs, *tab, filter, new, new_tabs);
+                    *last_hl = None;
+                    self.notify_highlight();
+                }
             }
             UiCmd::SelectPreview { tab: t, index, node } => {
                 if let Some(Modal::Select { items, tabs, tab, .. }) = self.modal.as_mut() {
@@ -928,9 +945,8 @@ impl App {
                 }
             }
             UiCmd::SetEditor { text, keep_draft, prepend } => {
-                if prepend && !self.editor.is_empty() {
-                    let draft = self.editor.raw_text();
-                    self.editor.set_text(&format!("{text}\n\n{draft}"));
+                if prepend {
+                    crate::not_sent::restore(&mut self.editor, &text);
                 } else if keep_draft && !self.editor.is_empty() {
                     // the draft wins; say where the message text would have gone
                     if !text.is_empty() {
@@ -1096,20 +1112,26 @@ impl App {
     }
 
     /// While startup is in progress or blocked, Enter sends nothing and keeps nothing for later
-    /// (SPEC §3.3; pi `interactive-mode.ts` `handleStartupSubmit`): the text goes back into the
-    /// input box and a notice says why. A blocked startup never traps the input: slash commands
-    /// (/new, /resume, /reload, /quit, …) still run. True when `text` was refused.
+    /// (SPEC §3.3; pi `interactive-mode.ts` `handleStartupSubmit`): like every refused prompt,
+    /// "not sent: <reason>" in the transcript (a card while startup still sets the transcript
+    /// up) and the text back in the input box ([`crate::not_sent`]). A blocked startup never
+    /// traps the input: slash commands (/new, /resume, /reload, /quit, …) still run. True when
+    /// `text` was refused.
     fn refused_during_startup(&mut self, text: &str) -> bool {
-        let notice = match &self.startup_error {
+        let reason = match &self.startup_error {
             Some(_) if text.trim_start().starts_with('/') => return false,
-            Some(error) => startup_blocked_notice(error),
-            None if self.starting => {
-                "Startup is still in progress — your text stays in the input box; press Enter once it's ready".into()
-            }
+            Some(error) => format!("startup is blocked: {error} — /new, /resume or /reload can fix it"),
+            None if self.starting => "startup is still in progress — press Enter once it's ready".into(),
             None => return false,
         };
-        self.editor.set_text(text);
-        self.push_notice((notice, "warning".into(), Instant::now()));
+        crate::not_sent::restore(&mut self.editor, text);
+        if self.starting {
+            // the transcript is still being set up (a resumed session replaces it): a card
+            self.push_notice((format!("not sent: {reason}"), "warning".into(), Instant::now()));
+        } else {
+            let node = crate::not_sent::notice(&self.ui.theme.read().unwrap(), &reason);
+            self.handle_cmd(UiCmd::Print { node });
+        }
         true
     }
 
@@ -1373,6 +1395,7 @@ impl App {
             highlight: None,
             last_hl: None,
             reply: Some(tx),
+            token: 0,
         });
         let app_tx = self.app_tx.clone();
         tokio::task::spawn_local(async move {
@@ -1406,19 +1429,7 @@ impl App {
 
     /// Ctrl+G: suspend the TUI, edit the input in $VISUAL/$EDITOR, put the result back.
     fn external_editor(&mut self) {
-        // mare.o.editor, then $VISUAL / $EDITOR, then vi
-        let configured = self
-            .host
-            .lua()
-            .load("local o = mare.o; return o and o.editor")
-            .eval::<Option<String>>()
-            .ok()
-            .flatten()
-            .filter(|s| !s.trim().is_empty());
-        let editor = configured
-            .or_else(|| std::env::var("VISUAL").ok())
-            .or_else(|| std::env::var("EDITOR").ok())
-            .unwrap_or_else(|| "vi".into());
+        let editor = crate::editor_cmd::program(&self.host);
         let path = std::env::temp_dir().join(format!("mare-input-{}.md", std::process::id()));
         if std::fs::write(&path, self.editor.raw_text()).is_err() {
             return;
@@ -3281,7 +3292,7 @@ fn key_name(c: char) -> String {
 
 /// The nearest selectable (non-heading) position from `at` in `visible`, searching down (or up)
 /// first, then the other way; `at` itself when nothing is selectable.
-fn skip_headers(items: &[SelectItem], visible: &[usize], at: usize, down: bool) -> usize {
+pub(crate) fn skip_headers(items: &[SelectItem], visible: &[usize], at: usize, down: bool) -> usize {
     let ok = |p: usize| visible.get(p).is_some_and(|&i| !items[i].header);
     if ok(at) || visible.is_empty() {
         return at;
@@ -3294,7 +3305,7 @@ fn skip_headers(items: &[SelectItem], visible: &[usize], at: usize, down: bool) 
 /// Rows matching the search text. Fuzzy by default; `re:<regex>` is a case-insensitive regular
 /// expression and `"exact phrase"` a case-insensitive substring (SPEC §5.3.2, the /resume and
 /// /tree searches). Group headings only show without a search.
-fn filter_items(items: &[SelectItem], filter: &str) -> Vec<usize> {
+pub(crate) fn filter_items(items: &[SelectItem], filter: &str) -> Vec<usize> {
     use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
     use nucleo_matcher::{Config, Matcher, Utf32Str};
     if filter.trim().is_empty() {
@@ -3497,13 +3508,13 @@ impl TermGuard {
 }
 
 /// Give the terminal to another program (or back to the shell): our modes off, raw mode off.
-fn hand_off_terminal() {
+pub(crate) fn hand_off_terminal() {
     mare_tui::modes::leave();
     tty::leave_raw();
     crate::TUI_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
-fn take_back_terminal() {
+pub(crate) fn take_back_terminal() {
     let _ = tty::enter_raw();
     crate::TUI_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
     mare_tui::modes::resume();
@@ -3734,6 +3745,7 @@ async fn ask_trust(host: &std::sync::Arc<Host>) -> Result<()> {
         vim: false,
         highlight: None,
         reply: tx,
+        token: 0,
     });
     let choice = match if sent { rx.await.ok().flatten() } else { None } {
         Some(r) if r.index == 0 => TrustChoice::Trust,
@@ -3845,6 +3857,12 @@ pub async fn run(
             _ = &mut terminate => { drop(guard); return Ok(0); }
         }
     };
+    // a config file failed: its dialog comes before the main UI (SPEC §3.6 part five)
+    let boot_renderer = boot_input.as_mut().map(|i| &mut i.renderer);
+    if !crate::startup_error::before_ui(&host, &ui, boot_renderer, boot_events.as_mut()).await? {
+        drop(guard);
+        return Ok(2);
+    }
     // sudo prompts come back to the TUI's masked input box (SPEC §6.8)
     mare_shared::profile::mark("host ready");
     // askpass (sudo prompts) and the peer socket write files and bind sockets — tens of ms on

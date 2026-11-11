@@ -14,14 +14,18 @@ pub use app::testkit;
 #[cfg(unix)]
 mod askpass;
 mod doctor;
+mod editor_cmd;
 mod hardening;
 mod headless;
 mod login_cmd;
+mod not_sent;
 mod peer;
 mod plain;
 mod rpc;
 mod sandbox_cmd;
+mod select_update;
 mod signals;
+mod startup_error;
 mod terminal;
 
 use mare_config::Config;

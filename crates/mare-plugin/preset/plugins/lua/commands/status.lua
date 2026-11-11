@@ -52,7 +52,7 @@ return function(ctx)
 			f.blocks and "MareError" or "MareWarning"
 		)
 	end
-	-- every recorded problem: startup failures, handler errors (counted, notified once each)
+	-- every recorded problem: startup failures, handler errors (the latest per handler)
 	local problems = ctx:problems()
 	if #problems > 0 then
 		lines[#lines + 1] = row("problems", #problems .. " · /plugins for details", "MareWarning")

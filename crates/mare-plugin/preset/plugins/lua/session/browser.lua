@@ -601,11 +601,6 @@ return function(deps)
 			end
 			do
 				local i, tab, key, filter = show(spec, maps)
-				if not i and st.prefill then
-					-- Esc on a search that started filled in: clear it, show the whole list
-					st.prefill, st.filter = false, ""
-					goto continue
-				end
 				if not i then
 					return
 				end
@@ -650,7 +645,6 @@ return function(deps)
 					return after_pick(a.session, opts)
 				end
 			end
-			::continue::
 		end
 	end
 

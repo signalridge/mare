@@ -124,6 +124,8 @@ pub struct SelectItem {
     pub preview: Option<Node>,
     /// a group heading (`── Today ──`): shown, never selected; hidden while filtering
     pub header: bool,
+    /// what identifies the item across [`UiCmd::SelectUpdate`]s (else its label)
+    pub id: Option<String>,
 }
 
 /// One tab of a tabbed select (`Running │ All`): its own items and selection.
@@ -204,6 +206,15 @@ pub enum UiCmd {
         /// [`UiCmd::SelectPreview`] (lazily loaded preview panes)
         highlight: Option<UnboundedSender<(usize, usize)>>,
         reply: oneshot::Sender<Option<SelectReply>>,
+        /// names this select for [`UiCmd::SelectUpdate`] (0: no updates)
+        token: u64,
+    },
+    /// replace the items of the open select `token` in place, keeping its search text, searching
+    /// state and highlighted item (by id, else label); `tabs` non-empty: every tab's items
+    SelectUpdate {
+        token: u64,
+        items: Vec<SelectItem>,
+        tabs: Vec<SelectTab>,
     },
     /// the preview pane of one item of the open select (an answer to its `highlight`)
     SelectPreview {

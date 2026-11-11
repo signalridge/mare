@@ -46,6 +46,11 @@ impl Pty {
 
     /// [`Self::start`] with extra `mare.setup` fields (Lua table body, e.g. `plugins = {…}`).
     fn start_with(script: Value, stty_after: bool, setup: &str) -> Self {
+        Self::start_full(script, stty_after, setup, "", &[])
+    }
+
+    /// [`Self::start_with`] plus Lua appended to init.lua and extra environment variables.
+    fn start_full(script: Value, stty_after: bool, setup: &str, init_tail: &str, extra_env: &[(&str, String)]) -> Self {
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         let cfg = home.path().join("config");
@@ -53,7 +58,7 @@ impl Pty {
         std::fs::write(
             cfg.join("init.lua"),
             format!(
-                "mare.setup {{ model = \"faux/echo\", logo = false, {setup} }}\nmare.plugin(\"provider-faux\", {{ script = mare.json.decode([==[{script}]==]) }})\n"
+                "mare.setup {{ model = \"faux/echo\", logo = false, {setup} }}\nmare.plugin(\"provider-faux\", {{ script = mare.json.decode([==[{script}]==]) }})\n{init_tail}"
             ),
         )
         .unwrap();
@@ -72,6 +77,10 @@ impl Pty {
         env.push(("TERM".into(), "xterm-256color".into()));
         // no startup probe: nothing answers it in a bare pty (it would just wait out its deadline)
         env.push(("MARE_NO_TERM_PROBE".into(), "1".into()));
+        for (k, v) in extra_env {
+            env.retain(|(name, _)| name.to_str() != Some(k));
+            env.push((k.into(), v.into()));
+        }
         let cwd = work.path().to_string_lossy().into_owned();
         let (term, mut reader, writer) =
             Terminal::spawn(TerminalCommand { prog, args: &args, cwd: &cwd, env, cols: 100, rows: 30 }).unwrap();
@@ -454,4 +463,53 @@ fn a_terminal_gone_without_sighup_still_exits() {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// SPEC §3.6 part five (Claude Code's "Settings Error" dialog before the REPL): a failing
+/// init.lua asks first — the file and line, the error, three choices. Continue starts the UI with
+/// prompts refused; Exit leaves with status 2.
+#[test]
+fn a_broken_init_lua_asks_before_the_ui() {
+    let broken = "error('BROKEN config line')\n";
+    let mut p = Pty::start_full(json!([]), false, "", broken, &[]);
+    p.wait_for("the dialog", |s| s.contains("Config error") && s.contains("BROKEN config line"));
+    let shown = p.text();
+    assert!(shown.contains("init.lua has an error") && shown.contains("init.lua:3"), "{}", tail(&shown, 1500));
+    assert!(!shown.contains("Ask mare anything"), "the dialog comes before the main UI");
+    p.send(b"3");
+    p.wait_for("the main UI", |s| s.contains("Ask mare anything"));
+    p.prompt("hello", "the refusal", |s| s.contains("not sent:"));
+    // the refused text is back in the input box: one Ctrl+C clears it, two more quit
+    p.send(b"\x03");
+    std::thread::sleep(Duration::from_millis(200));
+    p.send(b"\x03\x03");
+    p.wait_exit(15);
+
+    let mut p = Pty::start_full(json!([]), false, "", broken, &[]);
+    p.wait_for("the dialog", |s| s.contains("Config error"));
+    p.send(b"2");
+    assert!(!p.wait_exit(15), "Exit leaves with a failure status");
+}
+
+/// Open in editor: the editor gets the file (here a script that removes the bad line), the
+/// config runs again, and the UI starts with nothing blocked.
+#[test]
+fn the_config_error_dialog_opens_the_editor_and_rechecks() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixer = dir.path().join("fix-config");
+    std::fs::write(
+        &fixer,
+        "#!/bin/sh\nfor f; do :; done\ngrep -v BROKEN \"$f\" > \"$f.new\" && mv \"$f.new\" \"$f\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fixer, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let editor = fixer.to_string_lossy().into_owned();
+    let env = [("VISUAL", editor.clone()), ("EDITOR", editor)];
+    let mut p = Pty::start_full(json!([{ "text": "fixed and answered" }]), false, "", "error('BROKEN')\n", &env);
+    p.wait_for("the dialog", |s| s.contains("Config error"));
+    p.send(b"\r");
+    p.wait_for("the main UI", |s| s.contains("Ask mare anything"));
+    p.prompt("hello", "the answer", |s| s.contains("fixed and answered"));
+    p.send(b"\x03\x03");
+    p.wait_exit(15);
 }

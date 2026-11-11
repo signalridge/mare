@@ -629,8 +629,10 @@ return {
 			return (string.gsub(e, "%s+$", ""))
 		end
 
-		ctx:on("agent/start", function()
+		ctx:on("agent/start", function(ev)
 			interrupted_shown = false
+			-- the user's prompt, given back to the input box if it isn't sent
+			cur.prompt = type(ev) == "table" and not ev.source and ev.text or nil
 			cur.out_chars = 0
 			cur.started = mare.task.now()
 			working("Thinking")
@@ -782,7 +784,13 @@ return {
 			-- nothing was sent: no "stopped after 0s" line under the "not sent" notice
 			if res and res.not_sent then
 				cur.started = nil
+				-- "not sent: <reason>" above, the prompt back in the input box, in front of
+				-- anything typed since (SPEC §3.6 part five; Claude Code, Kimi restoreInput)
+				if cur.prompt and cur.prompt ~= "" then
+					U.set_editor(cur.prompt, { prepend = true })
+				end
 			end
+			cur.prompt = nil
 			if cur.started then
 				local secs = (mare.task.now() - cur.started) / 1000
 				cur.started = nil
@@ -816,10 +824,22 @@ return {
 		ctx:on("agent/notice", function(ev)
 			U.notify(ev.message or ev.text or tostring(ev), ev.level or "warning")
 		end)
-		-- one line per failing handler (the kernel notifies the first error only and counts the
-		-- rest); the traceback is in /plugins, `mare doctor` and the log
+		-- a failing handler: under the turn's prompt during a turn, a notice outside one
+		-- (plugins/lua/ui/handler_errors.lua); the traceback is in /plugins, doctor and the log
+		local handler_errors
+		local function errors()
+			handler_errors = handler_errors
+				or require("ui.handler_errors")({ U = U, push_done = push_done, clean_error = clean_error })
+			return handler_errors
+		end
 		ctx:on("kernel/error", function(ev)
-			U.notify(clean_error(ev.message) .. " — see /plugins", "error")
+			errors().on_error(ev)
+		end)
+		ctx:on("agent/start", function()
+			errors().turn_start()
+		end)
+		ctx:on("agent/end", function()
+			errors().turn_end()
 		end)
 
 		-- replay history after resume / tree navigation

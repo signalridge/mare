@@ -131,7 +131,7 @@ fn short_path(p: &std::path::Path) -> String {
 
 /// The first line of an error, taken apart: the source and line it names (`…/ap.lua:1: …`, if
 /// any) and the message without mlua's and the loader's prefixes.
-fn error_location(error: &str) -> (Option<&str>, Option<u32>, &str) {
+pub(crate) fn error_location(error: &str) -> (Option<&str>, Option<u32>, &str) {
     let mut msg = error.lines().next().unwrap_or("").trim();
     // the loader's "loading plugin <name> (<file>): …"
     if let Some(rest) = msg.strip_prefix("loading plugin ")
