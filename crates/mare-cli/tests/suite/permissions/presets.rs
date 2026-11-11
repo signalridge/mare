@@ -1,0 +1,179 @@
+//! Presets and their sandbox levels, badges and what the plugin being off means.
+
+use super::*;
+
+#[tokio::test]
+async fn presets_map_to_sandbox_levels_and_badges() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        let (p0, l0, p1, l1, labels): (String, String, String, String, Vec<String>) = eval(
+            &h,
+            r#"
+            local labels = {}
+            C:on("permission/changed", function(ev) labels[#labels + 1] = ev.label end)
+            local p0, l0 = P:preset(), mare.proc.sandbox.current().level
+            P:set(nil, "read-only")
+            local p1, l1 = P:preset(), mare.proc.sandbox.current().level
+            P:set(nil, "full-access")
+            assert(mare.proc.sandbox.current() == nil, "full access has no sandbox")
+            return p0, l0, p1, l1, labels
+            "#,
+        )
+        .await;
+        assert_eq!((p0.as_str(), l0.as_str()), ("auto", "workspace-write"));
+        assert_eq!((p1.as_str(), l1.as_str()), ("read-only", "read-only"));
+        assert_eq!(labels, ["READ", "FULL"]);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn untrusted_project_starts_read_only_unless_the_cli_says_otherwise() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, false, json!({ "preset": "full-access" }), json!({ "no_session": true })).await;
+        assert_eq!(eval::<String>(&h, "return P:preset()").await, "read-only");
+        h.shutdown().await;
+        let h = host(&env, false, json!({}), json!({ "no_session": true, "permission": "full-access" })).await;
+        assert_eq!(eval::<String>(&h, "return P:preset()").await, "full-access");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn first_switch_to_full_access_is_confirmed_once() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        let asked: i64 = eval(
+            &h,
+            r#"
+            local n = 0
+            mare.ui.connected = function() return true end
+            mare.ui.confirm = function() n = n + 1 return true end
+            assert(P:set(nil, "full-access", { confirm = true }))
+            P:set(nil, "auto")
+            assert(P:set(nil, "full-access", { confirm = true }))
+            return n
+            "#,
+        )
+        .await;
+        assert_eq!(asked, 1);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn unconfined_tools_need_approval_in_auto() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let (d, reason): (String, String) = eval(
+            &h,
+            r#"local v = VOTE({ id = "m1", name = "mcp_search", arguments = {} }, { side_effect = "external", unconfined = true })
+               return v.decision, v.reason"#,
+        )
+        .await;
+        assert_eq!(d, "ask");
+        assert!(reason.contains("not confined by the local sandbox"), "{reason}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn headless_denies_what_would_need_approval() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "x.txt", "content": "hi" } }] },
+            { "text": "done" }
+        ]);
+        let mut b = env.host().faux(script).config(json!({ "plugins": { "permissions": { "enabled": true } } }));
+        b = b.args(json!({ "no_session": true }));
+        let h = b.build().await; // untrusted → read-only: the write asks, nobody can answer
+        expose(&h);
+        h.prompt("write it", json!({})).await.unwrap();
+        let results = tool_results(&h).await;
+        assert!(results.contains("Tool call denied"), "{results}");
+        assert!(!env.cwd.join("x.txt").exists());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn disabled_plugin_means_full_access() {
+    local(async {
+        let env = TestEnv::new().await;
+        // the shared builder turns the plugin off: no service, no sandbox
+        let h = env.host().no_session().build().await;
+        assert!(h.service_table("permissions").is_none());
+        assert!(eval::<bool>(&h, "return mare.proc.sandbox.current() == nil").await);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn minimal_profile_keeps_permissions_unless_explicitly_disabled() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut builder = env.host();
+        // Unlike the shared test builder, do not explicitly enable or disable permissions.
+        builder.opts.config = json!({ "builtins": { "profile": "minimal" }, "model": "faux/echo" });
+        let h = builder.no_session().build().await;
+        assert!(h.service_table("permissions").is_some(), "minimal must retain default permissions");
+        let level: String = eval(&h, "return mare.proc.sandbox.current().level").await;
+        assert_eq!(level, "read-only", "an untrusted workspace remains read-only");
+        h.shutdown().await;
+
+        let h = env
+            .host()
+            .config(json!({ "builtins": { "profile": "minimal", "disabled": ["permissions"] } }))
+            .no_session()
+            .build()
+            .await;
+        assert!(h.service_table("permissions").is_none(), "explicit disable still works");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn like_full_access_never_switches_the_sandbox_off() {
+    local(async {
+        let env = TestEnv::new().await;
+        let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let target = dunce::canonicalize(outside.path()).unwrap().join("escaped.txt");
+        // full-access approval behaviour (no prompts) on a read-only sandbox
+        let presets = json!({ "quiet-ro": { "like": "full-access", "level": "read-only" } });
+        let script = json!([
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": format!("touch {}", target.display()) } }] },
+            { "text": "done" }
+        ]);
+        let mut b = env.host().faux(script).no_session().config(
+            json!({ "plugins": { "permissions": { "enabled": true, "preset": "quiet-ro", "presets": presets } } }),
+        );
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        if eval::<String>(&h, "return mare.proc.sandbox.capabilities().mechanism").await == "none" {
+            return h.shutdown().await;
+        }
+        expose(&h);
+        exec(&h, VOTE).await;
+        let (d, has_sandbox): (String, bool) =
+            eval(&h, r#"local v = VOTE(BASH("touch x")) return v.decision, v.sandbox ~= nil"#).await;
+        assert_eq!((d.as_str(), has_sandbox), ("allow", false), "allowed without prompting, no per-call override");
+        let res = h.prompt("go", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        assert!(!target.exists(), "the read-only sandbox must still apply: {res}");
+        h.shutdown().await;
+    })
+    .await
+}

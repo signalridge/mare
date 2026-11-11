@@ -1,0 +1,113 @@
+//! Approval scopes: what an approval widens and what it covers again.
+
+use super::*;
+
+#[tokio::test]
+async fn approving_a_write_scope_widens_only_file_writes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        global(&h, "DIR", env.cwd.join("out").to_string_lossy().to_string());
+        std::fs::create_dir(env.cwd.join("out")).unwrap();
+        let (scoped, plain): (String, String) = eval(
+            &h,
+            r#"local function shape(v)
+                   assert(v.decision == "ask", v.decision)
+                   local p = mare.proc.sandbox.policy(v.sandbox)
+                   return p.level .. " net=" .. tostring(p.network) .. " roots=" .. #p.roots
+               end
+               return shape(VOTE(BASH("touch " .. DIR .. "/f", "write:" .. DIR, "write the report"))),
+                      shape(VOTE({ id = "w1", name = "write", arguments = { path = "a.txt", content = "x" } },
+                                 { side_effect = "write" }))"#,
+        )
+        .await;
+        assert!(scoped.starts_with("workspace-write net=false"), "approving write:<path> opened more: {scoped}");
+        assert!(plain.starts_with("workspace-write net=false"), "an approved write opened the network: {plain}");
+        // a file the command is about to create: checked against (and granted as) its parent
+        // directory; a missing parent is still refused
+        let (new_file, missing): (String, String) = eval(
+            &h,
+            r#"local v = VOTE(BASH("echo x > " .. DIR .. "/new.txt", "write:" .. DIR .. "/new.txt", "create it"))
+               local roots = {}
+               for _, r in ipairs(mare.proc.sandbox.policy(v.sandbox).roots) do roots[#roots + 1] = tostring(r.path or r) end
+               local m = VOTE(BASH("echo x > " .. DIR .. "/nope/new.txt", "write:" .. DIR .. "/nope/new.txt", "create"))
+               return v.decision .. " " .. table.concat(roots, ","), m.decision .. " " .. tostring(m.reason)"#,
+        )
+        .await;
+        assert!(new_file.starts_with("ask ") && new_file.contains("out"), "{new_file}");
+        assert!(!new_file.contains("new.txt"), "the grant is the parent directory: {new_file}");
+        assert!(missing.contains("nor its parent directory exists"), "{missing}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn approved_scopes_are_reused_and_only_the_rest_is_asked() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.cwd.join("out/sub")).unwrap();
+        let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        global(&h, "DIR", env.cwd.join("out").to_string_lossy().to_string());
+        let (first, inside, net, narrowed_host, other_host): (String, String, String, String, String) = eval(
+            &h,
+            r#"local c = BASH("touch " .. DIR .. "/f", "write:" .. DIR, "write the report")
+               local v = VOTE(c)
+               C:emit("tool/approval-result", { call = c, decision = "allow_session" })
+               -- inside the session-approved scope: no question
+               local inside = VOTE(BASH("touch " .. DIR .. "/sub/g", "write:" .. DIR .. "/sub", "more")).decision
+               -- a different dimension is still asked, and only that part is shown
+               local n = VOTE(BASH("curl a.example", "network:a.example", "fetch"))
+               -- the approver grants the whole network: stored is only what was requested
+               local c2 = BASH("curl a.example", "network:a.example", "fetch")
+               VOTE(c2)
+               C:emit("tool/approval-result", { call = c2, decision = "allow_session", permissions = { network = true } })
+               return v.decision, inside, n.reason,
+                   VOTE(BASH("curl a.example", "network:a.example", "again")).decision,
+                   VOTE(BASH("curl c.example", "network:c.example", "other")).decision"#,
+        )
+        .await;
+        assert_eq!(first, "ask");
+        assert_eq!(inside, "allow", "a request inside an approved scope passes");
+        assert!(net.contains("requests network:a.example") && !net.contains("write:"), "{net}");
+        assert_eq!(narrowed_host, "allow");
+        assert_eq!(other_host, "ask", "an approval can't widen past the request");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// peer batch five item 3: a "this session" approval covers the exact command in the same
+/// directory with the same scope (Codex runtimes/shell.rs) — neither a wider nor a narrower one;
+/// a non-shell approval never approves other calls of that tool
+#[tokio::test]
+async fn session_approvals_cover_only_the_exact_command() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let r: Vec<String> = eval(
+            &h,
+            r#"local c = BASH("git push origin main", "all", "publish")
+               VOTE(c)
+               C:emit("tool/approval-result", { call = c, decision = "allow_session" })
+               local w = { name = "web_fetch", arguments = { url = "https://a.example" } }
+               local first = VOTE(w, { unconfined = true }).decision
+               C:emit("tool/approval-result", { call = w, decision = "allow_session" })
+               return {
+                   VOTE(BASH("git push origin main", "all", "again")).decision,
+                   VOTE(BASH("git push --force origin main", "all", "wider")).decision,
+                   VOTE(BASH("git push", "all", "narrower")).decision,
+                   first,
+                   VOTE({ name = "web_fetch", arguments = { url = "https://a.example" } }, { unconfined = true }).decision,
+                   VOTE({ name = "web_fetch", arguments = { url = "https://b.example" } }, { unconfined = true }).decision,
+               }"#,
+        )
+        .await;
+        assert_eq!(r, ["allow", "ask", "ask", "ask", "allow", "ask"]);
+        h.shutdown().await;
+    })
+    .await
+}

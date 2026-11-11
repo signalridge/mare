@@ -1,0 +1,160 @@
+//! Remote compaction through the provider, and the local summary as its fallback.
+
+use super::*;
+
+#[tokio::test]
+async fn remote_compaction_offloads_input_images_before_sending() {
+    local(async {
+        // a provider with a compaction endpoint: every input image becomes a durable attachment
+        // reference before the request goes out
+        let (called, sent, live) = remote_with_image(true).await;
+        assert!(called, "the remote request was sent");
+        assert!(sent.contains("[Attachment:") && !sent.contains(r#""type":"image""#), "{sent}");
+        assert!(live.contains("[Attachment:"), "the completed offload remains after remote fails: {live}");
+    })
+    .await
+}
+
+/// A provider without remote compaction (Anthropic, Google, compat, faux): the remote stage
+/// stops before preparing anything — the images stay inline, nothing is sent.
+#[tokio::test]
+async fn remote_compaction_keeps_images_inline_when_the_provider_has_none() {
+    local(async {
+        let (called, _, live) = remote_with_image(false).await;
+        assert!(!called, "no remote request for an unsupported provider");
+        assert!(live.contains(r#""type":"image""#) && !live.contains("[Attachment:"), "{live}");
+    })
+    .await
+}
+
+/// One image turn, compacted with only the remote stage; `supported` stands in for the
+/// provider's compaction endpoint. → (compact_remote called, its messages, the context after)
+async fn remote_with_image(supported: bool) -> (bool, String, String) {
+    let env = TestEnv::new().await;
+    let cfg = json!({ "plugins": { "compact": { "stages": ["remote"] } } });
+    let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+    expose(&h);
+    global(&h, "K", h.service_table("compact").unwrap());
+    global(&h, "L", h.service_table("llm").unwrap());
+    global(&h, "SUPPORTED", supported);
+    let out: (bool, String, String) = eval(
+        &h,
+        r#"A:set_messages(nil, {
+             { role = "user", content = {{ type = "image", mime = "image/png", data = mare.crypto.base64_encode("PNG") }} },
+             { role = "assistant", content = {{ type = "text", text = "seen" }} },
+           })
+           if SUPPORTED then
+             L.supports_remote_compact = function() return true end
+           end
+           local called, sent = false, nil
+           L.compact_remote = function(_, _, req)
+             called, sent = true, mare.json.encode(req.messages)
+             return nil, "server down", "server"
+           end
+           K:run(nil)
+           return called, tostring(sent), mare.json.encode(A:messages(nil))"#,
+    )
+    .await;
+    h.shutdown().await;
+    out
+}
+
+fn compact_history() -> &'static str {
+    r#"A:set_messages(nil, {
+        { role = "user", content = { { type = "text", text = "first question" } } },
+        { role = "assistant", content = { { type = "text", text = "first answer" } } },
+        { role = "user", content = { { type = "text", text = "second question" } } },
+        { role = "assistant", content = { { type = "text", text = "second answer" } } },
+    })"#
+}
+
+const TEXT_SSE: &str = "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"## Summary\\nLOCAL-FALLBACK\"}]}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n";
+
+async fn openai_host(env: &mut TestEnv, server: &MockServer) -> std::sync::Arc<mare_host::Host> {
+    env.set_var("OPENAI_API_KEY", "test-openai");
+    let h = env
+        .host()
+        .config(json!({ "model": "openai/gpt-6.1-terra", "plugins": {
+            "provider-openai": { "base_url": format!("{}/openai", server.base) },
+            "llm": { "retry_base_ms": 1, "retries": 0 },
+            "compact": { "keep_recent_tokens": 1 } } }))
+        .no_session()
+        .build()
+        .await;
+    expose(&h);
+    exec(&h, compact_history()).await;
+    global(&h, "K", h.service_table("compact").unwrap());
+    h
+}
+
+#[tokio::test]
+async fn remote_compaction_is_used_when_the_provider_has_it() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let items = json!({ "output": [
+            { "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": "STALE-INSTRUCTIONS" }] },
+            { "type": "reasoning", "encrypted_content": "STALE-REASONING" },
+            { "type": "function_call", "call_id": "c9", "name": "ls", "arguments": "{}" },
+            { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "second question" }] },
+            { "type": "compaction", "encrypted_content": "ENC-COMPACTED" }
+        ] });
+        server.route("/openai/responses/compact", vec![Resp::status(200, items.to_string())]);
+        server.route("/openai/responses", vec![Resp::sse(TEXT_SSE)]);
+        let h = openai_host(&mut env, &server).await;
+        let (ok, method): (bool, String) =
+            eval(&h, "local ok = K:run(nil); return ok == true, tostring(A:messages(nil)[1].method)").await;
+        assert!(ok);
+        assert_eq!(method, "remote");
+        assert_eq!(server.count("/openai/responses/compact"), 1);
+        // the next request replays the server's compacted history
+        h.prompt("third", json!({})).await.unwrap();
+        let req = server.requests().into_iter().rev().find(|r| r.path == "/openai/responses").expect("a request");
+        assert!(req.body.contains("ENC-COMPACTED"), "{}", req.body);
+        assert!(!req.body.contains("first answer"), "compacted turns are not resent");
+        // Codex should_keep_compacted_history_item: developer, reasoning and tool items are dropped
+        for stale in ["STALE-INSTRUCTIONS", "STALE-REASONING", "\"c9\""] {
+            assert!(!req.body.contains(stale), "{stale} must be filtered out: {}", req.body);
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn local_summary_is_the_fallback_when_remote_compaction_fails() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/openai/responses/compact", vec![Resp::status(500, r#"{"error":{"message":"boom"}}"#)]);
+        server.route("/openai/responses", vec![Resp::sse(TEXT_SSE), Resp::sse(TEXT_SSE)]);
+        let h = openai_host(&mut env, &server).await;
+        let (ok, method, text): (bool, String, String) = eval(
+            &h,
+            "local ok = K:run(nil); local m = A:messages(nil); return ok == true, tostring(m[1].method), mare.json.encode(m)",
+        )
+        .await;
+        assert!(ok, "the local summary took over");
+        assert_eq!(server.count("/openai/responses/compact"), 1, "remote was tried first");
+        assert!(text.contains("LOCAL-FALLBACK"), "{text}");
+        assert_ne!(method, "remote");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// ... and skips the provider-side stage, which takes no instructions.
+#[tokio::test]
+async fn a_compact_focus_skips_remote_compaction() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/openai/responses/compact", vec![Resp::status(200, r#"{"output":[]}"#)]);
+        server.route("/openai/responses", vec![Resp::sse(TEXT_SSE), Resp::sse(TEXT_SSE)]);
+        let h = openai_host(&mut env, &server).await;
+        assert!(eval::<bool>(&h, r#"return K:run(nil, "FOCUS") == true"#).await);
+        assert_eq!(server.count("/openai/responses/compact"), 0, "remote never sees a focus it would ignore");
+        h.shutdown().await;
+    })
+    .await
+}

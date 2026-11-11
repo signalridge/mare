@@ -1,0 +1,88 @@
+//! Tool results: resources, prompts, instructions, shaping and spill failures.
+
+use super::*;
+
+/// Resources through the three resource tools, a prompt as `/mcp__<server>__<prompt>`, the
+/// server's instructions as its system-prompt line, and result shaping: a long text is cut in
+/// the middle with the full text saved to a file, a resource link shows name and address, audio
+/// gets a note, structured content is passed along with the text.
+#[tokio::test]
+async fn mcp_resources_prompts_instructions_and_result_shaping() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "rich");
+        let entry = with(
+            fake.entry(json!({ "rich": true, "tools": ["echo", "big"], "instructions": "Docs search.\nMore detail." })),
+            json!({ "tier": "direct" }),
+        );
+        let h = env.host().config(servers(json!({ "fake": entry }))).no_session().build().await;
+        expose(&h);
+        wait_until(15, "the tools", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__big') ~= nil").await }
+        })
+        .await;
+        let (list, read): (String, String) = eval(
+            &h,
+            r#"local l = T:execute(nil, { id = "r1", name = "list_mcp_resources", arguments = {} }, {})
+               local r = T:execute(nil, { id = "r2", name = "read_mcp_resource", arguments = { server = "fake", uri = "mem://a" } }, {})
+               local function text(x) return type(x.content) == "table" and x.content[1].text or tostring(x.content) end
+               return text(l), text(r)"#,
+        )
+        .await;
+        assert!(list.contains("mem://a") && list.contains("\"server\":\"fake\""), "{list}");
+        assert_eq!(read, "body of mem://a");
+        let texts: Vec<String> = eval(
+            &h,
+            r#"local r = T:execute(nil, { id = "b1", name = "mcp__fake__big", arguments = {} }, {})
+               local out = {} for _, c in ipairs(r.content) do out[#out + 1] = c.text or c.type end return out"#,
+        )
+        .await;
+        assert!(texts[0].len() < 25_000 && texts[0].contains("chars truncated") && !texts[0].contains("MIDDLE"), "cut");
+        let path = texts[0].split("the full result is in ").nth(1).unwrap().split('…').next().unwrap();
+        assert!(std::fs::read_to_string(path).unwrap().contains("MIDDLE"), "full text saved");
+        assert!(texts[1].contains("mem://a") && texts[1].contains("read_mcp_resource"), "{}", texts[1]);
+        assert!(texts[2].contains("audio") && !texts[2].contains("AAAA"), "{}", texts[2]);
+        assert!(texts[3].contains("{\"n\":1}"), "{}", texts[3]);
+        let system: String = eval(&h, "return C:service('context'):system_prompt(nil)").await;
+        assert!(system.contains("- fake: Docs search. (tools listed below)"), "{system}");
+        let submitted: String = eval(
+            &h,
+            r#"local got
+               C:on("input/submit", function(ev) got = ev.text end)
+               C:service("commands"):run(nil, "/mcp__fake__greet world")
+               return got"#,
+        )
+        .await;
+        assert_eq!(submitted, "Hello world");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn mcp_large_result_spill_failure_is_a_tool_error() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "spill-failure");
+        let entry = with(fake.entry(json!({ "rich": true, "tools": ["big"] })), json!({ "tier": "direct" }));
+        let h = env.host().config(servers(json!({ "fake": entry }))).no_session().build().await;
+        expose(&h);
+        wait_until(15, "the tool", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__big') ~= nil").await }
+        })
+        .await;
+        let (is_error, output): (bool, String) = eval(
+            &h,
+            r#"mare.mcp.spill = function() error("disk full") end
+               local r = T:execute(nil, { id = "b1", name = "mcp__fake__big", arguments = {} }, {})
+               return r.is_error == true, mare.json.encode(r.content)"#,
+        )
+        .await;
+        assert!(is_error && output.contains("could not be saved") && output.contains("disk full"), "{output}");
+        assert!(!output.contains("chars truncated"), "a partial result must not appear successful: {output}");
+        h.shutdown().await;
+    })
+    .await
+}

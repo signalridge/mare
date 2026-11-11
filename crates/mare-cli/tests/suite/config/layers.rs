@@ -1,0 +1,155 @@
+//! Config layers: precedence, option merging, warnings, builtins, redaction.
+
+use super::*;
+
+#[tokio::test]
+async fn layers_apply_in_precedence_order_and_record_sources() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let h = setup(&mut env).await;
+        let c = h.kernel.config();
+        assert_eq!(c["model"], "faux/echo", "user init.lua beats state.json");
+        assert_eq!(c["theme_name"], "x", "state.json fills unset keys");
+        assert_eq!(c["notify"], "never", "project beats user");
+        assert_eq!(c["scroll_lines"], 9, "env beats project");
+        assert_eq!(c["editor"], "vim", "cli beats env");
+        let (model, notify, scroll, editor, state): (String, String, String, String, String) = eval(
+            &h,
+            r#"local s = mare.config_sources()
+               return s.model.layer .. " " .. (s.model.where or "?"), s.notify.layer, s.scroll_lines.layer,
+                      s.editor.layer, s.theme_name.layer"#,
+        )
+        .await;
+        assert!(model.starts_with("user ") && model.contains("init.lua:2"), "{model}");
+        assert_eq!(
+            (notify.as_str(), scroll.as_str(), editor.as_str(), state.as_str()),
+            ("project", "env MARE_SCROLL_LINES", "cli", "state")
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn plugin_opts_merge_maps_and_replace_lists() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let h = setup(&mut env).await;
+        let c = h.kernel.config();
+        assert_eq!(c["plugins"]["probe"]["a"], json!({ "x": 1, "y": 3 }));
+        assert_eq!(c["plugins"]["probe"]["list"], json!([9]));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn unknown_and_mistyped_options_warn_with_their_location() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let h = setup(&mut env).await;
+        let warnings: Vec<String> = eval(&h, "return mare.config_warnings()").await;
+        let joined = warnings.join("\n");
+        assert!(joined.contains("unknown option `modle` — did you mean `model`?"), "{joined}");
+        assert!(joined.contains("option `effort` expects a string, got number"), "{joined}");
+        assert!(joined.contains("init.lua:"), "{joined}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn builtins_can_be_disabled_and_replaced_without_breaking_the_rest() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let h = setup(&mut env).await;
+        let names = h.kernel.def_names();
+        assert!(!names.iter().any(|n| n == "usage" || n == "file-ref"), "{names:?}");
+        assert!(eval::<bool>(&h, "return mare._my_notify == true").await, "user plugin replaces the disabled builtin");
+        let res = h.prompt("hello", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn prompt_remove_hides_global_and_agent_scoped_sections() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let h = setup(&mut env).await;
+        global(&h, "CX", h.service_table("context").unwrap());
+        global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
+        let leaked: bool = eval(
+            &h,
+            r#"CX:section(RC, { name = "probe-sec", text = "GLOBAL-PROBE" })
+               CX:section(RC, { name = "probe-sec", agent = "worker", text = "AGENT-PROBE" })
+               CX:invalidate(RC)
+               local a = CX:system_prompt(RC, nil, nil) or ""
+               local b = CX:system_prompt(RC, nil, "worker") or ""
+               return (a .. b):find("PROBE") ~= nil"#,
+        )
+        .await;
+        assert!(!leaked, "removed section still in the system prompt");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn config_views_redact_sensitive_values_without_changing_config() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let h = setup(&mut env).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
+        let views: (String, String, String) = eval(
+            &h,
+            r#"
+            mare.config.providers = { example = {
+              api_key = 'FAKE_KEY_SENTINEL', headers = { ['X-Custom'] = 'FAKE_HEADER_SENTINEL' },
+              query_params = { routing = 'FAKE_QUERY_SENTINEL' },
+              base_url = 'https://example.invalid/?routing=FAKE_URL_SENTINEL',
+              note = 'proxy: https://FAKE_USERINFO_SENTINEL@example.invalid/path' } }
+            mare.config.plugins.probe.private_value = 'FAKE_PLUGIN_SENTINEL'
+            mare.config_sensitive('plugins.probe.private_value')
+            mare._sources['plugins.probe.private_value'] = { layer = 'user' }
+            local select, overlay, connected = ui.select, ui.overlay, ui.connected
+            ui.connected = function() return true end
+            ui.select = function(opts) mare._captured_config = mare.json.encode(opts); return nil end
+            ui.overlay = function(_, node) mare._captured_overlay = mare.json.encode(node) end
+            CM:run(RC, '/config')
+            local full = mare._captured_config
+            CM:run(RC, '/config providers')
+            local filtered = mare._captured_overlay
+            CM:run(RC, '/config plugins.probe.private_value')
+            local plugin = mare._captured_overlay
+            ui.select, ui.overlay, ui.connected = select, overlay, connected
+            return full, filtered, plugin
+        "#,
+        )
+        .await;
+        for view in [&views.0, &views.1, &views.2] {
+            for sentinel in [
+                "FAKE_KEY_SENTINEL",
+                "FAKE_HEADER_SENTINEL",
+                "FAKE_QUERY_SENTINEL",
+                "FAKE_URL_SENTINEL",
+                "FAKE_USERINFO_SENTINEL",
+                "FAKE_PLUGIN_SENTINEL",
+            ] {
+                assert!(!view.contains(sentinel), "{sentinel} leaked: {view}");
+            }
+        }
+        assert!(views.0.contains("[REDACTED]"));
+        assert!(views.1.contains("[REDACTED]"));
+        assert!(views.2.contains("[REDACTED]"));
+        assert_eq!(eval::<String>(&h, "return mare.config.providers.example.api_key").await, "FAKE_KEY_SENTINEL");
+        assert_eq!(
+            eval::<String>(&h, "return mare.config.providers.example.note").await,
+            "proxy: https://FAKE_USERINFO_SENTINEL@example.invalid/path"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

@@ -1,0 +1,359 @@
+//! The local summary request: what it keeps, drops and merges.
+
+use super::*;
+
+#[tokio::test]
+async fn the_most_recent_user_message_is_kept_and_truncated_to_the_budget() {
+    local(async {
+        let env = TestEnv::new().await;
+        // one long turn: a huge request (over the 20k user budget), then work; the cut lands
+        // inside the turn, so the request itself is in the summarized range
+        let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1 } } });
+        let h = env
+            .host()
+            .faux(json!([{ "text": "## Summary\nS" }, { "text": "## Turn\nT" }]))
+            .config(cfg)
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"BIG = "BIG-START " .. string.rep("requirement ", 15000) .. "BIG-END"
+               local msgs = { { role = "user", content = { { type = "text", text = BIG } } } }
+               for i = 1, 6 do
+                   msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "step " .. i } } }
+               end
+               A:set_messages(nil, msgs)"#,
+        )
+        .await;
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (ok, kept, tokens): (bool, String, i64) = eval(
+            &h,
+            r#"local ok = K:run(nil)
+               for _, m in ipairs(A:messages(nil)) do
+                   if m.role == "user" and not m.compaction then
+                       local t = m.content[1].text
+                       return ok == true, t, mare.text.tokens(t)
+                   end
+               end
+               return ok == true, "", 0"#,
+        )
+        .await;
+        assert!(ok);
+        assert!(kept.starts_with("BIG-START "), "the newest user message is kept: {}", &kept[..kept.len().min(60)]);
+        assert!(!kept.contains("BIG-END") && kept.contains("truncated"), "truncated to what is left of the budget");
+        assert!(tokens <= 20_100, "within the 20k user budget: {tokens}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Mid-turn compaction follows Codex (SPEC §5.5.1 part three): the whole turn goes into the
+/// summary, which is the last message; the turn's prompt is kept verbatim before it. The
+/// summary request reports its usage as `compact`, the conversation's as `agent`.
+#[tokio::test]
+async fn mid_turn_compaction_puts_the_summary_last() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "ls", "arguments": { "path": "." } }] },
+            { "text": "## Summary\nMID-TURN" },
+            { "text": "done" }
+        ]);
+        let h = env.host().faux(script).build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(
+            &h,
+            r#"PURPOSES, ORDER = {}, nil
+               C:on("llm/usage", function(ev) PURPOSES[#PURPOSES + 1] = ev.purpose end)
+               -- compact right before the request that follows the tool results (an overflow
+               -- there runs the same staged compaction)
+               C:on("context/transform", function(msgs)
+                   if msgs[#msgs].role ~= "tool_result" or DONE then return msgs end
+                   DONE = true
+                   assert(K:run(nil, nil, { reason = "overflow" }))
+                   local roles = {}
+                   for _, m in ipairs(A:messages(nil)) do
+                       roles[#roles + 1] = m.compaction and "summary" or m.role
+                   end
+                   ORDER = table.concat(roles, ",")
+                   return table.copy(A:messages(nil))
+               end, { priority = -10 })"#,
+        )
+        .await;
+        let res = h.prompt("go", json!({})).await.unwrap();
+        assert_eq!(res["text"], "done", "{res}");
+        let (order, purposes): (String, String) = eval(&h, "return ORDER, table.concat(PURPOSES, ',')").await;
+        assert_eq!(order, "user,summary", "the turn's prompt kept before the summary, nothing after it");
+        assert_eq!(purposes, "agent,compact,agent");
+        let kept: String = eval(&h, "return A:messages(nil)[1].content[1].text").await;
+        assert_eq!(kept, "go");
+        h.shutdown().await;
+        // the persisted compaction rebuilds the same context
+        let h = env.host().faux(json!([])).resume().build().await;
+        expose(&h);
+        let roles: String = eval(
+            &h,
+            r#"local roles = {}
+               for _, m in ipairs(A:messages(nil)) do roles[#roles + 1] = m.compaction and "summary" or m.role end
+               return table.concat(roles, ",")"#,
+        )
+        .await;
+        assert_eq!(roles, "user,summary,assistant");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_local_summary_merges_the_previous_summary_with_newer_messages() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
+        let script = json!([{ "text": "## Summary\nFIRST-SUMMARY" }, { "text": "## Summary\nSECOND-SUMMARY" }]);
+        let h = env.host().faux(script).config(cfg).no_session().build().await;
+        expose(&h);
+        exec(&h, &long_history(3)).await;
+        // a trailing user message: the cut lands on it (no split turn, one request per run)
+        exec(&h, r#"local m = A:messages(nil) m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL-1" } } } A:set_messages(nil, m)"#).await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, RECORD_REQUESTS).await;
+        global(&h, "K", h.service_table("compact").unwrap());
+        assert!(eval::<bool>(&h, "return K:run(nil) == true").await);
+        // newer messages after the first summary, then a second compaction
+        exec(
+            &h,
+            r#"local m = A:messages(nil)
+               for i = 1, 3 do
+                   m[#m + 1] = { role = "user", content = { { type = "text", text = ("NEW-%d "):format(i) .. string.rep("words ", 50) } } }
+                   m[#m + 1] = { role = "assistant", content = { { type = "text", text = "ack" } } }
+               end
+               m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL-2" } } }
+               A:set_messages(nil, m)"#,
+        )
+        .await;
+        assert!(eval::<bool>(&h, "return K:run(nil) == true").await);
+        let sent: Vec<String> = eval(&h, "return SENT").await;
+        assert_eq!(sent.len(), 2, "one request per compaction");
+        let second = &sent[1];
+        assert!(second.contains("<previous-summary>") && second.contains("FIRST-SUMMARY"), "{second}");
+        assert!(second.contains("NEW-1 "), "the newer messages are merged in");
+        assert!(!second.contains("OLD-1 "), "what the previous summary covers is not resent: {second}");
+        let text: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        assert!(text.contains("SECOND-SUMMARY"), "{text}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// History: an earlier summary, then a tool call with a big result, then more turns.
+const TOOL_HISTORY: &str = r#"A:set_messages(nil, {
+    { role = "user", compaction = true, summary = "PREV-SUMMARY", content = { { type = "text", text = "<summary>PREV-SUMMARY</summary>" } } },
+    { role = "user", content = { { type = "text", text = "list files" } } },
+    { role = "assistant", content = { { type = "tool_call", id = "c1", name = "ls", arguments = { path = "OLD-ARGS" } } } },
+    { role = "tool_result", tool_call_id = "c1", tool_name = "ls", content = { { type = "text", text = "OLD-RESULT" } } },
+    { role = "assistant", content = { { type = "text", text = "listed" } } },
+    { role = "user", content = { { type = "text", text = "KEEP-ME question" } } },
+    { role = "assistant", content = { { type = "text", text = "answer" } } },
+    { role = "user", content = { { type = "text", text = "last" } } },
+})"#;
+
+#[tokio::test]
+async fn an_overlong_summary_request_drops_the_oldest_tool_call_together_with_its_result() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
+        let overflow = json!({ "error": "context length exceeded", "kind": "context_overflow", "retryable": false });
+        let script = json!([overflow, overflow, { "text": "## Summary\nAFTER-DROP" }]);
+        let h = env.host().faux(script).config(cfg).no_session().build().await;
+        expose(&h);
+        exec(&h, TOOL_HISTORY).await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, RECORD_REQUESTS).await;
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (ok, text): (bool, String) =
+            eval(&h, "local ok = K:run(nil); return ok == true, mare.json.encode(A:messages(nil))").await;
+        assert!(ok, "the lossy summary still commits");
+        let sent: Vec<String> = eval(&h, "return SENT").await;
+        assert_eq!(sent.len(), 3);
+        // first retry: the oldest unit ("list files") is gone; second: the tool call AND its result
+        let last = &sent[2];
+        assert!(!last.contains("OLD-ARGS") && !last.contains("OLD-RESULT"), "call and result dropped together: {last}");
+        for s in &sent[..2] {
+            assert_eq!(s.contains("OLD-ARGS"), s.contains("OLD-RESULT"), "never one without the other: {s}");
+        }
+        assert!(last.contains("KEEP-ME"), "only the oldest units are dropped");
+        assert!(
+            text.contains("AFTER-DROP") && text.contains("did not fit"),
+            "the summary says what was left out: {text}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_previous_summary_is_never_dropped_from_a_summary_request() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
+        let overflow = json!({ "error": "context length exceeded", "kind": "context_overflow", "retryable": false });
+        let script = json!([overflow, overflow, overflow, { "text": "## Summary\nS" }]);
+        let h = env.host().faux(script).config(cfg).no_session().build().await;
+        expose(&h);
+        exec(&h, TOOL_HISTORY).await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, RECORD_REQUESTS).await;
+        global(&h, "K", h.service_table("compact").unwrap());
+        let _ = eval::<bool>(&h, "return K:run(nil) == true").await;
+        let sent: Vec<String> = eval(&h, "return SENT").await;
+        assert!(sent.len() >= 3, "{}", sent.len());
+        for s in &sent {
+            assert!(s.contains("PREV-SUMMARY"), "every attempt keeps the earlier summary: {s}");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_single_message_larger_than_the_window_fails_without_replacing() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
+        let h = env.host().faux(json!([{ "text": "## Summary\nS" }])).config(cfg).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"A:set_messages(nil, {
+                { role = "user", content = { { type = "text", text = "huge paste " .. string.rep("x", 420000) } } },
+                { role = "assistant", content = { { type = "text", text = "ok" } } },
+                { role = "user", content = { { type = "text", text = "next" } } },
+                { role = "assistant", content = { { type = "text", text = "done" } } },
+            })"#,
+        )
+        .await;
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (ok, err, n): (bool, String, i64) =
+            eval(&h, "local ok, err = K:run(nil); return ok == true, tostring(err), #A:messages(nil)").await;
+        assert!(!ok);
+        assert!(err.contains("tokens") && err.contains("window allows") && err.contains("nothing replaced"), "{err}");
+        assert_eq!(n, 4, "history untouched");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// /compact twice with nothing new: no model call and the kept user messages stay (pi
+/// compaction.ts:901); a later compaction lets earlier kept messages compete again (Codex
+/// compact.rs:526-545); the previous summary is sent once, without mare's footer and lists.
+#[tokio::test]
+async fn compacting_again_reuses_the_kept_messages_and_sends_the_previous_summary_once() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1 } } });
+        let script = json!([{ "text": "## Summary\nFIRST-SUMMARY" }, { "text": "## Summary\nSECOND-SUMMARY" }]);
+        let h = env.host().faux(script).config(cfg).build().await;
+        expose(&h);
+        exec(&h, &long_history(3)).await;
+        exec(&h, r#"local m = A:messages(nil) m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL-1" } } } A:set_messages(nil, m)"#).await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, RECORD_REQUESTS).await;
+        global(&h, "K", h.service_table("compact").unwrap());
+        let kept = r#"local out = {} for _, m in ipairs(A:messages(nil)) do if m.preserved then out[#out + 1] = m.content[1].text:sub(1, 6) end end return table.concat(out, ",")"#;
+        assert!(eval::<bool>(&h, "return K:run(nil) == true").await);
+        let first_kept: String = eval(&h, kept).await;
+        assert_eq!(first_kept, "OLD-1 ,OLD-2 ,OLD-3 ", "recent user messages are kept verbatim");
+        let (again, err): (bool, String) = eval(&h, "local ok, e = K:run(nil) return ok == true, tostring(e)").await;
+        assert!(!again && err.contains("nothing to compact"), "{err}");
+        assert_eq!(eval::<i64>(&h, "return #SENT").await, 1, "no model call for nothing new");
+        assert_eq!(eval::<String>(&h, kept).await, first_kept, "the kept messages survive");
+        exec(&h, r#"local m = A:messages(nil)
+            m[#m + 1] = { role = "assistant", content = { { type = "text", text = "ack" } } }
+            m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL-2" } } }
+            A:set_messages(nil, m)"#).await;
+        assert!(eval::<bool>(&h, "return K:run(nil) == true").await);
+        let second_kept: String = eval(&h, kept).await;
+        assert_eq!(second_kept, "OLD-1 ,OLD-2 ,OLD-3 ,TAIL-1", "earlier kept messages compete again");
+        let sent: Vec<String> = eval(&h, "return SENT").await;
+        let req = &sent[1];
+        assert_eq!(req.matches("FIRST-SUMMARY").count(), 1, "the previous summary goes in once: {req}");
+        assert!(!req.contains("<recovery>") && !req.contains("Context Recovery"), "no recovery footer: {req}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// /compact <focus> reaches the split-turn summary too (pi compaction.ts:1079)...
+#[tokio::test]
+async fn a_compact_focus_reaches_the_turn_prefix_summary() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
+        let h = env
+            .host()
+            .faux(json!([{ "text": "## Summary\nS" }, { "text": "## Turn\nT" }]))
+            .config(cfg)
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        exec(&h, &long_history(2)).await;
+        exec(
+            &h,
+            r#"local m = A:messages(nil)
+            m[#m + 1] = { role = "user", content = { { type = "text", text = "do the work" } } }
+            for i = 1, 3 do m[#m + 1] = { role = "assistant", content = { { type = "text", text = "step " .. i } } } end
+            A:set_messages(nil, m)"#,
+        )
+        .await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, RECORD_REQUESTS).await;
+        global(&h, "K", h.service_table("compact").unwrap());
+        assert!(eval::<bool>(&h, r#"return K:run(nil, "FOCUS-ON-TESTS") == true"#).await);
+        let sent: Vec<String> = eval(&h, "return SENT").await;
+        assert_eq!(sent.len(), 2, "history summary + turn prefix");
+        for s in &sent {
+            assert!(s.contains("Additional focus: FOCUS-ON-TESTS"), "{s}");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A summary request that doesn't fit first cuts tool results to 2000 characters in the request
+/// copy (pi utils.ts:95, :150), and only then drops the oldest units.
+#[tokio::test]
+async fn an_overlong_summary_request_trims_tool_results_before_dropping_anything() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
+        let overflow = json!({ "error": "context length exceeded", "kind": "context_overflow", "retryable": false });
+        let h = env.host().faux(json!([overflow, { "text": "## Summary\nS" }])).config(cfg).no_session().build().await;
+        expose(&h);
+        exec(&h, r#"A:set_messages(nil, {
+            { role = "user", content = { { type = "text", text = "FIRST-REQUEST" } } },
+            { role = "assistant", content = { { type = "tool_call", id = "c1", name = "ls", arguments = { path = "CALL-ARGS" } } } },
+            { role = "tool_result", tool_call_id = "c1", content = { { type = "text", text = "RESULT-HEAD " .. string.rep("z", 9000) .. " RESULT-END" } } },
+            { role = "assistant", content = { { type = "text", text = "listed" } } },
+            { role = "user", content = { { type = "text", text = "last" } } },
+        })"#).await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, RECORD_REQUESTS).await;
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (ok, text): (bool, String) =
+            eval(&h, "local ok = K:run(nil) return ok == true, mare.json.encode(A:messages(nil))").await;
+        assert!(ok);
+        let sent: Vec<String> = eval(&h, "return SENT").await;
+        assert_eq!(sent.len(), 2);
+        assert!(sent[0].contains("RESULT-END"), "the first attempt sends the result as is");
+        let retry = &sent[1];
+        assert!(retry.contains("RESULT-HEAD") && !retry.contains("RESULT-END"), "cut to 2000 characters");
+        assert!(retry.contains("more characters truncated") && retry.contains("FIRST-REQUEST") && retry.contains("CALL-ARGS"));
+        assert!(!text.contains("did not fit"), "nothing was dropped: {text}");
+        h.shutdown().await;
+    })
+    .await
+}

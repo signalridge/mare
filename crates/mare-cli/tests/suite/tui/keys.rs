@@ -1,0 +1,431 @@
+//! SPEC §6.8.1: Esc, Ctrl+C and Ctrl+D in every state.
+
+use super::*;
+
+/// SE bug 2: Esc Esc rewinds only with an empty input (Codex app_backtrack.rs:150); with a
+/// draft it does nothing, and a rewind never puts the old prompt over a draft. SPEC §6.8.1 row 1:
+/// it opens the /undo picker (newest prompt first) instead of rewinding one prompt at once.
+#[tokio::test]
+async fn double_esc_never_overwrites_a_draft() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "first answer" }, { "text": "second answer" }]), 80, 24).await;
+        t.submit("question one").await;
+        t.idle().await;
+        t.submit("question two").await;
+        t.idle().await;
+        t.vt.type_str("my draft");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        for _ in 0..5 {
+            t.step().await;
+        }
+        assert_eq!(t.vt.editor_text(), "my draft", "a draft is never replaced");
+        // emptied, Esc Esc rewinds: the last prompt comes back to the input
+        t.key(KeyCode::Char('c'), Modifiers::CONTROL);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the rewind picker", |s| s.contains("Rewind the conversation") && s.contains("question one")).await;
+        assert_eq!(t.vt.editor_text(), "", "the picker rewinds nothing by itself");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        let end = Instant::now() + WAIT;
+        while t.vt.editor_text() != "question two" {
+            assert!(Instant::now() < end, "no rewind; input: {:?}", t.vt.editor_text());
+            t.step().await;
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn ctrl_d_without_jobs_exits_at_once() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.key(KeyCode::Char('d'), Modifiers::CONTROL);
+        t.step().await;
+        assert!(t.vt.quit_requested());
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------------------------
+// SPEC §6.8.1: Esc, Ctrl+C and Ctrl+D in every state (one test per row group of the table)
+// ---------------------------------------------------------------------------------------------
+
+/// Rows 1, 2 and 11 (idle): Esc never clears a draft, single or multi-line; Ctrl+D deletes
+/// forward on a draft and exits on an empty input; Ctrl+C clears a draft into the history
+/// (the editor's undo, Ctrl+_, restores it) without arming the exit, and on an empty input exits on the second press.
+#[tokio::test]
+async fn idle_keys_keep_drafts_and_exit_on_two_ctrl_c() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.vt.type_str("my draft");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "my draft", "Esc never clears a draft");
+        t.key(KeyCode::Home, Modifiers::NONE);
+        t.ctrl('d');
+        assert_eq!(t.vt.editor_text(), "y draft", "Ctrl+D deletes the character after the cursor");
+        t.ctrl('c');
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "");
+        assert!(!t.screen().contains("again to exit"), "clearing a draft doesn't arm the exit");
+        t.ctrl('_');
+        assert_eq!(t.vt.editor_text(), "y draft", "undo brings the cleared draft back");
+        t.ctrl('c');
+        t.key(KeyCode::Up, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "y draft", "the cleared draft went into the history");
+        t.ctrl('c');
+        // multi-line (row 11): same as a one-line draft
+        t.vt.type_str("line one");
+        t.key(KeyCode::Enter, Modifiers::SHIFT);
+        t.vt.type_str("line two");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "line one\nline two");
+        t.ctrl('c');
+        assert_eq!(t.vt.editor_text(), "");
+        // empty: the first Ctrl+C only says how to exit, the second exits
+        t.ctrl('c');
+        t.until("the exit hint", |s| s.contains("Press Ctrl+C again to exit")).await;
+        assert!(!t.vt.quit_requested());
+        t.ctrl('c');
+        assert!(t.vt.quit_requested(), "two presses within 2 s exit");
+    })
+    .await
+}
+
+/// Row 3 (an answer streaming): Ctrl+D never exits (it says how to stop); Ctrl+C clears a draft
+/// before it interrupts; Esc interrupts and gives the queued messages back above the draft; the
+/// interrupt marker for the model never shows; only after the interrupt does Ctrl+C arm the exit.
+#[tokio::test]
+async fn streaming_keys_interrupt_and_give_queued_messages_back() {
+    local(async {
+        let slow = "z".repeat(4000);
+        let mut t = Term::new(json!([{ "text": slow, "delay_ms": 20 }]), 80, 24).await;
+        t.submit("go slowly").await;
+        t.until("streaming", |s| s.contains("zzzzzzzz")).await;
+        t.ctrl('d');
+        t.until("the stop hint", |s| s.contains("Ctrl+C to stop")).await;
+        assert!(!t.vt.quit_requested() && t.vt.busy(), "Ctrl+D doesn't exit or stop while working");
+        t.vt.type_str("queued message");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("the queued message", |s| s.contains("↳ queued message")).await;
+        t.vt.type_str("scratch");
+        t.ctrl('c');
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "", "a draft is cleared first");
+        assert!(t.vt.busy(), "…without interrupting");
+        t.vt.type_str("my draft");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until_vt("the turn to end", |t| !t.vt.busy()).await;
+        t.until_vt("the queue back in the input", |t| t.vt.editor_text() == "queued message\n\nmy draft").await;
+        t.until("the interrupted answer", |s| s.contains("Interrupted")).await;
+        let h = t.history();
+        assert!(!h.contains("turn_aborted"), "the model-only marker never shows:\n{h}");
+        t.ctrl('c');
+        assert_eq!(t.vt.editor_text(), "");
+        t.ctrl('c');
+        t.until("the exit hint", |s| s.contains("Press Ctrl+C again to exit")).await;
+        assert!(!t.vt.quit_requested(), "the interrupt didn't count toward the exit");
+    })
+    .await
+}
+
+/// SPEC §6.8: with messages queued, ↑ selects one (↑/↓ move), Enter loads it into the input,
+/// Enter saves it back at the same place, Esc puts it back unchanged and never interrupts the
+/// turn, Delete removes the selected one; the queue handed back by an interrupt is in order.
+#[tokio::test]
+async fn a_queued_message_is_chosen_and_edited_in_place() {
+    local(async {
+        let slow = "z".repeat(4000);
+        let mut t = Term::new(json!([{ "text": slow, "delay_ms": 20 }]), 80, 24).await;
+        t.submit("go slowly").await;
+        t.until("streaming", |s| s.contains("zzzzzzzz")).await;
+        for m in ["first", "second", "third"] {
+            t.vt.type_str(m);
+            t.key(KeyCode::Enter, Modifiers::NONE);
+            t.until("the message queued", |s| s.contains(&format!("↳ {m}"))).await;
+        }
+        // ↑ selects the newest, ↑ again the one before it
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.until("the newest selected", |s| s.contains("▸ third")).await;
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.until("the one before selected", |s| s.contains("▸ second") && s.contains("↳ third")).await;
+        // Enter loads it; Esc puts it back unchanged and the turn goes on
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("the message in the input", |t| t.vt.editor_text() == "second").await;
+        t.until("marked as being edited", |s| s.contains("✎ second") && s.contains("(editing)")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until_vt("the input empty again", |t| t.vt.editor_text().is_empty()).await;
+        t.until("the queue unchanged", |s| s.contains("↳ second") && !s.contains("(editing)")).await;
+        assert!(t.vt.busy(), "Esc on a queue edit never interrupts the turn");
+        // edit "second" and save it: same place, new text, nothing new queued
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("the message in the input", |t| t.vt.editor_text() == "second").await;
+        t.vt.type_str(" edited");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("the edit saved", |s| s.contains("↳ second edited") && !s.contains("(editing)")).await;
+        t.until_vt("the input empty", |t| t.vt.editor_text().is_empty()).await;
+        // Delete removes the selected one
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.until("the oldest selected", |s| s.contains("▸ first")).await;
+        t.key(KeyCode::Delete, Modifiers::NONE);
+        t.until("it removed", |s| !s.contains("first") && s.contains("▸ second edited")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        assert!(t.vt.busy(), "Esc leaves the selection without interrupting");
+        // the interrupt hands back what is left, in order
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until_vt("the turn to end", |t| !t.vt.busy()).await;
+        t.until_vt("the queue back in the input", |t| t.vt.editor_text() == "second edited\n\nthird").await;
+    })
+    .await
+}
+
+/// Whether a process runs with exactly this command line (`ps`, macOS and Linux).
+#[cfg(unix)]
+fn process_running(command_line: &str) -> bool {
+    let out = std::process::Command::new("ps").args(["-axo", "args="]).output().expect("ps");
+    String::from_utf8_lossy(&out.stdout).lines().any(|l| l.trim() == command_line)
+}
+
+/// Row 4 (a command running): Esc interrupts and the working line says how to force the stop;
+/// Ctrl+C then forces it (the real SIGKILL is covered in tui_pty.rs).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_running_command_stops_on_esc_and_ctrl_c_forces_it() {
+    local(async {
+        // The shell runs `trap` before it starts the sleep, so a process whose whole command line
+        // is this (odd) `sleep` says the traps are in place: a stop sent earlier kills the shell
+        // at once and never shows "stopping…" (a race under load). The tool's sandbox lets the
+        // command write no marker file, and its output is shown only when it ends.
+        const NAP: &str = "sleep 30.25";
+        let script = json!([
+            // ignores every polite signal (Linux stops start with INT/HUP, macOS with TERM), so
+            // the stop always reaches "stopping…" and only the second Ctrl+C's SIGKILL ends it; a
+            // command that exits on the first signal rightly shows "interrupted" at once
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": format!("trap '' INT TERM HUP; {NAP}"), "description": "nap" } }] },
+            { "text": "unreachable" }
+        ]);
+        let cfg = json!({ "plugins": { "permissions": { "preset": "full-access" } } });
+        let mut t = Term::with(script, cfg, 80, 20).await;
+        t.submit("nap").await;
+        t.until("the command running", |s| s.contains("esc to interrupt") && s.contains("nap")).await;
+        t.until_vt("the command to have set its traps", |_| process_running(NAP)).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the stopping hint", |s| s.contains("stopping… (Ctrl+C again to force)")).await;
+        // a forced stop reaches only trees already registered (or registering within 3 s)
+        t.until_vt("the cancellation to reach the command's process tree", |_| mare_binding::stopping::active()).await;
+        t.ctrl('c');
+        t.until_vt("the turn to end", |t| !t.vt.busy()).await;
+        assert!(!t.vt.quit_requested());
+    })
+    .await
+}
+
+/// Row 5 (the approval dialog): Esc denies this call and the turn goes on; Ctrl+C denies and
+/// ends the turn.
+#[tokio::test]
+async fn approval_esc_denies_the_call_and_ctrl_c_also_stops_the_turn() {
+    local(async {
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "a.txt", "content": "A" } }] },
+            { "text": "went on after the denial" },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "b.txt", "content": "B" } }] },
+            { "text": "never said" }
+        ]);
+        let cfg = json!({ "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } });
+        let mut t = Term::with(script, cfg, 80, 24).await;
+        let cwd = t._env.cwd.clone();
+        t.submit("write a").await;
+        t.until("the approval dialog", |s| s.contains("Allow once") && s.contains("deny and stop")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.idle().await;
+        assert!(!cwd.join("a.txt").exists());
+        assert!(t.history().contains("went on after the denial"), "Esc denies the call, the turn goes on");
+        t.submit("write b").await;
+        t.until("the second dialog", |s| s.contains("Allow once")).await;
+        t.ctrl('c');
+        t.idle().await;
+        assert!(!cwd.join("b.txt").exists());
+        let h = t.history();
+        assert!(!h.contains("never said"), "Ctrl+C ends the turn:\n{h}");
+        assert!(!t.vt.quit_requested());
+    })
+    .await
+}
+
+/// Rows 6 and 7: an overlay closes on Esc or Ctrl+C and ignores Ctrl+D; the completion menu
+/// closes on Esc or Ctrl+C (never an interrupt, never clearing the input) and ignores Ctrl+D.
+#[tokio::test]
+async fn overlays_and_the_completion_menu_take_esc_and_ctrl_c_first() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.vt.dismiss_notices();
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("the key menu", |s| s.contains("clear-or-quit")).await;
+        t.ctrl('d');
+        t.step().await;
+        assert!(t.screen().contains("clear-or-quit") && !t.vt.quit_requested(), "Ctrl+D does nothing over an overlay");
+        t.ctrl('c');
+        t.until("the menu to close", |s| s.contains("Ask mare")).await;
+        assert!(!t.screen().contains("again to exit"), "closing the overlay isn't half an exit");
+        // the Ctrl+T transcript closes on Ctrl+C too
+        t.ctrl('t');
+        t.step().await;
+        t.ctrl('c');
+        t.until("back from the transcript", |s| s.contains("Ask mare")).await;
+        for key in ['\x1b', 'c'] {
+            t.vt.type_str("/");
+            t.until("the completion menu", |s| s.contains("/compact")).await;
+            t.ctrl('d');
+            t.step().await;
+            assert_eq!(t.vt.editor_text(), "/", "Ctrl+D does nothing with the menu open");
+            if key == '\x1b' {
+                t.key(KeyCode::Escape, Modifiers::NONE);
+            } else {
+                t.ctrl('c');
+            }
+            t.until("the menu to close", |s| !s.contains("/compact")).await;
+            assert_eq!(t.vt.editor_text(), "/", "only the menu closes");
+            t.key(KeyCode::Backspace, Modifiers::NONE);
+        }
+        assert!(!t.vt.quit_requested());
+    })
+    .await
+}
+
+/// Row 8 (`!` shell mode): Esc on a bare `!` leaves the mode; Esc aborts a running `!cmd` (and
+/// isn't half a double-Esc); Ctrl+C aborts one too.
+#[cfg(unix)]
+#[tokio::test]
+async fn shell_mode_esc_leaves_it_and_esc_or_ctrl_c_abort_the_command() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.vt.type_str("!");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "", "Esc on an empty shell line leaves shell mode");
+        t.vt.type_str("!ls");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "!ls", "with a command typed, Esc keeps it");
+        t.ctrl('c');
+        for stop in ['\x1b', 'c'] {
+            let t0 = Instant::now();
+            t.submit("!sleep 30").await;
+            t.until("the command running", |s| s.contains("Running sleep 30")).await;
+            if stop == '\x1b' {
+                t.key(KeyCode::Escape, Modifiers::NONE);
+            } else {
+                t.ctrl('c');
+            }
+            t.until_vt("the command to stop", |t| !t.vt.busy()).await;
+            assert!(t0.elapsed() < Duration::from_secs(25), "the stop waited for the 30 s sleep");
+            t.until("the abort note", |s| s.contains("[command aborted]")).await;
+            if stop == '\x1b' {
+                // had the aborting Esc counted, this one would complete a double-Esc (/undo)
+                t.vt.dismiss_notices();
+                t.key(KeyCode::Escape, Modifiers::NONE);
+                for _ in 0..5 {
+                    t.step().await;
+                }
+                assert!(!t.screen().contains("Nothing to undo"), "the abort wasn't half a double-Esc");
+                tokio::time::sleep(Duration::from_millis(700)).await;
+            }
+        }
+    })
+    .await
+}
+
+/// Row 9 (compaction running): Esc cancels it quietly — no error, the conversation as it was.
+#[tokio::test]
+async fn esc_cancels_a_compaction_without_an_error() {
+    local(async {
+        let slow = format!("## Summary\n{}", "s".repeat(4000));
+        let script = json!([{ "text": "a1" }, { "text": "a2" }, { "text": slow, "delay_ms": 20 }]);
+        let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
+        let mut t = Term::with(script, cfg, 80, 24).await;
+        t.submit("one").await;
+        t.idle().await;
+        t.submit("two").await;
+        t.idle().await;
+        t.submit("/compact").await;
+        t.until("the compaction running", |s| s.contains("Compacting conversation")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the quiet cancel", |s| s.contains("Compaction cancelled")).await;
+        t.until_vt("the working line to go", |t| !t.vt.busy()).await;
+        let s = t.screen();
+        assert!(!s.contains("failed") && !s.contains("skipped") && !s.contains("incomplete"), "{s}");
+        let h = t.history();
+        assert!(h.contains("a1") && h.contains("a2") && !h.contains("Compacted conversation"), "{h}");
+    })
+    .await
+}
+
+/// "另外": with a selection in the live area, Ctrl+C copies it — no clear, no interrupt.
+#[tokio::test]
+async fn ctrl_c_with_a_selection_copies_it() {
+    local(async {
+        use mare_tui::tty::{MouseButton, MouseEventKind};
+        unsafe { std::env::set_var("MARE_TEST_CLIPBOARD", "osc52") };
+        // a full screen puts the live area at the bottom, where select mode maps mouse rows
+        let body: String = (1..=40).map(|i| format!("line {i}\n\n")).collect();
+        let mut t = Term::new(json!([{ "text": body }]), 70, 16).await;
+        t.submit("fill the screen").await;
+        t.idle().await;
+        t.vt.type_str("keep me");
+        t.vt.action("select-mode");
+        t.until("the select-mode hints", |s| s.contains("drag select text")).await;
+        let screen = t.screen();
+        let (row, line) = screen.lines().enumerate().find(|(_, l)| l.contains("keep me")).expect("the input");
+        let col = line.find("keep me").map(|b| line[..b].chars().count()).unwrap() as u16;
+        t.vt.mouse(MouseEventKind::Down(MouseButton::Left), col, row as u16);
+        t.vt.mouse(MouseEventKind::Drag(MouseButton::Left), col + 3, row as u16);
+        t.step().await;
+        let _ = t.vt.output();
+        t.ctrl('c');
+        let out = String::from_utf8_lossy(&t.vt.output()).into_owned();
+        assert!(out.contains(&mare_binding::clipboard::osc52_sequence("keep", false).unwrap()), "{out:?}");
+        assert_eq!(t.vt.editor_text(), "keep me", "the draft stays");
+        assert!(!t.vt.selecting());
+        unsafe { std::env::remove_var("MARE_TEST_CLIPBOARD") };
+    })
+    .await
+}
+
+/// Row 4b: under a running shell command the working line names the key that moves it to the
+/// background; Ctrl+B does it and the turn goes on. Inside tmux (Ctrl+B is its prefix: tmux
+/// passes it on after two presses) the hint asks for two presses and names the conflict.
+#[cfg(unix)]
+#[tokio::test]
+async fn ctrl_b_moves_a_running_command_to_the_background() {
+    local(async {
+        let cfg = json!({ "plugins": { "permissions": { "preset": "full-access" } } });
+        for tmux in [false, true] {
+            let script = json!([
+                { "tool_calls": [{ "name": "bash", "arguments": { "command": "sleep 30", "description": "long nap" } }] },
+                { "text": "carried on" }
+            ]);
+            if tmux {
+                unsafe { std::env::set_var("TMUX", "/tmp/tmux-test,1,0") };
+            }
+            let mut t = Term::with(script, cfg.clone(), 120, 20).await;
+            if tmux {
+                unsafe { std::env::remove_var("TMUX") };
+            }
+            t.submit("nap").await;
+            let want = if tmux { "ctrl+b ctrl+b to run in background (tmux prefix)" } else { "· ctrl+b to run in background" };
+            t.until("the background hint", |s| s.contains(want)).await;
+            t.ctrl('b');
+            t.idle().await;
+            let h = t.history();
+            assert!(h.contains("carried on") && h.contains("moved to background job"), "{h}");
+        }
+    })
+    .await
+}
