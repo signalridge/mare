@@ -1,0 +1,293 @@
+//! Fail-closed policy dispatch and strict vote validation (SPEC §3.2).
+
+use std::collections::{HashMap, HashSet};
+
+use mlua::{MultiValue, Table, Value};
+
+use crate::Kernel;
+use crate::dispatch::events::record_event;
+
+impl Kernel {
+    /// Listener ids that lose their decision slot to an earlier registered listener.
+    fn slot_losers(&self, event: &str) -> HashSet<u64> {
+        let st = self.st();
+        let mut first: HashMap<&str, u64> = HashMap::new();
+        let Some(v) = st.listeners.get(event) else { return HashSet::new() };
+        for l in v {
+            if let Some(s) = &l.slot {
+                let e = first.entry(s.as_str()).or_insert(l.id);
+                *e = (*e).min(l.id);
+            }
+        }
+        v.iter().filter(|l| l.slot.as_deref().is_some_and(|s| first[s] != l.id)).map(|l| l.id).collect()
+    }
+
+    /// Security dispatch (SPEC §3.2 `policy`, §3.6 part three). Rules (oh-my-pi `runner.ts`,
+    /// Codex `permission_request.rs`, pi `tool_call`):
+    /// * listeners run in order (priority, then registration); the **first `deny` stops** the
+    ///   dispatch and is final; otherwise the result folds `ask` > `allow`;
+    /// * an error, timeout (`on(..., {timeout_ms})`), cancellation or invalid vote is a `deny`;
+    /// * a vote is `nil` (no objection), `"allow"`, `"deny"`, `"ask"`, or a table with exactly
+    ///   these fields ([`parse_vote`], Cursor-style strict validation — unknown decisions or
+    ///   fields make the vote invalid): `decision` (required) · `reason` · `grant` (with allow:
+    ///   `"allow"|"allow_session"|"allow_amend"`, SPEC §3.6 approval decisions) · `abort` (with
+    ///   deny: end the turn) · `unavailable` (with deny: nobody could answer) · `amendment` ·
+    ///   `sandbox`. Votes never rewrite: arguments are frozen before voting (an `arguments`
+    ///   field is an invalid vote, i.e. deny) — rewriting happens earlier in [`Kernel::rewrite`];
+    /// * stateful checks occupy one decision slot (`{slot = name}`): only the first registered
+    ///   listener of a slot runs (dsh `fs-observation-policy`).
+    ///
+    /// Returns `{decision, reason?, reasons, grant?, abort?, unavailable?, amendment?, sandbox?,
+    /// block?}` (`block` = the deny reason, for older callers).
+    pub async fn policy(&self, event: &str, args: MultiValue) -> mlua::Result<Table> {
+        record_event(event);
+        // a security vote is never dropped from a tap: the producer waits for room
+        self.tap_wait(event, &args).await;
+        let lua = self.lua().clone();
+        let args: Vec<Value> = args.into_vec();
+        let mut decision = "allow";
+        let mut reason: Option<String> = None;
+        let grank = |g: &str| match g {
+            "allow_amend" => 2,
+            "allow_session" => 1,
+            _ => 0,
+        };
+        let mut grant = "allow";
+        let mut abort = false;
+        let mut unavailable = false;
+        let mut amendment = Value::Nil;
+        // an `ask` vote may propose an amendment (a rule the approval dialog can offer to keep)
+        let mut ask_amendment = Value::Nil;
+        // a vote may carry a per-call sandbox (e.g. an approved escalation); the last one wins
+        let mut sandbox = Value::Nil;
+        let reasons = lua.create_table()?;
+        let losers = self.slot_losers(event);
+        for (id, f, plugin) in self.listeners(event) {
+            if losers.contains(&id) || !self.alive(event, id) {
+                continue;
+            }
+            self.consume(event, id);
+            let call = f.call_async::<Value>(MultiValue::from_vec(args.clone()));
+            let r = match self.listener_timeout(event, id) {
+                Some(d) => match tokio::time::timeout(d, call).await {
+                    Ok(r) => r,
+                    Err(_) => Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis()))),
+                },
+                None => call.await,
+            };
+            let vote = match r {
+                Ok(v) => parse_vote(&v)
+                    .unwrap_or_else(|why| Vote::deny(format!("invalid policy result from {plugin}: {why}"))),
+                Err(e) => {
+                    self.report(event, &plugin, &e);
+                    Vote::deny(format!("policy check by {plugin} failed: {e}"))
+                }
+            };
+            if vote.decision != "allow" || vote.reason.is_some() {
+                let e = lua.create_table()?;
+                e.set("plugin", plugin.clone())?;
+                e.set("decision", vote.decision)?;
+                e.set("reason", vote.reason.clone())?;
+                reasons.push(e)?;
+            }
+            if vote.decision == "deny" {
+                // the first deny is final: later listeners can't turn it into an allow
+                decision = "deny";
+                reason = vote.reason;
+                abort = vote.abort;
+                unavailable = vote.unavailable;
+                break;
+            }
+            if let Some(sb) = vote.sandbox {
+                sandbox = sb;
+            }
+            match vote.decision {
+                "ask" => {
+                    if decision == "allow" {
+                        decision = "ask";
+                        reason = vote.reason;
+                    } else if reason.is_none() {
+                        reason = vote.reason;
+                    }
+                    if ask_amendment.is_nil()
+                        && let Some(a) = vote.amendment
+                    {
+                        ask_amendment = a;
+                    }
+                }
+                _ => {
+                    if grank(vote.grant) > grank(grant) {
+                        grant = vote.grant;
+                        if let Some(a) = vote.amendment {
+                            amendment = a;
+                        }
+                    }
+                    if decision == "allow" && reason.is_none() {
+                        reason = vote.reason;
+                    }
+                }
+            }
+        }
+        let out = lua.create_table()?;
+        out.set("decision", decision)?;
+        out.set("reason", reason.clone())?;
+        out.set("reasons", reasons)?;
+        match decision {
+            "deny" => {
+                if abort {
+                    out.set("abort", true)?;
+                }
+                if unavailable {
+                    out.set("unavailable", true)?;
+                }
+                out.set("block", reason.unwrap_or_else(|| "denied by policy".into()))?;
+            }
+            d => {
+                out.set("sandbox", sandbox)?;
+                if d == "allow" {
+                    out.set("grant", grant)?;
+                    out.set("amendment", amendment)?;
+                } else {
+                    out.set("amendment", ask_amendment)?;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Strict rewrite chain (`tool/rewrite`, SPEC §3.2; Codex hook_runtime → exec_policy order):
+    /// listeners run in order (priority, then registration); each gets a copy of the call with
+    /// the arguments so far and returns `nil` (keep) or a table of new arguments, which the next
+    /// listener sees. An error, timeout or non-table result fails the whole rewrite (`Err`,
+    /// the caller refuses the call) — a broken rewriter must not silently let the original run.
+    pub async fn rewrite(&self, event: &str, call: Table) -> mlua::Result<std::result::Result<Value, String>> {
+        record_event(event);
+        let lua = self.lua().clone();
+        let mut args: Value = call.get("arguments")?;
+        let mut tapped = MultiValue::new();
+        tapped.push_back(Value::Table(call.clone()));
+        self.tap_wait(event, &tapped).await;
+        for (id, f, plugin) in self.listeners(event) {
+            if !self.alive(event, id) {
+                continue;
+            }
+            self.consume(event, id);
+            let copy = lua.create_table()?;
+            for pair in call.pairs::<Value, Value>() {
+                let (k, v) = pair?;
+                copy.raw_set(k, v)?;
+            }
+            copy.raw_set("arguments", args.clone())?;
+            let fut = f.call_async::<Value>(copy);
+            let r = match self.listener_timeout(event, id) {
+                Some(d) => match tokio::time::timeout(d, fut).await {
+                    Ok(r) => r,
+                    Err(_) => Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis()))),
+                },
+                None => fut.await,
+            };
+            match r {
+                Ok(Value::Nil) => {}
+                Ok(t @ Value::Table(_)) => args = t,
+                Ok(other) => {
+                    return Ok(Err(format!(
+                        "rewrite by {plugin} returned a {} (nil or an arguments table)",
+                        other.type_name()
+                    )));
+                }
+                Err(e) => {
+                    self.report(event, &plugin, &e);
+                    return Ok(Err(format!("rewrite by {plugin} failed: {e}")));
+                }
+            }
+        }
+        Ok(Ok(args))
+    }
+}
+
+/// One validated policy vote (SPEC §3.2).
+struct Vote {
+    decision: &'static str,
+    reason: Option<String>,
+    grant: &'static str,
+    abort: bool,
+    unavailable: bool,
+    amendment: Option<Value>,
+    sandbox: Option<Value>,
+}
+
+impl Vote {
+    fn of(decision: &'static str) -> Self {
+        Self {
+            decision,
+            reason: None,
+            grant: "allow",
+            abort: false,
+            unavailable: false,
+            amendment: None,
+            sandbox: None,
+        }
+    }
+    fn deny(reason: String) -> Self {
+        Self { reason: Some(reason), ..Self::of("deny") }
+    }
+}
+
+/// Strict vote validation (Cursor CLI hook output): `nil` (no objection), one of the strings
+/// `"allow" | "deny" | "ask"`, or a table whose fields are all known and well-typed. Anything
+/// else — an unknown decision, an unknown field, a wrong type — is invalid (`Err(why)`), which
+/// the dispatcher counts as `deny`.
+fn parse_vote(v: &Value) -> Result<Vote, String> {
+    let decision = |s: &str| match s {
+        "allow" => Ok("allow"),
+        "deny" => Ok("deny"),
+        "ask" => Ok("ask"),
+        other => Err(format!("unknown decision `{other}` (allow, deny or ask)")),
+    };
+    match v {
+        Value::Nil => Ok(Vote::of("allow")),
+        Value::String(s) => decision(&s.to_string_lossy()).map(Vote::of),
+        Value::Table(t) => {
+            let mut vote = None::<Vote>;
+            let mut fields: Vec<(String, Value)> = vec![];
+            for pair in t.clone().pairs::<Value, Value>() {
+                let (k, val) = pair.map_err(|e| e.to_string())?;
+                let Value::String(k) = k else { return Err("non-string field".into()) };
+                fields.push((k.to_string_lossy(), val));
+            }
+            if let Some((_, d)) = fields.iter().find(|(k, _)| k == "decision") {
+                let Value::String(d) = d else { return Err("`decision` must be a string".into()) };
+                vote = Some(Vote::of(decision(&d.to_string_lossy())?));
+            }
+            let mut vote = vote.ok_or("missing `decision`")?;
+            for (k, val) in fields {
+                match (k.as_str(), val) {
+                    ("decision", _) => {}
+                    ("reason", Value::String(s)) => vote.reason = Some(s.to_string_lossy()),
+                    ("reason", Value::Nil) => {}
+                    ("grant", Value::String(g)) if vote.decision == "allow" => {
+                        vote.grant = match &*g.to_string_lossy() {
+                            "allow" => "allow",
+                            "allow_session" => "allow_session",
+                            "allow_amend" => "allow_amend",
+                            other => return Err(format!("unknown grant `{other}`")),
+                        }
+                    }
+                    ("abort", Value::Boolean(b)) if vote.decision == "deny" => vote.abort = b,
+                    ("unavailable", Value::Boolean(b)) if vote.decision == "deny" => vote.unavailable = b,
+                    ("amendment", a @ Value::Table(_)) => vote.amendment = Some(a),
+                    ("sandbox", sb @ (Value::Table(_) | Value::String(_))) => vote.sandbox = Some(sb),
+                    ("arguments", _) => {
+                        return Err(
+                            "votes can't rewrite arguments (they are frozen before voting; rewrite in `tool/rewrite`)"
+                                .into(),
+                        );
+                    }
+                    (k, val) => return Err(format!("field `{k}` ({}) not allowed here", val.type_name())),
+                }
+            }
+            Ok(vote)
+        }
+        other => Err(format!("a {} is not a vote", other.type_name())),
+    }
+}

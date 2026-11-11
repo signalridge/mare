@@ -1,0 +1,83 @@
+//! Where plugin definitions come from: [`Origin`], [`PluginSource`] and the evaluated [`PluginDef`].
+
+use std::path::PathBuf;
+
+use mlua::{Lua, Table};
+
+use crate::bytecode::compile_cached;
+
+/// Where a plugin definition came from (load order = precedence order).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Origin {
+    Builtin,
+    Package,
+    User,
+    Project,
+}
+
+impl Origin {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Builtin => "builtin",
+            Self::Package => "package",
+            Self::User => "user",
+            Self::Project => "project",
+        }
+    }
+}
+
+/// Plugin source: embedded string or on-disk file (reloadable).
+#[derive(Clone, Debug)]
+pub struct PluginSource {
+    pub name_hint: String,
+    pub origin: Origin,
+    pub path: Option<PathBuf>,
+    /// embedded code: Lua source or precompiled bytecode
+    pub code: Option<&'static [u8]>,
+}
+
+impl PluginSource {
+    pub fn file(&self) -> Option<PathBuf> {
+        self.path.as_ref().map(|p| if p.is_dir() { p.join("init.lua") } else { p.clone() })
+    }
+
+    /// Source text (embedded bytecode yields an empty string; use `bytes` to load).
+    pub fn read(&self) -> anyhow::Result<String> {
+        if let Some(p) = self.file() {
+            return Ok(std::fs::read_to_string(&p)?);
+        }
+        Ok(self.code.and_then(|c| std::str::from_utf8(c).ok()).unwrap_or("").to_string())
+    }
+
+    /// Loadable chunk: on-disk plugins go through the bytecode cache (Neovim `vim.loader`
+    /// style: ~/.cache/mare/luac, keyed by path, valid for the same mtime + size + mare version).
+    pub fn bytes(&self, lua: &Lua) -> anyhow::Result<Vec<u8>> {
+        match self.file() {
+            Some(path) => compile_cached(lua, &path, &self.chunk_name()),
+            None => Ok(self.code.unwrap_or(b"").to_vec()),
+        }
+    }
+    pub fn chunk_name(&self) -> String {
+        match &self.path {
+            Some(p) => format!("@{}", p.display()),
+            None => format!("@builtin/{}.lua", self.name_hint),
+        }
+    }
+}
+
+/// A loaded (evaluated) plugin definition.
+#[derive(Clone)]
+pub struct PluginDef {
+    pub name: String,
+    pub source: PluginSource,
+    pub table: Table,
+    /// the plugin's isolated environment; modules it `require`s from its `lua/` dir run in it
+    pub env: Table,
+    pub inject: Vec<String>,
+    pub optional: Vec<String>,
+    pub provide: Vec<String>,
+    /// `override = true`: may replace a same-name definition from a lower origin (SPEC §3.5.1)
+    pub overrides: bool,
+    /// the origin of the definition this one replaced (set when the definitions are merged)
+    pub replaced: Option<Origin>,
+}

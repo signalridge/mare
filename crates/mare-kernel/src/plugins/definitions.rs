@@ -1,0 +1,156 @@
+//! Evaluating plugin files into definitions (top-level guard) and keeping the definition set.
+
+use mlua::{Lua, Table, Value};
+
+use crate::plugins::overrides;
+use crate::{Kernel, Origin, OverrideRefusal, PluginDef, PluginSource};
+
+/// What a plugin file's top level may read (SPEC §3.2.1: it may only `return { ... }`): the
+/// pure standard library, enough for constant tables built from other constants.
+const TOP_LEVEL_GLOBALS: &[&str] = &[
+    "assert",
+    "error",
+    "getmetatable",
+    "ipairs",
+    "math",
+    "next",
+    "pairs",
+    "pcall",
+    "rawequal",
+    "rawget",
+    "rawlen",
+    "select",
+    "setmetatable",
+    "string",
+    "table",
+    "tonumber",
+    "tostring",
+    "type",
+    "utf8",
+    "xpcall",
+];
+
+/// The metatable a plugin's env carries while its file's top level runs ([`Kernel::load_def`]):
+/// reads outside [`TOP_LEVEL_GLOBALS`] and every global write raise. Built once per Lua state.
+fn top_level_guard(lua: &Lua) -> mlua::Result<Table> {
+    const KEY: &str = "mare.top_level_guard";
+    if let Ok(t) = lua.named_registry_value::<Table>(KEY) {
+        return Ok(t);
+    }
+    let allowed = lua.create_table()?;
+    for n in TOP_LEVEL_GLOBALS {
+        allowed.set(*n, true)?;
+    }
+    let meta: Table = lua
+        .load(
+            r#"local allowed, G = ...
+            local msg = "the top level of a plugin file may only `return { ... }` (it %s `%s`); "
+                .. "do that work in `apply` (SPEC §3.2.1)"
+            return {
+                __index = function(_, k)
+                    if allowed[k] then
+                        return G[k]
+                    end
+                    error(msg:format("reads", tostring(k)), 2)
+                end,
+                __newindex = function(_, k)
+                    error(msg:format("sets", tostring(k)), 2)
+                end,
+            }"#,
+        )
+        .set_name("=mare top-level guard")
+        .call((allowed, lua.globals()))?;
+    lua.set_named_registry_value(KEY, &meta)?;
+    Ok(meta)
+}
+
+impl Kernel {
+    /// Evaluate a plugin source into a definition.
+    pub fn load_def(&self, src: &PluginSource) -> anyhow::Result<PluginDef> {
+        let lua = self.lua();
+        let code = src.bytes(lua).map_err(|e| anyhow::anyhow!("loading plugin {}: {e}", src.name_hint))?;
+        // every plugin runs in its own environment table (globals isolated, reads fall back to _G)
+        let env = mare_shared::lua::isolated_env(lua)?;
+        let mode =
+            if code.starts_with(b"\x1bLua") { mlua::chunk::ChunkMode::Binary } else { mlua::chunk::ChunkMode::Text };
+        // SPEC §3.2.1 stage 2: a plugin file's top level may only `return { ... }`; the work goes
+        // in `apply`. While the chunk runs its env answers only pure standard-library names and
+        // refuses every other read (`mare`, `require`, io, ...) and every global write; the
+        // normal metatable comes back before anything in the returned table runs.
+        let normal = env.metatable();
+        env.set_metatable(Some(top_level_guard(lua)?))?;
+        let chunk_name = src.chunk_name();
+        let file = chunk_name.trim_start_matches('@');
+        let value =
+            lua.load(&code[..]).set_mode(mode).set_name(&chunk_name).set_environment(env.clone()).eval::<Value>();
+        env.set_metatable(normal)?;
+        let table = match value.map_err(|e| anyhow::anyhow!("loading plugin {} ({file}): {e}", src.name_hint))? {
+            Value::Table(t) => t,
+            other => anyhow::bail!(
+                "loading plugin {} ({file}): a plugin file must end in `return {{ ... }}` (it returned {})",
+                src.name_hint,
+                other.type_name()
+            ),
+        };
+        let name: String = table.get::<Option<String>>("name")?.unwrap_or_else(|| src.name_hint.clone());
+        let list = |key: &str| -> anyhow::Result<Vec<String>> {
+            Ok(match table.get::<Value>(key)? {
+                Value::Table(t) => t.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?,
+                Value::String(s) => vec![s.to_str()?.to_string()],
+                _ => vec![],
+            })
+        };
+        let inject = list("inject")?;
+        let optional = list("optional")?;
+        let provide = list("provide")?;
+        let overrides = table.get::<Option<bool>>("override")?.unwrap_or(false);
+        Ok(PluginDef { name, source: src.clone(), table, env, inject, optional, provide, overrides, replaced: None })
+    }
+
+    /// Register definitions. A later definition with the same name replaces an earlier one
+    /// only with `override = true` ([`OverrideRefusal`]); the refused ones are recorded as
+    /// problems and returned (a warning, not an essential-plugin failure).
+    pub fn set_defs(&self, defs: Vec<PluginDef>) -> Vec<OverrideRefusal> {
+        let mut out: Vec<PluginDef> = Vec::new();
+        let (_, refused) = overrides::merge(&mut out, defs);
+        let mut st = self.st();
+        st.defs = out;
+        st.problems.extend(refused.iter().map(OverrideRefusal::message));
+        refused
+    }
+
+    /// Add definitions to the running set (same-name rule as [`Self::set_defs`]). Returns the
+    /// names that replaced a definition (the caller reloads those, [`Self::reload`], and starts
+    /// the new ones, [`Self::start`] skips active plugins) and the refusals. Used when a project
+    /// becomes trusted mid-session (SPEC §3.3 part four).
+    pub fn merge_defs(&self, defs: Vec<PluginDef>) -> (Vec<String>, Vec<OverrideRefusal>) {
+        let mut st = self.st();
+        let (replaced, refused) = overrides::merge(&mut st.defs, defs);
+        st.problems.extend(refused.iter().map(OverrideRefusal::message));
+        (replaced, refused)
+    }
+
+    pub fn def_names(&self) -> Vec<String> {
+        self.st().defs.iter().map(|d| d.name.clone()).collect()
+    }
+
+    /// The registered definition named `name` (the one that runs or would run).
+    pub fn def(&self, name: &str) -> Option<PluginDef> {
+        self.st().defs.iter().find(|d| d.name == name).cloned()
+    }
+
+    /// The plugins that replaced a same-name definition (`override = true`): (name, the origin
+    /// they replaced), for `/plugins` and `mare doctor`.
+    pub fn plugin_overrides(&self) -> Vec<(String, Origin)> {
+        self.st().defs.iter().filter_map(|d| d.replaced.map(|o| (d.name.clone(), o))).collect()
+    }
+
+    /// Plugin list with status, for `/plugins`.
+    pub fn plugin_status(&self) -> Vec<(String, String, bool)> {
+        let st = self.st();
+        st.defs
+            .iter()
+            .map(|d| (d.name.clone(), d.source.origin.as_str().to_string(), st.active.contains_key(&d.name)))
+            .collect()
+    }
+}

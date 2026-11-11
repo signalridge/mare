@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::Host;
-use crate::plugin_failures::{PluginFailure, error_location};
+use crate::plugins::plugin_failures::{PluginFailure, error_location};
 
 /// A failed config file: the file, the line the error names in it (if it names one in this
 /// file), and the error's first line (a place in another file, a required module, stays in it).

@@ -1,0 +1,186 @@
+//! Plugin implementation modules for `require`: `<plugin>/lua/` dirs and the built-in modules
+//! (SPEC §3.2.1).
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use mlua::{Table, Value};
+
+use crate::bytecode::compile_cached;
+use crate::{Kernel, Origin, PluginDef};
+
+#[derive(Default)]
+pub(crate) struct Modules {
+    /// (plugin, `lua/` dir, the plugin's environment) — modules load into their owner's env
+    dirs: Vec<(String, ModuleDir, mlua::RegistryKey)>,
+    owner: HashMap<String, String>,
+}
+
+/// Where a plugin's implementation modules (SPEC §3.2.1, two layers) come from.
+#[derive(Clone)]
+enum ModuleDir {
+    /// a directory plugin's own `lua/`: any module name
+    Own(PathBuf),
+    /// a built-in plugin (`preset/plugins/<name>.lua`): the shared `preset/plugins/lua/`, only
+    /// modules named `<name>.…` (or `<name>` itself)
+    Shared(PathBuf),
+    /// a built-in plugin loaded from embedded bytecode: [`builtin_modules`], same naming rule
+    Embedded,
+}
+
+/// Built-in implementation modules embedded in the binary: (module name, precompiled bytecode),
+/// e.g. ("mcp.panel", …) for `preset/plugins/lua/mcp/panel.lua`. Set once by mare-plugin.
+static BUILTIN_MODULES: std::sync::OnceLock<&'static [(&'static str, &'static [u8])]> = std::sync::OnceLock::new();
+
+pub fn set_builtin_modules(m: &'static [(&'static str, &'static [u8])]) {
+    let _ = BUILTIN_MODULES.set(m);
+}
+
+fn builtin_modules() -> &'static [(&'static str, &'static [u8])] {
+    BUILTIN_MODULES.get().copied().unwrap_or(&[])
+}
+
+/// Whether module `name` belongs to the built-in plugin `plugin` (`plugin` or `plugin.…`).
+fn owned_by(name: &str, plugin: &str) -> bool {
+    name == plugin || name.strip_prefix(plugin).is_some_and(|r| r.starts_with('.'))
+}
+
+/// The one module every built-in may `require` besides its own (`preset/plugins/lua/
+/// mare_lib.lua`): helpers the built-ins share instead of each keeping a copy. A reserved name
+/// rather than a `mare.*` prelude, so the `mare` API stays as SPEC'd: like any built-in module
+/// it is reachable by `require`, but it only wraps what every plugin already has through
+/// `mare`. Served from the built-ins' module dirs only, in a fresh isolated env (not its first
+/// caller's), recorded as owned by that caller so its /reload drops it.
+const BUILTIN_SHARED: &str = "mare_lib";
+
+/// Whether the built-in plugin `plugin` may load module `name`: its own, or the shared one.
+fn builtin_may_require(name: &str, plugin: &str) -> bool {
+    owned_by(name, plugin) || owned_by(name, BUILTIN_SHARED)
+}
+
+impl Kernel {
+    /// `require("review.run")` looks in every registered `<plugin>/lua/` dir (Neovim `lua/`
+    /// layout), loading through the bytecode cache; the module is recorded as owned by that
+    /// plugin so dispose / `/reload` can drop it from `package.loaded`.
+    pub(crate) fn install_searcher(&self) -> mlua::Result<()> {
+        let lua = self.lua();
+        let w = self.weak();
+        let searcher = lua.create_function(move |lua, name: String| {
+            let Some(k) = Self::from_weak(&w) else { return Ok(mlua::MultiValue::new()) };
+            let rel = name.replace('.', "/");
+            let dirs: Vec<(String, ModuleDir, Option<Table>)> = {
+                let m = k.0.modules.lock().unwrap();
+                m.dirs.iter().map(|(p, d, env)| (p.clone(), d.clone(), lua.registry_value::<Table>(env).ok())).collect()
+            };
+            let mut tried = String::new();
+            for (plugin, dir, mut env) in dirs {
+                if owned_by(&name, BUILTIN_SHARED) && !matches!(dir, ModuleDir::Own(_)) {
+                    env = Some(mare_shared::lua::isolated_env(lua)?);
+                }
+                let dir = match dir {
+                    ModuleDir::Own(d) => d,
+                    ModuleDir::Shared(d) if builtin_may_require(&name, &plugin) => d,
+                    ModuleDir::Embedded if builtin_may_require(&name, &plugin) => {
+                        let Some((_, code)) = builtin_modules().iter().find(|(n, _)| *n == name) else { continue };
+                        let chunk_name = format!("@builtin/lua/{rel}.lua");
+                        let mut chunk =
+                            lua.load(*code).set_mode(mlua::chunk::ChunkMode::Binary).set_name(chunk_name.clone());
+                        if let Some(env) = env {
+                            chunk = chunk.set_environment(env);
+                        }
+                        let f = chunk.into_function()?;
+                        k.0.modules.lock().unwrap().owner.insert(name.clone(), plugin.clone());
+                        return Ok(mlua::MultiValue::from_vec(vec![
+                            Value::Function(f),
+                            Value::String(lua.create_string(&chunk_name[1..])?),
+                        ]));
+                    }
+                    _ => continue,
+                };
+                for cand in [dir.join(format!("{rel}.lua")), dir.join(&rel).join("init.lua")] {
+                    if cand.is_file() {
+                        let code = compile_cached(lua, &cand, &format!("@{}", cand.display()))
+                            .map_err(|e| mlua::Error::runtime(format!("loading module {name}: {e}")))?;
+                        // the module runs in its plugin's isolated env (globals it sets stay
+                        // with the plugin, reads fall back to _G) — like the plugin's init.lua
+                        let mut chunk = lua
+                            .load(&code[..])
+                            .set_mode(mlua::chunk::ChunkMode::Binary)
+                            .set_name(format!("@{}", cand.display()));
+                        if let Some(env) = env {
+                            chunk = chunk.set_environment(env);
+                        }
+                        let f = chunk.into_function()?;
+                        k.0.modules.lock().unwrap().owner.insert(name.clone(), plugin.clone());
+                        return Ok(mlua::MultiValue::from_vec(vec![
+                            Value::Function(f),
+                            Value::String(lua.create_string(cand.to_string_lossy().as_bytes())?),
+                        ]));
+                    }
+                    let _ = std::fmt::Write::write_fmt(&mut tried, format_args!("\n\tno file '{}'", cand.display()));
+                }
+            }
+            Ok(mlua::MultiValue::from_vec(vec![Value::String(lua.create_string(&tried)?)]))
+        })?;
+        let package: Table = lua.globals().get("package")?;
+        let searchers: Table = package.get("searchers")?;
+        // Only preload and mare's own module directories resolve `require` (SPEC §3.3: no
+        // luarocks, pure-Lua dependencies are packages). Lua's default file searchers would look
+        // in `package.path`, which starts with `./?.lua` — the working directory, i.e. an
+        // untrusted project could plant a module that a plugin's `require` then runs — and in
+        // system directories; the C searchers can't load anything in safe mode anyway.
+        lua.load(
+            r#"local s, f, package = ...
+               for i = #s, 2, -1 do s[i] = nil end
+               s[2] = f
+               package.path, package.cpath = "", """#,
+        )
+        .set_name("@core/searchers")
+        .call::<()>((searchers, searcher, package))?;
+        Ok(())
+    }
+
+    /// Register a plugin's implementation modules for `require` (with the plugin's env): a
+    /// directory plugin's `lua/` folder; for a built-in, its `<name>.*` modules in the shared
+    /// `preset/plugins/lua/` (source tree, `MARE_DEV_PLUGINS`) or embedded in the binary.
+    pub(crate) fn add_module_dir(&self, d: &PluginDef) {
+        let dir = match &d.source.path {
+            Some(p) if p.is_dir() => p.join("lua").is_dir().then(|| ModuleDir::Own(p.join("lua"))),
+            Some(p) if d.source.origin == Origin::Builtin => {
+                p.parent().map(|dir| dir.join("lua")).filter(|l| l.is_dir()).map(ModuleDir::Shared)
+            }
+            None if d.source.origin == Origin::Builtin && d.source.code.is_some() => {
+                builtin_modules().iter().any(|(n, _)| builtin_may_require(n, &d.name)).then_some(ModuleDir::Embedded)
+            }
+            _ => None,
+        };
+        let Some(dir) = dir else { return };
+        let Ok(env) = self.lua().create_registry_value(d.env.clone()) else { return };
+        let mut m = self.0.modules.lock().unwrap();
+        m.dirs.retain(|(n, _, _)| n != &d.name);
+        m.dirs.push((d.name.clone(), dir, env));
+    }
+
+    /// Drop a plugin's modules from `package.loaded` (lazy.nvim `deactivate`).
+    pub(crate) fn unload_modules(&self, plugin: &str) {
+        let names: Vec<String> = {
+            let mut m = self.0.modules.lock().unwrap();
+            let names: Vec<String> = m.owner.iter().filter(|(_, p)| *p == plugin).map(|(n, _)| n.clone()).collect();
+            for n in &names {
+                m.owner.remove(n);
+            }
+            m.dirs.retain(|(n, _, _)| n != plugin);
+            names
+        };
+        if names.is_empty() {
+            return;
+        }
+        if let Ok(package) = self.lua().globals().get::<Table>("package")
+            && let Ok(loaded) = package.get::<Table>("loaded")
+        {
+            for n in names {
+                let _ = loaded.set(n, Value::Nil);
+            }
+        }
+    }
+}

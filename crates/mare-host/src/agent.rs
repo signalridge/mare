@@ -11,51 +11,11 @@ use crate::{Host, HostOptions};
 use mare_kernel::TapEvent;
 use mare_shared::lua::{json_to_lua, lua_to_json, rt_err};
 
-/// Lifecycle of child agents, sent to the parent host, which emits them as `agent/child-start`
-/// and `agent/child-end` (the status plugin reports `working` while any runs, SPEC §5.10).
-pub enum ChildEvent {
-    Start {
-        id: u64,
-        label: Option<String>,
-    },
-    End {
-        id: u64,
-        ok: bool,
-    },
-    /// An approval the child needs (SPEC §5.9 part six): it bubbles up to the parent, which
-    /// answers it through its own approval path (see [`ChildApproval`]).
-    Approval(Box<ChildApproval>),
-    /// A call the child's own vote allowed with a per-call sandbox: do the parent's rules allow
-    /// it too (a shared rule escalates every child, see [`crate::shared_rule`])?
-    RuleCheck(Box<crate::shared_rule::RuleCheck>),
-}
-
-/// A child's `tool/approval` request, forwarded to the parent host. A child has no UI of its own;
-/// before this, everything it needed approved was `unavailable` (= denied). The parent answers
-/// with the same rules as its own calls: its `tool/approval` listeners (RPC host, plugins), else
-/// its interactive dialog, else `unavailable` (headless). Requests are answered one at a time, in
-/// arrival order (queued, never dropped). After Claude Code (a sub-agent's permission prompt
-/// shows in the main session with the agent's name) and Kimi CLI (`subagents/runner.py` routes a
-/// subagent's approval requests to the root session's approval runtime, tagged with the agent).
-pub struct ChildApproval {
-    /// where it comes from: `{agent_id = "agent-3", id = 3, label?, task?, run_id?, phase?}`;
-    /// added to the call and info as `origin`
-    pub origin: serde_json::Value,
-    pub call: serde_json::Value,
-    pub info: serde_json::Value,
-    pub verdict: serde_json::Value,
-    /// the child runs with the parent's permission configuration (no spawn-time
-    /// `config.plugins.permissions`): the parent's rules may resolve the request
-    pub shares_rules: bool,
-    /// the policy vote the child's `tool/approval` dispatch receives:
-    /// `{decision = "allow", grant, amendment?}` | `{decision = "deny", abort?, unavailable?, reason?}`
-    pub reply: oneshot::Sender<serde_json::Value>,
-}
+pub use crate::approvals::child_events::{ChildApproval, ChildEvent, ChildEventsRx};
 
 /// The host that owns this VM, so `mare.agent.spawn` can read the parent's permission preset.
 pub struct ParentHost(pub std::sync::Weak<Host>);
 pub struct ChildEvents(pub mpsc::UnboundedSender<ChildEvent>);
-pub struct ChildEventsRx(pub std::sync::Mutex<Option<mpsc::UnboundedReceiver<ChildEvent>>>);
 static NEXT_CHILD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 pub struct AgentHandle {
@@ -196,7 +156,7 @@ fn bridge_approvals(
 ) -> mlua::Result<()> {
     let lua = host.lua();
     if shares_rules {
-        crate::shared_rule::install(lua, tx.clone())?;
+        crate::approvals::shared_rule::install(lua, tx.clone())?;
     }
     let f = lua.create_async_function(move |lua, args: MultiValue| {
         let tx = tx.clone();
@@ -229,7 +189,7 @@ fn bridge_approvals(
             if vote.get("decision").and_then(|d| d.as_str()) == Some("allow") {
                 match rule_lift {
                     Some(spec) => {
-                        crate::shared_rule::lift(&lua, &call, &spec)?;
+                        crate::approvals::shared_rule::lift(&lua, &call, &spec)?;
                     }
                     None => lift_approved(&lua, &call, &verdict, vote.get("grant").and_then(|g| g.as_str()))?,
                 }
@@ -328,7 +288,7 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
         let _ = tx.send(ChildEvent::Start { id: child_id, label });
     }
     let origin = origin_of(child_id, &spec);
-    let shares_rules = crate::shared_rule::shares_parent_rules(&spec);
+    let shares_rules = crate::approvals::shared_rule::shares_parent_rules(&spec);
     if spec.get("agent_label").is_none()
         && let Some(l) = origin.get("label").cloned()
     {
@@ -422,7 +382,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     lua.set_app_data(ChildEventsRx(std::sync::Mutex::new(Some(rx))));
     let t = lua.create_table()?;
     t.set("spawn", lua.create_function(spawn)?)?;
-    crate::proposed_rule::install(lua, &t)?;
+    crate::approvals::proposed_rule::install(lua, &t)?;
     mare.set("agent", t)?;
     Ok(())
 }

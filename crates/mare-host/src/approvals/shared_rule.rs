@@ -28,7 +28,7 @@ use serde_json::Value as J;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::Host;
-use crate::agent::ChildEvent;
+use crate::approvals::child_events::ChildEvent;
 use mare_shared::lua::{json_to_lua, lua_to_json};
 
 /// A child's question to its parent: what do your rules alone decide about this call?

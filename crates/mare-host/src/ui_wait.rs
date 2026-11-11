@@ -1,0 +1,58 @@
+//! Open `mare.ui` dialog waits (`ui/wait-start` / `ui/wait-end`), so a sub-agent's approval
+//! never replaces a dialog that is already open.
+
+use anyhow::Result;
+use mlua::{MultiValue, Table, Value};
+
+use crate::Host;
+
+#[derive(Default)]
+pub(crate) struct UiWaits {
+    open: std::cell::Cell<usize>,
+    /// waits started so far: a dialog that ended without an answer while another one started
+    /// was replaced, not answered
+    pub(crate) started: std::cell::Cell<u64>,
+    idle: tokio::sync::Notify,
+}
+
+impl UiWaits {
+    pub(crate) async fn until_idle(&self) {
+        loop {
+            let n = self.idle.notified();
+            if self.open.get() == 0 {
+                return;
+            }
+            n.await;
+        }
+    }
+}
+
+impl Host {
+    /// `mare.ui.select/input/confirm` (whoever implements them) report "waiting for the user" as
+    /// the public events `ui/wait-start` / `ui/wait-end` with `{kind, title}` — integrations such
+    /// as herdr's pane state build on them.
+    pub(crate) fn install_wait_hook(&self) -> Result<()> {
+        let lua = self.lua();
+        let ui: Table = lua.globals().get::<Table>("mare")?.get("ui")?;
+        let k = self.kernel.clone();
+        let waits = self.waits.clone();
+        let hook = lua.create_async_function(move |_, (phase, info): (String, Value)| {
+            let k = k.clone();
+            if phase == "start" {
+                waits.open.set(waits.open.get() + 1);
+                waits.started.set(waits.started.get() + 1);
+            } else if phase == "end" {
+                waits.open.set(waits.open.get().saturating_sub(1));
+                if waits.open.get() == 0 {
+                    waits.idle.notify_waiters();
+                }
+            }
+            async move {
+                k.emit(&format!("ui/wait-{phase}"), MultiValue::from_vec(vec![info])).await;
+                Ok(())
+            }
+        })?;
+        ui.raw_set("_wait_hook", hook)?;
+        Ok(())
+    }
+}

@@ -1,0 +1,99 @@
+//! What frontends call: services, prompt / steer / abort / submit, events and the state snapshot.
+
+use anyhow::{Context, Result};
+use mlua::{Function, MultiValue, Value};
+
+use crate::Host;
+
+impl Host {
+    /// Call `service:method(...)` with the root ctx as caller.
+    pub async fn call_service(&self, service: &str, method: &str, args: MultiValue) -> Result<MultiValue> {
+        let proxy = self.kernel.service_proxy(service, Value::UserData(self.root.clone()))?;
+        let Value::Table(t) = proxy else {
+            anyhow::bail!("service `{service}` is not available");
+        };
+        let f: Function = t.get(method).with_context(|| format!("{service}:{method}"))?;
+        let mut a = MultiValue::new();
+        a.push_back(Value::Table(t));
+        a.extend(args);
+        Ok(f.call_async::<MultiValue>(a).await?)
+    }
+
+    fn json(&self, v: &serde_json::Value) -> Result<Value> {
+        Ok(mare_shared::lua::json_to_lua(self.lua(), v)?)
+    }
+
+    // Frontend contract (dsh-style): the host does not know which plugin runs the agent loop.
+    // It speaks `frontend/*` events — prompt / steer / follow-up / abort / busy / state — and
+    // whichever plugin implements the contract (the builtin `agent`) answers them.
+
+    async fn frontend(&self, event: &str, payload: serde_json::Value) -> Result<serde_json::Value> {
+        if self.kernel.listener_count(event) == 0 {
+            anyhow::bail!("no plugin implements `{event}` (is the agent plugin disabled?)");
+        }
+        let v = self.json(&payload)?;
+        let r = self.kernel.bail(event, MultiValue::from_vec(vec![v])).await;
+        Ok(mare_shared::lua::lua_to_json(self.lua(), r)?)
+    }
+
+    /// Run one prompt to completion. Returns `{text, messages, usage, error?}` as JSON.
+    pub async fn prompt(&self, text: &str, opts: serde_json::Value) -> Result<serde_json::Value> {
+        self.frontend("frontend/prompt", serde_json::json!({ "text": text, "opts": opts })).await
+    }
+
+    /// Continue an interrupted turn from the existing context (no new user message).
+    pub async fn continue_turn(&self) -> Result<serde_json::Value> {
+        self.frontend("frontend/continue", serde_json::json!({})).await
+    }
+
+    pub async fn steer(&self, text: &str) -> Result<()> {
+        self.frontend("frontend/steer", serde_json::json!({ "text": text })).await.map(|_| ())
+    }
+
+    pub async fn follow_up(&self, text: &str) -> Result<()> {
+        self.frontend("frontend/follow-up", serde_json::json!({ "text": text })).await.map(|_| ())
+    }
+
+    pub async fn abort(&self) -> Result<()> {
+        self.frontend("frontend/abort", serde_json::json!({})).await.map(|_| ())
+    }
+
+    pub async fn is_busy(&self) -> bool {
+        matches!(self.frontend("frontend/busy", serde_json::json!({})).await, Ok(serde_json::Value::Bool(true)))
+    }
+
+    /// User input from an interactive frontend (commands, steer, prompt...). Handled by plugins.
+    pub async fn submit(&self, text: &str) {
+        self.submit_with(text, vec![]).await
+    }
+
+    /// Submit with image attachments (`{type="image", data, mime}` blocks).
+    pub async fn submit_with(&self, text: &str, images: Vec<serde_json::Value>) {
+        let t = match self.lua().create_table() {
+            Ok(t) => t,
+            Err(_) => return,
+        };
+        let _ = t.set("text", text);
+        if !images.is_empty()
+            && let Ok(v) = mare_shared::lua::json_to_lua(self.lua(), &serde_json::Value::Array(images))
+        {
+            let _ = t.set("images", v);
+        }
+        self.kernel.emit("input/submit", MultiValue::from_vec(vec![Value::Table(t)])).await;
+    }
+
+    pub async fn emit_json(&self, event: &str, payload: serde_json::Value) {
+        self.kernel.emit_json(event, payload).await
+    }
+
+    pub async fn bail_json(&self, event: &str, payload: serde_json::Value) -> Option<serde_json::Value> {
+        self.kernel.bail_json(event, payload).await
+    }
+
+    /// Snapshot of agent state for RPC `get_state`.
+    pub async fn state(&self) -> serde_json::Value {
+        self.frontend("frontend/state", serde_json::json!({}))
+            .await
+            .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }))
+    }
+}
