@@ -3,7 +3,6 @@
 return function(D)
 	local ctx, cfg, U = D.ctx, D.cfg, D.U
 	local service, redraw_status = D.service.service, D.service.redraw_status
-	local push_done = D.transcript.push_done
 
 	---------------------------------------------------------------------------
 	-- input routing (runs after commands, priority -100)
@@ -157,8 +156,15 @@ return function(D)
 	end, { priority = -100 })
 
 	-- welcome line: local data only, so it goes into the very first frame when the UI is
-	-- already attached (SPEC §6.7: nothing visible should arrive after the first frame)
-	local function welcome()
+	-- already attached (SPEC §6.7: nothing visible should arrive after the first frame). It is
+	-- the transcript's first entry once per process (SPEC §6.3.2) and stays a live block until
+	-- startup is ready (`app/ready`): the provider plugins register after this one, so the
+	-- model fills in as they do, and a reload before then (trusting the folder reloads `ui`)
+	-- replaces it instead of committing a second copy (Codex chatwidget.rs:1217-1224 keeps its
+	-- placeholder session header as the active cell until the session is configured).
+	local WELCOMED = "ui.welcomed" -- mare.g: committed already, a later reload shows none
+	local welcome_id
+	local function welcome_node()
 		local m = ctx.llm and ctx.llm:current()
 		-- `~` and middle elision (`…/uxlab/repo`): the rule shared with the status bar and the
 		-- trust question; what's left of the line after `mare <version>  ` and the model
@@ -173,28 +179,45 @@ return function(D)
 			logo = true
 		end
 		local resumed = args.continue or args.resume ~= nil
+		if logo == false then
+			return nil
+		end
 		local full = logo == true
 			and not resumed
 			and U.width() >= (ui.Logo.min_width or 52)
 			and ui.color_depth() ~= "16"
 			and ui.color_depth() ~= "none"
 			and (U.icon_set and U.icon_set() or "unicode") ~= "ascii"
-		local node
-		if logo == false then
-			node = nil
-		elseif full then
-			node = ui.Logo:render(info)
-		else
-			node = ui.Logo:compact(info)
+		return ui.Lines({ full and ui.Logo:render(info) or ui.Logo:compact(info), ui.Gap() })
+	end
+	local function welcome()
+		if mare.g[WELCOMED] then
+			return
 		end
-		if node then
-			push_done("info", { node = ui.Lines({ node, ui.Gap() }) })
+		local node = welcome_node()
+		if welcome_id then
+			U.update(welcome_id, { node = node or ui.Lines({}) })
+		elseif node then
+			welcome_id = U.push("info", { node = node })
 		end
 		redraw_status()
 	end
 	if U.connected() then
 		welcome()
-	else
-		ctx:on("app/ready", welcome, { priority = 50 })
 	end
+	ctx:on("llm/providers-changed", welcome)
+	ctx:on("llm/model-changed", welcome)
+	ctx:on("app/ready", function()
+		welcome()
+		if welcome_id then
+			U.finish(welcome_id)
+		end
+		mare.g[WELCOMED] = true
+		welcome_id = nil
+	end, { priority = 50 })
+	ctx:on_dispose(function()
+		if welcome_id then
+			U.remove(welcome_id)
+		end
+	end)
 end
