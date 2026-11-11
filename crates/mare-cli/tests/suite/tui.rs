@@ -2384,7 +2384,8 @@ fn rows_between(screen: &str, from: &str, to: &str) -> Vec<String> {
 
 /// SPEC §6.5.1 / §8: a Markdown image in an answer takes its rows in the layout (Kitty: the
 /// sequence rides on the last row, the screen text stays blank), and without a protocol it is
-/// one dim text line.
+/// one dim text line. The picture is prepared on the preprocessing queue (SPEC §6.7), not in the
+/// frame: it still arrives, and the finished answer isn't committed with its placeholder.
 #[tokio::test]
 async fn an_answer_image_takes_its_rows_or_shows_a_placeholder() {
     local(async {
@@ -2411,20 +2412,23 @@ async fn an_answer_image_takes_its_rows_or_shows_a_placeholder() {
         t.ended = t.vt.turns_ended();
         t.vt.type_str("img");
         t.key(KeyCode::Enter, Modifiers::NONE);
+        // the picture is prepared off the UI thread (SPEC §6.7): frames show its placeholder
+        // until it's ready, then its rows — wait for the turn to end and the picture to arrive
         let mut bytes = Vec::new();
         let end = Instant::now() + WAIT;
-        while !(t.vt.turns_ended() > t.ended && !t.vt.busy()) {
-            assert!(Instant::now() < end, "turn never ended; screen:\n{}", t.screen());
+        loop {
             t.vt.frame().await;
             let out = t.vt.output();
             bytes.extend_from_slice(&out);
             t.parser.process(&out);
+            let screen = t.screen();
+            let ended = t.vt.turns_ended() > t.ended && !t.vt.busy();
+            if ended && screen.contains("after") && !screen.contains("[image:") {
+                break;
+            }
+            assert!(Instant::now() < end, "turn never ended or the picture never arrived; screen:\n{screen}");
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
-        t.vt.frame().await;
-        let out = t.vt.output();
-        bytes.extend_from_slice(&out);
-        t.parser.process(&out);
         let screen = t.screen();
         assert_eq!(rows_between(&screen, "before", "after"), ["", "", "", ""], "blank, 2 image rows, blank");
         let text = String::from_utf8_lossy(&bytes);

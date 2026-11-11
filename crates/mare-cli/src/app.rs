@@ -2533,6 +2533,8 @@ impl App {
     /// (up to the terminal's row cap). A streaming block's committed part is recomputed from its
     /// committed *source position*, not the old row count.
     fn rebuild_history(&mut self) {
+        // the scrollback can't be redrawn: its pictures are waited for, not placeholders
+        let _images = mare_tui::image::blocking();
         let theme = self.theme();
         let w = self.width.max(10);
         if self.committed < self.blocks.len() {
@@ -2602,10 +2604,15 @@ impl App {
         while self.committed < self.blocks.len() && self.blocks[self.committed].finished {
             let idx = self.committed;
             let partial = self.blocks[idx].partial;
+            let waited = mare_tui::image::waited();
+            let lines = self.blocks[idx].render(w, &theme, frame, self.expand_all);
+            // a picture still being prepared: the block stays live (placeholder) until it's ready
+            if mare_tui::image::waited() != waited {
+                break;
+            }
             if partial == 0 && (idx > 0 || !commit.is_empty()) {
                 commit.push(Line::empty());
             }
-            let lines = self.blocks[idx].render(w, &theme, frame, self.expand_all);
             commit.extend(lines.into_iter().skip(partial));
             // drop streaming caches of committed blocks to save memory
             // scrollback holds the final text; keep only the source (Ctrl+T re-renders on demand)
@@ -2628,10 +2635,12 @@ impl App {
             let b = &mut self.blocks[idx];
             if !b.finished && b.node.is_none() && b.expanded.is_none() && b.kind == "assistant" && b.md.is_some() {
                 let skip = b.partial;
+                let waited = mare_tui::image::waited();
                 let lines = b.render_from(w, &theme, frame, skip);
                 let (stable, src) = b.md.as_ref().map(|m| (m.stable_lines(), m.stable_src())).unwrap_or((0, 0));
                 b.sc.sync_from(&lines, skip, stable, src, now);
-                let rows = b.sc.tick(now);
+                // nothing moves to the scrollback while a picture in it is being prepared
+                let rows = if mare_tui::image::waited() == waited { b.sc.tick(now) } else { vec![] };
                 if !rows.is_empty() {
                     if b.partial == 0 && (idx > 0 || !commit.is_empty()) {
                         commit.push(Line::empty());
@@ -4247,6 +4256,10 @@ pub async fn run(
                 };
             }
             _ = mare_tui::capture::arrived() => {
+                dirty = true;
+            }
+            // a picture finished preprocessing: the next frame draws it instead of its placeholder
+            _ = mare_tui::image::ready() => {
                 dirty = true;
             }
             // backpressure: the previous frame is still being written — wait for the writer

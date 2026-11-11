@@ -77,14 +77,9 @@ fn render_parts(src: &str, width: usize, theme: &Theme) -> (Vec<Line>, Vec<Line>
     let events = loose_footnote_refs(Parser::new_ext(src, options()).into_offset_iter().collect());
     let (mut body, mut notes) = (Vec::new(), Vec::new());
     let mut depth = 0usize;
-    let mut images = Vec::new();
+    // the pictures are queued as they're drawn: all of an answer's in one pass, prepared side by
+    // side (SPEC §6.7)
     for (ev, range) in events {
-        if let Event::Start(Tag::Image { dest_url, .. }) = &ev
-            && is_local_path(dest_url)
-            && std::path::Path::new(dest_url.as_ref()).is_file()
-        {
-            images.push(dest_url.to_string());
-        }
         let into_notes = depth > 0 || matches!(ev, Event::Start(Tag::FootnoteDefinition(_)));
         match &ev {
             Event::Start(Tag::FootnoteDefinition(_)) => depth += 1,
@@ -92,12 +87,6 @@ fn render_parts(src: &str, width: usize, theme: &Theme) -> (Vec<Line>, Vec<Line>
             _ => {}
         }
         if into_notes { notes.push((ev, range)) } else { body.push((ev, range)) }
-    }
-    // several pictures of one answer are prepared side by side (top-level size; SPEC §6.7)
-    if images.len() > 1 {
-        for path in images {
-            super::image::prefetch(&super::image::Source::Path(path), width, IMAGE_ROWS);
-        }
     }
     (run(&body, width, theme, src), run(&notes, width, theme, src))
 }
@@ -1068,6 +1057,8 @@ pub struct StreamingMarkdown {
     cache: Vec<Line>,
     /// footnote definitions of the stable prefix: shown after the tail, not part of `cache`
     cache_notes: Vec<Line>,
+    /// [`super::image::generation`] the cache was built under (pictures at that size)
+    cache_images: u64,
 }
 
 impl StreamingMarkdown {
@@ -1127,19 +1118,28 @@ impl StreamingMarkdown {
     pub fn render_from(&mut self, width: usize, theme: &Theme, skip: usize) -> Vec<Line> {
         // a stable split is right after a blank line outside any fence, where the scanner's
         // state is fresh: scanning on from the cached split finds the same later splits
-        let from = if width == self.cache_width { self.cache_src_len.min(self.text.len()) } else { 0 };
+        let images = super::image::generation();
+        let fresh = width == self.cache_width && images == self.cache_images;
+        let from = if fresh { self.cache_src_len.min(self.text.len()) } else { 0 };
         let split = from + stable_split(&self.text[from..]);
-        if width != self.cache_width || split < self.cache_src_len {
+        let waited = super::image::waited();
+        if !fresh || split < self.cache_src_len {
             (self.cache, self.cache_notes) =
                 if split == 0 { Default::default() } else { render_parts(&self.text[..split], width, theme) };
             self.cache_src_len = split;
             self.cache_width = width;
+            self.cache_images = images;
         } else if split > self.cache_src_len {
             // only the newly completed blocks are parsed; earlier blocks stay cached (SPEC §6.7)
             let (more, notes) = render_parts(&self.text[self.cache_src_len..split], width, theme);
             join_blocks(&mut self.cache, more);
             join_blocks(&mut self.cache_notes, notes);
             self.cache_src_len = split;
+        }
+        // a picture of the stable prefix is still being prepared: its placeholder is in the
+        // cache — build it all again next time (it's only kept for this frame)
+        if super::image::waited() != waited {
+            self.cache_width = 0;
         }
         // footnotes stay after the growing tail: at the end of the answer (SPEC §6.5.3)
         let (tail, tail_notes) = render_parts(&self.text[split..], width, theme);
