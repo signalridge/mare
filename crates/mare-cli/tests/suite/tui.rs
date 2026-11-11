@@ -708,6 +708,33 @@ async fn the_statusline_shows_mcp_servers_that_are_connecting() {
     .await
 }
 
+/// SPEC §5.5.1: within 10% of the compaction threshold (from the compact service) the context
+/// segment says compaction is coming; below it the segment is only the gauge.
+#[tokio::test]
+async fn the_statusline_says_compaction_is_approaching() {
+    local(async {
+        let mut t = Term::with(json!([]), json!({}), 120, 20).await;
+        expose(&t.vt.host);
+        global(&t.vt.host, "LLM", t.vt.host.service_table("llm").unwrap());
+        global(&t.vt.host, "USAGE", t.vt.host.service_table("usage").unwrap());
+        global(&t.vt.host, "COMPACT", t.vt.host.service_table("compact").unwrap());
+        exec(
+            &t.vt.host,
+            r#"USED = 50000
+               LLM.current = function() return { id = "m", name = "m", context_window = 100000 } end
+               USAGE.context_tokens = function() return USED end
+               COMPACT.threshold = function() return 80000 end
+               C:emit("usage/changed", {})"#,
+        )
+        .await;
+        t.until("the gauge", |s| s.contains("50k/100k")).await;
+        assert!(!t.screen().contains("compacts soon"), "{}", t.screen());
+        exec(&t.vt.host, r#"USED = 75000 C:emit("usage/changed", {})"#).await;
+        t.until("the hint", |s| s.contains("75k/100k") && s.contains("compacts soon")).await;
+    })
+    .await
+}
+
 /// SPEC §6.8: Ctrl+O on a tool call that is already in the scrollback (which an inline UI can't
 /// redraw) opens the transcript, expanded and scrolled to that call, saying why.
 #[tokio::test]

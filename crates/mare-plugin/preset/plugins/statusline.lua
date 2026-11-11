@@ -11,7 +11,7 @@
 return {
 	name = "statusline",
 	inject = { "ui", "llm" },
-	optional = { "usage", "session", "status", "permissions", "commands", "mcp" },
+	optional = { "usage", "session", "status", "permissions", "commands", "mcp", "compact" },
 	config = {
 		command = nil, -- string (run via the shell) or argv table
 		command_timeout_ms = 1000,
@@ -212,15 +212,19 @@ return {
 						local frac = used / m.context_window
 						local pct = math.floor(frac * 100 + 0.5)
 						local color = pct >= 85 and "MareError" or (pct >= 65 and "MareWarning" or "MareStatusDim")
-						segs[#segs + 1] = {
-							text = ("%s %s/%s %d%%"):format(
-								ui.Gauge(frac, cfg.gauge_width),
-								fmt_k(used),
-								fmt_k(m.context_window),
-								pct
-							),
-							style = color,
-						}
+						local text = ("%s %s/%s %d%%"):format(
+							ui.Gauge(frac, cfg.gauge_width),
+							fmt_k(used),
+							fmt_k(m.context_window),
+							pct
+						)
+						-- within 10% of the auto-compaction threshold: say it is coming (SPEC §5.5.1)
+						local limit = ctx.compact and ctx.compact:threshold(m)
+						if limit and used > limit * 0.9 then
+							text = text .. " · compacts soon"
+							color = "MareWarning"
+						end
+						segs[#segs + 1] = { text = text, style = color }
 					end
 				end
 				-- the working directory, by the rule shared with the welcome line (`…/uxlab/repo`)
