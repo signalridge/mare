@@ -38,9 +38,10 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
             cache::WRAP.get_or_insert(cache::key(&(line, indent), width), wrap)
         }
         Node::Lines(items) => items.iter().flat_map(|n| render_node(n, width, theme, frame)).collect(),
-        Node::Markdown(text) => {
-            cache::MARKDOWN.get_or_insert(cache::key(text, width), || markdown::render_markdown(text, width, theme))
-        }
+        Node::Markdown(text) => cache::MARKDOWN
+            .get_or_insert(cache::key(&(text, super::image::generation()), width), || {
+                markdown::render_markdown(text, width, theme)
+            }),
         Node::Code { code, lang } => {
             highlight::highlight(code, lang, theme).into_iter().flat_map(|l| wrap_line(&l, width)).collect()
         }
@@ -209,9 +210,11 @@ pub mod cache {
             {
                 return hit.clone();
             }
+            let waited = crate::image::unsettled();
             let v = make();
-            // one render bigger than a quarter of the budget isn't kept (it would evict the rest)
-            if v.len() > self.max_lines / 4 {
+            // one render bigger than a quarter of the budget isn't kept (it would evict the rest);
+            // nor one with a picture still being prepared (its placeholder would stick)
+            if v.len() > self.max_lines / 4 || crate::image::unsettled() != waited {
                 return v;
             }
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -253,6 +256,7 @@ pub mod cache {
         hash_node(node, &mut h)?;
         width.hash(&mut h);
         theme_gen().hash(&mut h);
+        crate::image::generation().hash(&mut h);
         Some(h.finish())
     }
 

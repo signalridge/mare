@@ -80,5 +80,7 @@ rusqlite.workspace = true
 vt100.workspace = true
 insta.workspace = true
 mare-edit.workspace = true
+# writes a picture big enough that preparing it takes a while (already built by mare-binding)
+image.workspace = true
 # a local Responses WebSocket server for the WebSocket transport tests (already built by mare-binding)
 tokio-tungstenite = { workspace = true, features = ["handshake"] }
