@@ -1123,7 +1123,7 @@ mare.tool.command {
 - **被拒绝时的标记**（照 dsh）：工具结果里写 `[sandbox: file access denied under <档位> mode]`，只有当前组合支持越出沙箱时，才附上申请的提示；
 - **执行之后的提示要有证据**：只有拿到可靠的拒绝证据时（核心策略层记录的被拒路径、网络代理记录的被拒域名），才在结果里给出针对性的提示，附上被拒的路径或者域名；拿不到证据的失败（比如命令自己报了 permission denied），只说明“可能和沙箱有关，原因不确定”。不在每次失败后都提示，避免模型养成一上来就申请 `all` 的习惯（Cursor CLI 的教训）；
 - **绝不自动重试**：被拒之后由模型决定是否申请、重跑；重跑之前提醒模型“这条命令可能已经执行了一部分，先检查实际状态”；
-- 弹窗显示命令、申请的范围、理由、工作目录。选项：`y` 允许这一次 / `a` 这个会话里同一类调用不再问 / `A` 以后都不问 / `n` 拒绝，可以附一句原因，原因会交给模型；还可以“拒绝并结束这一轮”。这几个选项对应核心的审批决定 `allow` / `allow_session` / `allow_amend` / `deny` / `abort`（第 3.6 节第三部分）；
+- 弹窗是一个选择列表（`mare.ui.select`，选项末尾标出快捷键），标题里有工具名、理由，下面是命令、申请的范围、工作目录（工具有 `preview` 时显示改动预览）。选项：`y` 允许这一次 / `a` 这个会话里同一类调用不再问 / `A` 以后都不问 / `n` 拒绝，可以附一句原因，原因会交给模型；还可以“拒绝并结束这一轮”（`Ctrl+C`）。这几个选项对应核心的审批决定 `allow` / `allow_session` / `allow_amend` / `deny` / `abort`（第 3.6 节第三部分）；
 - 谁来回答：TUI 弹窗 → RPC 宿主（`ui.confirm` 回调）→ 都没有时拒绝（照 dsh：没人能回答就拒绝）；回调超时、断连、返回无效结果都按拒绝处理（第 3.6 节第三部分）；headless 模式下默认拒绝，除非用 `--permission full-access`（或 `--yolo`）；命中危险命令清单时没人能回答，一律拒绝，`--yolo` 也一样；
 - 等待审批时发终端通知（照 Codex、Kimi、Claude Code）。
 
@@ -1421,7 +1421,7 @@ mare.ui.renderer("workflow/panel", function(run, width, max_height) --[[ 整块�
 #### 六、核心要提供
 
 - agent 运行器原语、白名单 VM：已有。
-- **组件区可用高度**：widget 的 `render` 现在只接收 `width`（`jobs.lua`、`ui.lua` 已经这样用），再加 `max_height` **以后再做**（第 6.4 节组件模型）；在那之前面板的高度由宿主裁剪，`max_height` 配置项照常生效。
+- **组件区可用高度**：widget 的 `render(width, max_height)` 已经实现：`max_height` 是组件区当前可用的行数（终端高度乘 `widget_area_ratio`，默认 0.5，再减去输入框和状态栏预留的 `widget_reserved_rows`，默认 4 行，每次绘制和缩放时重算，至少 1）；超出的部分仍由宿主裁剪，面板的 `max_height` 配置项照常生效。
 - **子会话存储**：第 5.1 节。
 - **transcript 浮层可以打开任意会话**，包括正在写入的会话。
 
@@ -1451,14 +1451,14 @@ mare.ui.renderer("workflow/panel", function(run, width, max_height) --[[ 整块�
 | 主题机制、spinner 组件 | 主题本身 |
 | 快捷键分发 | 快捷键绑定 |
 
-**组件模型（照搬 pi-tui）**：组件的 `render(width)` 返回节点树（多数组件和宽度无关，可以不用这个参数），由 Rust 按当前宽度排版成行，每一行是带样式的 span 序列（pi-tui 的 `render(width, max_height)` 签名**以后再做**：改成带宽高的签名要改动全部组件和插件。活动区的高度上限目前由宿主在绘制时保证：整个活动区最多“终端高度 − 1”行，超出部分从顶部裁掉，输入框和状态栏始终保留；输入框最多占屏幕的 1/3；信息类浮层最多“终端高度 − 8”行，超出时可以滚动）。渲染器比较新旧两份行列表，只重写变化的行；内容稳定后提交进滚动历史。弹窗是在活动区的行上合成出来的。不用 ratatui：它的 inline viewport 是为固定高度区域设计的，和“活动区高度随内容变化、持续把内容提交进历史”这个模型配合得不好。pi-tui 的 TypeScript 源码约 1.4 万行，去掉全屏、图片、LaTeX 这些用不上的部分，需要移植的核心（`tui.ts`、`tui-main-screen.ts`、editor、markdown、select-list、loader、autocomplete、keys、paste 处理）规模小得多。
+**组件模型（照搬 pi-tui）**：组件的 `render(width)` 返回节点树（多数组件和宽度无关，可以不用这个参数），由 Rust 按当前宽度排版成行，每一行是带样式的 span 序列（pi-tui 的 `render(width, max_height)` 签名只有 **widget** 用上了（`ctx.ui:widget` 的 `render(width, max_height)`，见第 6.4 节“组件区可用高度”）；其他组件仍然只收 `width`，改成带宽高的签名要改动全部组件和插件。活动区的高度上限由宿主在绘制时保证：整个活动区最多“终端高度 − 1”行，超出部分从顶部裁掉，输入框和状态栏始终保留；输入框最多占屏幕的 1/3；信息类浮层最多“终端高度 − 8”行，超出时可以滚动）。渲染器比较新旧两份行列表，只重写变化的行；内容稳定后提交进滚动历史。弹窗是在活动区的行上合成出来的。不用 ratatui：它的 inline viewport 是为固定高度区域设计的，和“活动区高度随内容变化、持续把内容提交进历史”这个模型配合得不好。pi-tui 的 TypeScript 源码约 1.4 万行，去掉全屏、图片、LaTeX 这些用不上的部分，需要移植的核心（`tui.ts`、`tui-main-screen.ts`、editor、markdown、select-list、loader、autocomplete、keys、paste 处理）规模小得多。
 
 **插件不会在每一帧都被调用**：插件的 `render` 只在 `ctx.ui:invalidate(id)` 之后调用一次，返回一棵组件树，由核心缓存起来，每一帧直接渲染缓存。热路径（流式输出、按键）完全不进 Lua。
 
 ```lua
 ctx.ui:widget("subagents", {
   slot = "above-editor",
-  render = function(width)  -- 现在只传宽度；max_height 以后再做，高度由宿主裁剪
+  render = function(width, max_height)  -- max_height：组件区当前可用的行数；超出的由宿主裁剪
     local lines = {}
     for _, a in ipairs(state.agents) do
       lines[#lines + 1] = ui.Line { ui.Span(a.icon), " ", a.name, "  ", a.status }
@@ -1672,7 +1672,7 @@ xx...xx....xx. ........xx xx...... .xxxxxxx..
   - 复制完整回答时，表格整理成列对齐的 GFM 管道表格，方便贴进 GitHub、Notion、Slack（照 Claude Code 修过的问题）；
   - `/tree` 和 `Ctrl+T` 浮层里，对选中的任意一条消息也能复制（照 pi `tree-selector.ts:1226`）；
   - 默认不占快捷键（`Ctrl+O` 已经用来切换紧凑和展开），动作名 `copy.last`，比如 `mare.keymap.set("editor", "<M-c>", "copy.last")`；
-  - 实现：选择器里 `w` 写文件、`a` 记住“总是复制完整回答”（存进 `state.json` 的 `copy_always_full`，`mare.o.copy.always_full` 和插件选项优先）；`mare.ui.select` 为此新增 `keys = { {key, label} }` 和 `body`，按下额外的键时返回第三个值 `key`；`/tree` 和 `Ctrl+T` 里都用 `y`，经事件 `copy/request {text, kind, from}` 交给 copy 插件；
+  - 实现：选择器里 `w` 写文件、`a` 记住“总是复制完整回答”（存进 `state.json` 的 `copy_always_full`，`mare.o.copy.always_full` 和插件选项优先）；`mare.ui.select` 为此新增 `keys = { {key, label} }` 和 `body`，按下额外的键时返回第三个值 `key`；`/tree` 里用 `Ctrl+Y`、`Ctrl+T` 浮层里用 `y`，经事件 `copy/request {text, kind, from}` 交给 copy 插件；
   - 事件 `copy/done { method, bytes, target }`，插件可以监听；服务 `copy` 可以整个替换；
 - 原语的实现：`crates/mare-binding/src/clipboard.rs`，返回 `{ ok, method, verified, bytes, error? }`，OSC 52 时 `verified = false`；TUI 运行时 OSC 52 经 `UiHooks::osc52` 交给统一写出口，没有 TUI 时写 `/dev/tty`，从不写 stdout；
 - **活动区的鼠标选区复制**在核心渲染器里（第 6.5 节，照 OpenTUI，已实现：`Alt+S` 或拖选，`app.rs` 的选区处理），复制时用同一个剪贴板原语；滚动历史里的内容用终端原生的选择和复制。
@@ -1813,7 +1813,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
   | 流式 Markdown | 每条消息一份（只缓存已结束的块，宽度变了就作废） | 消息结束后释放 | `mare-tui/src/markdown.rs` 的 `StreamingMarkdown` |
   | `Ctrl+T` 浮层 | 一份已提交部分的渲染结果 | 浮层关闭时释放 | `mare-cli/src/app.rs` 的 `TranscriptCache` |
   | 外部输出截获 | 10000 行，单行 16 KiB | 超出丢最旧的并计数 | `mare-tui/src/capture.rs` |
-  | 图片 | 解码最大 4096×4096，再按单元格能容纳的像素缩小，超过 4 倍拒绝解码；编码后单张最多 2 MiB（超过就像素减半，最多 4 次）；源文件最多 32 MiB；编码缓存 32 份；写出口登记 4096 条；没有队列（同步） | 编码缓存 LRU | `mare-tui/src/image.rs` |
+  | 图片 | 解码最大 4096×4096，再按单元格能容纳的像素缩小，超过 4 倍拒绝解码；编码后单张最多 2 MiB（超过就像素减半，最多 4 次）；源文件最多 32 MiB；编码缓存 32 份；写出口登记 4096 条；预处理（解码、缩放、编码）最多 2 个工作线程同时进行，按图片去重，超出的排队等待、不丢弃 | 编码缓存 LRU | `mare-tui/src/image.rs` |
   | Markdown 按内容哈希的渲染结果 | 128 份 / 共 2 万行（`perf.*` 可调） | LRU | `mare-tui/src/markdown.rs` |
   | 换行结果（内容加宽度） | 1024 段 / 共 2 万行（`perf.*` 可调） | LRU | `mare-tui` |
   | 工具输出预览 | 256 份 / 共 4096 行（`perf.*` 可调） | LRU | `mare-tui` |

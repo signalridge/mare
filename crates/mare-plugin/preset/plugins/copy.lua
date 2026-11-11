@@ -6,7 +6,7 @@
 --     `a` there also remembers "always copy the full response" (mare.o.copy.always_full)
 --   * `w` in the picker writes the choice to a file in the working directory instead
 --   * the full response gets its tables re-aligned as GFM pipe tables (paste-friendly)
---   * `copy/request {text}` (emitted by the Ctrl+T overlay's `y` and /tree's `y`) copies that text
+--   * `copy/request {text}` (emitted by the Ctrl+T overlay's `y` and /tree's Ctrl+Y) copies that text
 -- No default key: Ctrl+O already toggles compact/expanded; bind `copy.last` with mare.keymap.set.
 -- Events: copy/done { method, bytes, target, verified }. The `copy` service can be replaced.
 
