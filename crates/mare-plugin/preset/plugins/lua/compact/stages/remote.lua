@@ -1,0 +1,91 @@
+-- compact.stages.remote: the provider-side (remote) stage, stored into the shared stage table;
+-- part of the lazy `compact.stages` module (lua/compact/stages.lua),
+-- loaded at the start of its factory, i.e. on the first compaction (SPEC §3.2.1).
+return function(D)
+	local ctx, cfg, S = D.ctx, D.cfg, D.S
+	local tokens, estimate, threshold = D.tokens, D.estimate, D.threshold
+	local persist_projection, offload_plan, stage_impl = D.persist_projection, D.offload_plan, D.stage_impl
+	local REMOTE_PLACEHOLDER = D.prompts.REMOTE_PLACEHOLDER
+	local track_files = D.cut.track_files
+	local commit, recovery_footer = D.commit.commit, D.commit.recovery_footer
+
+	--- remote: provider-side compaction (OpenAI /responses/compact). Replaces the whole
+	--- context with the provider's compacted history. Falls back to local only on errors that
+	--- allow it; a cancel or a policy refusal stops the compaction.
+	function stage_impl.remote(st)
+		if not cfg.remote or not ctx.llm.compact_remote then
+			return false, "disabled"
+		end
+		-- the provider's compaction takes no instructions: /compact <focus> goes to the local
+		-- summary, which does (pi compaction.ts customInstructions)
+		if st.instructions and st.instructions:find("%S") then
+			return false, "skipped: a focus needs the local summary"
+		end
+		local msgs = ctx.agent:messages()
+		if #msgs < 2 then
+			return false, "nothing to compact"
+		end
+		local model = ctx.llm:current()
+		-- only a provider with a compaction endpoint gets this far: offloading first would
+		-- replace even the latest turn's images for a request that is never sent
+		if ctx.llm.supports_remote_compact and not ctx.llm:supports_remote_compact(model) then
+			return false, "unsupported"
+		end
+		-- Remote compaction replaces the whole context, so every input image needs a durable
+		-- attachment reference before the provider can summarize it.
+		local map, count, failed = offload_plan(msgs, 0)
+		if failed > 0 then
+			st.stop = ("failed to offload %d image(s) before summarizing"):format(failed)
+			return false, st.stop
+		end
+		if count > 0 then
+			local new, perr = persist_projection(map, count, "offload", msgs)
+			if not new then
+				st.stop = perr or "failed to persist image offload"
+				return false, st.stop
+			end
+			msgs = new
+		end
+		local res, err, kind = ctx.llm:compact_remote({
+			model = model,
+			system = ctx.context and ctx.context:system_prompt(model) or "",
+			tools = ctx.tools and ctx.tools:definitions(model) or {},
+			messages = msgs,
+			session_id = ctx.session and ctx.session:info().id or nil,
+			cancel = S.token,
+		})
+		if not res then
+			if kind == "cancelled" or kind == "policy" or S.token:is_cancelled() then
+				st.stop = err
+			end
+			return false, err
+		end
+		local size = tokens(res.items)
+		if size > (threshold(model) or math.huge) then
+			return false, "the provider's compacted history is still too large"
+		end
+		local tokens_before = estimate(msgs)
+		local prev_details
+		for _, m in ipairs(msgs) do
+			if m.compaction then
+				prev_details = m.details
+			elseif not m.preserved then
+				break
+			end
+		end
+		local files = track_files(msgs, prev_details)
+		local text = REMOTE_PLACEHOLDER .. recovery_footer(msgs[1], msgs[#msgs])
+		local new, cerr = commit(text, {}, tokens_before, files, {
+			method = "remote",
+			range = { msgs[1], msgs[#msgs] },
+			tokens_after = size,
+			remote = { provider = res.provider, model = res.model, items = res.items },
+		})
+		if not new then
+			st.stop = cerr -- a persistence failure stops the compaction
+			return false, cerr
+		end
+		st.summary = text
+		return true
+	end
+end
