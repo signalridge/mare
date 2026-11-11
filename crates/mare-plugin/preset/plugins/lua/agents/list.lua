@@ -10,7 +10,7 @@ return function(ctx, cfg, store, peers)
 
 	--- "42s", "3m04s", "1h05m"
 	local function dur(ms)
-		local s = math.max(0, (ms or 0) // 1000)
+		local s = math.max(0, math.floor((ms or 0) / 1000))
 		if s < 60 then
 			return s .. "s"
 		elseif s < 3600 then
@@ -29,7 +29,7 @@ return function(ctx, cfg, store, peers)
 
 	--- the title of a member's view: unique per member, so another member is another view
 	local function view_title(m)
-		return ("agent %s · %s/%s"):format(m.label, string.sub(tostring(m.run_id), 1, 8), m.seq)
+		return ("%s%s · %s #%s"):format(m.label, m.type and (" [" .. m.type .. "]") or "", tostring(m.run_id), m.seq)
 	end
 
 	--- one member's row; `!` and its place in the approval order while it waits (Codex

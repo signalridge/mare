@@ -167,8 +167,10 @@ return function(deps)
 				return "⚠ crashed", "MareError"
 			end
 		end,
+		-- the whole id (Kimi): session ids are UUIDv7, whose first 8 digits are the creation
+		-- time and so the same for sessions started minutes apart
 		id = function(s)
-			return string.sub(s.id or "?", 1, 8), "MareDim"
+			return s.id or "?", "MareDim"
 		end,
 		dir = function(s)
 			return s.cwd and ui.display_path(s.cwd, 40), "MareMuted"
