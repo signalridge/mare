@@ -35,6 +35,20 @@ function M.existing(ctx, list)
 	return out
 end
 
+--- The entries of `list` that are not existing directories (resolved, in order, no repeats).
+function M.missing(list)
+	local out, seen_here = {}, {}
+	for _, p in ipairs(list or {}) do
+		local abs = mare.fs.resolve(p)
+		local st = mare.fs.stat(abs)
+		if not (st and st.kind == "dir") and not seen_here[abs] then
+			seen_here[abs] = true
+			out[#out + 1] = abs
+		end
+	end
+	return out
+end
+
 --- The UI is up: the notices collected so far (and later ones are shown as they come).
 function M.ready()
 	is_ready = true
