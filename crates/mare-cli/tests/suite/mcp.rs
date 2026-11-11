@@ -1010,7 +1010,7 @@ async fn slow_direct_mcp_does_not_delay_first_request_and_joins_later() {
                 status = function() return 'connected' end,
                 resources = function() return {} end,
                 resource_templates = function() return {} end,
-                tools = function() mare.task.sleep(2000); return { { name = 'late_tool', inputSchema = { type = 'object' } } } end,
+                tools = function() while not RELEASE do mare.task.sleep(20) end; return { { name = 'late_tool', inputSchema = { type = 'object' } } } end,
                 prompts = function() return {} end,
                 close = function() end,
                 next_event = function() mare.task.sleep(5000); return nil end,
@@ -1021,11 +1021,16 @@ async fn slow_direct_mcp_does_not_delay_first_request_and_joins_later() {
         let h = env.host().user_config(false).faux(json!([{ "text": "one" }, { "text": "two" }])).no_session().build().await;
         expose(&h);
         exec(&h, "SEEN = {}; C:on('request/build', function(req) local f = false; for _, t in ipairs(req.tools) do if t.name == 'mcp__slow__late_tool' then f = true end end; SEEN[#SEEN + 1] = f; return req end)").await;
-        let started = std::time::Instant::now();
-        let first = h.prompt("hello", json!({})).await.unwrap();
+        // the server never finishes connecting until released: the first prompt completing at all
+        // proves it did not wait (the timeout is only a hang guard, not a timing assertion)
+        let first = tokio::time::timeout(std::time::Duration::from_secs(60), h.prompt("hello", json!({})))
+            .await
+            .expect("the first request waited for the connecting server")
+            .unwrap();
         assert_eq!(first["text"], "one", "{first}");
-        assert!(started.elapsed() < std::time::Duration::from_millis(1500), "first request waited for the server ({:?})", started.elapsed());
-        wait_until(5, "slow MCP to connect", || { let h = h.clone(); async move { eval::<bool>(&h, "return C:service('mcp'):status().servers[1].state == 'connected'").await } }).await;
+        assert_eq!(eval::<String>(&h, "return C:service('mcp'):status().servers[1].state").await, "connecting");
+        exec(&h, "RELEASE = true").await;
+        wait_until(30, "slow MCP to connect", || { let h = h.clone(); async move { eval::<bool>(&h, "return C:service('mcp'):status().servers[1].state == 'connected'").await } }).await;
         let second = h.prompt("again", json!({})).await.unwrap();
         assert_eq!(second["text"], "two", "{second}");
         let seen: Vec<bool> = eval(&h, "return SEEN").await;

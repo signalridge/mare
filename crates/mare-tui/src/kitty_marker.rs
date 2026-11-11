@@ -29,6 +29,7 @@ fn marker_dir() -> PathBuf {
 }
 
 /// A file-name-safe key for the controlling terminal (`/dev/ttys003` -> `_dev_ttys003`).
+#[cfg(any(unix, test))]
 fn sanitize(tty: &str) -> String {
     tty.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
 }
