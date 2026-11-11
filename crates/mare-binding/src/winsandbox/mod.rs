@@ -29,6 +29,8 @@ use std::sync::OnceLock;
 
 use sha2::{Digest, Sha256};
 
+pub mod enhanced;
+
 /// argv[1] that turns the `mare` binary into the sandbox runner.
 pub const RUNNER_ARG: &str = "__sandbox-exec";
 /// Prefix of the runner's own diagnostics on stderr: "the sandbox failed to start".

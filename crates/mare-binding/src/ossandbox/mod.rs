@@ -37,6 +37,9 @@ use mlua::{Lua, Table, Value};
 use crate::netproxy::{NetPolicy, ProxyHandle};
 use mare_shared::lua::rt_err;
 
+pub mod deny_read;
+pub mod read_mask;
+
 /// Error code prefix when no backend can enforce a confined level.
 pub const SANDBOX_UNAVAILABLE: &str = "SANDBOX_UNAVAILABLE";
 /// Error code prefix for a refused extra writable directory.
