@@ -1986,6 +1986,56 @@ async fn the_resume_picker_refreshes_when_the_background_reconcile_finds_session
     .await
 }
 
+/// The refresh replaces the items of the open picker (`sel:update`) instead of opening another:
+/// what the user types the moment it opens is neither lost nor reset when the background
+/// reconcile lands, and once the search is cleared the new session is in the list.
+#[tokio::test]
+async fn typing_into_the_resume_picker_survives_the_background_refresh() {
+    local(async {
+        let mut t = Term::build(json!([]), json!({}), json!({}), 100, 24, write_two_sessions).await;
+        let end = Instant::now() + Duration::from_secs(10);
+        while eval::<i64>(&t.vt.host, "return select(2, mare.store.index_read({ scope = 'all' }))").await < 2 {
+            assert!(Instant::now() < end, "the startup reconcile never indexed the sessions");
+            t.step().await;
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let dir = t._env.home.path().join("state/sessions").join(mare_store::cwd_slug(&t._env.cwd));
+        let lines = [
+            json!({ "type": "session", "version": 2, "id": "sc", "cwd": t._env.cwd }),
+            json!({ "type": "message", "id": "sc-1", "parent": null,
+                "message": { "role": "user", "content": [{ "type": "text", "text": "write the changelog" }] } }),
+        ];
+        std::fs::write(
+            dir.join("2026-01-03T00-00-00_ccc.jsonl"),
+            lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+        )
+        .unwrap();
+        t.submit("/resume").await;
+        // typed the moment the picker is open: the refresh lands around these keys
+        t.until("the picker", |s| s.contains("Resume session")).await;
+        t.vt.type_str("flaky");
+        t.until("the picker narrowed to the typed search", |s| {
+            s.contains("fix the flaky test") && !s.contains("refactor the parser")
+        })
+        .await;
+        // let the refresh land, then clear the search: the session found meanwhile is listed
+        let end = Instant::now() + Duration::from_secs(10);
+        while eval::<i64>(&t.vt.host, "return select(2, mare.store.index_read({ scope = 'all' }))").await < 3 {
+            assert!(Instant::now() < end, "the reconcile never indexed the new session");
+            t.step().await;
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        t.step().await;
+        assert!(t.screen().contains("flaky") && !t.screen().contains("refactor the parser"), "{}", t.screen());
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the whole list with the new session", |s| {
+            s.contains("write the changelog") && s.contains("refactor the parser")
+        })
+        .await;
+    })
+    .await
+}
+
 /// An index of an older schema is set aside and rebuilt from the session files; the user sees
 /// one notice at startup, and the rows are back.
 #[tokio::test]

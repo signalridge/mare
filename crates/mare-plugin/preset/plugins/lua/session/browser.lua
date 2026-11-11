@@ -370,6 +370,7 @@ return function(deps)
 			end
 			local indent = r.depth > 0 and (string.rep("  ", r.depth - 1) .. "  ↳ ") or "  "
 			row({
+				id = s.id,
 				label = (deleting and "✕ " or "") .. indent .. mare.text.trunc_width(label, 62 - 2 * r.depth),
 				detail = detail .. " · " .. string.sub(s.id or "?", 1, 8),
 				preview = session_preview(s, false),
@@ -438,7 +439,7 @@ return function(deps)
 	--- /resume picker (Codex resume_picker.rs, pi session-selector.ts, Cursor): reads only the
 	--- session index, never session files (the conversation tail of the highlighted row is
 	--- read lazily). It opens at once on the index as it is; a background reconcile follows and,
-	--- when it changed rows, the open picker is rebuilt in place keeping the highlighted session
+	--- when it changed rows, the open picker's items are replaced in place keeping the highlighted session
 	--- (SPEC §6.7). Tabs: this project │ all (←→, h/l); j/k with a count; typing searches
 	--- (`re:` regex, `"exact phrase"`; `/` first for a query starting with j/k/h/l/g); Ctrl
 	--- keys sort, filter to named sessions, rename, delete (asks first) and list the archive,
@@ -463,7 +464,7 @@ return function(deps)
 			{ key = "ctrl+n", label = "named only" },
 			{ key = "ctrl+a", label = "archived" },
 		}
-		local cur = { maps = {} } -- the maps of the picker on screen (replaced by a refresh)
+		local cur = { maps = {} } -- the maps (and select handle) of the picker on screen
 
 		--- the rows of both tabs, one page each (`limit`), and how many more the index holds
 		local function read_lists()
@@ -534,31 +535,32 @@ return function(deps)
 			return spec, maps
 		end
 
-		--- ui.select, plus the refresh: the background reconcile may put another picker in place
-		--- of this one (calling `ui.select` again replaces the open one, and its call returns
-		--- nil); the answer then arrives through `st.handoff`.
+		--- ui.select, keeping the handle of the open one (`on_open`) so a refresh can replace its
+		--- items in place (`sel:update`)
 		local function show(spec, maps)
 			cur.maps = maps
 			st.in_select, st.gen = true, st.gen + 1
-			local r = table.pack(ui.select(spec))
-			while r[1] == nil and st.handoff do
-				local rx = st.handoff
-				st.handoff = nil
-				r = table.pack(rx:recv())
+			spec.on_open = function(sel)
+				cur.sel = sel
 			end
+			local r = table.pack(ui.select(spec))
+			cur.sel = nil
 			st.in_select = false
 			return table.unpack(r, 1, r.n)
 		end
 
-		--- the index changed under the picker: read it again and show a fresh picker in place.
-		--- Only while the list itself is open — a dialog on top of it (delete, rename) or an
-		--- action in progress keeps its screen, and the next list reads the fresh index anyway.
+		--- the index changed under the picker: read it again and replace the items of the open
+		--- one in place. The search text, the searching state and the highlighted session (by id)
+		--- stay as they are, and keys typed meanwhile are not lost — the picker is never closed
+		--- and opened again. Only while the list itself is open — a dialog on top of it (delete,
+		--- rename) or an action in progress keeps its screen, and the next list reads the fresh
+		--- index anyway.
 		local function refresh_open()
-			if not st.in_select then
+			if not (st.in_select and cur.sel) then
 				st.stale = true
 				return
 			end
-			local gen = st.gen
+			local gen, sel = st.gen, cur.sel
 			local lists, more = read_lists()
 			-- the user may have chosen something while the index was being read
 			if not st.in_select or st.gen ~= gen then
@@ -569,10 +571,8 @@ return function(deps)
 			if not spec then
 				return
 			end
-			cur.maps = maps
-			local tx, rx = mare.task.channel()
-			st.handoff = rx
-			tx:send(table.pack(ui.select(spec)))
+			cur.maps = maps -- the indices the picker answers with refer to the new items
+			sel:update(spec.tabs and { tabs = spec.tabs } or { items = spec.items })
 		end
 
 		local seen = refresh.changes
