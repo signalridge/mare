@@ -1219,6 +1219,60 @@ async fn streaming_keys_interrupt_and_give_queued_messages_back() {
     .await
 }
 
+/// SPEC §6.8: with messages queued, ↑ selects one (↑/↓ move), Enter loads it into the input,
+/// Enter saves it back at the same place, Esc puts it back unchanged and never interrupts the
+/// turn, Delete removes the selected one; the queue handed back by an interrupt is in order.
+#[tokio::test]
+async fn a_queued_message_is_chosen_and_edited_in_place() {
+    local(async {
+        let slow = "z".repeat(4000);
+        let mut t = Term::new(json!([{ "text": slow, "delay_ms": 20 }]), 80, 24).await;
+        t.submit("go slowly").await;
+        t.until("streaming", |s| s.contains("zzzzzzzz")).await;
+        for m in ["first", "second", "third"] {
+            t.vt.type_str(m);
+            t.key(KeyCode::Enter, Modifiers::NONE);
+            t.until("the message queued", |s| s.contains(&format!("↳ {m}"))).await;
+        }
+        // ↑ selects the newest, ↑ again the one before it
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.until("the newest selected", |s| s.contains("▸ third")).await;
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.until("the one before selected", |s| s.contains("▸ second") && s.contains("↳ third")).await;
+        // Enter loads it; Esc puts it back unchanged and the turn goes on
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("the message in the input", |t| t.vt.editor_text() == "second").await;
+        t.until("marked as being edited", |s| s.contains("✎ second") && s.contains("(editing)")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until_vt("the input empty again", |t| t.vt.editor_text().is_empty()).await;
+        t.until("the queue unchanged", |s| s.contains("↳ second") && !s.contains("(editing)")).await;
+        assert!(t.vt.busy(), "Esc on a queue edit never interrupts the turn");
+        // edit "second" and save it: same place, new text, nothing new queued
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("the message in the input", |t| t.vt.editor_text() == "second").await;
+        t.vt.type_str(" edited");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("the edit saved", |s| s.contains("↳ second edited") && !s.contains("(editing)")).await;
+        t.until_vt("the input empty", |t| t.vt.editor_text().is_empty()).await;
+        // Delete removes the selected one
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.until("the oldest selected", |s| s.contains("▸ first")).await;
+        t.key(KeyCode::Delete, Modifiers::NONE);
+        t.until("it removed", |s| !s.contains("first") && s.contains("▸ second edited")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        assert!(t.vt.busy(), "Esc leaves the selection without interrupting");
+        // the interrupt hands back what is left, in order
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until_vt("the turn to end", |t| !t.vt.busy()).await;
+        t.until_vt("the queue back in the input", |t| t.vt.editor_text() == "second edited\n\nthird").await;
+    })
+    .await
+}
+
 /// Row 4 (a command running): Esc interrupts and the working line says how to force the stop;
 /// Ctrl+C then forces it (the real SIGKILL is covered in tui_pty.rs).
 #[cfg(unix)]

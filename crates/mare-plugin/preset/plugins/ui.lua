@@ -935,66 +935,18 @@ return {
 		-- Queued messages (Claude Code / Kimi): Enter while the agent works queues the message; it is
 		-- shown above the input until the agent takes it, then appears in the transcript as a
 		-- normal user message. Ctrl+S (input/steer) injects it into the running turn instead.
-		local function queue_items()
-			local q = ctx.agent and ctx.agent:queued() or { steer = {}, follow = {} }
-			local out = {}
-			for _, kind in ipairs({ "steer", "follow" }) do
-				for _, e in ipairs(q[kind] or {}) do
-					out[#out + 1] = { kind = kind, text = type(e) == "table" and e.text or e }
-				end
-			end
-			return out
-		end
-		service.widget(service, ctx, "queued-messages", {
-			slot = "above-editor",
-			order = -10,
-			render = function(width)
-				local items = queue_items()
-				if #items == 0 then
-					return nil
-				end
-				local lines = {}
-				for _, it in ipairs(items) do
-					local text = string.gsub(it.text or "", "%s+", " ")
-					lines[#lines + 1] = ui.Line({
-						ui.Span("  ↳ "):hl("MareDim"),
-						ui.Span(mare.text.trunc_width(text, math.max(10, width - 24))):hl("MareMuted"),
-						ui.Span(it.kind == "steer" and "  (steering)" or "  (queued)"):hl("MareDim"),
-					})
-				end
-				return ui.Lines(lines)
-			end,
-		})
+		-- (plugins/lua/ui/queue_edit.lua: the list, ↑ to select one, Enter to edit it in place)
+		local Q = require("ui.queue_edit")({ ctx = ctx, U = U, service = service })
 		local function refresh_queue()
-			service.invalidate(service, ctx, "queued-messages")
-			if U.set_queued then
-				U.set_queued(#queue_items())
-			end
+			Q.refresh()
 		end
-
-		--- remove and return the newest queued message (follow-ups first, then steers)
-		local function pop_queued()
-			local q = ctx.agent and ctx.agent:queued()
-			if not q then
-				return nil
-			end
-			for _, kind in ipairs({ "follow", "steer" }) do
-				local list = q[kind]
-				if list and #list > 0 then
-					local e = table.remove(list)
-					return type(e) == "table" and e or { text = e }
-				end
-			end
-		end
-
-		-- ↑ on an empty input: edit the newest queued message in place (Enter re-queues it)
-		ctx:on("input/queue-edit", function()
-			local e = pop_queued()
-			if e then
-				U.set_editor(e.text or "")
-			end
-			refresh_queue()
+		ctx:on("input/queue-select", Q.select)
+		ctx:on("input/queue-move", function(ev)
+			Q.move(ev.delta or 0)
 		end)
+		ctx:on("input/queue-edit", Q.edit)
+		ctx:on("input/queue-cancel", Q.cancel)
+		ctx:on("input/queue-remove", Q.remove)
 
 		-- Enter on an empty input while messages wait: send now / steer / interrupt and send
 		ctx:on("input/queue-menu", function()
@@ -1050,6 +1002,9 @@ return {
 				return
 			end
 			local text = ev.text
+			if Q.submit(ev) then
+				return
+			end
 			if string.match(text, "^%s*$") and not (ev.images and #ev.images > 0) then
 				return
 			end

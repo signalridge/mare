@@ -29,6 +29,7 @@ pub mod capture;
 pub mod keyconflict;
 pub mod kitty_marker;
 pub mod paste;
+pub mod queue_keys;
 pub mod reflow;
 pub mod search;
 pub mod snapshot;
