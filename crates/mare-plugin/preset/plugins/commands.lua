@@ -15,6 +15,9 @@ return {
 		-- one supported reasoning-effort level down / up (Codex Alt+, / Alt+.)
 		effort_down_key = "<M-,>",
 		effort_up_key = "<M-.>",
+		-- more model parameters on keys: { ["<M-v>"] = "verbosity" } cycles a `cycleable`
+		-- parameter of the current model through its options (llm:cycle_param)
+		param_cycle_keys = {},
 	},
 	apply = function(ctx, cfg)
 		-- name -> stack of definitions; disposing an override restores the previous command
@@ -504,7 +507,7 @@ return {
 			complete = function(prefix)
 				local out = {}
 				local m = ctx.llm and ctx.llm:current()
-				for _, e in ipairs(require("commands.effort").levels(m) or {}) do
+				for _, e in ipairs(require("commands.effort").levels(m, ctx.llm) or {}) do
 					if string.find(e, prefix, 1, true) == 1 then
 						out[#out + 1] = { label = e, insert = e }
 					end
@@ -527,6 +530,23 @@ return {
 							require("commands.effort").step(ctx, k[2])
 						end)
 					end, { desc = k[3] .. " reasoning effort (the model's levels)" })
+					ctx:on_dispose(function()
+						mare.keymap._remove(h)
+					end)
+				end
+			end
+			for key, param in pairs(cfg.param_cycle_keys or {}) do
+				if type(key) == "string" and key ~= "" and type(param) == "string" then
+					local h = mare.keymap.set("editor", key, function()
+						ctx:spawn(function()
+							local v, err = ctx.llm:cycle_param(param, 1)
+							if v == nil then
+								ui.notify(tostring(err), "info")
+							else
+								ui.notify(("%s: %s"):format(param, tostring(v)))
+							end
+						end)
+					end, { desc = "cycle the model's " .. param .. " parameter" })
 					ctx:on_dispose(function()
 						mare.keymap._remove(h)
 					end)

@@ -196,6 +196,53 @@ async fn thinking_adjusts_unsupported_levels_out_loud_and_remembers_one_per_mode
     .await
 }
 
+/// Model parameters in the commands (SPEC §3.3.2 模型参数): /model's preview of the current model
+/// lists value ← source, wire fields and options; /effort on a model with other parameters names
+/// them; the choice lands in state.json `model_params`; /profile lists clamps.
+#[tokio::test]
+async fn model_preview_effort_and_profile_show_the_parameters() {
+    local(async {
+        let env = TestEnv::new().await;
+        let models = json!({ "faux/echo2": { "params": { "thinking": { "type": "bool", "default": true } } } });
+        let h = env.host().faux(json!([])).config(json!({ "models": models })).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, r#"mare.ui.select = function(o) SEL = o return nil end CM:run(nil, "/model")"#).await;
+        let preview: String = eval(
+            &h,
+            r#"for _, it in ipairs(SEL.items) do
+                 if it.label:find("✓ faux/echo", 1, true) == 1 then return mare.ui.render_text(it.preview, 120) end
+               end
+               return ''"#,
+        )
+        .await;
+        assert!(preview.contains("parameters"), "{preview}");
+        assert!(preview.contains("effort medium ← builtin"), "{preview}");
+        assert!(preview.contains("options low medium high"), "{preview}");
+        exec(&h, r#"CM:run(nil, "/effort high")"#).await;
+        let saved: String = eval(&h, r#"return mare.state.read().model_params["faux/echo"].effort"#).await;
+        assert_eq!(saved, "high");
+        exec(&h, r#"L:set_model(nil, "faux/echo2") CM:run(nil, "/effort high") CM:run(nil, "/thinking")"#).await;
+        let n = notices(&h).await;
+        assert_eq!(n.matches("faux/echo2 has no effort parameter; its parameters: thinking").count(), 2, "{n}");
+        // a session effort the model doesn't offer: clamped per request, and /profile says so
+        exec(
+            &h,
+            r#"L:set_model(nil, "faux/echo") L:set_effort(nil, "xhigh", { save = false })
+               L:complete(nil, { messages = { { role = "user", content = { { type = "text", text = "hi" } } } } })
+               CM:run(nil, "/profile")"#,
+        )
+        .await;
+        let ov = last_overlay(&h).await;
+        assert!(ov.contains("model parameter adjustments: 1"), "{ov}");
+        assert!(ov.contains("faux/echo effort xhigh→high (clamp)"), "{ov}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Usage belongs to the session: in-process /resume recounts from the file (nothing carried
 /// over), `-c` starts with the resumed session's totals, a new session starts at 0; requests
 /// outside the conversation (llm/usage) count; a subscription shows as not billed.

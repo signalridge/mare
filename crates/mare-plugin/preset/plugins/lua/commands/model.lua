@@ -82,6 +82,18 @@ return function(ctx, args)
 		if m.input then
 			pv[#pv + 1] = meta("input", type(m.input) == "table" and table.concat(m.input, ", ") or m.input)
 		end
+		-- the current model's effective parameters: value ← source layer, the exact wire fields
+		-- and the options (* increases cost) — llm:explain_params
+		if is_cur and ctx.llm.explain_lines then
+			local ok, lines = pcall(ctx.llm.explain_lines, ctx.llm, m)
+			if ok and #lines > 0 then
+				pv[#pv + 1] = ui.Gap(1)
+				pv[#pv + 1] = ui.Line({ ui.Span("parameters"):hl("MareDim") })
+				for _, l in ipairs(lines) do
+					pv[#pv + 1] = ui.Line({ ui.Span(l):hl("MareMuted") })
+				end
+			end
+		end
 		if not can_use(m.provider) then
 			local p = ctx.llm:provider(m.provider)
 			parts = { p and p.login and ("needs login — /login " .. m.provider) or "not configured" }
@@ -107,7 +119,7 @@ return function(ctx, args)
 	local E = require("commands.effort")
 	if i and key == "tab" then
 		local m = models[i]
-		local levels = E.levels(m)
+		local levels = E.levels(m, ctx.llm)
 		if not levels then
 			ui.notify(m.ref .. " has no parameters to adjust (no reasoning effort)", "info")
 			return
