@@ -3,7 +3,7 @@ source: crates/mare-cli/tests/suite/tui.rs
 assertion_line: 526
 expression: t.snap().await
 ---
- ╭─ Resume session  This directory │ All ─────────────────────────────────────╮
+ ╭─ Resume session  This project │ All ───────────────────────────────────────╮
  │ / flaky▏                                                                   │
  │   fix the flaky test  just now · 1 msgs · sb                               │
  ╰─────────────────────────────────────────────────────────────────── 1 of 1 ─╯

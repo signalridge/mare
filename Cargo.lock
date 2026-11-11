@@ -1947,6 +1947,7 @@ dependencies = [
  "mlua",
  "nucleo-matcher",
  "regex",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

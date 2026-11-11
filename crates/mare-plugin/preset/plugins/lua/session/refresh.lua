@@ -7,6 +7,16 @@ return function(ctx)
 	local M = { changes = 0 }
 	local waiting -- list of channels while a reconcile runs
 
+	--- one notice when the index had to be rebuilt in this process (damaged, a schema change,
+	--- missing): the first reconcile after the open — at startup or when the session list is
+	--- opened — hands it out, nobody after. doctor keeps reporting it.
+	function M.announce()
+		local ok, why = pcall(mare.store.index_notice)
+		if ok and why then
+			ui.notify(("session index rebuilt (%s)"):format(why), "info")
+		end
+	end
+
 	--- reconcile the index with the files (off-thread, stat only for unchanged files) ->
 	--- {files, updated, removed, failed} | nil (failed: logged, the index stays as it is)
 	function M.reconcile()
@@ -19,6 +29,7 @@ return function(ctx)
 		local ok, r = pcall(mare.store.index_reconcile)
 		local joined = waiting
 		waiting = nil
+		M.announce()
 		if not ok then
 			ctx:log("warn", "session index not reconciled: " .. tostring(r))
 			r = nil

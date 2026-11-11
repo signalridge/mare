@@ -1473,6 +1473,104 @@ async fn resume_matches_an_id_prefix_or_a_name_and_refuses_ambiguity() {
     .await
 }
 
+fn write_lines(path: &std::path::Path, lines: &[Value]) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+}
+
+/// Resuming an archived session by id or name is refused with the way back (Codex
+/// `read_thread.rs` points to `codex unarchive`); nothing is loaded.
+#[tokio::test]
+async fn resuming_an_archived_session_by_id_is_refused_with_a_hint() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("state/sessions").join(mare_store::cwd_slug(&env.cwd));
+        write_lines(
+            &dir.join("2026-01-01T00-00-00_a.jsonl"),
+            &[
+                json!({ "type": "session", "version": 2, "id": "arch1111-x", "cwd": env.cwd }),
+                msg("m1", None, "user", "old work"),
+                json!({ "type": "name", "name": "oldwork" }),
+                json!({ "type": "archive", "archived": true, "timestamp": 5 }),
+            ],
+        );
+        let h = env.host().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        let before: String = eval(&h, "return S:info(nil).id").await;
+        for arg in ["arch1111-x", "oldwork", "arch1"] {
+            exec(&h, "N = {}").await;
+            exec(&h, &format!(r#"CM:run(nil, "/resume {arg}")"#)).await;
+            wait_until(5, "the refusal", || {
+                let h = h.clone();
+                async move { notices(&h).await.contains("is archived") }
+            })
+            .await;
+            let n = notices(&h).await;
+            assert!(n.contains("unarchive it first") && n.contains("Ctrl+A"), "{arg}: {n}");
+        }
+        assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, before, "nothing was resumed");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The first tab lists the sessions of the project root (a session from a subdirectory of the
+/// same repository is there, one from elsewhere is not), and each row shows its git branch.
+#[tokio::test]
+async fn the_picker_lists_the_project_and_shows_the_git_branch() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.cwd.join(".git")).unwrap();
+        std::fs::write(env.cwd.join(".git/HEAD"), "ref: refs/heads/feature-x\n").unwrap();
+        let sub = env.cwd.join("crates/sub");
+        let dir = env.home.path().join("state/sessions");
+        for (file, id, cwd, text) in [
+            ("--a--/2026-01-01T00-00-00_a.jsonl", "sa", sub.to_string_lossy().into_owned(), "from the subdirectory"),
+            ("--b--/2026-01-02T00-00-00_b.jsonl", "sb", "/somewhere/else".to_string(), "from another project"),
+        ] {
+            write_lines(
+                &dir.join(file),
+                &[
+                    json!({ "type": "session", "version": 2, "id": id, "cwd": cwd }),
+                    msg(&format!("{id}1"), None, "user", text),
+                ],
+            );
+        }
+        let h = env.host().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        // the branch is recorded when a live writer appends (the directory it runs in)
+        global(&h, "P", dir.join("--a--/2026-01-01T00-00-00_a.jsonl").to_string_lossy().to_string());
+        global(&h, "SUB", sub.to_string_lossy().to_string());
+        exec(&h, "mare.store.index_append({ path = P, cwd = SUB })").await;
+        exec(
+            &h,
+            r#"mare.ui.select = function(o)
+                 local t = o.tabs[1]
+                 local rows = {}
+                 for _, it in ipairs(t.items) do rows[#rows + 1] = (it.label or "") .. " | " .. (it.detail or "") end
+                 SEEN, TAB = table.concat(rows, "\n"), t.name
+               end
+               CM:run(nil, "/resume")"#,
+        )
+        .await;
+        wait_until(5, "the picker", || {
+            let h = h.clone();
+            async move { eval::<Option<String>>(&h, "return SEEN").await.is_some() }
+        })
+        .await;
+        let (seen, tab): (String, String) = eval(&h, "return SEEN, TAB").await;
+        assert_eq!(tab, "This project");
+        assert!(seen.contains("from the subdirectory") && !seen.contains("from another project"), "{seen}");
+        assert!(seen.contains("feature-x"), "the row shows the git branch:\n{seen}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// SE bug 1: while a turn runs, nothing may move the session position — the turn would write
 /// its messages under the moved leaf.
 #[tokio::test]

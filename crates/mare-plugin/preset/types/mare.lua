@@ -2054,10 +2054,8 @@ function mare.store.read_tail(path, n) end
 ---@field updated number last message, ms
 ---@field seq integer activity order (higher = more recent)
 ---@field messages integer
----@field branches integer
 ---@field tokens_in integer
 ---@field tokens_out integer
----@field cost number
 --- After appending to a session file, bring its index row up to date with the file: every
 --- field is derived from the file (a catch-up parses only what was appended), `cwd` records
 --- where a live writer runs. The row moves to the top when it gained messages; a `name`,
@@ -2090,6 +2088,10 @@ function mare.store.index_reconcile() end
 ---@async
 ---@return integer count
 function mare.store.index_rebuild() end
+--- Why the index had to be rebuilt in this process (a damaged file or a schema version
+--- change), once; nil when it wasn't or the reason was handed out.
+---@return string? reason
+function mare.store.index_notice() end
 ---@async
 ---@param path string
 ---@param query string

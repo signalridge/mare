@@ -20,14 +20,17 @@ return function(deps)
 		return mare.date("%Y-%m-%d", ms)
 	end
 
-	--- index rows (newest first) of this directory, or of all with `all`: sessions and forks
-	--- with messages (`any`: empty and archived ones too — resolving an id or a name), one page
+	--- index rows (newest first) of this directory (`project`: of the project root — the
+	--- nearest ancestor holding `.git`, else the directory itself; Claude Code lists the sessions
+	--- of the repository's other worktrees too, CHANGELOG v2.1.94 "resume sessions from other
+	--- worktrees of the same repo"), or of all with `all`: sessions and forks with messages
+	--- (`any`: empty and archived ones too — resolving an id or a name), one page
 	--- of `limit` rows (nil: all). A row whose file is gone (deleted behind the index's back,
 	--- until the next reconcile) is skipped, never resumed as a new empty session. Returns the
 	--- rows and how many the index holds in all.
-	local function index_rows(all, include_current, any, limit)
+	local function index_rows(all, include_current, any, limit, project)
 		local rows, total = mare.store.index_read({
-			scope = all and "all" or "cwd",
+			scope = all and "all" or (project and "project" or "cwd"),
 			archived = any and "any" or false,
 			nonempty = not any,
 			limit = limit,
@@ -48,6 +51,19 @@ return function(deps)
 	local function index_list(...)
 		refresh.catch_up()
 		return index_rows(...)
+	end
+
+	--- an archived session isn't resumed by id or name: say how to bring it back (Codex
+	--- `thread-store/src/local/read_thread.rs` refuses and points to `codex unarchive`). The
+	--- archive list of the picker (Ctrl+A) unarchives with Enter.
+	local function refuse_archived(s)
+		if s.archived then
+			return nil,
+				("session %s is archived — unarchive it first: /resume, Ctrl+A lists the archived sessions, Enter unarchives"):format(
+					s.id:sub(1, 8)
+				)
+		end
+		return s.path, s
 	end
 
 	--- resolve_resume(arg, all) -> path, known | nil, err. `-N`: the Nth most recent session
@@ -82,7 +98,7 @@ return function(deps)
 		local lower = arg:lower()
 		for _, s in ipairs(index_list(true, true, true)) do
 			if s.id == arg then
-				return s.path, s
+				return refuse_archived(s)
 			end
 			if interactive then
 				goto next_row
@@ -99,7 +115,7 @@ return function(deps)
 			return nil, nil, true
 		end
 		if #hits == 1 then
-			return hits[1].path, hits[1]
+			return refuse_archived(hits[1])
 		elseif #hits > 1 then
 			local names = {}
 			for i = 1, math.min(5, #hits) do
@@ -342,6 +358,10 @@ return function(deps)
 			if s.messages then
 				detail = detail .. " · " .. s.messages .. " msgs"
 			end
+			-- the git branch the session ran on (Codex resume_picker.rs git_branch)
+			if s.git_branch then
+				detail = detail .. " · " .. mare.text.trunc_width(s.git_branch, 24)
+			end
 			if s.labels then
 				detail = detail .. " · " .. table.concat(s.labels, ", ")
 			end
@@ -363,10 +383,10 @@ return function(deps)
 		return items, map
 	end
 
-	--- archived sessions (`/archive`) of this directory, or of all — from the index
+	--- archived sessions (`/archive`) of this project, or of all — from the index
 	local function archived_list(all)
 		refresh.catch_up()
-		local rows = mare.store.index_read({ scope = all and "all" or "cwd", archived = true })
+		local rows = mare.store.index_read({ scope = all and "all" or "project", archived = true })
 		local out = {}
 		for _, e in ipairs(rows) do
 			if mare.fs.exists(e.path) then
@@ -419,7 +439,7 @@ return function(deps)
 	--- session index, never session files (the conversation tail of the highlighted row is
 	--- read lazily). It opens at once on the index as it is; a background reconcile follows and,
 	--- when it changed rows, the open picker is rebuilt in place keeping the highlighted session
-	--- (SPEC §6.7). Tabs: this directory │ all (←→, h/l); j/k with a count; typing searches
+	--- (SPEC §6.7). Tabs: this project │ all (←→, h/l); j/k with a count; typing searches
 	--- (`re:` regex, `"exact phrase"`; `/` first for a query starting with j/k/h/l/g); Ctrl
 	--- keys sort, filter to named sessions, rename, delete (asks first) and list the archive,
 	--- so letters always search. `fixed` = rows to show instead (search hits); `search` = the
@@ -452,7 +472,7 @@ return function(deps)
 				lists[1], more[1] = opts.fixed, 0
 			else
 				for t, scope_all in ipairs({ false, true }) do
-					local l, total = index_rows(scope_all, false, false, st.limit)
+					local l, total = index_rows(scope_all, false, false, st.limit, true)
 					lists[t], more[t] = l, math.max(0, total - st.limit)
 				end
 			end
@@ -473,7 +493,7 @@ return function(deps)
 						sel = i
 					end
 				end
-				tabs[t] = { name = t == 1 and "This directory" or "All", items = items, selected = sel }
+				tabs[t] = { name = t == 1 and "This project" or "All", items = items, selected = sel }
 			end
 			if #rowsets[1] == 0 and (not rowsets[2] or #rowsets[2] == 0) and not st.named then
 				return nil
