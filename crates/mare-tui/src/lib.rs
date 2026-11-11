@@ -11,7 +11,6 @@ pub mod image_hold;
 pub mod image_queue;
 pub mod keys;
 pub mod markdown;
-mod markdown_ascii;
 pub mod modes;
 pub mod out;
 pub mod render;
