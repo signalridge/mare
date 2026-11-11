@@ -5,6 +5,7 @@ pub mod clipboard;
 pub mod codec;
 pub mod crashguard;
 pub mod danger;
+pub mod deny_read;
 pub mod exec_ctx;
 pub mod fileindex;
 pub mod filelock;

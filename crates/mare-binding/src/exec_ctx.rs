@@ -5,7 +5,8 @@
 //! nothing is checked.
 //!
 //! Effective policy = the call's own `sandbox` spec (a per-call escalation decided before the
-//! call started) or else the session's current policy ([`crate::ossandbox::current`]).
+//! call started) or else the session's current policy ([`crate::ossandbox::current`]), with
+//! the session's denied reads kept ([`crate::deny_read`]).
 //! Every refusal is appended to `ctx.denials` — reliable evidence the permissions layer can
 //! build targeted hints on.
 
@@ -67,6 +68,9 @@ pub fn active(lua: &Lua) -> mlua::Result<Option<Active>> {
         },
         None => crate::ossandbox::enforce_ceiling(lua, policy),
     };
+    // the session's denied reads hold whatever was approved: an escalation stays sandboxed
+    // (Codex `sandboxing.rs:247-252`; [`crate::deny_read`])
+    let policy = crate::deny_read::keep(lua, policy);
     Ok(policy.map(|policy| Active { ctx, policy, cwd }))
 }
 

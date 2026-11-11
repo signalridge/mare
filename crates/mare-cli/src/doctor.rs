@@ -169,6 +169,11 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
     // sandbox: the backend and the capability dimensions probed on this host (SPEC §5.9)
     let (ok, detail) = mare_binding::ossandbox::capability_summary();
     r.line(ok, "sandbox", &detail);
+    // an approved escalation under restricted reads: kept sandboxed, or refused (SPEC §5.9) —
+    // a warning only, it matters once a session restricts reads
+    let b = mare_binding::ossandbox::backend();
+    let (ok, detail) = mare_binding::deny_read::capability_line(b, &b.caps());
+    r.check(ok, !ok, "sandbox deny-read", &detail);
     // Windows: Git Bash in the sandbox (SPEC §2.2) — the enhanced tier runs it with its directory
     // locked against the sandbox accounts; the default tier can't, so commands default to PowerShell
     if let Some((ok, warn, detail)) = mare_binding::ossandbox::msys_report() {

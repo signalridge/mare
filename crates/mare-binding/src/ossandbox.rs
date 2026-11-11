@@ -264,6 +264,9 @@ pub struct Policy {
     pub writable: Vec<PathBuf>,
     pub readable: Vec<PathBuf>,
     pub restrict_read: bool,
+    /// the read set is `readable` alone: writable roots granted on top don't add reads (an
+    /// escalation kept sandboxed for the session's denied reads, [`crate::deny_read`])
+    pub reads_pinned: bool,
     pub network: Network,
     /// raw seatbelt profile override (macOS only)
     pub profile: Option<String>,
@@ -810,7 +813,7 @@ fn is_write_device(p: &Path) -> bool {
     WRITE_DEVICES.contains(&s.as_ref()) || s.starts_with("/dev/fd/") || s.starts_with("/dev/tty")
 }
 
-fn dedup(mut v: Vec<PathBuf>) -> Vec<PathBuf> {
+pub(crate) fn dedup(mut v: Vec<PathBuf>) -> Vec<PathBuf> {
     v.sort();
     v.dedup();
     v
@@ -904,6 +907,7 @@ impl Policy {
                 Some(t) => t.get::<Option<bool>>("restrict_read")?.unwrap_or(false),
                 None => false,
             },
+            reads_pinned: false,
             network,
             profile: match t {
                 Some(t) => t.get("profile")?,
@@ -996,11 +1000,7 @@ impl Policy {
     /// policy may only narrow another (a tool's own policy inside a tool call, an approval
     /// answer against the request). Never fails: what can't be matched is dropped.
     pub fn intersect(&self, o: &Self) -> Self {
-        let within = |a: &[PathBuf], b: &[PathBuf]| -> Vec<PathBuf> {
-            let mut v: Vec<PathBuf> = a.iter().filter(|x| b.iter().any(|y| x.starts_with(y))).cloned().collect();
-            v.extend(b.iter().filter(|y| a.iter().any(|x| y.starts_with(x))).cloned());
-            dedup(v)
-        };
+        let within = crate::deny_read::within;
         // a raw profile is opaque: keep this side's (the context's) when both set one
         let profile = self.profile.clone().or(o.profile.clone());
         let network = match (&self.network, &o.network) {
@@ -1025,6 +1025,7 @@ impl Policy {
             (false, true) => o.readable.clone(),
             (false, false) => dedup(self.readable.iter().chain(o.readable.iter()).cloned().collect()),
         };
+        crate::deny_read::intersect_pinned(self, o, &mut p);
         p.unix_sockets = self.unix_sockets.iter().filter(|s| o.unix_sockets.contains(s)).cloned().collect();
         p.accept_partial = self.accept_partial.iter().filter(|c| o.accept_partial.contains(c)).copied().collect();
         if level == Level::WorkspaceWrite {
@@ -1101,7 +1102,7 @@ impl Policy {
             return true;
         }
         let p = resolve(path);
-        self.writable.iter().chain(self.readable.iter()).any(|r| p.starts_with(r))
+        self.read_roots().unwrap_or_default().iter().any(|r| p.starts_with(r))
             || SYSTEM_READ_ROOTS.iter().any(|r| p.starts_with(r))
     }
 
@@ -1229,7 +1230,7 @@ impl Policy {
             for r in SYSTEM_READ_ROOTS {
                 let _ = writeln!(s, "  (subpath \"{r}\")");
             }
-            for r in self.writable.iter().chain(self.readable.iter()).chain(passthrough_dirs().iter()) {
+            for r in self.read_roots().unwrap_or_default().iter().chain(passthrough_dirs().iter()) {
                 let _ = writeln!(s, "  (subpath \"{}\")", q(r));
             }
             // stat/readdir of the ancestors of allowed roots (path traversal)
@@ -1359,6 +1360,9 @@ impl Policy {
                 acc.push(c.name())?;
             }
             t.set("accepted_partial", acc)?;
+        }
+        if self.reads_pinned {
+            t.set("reads_kept", "escalated, kept sandboxed: the session's denied reads still apply")?;
         }
         t.set("mechanism", b.name())?;
         t.set("enforcement", if missing.is_empty() { "full" } else { "partial" })?;
@@ -1879,6 +1883,9 @@ pub fn ensure_supported(policy: &Policy) -> mlua::Result<Backend> {
         )));
     }
     let refused: Vec<Cap> = policy.missing(b).into_iter().filter(|c| !policy.accept_partial.contains(c)).collect();
+    if policy.reads_pinned && refused.contains(&Cap::FsRead) {
+        return Err(rt_err(crate::deny_read::refusal(b)));
+    }
     if !refused.is_empty() {
         let dims = refused.iter().map(|c| format!("{} ({})", c.name(), c.why())).collect::<Vec<_>>().join(", ");
         return Err(rt_err(format!(
@@ -2205,6 +2212,8 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
             c.set("network_filter", caps.contains(&Cap::NetProxy))?;
             c.set("network_block", caps.contains(&Cap::NetBlock))?;
             c.set("restrict_read", caps.contains(&Cap::FsRead))?;
+            // an approved escalation under restricted reads: kept sandboxed, or refused here
+            c.set("escalation_reads", crate::deny_read::capability_line(b, &caps).1)?;
             // SPEC §3.6: a workspace at `cwd` that contains %TEMP% shares its write access with
             // the private temp directory (Windows)
             if let Some(note) = cwd.and_then(|d| temp_isolation_note(&[resolve(Path::new(&d))])) {

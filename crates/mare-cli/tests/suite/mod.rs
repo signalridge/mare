@@ -8,6 +8,7 @@ mod compaction;
 mod config;
 mod context;
 mod copy;
+mod deny_read;
 mod firstrun;
 mod frontends;
 mod kernel;

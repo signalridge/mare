@@ -248,7 +248,9 @@ fn bridge_approvals(
 /// `codex_delegate.rs` answers a delegate's approval in the parent session and its orchestrator
 /// runs the same escalated retry). "Allow once" covers this call; "this session" / "remember"
 /// cover every identical call of this child. Recorded host-side: nothing in the child VM can
-/// grant itself a lift, and a vote with no per-call policy keeps the ceiling.
+/// grant itself a lift, and a vote with no per-call policy keeps the ceiling. A ceiling that
+/// restricts reads keeps them for the lifted call too: it stays sandboxed
+/// (`mare_binding::deny_read`, Codex `sandboxing.rs:247-252`).
 fn lift_approved(
     lua: &Lua,
     call: &serde_json::Value,

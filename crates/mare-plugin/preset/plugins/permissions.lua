@@ -1631,6 +1631,8 @@ return {
 						return mare.ui.notify(
 							"sandbox "
 								.. tostring(caps.summary)
+								.. "\n"
+								.. tostring(caps.escalation_reads)
 								.. temp
 								.. "\nnetwork rules: "
 								.. tostring(caps.network_scope),
