@@ -122,6 +122,9 @@ pub(crate) fn kill_group(pid: Option<u32>, sig: Signal) {
 /// Grace between the polite stop and SIGKILL / ending the job (dsh `stopGraceMs`, SPEC §3.6
 /// part five).
 pub(crate) const STOP_GRACE: Duration = Duration::from_secs(3);
+/// After an interrupt's SIGINT, how long the group gets to stop before SIGTERM (SPEC §6.8.1
+/// row 4).
+pub(crate) const INTERRUPT_WAIT: Duration = Duration::from_secs(1);
 /// How long to wait for the reap and for leftovers of the group after SIGKILL.
 pub(crate) const REAP_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -455,7 +458,7 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                     let mut early = None;
                     if cancelled {
                         kill_group(pid, Signal::Int);
-                        early = tokio::time::timeout(Duration::from_secs(1), child.wait()).await.ok().and_then(|r| r.ok());
+                        early = tokio::time::timeout(INTERRUPT_WAIT, child.wait()).await.ok().and_then(|r| r.ok());
                     }
                     if early.is_some() && !platform::tree_alive(pid) {
                         early

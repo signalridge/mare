@@ -207,8 +207,9 @@ async fn a_running_command_stops_on_esc_and_ctrl_c_forces_it() {
         // command write no marker file, and its output is shown only when it ends.
         const NAP: &str = "sleep 30.25";
         let script = json!([
-            // ignores every polite signal (Linux stops start with INT/HUP, macOS with TERM), so
-            // the stop always reaches "stopping…" and only the second Ctrl+C's SIGKILL ends it; a
+            // the traps run in the persistent shell itself, which shares its process group with
+            // the sleep: both ignore the stop's SIGINT (1 s) and SIGTERM (3 s grace), so the stop
+            // stays in "stopping…" for seconds and only the second Ctrl+C's SIGKILL ends it; a
             // command that exits on the first signal rightly shows "interrupted" at once
             { "tool_calls": [{ "name": "bash", "arguments": { "command": format!("trap '' INT TERM HUP; {NAP}"), "description": "nap" } }] },
             { "text": "unreachable" }
@@ -220,7 +221,9 @@ async fn a_running_command_stops_on_esc_and_ctrl_c_forces_it() {
         t.until_vt("the command to have set its traps", |_| process_running(NAP)).await;
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("the stopping hint", |s| s.contains("stopping… (Ctrl+C again to force)")).await;
-        // a forced stop reaches only trees already registered (or registering within 3 s)
+        // a forced stop reaches only trees already registered (or registering within 3 s). The
+        // window lasts the whole polite stop; it was once a bare 500 ms SIGTERM grace that a
+        // loaded runner could sleep through (CI: "interrupted after 0s", never seen active)
         t.until_vt("the cancellation to reach the command's process tree", |_| mare_binding::stopping::active()).await;
         t.ctrl('c');
         t.until_vt("the turn to end", |t| !t.vt.busy()).await;

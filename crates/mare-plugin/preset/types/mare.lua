@@ -481,6 +481,12 @@ function Job:wait(opts) end
 --- Signal the whole process group.
 ---@param sig? "TERM"|"KILL"|"INT"|"HUP"
 function Job:kill(sig) end
+--- Stop the whole process group (SPEC §3.6 part five): SIGTERM, `grace_ms` (default 3000), then
+--- SIGKILL. `interrupt`: a user's interrupt, SIGINT and 1 s first (SPEC §6.8.1 row 4).
+---@async
+---@param opts? {grace_ms?: number, interrupt?: boolean}
+---@return {stopped: boolean, stop_unconfirmed: boolean}
+function Job:stop(opts) end
 ---@async
 ---@param data string
 function Job:write(data) end
