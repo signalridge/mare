@@ -1,6 +1,7 @@
 //! SPEC §8 "真实模型的端到端测试": two codexradar tasks against a real model (opencode Go,
 //! `glm-5.3-flash` by default, falling back to `deepseek-v4.1-flash` when it is unavailable; the
-//! reasoning task candy uses `deepseek-v4.1-flash` at effort `high`, user decision). Manual only — `just live` reads the key from gopass into
+//! reasoning task candy uses the same default, user decision; `MARE_LIVE_CANDY_MODEL` /
+//! `MARE_LIVE_CANDY_EFFORT` override it). Manual only — `just live` reads the key from gopass into
 //! `MARE_LIVE_OPENCODE_KEY` and runs the ignored tests; without a key they skip. The key is passed
 //! to the child as `OPENCODE_API_KEY` and never printed, logged or written to a file here.
 
@@ -12,10 +13,11 @@ use serde_json::Value;
 
 const KEY_ENV: &str = "MARE_LIVE_OPENCODE_KEY";
 const DEFAULT_MODEL: &str = "glm-5.3-flash";
-/// candy (reasoning): glm-5.3-flash answers it about 1/3 of the time; DeepSeek at `high` (max is
-/// more than it needs). `MARE_LIVE_CANDY_MODEL` / `MARE_LIVE_CANDY_EFFORT` override.
-const CANDY_MODEL: &str = "deepseek-v4.1-flash";
-const CANDY_EFFORT: &str = "high";
+/// candy (reasoning) runs on the default model too (billed tests use glm only, user rule);
+/// `MARE_LIVE_CANDY_MODEL` / `MARE_LIVE_CANDY_EFFORT` override. When glm is unavailable candy falls
+/// back to DeepSeek at effort `high` (max is more than it needs).
+const CANDY_MODEL: &str = DEFAULT_MODEL;
+const CANDY_FALLBACK_EFFORT: &str = "high";
 /// SPEC §8: when glm-5.3-flash is unavailable the live tests fall back to this (user decision).
 const FALLBACK_MODEL: &str = "deepseek-v4.1-flash";
 
@@ -39,7 +41,7 @@ fn live_config(key: Option<String>, model: Option<String>) -> Option<Live> {
 
 fn candy_config(key: Option<String>, model: Option<String>, effort: Option<String>) -> Option<Live> {
     let mut live = live_config(key, Some(non_empty(model).unwrap_or_else(|| CANDY_MODEL.to_string())))?;
-    live.effort = Some(non_empty(effort).unwrap_or_else(|| CANDY_EFFORT.to_string()));
+    live.effort = non_empty(effort);
     Some(live)
 }
 
@@ -255,7 +257,8 @@ async fn run_task(live: &Live, task: &str) -> Run {
         return first;
     }
     eprintln!("LIVE {task}: {DEFAULT_MODEL} is unavailable, falling back to {FALLBACK_MODEL}");
-    let fallback = Live { key: live.key.clone(), model: FALLBACK_MODEL.to_string(), effort: live.effort.clone() };
+    let effort = live.effort.clone().or_else(|| (task == "candy.txt").then(|| CANDY_FALLBACK_EFFORT.to_string()));
+    let fallback = Live { key: live.key.clone(), model: FALLBACK_MODEL.to_string(), effort };
     run(&fallback, task).await
 }
 
@@ -338,10 +341,11 @@ async fn candy_reasoning_task_answers_15() {
         run.report("candy", run.exit == 0 && says_15);
         assert_common(run, "candy");
         assert_eq!(run.exit, 0);
-        // every request (the turn and any auxiliary one) carried the chosen effort; checked for the
-        // default model, whose declared levels include it (another model may clamp it)
-        if live.model == CANDY_MODEL {
-            let want = wire_effort(live.effort.as_deref().unwrap_or(CANDY_EFFORT));
+        // every request (the turn and any auxiliary one) carried the chosen effort when one was
+        // asked for (`MARE_LIVE_CANDY_EFFORT`); checked for the default model, whose declared
+        // levels include it (another model may clamp it)
+        if let (CANDY_MODEL, Some(effort)) = (live.model.as_str(), live.effort.as_deref()) {
+            let want = wire_effort(effort);
             assert!(run.efforts.iter().all(|e| e == want), "candy: effort sent {:?}, want {want:?}", run.efforts);
         }
         if !says_15 {
@@ -382,10 +386,12 @@ fn live_tests_skip_without_a_key() {
     assert_eq!(l.model, DEFAULT_MODEL);
     assert_eq!(live_config(Some("k".into()), Some("other".into())).unwrap().model, "other");
     assert_eq!(redact("Bearer sk-123 x", "sk-123"), "Bearer [redacted] x");
-    // candy: DeepSeek at high by default, both overridable; pelican stays on the default model
+    // candy: the default model with the configured effort, both overridable
     assert!(candy_config(None, None, None).is_none());
     let c = candy_config(Some("k".into()), None, Some(" ".into())).unwrap();
-    assert_eq!((c.model.as_str(), c.effort.as_deref()), (CANDY_MODEL, Some(CANDY_EFFORT)));
+    assert_eq!((c.model.as_str(), c.effort.as_deref()), (DEFAULT_MODEL, None));
+    let c = candy_config(Some("k".into()), Some("deepseek-v4.1-flash".into()), Some("high".into())).unwrap();
+    assert_eq!((c.model.as_str(), c.effort.as_deref()), ("deepseek-v4.1-flash", Some("high")));
     let c = candy_config(Some("k".into()), Some("glm-5.3-flash".into()), Some("max".into())).unwrap();
     assert_eq!((c.model.as_str(), c.effort.as_deref()), ("glm-5.3-flash", Some("max")));
     assert_eq!(l.effort, None);
