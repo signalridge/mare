@@ -161,6 +161,23 @@ fn cells_ansi(cells: &[Cell], mode: ColorMode) -> String {
     s
 }
 
+/// Before `rows` committed rows are inserted above a live area at screen rows `top..top+len`
+/// (1-based) of a `height`-row screen: when the screen below it is still empty, move the live
+/// area down into that room, at most `rows` (insert lines at its top: only empty rows fall off
+/// the bottom). Returns how far it moved. Without this, a commit made while the screen isn't
+/// full — a prompt that reaches the transcript after a resize replay, a card holding the live
+/// area tall — scrolls history into the scrollback and leaves blank rows at the bottom, which no
+/// later frame fills (Codex `insert_history.rs` `insert_history_lines` "scroll the viewport down
+/// to make room", which uses a scroll region and reverse index; IL is one CSI the write exit's
+/// final check already passes, where a bare `ESC M` is dropped).
+fn room_below(s: &mut String, top: usize, len: usize, height: usize, rows: usize) -> usize {
+    let shift = rows.min(height.saturating_sub(top - 1 + len));
+    if shift > 0 {
+        let _ = write!(s, "\x1b[{top};1H\x1b[{shift}L");
+    }
+    shift
+}
+
 pub struct Renderer {
     prev: Vec<Vec<Cell>>,
     /// row (within the live area) where the terminal cursor currently sits
@@ -359,9 +376,16 @@ impl Renderer {
             let region_end = self.top.filter(|_| self.caps.scroll_region && old_len > 0).and_then(|t| t.checked_sub(1));
             match region_end {
                 Some(r) if r >= 1 => {
-                    // DECSTBM: rows 1..=r scroll, the live area below them stays as it is
+                    // DECSTBM: rows 1..=r scroll, the live area below them stays as it is. Empty
+                    // rows below the live area are used first: it moves down into them, and the
+                    // commit fills the rows it left instead of pushing history into scrollback
                     s.push_str("\x1b7");
-                    let _ = write!(s, "\x1b[1;{r}r\x1b[{r};1H");
+                    let rows: usize = commit.iter().map(|l| l.width().max(1).div_ceil(w)).sum();
+                    let shift = room_below(&mut s, r + 1, old_len, h, rows);
+                    if shift > 0 {
+                        self.top = Some(r + 1 + shift);
+                    }
+                    let _ = write!(s, "\x1b[1;{}r\x1b[{r};1H", r + shift);
                     for l in commit {
                         s.push_str("\r\n");
                         // inside the scroll region an over-wide line (an unwrapped code line,
@@ -370,6 +394,10 @@ impl Renderer {
                         s.push_str("\x1b[0m");
                     }
                     s.push_str("\x1b[r\x1b8");
+                    if shift > 0 {
+                        // the saved cursor was in the live area, which is `shift` rows lower now
+                        let _ = write!(s, "\x1b[{shift}B");
+                    }
                 }
                 _ => {
                     // at the live area's top: commit, then repaint the live area below it
@@ -544,6 +572,30 @@ mod tests {
         assert!(out.contains("\x1b7\x1b[1;8r\x1b[8;1H\r\n"), "{out:?}");
         assert!(out.contains("done A") && out.contains("done B") && out.contains("\x1b[r\x1b8"), "{out:?}");
         assert!(!out.contains("live"), "the live area is not repainted: {out:?}");
+    }
+
+    #[test]
+    fn a_commit_uses_the_empty_rows_below_the_live_area_before_scrolling_history() {
+        let mut t = r(20, 10);
+        t.frame(&[], &lines(&["live 1", "live 2"]), Some((1, 0)));
+        t.anchor(4 + t.cursor_row()); // live area at rows 4..=5, rows 6..=10 empty
+        let out = s(t.frame(&lines(&["done A", "done B"]), &lines(&["live 1", "live 2"]), Some((1, 0))));
+        // the live area moves down two rows (two lines inserted at its top), then the commit
+        // fills rows 4..=5 from row 3 on without scrolling rows 1..=3
+        assert!(out.contains("\x1b7\x1b[4;1H\x1b[2L\x1b[1;5r\x1b[3;1H\r\n"), "{out:?}");
+        assert!(out.contains("\x1b[r\x1b8\x1b[2B"), "the cursor follows the live area: {out:?}");
+        assert_eq!(t.top(), Some(6));
+        // the write exit's final check keeps every byte of it
+        let bytes = out.as_bytes();
+        assert_eq!(crate::out::guard(bytes, crate::out::Origin::Frame), (bytes.to_vec(), 0));
+        // more rows than the room: it moves to the bottom, the rest scrolls history
+        let out = s(t.frame(&lines(&["c", "d", "e", "f", "g"]), &lines(&["live 1", "live 2"]), Some((1, 0))));
+        assert!(out.contains("\x1b[6;1H\x1b[3L\x1b[1;8r\x1b[5;1H"), "{out:?}");
+        assert_eq!(t.top(), Some(9));
+        // a full screen: no room, the plain scroll-region insert
+        let out = s(t.frame(&lines(&["h"]), &lines(&["live 1", "live 2"]), Some((1, 0))));
+        assert!(out.contains("\x1b7\x1b[1;8r\x1b[8;1H\r\n") && !out.contains('L'), "{out:?}");
+        assert_eq!(t.top(), Some(9));
     }
 
     #[test]
