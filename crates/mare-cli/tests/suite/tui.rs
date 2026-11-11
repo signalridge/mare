@@ -577,6 +577,14 @@ async fn resume_picker_headings_are_never_selected() {
         let mut t = Term::new(json!([]), 80, 24).await;
         write_two_sessions(&t._env);
         t.submit("/resume").await;
+        // The picker may open on an index the startup reconcile hasn't finished (only `sa`, the
+        // cursor on it) and then refresh in place, keeping the cursor on `sa` ("3 of 3"). Wait for
+        // both sessions, then start from the first one: Down from the last wraps past the heading.
+        t.until("both sessions listed", |s| s.contains("fix the flaky test") && s.contains("refactor the parser"))
+            .await;
+        if t.screen().contains("3 of 3") {
+            t.key(KeyCode::Down, Modifiers::NONE);
+        }
         t.until("the picker on the first session", |s| s.contains("2 of 3")).await;
         t.key(KeyCode::Up, Modifiers::NONE);
         t.until("wrapped past the heading", |s| s.contains("3 of 3")).await;
