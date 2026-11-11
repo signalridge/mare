@@ -1,0 +1,369 @@
+-- jobs.registry: the job table, the `jobs` service, exit guard, disposal and resume;
+-- part of the `jobs` plugin (plugins/jobs.lua), loaded at the start of its apply (SPEC §3.2.1).
+return function(D)
+	local ctx, cfg = D.ctx, D.cfg
+	local now, owner_of, status_text, elapsed = D.format.now, D.format.owner_of, D.format.status_text, D.format.elapsed
+	local notify = D.notify.notify
+
+	local jobs = {} -- id -> job
+	local order = {} -- ids in start order
+	-- exiting with jobs running asks first (SPEC §8.1, Kimi 23921e9f2): the frontend sends a
+	-- user's exit through `app/exit_requested` while the guard is on
+	local guarded = false
+	local function sync_exit_guard()
+		local any = false
+		for _, j in pairs(jobs) do
+			if j.status == "running" then
+				any = true
+				break
+			end
+		end
+		if any ~= guarded and ui.exit_guard then
+			guarded = any
+			pcall(ui.exit_guard, any)
+		end
+	end
+
+	local function changed(job)
+		sync_exit_guard()
+		ctx:emit("jobs/changed", { job = job })
+	end
+
+	local function record(data)
+		if ctx.session and ctx.session.record then
+			pcall(ctx.session.record, ctx.session, "job", data)
+		end
+	end
+
+	local function running_count(owner)
+		local n = 0
+		for _, j in pairs(jobs) do
+			if j.status == "running" and j.owner == owner then
+				n = n + 1
+			end
+		end
+		return n
+	end
+
+	-- ---- lifecycle -----------------------------------------------------------------------
+
+	local function finish(job, st)
+		if job.status ~= "running" then
+			return
+		end
+		job.ended = now()
+		job.code = st.code
+		job.signal = st.signal
+		if job.kill_requested then
+			job.status = "killed"
+		elseif st.code == 0 then
+			job.status = "completed"
+		else
+			job.status = "failed"
+		end
+		record({ event = "end", id = job.id, status = job.status, code = job.code })
+		changed(job)
+		notify(job)
+	end
+
+	-- keep at most cfg.max_jobs: drop finished jobs, least recently used first (running jobs are
+	-- bounded by max_running and never pruned) — Codex unified_exec prune_processes_if_needed
+	local function prune()
+		local excess = #order - cfg.max_jobs
+		if excess <= 0 then
+			return
+		end
+		local finished = {}
+		for _, id in ipairs(order) do
+			local j = jobs[id]
+			-- a stop that couldn't be confirmed stays listed (not reused, still visible)
+			if j and j.status ~= "running" and not j.stop_unconfirmed then
+				finished[#finished + 1] = j
+			end
+		end
+		table.sort(finished, function(a, b)
+			return (a.used or a.ended or a.started) < (b.used or b.ended or b.started)
+		end)
+		local drop = {}
+		for i = 1, math.min(excess, #finished) do
+			drop[finished[i].id] = true
+			jobs[finished[i].id] = nil
+		end
+		local kept = {}
+		for _, id in ipairs(order) do
+			if not drop[id] then
+				kept[#kept + 1] = id
+			end
+		end
+		order = kept
+	end
+
+	local service = {}
+
+	--- track(spec) -> job: register anything with the handle interface as a job.
+	--- spec = {kind, description, handle, owner?, background?}
+	function service.track(_, _, spec)
+		local kind = spec.kind or "job"
+		local job = {
+			id = kind .. "-" .. mare.crypto.random_hex(8),
+			kind = kind,
+			description = spec.description,
+			-- short human label for UIs and status reports (jobs/changed {job})
+			label = spec.label or spec.description or kind,
+			owner = spec.owner or owner_of(nil),
+			handle = spec.handle,
+			started = now(),
+			status = "running",
+			background = spec.background == true,
+		}
+		jobs[job.id] = job
+		order[#order + 1] = job.id
+		prune()
+		record({ event = "start", id = job.id, kind = kind, description = job.description })
+		changed(job)
+		ctx:spawn(function()
+			local ok, st = pcall(job.handle.wait, job.handle, {})
+			finish(job, ok and st or { code = nil })
+		end)
+		return job
+	end
+
+	--- start(spec) -> job | nil, err: run a process as a job.
+	--- spec = {kind="bash", description, cmd, args, input, cwd, env, spill, owner, background}
+	function service.start(self, caller, spec)
+		local owner = spec.owner or owner_of(nil)
+		if running_count(owner) >= cfg.max_running then
+			return nil, ("too many background jobs running (%d); stop one with job_kill first"):format(cfg.max_running)
+		end
+		local ok, handle = pcall(mare.proc.start, {
+			cmd = spec.cmd,
+			args = spec.args,
+			input = spec.input,
+			cwd = spec.cwd,
+			env = spec.env,
+			env_include = spec.env_include,
+			env_exclude = spec.env_exclude,
+			sandbox = spec.sandbox,
+			spill = spec.spill,
+			buffer_bytes = cfg.buffer_bytes,
+		})
+		if not ok then
+			return nil, tostring(handle)
+		end
+		return service.track(self, caller, {
+			kind = spec.kind or "bash",
+			description = spec.description,
+			handle = handle,
+			owner = owner,
+			background = spec.background,
+		})
+	end
+
+	--- get(id, owner?) -> job | nil (jobs of other agents are invisible)
+	function service.get(_, _, id, owner)
+		local j = jobs[id]
+		if j and (owner == nil or j.owner == owner) then
+			j.used = now() -- recency for pruning
+			return j
+		end
+		return nil
+	end
+
+	--- list(owner?) -> jobs in start order
+	function service.list(_, _, owner)
+		local out = {}
+		for _, id in ipairs(order) do
+			local j = jobs[id]
+			if j and (owner == nil or j.owner == owner) then
+				out[#out + 1] = j
+			end
+		end
+		return out
+	end
+
+	--- background(id): from now on, finishing sends a notification
+	function service.background(_, _, id)
+		local j = jobs[id]
+		if j then
+			j.background = true
+			changed(j)
+			if j.status ~= "running" then
+				notify(j)
+			end
+		end
+	end
+
+	--- kill(id, reason?, opts?) — SIGTERM the process group, SIGKILL after kill_grace_ms.
+	--- opts.silent: no completion notification (the model asked for it, or it is foreground).
+	function service.kill(_, _, id, reason, opts)
+		local j = jobs[id]
+		if not j or j.status ~= "running" then
+			return false
+		end
+		j.kill_requested = true
+		j.kill_reason = reason
+		if opts == nil or opts.silent ~= false then
+			j.suppress = true
+		end
+		-- hard stop: TERM → grace → KILL → bounded reap; a tree that can't be confirmed gone is
+		-- reported as stop_unconfirmed (SPEC §3.6 part five), never "cleaned up"
+		ctx:spawn(function()
+			local ok, r = pcall(j.handle.stop, j.handle, { grace_ms = cfg.kill_grace_ms })
+			if ok and r and r.stop_unconfirmed then
+				j.stop_unconfirmed = true
+				changed(j)
+			end
+		end)
+		changed(j)
+		return true
+	end
+
+	--- read(id, opts?) -> text with [status: ...] footer: new output since the last read
+	--- (consumed). opts.max_bytes: at most this much (capped at read_max_bytes).
+	function service.read(_, _, id, opts)
+		local j = jobs[id]
+		if not j then
+			return nil
+		end
+		local max = cfg.read_max_bytes
+		if opts and tonumber(opts.max_bytes) then
+			max = math.max(1, math.min(math.floor(tonumber(opts.max_bytes)), cfg.read_max_bytes))
+		end
+		local r = j.handle:read({ max_bytes = max })
+		local parts = {}
+		if (r.dropped or 0) > 0 then
+			parts[#parts + 1] = ("[%d bytes of earlier output were dropped from the buffer]"):format(r.dropped)
+		end
+		local text = mare.text.sanitize(r.text or "")
+		if text ~= "" then
+			parts[#parts + 1] = (string.gsub(text, "\n$", ""))
+		end
+		if not r.done and j.status ~= "running" then
+			parts[#parts + 1] = "[more output: call job_output again]"
+		elseif j.status == "running" and (j.handle:status().unread or 0) > 0 then
+			parts[#parts + 1] = "[more output: call job_output again]"
+		end
+		if r.done then
+			-- the model saw the final state: no completion notice needed
+			j.notified = true
+		end
+		parts[#parts + 1] = ("[status: %s]"):format(status_text(j))
+		return table.concat(parts, "\n"), r
+	end
+
+	ctx:provide("jobs", service)
+
+	-- the process group goes with the plugin (/reload, exit)
+	ctx:on_dispose(function()
+		if guarded then
+			pcall(ui.exit_guard, false)
+		end
+		for _, j in pairs(jobs) do
+			if j.status == "running" then
+				pcall(j.handle.kill, j.handle, "KILL")
+			end
+		end
+	end)
+
+	-- a user's exit while jobs run: list them, leave only once confirmed. The jobs end with the
+	-- process group at exit and stay open in the session, so a resume reports them (below).
+	local asking = false
+	ctx:on("app/exit_requested", function()
+		if asking then
+			return
+		end
+		local running = {}
+		for _, id in ipairs(order) do
+			local j = jobs[id]
+			if j and j.status == "running" then
+				running[#running + 1] = j
+			end
+		end
+		if #running == 0 then
+			ui.exit({ force = true })
+			return
+		end
+		asking = true
+		local lines = {}
+		for i, j in ipairs(running) do
+			if i > 8 then
+				lines[#lines + 1] = ("  … and %d more"):format(#running - 8)
+				break
+			end
+			lines[#lines + 1] = ("  %s  %s (%s)"):format(j.id, j.description or j.kind, elapsed(j))
+		end
+		local ok, yes = pcall(
+			ui.confirm,
+			("%d background job%s still running — exit and stop %s?\n%s"):format(
+				#running,
+				#running == 1 and " is" or "s are",
+				#running == 1 and "it" or "them",
+				table.concat(lines, "\n")
+			),
+			false
+		)
+		asking = false
+		-- a confirmation that can't be shown must never trap the user
+		if yes or not ok then
+			ui.exit({ force = true })
+		end
+	end)
+
+	-- resumed sessions: jobs that were running when the previous process ended are gone
+	ctx:on("session/loaded", function()
+		if not (ctx.session and ctx.session.records) then
+			return
+		end
+		local open = {}
+		for _, r in ipairs(ctx.session:records("job")) do
+			if r.event == "start" then
+				open[r.id] = r
+			elseif r.event == "end" then
+				open[r.id] = nil
+			end
+		end
+		local lost = {}
+		for id, r in pairs(open) do
+			if not jobs[id] then
+				lost[#lost + 1] = ("- %s: %s"):format(id, r.description or r.kind or "job")
+				record({ event = "end", id = id, status = "interrupted" })
+				jobs[id] = {
+					id = id,
+					kind = r.kind or "job",
+					description = r.description,
+					owner = owner_of(nil),
+					status = "interrupted",
+					started = now(),
+					ended = now(),
+					notified = true,
+					handle = {
+						status = function()
+							return { state = "exited", unread = 0 }
+						end,
+						read = function()
+							return { text = "", dropped = 0, done = true }
+						end,
+						tail = function()
+							return ""
+						end,
+						kill = function() end,
+					},
+				}
+				order[#order + 1] = id
+			end
+		end
+		-- tell the model with its next request, so it doesn't wait on or read them (SPEC §8.1:
+		-- "续接时告诉模型上次退出时这些任务被结束了")
+		if #lost > 0 and ctx.agent then
+			table.sort(lost)
+			ctx.agent:notify(
+				("[background jobs from the previous run were stopped when mare exited; their processes and any output not yet read are gone — start them again if still needed:\n%s]"):format(
+					table.concat(lost, "\n")
+				),
+				{ wake = false }
+			)
+		end
+	end)
+
+	return { service = service }
+end
