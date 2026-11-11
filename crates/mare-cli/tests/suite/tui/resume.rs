@@ -379,3 +379,68 @@ async fn a_schema_change_rebuilds_the_index_and_says_so_once() {
     })
     .await
 }
+
+/// The row of the screen holding `text`, and the one under it.
+fn row_and_next(s: &str, text: &str) -> Option<(String, String)> {
+    let lines: Vec<&str> = s.lines().collect();
+    let i = lines.iter().position(|l| l.contains(text))?;
+    Some((lines[i].to_string(), lines.get(i + 1).copied().unwrap_or("").to_string()))
+}
+
+/// /resume draws each session as a card (agents-ui lua-batch: title · time on the first row, the
+/// id and the directory on the next — `SelectItem.lines`), and Ctrl+E switches to the compact
+/// single row (label · detail) and back; the search runs on the same text either way.
+#[tokio::test]
+async fn resume_shows_cards_and_ctrl_e_switches_to_compact_rows() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 30).await;
+        write_two_sessions(&t._env);
+        t.submit("/resume").await;
+        let id_row = |next: &str| next.trim_start_matches(['│', ' ']).starts_with("sa ");
+        t.until("the cards", |s| row_and_next(s, "refactor the parser").is_some_and(|(_, next)| id_row(&next))).await;
+        t.ctrl('e');
+        t.until("one compact row per session", |s| {
+            row_and_next(s, "refactor the parser").is_some_and(|(row, _)| row.contains("msgs") && row.contains(" · sa"))
+        })
+        .await;
+        t.ctrl('e');
+        t.until("the cards again", |s| {
+            row_and_next(s, "refactor the parser").is_some_and(|(row, next)| !row.contains("msgs") && id_row(&next))
+        })
+        .await;
+    })
+    .await
+}
+
+/// Ctrl+X in /resume archives the highlighted session (not this one) after asking: an archive
+/// entry in its file, and it leaves the list.
+#[tokio::test]
+async fn resume_archives_another_session_and_it_leaves_the_list() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 30).await;
+        write_two_sessions(&t._env);
+        t.submit("/resume").await;
+        t.until("both sessions", |s| s.contains("refactor the parser") && s.contains("fix the flaky test")).await;
+        t.vt.type_str("flaky");
+        t.until("only the one to archive", |s| s.contains("fix the flaky test") && !s.contains("refactor the parser"))
+            .await;
+        t.ctrl('x');
+        t.until("the question", |s| s.contains("Archive session")).await;
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.until("the list again, without it", |s| {
+            s.contains("Resume session") && !s.contains("Archive session") && !s.contains("fix the flaky test")
+        })
+        .await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the rest of the list", |s| s.contains("refactor the parser") && !s.contains("fix the flaky test"))
+            .await;
+        let archived: bool = eval(
+            &t.vt.host,
+            "for _, r in ipairs(mare.store.index_read({ scope = 'all', archived = true })) do \
+               if r.id == 'sb' then return true end end return false",
+        )
+        .await;
+        assert!(archived, "the session is archived");
+    })
+    .await
+}

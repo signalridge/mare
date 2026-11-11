@@ -28,6 +28,15 @@ return {
 		-- "ask" (TUI; headless uses the current one), "current", "session". "session" moves the
 		-- shell there (bash commands run in it); file tools keep the launch directory
 		resume_cwd = "ask",
+		-- /resume rows (the look is data): "cards" (Kimi's card: title · time · mark / id · dir ·
+		-- branch / › first input) or "compact" (one row); Ctrl+E in the picker switches. A card is
+		-- rows of segment names — `picker_card = { { "title", "time", "mark" }, { "id", "dir" } }` —
+		-- from title, time, mark, id, dir, branch, messages, labels, input, or your own:
+		-- `picker_segments = { name = function(row, info) return text, highlight end }`
+		-- (row: the session index row; info: {current, open = peer name?, crashed})
+		picker_style = "cards",
+		picker_card = nil,
+		picker_segments = nil,
 	},
 	apply = function(ctx, cfg)
 		local S = {

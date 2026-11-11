@@ -40,6 +40,7 @@ return function(D)
 		if not browser then
 			browser = require("session.browser")({
 				ctx = ctx,
+				cfg = D.cfg,
 				refresh = index_refresh(),
 				state = S,
 				dir = dir,

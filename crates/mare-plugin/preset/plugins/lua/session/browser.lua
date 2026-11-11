@@ -4,6 +4,7 @@ return function(deps)
 	local ctx, S, dir = deps.ctx, deps.state, deps.dir
 	local msg_text, own_prompt, after_pick = deps.msg_text, deps.own_prompt, deps.after_pick
 	local refresh = deps.refresh
+	local cfg = deps.cfg or {}
 	local R = require("session.picker_rows")({ msg_text = msg_text, own_prompt = own_prompt })
 	local relative_time, session_preview = R.relative_time, R.session_preview
 	local picker_rows, picker_items, tail_cache = R.picker_rows, R.picker_items, R.tail_cache
@@ -187,6 +188,112 @@ return function(deps)
 
 	local PAGE = 100
 
+	-- the /resume look: cards (default) or the compact rows; Ctrl+E switches it for this process
+	local view = { cards = cfg.picker_style ~= "compact" }
+
+	--- the sessions open in other processes: their peer registry entries (`plugins.session`,
+	--- published by this plugin there), id -> the process's peer name
+	local function open_elsewhere()
+		local out = {}
+		local ok, list = pcall(function()
+			return mare.peers and mare.peers.list() or {}
+		end)
+		local me = mare.peers and mare.peers.self()
+		for _, p in ipairs(ok and list or {}) do
+			local sess = type(p.plugins) == "table" and p.plugins.session
+			if type(sess) == "table" and type(sess.id) == "string" and not (me and me.pid == p.pid) then
+				out[sess.id] = tostring(p.name or p.pid)
+			end
+		end
+		return out
+	end
+
+	-- crash marks (the resume's rule, SPEC §3.6 part four: no `closed` marker after the last
+	-- `running` one), by path, for the `updated` time they were read at: the end of the file is
+	-- read in the background once the picker is open, never before it shows. The last 3 entries
+	-- hold `closed` after a clean exit (a rename or archive from a picker may follow it); else
+	-- the last 64 are searched for the latest marker. No marker there: no mark — a file from
+	-- before the markers, or a run longer than that, isn't called a crash on a guess.
+	local crash_cache = {}
+	local function crashed_marks()
+		local out = {}
+		for path, c in pairs(crash_cache) do
+			if c.crashed then
+				out[path] = true
+			end
+		end
+		return out
+	end
+	--- read the ends of `rows` not known yet (skipping `skip` ids); true when one is a crash
+	local function scan_crashes(rows, skip)
+		local found = false
+		for _, s in ipairs(rows) do
+			local c = crash_cache[s.path]
+			if s.path and not skip[s.id or ""] and not (c and c.updated == s.updated) then
+				local last
+				for _, n in ipairs({ 3, 64 }) do
+					local ok, tail = pcall(mare.store.read_tail, s.path, n)
+					for _, e in ipairs(ok and tail or {}) do
+						if e.type == "state" then
+							last = e.state
+						end
+					end
+					if last == "closed" or n == 64 or not ok then
+						break
+					end
+					last = nil
+				end
+				crash_cache[s.path] = { updated = s.updated, crashed = last == "running" }
+				found = found or last == "running"
+			end
+		end
+		return found
+	end
+
+	--- `[updated] created · [all] named` — the sort and the filter (Codex
+	--- resume_picker.rs:1939-2025: the current value in brackets; without its `Sort:` / `Filter:`
+	--- labels so both fit an 80-column top border), at the right end of the picker's top border
+	local function options_line(st)
+		local spans = {}
+		local function opt(name, on)
+			spans[#spans + 1] = on and ui.Span("[" .. name .. "]"):hl("MareAccent") or ui.Span(name):hl("MareDim")
+		end
+		opt("updated", st.sort ~= "created")
+		spans[#spans + 1] = ui.Span(" ")
+		opt("created", st.sort == "created")
+		spans[#spans + 1] = ui.Span(" · "):hl("MareSubtle")
+		opt("all", not st.named)
+		spans[#spans + 1] = ui.Span(" ")
+		opt("named", st.named)
+		return ui.Line(spans)
+	end
+
+	--- archive a session other than this one from the picker: an archive entry in its file (the
+	--- same as /archive; refused while another process has it open), then its index row
+	local function archive_session(s)
+		if s.id == S.id then
+			ui.notify("This is the current session — /archive archives it and starts a new one")
+			return false
+		end
+		if
+			not ui.confirm(
+				("Archive session %q? Ctrl+A lists archived sessions; Enter there brings it back."):format(
+					s.title or s.preview or s.id
+				),
+				true
+			)
+		then
+			return false
+		end
+		local ok, err = annotate(s.path, { type = "archive", archived = true, timestamp = mare.task.now() })
+		if not ok then
+			ui.notify("Not archived: " .. err, "warning")
+			return false
+		end
+		ui.notify("Archived " .. (s.title or s.preview or string.sub(s.id or "?", 1, 8)))
+		return true
+	end
+
 	--- archived sessions (`/archive`) of this project, or of all — from the index
 	local function archived_list(all)
 		refresh.catch_up()
@@ -266,6 +373,9 @@ return function(deps)
 			{ key = "ctrl+s", label = "sort by created / updated" },
 			{ key = "ctrl+n", label = "named only" },
 			{ key = "ctrl+a", label = "archived" },
+			{ key = "ctrl+x", label = "archive (asks first)" },
+			{ key = "ctrl+e", label = "cards / compact" },
+			{ key = "ctrl+g", label = "agents" },
 		}
 		local cur = { maps = {} } -- the maps (and select handle) of the picker on screen
 
@@ -276,7 +386,7 @@ return function(deps)
 				lists[1], more[1] = opts.fixed, 0
 			else
 				for t, scope_all in ipairs({ false, true }) do
-					local l, total = index_rows(scope_all, false, false, st.limit, true)
+					local l, total = index_rows(scope_all, true, false, st.limit, true)
 					lists[t], more[t] = l, math.max(0, total - st.limit)
 				end
 			end
@@ -286,10 +396,18 @@ return function(deps)
 		--- the select spec and the row actions for `lists`; nil when there is nothing to list
 		local function build(lists, more)
 			local tabs, maps, rowsets = {}, {}, {}
+			st.open = st.open or open_elsewhere()
+			local look = {
+				cards = view.cards,
+				wide = (ui.width() or 0) >= 84,
+				card = cfg.picker_card,
+				segments = cfg.picker_segments,
+				marks = { current = S.id, open = st.open, crashed = crashed_marks() },
+			}
 			for t, l in ipairs(lists) do
 				local rows = picker_rows(l, st)
 				rowsets[t] = rows
-				local items, map = picker_items(rows, opts.fixed or t == 2, st.limit, false, more[t])
+				local items, map = picker_items(rows, opts.fixed or t == 2, st.limit, false, more[t], look)
 				maps[t] = map
 				local sel = 1
 				for i, a in pairs(map) do
@@ -312,11 +430,9 @@ return function(deps)
 					end
 				end
 			end
-			local title = (opts.title or "Resume session")
-				.. (st.named and " · named only" or "")
-				.. (st.sort == "created" and " · by creation" or "")
 			local spec = {
-				title = title,
+				title = opts.title or "Resume session",
+				title_right = options_line(st),
 				-- a search that starts filled in takes letters as text (j/k/h/l move once it's gone)
 				vim = not st.prefill,
 				filter = st.filter,
@@ -327,7 +443,11 @@ return function(deps)
 					if a and a.session then
 						st.sel_id, st.tab = a.session.id, t
 					end
-					return a and a.session and session_preview(a.session, true) or nil
+					-- a card carries what a narrow preview would repeat under the list
+					if not a or not a.session or (view.cards and (ui.width() or 0) < 84) then
+						return nil
+					end
+					return session_preview(a.session, true)
 				end,
 			}
 			if #tabs > 1 then
@@ -338,6 +458,8 @@ return function(deps)
 			return spec, maps
 		end
 
+		local refresh_open -- (below) replace the open picker's items in place
+
 		--- ui.select, keeping the handle of the open one (`on_open`) so a refresh can replace its
 		--- items in place (`sel:update`)
 		local function show(spec, maps)
@@ -345,6 +467,20 @@ return function(deps)
 			st.in_select, st.gen = true, st.gen + 1
 			spec.on_open = function(sel)
 				cur.sel = sel
+				-- the crash marks of the rows on screen, read after the picker shows
+				local gen, rows = st.gen, {}
+				for _, l in ipairs(cur.lists or {}) do
+					for _, s in ipairs(l) do
+						rows[#rows + 1] = s
+					end
+				end
+				local skip = table.copy(st.open or {})
+				skip[S.id or ""] = true
+				ctx:spawn(function()
+					if scan_crashes(rows, skip) and st.gen == gen then
+						refresh_open()
+					end
+				end)
 			end
 			local r = table.pack(ui.select(spec))
 			cur.sel = nil
@@ -358,7 +494,7 @@ return function(deps)
 		--- and opened again. Only while the list itself is open — a dialog on top of it (delete,
 		--- rename) or an action in progress keeps its screen, and the next list reads the fresh
 		--- index anyway.
-		local function refresh_open()
+		function refresh_open()
 			if not (st.in_select and cur.sel) then
 				st.stale = true
 				return
@@ -374,6 +510,7 @@ return function(deps)
 			if not spec then
 				return
 			end
+			cur.lists = lists
 			cur.maps = maps -- the indices the picker answers with refer to the new items
 			sel:update(spec.tabs and { tabs = spec.tabs } or { items = spec.items })
 		end
@@ -383,6 +520,7 @@ return function(deps)
 		local synced = watching
 		while true do
 			st.stale = false
+			st.open = nil -- read the peer registry again for each list
 			local lists, more = read_lists()
 			local spec, maps = build(lists, more)
 			if not spec and not synced then
@@ -398,6 +536,7 @@ return function(deps)
 				ui.notify(opts.fixed and "No matching sessions" or "No sessions found")
 				return
 			end
+			cur.lists = lists
 			if not watching then
 				watching = true
 				refresh.watch(seen, refresh_open)
@@ -422,6 +561,23 @@ return function(deps)
 					st.named = not st.named
 				elseif key == "ctrl+a" then
 					pick_archived(st.tab == 2)
+				elseif key == "ctrl+e" then
+					view.cards = not view.cards
+				elseif key == "ctrl+g" then
+					-- the other screen (agents-ui: two screens, cross-linked)
+					if not (ctx.commands and ctx.commands:run("/agents")) then
+						ui.notify("/agents needs the agents plugin", "warning")
+					end
+					return
+				elseif key == "ctrl+x" and a.session then
+					if archive_session(a.session) and opts.fixed then
+						for k, s in ipairs(opts.fixed) do
+							if s == a.session then
+								table.remove(opts.fixed, k)
+								break
+							end
+						end
+					end
 				elseif key == "ctrl+d" and a.session then
 					if delete_session(a.session) then
 						tail_cache[a.session.path] = nil
@@ -441,6 +597,9 @@ return function(deps)
 							a.session.title = name
 						end
 					end
+				elseif a.current then
+					ui.notify("Already in this session")
+					return
 				elseif a.session then
 					if refuse_busy("/resume") then
 						return

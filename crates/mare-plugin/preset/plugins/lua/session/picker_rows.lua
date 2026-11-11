@@ -144,10 +144,94 @@ return function(deps)
 		return out
 	end
 
+	-- The /resume card (Kimi session-picker.ts:368-445 look, Codex resume_picker.rs:2558-2613
+	-- second line): rows of segment names, each segment `fn(s, info) -> text, hl` (nil: left
+	-- out; a row with nothing left is dropped). `session` config: `picker_card` (the rows),
+	-- `picker_segments` (add or replace segments). info = {current, open = peer name?, crashed}.
+	local DEFAULT_CARD = { { "title", "time", "mark" }, { "id", "dir", "branch" }, { "input" } }
+	local SEGMENTS = {
+		title = function(s)
+			return mare.text.trunc_width(s.title or s.preview or "(empty)", 60), "MareText"
+		end,
+		time = function(s)
+			return relative_time(s.updated or 0), "MareMuted"
+		end,
+		-- the session open here, in another process (its peer registry entry), or one whose last
+		-- run never closed it (the resume's crash-recovery rule, SPEC §3.6 part four)
+		mark = function(_, info)
+			if info.current then
+				return "← current", "MareSuccess"
+			elseif info.open then
+				return "◌ open in " .. info.open, "MareWarning"
+			elseif info.crashed then
+				return "⚠ crashed", "MareError"
+			end
+		end,
+		id = function(s)
+			return string.sub(s.id or "?", 1, 8), "MareDim"
+		end,
+		dir = function(s)
+			return s.cwd and ui.display_path(s.cwd, 40), "MareMuted"
+		end,
+		branch = function(s)
+			return s.git_branch and mare.text.trunc_width(s.git_branch, 24), "MareMuted"
+		end,
+		messages = function(s)
+			return s.messages and (s.messages .. " msgs"), "MareDim"
+		end,
+		labels = function(s)
+			return s.labels and table.concat(s.labels, ", "), "MareAccent"
+		end,
+		-- the first prompt (what the index keeps), when the title isn't already it
+		input = function(s)
+			if s.title and s.preview and s.preview ~= s.title then
+				return "› " .. mare.text.trunc_width((s.preview:gsub("%s+", " ")), 76), "MareDim"
+			end
+		end,
+	}
+
+	--- the card of session `s` at fork depth `depth`: one ui.Line per row with something in it
+	local function card_lines(s, depth, info, look)
+		local segs = look.segments or {}
+		local lines = {}
+		for _, names in ipairs(look.card or DEFAULT_CARD) do
+			local spans = {}
+			for _, name in ipairs(names) do
+				local f = segs[name] or SEGMENTS[name]
+				local text, hl
+				if f then
+					local ok, t, h = pcall(f, s, info)
+					text, hl = ok and t or nil, h
+				end
+				if type(text) == "string" and text ~= "" then
+					if #spans > 0 then
+						spans[#spans + 1] = ui.Span("  ")
+					end
+					spans[#spans + 1] = hl and ui.Span(text):hl(hl) or ui.Span(text)
+				end
+			end
+			if #spans > 0 then
+				local lead = "  "
+				if depth > 0 then
+					lead = string.rep("  ", depth - 1) .. (#lines == 0 and "  ↳ " or "    ")
+				end
+				table.insert(spans, 1, ui.Span(lead))
+				lines[#lines + 1] = ui.Line(spans)
+			end
+		end
+		return lines
+	end
+
 	--- select items for picker rows: day headings (not selectable), then the sessions; a
 	--- "load more" row past `limit` (the first page shows at once) or when the index holds
 	--- `more` rows beyond the page
-	local function picker_items(rows, show_cwd, limit, deleting, more)
+	--- `look` = {cards, wide, card?, segments?, marks = {current, open = {[id] = peer name},
+	--- crashed = {[path] = true}}}: cards draw each session as its card (`lines`; the preview
+	--- only on a wide terminal); label and detail stay the search text either way, and in the
+	--- compact rows the mark ends the detail
+	local function picker_items(rows, show_cwd, limit, deleting, more, look)
+		look = look or {}
+		local marks = look.marks or {}
 		local items, map = {}, {}
 		local function row(item, action)
 			items[#items + 1] = item
@@ -189,13 +273,23 @@ return function(deps)
 			if show_cwd and s.cwd then
 				detail = detail .. " · " .. s.cwd
 			end
+			local info = {
+				current = s.id ~= nil and s.id == marks.current,
+				open = s.id and (marks.open or {})[s.id],
+				crashed = (marks.crashed or {})[s.path],
+			}
+			local mark = SEGMENTS.mark(s, info)
 			local indent = r.depth > 0 and (string.rep("  ", r.depth - 1) .. "  ↳ ") or "  "
-			row({
+			local item = {
 				id = s.id,
 				label = (deleting and "✕ " or "") .. indent .. mare.text.trunc_width(label, 62 - 2 * r.depth),
-				detail = detail .. " · " .. string.sub(s.id or "?", 1, 8),
-				preview = session_preview(s, false),
-			}, { session = s })
+				detail = detail .. " · " .. string.sub(s.id or "?", 1, 8) .. (mark and (" · " .. mark) or ""),
+				preview = (not look.cards or look.wide) and session_preview(s, false) or nil,
+			}
+			if look.cards then
+				item.lines = card_lines(s, r.depth, info, look)
+			end
+			row(item, { session = s, current = info.current, open = info.open })
 		end
 		if more and more > 0 and #rows <= limit then
 			row({
