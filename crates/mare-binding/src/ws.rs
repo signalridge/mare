@@ -5,7 +5,7 @@
 //! handshake reports its HTTP status so the caller can fall back to HTTP.
 //!
 //! TLS uses the same rustls + platform verifier as `mare.http` (system roots, plus
-//! `MARE_CA_CERTIFICATE` / `SSL_CERT_FILE`). Inside a tool call with a restricted network the
+//! `MARE_CA_CERTIFICATE` / `SSL_CERT_FILE` / `SSL_CERT_DIR`). Inside a tool call with a restricted network the
 //! connection is refused: WebSockets don't go through the shared authorization layer.
 
 use std::sync::Arc;
@@ -27,21 +27,10 @@ use mare_shared::lua::rt_err;
 type Stream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// The rustls client config: aws-lc-rs (the provider reqwest uses) + the platform verifier,
-/// with a custom CA bundle added when `MARE_CA_CERTIFICATE` / `SSL_CERT_FILE` names one.
+/// with the custom CA certificates of `crate::cacerts` added.
 fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
-    use rustls::pki_types::CertificateDer;
-    use rustls::pki_types::pem::PemObject;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let extra: Vec<CertificateDer<'static>> = ["MARE_CA_CERTIFICATE", "SSL_CERT_FILE"]
-        .iter()
-        .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
-        .map(|path| {
-            CertificateDer::pem_file_iter(&path)
-                .map_err(|e| format!("{path}: {e}"))
-                .and_then(|it| it.collect::<Result<Vec<_>, _>>().map_err(|e| format!("{path}: {e}")))
-        })
-        .transpose()?
-        .unwrap_or_default();
+    let extra = crate::cacerts::load_from_env()?;
     #[cfg(not(target_os = "android"))]
     let verifier = if extra.is_empty() {
         rustls_platform_verifier::Verifier::new(provider.clone())

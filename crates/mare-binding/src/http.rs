@@ -236,27 +236,19 @@ pub(crate) fn base_builder() -> Result<reqwest::ClientBuilder, String> {
     let mut b = reqwest::Client::builder()
         .user_agent(concat!("mare/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(30));
-    for cert in custom_ca(&env)? {
+    for cert in custom_ca()? {
         b = b.add_root_certificate(cert);
     }
     Ok(b)
 }
 
-/// `MARE_CA_CERTIFICATE`, else `SSL_CERT_FILE`: a PEM bundle added to the trusted roots (Codex
-/// `http-client/src/custom_ca.rs`, Apache-2.0: same precedence, empty = unset, a clear hint).
-fn custom_ca(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<reqwest::Certificate>, String> {
-    let Some((var, path)) = ["MARE_CA_CERTIFICATE", "SSL_CERT_FILE"].iter().find_map(|k| env(k).map(|v| (*k, v)))
-    else {
-        return Ok(vec![]);
-    };
-    const HINT: &str =
-        "point it to a PEM file with one or more CERTIFICATE blocks, or unset it to use the system roots";
-    let pem = std::fs::read(&path).map_err(|e| format!("{var}={path}: {e} ({HINT})"))?;
-    let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|e| format!("{var}={path}: {e} ({HINT})"))?;
-    if certs.is_empty() {
-        return Err(format!("{var}={path}: no certificates found ({HINT})"));
-    }
-    Ok(certs)
+/// The custom CA certificates (`crate::cacerts`: `MARE_CA_CERTIFICATE`, else `SSL_CERT_FILE` +
+/// `SSL_CERT_DIR`) as reqwest roots.
+fn custom_ca() -> Result<Vec<reqwest::Certificate>, String> {
+    crate::cacerts::load_from_env()?
+        .iter()
+        .map(|der| reqwest::Certificate::from_der(der.as_ref()).map_err(|e| format!("custom CA certificate: {e}")))
+        .collect()
 }
 
 /// Build a client with an error a user can act on: reqwest only says "builder error"; the cause
@@ -270,14 +262,8 @@ pub(crate) fn build_client(b: reqwest::ClientBuilder) -> Result<reqwest::Client,
             msg.push_str(&c.to_string());
             src = c.source();
         }
-        let custom = ["MARE_CA_CERTIFICATE", "SSL_CERT_FILE"]
-            .iter()
-            .any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()));
-        if !custom {
-            msg.push_str(
-                " (if this system has no CA certificates, install them — e.g. the ca-certificates \
-                 package — or point MARE_CA_CERTIFICATE / SSL_CERT_FILE to a PEM bundle)",
-            );
+        if !crate::cacerts::custom_ca_configured() {
+            msg.push_str(crate::cacerts::no_roots_hint());
         }
         msg
     })
