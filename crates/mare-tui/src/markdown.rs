@@ -19,6 +19,7 @@ fn options() -> Options {
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_GFM
         | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_MATH
 }
 
 /// Default symbols (plain Unicode any font has); `mare.o.markdown.glyphs` overrides by key.
@@ -441,8 +442,9 @@ impl<'t> Renderer<'t> {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
             Event::Text(t) => self.text(&t),
-            Event::Code(t) => {
-                // no backticks; padding on both sides (Crush `styles.go:38-47`), plain spaces
+            Event::Code(t) | Event::InlineMath(t) => {
+                // no backticks; padding on both sides (Crush `styles.go:38-47`), plain spaces;
+                // `$…$` math is not rendered either: its source shows in the code style
                 let st = self.style().patch(self.st("md.code"));
                 if self.image.is_none() {
                     if self.inline.is_empty() {
@@ -494,7 +496,11 @@ impl<'t> Renderer<'t> {
                 self.text(&format!("[{r}]"));
                 self.styles.pop();
             }
-            Event::InlineMath(m) | Event::DisplayMath(m) => self.text(&m),
+            Event::DisplayMath(m) => {
+                // `$$…$$` is not rendered: its source shows as a code card (SPEC §6.5.3)
+                self.flush_inline();
+                self.render_code("", &m, false);
+            }
         }
     }
 
@@ -1491,6 +1497,23 @@ fn main() {
         let lines = render_markdown("- one\n  - two\n- [x] done\n\n> [!WARNING]\n> wide icons\n", 40, &flavor(true));
         set_ambiwidth_double(false);
         insta::assert_snapshot!(describe(&lines));
+    }
+
+    #[test]
+    fn math_shows_its_source_in_code_style() {
+        let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let t = flavor(true);
+        let src = "Euler $e^{i\\pi}+1=0$ and $5 or $6.\n\n$$\\sum_i x_i$$\n\n```math\na^2+b^2\n```\n";
+        let lines = render_markdown(src, 60, &t);
+        let p: Vec<String> = lines.iter().map(Line::plain).collect();
+        assert!(p[0].contains(" e^{i\\pi}+1=0 ") && p[0].contains("$5 or $6"), "{p:?}");
+        // the inline formula carries the code style
+        let code_bg = t.style("md.code").bg;
+        assert!(code_bg.is_some());
+        assert!(lines[0].spans.iter().any(|s| s.text.contains("e^{i") && s.style.bg == code_bg), "{p:?}");
+        // display math and the math fence are code cards (edge, source row, edge)
+        assert!(p.iter().any(|l| l.contains("\\sum_i x_i")) && p.iter().any(|l| l.contains("a^2+b^2")), "{p:?}");
+        assert_eq!(lines.iter().filter(|l| l.plain().starts_with('▄')).count(), 2, "{p:?}");
     }
 
     #[test]
