@@ -91,7 +91,7 @@ credential store. `mcp/oauth.rs` keys stored credentials by server name plus a h
 after `oauth.rs` `compute_store_key`; `mcp/conn.rs` ports the streamable-HTTP initialize retry
 (`streamable_http_retry.rs`, the 250 ms / 1 s delays on transient statuses) and disables rmcp's
 response cache as `rmcp_client.rs` does. The tool-name hash suffix in
-`crates/mare-plugin/preset/plugins/mcp.lua` follows `codex-mcp/src/tools.rs`. Copyright 2025
+`crates/mare-plugin/preset/plugins/mcp.lua` with `crates/mare-plugin/preset/plugins/lua/mcp/` follows `codex-mcp/src/tools.rs`. Copyright 2025
 OpenAI, Apache-2.0 (see the first Codex section).
 
 The same files take design and constants from MIT-licensed projects: the 16-page listing cap
@@ -192,10 +192,10 @@ The following follow Codex (`openai/codex`, `codex-rs/`) behaviour; text marked 
   (`core/src/client_common.rs`, `tools/spec.rs`), history normalization ("aborted" outputs, orphan
   removal, id stripping; `core/src/conversation_history.rs` / `normalize.rs`), request fields from model
   metadata (`core/src/client.rs`), and the `x-codex-*` rate-limit headers (`core/src/rate_limits.rs`).
-- `preset/plugins/agent.lua`: token-budget tool-output truncation (`truncation_policy` in `models.json`).
-- `preset/plugins/context.lua`: AGENTS.md discovery (`core/src/agents_md.rs`: `AGENTS.override.md`
+- `preset/plugins/lua/agent/tool_exec.lua`: token-budget tool-output truncation (`truncation_policy` in `models.json`).
+- `preset/plugins/lua/context/instructions.lua`: AGENTS.md discovery (`core/src/agents_md.rs`: `AGENTS.override.md`
   first, root→cwd walk, byte cap, `--- project-doc ---` separator).
-- `preset/plugins/ui.lua`, `crates/mare-tui/src/render.rs`: exec-cell display strings
+- `preset/plugins/lua/ui/tool_nodes.lua`, `crates/mare-tui/src/render.rs`: exec-cell display strings
   ("Exploring"/"Explored", "Running"/"Ran", "… +N lines (ctrl + t to view transcript)", `  │ `) and
   command classification (`tui/src/exec_cell/`, `core/src/parse_command.rs`).
 - `crates/mare-edit/src/apply_patch.rs`: sequential hunk semantics and blank-line skipping between
@@ -211,7 +211,7 @@ Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
 
 ## OpenAI Codex — approval keys, rule prefixes, executable normalization, base seccomp (Apache License 2.0)
 
-`crates/mare-plugin/preset/plugins/permissions.lua` follows Codex: the session-approval key on the
+`crates/mare-plugin/preset/plugins/permissions.lua` with `crates/mare-plugin/preset/plugins/lua/permissions/` follows Codex: the session-approval key on the
 full command, directory and requested permissions (`codex-rs/core/src/tools/runtimes/shell.rs`),
 the prefixes never offered as "always allow" rules (`codex-rs/core/src/exec_policy.rs`, banned
 prefix suggestions), and the executable lookup key — basename, case-folded where the file system
@@ -236,7 +236,7 @@ while the TUI runs. Copyright 2025 OpenAI, Apache-2.0 (see the first Codex secti
 
 `crates/mare-config/src/trust.rs` (the protected-resource list and decision order) and the prompt
 templates and `SYSTEM.md` / `APPEND_SYSTEM.md` handling in
-`crates/mare-plugin/preset/plugins/context.lua` follow pi `coding-agent/docs/security.md` and
+`crates/mare-plugin/preset/plugins/context.lua` with `crates/mare-plugin/preset/plugins/lua/context/` follow pi `coding-agent/docs/security.md` and
 `docs/prompt-templates.md` (substitutions `$1`, `$@`, `$ARGUMENTS`, `${1:-default}`, `${@:N}`,
 `${@:N:L}`). Copyright (c) 2025 Mario Zechner, MIT License (full text in the compaction section below).
 
@@ -258,7 +258,7 @@ counting one file once by path or content from DeepSeek Harness `context/agent-i
 `sandbox-policy`): the read-only → workspace-write → danger-full-access ladder and its
 one-call escalation rules, the denial marker text, the extra-writable-root validation, the
 Seatbelt / bubblewrap / Landlock profiles and the `SANDBOX_UNAVAILABLE` refusal. The
-system-prompt sandbox nudge in `crates/mare-plugin/preset/plugins/context.lua` follows dsh's
+system-prompt sandbox nudge in `crates/mare-plugin/preset/plugins/context.lua` with `crates/mare-plugin/preset/plugins/lua/context/` follows dsh's
 finding. Physical path resolution (`ossandbox::resolve`: a symlink is followed before a following `..`,
 the way the kernel resolves it) follows dsh `sandbox/src/fs-sandbox/index.ts`, and the
 temp/workspace disjointness check in `winsandbox.rs` follows `sandbox-windows-acl/src/path-boundary.ts`.
@@ -421,7 +421,7 @@ verbatim copy (constants and rules are taken from the sources as noted in the mo
 
 ## Provider error handling and streaming boundaries (SPEC §8.1 part one)
 
-`crates/mare-plugin/preset/plugins/llm.lua` (shared error classifier, retry policy, history
+`crates/mare-plugin/preset/plugins/llm.lua` with `crates/mare-plugin/preset/plugins/lua/llm/` (shared error classifier, retry policy, history
 conversion), `provider-anthropic.lua`, `provider-openai-compat.lua`, `provider-google.lua`,
 `provider-openai.lua`, and `crates/mare-binding/src/{http.rs,crashguard.rs,filelock.rs,proxyenv.rs}`:
 
@@ -451,7 +451,7 @@ conversion), `provider-anthropic.lua`, `provider-openai-compat.lua`, `provider-g
 - `crates/mare-binding/src/subenv.rs` translates DeepSeek Harness
   `subprocess/subprocess/src/index.ts` (`SENSITIVE_ENV_PATTERN`, `scrubbedParentEnv`). MIT License,
   Copyright (c) DeepSeek (see the DeepSeek Harness section).
-- The persistent bash shell in `crates/mare-plugin/preset/plugins/tools.lua` (`run_persistent`:
+- The persistent bash shell in `crates/mare-plugin/preset/plugins/lua/tools/bash_run.lua` (`run_persistent`:
   nonce markers around `eval -- $'…'`, exit code in the end marker, "reset, don't repair") follows
   DeepSeek Harness `shell/tool-bash-persistent/src/index.ts`. MIT License, same notice.
 - `crates/mare-binding/src/platform.rs` `isolate` ports Codex `utils/pty/src/process_group.rs`
@@ -511,7 +511,7 @@ SOFTWARE.
   fallback) and for pure additions (inserted before a trailing empty line); Apache-2.0.
 - The writer thread for terminal input in `crates/mare-binding/src/pty.rs` follows Codex
   `utils/pty/src/process.rs` (input through a channel to a dedicated writer); the bounded persistent-
-  shell output in `crates/mare-plugin/preset/plugins/tools.lua` (`new_output_acc`) adapts Codex
+  shell output in `crates/mare-plugin/preset/plugins/lua/tools/bash_output.lua` (`new_output_acc`) adapts Codex
   `unified_exec/head_tail_buffer.rs`; the UTF-8 locale and `GH_PAGER` defaults in `process_env`
   follow Codex `unified_exec` `UNIFIED_EXEC_ENV`. Apache-2.0 (see the first Codex section).
 - Behaviour only: dsh `fs-local/src/fsio.ts` and `tool-fs/src/read.ts` (`FS_NOT_TEXT`,
@@ -620,7 +620,7 @@ SOFTWARE.
   `anthropic-messages.ts`.
 - `provider-google.lua`: fallback tool-call ids from name, time and a counter, as in pi
   `google-generative-ai.ts`.
-- `llm.lua`: `with_response` closes provider responses on every exit path, after Codex
+- `lua/llm/api_errors.lua`: `with_response` closes provider responses on every exit path, after Codex
   `sse/responses.rs` `process_sse`; `stream_error` classifies mid-stream error events by code as
   Codex does for `response.failed`; the 0.5 s → 8 s backoff follows pi `utils/provider-retry.ts`.
 
@@ -672,7 +672,7 @@ Behaviour and structure ported, no code copied verbatim:
   `generation.ts`);
 - `crates/mare-store/src/index/scan.rs`: a torn last line is never indexed and waits for the
   next catch-up (Codex `session_index_tests.rs`);
-- `crates/mare-plugin/preset/plugins/session.lua`: fork copies labels and prunes with the entries
+- `crates/mare-plugin/preset/plugins/lua/session/fork.lua`: fork copies labels and prunes with the entries
   (pi `session-manager.ts` createBranchedSession, `labels.test.ts`); `set_leaf` refuses an unknown
   id (pi `branch()`); explicit lock release when a resume fails half-way (dsh `lease.ts`); a
   missing session directory is reported, not silently replaced (pi `session-cwd.ts`); the tree
@@ -680,7 +680,7 @@ Behaviour and structure ported, no code copied verbatim:
   `tree-selector.ts`, `interactive-mode.ts`); the /resume picker's sort / named-only / rename /
   delete-with-confirmation / lazy preview / fork nesting (Codex `tui/src/resume_picker.rs`, pi
   `session-selector.ts`); a draft is never overwritten (pi `interactive-mode.ts`);
-- `crates/mare-plugin/preset/plugins/ui.lua`, `crates/mare-cli/src/app.rs`: Esc Esc rewinds only
+- `crates/mare-plugin/preset/plugins/ui.lua` with `crates/mare-plugin/preset/plugins/lua/ui/`, `crates/mare-cli/src/app.rs`: Esc Esc rewinds only
   with an empty input (Codex `tui/src/app_backtrack.rs` composer_is_empty).
 
 Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section); Copyright (c) 2025 Mario Zechner,
@@ -715,7 +715,7 @@ Copyright (c) 2025 Michael Davis. MIT License (full text as in the compaction se
 
 ## Background jobs and notifications (SPEC §5.7, §6.8) — DeepSeek Harness, Codex, Kimi Code
 
-- `crates/mare-plugin/preset/plugins/tools.lua` (`command_handle`): a command moved to the
+- `crates/mare-plugin/preset/plugins/lua/tools/bash_run.lua` (`command_handle`): a command moved to the
   background is tracked as its own job that ends on its end marker, never the persistent shell,
   after DeepSeek Harness `shell/tool-bash/src/index.ts` (the command's own execution is promoted).
   MIT License, Copyright (c) DeepSeek (license text in the dsh section).
