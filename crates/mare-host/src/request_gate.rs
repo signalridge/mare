@@ -1,4 +1,5 @@
-//! The request gate's Lua side (SPEC §3.6 part five): `mare.request_lease()` hands a model
+//! The request gate's Lua side (SPEC §3.6 parts five and six): the host's readiness vote, the
+//! first in the readiness contract's order; `mare.request_lease()` hands a model
 //! request the reload gate for as long as it is assembled and streamed, and
 //! `mare.reload_version()` names the host's reload state, so cached decisions (tool approvals)
 //! can tell a reload happened. Both are public (`types/mare.lua`); the old underscore names stay
@@ -7,7 +8,7 @@
 use std::sync::{Arc, Weak};
 
 use anyhow::Result;
-use mlua::{MetaMethod, Table, UserData, UserDataMethods, Value};
+use mlua::{Function, MetaMethod, MultiValue, ObjectLike, Table, UserData, UserDataMethods, Value};
 
 use crate::Host;
 
@@ -31,9 +32,39 @@ impl UserData for RequestLease {
     }
 }
 
-/// Register `mare.request_lease`, `mare.reload_version` and their deprecated aliases.
+/// The host's place in the readiness contract (SPEC §3.6 part six): its vote runs first in
+/// `request/ready` (and `tool/before`), before the built-in bands (llm 300, mcp 200, context
+/// 100: `mare_lib.READY_PRIORITY`) and the listeners without a priority.
+pub(crate) const HOST_VOTE_PRIORITY: i64 = i64::MAX;
+
+/// Register `mare.request_lease`, `mare.reload_version` and their deprecated aliases, and the
+/// host's readiness vote: a config error, unavailable packages or failed package hooks, a
+/// blocking plugin failure (essential, `required`, a package's — a failed replacement of an
+/// essential service included), or a reload in progress or left incomplete refuses with its
+/// reason ([`Host::reload_reason`]).
 pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
     let lua = host.lua().clone();
+    let weak: Weak<Host> = Arc::downgrade(host);
+    let vote = lua.create_function(move |lua, _: MultiValue| {
+        let Some(host) = weak.upgrade() else {
+            return Err(mlua::Error::runtime("host is shutting down"));
+        };
+        match host.reload_reason() {
+            Some(reason) => {
+                let result = lua.create_table()?;
+                result.set("decision", "deny")?;
+                result.set("reason", reason)?;
+                Ok(Value::Table(result))
+            }
+            None => Ok(Value::Nil),
+        }
+    })?;
+    let on: Function = host.root.get("on")?;
+    let opts = lua.create_table()?;
+    opts.set("priority", HOST_VOTE_PRIORITY)?;
+    for event in ["request/ready", "tool/before"] {
+        let _: Function = on.call((host.root.clone(), event, vote.clone(), opts.clone()))?;
+    }
     let weak: Weak<Host> = Arc::downgrade(host);
     mare.set(
         "reload_version",

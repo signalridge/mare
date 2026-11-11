@@ -752,17 +752,35 @@ return {
 			cache = nil
 		end)
 		-- before the first request of a prompt: rebuild only if an instruction file or skill
-		-- changed; the provider's prompt cache is invalidated once, and /profile records it.
-		-- Mid-prompt changes wait for the next prompt (the prompt is built once per prompt).
-		local stamp = nil
-		ctx:on("request/prepare", function()
-			local now = freshness_stamp()
-			if stamp and now ~= stamp then
-				cache = nil
-				ctx:profile_mark("prompt cache invalidated: instruction files or skills changed")
-			end
-			stamp = now
-		end)
+		-- changed, and build it now so a prompt that can't be built is "not sent" (context/
+		-- readiness). Mid-prompt changes wait for the next prompt (built once per prompt).
+		local ready_state
+		local function readiness()
+			ready_state = ready_state
+				or require("context.readiness").new({
+					active = function()
+						return ctx:service("context") == context
+					end,
+					stamp = freshness_stamp,
+					invalidate = function()
+						cache = nil
+					end,
+					build = function(model)
+						context.system_prompt(context, ctx, model)
+					end,
+					mark = function(text)
+						ctx:profile_mark(text)
+					end,
+				})
+			return ready_state
+		end
+		local band = require("mare_lib").READY_PRIORITY.context
+		ctx:on("request/prepare", function(event)
+			readiness().prepare(event)
+		end, { priority = band })
+		ctx:on("request/ready", function()
+			return readiness().ready()
+		end, { priority = band })
 		ctx:on("session/changed", function()
 			cache = nil
 		end)

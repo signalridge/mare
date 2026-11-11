@@ -103,4 +103,10 @@ function M.save_state(ctx, key, value, notify)
 	end
 end
 
+--- The readiness contract's order (SPEC §3.6 part six): the built-in listeners of request/prepare
+--- and request/ready run in these priority bands, higher first, so the order stays the same
+--- whatever the load order and across reloads. The host's vote (failed plugins, packages,
+--- config, reloads) runs before them all (`i64::MAX`); plugins without a priority (0) after.
+M.READY_PRIORITY = { llm = 300, mcp = 200, context = 100 }
+
 return M

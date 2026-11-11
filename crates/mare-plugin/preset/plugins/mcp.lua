@@ -1304,7 +1304,7 @@ return {
 			if shown then
 				pcall(mare.ui.working, "Thinking")
 			end
-		end, { timeout_ms = false }) -- approvals may require human input; connection I/O has its own timeout
+		end, { timeout_ms = false, priority = require("mare_lib").READY_PRIORITY.mcp }) -- approvals may require human input; connection I/O has its own timeout
 
 		-- Recheck on every prompt, including after the first failed or cancelled attempt.
 		-- Unlike a normal event, a denial or listener error is propagated before provider I/O.
@@ -1331,7 +1331,7 @@ return {
 					end
 				end
 			end
-		end)
+		end, { priority = require("mare_lib").READY_PRIORITY.mcp })
 
 		-- ---- tool_search (after Claude Code's ToolSearch) and the resource tools ----------
 

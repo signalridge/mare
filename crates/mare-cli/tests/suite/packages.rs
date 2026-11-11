@@ -1275,3 +1275,112 @@ async fn a_package_plugin_colliding_with_a_builtin_needs_override() {
     })
     .await
 }
+
+/// The readiness contract (SPEC §3.6 part six) runs in one order whatever the load order: the
+/// host, then llm (model, credentials), then listeners without a priority — also after the llm
+/// plugin is reloaded (its listeners are registered again, after the user's). A prompt the model
+/// can't take is "not sent", before anything goes to a provider.
+#[tokio::test]
+async fn readiness_refuses_in_one_order_and_before_anything_is_sent() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "answered" }])).no_session().build().await;
+        expose(&h);
+        exec(&h, "C:on('request/ready', function() if mare.g.veto then return { decision = 'deny', reason = 'user veto' } end end)").await;
+        let pick = "L:set_model(nil, 'anthropic/claude-sonnet-5-5', { save = false }); mare.g.veto = true";
+        let missing = "model anthropic/claude-sonnet-5-5: Anthropic is not configured: run `mare login anthropic`";
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, pick).await;
+        let reason = blocked_reason(&h).await.unwrap();
+        assert!(reason.starts_with(missing), "llm's band runs before a listener without a priority: {reason}");
+        let prompt = h.prompt("hello", json!({})).await.unwrap();
+        assert_eq!(prompt["not_sent"], true, "{prompt}");
+        assert!(prompt["error"].as_str().unwrap().starts_with(missing), "{prompt}");
+        h.kernel.reload(Some("llm")).await.unwrap();
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, pick).await;
+        let reason = blocked_reason(&h).await.unwrap();
+        assert!(reason.starts_with(missing), "the same order after a reload: {reason}");
+        exec(&h, "L:set_model(nil, 'faux/echo', { save = false })").await;
+        assert_eq!(blocked_reason(&h).await.as_deref(), Some("user veto"));
+        exec(&h, "mare.g.veto = nil").await;
+        let prompt = h.prompt("hello", json!({})).await.unwrap();
+        assert!(prompt["error"].is_null(), "{prompt}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The host's vote comes first: with a config error and a model without credentials, the reason
+/// is the config error; once it is fixed, the model's.
+#[tokio::test]
+async fn readiness_reports_the_host_before_the_model() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        let init = env.config_dir().join("init.lua");
+        std::fs::write(&init, "mare.setup { model = 'anthropic/claude-sonnet-5-5' }\nerror('init sentinel')\n")
+            .unwrap();
+        let opts = env.host().user_config(false).no_session().opts;
+        let h = mare_host::Host::new(opts).await.unwrap();
+        let reason = blocked_reason(&h).await.unwrap();
+        assert!(reason.starts_with("init.lua has an error") && reason.contains("init sentinel"), "{reason}");
+        std::fs::write(&init, "mare.setup { model = 'anthropic/claude-sonnet-5-5' }\n").unwrap();
+        h.reload_all().await.unwrap();
+        let reason = blocked_reason(&h).await.unwrap();
+        assert!(reason.contains("Anthropic is not configured"), "then the model: {reason}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A replacement `llm` service owns its readiness: the built-in llm doesn't judge while it isn't
+/// the active service (it would refuse with its own model, providers and credentials).
+#[tokio::test]
+async fn a_replaced_llm_service_is_judged_by_the_replacement_only() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, "L:set_model(nil, 'anthropic/claude-sonnet-5-5', { save = false })").await;
+        assert!(blocked_reason(&h).await.is_some_and(|r| r.contains("Anthropic is not configured")));
+        let replaced: bool = eval(
+            &h,
+            "local base = C:service('llm')
+             C:provide('llm', setmetatable({}, { __index = base }))
+             return C:service('llm') ~= base",
+        )
+        .await;
+        assert!(replaced);
+        assert_eq!(blocked_reason(&h).await, None, "the built-in llm steps aside");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A system prompt that can't be built (a section raising) is "not sent" with the reason, not a
+/// failed turn after the prompt was taken; once it builds, the prompt goes out.
+#[tokio::test]
+async fn a_system_prompt_that_cannot_be_built_is_not_sent() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "answered" }])).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            "C:inject('context'):section({ name = 'boom', text = function() if mare.g.boom then error('section sentinel') end end })
+             mare.g.boom = true",
+        )
+        .await;
+        let prompt = h.prompt("hello", json!({})).await.unwrap();
+        assert_eq!(prompt["not_sent"], true, "{prompt}");
+        let error = prompt["error"].as_str().unwrap();
+        assert!(error.starts_with("system prompt could not be built:") && error.contains("section sentinel"), "{error}");
+        exec(&h, "mare.g.boom = nil").await;
+        let prompt = h.prompt("hello", json!({})).await.unwrap();
+        assert!(prompt["error"].is_null(), "{prompt}");
+        h.shutdown().await;
+    })
+    .await
+}
