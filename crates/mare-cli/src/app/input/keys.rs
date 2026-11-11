@@ -139,8 +139,13 @@ impl App {
         if key.kind == KeyEventKind::Release {
             return;
         }
+        // an overlay (the transcript, a child's view) with a modal over it: the modal takes the
+        // keys, Esc included; the overlay stays open underneath (SPEC §6.1)
         if self.transcript.is_some() {
-            self.handle_transcript_key(key);
+            match self.modal {
+                Some(_) => self.handle_modal_key(key),
+                None => self.handle_transcript_key(key),
+            }
             return;
         }
         // pastes the terminal didn't bracket arrive as fast key streams: an Enter inside one is a

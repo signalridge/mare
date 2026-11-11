@@ -258,3 +258,93 @@ async fn an_open_select_updates_its_items_in_place() {
     })
     .await
 }
+
+/// An approval that arrives while the Ctrl+T transcript is open is drawn over the overlay and
+/// answered there; the overlay stays open afterwards. Esc on the approval is the approval's Esc
+/// (it doesn't close the overlay). User decision 2026-11-12 (SPEC §6.1), after Kimi's approval
+/// panel taking focus (kimi-tui.ts:4025-4054); Codex instead defers approvals while its overlay
+/// is open (codex-rs/tui/src/app/input.rs:102/120/194).
+#[tokio::test]
+async fn an_approval_shows_and_answers_over_the_open_transcript() {
+    local(async {
+        let write = |p: &str| json!([{ "name": "write", "arguments": { "path": p, "content": "X" } }]);
+        let script = json!([
+            { "text": "about to write a.txt", "delay_ms": 60, "tool_calls": write("a.txt") },
+            { "text": "wrote a" },
+            { "text": "about to write b.txt", "delay_ms": 60, "tool_calls": write("b.txt") },
+            { "text": "stopped" }
+        ]);
+        let cfg = json!({ "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } });
+        let mut t = Term::with(script, cfg, 100, 30).await;
+        let cwd = t._env.cwd.clone();
+        let in_transcript = |s: &str| s.contains("Transcript (expanded)");
+
+        t.submit("write a").await;
+        t.ctrl('t');
+        t.until("the transcript before the approval", |s| in_transcript(s) && !s.contains("Allow once")).await;
+        t.until("the approval over the transcript", |s| in_transcript(s) && s.contains("Allow once")).await;
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.idle().await;
+        assert!(cwd.join("a.txt").exists(), "y over the transcript allowed it; screen:\n{}", t.screen());
+        t.until("still in the transcript, the dialog gone", |s| in_transcript(s) && !s.contains("Allow once")).await;
+
+        // back to the editor for the next prompt, then the same with Esc
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the main screen", |s| !in_transcript(s)).await;
+        t.submit("write b").await;
+        t.ctrl('t');
+        t.until("the second approval over the transcript", |s| in_transcript(s) && s.contains("Allow once")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("Esc answered the approval, not the overlay", |s| in_transcript(s) && !s.contains("Allow once")).await;
+        t.idle().await;
+        assert!(!cwd.join("b.txt").exists(), "Esc on the approval must not allow the write");
+        assert!(in_transcript(&t.screen()), "the overlay stays open:\n{}", t.screen());
+    })
+    .await
+}
+
+/// The same layering for the ask dialog and while a transcript search is being typed: the
+/// approval comes over the search prompt, `n` and the reason go to the dialogs (not into the
+/// query), and afterwards the transcript and its half-typed search are as they were. Decision
+/// (2026-11-12): any modal is drawn over any overlay and takes the keys first (SPEC §6.1).
+#[tokio::test]
+async fn the_ask_dialog_answers_over_a_transcript_search() {
+    local(async {
+        let write = json!([{ "name": "write", "arguments": { "path": "c.txt", "content": "X" } }]);
+        let script = json!([
+            { "text": "about to write c.txt", "delay_ms": 400, "tool_calls": write },
+            { "text": "stopped" }
+        ]);
+        let cfg = json!({ "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } });
+        let mut t = Term::with(script, cfg, 100, 30).await;
+        let cwd = t._env.cwd.clone();
+        let in_transcript = |s: &str| s.contains("Transcript (expanded)");
+
+        t.submit("write c").await;
+        t.ctrl('t');
+        t.until("the transcript", in_transcript).await;
+        t.vt.type_str("/abo");
+        t.until("the search prompt", |s| s.contains("/abo") && !s.contains("Allow once")).await;
+        t.until("the approval over the search", |s| in_transcript(s) && s.contains("Allow once")).await;
+        t.key(KeyCode::Char('n'), Modifiers::NONE);
+        t.until("the reason prompt over the transcript", |s| in_transcript(s) && s.contains("Tell the model why"))
+            .await;
+        t.vt.type_str("use scratch");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert!(!cwd.join("c.txt").exists(), "denied write must not run");
+        global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
+        let messages: String = eval(&t.vt.host, "return mare.json.encode(AG:messages(nil))").await;
+        assert!(messages.contains("declined by the user: use scratch"), "{messages}");
+        // the overlay and its search are untouched: no key leaked into the query
+        t.until("the search prompt again, the dialogs gone", |s| {
+            in_transcript(s) && s.contains("/abo") && !s.contains("Tell the model why")
+        })
+        .await;
+        assert!(!t.screen().contains("/abon"), "a dialog key reached the search:\n{}", t.screen());
+        t.vt.type_str("ut");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("the search still works", |s| s.contains("/about") && s.contains(" of ")).await;
+    })
+    .await
+}

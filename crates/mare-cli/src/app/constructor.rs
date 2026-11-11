@@ -75,6 +75,7 @@ impl App {
             transcript_hint: None,
             tframe: Vec::new(),
             tframe_width: 0,
+            tcursor: false,
             held: Default::default(),
             held_seq: 0,
             image_hold: Default::default(),
