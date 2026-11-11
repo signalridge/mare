@@ -1087,7 +1087,7 @@ mare.tool.command {
      - **路径**：可写路径先解析成真实路径，指向不存在目标的符号链接算在沙箱外（oh-my-pi `plan-mode-guard.ts`）；
      - **命令规则**（前缀规则）的结果按 `deny` > `ask` > `allow` 汇总，都没匹配上时按预设的默认行为（Kimi 的 `permissionPolicyService.ts`）；
    - **策略跟着每次调用走**，不是全局固定的：越出沙箱后重试，是一次新的调用，带着更宽的策略，只对这一次生效；
-   - 额外的可写目录必须是真实存在的绝对路径；不存在的路径、文件、符号链接（包括两次调用之间被换成符号链接的目录）都拒绝；
+   - 额外的可写目录必须是真实存在的绝对路径；不存在的路径、文件、符号链接（包括两次调用之间被换成符号链接的目录）都拒绝；`permissions` 预设配置里的 `writable` 是用户写的配置，不存在（或不是目录）的项在展开预设时跳过，不让整个预设失效，但**不静默**：写一条 warn 日志，界面就绪后用警告通知提示一次，写明路径（`Writable root <路径> does not exist — skipped`，不是目录时 `is not a directory`），同一路径之后切换预设、重载都不重复；子代理和 headless 只写日志；
    - **`.git` 和 `.mare` 默认只读**（照 Codex `protocol/src/permissions.rs`：可写根下的 `.git`、worktree 的 `.git` 文件指向的 gitdir、`.codex` 都是只读子路径）：改 git hooks 和配置等于在沙箱外执行代码；`git commit`、`git checkout` 这类要写 `.git` 的命令走越级申请或 `allow` 规则（申请范围 `write:.git`）；
    - bash、文件工具、终端共用同一个档位；每个会话可以单独切换档位，切换记进会话日志，从下一次调用开始生效，重启和续接后保留；
    - **网络**：dsh 的沙箱只管文件，不管网络。网络按域名放行的功能照 Cursor CLI 的 `sandbox.json`，实现参考 Codex 的 `network-proxy`（见第四部分）；

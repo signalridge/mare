@@ -1175,3 +1175,44 @@ async fn early_denials_are_recorded() {
     })
     .await
 }
+
+#[tokio::test]
+async fn a_missing_writable_root_is_reported_once_by_name() {
+    local(async {
+        let env = TestEnv::new().await;
+        let present = env.cwd.join("present");
+        std::fs::create_dir(&present).unwrap();
+        let missing = env.cwd.join("not-there");
+        let b = env.host().config(json!({
+            "plugins": { "permissions": { "enabled": true, "writable": [present, missing] } }
+        }));
+        let mut opts = b.opts;
+        opts.mode = Mode::Tui;
+        let ui = mare_shared::ui::UiShared::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *ui.tx.write().unwrap() = Some(tx);
+        let h = mare_host::Host::with_ui(opts, ui).await.unwrap();
+        expose(&h);
+        global(&h, "P", h.service_table("permissions").unwrap());
+        // the notice waits for the first frame; a preset switch re-reads the roots without repeating it
+        exec(&h, r#"C:emit("app/ready", {})"#).await;
+        exec(&h, r#"P:set(nil, "read-only"); P:set(nil, "auto")"#).await;
+        let mut notices = vec![];
+        while let Ok(cmd) = rx.try_recv() {
+            if let mare_shared::ui::UiCmd::Notify { text, level } = cmd
+                && text.contains("Writable root")
+            {
+                notices.push((text, level));
+            }
+        }
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].0.contains(missing.to_str().unwrap()), "{notices:?}");
+        assert!(!notices[0].0.contains("present"), "{notices:?}");
+        assert_eq!(notices[0].1, "warning");
+        let roots: Vec<String> = eval(&h, "return mare.proc.sandbox.current().roots").await;
+        assert!(roots.iter().any(|r| r.ends_with("present")), "{roots:?}");
+        assert!(!roots.iter().any(|r| r.ends_with("not-there")), "{roots:?}");
+        h.shutdown().await;
+    })
+    .await
+}
