@@ -230,3 +230,48 @@ async fn hotkeys_list_descriptions_and_the_editor_keys() {
     })
     .await
 }
+
+/// The agents UI's child view (design note agents-ui/core-batch.md §4): a sub-session file
+/// (`session:child`) opened with `session:open_transcript` follows what is appended while the
+/// view is at its end, and stays put once scrolled up. `ui.transcript_close(title)` closes only
+/// the view showing that title.
+#[tokio::test]
+async fn a_child_session_view_follows_appends_and_closes_by_title() {
+    local(async {
+        let config = json!({ "plugins": { "session": { "transcript_poll_ms": 20 } } });
+        let mut t = Term::with(json!([]), config, 60, 12).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"CH = S:child(C, { run_id = "r1", seq = 1, label = "explorer" })
+               function SAY(text)
+                 CH.append({ type = "message", message = { role = "assistant", content = { { type = "text", text = text } } } })
+               end
+               for i = 1, 8 do SAY("line " .. i) end
+               C:spawn(function() S:open_transcript(C, CH.path, "explorer") end)"#,
+        )
+        .await;
+        t.until("the child's view at its end", |s| s.contains("line 8") && !s.contains("line 2")).await;
+        exec(&t.vt.host, r#"SAY("line 9")"#).await;
+        t.until("the appended message, followed", |s| s.contains("line 9")).await;
+        // scrolled to the top, an append doesn't move the view
+        t.key(KeyCode::Char('g'), Modifiers::NONE);
+        t.until("the top", |s| s.contains("line 1") && !s.contains("line 9")).await;
+        exec(&t.vt.host, r#"SAY("line 10")"#).await;
+        for _ in 0..10 {
+            t.step().await;
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(t.screen().contains("line 1") && !t.screen().contains("line 10"), "{}", t.screen());
+        // another title leaves it open; its own title closes it
+        const TITLE: &str = "return mare.ui.transcript_title()";
+        exec(&t.vt.host, r#"mare.ui.transcript_close("someone else")"#).await;
+        t.step().await;
+        assert_eq!(eval::<Option<String>>(&t.vt.host, TITLE).await.as_deref(), Some("explorer"));
+        exec(&t.vt.host, r#"mare.ui.transcript_close("explorer")"#).await;
+        t.step().await;
+        assert_eq!(eval::<Option<String>>(&t.vt.host, TITLE).await, None);
+        t.until("the main screen", |s| s.contains('╰') && !s.contains("line 1")).await;
+    })
+    .await
+}

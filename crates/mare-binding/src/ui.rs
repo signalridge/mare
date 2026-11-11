@@ -116,6 +116,17 @@ fn line_from(theme: &Theme, t: &Table) -> mlua::Result<Line> {
     Ok(line)
 }
 
+/// One row from Lua: a `ui.Line`, a list of spans, or a plain string (`ui.List` items, a select
+/// item's `lines`).
+pub(crate) fn line_value(theme: &Theme, v: Value) -> mlua::Result<Line> {
+    Ok(match v {
+        Value::Table(it) if it.get::<Option<String>>("type")?.as_deref() == Some("line") => line_from(theme, &it)?,
+        Value::Table(it) => Line::new(spans_from(theme, Value::Table(it))?),
+        Value::String(s) => Line::raw(s.to_str()?.to_string()),
+        _ => Line::empty(),
+    })
+}
+
 pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
     let t = match v {
         Value::Nil => return Ok(Node::Empty),
@@ -226,14 +237,7 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
             let mut items = vec![];
             if let Some(list) = t.get::<Option<Table>>("items")? {
                 for v in list.sequence_values::<Value>() {
-                    items.push(match v? {
-                        Value::Table(it) if it.get::<Option<String>>("type")?.as_deref() == Some("line") => {
-                            line_from(theme, &it)?
-                        }
-                        Value::Table(it) => Line::new(spans_from(theme, Value::Table(it))?),
-                        Value::String(s) => Line::raw(s.to_str()?.to_string()),
-                        _ => Line::empty(),
-                    });
+                    items.push(line_value(theme, v?)?);
                 }
             }
             Node::List {
@@ -553,6 +557,12 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
             async move {
                 let title: String = t.get::<Option<String>>("title")?.unwrap_or_default();
                 let theme = s.theme.read().unwrap().clone();
+                // title_right = "Sort: Updated" (muted) | a ui.Line the plugin styled itself
+                let title_right = match t.get::<Value>("title_right")? {
+                    Value::Nil => vec![],
+                    Value::String(r) => vec![Span::styled(r.to_str()?.to_string(), theme.style("MareMuted"))],
+                    v => spans_from(&theme, v)?,
+                };
                 let parse_items = |list: Option<Table>| crate::ui_select::parse_items(&theme, list);
                 let selected = t.get::<Option<usize>>("selected")?.unwrap_or(1).saturating_sub(1);
                 let items = parse_items(t.get("items")?)?;
@@ -606,6 +616,7 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                 let (tx, mut rx) = oneshot::channel();
                 let cmd = UiCmd::Select {
                     title,
+                    title_right,
                     items,
                     selected,
                     filter,
@@ -712,6 +723,15 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
     // transcript_title() -> title of the plugin transcript view while open, else nil
     let s = sh!();
     ui.set("transcript_title", lua.create_function(move |_, ()| Ok(s.transcript_title.read().unwrap().clone()))?)?;
+    // transcript_close(title?): close the plugin transcript view (only while it shows `title`)
+    let s = sh!();
+    ui.set(
+        "transcript_close",
+        lua.create_function(move |_, title: Option<String>| {
+            s.send(UiCmd::TranscriptClose { title });
+            Ok(())
+        })?,
+    )?;
     let s = sh!();
     ui.set(
         "set_editor",

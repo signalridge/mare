@@ -87,6 +87,7 @@ impl App {
             UiCmd::Notify { text, level } => self.push_notice((text, level, Instant::now())),
             UiCmd::Select {
                 title,
+                title_right,
                 mut items,
                 selected,
                 filter,
@@ -113,6 +114,7 @@ impl App {
                 selected = skip_headers(&items, &filter_items(&items, &filter), selected, true);
                 self.modal = Some(Modal::Select {
                     title,
+                    title_right,
                     items,
                     filter,
                     selected,
@@ -170,6 +172,13 @@ impl App {
                 } else if at_end {
                     let n = self.transcript_lines().len();
                     self.transcript = Some(n.saturating_sub(page));
+                }
+            }
+            UiCmd::TranscriptClose { title } => {
+                let open = self.transcript.is_some()
+                    && self.transcript_src.as_ref().is_some_and(|(t, _)| title.as_ref().is_none_or(|w| w == t));
+                if open {
+                    self.close_transcript();
                 }
             }
             UiCmd::SetEditor { text, keep_draft, prepend } => {

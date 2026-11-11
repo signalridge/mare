@@ -46,6 +46,7 @@ impl App {
         let (tx, rx) = oneshot::channel();
         self.modal = Some(Modal::Select {
             title: "Search history (type to filter)".into(),
+            title_right: vec![],
             items,
             filter: String::new(),
             selected: 0,

@@ -136,6 +136,9 @@ pub struct SelectItem {
     pub header: bool,
     /// what identifies the item across [`UiCmd::SelectUpdate`]s (else its label)
     pub id: Option<String>,
+    /// drawn instead of `label  detail` when not empty, one row each (a card: Kimi's session
+    /// picker); the search still matches `label` + `detail` only
+    pub lines: Vec<Line>,
 }
 
 /// One tab of a tabbed select (`Running │ All`): its own items and selection.
@@ -194,6 +197,9 @@ pub enum UiCmd {
     },
     Select {
         title: String,
+        /// embedded at the right of the top border (`Sort: Updated · Filter: Cwd`, Codex's
+        /// picker header); cut first when the width runs out
+        title_right: Vec<Span>,
         items: Vec<SelectItem>,
         selected: usize,
         /// initial filter text (`/model son` opens the picker already filtered)
@@ -247,6 +253,11 @@ pub enum UiCmd {
     TranscriptView {
         title: String,
         node: Node,
+    },
+    /// close the plugin transcript view — only while it shows `title`, when given (a stale task
+    /// never closes a view the user opened since); the Ctrl+T transcript isn't a plugin view
+    TranscriptClose {
+        title: Option<String>,
     },
     SetEditor {
         text: String,

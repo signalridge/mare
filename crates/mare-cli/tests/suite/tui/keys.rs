@@ -468,3 +468,29 @@ async fn lua_actions_decline_yield_or_fail_and_the_key_follows() {
     })
     .await
 }
+
+/// The agents UI's `←` (design note agents-ui/core-batch.md §3): a Lua action bound to ← with
+/// `when = "editor_empty"` runs on an empty input, and with text in the input the condition
+/// fails, the key passes on and ← is the editor's cursor-left — no core action needed.
+#[tokio::test]
+async fn left_runs_its_binding_on_an_empty_input_else_moves_the_cursor() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        exec(
+            &t.vt.host,
+            r#"mare.g.left = 0
+               mare.keymap.action("t.left", function() mare.g.left = mare.g.left + 1 end)
+               mare.keymap.set("editor", "<Left>", "t.left", { when = "editor_empty" })"#,
+        )
+        .await;
+        t.step().await;
+        t.key(KeyCode::Left, Modifiers::NONE);
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.left").await, 1, "empty input: the binding");
+        t.vt.type_str("ab");
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.vt.type_str("X");
+        assert_eq!(t.vt.editor_text(), "aXb", "with text: the cursor moved left");
+        assert_eq!(eval::<i64>(&t.vt.host, "return mare.g.left").await, 1, "and the binding didn't run");
+    })
+    .await
+}

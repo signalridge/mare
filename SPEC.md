@@ -1433,7 +1433,7 @@ return { reviewed = #reviews, confirmed = verified }
 
 - **打开方式**：输入框为空时按 `↓`（照 Claude Code 的 “↓ to manage”），或者 `/agents`。
 - **布局**：左边是一棵树，层级是“运行 → 阶段 → 成员”，后台任务（jobs）也放在这个列表里（第 6.8 节）；右边是选中成员的预览，显示它最新的几行输出。
-- **查看对话**：`Enter` 打开该子代理的对话视图。它和 `Ctrl+T` 的 transcript 浮层是同一个组件，只读，实时追加输出，支持 `/` 搜索；`Esc` 返回上一层。
+- **查看对话**：`Enter` 打开该子代理的对话视图。它和 `Ctrl+T` 的 transcript 浮层是同一个组件，只读，实时追加输出，支持 `/` 搜索；`Esc` 返回上一层（插件用 `mare.ui.transcript_close(title)` 关掉自己的视图再打开列表；给了标题时只关这个标题的视图）。
 - **其他按键**：`x` 取消选中的成员，`X` 取消整个运行，`Tab` 在“运行中”和“全部”之间切换。
 - 运行结束后照样能打开，内容读自子会话文件。
 
@@ -1542,7 +1542,7 @@ ctx:on("agent/progress", function(ev) update(state, ev); ctx.ui:invalidate("suba
 
 - **边框**：所有浮层统一用圆角边框，标题嵌在上边框里（`╭─ Agents ─────╮`）。有焦点的面板边框用强调色加粗，没有焦点的用暗灰；在面板里搜索时，边框换成撞色 `accent2`（照 lazygit 的 `activeBorderColor`、`inactiveBorderColor`、`searchingActiveBorderColor`）。边框样式可选 rounded、single、double、thick、hidden（照 lazygit 的 `border` 和 Yazi 的 `border_set`）。
 - **列表**：选中行整行加背景色，面板失去焦点时只加粗（照 lazygit 的 `selectedLineBgColor`、`inactiveViewSelectedLineBgColor`）。下边框右侧显示 `3 of 42`（照 lazygit 的 list footer），内容超出时右边框上显示细滚动条。`/` 在列表里搜索，匹配的部分高亮。
-- **多面板浮层**（Agents、`/resume`、`/config`、`/model`）：左边列表，右边预览，照 lazygit 的主面板加侧面板。同一个面板里的几个视图放成标签，标签名嵌在边框标题里，比如 `Running │ All`，用 `[` `]` 或 `Tab` 切换（照 lazygit）。终端宽度小于 84 列时，左右布局自动改成上下布局（照 lazygit 的 `portraitMode`）。
+- **多面板浮层**（Agents、`/resume`、`/config`、`/model`）：左边列表，右边预览，照 lazygit 的主面板加侧面板。同一个面板里的几个视图放成标签，标签名嵌在边框标题里，比如 `Running │ All`，用 `[` `]` 或 `Tab` 切换（照 lazygit）。当前的排序、过滤等取值可以放在上边框右端（`mare.ui.select` 的 `title_right`，照 Codex 选择器标题行右侧的 `Sort: … · Filter: …`），宽度不够时先截短它、再整段不画，左边的标题优先。终端宽度小于 84 列时，左右布局自动改成上下布局（照 lazygit 的 `portraitMode`）。
 - **按键提示行**：浮层打开时，状态栏换成当前上下文的按键提示，比如 `Enter 打开 │ x 取消 │ / 搜索 │ ? 全部按键`，按键用强调色（照 lazygit 的 options bar 和 `optionsTextColor`）。按 `?` 弹出当前上下文的全部按键列表，可以搜索，选中直接执行（照 lazygit 的 keybindings 菜单和 Yazi 的 help）。
 - **which-key**：按下前缀键（比如 leader）后，在输入框上方弹出接下来能按的键和说明（照 Yazi 的 `which`）。
 - **状态栏**：照 Yazi 的 status 组件。

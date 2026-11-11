@@ -5,6 +5,8 @@ use crate::app::*;
 pub(in crate::app) enum Modal {
     Select {
         title: String,
+        /// at the right of the top border (`mare.ui.select{title_right=…}`)
+        title_right: Vec<Span>,
         items: Vec<SelectItem>,
         filter: String,
         selected: usize,
@@ -120,24 +122,29 @@ impl App {
             |items: &[SelectItem], filter: &str, selected: usize, inner: usize| -> (Vec<Line>, frame::Scroll, usize) {
                 let visible = filter_items(items, filter);
                 let hl = theme.style("MareAccent").bold();
-                let rows: Vec<Line> = visible
+                // an item is one row (`label  detail`), or its own `lines` (a card)
+                let rows: Vec<Vec<Line>> = visible
                     .iter()
                     .map(|&i| {
                         let it = &items[i];
                         if it.header {
-                            return Line::styled(it.label.clone(), theme.fg("MareDim"));
+                            return vec![Line::styled(it.label.clone(), theme.fg("MareDim"))];
+                        }
+                        if !it.lines.is_empty() {
+                            return it.lines.iter().map(|l| frame::highlight_line(l, filter, hl)).collect();
                         }
                         let mut l = Line::new(frame::highlight_matches(&it.label, filter, Style::new(), hl));
                         if let Some(d) = &it.detail {
                             l.push(Span::styled("  ", Style::new()));
                             l.spans.extend(frame::highlight_matches(d, filter, theme.style("MareMuted"), hl));
                         }
-                        l
+                        vec![l]
                     })
                     .collect();
                 let n = rows.len();
+                let total: usize = rows.iter().map(|r| r.len()).sum();
                 let (list, scroll) =
-                    frame::list_rows(&rows, Some(selected), true, list_height.min(n.max(1)), inner, theme);
+                    frame::list_items(&rows, Some(selected), true, list_height.min(total.max(1)), inner, theme);
                 (list, scroll, n)
             };
         match &self.modal {
@@ -179,7 +186,7 @@ impl App {
                     boxed = frame::boxed(&content, pop_w, &o);
                 }
             }
-            Some(Modal::Select { title, items, filter, selected, tabs, tab, searching, body, .. }) => {
+            Some(Modal::Select { title, title_right, items, filter, selected, tabs, tab, searching, body, .. }) => {
                 let preview = filter_items(items, filter).get(*selected).and_then(|&i| items[i].preview.as_ref());
                 let wide = w >= 84;
                 if preview.is_some() {
@@ -208,6 +215,7 @@ impl App {
                 }
                 let mut o = frame::BoxOpts::new(set, theme.style(&fr.border));
                 o.title = fr.title.clone();
+                o.title_right = title_right.clone();
                 o.footer = (n > 0).then(|| format!("{} of {n}", (*selected + 1).min(n)));
                 o.footer_style = theme.style(&fr.footer_style);
                 o.scroll = Some(scroll);
