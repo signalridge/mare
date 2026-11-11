@@ -78,7 +78,19 @@ function mare.net.unix.listen(path, handler, opts) end
 ---@field mode string tui|print|json|rpc
 ---@field started integer epoch ms
 ---@field status mare.Status|nil unified status (§5.10), kept current
+--- what that process's plugins published (`mare.peers.publish`), by namespace — e.g.
+--- `plugins.session = {id, name?}`, `plugins.status = {held}`; absent in older entries and opaque
+--- to core: validate before use
+---@field plugins table<string, table>|nil
 mare.peers = {}
+--- Put `fields` (JSON-serialisable, named) into this process's registry entry as
+--- `plugins.<namespace>`, replacing what that namespace held; `nil` removes it. Other namespaces
+--- and the core fields are never touched. `namespace`: lowercase letters, digits, `.`, `_`, `-` —
+--- by convention the publishing plugin's name (one owner per namespace). Written with the next
+--- registry rewrite (at most every 200 ms); kept, unwritten, while the session isn't registered.
+---@param namespace string
+---@param fields table|nil
+function mare.peers.publish(namespace, fields) end
 --- Registered sessions on this machine (this one included); dead ones are pruned.
 ---@return mare.PeerEntry[]
 function mare.peers.list() end

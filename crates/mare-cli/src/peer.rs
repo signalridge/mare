@@ -1,7 +1,8 @@
 //! Peer sessions (SPEC §5.11, core part): serve the bidirectional RPC of §5.8 on a local socket
 //! `<state>/peers/<pid>.sock` (mode 0600, any number of clients, each with its own ctx) and keep a
-//! registry entry `<state>/peers/<pid>.json` (0600) with name, pid, cwd, socket, a random token
-//! and the unified status (§5.10). Both are removed on `app/shutdown`, which every exit path goes
+//! registry entry `<state>/peers/<pid>.json` (0600) with name, pid, cwd, socket, a random token,
+//! the unified status (§5.10) and `plugins`, what plugins published with `mare.peers.publish`
+//! (opaque here: core knows no plugin's fields). Both are removed on `app/shutdown`, which every exit path goes
 //! through. Peer connections are least-privilege: they present the token, then may only call the
 //! default peer methods unless the session allows more (`peer = { allow = {...} }`, see rpc.rs).
 //!
@@ -20,7 +21,7 @@ use mare_host::Host;
 use serde_json::{Value as J, json};
 use tokio::sync::mpsc;
 
-/// How often the registry file is rewritten at most while the status changes.
+/// How often the registry file is rewritten at most while the status or published fields change.
 const STATUS_WRITE_INTERVAL: Duration = Duration::from_millis(200);
 
 /// `peer` option: disabled by `false`; `{name = ...}` or `true`/absent = enabled with defaults.
@@ -46,6 +47,16 @@ fn default_name(host: &Host) -> String {
         }
     }
     name
+}
+
+/// `plugins`: what plugins published (`mare.peers.publish`), by namespace; no field while empty.
+fn set_plugins(entry: &mut J, published: &serde_json::Map<String, J>) {
+    let Some(o) = entry.as_object_mut() else { return };
+    if published.is_empty() {
+        o.remove("plugins");
+    } else {
+        o.insert("plugins".into(), J::Object(published.clone()));
+    }
 }
 
 fn current_status(host: &Host) -> J {
@@ -102,6 +113,8 @@ pub fn start(host: &Arc<Host>) -> Result<bool> {
             .unwrap_or(0),
         "status": current_status(host),
     })));
+    let mut published = peers::published(host.lua());
+    set_plugins(&mut entry.borrow_mut(), &published.borrow_and_update());
     peers::write_self(&entry.borrow())?;
 
     // accept loop: every connection is a secondary RPC frontend with its own ctx
@@ -122,24 +135,44 @@ pub fn start(host: &Arc<Host>) -> Result<bool> {
         }
     });
 
-    // keep the registry's status current (throttled; the last change is always written)
+    // keep the registry's status and published fields current (throttled; the last change is
+    // always written)
     let (tx, mut rx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
     host.kernel.add_tap(tx);
     let e2 = entry.clone();
     let status = tokio::task::spawn_local(async move {
-        while let Some(ev) = rx.recv().await {
-            if ev.name != "status/changed" {
-                continue;
-            }
-            let mut latest = ev.payload;
+        // `None` = the tap closed (shutting down)
+        let status_of =
+            |ev: Option<mare_kernel::TapEvent>| ev.map(|ev| (ev.name == "status/changed").then_some(ev.payload));
+        loop {
+            let mut latest = tokio::select! {
+                ev = rx.recv() => match status_of(ev) {
+                    None => break,
+                    Some(None) => continue,
+                    Some(s) => s,
+                },
+                r = published.changed() => match r {
+                    Ok(()) => None,
+                    Err(_) => break,
+                },
+            };
             // coalesce a burst: wait out the interval, keep only the newest state
-            let deadline = tokio::time::Instant::now() + STATUS_WRITE_INTERVAL;
-            while let Ok(Some(ev)) = tokio::time::timeout_at(deadline, rx.recv()).await {
-                if ev.name == "status/changed" {
-                    latest = ev.payload;
+            let deadline = tokio::time::sleep(STATUS_WRITE_INTERVAL);
+            tokio::pin!(deadline);
+            loop {
+                tokio::select! {
+                    _ = &mut deadline => break,
+                    ev = rx.recv() => match status_of(ev) {
+                        None => break,
+                        Some(s) => latest = s.or(latest),
+                    },
+                    r = published.changed() => if r.is_err() { break },
                 }
             }
-            e2.borrow_mut()["status"] = latest;
+            if let Some(s) = latest {
+                e2.borrow_mut()["status"] = s;
+            }
+            set_plugins(&mut e2.borrow_mut(), &published.borrow_and_update());
             if peers::self_entry().is_none() {
                 break; // unregistered (shutting down)
             }

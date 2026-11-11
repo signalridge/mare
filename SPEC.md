@@ -1317,10 +1317,11 @@ end
   - **接受连接时只核对 uid**：Linux 用 `SO_PEERCRED`、macOS 用 `getpeereid`（tokio 的 `UnixStream::peer_cred`），uid 不一致就断开；Windows 的命名管道 DACL 只允许所有者和 SYSTEM 连接。**不再进一步确认对方是不是 mare 程序**：同一个用户的任何进程都能伪装成已登记的会话，而每条外来消息默认都要用户确认（见下面的“安全”），身份校验换不来额外的安全；
 - **socket 连接是次级连接**：socket 上的连接不接管会话的 UI 回调（`callbacks.ui = false`），弹窗、选择、确认仍然由会话自己的界面处理。对这种连接发 `shutdown`，只断开这一条连接，不退出对方会话，免得任意一个 peer 都能关掉别人的 TUI。连接断开时，它注册过的东西全部撤销；
 - **协议细节**：方法 `peer.info`、`status.get`、`peer.message`（返回 `{ id, status = held | delivered | handled }`，扣住的消息之后通知发送方）、`peer.notify_when_idle`（一次性的空闲通知）；交给 agent 时用数据边界包起来、正文里的闭合标签要转义，走普通的排队消息，开头的 `/` 不会被当成命令执行；方法不在默认集合时返回 `-32601`；其余错误码和大小限制见 `docs/rpc.md`；
-- **开关**：TUI 会话默认登记；headless 和 `--rpc` 模式加 `--peer` 才登记。`mare.o.peer = false` 关闭，`mare.o.peer = { name = "..." }` 自定义名字；Lua 侧有 `mare.peers.list()`、`mare.peers.self()`、`mare.peers.dir()`；
+- **开关**：TUI 会话默认登记；headless 和 `--rpc` 模式加 `--peer` 才登记。`mare.o.peer = false` 关闭，`mare.o.peer = { name = "..." }` 自定义名字；Lua 侧有 `mare.peers.list()`、`mare.peers.self()`、`mare.peers.dir()`、`mare.peers.publish()`；
 - **`mare.net.unix` 增加监听**：`mare.net.unix.listen(path, handler)`，作为服务端接受连接；
 - **来源一致性检查**（不是身份证明，第 5.11 节的结论不变）：`peer.message` 里自报的 `from.pid` 和 socket 凭据里的 pid 不一致、或者冒用了不属于这个连接进程的已登记会话名时拒绝；扣下的消息每个会话最多 32 条，单行最长 1 MiB；所有外来消息都扣下等用户确认，没有 `auto_accept`；
-- **会话登记**：启动时在 `~/.local/state/mare/peers/<pid>.json` 写一份登记信息，包括名字（默认是“目录名加短 id”，比如 `mare-1f3a`，即 `<目录名>-<4 位十六进制>`）、pid、工作目录、socket 路径、当前状态（来自第 5.10 节的统一状态）；退出时删除；列出会话时顺手清理已经不存在的进程。
+- **会话登记**：启动时在 `~/.local/state/mare/peers/<pid>.json` 写一份登记信息，包括名字（默认是“目录名加短 id”，比如 `mare-1f3a`，即 `<目录名>-<4 位十六进制>`）、pid、工作目录、socket 路径、当前状态（来自第 5.10 节的统一状态），以及插件发布的字段 `plugins`；退出时删除；列出会话时顺手清理已经不存在的进程。
+- **插件发布字段（通用原语，核心不认识任何插件的字段）**：`mare.peers.publish(namespace, fields)` 把一个可序列化成 JSON 的表写进本进程登记信息的 `plugins.<namespace>`，整个替换这个命名空间原来的内容，传 `nil` 删掉；不碰别的命名空间，也不碰核心字段（名字、pid、状态等）。命名空间只能是小写字母、数字和 `.` `_` `-`，约定用发布插件自己的名字，一个命名空间一个主人（照 dsh 的 `plugin:<包名>` 会话记录，`packages/core/session/src/index.ts:436-441`、`types.ts:526-557`：只按语法检查名字，归属靠约定，读回来由主人自己校验；cordis 的 `packages/core/src/reflect.ts:224-226` 同一个服务名只允许一个提供者、`206-208` 只有提供者所在的 fiber 能改它的值）。`mare.peers` 是全局表，拿不到调用者是哪个插件，所以不强制归属；冲突时后写的覆盖整个命名空间。发布按 Lua VM 区分：子代理在同一进程的新 VM 里跑自己的插件，它们发布的不会写进会话的登记。写入和状态共用 200 ms 节流；没登记时只记着，不写文件。读者（`mare.peers.list()`、`self()`）原样拿到 `plugins`；旧版本写的登记没有这个字段，照样能读，不认识的字段原样保留。核心只提供这个原语，是因为登记文件的写入（目录检查、0600 原子写、节流、退出时删除）在核心里，插件不能直接写别的进程会读的这份文件。预置插件发布的：`session` 插件发布 `plugins.session = { id, name }`（正在打开的会话，`/new`、`/resume`、`/fork`、`/name` 后更新，没名字时没有 `name`；别的进程的 `/resume` 可以据此标出“在别的窗口里打开”）；`status` 插件从公开事件 `peer/held`、`peer/released`、`peer/rejected` 数出 `plugins.status = { held }`（等用户答复的外来消息数）。
 
 **插件 `peers`**：
 
