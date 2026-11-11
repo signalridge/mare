@@ -258,3 +258,46 @@ async fn an_open_select_updates_its_items_in_place() {
     })
     .await
 }
+
+/// An approval that arrives while the Ctrl+T transcript is open is drawn over the overlay and
+/// answered there; the overlay stays open afterwards. Esc on the approval is the approval's Esc
+/// (it doesn't close the overlay). Prototype pending a user decision: Codex defers approvals
+/// while its overlay is open (codex-rs/tui/src/app/input.rs:102/120/194). Fails until fixed.
+#[tokio::test]
+async fn an_approval_shows_and_answers_over_the_open_transcript() {
+    local(async {
+        let write = |p: &str| json!([{ "name": "write", "arguments": { "path": p, "content": "X" } }]);
+        let script = json!([
+            { "text": "about to write a.txt", "delay_ms": 60, "tool_calls": write("a.txt") },
+            { "text": "wrote a" },
+            { "text": "about to write b.txt", "delay_ms": 60, "tool_calls": write("b.txt") },
+            { "text": "stopped" }
+        ]);
+        let cfg = json!({ "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } });
+        let mut t = Term::with(script, cfg, 100, 30).await;
+        let cwd = t._env.cwd.clone();
+        let in_transcript = |s: &str| s.contains("Transcript (expanded)");
+
+        t.submit("write a").await;
+        t.ctrl('t');
+        t.until("the transcript before the approval", |s| in_transcript(s) && !s.contains("Allow once")).await;
+        t.until("the approval over the transcript", |s| in_transcript(s) && s.contains("Allow once")).await;
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.idle().await;
+        assert!(cwd.join("a.txt").exists(), "y over the transcript allowed it; screen:\n{}", t.screen());
+        t.until("still in the transcript, the dialog gone", |s| in_transcript(s) && !s.contains("Allow once")).await;
+
+        // back to the editor for the next prompt, then the same with Esc
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the main screen", |s| !in_transcript(s)).await;
+        t.submit("write b").await;
+        t.ctrl('t');
+        t.until("the second approval over the transcript", |s| in_transcript(s) && s.contains("Allow once")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("Esc answered the approval, not the overlay", |s| in_transcript(s) && !s.contains("Allow once")).await;
+        t.idle().await;
+        assert!(!cwd.join("b.txt").exists(), "Esc on the approval must not allow the write");
+        assert!(in_transcript(&t.screen()), "the overlay stays open:\n{}", t.screen());
+    })
+    .await
+}
