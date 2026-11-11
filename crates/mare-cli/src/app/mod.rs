@@ -85,8 +85,6 @@ enum AppMsg {
     /// What blocked startup was fixed (a session was started or loaded, or a reload succeeded):
     /// the block lifts (nothing is sent on its own).
     StartupRecovered,
-    /// sub-agents waiting for an approval behind the open one (approvals.rs)
-    PendingApprovals(Vec<String>),
 }
 
 /// Why startup was blocked, which decides what lifts the block: a `-c` / `--resume` that found
@@ -112,8 +110,6 @@ struct App {
     widgets: BTreeMap<(String, i64, String), Node>,
     status: BTreeMap<(String, i64, String), Node>,
     working: Option<(String, Option<String>, Instant)>,
-    /// sub-agent approvals waiting their turn: one line above the status bar (approvals.rs)
-    pending_approvals: crate::approvals::PendingApprovals,
     /// notification cards (newest last), auto-dismissed (SPEC §6.3.1)
     notices: Vec<(String, String, Instant)>,
     /// the first-launch terminal hint (Windows), while its card can still take in the next

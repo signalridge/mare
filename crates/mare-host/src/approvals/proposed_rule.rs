@@ -7,9 +7,10 @@
 //! ("don't ask again for commands that start with …", `tui/src/bottom_pane/approval_overlay.rs:848-855`)
 //! and the approval persists that same amendment (`core/src/session/handlers.rs:381-387` →
 //! `core/src/exec_policy.rs:437`). The parent neither rebuilds nor validates it; instead the
-//! dialog text is rendered from the rule's own fields (never the child's free-text
-//! `description`), and the object rendered is snapshotted at display time and handed to the
-//! persisting side under a one-time token. A rule arriving any other way with a sub-agent's call
+//! object is snapshotted at display time (the child's free-text `description` removed), the
+//! dialog (the agent-approvals plugin) renders its text from a copy of the snapshot's fields,
+//! and the snapshot itself — never anything the dialog answers — is handed to the persisting
+//! side under a one-time token. A rule arriving any other way with a sub-agent's call
 //! (a later, different amendment) has no token and is not saved.
 
 use std::collections::VecDeque;
@@ -30,56 +31,6 @@ pub(crate) fn snapshot(verdict: &J) -> Option<J> {
 /// Is `other` (an answer's amendment) the proposed rule, display text aside?
 pub(crate) fn is(proposed: &J, other: &J) -> bool {
     snapshot(&serde_json::json!({ "amendment": other })).as_ref() == Some(proposed)
-}
-
-/// The dialog's text for `rule`, from its fields: what it matches (a command prefix or a tool),
-/// the decision, the scope it widens to, where it applies and the arguments it excludes.
-pub(crate) fn describe(rule: &J) -> String {
-    use std::fmt::Write as _;
-    // any field shown as it is: a string as written, anything else as JSON
-    let show = |v: &J| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
-    let s = |k: &str| rule.get(k).filter(|v| !v.is_null()).map(show);
-    let words = |k: &str| -> Vec<String> {
-        rule.get(k).and_then(|v| v.as_array()).map(|a| a.iter().map(show).collect()).unwrap_or_default()
-    };
-    let argv = words("argv");
-    let what = if !argv.is_empty() {
-        format!("commands that start with `{}`", argv.join(" "))
-    } else if let Some(tool) = s("tool") {
-        format!("`{tool}` calls")
-    } else {
-        return format!("this rule: {rule}");
-    };
-    let mut text = match s("decision").as_deref() {
-        Some("allow") => format!("don't ask again for {what}"),
-        Some("prompt") => format!("always ask before {what}"),
-        Some("forbidden") => format!("always refuse {what}"),
-        other => format!("{} {what}", other.unwrap_or("(no decision)")),
-    };
-    if let Some(scope) = s("scope") {
-        let _ = write!(text, ", with `{scope}` access");
-    }
-    if !argv.is_empty() {
-        match s("cwd") {
-            Some(cwd) => {
-                let _ = write!(text, ", in {cwd}");
-            }
-            None => text.push_str(", in any directory"),
-        }
-        let deny = words("deny_args");
-        if !deny.is_empty() {
-            let _ = write!(text, " (not with {})", deny.join(" "));
-        }
-    }
-    if let Some(expires) = s("expires").filter(|e| e != "never") {
-        match expires.as_str() {
-            "session" => text.push_str(", for this sub-agent's session"),
-            e => {
-                let _ = write!(text, ", expires {e}");
-            }
-        }
-    }
-    text
 }
 
 /// Rules shown in an approved dialog, waiting for the persisting side (oldest first, bounded).

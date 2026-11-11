@@ -89,16 +89,9 @@ impl App {
             select: None,
             sel_live: vec![],
             sel_top: 1,
-            pending_approvals: Default::default(),
         };
         app.renderer.height = h as usize;
         app.editor.enable_shell_mode();
-        let tx = app.app_tx.clone();
-        if let Err(e) = crate::approvals::listen(&app.host, move |l| {
-            let _ = tx.send(AppMsg::PendingApprovals(l));
-        }) {
-            tracing::warn!("approval queue listener: {e}");
-        }
         app
     }
 }

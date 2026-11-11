@@ -97,7 +97,6 @@ impl Vt {
                 AppMsg::StartupReady => self.app.startup_ready(),
                 AppMsg::StartupFailed(error, kind) => self.app.startup_failed(error, kind),
                 AppMsg::StartupRecovered => self.app.startup_recovered(),
-                AppMsg::PendingApprovals(l) => self.app.pending_approvals.set(l),
                 AppMsg::SetEditor(text) => self.app.editor.set_text(&text),
                 AppMsg::Caps(caps) => self.app.apply_caps(caps),
                 AppMsg::CommitReady(id, lines) => self.app.commit_ready(id, lines),

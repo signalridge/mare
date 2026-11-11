@@ -22,7 +22,16 @@
 --   with capabilities.approvals answers via approval.request),
 -- tool/approval-result {call, info, decision, amendment?, source = "policy"|"user"|"none"|"rule",
 --   rule_token? (a sub-agent's remembered rule: see mare.agent.take_rule)}
---   (what was decided — the permissions plugin caches allow_session / persists amendments),
+--   (what was decided — the permissions plugin caches allow_session / persists amendments;
+--   source "error" = a sub-agent's dialog answered outside the choices below),
+-- agent/approval-dialog (bail {call, info, verdict, rule?}: a sub-agent's approval request for the
+--   user, one at a time, only with a UI and no tool/approval listener; call.origin names the
+--   sub-agent; `rule` is a copy of the rule "remember" stores (the child's description removed).
+--   Return {choice = "allow"|"allow_session"|"allow_amend"|"deny"|"abort", reason?} — no choice =
+--   dismissed (a declined request); nil = pass. Nobody answering, an error or any other answer is
+--   `unavailable` (denied). The agent-approvals plugin draws it; a higher priority replaces it),
+-- agent/approval-queue {pending = [origin, …]} (sub-agent approval requests waiting behind the
+--   one being answered, oldest first; agent-approvals shows them under the editor),
 -- net/approval (policy {host, port}: a sandboxed command wants a host outside the network
 --   allow list; nobody listening = refused; allow_session / allow_amend are cached per
 --   session and host:port in core), net/approval-result {host, port, decision},

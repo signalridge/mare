@@ -1,9 +1,11 @@
 //! Sub-agent events in the parent: child lifecycle events, and a child's approvals answered by
-//! the parent's dialog one at a time.
+//! the parent's dialog one at a time. The dialog itself is the `agent-approvals` plugin's
+//! (`agent/approval-dialog`); the queue, the fail-closed answers, the rule snapshot and the
+//! report stay here.
 
 use std::sync::Arc;
 
-use mlua::{Function, MultiValue, Value};
+use mlua::{MultiValue, Value};
 
 use crate::Host;
 use crate::approvals::{approval_queue, child_events, proposed_rule, shared_rule};
@@ -186,30 +188,33 @@ impl Host {
             // SPEC §3.2: nobody can answer → `unavailable` (a recorded deny), same as the parent
             return Ok((child_unavailable("approval required but nobody can answer (headless)"), "none"));
         }
-        let dialog: Function = lua.load(CHILD_APPROVAL_DIALOG).set_name("=child_approval").eval()?;
-        // the proposed rule, fixed now: the dialog shows this object and "remember" keeps it
+        // the proposed rule, fixed now: the dialog gets a copy to show and "remember" keeps this
         let proposed = proposed_rule::snapshot(verdict);
-        let rule_text = proposed.as_ref().map(proposed_rule::describe);
+        let mut shown = verdict.clone();
+        if let Some(v) = shown.as_object_mut() {
+            v.remove("amendment"); // the child's own text never reaches the dialog
+        }
+        let ev = serde_json::json!({ "call": call, "info": info, "verdict": shown, "rule": proposed });
         // one dialog at a time: wait for open dialogs to close; if ours is replaced by another
         // one (it ends without an answer while another started), ask again afterwards
         for _ in 0..10 {
             self.waits.until_idle().await;
             let before = self.waits.started.get();
-            // (choice, key, the reason typed after an explicit deny)
-            let (choice, key, why): (Option<String>, Option<String>, Option<String>) =
-                dialog.call_async((j(call)?, j(info)?, j(verdict)?, rule_text.clone())).await?;
-            let replaced = choice.is_none() && self.waits.started.get() > before + 1;
-            if replaced {
-                continue;
-            }
-            let d = if key.as_deref() == Some("ctrl+c") {
-                "abort".to_string()
-            } else {
-                choice.unwrap_or_else(|| "deny".into())
+            // the presentation plugin (agent-approvals) answers; nobody, an error or anything
+            // outside the closed set of choices is `unavailable`, never an approval
+            let Some(answer) = self.kernel.bail_json("agent/approval-dialog", ev.clone()).await else {
+                return Ok((child_unavailable(NO_DIALOG), "none"));
             };
-            let vote = match d.as_str() {
-                "allow" | "allow_session" | "allow_amend" => {
+            let Ok(choice) = dialog_choice(&answer, proposed.is_some()) else {
+                return Ok((child_unavailable(INVALID_ANSWER), "error"));
+            };
+            if choice.is_none() && self.waits.started.get() > before + 1 {
+                continue; // replaced by another dialog, not answered
+            }
+            let vote = match choice {
+                Some(d @ ("allow" | "allow_session" | "allow_amend")) => {
                     let mut v = serde_json::json!({ "decision": "allow", "grant": d });
+                    // "remember" keeps the host's snapshot, whatever the answer carries
                     if d == "allow_amend"
                         && let Some(a) = &proposed
                     {
@@ -217,8 +222,12 @@ impl Host {
                     }
                     v
                 }
-                "abort" => serde_json::json!({ "decision": "deny", "abort": true, "reason": "declined by the user" }),
+                Some("abort") => {
+                    serde_json::json!({ "decision": "deny", "abort": true, "reason": "declined by the user" })
+                }
                 _ => {
+                    // an explicit Deny may say why (the child's model reads it); dismissed: no reason
+                    let why = answer.get("reason").and_then(|r| r.as_str()).filter(|_| choice.is_some());
                     let reason = match why {
                         Some(w) => format!("declined by the user: {w}"),
                         None => "declined by the user".to_string(),
@@ -237,82 +246,24 @@ fn child_unavailable(reason: &str) -> serde_json::Value {
     serde_json::json!({ "decision": "deny", "unavailable": true, "reason": reason })
 }
 
-/// The parent's dialog for a sub-agent's approval: the same choices as the tools service's own
-/// dialog, titled with the sub-agent and its task. Returns (choice | nil, key, reason | nil): an
-/// explicit Deny asks why, and the reason reaches the child's tool result.
-const CHILD_APPROVAL_DIALOG: &str = r#"
-return function(call, info, verdict, rule)
-    local o = call.origin or {}
-    -- the source agent (Codex names the thread an approval comes from): label, the run it
-    -- belongs to (a workflow's run / phase) and its task
-    local who = tostring(o.label or o.agent_id or "sub-agent")
-    if o.run_id then
-        who = who .. " · run " .. tostring(o.run_id)
-    end
-    if o.phase then
-        who = who .. " · " .. tostring(o.phase)
-    end
-    if o.task then
-        who = who .. " · " .. tostring(o.task)
-    end
-    local a = call.arguments or {}
-    local what = a.command or a.path
-    what = what and (": " .. tostring(what)) or ""
-    if #what > 120 then
-        what = what:sub(1, 119) .. "…"
-    end
-    local items = { "Allow once (y)", "Allow for this session (a)" }
-    local choices = { "allow", "allow_session" }
-    local keys = {
-        { key = "ctrl+c", label = "deny and stop" },
-        { key = "y", label = "allow once" },
-        { key = "a", label = "this session" },
-    }
-    local by_key = { y = "allow", a = "allow_session", n = "deny" }
-    -- the proposed rule as its own fields say (the host renders it; never the child's description)
-    if rule then
-        items[#items + 1] = "Allow and remember (A): " .. rule
-        choices[#choices + 1] = "allow_amend"
-        keys[#keys + 1] = { key = "A", label = "remember" }
-        by_key.A = "allow_amend"
-    end
-    keys[#keys + 1] = { key = "n", label = "deny" }
-    items[#items + 1] = "Deny, and tell the sub-agent why (n)"
-    choices[#choices + 1] = "deny"
-    items[#items + 1] = "Deny and stop the sub-agent's turn (ctrl+c)"
-    choices[#choices + 1] = "abort"
-    -- an explicit Deny (not Esc, not Ctrl+C) asks why, as the main approval box does: the child's
-    -- model reads it in the tool result; Enter on an empty line or Esc skips it
-    local function why()
-        local w = mare.ui.input({
-            title = "Tell the sub-agent why (optional — Enter to skip)",
-            placeholder = "e.g. use the staging database instead",
-        })
-        w = type(w) == "string" and mare.text.sanitize(w):match("^%s*(.-)%s*$") or ""
-        return w ~= "" and w or nil
-    end
-    local i, _, key = mare.ui.select({
-        wait_kind = "approval",
-        origin = o,
-        title = ("[%s] Allow %s%s%s?%s"):format(
-            who,
-            tostring(call.name),
-            what,
-            (info and info.unconfined) and " (runs outside the local sandbox)" or "",
-            (verdict and verdict.reason) and ("  " .. tostring(verdict.reason)) or ""
-        ),
-        items = items,
-        keys = keys,
-    })
-    local choice
-    if key and by_key[key] then
-        choice, key = by_key[key], nil
-    else
-        choice = i and choices[i] or nil
-    end
-    if choice == "deny" and key ~= "ctrl+c" then
-        return choice, key, why()
-    end
-    return choice, key, nil
-end
-"#;
+const NO_DIALOG: &str = "approval required but no approval dialog answered (agent-approvals is off or failed)";
+const INVALID_ANSWER: &str = "approval required but the approval dialog returned an invalid answer";
+
+/// The dialog's answer `{choice?, reason?}` → its choice (`None`: dismissed without one), or
+/// `Err` for anything else: not a table, a choice outside the set, "remember" with no rule shown.
+fn dialog_choice(answer: &serde_json::Value, has_rule: bool) -> Result<Option<&'static str>, ()> {
+    let fields = match answer {
+        serde_json::Value::Object(o) => o,
+        serde_json::Value::Array(a) if a.is_empty() => return Ok(None), // `{}` from Lua
+        _ => return Err(()),
+    };
+    let choice = match fields.get("choice") {
+        None | Some(serde_json::Value::Null) => return Ok(None),
+        Some(c) => c.as_str().ok_or(())?,
+    };
+    ["allow", "allow_session", "allow_amend", "deny", "abort"]
+        .into_iter()
+        .find(|c| *c == choice && (*c != "allow_amend" || has_rule))
+        .map(Some)
+        .ok_or(())
+}
