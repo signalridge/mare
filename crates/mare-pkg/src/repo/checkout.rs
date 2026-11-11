@@ -1,0 +1,200 @@
+//! Git operations on one checkout: safe clone, origin repointing, resolving a target, checkout,
+//! fetch, local edits, new commits.
+
+use super::legacy::migrate_legacy_one;
+use crate::*;
+
+/// Local edits in a checkout: modified or deleted tracked files (lazy.nvim `task/git.lua`
+/// `status`: `git ls-files -d -m`); untracked files never block a checkout.
+pub(crate) fn local_changes(o: &PkgOptions, dir: &Path) -> String {
+    let out = o.git(Some(dir), &["ls-files", "-d", "-m"]).unwrap_or_default();
+    let mut seen = BTreeSet::new();
+    out.lines().filter(|l| !l.is_empty() && seen.insert(*l)).collect::<Vec<_>>().join("\n")
+}
+
+/// Flag (never refuse) a checkout the user edited: it still loads, with their changes.
+pub(crate) fn flag_local_changes(o: &PkgOptions, dir: &Path, log: Log) {
+    let dirty = local_changes(o, dir);
+    if !dirty.is_empty() {
+        log("  ⚠ local changes (kept; the package loads with them):".into());
+        for l in dirty.lines().take(10) {
+            log(format!("    {l}"));
+        }
+    }
+}
+
+/// A clone / fetch failure with what to check: credentials are never prompted for, so a private
+/// repository the system git can't authenticate to fails right away (SPEC §3.3).
+pub(crate) fn remote_error(e: anyhow::Error, url: &str) -> anyhow::Error {
+    let msg = format!("{e:#}");
+    if msg.contains("cancelled") || msg.contains("timed out") {
+        return e;
+    }
+    if git::is_auth_failure(&msg) {
+        anyhow::anyhow!(
+            "authentication failed (mare never prompts for credentials; the system git's credential helper / ssh agent must have them) — check with `git ls-remote {url}`: {msg}"
+        )
+    } else {
+        anyhow::anyhow!("{msg} — check with `git ls-remote {url}`")
+    }
+}
+
+pub(crate) fn stop_if_cancelled() -> Result<()> {
+    if cancelled() {
+        bail!("cancelled");
+    }
+    Ok(())
+}
+
+/// Clone into a temporary directory next to the checkout, then rename it into place (lazy.nvim
+/// clones with a `.cloning` marker; Yazi `git.rs` the same idea): an interrupted clone never
+/// looks installed. `core.autocrlf=false`, `--filter=blob:none`, submodules unless
+/// `submodules = false` (lazy.nvim `task/git.lua` clone).
+fn safe_clone(o: &PkgOptions, s: &PackageSpec, dir: &Path) -> Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let parent = dir.parent().context("checkout directory has no parent")?;
+    std::fs::create_dir_all(parent)?;
+    let leaf = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "pkg".into());
+    let tmp = parent.join(format!(".{leaf}.cloning-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp_s = tmp.to_string_lossy().into_owned();
+    let mut args = vec!["clone", "--quiet", "--filter=blob:none", "--origin=origin", "-c", "core.autocrlf=false"];
+    if s.submodules {
+        args.push("--recurse-submodules");
+    }
+    args.extend(["--", &s.url, &tmp_s]);
+    if let Err(e) = o.git(None, &args) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(remote_error(e, &s.url));
+    }
+    if dir.exists() {
+        // a leftover without .git (an interrupted older clone): replaced
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    std::fs::rename(&tmp, dir).inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(&tmp);
+    })?;
+    Ok(())
+}
+
+/// Clone if missing; if the checkout's `origin` is not the configured URL (the source changed in
+/// init.lua, e.g. https ↔ ssh of the same repository), repoint it and fetch.
+/// Returns (dir, source_changed).
+pub(crate) fn ensure_clone(o: &PkgOptions, s: &PackageSpec, log: Log) -> Result<(PathBuf, bool)> {
+    source::check(&s.url, o.allow_insecure)?;
+    if source::climbs_out(&s.url) {
+        bail!("{}: a `..` path segment would put the checkout outside the packages directory", s.url);
+    }
+    migrate_legacy_one(&s.name, &s.url);
+    let dir = checkout_dir(&s.url);
+    if !source::under_packages(&dir) {
+        bail!("{}: checkout directory {} is outside the packages directory", s.url, dir.display());
+    }
+    if !dir.join(".git").exists() {
+        log(format!("  cloning {} …", s.url));
+        safe_clone(o, s, &dir)?;
+        return Ok((dir, false));
+    }
+    let origin = o.git(Some(&dir), &["remote", "get-url", "origin"]).unwrap_or_default();
+    if origin != s.url {
+        log(format!("  source changed: {origin} → {}", s.url));
+        if o.git(Some(&dir), &["remote", "set-url", "origin", &s.url]).is_err() {
+            o.git(Some(&dir), &["remote", "add", "origin", &s.url])?;
+        }
+        o.git(Some(&dir), &["fetch", "--quiet", "--tags", "--force", "origin"]).map_err(|e| remote_error(e, &s.url))?;
+        let _ = o.git(Some(&dir), &["remote", "set-head", "origin", "--auto"]);
+        return Ok((dir, true));
+    }
+    Ok((dir, false))
+}
+
+/// The default branch tip of `origin` (after `remote set-head --auto`).
+fn origin_head(o: &PkgOptions, dir: &Path) -> Result<String> {
+    let _ = o.git(Some(dir), &["remote", "set-head", "origin", "--auto"]);
+    o.git(Some(dir), &["rev-parse", "refs/remotes/origin/HEAD"])
+}
+
+/// The branch recorded in the lock: the declared one, else origin's default branch.
+pub(crate) fn branch_of(o: &PkgOptions, dir: &Path, t: &Target) -> Option<String> {
+    if let Target::Branch(b) = t {
+        return Some(b.clone());
+    }
+    let r = o.git(Some(dir), &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).ok()?;
+    let b = r.strip_prefix("origin/").unwrap_or(&r).to_string();
+    (!b.is_empty()).then_some(b)
+}
+
+/// Semver tags (`v1.2.3` or `1.2.3`), newest last.
+fn semver_tags(o: &PkgOptions, dir: &Path) -> Vec<(semver::Version, String)> {
+    let mut tags: Vec<(semver::Version, String)> = o
+        .git(Some(dir), &["tag", "--list"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|t| semver::Version::parse(t.trim_start_matches('v')).ok().map(|v| (v, t.to_string())))
+        .collect();
+    tags.sort();
+    tags
+}
+
+/// The revision a target names in this checkout (fetched).
+pub(crate) fn resolve(o: &PkgOptions, dir: &Path, t: &Target) -> Result<String> {
+    Ok(match t {
+        Target::Commit(c) => c.clone(),
+        Target::Tag(tag) => format!("refs/tags/{tag}"),
+        Target::Branch(b) => format!("refs/remotes/origin/{b}"),
+        Target::Rev(r) => r.strip_prefix('=').unwrap_or(r).to_string(),
+        Target::Version(v) => {
+            let req =
+                semver::VersionReq::parse(v).with_context(|| format!("version = \"{v}\" is not a semver range"))?;
+            let tags = semver_tags(o, dir);
+            match tags.iter().rev().find(|(ver, _)| req.matches(ver)) {
+                Some((_, tag)) => format!("refs/tags/{tag}"),
+                None => bail!("no tag matches version = \"{v}\""),
+            }
+        }
+        Target::Latest => match semver_tags(o, dir).last() {
+            Some((_, tag)) => format!("refs/tags/{tag}"),
+            None => origin_head(o, dir)?,
+        },
+    })
+}
+
+pub(crate) fn checkout(o: &PkgOptions, dir: &Path, rev: &str, submodules: bool) -> Result<String> {
+    o.git(Some(dir), &["checkout", "--quiet", "--detach", rev])?;
+    if submodules && dir.join(".gitmodules").exists() {
+        o.git(Some(dir), &["submodule", "update", "--init", "--recursive", "--quiet"])?;
+    }
+    o.git(Some(dir), &["rev-parse", "HEAD"])
+}
+
+pub(crate) fn head(o: &PkgOptions, dir: &Path) -> Option<String> {
+    o.git(Some(dir), &["rev-parse", "HEAD"]).ok()
+}
+
+/// Best-effort fetch (offline is fine: the checkout may already have the revision); a
+/// cancellation still stops the operation.
+pub(crate) fn fetch(o: &PkgOptions, dir: &Path) -> Result<()> {
+    let _ = o.git(Some(dir), &["fetch", "--quiet", "--tags", "origin"]);
+    stop_if_cancelled()
+}
+
+pub(crate) fn short(c: &str) -> &str {
+    &c[..c.len().min(12)]
+}
+
+/// The commits between two revisions, newest first (lazy.nvim `task/git.lua` log after an
+/// update): at most 20 lines.
+pub(crate) fn new_commits(o: &PkgOptions, dir: &Path, from: &str, to: &str) -> Vec<String> {
+    let range = format!("{from}..{to}");
+    o.git(Some(dir), &["log", "--oneline", "--no-decorate", "--no-color", "-n", "21", &range])
+        .map(|s| s.lines().map(str::to_string).collect::<Vec<_>>())
+        .map(|mut v| {
+            if v.len() > 20 {
+                v.truncate(20);
+                v.push("…".into());
+            }
+            v
+        })
+        .unwrap_or_default()
+}
