@@ -80,4 +80,17 @@ pub struct PluginDef {
     pub overrides: bool,
     /// the origin of the definition this one replaced (set when the definitions are merged)
     pub replaced: Option<Origin>,
+    /// the services the definition(s) it replaced declared (set when the definitions are
+    /// merged): a replacement takes over their duty, whether or not it declares them itself
+    pub replaced_provide: Vec<String>,
+}
+
+impl PluginDef {
+    /// The services this plugin is responsible for: the ones it declares in `provide` and the
+    /// ones declared by the definitions it replaced (`override = true`).
+    pub fn services(&self) -> Vec<String> {
+        let mut out = self.provide.clone();
+        out.extend(self.replaced_provide.iter().filter(|s| !self.provide.contains(s)).cloned());
+        out
+    }
 }

@@ -902,8 +902,10 @@ function Ctx:problems() end
 ---@field optional? string[] optional services (applied after their providers)
 ---@field provide? string[]
 --- true: if this plugin fails to start, every request is refused (with the reason) until a full
---- `/reload` succeeds — as for the built-in agent, llm, tools, permissions and session plugins
---- and plugins from packages. Otherwise a failure only warns and requests continue without it.
+--- `/reload` succeeds — as for any plugin responsible for an essential service (agent, llm,
+--- tools, permissions, session: declared in `provide`, provided at runtime, or inherited from the
+--- definition it overrides) and plugins from packages. Otherwise a failure only warns and
+--- requests continue without it.
 ---@field required? boolean
 --- true: this definition may replace a same-name built-in (or other lower-precedence) plugin.
 --- Without it the definition is not loaded and the earlier one stays; the error names the two

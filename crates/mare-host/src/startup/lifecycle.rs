@@ -136,17 +136,26 @@ impl Host {
             kernel.add_problem(format!("Error detected while processing {}: {e}", file.display()));
             failures.push(PluginFailure::config_file(file, e));
         }
-        let mut problems_seen = vec![];
+        let mut unread = vec![];
         let defs =
             wanted_defs(&kernel, &config, &opts.cwd, opts.project_trusted, opts.no_user_plugins, &mut |src, e| {
                 // never printed here: the frontend shows it once (a TUI's screen must not get
                 // stray stderr lines), the log and the problems keep it whole
                 tracing::warn!("{e}");
-                // a definition that can't be read can't declare `required` either
-                failures.push(PluginFailure::plugin(&src.name_hint, "definition", e.clone(), Some(src), &[], false));
-                problems_seen.push(e);
+                unread.push((src.clone(), e));
             });
-        for e in problems_seen {
+        for (src, e) in unread {
+            // a definition that can't be read can't declare `required` or `provide` either: it
+            // is responsible for what the same-name definition it would replace provides
+            let same_name = defs.iter().find(|d| d.name == src.name_hint).map(|d| d.services()).unwrap_or_default();
+            failures.push(PluginFailure::plugin(
+                &src.name_hint,
+                "definition",
+                e.clone(),
+                Some(&src),
+                &same_name,
+                false,
+            ));
             kernel.add_problem(e);
         }
         // a same-name definition without `override = true` is refused (the kernel recorded the

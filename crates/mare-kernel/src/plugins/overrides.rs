@@ -59,6 +59,9 @@ pub(crate) fn merge(out: &mut Vec<PluginDef>, incoming: Vec<PluginDef>) -> (Vec<
                 } else {
                     d.replaced = out[pos].replaced;
                 }
+                // the replacement takes over the services the replaced definition was
+                // responsible for (SPEC §3.3: an essential service's replacement blocks when it fails)
+                d.replaced_provide = out[pos].services();
                 replaced.push(d.name.clone());
                 out[pos] = d;
             }

@@ -142,7 +142,10 @@ impl Host {
             self.reload.no_user_plugins,
             &mut |src, e| {
                 let running = plugin_failures::running_def(&self.kernel, src);
-                let failure = PluginFailure::plugin(&src.name_hint, "definition", e.clone(), Some(src), &[], false);
+                // responsible for what the same-name definition it would replace provides
+                let same_name = self.kernel.def(&src.name_hint).map(|d| d.services()).unwrap_or_default();
+                let failure =
+                    PluginFailure::plugin(&src.name_hint, "definition", e.clone(), Some(src), &same_name, false);
                 match running {
                     // the kernel's reload reports it ("keeping the running definition")
                     Some(d) => kept.push(d),

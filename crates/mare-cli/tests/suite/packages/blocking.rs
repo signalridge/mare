@@ -190,26 +190,39 @@ async fn a_plugin_failing_on_reload_blocks_only_when_essential() {
     .await
 }
 
-/// A plugin declaring `required = true`, and an essential one (here a replacement of the
-/// built-in `permissions`), block every request when they fail, until a full /reload succeeds.
+/// A plugin declaring `required = true`, and one responsible for an essential service, block
+/// every request when they fail, until a full /reload succeeds. Essential is decided by service
+/// (SPEC §3.3): the services a plugin declares, or those of the definition it replaces — an
+/// override that doesn't declare them, or a same-name file whose definition can't be read.
 #[tokio::test]
 async fn required_and_essential_plugin_failures_block_requests_until_reload() {
     local(async {
         let env = TestEnv::new().await;
         std::fs::create_dir_all(env.config_dir()).unwrap();
         std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }").unwrap();
-        for (name, code) in [
-            ("must_have", "return { name = 'must_have', required = true, apply = function() error('required sentinel') end }"),
+        for (name, code, phase) in [
+            (
+                "must_have",
+                "return { name = 'must_have', required = true, apply = function() error('required sentinel') end }",
+                "failed to start",
+            ),
             (
                 "permissions",
                 "return { name = 'permissions', override = true, provide = { 'permissions' }, apply = function() error('policy sentinel') end }",
+                "failed to start",
             ),
+            (
+                "session",
+                "return { name = 'session', override = true, apply = function() error('store sentinel') end }",
+                "failed to start",
+            ),
+            ("tools", "return { name = 'tools', override = true,", "definitions failed"),
         ] {
             let plugin = user_plugin(&env, name, code);
             let opts = env.host().user_config(false).no_session().opts;
             let h = mare_host::Host::new(opts).await.expect("startup must not refuse a failed plugin");
             let reason = blocked_reason(&h).await.unwrap_or_else(|| panic!("{name} must block"));
-            assert!(reason.contains(name) && reason.contains("failed to start"), "{reason}");
+            assert!(reason.contains(name) && reason.contains(phase), "{reason}");
             assert!(h.plugin_warnings().is_empty(), "a blocking failure is not a mere warning");
             let prompt = h.prompt("hello", json!({})).await.unwrap();
             assert!(prompt.to_string().contains("startup is incomplete"), "{prompt}");
@@ -220,6 +233,27 @@ async fn required_and_essential_plugin_failures_block_requests_until_reload() {
             assert_eq!(blocked_reason(&h).await, None, "{name}: a full reload lifts the block");
             h.shutdown().await;
         }
+    })
+    .await
+}
+
+/// Essential is a service, not a name: with the built-in `session` turned off, a failing user
+/// plugin that happens to be named `session` but provides no service only warns.
+#[tokio::test]
+async fn a_plugin_named_like_a_core_service_but_providing_none_only_warns() {
+    local(async {
+        let env = TestEnv::new().await;
+        user_plugin(&env, "session", "return { name = 'session', apply = function() error('name sentinel') end }");
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { model = 'faux/echo' }\nmare.builtins.disable { 'session' }",
+        )
+        .unwrap();
+        let opts = env.host().user_config(false).no_session().opts;
+        let h = mare_host::Host::new(opts).await.unwrap();
+        assert_eq!(blocked_reason(&h).await, None, "no essential service is involved");
+        assert!(h.plugin_warnings().iter().any(|w| w.contains("name sentinel")), "{:?}", h.plugin_warnings());
+        h.shutdown().await;
     })
     .await
 }
