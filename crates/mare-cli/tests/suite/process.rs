@@ -193,8 +193,15 @@ async fn foreground_timeout_moves_the_command_to_the_background() {
         ]);
         let h = env.host().faux(script).build().await;
         expose(&h);
+        let started = std::time::Instant::now();
         let res = h.prompt("slow", json!({})).await.unwrap();
+        let took = started.elapsed();
         assert!(res["error"].is_null(), "{res}");
+        // the 2 s limit is what ended the wait: not before it, and nowhere near the 30 s command
+        assert!(
+            took >= std::time::Duration::from_secs(2) && took < std::time::Duration::from_secs(15),
+            "the turn took {took:?}; the command should have gone to the background at 2 s"
+        );
         let t = tool_results(&h).await;
         assert!(t.contains("[still running after 2000ms; moved to background job bash-"), "{t}");
         assert!(t.contains("early"), "output so far is attached: {t}");

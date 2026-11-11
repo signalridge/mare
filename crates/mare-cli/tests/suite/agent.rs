@@ -138,9 +138,13 @@ async fn abort_mid_stream_ends_the_turn() {
             async move { eval::<bool>(&h, "return STREAM_STARTED").await }
         })
         .await;
+        // the 60 s ceiling only guards a hang; the stop itself must be prompt even under load
+        let aborted_at = std::time::Instant::now();
         h.abort().await.unwrap();
         let res =
             tokio::time::timeout(std::time::Duration::from_secs(60), run).await.expect("abort was ignored").unwrap();
+        let stop = aborted_at.elapsed();
+        assert!(stop < std::time::Duration::from_secs(5), "the turn took {stop:?} to stop after the abort");
         assert_eq!(res["error"], "aborted", "{res}");
         assert!(!h.is_busy().await);
         assert!(eval::<bool>(&h, "local lease=mare.request_lease(); if not lease then return false end; lease:release(); return true").await, "abort must release the request lease");
