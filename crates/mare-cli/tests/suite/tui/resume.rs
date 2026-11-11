@@ -15,10 +15,22 @@ async fn resume_picker_headings_are_never_selected() {
         // both sessions, then start from the first one: Down from the last wraps past the heading.
         t.until("both sessions listed", |s| s.contains("fix the flaky test") && s.contains("refactor the parser"))
             .await;
-        if t.screen().contains("3 of 3") {
-            t.key(KeyCode::Down, Modifiers::NONE);
-        }
-        t.until("the picker on the first session", |s| s.contains("2 of 3")).await;
+        // The in-place refresh can land after this check and move the cursor back to `sa`, so keep
+        // nudging Down (at most once per 300ms, so an unprocessed press isn't doubled) until the
+        // cursor rests on the first session.
+        let last = std::cell::Cell::new(None::<Instant>);
+        t.until_vt("the picker on the first session", |t| {
+            let s = t.screen();
+            if s.contains("2 of 3") {
+                return true;
+            }
+            if s.contains("3 of 3") && last.get().is_none_or(|at| at.elapsed() > Duration::from_millis(300)) {
+                t.key(KeyCode::Down, Modifiers::NONE);
+                last.set(Some(Instant::now()));
+            }
+            false
+        })
+        .await;
         t.key(KeyCode::Up, Modifiers::NONE);
         t.until("wrapped past the heading", |s| s.contains("3 of 3")).await;
         t.key(KeyCode::Down, Modifiers::NONE);
