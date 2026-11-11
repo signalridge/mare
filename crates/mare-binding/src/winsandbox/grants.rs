@@ -1,0 +1,75 @@
+//! Capability SIDs of the writable roots and their ACL grants.
+
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+use super::temp::{TempGrant, dunce_canonical, temp_grant};
+#[cfg(windows)]
+use super::win;
+
+fn sid_parts(domain: &[u8], path: &Path) -> (u32, u32) {
+    let mut h = Sha256::new();
+    h.update(domain);
+    // one identity per directory however it's spelled (`C:\\Repo` = `c:\\repo`)
+    h.update(crate::realpath::canonical_path_key(path).as_bytes());
+    let d = h.finalize();
+    let word = |i: usize| u32::from_le_bytes([d[i], d[i + 1], d[i + 2], d[i + 3]]);
+    // 30-bit subauthorities, never 0 (dsh's shape)
+    ((word(0) % ((1 << 30) - 1)) + 1, (word(4) % ((1 << 30) - 1)) + 1)
+}
+
+/// The write identity of a workspace (or extra writable) root: deterministic per canonical path.
+pub fn workspace_write_sid(root: &Path) -> String {
+    let (a, b) = sid_parts(b"", root);
+    format!("S-1-4-{a}-{b}")
+}
+
+/// The write identity of one private temp directory (its random path is the identity; the third
+/// subauthority keeps it apart from every workspace SID).
+pub fn temp_write_sid(dir: &Path) -> String {
+    let (a, b) = sid_parts(b"temp\0", dir);
+    format!("S-1-4-{a}-{b}-1")
+}
+
+/// Grant the roots of a workspace-write policy (parent side) and return the capability SIDs the
+/// runner restricts to: one per workspace root (standing grant) plus, unless a root contains
+/// %TEMP% ([`TempGrant::Shared`]), the private temp directory's own.
+pub fn prepare_grants(roots: &[PathBuf], temp: &Path) -> Result<Vec<String>, String> {
+    let how = temp_grant(roots, &dunce_canonical(&std::env::temp_dir()), temp)?;
+    let mut sids = vec![];
+    for r in roots {
+        let sid = workspace_write_sid(r);
+        grant_once(r, &sid)?;
+        sids.push(sid);
+    }
+    match how {
+        TempGrant::Isolated => {
+            let sid = temp_write_sid(temp);
+            grant_once(temp, &sid)?;
+            sids.push(sid);
+        }
+        // the root's inheritable ACE already covers the private directory; stating the root's
+        // own identity there too keeps it writable even if an ACL between the root and %TEMP%
+        // blocks inheritance — still the root's grant, nothing separately revocable
+        TempGrant::Shared(root) => grant_once(temp, &workspace_write_sid(&root))?,
+    }
+    Ok(sids)
+}
+
+/// Grants already verified in this process (the DACL check is cheap, the rewrite is not).
+fn grant_once(path: &Path, sid: &str) -> Result<(), String> {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+    static DONE: Mutex<Option<HashSet<(PathBuf, String)>>> = Mutex::new(None);
+    let key = (path.to_path_buf(), sid.to_string());
+    if DONE.lock().unwrap().get_or_insert_with(HashSet::new).contains(&key) {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    win::grant_write(path, sid)?;
+    #[cfg(not(windows))]
+    let _ = (path, sid);
+    DONE.lock().unwrap().get_or_insert_with(HashSet::new).insert(key);
+    Ok(())
+}

@@ -1,0 +1,118 @@
+//! Process trees: isolation, adoption into a group / job, signalling.
+
+use std::io;
+
+#[cfg(windows)]
+use super::win;
+use super::{Host, Process, ProcessBackend, Signal};
+
+#[cfg(unix)]
+impl ProcessBackend for Host {
+    fn isolate(cmd: &mut tokio::process::Command) {
+        // own session (falls back to a process group when already a session leader), and on Linux
+        // the parent-death signal — Codex utils/pty/src/process_group.rs (Apache-2.0)
+        #[cfg(target_os = "linux")]
+        let parent = unsafe { libc::getpid() };
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::setsid() == -1 {
+                    let err = io::Error::last_os_error();
+                    if err.raw_os_error() != Some(libc::EPERM) || libc::setpgid(0, 0) == -1 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    // the parent died between fork and here: the signal would never come
+                    if libc::getppid() != parent {
+                        libc::raise(libc::SIGTERM);
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
+    fn adopt(_child: &tokio::process::Child) -> io::Result<()> {
+        Ok(())
+    }
+    fn signal_tree(pid: u32, sig: Signal) -> io::Result<()> {
+        let s = match sig {
+            Signal::Term => libc::SIGTERM,
+            Signal::Kill => libc::SIGKILL,
+            Signal::Int => libc::SIGINT,
+            Signal::Hup => libc::SIGHUP,
+            Signal::Quit => libc::SIGQUIT,
+        };
+        if unsafe { libc::kill(-(pid as i32), s) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    }
+    fn tree_alive(pid: u32) -> bool {
+        // signal 0 probes the group; EPERM still means a member exists
+        let ok = unsafe { libc::kill(-(pid as i32), 0) } == 0;
+        ok || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    fn at_exit(f: extern "C" fn()) {
+        unsafe {
+            libc::atexit(f);
+        }
+    }
+    fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
+        std::os::unix::process::ExitStatusExt::signal(status)
+    }
+}
+
+#[cfg(windows)]
+impl ProcessBackend for Host {
+    fn isolate(cmd: &mut tokio::process::Command) {
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED};
+        // no console window per child (pi's windowsHide); suspended until it is inside its job
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED);
+    }
+    fn adopt(child: &tokio::process::Child) -> io::Result<()> {
+        let (Some(pid), Some(h)) = (child.id(), child.raw_handle()) else { return Ok(()) };
+        win::adopt(pid, h as windows_sys::Win32::Foundation::HANDLE, None)
+    }
+    fn signal_tree(pid: u32, _sig: Signal) -> io::Result<()> {
+        // console control events can't reach CREATE_NO_WINDOW children: every stop request ends
+        // the job (the tree), like SIGKILL on the process group
+        win::terminate(pid)
+    }
+    fn tree_alive(pid: u32) -> bool {
+        win::alive(pid)
+    }
+    fn at_exit(_f: extern "C" fn()) {
+        // nothing to do: KILL_ON_JOB_CLOSE ends live trees when mare's handles close at exit
+    }
+    fn exit_signal(_status: &std::process::ExitStatus) -> Option<i32> {
+        None
+    }
+}
+
+/// Spawn a command prepared by [`crate::proc::build`] (which applied
+/// [`ProcessBackend::isolate`]) and adopt it into its process group / job. Every isolated spawn
+/// must go through here: on Windows the child starts suspended until adopted.
+pub fn spawn(cmd: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
+    let child = cmd.spawn()?;
+    if let Err(e) = <Process as ProcessBackend>::adopt(&child) {
+        // a child we can't contain must not keep running unattended
+        if let Some(pid) = child.id() {
+            let _ = <Process as ProcessBackend>::signal_tree(pid, Signal::Kill);
+        }
+        return Err(e);
+    }
+    Ok(child)
+}
+
+/// Signal the tree rooted at `pid`; errors (already gone, unsupported) are ignored.
+pub fn signal_tree(pid: Option<u32>, sig: Signal) {
+    if let Some(pid) = pid {
+        let _ = <Process as ProcessBackend>::signal_tree(pid, sig);
+    }
+}
+
+/// Whether the tree started as `pid` still has live processes.
+pub fn tree_alive(pid: Option<u32>) -> bool {
+    pid.is_some_and(<Process as ProcessBackend>::tree_alive)
+}

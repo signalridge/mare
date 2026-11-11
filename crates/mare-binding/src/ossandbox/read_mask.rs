@@ -24,18 +24,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::ossandbox::{Backend, Denial, Policy, SANDBOX_INSUFFICIENT};
+use crate::ossandbox::{Backend, Policy, SANDBOX_INSUFFICIENT};
 
-/// What Landlock grants a child (applied right before exec).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct LandlockGrants {
-    /// read/execute beneath these; `None` = everywhere
-    pub read: Option<Vec<PathBuf>>,
-    /// every right beneath these
-    pub rw: Vec<PathBuf>,
-    /// write rights only (writable but outside the read set)
-    pub write_only: Vec<PathBuf>,
-}
+pub use super::prexec::LandlockGrants;
 
 /// The roots a process under `policy` may read, outermost first and existing only; `None` =
 /// reads unrestricted.
@@ -123,22 +114,6 @@ pub fn bwrap_probe_args(base: &[&str]) -> Vec<String> {
     a
 }
 
-/// `classify` for bwrap: a masked path reads as missing (`ENOENT`). Named in an error and
-/// outside the read set → a `read` denial.
-pub fn hidden_read(policy: &Policy, cwd: &Path, line: &str, backend: Backend) -> Option<Denial> {
-    if backend != Backend::Bwrap || !policy.restrict_read || !line.to_ascii_lowercase().contains("no such file") {
-        return None;
-    }
-    crate::ossandbox::path_candidates(line).into_iter().find_map(|c| {
-        let p = crate::ossandbox::expand(&c, cwd);
-        (!policy.can_read(&p)).then(|| Denial {
-            kind: "read",
-            path: Some(p.to_string_lossy().into_owned()),
-            host: None,
-        })
-    })
-}
-
 // ---- Landlock ------------------------------------------------------------------------------
 
 /// Landlock grants for `policy` given its writable paths `rw`.
@@ -201,6 +176,7 @@ pub fn reads_note(b: Backend) -> Option<&'static str> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::ossandbox::classify::hidden_read;
     use mlua::{Lua, Value};
 
     fn policy(spec: &str, cwd: &Path) -> Policy {

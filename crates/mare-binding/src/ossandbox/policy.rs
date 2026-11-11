@@ -1,0 +1,254 @@
+//! Policy algebra (no Lua state): building, required dimensions, writable and protected roots,
+//! intersection.
+
+use std::path::{Path, PathBuf};
+
+use mare_shared::lua::rt_err;
+use mlua::{Table, Value};
+
+use super::caps::Cap;
+use super::level::Level;
+use super::roots::{dedup, temp_roots, validate_root};
+use super::{ASKPASS_SOCK_ENV, Network, Policy};
+use crate::netproxy::NetPolicy;
+use crate::realpath::{expand, gitdir_from_file, resolve};
+
+impl Policy {
+    pub(super) fn build(level: Level, cwd: &Path, t: Option<&Table>, net: &Value) -> mlua::Result<Self> {
+        let list = |k: &str| -> mlua::Result<Vec<String>> {
+            Ok(match t {
+                Some(t) => t.get::<Option<Vec<String>>>(k)?.unwrap_or_default(),
+                None => vec![],
+            })
+        };
+        // legacy `write = {...}` replaces the workspace root as the root set; `writable` adds to it
+        let legacy: Option<Vec<String>> = match t {
+            Some(t) => t.get("write")?,
+            None => None,
+        };
+        let mut extra_raw: Vec<PathBuf> = list("writable")?.iter().map(|p| mare_shared::paths::expand(p)).collect();
+        extra_raw.extend(legacy.iter().flatten().map(|p| expand(p, cwd)));
+        let extra = dedup(extra_raw.iter().map(|p| validate_root(p)).collect::<Result<Vec<_>, _>>().map_err(rt_err)?);
+        // a missing field is the strictest value (SPEC §5.9 part one): no `network` = blocked,
+        // at every level — "not written" never means "open"
+        let network = match net {
+            Value::Nil => Network::Proxy(NetPolicy::deny_all()),
+            Value::Boolean(true) => Network::Open,
+            Value::Boolean(false) => Network::Proxy(NetPolicy::deny_all()),
+            Value::Table(t) => {
+                Network::Proxy(NetPolicy::from_lua(t).map_err(|e| rt_err(format!("sandbox.network: {e}")))?)
+            }
+            _ => return Err(rt_err("sandbox.network: expected boolean or table")),
+        };
+        let mut p = Self {
+            level,
+            root: resolve(cwd),
+            extra,
+            root_writable: legacy.is_none(),
+            writable: vec![],
+            readable: dedup(list("readable")?.iter().map(|p| resolve(&expand(p, cwd))).collect()),
+            restrict_read: match t {
+                Some(t) => t.get::<Option<bool>>("restrict_read")?.unwrap_or(false),
+                None => false,
+            },
+            reads_pinned: false,
+            network,
+            profile: match t {
+                Some(t) => t.get("profile")?,
+                None => None,
+            },
+            unix_sockets: dedup(list("unix_sockets")?.iter().map(|p| resolve(&expand(p, cwd))).collect()),
+            accept_partial: {
+                let mut v = vec![];
+                for n in list("accept_partial")? {
+                    v.extend(Cap::parse_accept(&n).map_err(rt_err)?);
+                }
+                v.sort();
+                v.dedup();
+                v
+            },
+        };
+        p.writable = p.compute_writable();
+        Ok(p)
+    }
+
+    /// Dimensions this policy needs enforced (SPEC §5.9 part one).
+    pub fn required(&self) -> Vec<Cap> {
+        let mut v = vec![Cap::FsWrite];
+        if self.restrict_read {
+            v.push(Cap::FsRead);
+        }
+        if let Network::Proxy(np) = &self.network {
+            v.push(if np.is_deny_all() { Cap::NetBlock } else { Cap::NetProxy });
+            // a restricted network must not leak through local daemons' sockets
+            v.push(Cap::UnixSocket);
+        }
+        v
+    }
+
+    /// Unix sockets reachable under this policy's restricted network: the listed ones plus the
+    /// askpass socket (sudo prompts).
+    pub fn allowed_unix_sockets(&self) -> Vec<PathBuf> {
+        let mut v = self.unix_sockets.clone();
+        if let Some(a) = std::env::var_os(ASKPASS_SOCK_ENV).filter(|a| !a.is_empty()) {
+            v.push(resolve(Path::new(&a)));
+        }
+        dedup(v)
+    }
+
+    pub(super) fn compute_writable(&self) -> Vec<PathBuf> {
+        if self.level != Level::WorkspaceWrite {
+            return vec![];
+        }
+        let mut w = self.workspace_roots();
+        w.extend(temp_roots());
+        dedup(w)
+    }
+
+    /// Workspace root (unless replaced) + extra roots — the set bind-mounted / granted by every
+    /// backend (temp areas are each backend's own business).
+    pub fn workspace_roots(&self) -> Vec<PathBuf> {
+        if self.level != Level::WorkspaceWrite {
+            return vec![];
+        }
+        let mut w = vec![];
+        if self.root_writable {
+            w.push(self.root.clone());
+        }
+        w.extend(self.extra.iter().cloned());
+        dedup(w)
+    }
+
+    /// The same policy at another level (an approved one-call escalation); `None` for
+    /// danger-full-access.
+    pub fn with_level(&self, level: Level) -> Option<Self> {
+        if level == Level::FullAccess {
+            return None;
+        }
+        // only the file-write dimension changes: network, reads and sockets stay as they were
+        let mut p = self.clone();
+        p.level = level;
+        p.writable = p.compute_writable();
+        Some(p)
+    }
+
+    /// Intersection with another policy (SPEC §5.9 part one; Codex `policy_transforms.rs`): the
+    /// dimensions are independent and each takes what both sides allow — file writes only under
+    /// roots both grant, the network only where both open it, sockets both list. Used where a
+    /// policy may only narrow another (a tool's own policy inside a tool call, an approval
+    /// answer against the request). Never fails: what can't be matched is dropped.
+    pub fn intersect(&self, o: &Self) -> Self {
+        // a raw profile is opaque: keep this side's (the context's) when both set one
+        let profile = self.profile.clone().or(o.profile.clone());
+        let network = match (&self.network, &o.network) {
+            (Network::Open, n) | (n, Network::Open) => n.clone(),
+            (Network::Proxy(a), Network::Proxy(b)) => {
+                if a.is_deny_all() || b.is_deny_all() {
+                    Network::Proxy(NetPolicy::deny_all())
+                } else {
+                    Network::Proxy(a.intersect(b))
+                }
+            }
+        };
+        let level = self.level.min(o.level);
+        let mut p = self.clone();
+        p.level = level;
+        p.network = network;
+        p.profile = profile;
+        p.restrict_read = self.restrict_read || o.restrict_read;
+        p.readable = match (self.restrict_read, o.restrict_read) {
+            (true, true) => within(&self.readable, &o.readable),
+            (true, false) => self.readable.clone(),
+            (false, true) => o.readable.clone(),
+            (false, false) => dedup(self.readable.iter().chain(o.readable.iter()).cloned().collect()),
+        };
+        intersect_pinned(self, o, &mut p);
+        p.unix_sockets = self.unix_sockets.iter().filter(|s| o.unix_sockets.contains(s)).cloned().collect();
+        p.accept_partial = self.accept_partial.iter().filter(|c| o.accept_partial.contains(c)).copied().collect();
+        if level == Level::WorkspaceWrite {
+            let roots = within(&self.workspace_roots(), &o.workspace_roots());
+            p.root_writable = roots.contains(&p.root);
+            p.extra = roots.into_iter().filter(|r| *r != p.root).collect();
+        } else {
+            p.extra = vec![];
+        }
+        p.writable = p.compute_writable();
+        p
+    }
+
+    /// Re-check the extra roots right before a spawn (one swapped for a symlink is refused).
+    pub fn revalidate(&self) -> Result<(), String> {
+        for r in &self.extra {
+            validate_root(r)?;
+        }
+        Ok(())
+    }
+
+    /// Read-only subpaths inside the workspace roots (SPEC §5.9 part one, after Codex
+    /// `default_read_only_subpaths_for_writable_root`): `<root>/.git` (a directory, or a
+    /// worktree/submodule `.git` file plus the gitdir it points to) and `<root>/.mare` (protected
+    /// even before it exists, so creating project plugins/config goes through approval).
+    pub fn protected_subpaths(&self) -> Vec<PathBuf> {
+        let mut out = vec![];
+        for root in self.workspace_roots() {
+            let git = root.join(".git");
+            if git.is_file() {
+                if let Some(gitdir) = gitdir_from_file(&git) {
+                    out.push(gitdir);
+                }
+                out.push(git);
+            } else {
+                // a directory, or protected before it exists (Codex protected create targets:
+                // a sandboxed `git init` would otherwise plant hooks)
+                out.push(git);
+            }
+            out.push(root.join(".mare"));
+        }
+        dedup(out)
+    }
+
+    /// Extra roots granted inside a protected subpath (an approved `write:.git`): writable again,
+    /// only their own subtree.
+    pub fn granted_in_protected(&self) -> Vec<PathBuf> {
+        let protected = self.protected_subpaths();
+        self.extra.iter().filter(|e| protected.iter().any(|s| e.starts_with(s))).cloned().collect()
+    }
+}
+
+impl Policy {
+    /// The roots a process may read besides the system roots; `None` = reads unrestricted.
+    pub fn read_roots(&self) -> Option<Vec<PathBuf>> {
+        if !self.restrict_read {
+            return None;
+        }
+        let mut v = self.readable.clone();
+        if !self.reads_pinned {
+            v.extend(self.writable.iter().cloned());
+        }
+        Some(dedup(v))
+    }
+}
+
+/// Roots of `a` inside some root of `b`, and roots of `b` inside some root of `a`: the paths
+/// both sides cover.
+pub(crate) fn within(a: &[PathBuf], b: &[PathBuf]) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = a.iter().filter(|x| b.iter().any(|y| x.starts_with(y))).cloned().collect();
+    v.extend(b.iter().filter(|y| a.iter().any(|x| y.starts_with(x))).cloned());
+    dedup(v)
+}
+
+/// [`Policy::intersect`] with a pinned side: the result reads only where both sides read, and
+/// stays pinned (a tool's own policy never widens an escalation's kept reads).
+pub(crate) fn intersect_pinned(a: &Policy, b: &Policy, out: &mut Policy) {
+    if !(a.reads_pinned || b.reads_pinned) {
+        return;
+    }
+    let roots = match (a.read_roots(), b.read_roots()) {
+        (Some(x), Some(y)) => within(&x, &y),
+        (Some(x), None) | (None, Some(x)) => x,
+        (None, None) => return,
+    };
+    out.restrict_read = true;
+    out.readable = roots;
+    out.reads_pinned = true;
+}

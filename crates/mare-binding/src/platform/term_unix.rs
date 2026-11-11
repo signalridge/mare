@@ -1,0 +1,212 @@
+//! Unix pseudo-terminals: openpty and the pre-exec session setup.
+
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+
+pub struct Imp {
+    pub(super) master: File,
+    child: Child,
+}
+
+fn winsize(cols: u16, rows: u16) -> libc::winsize {
+    libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 }
+}
+
+fn set_winsize(fd: RawFd, cols: u16, rows: u16) -> io::Result<()> {
+    let ws = winsize(cols, rows);
+    if unsafe { libc::ioctl(fd, libc::TIOCSWINSZ as _, &ws as *const libc::winsize) } == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Linux: master and slave opened close-on-exec atomically, so no process spawned
+/// concurrently by another thread can inherit them (a held master keeps the terminal open:
+/// the child never sees the hangup).
+#[cfg(target_os = "linux")]
+fn open_pty(cols: u16, rows: u16) -> io::Result<(File, File)> {
+    let last = io::Error::last_os_error;
+    unsafe {
+        let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
+        if m < 0 {
+            return Err(last());
+        }
+        let master = File::from_raw_fd(m);
+        if libc::grantpt(m) != 0 || libc::unlockpt(m) != 0 {
+            return Err(last());
+        }
+        let mut name = [0 as libc::c_char; 256];
+        let r = libc::ptsname_r(m, name.as_mut_ptr(), name.len());
+        if r != 0 {
+            return Err(io::Error::from_raw_os_error(r));
+        }
+        let s = libc::open(name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
+        if s < 0 {
+            return Err(last());
+        }
+        let slave = File::from_raw_fd(s);
+        set_winsize(m, cols, rows)?;
+        Ok((master, slave))
+    }
+}
+
+/// Elsewhere openpty, then close-on-exec on both ends right away (Codex `open_unix_pty`).
+#[cfg(not(target_os = "linux"))]
+fn open_pty(cols: u16, rows: u16) -> io::Result<(File, File)> {
+    let (mut m, mut s): (libc::c_int, libc::c_int) = (-1, -1);
+    let mut ws = winsize(cols, rows);
+    let r = unsafe {
+        libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::addr_of_mut!(ws))
+    };
+    if r != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let (master, slave) = unsafe { (File::from_raw_fd(m), File::from_raw_fd(s)) };
+    for fd in [m, s] {
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok((master, slave))
+}
+
+/// In the child before exec: descriptors above stderr that someone opened without
+/// close-on-exec get it now, so the program inherits only its terminal. Marking (rather than
+/// closing, as portable-pty did) keeps std's exec-error pipe working. Linux: one
+/// async-signal-safe `close_range(CLOSE_RANGE_CLOEXEC)` (5.11+); else (and as the fallback)
+/// the `/dev/fd` walk Codex `close_inherited_fds_except` / portable-pty do.
+fn cloexec_inherited() {
+    #[cfg(target_os = "linux")]
+    {
+        const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
+        if unsafe { libc::syscall(libc::SYS_close_range, 3 as libc::c_uint, libc::c_uint::MAX, CLOSE_RANGE_CLOEXEC) }
+            == 0
+        {
+            return;
+        }
+    }
+    if let Ok(dir) = std::fs::read_dir("/dev/fd") {
+        let fds: Vec<RawFd> =
+            dir.filter_map(|e| e.ok()?.file_name().into_string().ok()?.parse().ok()).filter(|fd| *fd > 2).collect();
+        for fd in fds {
+            unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFD);
+                if flags != -1 && flags & libc::FD_CLOEXEC == 0 {
+                    libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+                }
+            }
+        }
+    }
+}
+
+/// The input side: when the terminal goes away, a newline + the EOF character first, so a
+/// program reading the terminal sees end of input (what portable-pty's writer did on drop).
+struct Writer(File);
+
+impl Write for Writer {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        self.0.write(b)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        if unsafe { libc::tcgetattr(self.0.as_raw_fd(), &mut t) } == 0 {
+            let eof = t.c_cc[libc::VEOF];
+            if eof != 0 {
+                let _ = self.0.write_all(&[b'\n', eof]);
+            }
+        }
+    }
+}
+
+impl Imp {
+    pub fn spawn(
+        c: super::TerminalCommand<'_>,
+        mut restrict: Option<super::PreExec>,
+    ) -> io::Result<(Self, super::TerminalReader, super::TerminalWriter)> {
+        let (master, slave) = open_pty(c.cols, c.rows)?;
+        let mut cmd = Command::new(c.prog);
+        cmd.args(c.args)
+            .current_dir(c.cwd)
+            .env_clear()
+            .envs(c.env)
+            // the same terminal on all three streams (dup'd close-on-exec; dup2 in the child)
+            .stdin(Stdio::from(slave.try_clone()?))
+            .stdout(Stdio::from(slave.try_clone()?))
+            .stderr(Stdio::from(slave));
+        #[cfg(target_os = "linux")]
+        let parent = unsafe { libc::getpid() };
+        unsafe {
+            cmd.pre_exec(move || {
+                // Linux: the terminal's program dies with mare however mare dies (SIGKILL
+                // included: atexit never runs, and only the master's hangup would remain —
+                // which a program ignoring SIGHUP survives)
+                #[cfg(target_os = "linux")]
+                {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    // mare died between fork and here: the signal would never come
+                    if libc::getppid() != parent {
+                        libc::_exit(1);
+                    }
+                }
+                // dispositions mare ignores (SIGPIPE, job-control signals in the TUI) would
+                // survive exec; handlers don't, but reset everything catchable anyway
+                for sig in 1..32 {
+                    if sig != libc::SIGKILL && sig != libc::SIGSTOP {
+                        libc::signal(sig, libc::SIG_DFL);
+                    }
+                }
+                let empty: libc::sigset_t = std::mem::zeroed();
+                libc::sigprocmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut());
+                // own session, and the slave (stdin by now) as its controlling terminal:
+                // job control, Ctrl+C from the input, SIGWINCH on resize
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                cloexec_inherited();
+                // the sandbox's own restrictions come last: nothing above needs what they forbid
+                if let Some(r) = restrict.as_mut() {
+                    r()?;
+                }
+                Ok(())
+            });
+        }
+        let child = cmd.spawn()?;
+        // the slave copies were moved into `cmd`: drop it so only the child holds the slave
+        drop(cmd);
+        let reader = master.try_clone()?;
+        let writer = Writer(master.try_clone()?);
+        Ok((Self { master, child }, Box::new(reader), Box::new(writer)))
+    }
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+    pub fn try_wait(&mut self) -> io::Result<Option<u32>> {
+        Ok(self.child.try_wait()?.map(|s| s.code().map(|c| c as u32).unwrap_or(1)))
+    }
+    pub fn kill(&mut self) -> io::Result<()> {
+        match self.child.kill() {
+            Ok(()) => Ok(()),
+            Err(_) if matches!(self.child.try_wait(), Ok(Some(_))) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+    pub fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
+        set_winsize(self.master.as_raw_fd(), cols, rows)
+    }
+}
