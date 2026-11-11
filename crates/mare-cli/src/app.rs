@@ -1411,19 +1411,7 @@ impl App {
 
     /// Ctrl+G: suspend the TUI, edit the input in $VISUAL/$EDITOR, put the result back.
     fn external_editor(&mut self) {
-        // mare.o.editor, then $VISUAL / $EDITOR, then vi
-        let configured = self
-            .host
-            .lua()
-            .load("local o = mare.o; return o and o.editor")
-            .eval::<Option<String>>()
-            .ok()
-            .flatten()
-            .filter(|s| !s.trim().is_empty());
-        let editor = configured
-            .or_else(|| std::env::var("VISUAL").ok())
-            .or_else(|| std::env::var("EDITOR").ok())
-            .unwrap_or_else(|| "vi".into());
+        let editor = crate::editor_cmd::program(&self.host);
         let path = std::env::temp_dir().join(format!("mare-input-{}.md", std::process::id()));
         if std::fs::write(&path, self.editor.raw_text()).is_err() {
             return;
@@ -3502,13 +3490,13 @@ impl TermGuard {
 }
 
 /// Give the terminal to another program (or back to the shell): our modes off, raw mode off.
-fn hand_off_terminal() {
+pub(crate) fn hand_off_terminal() {
     mare_tui::modes::leave();
     tty::leave_raw();
     crate::TUI_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
-fn take_back_terminal() {
+pub(crate) fn take_back_terminal() {
     let _ = tty::enter_raw();
     crate::TUI_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
     mare_tui::modes::resume();
@@ -3850,6 +3838,12 @@ pub async fn run(
             _ = &mut terminate => { drop(guard); return Ok(0); }
         }
     };
+    // a config file failed: its dialog comes before the main UI (SPEC §3.6 part five)
+    let boot_renderer = boot_input.as_mut().map(|i| &mut i.renderer);
+    if !crate::startup_error::before_ui(&host, &ui, boot_renderer, boot_events.as_mut()).await? {
+        drop(guard);
+        return Ok(2);
+    }
     // sudo prompts come back to the TUI's masked input box (SPEC §6.8)
     mare_shared::profile::mark("host ready");
     // askpass (sudo prompts) and the peer socket write files and bind sockets — tens of ms on
