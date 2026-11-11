@@ -71,6 +71,20 @@ impl UserData for Ctx {
             drop(this);
             k.service_proxy(&name, Value::UserData(ud))
         });
+        // ctx:with_service(name, fn(svc, scope)) -> stop(): run fn now if the service is available
+        // and again for each new provider; what fn registers through svc / scope is withdrawn
+        // when that provider goes away, and with the caller (Cordis `ctx.inject`)
+        m.add_method("with_service", |lua, this, (name, func): (String, Function)| {
+            let k = this.k()?;
+            let id = k.with_service(this.id, &name, func)?;
+            let w = k.weak();
+            lua.create_function(move |_, ()| {
+                if let Some(k) = Kernel::from_weak(&w) {
+                    k.watcher_stop(id);
+                }
+                Ok(())
+            })
+        });
         // raw service implementation (no caller binding)
         m.add_method("service", |_, this, name: String| Ok(this.k()?.service(&name)));
         m.add_method("on_dispose", |_, this, f: Function| this.k()?.add_disposer(this.id, f));

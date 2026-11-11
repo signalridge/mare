@@ -86,9 +86,14 @@ impl Kernel {
                 "plugin `{plugin}` provides `{name}` but does not declare it in `provide`"
             )));
         }
+        let seq = st.next_id;
+        st.next_id += 1;
         let v = st.services.entry(name.to_string()).or_default();
         let pos = v.iter().position(|e| e.rank > rank).unwrap_or(v.len());
-        v.insert(pos, ServiceEntry { ctx, rank, value });
+        v.insert(pos, ServiceEntry { ctx, seq, rank, value });
+        drop(st);
+        // `ctx:with_service` callbacks follow the new top provider
+        self.watchers_follow(name);
         Ok(())
     }
 

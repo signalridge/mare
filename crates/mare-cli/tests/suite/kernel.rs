@@ -501,3 +501,108 @@ async fn plugin_top_level_may_only_return_its_table() {
         })
         .await
 }
+
+const FOLLOWER: &str = r#"
+return {
+  name = "follower",
+  apply = function(ctx)
+    ctx:with_service("registry", function(reg, scope)
+      mare._runs = (mare._runs or 0) + 1
+      reg:add(scope.name)
+    end)
+  end,
+}
+"#;
+
+fn items(svc: &mlua::Value) -> Vec<String> {
+    let t: mlua::Table = svc.as_table().unwrap().get("items").unwrap();
+    t.pairs::<String, bool>().map(|p| p.unwrap().0).collect()
+}
+
+#[tokio::test]
+async fn with_service_follows_the_provider() {
+    tokio::task::LocalSet::new().run_until(with_service_inner()).await
+}
+
+async fn with_service_inner() {
+    let k = kernel();
+    // the follower applies first and doesn't depend on the registry
+    let registry = k.load_def(&src("registry", REGISTRY)).unwrap();
+    k.set_defs(vec![k.load_def(&src("follower", FOLLOWER)).unwrap(), registry.clone()]);
+    k.start().await.unwrap();
+    let lua = k.lua().clone();
+    let runs = || -> i64 { lua.load("return mare._runs or 0").eval().unwrap() };
+    // a provider that starts later: fn runs during its `provide`, as the caller (scope.name)
+    assert_eq!(runs(), 1);
+    let first = k.service("registry").unwrap();
+    assert_eq!(items(&first), ["follower"]);
+
+    // the provider restarts: its registration goes with it, fn runs again for the new one,
+    // and the follower itself is not reloaded
+    let applied = k.reload(Some("registry")).await.unwrap();
+    assert_eq!(applied, ["registry"]);
+    assert_eq!(runs(), 2);
+    assert!(items(&first).is_empty(), "disposed with the old provider");
+    let second = k.service("registry").unwrap();
+    assert_eq!(items(&second), ["follower"]);
+
+    // provider gone: withdrawn, nothing runs; back: runs again
+    k.dispose_plugin("registry").await;
+    assert!(items(&second).is_empty());
+    assert_eq!(runs(), 2);
+    k.apply(&registry).await.unwrap();
+    assert_eq!(runs(), 3);
+    let third = k.service("registry").unwrap();
+    assert_eq!(items(&third), ["follower"]);
+
+    // service already up: fn runs immediately (the old run is withdrawn with the old caller)
+    k.reload(Some("follower")).await.unwrap();
+    assert_eq!(runs(), 4);
+    assert_eq!(items(&third), ["follower"]);
+
+    // the caller goes away: withdrawn, and a provider restart no longer runs fn
+    k.dispose_plugin("follower").await;
+    assert!(items(&third).is_empty(), "disposed with the caller");
+    k.reload(Some("registry")).await.unwrap();
+    assert_eq!(runs(), 4);
+    assert!(items(&k.service("registry").unwrap()).is_empty());
+    k.shutdown().await;
+}
+
+/// Let the spawned local tasks (a shadowed provider's run being withdrawn) finish.
+async fn settle() {
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn with_service_moves_to_a_shadowing_provider_and_back() {
+    tokio::task::LocalSet::new().run_until(with_service_shadow_inner()).await
+}
+
+async fn with_service_shadow_inner() {
+    let k = kernel();
+    let user: &'static str = REGISTRY.replace("name = \"registry\"", "name = \"registry-user\"").leak();
+    let user = k.load_def(&src_at("registry-user", Origin::User, user)).unwrap();
+    k.set_defs(vec![
+        k.load_def(&src_at("registry", Origin::Builtin, REGISTRY)).unwrap(),
+        k.load_def(&src("follower", FOLLOWER)).unwrap(),
+        user.clone(),
+    ]);
+    k.start().await.unwrap();
+    settle().await;
+    let shadow = k.service("registry").unwrap();
+    assert_eq!(items(&shadow), ["follower"]);
+    // the shadowing provider goes away: fn reruns on the builtin it falls back to
+    k.dispose_plugin("registry-user").await;
+    let builtin = k.service("registry").unwrap();
+    assert_eq!((items(&shadow).len(), items(&builtin)), (0, vec!["follower".to_string()]));
+    // a higher-ranked provider shadows it again: the old run is withdrawn first (asynchronously,
+    // as Cordis unloads before it reloads), then fn reruns
+    k.apply(&user).await.unwrap();
+    settle().await;
+    let shadow = k.service("registry").unwrap();
+    assert_eq!((items(&builtin).len(), items(&shadow)), (0, vec!["follower".to_string()]));
+    k.shutdown().await;
+}

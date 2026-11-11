@@ -47,8 +47,8 @@ function M.load_state(ctx, key, default) end
 function M.save_state(ctx, key, value, notify) end
 
 --- Register a system prompt section for a plugin that may apply before `context` or doesn't
---- depend on it: now if the `context` service is up, and again whenever `context` is applied
---- anew. Withdrawn when the calling plugin is disposed.
+--- depend on it: `ctx:with_service("context", ...)` — now if the `context` service is up, and
+--- again for each new provider. Withdrawn with that provider and when the caller is disposed.
 ---@param ctx mare.Ctx
 ---@param def mare.PromptSection
 function M.prompt_section(ctx, def) end

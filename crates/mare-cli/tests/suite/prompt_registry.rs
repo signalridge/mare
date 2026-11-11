@@ -232,7 +232,7 @@ async fn reloads_re_register_sections() {
             assert!(report.failures.is_empty(), "reloading {name}: {:?}", report.failures);
             if name == "context" {
                 // `/reload context` doesn't drag in tools (its section comes back through
-                // `context/sections`); permissions is reloaded through `session` as before
+                // `ctx:with_service`); permissions is reloaded through `session` as before
                 assert!(!report.applied.iter().any(|n| n == "tools"), "{:?}", report.applied);
             }
             let after = prompt(h.clone()).await;

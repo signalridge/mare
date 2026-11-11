@@ -145,6 +145,7 @@ impl Kernel {
             let t = std::mem::take(&mut c.tasks);
             (d, t, c.plugin.clone())
         };
+        self.watchers_before_dispose(id).await;
         for f in disposers.into_iter().rev() {
             if let Err(e) = f.call_async::<()>(()).await {
                 self.notify_error(&plugin, "dispose hook", &e.to_string());
@@ -171,6 +172,8 @@ impl Kernel {
             st.active.remove(&plugin);
             st.order.retain(|n| n != &plugin);
         }
+        drop(st);
+        self.watchers_after_dispose();
     }
 
     /// Dispose everything in reverse activation order.

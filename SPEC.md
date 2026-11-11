@@ -230,6 +230,7 @@ return {
 - **ctx**：每个插件有独立的 ctx，注册的 hook、工具、命令、UI segment、后台任务都挂在它上面，dispose 时一并回收：撤销注册、释放 Lua 回调的 `RegistryKey`、通过 ctx 的取消令牌停止它启动的后台任务。
 - **错误隔离**：插件的定义、`apply`、包钩子或事件回调报错，只记日志并在 UI 上提示一次，不影响其他插件和主循环（细则见第 3.6 节第五部分）。
 - **服务**：`ctx:provide(name, impl)` / `inject`。同名服务的覆盖顺序和回落规则见第 3.6 节第五部分（Cordis 在同一作用域里重复注册直接报错，这里是 mare 自己的选择）。
+- **跟随服务而不依赖它**：`ctx:with_service(name, fn) -> stop()`（照 Cordis `ctx.inject(deps, callback)`，`vendor/cordis/src/registry.ts:300-302`）。服务可用时立即调用 `fn(svc, scope)`，之后每当有新的提供者成为当前提供者（重载、遮盖、回落）再调用一次；`scope` 是调用方的子 ctx，`svc` 是绑定到它的服务引用，`fn` 通过它们注册的东西在该提供者离开时（先于提供者自己的 dispose）、下次调用前、调用方 dispose 时撤销。调用方不随提供者重载（不是 `inject`）。`fn` 同步执行；第一次调用的错误抛给调用方，之后的记为调用方插件的问题。
 - **事件分发的三种模式**：
   - `emit`：通知类事件，按顺序调用每个监听者，不关心返回值；
   - `bail`：第一个返回非 nil 的监听者生效，只用于**非安全类**的拦截；
@@ -924,7 +925,7 @@ pi 每轮发出去的上下文明显比 Claude Code、Codex 少，靠的是下�
 
 | 做法 | 具体规则 | 归属 |
 |---|---|---|
-| **精简的系统提示词** | **组装机制照 dsh**（`DSH/core/system-prompt/src/index.ts:53-76,253-256,288-383`）：`context` 插件只保留段落注册表，每个插件注册自己的段（名字、order、标签、静态文本或每次拼装时求值的函数），按 (order, 标签) 排序；分三层，从远到近是 global（各插件）、user（`mare.prompt.section`）、agent（子代理 VM 里 spawn 的 `persona` / `sections` / `system`）：同一层里重名直接报错，近层的同名段遮盖远层；插件被替换或卸载，它的段一并撤销，重载时重新注册；`complete` 段就是完整的系统提示，多于一个时拼装失败；插件模板里的 `{{变量}}`（`model`、`provider`、`cwd`、`os`、`shell`）严格插值，引用未知、格式错误或没有值的变量时拼装失败、请求以 “not sent” 拒绝。**用户和项目文件（SYSTEM.md、APPEND_SYSTEM.md、AGENTS.md）、配置里的文本、skills 描述和 MCP 文本原样传递、不做插值**（pi `resource-loader.ts:195-205`；dsh 对外部文本用 `interpolate:false`）。tools 段归 tools 插件、sandbox 段归 permissions 插件；它们不是 context 的依赖方，所以在 context 已启动时直接注册，并在 context 每次启动时（`context/sections` 事件）重新注册，`/reload context` 不会连带重载它们。**内容照 pi**：基础段落只写必要的规则，不堆示例和长篇说明，工具描述保持简短（参考 `PI/coding-agent/src/core/system-prompt.ts`）。会变化的运行时信息（时间、git 状态等）放在最后，或者作为消息追加，不插在稳定内容的中间。允许按模型族追加专门的段落（比如 GPT 系加上 `apply_patch` 的用法说明） | 内置 `context` |
+| **精简的系统提示词** | **组装机制照 dsh**（`DSH/core/system-prompt/src/index.ts:53-76,253-256,288-383`）：`context` 插件只保留段落注册表，每个插件注册自己的段（名字、order、标签、静态文本或每次拼装时求值的函数），按 (order, 标签) 排序；分三层，从远到近是 global（各插件）、user（`mare.prompt.section`）、agent（子代理 VM 里 spawn 的 `persona` / `sections` / `system`）：同一层里重名直接报错，近层的同名段遮盖远层；插件被替换或卸载，它的段一并撤销，重载时重新注册；`complete` 段就是完整的系统提示，多于一个时拼装失败；插件模板里的 `{{变量}}`（`model`、`provider`、`cwd`、`os`、`shell`）严格插值，引用未知、格式错误或没有值的变量时拼装失败、请求以 “not sent” 拒绝。**用户和项目文件（SYSTEM.md、APPEND_SYSTEM.md、AGENTS.md）、配置里的文本、skills 描述和 MCP 文本原样传递、不做插值**（pi `resource-loader.ts:195-205`；dsh 对外部文本用 `interpolate:false`）。tools 段归 tools 插件、sandbox 段归 permissions 插件；它们不是 context 的依赖方，用 `ctx:with_service("context", …)`（第 3.2 节）跟随 context 服务：context 已启动时立即注册，每次有新的提供者启动（重载、被替换）时重新注册，旧的随旧提供者撤销；`/reload context` 不会连带重载它们。**内容照 pi**：基础段落只写必要的规则，不堆示例和长篇说明，工具描述保持简短（参考 `PI/coding-agent/src/core/system-prompt.ts`）。会变化的运行时信息（时间、git 状态等）放在最后，或者作为消息追加，不插在稳定内容的中间。允许按模型族追加专门的段落（比如 GPT 系加上 `apply_patch` 的用法说明） | 内置 `context` |
 | **工具精而不缺** | 内置 6 个工具（read、write、edit、apply_patch、bash、ls），每个描述控制在几行以内；grep、find 由用户自己注册，其余工具（web、todo、子代理等）由插件按需加入；MCP 是内置插件，按配置连接。工具声明在会话中途保持不变，能命中缓存，所以数量适中的代价很小；真正省 token 的是输出截断，而不是把工具砍到最少 | 内置 `tools` |
 | **工具输出截断** | 默认最多 2000 行或 50KB，超出部分保留开头和结尾，中间标注省略了多少；单行搜索结果最长 500 字符（参考 `PI/coding-agent/src/core/tools/truncate.ts`） | 内置 `tools` |
 | **完整输出可以按需取回** | 被截断的完整输出存成文件，只给模型一个路径，需要时再读 | 插件 `spill` |
