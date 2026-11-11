@@ -1,6 +1,6 @@
 //! Startup failures of plugins and config files (SPEC §3.3, §3.6 part five): which ones block
 //! requests ([`ESSENTIAL_PLUGINS`], `required = true`, package plugins), the one short line each
-//! is shown as, and what the frontends and Lua (`mare._plugin_failures()`) get of them.
+//! is shown as, and what the frontends and Lua (`mare.plugins.failures()`) get of them.
 
 use std::path::PathBuf;
 
@@ -258,7 +258,7 @@ pub(crate) fn startup_notices(
     out
 }
 
-/// `mare._plugin_failures()`: {{plugin, error, summary, phase, blocks, kind}}.
+/// `mare.plugins.failures()`: {{plugin, error, summary, phase, blocks, kind}}.
 pub(crate) fn to_lua(lua: &mlua::Lua, failures: &[PluginFailure]) -> mlua::Result<mlua::Table> {
     let out = lua.create_table()?;
     for f in failures {

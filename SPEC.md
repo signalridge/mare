@@ -484,7 +484,7 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 
 内置插件只是“默认装好的插件”，和用户插件完全平等，没有任何一个写死在核心里。内置插件必须遵守三条规则：
 
-1. **没有特权**：只能使用公开的 `mare.*` 和 ctx 接口（`types/` 里有类型定义的那些），不允许调用任何内部接口（照 Yazi 的 `preset/` 组件和 Neovim 的 runtime 插件）；内置插件能做到的，用户插件都能做到；
+1. **没有特权**：只能使用公开的 `mare.*` 和 ctx 接口（`types/` 里有类型定义的那些），不允许调用任何内部接口（照 Yazi 的 `preset/` 组件和 Neovim 的 runtime 插件）；内置插件能做到的，用户插件都能做到。插件的状态用公开的 **`mare.plugins`** 查（类型在 `types/mare/plugins.lua`；照 dsh 的 `PluginInventoryEntry`，`packages/host/plugin-inventory/src/types.ts:17-28`）：`status(name)` 返回 `{name, defined, active, disabled, origin, overrides, provide, failure}`，`list()` 列出所有已定义的插件，`failures()` 列出启动或上一次完整 `/reload` 失败的插件和配置文件（含是否阻断请求）。早先的私有名字 `mare._plugin_failures()`、`mare._plugin_disabled(name)` 暂时保留为同一函数的别名，不发弃用警告（是否弃用等用户决定，2026-11-12）；
 2. **单一职责，靠服务对接**：每个内置插件只做一件事；插件之间只通过服务的接口互相调用，不直接引用对方的内部；关掉或替换一个不会连带弄坏别的。服务的接口写进 `types/mare/services.lua`；
 3. **默认值全部可改**：不写死常量，超时、上限、样式、快捷键都放在 `opts` 里，用户在 `init.lua` 里可覆盖。
 

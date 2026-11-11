@@ -69,11 +69,11 @@ end
 --- core/src/session/mod.rs:1322-1340 keeps a session's model; Kimi provider-manager.ts:96-104
 --- refuses a model whose provider isn't there).
 function M.disabled(name)
-	if not mare._plugin_disabled then
+	if not mare.plugins then
 		return nil
 	end
 	for _, plugin in ipairs({ "provider-" .. name, "provider-openai-compat", "provider-openai" }) do
-		if mare._plugin_disabled(plugin) and M.declares(plugin, name) then
+		if mare.plugins.status(plugin).disabled and M.declares(plugin, name) then
 			return ("provider %s is disabled (plugin %s) — enable it or pick another model with /model"):format(
 				name,
 				plugin
@@ -86,7 +86,7 @@ end
 setmetatable(M, {
 	__call = function(_, name)
 		local list = {}
-		for _, f in ipairs(mare._plugin_failures()) do
+		for _, f in ipairs(mare.plugins.failures()) do
 			if f.plugin:sub(1, 9) == "provider-" and M.declares(f.plugin, name) then
 				list[#list + 1] = f
 			end

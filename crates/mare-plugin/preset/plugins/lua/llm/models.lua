@@ -51,7 +51,7 @@ return function(D)
 			return nil
 		end
 		local pf = require("llm.provider_failure")
-		local failed = mare._plugin_failures and #mare._plugin_failures() > 0 and pf(name)
+		local failed = mare.plugins and #mare.plugins.failures() > 0 and pf(name)
 		return failed or pf.disabled(name)
 	end
 

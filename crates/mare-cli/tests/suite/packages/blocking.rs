@@ -55,6 +55,59 @@ async fn a_failed_optional_user_plugin_warns_and_requests_continue() {
     .await
 }
 
+/// SPEC §3.5.1: `mare.plugins` tells any plugin a plugin's state — failed, turned off, running,
+/// unknown — and lists the failures; the earlier private names answer the same.
+#[tokio::test]
+async fn mare_plugins_reports_failed_disabled_running_and_unknown_plugins() {
+    local(async {
+        let env = TestEnv::new().await;
+        user_plugin(&env, "broken_user", "return { name = 'broken_user', apply = function() error('probe') end }");
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { model = 'faux/echo' }\nmare.builtins.disable { 'jobs' }",
+        )
+        .unwrap();
+        let opts = env.host().user_config(false).no_session().opts;
+        let h = mare_host::Host::new(opts).await.unwrap();
+        let row = |name: &str| {
+            format!(
+                "local s = mare.plugins.status('{name}')
+                 return table.concat({{ tostring(s.defined), tostring(s.active), tostring(s.disabled),
+                   tostring(s.origin), table.concat(s.provide, '+'), tostring(s.failure and s.failure.phase),
+                   tostring(s.failure and s.failure.blocks) }}, ',')"
+            )
+        };
+        assert_eq!(eval::<String>(&h, &row("broken_user")).await, "true,false,false,user,,setup,false");
+        assert_eq!(eval::<String>(&h, &row("jobs")).await, "false,false,true,nil,,nil,nil");
+        assert_eq!(eval::<String>(&h, &row("session")).await, "true,true,false,builtin,session,nil,nil");
+        assert_eq!(eval::<String>(&h, &row("no_such_plugin")).await, "false,false,false,nil,,nil,nil");
+        let listed: (bool, bool) = eval(
+            &h,
+            "local seen = {}
+             for _, s in ipairs(mare.plugins.list()) do seen[s.name] = s end
+             return seen.broken_user ~= nil and not seen.broken_user.active, seen.jobs == nil",
+        )
+        .await;
+        assert_eq!(listed, (true, true), "every defined plugin, a turned-off one is not defined");
+        let failures: String = eval(
+            &h,
+            "local f = mare.plugins.failures()
+             return #f .. ',' .. f[1].plugin .. ',' .. f[1].kind",
+        )
+        .await;
+        assert_eq!(failures, "1,broken_user,plugin");
+        let aliases: (bool, bool, bool) = eval(
+            &h,
+            "return mare._plugin_failures == mare.plugins.failures, mare._plugin_disabled('jobs'),
+               mare._plugin_disabled('session')",
+        )
+        .await;
+        assert_eq!(aliases, (true, true, false), "the old names keep working");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// SPEC §3.6: an init.lua that fails doesn't stop the interactive startup (WezTerm, Neovim, pi),
 /// so slash commands and /reload work — but every model request is refused until it is fixed and
 /// a reload succeeds (Codex's caution: the half-read config may lack the user's limits).

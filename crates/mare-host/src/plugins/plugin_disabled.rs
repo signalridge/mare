@@ -1,14 +1,9 @@
 //! Plugins the user turned off (SPEC §3.3, §3.5.1): `mare.plugin(name, { enabled = false })` or
 //! `mare.builtins.disable { name }` — explicit choices only: the minimal profile keeps every
-//! built-in provider. `mare._plugin_disabled(name)` tells the llm plugin that a model's provider
-//! is missing because its plugin is disabled — the session's model then stays selected and its
-//! prompts are refused, as for a failed provider, instead of silently switching to another one.
-
-use std::sync::Arc;
-
-use mlua::Table;
-
-use crate::Host;
+//! built-in provider. `mare.plugins.status(name).disabled` tells the llm plugin that a model's
+//! provider is missing because its plugin is disabled — the session's model then stays selected
+//! and its prompts are refused, as for a failed provider, instead of silently switching to
+//! another one.
 
 /// Whether the user turned plugin `name` off in `config` (`enabled = false`, `builtins.disable`).
 pub(crate) fn disabled(config: &serde_json::Value, name: &str) -> bool {
@@ -20,16 +15,6 @@ pub(crate) fn disabled(config: &serde_json::Value, name: &str) -> bool {
         .and_then(|d| d.as_array())
         .is_some_and(|d| d.iter().any(|n| n.as_str() == Some(name)));
     off || listed
-}
-
-/// Register `mare._plugin_disabled(name) -> boolean`: turned off by the current config and not
-/// running.
-pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> mlua::Result<()> {
-    let weak = Arc::downgrade(host);
-    let f = host.lua().create_function(move |_, name: String| {
-        Ok(weak.upgrade().is_some_and(|h| !h.kernel.is_active(&name) && disabled(&h.kernel.config(), &name)))
-    })?;
-    mare.set("_plugin_disabled", f)
 }
 
 #[cfg(test)]
