@@ -421,3 +421,43 @@ async fn spawn_params_set_the_childs_agent_layer() {
     })
     .await
 }
+
+/// A rule function that can't reach a sub-agent's VM (it captures a thread) is not dropped
+/// silently: `mare doctor`'s "model params" line warns and names the rule and the reason.
+#[tokio::test]
+async fn doctor_names_rule_functions_sub_agents_run_without() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = params_host(&mut env, &server, json!({})).await;
+        global(&h, "C", mare_kernel::root_ctx(&h.kernel).unwrap());
+        exec(
+            &h,
+            r#"LLM:set_model(nil, "openai/gpt-6.1-terra", { save = false })
+               local env = setmetatable({}, { __index = _G }) env._G = env
+               assert(load([==[
+                 local co = coroutine.create(function() end)
+                 mare.config.param_rules = { { _where = "init.lua:2", match = "openai/*",
+                   define = { effort = { wire = { responses = function() return co end } } } } }
+               ]==], "@init.lua", "t", env))()"#,
+        )
+        .await;
+        let (warn, detail): (bool, String) = eval(
+            &h,
+            r#"local checks = {} C:emit("doctor", checks)
+               for _, c in ipairs(checks) do
+                 if c.name == "model params" then return c.warn == true, c.detail end
+               end"#,
+        )
+        .await;
+        assert!(warn, "{detail}");
+        assert!(
+            detail.contains(
+                "sub-agents run without: mare.params (init.lua:2): init.lua:3: upvalue `co` is a thread value"
+            ),
+            "{detail}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

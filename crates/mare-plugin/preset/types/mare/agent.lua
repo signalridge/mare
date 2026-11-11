@@ -13,6 +13,12 @@ mare.agent = {}
 ---@param opts {prompt: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table}
 ---@return {next_event: async fun(self): {name: string, payload: any}|nil, wait: async fun(self): {text: string, messages: table[], usage: table, error?: string}, cancel: fun(self), steer: fun(self, text: string): boolean}
 function mare.agent.spawn(opts) end
+--- What of a config value would not reach a sub-agent's VM: "<function site>: <reason>" for each
+--- function inside it that can't be carried (it captures a userdata, a thread or a built-in the
+--- globals don't reach). `mare doctor` uses it for the parameter rules.
+---@param value any
+---@return string[]
+function mare.agent.uncarried(value) end
 --- The sub-agent rule the parent's approval dialog showed and the user chose to remember, once,
 --- by the `rule_token` of its `tool/approval-result` (the permissions plugin persists it).
 ---@param token integer

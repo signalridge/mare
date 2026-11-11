@@ -77,6 +77,14 @@ fn site(f: &Function) -> String {
     format!("{}:{}", info.short_src.as_deref().unwrap_or("?"), info.line_defined.unwrap_or(0))
 }
 
+/// What of config value `v` would not reach another VM: "<function site>: <reason>" per
+/// function left out (`mare.agent.uncarried`, for `mare doctor`).
+pub fn uncarried(lua: &Lua, v: Value) -> mlua::Result<Vec<String>> {
+    let mut c = Carried::default();
+    c.swap(lua, v, 0)?;
+    Ok(c.problems)
+}
+
 impl Carried {
     pub fn is_empty(&self) -> bool {
         self.roots.is_empty()

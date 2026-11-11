@@ -315,6 +315,30 @@ return function(D)
 		return next(out) and out or nil
 	end
 
+	--- the rule functions a sub-agent's VM would not get (mare.agent.uncarried: one capturing a
+	--- userdata, a thread or a built-in the globals don't reach), each with its rule
+	local function uncarried()
+		local check = mare.agent and mare.agent.uncarried
+		local out = {}
+		if not check then
+			return out
+		end
+		for i, r in ipairs(type(mare.config.param_rules) == "table" and mare.config.param_rules or {}) do
+			for _, p in ipairs(check(r)) do
+				out[#out + 1] = ("mare.params (%s): %s"):format(type(r) == "table" and r._where or ("#" .. i), p)
+			end
+		end
+		for ref, m in pairs(type(mare.config.models) == "table" and mare.config.models or {}) do
+			if type(m) == "table" and type(m.params) == "table" then
+				for _, p in ipairs(check(m.params)) do
+					out[#out + 1] = ("mare.model %s: %s"):format(tostring(ref), p)
+				end
+			end
+		end
+		table.sort(out)
+		return out
+	end
+
 	-- `mare doctor` / `/doctor`: the current model's effective parameters and rule problems
 	ctx:on("doctor", function(checks)
 		local m = llm.current(llm, ctx)
@@ -336,12 +360,14 @@ return function(D)
 			table.insert(parts, 1, ("route %s (%s)"):format(tostring(e.route), e.route_source))
 		end
 		local probs = P.problems()
+		local lost = uncarried()
 		checks[#checks + 1] = {
 			name = "model params",
 			ok = #probs == 0,
-			warn = #probs > 0,
+			warn = #probs > 0 or #lost > 0,
 			detail = (#parts > 0 and table.concat(parts, "; ") or "none")
-				.. (#probs > 0 and (" · " .. table.concat(probs, "; ")) or ""),
+				.. (#probs > 0 and (" · " .. table.concat(probs, "; ")) or "")
+				.. (#lost > 0 and (" · sub-agents run without: " .. table.concat(lost, "; ")) or ""),
 		}
 	end)
 end

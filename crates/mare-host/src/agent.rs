@@ -384,6 +384,8 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     lua.set_app_data(ChildEventsRx(std::sync::Mutex::new(Some(rx))));
     let t = lua.create_table()?;
     t.set("spawn", lua.create_function(spawn)?)?;
+    // what of a config value would not reach a sub-agent's VM (functions it can't carry)
+    t.set("uncarried", lua.create_function(|lua, v: Value| mare_shared::carry::uncarried(lua, v))?)?;
     crate::approvals::proposed_rule::install(lua, &t)?;
     mare.set("agent", t)?;
     Ok(())
