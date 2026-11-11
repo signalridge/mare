@@ -574,6 +574,9 @@ function SessionService:entries() end
 ---@param leaf? string
 ---@return table[]
 function SessionService:path_to(leaf) end
+--- The id of the entry the session continues from (nil before the first message).
+---@return string|nil
+function SessionService:leaf() end
 ---@async
 ---@param path string
 function SessionService:load(path) end
@@ -604,6 +607,14 @@ function SessionService:rewind_conversation(before, opts) end
 ---@param all? boolean
 ---@return table[]
 function SessionService:list(all) end
+
+--- `status` service (built-in `status` plugin, SPEC §5.10): the unified agent state. Replaceable
+--- as a whole; a replacement provides the same method.
+---@class mare.StatusService
+local StatusService = {}
+--- The current state.
+---@return mare.Status
+function StatusService:get() end
 
 ---@class mare.ContextService
 local ContextService = {}
@@ -751,6 +762,7 @@ function UiService:key(key, fn, desc) end
 ---@field compact mare.CompactService
 ---@field usage mare.UsageService
 ---@field ui mare.UiService
+---@field status mare.StatusService
 ---@field [string] any other injected services
 ---@class mare.PolicyVote
 ---@field decision "allow"|"deny"|"ask"

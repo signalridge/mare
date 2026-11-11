@@ -3,8 +3,8 @@
 -- module searcher only serves a built-in its own `<name>.*` modules plus this one reserved
 -- module (crates/mare-kernel `BUILTIN_SHARED`), and it loads in a fresh isolated env, so it
 -- must stay pure: locals only, nothing beyond what every plugin already has through `mare`.
--- Not a public API (no `mare.*` addition): a user plugin reaching it by `require` gets nothing
--- it couldn't write itself.
+-- Any plugin may `require` it (typed in types/mare_lib.lua); it adds no `mare.*` API and gives a
+-- user plugin nothing it couldn't write itself.
 
 local M = {}
 

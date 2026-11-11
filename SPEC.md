@@ -304,7 +304,7 @@ return {
 
 命令、快捷键、工具从启动起就都在（补全、`/help`、工具声明都完整，请求前缀稳定），只是实现推迟到第一次使用。
 
-**内置插件共用的 Lua 工具函数**放在一个共享模块里（`preset/plugins/lua/mare_lib.lua`，内置插件都可以 `require "mare_lib"`），用来去掉重复实现：`parse_args`（原来 3 份）、`retry_after_from_text`（2 份）、表复制 `copy_deep`（2 份）、相对路径 `rel`（2 份）、`load_state` / `save_state`（3 份）；字符串截断统一用 `mare.text.trunc_width` / `mare.text.cut`，`~` 展开统一用 `paths::expand`。**例外**：`tools` 的 `canon()`（`lua/tools/approval.lua`） 不改用 `mare.json.encode`，因为后者会把 NaN 和无穷大变成 `null`、还会丢掉 `x-mare-order`，拿来算审批哈希不等价；`mcp` 的 `canon()`（`lua/mcp/approvals.lua`）也不改，它的哈希存在 `mcp-approvals.json` 里，改了会让已有的审批失效。内置插件里比较重的照这个结构拆分：已经拆了 `commands` 的命令处理函数、`mcp` 的 `/mcp` 面板、`session` 的 `/tree` 和会话选择器、`shell-mode` 的执行与渲染、图片渲染，以及 `compact` 的裁剪与图片卸载投影（`compact/projection`）、摘要阶段与运行循环（`compact/stages`），以及按来源统计上下文占用的 `compact/context`（`measure({by_source})` 用；`/context` 命令只由 context 插件提供）。
+**内置插件共用的 Lua 工具函数**放在一个共享模块里（`preset/plugins/lua/mare_lib.lua`，任何插件都可以 `require "mare_lib"`，类型在 `types/mare_lib.lua`；它只包装每个插件本来就有的 `mare` 接口，不算特权），用来去掉重复实现：`parse_args`（原来 3 份）、`retry_after_from_text`（2 份）、表复制 `copy_deep`（2 份）、相对路径 `rel`（2 份）、`load_state` / `save_state`（3 份）；字符串截断统一用 `mare.text.trunc_width` / `mare.text.cut`，`~` 展开统一用 `paths::expand`。**例外**：`tools` 的 `canon()`（`lua/tools/approval.lua`） 不改用 `mare.json.encode`，因为后者会把 NaN 和无穷大变成 `null`、还会丢掉 `x-mare-order`，拿来算审批哈希不等价；`mcp` 的 `canon()`（`lua/mcp/approvals.lua`）也不改，它的哈希存在 `mcp-approvals.json` 里，改了会让已有的审批失效。内置插件里比较重的照这个结构拆分：已经拆了 `commands` 的命令处理函数、`mcp` 的 `/mcp` 面板、`session` 的 `/tree` 和会话选择器、`shell-mode` 的执行与渲染、图片渲染，以及 `compact` 的裁剪与图片卸载投影（`compact/projection`）、摘要阶段与运行循环（`compact/stages`），以及按来源统计上下文占用的 `compact/context`（`measure({by_source})` 用；`/context` 命令只由 context 插件提供）。
 
 **不能推迟的**：核心插件、主题和快捷键（第一帧要用）、工具声明（第一次请求就要用，且要保证前缀稳定）。
 
@@ -1264,7 +1264,7 @@ mare.plugin("permissions", {
 - `working`：一轮正在进行，或者有后台任务、子代理、`workflow/*` 在跑；`message` 来自当前的工具调用（工具名加参数摘要），workflow 运行时显示“workflow 完成数/总数”；
 - `blocked`：在等用户回应：审批、`ui.select` / `ui.input` / `ui.confirm`、确认计划、sudo（`ui/wait-*` 事件）；`message` 写在等什么；
 - `idle`：没有任何工作在进行；
-- 状态栏、终端通知、终端标题（OSC 0/2）、RPC 都读这一份状态，不各自重复判断。
+- 状态栏、终端通知、终端标题（OSC 0/2）、RPC 都读这一份状态，不各自重复判断。它通过 `status` 服务的 `get()` 读取（服务定义 `mare.StatusService` 在 `types/mare/services.lua`，状态的类型是 `mare.Status`），替换 `status` 插件时提供同一个方法即可。
 
 #### 二、回调
 
