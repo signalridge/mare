@@ -255,7 +255,7 @@ mod tests {
     /// Regenerate assets/ from the curated grammar sources in assets/syntaxes (sublimehq/Packages
     /// at the commit syntect's defaults use) + one theme.
     #[test]
-    #[ignore]
+    #[ignore = "asset generator, not a test: regenerates assets/ when run with --ignored"]
     fn gen_syntax_assets() {
         use syntect::highlighting::ThemeSet;
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/syntaxes");
@@ -282,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "asset generator, not a test: regenerates the light theme asset when run with --ignored"]
     fn gen_light_theme_asset() {
         let mut ts = syntect::highlighting::ThemeSet::load_defaults();
         let th = ts.themes.remove("InspiredGitHub").unwrap();

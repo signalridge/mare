@@ -25,9 +25,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
       - run: cargo fmt --check
+      # every library runs its unit tests and doctests (no test = false / doctest = false in a [lib])
+      - run: sh scripts/check_test_flags.sh
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # one process per test (MARE_HOME is process-wide); profile in .config/nextest.toml
       - run: cargo nextest run --workspace --profile ci
+      # nextest doesn't run doctests
+      - run: cargo test --workspace --doc
       # a retry keeps one loaded runner from failing CI, but a test that passed only on its retry
       # is a flaky test: name it in the job summary and fail the job (junit: <flakyFailure>)
       - name: Fail on tests that passed only after a retry

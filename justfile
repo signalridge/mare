@@ -12,10 +12,13 @@ lint:
     cargo fmt --check
     cargo clippy --workspace --all-targets -- -D warnings
     stylua --check crates/mare-plugin/preset
+    sh scripts/check_test_flags.sh
 
 # nextest when installed (a process per test, parallel); plain cargo test otherwise
 test *args:
     if command -v cargo-nextest >/dev/null; then cargo nextest run --workspace {{args}}; else cargo test --workspace {{args}}; fi
+    # nextest doesn't run doctests
+    cargo test --workspace --doc
 
 check: lint test
 

@@ -16,6 +16,3 @@ serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
 
-[lib]
-# no doctests in this crate; skipping them saves a rustdoc compile per crate on `cargo test`
-doctest = false

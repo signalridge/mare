@@ -247,7 +247,7 @@ fn concurrent_writers_from_processes() {
 
 /// `cargo test -p mare-store bench_500 -- --ignored --nocapture`
 #[test]
-#[ignore]
+#[ignore = "benchmark, not a test: run by hand with --ignored --nocapture"]
 fn bench_500_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("sessions");

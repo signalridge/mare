@@ -25,6 +25,3 @@ windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 [dev-dependencies]
 tempfile.workspace = true
 
-[lib]
-# no doctests in this crate; skipping them saves a rustdoc compile per crate on `cargo test`
-doctest = false

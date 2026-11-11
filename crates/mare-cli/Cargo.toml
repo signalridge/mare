@@ -17,10 +17,6 @@ autobins = false
 # the TUI app in-process (`testkit`, SPEC §8 TUI e2e); `src/bin/mare.rs` is the thin binary.
 [lib]
 path = "src/main.rs"
-doctest = false
-# unit-testable logic lives in library crates (mare-tui term_input/termdetect, …); an own unit-test
-# harness would only cost an extra link on every `cargo test`
-test = false
 
 [[bin]]
 name = "mare"

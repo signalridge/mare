@@ -21,6 +21,3 @@ tracing.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
-[lib]
-# no doctests in this crate; skipping them saves a rustdoc compile per crate on `cargo test`
-doctest = false
