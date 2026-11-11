@@ -1,8 +1,7 @@
 name: CI
+# private-repo Actions minutes ran out: manual only; restore `push: {branches: [main]}` and `pull_request:` when the repo is public
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
