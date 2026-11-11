@@ -1,0 +1,166 @@
+-- context.slash: prompt templates and the /<template>, /skill:<name> and /skills commands;
+-- part of the `context` plugin (plugins/context.lua), loaded at the start of its apply (SPEC §3.2.1).
+return function(D)
+	local ctx, cfg, context = D.ctx, D.cfg, D.context
+	local frontmatter, one_line = D.frontmatter, D.one_line
+	local load_skills, pkg_prompt_dirs = D.skills.load_skills, D.skills.pkg_prompt_dirs
+
+	-- prompt templates (pi prompt-templates.md): `/name [args]` sends the template with
+	-- $1…, $@ / $ARGUMENTS, ${1:-default}, ${@:-default}, ${@:N}, ${@:N:L} filled in
+	local function expand_template(body, args)
+		local argv = args and args ~= "" and mare.text.shell_split(args) or nil
+		if not argv then
+			argv = {}
+			for w in (args or ""):gmatch("%S+") do
+				argv[#argv + 1] = w
+			end
+		end
+		local function slice(n, l)
+			local out = {}
+			for i = n, l and (n + l - 1) or #argv do
+				if argv[i] then
+					out[#out + 1] = argv[i]
+				end
+			end
+			return table.concat(out, " ")
+		end
+		body = body:gsub("%${@:(%d+):(%d+)}", function(n, l)
+			return slice(tonumber(n), tonumber(l))
+		end)
+		body = body:gsub("%${@:(%d+)}", function(n)
+			return slice(tonumber(n))
+		end)
+		body = body:gsub("%${@:%-(.-)}", function(d)
+			return #argv > 0 and slice(1) or d
+		end)
+		body = body:gsub("%${(%d+):%-(.-)}", function(i, d)
+			local v = argv[tonumber(i)]
+			return (v and v ~= "") and v or d
+		end)
+		body = body:gsub("%$ARGUMENTS", function()
+			return slice(1)
+		end)
+		body = body:gsub("%$@", function()
+			return slice(1)
+		end)
+		body = body:gsub("%$(%d)", function(i)
+			return argv[tonumber(i)] or ""
+		end)
+		return body
+	end
+	context.expand_template = function(_, _, body, args)
+		return expand_template(body, args)
+	end
+	local function load_templates()
+		local out, seen = {}, {}
+		-- later directories win on a name clash (the project overrides the user, the user
+		-- overrides a package)
+		local dirs = {}
+		for _, dir in ipairs(pkg_prompt_dirs) do
+			dirs[#dirs + 1] = { dir = dir, package = true }
+		end
+		for _, dir in ipairs(cfg.prompt_dirs or { mare.paths.config .. "/prompts", ".mare/prompts" }) do
+			dirs[#dirs + 1] = { dir = dir }
+		end
+		for _, d in ipairs(dirs) do
+			local dir = d.dir
+			local project = not d.package and not dir:match("^~") and not dir:match("^/") and not dir:match("^%a:[/\\]")
+			if not project or mare.trusted then
+				local root = mare.fs.resolve(dir)
+				for _, e in ipairs(mare.fs.list(root)) do
+					local name = e.kind == "file" and e.name:match("^(.+)%.md$")
+					if name then
+						local path = root .. "/" .. e.name
+						if not seen[name] then
+							out[#out + 1] = name
+						end
+						seen[name] = path
+					end
+				end
+			end
+		end
+		local list = {}
+		for _, name in ipairs(out) do
+			list[#list + 1] = { name = name, path = seen[name] }
+		end
+		return list
+	end
+	function context.templates(_, _)
+		return load_templates()
+	end
+
+	-- /skill:name [args] — force-load a skill: its instructions go in as a user message
+	if ctx.commands then
+		for _, tp in ipairs(load_templates()) do
+			-- never shadow an existing command (built-in or another plugin's)
+			if ctx.commands:get(tp.name) then
+				ctx:log("warn", ("prompt template /%s skipped: a command with that name exists"):format(tp.name))
+				goto continue
+			end
+			local text = mare.fs.read(tp.path) or ""
+			local fm, body, warn = frontmatter(text)
+			if warn then
+				ctx:log("warn", ("prompt template %s: %s"):format(tp.path, warn))
+			end
+			local desc = type(fm.description) == "string" and fm.description ~= "" and fm.description
+				or (body:match("^%s*([^\n]+)") or tp.name)
+			ctx.commands:register(tp.name, {
+				description = mare.text.trunc_width(one_line(desc), 60),
+				-- Claude Code `argument-hint`: shown dim after the name in the `/` menu
+				args = type(fm["argument-hint"]) == "string" and fm["argument-hint"] or nil,
+				run = function(args)
+					if ctx.agent then
+						local filled = expand_template(body, args)
+						ctx:spawn(function()
+							ctx.agent:prompt(filled)
+						end)
+					end
+				end,
+			})
+			::continue::
+		end
+		for _, sk in ipairs(load_skills()) do
+			ctx.commands:register("skill:" .. sk.name, {
+				description = mare.text.trunc_width(one_line(sk.description), 60),
+				args = sk.argument_hint,
+				run = function(args)
+					local _, body = frontmatter(mare.fs.read(sk.path) or "")
+					local dir = string.match(sk.path, "^(.*)/[^/]+$")
+					local text = ('<skill name="%s" location="%s">\nReferences are relative to %s.\n\n%s\n</skill>'):format(
+						sk.name,
+						sk.path,
+						dir,
+						body
+					)
+					if args and args ~= "" then
+						text = text .. "\n\n" .. args
+					end
+					if ctx.agent then
+						ctx:spawn(function()
+							ctx.agent:prompt(text)
+						end)
+					end
+				end,
+			})
+		end
+		-- /skills also lists what the scan warned about or skipped (SPEC §5.5: warnings are
+		-- shown there and in doctor, never as a startup interruption)
+		local base = ctx.commands:get("skills")
+		if base then
+			ctx.commands:register("skills", {
+				description = base.description,
+				run = function(args)
+					local probs = context.skill_problems(context, ctx)
+					if #probs > 0 then
+						local lines = { ("Skill warnings (%d):"):format(#probs) }
+						for _, pr in ipairs(probs) do
+							lines[#lines + 1] = ("%s %s: %s"):format(pr.skipped and "✗" or "!", pr.path, pr.message)
+						end
+						ui.notify(table.concat(lines, "\n"), "warning")
+					end
+					return base.run(args)
+				end,
+			})
+		end
+	end
+end
