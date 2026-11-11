@@ -438,9 +438,9 @@ impl App {
         let sep = Span::styled(" · ", theme.fg("subtle"));
         let mut left: Vec<Span> = vec![Span::raw("  ")];
         let mut right: Vec<Span> = vec![];
-        // spans of the first left segment (the permission-mode badge): kept when narrow
+        // the left segments flagged `keep` (the permission-mode badge): whole when narrow
         let mut badge_end = 0;
-        for ((align, _, _), n) in &self.status {
+        for ((align, _, _), (n, keep)) in &self.status {
             let spans: Vec<Span> =
                 render_node(n, w, theme, frame).into_iter().next().map(|l| l.spans).unwrap_or_default();
             if spans.is_empty() {
@@ -451,7 +451,7 @@ impl App {
                 target.push(sep.clone());
             }
             target.extend(spans);
-            if align != "right" && badge_end == 0 {
+            if align != "right" && *keep {
                 badge_end = left.len();
             }
         }

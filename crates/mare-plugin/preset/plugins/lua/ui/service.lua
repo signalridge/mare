@@ -39,7 +39,7 @@ return function(D)
 	local function redraw_status()
 		local ok, left, right = pcall(U.Status.render, U.Status)
 		if ok then
-			U.set_status("left", "left", left, 0)
+			U.set_status("left", "left", left, 0, true)
 			U.set_status("right", "right", right, 0)
 		end
 	end

@@ -71,10 +71,10 @@ impl App {
                     self.widgets.insert((slot, order, id), n);
                 }
             }
-            UiCmd::Status { id, align, order, node } => {
+            UiCmd::Status { id, align, order, node, keep } => {
                 self.status.retain(|k, _| k.2 != id);
                 if let Some(n) = node {
-                    self.status.insert((align, order, id), n);
+                    self.status.insert((align, order, id), (n, keep));
                 }
             }
             UiCmd::Working { label, detail, background } => match label {

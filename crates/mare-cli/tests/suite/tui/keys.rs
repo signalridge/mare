@@ -451,6 +451,30 @@ async fn the_background_hint_follows_the_flag_not_the_label() {
     .await
 }
 
+/// `set_status(.., keep)`: on a narrow terminal a kept left segment stays whole while the rest
+/// of the bar gives way; without the flag nothing is privileged.
+#[tokio::test]
+async fn a_kept_status_segment_stays_whole_on_a_narrow_bar() {
+    local(async {
+        let mut t = Term::new(json!([]), 40, 20).await;
+        let set = |keep: bool| {
+            format!(
+                r#"local ui = mare.ui
+                   ui.set_status("left", "left", nil)
+                   ui.set_status("a", "left", ui.Line({{ ui.Span(("A"):rep(20)) }}), 0, {keep})
+                   ui.set_status("b", "left", ui.Line({{ ui.Span(("B"):rep(10)) }}), 1)
+                   ui.set_status("r", "right", ui.Line({{ ui.Span(("R"):rep(30)) }}), 0)"#
+            )
+        };
+        let (a, r) = ("A".repeat(20), "R".repeat(30));
+        exec(&t.vt.host, &set(false)).await;
+        t.until("the plain bar", |s| s.contains(&r) && !s.contains(&a)).await;
+        exec(&t.vt.host, &set(true)).await;
+        t.until("the kept segment", |s| s.contains(&a) && !s.contains(&r)).await;
+    })
+    .await
+}
+
 /// The Lua action contract (design note B1 §4.2): an action that returns `false` declines and
 /// the key goes on to the editor; one that yields first has taken the key and still finishes; an
 /// error takes the key and shows a notice.

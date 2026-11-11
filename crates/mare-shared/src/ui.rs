@@ -186,6 +186,8 @@ pub enum UiCmd {
         align: String,
         order: i64,
         node: Option<Node>,
+        /// a left segment that stays whole on a narrow terminal (the rest gives way first)
+        keep: bool,
     },
     Working {
         label: Option<String>,

@@ -307,7 +307,8 @@ function ui.set_widget(id, slot, node, order) end
 ---@param align "left"|"right"|nil
 ---@param node mare.Node
 ---@param order? integer
-function ui.set_status(id, align, node, order) end
+---@param keep? boolean a left segment that stays whole on a narrow terminal while the rest gives way
+function ui.set_status(id, align, node, order, keep) end
 ---@param label string|nil
 ---@param detail? string
 ---@param opts? { background?: boolean } `background`: a shell command the background key can move aside (the core shows the key hint)

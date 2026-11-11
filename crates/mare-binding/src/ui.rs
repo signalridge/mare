@@ -387,24 +387,27 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
             Ok(())
         })?,
     )?;
-    // set_status(id, align, node|nil, order)
+    // set_status(id, align, node|nil, order, keep) — `keep`: stays whole on a narrow terminal
     let s = sh!();
     ui.set(
         "set_status",
-        lua.create_function(move |_, (id, align, v, order): (String, Option<String>, Value, Option<i64>)| {
-            let theme = s.theme.read().unwrap().clone();
-            let node = match v {
-                Value::Nil => None,
-                v => Some(node_from(&theme, v)?),
-            };
-            s.send(UiCmd::Status {
-                id,
-                align: align.unwrap_or_else(|| "left".into()),
-                order: order.unwrap_or(0),
-                node,
-            });
-            Ok(())
-        })?,
+        lua.create_function(
+            move |_, (id, align, v, order, keep): (String, Option<String>, Value, Option<i64>, Option<bool>)| {
+                let theme = s.theme.read().unwrap().clone();
+                let node = match v {
+                    Value::Nil => None,
+                    v => Some(node_from(&theme, v)?),
+                };
+                s.send(UiCmd::Status {
+                    id,
+                    align: align.unwrap_or_else(|| "left".into()),
+                    order: order.unwrap_or(0),
+                    node,
+                    keep: keep.unwrap_or(false),
+                });
+                Ok(())
+            },
+        )?,
     )?;
     // working(label|nil, detail, {background = true}) — `background`: a shell command the
     // background key can move aside

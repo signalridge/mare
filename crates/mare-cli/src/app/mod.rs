@@ -108,7 +108,7 @@ struct App {
     blocks: Vec<Block>,
     committed: usize,
     widgets: BTreeMap<(String, i64, String), Node>,
-    status: BTreeMap<(String, i64, String), Node>,
+    status: BTreeMap<(String, i64, String), (Node, bool)>,
     working: Option<(String, Option<String>, Instant, bool)>,
     /// notification cards (newest last), auto-dismissed (SPEC §6.3.1)
     notices: Vec<(String, String, Instant)>,
