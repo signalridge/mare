@@ -128,6 +128,9 @@ pub struct SetupState {
     pub helper_sha256: String,
     /// paths that received a deny-read ACE
     pub deny_read: Vec<PathBuf>,
+    /// those of them the user configured (`sandbox.deny_read`, `--deny-read`), not the built-in
+    /// defaults; `None` = a setup from before the split ([`SetupState::user_deny_read`])
+    pub deny_read_user: Option<Vec<PathBuf>>,
     /// file the accounts must not be able to read (self-test)
     pub canary: PathBuf,
     pub proxy_range: (u16, u16),
@@ -146,6 +149,7 @@ impl SetupState {
             "helper": self.helper.to_string_lossy(),
             "helper_sha256": self.helper_sha256,
             "deny_read": self.deny_read.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
+            "deny_read_user": self.deny_read_user.as_ref().map(|v| v.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>()),
             "canary": self.canary.to_string_lossy(),
             "proxy_range": [self.proxy_range.0, self.proxy_range.1],
             "wfp_filters": self.wfp_filters,
@@ -178,6 +182,10 @@ impl SetupState {
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(Value::as_str).map(PathBuf::from).collect())
                 .unwrap_or_default(),
+            deny_read_user: v
+                .get("deny_read_user")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(PathBuf::from).collect()),
             canary: PathBuf::from(s("canary")?),
             proxy_range: range,
             wfp_filters: v.get("wfp_filters").and_then(Value::as_u64).unwrap_or(0),
@@ -200,6 +208,22 @@ impl SetupState {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let body = serde_json::to_string_pretty(&self.to_json()).map_err(|e| e.to_string())?;
         std::fs::write(setup_file(dir), body).map_err(|e| e.to_string())
+    }
+
+    /// The deny-read entries the user configured (SPEC §5.9, user decision DENYREAD2 option B,
+    /// after Codex: only a policy's explicit deny entries reach the Windows ACLs and make
+    /// escalations stay sandboxed — `windows-sandbox-rs/src/identity.rs:154`, `unified_exec/
+    /// backends/elevated.rs:125`, `protocol/src/permissions.rs:463`). The built-in `defaults`
+    /// still get their ACE but don't count. A setup from before the split recorded no origin:
+    /// whatever isn't a default is taken as the user's.
+    pub fn user_deny_read(&self, defaults: &[PathBuf]) -> Vec<PathBuf> {
+        match &self.deny_read_user {
+            Some(v) => v.clone(),
+            None => {
+                let d: std::collections::HashSet<String> = defaults.iter().map(|p| path_key(p)).collect();
+                self.deny_read.iter().filter(|p| !d.contains(&path_key(p))).cloned().collect()
+            }
+        }
     }
 
     /// The account for a policy: an open network uses the unfiltered account.
@@ -262,6 +286,19 @@ pub fn default_deny_read(home: &Path, local_appdata: Option<&Path>, appdata: Opt
     v
 }
 
+/// [`default_deny_read`] for this process's profile (`%USERPROFILE%`, `%LOCALAPPDATA%`,
+/// `%APPDATA%`).
+pub fn env_default_deny_read() -> Vec<PathBuf> {
+    let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    let home = env("USERPROFILE").or_else(|| env("HOME")).unwrap_or_default();
+    default_deny_read(&home, env("LOCALAPPDATA").as_deref(), env("APPDATA").as_deref())
+}
+
+/// Case-insensitive comparison key of a Windows path.
+pub fn path_key(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_ascii_lowercase()
+}
+
 /// The deny list: defaults (unless disabled) plus configured extras, de-duplicated
 /// case-insensitively (Windows paths).
 pub fn deny_read_list(defaults: Vec<PathBuf>, extra: &[PathBuf], use_defaults: bool) -> Vec<PathBuf> {
@@ -269,8 +306,7 @@ pub fn deny_read_list(defaults: Vec<PathBuf>, extra: &[PathBuf], use_defaults: b
     let mut seen = std::collections::HashSet::new();
     let base = if use_defaults { defaults } else { vec![] };
     for p in base.into_iter().chain(extra.iter().cloned()) {
-        let key = p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_ascii_lowercase();
-        if seen.insert(key) {
+        if seen.insert(path_key(&p)) {
             out.push(p);
         }
     }
@@ -407,6 +443,15 @@ pub fn active_account(network_open: bool) -> Option<&'static Account> {
     match gate() {
         Gate::Full(s) => Some(s.account(network_open)),
         _ => None,
+    }
+}
+
+/// The active enhanced tier denies reads the user configured (not only the built-in defaults):
+/// an approved escalation must then stay in the sandbox ([`crate::deny_read::keep`]).
+pub fn user_deny_read_active() -> bool {
+    match gate() {
+        Gate::Full(s) => !s.user_deny_read(&env_default_deny_read()).is_empty(),
+        _ => false,
     }
 }
 
@@ -549,6 +594,7 @@ mod tests {
             helper: helper.clone(),
             helper_sha256: sha256_file(&helper).unwrap(),
             deny_read: vec![dir.join(".ssh")],
+            deny_read_user: Some(vec![]),
             canary: dir.join("canary.txt"),
             proxy_range: PROXY_PORT_RANGE,
             wfp_filters: 4,
@@ -591,6 +637,33 @@ mod tests {
         assert_eq!(s.account(true).name, USER_ONLINE);
         assert_eq!(s.account(false).name, USER_OFFLINE);
         assert_eq!(SetupState::load(&d.path().join("none")).unwrap(), None);
+    }
+
+    /// DENYREAD2 option B: only the user's own deny-read entries count, recorded apart from the
+    /// built-in defaults; a setup from before the split counts whatever isn't a default.
+    #[test]
+    fn only_user_deny_read_entries_count() {
+        let d = tempfile::tempdir().unwrap();
+        let home = Path::new("/home/u");
+        let defaults = default_deny_read(home, None, None);
+        let mut s = state(d.path());
+        s.deny_read = vec![home.join(".ssh"), home.join(".aws")];
+        s.deny_read_user = Some(vec![]);
+        assert!(s.user_deny_read(&defaults).is_empty(), "defaults only");
+        // a user entry, even one that is also a default, counts once recorded as the user's
+        s.deny_read.push(PathBuf::from("/data/secret"));
+        s.deny_read_user = Some(vec![home.join(".ssh"), PathBuf::from("/data/secret")]);
+        assert_eq!(s.user_deny_read(&defaults).len(), 2);
+        s.save(d.path()).unwrap();
+        assert_eq!(SetupState::load(d.path()).unwrap().unwrap().deny_read_user, s.deny_read_user);
+        // legacy file (no `deny_read_user`): non-defaults are the user's, compared case-insensitively
+        let mut v = s.to_json();
+        v.as_object_mut().unwrap().remove("deny_read_user");
+        let mut legacy = SetupState::from_json(&v).unwrap();
+        assert_eq!(legacy.deny_read_user, None);
+        assert_eq!(legacy.user_deny_read(&defaults), vec![PathBuf::from("/data/secret")]);
+        legacy.deny_read = vec![PathBuf::from("/HOME/u/.SSH")];
+        assert!(legacy.user_deny_read(&defaults).is_empty());
     }
 
     #[test]

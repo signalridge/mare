@@ -17,6 +17,13 @@
 //! Without a read restriction nothing changes: an approved escalation leaves the sandbox. A
 //! backend that can't enforce `fs_read` refuses such a call ([`refusal`]) instead of dropping the
 //! restriction.
+//!
+//! The Windows enhanced tier denies reads on its own (deny-read ACEs on the sandbox accounts).
+//! Only the entries the user configured count as denied reads (user decision DENYREAD2 option B,
+//! after Codex, where only a policy's explicit deny entries reach the ACLs and keep escalations
+//! sandboxed: `windows-sandbox-rs/src/identity.rs:154`, `protocol/src/permissions.rs:463`): with
+//! one, an approved escalation runs with the session's sandbox; with the built-in defaults alone
+//! (`~/.ssh`, `~/.aws`, …) it leaves the sandbox as approved ([`decide`]).
 
 use std::path::PathBuf;
 
@@ -66,9 +73,22 @@ pub(crate) fn intersect_pinned(a: &Policy, b: &Policy, out: &mut Policy) {
 /// [`crate::exec_ctx::active`]). `None` in and out = unconfined.
 pub fn keep(lua: &Lua, effective: Option<Policy>) -> Option<Policy> {
     let session = crate::ossandbox::enforce_ceiling(lua, crate::ossandbox::current(lua));
-    match session.filter(|s| s.restrict_read) {
-        Some(s) => Some(preserve(effective, &s)),
-        None => effective,
+    let acl = session.is_some()
+        && crate::ossandbox::backend() == Backend::WinUser
+        && crate::winsandbox_user::user_deny_read_active();
+    decide(effective, session, acl)
+}
+
+/// [`keep`] given the session's effective policy and whether the active backend denies reads
+/// the user configured on its own (`acl`: the Windows enhanced tier's user deny-read entries).
+pub fn decide(effective: Option<Policy>, session: Option<Policy>, acl: bool) -> Option<Policy> {
+    match session {
+        Some(s) if s.restrict_read => Some(preserve(effective, &s)),
+        // the deny-read ACEs bind every sandboxed process: an unconfined call takes the
+        // session's sandbox (Codex `RequireEscalated` → `UseDefault`), anything else already
+        // runs inside one
+        Some(s) if acl => Some(effective.unwrap_or(s)),
+        _ => effective,
     }
 }
 
@@ -133,11 +153,16 @@ pub fn capability_line(b: Backend, caps: &[Cap]) -> (bool, String) {
         );
     }
     if caps.contains(&Cap::FsRead) {
+        let win = if b == Backend::WinUser {
+            "; so do they under deny-read entries you configured (sandbox.deny_read, not the built-in defaults)"
+        } else {
+            ""
+        };
         (
             true,
             format!(
                 "escalations under restricted reads: stay sandboxed with the denied reads kept ({} enforces fs_read); \
-                 only the approved network / writable roots widen",
+                 only the approved network / writable roots widen{win}",
                 b.name()
             ),
         )
@@ -145,9 +170,10 @@ pub fn capability_line(b: Backend, caps: &[Cap]) -> (bool, String) {
         (
             false,
             format!(
-                "escalations under restricted reads: refused — {} can't enforce fs_read ({SANDBOX_INSUFFICIENT}); \
+                "escalations under restricted reads: refused — {} can't enforce fs_read{} ({SANDBOX_INSUFFICIENT}); \
                  without a read restriction they leave the sandbox as approved",
-                b.name()
+                b.name(),
+                crate::read_mask::no_fs_read_reason(b)
             ),
         )
     }
@@ -209,6 +235,35 @@ mod tests {
         assert!(narrowed.reads_pinned && !narrowed.can_read(&extra.join("secret")));
     }
 
+    /// DENYREAD2 option B (Windows enhanced tier): its built-in deny-read defaults don't keep an
+    /// escalation sandboxed, a user-configured entry does (`acl`), as Codex's explicit deny
+    /// entries do.
+    #[test]
+    fn only_user_deny_read_entries_keep_an_escalation_sandboxed() {
+        let lua = Lua::new();
+        let (_t, ws, extra) = dirs();
+        let session = policy(&lua, r#"{ level = "workspace-write", network = false }"#, &ws).unwrap();
+        // defaults only (acl = false): an approved `all` escalation leaves the sandbox
+        assert!(decide(None, Some(session.clone()), false).is_none());
+        // a user entry (acl = true): it runs with the session's sandbox, reads untouched
+        let kept = decide(None, Some(session.clone()), true).expect("stays sandboxed");
+        assert_eq!(kept.level, session.level);
+        assert!(!kept.restrict_read && !kept.reads_pinned, "the ACEs deny the reads, not the policy");
+        assert!(!kept.can_write(Path::new("/usr/mare-denyread2-out")), "the session's write roots only");
+        // an increment keeps what it was granted either way
+        lua.globals().set("EXTRA", extra.to_string_lossy().to_string()).unwrap();
+        let inc = policy(&lua, r#"{ level = "workspace-write", writable = { EXTRA }, network = true }"#, &ws);
+        let got = decide(inc, Some(session.clone()), true).unwrap();
+        assert!(got.can_write(&extra.join("out")) && matches!(got.network, Network::Open));
+        // reverse: no session sandbox (danger-full-access) → nothing to keep, even with entries
+        assert!(decide(None, None, true).is_none());
+        // a read restriction still wins over both
+        let restricted = policy(&lua, r#"{ level = "workspace-write", restrict_read = true }"#, &ws).unwrap();
+        for acl in [false, true] {
+            assert!(decide(None, Some(restricted.clone()), acl).unwrap().reads_pinned);
+        }
+    }
+
     #[test]
     fn a_policy_within_the_session_reads_is_untouched() {
         let lua = Lua::new();
@@ -234,14 +289,20 @@ mod tests {
     fn a_backend_without_fs_read_reports_the_refusal() {
         let (ok, line) = capability_line(Backend::Landlock { partial: false }, &[Cap::FsWrite, Cap::NetBlock]);
         assert!(!ok && line.contains("refused") && line.contains("landlock") && line.contains("fs_read"), "{line}");
+        assert!(line.contains("probe failed"), "the reason shows: {line}");
         let (ok, line) = capability_line(Backend::Bwrap, &[Cap::FsWrite, Cap::NetBlock, Cap::UnixSocket]);
-        assert!(!ok && line.contains("bwrap"), "{line}");
+        assert!(!ok && line.contains("bwrap") && line.contains("read-masking probe failed"), "{line}");
         let (ok, line) = capability_line(Backend::WinAcl, &[Cap::FsWrite, Cap::UnixSocket]);
         assert!(!ok && line.contains("windows-acl"), "{line}");
         let (ok, line) = capability_line(Backend::Seatbelt, &[Cap::FsRead, Cap::FsWrite]);
-        assert!(ok && line.contains("stay sandboxed"), "{line}");
-        let (ok, _) = capability_line(Backend::WinUser, &Cap::ALL);
-        assert!(ok);
+        assert!(ok && line.contains("stay sandboxed") && !line.contains("deny_read"), "{line}");
+        // DENYREAD2: the Linux backends keep escalations sandboxed once their probe found fs_read
+        for b in [Backend::Bwrap, Backend::Landlock { partial: false }] {
+            let (ok, line) = capability_line(b, &[Cap::FsRead, Cap::FsWrite]);
+            assert!(ok && line.contains("stay sandboxed") && line.contains(b.name()), "{line}");
+        }
+        let (ok, line) = capability_line(Backend::WinUser, &Cap::ALL);
+        assert!(ok && line.contains("not the built-in defaults"), "{line}");
         assert!(!capability_line(Backend::None, &[]).0);
         let r = refusal(Backend::Bwrap);
         assert!(r.starts_with(SANDBOX_INSUFFICIENT) && r.contains("fs_read") && r.contains("stays sandboxed"), "{r}");

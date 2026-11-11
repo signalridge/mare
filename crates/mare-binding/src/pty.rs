@@ -333,18 +333,18 @@ fn spawn_bridged(s: &Spec, p: &Prepared, tx: mpsc::UnboundedSender<Vec<u8>>) -> 
 /// set: no ptrace / process_vm_*); bubblewrap only when Unix sockets are restricted.
 #[cfg(target_os = "linux")]
 fn pre_exec_restrict(w: &super::ossandbox::Wrapped) -> mlua::Result<Option<PreExec>> {
-    if w.landlock_rw.is_none() && !w.socket_block.any() {
+    if w.landlock.is_none() && !w.socket_block.any() {
         return Ok(None);
     }
-    let rw = w.landlock_rw.clone();
+    let rw = w.landlock.clone();
     let filter = super::ossandbox::seccomp_filter(w.socket_block).map_err(rt_err)?;
-    Ok(Some(Box::new(move || super::ossandbox::child_restrict(rw.as_deref(), Some(&filter)))))
+    Ok(Some(Box::new(move || super::ossandbox::child_restrict(rw.as_ref(), Some(&filter)))))
 }
 
 /// Only Linux backends restrict in the child (Seatbelt wraps; Windows bridges).
 #[cfg(not(target_os = "linux"))]
 fn pre_exec_restrict(w: &super::ossandbox::Wrapped) -> mlua::Result<Option<PreExec>> {
-    let _ = (&w.landlock_rw, w.socket_block);
+    let _ = (&w.landlock, w.socket_block);
     Ok(None)
 }
 
@@ -366,8 +366,8 @@ fn spawn(lua: &Lua, opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
                 let mut w = p.wrap(&s.cmd, &s.args);
                 // a terminal program reopens its controlling terminal by name (`/dev/tty`: ssh,
                 // sudo, editors); the device is its own, so writing it confines nothing
-                if let Some(rw) = w.landlock_rw.as_mut() {
-                    rw.push("/dev/tty".into());
+                if let Some(g) = w.landlock.as_mut() {
+                    g.rw.push("/dev/tty".into());
                 }
                 let restrict = pre_exec_restrict(&w)?;
                 spawn_native(&s, &w.prog, &w.args, &w.env, restrict, tx)?

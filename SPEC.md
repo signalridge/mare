@@ -1089,14 +1089,14 @@ mare.tool.command {
 #### 一、两层
 
 1. **沙箱**，实现照 dsh（`DSH/sandbox/sandbox`、`sandbox-local`、`sandbox-policy`、`fs-sandbox`、`bash-sandbox`）：
-   - **后端**照 `sandbox-local`：Linux 依次尝试 bubblewrap 和 Landlock，有多个可用时各探测一次，选第一个能用的并缓存结果；macOS 用 Seatbelt，配置是“默认允许，`deny file-write*`，再按白名单放开写入”，所有路径先解析成真实路径（Seatbelt 按真实路径匹配，`/tmp` 实际是 `/private/tmp`）；bubblewrap 的配置是只读的宿主根目录、新的 `/dev`、私有 PID 命名空间里的 `/proc`，`workspace-write` 下再加一个临时的 `/tmp` 和可写目录的绑定；
+   - **后端**照 `sandbox-local`：Linux 依次尝试 bubblewrap 和 Landlock，有多个可用时各探测一次，选第一个能用的并缓存结果；macOS 用 Seatbelt，配置是“默认允许，`deny file-write*`，再按白名单放开写入”，所有路径先解析成真实路径（Seatbelt 按真实路径匹配，`/tmp` 实际是 `/private/tmp`）；bubblewrap 的配置是只读的宿主根目录（限制读时换成空根，见下表）、新的 `/dev`、私有 PID 命名空间里的 `/proc`，`workspace-write` 下再加一个临时的 `/tmp` 和可写目录的绑定；
    - **按能力维度匹配，不只看有没有后端**（第 3.6 节第二部分）：后端声明自己能提供哪些能力：`fs_read`（限制读）、`fs_write`（限制写）、`net_block`（完全断网）、`net_proxy`（只能经 mare 的代理出网，直连被内核挡住）、`unix_socket`（限制 Unix socket）。**不限制派生进程**（2026-11-11 用户决定，同 Codex `sandboxing/src/seatbelt_base_policy.sbpl:10-12` 允许 fork/exec、dsh `sandbox/src/index.ts:25-28` 不管进程）；Linux 上 Landlock 和 bwrap 两条路径都由 `no_new_privs` 挡住 setuid 提权（bwrap 自己给沙箱子进程设，`bubblewrap.c:2907-2909`，实测子进程 `NoNewPrivs: 1`）。各后端的实际能力：
      **能力以后端运行时实际探测到的为准，不按后端名字推断**；下表分开写“现在已经实现的”和“计划实现的”，计划中的能力在实现并通过探测之前一律按“没有”处理：
      | 后端 | fs_read | fs_write | net_block | net_proxy | unix_socket |
      |---|---|---|---|---|---|
      | Seatbelt（macOS） | ✓ 已实现 | ✓ 已实现 | ✓ 已实现 | ✓ 已实现（只允许连本机代理端口） | ✓ 已实现（只放行明确列出的 socket，比如 sudo 密码助手） |
-     | bubblewrap（Linux） | ✗（`--ro-bind / /` 只防写，不防读）；计划：敏感目录用 tmpfs 遮住 | ✓ 已实现 | ✓ 已实现（`--unshare-net`） | ✗；计划：独立网络命名空间里只桥接到 mare 的代理（pasta 或 slirp4netns 一类） | ✓ 已实现（seccomp 禁止创建 AF_UNIX；探测：带过滤器启动子进程成功） |
-     | Landlock（Linux） | 计划（ABI 支持时） | ✓ 已实现 | ✓ 已实现（seccomp 禁止创建 AF_INET/AF_INET6） | ✗ | ✓ 已实现（seccomp 禁止创建 AF_UNIX；探测：带过滤器启动子进程成功） |
+     | bubblewrap（Linux） | ✓ 已实现（2026-11-11 用户决定 DENYREAD2，照 Codex `linux-sandbox/src/bwrap.rs:351-480` 受限读那一支：`--tmpfs /` 再只把可读的根挂回来）：限制读时不再 `--ro-bind / /`，从空的 tmpfs 根开始，系统根、可读根只读挂回，可写根照旧可写挂回，最后 `--remount-ro /`（根以外写入照旧 `EROFS`）；被拒的路径在命名空间里不存在（`ENOENT`，报告为读被拒）；mare 的读限制是白名单，没有要展开的 deny 路径或通配符，所以没有展开上限；可写但读不到的根（读范围被钉住时批准的 `write:`）bind mount 表达不了，拒绝（`SANDBOX_INSUFFICIENT`），不顺带放开读；探测：空根加系统根能启动、`/var` 看不见 | ✓ 已实现 | ✓ 已实现（`--unshare-net`） | ✗；计划：独立网络命名空间里只桥接到 mare 的代理（pasta 或 slirp4netns 一类） | ✓ 已实现（seccomp 禁止创建 AF_UNIX；探测：带过滤器启动子进程成功） |
+     | Landlock（Linux） | ✓ 已实现（DENYREAD2：Landlock 本身是白名单，读/执行权限只授予允许的根之下，可写但读不到的根只授写权限；读文件、列目录从 ABI 1 起就有；探测：只授系统根读权限的子进程列不出 `/var`，失败就没有 `fs_read`，原因写进 `mare doctor` 和 `/permission caps`） | ✓ 已实现 | ✓ 已实现（seccomp 禁止创建 AF_INET/AF_INET6） | ✗ | ✓ 已实现（seccomp 禁止创建 AF_UNIX；探测：带过滤器启动子进程成功） |
      | Windows 默认档 | ✗ | ✓ 已实现 | ✗ | ✗（默认 `accept_partial = { "network" }`，见第 2.2 节） | — |
      | Windows 增强档 | ✓ 已实现 | ✓ 已实现 | ✓ 已实现 | ✓ 已实现（WFP） | — |
      每一格都要写清楚**探测条件**（比如 bubblewrap 能创建网络命名空间、Landlock 的 ABI 版本）和**拒绝条件**（这次调用要求了这一项、探测结果是“没有”）；探测结果在 `mare doctor` 和 `/permission` 里显示；
@@ -1115,7 +1115,8 @@ mare.tool.command {
      - **路径**：可写路径先解析成真实路径，指向不存在目标的符号链接算在沙箱外（oh-my-pi `plan-mode-guard.ts`）；
      - **命令规则**（前缀规则）的结果按 `deny` > `ask` > `allow` 汇总，都没匹配上时按预设的默认行为（Kimi 的 `permissionPolicyService.ts`）；
    - **策略跟着每次调用走**，不是全局固定的：越出沙箱后重试，是一次新的调用，带着更宽的策略，只对这一次生效；
-   - **有读限制时越级也不出沙箱**（2026-11-11 用户决定 PERMS2(1)，照 Codex `core/src/tools/sandboxing.rs:247-252`（有 deny-read 就 `NoOverride`）、`:271-283`（`unsandboxed_execution_allowed` / `has_denied_read_restrictions`）、`:285-299`（`sandbox_permissions_preserving_denied_reads`：`RequireEscalated` 退回默认沙箱））：会话的有效策略（当前策略与继承上限的交集）带 `restrict_read` 时，批准的越级和规则放行的越级（主 agent、子代理的父级批准和共享规则都一样）照样在沙箱里跑：`all` / `danger-full-access` 退回会话自己的沙箱，`network`、`write:` 等增量只加批准的那几项，读的范围钉在会话的读范围上（新加的可写根不顺带可读）；后端做不到 `fs_read`（bubblewrap、Landlock、Windows 默认档）就拒绝并写明原因（`SANDBOX_INSUFFICIENT`），绝不悄悄丢掉读限制；没有读限制时照旧出沙箱；`mare doctor` 的 `sandbox deny-read` 和 `/permission caps` 显示本机是哪一种（实现在 `crates/mare-binding/src/deny_read.rs`）；
+   - **有读限制时越级也不出沙箱**（2026-11-11 用户决定 PERMS2(1)，照 Codex `core/src/tools/sandboxing.rs:247-252`（有 deny-read 就 `NoOverride`）、`:271-283`（`unsandboxed_execution_allowed` / `has_denied_read_restrictions`）、`:285-299`（`sandbox_permissions_preserving_denied_reads`：`RequireEscalated` 退回默认沙箱））：会话的有效策略（当前策略与继承上限的交集）带 `restrict_read` 时，批准的越级和规则放行的越级（主 agent、子代理的父级批准和共享规则都一样）照样在沙箱里跑：`all` / `danger-full-access` 退回会话自己的沙箱，`network`、`write:` 等增量只加批准的那几项，读的范围钉在会话的读范围上（新加的可写根不顺带可读）；后端做不到 `fs_read`（Windows 默认档；bubblewrap、Landlock 探测失败时）就拒绝并写明原因（`SANDBOX_INSUFFICIENT`），绝不悄悄丢掉读限制；没有读限制时照旧出沙箱；`mare doctor` 的 `sandbox deny-read` 和 `/permission caps` 显示本机是哪一种（实现在 `crates/mare-binding/src/deny_read.rs`）；
+   - **Windows 增强档只认用户自己配的 deny-read**（2026-11-11 用户决定 DENYREAD2 选项 B，照 Codex `windows-sandbox-rs/src/identity.rs:154`：交给 ACL 的只有策略里显式的 deny 路径）：内置默认清单（`~/.ssh`、`~/.aws` 等）照样加 deny-read ACE，但不算“有读限制”，只有默认清单时批准的 `all` 越级照旧出沙箱；`sandbox.deny_read` / `--deny-read` 里有一条用户自己的路径，越级就留在会话的沙箱里跑（ACE 照样生效）；setup 文件分开记下用户配的那部分，旧的 setup 文件把默认清单以外的都算用户的；
    - 额外的可写目录必须是真实存在的绝对路径；不存在的路径、文件、符号链接（包括两次调用之间被换成符号链接的目录）都拒绝；`permissions` 预设配置里的 `writable` 是用户写的配置，不存在（或不是目录）的项在展开预设时跳过，不让整个预设失效，但**不静默**：写一条 warn 日志，界面就绪后用警告通知提示一次，写明路径（`Writable root <路径> does not exist — skipped`，不是目录时 `is not a directory`），同一路径之后切换预设、重载都不重复；子代理和 headless 只写日志；
    - **`.git` 和 `.mare` 默认只读**（照 Codex `protocol/src/permissions.rs`：可写根下的 `.git`、worktree 的 `.git` 文件指向的 gitdir、`.codex` 都是只读子路径）：改 git hooks 和配置等于在沙箱外执行代码；`git commit`、`git checkout` 这类要写 `.git` 的命令走越级申请或 `allow` 规则（申请范围 `write:.git`）；
    - bash、文件工具、终端共用同一个档位；每个会话可以单独切换档位，切换记进会话日志，从下一次调用开始生效，重启和续接后保留；
