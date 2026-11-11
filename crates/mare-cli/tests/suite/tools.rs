@@ -86,6 +86,40 @@ async fn replace_edit_rejects_missing_and_ambiguous_text() {
     .await
 }
 
+#[tokio::test]
+async fn an_ambiguous_old_string_is_refused_with_ambiguous_edit_and_the_matching_lines() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = "[a]\nenabled=false\n[b]\nenabled=false\n";
+        std::fs::write(env.cwd.join("config.txt"), cfg).unwrap();
+        let h = host(&env).await;
+        call(&h, "read", json!({ "path": "config.txt" })).await;
+        let r = call(
+            &h,
+            "edit",
+            json!({ "path": "config.txt", "old_string": "enabled=false", "new_string": "enabled=true" }),
+        )
+        .await;
+        assert_eq!(r["is_error"], true, "{r}");
+        let t = text(&r);
+        assert!(t.contains("ambiguous_edit") && t.contains("2 locations") && t.contains("2, 4"), "{t}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("config.txt")).unwrap(), cfg, "nothing changed");
+        let ok = call(
+            &h,
+            "edit",
+            json!({ "path": "config.txt", "old_string": "[b]\nenabled=false", "new_string": "[b]\nenabled=true" }),
+        )
+        .await;
+        assert!(ok["is_error"] != true, "{ok}");
+        assert_eq!(
+            std::fs::read_to_string(env.cwd.join("config.txt")).unwrap(),
+            "[a]\nenabled=false\n[b]\nenabled=true\n"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
 // --- read before edit (SPEC §5.4) --------------------------------------------------------------
 
 #[tokio::test]

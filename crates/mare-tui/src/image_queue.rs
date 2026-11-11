@@ -191,12 +191,14 @@ mod tests {
             *self.open.lock().unwrap() = true;
             self.cv.notify_all();
         }
-        /// Wait (bounded) until `n` jobs are running at once.
+        /// Wait (bounded) until `n` jobs are running at once and have each recorded their run:
+        /// `run` bumps `active` before it pushes to `runs`, so `active` alone doesn't say that
+        /// `runs` is up to date.
         fn until_active(&self, n: usize) {
             let end = std::time::Instant::now() + WAIT;
-            while self.active.load(SeqCst) < n {
+            while self.active.load(SeqCst) < n || self.runs.lock().unwrap().len() < n {
                 assert!(std::time::Instant::now() < end, "never {n} active");
-                std::thread::yield_now();
+                std::thread::sleep(Duration::from_millis(1));
             }
         }
     }

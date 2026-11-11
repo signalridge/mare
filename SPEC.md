@@ -2102,7 +2102,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 | 会话按修改时间排序，时钟回拨会乱 | 用会话记录里单调递增的序号排序，修改时间只作参考（dsh `generation.ts:244` 用文件身份而不是时钟） | 核 |
 | 同一个进程里重复打开同一个会话（子代理、续接两次） | 跨进程的 flock 挡不住同一个进程；进程内登记表，第二次打开直接拒绝（第 3.6 节第四部分） | 核 |
 | 工作目录被删掉（比如 worktree 删了） | 每次调用前检查工作目录还在；不在就退回会话最初的目录，并告诉模型（dsh `working-directory` 的 `ensure()`） | 核 |
-| `cd` 之后工作目录不延续 | **延续**（用户决定；Claude Code 同样延续）：照 dsh `shell/tool-bash-persistent`：每个 agent 一个常驻 shell，工作目录、导出的变量、函数、后台作业在多次调用之间保留，命令按顺序执行；**任何不确定的状态都重置、不修复**：`exit`、超时、取消、发送失败都关掉这个 shell，告诉模型“下一次调用从工作区重新开始”；每次结果末尾附 `[Command finished with exit code N]`，shell 意外退出时附 `[shell exited: code N]` 或 `[shell killed by signal: SIG]`；新 shell 从会话当前的工作目录启动；每次调用前检查目录还在，不在就退回会话最初的目录并告诉模型（dsh `working-directory`）；当前目录写进上下文，变化时存为 `working-directory/change` 事件，续接后保留；权限和可写范围按当前目录检查；保留 Codex 的可选 `workdir` 参数（显式给了就在临时 shell 里执行，不影响常驻 shell）；dsh 同时提供每次都干净启动的 `tool-bash`，mare 也保留“每次干净启动”的选项 | 插（bash 工具），事件和检查在核 |
+| `cd` 之后工作目录不延续 | **延续**（用户决定；Claude Code 同样延续）：照 dsh `shell/tool-bash-persistent`：每个 agent 一个常驻 shell，工作目录、导出的变量、函数、后台作业在多次调用之间保留，命令按顺序执行；**任何不确定的状态都重置、不修复**：`exit`、取消、发送失败都关掉这个 shell；超时则把这个 shell 交给后台任务继续运行（不杀；即使超出 `max_running` 也照常保留，并在结果里注明“超出了后台任务数上限”），并另起一个新 shell；两种情况都告诉模型“下一次调用从工作区重新开始”；每次结果末尾附 `[Command finished with exit code N]`，shell 意外退出时附 `[shell exited: code N]` 或 `[shell killed by signal: SIG]`；新 shell 从会话当前的工作目录启动；每次调用前检查目录还在，不在就退回会话最初的目录并告诉模型（dsh `working-directory`）；当前目录写进上下文，变化时存为 `working-directory/change` 事件，续接后保留；权限和可写范围按当前目录检查；保留 Codex 的可选 `workdir` 参数（显式给了就在临时 shell 里执行，不影响常驻 shell）；dsh 同时提供每次都干净启动的 `tool-bash`，mare 也保留“每次干净启动”的选项 | 插（bash 工具），事件和检查在核 |
 
 ## 9. 配置
 

@@ -7,6 +7,10 @@ use mlua::{MultiValue, Value};
 use crate::Host;
 
 impl Host {
+    /// Network approval (SPEC §5.9): a sandboxed process asking for a host outside the allow
+    /// list becomes a `net/approval` policy vote (fail-closed; nobody listening = refused).
+    /// `allow_session` / `allow_amend` are cached per session and host:port (Codex
+    /// `HostApprovalKey`); every outcome is reported as `net/approval-result`.
     pub(crate) fn install_net_approver(self: &Arc<Self>) {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<mare_binding::netproxy::NetAsk>();
         mare_binding::netproxy::set_approver(Some(tx));
