@@ -9,7 +9,7 @@ use crate::config::eval::evaluate_config;
 use crate::plugins::defs::wanted_defs;
 use crate::plugins::packages::{install_packages, package_hooks};
 use crate::plugins::plugin_failures::PluginFailure;
-use crate::plugins::{plugin_disabled, plugin_failures};
+use crate::plugins::{introspect, plugin_failures};
 use crate::startup::request_gate;
 use crate::ui_wait::UiWaits;
 use crate::{Host, HostOptions, InstallStart, ReloadInfo, agent};
@@ -244,17 +244,7 @@ impl Host {
         let lua = self.lua().clone();
         let mare: Table = lua.globals().get("mare")?;
         request_gate::install(self, &mare)?;
-        plugin_disabled::install(self, &mare)?;
-        // `mare._plugin_failures()` -> {{plugin, error, blocks}}: startup's failed plugins until a
-        // full /reload completes (the llm plugin's provider check, /status, the status line)
-        let weak = Arc::downgrade(self);
-        mare.set(
-            "_plugin_failures",
-            lua.create_function(move |lua, ()| match weak.upgrade() {
-                Some(host) => plugin_failures::to_lua(lua, &host.failures()),
-                None => lua.create_table(),
-            })?,
-        )?;
+        introspect::install(self, &mare)?;
         Ok(())
     }
 
