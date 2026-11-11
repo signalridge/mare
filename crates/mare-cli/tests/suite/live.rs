@@ -1,6 +1,7 @@
 //! SPEC §8 "真实模型的端到端测试": two codexradar tasks against a real model (opencode Go,
 //! `glm-5.3-flash` by default, falling back to `deepseek-v4.1-flash` when it is unavailable; the
-//! reasoning task candy uses `deepseek-v4.1-flash` at effort `high`, user decision). Manual only — `just live` reads the key from gopass into
+//! reasoning task candy uses the same default, user decision; `MARE_LIVE_CANDY_MODEL` /
+//! `MARE_LIVE_CANDY_EFFORT` override it). Manual only — `just live` reads the key from gopass into
 //! `MARE_LIVE_OPENCODE_KEY` and runs the ignored tests; without a key they skip. The key is passed
 //! to the child as `OPENCODE_API_KEY` and never printed, logged or written to a file here.
 
@@ -12,10 +13,11 @@ use serde_json::Value;
 
 const KEY_ENV: &str = "MARE_LIVE_OPENCODE_KEY";
 const DEFAULT_MODEL: &str = "glm-5.3-flash";
-/// candy (reasoning): glm-5.3-flash answers it about 1/3 of the time; DeepSeek at `high` (max is
-/// more than it needs). `MARE_LIVE_CANDY_MODEL` / `MARE_LIVE_CANDY_EFFORT` override.
-const CANDY_MODEL: &str = "deepseek-v4.1-flash";
-const CANDY_EFFORT: &str = "high";
+/// candy (reasoning) runs on the default model too (billed tests use glm only, user rule);
+/// `MARE_LIVE_CANDY_MODEL` / `MARE_LIVE_CANDY_EFFORT` override. When glm is unavailable candy falls
+/// back to DeepSeek at effort `high` (max is more than it needs).
+const CANDY_MODEL: &str = DEFAULT_MODEL;
+const CANDY_FALLBACK_EFFORT: &str = "high";
 /// SPEC §8: when glm-5.3-flash is unavailable the live tests fall back to this (user decision).
 const FALLBACK_MODEL: &str = "deepseek-v4.1-flash";
 
@@ -39,7 +41,7 @@ fn live_config(key: Option<String>, model: Option<String>) -> Option<Live> {
 
 fn candy_config(key: Option<String>, model: Option<String>, effort: Option<String>) -> Option<Live> {
     let mut live = live_config(key, Some(non_empty(model).unwrap_or_else(|| CANDY_MODEL.to_string())))?;
-    live.effort = Some(non_empty(effort).unwrap_or_else(|| CANDY_EFFORT.to_string()));
+    live.effort = non_empty(effort);
     Some(live)
 }
 
@@ -75,9 +77,24 @@ struct Run {
     stderr: String,
     workspace: tempfile::TempDir,
     _env: TestEnv,
+    /// the child's raw stdout, kept with the run when it fails
+    stdout: String,
 }
 
 impl Run {
+    /// Stop the run's MARE_HOME and workspace from being deleted when it drops, write the child's
+    /// stdout and stderr next to the session files, and return a note naming both directories.
+    fn keep_for_inspection(&mut self) -> String {
+        let _ = std::fs::write(self._env.home.path().join("live-stdout.jsonl"), &self.stdout);
+        let _ = std::fs::write(self._env.home.path().join("live-stderr.txt"), &self.stderr);
+        self._env.home.disable_cleanup(true);
+        self.workspace.disable_cleanup(true);
+        format!(
+            "kept for inspection: MARE_HOME={} workspace={} (live-stdout.jsonl and live-stderr.txt are in MARE_HOME)",
+            self._env.home.path().display(),
+            self.workspace.path().display()
+        )
+    }
     fn of(&self, kind: &str) -> Vec<&Value> {
         self.lines.iter().filter(|l| l["type"] == kind).collect()
     }
@@ -194,6 +211,22 @@ end)
         stderr,
         workspace,
         _env: env,
+        stdout: stdout.into_owned(),
+    }
+}
+
+/// Run a live test's checks against `run`. Every live assertion goes through here: when one
+/// fails, the run's MARE_HOME and workspace are kept (a passing run is deleted as before) and the
+/// panic message names them, so a failed live run can be inspected instead of vanishing.
+fn checked(mut run: Run, task: &str, checks: impl FnOnce(&Run)) {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| checks(&run)));
+    if let Err(payload) = outcome {
+        let msg = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_else(|| "(non-string panic)".into());
+        panic!("{msg}\nLIVE {task}: {}", run.keep_for_inspection());
     }
 }
 
@@ -224,7 +257,8 @@ async fn run_task(live: &Live, task: &str) -> Run {
         return first;
     }
     eprintln!("LIVE {task}: {DEFAULT_MODEL} is unavailable, falling back to {FALLBACK_MODEL}");
-    let fallback = Live { key: live.key.clone(), model: FALLBACK_MODEL.to_string(), effort: live.effort.clone() };
+    let effort = live.effort.clone().or_else(|| (task == "candy.txt").then(|| CANDY_FALLBACK_EFFORT.to_string()));
+    let fallback = Live { key: live.key.clone(), model: FALLBACK_MODEL.to_string(), effort };
     run(&fallback, task).await
 }
 
@@ -298,23 +332,26 @@ async fn candy_reasoning_task_answers_15() {
     };
     eprintln!("LIVE candy: opencode-go/{} effort {}", live.model, live.effort.as_deref().unwrap_or_default());
     let run = run_task(&live, "candy.txt").await;
-    let text = run.settled()["text"].as_str().unwrap_or_default().to_string();
-    // the final answer: 15 is stated, and no other number is given as the answer (bold or "答案")
-    let says_15 = text.split(|c: char| !c.is_ascii_digit()).any(|n| n == "15");
-    // the answer is the model's ability, not mare's (SPEC §8: the work isn't judged): reported as
-    // PASS/FAIL with time and cost, never failing the run; mare's own behaviour stays asserted
-    run.report("candy", run.exit == 0 && says_15);
-    assert_common(&run, "candy");
-    assert_eq!(run.exit, 0);
-    // every request (the turn and any auxiliary one) carried the chosen effort; checked for the
-    // default model, whose declared levels include it (another model may clamp it)
-    if live.model == CANDY_MODEL {
-        let want = wire_effort(live.effort.as_deref().unwrap_or(CANDY_EFFORT));
-        assert!(run.efforts.iter().all(|e| e == want), "candy: effort sent {:?}, want {want:?}", run.efforts);
-    }
-    if !says_15 {
-        eprintln!("LIVE candy: the model's final answer is not 15 (reported, not asserted)");
-    }
+    checked(run, "candy", |run| {
+        let text = run.settled()["text"].as_str().unwrap_or_default().to_string();
+        // the final answer: 15 is stated, and no other number is given as the answer (bold or "答案")
+        let says_15 = text.split(|c: char| !c.is_ascii_digit()).any(|n| n == "15");
+        // the answer is the model's ability, not mare's (SPEC §8: the work isn't judged): reported as
+        // PASS/FAIL with time and cost, never failing the run; mare's own behaviour stays asserted
+        run.report("candy", run.exit == 0 && says_15);
+        assert_common(run, "candy");
+        assert_eq!(run.exit, 0);
+        // every request (the turn and any auxiliary one) carried the chosen effort when one was
+        // asked for (`MARE_LIVE_CANDY_EFFORT`); checked for the default model, whose declared
+        // levels include it (another model may clamp it)
+        if let (CANDY_MODEL, Some(effort)) = (live.model.as_str(), live.effort.as_deref()) {
+            let want = wire_effort(effort);
+            assert!(run.efforts.iter().all(|e| e == want), "candy: effort sent {:?}, want {want:?}", run.efforts);
+        }
+        if !says_15 {
+            eprintln!("LIVE candy: the model's final answer is not 15 (reported, not asserted)");
+        }
+    });
 }
 
 #[tokio::test]
@@ -325,17 +362,19 @@ async fn pelican_tool_task_writes_an_animated_svg_page() {
         return;
     };
     let run = run_task(&live, "pelican.txt").await;
-    let html = find_html(run.workspace.path());
-    let body = html.as_ref().map(|p| std::fs::read_to_string(p).unwrap_or_default()).unwrap_or_default();
-    let has_svg = body.contains("<svg");
-    let animated = ["<animate", "@keyframes", "requestAnimationFrame"].iter().any(|a| body.contains(a));
-    let pass = run.exit == 0 && html.is_some() && has_svg && animated;
-    run.report("pelican", pass);
-    assert_common(&run, "pelican");
-    assert_eq!(run.exit, 0);
-    assert!(html.is_some(), "pelican: no .html file in the workspace");
-    assert!(has_svg && animated, "pelican: {} lacks <svg or an animation", html.unwrap().display());
-    assert_tool_calls_paired(&run.session_path().expect("no session file recorded"));
+    checked(run, "pelican", |run| {
+        let html = find_html(run.workspace.path());
+        let body = html.as_ref().map(|p| std::fs::read_to_string(p).unwrap_or_default()).unwrap_or_default();
+        let has_svg = body.contains("<svg");
+        let animated = ["<animate", "@keyframes", "requestAnimationFrame"].iter().any(|a| body.contains(a));
+        let pass = run.exit == 0 && html.is_some() && has_svg && animated;
+        run.report("pelican", pass);
+        assert_common(run, "pelican");
+        assert_eq!(run.exit, 0);
+        assert!(html.is_some(), "pelican: no .html file in the workspace");
+        assert!(has_svg && animated, "pelican: {} lacks <svg or an animation", html.unwrap().display());
+        assert_tool_calls_paired(&run.session_path().expect("no session file recorded"));
+    });
 }
 
 /// Without a key the live tests skip instead of failing (SPEC §8).
@@ -347,10 +386,12 @@ fn live_tests_skip_without_a_key() {
     assert_eq!(l.model, DEFAULT_MODEL);
     assert_eq!(live_config(Some("k".into()), Some("other".into())).unwrap().model, "other");
     assert_eq!(redact("Bearer sk-123 x", "sk-123"), "Bearer [redacted] x");
-    // candy: DeepSeek at high by default, both overridable; pelican stays on the default model
+    // candy: the default model with the configured effort, both overridable
     assert!(candy_config(None, None, None).is_none());
     let c = candy_config(Some("k".into()), None, Some(" ".into())).unwrap();
-    assert_eq!((c.model.as_str(), c.effort.as_deref()), (CANDY_MODEL, Some(CANDY_EFFORT)));
+    assert_eq!((c.model.as_str(), c.effort.as_deref()), (DEFAULT_MODEL, None));
+    let c = candy_config(Some("k".into()), Some("deepseek-v4.1-flash".into()), Some("high".into())).unwrap();
+    assert_eq!((c.model.as_str(), c.effort.as_deref()), ("deepseek-v4.1-flash", Some("high")));
     let c = candy_config(Some("k".into()), Some("glm-5.3-flash".into()), Some("max".into())).unwrap();
     assert_eq!((c.model.as_str(), c.effort.as_deref()), ("glm-5.3-flash", Some("max")));
     assert_eq!(l.effort, None);
@@ -361,4 +402,38 @@ fn live_tests_skip_without_a_key() {
     assert!(model_unavailable("The model `glm-5.3-flash` does not exist"));
     assert!(!model_unavailable("401 Unauthorized: invalid api key"));
     assert!(!model_unavailable("rate limited, retry after 3s"));
+}
+
+/// A failing live check keeps the run's MARE_HOME and workspace and names them in the panic; a
+/// passing one leaves nothing behind (no real model: a hand-made `Run`).
+#[tokio::test]
+async fn a_failed_live_check_keeps_the_run_directories_and_a_passing_one_cleans_up() {
+    let fake = || async {
+        let env = TestEnv::new().await;
+        let workspace = tempfile::tempdir().unwrap();
+        let paths = (env.home.path().to_path_buf(), workspace.path().to_path_buf());
+        let run = Run {
+            lines: vec![],
+            exit: 1,
+            elapsed: Duration::ZERO,
+            session_headers: vec![],
+            efforts: vec![],
+            stderr: "boom".into(),
+            workspace,
+            _env: env,
+            stdout: "{}".into(),
+        };
+        (run, paths)
+    };
+    let (run, (home, work)) = fake().await;
+    checked(run, "ok", |_| {});
+    assert!(!home.exists() && !work.exists(), "a passing run is deleted");
+    let (run, (home, work)) = fake().await;
+    let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| checked(run, "bad", |r| assert_eq!(r.exit, 0))))
+        .expect_err("the failing check panics");
+    let msg = err.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(msg.contains(&home.display().to_string()) && msg.contains(&work.display().to_string()), "{msg}");
+    assert!(home.join("live-stderr.txt").exists() && work.exists(), "kept: {msg}");
+    std::fs::remove_dir_all(&home).unwrap();
+    std::fs::remove_dir_all(&work).unwrap();
 }

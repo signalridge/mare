@@ -44,7 +44,9 @@ bench *args:
     python3 scripts/bench.py target/release/mare {{args}}
 
 # end-to-end tests against a real model (SPEC §8): opencode Go `glm-5.3-flash` (override
-# with MARE_LIVE_MODEL). The key comes from gopass into the environment only; never in CI.
+# with MARE_LIVE_MODEL; candy, the reasoning task, uses the same default and takes
+# MARE_LIVE_CANDY_MODEL / MARE_LIVE_CANDY_EFFORT; deepseek-v4.1-flash at `high` is only its
+# per-test fallback when glm is unavailable). The key comes from gopass into the environment only; never in CI.
 # complex real-model evals through Harbor (SPEC §8): evals/tasks (codexradar qin-shi-huang,
 # pompeii, tool-use cases, dev-* development tasks) and fixed subsets of Terminal-Bench 2.0,
 # SWE-bench Verified, FeatureBench-lite and Aider polyglot (evals/*.txt). One try per task, billed

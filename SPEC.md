@@ -724,7 +724,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | 外部编辑器 | 暂停 TUI，用 `$EDITOR` 打开当前输入，保存退出后回填（pi、Kimi、Codex），默认绑定 Ctrl+G |
 | 终端通知原语 | 发送 OSC 9 或响铃；跟踪终端是否失焦，可以设成只在失焦时通知（Codex、Kimi） |
 | CLI 参数和管道输入 | `--model`、`--thinking`、`-c`（续接最近的会话）、`-r`（选择会话续接）、`--tools`、`--append-system-prompt`、`--max-turns <n>`、`--timeout <时长>`、`--no-session`（不落盘、不能续接、没有崩溃恢复保证，状态栏和 headless 首行标出 `ephemeral`）；管道输入作为提示，输出不是终端时自动切到 headless，`@文件` 作为附件（pi） |
-| headless 退出码 | `0` 正常完成；`1` 运行出错；`2` 参数或配置错误；`3` 需要审批但没人能回答（被拒绝）；`4` 到了 `--max-turns` 或 `--timeout` 的上限；`130` 被 SIGINT 中断；`141` stdout 被关闭（比如 `| head` 已经退出，本轮随即中止，不再继续花 token）；JSON 事件流的最后一行 `settled` 记录里带 `exit_code` 和 `reason` |
+| headless 退出码 | `0` 正常完成；`1` 运行出错；`2` 参数或配置错误；`3` 本轮因审批而中止（本轮以 aborted 结束，并且本轮里有一次审批结果的 `decision` 是 `abort`；没人能回答的拒绝本身不影响退出码，和审批无关的中止——比如 `tool/before` 策略的 `abort`——退出 `1`，即使本轮早些时候有调用被拒；`settled.error` 此时写“an approval was needed and nobody could answer (denied)”）。**只是有调用因没人能回答而被拒绝、本轮照常完成的，退出码仍是 `0`，也没有 `settled.error`**（Codex `exec/src/lib.rs:1795-1797`：单次拒绝不置错误；pi `print-mode.ts:146-169`；dsh `headless/README.md:96`）；被拒的调用不进 `settled`，事件流里的 `tool/approval-result` 已带 `call`、`decision`、`source`，由 stderr 逐条列出：一行 `mare: N approval(s) were needed and nobody could answer (denied)`，每个被拒的调用一行 `mare:   denied <工具>: <命令或输入的一行摘要，截断> (<原因或来源>)`（照 Codex `event_processor_with_human_output.rs:144-148` 对每条被拒命令打一行 `declined`）；`4` 到了 `--max-turns` 或 `--timeout` 的上限；`130` 被 SIGINT 中断；`141` stdout 被关闭（比如 `| head` 已经退出，本轮随即中止，不再继续花 token）；JSON 事件流的最后一行 `settled` 记录里带 `exit_code` 和 `reason` |
 | `mare doctor` | 检查配置、登录状态、provider 连通性（只检查配置了的 provider）和插件加载错误；在所有平台上按静态表报告终端能力，并检查按键冲突；`mare doctor --fix` 建缺的 config、state、data、sessions、log 目录（0700），把 `auth.json` 和会话文件改成 0600、目录改成 0700（残留的锁和溢出文件启动时已经自动清理）；凭据文件对组或其他用户可读时提示 `chmod 600`（照 dsh `credentials-local`），**拒绝使用这样的凭据排在阶段 F**，目前只有 doctor 检查和 `--fix`；插件可以通过 `doctor` 事件补充自己的检查项（Kimi、jcode） |
 | `mare runtime`、`mare init` | 打印运行时目录；生成默认的 `init.lua` 和 `.luarc.json`（第 3.5 节） |
 | 注入环境变量 | 工具和 hook 运行时自动带上 `MARE_SESSION_ID`、`MARE_MODEL`、`MARE_EFFORT`、`MARE_CWD`（pi）；会话开了 peer socket 时再带 `MARE_PEER_SOCKET`（第 5.11 节） |
@@ -1155,7 +1155,7 @@ mare.tool.command {
 - **执行之后的提示要有证据**：只有拿到可靠的拒绝证据时（核心策略层记录的被拒路径、网络代理记录的被拒域名），才在结果里给出针对性的提示，附上被拒的路径或者域名；拿不到证据的失败（比如命令自己报了 permission denied），只说明“可能和沙箱有关，原因不确定”。不在每次失败后都提示，避免模型养成一上来就申请 `all` 的习惯（Cursor CLI 的教训）；
 - **绝不自动重试**：被拒之后由模型决定是否申请、重跑；重跑之前提醒模型“这条命令可能已经执行了一部分，先检查实际状态”；
 - 弹窗是一个选择列表（`mare.ui.select`，选项末尾标出快捷键），标题里有工具名、理由，下面是命令、申请的范围、工作目录（工具有 `preview` 时显示改动预览）。选项：`y` 允许这一次 / `a` 这个会话里同一类调用不再问 / `A` 以后都不问 / `n` 拒绝，可以附一句原因，原因会交给模型；还可以“拒绝并结束这一轮”（`Ctrl+C`）。这几个选项对应核心的审批决定 `allow` / `allow_session` / `allow_amend` / `deny` / `abort`（第 3.6 节第三部分）；
-- 谁来回答：TUI 弹窗 → RPC 宿主（`ui.confirm` 回调）→ 都没有时拒绝（照 dsh：没人能回答就拒绝）；回调超时、断连、返回无效结果都按拒绝处理（第 3.6 节第三部分）；headless 模式下默认拒绝，除非用 `--permission full-access`（或 `--yolo`）；命中危险命令清单时没人能回答，一律拒绝，`--yolo` 也一样；
+- 谁来回答：TUI 弹窗 → RPC 宿主（`ui.confirm` 回调）→ 都没有时拒绝（照 dsh：没人能回答就拒绝）；回调超时、断连、返回无效结果都按拒绝处理（第 3.6 节第三部分）；headless 模式下默认拒绝，除非用 `--permission full-access`（或 `--yolo`）；拒绝只让这次调用失败，本轮照常完成时退出码仍是 `0`，被拒的调用逐条写到 stderr，只有本轮因审批被中止才退出 `3`（见第 5.1 节退出码表）；命中危险命令清单时没人能回答，一律拒绝，`--yolo` 也一样；
 - 等待审批时发终端通知（照 Codex、Kimi、Claude Code）。
 
 #### 四、沙箱的细节配置
@@ -1994,7 +1994,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
   - 热重载时新定义加载失败、apply 失败。
   - （流式输出过程中缩放窗口由下面 TUI 端到端测试的同进程虚拟终端层覆盖。）
 - **真实模型的端到端测试**（`just live`，手动触发，不进默认 CI）：
-  - 模型用 opencode Go 订阅的 `glm-5.3-flash`（2026-11-09 用户决定，替换原来的免费模型 `crouton-alpha-free`；上下文 1M、输出 131072、支持推理和工具；**不免费**，扣 Go 订阅的额度，models.dev 标价输入 $0.15、输出 $0.50 每百万 token，所以 live 和评测要控制次数；`glm-5.3-flash` 不可用时退到 `deepseek-v4.1-flash`（用户指定的后备，同样扣额度；V4.1 Flash 要求工作区隐私设置里开 Global 区域，当前账号实测可用）；**推理题 candy 例外**（用户决定，glm-5.3-flash 大约 1/3 能答对）：固定用 `deepseek-v4.1-flash`，思考强度 `high`（用户决定：max 太强，没必要；实测接受 `reasoning_effort` 的 `high`/`max`；思考内容在 `reasoning_content` 字段，多轮时要原样带回）；`MARE_LIVE_MODEL` 可以换）。key 只在运行时由 `just live` 从 gopass `opencode-go/api_key` 读进环境变量，不写进仓库、日志和 fixture；没有 key 时这组测试跳过，不算失败；
+  - 模型用 opencode Go 订阅的 `glm-5.3-flash`（2026-11-09 用户决定，替换原来的免费模型 `crouton-alpha-free`；上下文 1M、输出 131072、支持推理和工具；**不免费**，扣 Go 订阅的额度，models.dev 标价输入 $0.15、输出 $0.50 每百万 token，所以 live 和评测要控制次数；`glm-5.3-flash` 不可用时退到 `deepseek-v4.1-flash`（用户指定的后备，同样扣额度；V4.1 Flash 要求工作区隐私设置里开 Global 区域，当前账号实测可用）；**推理题 candy 也默认用 `glm-5.3-flash`**（用户规则：花钱的测试只用 glm，`deepseek-v4.1-flash` 加思考强度 `high` 只是单个测试的后备；glm 大约 1/3 能答对，答案对错只报告不断言；`MARE_LIVE_CANDY_MODEL` / `MARE_LIVE_CANDY_EFFORT` 可以覆盖；后备的 DeepSeek 实测接受 `reasoning_effort` 的 `high`/`max`，思考内容在 `reasoning_content` 字段，多轮时要原样带回）；`MARE_LIVE_MODEL` 可以换）。key 只在运行时由 `just live` 从 gopass `opencode-go/api_key` 读进环境变量，不写进仓库、日志和 fixture；没有 key 时这组测试跳过，不算失败；
   - 题目原样取自 codexradar.com 的本地题包（`/assets/local-task-pack/`），每题一个用例，headless 模式，在临时目录里跑：
     - **糖果**（`candy.txt`，推理）：判定最终答案是 15（codexradar 47 次作答里 43 次是 15，人工推导也是 15）；
     - **鹈鹕**（`pelican.txt`，“创建一个HTML，内容是SVG绘制一个鹈鹕骑自行车的2D动画”，工具链路）：判定工作目录里新建了一个 `.html` 文件，里面有 `<svg`，并且有动画（`<animate`、`@keyframes` 或 `requestAnimationFrame` 之一）；会话日志里每个工具调用都有配对的结果；退出码为 0；
