@@ -46,6 +46,10 @@ impl ProcessBackend for Host {
             Signal::Hup => libc::SIGHUP,
             Signal::Quit => libc::SIGQUIT,
         };
+        #[cfg(target_os = "linux")]
+        if s != libc::SIGKILL && bwrap_leads(pid) {
+            return signal_all_but_leader(pid, s);
+        }
         if unsafe { libc::kill(-(pid as i32), s) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
     }
     fn tree_alive(pid: u32) -> bool {
@@ -61,6 +65,37 @@ impl ProcessBackend for Host {
     fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
         std::os::unix::process::ExitStatusExt::signal(status)
     }
+}
+
+/// Whether the group led by `pid` is a bubblewrap sandbox: its leader is bwrap's monitor
+/// process.
+#[cfg(target_os = "linux")]
+fn bwrap_leads(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim_end() == "bwrap")
+}
+
+/// A polite signal (anything but SIGKILL) to a bubblewrap sandbox goes to every member of its
+/// process group except the leader. The leader is bwrap's monitor: it has no handler, so the
+/// signal would end it, and `--die-with-parent` would then SIGKILL the whole sandbox at once. The
+/// command would never handle its SIGINT, and the grace period before SIGKILL would be lost.
+/// The sandbox's own pid 1 ignores signals from outside its namespace that it has no handler for.
+/// SIGKILL still goes to the whole group.
+#[cfg(target_os = "linux")]
+fn signal_all_but_leader(pid: u32, sig: libc::c_int) -> io::Result<()> {
+    let Ok(dir) = std::fs::read_dir("/proc") else { return Ok(()) };
+    for e in dir.flatten() {
+        let Some(member) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+        if member == pid {
+            continue;
+        }
+        // /proc/<pid>/stat: "pid (comm) state ppid pgrp …"; comm may contain spaces and ')'
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{member}/stat")) else { continue };
+        let pgrp = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(2)?.parse::<u32>().ok());
+        if pgrp == Some(pid) {
+            unsafe { libc::kill(member as i32, sig) };
+        }
+    }
+    Ok(())
 }
 
 #[cfg(windows)]

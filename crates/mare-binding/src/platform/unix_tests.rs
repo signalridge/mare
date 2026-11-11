@@ -150,3 +150,52 @@ fn terminal_tree_dies_with_its_killed_owner() {
     }
     assert!(alive.is_empty(), "outlived their killed owner: {alive:?} (child {child}, grandchild {grandchild})");
 }
+
+/// A polite signal to a bubblewrap sandbox reaches the command but not bwrap's monitor, which
+/// leads the group and would die of it, taking the whole sandbox down at once
+/// (`--die-with-parent`): on GitHub's Ubuntu runner, Esc on a persistent-shell command that traps
+/// INT and TERM ended it at once instead of "stopping…". Any other leader gets the signal as
+/// before. A shell script named `bwrap` stands in for the monitor, so no namespaces are needed.
+#[cfg(target_os = "linux")]
+#[test]
+fn polite_signals_spare_a_bwrap_leader_but_reach_its_group() {
+    use std::os::unix::process::CommandExt;
+    let d = tempfile::tempdir().unwrap();
+    for leader in ["bwrap", "not-bwrap"] {
+        let exe = d.path().join(leader);
+        let done = d.path().join(format!("{leader}.done"));
+        let script = format!(
+            "#!/bin/sh\nsleep 30 &\necho $! > '{}.member'\nwait\ntouch '{}'\nsleep 30\n",
+            exe.display(),
+            done.display()
+        );
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let mut c = std::process::Command::new(&exe).process_group(0).spawn().unwrap();
+        let member_file = d.path().join(format!("{leader}.member"));
+        let end = Instant::now() + Duration::from_secs(10);
+        let member = loop {
+            if let Some(p) =
+                std::fs::read_to_string(&member_file).ok().and_then(|s| s.trim().parse::<libc::pid_t>().ok())
+            {
+                break p;
+            }
+            assert!(Instant::now() < end, "{leader}: the member never started");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        signal_tree(Some(c.id()), Signal::Term);
+        let end = Instant::now() + Duration::from_secs(10);
+        while !done.exists() && c.try_wait().unwrap().is_none() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let leader_survived = c.try_wait().unwrap().is_none() && done.exists();
+        signal_tree(Some(c.id()), Signal::Kill);
+        let _ = c.wait();
+        unsafe { libc::kill(member, libc::SIGKILL) };
+        if leader == "bwrap" {
+            assert!(leader_survived, "SIGTERM ended the bwrap leader instead of only its group's other members");
+        } else {
+            assert!(!leader_survived, "any other leader gets the signal with its group");
+        }
+    }
+}
