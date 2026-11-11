@@ -1,0 +1,203 @@
+//! Starting, applying, disposing and shutting down plugins; each plugin's merged config.
+
+use mlua::{Function, Table, Value};
+
+use crate::{Ctx, CtxState, Kernel, PluginDef};
+
+impl Kernel {
+    /// Apply all definitions in dependency order. Failures are recorded, never fatal.
+    pub async fn start(&self) -> anyhow::Result<()> {
+        let defs = self.st().defs.clone();
+        let (order, failed) = Self::resolve_partial(&defs);
+        for (i, e) in failed {
+            let msg = format!("plugin {} not started: {e}", defs[i].name);
+            tracing::warn!("{msg}");
+            self.st().problems.push(msg);
+        }
+        for i in order {
+            let d = defs[i].clone();
+            if let Err(e) = self.apply(&d).await {
+                let msg = format!("plugin {} failed: {e}", d.name);
+                tracing::warn!("{msg}");
+                self.st().problems.push(msg);
+            }
+        }
+        Ok(())
+    }
+
+    fn plugin_config(&self, d: &PluginDef) -> mlua::Result<Table> {
+        let lua = self.lua();
+        let defaults: Value = d.table.get("config")?;
+        let user = self.config().get("plugins").and_then(|p| p.get(&d.name)).cloned();
+        let mut merged = match &defaults {
+            Value::Table(_) => mare_shared::lua::config_to_json(lua, defaults.clone())?,
+            _ => serde_json::Value::Object(Default::default()),
+        };
+        if let Some(u) = user {
+            merge_json(&mut merged, u);
+        }
+        match mare_shared::lua::config_to_lua(lua, &merged)? {
+            Value::Table(t) => Ok(t),
+            _ => lua.create_table(),
+        }
+    }
+
+    pub async fn apply(&self, d: &PluginDef) -> anyhow::Result<()> {
+        if self.st().active.contains_key(&d.name) {
+            return Ok(());
+        }
+        for s in &d.inject {
+            if !self.service_available(s) {
+                anyhow::bail!("required service `{s}` is not available");
+            }
+        }
+        let cfg = self.plugin_config(d)?;
+        let id = {
+            let mut st = self.st();
+            let id = st.next_id;
+            st.next_id += 1;
+            let index = st.defs.iter().position(|x| x.name == d.name).unwrap_or(usize::MAX);
+            st.provided.remove(&d.name);
+            st.ctxs.insert(
+                id,
+                CtxState {
+                    rank: (d.source.origin as u8, index),
+                    plugin: d.name.clone(),
+                    disposers: vec![],
+                    tasks: vec![],
+                    disposed: false,
+                    config: Some(cfg.clone()),
+                },
+            );
+            st.active.insert(d.name.clone(), id);
+            st.order.push(d.name.clone());
+            id
+        };
+        self.add_module_dir(d);
+        let ctx = self.lua().create_userdata(Ctx { id, kernel: self.weak() })?;
+        let apply: Option<Function> = d.table.get("apply")?;
+        let t0 = std::time::Instant::now();
+        let res = match apply {
+            Some(apply) => apply.call_async::<()>((ctx, cfg)).await,
+            None => Ok(()),
+        };
+        let took = t0.elapsed();
+        mare_shared::profile::record(&format!("plugin {} ({})", d.name, d.source.origin.as_str()), took);
+        if took > std::time::Duration::from_millis(5) {
+            tracing::warn!("plugin {} took {:.1}ms to load (budget 5ms)", d.name, took.as_secs_f64() * 1000.0);
+        }
+        if let Err(e) = res {
+            self.dispose_ctx(id).await;
+            return Err(anyhow::anyhow!("{e}"));
+        }
+        Ok(())
+    }
+
+    pub async fn dispose_plugin(&self, name: &str) {
+        let id = self.st().active.get(name).copied();
+        if let Some(id) = id {
+            self.dispose_ctx(id).await;
+        }
+    }
+
+    pub async fn dispose_ctx(&self, id: u64) {
+        // A reload caller can be cancelled while a Lua disposal hook yields. Run cleanup in a
+        // detached local task and let a retry join it instead of treating a half-disposed context
+        // as active or ready. The reload failure marker remains set until the retry completes.
+        let mut done = {
+            let mut disposals = self.0.disposals.lock().unwrap();
+            if let Some(done) = disposals.get(&id) {
+                done.clone()
+            } else {
+                let (send, recv) = tokio::sync::watch::channel(false);
+                disposals.insert(id, recv.clone());
+                let kernel = self.clone();
+                tokio::task::spawn_local(async move {
+                    struct Finished {
+                        kernel: Kernel,
+                        id: u64,
+                        send: tokio::sync::watch::Sender<bool>,
+                    }
+                    impl Drop for Finished {
+                        fn drop(&mut self) {
+                            self.send.send_replace(true);
+                            self.kernel.0.disposals.lock().unwrap().remove(&self.id);
+                        }
+                    }
+                    let _finished = Finished { kernel: kernel.clone(), id, send };
+                    kernel.dispose_ctx_inner(id).await;
+                });
+                recv
+            }
+        };
+        let _ = done.wait_for(|finished| *finished).await;
+    }
+
+    async fn dispose_ctx_inner(&self, id: u64) {
+        let (disposers, tasks, plugin) = {
+            let mut st = self.st();
+            let Some(c) = st.ctxs.get_mut(&id) else { return };
+            if c.disposed {
+                return;
+            }
+            c.disposed = true;
+            let d = std::mem::take(&mut c.disposers);
+            let t = std::mem::take(&mut c.tasks);
+            (d, t, c.plugin.clone())
+        };
+        for f in disposers.into_iter().rev() {
+            if let Err(e) = f.call_async::<()>(()).await {
+                self.notify_error(&plugin, "dispose hook", &e.to_string());
+            }
+        }
+        for t in tasks {
+            t.abort();
+        }
+        let mut st = self.st();
+        for v in st.listeners.values_mut() {
+            v.retain(|l| l.ctx != id);
+        }
+        for v in st.services.values_mut() {
+            v.retain(|s| s.ctx != id);
+        }
+        st.ctxs.remove(&id);
+        let unload = st.active.get(&plugin) == Some(&id);
+        drop(st);
+        if unload {
+            self.unload_modules(&plugin);
+        }
+        let mut st = self.st();
+        if st.active.get(&plugin) == Some(&id) {
+            st.active.remove(&plugin);
+            st.order.retain(|n| n != &plugin);
+        }
+    }
+
+    /// Dispose everything in reverse activation order.
+    pub async fn shutdown(&self) {
+        let order = self.st().order.clone();
+        for name in order.iter().rev() {
+            self.dispose_plugin(name).await;
+        }
+    }
+
+    pub fn is_active(&self, name: &str) -> bool {
+        self.st().active.contains_key(name)
+    }
+}
+
+fn merge_json(base: &mut serde_json::Value, other: serde_json::Value) {
+    match (base, other) {
+        (serde_json::Value::Object(b), serde_json::Value::Object(o)) => {
+            for (k, v) in o {
+                match b.get_mut(&k) {
+                    Some(bv) if bv.is_object() && v.is_object() => merge_json(bv, v),
+                    _ => {
+                        b.insert(k, v);
+                    }
+                }
+            }
+        }
+        (b, o) => *b = o,
+    }
+}

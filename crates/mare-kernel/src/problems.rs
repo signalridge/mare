@@ -7,6 +7,22 @@
 use crate::Kernel;
 
 impl Kernel {
+    pub fn problems(&self) -> Vec<String> {
+        self.st().problems.clone()
+    }
+
+    /// Record a startup problem from outside the plugin system (e.g. a package that couldn't be
+    /// installed); shown with the plugin problems.
+    pub fn add_problem(&self, msg: String) {
+        self.st().problems.push(msg);
+    }
+
+    /// A failure outside an event callback (a background task, a timer, a dispose hook): logged
+    /// and shown in the UI through `kernel/error` (SPEC §3.2 错误隔离).
+    pub fn notify_error(&self, plugin: &str, what: &str, err: &str) {
+        self.handler_failed(plugin, what, None, err);
+    }
+
     /// Drop the problems `keep` rejects (a successful full reload clears what startup reported).
     pub fn retain_problems(&self, keep: impl Fn(&str) -> bool) {
         self.st().problems.retain(|p| keep(p));

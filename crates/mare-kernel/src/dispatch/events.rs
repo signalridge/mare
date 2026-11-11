@@ -1,0 +1,230 @@
+//! The listener registry and emit / bail / waterfall dispatch; recent event names.
+
+use std::sync::Mutex;
+
+use mlua::{Function, MultiValue, Value};
+
+use crate::dispatch::timing::{slow_callback, timed};
+use crate::{Kernel, Listener};
+use mare_shared::lua::{json_to_lua, lua_to_json};
+
+impl Kernel {
+    pub fn on(&self, ctx: u64, event: &str, func: Function, priority: i64) -> mlua::Result<u64> {
+        self.on_with(ctx, event, func, priority, None)
+    }
+
+    /// `on` with a policy timeout (SPEC §3.6: a policy listener that doesn't answer in time
+    /// denies).
+    pub fn on_with(
+        &self,
+        ctx: u64,
+        event: &str,
+        func: Function,
+        priority: i64,
+        timeout: Option<std::time::Duration>,
+    ) -> mlua::Result<u64> {
+        self.ctx_live(ctx)?;
+        let mut st = self.st();
+        let id = st.next_id;
+        st.next_id += 1;
+        let v = st.listeners.entry(event.to_string()).or_default();
+        v.push(Listener { id, ctx, priority, func, timeout, slot: None, once: false });
+        // higher priority first; stable for equal priorities (registration order)
+        v.sort_by_key(|l| std::cmp::Reverse(l.priority));
+        Ok(id)
+    }
+
+    /// Put a listener in a policy decision slot (first registered listener of a slot decides).
+    pub fn set_listener_slot(&self, id: u64, slot: &str) {
+        let mut st = self.st();
+        for v in st.listeners.values_mut() {
+            if let Some(l) = v.iter_mut().find(|l| l.id == id) {
+                l.slot = Some(slot.to_string());
+            }
+        }
+    }
+
+    /// Make a listener fire once (it is removed before its first call).
+    pub fn set_listener_once(&self, id: u64) {
+        let mut st = self.st();
+        for v in st.listeners.values_mut() {
+            if let Some(l) = v.iter_mut().find(|l| l.id == id) {
+                l.once = true;
+            }
+        }
+    }
+
+    /// Before calling a listener: a `once` listener is removed, so it never runs twice even
+    /// when its call re-enters the same event.
+    pub(crate) fn consume(&self, event: &str, id: u64) {
+        let mut st = self.st();
+        if let Some(v) = st.listeners.get_mut(event)
+            && v.iter().any(|l| l.id == id && l.once)
+        {
+            v.retain(|l| l.id != id);
+        }
+    }
+
+    pub fn off(&self, id: u64) {
+        let mut st = self.st();
+        for v in st.listeners.values_mut() {
+            v.retain(|l| l.id != id);
+        }
+    }
+
+    /// Snapshot of listeners (id, fn, plugin). Dispatch re-checks `alive(id)` before each call
+    /// so listeners removed mid-dispatch are skipped (Cordis events.ts).
+    pub(crate) fn listeners(&self, event: &str) -> Vec<(u64, Function, String)> {
+        let st = self.st();
+        st.listeners
+            .get(event)
+            .map(|v| {
+                v.iter()
+                    .map(|l| (l.id, l.func.clone(), st.ctxs.get(&l.ctx).map(|c| c.plugin.clone()).unwrap_or_default()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn listener_timeout(&self, event: &str, id: u64) -> Option<std::time::Duration> {
+        self.st().listeners.get(event).and_then(|v| v.iter().find(|l| l.id == id)).and_then(|l| l.timeout)
+    }
+
+    pub(crate) fn alive(&self, event: &str, id: u64) -> bool {
+        self.st().listeners.get(event).is_some_and(|v| v.iter().any(|l| l.id == id))
+    }
+
+    pub fn listener_count(&self, event: &str) -> usize {
+        self.st().listeners.get(event).map(|v| v.len()).unwrap_or(0)
+    }
+
+    pub(crate) fn report(&self, event: &str, plugin: &str, e: &mlua::Error) {
+        self.handler_failed(plugin, &format!("listener for `{event}`"), Some(event), &e.to_string());
+    }
+
+    /// Notify every listener in order; return values are ignored.
+    pub async fn emit(&self, event: &str, args: MultiValue) {
+        record_event(event);
+        self.tap_event(event, &args).await;
+        for (id, f, plugin) in self.listeners(event) {
+            if !self.alive(event, id) {
+                continue;
+            }
+            self.consume(event, id);
+            let (r, busy) = timed(f.call_async::<()>(args.clone())).await;
+            if let Err(e) = r {
+                self.report(event, &plugin, &e);
+            }
+            slow_callback(event, &plugin, busy);
+        }
+    }
+
+    /// Like `emit`, but stop and return an error when a listener fails. Use this for preparation
+    /// whose failure must prevent the caller from proceeding (ordinary notifications remain best
+    /// effort). Listener order and once/disposal semantics match `emit`.
+    pub async fn emit_checked(&self, event: &str, args: MultiValue) -> mlua::Result<()> {
+        record_event(event);
+        self.tap_event(event, &args).await;
+        for (id, f, plugin) in self.listeners(event) {
+            if !self.alive(event, id) {
+                continue;
+            }
+            self.consume(event, id);
+            let call = f.call_async::<()>(args.clone());
+            let checked = async {
+                match self.listener_timeout(event, id) {
+                    Some(duration) => match tokio::time::timeout(duration, call).await {
+                        Ok(result) => result,
+                        Err(_) => Err(mlua::Error::runtime(format!("timed out after {}ms", duration.as_millis()))),
+                    },
+                    None => call.await,
+                }
+            };
+            let (result, busy) = timed(checked).await;
+            slow_callback(event, &plugin, busy);
+            if let Err(error) = result {
+                self.report(event, &plugin, &error);
+                return Err(mlua::Error::runtime(format!("{event} listener {plugin} failed: {error}")));
+            }
+        }
+        Ok(())
+    }
+
+    /// First listener returning a non-nil value wins.
+    pub async fn bail(&self, event: &str, args: MultiValue) -> Value {
+        record_event(event);
+        self.tap_event(event, &args).await;
+        for (id, f, plugin) in self.listeners(event) {
+            if !self.alive(event, id) {
+                continue;
+            }
+            self.consume(event, id);
+            let (r, busy) = timed(f.call_async::<Value>(args.clone())).await;
+            slow_callback(event, &plugin, busy);
+            match r {
+                Ok(Value::Nil) => {}
+                Ok(v) => return v,
+                Err(e) => self.report(event, &plugin, &e),
+            }
+        }
+        Value::Nil
+    }
+
+    /// Each listener receives the current value (plus extra args) and may return a replacement.
+    pub async fn waterfall(&self, event: &str, mut value: Value, extra: MultiValue) -> Value {
+        record_event(event);
+        let mut tapped = MultiValue::new();
+        tapped.push_back(value.clone());
+        self.tap(event, &tapped);
+        for (id, f, plugin) in self.listeners(event) {
+            if !self.alive(event, id) {
+                continue;
+            }
+            self.consume(event, id);
+            let mut args = MultiValue::new();
+            args.push_back(value.clone());
+            args.extend(extra.iter().cloned());
+            let (r, busy) = timed(f.call_async::<Value>(args)).await;
+            slow_callback(event, &plugin, busy);
+            match r {
+                Ok(Value::Nil) => {}
+                Ok(v) => value = v,
+                Err(e) => self.report(event, &plugin, &e),
+            }
+        }
+        value
+    }
+
+    /// Convenience for Rust frontends: emit with a JSON payload.
+    pub async fn emit_json(&self, event: &str, payload: serde_json::Value) {
+        match json_to_lua(self.lua(), &payload) {
+            Ok(v) => self.emit(event, MultiValue::from_vec(vec![v])).await,
+            Err(e) => tracing::warn!("emit_json {event}: {e}"),
+        }
+    }
+
+    pub async fn bail_json(&self, event: &str, payload: serde_json::Value) -> Option<serde_json::Value> {
+        let v = json_to_lua(self.lua(), &payload).ok()?;
+        match self.bail(event, MultiValue::from_vec(vec![v])).await {
+            Value::Nil => None,
+            v => lua_to_json(self.lua(), v).ok(),
+        }
+    }
+}
+
+// recent event names, for crash reports
+static RECENT: Mutex<std::collections::VecDeque<String>> = Mutex::new(std::collections::VecDeque::new());
+
+pub(crate) fn record_event(name: &str) {
+    if let Ok(mut r) = RECENT.lock() {
+        if r.len() >= 50 {
+            r.pop_front();
+        }
+        r.push_back(name.to_string());
+    }
+}
+
+/// The last ~50 kernel event names (oldest first).
+pub fn recent_events() -> Vec<String> {
+    RECENT.lock().map(|r| r.iter().cloned().collect()).unwrap_or_default()
+}
