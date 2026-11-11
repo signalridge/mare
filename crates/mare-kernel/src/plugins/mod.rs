@@ -7,3 +7,4 @@ mod graph;
 mod lifecycle;
 pub(crate) mod overrides;
 pub(crate) mod reload;
+mod watch;

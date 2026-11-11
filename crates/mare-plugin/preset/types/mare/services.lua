@@ -871,6 +871,17 @@ function Ctx:inject(name) end
 ---@param name string
 ---@return table|nil raw implementation
 function Ctx:service(name) end
+--- Follow a service without depending on it (Cordis `ctx.inject`): `fn(svc, scope)` runs now if
+--- the service is available, and again whenever a new provider of it starts (a reload, a
+--- shadowing override, a fallback). `svc` is the service bound to `scope`, a child ctx of this
+--- one: whatever `fn` registers through `svc` or `scope` is withdrawn when that provider goes
+--- away, before the next run, and when this ctx is disposed. This plugin is not reloaded with
+--- the provider. `fn` runs synchronously (no yielding; use `scope:spawn` for async work); an
+--- error of the first run is raised here, later ones are reported as the plugin's problem.
+---@param name string
+---@param fn fun(svc: table, scope: mare.Ctx)
+---@return fun() stop stop following and withdraw the current run's registrations
+function Ctx:with_service(name, fn) end
 ---@param fn fun()
 function Ctx:on_dispose(fn) end
 ---@param fn async fun(...)
