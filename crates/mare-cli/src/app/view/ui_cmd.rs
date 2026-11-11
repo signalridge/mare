@@ -1,0 +1,248 @@
+//! UI commands from plugins.
+
+use super::block::SHOW_THINKING;
+use crate::app::*;
+
+impl App {
+    // --------------------------------------------------------------
+    // UI commands from plugins
+    // --------------------------------------------------------------
+    pub(in crate::app) fn handle_cmd(&mut self, cmd: UiCmd) {
+        match cmd {
+            UiCmd::BlockPush { id, kind, patch } => {
+                let mut b = Block {
+                    id,
+                    kind,
+                    node: None,
+                    md: None,
+                    expanded: None,
+                    finished: false,
+                    started: Instant::now(),
+                    ended: None,
+                    partial: 0,
+                    sc: Default::default(),
+                };
+                b.apply(patch);
+                self.blocks.push(b);
+            }
+            UiCmd::BlockUpdate { id, patch } => {
+                if let Some(b) = self.blocks.iter_mut().rev().find(|b| b.id == id) {
+                    b.apply(patch);
+                }
+            }
+            UiCmd::BlockFinish { id } => {
+                if let Some(b) = self.blocks.iter_mut().rev().find(|b| b.id == id) {
+                    b.finished = true;
+                    b.ended.get_or_insert_with(Instant::now);
+                }
+            }
+            UiCmd::Flag { name, value } => match name.as_str() {
+                "show_thinking" => SHOW_THINKING.store(value, std::sync::atomic::Ordering::Relaxed),
+                "expand_all" => self.expand_all = value,
+                // SPEC §6.5: spinners hold still (static marker), no animation frames
+                "reduce_motion" => self.reduce_motion = value,
+                _ => {}
+            },
+            UiCmd::BlockRemove { id } => {
+                if let Some(pos) = self.blocks.iter().position(|b| b.id == id)
+                    && pos >= self.committed
+                {
+                    self.blocks.remove(pos);
+                }
+            }
+            UiCmd::Print { node } => {
+                let id = self.ui.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.blocks.push(Block {
+                    id,
+                    kind: "print".into(),
+                    node: Some(node),
+                    md: None,
+                    expanded: None,
+                    finished: true,
+                    started: Instant::now(),
+                    ended: None,
+                    partial: 0,
+                    sc: Default::default(),
+                });
+            }
+            UiCmd::Widget { id, slot, order, node } => {
+                self.widgets.retain(|k, _| k.2 != id);
+                if let Some(n) = node {
+                    self.widgets.insert((slot, order, id), n);
+                }
+            }
+            UiCmd::Status { id, align, order, node } => {
+                self.status.retain(|k, _| k.2 != id);
+                if let Some(n) = node {
+                    self.status.insert((align, order, id), n);
+                }
+            }
+            UiCmd::Working { label, detail } => match label {
+                Some(l) => {
+                    let started = self.working.as_ref().map(|w| w.2).unwrap_or_else(Instant::now);
+                    self.working = Some((l, detail, started));
+                }
+                None => self.working = None,
+            },
+            UiCmd::Notify { text, level } => self.push_notice((text, level, Instant::now())),
+            UiCmd::Select {
+                title,
+                mut items,
+                selected,
+                filter,
+                mut tabs,
+                tab,
+                kind,
+                keys,
+                body,
+                vim,
+                highlight,
+                reply,
+                token,
+            } => {
+                // a search given up front is a search: the first Esc clears it
+                let searching = !filter.is_empty();
+                // with an initial filter, start at the best match
+                let mut selected = if filter.is_empty() { selected } else { 0 };
+                let tab = tab.min(tabs.len().saturating_sub(1));
+                if let Some(t) = tabs.get_mut(tab) {
+                    items = std::mem::take(&mut t.items);
+                    selected = t.selected;
+                }
+                // never start on a group heading
+                selected = skip_headers(&items, &filter_items(&items, &filter), selected, true);
+                self.modal = Some(Modal::Select {
+                    title,
+                    items,
+                    filter,
+                    selected,
+                    tabs,
+                    tab,
+                    kind,
+                    keys,
+                    body,
+                    searching,
+                    vim,
+                    count: 0,
+                    highlight,
+                    last_hl: None,
+                    reply: Some(reply),
+                    token,
+                });
+                self.notify_highlight();
+            }
+            UiCmd::SelectUpdate { token, items: new, tabs: new_tabs } => {
+                if let Some(Modal::Select { token: t, items, filter, selected, tabs, tab, last_hl, .. }) =
+                    self.modal.as_mut()
+                    && *t == token
+                    && token != 0
+                {
+                    super::select_update::apply(items, selected, tabs, *tab, filter, new, new_tabs);
+                    *last_hl = None;
+                    self.notify_highlight();
+                }
+            }
+            UiCmd::SelectPreview { tab: t, index, node } => {
+                if let Some(Modal::Select { items, tabs, tab, .. }) = self.modal.as_mut() {
+                    let list = if t == *tab { Some(items) } else { tabs.get_mut(t).map(|x| &mut x.items) };
+                    if let Some(it) = list.and_then(|l| l.get_mut(index)) {
+                        it.preview = Some(node);
+                    }
+                }
+            }
+            UiCmd::Input { title, placeholder, secret, reply } => {
+                self.modal =
+                    Some(Modal::Input { title, editor: Editor::new(), secret, placeholder, reply: Some(reply) });
+            }
+            UiCmd::Overlay { title, node } => {
+                self.info_scroll_max = usize::MAX;
+                self.modal = Some(Modal::Info { title, node, scroll: 0 })
+            }
+            UiCmd::TranscriptView { title, node } => {
+                let same = self.transcript.is_some() && self.transcript_src.as_ref().is_some_and(|(t, _)| *t == title);
+                // following the end (live tail) keeps following after a refresh
+                let page = self.height.saturating_sub(1).max(1);
+                let at_end = same && self.transcript.unwrap_or(0) + page >= self.transcript_lines().len();
+                *self.ui.transcript_title.write().unwrap() = Some(title.clone());
+                self.transcript_src = Some((title, node));
+                if !same {
+                    self.transcript_overlay();
+                } else if at_end {
+                    let n = self.transcript_lines().len();
+                    self.transcript = Some(n.saturating_sub(page));
+                }
+            }
+            UiCmd::SetEditor { text, keep_draft, prepend } => {
+                if prepend {
+                    crate::not_sent::restore(&mut self.editor, &text);
+                } else if keep_draft && !self.editor.is_empty() {
+                    // the draft wins; say where the message text would have gone
+                    if !text.is_empty() {
+                        self.push_notice((
+                            "Kept your draft (the message text was not put in the input)".into(),
+                            "info".into(),
+                            Instant::now(),
+                        ));
+                    }
+                } else {
+                    self.editor.set_text(&text)
+                }
+            }
+            UiCmd::EditorConfig { prompt, placeholder, busy_placeholder, border } => {
+                if let Some(p) = prompt {
+                    self.editor_prompt = p;
+                }
+                if placeholder.is_some() {
+                    self.editor_placeholder = placeholder;
+                }
+                if busy_placeholder.is_some() {
+                    self.editor_busy_placeholder = busy_placeholder;
+                }
+                if border.is_some() {
+                    self.editor_border = border;
+                }
+            }
+            UiCmd::EditorHint { text } => self.hint = if text.is_empty() { None } else { Some(text) },
+            UiCmd::Bind { key, action } => {
+                self.keymap.insert(key, action);
+            }
+            UiCmd::Unbind { key } => {
+                self.keymap.remove(&key);
+            }
+            UiCmd::ThemeChanged => {}
+            UiCmd::Clear => {
+                self.blocks.clear();
+                self.committed = 0;
+                self.renderer.clear_screen();
+            }
+            UiCmd::Exit => self.request_quit(),
+            UiCmd::ExitForce => self.quit = true,
+            UiCmd::ExitGuard { on } => self.exit_guard = on,
+            UiCmd::Title { text } => {
+                // OSC 2 from the write exit: the text is cleaned as a label (SPEC §6.5)
+                mare_tui::out::title(&text);
+            }
+            UiCmd::NotifyOs { text, protocol, bell } => {
+                // Windows: a terminal that can't show OSC notifications (legacy conhost, anything
+                // but Windows Terminal) gets a native balloon/toast instead; "native" forces it
+                if native_notification(&protocol) && mare_binding::platform::notify_native("mare", &text) {
+                    return;
+                }
+                // OSC 9 / 777 / 99 with tmux & screen passthrough; BEL as a fallback nudge
+                mare_tui::out::notify("mare", &text, &protocol, bell);
+            }
+        }
+    }
+}
+
+/// Whether an OS notification goes to the desktop instead of the terminal (SPEC §6.8 / §2.2).
+fn native_notification(protocol: &str) -> bool {
+    match protocol {
+        "native" => true,
+        "auto" | "" => {
+            cfg!(windows)
+                && crate::terminal::detect(&|k| std::env::var(k).ok()) != crate::terminal::TermKind::WindowsTerminal
+        }
+        _ => false,
+    }
+}

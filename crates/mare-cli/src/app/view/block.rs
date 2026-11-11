@@ -1,0 +1,133 @@
+//! Transcript blocks: patching and (streaming) rendering.
+
+use crate::app::*;
+
+pub(in crate::app) struct Block {
+    pub(super) id: u64,
+    pub(in crate::app) kind: String,
+    pub(super) node: Option<Node>,
+    pub(super) md: Option<StreamingMarkdown>,
+    pub(super) expanded: Option<Node>,
+    pub(in crate::app) finished: bool,
+    /// for "Thought for N s" (thinking blocks)
+    pub(super) started: Instant,
+    pub(super) ended: Option<Instant>,
+    /// lines already committed to scrollback while still streaming
+    pub(in crate::app) partial: usize,
+    /// streaming commit pacing + the committed source position (SPEC §6.4.1)
+    pub(super) sc: mare_tui::stream::StreamCommit,
+}
+
+impl Block {
+    pub(super) fn apply(&mut self, p: BlockPatch) {
+        if let Some(k) = p.kind {
+            self.kind = k;
+        }
+        if let Some(n) = p.node {
+            self.node = Some(n);
+        }
+        if let Some(e) = p.expanded {
+            self.expanded = Some(e);
+        }
+        if let Some(m) = p.markdown {
+            let mut sm = StreamingMarkdown::new();
+            sm.set_text(&m);
+            self.md = Some(sm);
+        }
+        if let Some(a) = p.append {
+            self.md.get_or_insert_with(StreamingMarkdown::new).push(&a);
+        }
+    }
+
+    pub(in crate::app) fn render(&mut self, width: usize, theme: &Theme, frame: usize, expanded: bool) -> Vec<Line> {
+        // /show-thinking: finished thinking shows its expanded form instead of "Thought for N s"
+        let expanded =
+            expanded || (self.kind == "thinking" && SHOW_THINKING.load(std::sync::atomic::Ordering::Relaxed));
+        if expanded && let Some(e) = &self.expanded {
+            return render_node(e, width, theme, frame);
+        }
+        if let Some(n) = &self.node {
+            return render_node(n, width, theme, frame);
+        }
+        let Some(md) = self.md.as_mut() else { return vec![] };
+        match self.kind.as_str() {
+            "thinking" => {
+                let style = theme.fg("MareThinking");
+                let show = expanded || SHOW_THINKING.load(std::sync::atomic::Ordering::Relaxed);
+                // finished thinking folds to one line (Cursor / Claude Code); /show-thinking or
+                // the expanded view shows the text
+                if self.finished && !show {
+                    let secs = self.ended.unwrap_or_else(Instant::now).duration_since(self.started).as_secs().max(1);
+                    return vec![Line::new(vec![
+                        Span::styled("◇ ", style),
+                        Span::styled(format!("Thought for {secs}s"), style),
+                        Span::styled("  (ctrl+o to expand)", theme.fg("dim")),
+                    ])];
+                }
+                let inner = md.render(width.saturating_sub(2), theme);
+                let mut lines: Vec<Line> = inner.into_iter().map(|l| l.base_style(style)).collect();
+                if !show && lines.len() > 6 {
+                    lines = lines.split_off(lines.len() - 6);
+                }
+                prefix_lines(lines, Span::styled("◇ ", style), Span::raw("  "))
+            }
+            _ => {
+                let inner = md.render(width.saturating_sub(2), theme);
+                prefix_lines(inner, Span::styled("● ", theme.fg("MareAssistantMarker")), Span::raw("  "))
+            }
+        }
+    }
+}
+
+impl Block {
+    /// A streaming answer's rows from row `skip` on: only the uncommitted part is built (the
+    /// rows already in the scrollback aren't copied again every frame). Other blocks: the full
+    /// render with the first `skip` rows dropped.
+    pub(super) fn render_from(&mut self, width: usize, theme: &Theme, frame: usize, skip: usize) -> Vec<Line> {
+        if self.kind == "assistant"
+            && self.node.is_none()
+            && self.expanded.is_none()
+            && let Some(md) = self.md.as_mut()
+        {
+            let inner = md.render_from(width.saturating_sub(2), theme, skip);
+            let first = Span::styled("● ", theme.fg("MareAssistantMarker"));
+            let rest = Span::raw("  ");
+            return inner
+                .into_iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    let fill = l.fill_bg;
+                    let mut nl = l.prefixed(vec![if i == 0 && skip == 0 { first.clone() } else { rest.clone() }]);
+                    nl.fill_bg = fill;
+                    nl
+                })
+                .collect();
+        }
+        self.render(width, theme, frame, false).into_iter().skip(skip).collect()
+    }
+}
+
+/// `/show-thinking`: render thinking blocks in full instead of folded (set via `mare.ui.flag`).
+pub(super) static SHOW_THINKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn prefix_lines(lines: Vec<Line>, first: Span, rest: Span) -> Vec<Line> {
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let fill = l.fill_bg;
+            let mut nl = l.prefixed(vec![if i == 0 { first.clone() } else { rest.clone() }]);
+            nl.fill_bg = fill;
+            nl
+        })
+        .collect()
+}
+
+pub(super) fn node_has_spinner(n: &Node) -> bool {
+    match n {
+        Node::Spinner(_) => true,
+        Node::Lines(v) => v.iter().any(node_has_spinner),
+        Node::Indent { child, .. } | Node::Clip { child, .. } => node_has_spinner(child),
+        _ => false,
+    }
+}

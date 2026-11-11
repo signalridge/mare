@@ -1,0 +1,198 @@
+//! Terminal capabilities: the startup probe, the caps table, `ui/caps`.
+
+use crate::app::*;
+
+impl App {
+    /// Terminal capabilities: static table + probe answers + the user's `terminal_caps` entries,
+    /// stored for `mare.ui.caps()` and passed through the `ui/caps` waterfall (SPEC §6.4.1).
+    pub(in crate::app) fn publish_caps(&mut self, probe: &mare_tui::term_input::Probe) {
+        let env = |k: &str| std::env::var(k).ok();
+        let mux = if env("ZELLIJ").is_some() {
+            "zellij"
+        } else if env("TMUX").is_some() {
+            "tmux"
+        } else if env("STY").is_some() {
+            "screen"
+        } else {
+            ""
+        };
+        let mut caps = serde_json::json!({
+            "sync": self.renderer.caps.sync,
+            "scroll_region": self.renderer.caps.scroll_region,
+            "position_known": self.renderer.scroll_insert_ready(),
+            "truecolor": self.renderer.color == ColorMode::TrueColor,
+            "no_color": self.renderer.color == ColorMode::NoColor,
+            "grapheme": probe.grapheme.unwrap_or(false),
+            "kitty_keyboard": probe.kitty.is_some(),
+            "probed": probe.cursor_row.is_some() || probe.sync.is_some(),
+            "term": env("TERM").unwrap_or_default(),
+            "term_program": env("TERM_PROGRAM").unwrap_or_default(),
+            "multiplexer": mux,
+            // the static capability table (SPEC §5.1; jcode): Terminal.app before macOS Tahoe
+            // draws many emoji one cell wide (the ui plugin picks ASCII icons there)
+            "emoji_wide": mare_tui::termcaps::detect(&env).is_none_or(|c| c.emoji_wide),
+            "terminal": mare_tui::termcaps::detect(&env).map(|c| c.name).unwrap_or(""),
+            // the width rule (SPEC §6.4.1): MARE_WIDTH_METHOD, then the mode 2027 answer, then
+            // the table — "unicode" (grapheme clusters) or "wcwidth" (code point by code point)
+            "width_method": mare_tui::termcaps::width_method(&env, probe.grapheme_set).name(),
+            // SPEC §6.5.1 / §6.5.3: image protocol, OSC 8 links, cell size, what the probe heard
+            "images": image_protocol(&self.host.kernel.config(), &env, Some(probe)).name(),
+            "hyperlinks": hyperlinks_by_env(&env),
+            "xtversion": probe.xtversion.clone().unwrap_or_default(),
+            "da1": probe.da1.clone(),
+            "cell_px": probe.cell_px.map(|(w, h)| serde_json::json!([w, h])).unwrap_or(serde_json::Value::Null),
+        });
+        // `terminal_caps = { { match = { TERM_PROGRAM = "…" }, caps = { sync = false } }, … }`
+        if let Some(entries) = self.host.kernel.config().get("terminal_caps").and_then(|v| v.as_array().cloned()) {
+            for e in entries {
+                let matches = e.get("match").and_then(|m| m.as_object()).is_none_or(|m| {
+                    m.iter().all(|(k, v)| env(k).is_some_and(|have| v.as_str().is_some_and(|want| have.contains(want))))
+                });
+                if let (true, Some(over)) = (matches, e.get("caps").and_then(|c| c.as_object())) {
+                    for (k, v) in over {
+                        caps[k] = v.clone();
+                    }
+                }
+            }
+        }
+        self.apply_caps(caps.clone());
+        if self.host.kernel.listener_count("ui/caps") > 0 {
+            let (h, tx) = (self.host.clone(), self.app_tx.clone());
+            tokio::task::spawn_local(async move {
+                let lua = h.lua();
+                let Ok(v) = mare_shared::lua::json_to_lua(lua, &caps) else { return };
+                let out = h.kernel.waterfall("ui/caps", v, mlua::MultiValue::new()).await;
+                if let Ok(j) = mare_shared::lua::lua_to_json(lua, out)
+                    && j.is_object()
+                {
+                    let _ = tx.send(AppMsg::Caps(j));
+                }
+            });
+        }
+    }
+
+    pub(in crate::app) fn apply_caps(&mut self, caps: serde_json::Value) {
+        if let Some(b) = caps.get("sync").and_then(|v| v.as_bool()) {
+            self.renderer.caps.sync = b;
+        }
+        if let Some(b) = caps.get("scroll_region").and_then(|v| v.as_bool()) {
+            self.renderer.caps.scroll_region = b;
+        }
+        // NO_COLOR stays in force whatever the terminal can do
+        if let Some(b) = caps.get("truecolor").and_then(|v| v.as_bool())
+            && self.renderer.color != ColorMode::NoColor
+        {
+            self.renderer.color = if b { ColorMode::TrueColor } else { ColorMode::Ansi256 };
+        }
+        if let Some(m) =
+            caps.get("width_method").and_then(|v| v.as_str()).and_then(mare_shared::style::WidthMethod::parse)
+        {
+            mare_shared::style::set_width_method(m);
+        }
+        if let Some(p) = caps.get("images").and_then(|v| v.as_str()).and_then(mare_tui::image::Protocol::parse) {
+            mare_tui::image::set_protocol(p);
+        }
+        if let Some([w, h]) = caps
+            .get("cell_px")
+            .and_then(|v| v.as_array())
+            .map(|a| [a.first().and_then(|v| v.as_u64()).unwrap_or(0), a.get(1).and_then(|v| v.as_u64()).unwrap_or(0)])
+        {
+            mare_tui::image::set_cell_px(w as u32, h as u32);
+        }
+        if let Some(b) = caps.get("hyperlinks").and_then(|v| v.as_bool()) {
+            self.ui.theme.write().unwrap().md.osc8 = b;
+            mare_shared::style::theme_changed();
+        }
+        *self.ui.caps.write().unwrap() = caps;
+    }
+}
+
+/// Read the startup probe's replies (the query itself went out through the write exit, in
+/// order with the frames). Waits for the DA1 fence with a hard deadline (`select(2)`, which works
+/// on macOS ttys). Runs once, before the event reader starts.
+#[cfg(unix)]
+pub(in crate::app) fn read_probe() -> ProbeReply {
+    // the query is queued behind earlier frames: make sure it is out before the deadline starts
+    mare_tui::out::wait_idle(Duration::from_millis(100));
+    // one batch, 100ms (Codex terminal_probe.rs)
+    let deadline = Instant::now() + Duration::from_millis(100);
+    let mut buf: Vec<u8> = Vec::with_capacity(128);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        // SAFETY: plain select(2) on fd 0 with a stack fd_set and timeval
+        let ready = unsafe {
+            let mut set: libc::fd_set = std::mem::zeroed();
+            libc::FD_ZERO(&mut set);
+            libc::FD_SET(0, &mut set);
+            let mut tv = libc::timeval { tv_sec: 0, tv_usec: left.as_micros().min(999_999) as _ };
+            libc::select(1, &mut set, std::ptr::null_mut(), std::ptr::null_mut(), &mut tv)
+        };
+        if ready <= 0 {
+            break;
+        }
+        let mut chunk = [0u8; 512];
+        // SAFETY: reading into a stack buffer of the given length
+        let n = unsafe { libc::read(0, chunk.as_mut_ptr().cast(), chunk.len()) };
+        if n <= 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n as usize]);
+        // the DA1 reply (`ESC [ ? … c`) comes last: stop as soon as it arrived
+        if mare_tui::term_input::probe_complete(&buf) {
+            break;
+        }
+    }
+    let rgb = parse_osc11(&String::from_utf8_lossy(&buf));
+    (rgb, mare_tui::term_input::parse_probe(&buf), strip_replies(&buf))
+}
+
+#[cfg(not(unix))]
+pub(in crate::app) fn read_probe() -> ProbeReply {
+    (None, Default::default(), vec![])
+}
+
+/// Probe result: background RGB (OSC 11), the capability answers, keys typed meanwhile.
+pub(in crate::app) type ProbeReply = (Option<[u8; 3]>, mare_tui::term_input::Probe, Vec<u8>);
+
+/// OSC 8 hyperlinks by environment (pi `detectCapabilitiesFromEnvironment`): only terminals known
+/// to render them; unknown ones get `text (url)` so the URL never disappears (SPEC §6.5.3).
+pub(in crate::app) fn hyperlinks_by_env(var: &dyn Fn(&str) -> Option<String>) -> bool {
+    let lower = |k: &str| var(k).unwrap_or_default().to_ascii_lowercase();
+    let (prog, term) = (lower("TERM_PROGRAM"), lower("TERM"));
+    if var("TMUX").is_some() || term.starts_with("tmux") || term.starts_with("screen") {
+        return false;
+    }
+    if lower("TERMINAL_EMULATOR") == "jetbrains-jediterm" {
+        return false;
+    }
+    ["herdr", "rex", "kitty", "ghostty", "wezterm", "warpterminal", "iterm.app", "alacritty", "vscode", "zed"]
+        .contains(&prog.as_str())
+        || var("KITTY_WINDOW_ID").is_some()
+        || var("WEZTERM_PANE").is_some()
+        || var("GHOSTTY_RESOURCES_DIR").is_some()
+        || var("ITERM_SESSION_ID").is_some()
+        || var("WT_SESSION").is_some()
+        || var("ALACRITTY_WINDOW_ID").is_some()
+        || term.contains("kitty")
+        || term.contains("ghostty")
+        || term.starts_with("alacritty")
+}
+
+/// Image protocol (SPEC §6.5.1): `images_protocol` wins, else environment then probe.
+pub(in crate::app) fn image_protocol(
+    config: &serde_json::Value,
+    var: &dyn Fn(&str) -> Option<String>,
+    probe: Option<&mare_tui::term_input::Probe>,
+) -> mare_tui::image::Protocol {
+    use mare_tui::image::{Protocol, detect};
+    if let Some(p) = config.get("images_protocol").and_then(|v| v.as_str()).and_then(Protocol::parse) {
+        return p;
+    }
+    match probe {
+        Some(p) => detect(var, p.xtversion.as_deref(), &p.da1),
+        None => mare_tui::image::detect_env(var).unwrap_or(Protocol::None),
+    }
+}
