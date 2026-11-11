@@ -157,32 +157,84 @@ pub fn list_rows(
     let start = window_start(sel, items.len(), height, 0);
     let mut rows = Vec::with_capacity(height.min(items.len()));
     for (i, it) in items.iter().enumerate().skip(start).take(height) {
-        let mut l = truncate_line(it, width);
-        if selected == Some(i) {
-            if focused {
-                let st = theme.style("MareSelection");
-                for s in &mut l.spans {
-                    if s.style.bg.is_none() {
-                        s.style.bg = st.bg;
-                    }
-                    if st.bold {
-                        s.style.bold = true;
-                    }
-                    // NO_COLOR: the selection is reverse video instead of a background
-                    if st.reverse {
-                        s.style.reverse = true;
-                    }
-                }
-                l.fill_bg = st.bg;
-            } else {
-                for s in &mut l.spans {
-                    s.style.bold = true;
-                }
-            }
-        }
-        rows.push(l);
+        rows.push(list_row(it, selected == Some(i), focused, width, theme));
     }
     (rows, Scroll { top: start, visible: height, total: items.len() })
+}
+
+/// One list row, truncated to `width`; a selected one gets a full-width background when
+/// focused, bold otherwise.
+fn list_row(it: &Line, selected: bool, focused: bool, width: usize, theme: &Theme) -> Line {
+    let mut l = truncate_line(it, width);
+    if selected {
+        if focused {
+            let st = theme.style("MareSelection");
+            for s in &mut l.spans {
+                if s.style.bg.is_none() {
+                    s.style.bg = st.bg;
+                }
+                if st.bold {
+                    s.style.bold = true;
+                }
+                // NO_COLOR: the selection is reverse video instead of a background
+                if st.reverse {
+                    s.style.reverse = true;
+                }
+            }
+            l.fill_bg = st.bg;
+        } else {
+            for s in &mut l.spans {
+                s.style.bold = true;
+            }
+        }
+    }
+    l
+}
+
+/// [`list_rows`] for items of one or more rows each (a select's cards): the window is `height`
+/// rows, starts at an item's first row and shows the whole selected item (its top, when it is
+/// taller than the window); every row of the selected item is highlighted. The scroll position
+/// is in rows. With one row per item this is exactly `list_rows`.
+pub fn list_items(
+    items: &[Vec<Line>],
+    selected: Option<usize>,
+    focused: bool,
+    height: usize,
+    width: usize,
+    theme: &Theme,
+) -> (Vec<Line>, Scroll) {
+    let height = height.max(1);
+    // the first row of each item, and one past the last
+    let mut starts = Vec::with_capacity(items.len() + 1);
+    let mut total = 0;
+    for it in items {
+        starts.push(total);
+        total += it.len().max(1);
+    }
+    starts.push(total);
+    let sel = selected.unwrap_or(0).min(items.len().saturating_sub(1));
+    let start = if total <= height || items.is_empty() {
+        0
+    } else {
+        // the earliest item start that keeps the selected item's end in view, never past its top
+        let need = starts[sel + 1].saturating_sub(height);
+        let top = starts.iter().copied().find(|&s| s >= need).unwrap_or(starts[sel]);
+        top.min(starts[sel]).min(total - height)
+    };
+    // only the rows in the window are materialized
+    let empty = Line::empty();
+    let rows = items
+        .iter()
+        .enumerate()
+        .flat_map(|(i, it)| {
+            let lines: &[Line] = if it.is_empty() { std::slice::from_ref(&empty) } else { it };
+            lines.iter().map(move |l| (l, i))
+        })
+        .skip(start)
+        .take(height)
+        .map(|(l, i)| list_row(l, selected == Some(i), focused, width, theme))
+        .collect();
+    (rows, Scroll { top: start, visible: height, total })
 }
 
 /// Side-by-side (or stacked, below `stack_below` columns) composition of two boxes.
@@ -202,13 +254,11 @@ pub fn split(left: Vec<Line>, right: Vec<Line>, gap: usize) -> Vec<Line> {
     out
 }
 
-/// Highlight the characters of `text` matched by `pattern` (fuzzy, smart case) with `hl`.
-pub fn highlight_matches(text: &str, pattern: &str, base: Style, hl: Style) -> Vec<Span> {
+/// The character positions of `text` that `pattern` matches (fuzzy, smart case), sorted; None
+/// when it doesn't match.
+fn match_indices(text: &str, pattern: &str) -> Option<Vec<u32>> {
     use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
     use nucleo_matcher::{Config, Matcher, Utf32Str};
-    if pattern.trim().is_empty() {
-        return vec![Span::styled(text, base)];
-    }
     // one matcher per thread, reused: `Matcher::new` allocates its scoring matrices, and a
     // popup highlights every visible row on every frame
     thread_local! {
@@ -219,10 +269,21 @@ pub fn highlight_matches(text: &str, pattern: &str, base: Style, hl: Style) -> V
     let mut idx: Vec<u32> = Vec::new();
     let found = MATCHER.with(|m| pat.indices(Utf32Str::new(text, &mut buf), &mut m.borrow_mut(), &mut idx).is_some());
     if !found {
-        return vec![Span::styled(text, base)];
+        return None;
     }
     idx.sort_unstable();
     idx.dedup();
+    Some(idx)
+}
+
+/// Highlight the characters of `text` matched by `pattern` (fuzzy, smart case) with `hl`.
+pub fn highlight_matches(text: &str, pattern: &str, base: Style, hl: Style) -> Vec<Span> {
+    if pattern.trim().is_empty() {
+        return vec![Span::styled(text, base)];
+    }
+    let Some(idx) = match_indices(text, pattern) else {
+        return vec![Span::styled(text, base)];
+    };
     let mut out: Vec<Span> = vec![];
     let mut cur = String::new();
     let mut cur_hl = false;
@@ -236,6 +297,34 @@ pub fn highlight_matches(text: &str, pattern: &str, base: Style, hl: Style) -> V
     }
     if !cur.is_empty() {
         out.push(Span::styled(cur, if cur_hl { hl } else { base }));
+    }
+    out
+}
+
+/// [`highlight_matches`] on an already styled line (a multi-line select item's row): matched
+/// characters take `hl`, the rest keep their style.
+pub fn highlight_line(line: &Line, pattern: &str, hl: Style) -> Line {
+    if pattern.trim().is_empty() {
+        return line.clone();
+    }
+    let Some(idx) = match_indices(&line.plain(), pattern) else { return line.clone() };
+    let mut out = Line { spans: vec![], fill_bg: line.fill_bg, raw: None };
+    let mut i = 0u32;
+    for span in &line.spans {
+        let mut cur = String::new();
+        let mut cur_hl = false;
+        for ch in span.text.chars() {
+            let h = idx.binary_search(&i).is_ok();
+            if h != cur_hl && !cur.is_empty() {
+                out.push(Span::styled(std::mem::take(&mut cur), if cur_hl { hl } else { span.style }));
+            }
+            cur_hl = h;
+            cur.push(ch);
+            i += 1;
+        }
+        if !cur.is_empty() {
+            out.push(Span::styled(cur, if cur_hl { hl } else { span.style }));
+        }
     }
     out
 }
@@ -265,6 +354,46 @@ mod tests {
         // selected row has the selection background; the scrollbar thumb sits on the right border
         assert!(rows[2].fill_bg.is_some());
         assert!(b[1..6].iter().any(|l| text(l).ends_with('┃')));
+    }
+
+    /// S2: items of several rows scroll by whole items and keep the selected one in full view;
+    /// one row per item is `list_rows` exactly.
+    #[test]
+    fn multi_row_items_scroll_by_item_and_highlight_whole() {
+        let theme = Theme::default();
+        let card = |i: usize| vec![Line::raw(format!("title {i}")), Line::raw(format!("detail {i}"))];
+        let cards: Vec<Vec<Line>> = (0..10).map(card).collect();
+        // 3 cards = 6 rows in a 5-row window: the window starts at a card's first row
+        let (rows, scroll) = list_items(&cards, Some(2), true, 5, 20, &theme);
+        assert_eq!(
+            rows.iter().map(text).collect::<Vec<_>>(),
+            ["title 1", "detail 1", "title 2", "detail 2", "title 3"]
+        );
+        assert_eq!((scroll.top, scroll.total), (2, 20));
+        assert!(rows[2].fill_bg.is_some() && rows[3].fill_bg.is_some(), "both rows of the selected card");
+        assert!(rows[0].fill_bg.is_none() && rows[4].fill_bg.is_none());
+        // the last card: the window ends with it; a card taller than the window shows its top
+        let (rows, _) = list_items(&cards, Some(9), true, 5, 20, &theme);
+        assert_eq!(text(&rows[4]), "detail 9");
+        let tall = vec![vec![Line::raw("a")], (0..8).map(|i| Line::raw(format!("t{i}"))).collect()];
+        let (rows, _) = list_items(&tall, Some(1), true, 5, 20, &theme);
+        assert_eq!(text(&rows[0]), "t0");
+        // one row each: the same rows and scroll as list_rows
+        let single: Vec<Line> = (0..42).map(|i| Line::raw(format!("item {i}"))).collect();
+        let wrapped: Vec<Vec<Line>> = single.iter().map(|l| vec![l.clone()]).collect();
+        for sel in [0, 4, 5, 17, 41] {
+            let (a, sa) = list_rows(&single, Some(sel), true, 5, 20, &theme);
+            let (b, sb) = list_items(&wrapped, Some(sel), true, 5, 20, &theme);
+            assert_eq!(a, b, "selected {sel}");
+            assert_eq!((sa.top, sa.visible, sa.total), (sb.top, sb.visible, sb.total));
+        }
+        // the search highlight on a styled row keeps the other characters' styles
+        let styled = Line::new(vec![Span::styled("ab", Style::new().italic()), Span::raw("cd")]);
+        let h = highlight_line(&styled, "bc", Style::new().bold());
+        assert_eq!(text(&h), "abcd");
+        let bold: String = h.spans.iter().filter(|s| s.style.bold).map(|s| s.text.as_str()).collect();
+        assert_eq!(bold, "bc");
+        assert!(h.spans[0].style.italic && !h.spans[0].style.bold, "{:?}", h.spans);
     }
 
     #[test]

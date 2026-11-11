@@ -136,6 +136,9 @@ pub struct SelectItem {
     pub header: bool,
     /// what identifies the item across [`UiCmd::SelectUpdate`]s (else its label)
     pub id: Option<String>,
+    /// drawn instead of `label  detail` when not empty, one row each (a card: Kimi's session
+    /// picker); the search still matches `label` + `detail` only
+    pub lines: Vec<Line>,
 }
 
 /// One tab of a tabbed select (`Running │ All`): its own items and selection.

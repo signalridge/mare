@@ -348,3 +348,40 @@ async fn the_ask_dialog_answers_over_a_transcript_search() {
     })
     .await
 }
+
+/// S2: a select item's `lines` are drawn instead of its label (a card), the list scrolls by whole
+/// cards keeping the highlighted one in full view, and the search still matches the label.
+#[tokio::test]
+async fn select_items_of_several_lines_scroll_and_search() {
+    local(async {
+        let mut t = Term::new(json!([]), 60, 24).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"local items = {}
+               for i = 1, 12 do
+                 items[i] = { label = "session " .. i, lines = {
+                   mare.ui.Line({ mare.ui.Span("card " .. i):hl("MareTitle"), mare.ui.Span("  2h ago") }),
+                   "  ~/repo  main",
+                   "  › first prompt " .. i,
+                 } }
+               end
+               C:spawn(function() R = { mare.ui.select({ title = "Cards", items = items }) } end)"#,
+        )
+        .await;
+        t.until("the cards", |s| s.contains("card 1  2h ago") && s.contains("› first prompt 1")).await;
+        assert!(!t.screen().contains("session 1"), "the label is not drawn: {}", t.screen());
+        for _ in 0..6 {
+            t.key(KeyCode::Down, Modifiers::NONE);
+        }
+        t.until("card 7 in full view", |s| s.contains("card 7") && s.contains("› first prompt 7")).await;
+        assert!(!t.screen().contains("card 1 "), "scrolled by whole cards: {}", t.screen());
+        t.key(KeyCode::Char('/'), Modifiers::NONE);
+        t.vt.type_str("session 12");
+        t.until("only the matching card", |s| s.contains("› first prompt 12") && !s.contains("card 7")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("closed", |s| !s.contains("Cards")).await;
+        assert_eq!(eval::<Option<i64>>(&t.vt.host, "return R and R[1]").await, Some(12));
+    })
+    .await
+}

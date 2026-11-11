@@ -116,6 +116,17 @@ fn line_from(theme: &Theme, t: &Table) -> mlua::Result<Line> {
     Ok(line)
 }
 
+/// One row from Lua: a `ui.Line`, a list of spans, or a plain string (`ui.List` items, a select
+/// item's `lines`).
+pub(crate) fn line_value(theme: &Theme, v: Value) -> mlua::Result<Line> {
+    Ok(match v {
+        Value::Table(it) if it.get::<Option<String>>("type")?.as_deref() == Some("line") => line_from(theme, &it)?,
+        Value::Table(it) => Line::new(spans_from(theme, Value::Table(it))?),
+        Value::String(s) => Line::raw(s.to_str()?.to_string()),
+        _ => Line::empty(),
+    })
+}
+
 pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
     let t = match v {
         Value::Nil => return Ok(Node::Empty),
@@ -226,14 +237,7 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
             let mut items = vec![];
             if let Some(list) = t.get::<Option<Table>>("items")? {
                 for v in list.sequence_values::<Value>() {
-                    items.push(match v? {
-                        Value::Table(it) if it.get::<Option<String>>("type")?.as_deref() == Some("line") => {
-                            line_from(theme, &it)?
-                        }
-                        Value::Table(it) => Line::new(spans_from(theme, Value::Table(it))?),
-                        Value::String(s) => Line::raw(s.to_str()?.to_string()),
-                        _ => Line::empty(),
-                    });
+                    items.push(line_value(theme, v?)?);
                 }
             }
             Node::List {

@@ -10,9 +10,10 @@ use mlua::{Table, UserData, UserDataMethods, Value};
 use mare_shared::style::Theme;
 use mare_shared::ui::{SelectItem, SelectTab, UiCmd, UiShared};
 
-use crate::ui::node_from;
+use crate::ui::{line_value, node_from};
 
-/// `{string | {label, detail?, preview?, header?, id?}}` → items (`id`: a string or a number).
+/// `{string | {label, detail?, preview?, header?, id?, lines?}}` → items (`id`: a string or a
+/// number; `lines`: rows drawn instead of `label  detail`, each a `ui.Line`, spans or a string).
 pub(crate) fn parse_items(theme: &Theme, list: Option<Table>) -> mlua::Result<Vec<SelectItem>> {
     let mut items = vec![];
     for v in list.into_iter().flat_map(|l| l.sequence_values::<Value>().collect::<Vec<_>>()) {
@@ -31,6 +32,12 @@ pub(crate) fn parse_items(theme: &Theme, list: Option<Table>) -> mlua::Result<Ve
                     Value::Integer(n) => Some(n.to_string()),
                     Value::Number(n) => Some(n.to_string()),
                     _ => None,
+                },
+                lines: match it.get::<Option<Table>>("lines")? {
+                    Some(l) => {
+                        l.sequence_values::<Value>().map(|v| line_value(theme, v?)).collect::<mlua::Result<_>>()?
+                    }
+                    None => vec![],
                 },
             }),
             _ => {}
