@@ -374,6 +374,64 @@ fn killed_after_the_side_effect_resumes_as_outcome_unknown_not_replayed() {
     assert_eq!(effects, "x", "the effect happened once and was not replayed");
 }
 
+/// SPEC §3.6 part four: a resumed crashed session writes the results of its unfinished calls at
+/// once — before any prompt — so they are in the file, a second resume adds none, and a fork
+/// made right away carries them.
+#[tokio::test]
+async fn resuming_a_crash_mid_tool_persists_the_missing_results_once() {
+    local(async {
+        let env = TestEnv::new().await;
+        let call = |id: &str, name: &str| json!({ "type": "tool_call", "id": id, "name": name, "arguments": {} });
+        // no `state` record: written by a run that never closed it (a crash)
+        let path = env.write_session(
+            "2026-01-01T00-00-00_cr.jsonl",
+            &[
+                msg("m1", None, "user", "go"),
+                json!({ "type": "message", "id": "m2", "parent": "m1",
+                        "message": { "role": "assistant", "content": [call("c1", "bash"), call("c2", "read")] } }),
+                json!({ "type": "tool_state", "call_id": "c1", "name": "bash", "state": "started",
+                        "side_effect": "external" }),
+            ],
+        );
+        let results = |p: &std::path::Path| -> Vec<(String, String)> {
+            std::fs::read_to_string(p)
+                .unwrap()
+                .lines()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .filter(|e| e["type"] == "message" && e["message"]["role"] == "tool_result")
+                .map(|e| {
+                    let m = &e["message"];
+                    (m["tool_call_id"].as_str().unwrap().to_string(), m["content"][0]["text"].as_str().unwrap().into())
+                })
+                .collect()
+        };
+        let h = env.host().build().await;
+        expose(&h);
+        global(&h, "P", path.to_string_lossy().to_string());
+        let interrupted: bool = eval(&h, "S.load(S, nil, P) return A:interrupted(nil)").await;
+        assert!(interrupted, "the turn can be continued from the written results");
+        h.shutdown().await;
+        let r = results(&path);
+        assert_eq!(r.len(), 2, "one result per call, written at resume: {r:?}");
+        assert!(r[0].0 == "c1" && r[0].1.starts_with("outcome_unknown:"), "{r:?}");
+        assert!(r[1].0 == "c2" && r[1].1.starts_with("interrupted:"), "{r:?}");
+
+        // crash again (no clean close after the next open) and resume: nothing is added twice
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut f, b"{\"type\":\"state\",\"state\":\"running\"}\n").unwrap();
+        drop(f);
+        let h = env.host().build().await;
+        expose(&h);
+        global(&h, "P", path.to_string_lossy().to_string());
+        let _: bool = eval(&h, "S.load(S, nil, P) return true").await;
+        assert_eq!(results(&path).len(), 2, "a second resume adds nothing: {:?}", results(&path));
+        let fork: String = eval(&h, "S:fork(nil, nil, true) return S:info(nil).path").await;
+        h.shutdown().await;
+        assert_eq!(results(std::path::Path::new(&fork)), r, "the fork carries the results");
+    })
+    .await
+}
+
 #[cfg(unix)]
 #[test]
 fn killed_after_the_result_keeps_the_result() {

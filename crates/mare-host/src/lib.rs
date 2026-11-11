@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use mlua::{AnyUserData, Function, MetaMethod, MultiValue, ObjectLike, Table, UserData, UserDataMethods, Value};
+use mlua::{AnyUserData, Function, MultiValue, ObjectLike, Table, Value};
 
 use mare_kernel::Kernel;
 use mare_plugin::loader;
@@ -14,6 +14,7 @@ use mare_shared::ui::UiShared;
 
 pub mod agent;
 mod plugin_failures;
+mod request_gate;
 
 pub use plugin_failures::ESSENTIAL_PLUGINS;
 use plugin_failures::PluginFailure;
@@ -99,21 +100,6 @@ impl UiWaits {
             }
             n.await;
         }
-    }
-}
-
-struct RequestLease(Option<tokio::sync::OwnedMutexGuard<()>>);
-
-impl UserData for RequestLease {
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method_mut("release", |_, this, ()| {
-            this.0.take();
-            Ok(())
-        });
-        methods.add_meta_method_mut(MetaMethod::Close, |_, this, _: Value| {
-            this.0.take();
-            Ok(())
-        });
     }
 }
 
@@ -530,21 +516,8 @@ impl Host {
 
     fn install_reload_policy(self: &Arc<Self>) -> Result<()> {
         let lua = self.lua().clone();
-        let weak = Arc::downgrade(self);
-        let version = lua.create_function(move |_, ()| {
-            let Some(host) = weak.upgrade() else { return Ok("closed".to_string()) };
-            let busy = host.reload_active.get();
-            Ok(format!(
-                "{}:{}:{busy}:{}:{:?}:{:?}",
-                host.reload_epoch.get(),
-                host.kernel.reload_generation(),
-                host.reload_full_incomplete.get(),
-                host.reload_pending.borrow(),
-                host.kernel.reload_incomplete()
-            ))
-        })?;
         let mare: Table = lua.globals().get("mare")?;
-        mare.set("_reload_version", version)?;
+        request_gate::install(self, &mare)?;
         // `mare._plugin_failures()` -> {{plugin, error, blocks}}: startup's failed plugins until a
         // full /reload completes (the llm plugin's provider check, /status, the status line)
         let weak = Arc::downgrade(self);
@@ -553,22 +526,6 @@ impl Host {
             lua.create_function(move |lua, ()| match weak.upgrade() {
                 Some(host) => plugin_failures::to_lua(lua, &host.failures()),
                 None => lua.create_table(),
-            })?,
-        )?;
-        let weak = Arc::downgrade(self);
-        mare.set(
-            "_request_lease",
-            lua.create_function(move |lua, ()| {
-                let Some(host) = weak.upgrade() else {
-                    return Ok((None, Some("host is shutting down".to_string())));
-                };
-                if let Some(reason) = host.reload_reason() {
-                    return Ok((None, Some(reason)));
-                }
-                match host.reload_gate.clone().try_lock_owned() {
-                    Ok(guard) => Ok((Some(lua.create_userdata(RequestLease(Some(guard)))?), None)),
-                    Err(_) => Ok((None, Some("another request is in progress; retry afterwards".to_string()))),
-                }
             })?,
         )?;
         let weak = Arc::downgrade(self);
