@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use crate::loader::{BUILTIN_NAMES, builtin_module_texts, builtin_text};
-use crate::{news_text, types_text, ui_components, ui_prelude};
+use crate::{news_text, types_texts, ui_components, ui_prelude};
 
 pub fn dir() -> PathBuf {
     mare_shared::paths::data_dir().join("runtime")
@@ -51,10 +51,34 @@ pub fn ensure() -> Result<PathBuf> {
     }
     write_ro(&dir.join("lua/ui_components.lua"), &ui_components())?;
     write_ro(&dir.join("lua/ui_prelude.lua"), &ui_prelude())?;
-    write_ro(&dir.join("types/mare.lua"), &types_text())?;
+    let types = types_texts();
+    for (rel, text) in &types {
+        write_ro(&dir.join("types").join(rel), text)?;
+    }
+    prune_types(&dir.join("types"), &types);
     write_ro(&dir.join("NEWS.md"), &news_text())?;
     std::fs::write(&stamp, version)?;
     Ok(dir)
+}
+
+/// Remove `*.lua` under the runtime's `types/` that this version no longer ships (a namespace
+/// file dropped or renamed), so LuaLS doesn't keep reading stale definitions. Best effort.
+fn prune_types(types_dir: &Path, keep: &[(&str, std::borrow::Cow<'static, str>)]) {
+    let mut stack = vec![types_dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "lua") {
+                let rel = p.strip_prefix(types_dir).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+                if !keep.iter().any(|(k, _)| *k == rel) {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
+    }
 }
 
 const DEFAULT_INIT: &str = r##"-- mare configuration (Lua 5.5). Types: see .luarc.json next to this file.

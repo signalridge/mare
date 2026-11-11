@@ -1,0 +1,91 @@
+-- agent.persist: the persistence barrier (records, fault queue, append) and the lazy orphans hook;
+-- part of the `agent` plugin (plugins/agent.lua), loaded at the start of its apply (SPEC §3.2.1).
+return function(D)
+	local ctx, A = D.ctx, D.A
+
+	--- write one record through whoever stores the session (agent/persist for messages,
+	--- agent/tool-state for call states). `durable` asks for an fsync (fault recovery).
+	--- A persistent session requires an explicit acknowledgement. Only --no-session and
+	--- child sessions may proceed without a persistence listener.
+	local function write_record(rec, durable)
+		local r
+		durable = durable or rec.durable
+		if rec.kind == "message" then
+			r = ctx:bail("agent/persist", { message = rec.msg, durable = durable or nil })
+		elseif rec.kind == "request" or rec.kind == "request-end" or rec.kind == "request-aborted" then
+			local p = table.copy(rec.payload)
+			p.durable = durable or nil
+			r = ctx:bail("agent/" .. rec.kind, p)
+		else
+			local p = table.copy(rec.payload)
+			p.durable = durable or nil
+			r = ctx:bail("agent/tool-state", p)
+		end
+		if type(r) == "table" and r.error then
+			return nil, tostring(r.error)
+		end
+		if r ~= true and not ((mare.args and mare.args.no_session) or mare.mode == "child") then
+			return nil, "session persistence was not acknowledged; enable a session provider or use --no-session"
+		end
+		return true
+	end
+
+	--- Re-write the records that failed, in order, durably. The fault is cleared only when all
+	--- of them made it (a later successful write alone never clears it — SPEC §3.6 part 4).
+	local function flush_pending()
+		while #A.pending > 0 do
+			local ok, err = write_record(A.pending[1], true)
+			if not ok then
+				A.persist_error = err
+				return false
+			end
+			table.remove(A.pending, 1)
+		end
+		if A.persist_error then
+			A.persist_error = nil
+			ctx:emit("agent/notice", { level = "info", text = "session writes recovered" })
+		end
+		return true
+	end
+
+	--- persistence barrier (SPEC §3.6): every record goes through here, in order. During a
+	--- fault new records queue behind the missing ones (never written out of order).
+	local function persist(rec)
+		if #A.pending > 0 then
+			flush_pending()
+		end
+		if #A.pending == 0 then
+			local ok, err = write_record(rec)
+			if ok then
+				return true
+			end
+			if not A.persist_error then
+				ctx:emit("agent/notice", { level = "error", text = err })
+			end
+			A.persist_error = err
+		end
+		table.insert(A.pending, rec)
+		return nil, A.persist_error
+	end
+
+	local function append(msg)
+		-- a failed write doesn't stop pure conversation, but no tool runs until the missing
+		-- records are written again (checked in run_tool)
+		persist({ kind = "message", msg = msg })
+		table.insert(A.messages, msg)
+		if A.run_msgs then
+			-- messages of the current run, tracked by identity (robust to mid-run compaction)
+			table.insert(A.run_msgs, msg)
+		end
+		ctx:emit("agent/message", { message = msg })
+	end
+
+	-- calls left without a result (crash, kill, dispose mid-run): plugins/lua/agent/orphans.lua
+	local orphans_impl
+	local function orphans()
+		orphans_impl = orphans_impl or require("agent.orphans")({ ctx = ctx, A = A, append = append })
+		return orphans_impl
+	end
+
+	return { flush_pending = flush_pending, persist = persist, append = append, orphans = orphans }
+end

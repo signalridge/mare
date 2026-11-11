@@ -1,0 +1,234 @@
+-- permissions.presets: the preset tables (built-ins < `presets` option), presets → sandbox specs
+-- and switching presets; part of the `permissions` plugin (plugins/permissions.lua), loaded at the start of its apply (SPEC §3.2.1).
+return function(D)
+	local ctx, cfg = D.ctx, D.cfg
+	local P, lib, child = D.P, D.lib, D.child
+	local record, existing_dirs = D.record, D.existing_dirs
+
+	local RANK = { ["read-only"] = 1, auto = 2, ["full-access"] = 3 }
+	local LEVEL = { ["read-only"] = "read-only", auto = "workspace-write", ["full-access"] = "danger-full-access" }
+	local PRESETS = { "read-only", "auto", "full-access" }
+	local LABEL = { ["read-only"] = "READ", auto = "AUTO", ["full-access"] = "FULL", custom = "CUSTOM" }
+	local DESC = {
+		["read-only"] = "read anywhere; writing files or going online needs your approval",
+		auto = "write in this workspace and temp dirs; asks only when leaving the sandbox",
+		["full-access"] = "no sandbox, never asks",
+	}
+
+	local function copy_table(t)
+		local out = {}
+		for k, v in pairs(t) do
+			out[k] = v
+		end
+		return out
+	end
+
+	-- preset tables: built-ins < `presets` option
+	local LEVEL_RANK = { ["read-only"] = 1, ["workspace-write"] = 2, ["danger-full-access"] = 3 }
+	local RANK, LEVEL, LABEL, DESC, PRESETS, LIKE, EXTRA =
+		copy_table(RANK), copy_table(LEVEL), copy_table(LABEL), copy_table(DESC), copy_table(PRESETS), {}, {}
+	for _, name in ipairs(PRESETS) do
+		LIKE[name] = name
+	end
+	for name, def in pairs(cfg.presets or {}) do
+		local like = RANK[def.like or ""] and def.like or (RANK[name] and name or "auto")
+		if not RANK[name] then
+			PRESETS[#PRESETS + 1] = name
+		end
+		LIKE[name] = like
+		LEVEL[name] = def.level or LEVEL[name] or LEVEL[like]
+		RANK[name] = LEVEL_RANK[LEVEL[name]] or RANK[like]
+		LABEL[name] = def.label or LABEL[name] or string.upper(name)
+		DESC[name] = def.desc or DESC[name] or ("like " .. like)
+		EXTRA[name] = def
+	end
+
+	---------------------------------------------------------------------------
+	-- presets → sandbox specs
+	---------------------------------------------------------------------------
+	-- Windows default tier (SPEC §2.2): the backend can't control the network at all; unless the
+	-- user configured accept_partial (an explicit {} included), accept that and say so (PARTIAL)
+	-- capabilities come from probing (child processes, started in the background at launch);
+	-- they're looked up lazily so loading this plugin never waits for the probe — on most
+	-- hosts "partial" is decided without them (no accept_partial, not the Windows default tier)
+	local CAPS
+	local function caps()
+		CAPS = CAPS or mare.proc.sandbox.capabilities()
+		return CAPS
+	end
+	local function has_cap(name)
+		for _, c in ipairs(caps().caps or {}) do
+			if c == name then
+				return true
+			end
+		end
+		return false
+	end
+	local function no_net_control()
+		return caps().mechanism ~= "none" and not has_cap("net_block") and not has_cap("net_proxy")
+	end
+	local function win_default()
+		if cfg.accept_partial ~= nil then
+			return false
+		end
+		-- cheap checks first: only the Windows tier (or a simulated capability set in tests)
+		if not (mare.os == "windows" or (mare.env("MARE_SANDBOX_CAPS") or "") ~= "") then
+			return false
+		end
+		return no_net_control()
+	end
+	local function accepted()
+		return cfg.accept_partial or (win_default() and { "network" }) or {}
+	end
+	local function accepts_network()
+		for _, n in ipairs(accepted()) do
+			if n == "network" or n == "net_block" or n == "net_proxy" then
+				return true
+			end
+		end
+		return false
+	end
+
+	--- options every sandbox spec carries (capability acceptance, listed sockets)
+	local function with_common(spec)
+		if type(spec) == "table" then
+			spec.accept_partial = spec.accept_partial or accepted()
+			spec.unix_sockets = spec.unix_sockets or cfg.unix_sockets
+		end
+		return spec
+	end
+
+	--- the sandbox spec of a preset (false = no sandbox)
+	local function spec_for(preset)
+		local def = EXTRA[preset] or {}
+		local level = LEVEL[preset] or "workspace-write"
+		if level == "danger-full-access" then
+			return false
+		elseif level == "read-only" then
+			return with_common({ level = "read-only", readable = def.readable or cfg.readable })
+		end
+		local network = def.network
+		if network == nil then
+			network = cfg.network
+		end
+		return with_common({
+			level = "workspace-write",
+			writable = existing_dirs(def.writable or cfg.writable),
+			readable = def.readable or cfg.readable,
+			network = network,
+		})
+	end
+	local function base_spec()
+		return spec_for(P.preset == "custom" and "auto" or P.preset)
+	end
+
+	local function apply_sandbox(spec)
+		P.applying = true
+		local ok, err = pcall(function()
+			if ctx.session and ctx.session.set_sandbox_mode then
+				ctx.session:set_sandbox_mode(spec)
+			else
+				mare.proc.sandbox.set_current(spec)
+			end
+		end)
+		P.applying = false
+		return ok, err
+	end
+
+	--- PARTIAL: the current sandbox restricts the network but the backend can't, and that was
+	--- accepted (Windows default tier) — say so instead of claiming the restriction
+	local function is_partial()
+		if not (accepts_network() and no_net_control()) then
+			return false
+		end
+		local cur = mare.proc.sandbox.current()
+		return cur ~= nil and cur.network ~= true
+	end
+	local function emit()
+		local partial = is_partial()
+		ctx:emit("permission/changed", {
+			preset = P.preset,
+			label = partial and "PARTIAL" or LABEL[P.preset],
+			partial = partial or nil,
+		})
+	end
+
+	--- switch preset. opts: {source = "user"|"cli"|"rpc"|"resume"|"init", confirm = bool}
+	local function set_preset(name, opts)
+		opts = opts or {}
+		if name == "yolo" then
+			name = "full-access"
+		end
+		if not RANK[name] then
+			return nil, "unknown preset: " .. tostring(name) .. " (" .. table.concat(PRESETS, " | ") .. ")"
+		end
+		-- sub-agents inherit the parent's preset and may only be stricter
+		local ceiling = child and mare.args and mare.args.permission_ceiling
+		if ceiling and RANK[ceiling] and RANK[name] > RANK[ceiling] then
+			return nil, ("a sub-agent can't widen permissions beyond %s"):format(ceiling)
+		end
+		-- first switch to full access: confirm once (interactive switches only)
+		if LIKE[name] == "full-access" and opts.confirm and LIKE[P.preset] ~= "full-access" then
+			local st = mare.state.read() or {}
+			if not st.full_access_confirmed then
+				if not mare.ui.connected() then
+					return nil, "full access needs a confirmation the first time"
+				end
+				local ok = mare.ui.confirm(
+					"Full access: commands run without a sandbox and nothing asks for approval. Continue?",
+					false
+				)
+				if not ok then
+					return nil, "cancelled"
+				end
+				lib.save_state(ctx, "full_access_confirmed", true)
+			end
+		end
+		local ok, err = apply_sandbox(spec_for(name))
+		if not ok then
+			return nil, tostring(err)
+		end
+		local prev = P.preset
+		P.preset = name
+		P.session_cache = {}
+		P.approved = { session = {}, turn = {} }
+		P.streak = { key = nil, n = 0 }
+		if opts.source ~= "resume" then
+			record("preset", { preset = name, from = prev, source = opts.source })
+		end
+		emit()
+		return name
+	end
+
+	--- the preset a new session starts with
+	local function initial_preset()
+		local explicit = mare.args and mare.args.permission
+		if explicit and RANK[explicit] then
+			return explicit, "cli"
+		end
+		if not mare.trusted and RANK[cfg.untrusted_preset] then
+			return cfg.untrusted_preset, "untrusted"
+		end
+		local o = rawget(mare.config, "permission")
+		if o and RANK[o] then
+			return o, "option"
+		end
+		return RANK[cfg.preset] and cfg.preset or "auto", "config"
+	end
+
+	return {
+		RANK = RANK,
+		LEVEL = LEVEL,
+		LABEL = LABEL,
+		DESC = DESC,
+		PRESETS = PRESETS,
+		LIKE = LIKE,
+		win_default = win_default,
+		with_common = with_common,
+		base_spec = base_spec,
+		is_partial = is_partial,
+		emit = emit,
+		set_preset = set_preset,
+		initial_preset = initial_preset,
+	}
+end

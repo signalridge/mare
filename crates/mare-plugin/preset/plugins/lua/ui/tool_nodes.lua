@@ -1,0 +1,180 @@
+-- ui.tool_nodes: tool-call nodes (exploration group, bash command, generic tool card);
+-- part of the `ui` plugin (plugins/ui.lua), loaded at the start of its apply (SPEC §3.2.1).
+return function(D)
+	local ctx, cfg, U = D.ctx, D.cfg, D.U
+
+	local tool_node -- forward declaration (defined below)
+	local result_text -- forward declaration (defined below)
+
+	--- " (exit N)" for a failed command (Kimi shows the exit code in red; Codex "✗ (N)"),
+	--- " (failed)" for any other failed call, "" otherwise
+	local function failure_note(res)
+		if not (res and res.is_error) then
+			return ""
+		end
+		local code = type(res.details) == "table" and tonumber(res.details.code) or nil
+		if code and code ~= 0 then
+			return (" (exit %d)"):format(code)
+		end
+		return " (failed)"
+	end
+
+	local function group_node(group, expanded)
+		if expanded then
+			local nodes = {}
+			for _, it in ipairs(group.items) do
+				nodes[#nodes + 1] = tool_node(it.call, it.res, true)
+			end
+			return ui.Lines(nodes)
+		end
+		local running, failed = false, false
+		for _, it in ipairs(group.items) do
+			if not it.res then
+				running = true
+			elseif it.res.is_error then
+				failed = true
+			end
+		end
+		-- merge consecutive calls of the same kind into one line ("Read a.rs, b.rs")
+		local lines, prev = {}, nil
+		local verbs = { Read = "Read", ListFiles = "List", Search = "Search" }
+		for _, it in ipairs(group.items) do
+			local label = it.label and tostring(it.label) or it.call.name
+			local note = failure_note(it.res)
+			if note ~= "" then
+				-- a failed call gets a line of its own, in the error style, with its exit code
+				prev = nil
+				lines[#lines + 1] = { kind = it.kind, labels = { label }, note = note }
+			elseif prev and prev.kind == it.kind and it.kind == "Read" then
+				prev.labels[#prev.labels + 1] = label
+			else
+				prev = { kind = it.kind, labels = { label } }
+				lines[#lines + 1] = prev
+			end
+		end
+		local body = {}
+		local hidden = math.max(0, #lines - cfg.group_lines)
+		if hidden > 0 then
+			local rest = {}
+			for i = hidden + 1, #lines do
+				rest[#rest + 1] = lines[i]
+			end
+			lines = rest
+		end
+		for i, l in ipairs(lines) do
+			body[#body + 1] = ui.Line({
+				ui.Span(i == 1 and "  └ " or "    "):hl("MareToolGutter"),
+				ui.Span(verbs[l.kind] .. " "):hl(l.note and "MareError" or "MareToolName"),
+				ui.Span(table.concat(l.labels, ", ")):hl(l.note and "MareError" or "MareToolArgs"),
+				ui.Span(l.note or ""):hl("MareError"),
+			})
+		end
+		-- the header counts what was read / searched / listed (plugins/lua/ui/explore_summary.lua)
+		local summary = require("ui.explore_summary").text(group.items, running)
+		local head = running and ui.Spinner({ ui.Span(summary):hl("MareToolName") })
+			or ui.Line({
+				ui.Span("● "):hl(failed and "MareToolError" or "MareToolOk"),
+				ui.Span(summary):hl("MareToolName"),
+			})
+		if hidden > 0 then
+			table.insert(body, 1, ui.Line({ ui.Span(("    … %d earlier"):format(hidden)):hl("MareDim") }))
+		end
+		table.insert(body, 1, head)
+		return ui.Lines(body)
+	end
+
+	--- single command (Codex): "Running cmd" → "Ran cmd", wrapped lines prefixed "  │ ",
+	--- output clipped to its last lines with a "… N more lines" hint above them (ctrl+o / ctrl+t
+	--- show everything); a failed command has the error style and its exit code
+	local function bash_node(call, res, expanded, live)
+		local cmd = (call.arguments or {}).command or ""
+		local cmd_lines = {}
+		for l in string.gmatch(cmd .. "\n", "(.-)\n") do
+			cmd_lines[#cmd_lines + 1] = l
+		end
+		local state = res == nil and "running" or (res.is_error and "error" or "ok")
+		local head_spans =
+			{ ui.Span(state == "running" and "Running " or "Ran "):hl("MareToolName"), ui.Span(cmd_lines[1] or "") }
+		if state == "error" then
+			head_spans[#head_spans + 1] = ui.Span(failure_note(res)):hl("MareError")
+		end
+		local out = {}
+		out[1] = state == "running" and ui.Spinner(head_spans)
+			or ui.Line({
+				ui.Span("● "):hl(state == "error" and "MareToolError" or "MareToolOk"),
+				table.unpack(head_spans),
+			})
+		local max_cmd = expanded and #cmd_lines or math.min(#cmd_lines, cfg.preview_lines)
+		for i = 2, max_cmd do
+			out[#out + 1] = ui.Line({ ui.Span("  │ "):hl("MareToolGutter"), ui.Span(cmd_lines[i]) })
+		end
+		if max_cmd < #cmd_lines then
+			out[#out + 1] = ui.Line({
+				ui.Span("  │ "):hl("MareToolGutter"),
+				ui.Span(
+					("… %d more line%s (ctrl+o to expand)"):format(
+						#cmd_lines - max_cmd,
+						#cmd_lines - max_cmd == 1 and "" or "s"
+					)
+				):hl("MareDim"),
+			})
+		end
+		local text = live or (res and result_text(res)) or ""
+		text = string.gsub(mare.text.sanitize(text), "%s+$", "")
+		if text ~= "" then
+			local para =
+				ui.Paragraph(ui.Line({ ui.Span(text):hl(state == "error" and "MareError" or "MareToolResult") }))
+			-- the last lines, not the first (Codex): the end of a command's output is what tells
+			-- how it went
+			out[#out + 1] = U.ToolCall:body(expanded and para or ui.Clip(para, cfg.preview_lines, true))
+		elseif res then
+			out[#out + 1] = U.ToolCall:body(ui.Line({ ui.Span("(no output)"):hl("MareDim") }))
+		end
+		return ui.Lines(out)
+	end
+
+	local function tool_def(name)
+		return ctx.tools and ctx.tools:get(name)
+	end
+
+	local function summary_of(call)
+		local d = tool_def(call.name)
+		if d and d.summary then
+			local ok, s = pcall(d.summary, call.arguments or {})
+			if ok and s then
+				return s
+			end
+		end
+		local args = call.arguments and mare.json.encode(call.arguments) or ""
+		return ("%s(%s)"):format(call.name, mare.text.trunc_width(args, 60))
+	end
+
+	result_text = function(res)
+		if type(res.content) == "string" then
+			return res.content
+		end
+		local parts = {}
+		for _, b in ipairs(res.content or {}) do
+			if b.type == "text" then
+				parts[#parts + 1] = b.text
+			end
+		end
+		return table.concat(parts, "\n")
+	end
+
+	tool_node = function(call, res, expanded, live)
+		local info = { summary = summary_of(call), tool = tool_def(call.name), live = live }
+		if res then
+			info.text = result_text(res)
+		end
+		local ok, node = pcall(U.ToolCall.render, U.ToolCall, call, res, expanded, info)
+		if ok then
+			return node
+		end
+		return ui.Line({
+			ui.Span("● " .. info.summary .. "  (render error: " .. tostring(node) .. ")"):hl("MareError"),
+		})
+	end
+
+	return { group_node = group_node, bash_node = bash_node, tool_node = tool_node }
+end

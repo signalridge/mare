@@ -1,0 +1,200 @@
+-- ui.input: input routing (queue, submit, steer, follow-up, Esc) and the welcome line;
+-- part of the `ui` plugin (plugins/ui.lua), loaded at the start of its apply (SPEC §3.2.1).
+return function(D)
+	local ctx, cfg, U = D.ctx, D.cfg, D.U
+	local service, redraw_status = D.service.service, D.service.redraw_status
+	local push_done = D.transcript.push_done
+
+	---------------------------------------------------------------------------
+	-- input routing (runs after commands, priority -100)
+	---------------------------------------------------------------------------
+	-- Queued messages (Claude Code / Kimi): Enter while the agent works queues the message; it is
+	-- shown above the input until the agent takes it, then appears in the transcript as a
+	-- normal user message. Ctrl+S (input/steer) injects it into the running turn instead.
+	-- (plugins/lua/ui/queue_edit.lua: the list, ↑ to select one, Enter to edit it in place)
+	local Q = require("ui.queue_edit")({ ctx = ctx, U = U, service = service })
+	local function refresh_queue()
+		Q.refresh()
+	end
+	ctx:on("input/queue-select", Q.select)
+	ctx:on("input/queue-move", function(ev)
+		Q.move(ev.delta or 0)
+	end)
+	ctx:on("input/queue-edit", Q.edit)
+	ctx:on("input/queue-cancel", Q.cancel)
+	ctx:on("input/queue-remove", Q.remove)
+
+	-- Enter on an empty input while messages wait: send now / steer / interrupt and send
+	ctx:on("input/queue-menu", function()
+		ctx:spawn(function()
+			local i = U.select({
+				title = "Queued messages",
+				items = {
+					{ label = "Steer now", detail = "inject them into the running turn" },
+					{ label = "Interrupt and send", detail = "stop the current turn, then send them" },
+					{ label = "Keep queued", detail = "send when the turn finishes" },
+				},
+			})
+			if not i or i == 3 or not ctx.agent then
+				return
+			end
+			local q = ctx.agent:queued()
+			local all = {}
+			for _, kind in ipairs({ "steer", "follow" }) do
+				while q[kind] and #q[kind] > 0 do
+					local e = table.remove(q[kind], 1)
+					all[#all + 1] = type(e) == "table" and e or { text = e }
+				end
+			end
+			if i == 1 then
+				for _, e in ipairs(all) do
+					ctx.agent:steer(e.text, { images = e.images })
+				end
+			else
+				local texts, images = {}, {}
+				for _, e in ipairs(all) do
+					texts[#texts + 1] = e.text
+					for _, img in ipairs(e.images or {}) do
+						images[#images + 1] = img
+					end
+				end
+				ctx.agent:abort()
+				-- abort puts queued text back in the editor; we already took it out
+				U.set_editor("")
+				while ctx.agent:busy() do
+					mare.task.sleep(20)
+				end
+				ctx.agent:prompt(table.concat(texts, "\n\n"), { images = images })
+			end
+			refresh_queue()
+		end)
+	end)
+	ctx:on("agent/message", refresh_queue)
+	ctx:on("agent/end", refresh_queue)
+	ctx:on("agent/start", refresh_queue)
+
+	ctx:on("input/submit", function(ev)
+		if ev.handled or not ctx.agent then
+			return
+		end
+		local text = ev.text
+		if Q.submit(ev) then
+			return
+		end
+		if string.match(text, "^%s*$") and not (ev.images and #ev.images > 0) then
+			return
+		end
+		if ctx.agent:busy() then
+			ctx.agent:follow_up(text, { images = ev.images })
+			refresh_queue()
+			return
+		end
+		ctx:spawn(function()
+			ctx.agent:prompt(text, { images = ev.images })
+		end)
+	end, { priority = -100 })
+
+	-- steer: inject into the running turn (delivered after the current tool calls)
+	ctx:on("input/steer", function(ev)
+		if not ctx.agent or not ev.text or string.match(ev.text, "^%s*$") then
+			return
+		end
+		if ctx.agent:busy() then
+			ctx.agent:steer(ev.text, { images = ev.images })
+			refresh_queue()
+		else
+			ctx:spawn(function()
+				ctx.agent:prompt(ev.text, { images = ev.images })
+			end)
+		end
+	end)
+
+	-- kept for compatibility (Alt+Enter): same as Enter while busy — queue
+	ctx:on("input/follow-up", function(ev)
+		if not ctx.agent then
+			return
+		end
+		if ctx.agent:busy() then
+			ctx.agent:follow_up(ev.text, { images = ev.images })
+			refresh_queue()
+		else
+			ctx:spawn(function()
+				ctx.agent:prompt(ev.text, { images = ev.images })
+			end)
+		end
+	end)
+
+	-- Esc: interrupt while working; pressed twice quickly while idle, open the /undo picker
+	-- (SPEC §6.8.1 row 1: Kimi's undo selector, Claude Code's double-Esc rewind selector).
+	-- Runs after the plugins that stop their own work (a running `!cmd`, a compaction): they
+	-- set `ev.handled`, and that press is neither an interrupt of the agent nor half a double-Esc.
+	local last_esc = 0
+	ctx:on("key/interrupt", function(ev)
+		if type(ev) == "table" and ev.handled then
+			last_esc = 0
+			return
+		end
+		if ctx.agent and ctx.agent:busy() then
+			ctx.agent:abort()
+			last_esc = 0
+			return
+		end
+		-- only with an empty input (Codex app_backtrack.rs:150 composer_is_empty): Esc on a
+		-- draft never rewinds, and /undo would put the old prompt over it
+		if type(ev) == "table" and ev.editor_empty == false then
+			last_esc = 0
+			return
+		end
+		local now = mare.task.clock()
+		if now - last_esc < cfg.double_esc_ms then
+			last_esc = 0
+			if ctx.commands then
+				ctx.commands:run("/undo") -- the picker; `/undo N` steps back without asking
+			end
+		else
+			last_esc = now
+		end
+	end, { priority = -100 })
+
+	-- welcome line: local data only, so it goes into the very first frame when the UI is
+	-- already attached (SPEC §6.7: nothing visible should arrive after the first frame)
+	local function welcome()
+		local m = ctx.llm and ctx.llm:current()
+		-- `~` and middle elision (`…/uxlab/repo`): the rule shared with the status bar and the
+		-- trust question; what's left of the line after `mare <version>  ` and the model
+		local cwd = U.display_path(mare.cwd, math.max(16, math.min(48, U.width() - 40)))
+		local info = { version = mare.version, cwd = cwd, model = m and m.ref or nil }
+		-- SPEC §6.3.2: the pixel logo only opens a new, empty session (Neovim intro); resumed
+		-- sessions, narrow / 16-color terminals, ascii icons and logo = "compact" get one line
+		local o = mare.o or mare.config or {}
+		local args = mare.args or {}
+		local logo = o.logo
+		if logo == nil then
+			logo = true
+		end
+		local resumed = args.continue or args.resume ~= nil
+		local full = logo == true
+			and not resumed
+			and U.width() >= (ui.Logo.min_width or 52)
+			and ui.color_depth() ~= "16"
+			and ui.color_depth() ~= "none"
+			and (U.icon_set and U.icon_set() or "unicode") ~= "ascii"
+		local node
+		if logo == false then
+			node = nil
+		elseif full then
+			node = ui.Logo:render(info)
+		else
+			node = ui.Logo:compact(info)
+		end
+		if node then
+			push_done("info", { node = ui.Lines({ node, ui.Gap() }) })
+		end
+		redraw_status()
+	end
+	if U.connected() then
+		welcome()
+	else
+		ctx:on("app/ready", welcome, { priority = 50 })
+	end
+end

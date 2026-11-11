@@ -1,0 +1,190 @@
+-- tools.approval: policy version, snapshot hashing and the one-at-a-time approval prompt;
+-- part of the `tools` plugin (plugins/tools.lua), loaded at the start of its apply (SPEC §3.2.1).
+return function(D)
+	local ctx, cfg = D.ctx, D.cfg
+	local registry = D.registry.registry
+
+	-- bumped whenever the effective permission policy may have changed (preset switch, rule
+	-- edits): approvals given under an older policy are void (SPEC §3.2)
+	local policy_gen = 0
+	ctx:on("permission/changed", function()
+		policy_gen = policy_gen + 1
+	end)
+
+	--- the policy version: policy, sandbox, and host config/plugin reload state
+	local function policy_version()
+		local reload = mare.reload_version and mare.reload_version() or ""
+		return tostring(policy_gen) .. ":" .. tostring(mare.proc.sandbox.generation()) .. ":" .. reload
+	end
+	--- canonical serialization for hashing: sorted keys, exact numbers. Not mare.json.encode
+	--- (which sorts keys too): encode turns NaN/±inf into `null` (so they'd hash like nil) and
+	--- rewrites `properties` next to an `x-mare-order` key, dropping the hint — a change made
+	--- after approval in either place would go unnoticed. This keeps every value distinct.
+	local function canon(v, out)
+		local t = type(v)
+		if t == "table" then
+			local n = #v
+			local keys = {}
+			for k in pairs(v) do
+				keys[#keys + 1] = k
+			end
+			if n > 0 and #keys == n then
+				out[#out + 1] = "["
+				for i = 1, n do
+					canon(v[i], out)
+					out[#out + 1] = ","
+				end
+				out[#out + 1] = "]"
+			else
+				table.sort(keys, function(a, b)
+					return tostring(a) < tostring(b)
+				end)
+				out[#out + 1] = "{"
+				for _, k in ipairs(keys) do
+					out[#out + 1] = ("%q:"):format(tostring(k))
+					canon(v[k], out)
+					out[#out + 1] = ","
+				end
+				out[#out + 1] = "}"
+			end
+		elseif t == "string" then
+			out[#out + 1] = ("%q"):format(v)
+		elseif t == "number" then
+			out[#out + 1] = math.type(v) == "integer" and tostring(v) or ("%.17g"):format(v)
+		else
+			out[#out + 1] = tostring(v)
+		end
+		return out
+	end
+	local function snapshot_hash(snap)
+		return mare.crypto.sha256(table.concat(canon({
+			name = snap.name,
+			arguments = snap.arguments,
+			cwd = snap.cwd,
+			sandbox = snap.sandbox or false,
+			policy = snap.policy_version,
+			tool = snap.tool_version,
+		}, {})))
+	end
+
+	--- approval for an `ask` verdict (SPEC §5.9). Decisions (Codex ReviewDecision):
+	---   allow (once) · allow_session · allow_amend (+ `amendment`, a rule the permissions
+	---   plugin persists) · deny · abort (deny and end the turn).
+	--- tool/approval listeners vote (policy; an RPC host answers via `approval.request`);
+	--- without any, an interactive UI asks the user; otherwise (headless) it's `unavailable`.
+	local function approve_now(call, info, verdict)
+		if ctx:has_listeners("tool/approval") then
+			local v = ctx:policy("tool/approval", call, info, verdict)
+			if v.unavailable then
+				return { decision = "unavailable", reason = v.reason, source = "policy" }
+			end
+			if v.decision == "allow" then
+				return {
+					decision = v.grant or "allow",
+					amendment = v.amendment,
+					sandbox = v.sandbox,
+					source = "policy",
+				}
+			end
+			return {
+				decision = v.abort and "abort" or "deny",
+				reason = v.reason or (v.decision == "ask" and "nobody approved the request" or nil),
+				source = "policy",
+			}
+		end
+		if mare.ui.connected() then
+			local what = info.unconfined and " (runs outside the local sandbox)" or ""
+			-- the answer keys are on the items (the hint bar keeps Ctrl+C / Esc in view)
+			local items = { "Allow once (y)", "Allow for this session (a)" }
+			local choices = { "allow", "allow_session" }
+			if verdict.amendment then
+				items[#items + 1] = "Allow and remember (A): " .. tostring(verdict.amendment.description or "this rule")
+				choices[#choices + 1] = "allow_amend"
+			end
+			items[#items + 1] = "Deny, and tell the model why (n)"
+			choices[#choices + 1] = "deny"
+			items[#items + 1] = "Deny and stop this turn (ctrl+c)"
+			choices[#choices + 1] = "abort"
+			-- what the call would change (Claude Code shows the diff in the dialog): a tool's
+			-- `preview(arguments) -> node` is shown next to (or under) the choices
+			local def = registry[call.name]
+			local pok, pv = false, nil
+			if def and def.preview then
+				pok, pv = pcall(def.preview, call.arguments or {})
+			end
+			if pok and pv then
+				for n, label in ipairs(items) do
+					items[n] = { label = label, preview = pv }
+				end
+			end
+			-- one key per answer (Codex approval_overlay.rs: y / a / n): y once, a this session,
+			-- A remember the rule, n deny (then say why); SPEC §6.8.1 row 5: Esc denies this
+			-- call and the turn goes on, Ctrl+C denies and stops the turn (Claude Code; Codex)
+			local keys = {
+				{ key = "ctrl+c", label = "deny and stop" },
+				{ key = "y", label = "allow once" },
+				{ key = "a", label = "this session" },
+			}
+			local by_key = { y = "allow", a = "allow_session", n = "deny", ["ctrl+c"] = "abort" }
+			if verdict.amendment then
+				keys[#keys + 1] = { key = "A", label = "remember" }
+				by_key.A = "allow_amend"
+			end
+			keys[#keys + 1] = { key = "n", label = "deny" }
+			local i, _, key = mare.ui.select({
+				wait_kind = "approval", -- ui/wait-start {kind = "approval"} (status, notify, herdr)
+				title = ("Allow %s%s?%s"):format(
+					call.name,
+					what,
+					verdict.reason and ("  " .. tostring(verdict.reason)) or ""
+				),
+				items = items,
+				keys = keys,
+			})
+			local d = (key and by_key[key]) or (i and choices[i]) or "deny"
+			local reason = (d == "deny" or d == "abort") and "declined by the user" or nil
+			-- an explicit Deny (not Esc, not Ctrl+C) asks why: the model reads the answer in the
+			-- tool result and can change course (Claude Code "No, and tell Claude what to do
+			-- differently"); Enter on an empty line or Esc skips it
+			if d == "deny" and (i or key) then
+				local why = mare.ui.input({
+					title = "Tell the model why (optional — Enter to skip)",
+					placeholder = "e.g. use the staging database instead",
+				})
+				why = type(why) == "string" and mare.text.sanitize(why):match("^%s*(.-)%s*$") or ""
+				if why ~= "" then
+					reason = "declined by the user: " .. why
+				end
+			end
+			return {
+				decision = d,
+				amendment = d == "allow_amend" and verdict.amendment or nil,
+				reason = reason,
+				source = "user",
+			}
+		end
+		-- SPEC §3.2: nobody can answer → `unavailable`, treated as deny and recorded
+		return {
+			decision = "unavailable",
+			reason = "approval required but nobody can answer (headless)",
+			source = "none",
+		}
+	end
+	-- one approval at a time: concurrent calls never stack prompts
+	local approval_tx, approval_rx = mare.task.channel()
+	approval_tx:send(true)
+	local function approve(call, info, verdict, custom)
+		approval_rx:recv()
+		local ok, a = pcall(custom or approve_now, call, info, verdict)
+		approval_tx:send(true)
+		if not ok then
+			return { decision = "deny", reason = tostring(a), source = "error" }
+		end
+		return a
+	end
+	local function granted(d)
+		return d == "allow" or d == "allow_session" or d == "allow_amend"
+	end
+
+	return { policy_version = policy_version, snapshot_hash = snapshot_hash, approve = approve, granted = granted }
+end

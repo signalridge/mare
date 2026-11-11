@@ -1010,3 +1010,29 @@ fn doctor_shows_overrides_and_refused_collisions() {
     assert!(!text.contains("overrides built-in"), "{text}");
     assert!(text.contains("built-in `review`") && text.contains("override = true"), "{text}");
 }
+
+/// SPEC §3.5: a built-in's internals stay overridable. provider-openai's wire functions live in a
+/// submodule; the definition's `M` must be that module's very table, so replacing a function on
+/// `def.M` after apply reaches wire's own internal calls (convert_messages → M.normalize).
+#[tokio::test]
+async fn replacing_a_provider_openai_wire_function_reaches_its_internal_calls() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        let def = h.kernel.def("provider-openai").expect("provider-openai is loaded");
+        let m: mlua::Table = def.table.get("M").unwrap();
+        global(&h, "DEF_M", m);
+        let via_internal_call: bool = eval(
+            &h,
+            r#"local orig = DEF_M.normalize
+               DEF_M.normalize = function() return "replaced" end
+               local r = DEF_M.convert_messages({}, "gpt-test", "openai")
+               DEF_M.normalize = orig
+               return r == "replaced""#,
+        )
+        .await;
+        assert!(via_internal_call, "def.M and the wire module's table are no longer the same table");
+        h.shutdown().await;
+    })
+    .await
+}

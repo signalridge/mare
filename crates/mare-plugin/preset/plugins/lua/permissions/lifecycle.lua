@@ -1,0 +1,136 @@
+-- permissions.lifecycle: shell-tool escalation parameters, custom-sandbox detection, session
+-- lifecycle and the first-launch notice; part of the `permissions` plugin (plugins/permissions.lua), loaded at the start of its apply (SPEC §3.2.1).
+return function(D)
+	local ctx = D.ctx
+	local P, lib, child, roots = D.P, D.lib, D.child, D.roots
+	local Pr = D.presets
+	local RANK, LEVEL, LABEL, DESC = Pr.RANK, Pr.LEVEL, Pr.LABEL, Pr.DESC
+	local emit, set_preset, initial_preset, win_default = Pr.emit, Pr.set_preset, Pr.initial_preset, Pr.win_default
+	local SHELL_TOOLS = D.vote.SHELL_TOOLS
+
+	---------------------------------------------------------------------------
+	-- tool parameters for escalation requests (shell tools)
+	---------------------------------------------------------------------------
+	local function augment()
+		if not ctx.tools then
+			return
+		end
+		for name in pairs(SHELL_TOOLS) do
+			local def = ctx.tools:get(name)
+			if def and type(def.parameters) == "table" then
+				local props = def.parameters.properties or {}
+				def.parameters.properties = props
+				props.sandbox_permissions = props.sandbox_permissions
+					or {
+						type = "string",
+						-- wording after dsh sandboxPermissionsDescription ("the narrowest wider mode
+						-- for a one-shot retry of the exact command the sandbox just denied") and
+						-- Codex's shell spec (default `use_default`; escalate only after a sandbox failure)
+						description = "Leave unset: commands run in the sandbox. Set it only to retry the exact "
+							.. "command the sandbox just denied, with the narrowest access that suffices: "
+							.. '"network:<host>", "write:<path>", or "network"; "all" (no sandbox) only when '
+							.. "nothing narrower works. Reading files and writing inside the workspace never need "
+							.. "it. The retry asks the user for approval.",
+					}
+				props.justification = props.justification
+					or {
+						type = "string",
+						description = "Only together with sandbox_permissions: one short question for the user, "
+							.. 'e.g. "Allow downloading packages from pypi.org?". Omit otherwise.',
+					}
+			end
+		end
+	end
+	augment()
+	ctx:on("kernel/reloaded", augment)
+
+	---------------------------------------------------------------------------
+	-- custom detection, session lifecycle
+	---------------------------------------------------------------------------
+	ctx:on("sandbox/changed", function(ev)
+		if P.applying then
+			return
+		end
+		local pol = ev and ev.policy
+		local level = pol and pol.level or "danger-full-access"
+		if P.preset ~= "custom" and LEVEL[P.preset] ~= level then
+			P.preset = "custom"
+			emit()
+		end
+	end)
+
+	local function restore_from_session()
+		if not ctx.session then
+			return false
+		end
+		local recs = ctx.session:records("permission/preset") or {}
+		local last = recs[#recs]
+		if last and RANK[last.preset] then
+			set_preset(last.preset, { source = "resume" })
+			return true
+		end
+		return false
+	end
+	local function start()
+		if restore_from_session() then
+			return
+		end
+		local name, src = initial_preset()
+		local ok, err = set_preset(name, { source = src })
+		if not ok then
+			ctx:log("warn", "permissions: " .. tostring(err))
+			set_preset("read-only", { source = "fallback" })
+		end
+	end
+	-- Restore this VM's previous sandbox policy when the plugin goes away (disable / reload /
+	-- host shutdown); an inherited child ceiling still applies.
+	local before = mare.proc.sandbox.current()
+	ctx:on_dispose(function()
+		pcall(mare.proc.sandbox.set_current, before or false)
+	end)
+	start()
+	ctx:on("session/loaded", function()
+		restore_from_session()
+	end)
+	ctx:on("session/new", function()
+		local name, src = initial_preset()
+		set_preset(name, { source = src })
+	end)
+	ctx:on("option/changed", function(ev)
+		if ev.name == "permission" and ev.value then
+			local ok, err = set_preset(ev.value, { source = "option" })
+			if not ok then
+				ctx:log("warn", "permission: " .. tostring(err))
+			end
+		end
+	end)
+
+	-- first launch: one notice about the current preset and /permission; on the Windows
+	-- default tier the network caveat joins it (one card, not a stack of first-run cards
+	-- that pushes the conversation into the scrollback)
+	ctx:on("app/ready", function()
+		if not mare.ui.connected() or child then
+			return
+		end
+		local st = mare.state.read() or {}
+		local lines, level = {}, "info"
+		if not st.permissions_intro_shown then
+			lib.save_state(ctx, "permissions_intro_shown", true)
+			lines[#lines + 1] = ("Permissions: %s (%s) — /permission to change"):format(
+				LABEL[P.preset],
+				DESC[P.preset] or "custom"
+			)
+		end
+		if win_default() and not st.sandbox_setup_hint_shown then
+			lib.save_state(ctx, "sandbox_setup_hint_shown", true)
+			lines[#lines + 1] = "Network isn't sandboxed on this tier (PARTIAL): `mare sandbox setup`"
+			level = "warning"
+		end
+		for _, msg in ipairs(roots.ready()) do
+			mare.ui.notify(msg, "warning")
+		end
+		if #lines > 0 then
+			mare.ui.notify(table.concat(lines, "\n"), level)
+		end
+	end)
+end

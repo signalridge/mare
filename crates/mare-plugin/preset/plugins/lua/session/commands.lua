@@ -1,0 +1,437 @@
+-- session.commands: the session slash commands (/new /resume /retry /name /undo /tree
+-- /fork /clone /label /archive /delete /continue /btw /session);
+-- part of the `session` plugin (plugins/session.lua), loaded at the start of its apply (SPEC §3.2.1).
+return function(D)
+	local ctx, cfg, S, session = D.ctx, D.cfg, D.S, D.session
+	local add = D.store.add
+	local path_to, abandoned_messages, ensure_full, index_update =
+		D.history.path_to, D.history.abandoned_messages, D.history.ensure_full, D.history.index_update
+	local load_file = D.lifecycle.load_file
+	local own_prompt, refuse_busy, search_sessions, resolve_resume, pick_session, delete_files =
+		D.pickers.own_prompt,
+		D.pickers.refuse_busy,
+		D.pickers.search_sessions,
+		D.pickers.resolve_resume,
+		D.pickers.pick_session,
+		D.pickers.delete_files
+	local summarize_branch, user_text, when, rewind_to, undoable =
+		D.rewind.summarize_branch, D.rewind.user_text, D.rewind.when, D.rewind.rewind_to, D.rewind.undoable
+
+	local reg = function(n, d)
+		ctx.commands:register(n, d)
+	end
+	local alias = function(n, target)
+		if ctx.commands.alias then
+			ctx.commands:alias(n, target)
+		end
+	end
+	reg("new", {
+		description = "Start a new session",
+		run = function()
+			if ctx.agent:busy() then
+				ctx.agent:abort()
+			end
+			session.new(session, ctx)
+			ui.clear()
+		end,
+	})
+	reg("resume", {
+		description = "Resume a session (/resume all · /resume search <text>)",
+		-- refused while a turn runs (commands availability; the check inside stays for
+		-- callers of run() and for pickers that return after a turn started)
+		availability = { "idle", "session" },
+		run = function(args)
+			if refuse_busy("/resume") then
+				return
+			end
+			ctx:spawn(function()
+				local q = string.match(args, "^search%s+(.+)$")
+				if q then
+					search_sessions(q)
+					return
+				end
+				if args ~= "" and args ~= "all" then
+					local p, known = resolve_resume(args, true)
+					if p then
+						load_file(p, type(known) == "table" and known or nil)
+					else
+						ui.notify(known or ("No session matches " .. args), "warning")
+					end
+					return
+				end
+				pick_session(args == "all")
+			end)
+		end,
+	})
+	-- /retry (SPEC §5.1): regenerate the last answer — branch the session tree at the last
+	-- user message on the current path and send it again; the old answer stays on its
+	-- branch (/tree). No reference has the command; it is the existing tree fork.
+	reg("retry", {
+		description = "Regenerate the last answer (the old one stays on its branch: /tree)",
+		availability = { "idle", "session" },
+		run = function()
+			if refuse_busy("/retry") then
+				return
+			end
+			ensure_full()
+			local last
+			for _, e in ipairs(path_to(S.leaf)) do
+				local m = e.type == "message" and e.message
+				if m and m.role == "user" and not m.compaction and not m.turn_aborted and not m.notification then
+					last = e
+				end
+			end
+			if not last then
+				ui.notify("Nothing to retry")
+				return
+			end
+			local texts, images = {}, {}
+			for _, b in ipairs(last.message.content or {}) do
+				if b.type == "text" then
+					texts[#texts + 1] = b.text
+				elseif b.type == "image" then
+					images[#images + 1] = b
+				end
+			end
+			local moved, merr = session.set_leaf(session, ctx, last.parent)
+			if not moved then
+				ui.notify("Not retried: " .. tostring(merr), "warning")
+				return
+			end
+			ctx:emit("session/retry", { from = last.id })
+			ctx:spawn(function()
+				ctx.agent:prompt(table.concat(texts, "\n"), { images = #images > 0 and images or nil })
+			end)
+		end,
+	})
+	alias("clear", "new") -- Claude Code /clear, Kimi /new (alias /clear)
+	alias("sessions", "resume") -- Kimi /sessions
+	alias("title", "name") -- Kimi /title
+	alias("rename", "name") -- Claude Code / Kimi /rename
+	reg("name", {
+		description = "Name this session (/name <title>)",
+		run = function(args)
+			if args == "" then
+				ui.notify("Session: " .. (S.name or "(unnamed)"))
+				return
+			end
+			local ok, err = session.set_name(session, ctx, args)
+			ui.notify(
+				ok and ("Session named: " .. args) or ("Not named: " .. tostring(err)),
+				ok and "info" or "warning"
+			)
+		end,
+	})
+
+	reg("undo", {
+		description = "Rewind the conversation to before a prompt (/undo picks one; /undo N: the Nth-last); files stay — /rewind restores them",
+		availability = { "idle", "session" },
+		run = function(args)
+			if refuse_busy("/undo") then
+				return
+			end
+			ctx:spawn(function()
+				ensure_full()
+				local list = undoable()
+				if #list == 0 then
+					ui.notify("Nothing to undo")
+					return
+				end
+				local n = tonumber(args)
+				if not n and not ui.connected() then
+					n = 1 -- no picker without a UI (headless / RPC): one step back
+				end
+				if n then
+					-- /undo N: fork at the Nth-last user message (SPEC §5.4.1)
+					n = math.max(1, math.floor(n))
+					if n > #list then
+						ui.notify(("Only %d prompt%s to undo"):format(#list, #list == 1 and "" or "s"), "warning")
+						return
+					end
+					rewind_to(list[#list - n + 1])
+					return
+				end
+				-- no count: pick how far back (Kimi undo selector), newest first
+				local items = {}
+				for i = #list, 1, -1 do
+					local e = list[i]
+					items[#items + 1] = {
+						label = mare.text.trunc_width((string.gsub(user_text(e.message), "%s+", " ")), 76),
+						detail = (#list - i + 1 == 1 and "last prompt" or (#list - i + 1) .. " back")
+							.. (when(e) ~= "" and (" · " .. when(e)) or ""),
+					}
+				end
+				local i = ui.select({
+					title = "Rewind the conversation to before which prompt? (files stay — /rewind)",
+					items = items,
+				})
+				if i and not refuse_busy("/undo") then
+					rewind_to(list[#list - i + 1])
+				end
+			end)
+		end,
+	})
+
+	-- /tree (pi tree-selector.ts): every node of the session tree — your messages, answers,
+	-- tool calls and results, compactions, branch summaries — drawn as the real tree (a
+	-- chain stays flat; branches get connectors), foldable, with filters, labels and times
+	local function tool_names(m)
+		local names = {}
+		for _, b in ipairs(m.content or {}) do
+			if b.type == "tool_call" then
+				names[#names + 1] = b.name
+			end
+		end
+		return names
+	end
+
+	reg("tree", {
+		description = "Navigate the session tree (branch from any earlier point)",
+		-- the view opens any time; its actions refuse while a turn runs (the session's own check)
+		availability = "session",
+		-- the tree view loads on first use (SPEC §3.2.1: entry layer + lua/)
+		run = function()
+			return require("session.tree")({
+				ctx = ctx,
+				S = S,
+				cfg = cfg,
+				session = session,
+				path_to = path_to,
+				abandoned_messages = abandoned_messages,
+				refuse_busy = refuse_busy,
+				summarize_branch = summarize_branch,
+				ensure_full = ensure_full,
+				when = when,
+				own_prompt = own_prompt,
+				user_text = user_text,
+				add = add,
+				index_update = index_update,
+				tool_names = tool_names,
+			})
+		end,
+	})
+	reg("fork", {
+		description = "Fork into a new session from an earlier message",
+		availability = { "idle", "session" },
+		run = function()
+			if refuse_busy("/fork") then
+				return
+			end
+			ctx:spawn(function()
+				ensure_full()
+				-- every message of yours in the tree, not just the current branch
+				local on_path = {}
+				for _, e in ipairs(path_to(S.leaf)) do
+					on_path[e.id] = true
+				end
+				local list = {}
+				for _, e in ipairs(S.list) do
+					if e.type == "message" and e.id and S.entries[e.id] == e and own_prompt(e.message) then
+						list[#list + 1] = e
+					end
+				end
+				if #list == 0 then
+					ui.notify("Nothing to fork yet")
+					return
+				end
+				local items, sel = {}, #list
+				for i, e in ipairs(list) do
+					items[i] = {
+						label = (on_path[e.id] and "● " or "○ ")
+							.. mare.text.trunc_width((string.gsub(user_text(e.message), "%s+", " ")), 76),
+						detail = (on_path[e.id] and "" or "other branch · ") .. when(e),
+					}
+					if on_path[e.id] then
+						sel = i
+					end
+				end
+				local i = ui.select({
+					title = "Fork from message (● this branch, ○ another)",
+					items = items,
+					selected = sel,
+				})
+				if not i or refuse_busy("/fork") then
+					return
+				end
+				session.fork(session, ctx, list[i].id)
+				ui.set_editor(user_text(list[i].message), { keep_draft = true })
+				ui.notify("Forked to new session")
+			end)
+		end,
+	})
+	reg("clone", {
+		description = "Duplicate this session into a new one",
+		availability = { "idle", "session" },
+		run = function()
+			if refuse_busy("/clone") then
+				return
+			end
+			ensure_full()
+			session.fork(session, ctx, nil, true)
+			ui.notify("Cloned session")
+		end,
+	})
+	reg("label", {
+		description = "Label the current point in the session tree (/label <text>; empty clears)",
+		availability = { "idle", "session" },
+		run = function(args)
+			if refuse_busy("/label") then
+				return
+			end
+			if not S.leaf then
+				ui.notify("Nothing to label yet")
+				return
+			end
+			local ok, err = add({ type = "label", target = S.leaf, label = args, timestamp = mare.task.now() })
+			if not ok then
+				ui.notify("Label not saved: " .. tostring(err), "warning")
+				return
+			end
+			S.labels[S.leaf] = args ~= "" and args or nil
+			index_update()
+			ui.notify(args ~= "" and ("Labeled: " .. args) or "Label cleared")
+		end,
+	})
+	reg("archive", {
+		description = "Archive this session and start a new one",
+		run = function()
+			if not S.path or not mare.fs.exists(S.path) or not S.file then
+				ui.notify("Nothing saved to archive")
+				return
+			end
+			if ctx.agent:busy() then
+				ctx.agent:abort()
+			end
+			-- an archive entry in the session itself (the index is rebuilt from it); the
+			-- file stays where it is
+			local ok, err = add({ type = "archive", archived = true, timestamp = mare.task.now() }, true, true)
+			if not ok then
+				ui.notify("Not archived: " .. tostring(err), "warning")
+				return
+			end
+			index_update()
+			local name = S.name or string.match(S.path, "([^/\\]+)$")
+			session.new(session, ctx)
+			ui.clear()
+			ui.notify("Archived " .. name .. " (/resume, Ctrl+A lists archived sessions)")
+		end,
+	})
+	reg("delete", {
+		description = "Delete this session file and start a new one",
+		run = function()
+			ctx:spawn(function()
+				if not S.path or not mare.fs.exists(S.path) then
+					ui.notify("Nothing saved to delete")
+					return
+				end
+				if not ui.confirm("Delete this session permanently?", false) then
+					return
+				end
+				local p, id = S.path, S.id
+				if ctx.agent:busy() then
+					ctx.agent:abort()
+				end
+				-- switch first: nothing may write the old file while it is being deleted
+				session.new(session, ctx)
+				ui.clear()
+				-- the session and everything that belongs to it (SPEC §3.6 part four)
+				local ok, err = delete_files(p, id)
+				if ok then
+					ui.notify("Deleted session")
+				else
+					ui.notify("Session not fully deleted: " .. tostring(err), "warning")
+				end
+			end)
+		end,
+	})
+	reg("continue", {
+		description = "Continue an interrupted turn (after a crash or kill)",
+		availability = { "idle", "session" },
+		run = function()
+			ctx:spawn(function()
+				local res = ctx.agent:continue()
+				if res and res.error == "nothing to continue" then
+					ui.notify("Nothing to continue: the last turn completed", "info")
+				end
+			end)
+		end,
+	})
+	-- /btw <question>: a side question about the conversation, answered in a popup and
+	-- never added to the session (Claude Code / Cursor /btw)
+	reg("btw", {
+		description = "Ask a side question (/btw <question>; the answer isn't added to the conversation)",
+		args = "<question>",
+		run = function(args)
+			if args == "" then
+				ui.notify("Usage: /btw <question>", "warning")
+				return
+			end
+			if not ctx.llm then
+				ui.notify("No model available", "warning")
+				return
+			end
+			ctx:spawn(function()
+				-- the conversation as plain text (newest kept when long): no tool
+				-- declarations, so any provider accepts it
+				local parts = {}
+				for _, m in ipairs(ctx.agent:messages() or {}) do
+					local t = user_text(m)
+					if t ~= "" then
+						parts[#parts + 1] = ("[%s]: %s"):format(m.role, t)
+					end
+					for _, name in ipairs(tool_names(m)) do
+						parts[#parts + 1] = ("[%s tool call]: %s"):format(m.role, name)
+					end
+				end
+				local convo = table.concat(parts, "\n\n")
+				if #convo > 60000 then
+					convo = "…" .. string.sub(convo, -60000)
+				end
+				mare.ui.working("Answering the side question", "not added to the conversation")
+				local ok, res = pcall(ctx.llm.complete, ctx.llm, {
+					purpose = "btw",
+					system = "Answer the user's side question briefly, using the conversation for context.",
+					messages = {
+						{
+							role = "user",
+							content = {
+								{
+									type = "text",
+									text = "<conversation>\n"
+										.. convo
+										.. "\n</conversation>\n\nSide question: "
+										.. args,
+								},
+							},
+						},
+					},
+					tools = {},
+					cache = false,
+				})
+				mare.ui.working(nil)
+				if not ok or res.stop_reason == "error" then
+					ui.notify("Side question failed: " .. tostring(ok and res.error or res), "warning")
+					return
+				end
+				ui.overlay("btw: " .. mare.text.trunc_width(args, 50), ui.Markdown(ctx.llm:text_of(res)))
+			end)
+		end,
+	})
+	reg("session", {
+		description = "Show session info (/session id copies the id)",
+		run = function(args)
+			if args == "id" then
+				ctx:emit("copy/request", { text = S.id, kind = "session-id", from = "session" })
+				ui.notify("Session id: " .. tostring(S.id))
+				return
+			end
+			local lines = {
+				ui.Line({ ui.Span("id      "):hl("MareMuted"), S.id or "" }),
+				ui.Line({ ui.Span("name    "):hl("MareMuted"), S.name or "(unnamed)" }),
+				ui.Line({ ui.Span("file    "):hl("MareMuted"), S.path or "(not saved yet)" }),
+				ui.Line({ ui.Span("entries "):hl("MareMuted"), tostring(#S.list) }),
+			}
+			ui.overlay("Session", ui.Lines(lines))
+		end,
+	})
+end

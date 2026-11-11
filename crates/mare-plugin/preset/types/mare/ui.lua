@@ -1,0 +1,582 @@
+---@meta _
+-- LuaLS definitions: component constructors, styles, renderers, terminal UI, clipboard and images (entry: types/mare.lua)
+
+---@alias mare.Color string  Theme slot ("accent", "muted", "dim", "error", ...) or "#rrggbb"
+
+---@class mare.Style
+---@field fg? mare.Color
+---@field bg? mare.Color
+---@field bold? boolean
+---@field dim? boolean
+---@field italic? boolean
+---@field underline? boolean
+---@field strike? boolean
+---@field reverse? boolean
+
+---@alias mare.StyleName string Named style, e.g. "MareToolName", "MareDim", "MareDiffAdd", "MareAccent"
+
+---@class mare.Span
+---@field type "span"
+---@field text string
+---@field style? mare.Style|mare.Color
+local Span = {}
+---@param c mare.Color
+---@return mare.Span
+function Span:fg(c) end
+---@param c mare.Color
+---@return mare.Span
+function Span:bg(c) end
+---@return mare.Span
+function Span:bold() end
+---@return mare.Span
+function Span:dim() end
+---@return mare.Span
+function Span:italic() end
+---@return mare.Span
+function Span:underline() end
+---@return mare.Span
+function Span:strike() end
+---@return mare.Span
+function Span:reverse() end
+--- An OSC 8 hyperlink (http/https only) where the terminal supports them.
+---@param url string
+---@return mare.Span
+function Span:link(url) end
+---@param s mare.Style
+---@return mare.Span
+function Span:with_style(s) end
+--- Use a named style (Neovim highlight-group style).
+---@param name mare.StyleName
+---@return mare.Span
+function Span:hl(name) end
+
+---@class mare.Line : mare.Span
+---@field type "line"
+---@field spans (mare.Span|string)[]
+local Line = {}
+---@param indent? (mare.Span|string)[]
+---@return mare.Line
+function Line:wrapped(indent) end
+---@param c mare.Color
+---@return mare.Line
+function Line:filled(c) end
+---@param x mare.Span|string
+---@return mare.Line
+function Line:push(x) end
+
+---@alias mare.Node mare.Line|mare.Span|table|string|nil
+
+-- ---------------------------------------------------------------------------
+-- ui (component constructors + UI commands); also available as global `ui`
+-- ---------------------------------------------------------------------------
+
+---@class mare.ui
+ui = {}
+
+---@param text any
+---@param style? mare.Style|mare.Color
+---@return mare.Span
+function ui.Span(text, style) end
+---@param spans (mare.Span|string)[]|string
+---@return mare.Line
+function ui.Line(spans) end
+--- Word-wrapped line; continuation lines get `indent`.
+---@param x mare.Line|string
+---@param indent? (mare.Span|string)[]
+---@return mare.Node
+function ui.Paragraph(x, indent) end
+---@param items mare.Node[]
+---@return mare.Node
+function ui.Lines(items) end
+ui.List = ui.Lines
+---@param text string
+---@return mare.Node
+function ui.Markdown(text) end
+---@param code string
+---@param lang? string
+---@return mare.Node
+function ui.Code(code, lang) end
+---@param t {old?: string, new?: string, path?: string, unified?: string}
+---@return mare.Node
+function ui.Diff(t) end
+---@param first (mare.Span|string)[]|string
+---@param child mare.Node
+---@param rest? (mare.Span|string)[]|string
+---@return mare.Node
+function ui.Indent(first, child, rest) end
+---@param n? integer
+---@return mare.Node
+function ui.Gap(n) end
+---@param label (mare.Span|string)[]
+---@return mare.Node
+function ui.Spinner(label) end
+---@param child mare.Node
+---@param max integer
+---@param tail? boolean
+---@return mare.Node
+function ui.Clip(child, max, tail) end
+--- Bordered panel (SPEC §6.3.1): title in the top border, footer (`3 of 42`) in the bottom one.
+--- `border_style` is a named style (MareBorder / MareBorderActive / MareBorderSearch); the
+--- charset follows `mare.o.border` unless `border` is given.
+---@param child mare.Node
+---@param opts? {title?: string|(mare.Span|string)[], footer?: string, border_style?: string, border?: "rounded"|"single"|"double"|"thick"|"hidden"}
+---@return mare.Node
+function ui.Block(child, opts) end
+--- Virtually scrolled list: only `height` rows around `selected` (1-based) are drawn; inside a
+--- Block it gets a scrollbar. Selection = full-width MareSelection when focused, bold otherwise.
+---@param items (mare.Node|string)[]
+---@param opts? {selected?: integer, focused?: boolean, height?: integer}
+---@return mare.Node
+function ui.List(items, opts) end
+--- Two panes (list + preview); stacked when narrower than `stack_below` (default 84) columns.
+---@param left mare.Node
+---@param right mare.Node
+---@param opts? {ratio?: number, stack_below?: integer}
+---@return mare.Node
+function ui.Split(left, right, opts) end
+--- Status capsules (Yazi): Powerline caps with a Nerd Font, padded background otherwise.
+---@param list {text: string, style?: string}[]
+---@param side? "left"|"right"
+---@return mare.Span[]
+function ui.Segments(list, side) end
+---@param frac number 0..1
+---@param width? integer
+---@return string
+function ui.Gauge(frac, width) end
+--- Glyph for the active icon set (`mare.o.icons`): file, dir, command, branch, model, jobs,
+--- workflow, info, warn, error, sep_left, sep_right. Sets live in `ui.icons[set][name]`.
+---@param name string
+---@return string
+function ui.icon(name) end
+--- The icon set for `icons = "auto"`; `caps` defaults to `mare.ui.caps()` (`emoji_wide = false`
+--- → "ascii").
+---@param caps? table
+---@return "nerd"|"unicode"|"ascii"
+function ui.detect_icons(caps) end
+--- Terminal color depth: "truecolor" | "256" | "16" | "none" (env MARE_COLOR overrides; NO_COLOR
+--- gives "none").
+---@return "truecolor"|"256"|"16"|"none"
+function ui.color_depth() end
+--- Interface-shell components the core draws its overlays with (SPEC §6.3.1). Lua describes, the
+--- core draws and caches: each method runs only when its input changes (an overlay opens, the
+--- selection or a tab changes, a search starts), never per typed filter character.
+---@class mare.ui.KeyHints
+---@field lead string
+---@field sep string
+---@field key_style string
+---@field desc_style string
+---@field sep_style string
+ui.KeyHints = {}
+--- The status bar while an overlay is open.
+---@param hints {key: string, desc: string}[]
+---@return mare.Line
+function ui.KeyHints:render(hints) end
+---@class mare.ui.Tabs
+---@field sep string
+---@field sep_style string
+---@field active_style string
+---@field inactive_style string
+---@field title_style string
+ui.Tabs = {}
+--- A panel's views as its border title (`Running │ All`).
+---@param names string[]
+---@param active integer 1-based
+---@param title? string
+---@return mare.Line
+function ui.Tabs:render(names, active, title) end
+---@class mare.ui.Select
+---@field search_prompt string
+---@field search_cursor string
+---@field empty string
+---@field preview string
+ui.Select = {}
+--- The frame of a list overlay; the core adds the rows, the search text and the count.
+---@param s {title: string, tabs: string[], tab: integer, searching: boolean}
+---@return {title: mare.Line, border: string, search: mare.Line, cursor: mare.Line, empty: mare.Line, footer_style: string, preview_title: mare.Line, preview_border: string}
+function ui.Select:frame(s) end
+---@class mare.ui.Confirm
+---@field title string
+---@field gap string between the buttons
+ui.Confirm = {}
+--- The yes / no dialog, drawn `c.width` cells wide (normally a ui.Block).
+---@param c {prompt: string, yes: string, no: string, selected: 1|2, width: integer}
+---@return mare.Node
+function ui.Confirm:render(c) end
+---@param s string "yes" → "[Y]es"
+---@return string
+function ui.Confirm.label(s) end
+--- Startup logo component (SPEC §6.3.2). Replace `bitmap` (rows; "x" = pixel) or the methods.
+---@class mare.ui.Logo
+---@field bitmap string[]
+---@field min_width integer narrower terminals get the one-line form
+---@field hints {[1]: string, [2]: string}[] key hints under the full logo: { key, what }
+ui.Logo = {}
+---@return mare.Node[] text rows of the half-block logo (body MareLogo, shadow MareLogoShadow)
+function ui.Logo:lines() end
+---@param info {version: string, cwd: string, model?: string}
+---@return mare.Node
+function ui.Logo:render(info) end
+---@param info {version: string, cwd: string, model?: string}
+---@return mare.Node
+function ui.Logo:compact(info) end
+---@return string
+function ui.icon_set() end
+---@param name "nerd"|"unicode"|"ascii"
+function ui.set_icons(name) end
+---@param name "rounded"|"single"|"double"|"thick"|"hidden"
+function ui.set_border(name) end
+--- Markdown rendering options (SPEC §6.5.3; the ui plugin applies `mare.o.markdown`): glyph
+--- overrides by key (bullet1/2/3, rule, quote, code_top, code_bottom, streaming, task_done,
+--- task_todo, table_rule, note, tip, important, warning, caution) and code line numbers.
+---@param opts {glyphs?: table<string, string>, code_line_numbers?: boolean}
+function ui.set_markdown(opts) end
+--- Width of East Asian ambiguous characters (`mare.o.ambiwidth`, like Vim's `ambiwidth`).
+---@param name "single"|"double"
+function ui.set_ambiwidth(name) end
+--- An image node (SPEC §6.5.1): the terminal's protocol (Kitty / iTerm2 / sixel) or a one-line
+--- placeholder; fitted into max_rows × max_cols cells (defaults 16 × 80).
+---@param opts {path?: string, bytes?: string, max_rows?: integer, max_cols?: integer}
+---@return table node
+function ui.image(opts) end
+--- Named style for a path by file type (Yazi filetype; rules in `ui.filetypes`).
+---@param path string
+---@return string
+function ui.filetype_style(path) end
+---@param path string
+---@return string
+function ui.file_icon(path) end
+---@param items {text: string, done?: boolean, active?: boolean}[]
+---@return mare.Node
+function ui.Checklist(items) end
+
+---@return boolean
+function ui.connected() end
+--- A directory for display: home as `~`, longer than `max_width` cells → `…/last/components`
+--- (the rule the welcome line, the status bar and the trust question share). 0/nil = no limit.
+---@param path string
+---@param max_width? integer
+---@return string
+function ui.display_path(path, max_width) end
+---@return integer
+function ui.width() end
+---@return integer
+function ui.height() end
+--- Push a transcript block; returns its id. kind: "user"|"assistant"|"thinking"|"tool"|"info"|"error"|...
+---@param kind string
+---@param t? {node?: mare.Node, markdown?: string, expanded?: mare.Node}
+---@return integer
+function ui.push(kind, t) end
+---@param id integer
+---@param t {node?: mare.Node, markdown?: string, append?: string, expanded?: mare.Node, kind?: string}
+function ui.update(id, t) end
+--- Streaming markdown append (fast path).
+---@param id integer
+---@param text string
+function ui.append(id, text) end
+--- Mark a block finished: it is committed to terminal scrollback in order.
+---@param id integer
+function ui.finish(id) end
+---@param id integer
+function ui.remove(id) end
+---@param node mare.Node
+function ui.print(node) end
+---@param id string
+---@param slot "above-editor"|"below-editor"|nil
+---@param node mare.Node
+---@param order? integer
+function ui.set_widget(id, slot, node, order) end
+---@param id string
+---@param align "left"|"right"|nil
+---@param node mare.Node
+---@param order? integer
+function ui.set_status(id, align, node, order) end
+---@param label string|nil
+---@param detail? string
+function ui.working(label, detail) end
+---@param text string
+---@param level? "info"|"success"|"warning"|"error"
+function ui.notify(text, level) end
+---@async
+--- Items may carry a `preview` node (shown in a pane next to the list); `tabs` gives tabbed
+--- views (switch with Tab or [ ]); `kind = "confirm"` draws a centered [Y]es [N]o dialog.
+--- `body` (a string or a list of lines) is shown above the options (e.g. the trust overlay).
+--- `keys` adds action keys (shown in the hint bar): pressed while not searching they return the
+--- highlighted item plus that key (e.g. `w` = write to file in /copy's picker); `"ctrl+d"`
+--- keys also work while searching (so letters can always search). An item with `header = true`
+--- is a group heading: shown, never selected, hidden while searching. The search is fuzzy;
+--- `re:<regex>` and `"exact phrase"` (case-insensitive) narrow it. `vim = true`: j/k (with a
+--- count prefix), g/G and h/l (tabs) move when typed before a search; ←/→ switch tabs anyway.
+--- `on_highlight(index, tab) -> node|nil` builds the preview of the highlighted item lazily.
+--- The 4th result is the search text then (re-open a picker after an action without losing it).
+--- A `filter` given up front opens in searching mode: the first Esc clears the search, the next
+--- one closes the select.
+--- `on_open(sel)` is called once the select is open with its handle: `sel:update(items)` replaces
+--- the items in place while the user is in it (an index that caught up, a list still loading),
+--- keeping the search text, the searching state and the highlighted item — found again by the
+--- item's `id`, else by its label. The index the select returns refers to the latest items.
+---@param t {title?: string, items?: mare.SelectItem[], selected?: integer, filter?: string, tabs?: {name: string, items: mare.SelectItem[], selected?: integer}[], tab?: integer, kind?: "list"|"confirm", keys?: (string|{key: string, label?: string})[], body?: string|string[], vim?: boolean, on_highlight?: fun(index: integer, tab: integer): mare.Node|nil, on_open?: fun(sel: mare.SelectHandle)}
+---@return integer|nil index, integer|nil tab, string|nil key, string|nil filter
+function ui.select(t) end
+
+---@alias mare.SelectItem string|{label: string, detail?: string, preview?: mare.Node, header?: boolean, id?: string|integer}
+
+--- The handle of an open `ui.select` (its `on_open`). Only the TUI updates in place; elsewhere
+--- (plain mode, RPC) `update` does nothing visible.
+---@class mare.SelectHandle
+local SelectHandle = {}
+--- Replace the open select's items: a list of items, `{items = …}`, or `{tabs = {{name, items}, …}}`
+--- for a tabbed select (each tab keeps its highlighted item). Returns false once the select has
+--- closed (nothing is sent then).
+---@param t mare.SelectItem[]|{items?: mare.SelectItem[], tabs?: {name: string, items: mare.SelectItem[]}[]}
+---@return boolean open
+function SelectHandle:update(t) end
+--- Whether the select is still open.
+---@return boolean
+function SelectHandle:is_open() end
+---@async
+---@param t {title?: string, placeholder?: string, secret?: boolean}
+---@return string|nil
+function ui.input(t) end
+---@param title string
+---@param node mare.Node
+function ui.overlay(title, node) end
+--- Full-screen transcript view (Ctrl+T style) showing `node`. Calling it again with the same
+--- title while open refreshes it in place (keeps the scroll position, follows the end).
+---@param title string
+---@param node mare.Node
+function ui.transcript(title, node) end
+--- Title of the plugin transcript view while it's open, else nil.
+---@return string|nil
+function ui.transcript_title() end
+--- `keep_draft = true`: leave a non-empty input alone (the user's draft wins; /tree, /fork, /undo).
+---@param text string
+---@param opts? {keep_draft?: boolean}
+function ui.set_editor(text, opts) end
+--- Frontend display switch: "show_thinking" (full thinking instead of "Thought for N s"),
+--- "expand_all" (the Ctrl+O compact/expanded view).
+---@param name string
+---@param value boolean
+function ui.flag(name, value) end
+--- How many messages wait in the agent queue (with an empty input, ↑ emits `input/queue-select`
+--- and Enter emits `input/queue-menu`).
+---@param n integer
+function ui.set_queued(n) end
+--- The queue editing state the key handler routes by: 0 nothing selected, 1 a queued message
+--- selected (↑/↓ emit `input/queue-move`, Enter `input/queue-edit`, Delete `input/queue-remove`,
+--- Esc `input/queue-cancel`), 2 one being edited (Esc emits `input/queue-cancel`).
+---@param mode integer
+function ui.set_queue_mode(mode) end
+---@param text string
+function ui.editor_hint(text) end
+---@param key string e.g. "ctrl+x"
+---@param action string emitted as event "key/<action>"
+function ui.bind(key, action) end
+---@param key string
+function ui.unbind(key) end
+---@return table<string, string>
+function ui.keymap() end
+---@param colors table<string, string>
+function ui.theme(colors) end
+function ui.clear() end
+--- Leave mare. Without `force`, an exit guard (`ui.exit_guard`) gets to ask first.
+---@param opts? {force?: boolean}
+function ui.exit(opts) end
+--- While on, a user's exit (quit keys, /exit) emits `app/exit_requested` instead of quitting;
+--- the guard's owner calls `ui.exit{ force = true }` once confirmed (the jobs plugin does this
+--- while background jobs run).
+---@param on boolean
+function ui.exit_guard(on) end
+---@param node mare.Node
+---@param width? integer
+---@return string
+function ui.render_text(node, width) end
+
+--- The system clipboard (SPEC §6.5.2; Codex clipboard_copy.rs): over SSH tmux's clipboard
+--- (`tmux load-buffer -w -`) or OSC 52; locally the native clipboard, then PowerShell on WSL, then
+--- the terminal. OSC 52 goes through the single write exit (or `/dev/tty` without a TUI) and is
+--- capped at `max_osc52_bytes`; it can't be confirmed, so `verified = false` — never say "copied".
+mare.clipboard = {}
+---@type integer
+mare.clipboard.max_osc52_bytes = 100000
+---@async
+---@param text string
+---@return {ok: boolean, method?: "native"|"tmux"|"osc52"|"wsl", verified?: boolean, bytes: integer, error?: string}
+function mare.clipboard.copy(text) end
+
+mare.ui = ui
+
+-- ---------------------------------------------------------------------------
+-- customizable UI (SPEC §6.6)
+-- ---------------------------------------------------------------------------
+
+--- Set (or with one argument, read) a named style.
+---@param name mare.StyleName
+---@param spec? mare.Style|string
+---@return table|nil
+function ui.style(name, spec) end
+---@return mare.StyleName[]
+function ui.styles() end
+--- Set a theme default (not recorded as an explicit override; themes use this).
+---@param name string
+---@param spec table
+function ui.theme_style(name, spec) end
+--- Explicit `mare.ui.style` calls, which win over any theme.
+---@return table<string, table>
+function ui.style_overrides() end
+--- Drop the explicit override of `name` and restore `spec` as its default.
+---@param name string
+---@param spec? table
+function ui.reset_style(name, spec) end
+---@param prompt string
+---@param default? boolean
+---@return boolean
+function ui.confirm(prompt, default) end
+---@param t {prompt?: string, placeholder?: string, busy_placeholder?: string, border?: mare.StyleName}
+function ui.editor_config(t) end
+--- Register a renderer. kind: "tool:<name>", "message:user", "message:assistant", "message:thinking".
+---@param kind string
+---@param r mare.Renderer
+function ui.renderer(kind, r) end
+--- The topmost renderer registered for `kind`, or nil.
+---@param kind string
+---@return {compact?: function, expanded?: function}?
+function ui.get_renderer(kind) end
+
+---@class mare.Renderer
+---@field compact? function (call, result) or (text) → mare.Node
+---@field expanded? function same arguments, for Ctrl+T
+
+---@class mare.ui.UserMessage
+ui.UserMessage = {}
+---@param text string
+---@return mare.Node
+function ui.UserMessage:render(text) end
+
+--- The dim line closing each turn ("worked 4s · 1.2k tokens · 02:46" / "interrupted after 4s").
+---@class mare.ui.TurnEnd
+ui.TurnEnd = {}
+---@param info {secs: number, interrupted: boolean, failed: boolean, output_tokens: integer, clock: string}
+---@return mare.Node? nil shows nothing
+function ui.TurnEnd:render(info) end
+
+---@class mare.ui.AssistantMessage
+---@field render? fun(self, text: string): mare.Node replace the finished message (streaming stays native)
+ui.AssistantMessage = {}
+---@return string
+function ui.AssistantMessage:marker() end
+
+---@class mare.ui.Thinking
+ui.Thinking = {}
+---@param text string
+---@param secs number
+---@return mare.Node
+function ui.Thinking:render(text, secs) end
+---@return mare.Node
+function ui.Thinking:expanded(text, secs) end
+
+---@class mare.ui.Notice
+ui.Notice = {}
+---@return mare.Node
+function ui.Notice:render(text, level) end
+
+---@class mare.ToolCallInfo
+---@field summary string e.g. "Read(src/main.rs)"
+---@field tool? table tool definition
+---@field text? string result text
+---@field live? string streaming output while running
+
+---@class mare.ui.ToolCall
+---@field tenses table<string, string[]> lower-case tool name → { present, past } verb ("Reading", "Read")
+ui.ToolCall = {}
+--- The tool's verb for `state`: present while running, past when done; nil when it has none.
+---@param name string
+---@param state "running"|"ok"|"error"
+---@return string?
+function ui.ToolCall:verb(name, state) end
+---@param summary string
+---@param state "running"|"ok"|"error"
+---@return mare.Node
+function ui.ToolCall:header(summary, state) end
+---@param node mare.Node
+---@return mare.Node
+function ui.ToolCall:body(node) end
+---@return mare.Node
+function ui.ToolCall:result_text(text, is_error, expanded) end
+---@param call {id: string, name: string, arguments: table}
+---@param result? {content: any, is_error?: boolean, details?: table}
+---@param expanded boolean
+---@param info mare.ToolCallInfo
+---@return mare.Node
+function ui.ToolCall:render(call, result, expanded, info) end
+
+---@class mare.ui.Status
+---@field LEFT integer
+---@field RIGHT integer
+---@field sep string
+ui.Status = {}
+---@param fn fun(self): mare.Node
+---@param order? integer
+---@param side? integer ui.Status.LEFT|ui.Status.RIGHT
+---@return integer id
+function ui.Status:children_add(fn, order, side) end
+---@param id integer
+---@param side? integer
+function ui.Status:children_remove(id, side) end
+---@return mare.Line left, mare.Line right
+function ui.Status:render() end
+--- Install the function that pushes the rendered status bar to the core (UI plugins).
+---@param fn fun()
+function ui.Status.set_redraw(fn) end
+
+---@class mare.ui.Editor
+---@field prompt string
+---@field placeholder string
+---@field busy_placeholder string
+---@field border mare.StyleName
+ui.Editor = {}
+function ui.Editor:apply() end
+
+---@class mare.ImageBlock
+---@field type "image"
+---@field data string base64
+---@field mime string
+---@field width integer
+---@field height integer
+
+mare.image = {}
+--- Load, downscale (longest side ≤ max_dim) and encode an image file.
+---@async
+---@param path string
+---@param opts? {max_dim?: integer}
+---@return mare.ImageBlock|nil, string|nil err
+function mare.image.load(path, opts) end
+---@async
+---@param opts? {max_dim?: integer}
+---@return mare.ImageBlock|nil
+function mare.image.clipboard(opts) end
+---@param path string
+---@return boolean
+function mare.image.is_image(path) end
+
+--- Desktop notification (OSC 9 / 777 / kitty 99, tmux & screen passthrough, BEL fallback);
+--- returns false when suppressed.
+---@param text string
+---@param opts? {only_unfocused?: boolean, protocol?: "auto"|"osc9"|"osc777"|"osc99"}
+---@return boolean
+function ui.notify_os(text, opts) end
+--- Set the terminal window title (OSC 2); no-op without a TUI.
+---@param text string
+---@return boolean sent
+function ui.set_title(text) end
+---@return boolean
+function ui.focused() end
+--- Terminal capabilities: static table + startup probe (DECRQM 2026/2027, XTGETTCAP, kitty
+--- keyboard, cursor position) + the `terminal_caps` option + `ui/caps` listeners. `width_method`
+--- is the width rule ("unicode" = grapheme clusters, "wcwidth" = code point by code point; set it
+--- through `terminal_caps` or `MARE_WIDTH_METHOD`); `emoji_wide = false` switches `icons = "auto"`
+--- to the ASCII set.
+---@return {sync: boolean, scroll_region: boolean, position_known: boolean, truecolor: boolean, grapheme: boolean, kitty_keyboard: boolean, probed: boolean, term: string, term_program: string, multiplexer: ""|"tmux"|"zellij"|"screen", images: "kitty"|"iterm2"|"sixel"|"none", hyperlinks: boolean, xtversion: string, da1: integer[], cell_px?: integer[], emoji_wide: boolean, terminal: string, width_method: "unicode"|"wcwidth"}
+function ui.caps() end
+--- Frames that took longer than 16ms, newest last (128 kept): {at_ms, ms, what}.
+---@return {at_ms: integer, ms: number, what: string}[]
+function ui.slow_frames() end

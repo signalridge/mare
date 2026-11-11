@@ -1,0 +1,165 @@
+-- tools.shell_tools: the model's default shell (tools.shell), PowerShell discovery and the
+-- powershell / bash tools; part of the `tools` plugin (plugins/tools.lua), loaded at the start of its apply (SPEC §3.2.1).
+return function(D)
+	local ctx, cfg = D.ctx, D.cfg
+	local MAX_LINES = cfg.max_lines
+	local tools = D.registry.tools
+	local shell_config = D.shell_env.shell_config
+	local bash_direct, bash_job, bash_with_cwd = D.bash_run.bash_direct, D.bash_run.bash_job, D.bash_run.bash_with_cwd
+
+	-- the powershell tool's configuration (Windows; resolved below, where the tool registers)
+	local ps_cfg, ps_err
+
+	--- shell() -> {path, args, transport, kind} | nil, err — the shell model commands default
+	--- to: PowerShell when it replaces bash, or inside the Windows default-tier sandbox where
+	--- Git Bash can't start (SPEC §2.2; the bash tool then returns SANDBOX_MSYS_UNSUPPORTED);
+	--- otherwise the bash tool's shell
+	function tools.shell(_, _)
+		if mare.os == "windows" and ps_cfg then
+			if cfg.powershell == "replace" then
+				return ps_cfg
+			end
+			local sh = not cfg.shell and mare.proc.shell({ model = true })
+			if sh and sh.kind == "powershell" then
+				local c = { msys_blocked = true }
+				for k, v in pairs(ps_cfg) do
+					c[k] = v
+				end
+				return c
+			end
+		end
+		return shell_config()
+	end
+	-- PowerShell (SPEC §2.2): discovery and arguments after pi; jobs, background and timeout
+	-- handling are the bash ones (dsh tool-pwsh)
+	local want_ps = cfg.powershell == true
+		or cfg.powershell == "replace"
+		or (cfg.powershell == "auto" and mare.os == "windows")
+	if want_ps then
+		ps_cfg, ps_err = mare.proc.powershell()
+		if not ps_cfg and cfg.powershell ~= "auto" then
+			ctx:log("warn", "powershell tool unavailable: " .. tostring(ps_err))
+		end
+	end
+	local function ps_command(cmd)
+		local args = {}
+		for k, v in ipairs(ps_cfg.args) do
+			args[k] = v
+		end
+		args[#args + 1] = cmd
+		return ps_cfg.path, args
+	end
+	if ps_cfg then
+		tools.register(tools, ctx, "powershell", {
+			-- SPEC §5.7: the short description comes before the command
+			param_order = { "description", "command", "timeout_ms", "run_in_background" },
+			side_effect = "external",
+			idempotent = false,
+			snippet = "Execute PowerShell commands (Get-ChildItem, Select-String, etc.)",
+			guidelines = {
+				"Use PowerShell syntax and cmdlets in the powershell tool.",
+				"Use run_in_background for long-running commands; you are notified when they finish.",
+			},
+			description = "Execute a PowerShell command in the working directory ("
+				.. ps_cfg.path
+				.. "). Same output limits, timeout_ms and run_in_background behaviour as bash.",
+			parameters = {
+				type = "object",
+				properties = {
+					description = {
+						type = "string",
+						description = "What the command does, 5-10 words, verb first",
+					},
+					command = { type = "string", description = "PowerShell command to execute" },
+					timeout_ms = { type = "integer", description = "Timeout in milliseconds" },
+					run_in_background = {
+						type = "boolean",
+						description = "Start as a background job and return its id immediately",
+					},
+				},
+				required = { "command" },
+			},
+			timeout_ms = 24 * 3600 * 1000,
+			summary = function(a)
+				return ("PowerShell(%s)"):format((string.gsub(a.command or "", "\n.*", " …")))
+			end,
+			execute = function(a, t)
+				local J = ctx:service("jobs")
+				if J then
+					return bash_job(J, a, t, ps_command)
+				end
+				return bash_direct(a, t, ps_command)
+			end,
+		})
+	end
+	if cfg.powershell ~= "replace" or not ps_cfg then
+		tools.register(tools, ctx, "bash", {
+			-- SPEC §5.7: the short description comes before the command
+			param_order = { "description", "command", "workdir", "timeout_ms", "run_in_background" },
+			side_effect = "external",
+			idempotent = false,
+			snippet = "Execute bash commands (ls, rg, fd, etc.)",
+			guidelines = {
+				"Use bash for file operations like ls, rg, fd.",
+				"Use run_in_background for long-running commands (servers, watchers, long builds); you are notified when they finish.",
+			},
+			description = "Execute a bash command in the working directory. Returns stdout and stderr, truncated to "
+				.. MAX_LINES
+				.. " lines or 50KB (head and tail kept). Optional timeout_ms (default "
+				.. cfg.bash_timeout_ms
+				.. ", max "
+				.. cfg.bash_max_timeout_ms
+				.. "); a command still running then keeps running as a background job. "
+				.. "run_in_background = true returns a job id at once (read output with job_output).",
+			parameters = {
+				type = "object",
+				properties = {
+					description = {
+						type = "string",
+						description = "What the command does, 5-10 words, verb first (e.g. 'Run the unit tests')",
+					},
+					command = { type = "string", description = "Shell command to execute" },
+					workdir = {
+						type = "string",
+						description = "Run in this directory instead of the current one (does not change it)",
+					},
+					timeout_ms = { type = "integer", description = "Timeout in milliseconds (default 120000)" },
+					run_in_background = {
+						type = "boolean",
+						description = "Start as a background job and return its id immediately",
+					},
+				},
+				required = { "command" },
+			},
+			timeout_ms = 24 * 3600 * 1000, -- bash enforces its own timeout
+			uses_shell_cwd = true, -- the snapshot / permission checks use the carried-over directory
+			summary = function(a)
+				local c = string.gsub(a.command or "", "\n.*", " …")
+				return ("Bash(%s)"):format(c)
+			end,
+			execute = function(a, t)
+				return bash_with_cwd(a, t, function(a2, t2)
+					local J = ctx:service("jobs")
+					if J then
+						return bash_job(J, a2, t2)
+					end
+					return bash_direct(a2, t2)
+				end)
+			end,
+			render = function(a, res, expanded)
+				local out = (res.details and res.details.output)
+					or (type(res.content) == "string" and res.content)
+					or ""
+				out = string.gsub(out, "%s+$", "")
+				if out == "" then
+					return ui.Line({ ui.Span("(no output)"):hl("MareDim") })
+				end
+				local body = ui.Paragraph(ui.Line({ ui.Span(out):hl("MareMuted") }))
+				if expanded then
+					return body
+				end
+				return ui.Clip(body, 5, false)
+			end,
+		})
+	end
+end

@@ -1,0 +1,97 @@
+---@meta _
+-- LuaLS definitions: files, file index, file locks and the snapshot journal (entry: types/mare.lua)
+
+mare.fs = {}
+---@type string
+mare.fs.cwd = ""
+---@type string|nil
+mare.fs.home = nil
+---@param p string
+---@return string
+function mare.fs.resolve(p) end
+---@param p string
+---@return string|nil content, string|nil err
+function mare.fs.read(p) end
+---@param p string
+---@param data string
+--- `atomic`: temp file + fsync + rename (keeps an existing file's permissions); `create_new`:
+--- fail if the path exists (with atomic: hard-linked into place, never clobbers).
+---@param opts? {mode?: integer, append?: boolean, atomic?: boolean, create_new?: boolean}
+---@return boolean|nil ok, string|nil err
+function mare.fs.write(p, data, opts) end
+--- Canonical path (symlinks resolved), or the absolute path when it doesn't exist yet.
+---@param p string
+---@return string
+function mare.fs.realpath(p) end
+---@param p string
+---@return boolean
+function mare.fs.exists(p) end
+---@param p string
+---@return {kind: "file"|"dir"|"other", size: integer, mtime: number, mode?: integer}|nil `mode`: Unix permission bits (absent on Windows)
+function mare.fs.stat(p) end
+---@param p string
+function mare.fs.mkdir(p) end
+---@async
+---@param p string
+---@param recursive? boolean
+function mare.fs.remove(p, recursive) end
+---@param a string
+---@param b string
+function mare.fs.rename(a, b) end
+---@param p string
+---@return {name: string, kind: "file"|"dir"}[]
+function mare.fs.list(p) end
+---@async
+---@param dir? string
+---@param opts? {hidden?: boolean, gitignore?: boolean, max_depth?: integer, limit?: integer, glob?: string|string[], dirs?: boolean}
+---@return string[]
+function mare.fs.walk(dir, opts) end
+
+---@class mare.FileIndex
+local FileIndex = {}
+--- Build on first use, later re-list only the directories whose mtime changed (at most every
+--- `min_interval_ms`, default 1000). Returns a generation that changes with the file list.
+---@async
+---@param opts? {min_interval_ms?: integer}
+---@return integer
+function FileIndex:refresh(opts) end
+---@return string[]
+function FileIndex:files() end
+--- An incrementally maintained, gitignore-aware file list (the `@` completion index).
+---@param dir? string
+---@param opts? {hidden?: boolean, gitignore?: boolean, dirs?: boolean, limit?: integer}
+---@return mare.FileIndex
+function mare.fs.index(dir, opts) end
+
+---@class mare.FileLockGuard
+local FileLockGuard = {}
+function FileLockGuard:release() end
+--- Cross-process locks (e.g. credential refreshes shared by sub-agents).
+mare.lock = {}
+--- Exclusive lock on `path` (created if missing); `cancel` / `timeout_ms` only end the wait.
+---@async
+---@param path string
+---@param opts? {timeout_ms?: number, cancel?: mare.Token}
+---@return mare.FileLockGuard
+function mare.lock.file(path, opts) end
+
+--- File snapshot journal (SPEC §5.4.1): core backs files up before tools write, remove or
+--- rename them. The `changes` plugin points it at the session and starts turns.
+mare.snapshot = {}
+---@param opts {dir: string, cap_bytes?: integer}|nil nil turns it off
+function mare.snapshot.configure(opts) end
+---@param id string later captures belong to this turn
+function mare.snapshot.begin_turn(id) end
+---@return {turn: string, files: {path: string, before?: string|false, after?: string|false, missing?: boolean}[]}[]|nil
+function mare.snapshot.turns() end
+---@param hash string a backup's hash
+---@return string|nil content nil when trimmed
+function mare.snapshot.content(hash) end
+--- Restore files touched in `turn` or later to their content before it. Files changed outside
+--- mare since are `conflicts` (left alone unless `force`); links now are `refused`; trimmed
+--- backups are `missing`.
+---@async
+---@param turn string
+---@param opts? {force?: boolean}
+---@return {restored: string[], conflicts: string[], missing: string[], refused: string[], failed: {path: string, error: string}[]}
+function mare.snapshot.restore(turn, opts) end

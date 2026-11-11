@@ -1,0 +1,131 @@
+-- session.startup: app/ready — --continue / --resume / --fork-session / --session-id / --name;
+-- part of the `session` plugin (plugins/session.lua), loaded at the start of its apply (SPEC §3.2.1).
+return function(D)
+	local ctx, S, disabled, dir, session = D.ctx, D.S, D.disabled, D.dir, D.session
+	local ensure_file = D.store.ensure_file
+	local load_file = D.lifecycle.load_file
+	local index_refresh, index_list, resolve_resume, pick_session =
+		D.pickers.index_refresh, D.pickers.index_list, D.pickers.resolve_resume, D.pickers.pick_session
+
+	--- start a new session with a given id (--session-id); refused when one exists
+	local function use_id(id)
+		if type(id) ~= "string" or not id:match("^[%w%-_]+$") or #id < 8 or #id > 64 then
+			return nil, ("--session-id %q: use 8-64 letters, digits, - or _ (e.g. a UUID)"):format(tostring(id))
+		end
+		if #mare.store.index_read({ id = id, kind = "any", archived = "any" }) > 0 then
+			return nil, ("a session with id %s already exists — resume it with --resume %s"):format(id, id)
+		end
+		S.id = id
+		S.planned = ("%s/%s_%s.jsonl"):format(dir, mare.date("%Y-%m-%dT%H-%M-%S"), string.sub(S.id, -8))
+		ctx.agent:set_session_id(S.id)
+		return true
+	end
+
+	-- startup: --continue / --resume (-r <id|name|-N>, -r alone opens the picker), with
+	-- --fork-session (continue in a copy), --session-id and --name. Without a terminal a
+	-- session that can't be found is an error (headless exits 1), never a silent new one.
+	ctx:on("app/ready", function()
+		local args = mare.args or {}
+		-- the index follows the session files (SPEC §6.7): catch up whatever changed while
+		-- no mare was indexing it (a crash, an older mare), in the background — listings
+		-- read the index meanwhile and are never blocked by it
+		if not disabled then
+			ctx:spawn(function()
+				index_refresh().reconcile()
+			end)
+		end
+		-- `mare session new`: an empty session (header only), indexed so --resume <id> finds it
+		if args.session_new then
+			if pcall(ensure_file) and S.path then
+				if args.name then
+					session.set_name(session, ctx, args.name)
+				end
+				pcall(mare.store.index_append, { id = S.id, path = S.path, cwd = mare.cwd })
+			end
+			return
+		end
+		local interactive = ui.connected()
+		local fork = args.fork_session and { id = args.session_id, name = args.name } or nil
+		local target, known, err
+		if disabled and (args.continue or args.resume ~= nil) then
+			-- nothing is opened (SPEC §5.1: --no-session can't resume)
+			err = "--no-session: sessions are neither resumed nor written (drop -c / --resume or --no-session)"
+		elseif args.continue then
+			-- the latest few: rows whose file is gone are skipped
+			local list = index_list(args.all, nil, nil, 20)
+			if not list[1] then
+				-- not indexed yet (the index line is written in the background): the newest
+				-- session file here that has more than its header
+				for _, f in ipairs(mare.store.list(dir)) do
+					if f.header and f.size > 0 and f.path ~= S.path then
+						local ok, tail = pcall(mare.store.read_tail, f.path, 2)
+						if ok and #tail > 1 then
+							list[1] = { path = f.path }
+							break
+						end
+					end
+				end
+			end
+			if list[1] then
+				target, known = list[1].path, list[1].id and list[1] or nil
+			else
+				err = args.all and "no session to continue"
+					or "no session to continue in this directory (-c --all looks in every directory)"
+			end
+		elseif args.resume ~= nil and args.resume ~= "" then
+			local search
+			target, known, search = resolve_resume(args.resume, args.all, interactive)
+			if search then
+				-- not a full id (Claude Code `-r <text>`): the picker opens with it as the
+				-- search text — "(no matches)" when nothing fits, Esc shows the whole list
+				pick_session(args.all, { fork = fork, search = args.resume })
+			elseif not target then
+				err = known
+				known = nil
+			end
+		elseif args.resume == "" then
+			if interactive then
+				-- app/ready is the startup barrier: finish the picker before queued input runs.
+				-- A cancelled picker (or none to pick) starts a new session, as without -r:
+				-- an error here would block the TUI's input behind a failed startup.
+				pick_session(args.all, { fork = fork })
+			else
+				err = "--resume without a session needs the interactive picker; give an id, a name or -N"
+			end
+		elseif args.fork_session then
+			err = "--fork-session goes with -c or --resume"
+		end
+		local named_by_fork = false
+		if target then
+			local ok, lerr = pcall(load_file, target, type(known) == "table" and known or nil)
+			if not ok then
+				err = tostring(lerr)
+			elseif fork and S.path == target then
+				local fok, ferr = pcall(session.fork, session, ctx, nil, true, fork)
+				if not fok then
+					err = "--fork-session: " .. tostring(ferr)
+				end
+				named_by_fork = true
+			end
+		elseif args.session_id and not err and not fork then
+			local ok, ierr = use_id(args.session_id)
+			if not ok then
+				err = ierr
+			end
+		end
+		if args.name and not err and not named_by_fork then
+			session.set_name(session, ctx, args.name)
+		end
+		if err then
+			S.resume_error = err
+			-- the TUI reports it itself, as the startup block (`resume_error`): one message,
+			-- not a second warning toast with the same text
+			if interactive and mare.mode ~= "tui" then
+				ui.notify(err, "warning")
+			else
+				ctx:log("warn", err)
+			end
+		end
+		ctx:emit("session/start", { id = S.id, path = S.path or S.planned, resumed = S.path ~= nil })
+	end)
+end

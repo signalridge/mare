@@ -1,0 +1,152 @@
+-- mcp.resources: the list/read MCP resource tools;
+-- part of the `mcp` plugin (plugins/mcp.lua), loaded at the start of its apply (SPEC §3.2.1).
+return function(D)
+	local cfg = D.cfg
+	local servers = D.servers
+	local order, blocked = D.config.order, D.config.blocked
+	local limit_text, images_supported = D.results.limit_text, D.results.images_supported
+	local client_of = D.connection.client_of
+	local has_tier, resource_defs, register_resource_tool =
+		D.search.has_tier, D.search.resource_defs, D.search.register_resource_tool
+
+	-- resources (pi mcp.md:240-250, Codex resource_client.rs): the widest tier among the
+	-- servers decides whether they're declared or found with tool_search
+	local function resource_servers(only)
+		local out = {}
+		for _, n in ipairs(order) do
+			local e = servers[n]
+			if (not only or only == n) and not blocked(e) and e.tier ~= "hidden" then
+				out[#out + 1] = e
+			end
+		end
+		return out
+	end
+	local function each_resource_server(server, fn)
+		local list = resource_servers(server)
+		if server and #list == 0 then
+			error("no usable MCP server named " .. tostring(server))
+		end
+		for _, e in ipairs(list) do
+			local ok = pcall(client_of, e.name)
+			if ok then
+				fn(e)
+			end
+		end
+	end
+	resource_defs.list_mcp_resources = {
+		description = "List resources offered by MCP servers (JSON: server, uri, name, mimeType …). "
+			.. "Without `server`, lists every server's resources.",
+		parameters = {
+			type = "object",
+			properties = { server = { type = "string", description = "Only this MCP server" } },
+		},
+		readonly = true,
+		side_effect = "read",
+		unconfined = true,
+		execute = function(a)
+			local out = {}
+			local ok, err = pcall(each_resource_server, a.server, function(e)
+				for _, r in ipairs(e.resources or {}) do
+					local x = table.copy(r)
+					x.server = e.name
+					x.icons = nil
+					if not tostring(x.uri or ""):match("^ui://") then
+						out[#out + 1] = x
+					end
+				end
+			end)
+			if not ok then
+				return { content = tostring(err), is_error = true }
+			end
+			return { content = mare.json.encode({ server = a.server, resources = out }) }
+		end,
+	}
+	resource_defs.list_mcp_resource_templates = {
+		description = "List resource URI templates offered by MCP servers (JSON). Without `server`, lists "
+			.. "every server's templates.",
+		parameters = {
+			type = "object",
+			properties = { server = { type = "string", description = "Only this MCP server" } },
+		},
+		readonly = true,
+		side_effect = "read",
+		unconfined = true,
+		execute = function(a)
+			local out = {}
+			local ok, err = pcall(each_resource_server, a.server, function(e)
+				for _, r in ipairs(e.templates or {}) do
+					local x = table.copy(r)
+					x.server = e.name
+					out[#out + 1] = x
+				end
+			end)
+			if not ok then
+				return { content = tostring(err), is_error = true }
+			end
+			return { content = mare.json.encode({ server = a.server, resourceTemplates = out }) }
+		end,
+	}
+	resource_defs.read_mcp_resource = {
+		description = "Read a resource from an MCP server by its URI.",
+		parameters = {
+			type = "object",
+			properties = {
+				server = { type = "string", description = "The MCP server" },
+				uri = { type = "string", description = "The resource URI" },
+			},
+			required = { "server", "uri" },
+		},
+		readonly = true,
+		side_effect = "read",
+		unconfined = true,
+		execute = function(a)
+			local ok, r = pcall(function()
+				if not servers[a.server] then
+					error("no MCP server named " .. tostring(a.server))
+				end
+				local client = client_of(a.server)
+				local e = servers[a.server]
+				return client:read_resource(
+					tostring(a.uri),
+					{ timeout_ms = e.srv.call_timeout_ms or cfg.call_timeout_ms }
+				)
+			end)
+			if not ok then
+				return { content = ("MCP %s: %s"):format(tostring(a.server), tostring(r)), is_error = true }
+			end
+			local parts = {}
+			for _, c in ipairs(type(r.contents) == "table" and r.contents or {}) do
+				if c.text then
+					parts[#parts + 1] = { type = "text", text = limit_text(c.text) }
+				elseif c.blob and tostring(c.mimeType or ""):match("^image/") and images_supported() then
+					parts[#parts + 1] = { type = "image", data = c.blob, mime = c.mimeType }
+				elseif c.blob then
+					local bok, bytes = pcall(mare.crypto.base64_decode, c.blob)
+					local sok, path = false, nil
+					if bok then
+						sok, path = pcall(mare.mcp.spill, bytes, "bin")
+					end
+					parts[#parts + 1] = {
+						type = "text",
+						text = ("[binary resource %s (%s)%s]"):format(
+							tostring(c.uri),
+							tostring(c.mimeType or "?"),
+							sok and (" saved to " .. path) or ""
+						),
+					}
+				end
+			end
+			if #parts == 0 then
+				parts[1] = { type = "text", text = "(empty resource)" }
+			end
+			return { content = parts }
+		end,
+	}
+	if next(servers) then
+		if has_tier("direct") then
+			for rname in pairs(resource_defs) do
+				register_resource_tool(rname)
+			end
+		end
+	end
+end
