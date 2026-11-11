@@ -126,7 +126,7 @@ impl App {
             // Ctrl+B: move the running foreground command to the background (`key/background`,
             // the tools plugin); with nothing running the key stays the editor's (cursor left)
             "background" if self.working.is_none() => return false,
-            other => return self.lua_action(other, key),
+            other => return self.view_action(other).unwrap_or_else(|| self.lua_action(other, key)),
         }
         true
     }

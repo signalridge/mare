@@ -445,3 +445,25 @@ end
 for _, d in ipairs(defaults) do
 	mare.keymap.set("editor", d[1], d[2], { desc = d[3], when = d.when })
 end
+
+-- the transcript overlay (Ctrl+T, a plugin's view): less / vim keys. A key bound to nothing
+-- there does nothing; while a search is being typed (`/`) the search input takes the keys.
+local view_defaults = {
+	{ { "q", "<C-t>" }, "view.close", "close the transcript" },
+	{ { "<Esc>", "<C-c>" }, "view.back", "clear the search, else close the transcript" },
+	{ { "k", "<Up>" }, "view.up", "scroll up a line" },
+	{ { "j", "<Down>" }, "view.down", "scroll down a line" },
+	{ { "b", "<PageUp>" }, "view.page_up", "scroll up a page" },
+	{ { "<Space>", "f", "<PageDown>" }, "view.page_down", "scroll down a page" },
+	{ { "g", "<Home>" }, "view.top", "go to the top" },
+	{ { "<S-g>", "<End>" }, "view.bottom", "go to the bottom" },
+	{ { "/" }, "view.search", "search" },
+	{ { "y" }, "view.copy", "copy the message at the reading position" },
+	{ { "n" }, "view.next_match", "next search match" },
+	{ { "<S-n>" }, "view.prev_match", "previous search match" },
+}
+for _, d in ipairs(view_defaults) do
+	for _, key in ipairs(d[1]) do
+		mare.keymap.set("transcript", key, d[2], { desc = d[3] })
+	end
+end

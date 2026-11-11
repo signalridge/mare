@@ -1715,7 +1715,7 @@ xx...xx....xx. ........xx xx...... .xxxxxxx..
   - 选择器里按 `w` 把选中的内容写进文件（当前目录下的 `mare-copy-<时间>.md`，或者代码块按语言给扩展名），报告路径，不经过剪贴板（照 Claude Code，SSH 下有用）；
   - 复制完整回答时，表格整理成列对齐的 GFM 管道表格，方便贴进 GitHub、Notion、Slack（照 Claude Code 修过的问题）；
   - `/tree` 和 `Ctrl+T` 浮层里，对选中的任意一条消息也能复制（照 pi `tree-selector.ts:1226`）；
-  - 默认不占快捷键（`Ctrl+O` 已经用来切换紧凑和展开），动作名 `copy.last`，比如 `mare.keymap.set("editor", "<M-c>", "copy.last")`；
+  - 默认不占快捷键（`Ctrl+O` 已经用来切换紧凑和展开），有名字的动作 `copy.last`（`mare.keymap.action`），比如 `mare.keymap.set("editor", "<M-c>", "copy.last")`；
   - 实现：选择器里 `w` 写文件、`a` 记住“总是复制完整回答”（存进 `state.json` 的 `copy_always_full`，`mare.o.copy.always_full` 和插件选项优先）；`mare.ui.select` 为此新增 `keys = { {key, label} }` 和 `body`，按下额外的键时返回第三个值 `key`；`/tree` 里用 `Ctrl+Y`、`Ctrl+T` 浮层里用 `y`，经事件 `copy/request {text, kind, from}` 交给 copy 插件；
   - 事件 `copy/done { method, bytes, target }`，插件可以监听；服务 `copy` 可以整个替换；
 - 原语的实现：`crates/mare-binding/src/clipboard.rs`，返回 `{ ok, method, verified, bytes, error? }`，OSC 52 时 `verified = false`；TUI 运行时 OSC 52 经 `UiHooks::osc52` 交给统一写出口，没有 TUI 时写 `/dev/tty`，从不写 stdout；
@@ -1762,7 +1762,11 @@ xx...xx....xx. ........xx xx...... .xxxxxxx..
 - **可替换的 UI 基础函数（照 Neovim 的 `vim.ui`）**：`mare.ui.select`、`mare.ui.input`、`mare.ui.confirm`、`mare.ui.notify` 都是普通的 Lua 函数，插件可以整个换掉。比如做一个模糊搜索的选择器，所有调用 `mare.ui.select` 的地方都会自动用上它，就像 Neovim 的 dressing.nvim。
 - **命名样式（照 Neovim 的 highlight group）**：所有颜色都通过名字引用，比如 `MareToolName`、`MareDim`、`MareDiffAdd`、`MareAccent`。主题只负责给这些名字赋值，用户也可以单独改某一个：`mare.ui.style("MareToolName", { fg = "#7aa2f7", bold = true })`。
 - **按消息类型和工具注册渲染器**：`mare.ui.renderer("tool:bash", { compact = fn, expanded = fn })`，每个工具调用的精简版和展开版都能单独定制；没有注册的就用默认渲染器。
-- **快捷键完全可改（照 Neovim 的 `vim.keymap.set`）**：`mare.keymap.set("editor", "<C-t>", fn)`。默认快捷键也是用同一个接口注册的，所以都能改，也都能删。
+- **快捷键完全可改（照 Neovim 的 `vim.keymap.set`）**：`mare.keymap.set("editor", "<C-t>", fn)`。默认快捷键也是用同一个接口注册的（`preset/keymap.lua`），所以都能改，也都能删。
+  - **模式就是层**：`editor`（输入框）和 `transcript`（Ctrl+T 和插件视图）。当前层由界面状态决定（模态框 → 浮层 → 输入框，照 Yazi）；同一个键在不同层互不影响。没绑定的键在 `editor` 层交给编辑器，在 `transcript` 层丢掉。未知的模式名是错误（照 Neovim），错误信息告诉用户该写什么；模态框的名字（`select`、`confirm`、`input`、`help`、`info`）先保留，绑定会报错。序列键只在 `editor` 层。
+  - **条件 `when`**：绑定可以带一组谓词，全部成立才接这个键，`!x` 取反，没有“或”。谓词是封闭集合 `editor_empty`、`completion_open`、`paste_burst`、`working`，由核心直接读状态求值，按键不进 Lua。条件不成立时，键交给栈里下面的绑定。
+  - **有名字的动作**：`mare.keymap.action(name, fn, opts)`（插件里用 `ctx.ui:action`），再按名字绑键。动作在按键处理时同步执行到第一次让出：返回严格的 `false` 表示拒绝，键继续交给栈里下面的绑定，最后交给编辑器；让出之后剩下的部分照常异步跑完，键算已处理；出错时吞掉这个键并提示 `keymap: <错误>`；让出前超过 8ms 记一次警告。核心动作返回“不处理”也走同一个协议（比如没有在跑的命令时 Ctrl+B 交给编辑器）。不是核心动作也不是 Lua 动作的名字，照旧发事件 `key/<名字>`。
+  - **反查**：`mare.keymap.keys_for(action, mode?)` 列出能触发这个动作的键（最新绑定的在前，被无条件绑定压住的不算），提示文字用它，改键后提示跟着变。`?` 是动作 `keymap-help` 的默认绑定（`when = { "editor_empty", "!completion_open", "!paste_burst" }`），`?` 列表和 `/keys` 都会列出它。
 - **事件无处不在（照 Neovim 的 autocmd）**：会话开始、每一轮开始和结束、工具调用前后、模型切换、窗口缩放等都有事件，UI 插件可以随时监听并刷新。
 - **主题包**：主题是一个包，里面放命名样式的取值和可选的组件覆盖，可以通过包管理安装，类似 Yazi 的 flavor。
 
@@ -2181,7 +2185,7 @@ end
 | 系统提示词 | 增加、删除、遮盖段落：`mare.prompt.section { name =, order =, text = }`（在 user 层注册，同名时遮盖插件的段，文本原样、不插值；旧名 `preamble`、`addendum` 指向 `persona`、`persona_suffix`）、`mare.prompt.remove("name")`；也可以整个替换 |
 | 模型和 provider | `mare.model{...}`、`mare.provider(...)`；按模型设置不同的选项（比如截断上限、编辑方式）：`mare.on("model/changed", fn)` |
 | UI | 组件、样式、渲染器、主题（第 6.6 节） |
-| 快捷键 | `mare.keymap.set` / `del`，默认快捷键也能改和删 |
+| 快捷键 | `mare.keymap.set` / `del` / `action` / `keys_for`，按层（`editor`、`transcript`）绑定，可带 `when` 条件；默认快捷键也能改和删 |
 | 斜杠命令 | 注册、覆盖、删除；可以给命令起别名：`mare.command.alias("m", "model")` |
 | 事件 | 所有内置事件都能监听，用来插入自己的逻辑 |
 | 按条件配置 | Lua 本身就能写条件：按主机名、按项目路径、按环境变量、按当前模型 |
