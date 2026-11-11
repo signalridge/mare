@@ -210,11 +210,11 @@ pub mod cache {
             {
                 return hit.clone();
             }
-            let waited = crate::image::waited();
+            let waited = crate::image::unsettled();
             let v = make();
             // one render bigger than a quarter of the budget isn't kept (it would evict the rest);
             // nor one with a picture still being prepared (its placeholder would stick)
-            if v.len() > self.max_lines / 4 || crate::image::waited() != waited {
+            if v.len() > self.max_lines / 4 || crate::image::unsettled() != waited {
                 return v;
             }
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());

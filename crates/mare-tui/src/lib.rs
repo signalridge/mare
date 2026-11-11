@@ -6,6 +6,8 @@ pub mod editor;
 pub mod frame;
 pub mod highlight;
 pub mod image;
+pub mod image_header;
+pub mod image_hold;
 pub mod image_queue;
 pub mod keys;
 pub mod markdown;

@@ -11,8 +11,10 @@
 //!   with `quantette` (Wu) and encoded after Yazi `yazi-adapter/src/drivers/sixel.rs` (MIT);
 //!   the work runs off the UI thread on at most 2 workers, deduplicated per picture, queued
 //!   requests wait and are never dropped ([`super::image_queue`], after jcode
-//!   `ui_inline_image.rs`); until a picture is ready its text placeholder is drawn and the UI loop
-//!   is woken when it is ([`ready`]); results are kept in an LRU;
+//!   `ui_inline_image.rs`); until a picture is ready its final rows are reserved blank (size from
+//!   the file header, [`super::image_header`]) and the UI loop is woken when it is ([`ready`]);
+//!   a block waits for its pictures at most 5 s before it commits ([`super::image_hold`]);
+//!   results are kept in an LRU;
 //! - **deletion**: a Kitty image that changes or leaves the live area is deleted by id
 //!   ([`kitty_delete`], called from the frame diff); sixel / iTerm2 pictures are cell content
 //!   and are overwritten by the redraw;
@@ -378,8 +380,8 @@ fn cached(key: &CacheKey) -> Option<Done> {
 
 // ---- preprocessing (SPEC §6.7, jcode `ui_inline_image.rs`; the queue is [`super::image_queue`]) --
 //
-// The draw path never decodes: a picture that isn't in the cache is queued and shows its text
-// placeholder until a worker has prepared it; the worker stores it and wakes the UI loop
+// The draw path never decodes: a picture that isn't in the cache is queued and keeps its final
+// rows blank until a worker has prepared it; the worker stores it and wakes the UI loop
 // ([`ready`]), whose next frame draws it. Every key carries the cell size and the size limits, so
 // a resize that changes them queues the new size instead of reusing an old encoding.
 
@@ -415,16 +417,42 @@ pub async fn ready() {
 }
 
 thread_local! {
-    /// Placeholders this thread drew for pictures still being prepared.
+    /// Reserved areas this thread drew for pictures still being prepared.
     static WAITED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Text placeholders drawn instead of a picture not ready yet (see [`degrade`]).
+    static DEGRADED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Rendering here waits for the picture instead (see [`blocking`]).
     static BLOCKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Rendering here draws a picture not ready yet as its text placeholder (see [`degrade`]).
+    static DEGRADE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Placeholders drawn on this thread for pictures not prepared yet. A render that raised it has
-/// a placeholder where a picture will be: don't cache it, don't commit it to the scrollback.
+/// Reserved areas drawn on this thread for pictures not prepared yet. A render that raised it
+/// has blank rows where a picture will be: don't commit it to the scrollback.
 pub fn waited() -> u64 {
     WAITED.with(|w| w.get())
+}
+
+/// Renders on this thread that drew a picture not ready yet (reserved rows or, under
+/// [`degrade`], text): their output changes once it's ready, so caches don't keep it.
+pub fn unsettled() -> u64 {
+    WAITED.with(|w| w.get()) + DEGRADED.with(|d| d.get())
+}
+
+/// While the guard lives, a picture that isn't ready is drawn as its one-line text placeholder
+/// (the commit of a block that waited too long, [`super::image_hold`]); it stays queued.
+#[must_use]
+pub fn degrade() -> Degrade {
+    Degrade(DEGRADE.with(|d| d.replace(true)))
+}
+
+/// See [`degrade`]; dropping it restores the previous mode.
+pub struct Degrade(bool);
+
+impl Drop for Degrade {
+    fn drop(&mut self) {
+        DEGRADE.with(|d| d.set(self.0));
+    }
 }
 
 /// While the guard lives, this thread's renders wait for their pictures (through the same
@@ -463,6 +491,9 @@ fn prepare(key: &CacheKey) -> Done {
     let (max_cols, max_rows, proto, cw, ch) = (*max_cols, *max_rows, *proto, *cw, *ch);
     (|| {
         let img = src.load()?;
+        #[cfg(test)]
+        tests::gate(src);
+        // the same layout the reserved area had (from the header's size)
         let (cols, rows) = fit_in(img.width(), img.height(), max_cols, max_rows, (cw, ch));
         // pixels the cells hold: never send more than that (and never more than the cap)
         let mut tw = (cols as u32 * cw).min(img.width());
@@ -496,6 +527,10 @@ fn prepare(key: &CacheKey) -> Done {
     })()
 }
 
+/// Narrowest room (cells) a picture is drawn in; narrower gets the text placeholder (Kimi
+/// `image-thumbnail.ts:71-75`).
+pub const MIN_COLS: usize = 4;
+
 /// The text shown when there's no protocol or the image can't be loaded (pi's fallback).
 pub fn placeholder(src: &Source, note: Option<&str>, width: usize, theme: &Theme) -> Vec<Line> {
     let mut t = format!("[image: {}", src.label());
@@ -511,15 +546,29 @@ pub fn placeholder(src: &Source, note: Option<&str>, width: usize, theme: &Theme
 pub fn render(src: &Source, max_rows: usize, max_cols: usize, width: usize, theme: &Theme) -> Vec<Line> {
     use std::fmt::Write as _;
     let proto = protocol();
-    if proto == Protocol::None {
+    let (max_cols, max_rows) = (max_cols.min(width).max(1), max_rows.max(1));
+    if proto == Protocol::None || max_cols < MIN_COLS {
         return placeholder(src, None, width, theme);
     }
-    let enc = match encode(src, max_cols.min(width).max(1), max_rows.max(1), proto) {
+    // the size from the header (no decode): unreadable means it can't be drawn
+    let Some((w, h)) = super::image_header::dimensions(src) else {
+        return placeholder(src, None, width, theme);
+    };
+    if w as u64 * h as u64 > MAX_PIXELS * 4 {
+        return placeholder(src, Some(&format!("{w}×{h} is too large")), width, theme);
+    }
+    let enc = match encode(src, max_cols, max_rows, proto) {
         Some(Ok(e)) => e,
         Some(Err(e)) => return placeholder(src, Some(&e), width, theme),
-        None => {
-            WAITED.with(|w| w.set(w.get() + 1));
+        None if DEGRADE.with(|d| d.get()) => {
+            DEGRADED.with(|d| d.set(d.get() + 1));
             return placeholder(src, None, width, theme);
+        }
+        None => {
+            // still being prepared: its final rows, blank, so nothing moves when it arrives
+            // (pi `image.ts:98-111`, jcode `ui_inline_image.rs:990-997`)
+            WAITED.with(|w| w.set(w.get() + 1));
+            return vec![Line::empty(); fit_in(w, h, max_cols, max_rows, cell_px()).1];
         }
     };
     let up = enc.rows.saturating_sub(1);
@@ -690,36 +739,112 @@ mod tests {
         }
     }
 
-    /// The draw path doesn't decode (SPEC §6.7): a picture not prepared yet is its text
-    /// placeholder and counts as waited for; once the queue has stored it, the next draw has its
-    /// rows; the same picture at a new cell size is queued again, never the old encoding.
+    // ---- a controllable worker: pictures tagged `gated` wait in `prepare` until the gate opens
+
+    static GATE: Mutex<bool> = Mutex::new(false);
+    static GATE_CV: std::sync::Condvar = std::sync::Condvar::new();
+
+    /// Called by `prepare` after decoding (tests only).
+    pub(super) fn gate(src: &Source) {
+        if let Source::Bytes(b) = src
+            && b.ends_with(b"gated")
+        {
+            let g = GATE.lock().unwrap_or_else(|e| e.into_inner());
+            drop(GATE_CV.wait_while(g, |closed| *closed).unwrap_or_else(|e| e.into_inner()));
+        }
+    }
+
+    /// Closes the gate; dropping it opens it again.
+    struct Closed;
+    fn close_gate() -> Closed {
+        *GATE.lock().unwrap() = true;
+        Closed
+    }
+    impl Drop for Closed {
+        fn drop(&mut self) {
+            *GATE.lock().unwrap_or_else(|e| e.into_inner()) = false;
+            GATE_CV.notify_all();
+        }
+    }
+
+    /// A `w`×`h` PNG of its own (`tag` follows IEND, so no other test has it cached).
+    fn pic(w: u32, h: u32, tag: &str) -> Source {
+        let img = image::RgbaImage::from_fn(w, h, |x, y| {
+            image::Rgba([(x as u8).wrapping_mul(9), (y as u8).wrapping_mul(7), 99, 255])
+        });
+        let mut png = png_bytes(&DynamicImage::ImageRgba8(img)).unwrap();
+        png.extend_from_slice(tag.as_bytes());
+        Source::Bytes(png.into())
+    }
+
+    /// While a picture is being prepared its final rows are reserved, blank (from the header's
+    /// size, before any decode); the prepared picture takes exactly those rows, so nothing on
+    /// screen moves when it arrives (pi `image.ts:98-111`, jcode `ui_inline_image.rs:990-997`).
     #[test]
-    fn a_picture_draws_its_placeholder_until_prepared_and_requeues_on_resize() {
+    fn the_reserved_rows_are_the_final_rows() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let t = Theme::default();
+        set_protocol(Protocol::Kitty);
+        let cases =
+            [(4, 4, (2, 2), 10, 40), (90, 30, (9, 18), 20, 8), (40, 200, (3, 7), 6, 30), (500, 77, (8, 16), 9, 12)];
+        for (n, (w, h, (cw, ch), max_rows, max_cols)) in cases.into_iter().enumerate() {
+            set_cell_px(cw, ch);
+            let src = pic(w, h, &format!("reserve-{n}-gated"));
+            let reserved = {
+                let _closed = close_gate();
+                let before = waited();
+                let r = render(&src, max_rows, max_cols, max_cols, &t);
+                assert_eq!(waited(), before + 1, "case {n}: still being prepared");
+                r
+            };
+            assert!(reserved.iter().all(|l| l.raw.is_none() && l.plain().is_empty()), "case {n}: blank");
+            let fin = render_when_ready(&src, max_rows, max_cols);
+            assert_eq!(reserved.len(), fin.len(), "case {n}: {w}×{h} at {cw}×{ch}");
+            assert!(fin.last().unwrap().raw.is_some());
+        }
+        set_protocol(Protocol::None);
+        set_cell_px(9, 18);
+    }
+
+    /// One text line instead of reserved rows when the header can't be read, the room is too
+    /// narrow, or there's no protocol — none of them waits for anything.
+    #[test]
+    fn unreadable_narrow_or_no_protocol_is_one_text_line() {
         let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let t = Theme::default();
         set_cell_px(2, 2);
         set_protocol(Protocol::Kitty);
-        // a picture of its own (no other test has it cached)
-        let mut png = tiny();
-        png.extend_from_slice(b"async-test");
-        let src = Source::Bytes(png.into());
-        let before = waited();
-        let first = render(&src, 10, 40, 40, &t);
-        assert_eq!(waited(), before + 1, "first draw waits");
-        assert_eq!(first.len(), 1);
-        assert!(first[0].raw.is_none() && first[0].plain().starts_with("[image: "));
+        let before = unsettled();
+        let garbage = Source::Bytes(b"no header here".to_vec().into());
+        let l = render(&garbage, 10, 40, 40, &t);
+        assert_eq!((l.len(), l[0].plain().as_str()), (1, "[image: 14 bytes]"));
+        let l = render(&pic(40, 40, "narrow"), 10, MIN_COLS - 1, 40, &t);
+        assert!(l.len() == 1 && l[0].plain().starts_with("[image: "));
+        set_protocol(Protocol::None);
+        let l = render(&pic(40, 40, "none"), 10, 40, 40, &t);
+        assert!(l.len() == 1 && l[0].plain().starts_with("[image: "));
+        assert_eq!(unsettled(), before);
+        set_cell_px(9, 18);
+    }
+
+    /// The draw path doesn't decode (SPEC §6.7): once the queue has stored a picture, the next
+    /// draw has its rows; the same picture at a new cell size is queued again, never the old
+    /// encoding; the scrollback rebuild waits in place.
+    #[test]
+    fn a_picture_is_requeued_at_a_new_cell_size() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let t = Theme::default();
+        set_cell_px(2, 2);
+        set_protocol(Protocol::Kitty);
+        let src = pic(4, 4, "resize");
         let lines = render_when_ready(&src, 10, 40);
         assert_eq!(lines.len(), 2, "4×4 px at 2×2 cells");
         assert!(lines[1].raw.as_deref().unwrap().contains("c=2,r=2,"));
         // a cell-size change: a new key, prepared again at the new size
         set_cell_px(4, 4);
-        let before = waited();
-        let again = render(&src, 10, 40, 40, &t);
-        assert_eq!(waited(), before + 1, "new size waits again: {again:?}");
         let lines = render_when_ready(&src, 10, 40);
         assert_eq!(lines.len(), 1, "4×4 px at 4×4 cells");
         assert!(lines[0].raw.as_deref().unwrap().contains("c=1,r=1,"));
-        // waiting in place (the scrollback rebuild) never shows the placeholder
         set_cell_px(1, 1);
         let before = waited();
         let lines = {
@@ -731,6 +856,97 @@ mod tests {
         set_cell_px(9, 18);
     }
 
+    /// Committing (SPEC §6.5.1): a block waits for its pictures up to the limit, then is drawn
+    /// with text for the ones not ready and committed; a picture that fails is text at once.
+    #[test]
+    fn a_failed_or_late_picture_is_text_and_the_block_commits() {
+        use super::super::image_hold::{Hold, set_wait_limit};
+        use std::time::{Duration, Instant};
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let t = Theme::default();
+        set_cell_px(2, 2);
+        set_protocol(Protocol::Kitty);
+        // late: the worker is held; under the limit the block stays live with its rows reserved
+        let late = pic(4, 4, "late-gated");
+        let mut hold = Hold::default();
+        let closed = close_gate();
+        set_wait_limit(Duration::from_secs(3600));
+        let t0 = Instant::now();
+        let (l, done) = hold.draw(1, t0, || render(&late, 10, 40, 40, &t));
+        assert!(!done && l.len() == 2 && l.iter().all(|l| l.plain().is_empty()));
+        let (_, done) = hold.draw(1, t0 + Duration::from_secs(10), || render(&late, 10, 40, 40, &t));
+        assert!(!done, "within the limit");
+        // past the limit: text, and it may commit
+        set_wait_limit(Duration::from_millis(50));
+        let (l, done) = hold.draw(1, t0 + Duration::from_secs(10), || render(&late, 10, 40, 40, &t));
+        assert!(done, "past the limit");
+        assert_eq!(l.len(), 1);
+        assert!(l[0].plain().starts_with("[image: "));
+        // the wait is per block: another block starts its own
+        let (_, done) = hold.draw(2, t0 + Duration::from_secs(10), || render(&late, 10, 40, 40, &t));
+        assert!(!done);
+        drop(closed);
+        // it was still prepared in the background
+        assert_eq!(render_when_ready(&late, 10, 40).len(), 2);
+        // failed: the header reads, the pixels don't decode — text with the reason, no wait
+        let broken = {
+            let Source::Bytes(b) = pic(4, 4, "") else { unreachable!() };
+            let mut b = b.to_vec();
+            let n = b.len();
+            for x in &mut b[n - 20..n - 12] {
+                *x ^= 0xff;
+            }
+            Source::Bytes(b.into())
+        };
+        set_wait_limit(Duration::from_secs(3600));
+        let end = Instant::now() + Duration::from_secs(60);
+        let l = loop {
+            let (l, done) = hold.draw(3, Instant::now(), || render(&broken, 10, 40, 40, &t));
+            if done {
+                break l;
+            }
+            assert!(Instant::now() < end, "never failed");
+            std::thread::yield_now();
+        };
+        assert_eq!(l.len(), 1);
+        assert!(l[0].plain().starts_with("[image: ") && l[0].plain().contains(" — "), "{:?}", l[0].plain());
+        set_wait_limit(Duration::from_secs(5));
+        set_protocol(Protocol::None);
+        set_cell_px(9, 18);
+    }
+
+    /// More pictures in one block than the encode cache holds keep evicting each other, so the
+    /// block never has them all at once: the limit still lets it commit.
+    #[test]
+    fn a_block_with_more_pictures_than_the_cache_commits() {
+        use super::super::image_hold::{Hold, set_wait_limit};
+        use std::time::{Duration, Instant};
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let t = Theme::default();
+        set_cell_px(2, 2);
+        set_protocol(Protocol::Kitty);
+        let srcs: Vec<Source> = (0..CACHE_MAX.get() + 8).map(|n| pic(4, 4, &format!("many-{n}"))).collect();
+        set_wait_limit(Duration::from_millis(200));
+        let mut hold = Hold::default();
+        let end = Instant::now() + Duration::from_secs(60);
+        let lines = loop {
+            let (l, done) = hold
+                .draw(7, Instant::now(), || srcs.iter().flat_map(|s| render(s, 10, 40, 40, &t)).collect::<Vec<_>>());
+            if done {
+                break l;
+            }
+            assert!(Instant::now() < end, "never committed");
+            std::thread::yield_now();
+        };
+        // every picture is there: drawn, or one text line
+        let text = lines.iter().filter(|l| l.plain().starts_with("[image: ")).count();
+        let drawn = lines.iter().filter(|l| l.raw.is_some()).count();
+        assert_eq!(text + drawn, srcs.len());
+        set_wait_limit(Duration::from_secs(5));
+        set_protocol(Protocol::None);
+        set_cell_px(9, 18);
+    }
+
     /// Many pictures drawn in one frame are all queued, none dropped, and all of them arrive.
     #[test]
     fn a_burst_of_pictures_all_arrive() {
@@ -738,13 +954,7 @@ mod tests {
         let t = Theme::default();
         set_cell_px(2, 2);
         set_protocol(Protocol::Kitty);
-        let srcs: Vec<Source> = (0..8)
-            .map(|n| {
-                let mut png = tiny();
-                png.extend_from_slice(format!("burst-{n}").as_bytes());
-                Source::Bytes(png.into())
-            })
-            .collect();
+        let srcs: Vec<Source> = (0..8).map(|n| pic(4, 4, &format!("burst-{n}"))).collect();
         for s in &srcs {
             render(s, 10, 40, 40, &t);
         }

@@ -1122,7 +1122,7 @@ impl StreamingMarkdown {
         let fresh = width == self.cache_width && images == self.cache_images;
         let from = if fresh { self.cache_src_len.min(self.text.len()) } else { 0 };
         let split = from + stable_split(&self.text[from..]);
-        let waited = super::image::waited();
+        let waited = super::image::unsettled();
         if !fresh || split < self.cache_src_len {
             (self.cache, self.cache_notes) =
                 if split == 0 { Default::default() } else { render_parts(&self.text[..split], width, theme) };
@@ -1138,7 +1138,7 @@ impl StreamingMarkdown {
         }
         // a picture of the stable prefix is still being prepared: its placeholder is in the
         // cache — build it all again next time (it's only kept for this frame)
-        if super::image::waited() != waited {
+        if super::image::unsettled() != waited {
             self.cache_width = 0;
         }
         // footnotes stay after the growing tail: at the end of the answer (SPEC §6.5.3)

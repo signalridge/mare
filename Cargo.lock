@@ -1930,6 +1930,7 @@ dependencies = [
  "clap_complete",
  "dunce",
  "futures-util",
+ "image",
  "insta",
  "libc",
  "mare-binding",

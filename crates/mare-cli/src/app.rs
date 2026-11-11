@@ -409,6 +409,8 @@ struct App {
     /// resize reflow: debounce state, per-terminal row cap (SPEC §6.4.1)
     reflow: mare_tui::reflow::ReflowState,
     reflow_cap: usize,
+    /// how long the oldest finished block has waited for its pictures (SPEC §6.5.1)
+    image_hold: mare_tui::image_hold::Hold,
     /// cells kept free at the end of each row under tmux / screen (their own width tables, SPEC
     /// §8.1): the layout width is the terminal width minus this
     margin: usize,
@@ -2533,7 +2535,7 @@ impl App {
     /// (up to the terminal's row cap). A streaming block's committed part is recomputed from its
     /// committed *source position*, not the old row count.
     fn rebuild_history(&mut self) {
-        // the scrollback can't be redrawn: its pictures are waited for, not placeholders
+        // the scrollback can't be redrawn: its pictures are waited for, not reserved
         let _images = mare_tui::image::blocking();
         let theme = self.theme();
         let w = self.width.max(10);
@@ -2604,10 +2606,12 @@ impl App {
         while self.committed < self.blocks.len() && self.blocks[self.committed].finished {
             let idx = self.committed;
             let partial = self.blocks[idx].partial;
-            let waited = mare_tui::image::waited();
-            let lines = self.blocks[idx].render(w, &theme, frame, self.expand_all);
-            // a picture still being prepared: the block stays live (placeholder) until it's ready
-            if mare_tui::image::waited() != waited {
+            // a picture still being prepared: the block stays live (rows reserved) until it's
+            // ready, or until the wait limit turns it into text (SPEC §6.5.1)
+            let (block, expand_all) = (&mut self.blocks[idx], self.expand_all);
+            let (lines, settled) =
+                self.image_hold.draw(block.id, Instant::now(), || block.render(w, &theme, frame, expand_all));
+            if !settled {
                 break;
             }
             if partial == 0 && (idx > 0 || !commit.is_empty()) {
@@ -3654,6 +3658,7 @@ impl App {
             tframe_width: 0,
             held: Default::default(),
             held_seq: 0,
+            image_hold: Default::default(),
             margin: 0,
             theme_cache: Default::default(),
             reduce_motion: false,
@@ -4258,7 +4263,7 @@ pub async fn run(
             _ = mare_tui::capture::arrived() => {
                 dirty = true;
             }
-            // a picture finished preprocessing: the next frame draws it instead of its placeholder
+            // a picture finished preprocessing: the next frame draws it in its reserved rows
             _ = mare_tui::image::ready() => {
                 dirty = true;
             }
@@ -4492,6 +4497,11 @@ pub mod testkit {
 
         pub fn busy(&self) -> bool {
             self.app.working.is_some()
+        }
+
+        /// Transcript blocks still in the live area (not yet committed to the scrollback).
+        pub fn live_blocks(&self) -> usize {
+            self.app.blocks.len() - self.app.committed
         }
 
         /// The line `run` prints on exit (`Resume this session with: mare -r <id>`), if any.
