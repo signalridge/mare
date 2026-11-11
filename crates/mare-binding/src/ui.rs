@@ -2,12 +2,14 @@
 //! `ui.Line`, `ui.Span`, ... from the prelude), the core converts and caches them; the TUI
 //! renders cached nodes every frame without calling back into Lua.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use mlua::{Lua, Table, Value};
 use tokio::sync::oneshot;
 
+use mare_shared::bindings::{Entry, Layer, When};
 use mare_shared::style::{Color, Line, Span, Style, Theme};
 pub use mare_shared::ui::{BlockPatch, Node, SelectItem, SelectTab, UiCmd, UiHooks, UiShared};
 
@@ -790,29 +792,61 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
     ui.set("styles", lua.create_function(move |_, ()| Ok(s.theme.read().unwrap().names()))?)?;
     let s = sh!();
     ui.set("normalize_key", lua.create_function(move |_, k: String| Ok(s.normalize_key(&k)))?)?;
-    // bind(key, action) — key press emits event `key/<action>`. Keys: "ctrl+t" or "<C-t>".
+    // _keymap_check(mode, key, when) -> all, none | nil, error — validates a binding before
+    // mare.keymap.set stacks it: a known mode, known predicates, no sequence outside the editor
+    ui.set(
+        "_keymap_check",
+        lua.create_function(|_, (mode, key, when): (String, String, Value)| {
+            let check = || -> Result<When, String> {
+                let layer = Layer::parse(&mode)?;
+                if layer != Layer::Editor && key.contains(' ') {
+                    return Err(format!("key sequences work in the \"editor\" mode only, not \"{mode}\""));
+                }
+                let names: Vec<String> = match &when {
+                    Value::Nil => vec![],
+                    Value::String(s) => vec![s.to_string_lossy()],
+                    Value::Table(t) => {
+                        t.sequence_values::<String>().collect::<mlua::Result<_>>().map_err(|e| e.to_string())?
+                    }
+                    _ => return Err("`when` is a predicate name or a list of them".into()),
+                };
+                When::parse(names.iter().map(String::as_str))
+            };
+            Ok(match check() {
+                Ok(w) => (Some(w.all), Some(w.none), None),
+                Err(e) => (None, None, Some(e)),
+            })
+        })?,
+    )?;
+    // _set_bindings(layer, key, entries) — preset/keymap.lua sends a key's whole stack in one
+    // layer after every change (bottom first, `{action, seq, all, none}` each; empty unbinds it)
     let s = sh!();
     ui.set(
-        "bind",
-        lua.create_function(move |_, (key, action): (String, String)| {
-            let key = s.normalize_key(&key);
-            s.keymap.write().unwrap().insert(key.clone(), action.clone());
-            s.send(UiCmd::Bind { key, action });
+        "_set_bindings",
+        lua.create_function(move |_, (layer, key, list): (String, String, Table)| {
+            let layer = Layer::parse(&layer).map_err(mlua::Error::runtime)?;
+            let mut entries = vec![];
+            for e in list.sequence_values::<Table>() {
+                let e = e?;
+                let when = When {
+                    all: e.get::<Option<u8>>("all")?.unwrap_or(0),
+                    none: e.get::<Option<u8>>("none")?.unwrap_or(0),
+                };
+                entries.push(Entry { action: e.get("action")?, when, seq: e.get::<Option<u64>>("seq")?.unwrap_or(0) });
+            }
+            s.keymap.write().unwrap().set(layer, key.clone(), entries.clone());
+            s.send(UiCmd::SetBindings { layer, key, entries });
             Ok(())
         })?,
     )?;
+    // keymap() -> { key = action } of the input (the topmost binding of each key)
     let s = sh!();
     ui.set(
-        "unbind",
-        lua.create_function(move |_, key: String| {
-            let key = s.normalize_key(&key);
-            s.keymap.write().unwrap().remove(&key);
-            s.send(UiCmd::Unbind { key });
-            Ok(())
+        "keymap",
+        lua.create_function(move |_, ()| {
+            Ok(s.keymap.read().unwrap().bindings(Layer::Editor).into_iter().collect::<HashMap<_, _>>())
         })?,
     )?;
-    let s = sh!();
-    ui.set("keymap", lua.create_function(move |_, ()| Ok(s.keymap.read().unwrap().clone()))?)?;
     // theme({slot = "#rrggbb", ...}) — merge colors into the theme
     let s = sh!();
     ui.set(

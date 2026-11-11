@@ -157,7 +157,7 @@ pub async fn run(
     #[cfg(unix)]
     let mut _askpass: Option<crate::askpass::Guard> = None;
     // keymap comes entirely from Lua (mare.keymap.set — defaults included); later changes
-    // arrive as UiCmd::Bind / Unbind
+    // arrive as UiCmd::SetBindings
     let (app_tx, mut app_rx) = mpsc::unbounded_channel();
     let had_boot_frame = boot_input.is_some();
     let (w, h) = boot_input.as_ref().map(|input| (input.width, input.height)).unwrap_or((w, h));

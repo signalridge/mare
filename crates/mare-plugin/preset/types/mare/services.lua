@@ -747,6 +747,11 @@ function UiService:invalidate(id) end
 ---@param fn fun()
 ---@param desc? string
 function UiService:key(key, fn, desc) end
+--- A named key action (`mare.keymap.action`), removed when the plugin is disposed.
+---@param name string
+---@param fn fun(ev: {key?: string, mode?: mare.KeyMode}): boolean?
+---@param opts? {desc?: string}
+function UiService:action(name, fn, opts) end
 
 ---@class mare.Ctx
 ---@field name string

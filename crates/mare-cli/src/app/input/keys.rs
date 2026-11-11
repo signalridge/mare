@@ -4,7 +4,13 @@ use crate::app::view::modal::HelpAct;
 use crate::app::*;
 
 impl App {
+    /// Run an action (core, Lua, or `key/<name>` for a plugin): false when it declined the key.
     pub(in crate::app) fn run_action(&mut self, action: &str) -> bool {
+        self.run_action_on(action, None)
+    }
+
+    /// [`Self::run_action`] for a key pressed in a layer (a Lua action gets `{key, mode}`).
+    pub(in crate::app) fn run_action_on(&mut self, action: &str, key: Option<(&str, Layer)>) -> bool {
         match action {
             // Esc (SPEC §6.8.1): a completion menu only closes (row 7); `!` with nothing after it
             // leaves shell mode (row 8, pi interactive-mode.ts onEscape); otherwise the plugins
@@ -19,6 +25,9 @@ impl App {
                 }
             }
             "transcript" => self.transcript_overlay(),
+            // all key bindings, searchable (Claude Code "? for shortcuts", lazygit menu); `?`
+            // runs it on an empty input (its default binding's `when`)
+            "keymap-help" => self.open_keymap_help(),
             "toggle-expand" => {
                 // the latest tool call / thinking is already in the scrollback, which an inline
                 // UI can't redraw: show it in the Ctrl+T transcript instead (expanded, scrolled
@@ -117,22 +126,9 @@ impl App {
             // Ctrl+B: move the running foreground command to the background (`key/background`,
             // the tools plugin); with nothing running the key stays the editor's (cursor left)
             "background" if self.working.is_none() => return false,
-            other => self.emit_key(other),
+            other => return self.view_action(other).unwrap_or_else(|| self.lua_action(other, key)),
         }
         true
-    }
-
-    fn emit_key(&self, action: &str) {
-        let h = self.host.clone();
-        let action = action.to_string();
-        tokio::task::spawn_local(async move {
-            if action.starts_with("fn:") {
-                // Lua function bound with mare.keymap.set
-                h.emit_json("key/press", serde_json::json!({ "action": action })).await
-            } else {
-                h.emit_json(&format!("key/{action}"), serde_json::json!({})).await
-            }
-        });
     }
 
     pub(in crate::app) fn handle_key(&mut self, key: KeyEvent) {
@@ -191,19 +187,14 @@ impl App {
         // which-key (Yazi): after a prefix of multi-key bindings (`ctrl+x` of `ctrl+x g`), the next
         // key completes the sequence; Esc or an unbound key cancels
         if let Some(p) = self.pending_prefix.take() {
-            if key.code != KeyCode::Escape
-                && let Some(a) = self.keymap.get(&format!("{p} {ks}")).cloned()
-            {
-                self.run_action(&a);
+            if key.code != KeyCode::Escape {
+                self.run_bindings(Layer::Editor, &format!("{p} {ks}"));
             }
             return;
         }
-        if !self.keymap.contains_key(&ks) {
-            let prefix = format!("{ks} ");
-            if self.keymap.keys().any(|k| k.starts_with(&prefix)) {
-                self.pending_prefix = Some(ks);
-                return;
-            }
+        if self.keymap.is_prefix(Layer::Editor, &ks) {
+            self.pending_prefix = Some(ks);
+            return;
         }
         // completion popup navigation
         if let Some(c) = &mut self.completion {
@@ -257,19 +248,7 @@ impl App {
                 return;
             }
         }
-        if let Some(action) = self.keymap.get(&ks).cloned()
-            && self.run_action(&action)
-        {
-            return;
-        }
-        // `?` on an empty input: all key bindings (Claude Code "? for shortcuts", lazygit menu)
-        if self.editor.is_empty()
-            && self.completion.is_none()
-            && !(self.burst_enabled && self.burst.active(now))
-            && key.code == KeyCode::Char('?')
-            && !key.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT)
-        {
-            self.open_keymap_help();
+        if self.run_bindings(Layer::Editor, &ks) {
             return;
         }
         match self.editor.handle_key(key) {

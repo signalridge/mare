@@ -48,15 +48,16 @@ impl App {
     /// `?` on an empty input (Claude Code): every key binding, searchable; Enter runs it.
     /// Bindings that a terminal / multiplexer is known to take first (SPEC §5.1).
     fn key_conflicts(&self) -> Vec<mare_tui::keyconflict::Conflict> {
-        let binds: Vec<(String, String)> = self.keymap.iter().map(|(k, a)| (k.clone(), a.clone())).collect();
+        let mut binds: Vec<(String, String)> = Layer::ALL.iter().flat_map(|&l| self.keymap.bindings(l)).collect();
+        binds.sort();
+        binds.dedup_by(|a, b| a.0 == b.0);
         let terms = mare_tui::keyconflict::terminal_id(&|k| std::env::var(k).ok());
         mare_tui::keyconflict::find(&binds, &self.conflict_table, &terms)
     }
 
     /// Bindings that can never be typed (a key that also starts a sequence).
     pub(in crate::app) fn ambiguous_keys(&self) -> Vec<String> {
-        let binds: Vec<(String, String)> = self.keymap.iter().map(|(k, a)| (k.clone(), a.clone())).collect();
-        mare_tui::keyconflict::ambiguous(&binds)
+        Layer::ALL.iter().flat_map(|&l| mare_tui::keyconflict::ambiguous(&self.keymap.bindings(l))).collect()
     }
 
     /// Startup: tell the user once per distinct set of conflicts (jcode's debounce by signature).
@@ -77,8 +78,7 @@ impl App {
     }
 
     pub(super) fn open_keymap_help(&mut self) {
-        let mut binds: Vec<(String, String)> = self.keymap.iter().map(|(k, a)| (k.clone(), a.clone())).collect();
-        binds.sort();
+        let binds = self.keymap.bindings(Layer::Editor);
         let conflicts = self.key_conflicts();
         let items = binds
             .iter()

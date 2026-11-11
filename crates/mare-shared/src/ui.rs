@@ -1,7 +1,6 @@
 //! UI protocol shared by the binding layer (`mare.ui`) and the frontends: renderable nodes,
 //! UI commands and the shared UI state.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64};
 use std::sync::{Arc, RwLock};
 
@@ -272,12 +271,11 @@ pub enum UiCmd {
         name: String,
         value: bool,
     },
-    Bind {
+    /// `key`'s whole binding stack in `layer` (bottom first; empty unbinds it)
+    SetBindings {
+        layer: crate::bindings::Layer,
         key: String,
-        action: String,
-    },
-    Unbind {
-        key: String,
+        entries: Vec<crate::bindings::Entry>,
     },
     ThemeChanged,
     Print {
@@ -314,7 +312,8 @@ pub struct UiShared {
     pub height: AtomicU16,
     pub tx: RwLock<Option<UnboundedSender<UiCmd>>>,
     pub next_id: AtomicU64,
-    pub keymap: RwLock<HashMap<String, String>>,
+    /// key bindings by layer, kept in step with `mare.keymap` (doctor, `mare.ui.keymap()`)
+    pub keymap: RwLock<crate::bindings::Keymap>,
     /// terminal focus (tracked via focus-change reporting); meaningful only once `focus_known`
     pub focused: AtomicBool,
     /// the terminal has reported a focus change at least once: until then focus is unknown (many
@@ -360,7 +359,7 @@ impl UiShared {
             height: AtomicU16::new(40),
             tx: RwLock::new(None),
             next_id: AtomicU64::new(1),
-            keymap: RwLock::new(HashMap::new()),
+            keymap: RwLock::new(crate::bindings::Keymap::default()),
             focused: AtomicBool::new(true),
             focus_known: AtomicBool::new(false),
             queued: std::sync::atomic::AtomicUsize::new(0),

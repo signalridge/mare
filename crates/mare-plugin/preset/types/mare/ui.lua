@@ -386,11 +386,7 @@ function ui.set_queued(n) end
 function ui.set_queue_mode(mode) end
 ---@param text string
 function ui.editor_hint(text) end
----@param key string e.g. "ctrl+x"
----@param action string emitted as event "key/<action>"
-function ui.bind(key, action) end
----@param key string
-function ui.unbind(key) end
+--- The input's key bindings, `{ key = action }` (each key's topmost binding; `mare.keymap.set` changes them).
 ---@return table<string, string>
 function ui.keymap() end
 ---@param colors table<string, string>

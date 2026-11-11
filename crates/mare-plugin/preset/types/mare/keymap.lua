@@ -2,23 +2,44 @@
 -- LuaLS definitions: key bindings (entry: types/mare.lua)
 
 ---@alias mare.KeyAction "interrupt"|"transcript"|"clear-or-quit"|"quit-if-empty"|"quit"|"redraw"|"suspend"|"steer"|"history-search"|"external-editor"|"paste-image"|"follow-up"|"complete"|"newline"|string|fun()
+--- A layer: "editor" (the input) or "transcript" (Ctrl+T and plugin views). Any other name is an
+--- error; the dialog names ("select", "confirm", "input", "help", "info") are reserved.
+---@alias mare.KeyMode "editor"|"transcript"
+--- Predicates the core evaluates (no Lua per key); "!x" negates, a list means all of them.
+---@alias mare.KeyWhen "editor_empty"|"completion_open"|"paste_burst"|"working"|string
 mare.keymap = {}
 --- Bind a key (Neovim `vim.keymap.set`). mode: "editor" (or a list of modes). key: "<C-t>",
 --- "<M-CR>", "ctrl+t", ... `unique = true` raises when the key is already bound in that mode.
---- The handle undoes the binding (`handle:remove()`).
----@param mode string|string[]
+--- `when`: the binding takes the key only while these hold, otherwise the key goes on to the
+--- binding below it (then the editor). The handle undoes the binding (`handle:remove()`).
+---@param mode mare.KeyMode|mare.KeyMode[]
 ---@param key string
 ---@param action mare.KeyAction
----@param opts? {desc?: string, unique?: boolean}
+---@param opts? {desc?: string, unique?: boolean, when?: mare.KeyWhen|mare.KeyWhen[]}
 ---@return {key: string, entry: table, entries: table[], remove: fun(self)}
 function mare.keymap.set(mode, key, action, opts) end
----@param mode string
+--- Remove the topmost binding of `key` in `mode`; the one below comes back.
+---@param mode mare.KeyMode
 ---@param key string
 function mare.keymap.del(mode, key) end
----@return {key: string, mode: string, desc: string}[]
+--- The topmost binding of each key in each mode.
+---@return {key: string, mode: mare.KeyMode, desc: string, action: string, when?: mare.KeyWhen|mare.KeyWhen[]}[]
 function mare.keymap.list() end
---- Tool execution context (SPEC §3.6). The tools service runs every tool call through
---- `run`; inside it every mare.fs / proc / http / net / store call (also from tasks and
+--- The keys that run `action` in `mode` (default "editor"), newest binding first (for hints).
+---@param action string
+---@param mode? mare.KeyMode
+---@return string[]
+function mare.keymap.keys_for(action, mode) end
+--- A named Lua action, bound by name: `mare.keymap.set("editor", "<M-c>", "copy.last")`.
+--- `fn(ev)` runs as the key is handled, up to its first yield: returning exactly `false` declines
+--- (the key goes on to the binding below, then the editor), anything else takes the key; decide
+--- before waiting on anything. An error takes the key and shows a notice. The handle removes it
+--- (`ctx.ui:action` does that when the plugin is disposed).
+---@param name string
+---@param fn fun(ev: {key?: string, mode?: mare.KeyMode}): boolean?
+---@param opts? {desc?: string}
+---@return {name: string, remove: fun()}
+function mare.keymap.action(name, fn, opts) end
 
 --- Remove a specific binding returned by `set`.
 ---@param handle {key: string, entry: table, entries?: table[]}

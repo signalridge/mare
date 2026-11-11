@@ -82,6 +82,14 @@ return function(D)
 		end)
 	end
 
+	--- action(name, fn, opts) — a plugin-scoped named action (mare.keymap.action), gone when
+	--- the plugin is disposed; the keys bound to it stay with whoever bound them
+	function service.action(_, caller, name, fn, opts)
+		local h = mare.keymap.action(name, fn, opts)
+		caller:on_dispose(h.remove)
+		return h
+	end
+
 	--- renderer(kind, r) — plugin-scoped mare.ui.renderer
 	function service.renderer(_, caller, kind, r)
 		local remove = U.renderer(kind, r)
@@ -171,16 +179,6 @@ return function(D)
 		end
 	end)
 
-	-- Lua functions bound with mare.keymap.set
-	ctx:on("key/press", function(ev)
-		local fn = mare.keymap.callback(ev.action)
-		if fn then
-			local ok, err = pcall(fn)
-			if not ok then
-				U.notify("keymap: " .. tostring(err), "error")
-			end
-		end
-	end)
 	-- mare.setup { keys = { ["<C-o>"] = "transcript" } } shorthand. Two spellings of one key
 	-- with different actions ("<C-o>" and "ctrl+o") are ambiguous — Lua tables have no order,
 	-- so which one won would be random: an error at load, and neither is bound (SPEC §8.1)

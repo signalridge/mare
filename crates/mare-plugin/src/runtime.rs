@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use crate::loader::{BUILTIN_NAMES, builtin_module_texts, builtin_text};
-use crate::{news_text, types_texts, ui_components, ui_prelude};
+use crate::{keymap_lua, news_text, types_texts, ui_components, ui_prelude};
 
 pub fn dir() -> PathBuf {
     mare_shared::paths::data_dir().join("runtime")
@@ -50,6 +50,7 @@ pub fn ensure() -> Result<PathBuf> {
         write_ro(&dir.join("plugins/lua").join(rel), &code)?;
     }
     write_ro(&dir.join("lua/ui_components.lua"), &ui_components())?;
+    write_ro(&dir.join("lua/keymap.lua"), &keymap_lua())?;
     write_ro(&dir.join("lua/ui_prelude.lua"), &ui_prelude())?;
     let types = types_texts();
     for (rel, text) in &types {

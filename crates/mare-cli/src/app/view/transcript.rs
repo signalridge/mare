@@ -9,6 +9,22 @@ pub(in crate::app) struct TranscriptCache {
     prefix: Vec<Line>,
 }
 
+/// The transcript layer's core actions (default keys in preset/keymap.lua).
+const VIEW_ACTIONS: [&str; 12] = [
+    "view.close",
+    "view.back",
+    "view.up",
+    "view.down",
+    "view.page_up",
+    "view.page_down",
+    "view.top",
+    "view.bottom",
+    "view.search",
+    "view.copy",
+    "view.next_match",
+    "view.prev_match",
+];
+
 #[derive(Default)]
 pub(in crate::app) struct TranscriptSearch {
     query: String,
@@ -172,48 +188,57 @@ impl App {
             }
             return;
         }
-        let max_top = self.transcript_lines().len().saturating_sub(page);
-        match k.code {
-            KeyCode::Char('/') => {
-                self.tsearch = Some(TranscriptSearch { typing: true, ..Default::default() });
-                return;
-            }
-            KeyCode::Char('y') if !k.modifiers.contains(Modifiers::CONTROL) => {
-                self.copy_transcript_message();
-                return;
-            }
-            KeyCode::Char(c @ ('n' | 'N')) if self.tsearch.is_some() => {
-                let back = c == 'N';
+        // the rest is the transcript layer's bindings (`view.*` by default, keymap.lua); a key
+        // bound to nothing is dropped, the editor underneath never sees it
+        self.run_bindings(Layer::Transcript, &key_to_string(&k));
+    }
+
+    /// The transcript layer's core actions (`view.*`); None for any other name. False when the
+    /// action doesn't apply (no overlay open, `n` with no search), so the key goes on.
+    pub(in crate::app) fn view_action(&mut self, action: &str) -> Option<bool> {
+        if !VIEW_ACTIONS.contains(&action) {
+            return None;
+        }
+        if self.transcript.is_none() {
+            return Some(false);
+        }
+        let page = self.height.saturating_sub(1).max(1);
+        match action {
+            "view.search" => self.tsearch = Some(TranscriptSearch { typing: true, ..Default::default() }),
+            "view.copy" => self.copy_transcript_message(),
+            "view.next_match" | "view.prev_match" => {
+                if self.tsearch.is_none() {
+                    return Some(false);
+                }
+                let max_top = self.transcript_lines().len().saturating_sub(page);
                 let se = self.tsearch.as_ref().expect("checked");
+                let back = action == "view.prev_match";
                 // the match at the reading position (a third down the page) is the current one
                 let cur = self.transcript.unwrap_or(0) + page / 3;
                 let from = if back { cur } else { cur + 1 };
                 if let Some(m) = mare_tui::search::step(&se.matches, from, back) {
                     self.transcript = Some(m.saturating_sub(page / 3).min(max_top));
                 }
-                return;
             }
-            // Esc first clears an active search, then closes the overlay
-            _ if (k.code == KeyCode::Escape || ctrl_c) && self.tsearch.is_some() => {
-                self.tsearch = None;
-                return;
+            // Esc / Ctrl+C: an active search is cleared first, then the overlay closes (SPEC
+            // §6.8.1 row 6); `q` / Ctrl+T close it at once
+            "view.back" if self.tsearch.is_some() => self.tsearch = None,
+            "view.back" | "view.close" => self.close_transcript(),
+            _ => {
+                let max_top = self.transcript_lines().len().saturating_sub(page);
+                let top = self.transcript.as_mut().expect("checked");
+                *top = match action {
+                    "view.up" => top.saturating_sub(1),
+                    "view.down" => (*top + 1).min(max_top),
+                    "view.page_up" => top.saturating_sub(page),
+                    "view.page_down" => (*top + page).min(max_top),
+                    "view.top" => 0,
+                    "view.bottom" => max_top,
+                    _ => return None,
+                };
             }
-            _ => {}
         }
-        let Some(top) = self.transcript.as_mut() else { return };
-        match k.code {
-            // Ctrl+C closes it like Esc (SPEC §6.8.1 row 6)
-            _ if ctrl_c => self.close_transcript(),
-            KeyCode::Escape | KeyCode::Char('q') => self.close_transcript(),
-            KeyCode::Char('t') if k.modifiers.contains(Modifiers::CONTROL) => self.close_transcript(),
-            KeyCode::Up | KeyCode::Char('k') => *top = top.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => *top = (*top + 1).min(max_top),
-            KeyCode::PageUp | KeyCode::Char('b') => *top = top.saturating_sub(page),
-            KeyCode::PageDown | KeyCode::Char(' ') | KeyCode::Char('f') => *top = (*top + page).min(max_top),
-            KeyCode::Char('g') | KeyCode::Home => *top = 0,
-            KeyCode::Char('G') | KeyCode::End => *top = max_top,
-            _ => {}
-        }
+        Some(true)
     }
 
     pub(super) fn render_transcript(&mut self) {

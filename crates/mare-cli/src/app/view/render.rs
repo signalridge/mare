@@ -20,10 +20,8 @@ impl App {
         if !matches!(label, "Running bash" | "Running powershell") {
             return None;
         }
-        let mut keys: Vec<&String> = self.keymap.iter().filter(|(_, a)| *a == "background").map(|(k, _)| k).collect();
-        keys.sort();
-        let key = keys.first()?;
-        Some(if self.in_tmux && key.as_str() == "ctrl+b" {
+        let key = *self.keymap.keys_for("background", Layer::Editor).first()?;
+        Some(if self.in_tmux && key == "ctrl+b" {
             "ctrl+b ctrl+b to run in background (tmux prefix)".into()
         } else {
             format!("{key} to run in background")
@@ -234,12 +232,12 @@ impl App {
             && let Some(p) = &self.pending_prefix
         {
             let prefix = format!("{p} ");
-            let mut next: Vec<(String, String)> = self
+            let next: Vec<(String, String)> = self
                 .keymap
-                .iter()
-                .filter_map(|(k, a)| k.strip_prefix(&prefix).map(|rest| (rest.to_string(), a.clone())))
+                .bindings(Layer::Editor)
+                .into_iter()
+                .filter_map(|(k, a)| k.strip_prefix(&prefix).map(|rest| (rest.to_string(), a)))
                 .collect();
-            next.sort();
             let rows: Vec<Line> = next
                 .iter()
                 .map(|(k, a)| {

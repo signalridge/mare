@@ -678,7 +678,7 @@ async fn keymap_set_takes_modes_unique_and_returns_an_undo_handle() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().no_session().build().await;
-        let (dup, again, modes): (bool, bool, i64) = eval(
+        let (dup, again, modes, unknown): (bool, bool, i64, String) = eval(
             &h,
             r#"local hd = mare.keymap.set({ "editor", "transcript" }, "<C-y>", "redraw", { desc = "d" })
                local dup = pcall(mare.keymap.set, "editor", "<C-y>", "quit", { unique = true })
@@ -686,12 +686,17 @@ async fn keymap_set_takes_modes_unique_and_returns_an_undo_handle() {
                hd:remove()
                local h2 = mare.keymap.set("editor", "<C-y>", "quit", { unique = true })
                mare.keymap.remove(h2)
-               return dup, h2 ~= nil, modes"#,
+               local _, unknown = pcall(mare.keymap.set, "n", "<C-y>", "quit")
+               return dup, h2 ~= nil, modes, tostring(unknown)"#,
         )
         .await;
         assert!(!dup, "unique refuses a key already bound in that mode");
         assert!(again, "after the handle undid the binding the key is free");
         assert_eq!(modes, 2);
+        assert!(
+            unknown.contains(r#"unknown mode "n" — use "editor""#),
+            "an unknown mode says what to write: {unknown}"
+        );
         h.shutdown().await;
     })
     .await
