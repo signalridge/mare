@@ -532,27 +532,6 @@ impl Host {
                 None => lua.create_table(),
             })?,
         )?;
-        let weak = Arc::downgrade(self);
-        let vote = lua.create_function(move |lua, _: MultiValue| {
-            let Some(host) = weak.upgrade() else {
-                return Err(mlua::Error::runtime("host is shutting down"));
-            };
-            let reason = host.reload_reason();
-            if let Some(reason) = reason {
-                let result = lua.create_table()?;
-                result.set("decision", "deny")?;
-                result.set("reason", reason)?;
-                Ok(Value::Table(result))
-            } else {
-                Ok(Value::Nil)
-            }
-        })?;
-        let on: Function = self.root.get("on")?;
-        let opts = lua.create_table()?;
-        opts.set("priority", i64::MAX)?;
-        for event in ["request/ready", "tool/before"] {
-            let _: Function = on.call((self.root.clone(), event, vote.clone(), opts.clone()))?;
-        }
         Ok(())
     }
 

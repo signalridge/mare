@@ -597,6 +597,11 @@ function Regex:split(s) end
 ---@field login? async fun()
 ---@field login_label? string
 ---@field is_configured? fun(): boolean
+--- Called in request/prepare for the selected model before a prompt's first request (e.g. refresh
+--- a token about to expire; SPEC §3.6 part six). Raising refuses the prompt ("not sent: model
+--- <ref>: <message>"; kind "auth" adds how to log in again); return normally for a temporary
+--- failure the request itself can retry.
+---@field prepare? async fun(model: mare.Model, opts: {cancel?: any})
 --- tool call id rules of this API: ids are sanitized to [A-Za-z0-9_-] and cut to `max` (made
 --- unique) before every request (SPEC §5.3.1, Kimi tool-call-id.ts)
 ---@field tool_id_policy? {max?: integer}
@@ -2659,7 +2664,11 @@ function mare.loader.prune() end
 --   can't be saved") until a write is acknowledged. A replacement session store must follow this.
 -- request/prepare {model, cancel} (before the first request of each prompt: refresh what it needs),
 -- request/ready {model} (policy: a deny/error/timeout prevents the built-in agent from sending;
---   replacement agents must call and honor it to provide the same readiness contract),
+--   replacement agents must call and honor it to provide the same readiness contract). Both run
+--   in a fixed order (SPEC §3.6 part six): the host's vote (priority math.maxinteger: config error,
+--   packages, blocking plugin failures, reloads), then llm (300: model, provider, credentials,
+--   token refresh), mcp (200: required servers), context (100: the system prompt), then listeners
+--   without a priority (0) — the first deny is the reason shown as "not sent: <reason>",
 -- tool/after (waterfall; result.sandbox_denials = refusals recorded by the core policy layer),
 -- workspace/changed, input/submit, input/follow-up, input/complete (bail),
 -- input/transform / context/transform / request/build / context/system (waterfall),

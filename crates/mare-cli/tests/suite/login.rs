@@ -425,6 +425,51 @@ async fn refresh_failures_are_classified() {
     .await
 }
 
+/// SPEC §3.6 part six: a ChatGPT token about to expire is refreshed before the prompt's first
+/// request. A refresh that needs a new login refuses the prompt ("not sent", saying how to log
+/// in) before anything goes to the model; a temporary failure is left to the request, which
+/// refreshes again and goes out.
+#[tokio::test]
+async fn an_expired_login_is_refreshed_before_the_prompt_or_refuses_it() {
+    local(async {
+        let env = TestEnv::new().await;
+        let expired = r#"mare.fs.write(mare.paths.auth, mare.json.encode({ ["openai-codex"] = { type = "oauth", access = "old", refresh = "r1", expires = 0, account_id = "acct-1" } }), { mode = 384 })"#;
+        let model = json!({ "model": "openai/gpt-6.1-terra" });
+
+        let server = MockServer::start().await;
+        server.route("/auth/oauth/token", vec![Resp::status(400, r#"{"error":{"code":"refresh_token_reused"}}"#)]);
+        server.route("/codex", vec![Resp::sse(fixture("openai-responses.sse"))]);
+        let h = host(&env, &server, model.clone()).await;
+        exec(&h, expired).await;
+        let prompt = h.prompt("hello", json!({})).await.unwrap();
+        assert_eq!(prompt["not_sent"], true, "{prompt}");
+        let error = prompt["error"].as_str().unwrap();
+        assert!(error.starts_with("model openai/gpt-6.1-terra: "), "{error}");
+        assert!(error.contains("already used") && error.contains("`mare login openai`"), "{error}");
+        assert_eq!(server.count("/codex"), 0, "nothing went to the model");
+        h.shutdown().await;
+
+        let server = MockServer::start().await;
+        server.route(
+            "/auth/oauth/token",
+            vec![
+                Resp::status(429, r#"{"error":"slow_down"}"#),
+                Resp::status(200, format!(r#"{{"access_token":"{ACCESS}","refresh_token":"r2","expires_in":3600}}"#)),
+            ],
+        );
+        server.route("/codex", vec![Resp::sse(fixture("openai-responses.sse"))]);
+        let h = host(&env, &server, model).await;
+        exec(&h, expired).await;
+        let prompt = h.prompt("hello", json!({})).await.unwrap();
+        // (the fixture asks for a tool on every turn: the run ends at the turn limit)
+        assert!(prompt["not_sent"].is_null(), "a temporary failure doesn't refuse: {}", prompt["error"]);
+        assert_eq!(server.count("/auth/oauth/token"), 2, "the request refreshed again");
+        assert!(server.count("/codex") >= 1, "the prompt went out");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// K7: a corrupt state.json is never overwritten; a copy goes to state.json.bak.
 #[tokio::test]
 async fn a_corrupt_state_file_is_kept_and_backed_up() {

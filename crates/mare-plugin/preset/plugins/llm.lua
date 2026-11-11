@@ -1053,12 +1053,9 @@ return {
 		--- Stream a completion with retries (only before any content arrived).
 		function llm.stream(self, caller, req, sink)
 			local model = req.model or self:current(caller)
+			local readiness = require("llm.readiness")
 			if not model then
-				error(
-					mare.mode == "tui" and "no model configured — use /login and /model"
-						or "no model configured — run `mare login <provider>` (or set its API key variable) and pass --model",
-					0
-				)
+				error(readiness.no_model(), 0)
 			end
 			local p = providers[model.provider]
 			if not p then
@@ -1069,22 +1066,16 @@ return {
 			local retries = tonumber(pcfg.retries) or cfg.retries
 			-- missing credentials: say how to provide them for this frontend (headless: `mare login`
 			-- or the variable, not /login) or the provider's `login_hint` (SPEC §3.3.2); a key
-			-- command is always tried
-			if
-				p.login
-				and not p.no_key
-				and type(pcfg.api_key) ~= "table"
-				and p.is_configured
-				and not p.is_configured()
-			then
+			-- command is always tried. The agent's prompts are refused earlier, by request/ready.
+			local missing = readiness.missing_credentials(p, pcfg, function(name)
+				return llm.how_to_login(llm, caller, name)
+			end)
+			if missing then
 				return {
 					role = "assistant",
 					content = {},
 					stop_reason = "error",
-					error = ("%s is not configured: %s"):format(
-						p.label or p.name,
-						llm.how_to_login(llm, caller, p.name)
-					),
+					error = missing,
 					error_kind = "auth",
 					model = model.id,
 					provider = model.provider,
@@ -2323,15 +2314,38 @@ return {
 			end)
 		end)
 
-		-- the selected model's provider plugin failed at startup: refuse the request with the
-		-- reason (other models, and other failed plugins, don't block; SPEC §3.3)
+		-- the selected model's readiness (SPEC §3.6 part six; the checks and their order are in
+		-- llm/readiness): request/prepare lets its provider refresh credentials, request/ready
+		-- refuses a prompt the model can't take. Fixed priorities keep the contract's order
+		-- across reloads (mare_lib.READY_PRIORITY).
+		local ready_state
+		local function readiness()
+			ready_state = ready_state
+				or require("llm.readiness").new({
+					active = function()
+						return ctx:service("llm") == llm
+					end,
+					current = function()
+						return llm.current(llm, ctx)
+					end,
+					provider = function(name)
+						return providers[name]
+					end,
+					provider_failure = provider_failure,
+					how_to_login = function(name)
+						return llm.how_to_login(llm, ctx, name)
+					end,
+				})
+			return ready_state
+		end
+		local band = lib.READY_PRIORITY.llm
+		-- a token refresh waits up to 30 s for the shared auth lock, then 15 s for the server
+		ctx:on("request/prepare", function(event)
+			readiness().prepare(event)
+		end, { priority = band, timeout_ms = 60000 })
 		ctx:on("request/ready", function(req)
-			local m = (type(req) == "table" and req.model) or llm.current(llm, ctx)
-			local why = m and (m.unavailable or provider_failure(m.provider))
-			if why then
-				return { decision = "deny", reason = ("model %s: %s"):format(m.ref, why) }
-			end
-		end)
+			return readiness().ready(req)
+		end, { priority = band })
 
 		-- mare.o.model / mare.o.effort = ... take effect immediately (SPEC §9.1)
 		ctx:on("option/changed", function(ev)

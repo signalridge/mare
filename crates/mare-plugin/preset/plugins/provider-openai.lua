@@ -1399,6 +1399,19 @@ return {
 			is_configured = function()
 				return oauth() ~= nil or has_key()
 			end,
+			-- before a prompt's first request (SPEC §3.6 part six): a ChatGPT token about to expire
+			-- is refreshed now. Only a failure that needs a new login refuses the prompt; a
+			-- temporary one is left to the request, which retries it (Codex manager.rs `auth()`
+			-- logs a failed proactive refresh and goes on with the cached token)
+			prepare = function(_, opts)
+				if not oauth() then
+					return
+				end
+				local ok, err = pcall(fresh_oauth, false, opts and opts.cancel)
+				if not ok and type(err) == "table" and err.kind == "auth" then
+					error(err, 0)
+				end
+			end,
 			auth_mode = function()
 				return oauth() and "chatgpt" or (has_key() and "api_key" or nil)
 			end,
