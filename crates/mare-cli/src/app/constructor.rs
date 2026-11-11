@@ -82,6 +82,7 @@ impl App {
             theme_cache: Default::default(),
             reduce_motion: false,
             hints_cache: Default::default(),
+            working_cache: Default::default(),
             frame_cache: Default::default(),
             confirm_cache: Default::default(),
             select: None,

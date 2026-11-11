@@ -205,6 +205,8 @@ struct App {
     /// results of the Lua shell components (key hints, select frame, confirm dialog), each kept
     /// with the input it was computed for: Lua runs again only when that input changes
     hints_cache: std::cell::RefCell<Option<(String, Option<Line>)>>,
+    /// `mare.ui.Working:render`'s last node, by what it was asked for
+    working_cache: std::cell::RefCell<Option<(String, Option<Node>)>>,
     frame_cache: std::cell::RefCell<Option<(String, Option<SelectFrame>)>>,
     confirm_cache: std::cell::RefCell<Option<(String, Option<Vec<Line>>)>>,
     /// select mode (SPEC §6.5): mouse reporting on, a drag in the live area selects text and

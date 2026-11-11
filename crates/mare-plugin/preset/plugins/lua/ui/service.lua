@@ -138,10 +138,20 @@ return function(D)
 		U.set_ambiwidth(o.ambiwidth or "single")
 		-- no spinner animation: a static marker and static status text (SPEC §6.5)
 		U.flag("reduce_motion", o.reduce_motion == true)
+		-- the working line's style (`mare.o.working_indicator`, ui.working; default the spinner),
+		-- and whether running tool rows keep their own spinner
+		require("ui.working").apply(o)
 		redraw_all()
 	end
 	apply_shell()
-	local SHELL_OPTS = { border = true, icons = true, markdown = true, ambiwidth = true, reduce_motion = true }
+	local SHELL_OPTS = {
+		border = true,
+		icons = true,
+		markdown = true,
+		ambiwidth = true,
+		reduce_motion = true,
+		working_indicator = true,
+	}
 	ctx:on("option/changed", function(ev)
 		if SHELL_OPTS[ev.name] then
 			apply_shell()

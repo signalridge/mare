@@ -142,7 +142,9 @@ impl App {
             live.push(Line::empty());
         }
         // working indicator: "esc to interrupt"; once interrupted and until it has stopped, how
-        // to force the stop instead (SPEC §6.8.1)
+        // to force the stop instead (SPEC §6.8.1). Its row is remembered: notification cards
+        // never cover it (they push the live area up instead)
+        let working_row = (self.stopping() || self.working.is_some()).then_some(live.len());
         if self.stopping() {
             live.push(Line::new(vec![
                 Span::styled(format!("{} ", spinner_glyph(frame)), theme.fg("MareSpinner")),
@@ -150,20 +152,27 @@ impl App {
             ]));
         } else if let Some((label, detail, started)) = &self.working {
             let secs = started.elapsed().as_secs();
-            let mut l = Line::new(vec![
-                Span::styled(format!("{} ", spinner_glyph(frame)), theme.fg("MareSpinner")),
-                Span::styled(format!("{label}…"), theme.fg("MareSpinner")),
-            ]);
-            let mut extra = vec![format!("{secs}s")];
-            if let Some(d) = detail {
-                extra.push(d.clone());
+            let bg = self.background_hint(label);
+            // a plugin's `mare.ui.Working:render` draws it (animated by the core); without one,
+            // the built-in line
+            if let Some(n) = self.working_node(label, detail.as_deref(), secs, bg.as_slice(), &theme) {
+                live.extend(render_node(&n, w, &theme, frame).into_iter().take(1));
+            } else {
+                let mut l = Line::new(vec![
+                    Span::styled(format!("{} ", spinner_glyph(frame)), theme.fg("MareSpinner")),
+                    Span::styled(format!("{label}…"), theme.fg("MareSpinner")),
+                ]);
+                let mut extra = vec![format!("{secs}s")];
+                if let Some(d) = detail {
+                    extra.push(d.clone());
+                }
+                extra.push("esc to interrupt".into());
+                if let Some(h) = bg {
+                    extra.push(h);
+                }
+                l.push(Span::styled(format!(" ({})", extra.join(" · ")), theme.fg("dim")));
+                live.push(l);
             }
-            extra.push("esc to interrupt".into());
-            if let Some(h) = self.background_hint(label) {
-                extra.push(h);
-            }
-            l.push(Span::styled(format!(" ({})", extra.join(" · ")), theme.fg("dim")));
-            live.push(l);
         }
         for ((slot, _, _), n) in &self.widgets {
             if slot == "above-editor" {
@@ -537,7 +546,7 @@ impl App {
                 }
                 cards.extend(card.into_iter().map(|l| (x, l)));
             }
-            let room = pop_top.unwrap_or(editor_top);
+            let room = pop_top.unwrap_or(editor_top).min(working_row.unwrap_or(usize::MAX));
             if room < cards.len() {
                 let extra = cards.len() - room;
                 for _ in 0..extra {

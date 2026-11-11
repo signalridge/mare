@@ -3,6 +3,7 @@
 return function(D)
 	local ctx, cfg, U = D.ctx, D.cfg, D.U
 	local classify = D.classify.classify
+	local W = require("ui.working")
 	local group_node, bash_node, tool_node = D.tool_nodes.group_node, D.tool_nodes.bash_node, D.tool_nodes.tool_node
 
 	---------------------------------------------------------------------------
@@ -158,7 +159,7 @@ return function(D)
 		cur.prompt = type(ev) == "table" and not ev.source and ev.text or nil
 		cur.out_chars = 0
 		cur.started = mare.task.now()
-		working("Thinking")
+		working(W.verb("thinking", "Thinking"))
 	end)
 
 	ctx:on("agent/message", function(ev)
@@ -209,7 +210,7 @@ return function(D)
 		local now = mare.task.clock()
 		if now - cur.last_working > cfg.working_interval_ms then
 			cur.last_working = now
-			working(cur.thinking and "Thinking" or "Responding")
+			working(cur.thinking and W.verb("thinking", "Thinking") or W.verb("responding", "Responding"))
 		end
 	end)
 
@@ -225,7 +226,7 @@ return function(D)
 			table.insert(group.items, item)
 			U.update(group.id, { node = group_node(group, false) })
 			cur.tools[call.id] = { id = group.id, call = call, last = 0, item = item }
-			working("Exploring")
+			working(W.verb("exploring", "Exploring"))
 			return
 		end
 		close_group()
@@ -233,7 +234,10 @@ return function(D)
 		local id = U.push("tool", { node = node })
 		cur.tools[call.id] = { id = id, call = call, last = 0 }
 		-- the tool's verb in the present tense when it has one ("Editing", SPEC §6.8)
-		working(U.ToolCall:verb(call.name, "running") or ("Running " .. call.name))
+		-- shell commands keep "Running bash" unless `verbs.shell` says otherwise: the core offers
+		-- the background key under that label
+		local shell = call.name == "bash" or call.name == "powershell"
+		working(W.verb(shell and "shell" or "tool", U.ToolCall:verb(call.name, "running") or ("Running " .. call.name)))
 	end)
 
 	ctx:on("agent/tool-update", function(ev)
@@ -274,7 +278,7 @@ return function(D)
 			U.update(t.id, { node = tool_node(call, res, false), expanded = tool_node(call, res, true) })
 			U.finish(t.id)
 		end
-		working("Thinking")
+		working(W.verb("thinking", "Thinking"))
 	end)
 
 	ctx:on("agent/end", function(res)

@@ -131,6 +131,15 @@ end
 function ui.Spinner(label)
 	return { type = "spinner", label = label }
 end
+--- ui.Frames(frames, ms, still?) — the core shows frames[i] by wall-clock time, `ms` apart;
+--- `still` (default the first) under reduce_motion
+function ui.Frames(frames, ms, still)
+	return { type = "frames", frames = frames, ms = ms, still = still }
+end
+--- ui.Row(items) — nodes side by side on one row (the first line of each)
+function ui.Row(items)
+	return { type = "row", items = items }
+end
 --- ui.Clip(child, max_lines, tail?) — shows "… N more lines"
 function ui.Clip(child, max, tail)
 	return { type = "clip", child = child, max = max, tail = tail }

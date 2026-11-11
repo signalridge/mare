@@ -70,6 +70,33 @@ impl App {
         }
     }
 
+    /// The working line through `mare.ui.Working:render(info)` when a plugin gives it one (a
+    /// node, usually a Row with Frames: the core animates it); `None` keeps the built-in line.
+    /// Asked again only when what it shows changes (label, detail, the elapsed second, hints,
+    /// theme, colour mode).
+    pub(super) fn working_node(
+        &self,
+        label: &str,
+        detail: Option<&str>,
+        secs: u64,
+        hints: &[String],
+        theme: &Theme,
+    ) -> Option<Node> {
+        let color = match self.renderer.color {
+            ColorMode::TrueColor => "truecolor",
+            ColorMode::Ansi256 => "256",
+            ColorMode::NoColor => "none",
+        };
+        let key = format!("{}|{color}|{label}|{detail:?}|{secs}|{hints:?}", mare_shared::style::theme_gen());
+        cached(&self.working_cache, key, || {
+            let info = serde_json::json!({
+                "label": label, "detail": detail, "secs": secs, "hints": hints, "color": color,
+            });
+            let v = self.lua_component("Working", "render", &[info])?;
+            mare_binding::ui::node_from(theme, v).ok()
+        })
+    }
+
     /// The status bar's key hints through `mare.ui.KeyHints:render`.
     pub(super) fn hints_line(&self, hints: &[(String, String)], theme: &Theme) -> Option<Line> {
         let key = format!("{}|{hints:?}", mare_shared::style::theme_gen());

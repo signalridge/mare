@@ -164,6 +164,24 @@ async fn reduce_motion_holds_the_spinner_still() {
     .await
 }
 
+/// `working_indicator` (a candidate, the spinner stays the default): the Codex preset draws a
+/// `•` and Codex's tail; the combined preset leaves a running tool row still (one moving glyph).
+#[tokio::test]
+async fn the_working_indicator_presets_change_the_working_line() {
+    local(async {
+        let slow: String = "word ".repeat(60);
+        let script = json!([{ "text": slow, "delay_ms": 30 }]);
+        let mut t = Term::with(script, json!({ "working_indicator": "codex" }), 80, 16).await;
+        t.submit("go").await;
+        t.until("the Codex working line", |s| {
+            s.lines().any(|l| l.contains("Responding…") && l.contains("s • esc to interrupt)"))
+        })
+        .await;
+        t.idle().await;
+    })
+    .await
+}
+
 /// SPEC §6.5: TERM=dumb runs a plain line-by-line session — no escape sequences at all, the
 /// answer printed as text.
 #[tokio::test]

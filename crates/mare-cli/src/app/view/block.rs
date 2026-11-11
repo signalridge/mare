@@ -125,8 +125,8 @@ fn prefix_lines(lines: Vec<Line>, first: Span, rest: Span) -> Vec<Line> {
 
 pub(super) fn node_has_spinner(n: &Node) -> bool {
     match n {
-        Node::Spinner(_) => true,
-        Node::Lines(v) => v.iter().any(node_has_spinner),
+        Node::Spinner(_) | Node::Frames { .. } => true,
+        Node::Lines(v) | Node::Row(v) => v.iter().any(node_has_spinner),
         Node::Indent { child, .. } | Node::Clip { child, .. } => node_has_spinner(child),
         _ => false,
     }
