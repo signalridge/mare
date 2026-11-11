@@ -1,0 +1,248 @@
+//! The readiness contract's decided cases (SPEC §3.3, §3.6 part six): a provider's `prepare`
+//! retrying a temporary failure (cancellable), a disabled provider on resume, and a plugin that
+//! replaces a core service without declaring it.
+
+use serde_json::json;
+
+use crate::common::*;
+
+/// The `request/ready` deny reason, or None when requests may run.
+async fn blocked_reason(h: &mare_host::Host) -> Option<String> {
+    global(h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
+    let (decision, reason): (String, Option<String>) =
+        eval(h, "local v = RC:policy('request/ready', {}); return v.decision, v.reason").await;
+    (decision == "deny").then(|| reason.unwrap_or_default())
+}
+
+/// Give the faux provider a `prepare` that raises `err` (a Lua expression) on the calls listed in
+/// `fail_on` (`true`: every call), counting calls in `PREPARES`.
+async fn stub_prepare(h: &mare_host::Host, err: &str, fail_on: &str) {
+    global(h, "L", h.service_table("llm").unwrap());
+    exec(
+        h,
+        &format!(
+            "PREPARES = 0
+             L:provider(nil, 'faux').prepare = function()
+               PREPARES = PREPARES + 1
+               local fail = {fail_on}
+               if fail == true or fail[PREPARES] then error({err}, 0) end
+             end"
+        ),
+    )
+    .await;
+}
+
+/// A temporary refresh failure is tried again before the prompt (Kimi oauth.ts retries network,
+/// 429 and 5xx): once it succeeds the prompt goes; when it keeps failing the prompt still goes
+/// (the request uses the cached token, Codex manager.rs:2036-2041) after 2 retries.
+#[tokio::test]
+async fn a_temporary_prepare_failure_is_retried_then_the_prompt_goes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "one" }, { "text": "two" }])).no_session().build().await;
+        let transient = "{ message = 'refresh failed (HTTP 503)', kind = 'server', retryable = true }";
+        stub_prepare(&h, transient, "{ true }").await;
+        let prompt = h.prompt("hello", json!({})).await.unwrap();
+        assert!(prompt["error"].is_null(), "{prompt}");
+        assert_eq!(eval::<i64>(&h, "return PREPARES").await, 2, "failed once, then succeeded");
+
+        stub_prepare(&h, transient, "true").await;
+        let prompt = h.prompt("hello", json!({})).await.unwrap();
+        assert!(prompt["error"].is_null(), "a temporary failure never refuses: {prompt}");
+        assert_eq!(prompt["text"], "two");
+        assert_eq!(eval::<i64>(&h, "return PREPARES").await, 3, "the first try and 2 retries");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A failure needing a new login (401, refresh token expired/reused/revoked) is not retried: the
+/// prompt is "not sent", saying how to log in (Codex manager.rs:1366-1374).
+#[tokio::test]
+async fn a_permanent_prepare_failure_refuses_without_retrying() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "must not run" }])).no_session().build().await;
+        stub_prepare(&h, "{ message = 'refresh token was revoked', kind = 'auth' }", "true").await;
+        let prompt = h.prompt("hello", json!({})).await.unwrap();
+        assert_eq!(prompt["not_sent"], true, "{prompt}");
+        let error = prompt["error"].as_str().unwrap();
+        assert!(error.starts_with("model faux/echo: refresh token was revoked — "), "{error}");
+        assert!(error.contains("mare login faux"), "says how to log in: {error}");
+        assert_eq!(eval::<i64>(&h, "return PREPARES").await, 1, "not retried");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Esc during the backoff ends the wait at once: the prompt stops as cancelled, nothing is built
+/// or sent, and no further attempt is made.
+#[tokio::test]
+async fn cancelling_during_the_prepare_backoff_stops_at_once() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "must not run" }])).no_session().build().await;
+        expose(&h);
+        // the server asks for 1.5 s between tries: two of them would take 3 s
+        let slow = "{ message = 'rate limited', kind = 'rate_limit', retryable = true, retry_after_ms = 1500 }";
+        stub_prepare(&h, slow, "true").await;
+        exec(&h, "REQUEST_BUILDS = 0; C:on('request/build', function(req) REQUEST_BUILDS = REQUEST_BUILDS + 1; return req end)").await;
+        let worker = h.clone();
+        let prompt = tokio::task::spawn_local(async move { worker.prompt("cancel me", json!({})).await });
+        wait_until(5, "the first prepare", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return PREPARES == 1 and A:busy(nil)").await }
+        })
+        .await;
+        h.abort().await.unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(1), prompt)
+            .await
+            .expect("Esc did not end the backoff")
+            .unwrap()
+            .unwrap();
+        assert!(result["error"].as_str().is_some_and(|e| e.contains("abort")), "{result}");
+        assert!(result["not_sent"].is_null(), "cancelled, not refused: {result}");
+        assert_eq!(eval::<i64>(&h, "return PREPARES").await, 1, "no attempt after the cancel");
+        assert_eq!(eval::<i64>(&h, "return REQUEST_BUILDS").await, 0);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// SPEC §3.3: a resumed session whose model's provider plugin the user disabled keeps that model
+/// (no silent switch to another provider — Codex session/mod.rs:1322-1340, Kimi
+/// provider-manager.ts:96-104); its prompt is "not sent" saying the provider is disabled and how
+/// to go on, and is not added to the conversation (the frontend puts it back in the input box).
+#[tokio::test]
+async fn a_resumed_session_with_a_disabled_provider_keeps_its_model_and_refuses() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { model = 'faux/echo' }\nmare.builtins.disable { 'provider-anthropic' }\n",
+        )
+        .unwrap();
+        env.write_session(
+            "2026-01-01T00-00-00_dp.jsonl",
+            &[
+                msg("m1", None, "user", "earlier"),
+                msg("m2", Some("m1"), "assistant", "answer"),
+                json!({ "type": "model", "model": "anthropic/claude-sonnet-5-5", "at": "m2" }),
+            ],
+        );
+        let h = env.host().user_config(false).resume().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        let model: String = eval(&h, "return L:current(nil).ref").await;
+        assert_eq!(model, "anthropic/claude-sonnet-5-5", "the session's model stays");
+        let prompt = h.prompt("go on", json!({})).await.unwrap();
+        assert_eq!(prompt["not_sent"], true, "{prompt}");
+        let error = prompt["error"].as_str().unwrap();
+        assert!(
+            error.starts_with("model anthropic/claude-sonnet-5-5: provider anthropic is disabled")
+                && error.contains("enable it")
+                && error.contains("/model"),
+            "{error}"
+        );
+        let messages: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        assert!(messages.contains("earlier") && !messages.contains("go on"), "{messages}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// SPEC §3.3: a plugin that calls `ctx:provide` for a core service (here `llm`) is that
+/// service's replacement even without declaring it (dsh: cordis marks the provider when
+/// `ctx.provide` runs) — its failure blocks requests like a declared replacement's. A runtime
+/// provide of a service that isn't core still only warns.
+#[tokio::test]
+async fn an_undeclared_replacement_of_a_core_service_blocks_when_it_fails() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }").unwrap();
+        let dir = env.config_dir().join("plugins");
+        for (name, service, blocks) in [("my-llm", "llm", true), ("my-extra", "extra", false)] {
+            let plugin = dir.join(name).join("init.lua");
+            std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
+            std::fs::write(
+                &plugin,
+                format!("return {{ name = '{name}', apply = function(ctx) ctx:provide('{service}', {{}}) end }}"),
+            )
+            .unwrap();
+            let opts = env.host().user_config(false).no_session().opts;
+            let h = mare_host::Host::new(opts).await.expect("startup must not refuse a failed plugin");
+            let reason = blocked_reason(&h).await;
+            if blocks {
+                let reason = reason.expect("a failed replacement of llm blocks");
+                assert!(reason.contains(name) && reason.contains("does not declare it"), "{reason}");
+                let prompt = h.prompt("hello", json!({})).await.unwrap();
+                assert_eq!(prompt["not_sent"], true, "{prompt}");
+            } else {
+                assert_eq!(reason, None, "not a core service: a warning only");
+                assert!(h.plugin_warnings().iter().any(|w| w.contains(name)), "{:?}", h.plugin_warnings());
+            }
+            std::fs::remove_dir_all(plugin.parent().unwrap()).unwrap();
+            h.reload_all().await.unwrap();
+            assert_eq!(blocked_reason(&h).await, None, "{name}: a full reload lifts it");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+/// SPEC §3.5.1: the minimal profile keeps every built-in provider (Codex: a profile only picks
+/// the model, every built-in provider is always there), so a resumed session or a `/model`
+/// choice in state.json whose provider isn't the configured model's sends normally — no switch,
+/// no refusal. A provider the user disabled explicitly still refuses.
+#[tokio::test]
+async fn the_minimal_profile_keeps_every_builtin_provider() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::create_dir_all(env.home.path().join("state")).unwrap();
+        let init = env.config_dir().join("init.lua");
+        let minimal = "mare.builtins.profile = 'minimal'\n";
+
+        // state.json's /model choice (init.lua names no model)
+        std::fs::write(&init, minimal).unwrap();
+        std::fs::write(env.home.path().join("state/state.json"), r#"{"model":"faux/echo2"}"#).unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        let prompt = h.prompt("from state", json!({})).await.unwrap();
+        assert!(prompt["error"].is_null(), "{prompt}");
+        assert_eq!(prompt["text"], "echo: from state");
+        h.shutdown().await;
+        std::fs::remove_file(env.home.path().join("state/state.json")).unwrap();
+
+        // a resumed session whose model belongs to another built-in provider than init.lua's
+        let openai = "mare.setup { model = 'openai/gpt-6.1-terra' }\n";
+        std::fs::write(&init, format!("{minimal}{openai}")).unwrap();
+        env.write_session(
+            "2026-01-01T00-00-00_mn.jsonl",
+            &[
+                msg("m1", None, "user", "earlier"),
+                msg("m2", Some("m1"), "assistant", "answer"),
+                json!({ "type": "model", "model": "faux/echo", "at": "m2" }),
+            ],
+        );
+        let h = env.host().user_config(false).resume().build().await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo", "the session's model");
+        let prompt = h.prompt("go on", json!({})).await.unwrap();
+        assert!(prompt["error"].is_null(), "{prompt}");
+        assert_eq!(prompt["text"], "echo: go on");
+        h.shutdown().await;
+
+        // the same session with its provider disabled explicitly: kept, and refused
+        std::fs::write(&init, format!("{minimal}{openai}mare.builtins.disable {{ 'provider-faux' }}\n")).unwrap();
+        let h = env.host().user_config(false).resume().build().await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo");
+        let prompt = h.prompt("go on", json!({})).await.unwrap();
+        assert_eq!(prompt["not_sent"], true, "{prompt}");
+        assert!(prompt["error"].as_str().unwrap().contains("provider faux is disabled"), "{prompt}");
+        h.shutdown().await;
+    })
+    .await
+}

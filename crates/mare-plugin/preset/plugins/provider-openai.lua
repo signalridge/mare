@@ -1400,17 +1400,26 @@ return {
 				return oauth() ~= nil or has_key()
 			end,
 			-- before a prompt's first request (SPEC §3.6 part six): a ChatGPT token about to expire
-			-- is refreshed now. Only a failure that needs a new login refuses the prompt; a
-			-- temporary one is left to the request, which retries it (Codex manager.rs `auth()`
-			-- logs a failed proactive refresh and goes on with the cached token)
+			-- is refreshed now. Only a failure that needs a new login refuses the prompt; any
+			-- other is temporary (`retryable`): llm.prepare tries it again a little, then the
+			-- request goes with the cached token and refreshes itself (Codex manager.rs `auth()`)
 			prepare = function(_, opts)
 				if not oauth() then
 					return
 				end
 				local ok, err = pcall(fresh_oauth, false, opts and opts.cancel)
-				if not ok and type(err) == "table" and err.kind == "auth" then
+				if ok then
+					return
+				elseif type(err) == "table" and err.kind == "auth" then
 					error(err, 0)
 				end
+				local t = type(err) == "table" and err or {}
+				error({
+					message = type(err) == "table" and tostring(err.message) or tostring(err),
+					kind = t.kind or "transport",
+					retryable = true,
+					retry_after_ms = t.retry_after_ms,
+				}, 0)
 			end,
 			auth_mode = function()
 				return oauth() and "chatgpt" or (has_key() and "api_key" or nil)
