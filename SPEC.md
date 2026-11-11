@@ -1066,13 +1066,14 @@ mare.tool.command {
    - **后端**照 `sandbox-local`：Linux 依次尝试 bubblewrap 和 Landlock，有多个可用时各探测一次，选第一个能用的并缓存结果；macOS 用 Seatbelt，配置是“默认允许，`deny file-write*`，再按白名单放开写入”，所有路径先解析成真实路径（Seatbelt 按真实路径匹配，`/tmp` 实际是 `/private/tmp`）；bubblewrap 的配置是只读的宿主根目录、新的 `/dev`、私有 PID 命名空间里的 `/proc`，`workspace-write` 下再加一个临时的 `/tmp` 和可写目录的绑定；
    - **按能力维度匹配，不只看有没有后端**（第 3.6 节第二部分）：后端声明自己能提供哪些能力：`fs_read`（限制读）、`fs_write`（限制写）、`net_block`（完全断网）、`net_proxy`（只能经 mare 的代理出网，直连被内核挡住）、`unix_socket`（限制 Unix socket）、`spawn`（限制派生进程）。各后端的实际能力：
      **能力以后端运行时实际探测到的为准，不按后端名字推断**；下表分开写“现在已经实现的”和“计划实现的”，计划中的能力在实现并通过探测之前一律按“没有”处理：
-     | 后端 | fs_read | fs_write | net_block | net_proxy | unix_socket |
-     |---|---|---|---|---|---|
-     | Seatbelt（macOS） | ✓ 已实现 | ✓ 已实现 | ✓ 已实现 | ✓ 已实现（只允许连本机代理端口） | ✓ 已实现（只放行明确列出的 socket，比如 sudo 密码助手） |
-     | bubblewrap（Linux） | ✗（`--ro-bind / /` 只防写，不防读）；计划：敏感目录用 tmpfs 遮住 | ✓ 已实现 | ✓ 已实现（`--unshare-net`） | ✗；计划：独立网络命名空间里只桥接到 mare 的代理（pasta 或 slirp4netns 一类） | ✓ 已实现（seccomp 禁止创建 AF_UNIX；探测：带过滤器启动子进程成功） |
-     | Landlock（Linux） | 计划（ABI 支持时） | ✓ 已实现 | ✓ 已实现（seccomp 禁止创建 AF_INET/AF_INET6） | ✗ | ✓ 已实现（seccomp 禁止创建 AF_UNIX；探测：带过滤器启动子进程成功） |
-     | Windows 默认档 | ✗ | ✓ 已实现 | ✗ | ✗（默认 `accept_partial = { "network" }`，见第 2.2 节） | — |
-     | Windows 增强档 | ✓ 已实现 | ✓ 已实现 | ✓ 已实现 | ✓ 已实现（WFP） | — |
+     | 后端 | fs_read | fs_write | net_block | net_proxy | unix_socket | spawn |
+     |---|---|---|---|---|---|---|
+     | Seatbelt（macOS） | ✓ 已实现 | ✓ 已实现 | ✓ 已实现 | ✓ 已实现（只允许连本机代理端口） | ✓ 已实现（只放行明确列出的 socket，比如 sudo 密码助手） | ✗ 未实现 |
+     | bubblewrap（Linux） | ✗（`--ro-bind / /` 只防写，不防读）；计划：敏感目录用 tmpfs 遮住 | ✓ 已实现 | ✓ 已实现（`--unshare-net`） | ✗；计划：独立网络命名空间里只桥接到 mare 的代理（pasta 或 slirp4netns 一类） | ✓ 已实现（seccomp 禁止创建 AF_UNIX；探测：带过滤器启动子进程成功） | ✗ 未实现 |
+     | Landlock（Linux） | 计划（ABI 支持时） | ✓ 已实现 | ✓ 已实现（seccomp 禁止创建 AF_INET/AF_INET6） | ✗ | ✓ 已实现（seccomp 禁止创建 AF_UNIX；探测：带过滤器启动子进程成功） | ✗ 未实现 |
+     | Windows 默认档 | ✗ | ✓ 已实现 | ✗ | ✗（默认 `accept_partial = { "network" }`，见第 2.2 节） | — | ✗ 未实现 |
+     | Windows 增强档 | ✓ 已实现 | ✓ 已实现 | ✓ 已实现 | ✓ 已实现（WFP） | — | ✗ 未实现 |
+     `spawn` 一列（2026-11-11 核对）：本节只给了名字“限制派生进程”，没有写它限制什么（禁止 fork、只禁止 exec 新程序、只禁止 setuid 提权）、哪个预设要求它、一次调用怎样申请它；三个预设都不要求它，参考实现也都不限制（Codex 的 Seatbelt 基础配置明写 `(allow process-exec)` `(allow process-fork)`，Linux seccomp 只禁 `ptrace`、`process_vm_*`、`io_uring`；dsh 的 `SandboxMode` 注释写明网络和进程可见性不在它的范围内）。所以各后端都不声明它，`mare doctor` 和 `/permission caps` 把它列在 “not enforceable” 里；目前没有调用会要求它，也就不会因它被拒；含义和要求它的策略待定，定下之前按“没有”处理；
      每一格都要写清楚**探测条件**（比如 bubblewrap 能创建网络命名空间、Landlock 的 ABI 版本）和**拒绝条件**（这次调用要求了这一项、探测结果是“没有”）；探测结果在 `mare doctor` 和 `/permission` 里显示；
      代理环境变量（`HTTP_PROXY` 等）**不算** `net_proxy`，程序可以不理会；
      **`accept_partial` 的默认值**：没有设置时，Windows 默认档（探测不到 `net_block`、`net_proxy`）取 `{ "network" }`，这是**内置默认，不算用户显式接受**，所以界面上必须标明（见第 2.2 节）；其他平台取 `{}`；用户显式写 `{}` 一律严格拒绝。只有当前策略确实要求限制网络、而这一项没生效时才显示 `PARTIAL`（`auto` 预设本身允许联网，仍显示 `AUTO`）；
