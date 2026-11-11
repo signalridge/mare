@@ -123,7 +123,7 @@ strip = false
 
 **模块结构（2026-11-11 用户要求，常设规则）**：开发时要为以后的开发着想，文件不能越写越肥，项目结构和模块划分要始终保持清楚：
 - 一个文件只做一件事；加新功能时先想它属于哪个模块，没有合适的模块就新建，而不是往最大的文件里追加；
-- Rust 照 Codex 的 `tui/src/chatwidget/`（按职责拆成目录加多个文件）和 Yazi 的多 crate 结构；内置 Lua 插件照第 3.2.1 节的两层结构（入口只做注册，实现放 `lua/<名字>/`，按需加载）；
+- Rust 照 Codex 的 `tui/src/chatwidget/`（按职责拆成目录加多个文件）和 Yazi 的多 crate 结构；内置 Lua 插件照第 3.2.1 节的两层结构（入口只做注册，实现放 `lua/<名字>/`：结构性子模块在 `apply` 开头加载，已有的实现模块按需加载）；
 - 每一批改动的报告里列出新增和修改文件的行数；一个文件超过约 1000 行（Rust）或 800 行（Lua）时要说明为什么还不拆，或者在同一批里拆开；
 - 拆分本身不改行为：只搬代码、改可见性和模块路径，测试不改；拆分方案（目录结构和每个文件的职责）先给出，并说明参考了哪个项目的同类结构。
 
@@ -286,6 +286,7 @@ return {
 
 - **入口层，启动时加载，必须很轻**：入口文件只做注册（命令、快捷键、事件监听、工具声明（名字、描述、参数 schema）、状态栏 segment），处理函数里只写一行 `require` 去加载实现。对应 Neovim 的 `plugin/` 入口文件，以及 Yazi 里按名字绑定插件、执行时才加载。
 - **实现层，第一次用到时才加载**：放在插件的 `lua/` 子目录下（照 Neovim 的 `lua/` 约定），第一次 `require` 时才读取和编译，结果缓存在 `package.loaded`。照 Yazi 的 `yazi-runner/src/loader/loader.rs`：第一次加载时编译，之后转成字节码缓存（Yazi 缓存在内存里，mare 再照 Neovim 的 `vim.loader` 写进 `~/.cache/mare/luac/`，下次启动也能用）。
+- **结构性子模块，`apply` 开头加载**：大的内置插件按职责拆成 `lua/<名字>/<子模块>.lua`（`return function(D) … end` 工厂或纯函数表），在 `apply` 开头按依赖顺序 `require` 并构造，构造时自己注册监听器（同一事件的注册顺序不变）；插件文件的顶层仍只 `return { … }`。上面按需加载的实现模块不变，它们自己的子模块在它们加载时一起加载。
 
 ```lua
 -- preset/plugins/review.lua：入口层，启动时加载（内置插件；实现层统一放在共享的 preset/plugins/lua/<插件名>/ 下，插件只能 require 以 `<插件名>.` 开头的模块）
@@ -303,7 +304,7 @@ return {
 
 命令、快捷键、工具从启动起就都在（补全、`/help`、工具声明都完整，请求前缀稳定），只是实现推迟到第一次使用。
 
-**内置插件共用的 Lua 工具函数**放在一个共享模块里（`preset/plugins/lua/mare_lib.lua`，内置插件都可以 `require "mare_lib"`），用来去掉重复实现：`parse_args`（原来 3 份）、`retry_after_from_text`（2 份）、表复制 `copy_deep`（2 份）、相对路径 `rel`（2 份）、`load_state` / `save_state`（3 份）；字符串截断统一用 `mare.text.trunc_width` / `mare.text.cut`，`~` 展开统一用 `paths::expand`。**例外**：`tools.lua` 的 `canon()` 不改用 `mare.json.encode`，因为后者会把 NaN 和无穷大变成 `null`、还会丢掉 `x-mare-order`，拿来算审批哈希不等价；`mcp.lua` 的 `canon()` 也不改，它的哈希存在 `mcp-approvals.json` 里，改了会让已有的审批失效。内置插件里比较重的照这个结构拆分：已经拆了 `commands` 的命令处理函数、`mcp` 的 `/mcp` 面板、`session` 的 `/tree` 和会话选择器、`shell-mode` 的执行与渲染、图片渲染，以及 `compact` 的裁剪与图片卸载投影（`compact/projection`）、摘要阶段与运行循环（`compact/stages`），以及按来源统计上下文占用的 `compact/context`（`measure({by_source})` 用；`/context` 命令只由 context 插件提供）。
+**内置插件共用的 Lua 工具函数**放在一个共享模块里（`preset/plugins/lua/mare_lib.lua`，内置插件都可以 `require "mare_lib"`），用来去掉重复实现：`parse_args`（原来 3 份）、`retry_after_from_text`（2 份）、表复制 `copy_deep`（2 份）、相对路径 `rel`（2 份）、`load_state` / `save_state`（3 份）；字符串截断统一用 `mare.text.trunc_width` / `mare.text.cut`，`~` 展开统一用 `paths::expand`。**例外**：`tools` 的 `canon()`（`lua/tools/approval.lua`） 不改用 `mare.json.encode`，因为后者会把 NaN 和无穷大变成 `null`、还会丢掉 `x-mare-order`，拿来算审批哈希不等价；`mcp` 的 `canon()`（`lua/mcp/approvals.lua`）也不改，它的哈希存在 `mcp-approvals.json` 里，改了会让已有的审批失效。内置插件里比较重的照这个结构拆分：已经拆了 `commands` 的命令处理函数、`mcp` 的 `/mcp` 面板、`session` 的 `/tree` 和会话选择器、`shell-mode` 的执行与渲染、图片渲染，以及 `compact` 的裁剪与图片卸载投影（`compact/projection`）、摘要阶段与运行循环（`compact/stages`），以及按来源统计上下文占用的 `compact/context`（`measure({by_source})` 用；`/context` 命令只由 context 插件提供）。
 
 **不能推迟的**：核心插件、主题和快捷键（第一帧要用）、工具声明（第一次请求就要用，且要保证前缀稳定）。
 
@@ -463,7 +464,7 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 
 - **打包进二进制（照 Yazi 的 preset）**：release 构建用 `include_bytes!` 把 `plugins/*.lua` 和默认 UI 组件编进二进制；**debug 构建自动改为从源码目录读取**，改完 `/reload` 立刻生效（参考 `YAZI/yazi-macro/src/asset.rs` 的 `plugin_preset!`）。`MARE_DEV_PLUGINS=<目录>` 保留，让 release 版本也从磁盘读取。
 - **运行时目录（照 Neovim 的 `$VIMRUNTIME`）**：启动时如果版本变了，就把内置插件的源码和类型定义解压到 `~/.local/share/mare/runtime/`（只读副本，只用来阅读和复制，mare 仍从二进制里加载）。`mare runtime` 打印这个路径。
-- **覆盖（照 Yazi 和 Neovim 的 runtimepath）**：想改某个内置插件，就从运行时目录复制到 `~/.config/mare/plugins/` 改副本；同名插件要在定义里写 `override = true` 才会替换内置的，否则不加载并报错（第 3.2 节“同名插件必须显式声明覆盖”）。也可以只在 `init.lua` 里覆盖组件的某个方法（第 6.6 节）。
+- **覆盖（照 Yazi 和 Neovim 的 runtimepath）**：想改某个内置插件，就从运行时目录复制到 `~/.config/mare/plugins/` 改副本（入口有结构性子模块的，连同 `lua/<名字>/` 一起复制成目录插件 `plugins/<名字>/init.lua` 加 `lua/<名字>/…`）；同名插件要在定义里写 `override = true` 才会替换内置的，否则不加载并报错（第 3.2 节“同名插件必须显式声明覆盖”）。也可以只在 `init.lua` 里覆盖组件的某个方法（第 6.6 节）。
 - **类型定义（照 Neovim 的 `runtime/lua/vim/_meta` 和 Yazi 的 `.luarc.json`）**：随运行时目录解压到 `~/.local/share/mare/runtime/types/`：入口 `mare.lua`（`---@class mare` 和标量字段），各命名空间一个 `mare/<命名空间>.lua`（`---@meta _`，照 Neovim `_meta/*.lua`）；版本变化时删掉不再提供的旧文件。用户的 `~/.config/mare/.luarc.json` 里把 `workspace.library` 指向这个目录，就有补全和检查。`mare init` 生成默认的 `init.lua` 和 `.luarc.json`。
 
 ### 3.5.1 内置插件全部可以关掉或替换
