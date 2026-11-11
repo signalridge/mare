@@ -55,6 +55,59 @@ async fn a_failed_optional_user_plugin_warns_and_requests_continue() {
     .await
 }
 
+/// SPEC §3.5.1: `mare.plugins` tells any plugin a plugin's state — failed, turned off, running,
+/// unknown — and lists the failures; the earlier private names answer the same.
+#[tokio::test]
+async fn mare_plugins_reports_failed_disabled_running_and_unknown_plugins() {
+    local(async {
+        let env = TestEnv::new().await;
+        user_plugin(&env, "broken_user", "return { name = 'broken_user', apply = function() error('probe') end }");
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { model = 'faux/echo' }\nmare.builtins.disable { 'jobs' }",
+        )
+        .unwrap();
+        let opts = env.host().user_config(false).no_session().opts;
+        let h = mare_host::Host::new(opts).await.unwrap();
+        let row = |name: &str| {
+            format!(
+                "local s = mare.plugins.status('{name}')
+                 return table.concat({{ tostring(s.defined), tostring(s.active), tostring(s.disabled),
+                   tostring(s.origin), table.concat(s.provide, '+'), tostring(s.failure and s.failure.phase),
+                   tostring(s.failure and s.failure.blocks) }}, ',')"
+            )
+        };
+        assert_eq!(eval::<String>(&h, &row("broken_user")).await, "true,false,false,user,,setup,false");
+        assert_eq!(eval::<String>(&h, &row("jobs")).await, "false,false,true,nil,,nil,nil");
+        assert_eq!(eval::<String>(&h, &row("session")).await, "true,true,false,builtin,session,nil,nil");
+        assert_eq!(eval::<String>(&h, &row("no_such_plugin")).await, "false,false,false,nil,,nil,nil");
+        let listed: (bool, bool) = eval(
+            &h,
+            "local seen = {}
+             for _, s in ipairs(mare.plugins.list()) do seen[s.name] = s end
+             return seen.broken_user ~= nil and not seen.broken_user.active, seen.jobs == nil",
+        )
+        .await;
+        assert_eq!(listed, (true, true), "every defined plugin, a turned-off one is not defined");
+        let failures: String = eval(
+            &h,
+            "local f = mare.plugins.failures()
+             return #f .. ',' .. f[1].plugin .. ',' .. f[1].kind",
+        )
+        .await;
+        assert_eq!(failures, "1,broken_user,plugin");
+        let aliases: (bool, bool, bool) = eval(
+            &h,
+            "return mare._plugin_failures == mare.plugins.failures, mare._plugin_disabled('jobs'),
+               mare._plugin_disabled('session')",
+        )
+        .await;
+        assert_eq!(aliases, (true, true, false), "the old names keep working");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// SPEC §3.6: an init.lua that fails doesn't stop the interactive startup (WezTerm, Neovim, pi),
 /// so slash commands and /reload work — but every model request is refused until it is fixed and
 /// a reload succeeds (Codex's caution: the half-read config may lack the user's limits).
@@ -137,26 +190,39 @@ async fn a_plugin_failing_on_reload_blocks_only_when_essential() {
     .await
 }
 
-/// A plugin declaring `required = true`, and an essential one (here a replacement of the
-/// built-in `permissions`), block every request when they fail, until a full /reload succeeds.
+/// A plugin declaring `required = true`, and one responsible for an essential service, block
+/// every request when they fail, until a full /reload succeeds. Essential is decided by service
+/// (SPEC §3.3): the services a plugin declares, or those of the definition it replaces — an
+/// override that doesn't declare them, or a same-name file whose definition can't be read.
 #[tokio::test]
 async fn required_and_essential_plugin_failures_block_requests_until_reload() {
     local(async {
         let env = TestEnv::new().await;
         std::fs::create_dir_all(env.config_dir()).unwrap();
         std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }").unwrap();
-        for (name, code) in [
-            ("must_have", "return { name = 'must_have', required = true, apply = function() error('required sentinel') end }"),
+        for (name, code, phase) in [
+            (
+                "must_have",
+                "return { name = 'must_have', required = true, apply = function() error('required sentinel') end }",
+                "failed to start",
+            ),
             (
                 "permissions",
                 "return { name = 'permissions', override = true, provide = { 'permissions' }, apply = function() error('policy sentinel') end }",
+                "failed to start",
             ),
+            (
+                "session",
+                "return { name = 'session', override = true, apply = function() error('store sentinel') end }",
+                "failed to start",
+            ),
+            ("tools", "return { name = 'tools', override = true,", "definitions failed"),
         ] {
             let plugin = user_plugin(&env, name, code);
             let opts = env.host().user_config(false).no_session().opts;
             let h = mare_host::Host::new(opts).await.expect("startup must not refuse a failed plugin");
             let reason = blocked_reason(&h).await.unwrap_or_else(|| panic!("{name} must block"));
-            assert!(reason.contains(name) && reason.contains("failed to start"), "{reason}");
+            assert!(reason.contains(name) && reason.contains(phase), "{reason}");
             assert!(h.plugin_warnings().is_empty(), "a blocking failure is not a mere warning");
             let prompt = h.prompt("hello", json!({})).await.unwrap();
             assert!(prompt.to_string().contains("startup is incomplete"), "{prompt}");
@@ -167,6 +233,27 @@ async fn required_and_essential_plugin_failures_block_requests_until_reload() {
             assert_eq!(blocked_reason(&h).await, None, "{name}: a full reload lifts the block");
             h.shutdown().await;
         }
+    })
+    .await
+}
+
+/// Essential is a service, not a name: with the built-in `session` turned off, a failing user
+/// plugin that happens to be named `session` but provides no service only warns.
+#[tokio::test]
+async fn a_plugin_named_like_a_core_service_but_providing_none_only_warns() {
+    local(async {
+        let env = TestEnv::new().await;
+        user_plugin(&env, "session", "return { name = 'session', apply = function() error('name sentinel') end }");
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { model = 'faux/echo' }\nmare.builtins.disable { 'session' }",
+        )
+        .unwrap();
+        let opts = env.host().user_config(false).no_session().opts;
+        let h = mare_host::Host::new(opts).await.unwrap();
+        assert_eq!(blocked_reason(&h).await, None, "no essential service is involved");
+        assert!(h.plugin_warnings().iter().any(|w| w.contains("name sentinel")), "{:?}", h.plugin_warnings());
+        h.shutdown().await;
     })
     .await
 }

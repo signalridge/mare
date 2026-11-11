@@ -534,3 +534,71 @@ fn rpc_prompt_fails_while_startup_is_blocked() {
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
+
+/// The RPC session methods are a contract with the `session` *service*, not the built-in plugin
+/// (SPEC §5.8; dsh: consumers depend on Service Definitions, never concrete providers,
+/// `packages/README.md:99`): a user plugin replacing `session` with only the typed methods the
+/// dispatcher uses (`mare.SessionService`: info, new, list, load, fork, entries, leaf) serves
+/// `initialize`, `session.new`, `session.list`, `session.resume`, `session.fork` and
+/// `session.entries` unchanged.
+#[test]
+fn rpc_session_methods_work_against_a_replaced_session_service() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("session.lua"),
+        r#"return {
+  name = "session", override = true, provide = { "session" },
+  apply = function(ctx)
+    local all, cur, n = {}, nil, 0
+    local function open(prefix)
+      n = n + 1
+      cur = { id = prefix .. n, path = "/stub/" .. prefix .. n .. ".jsonl" }
+      all[#all + 1] = cur
+    end
+    open("stub-")
+    ctx:provide("session", {
+      info = function() return { id = cur.id, path = cur.path, count = 0 } end,
+      new = function() open("stub-") end,
+      list = function()
+        local out = {}
+        for i, s in ipairs(all) do out[i] = { id = s.id, path = s.path } end
+        return out
+      end,
+      load = function(_, _, path) for _, s in ipairs(all) do if s.path == path then cur = s end end end,
+      fork = function() open("fork-") end,
+      entries = function() return { { id = "e1", type = "message", from = cur.id } } end,
+      leaf = function() return "e1" end,
+    })
+  end,
+}"#,
+    )
+    .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    assert!(init["result"]["protocolVersion"].is_string(), "{init}");
+    let new = c.call("session.new", json!({}), |_| json!(null));
+    assert_eq!(new["result"]["id"], "stub-2", "{new}");
+    let list = c.call("session.list", json!({}), |_| json!(null));
+    let ids: Vec<&str> = list["result"].as_array().into_iter().flatten().filter_map(|s| s["id"].as_str()).collect();
+    assert_eq!(ids, ["stub-1", "stub-2"], "{list}");
+    let resumed = c.call("session.resume", json!({ "session": "stub-1" }), |_| json!(null));
+    assert_eq!(resumed["result"]["id"], "stub-1", "{resumed}");
+    let forked = c.call("session.fork", json!({}), |_| json!(null));
+    assert_eq!(forked["result"]["id"], "fork-3", "{forked}");
+    let entries = c.call("session.entries", json!({}), |_| json!(null));
+    assert_eq!(entries["result"]["leaf"], "e1", "{entries}");
+    assert_eq!(entries["result"]["entries"][0]["from"], "fork-3", "{entries}");
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}

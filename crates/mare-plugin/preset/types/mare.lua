@@ -49,6 +49,12 @@ function mare.env.hostname() end
 ---@param level string
 ---@param msg string
 function mare.log(level, msg) end
+--- "file:line" of the nearest Lua caller outside the core prelude and the config API (`/config`
+--- shows where an option was set, like Neovim's `:verbose set`); `skip` skips that many more
+--- frames first (a helper names its caller's line, not its own). nil when there is none.
+---@param skip? integer
+---@return string|nil
+function mare._where(skip) end
 ---@param fmt? string strftime format
 ---@param ms? number epoch milliseconds
 ---@return string

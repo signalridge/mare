@@ -104,7 +104,18 @@ impl Kernel {
         let optional = list("optional")?;
         let provide = list("provide")?;
         let overrides = table.get::<Option<bool>>("override")?.unwrap_or(false);
-        Ok(PluginDef { name, source: src.clone(), table, env, inject, optional, provide, overrides, replaced: None })
+        Ok(PluginDef {
+            name,
+            source: src.clone(),
+            table,
+            env,
+            inject,
+            optional,
+            provide,
+            overrides,
+            replaced: None,
+            replaced_provide: vec![],
+        })
     }
 
     /// Register definitions. A later definition with the same name replaces an earlier one

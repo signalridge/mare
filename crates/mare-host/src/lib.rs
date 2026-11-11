@@ -21,7 +21,7 @@ mod reload;
 mod startup;
 mod ui_wait;
 
-pub use plugins::plugin_failures::ESSENTIAL_PLUGINS;
+pub use plugins::plugin_failures::ESSENTIAL_SERVICES;
 pub use startup::config_error::ConfigError;
 pub use startup::trust::TrustChoice;
 
@@ -73,7 +73,7 @@ pub struct Host {
     startup_blocked: std::cell::RefCell<Vec<String>>,
     /// Config files and plugin definitions that failed (startup, then the last full /reload).
     /// Together with the defined plugins that aren't active ([`Self::failures`]) they decide what
-    /// is blocked, and `mare._plugin_failures()` hands them to Lua (the llm plugin refuses
+    /// is blocked, and `mare.plugins.failures()` hands them to Lua (the llm plugin refuses
     /// requests for a model whose provider plugin is among them).
     plugin_failures: std::cell::RefCell<Vec<PluginFailure>>,
     /// a full /reload has completed (the block reason then no longer says "startup")

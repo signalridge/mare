@@ -104,10 +104,19 @@ impl Host {
         if !failed.is_empty() {
             anyhow::bail!("trusted project plugins failed to start: {}", failed.join(", "));
         }
-        if self.kernel.def_names().iter().any(|n| n == "context")
-            && let Err(e) = self.kernel.reload(Some("context")).await
-        {
-            self.kernel.add_problem(format!("{e}"));
+        // the system prompt now includes the project's files: reload whichever plugins are
+        // responsible for the `context` service (by service, not by plugin name: a replacement
+        // under another name is reloaded too)
+        let context: Vec<String> = self
+            .kernel
+            .def_names()
+            .into_iter()
+            .filter(|n| self.kernel.def(n).is_some_and(|d| d.services().iter().any(|s| s == "context")))
+            .collect();
+        for name in context {
+            if let Err(e) = self.kernel.reload(Some(&name)).await {
+                self.kernel.add_problem(format!("{e}"));
+            }
         }
         Ok(())
     }

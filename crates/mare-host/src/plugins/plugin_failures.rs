@@ -1,6 +1,6 @@
 //! Startup failures of plugins and config files (SPEC §3.3, §3.6 part five): which ones block
-//! requests ([`ESSENTIAL_PLUGINS`], `required = true`, package plugins), the one short line each
-//! is shown as, and what the frontends and Lua (`mare._plugin_failures()`) get of them.
+//! requests ([`ESSENTIAL_SERVICES`], `required = true`, package plugins), the one short line each
+//! is shown as, and what the frontends and Lua (`mare.plugins.failures()`) get of them.
 
 use std::path::PathBuf;
 
@@ -8,14 +8,17 @@ use mlua::Value;
 
 use mare_kernel::Kernel;
 
-/// SPEC §3.3: the built-in plugins whose loss would silently drop safety or function — the
-/// agent loop, model access, tool execution, the permission and sandbox policy, the session
-/// store. A failure of one of them, or of any plugin providing one of their services (a
-/// replacement, declared in `provide` or found when it called `ctx:provide`), blocks every
-/// request; so does a failure of a plugin declaring `required = true`
-/// or one belonging to an enabled package. Any other failure only warns, except that the llm
-/// plugin refuses requests for the selected model while its provider plugin is failed.
-pub const ESSENTIAL_PLUGINS: &[&str] = &["agent", "llm", "tools", "permissions", "session"];
+/// SPEC §3.3: the services whose loss would silently drop safety or function — the agent loop,
+/// model access, tool execution, the permission and sandbox policy, the session store. These
+/// are service definitions (`types/mare/services.lua`), never plugin names (dsh: "Extension
+/// plugins depend on Service Definitions, never concrete providers", `packages/README.md:99`):
+/// a failed plugin blocks every request when it is responsible for one of them — declared in
+/// `provide`, provided at runtime with `ctx:provide`, or inherited from the definition it
+/// replaced with `override = true` ([`mare_kernel::PluginDef::services`]) — whatever its name.
+/// So does a failure of a plugin declaring `required = true` or one belonging to an enabled
+/// package. Any other failure only warns, except that the llm plugin refuses requests for the
+/// selected model while its provider plugin is failed.
+pub const ESSENTIAL_SERVICES: &[&str] = &["agent", "llm", "tools", "permissions", "session"];
 
 /// What fixes a startup failure: the escape hatch (`nvim --clean`, `wezterm --skip-config`).
 pub(crate) const STARTUP_FIX_HINT: &str = "fix it and /reload (or start clean: mare --clean)";
@@ -34,7 +37,7 @@ pub(crate) struct PluginFailure {
     pub(crate) error: String,
     /// the plugin's source (file or directory) or the config file
     pub(crate) path: Option<PathBuf>,
-    /// blocks every request (see [`ESSENTIAL_PLUGINS`]); otherwise a warning
+    /// blocks every request (see [`ESSENTIAL_SERVICES`]); otherwise a warning
     pub(crate) blocks: bool,
 }
 
@@ -44,11 +47,10 @@ impl PluginFailure {
         phase: &'static str,
         error: String,
         src: Option<&mare_kernel::PluginSource>,
-        provide: &[String],
+        services: &[String],
         required: bool,
     ) -> Self {
-        let blocks = ESSENTIAL_PLUGINS.contains(&plugin)
-            || provide.iter().any(|s| ESSENTIAL_PLUGINS.contains(&s.as_str()))
+        let blocks = services.iter().any(|s| ESSENTIAL_SERVICES.contains(&s.as_str()))
             || src.is_some_and(|s| s.origin == mare_kernel::Origin::Package)
             || required;
         let path = src.and_then(|s| s.path.clone());
@@ -180,14 +182,7 @@ pub(crate) fn start_failures(kernel: &Kernel) -> Vec<PluginFailure> {
         out.push(match kernel.def(&name) {
             Some(d) => {
                 let required = matches!(d.table.get::<Value>("required"), Ok(Value::Boolean(true)));
-                PluginFailure::plugin(
-                    &name,
-                    phase,
-                    error,
-                    Some(&d.source),
-                    &provides(kernel, &name, &d.provide),
-                    required,
-                )
+                PluginFailure::plugin(&name, phase, error, Some(&d.source), &services(kernel, &d), required)
             }
             None => PluginFailure::plugin(&name, phase, error, None, &kernel.provided(&name), false),
         });
@@ -195,13 +190,15 @@ pub(crate) fn start_failures(kernel: &Kernel) -> Vec<PluginFailure> {
     out
 }
 
-/// The services a plugin replaces: the ones it declares in `provide` and the ones it called
+/// The services a plugin is responsible for: the ones its definition declares or inherited from
+/// the definition it replaced ([`mare_kernel::PluginDef::services`]) and the ones it called
 /// `ctx:provide` for at runtime, refused or not (dsh: cordis `ctx.provide` marks the provider
-/// when it runs, `reflect.ts`) — so a plugin replacing a core service without declaring it
-/// blocks requests when it fails, like one that declares it.
-fn provides(kernel: &Kernel, name: &str, declared: &[String]) -> Vec<String> {
-    let mut out = declared.to_vec();
-    out.extend(kernel.provided(name).into_iter().filter(|s| !declared.contains(s)));
+/// when it runs, `vendor/cordis/src/reflect.ts:291-309`) — so a plugin replacing a core service
+/// without declaring it blocks requests when it fails, like one that declares it.
+fn services(kernel: &Kernel, def: &mare_kernel::PluginDef) -> Vec<String> {
+    let mut out = def.services();
+    let runtime: Vec<String> = kernel.provided(&def.name).into_iter().filter(|s| !out.contains(s)).collect();
+    out.extend(runtime);
     out
 }
 
@@ -258,7 +255,7 @@ pub(crate) fn startup_notices(
     out
 }
 
-/// `mare._plugin_failures()`: {{plugin, error, summary, phase, blocks, kind}}.
+/// `mare.plugins.failures()`: {{plugin, error, summary, phase, blocks, kind}}.
 pub(crate) fn to_lua(lua: &mlua::Lua, failures: &[PluginFailure]) -> mlua::Result<mlua::Table> {
     let out = lua.create_table()?;
     for f in failures {

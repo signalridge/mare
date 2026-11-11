@@ -123,11 +123,6 @@
 ---@field pid integer
 ---@field seq integer strictly increasing
 
----@class StatusService
-local StatusService = {}
----@return mare.Status
-function StatusService:get() end
-
 mare.status = {}
 --- Run a command when the unified state changes ("status"), on session start/resume/fork/switch
 --- ("session") and on exit ("exit", awaited with a timeout). The state goes to stdin as JSON and

@@ -9,7 +9,7 @@ use crate::config::eval::evaluate_config;
 use crate::plugins::defs::wanted_defs;
 use crate::plugins::packages::{install_packages, package_hooks};
 use crate::plugins::plugin_failures::PluginFailure;
-use crate::plugins::{plugin_disabled, plugin_failures};
+use crate::plugins::{introspect, plugin_failures};
 use crate::startup::request_gate;
 use crate::ui_wait::UiWaits;
 use crate::{Host, HostOptions, InstallStart, ReloadInfo, agent};
@@ -136,17 +136,26 @@ impl Host {
             kernel.add_problem(format!("Error detected while processing {}: {e}", file.display()));
             failures.push(PluginFailure::config_file(file, e));
         }
-        let mut problems_seen = vec![];
+        let mut unread = vec![];
         let defs =
             wanted_defs(&kernel, &config, &opts.cwd, opts.project_trusted, opts.no_user_plugins, &mut |src, e| {
                 // never printed here: the frontend shows it once (a TUI's screen must not get
                 // stray stderr lines), the log and the problems keep it whole
                 tracing::warn!("{e}");
-                // a definition that can't be read can't declare `required` either
-                failures.push(PluginFailure::plugin(&src.name_hint, "definition", e.clone(), Some(src), &[], false));
-                problems_seen.push(e);
+                unread.push((src.clone(), e));
             });
-        for e in problems_seen {
+        for (src, e) in unread {
+            // a definition that can't be read can't declare `required` or `provide` either: it
+            // is responsible for what the same-name definition it would replace provides
+            let same_name = defs.iter().find(|d| d.name == src.name_hint).map(|d| d.services()).unwrap_or_default();
+            failures.push(PluginFailure::plugin(
+                &src.name_hint,
+                "definition",
+                e.clone(),
+                Some(&src),
+                &same_name,
+                false,
+            ));
             kernel.add_problem(e);
         }
         // a same-name definition without `override = true` is refused (the kernel recorded the
@@ -244,17 +253,7 @@ impl Host {
         let lua = self.lua().clone();
         let mare: Table = lua.globals().get("mare")?;
         request_gate::install(self, &mare)?;
-        plugin_disabled::install(self, &mare)?;
-        // `mare._plugin_failures()` -> {{plugin, error, blocks}}: startup's failed plugins until a
-        // full /reload completes (the llm plugin's provider check, /status, the status line)
-        let weak = Arc::downgrade(self);
-        mare.set(
-            "_plugin_failures",
-            lua.create_function(move |lua, ()| match weak.upgrade() {
-                Some(host) => plugin_failures::to_lua(lua, &host.failures()),
-                None => lua.create_table(),
-            })?,
-        )?;
+        introspect::install(self, &mare)?;
         Ok(())
     }
 

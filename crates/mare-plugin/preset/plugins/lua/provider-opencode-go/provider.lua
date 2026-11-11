@@ -96,14 +96,11 @@ return function(D)
 		end
 		local plugin = rc.plugin or "?"
 		local why
-		if mare._plugin_disabled and mare._plugin_disabled(plugin) then
+		local st = mare.plugins and mare.plugins.status(plugin)
+		if st and st.disabled then
 			why = ("plugin %s is disabled"):format(plugin)
-		else
-			for _, f in ipairs(mare._plugin_failures and mare._plugin_failures() or {}) do
-				if f.plugin == plugin then
-					why = ("plugin %s failed: %s"):format(plugin, tostring(f.summary))
-				end
-			end
+		elseif st and st.failure then
+			why = ("plugin %s failed: %s"):format(plugin, tostring(st.failure.summary))
 		end
 		return ("provider %s route %s unavailable (%s)"):format(
 			NAME,

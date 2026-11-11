@@ -42,7 +42,7 @@ return function(ctx)
 	}
 	-- plugins and config files that failed at startup (SPEC §3.3, §3.6), until a full /reload
 	-- succeeds; the tracebacks are in /plugins and `mare doctor`
-	for _, f in ipairs(mare._plugin_failures and mare._plugin_failures() or {}) do
+	for _, f in ipairs(mare.plugins and mare.plugins.failures() or {}) do
 		lines[#lines + 1] = row(
 			"",
 			("%s — %s"):format(

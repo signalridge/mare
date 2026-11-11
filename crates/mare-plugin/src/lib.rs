@@ -29,6 +29,7 @@ pub fn news_text() -> std::borrow::Cow<'static, str> {
 pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
     vec![
         ("mare.lua", mare_macro::preset_text!("types/mare.lua")),
+        ("mare_lib.lua", mare_macro::preset_text!("types/mare_lib.lua")),
         ("mare/agent.lua", mare_macro::preset_text!("types/mare/agent.lua")),
         ("mare/config.lua", mare_macro::preset_text!("types/mare/config.lua")),
         ("mare/events.lua", mare_macro::preset_text!("types/mare/events.lua")),
@@ -38,6 +39,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/mcp.lua", mare_macro::preset_text!("types/mare/mcp.lua")),
         ("mare/net.lua", mare_macro::preset_text!("types/mare/net.lua")),
         ("mare/pkg.lua", mare_macro::preset_text!("types/mare/pkg.lua")),
+        ("mare/plugins.lua", mare_macro::preset_text!("types/mare/plugins.lua")),
         ("mare/proc.lua", mare_macro::preset_text!("types/mare/proc.lua")),
         ("mare/services.lua", mare_macro::preset_text!("types/mare/services.lua")),
         ("mare/std.lua", mare_macro::preset_text!("types/mare/std.lua")),

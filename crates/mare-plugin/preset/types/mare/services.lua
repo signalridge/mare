@@ -574,6 +574,9 @@ function SessionService:entries() end
 ---@param leaf? string
 ---@return table[]
 function SessionService:path_to(leaf) end
+--- The id of the entry the session continues from (nil before the first message).
+---@return string|nil
+function SessionService:leaf() end
 ---@async
 ---@param path string
 function SessionService:load(path) end
@@ -604,6 +607,14 @@ function SessionService:rewind_conversation(before, opts) end
 ---@param all? boolean
 ---@return table[]
 function SessionService:list(all) end
+
+--- `status` service (built-in `status` plugin, SPEC §5.10): the unified agent state. Replaceable
+--- as a whole; a replacement provides the same method.
+---@class mare.StatusService
+local StatusService = {}
+--- The current state.
+---@return mare.Status
+function StatusService:get() end
 
 ---@class mare.ContextService
 local ContextService = {}
@@ -751,6 +762,7 @@ function UiService:key(key, fn, desc) end
 ---@field compact mare.CompactService
 ---@field usage mare.UsageService
 ---@field ui mare.UiService
+---@field status mare.StatusService
 ---@field [string] any other injected services
 ---@class mare.PolicyVote
 ---@field decision "allow"|"deny"|"ask"
@@ -890,8 +902,10 @@ function Ctx:problems() end
 ---@field optional? string[] optional services (applied after their providers)
 ---@field provide? string[]
 --- true: if this plugin fails to start, every request is refused (with the reason) until a full
---- `/reload` succeeds — as for the built-in agent, llm, tools, permissions and session plugins
---- and plugins from packages. Otherwise a failure only warns and requests continue without it.
+--- `/reload` succeeds — as for any plugin responsible for an essential service (agent, llm,
+--- tools, permissions, session: declared in `provide`, provided at runtime, or inherited from the
+--- definition it overrides) and plugins from packages. Otherwise a failure only warns and
+--- requests continue without it.
 ---@field required? boolean
 --- true: this definition may replace a same-name built-in (or other lower-precedence) plugin.
 --- Without it the definition is not loaded and the earlier one stays; the error names the two
