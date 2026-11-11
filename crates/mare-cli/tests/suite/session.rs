@@ -951,6 +951,86 @@ async fn forking_a_session_that_is_still_being_written_is_refused() {
     .await
 }
 
+/// A read-only view (the session is locked by another process) is a calm state: one notice
+/// when it opens, then turns run in memory with no write-failed error per turn; a tool with
+/// side effects is refused with a result that names /fork, read-only tools still run, and
+/// nothing reaches the file or the index.
+#[tokio::test]
+async fn a_read_only_view_runs_turns_in_memory_and_refuses_side_effects() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("2026-01-01T00-00-00_locked.jsonl", &[msg("m1", None, "user", "hello")]);
+        let before = std::fs::read(&path).unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(mare_store::lock_path(&path))
+            .unwrap();
+        lock.try_lock().unwrap();
+        let script = json!([
+            { "tool_calls": [
+                { "name": "write", "arguments": { "path": "a.txt", "content": "A" } },
+                { "name": "ls", "arguments": { "path": "." } }
+            ] },
+            { "text": "done" },
+            { "text": "second answer" }
+        ]);
+        let h = env.host().faux(script).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        exec(&h, r#"NOTICES = {} C:on("agent/notice", function(ev) NOTICES[#NOTICES + 1] = ev.text end)"#).await;
+        global(&h, "PATH", path.to_string_lossy().to_string());
+        let (ok, err): (bool, String) = eval(
+            &h,
+            r#"mare.ui.select = function() return 2 end
+               local ok, e = pcall(S.load, S, nil, PATH) return ok, tostring(e)"#,
+        )
+        .await;
+        assert!(ok, "{err}");
+        let n = notices(&h).await;
+        assert_eq!(n.matches("read-only view — nothing is saved").count(), 1, "{n}");
+        assert!(n.contains("/fork"), "{n}");
+        let rows_before: String =
+            eval(&h, r#"return mare.json.encode((mare.store.index_read({ scope = "all", archived = "any" })))"#).await;
+        for text in ["go", "and again"] {
+            let res = h.prompt(text, json!({})).await.unwrap();
+            assert!(res["error"].is_null(), "{res}");
+        }
+        assert!(!env.cwd.join("a.txt").exists(), "the side effect never ran");
+        let results: Vec<(String, String)> = serde_json::from_str(
+            &eval::<String>(
+                &h,
+                r#"local out = {}
+                   for _, m in ipairs(A:messages(nil)) do
+                     if m.role == "tool_result" then
+                       out[#out + 1] = { m.tool_name, m.content[1] and m.content[1].text or "" }
+                     end
+                   end
+                   return mare.json.encode(out)"#,
+            )
+            .await,
+        )
+        .unwrap();
+        let write = &results.iter().find(|(name, _)| name == "write").unwrap().1;
+        assert!(write.contains("read-only view") && write.contains("/fork"), "{write}");
+        let ls = &results.iter().find(|(name, _)| name == "ls").unwrap().1;
+        assert!(!ls.contains("blocked"), "read-only tools still run: {ls}");
+        let quiet: String = eval(&h, "return table.concat(NOTICES, '\\n')").await;
+        assert!(!quiet.contains("write failed") && !quiet.contains("can't be saved"), "{quiet}");
+        let n = notices(&h).await;
+        assert!(!n.contains("write failed") && !n.contains("can't be saved"), "{n}");
+        assert!(eval::<bool>(&h, "return S:info(nil).readonly == true").await);
+        assert_eq!(std::fs::read(&path).unwrap(), before, "nothing reached the file");
+        let rows_after: String =
+            eval(&h, r#"return mare.json.encode((mare.store.index_read({ scope = "all", archived = "any" })))"#).await;
+        assert_eq!(rows_after, rows_before, "nor the index");
+        drop(lock);
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn a_session_is_open_at_most_once_per_process() {
     local(async {

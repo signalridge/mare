@@ -233,6 +233,12 @@ return {
 					S.entries[entry.id] = nil
 				end
 			end
+			-- a read-only view keeps what happens in memory only (/fork carries it into a new
+			-- session): nothing is written, and no write error per record either
+			if S.readonly then
+				table.insert(S.list, entry)
+				return true
+			end
 			if persist ~= false then
 				local ok, err = pcall(ensure_file)
 				if not ok then
@@ -389,7 +395,7 @@ return {
 		--- the row only records where this process runs. A failure is logged, never fatal:
 		--- the next reconcile repairs the row from the file.
 		local function index_update()
-			if disabled or not S.path then
+			if disabled or not S.path or S.readonly then
 				return
 			end
 			local e = { id = S.id, path = S.path, cwd = mare.cwd }
@@ -723,6 +729,9 @@ return {
 				end
 			elseif readonly then
 				S.readonly = true
+				if mare.ui.connected() then
+					ui.notify(require("session.readonly")().notice, "info")
+				end
 			end
 			ctx.agent:set_session_id(S.id)
 			ctx.agent:set_tool_states(S.tool_states)
@@ -1489,10 +1498,16 @@ return {
 
 		local after_pick -- set below; the browser can only call it after startup completes
 		local browser
+		local refresher -- the index/file reconcile, shared by startup and the pickers
+		local function index_refresh()
+			refresher = refresher or require("session.refresh")(ctx)
+			return refresher
+		end
 		local function session_browser()
 			if not browser then
 				browser = require("session.browser")({
 					ctx = ctx,
+					refresh = index_refresh(),
 					state = S,
 					dir = dir,
 					msg_text = msg_text,
@@ -1546,6 +1561,14 @@ return {
 			end
 			return out
 		end
+		-- a read-only view refuses tools with side effects (they'd change files or the world while
+		-- nothing records that they ran); read-only tools still run
+		ctx:on("tool/before", function(_, info)
+			if S.readonly then
+				return require("session.readonly")().vote(info)
+			end
+			return nil
+		end)
 		ctx:on("tool/before", function(call)
 			if not turn_id or not call or call.name == "read" or call.name == "grep" or call.name == "ls" then
 				return nil
@@ -1594,10 +1617,7 @@ return {
 			-- read the index meanwhile and are never blocked by it
 			if not disabled then
 				ctx:spawn(function()
-					local ok, err = pcall(mare.store.index_reconcile)
-					if not ok then
-						ctx:log("warn", "session index not reconciled: " .. tostring(err))
-					end
+					index_refresh().reconcile()
 				end)
 			end
 			-- `mare session new`: an empty session (header only), indexed so --resume <id> finds it
@@ -1639,8 +1659,13 @@ return {
 						or "no session to continue in this directory (-c --all looks in every directory)"
 				end
 			elseif args.resume ~= nil and args.resume ~= "" then
-				target, known = resolve_resume(args.resume, args.all)
-				if not target then
+				local search
+				target, known, search = resolve_resume(args.resume, args.all, interactive)
+				if search then
+					-- not a full id (Claude Code `-r <text>`): the picker opens with it as the
+					-- search text — "(no matches)" when nothing fits, Esc shows the whole list
+					pick_session(args.all, { fork = fork, search = args.resume })
+				elseif not target then
 					err = known
 					known = nil
 				end
