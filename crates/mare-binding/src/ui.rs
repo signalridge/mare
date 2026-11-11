@@ -766,7 +766,8 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
             Ok(())
         })?,
     )?;
-    // editor_config{prompt=, placeholder=, busy_placeholder=, border = "MareBorder"}
+    // editor_config{prompt=, placeholder=, busy_placeholder=, border = "MareBorder",
+    //   shell = {placeholder=, private_placeholder=, border=} | false}
     let s = sh!();
     ui.set(
         "editor_config",
@@ -776,6 +777,15 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                 placeholder: t.get("placeholder")?,
                 busy_placeholder: t.get("busy_placeholder")?,
                 border: t.get("border")?,
+                shell: match t.get::<Value>("shell")? {
+                    Value::Nil => None,
+                    Value::Table(st) => Some(Some(mare_shared::ui::ShellStyle {
+                        placeholder: st.get::<Option<String>>("placeholder")?.unwrap_or_default(),
+                        private_placeholder: st.get::<Option<String>>("private_placeholder")?.unwrap_or_default(),
+                        border: st.get("border")?,
+                    })),
+                    _ => Some(None),
+                },
             });
             Ok(())
         })?,

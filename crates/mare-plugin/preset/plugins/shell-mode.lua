@@ -17,6 +17,19 @@ return {
 	apply = function(ctx, cfg)
 		local U = mare.ui
 
+		-- `!` / `!!` on an empty input enter shell mode only while this plugin says so; the look
+		-- is ours too (the core just draws it)
+		U.editor_config({
+			shell = {
+				placeholder = "Shell command… (esc to leave shell mode)",
+				private_placeholder = "Shell command, output kept out of the context… (esc to leave)",
+				border = "MareAccent",
+			},
+		})
+		ctx:on_dispose(function()
+			U.editor_config({ shell = false })
+		end)
+
 		-- the running `!cmd`s: Esc / Ctrl+C abort them (SPEC §6.8.1 row 8: pi abortBash) — SIGINT to
 		-- the process group, then SIGTERM, then SIGKILL; a second Ctrl+C forces the kill
 		local running = {}

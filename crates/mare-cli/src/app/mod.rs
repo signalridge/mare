@@ -172,6 +172,8 @@ struct App {
     editor_prompt: String,
     editor_placeholder: Option<String>,
     editor_busy_placeholder: Option<String>,
+    /// shell mode's look; set by the plugin that owns it, `None` = no shell mode
+    shell_style: Option<mare_shared::ui::ShellStyle>,
     editor_border: Option<String>,
     /// image attachments for the next message: (label, image block)
     attachments: Vec<(String, serde_json::Value)>,

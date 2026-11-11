@@ -456,7 +456,7 @@ function ui.reset_style(name, spec) end
 ---@param default? boolean
 ---@return boolean
 function ui.confirm(prompt, default) end
----@param t {prompt?: string, placeholder?: string, busy_placeholder?: string, border?: mare.StyleName}
+---@param t {prompt?: string, placeholder?: string, busy_placeholder?: string, border?: mare.StyleName, shell?: {placeholder?: string, private_placeholder?: string, border?: mare.StyleName}|false}
 function ui.editor_config(t) end
 --- Register a renderer. kind: "tool:<name>", "message:user", "message:assistant", "message:thinking".
 ---@param kind string

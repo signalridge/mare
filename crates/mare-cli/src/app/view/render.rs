@@ -264,20 +264,27 @@ impl App {
         } else {
             self.editor_placeholder.clone().unwrap_or_else(|| "Ask mare anything… (@ files, / commands, ? keys)".into())
         };
-        // shell mode (SPEC §6.8, Claude Code bash mode): `!` on an empty input enters it; the
-        // marks become the prompt (`! ` / `!! `) and the border takes the accent color
+        // shell mode (SPEC §6.8, Claude Code bash mode; the look comes from the plugin that owns
+        // it): `!` on an empty input enters it; the marks become the prompt (`! ` / `!! `)
         let shell = self.editor.shell_level();
-        let bash_mode = shell > 0;
-        let placeholder = match shell {
-            0 => placeholder,
-            1 => "Shell command… (esc to leave shell mode)".into(),
-            _ => "Shell command, output kept out of the context… (esc to leave)".into(),
+        let style = self.shell_style.as_ref().filter(|_| shell > 0);
+        let placeholder = match style {
+            None => placeholder,
+            Some(s) if shell == 1 => s.placeholder.clone(),
+            Some(s) => s.private_placeholder.clone(),
         };
         let opts = EditorRenderOpts {
-            prompt: if bash_mode { format!("{} ", "!".repeat(shell as usize)) } else { self.editor_prompt.clone() },
+            prompt: if style.is_some() {
+                format!("{} ", "!".repeat(shell as usize))
+            } else {
+                self.editor_prompt.clone()
+            },
             placeholder,
             max_height: (self.height / 3).max(3),
-            border_color: if bash_mode { Some("MareAccent".into()) } else { self.editor_border.clone() },
+            border_color: match style {
+                Some(s) => s.border.clone(),
+                None => self.editor_border.clone(),
+            },
         };
         let r = self.editor.render(w, &theme, &opts);
         let mut editor_top = live.len();

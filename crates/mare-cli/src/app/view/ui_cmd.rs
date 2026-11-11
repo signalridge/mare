@@ -197,7 +197,7 @@ impl App {
                     self.editor.set_text(&text)
                 }
             }
-            UiCmd::EditorConfig { prompt, placeholder, busy_placeholder, border } => {
+            UiCmd::EditorConfig { prompt, placeholder, busy_placeholder, border, shell } => {
                 if let Some(p) = prompt {
                     self.editor_prompt = p;
                 }
@@ -209,6 +209,17 @@ impl App {
                 }
                 if border.is_some() {
                     self.editor_border = border;
+                }
+                match shell {
+                    Some(Some(style)) => {
+                        self.editor.enable_shell_mode();
+                        self.shell_style = Some(style);
+                    }
+                    Some(None) => {
+                        self.editor.disable_shell_mode();
+                        self.shell_style = None;
+                    }
+                    None => {}
                 }
             }
             UiCmd::EditorHint { text } => self.hint = if text.is_empty() { None } else { Some(text) },
