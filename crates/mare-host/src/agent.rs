@@ -7,6 +7,7 @@ use mlua::{Function, Lua, MultiValue, ObjectLike, Table, UserData, UserDataMetho
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
+use crate::child_params::{carry_param_rules, inherit_params};
 use crate::{Host, HostOptions};
 use mare_kernel::TapEvent;
 use mare_shared::lua::{json_to_lua, lua_to_json, rt_err};
@@ -263,14 +264,13 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
     let mut spec = lua_to_json(lua, Value::Table(opts.clone()))?;
     inherit_permissions(lua, &mut spec, inherited_preset);
     // inherit parent config, overlay `config` from opts
-    let mut config: serde_json::Value = lua
-        .globals()
-        .get::<Table>("mare")
-        .and_then(|m| m.get::<Value>("config"))
-        .ok()
+    let parent_config = lua.globals().get::<Table>("mare").and_then(|m| m.get::<Value>("config")).ok();
+    let mut config: serde_json::Value = parent_config
+        .clone()
         .and_then(|v| lua_to_json(lua, v).ok())
         .filter(|v| v.is_object())
         .unwrap_or_else(|| serde_json::json!({}));
+    let carried = carry_param_rules(lua, parent_config, &mut config)?;
     if let Some(over) = spec.get("config").cloned().filter(|v| v.is_object()) {
         mare_config::merge_json(&mut config, over);
     }
@@ -279,6 +279,7 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
             config[key] = serde_json::Value::String(v.into());
         }
     }
+    inherit_params(lua, &mut spec, &config);
     let (ev_tx, ev_rx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
     let (res_tx, res_rx) = oneshot::channel();
     let child_id = NEXT_CHILD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -323,6 +324,7 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
                         no_user_plugins: false,
                     },
                     parent_policy,
+                    carried,
                 )
                 .await
                 .map_err(|e| e.to_string())?;

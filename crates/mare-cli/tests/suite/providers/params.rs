@@ -337,41 +337,86 @@ async fn init_lua_rules_are_the_user_and_project_layers() {
     .await
 }
 
-/// A sub-agent's config crosses to its VM as JSON, which drops Lua functions: until the child
-/// loads the init.lua rules itself, `mare doctor`'s "model params" line warns whenever the config
-/// has a function mapping (or `when`). Built-in plugins' function mappings (the Anthropic thinking
-/// budget) are re-created in the child and don't warn.
+/// Runs a sub-agent on `opts` (a Lua table literal) to its end; the body it sent.
+async fn child_body(h: &Host, env: &TestEnv, server: &MockServer, opts: &str) -> Value {
+    global(h, "CWD", env.cwd.to_string_lossy().to_string());
+    let before = server.requests().len();
+    exec(
+        h,
+        &format!(
+            r#"local o = {opts}
+               o.prompt, o.cwd, o.no_session = "hi", CWD, true
+               local a = mare.agent.spawn(o)
+               a:wait()"#
+        ),
+    )
+    .await;
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), before + 1, "the child sent one request");
+    reqs.last().unwrap().json()
+}
+
+/// A sub-agent holds its parent's parameter rules, Lua functions included (the mapping and
+/// `when`, with what they capture: a local table, a global helper of the config chunk, `math`):
+/// on the parent's model it inherits the session's selection and sends the same mapped fields,
+/// byte for byte.
 #[tokio::test]
-async fn doctor_warns_that_sub_agents_lose_function_mappings() {
+async fn a_child_on_the_same_model_sends_the_parents_function_mapped_fields() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
         let h = params_host(&mut env, &server, json!({})).await;
-        global(&h, "C", mare_kernel::root_ctx(&h.kernel).unwrap());
-        const DOCTOR: &str = r#"local checks = {} C:emit("doctor", checks)
-            for _, c in ipairs(checks) do
-              if c.name == "model params" then return c.warn == true, c.detail end
-            end"#;
-        exec(&h, r#"LLM:set_model(nil, "anthropic/claude-sonnet-4-5", { save = false })"#).await;
-        let (warn, detail): (bool, String) = eval(&h, DOCTOR).await;
-        assert!(!warn && !detail.contains("sub-agents"), "built-in functions only: {detail}");
+        // what init.lua does, in a config chunk's own environment (isolated_env's shape)
         exec(
             &h,
-            r#"mare.config.param_rules = {
-                 { _where = "init.lua:7", match = "anthropic/*", define = { effort = { wire = { anthropic = function() end } } } },
-               }
-               mare.config.models = { ["openai/gpt-6.1-terra"] = { params = { effort = { options = {
-                 { value = "deep", wire = { responses = function() end } } } } } } }"#,
+            r#"local env = setmetatable({}, { __index = _G }) env._G = env
+               assert(load([==[
+                 local B = { budget = 4242, tag = "deep" }
+                 function shape(v) return B.tag .. ":" .. v end
+                 mare.config.param_rules = { { _where = "init.lua:3", _layer = "user",
+                   match = "openai/gpt-6.1-terra", when = function(m) return m.id:find("terra") ~= nil end,
+                   define = { effort = { only = { "low", "medium", "high", "deep" }, options = { { value = "deep",
+                     wire = { responses = function(req, c)
+                       req.body.reasoning = { effort = "high" }
+                       req.body.metadata = { variant = shape(c.value) }
+                       req.body.max_output_tokens = math.max(req.body.max_output_tokens or 0, B.budget)
+                     end } } } } } } }
+               ]==], "@init.lua", "t", env))()
+               LLM:set_model(nil, "openai/gpt-6.1-terra", { save = false })
+               LLM:set_effort(nil, "deep", { save = false })"#,
         )
         .await;
-        let (warn, detail): (bool, String) = eval(&h, DOCTOR).await;
-        assert!(warn, "{detail}");
-        assert!(
-            detail.ends_with(
-                "sub-agents don't inherit function mappings yet: effort (init.lua:7), effort (mare.model openai/gpt-6.1-terra)"
-            ),
-            "{detail}"
-        );
+        let parent = send(&h, &server, "openai/gpt-6.1-terra").await;
+        assert_eq!(parent["metadata"], json!({ "variant": "deep:deep" }), "{parent}");
+        assert_eq!(parent["max_output_tokens"], 4242, "{parent}");
+        let child = child_body(&h, &env, &server, r#"{ model = "openai/gpt-6.1-terra" }"#).await;
+        for field in ["reasoning", "metadata", "max_output_tokens"] {
+            assert_eq!(child[field].to_string(), parent[field].to_string(), "{field}: {child}");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `spawn{ params = }` is the child's agent layer: it overrides what the parent's session hands
+/// down on the same model, and the parent's session keeps its own value.
+#[tokio::test]
+async fn spawn_params_set_the_childs_agent_layer() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = params_host(&mut env, &server, json!({})).await;
+        exec(
+            &h,
+            r#"LLM:set_model(nil, "openai/gpt-6.1-terra", { save = false })
+               LLM:set_effort(nil, "high", { save = false })"#,
+        )
+        .await;
+        let child =
+            child_body(&h, &env, &server, r#"{ model = "openai/gpt-6.1-terra", params = { effort = "low" } }"#).await;
+        assert_eq!(child["reasoning"]["effort"], "low", "{child}");
+        let parent = send(&h, &server, "openai/gpt-6.1-terra").await;
+        assert_eq!(parent["reasoning"]["effort"], "high", "{parent}");
         h.shutdown().await;
     })
     .await

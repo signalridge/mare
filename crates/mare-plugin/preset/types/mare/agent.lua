@@ -6,8 +6,11 @@ mare.agent = {}
 --- The sub-agent's prompt (SPEC §5.5, its VM's agent layer): `persona` replaces the identity
 --- (interpolated), `sections` adds or shadows sections ({name, order, text, tag?, raw?,
 --- interpolate?, complete?}, text a string) for this sub-agent only, `system` is the whole prompt
---- (verbatim).
----@param opts {prompt: string, model?: string, effort?: string, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table}
+--- (verbatim). `params` are the sub-agent's model-parameter selections (its agent layer, above
+--- its config and below its own session): on the parent's current model it starts with the
+--- parent session's values, `effort` = `params.effort`, `params` wins. The parent's parameter
+--- rules (`mare.params{}`, `mare.model{ params = }`) reach it with their Lua functions.
+---@param opts {prompt: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table}
 ---@return {next_event: async fun(self): {name: string, payload: any}|nil, wait: async fun(self): {text: string, messages: table[], usage: table, error?: string}, cancel: fun(self), steer: fun(self, text: string): boolean}
 function mare.agent.spawn(opts) end
 --- The sub-agent rule the parent's approval dialog showed and the user chose to remember, once,

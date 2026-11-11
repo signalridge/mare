@@ -182,6 +182,13 @@ function LlmService:note_param(model, note) end
 --- Recent adjustments (clamped / passed as is / on a model switch), oldest first.
 ---@return {at_ms: number, model: string, param: string, from: any, to: any, kind: string}[]
 function LlmService:params_log() end
+--- What a sub-agent on `model_ref` starts with in its agent layer (mare-host asks at
+--- `mare.agent.spawn`; the spawn's `effort` and `params` go on top): this session's resolved
+--- values when it is the current model, nil for another model (that one uses its remembered
+--- values or defaults).
+---@param model_ref? string
+---@return table<string, any>|nil
+function LlmService:spawn_params(model_ref) end
 ---@async
 --- Retries per SPEC §8.1 (shared classifier; Retry-After over `retry_after_max_ms` fails at once;
 --- overloaded at most `overloaded_retries`; ±10% jitter; transport retries on a fresh connection);
