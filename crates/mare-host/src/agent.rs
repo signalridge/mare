@@ -25,6 +25,9 @@ pub enum ChildEvent {
     /// An approval the child needs (SPEC §5.9 part six): it bubbles up to the parent, which
     /// answers it through its own approval path (see [`ChildApproval`]).
     Approval(Box<ChildApproval>),
+    /// A call the child's own vote allowed with a per-call sandbox: do the parent's rules allow
+    /// it too (a shared rule escalates every child, see [`crate::shared_rule`])?
+    RuleCheck(Box<crate::shared_rule::RuleCheck>),
 }
 
 /// A child's `tool/approval` request, forwarded to the parent host. A child has no UI of its own;
@@ -41,6 +44,9 @@ pub struct ChildApproval {
     pub call: serde_json::Value,
     pub info: serde_json::Value,
     pub verdict: serde_json::Value,
+    /// the child runs with the parent's permission configuration (no spawn-time
+    /// `config.plugins.permissions`): the parent's rules may resolve the request
+    pub shares_rules: bool,
     /// the policy vote the child's `tool/approval` dispatch receives:
     /// `{decision = "allow", grant, amendment?}` | `{decision = "deny", abort?, unavailable?, reason?}`
     pub reply: oneshot::Sender<serde_json::Value>,
@@ -182,8 +188,16 @@ fn origin_of(child_id: u64, spec: &serde_json::Value) -> serde_json::Value {
 
 /// The child's `tool/approval` listener: every request goes to the parent and waits for its
 /// answer. Parent gone / channel closed → `unavailable` (a recorded deny, SPEC §3.2).
-fn bridge_approvals(host: &Host, tx: mpsc::UnboundedSender<ChildEvent>, origin: serde_json::Value) -> mlua::Result<()> {
+fn bridge_approvals(
+    host: &Host,
+    tx: mpsc::UnboundedSender<ChildEvent>,
+    origin: serde_json::Value,
+    shares_rules: bool,
+) -> mlua::Result<()> {
     let lua = host.lua();
+    if shares_rules {
+        crate::shared_rule::install(lua, tx.clone())?;
+    }
     let f = lua.create_async_function(move |lua, args: MultiValue| {
         let tx = tx.clone();
         let origin = origin.clone();
@@ -197,6 +211,7 @@ fn bridge_approvals(host: &Host, tx: mpsc::UnboundedSender<ChildEvent>, origin: 
                 verdict: a.pop().unwrap_or_default(),
                 info: a.pop().unwrap_or_default(),
                 call: a.pop().unwrap_or_default(),
+                shares_rules,
                 reply: rtx,
             };
             let gone = || {
@@ -204,13 +219,20 @@ fn bridge_approvals(host: &Host, tx: mpsc::UnboundedSender<ChildEvent>, origin: 
                     "reason": "approval required but the parent session can't answer" })
             };
             let (call, verdict) = (req.call.clone(), req.verdict.clone());
-            let vote = if tx.send(ChildEvent::Approval(Box::new(req))).is_ok() {
+            let mut vote = if tx.send(ChildEvent::Approval(Box::new(req))).is_ok() {
                 rrx.await.unwrap_or_else(|_| gone())
             } else {
                 gone()
             };
+            // resolved by a parent rule (no dialog): lifted like a fresh call the rule allows
+            let rule_lift = vote.as_object_mut().and_then(|o| o.remove("rule_lift"));
             if vote.get("decision").and_then(|d| d.as_str()) == Some("allow") {
-                lift_approved(&lua, &call, &verdict, vote.get("grant").and_then(|g| g.as_str()))?;
+                match rule_lift {
+                    Some(spec) => {
+                        crate::shared_rule::lift(&lua, &call, &spec)?;
+                    }
+                    None => lift_approved(&lua, &call, &verdict, vote.get("grant").and_then(|g| g.as_str()))?,
+                }
             }
             json_to_lua(&lua, &vote)
         }
@@ -304,6 +326,7 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
         let _ = tx.send(ChildEvent::Start { id: child_id, label });
     }
     let origin = origin_of(child_id, &spec);
+    let shares_rules = crate::shared_rule::shares_parent_rules(&spec);
     if spec.get("agent_label").is_none()
         && let Some(l) = origin.get("label").cloned()
     {
@@ -349,7 +372,7 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
                 // approvals bubble up to the parent (SPEC §5.9 part six)
                 if let Some(tx) = approvals {
                     // without the bridge nobody can answer: approvals stay `unavailable` (denied)
-                    if let Err(e) = bridge_approvals(&host, tx, origin) {
+                    if let Err(e) = bridge_approvals(&host, tx, origin, shares_rules) {
                         tracing::warn!("sub-agent approvals: {e}");
                     }
                 }
@@ -397,6 +420,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     lua.set_app_data(ChildEventsRx(std::sync::Mutex::new(Some(rx))));
     let t = lua.create_table()?;
     t.set("spawn", lua.create_function(spawn)?)?;
+    crate::proposed_rule::install(lua, &t)?;
     mare.set("agent", t)?;
     Ok(())
 }

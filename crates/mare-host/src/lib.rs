@@ -16,7 +16,9 @@ pub mod agent;
 mod approval_queue;
 mod config_error;
 mod plugin_failures;
+mod proposed_rule;
 mod request_gate;
+mod shared_rule;
 
 pub use config_error::ConfigError;
 pub use plugin_failures::ESSENTIAL_PLUGINS;
@@ -685,6 +687,12 @@ impl Host {
                     agent::ChildEvent::End { id, ok } => {
                         h.kernel.emit_json("agent/child-end", serde_json::json!({ "id": id, "ok": ok })).await
                     }
+                    agent::ChildEvent::RuleCheck(r) => {
+                        tokio::task::spawn_local(async move {
+                            let v = shared_rule::evaluate(&h, &r.call, &r.info).await;
+                            let _ = r.reply.send(v.unwrap_or_default());
+                        });
+                    }
                     agent::ChildEvent::Approval(a) => {
                         // announced before it can be dequeued: the answering side's removal is
                         // always the later event
@@ -711,7 +719,7 @@ impl Host {
     /// labelled with the agent) and Kimi CLI (`subagents/runner.py`: the root approval runtime
     /// answers a subagent's requests, tagged with its source).
     async fn answer_child_approval(self: &Arc<Self>, a: agent::ChildApproval) {
-        let agent::ChildApproval { origin, mut call, mut info, verdict, reply } = a;
+        let agent::ChildApproval { origin, mut call, mut info, verdict, shares_rules, reply } = a;
         if reply.is_closed() {
             return; // the child stopped (cancelled) while queued
         }
@@ -735,13 +743,20 @@ impl Host {
                 }),
             )
             .await;
-        let (vote, source) = match self.decide_child_approval(&call, &info, &verdict).await {
-            Ok(v) => v,
-            Err(e) => (
-                serde_json::json!({ "decision": "deny", "reason": format!("sub-agent approval failed: {e}") }),
-                "error",
-            ),
+        // a rule saved since the child asked (or one only the parent has) decides it like a fresh
+        // call; otherwise the parent's approval path answers (see shared_rule.rs)
+        let resolved = shared_rule::resolve_request(self, shares_rules, &call, &info).await;
+        let (vote, source) = match resolved {
+            Some(v) => (v, "rule"),
+            None => self.decide_child_approval(&call, &info, &verdict).await.unwrap_or_else(|e| {
+                (
+                    serde_json::json!({ "decision": "deny", "reason": format!("sub-agent approval failed: {e}") }),
+                    "error",
+                )
+            }),
         };
+        // "remember": the rule the dialog showed, handed to the persisting side (proposed_rule.rs)
+        let rule_token = vote.get("amendment").map(|r| proposed_rule::approve(self.lua(), r));
         let decision = match (s(&vote, "decision").as_deref(), vote.get("unavailable"), vote.get("abort")) {
             (Some("allow"), _, _) => s(&vote, "grant").unwrap_or_else(|| "allow".into()),
             (_, Some(serde_json::Value::Bool(true)), _) => "unavailable".into(),
@@ -756,6 +771,7 @@ impl Host {
                     "info": info,
                     "decision": decision,
                     "amendment": vote.get("amendment"),
+                    "rule_token": rule_token,
                     "source": source,
                     "reason": vote.get("reason"),
                     "origin": origin,
@@ -794,10 +810,13 @@ impl Host {
                     out[k] = true.into();
                 }
             }
+            // a remembered rule is the one proposed to (and shown by) the listener, never another
             if out["decision"] == "allow"
                 && let Value::Table(a) = v.get::<Value>("amendment")?
+                && let Some(proposed) = proposed_rule::snapshot(verdict)
+                && proposed_rule::is(&proposed, &mare_shared::lua::lua_to_json(lua, Value::Table(a))?)
             {
-                out["amendment"] = mare_shared::lua::lua_to_json(lua, Value::Table(a))?;
+                out["amendment"] = proposed;
             }
             return Ok((out, "policy"));
         }
@@ -807,6 +826,9 @@ impl Host {
             return Ok((child_unavailable("approval required but nobody can answer (headless)"), "none"));
         }
         let dialog: Function = lua.load(CHILD_APPROVAL_DIALOG).set_name("=child_approval").eval()?;
+        // the proposed rule, fixed now: the dialog shows this object and "remember" keeps it
+        let proposed = proposed_rule::snapshot(verdict);
+        let rule_text = proposed.as_ref().map(proposed_rule::describe);
         // one dialog at a time: wait for open dialogs to close; if ours is replaced by another
         // one (it ends without an answer while another started), ask again afterwards
         for _ in 0..10 {
@@ -814,7 +836,7 @@ impl Host {
             let before = self.waits.started.get();
             // (choice, key, the reason typed after an explicit deny)
             let (choice, key, why): (Option<String>, Option<String>, Option<String>) =
-                dialog.call_async((j(call)?, j(info)?, j(verdict)?)).await?;
+                dialog.call_async((j(call)?, j(info)?, j(verdict)?, rule_text.clone())).await?;
             let replaced = choice.is_none() && self.waits.started.get() > before + 1;
             if replaced {
                 continue;
@@ -828,7 +850,7 @@ impl Host {
                 "allow" | "allow_session" | "allow_amend" => {
                     let mut v = serde_json::json!({ "decision": "allow", "grant": d });
                     if d == "allow_amend"
-                        && let Some(a) = verdict.get("amendment").filter(|a| a.is_object())
+                        && let Some(a) = &proposed
                     {
                         v["amendment"] = a.clone();
                     }
@@ -1592,7 +1614,7 @@ fn child_unavailable(reason: &str) -> serde_json::Value {
 /// dialog, titled with the sub-agent and its task. Returns (choice | nil, key, reason | nil): an
 /// explicit Deny asks why, and the reason reaches the child's tool result.
 const CHILD_APPROVAL_DIALOG: &str = r#"
-return function(call, info, verdict)
+return function(call, info, verdict, rule)
     local o = call.origin or {}
     -- the source agent (Codex names the thread an approval comes from): label, the run it
     -- belongs to (a workflow's run / phase) and its task
@@ -1620,8 +1642,9 @@ return function(call, info, verdict)
         { key = "a", label = "this session" },
     }
     local by_key = { y = "allow", a = "allow_session", n = "deny" }
-    if verdict and verdict.amendment then
-        items[#items + 1] = "Allow and remember (A): " .. tostring(verdict.amendment.description or "this rule")
+    -- the proposed rule as its own fields say (the host renders it; never the child's description)
+    if rule then
+        items[#items + 1] = "Allow and remember (A): " .. rule
         choices[#choices + 1] = "allow_amend"
         keys[#keys + 1] = { key = "A", label = "remember" }
         by_key.A = "allow_amend"

@@ -155,8 +155,10 @@ return {
 			end
 			return out
 		end
+		-- coroutines judging a sub-agent's call for the host (rule_verdict): nothing is logged
+		local quiet = setmetatable({}, { __mode = "k" })
 		local function record(kind, data)
-			if ctx.session then
+			if ctx.session and not quiet[coroutine.running()] then
 				pcall(ctx.session.record, ctx.session, "permission/" .. kind, data)
 			end
 		end
@@ -1085,7 +1087,7 @@ return {
 					d[k] = v
 				end
 				record("auto", d)
-				return { decision = "allow", sandbox = sandbox }
+				return { decision = "allow", sandbox = sandbox, basis = basis }
 			end
 			if preset == "full-access" then
 				return auto_allow("full-access")
@@ -1238,7 +1240,15 @@ return {
 						sandbox = s
 					end
 				end
-				return auto_allow("rule", sandbox, { rule = rule.description or rule.argv or rule.tool })
+				local v = auto_allow("rule", sandbox, { rule = rule.description or rule.argv or rule.tool })
+				-- decided by this agent's own session-only rules (they never reach other agents)
+				for _, r in ipairs(P.session_rules) do
+					v.own_rule = v.own_rule or r == rule
+					for _, sg in ipairs(sv and sv.segs or {}) do
+						v.own_rule = v.own_rule or sg.rule == r
+					end
+				end
+				return v
 			end
 			if P.session_cache[key] then
 				return auto_allow("session approval", sandbox)
@@ -1304,24 +1314,6 @@ return {
 			P.approved.turn = {}
 		end)
 
-		-- a sub-agent's "always allow" rule, rebuilt here from the approved call (loaded on first use)
-		local child_rule_fn
-		local function child_rule()
-			child_rule_fn = child_rule_fn
-				or require("permissions.child_rule")({
-					prefix_of = prefix_of,
-					deny_args = DEFAULT_DENY_ARGS,
-					shell_tools = SHELL_TOOLS,
-					unconfined = function(name)
-						if not ctx.tools then
-							return false
-						end
-						local ok, _, _, u = pcall(ctx.tools.side_effect, ctx.tools, name)
-						return ok and u == true
-					end,
-				})
-			return child_rule_fn
-		end
 		ctx:on("tool/approval-result", function(ev)
 			local call, d = ev.call, ev.decision
 			local v = call and pending[call]
@@ -1353,8 +1345,12 @@ return {
 			-- "always allow" (Codex `core/src/exec_policy.rs:437-484`): a remembered rule goes into
 			-- the shared table, written by the top-level session — for a sub-agent's call too (its
 			-- request reaches us with `call.origin`), never from a child VM — so the parent, the
-			-- other sub-agents and later sessions all see it. A session-scoped rule stays with the
-			-- agent whose call it was, like "allow for this session" (SPEC §5.9 part six).
+			-- other sub-agents and later sessions all see it. A sub-agent's rule is the one it
+			-- proposed, exactly as the parent's dialog showed it: the host hands that object over
+			-- once, by the token of the answer (Codex `session/handlers.rs:381` persists the
+			-- approved amendment as proposed); a rule arriving any other way is not saved. A
+			-- session-scoped rule stays with the agent whose call it was, like "allow for this
+			-- session" (SPEC §5.9 part six).
 			if d == "allow_amend" and type(ev.amendment) == "table" then
 				local rule = copy(ev.amendment)
 				rule.description = nil
@@ -1365,11 +1361,7 @@ return {
 					end
 				elseif not child then
 					if not own then
-						local why
-						rule, why = child_rule()(call, ev.amendment)
-						if not rule then
-							ctx:log("info", "permissions: a sub-agent's rule was not saved: " .. tostring(why))
-						end
+						rule = mare.agent and mare.agent.take_rule and mare.agent.take_rule(ev.rule_token) or nil
 					end
 					if rule then
 						persist_rule(rule)
@@ -1732,6 +1724,22 @@ return {
 			--- check(call, info) -> the vote this plugin would cast (for UIs / tests)
 			check = function(_, _, call, info)
 				return vote(call, info or {})
+			end,
+			--- rule_verdict(call, info) -> {decision = "allow", sandbox} | {decision = "deny", reason}
+			--- | nil: what the configured and remembered rules decide about a call (this agent's
+			--- session-only rules aside); the host escalates a sub-agent sharing this configuration
+			--- by it (SPEC §5.9 part six; Codex `exec_policy.rs:413-427`)
+			rule_verdict = function(_, _, call, info)
+				shared.refresh()
+				local co = coroutine.running()
+				quiet[co], call_cwd = true, call.cwd
+				local v = vote(call, info or {})
+				quiet[co], call_cwd = nil, nil
+				if v.decision == "deny" then
+					return { decision = "deny", reason = v.reason }
+				elseif v.decision == "allow" and v.basis == "rule" and not v.own_rule then
+					return { decision = "allow", sandbox = v.sandbox or base_spec() }
+				end
 			end,
 		})
 	end,
