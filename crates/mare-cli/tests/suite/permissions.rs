@@ -158,6 +158,53 @@ async fn always_allow_persists_an_argv_prefix_rule() {
     .await
 }
 
+/// Two sessions saving "always allow" rules into the one shared rules file (SPEC §5.9 part six):
+/// each write re-reads the file under the lock and merges, so neither loses the other's rule —
+/// nor a rule written meanwhile by something else — and each sees the other's on its next vote.
+#[tokio::test]
+async fn two_writers_never_lose_a_saved_rule() {
+    local(async {
+        let env = TestEnv::new().await;
+        let a = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        let b = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        for h in [&a, &b] {
+            exec(h, VOTE).await;
+        }
+        // both loaded the (missing) file at startup; now another process adds a rule by hand
+        let file = env.home.path().join("state/permissions.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            json!({ "version": 1, "note": "kept", "rules": [{ "argv": ["make", "lint"], "decision": "allow" }] })
+                .to_string(),
+        )
+        .unwrap();
+        const SAVE: &str = r#"local c = BASH(CMD, "all", "x")
+            local v = VOTE(c)
+            C:emit("tool/approval-result", { call = c, decision = "allow_amend", amendment = v.amendment })"#;
+        global(&a, "CMD", "git push origin main");
+        global(&b, "CMD", "cargo publish --dry-run");
+        // interleaved: a and b save at the same time
+        tokio::join!(exec(&a, SAVE), exec(&b, SAVE));
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let mut argvs: Vec<String> =
+            doc["rules"].as_array().unwrap().iter().map(|r| r["argv"].as_array().unwrap()[0].to_string()).collect();
+        argvs.sort();
+        assert_eq!(argvs, ["\"cargo\"", "\"git\"", "\"make\""], "{doc}");
+        assert_eq!(doc["note"], "kept", "unknown fields survive");
+        // a sees b's rule (and the hand-written one) without restarting
+        let (cargo, make): (String, String) = eval(
+            &a,
+            r#"return VOTE(BASH("cargo publish", "all", "x")).decision, VOTE(BASH("make lint", nil, nil)).decision"#,
+        )
+        .await;
+        assert_eq!((cargo.as_str(), make.as_str()), ("allow", "allow"));
+        a.shutdown().await;
+        b.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn sequences_match_rules_per_segment() {
     local(async {

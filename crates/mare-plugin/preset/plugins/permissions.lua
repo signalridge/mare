@@ -131,25 +131,20 @@ return {
 		---------------------------------------------------------------------------
 		-- state.json through mare.state (locked, atomic; a corrupt file is never overwritten);
 		-- writes go through lib.save_state (never from a child, failures logged)
-		-- rules file: { version = 1, rules = {...}, ... } — unknown top-level fields and unknown
-		-- rule fields are kept verbatim when rewriting (SPEC §1 "格式能演进")
-		local RULES_VERSION = 1
-		local rules_doc = mare.json.decode(mare.fs.read(rules_file) or "") or {}
-		if type(rules_doc) ~= "table" then
-			rules_doc = {}
-		end
-		local saved_rules = type(rules_doc.rules) == "table" and rules_doc.rules or {}
+		-- rules file (the shared "always allow" table): locked read-merge-write and change
+		-- detection live in permissions.rules_file (SPEC §5.9 part six)
+		local shared = require("permissions.rules_file")(rules_file)
 		local function persist_rule(rule)
-			saved_rules[#saved_rules + 1] = rule
-			rules_doc.rules = saved_rules
-			rules_doc.version = math.max(tonumber(rules_doc.version) or 0, RULES_VERSION)
-			pcall(mare.fs.write, rules_file, mare.json.encode(rules_doc, { pretty = true }))
+			local ok, err = shared.add(rule)
+			if not ok then
+				ctx:log("warn", "permissions: could not save the rule: " .. tostring(err))
+			end
 		end
 		-- rule sources contributed by other plugins (service `add_rules`, removed on dispose)
 		local plugin_rules = {}
 		local function all_rules()
 			local out = {}
-			local lists = { cfg.rules or {}, saved_rules, P.session_rules }
+			local lists = { cfg.rules or {}, shared.list(), P.session_rules }
 			for _, src in ipairs(plugin_rules) do
 				lists[#lists + 1] = src
 			end
@@ -1275,6 +1270,7 @@ return {
 		-- the agent stores the last vote per call so the result handler knows the cache key
 		local pending = setmetatable({}, { __mode = "k" })
 		ctx:on("tool/before", function(call, info)
+			shared.refresh() -- rules another session or this session's parent saved since
 			call_cwd = call.cwd
 			local v = vote(call, info or {})
 			call_cwd = nil
@@ -1314,6 +1310,24 @@ return {
 			P.approved.turn = {}
 		end)
 
+		-- a sub-agent's "always allow" rule, rebuilt here from the approved call (loaded on first use)
+		local child_rule_fn
+		local function child_rule()
+			child_rule_fn = child_rule_fn
+				or require("permissions.child_rule")({
+					prefix_of = prefix_of,
+					deny_args = DEFAULT_DENY_ARGS,
+					shell_tools = SHELL_TOOLS,
+					unconfined = function(name)
+						if not ctx.tools then
+							return false
+						end
+						local ok, _, _, u = pcall(ctx.tools.side_effect, ctx.tools, name)
+						return ok and u == true
+					end,
+				})
+			return child_rule_fn
+		end
 		ctx:on("tool/approval-result", function(ev)
 			local call, d = ev.call, ev.decision
 			local v = call and pending[call]
@@ -1342,13 +1356,30 @@ return {
 					P.approved.turn = inc_union(P.approved.turn, granted)
 				end
 			end
+			-- "always allow" (Codex `core/src/exec_policy.rs:437-484`): a remembered rule goes into
+			-- the shared table, written by the top-level session — for a sub-agent's call too (its
+			-- request reaches us with `call.origin`), never from a child VM — so the parent, the
+			-- other sub-agents and later sessions all see it. A session-scoped rule stays with the
+			-- agent whose call it was, like "allow for this session" (SPEC §5.9 part six).
 			if d == "allow_amend" and type(ev.amendment) == "table" then
 				local rule = copy(ev.amendment)
 				rule.description = nil
+				local own = not (call and call.origin)
 				if rule.expires == "session" then
-					P.session_rules[#P.session_rules + 1] = rule
-				else
-					persist_rule(rule)
+					if own then
+						P.session_rules[#P.session_rules + 1] = rule
+					end
+				elseif not child then
+					if not own then
+						local why
+						rule, why = child_rule()(call, ev.amendment)
+						if not rule then
+							ctx:log("info", "permissions: a sub-agent's rule was not saved: " .. tostring(why))
+						end
+					end
+					if rule then
+						persist_rule(rule)
+					end
 				end
 			end
 			-- consecutive approvals of the same kind: offer a wider preset (Cursor CLI)
@@ -1698,6 +1729,7 @@ return {
 				end)
 			end,
 			rules = function()
+				shared.refresh()
 				return all_rules()
 			end,
 			--- check(call, info) -> the vote this plugin would cast (for UIs / tests)
