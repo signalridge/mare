@@ -157,6 +157,8 @@ fn an_unusable_database_is_set_aside_and_rebuilt() {
         let mut ix = Index::open(root).unwrap();
         assert!(matches!(ix.status(), Status::Rebuilt(_)), "{:?}", ix.status());
         assert!(ix.ensure_built(&[]).unwrap());
+        assert!(ix.take_notice().is_some(), "the rebuild is reported");
+        assert_eq!(ix.take_notice(), None, "once");
         assert_eq!(ids(&all(&ix)), ["a"]);
         let kept =
             std::fs::read_dir(root).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(".bad-"));
@@ -279,4 +281,63 @@ fn bench_500_sessions() {
         page.len()
     );
     assert!(list_ms < 100.0);
+}
+
+/// An index of an older schema (with the dropped `cost_usd` / `branch_count` columns) is set
+/// aside and rebuilt from the files, with one notice naming the reason.
+#[test]
+fn a_schema_bump_rebuilds_the_index_with_one_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    append(&root.join("--w--/a.jsonl"), &[header("a", "/w"), user("1", "x", 1)]);
+    let c = Connection::open(root.join(DB_NAME)).unwrap();
+    c.execute_batch("CREATE TABLE sessions (id, cost_usd, branch_count); PRAGMA user_version = 1;").unwrap();
+    drop(c);
+    let s = ready(root, &[]).unwrap();
+    let mut ix = s.lock().unwrap();
+    assert!(matches!(ix.status(), Status::Rebuilt(_)));
+    let why = ix.take_notice().expect("a notice");
+    assert!(why.contains("schema version 1"), "{why}");
+    assert_eq!(ix.take_notice(), None);
+    assert_eq!(ids(&all(&ix)), ["a"]);
+    let cols: Vec<String> = ix
+        .conn
+        .prepare("SELECT name FROM pragma_table_info('sessions')")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert!(!cols.iter().any(|c| c == "cost_usd" || c == "branch_count"), "{cols:?}");
+    drop(ix);
+    // reopened: the current schema, nothing to report
+    let again = Index::open(root).unwrap();
+    assert_eq!(again.status(), &Status::Ok);
+}
+
+/// The project scope lists the sessions of every directory under the repository's root, and
+/// only those; the cwd scope stays exact.
+#[test]
+fn project_scope_includes_subdirectories_of_the_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let sub = repo.join("crates/x");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let other = dir.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let root = dir.path().join("sessions");
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let (r, sb, o) = (s(&repo), s(&sub), s(&other));
+    append(&root.join("--r--/a.jsonl"), &[header("a", &r), user("1", "x", 1)]);
+    append(&root.join("--s--/b.jsonl"), &[header("b", &sb), user("1", "y", 2)]);
+    append(&root.join("--o--/c.jsonl"), &[header("c", &o), user("1", "z", 3)]);
+    let mut ix = Index::open(&root).unwrap();
+    ix.ensure_built(&[]).unwrap();
+    let list = |q: Query| ix.list(&Query { kinds: Kinds::Any, ..q }).unwrap().0;
+    // asked from the subdirectory, the repository root's sessions come along
+    let here = list(Query { project_root: Some(project_root(&sb)), ..Default::default() });
+    assert_eq!(ids(&here), ["b", "a"]);
+    assert_eq!(list(Query { cwd: Some(sb.clone()), ..Default::default() }).len(), 1);
+    assert_eq!(ids(&list(Query { project_root: Some(project_root(&o)), ..Default::default() })), ["c"]);
 }

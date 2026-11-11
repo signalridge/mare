@@ -38,7 +38,7 @@ pub use search::{content_snippet, file_contains};
 
 /// The database file's name in the sessions directory.
 pub const DB_NAME: &str = "index.sqlite";
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sessions (
@@ -49,8 +49,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   title TEXT, preview TEXT, labels TEXT NOT NULL DEFAULT '[]', archived_at INTEGER,
   model TEXT, provider TEXT, git_branch TEXT,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, seq INTEGER NOT NULL UNIQUE,
-  message_count INTEGER NOT NULL DEFAULT 0, branch_count INTEGER NOT NULL DEFAULT 0,
-  tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0, cost_usd REAL NOT NULL DEFAULT 0,
+  message_count INTEGER NOT NULL DEFAULT 0,
+  tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
   format_version INTEGER NOT NULL,
   indexed_len INTEGER NOT NULL, indexed_mtime INTEGER NOT NULL,
   verified_len INTEGER, verified_mtime INTEGER
@@ -64,8 +64,8 @@ INSERT OR IGNORE INTO kv (k, v) VALUES ('seq', 0);
 ";
 
 const COLS: &str = "id, path, kind, parent_id, run_id, cwd, project_root, title, preview, labels, archived_at, \
-    model, provider, git_branch, created_at, updated_at, seq, message_count, branch_count, tokens_in, tokens_out, \
-    cost_usd, format_version, indexed_len, indexed_mtime, verified_len, verified_mtime";
+    model, provider, git_branch, created_at, updated_at, seq, message_count, tokens_in, tokens_out, \
+    format_version, indexed_len, indexed_mtime, verified_len, verified_mtime";
 
 /// How the database was opened in this process.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,15 +188,13 @@ fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         updated_at: r.get(15)?,
         seq: r.get(16)?,
         message_count: r.get(17)?,
-        branch_count: r.get(18)?,
-        tokens_in: r.get(19)?,
-        tokens_out: r.get(20)?,
-        cost_usd: r.get(21)?,
-        format_version: r.get(22)?,
-        indexed_len: r.get(23)?,
-        indexed_mtime: r.get(24)?,
-        verified_len: r.get(25)?,
-        verified_mtime: r.get(26)?,
+        tokens_in: r.get(18)?,
+        tokens_out: r.get(19)?,
+        format_version: r.get(20)?,
+        indexed_len: r.get(21)?,
+        indexed_mtime: r.get(22)?,
+        verified_len: r.get(23)?,
+        verified_mtime: r.get(24)?,
     })
 }
 
@@ -205,7 +203,7 @@ fn write_row(c: &Connection, r: &Row) -> rusqlite::Result<()> {
         &format!(
             "INSERT OR REPLACE INTO sessions ({COLS}) VALUES \
              (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, \
-              ?23, ?24, ?25, ?26, ?27)"
+              ?23, ?24, ?25)"
         ),
         params![
             r.id,
@@ -226,10 +224,8 @@ fn write_row(c: &Connection, r: &Row) -> rusqlite::Result<()> {
             r.updated_at,
             r.seq,
             r.message_count,
-            r.branch_count,
             r.tokens_in,
             r.tokens_out,
-            r.cost_usd,
             r.format_version,
             r.indexed_len,
             r.indexed_mtime,
@@ -370,6 +366,8 @@ pub struct Index {
     root: PathBuf,
     status: Status,
     journal: String,
+    /// why the index had to be rebuilt, until [`Index::take_notice`] hands it out
+    notice: Option<String>,
 }
 
 impl Index {
@@ -378,6 +376,7 @@ impl Index {
     pub fn open(root: &Path) -> Result<Self> {
         std::fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
         let db = root.join(DB_NAME);
+        let mut notice = None;
         let (conn, journal, status) = match connect(&db) {
             Ok((c, fresh, j)) => (c, j, if fresh { Status::Created } else { Status::Ok }),
             Err(OpenError::Other(e)) => return Err(e.context(format!("opening {}", db.display()))),
@@ -388,14 +387,20 @@ impl Index {
                     Err(OpenError::Bad(e)) => anyhow::bail!("creating {}: {e}", db.display()),
                     Err(OpenError::Other(e)) => return Err(e.context(format!("creating {}", db.display()))),
                 };
+                notice = Some(why.clone());
                 (c, j, Status::Rebuilt(format!("{why}; old file kept as {}", bad.display())))
             }
         };
-        Ok(Self { conn, root: root.to_path_buf(), status, journal })
+        Ok(Self { conn, root: root.to_path_buf(), status, journal, notice })
     }
 
     pub fn status(&self) -> &Status {
         &self.status
+    }
+
+    /// The reason the index was rebuilt in this process (corrupt, or a schema version change), once: the caller shows the user one notice.
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
     }
 
     /// "wal", or "delete" where WAL couldn't be enabled
@@ -462,7 +467,6 @@ impl Index {
                     r.project_root = k.project_root.clone();
                 }
                 r.git_branch = k.git_branch.clone();
-                r.cost_usd = k.cost_usd;
             } else if let Some(&(len, mtime)) = old.checkpoints.get(&r.path) {
                 (r.verified_len, r.verified_mtime) = (Some(len), Some(mtime));
             }
@@ -505,7 +509,7 @@ impl Index {
                     let Some(mut r) = scan::parse_full(path)? else { return Ok(None) };
                     let o = old.as_ref().expect("old row");
                     (r.seq, r.verified_len, r.verified_mtime) = (o.seq, o.verified_len, o.verified_mtime);
-                    (r.git_branch, r.cost_usd) = (o.git_branch.clone(), o.cost_usd);
+                    r.git_branch = o.git_branch.clone();
                     if !o.cwd.is_empty() {
                         (r.cwd, r.project_root) = (o.cwd.clone(), o.project_root.clone());
                     }

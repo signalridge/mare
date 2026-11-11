@@ -385,6 +385,17 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             Ok(t)
         })?,
     )?;
+    // index_notice() -> reason | nil: why the index had to be rebuilt in this process (corrupt,
+    // schema version change, file missing), handed out once — the caller shows one notice.
+    // Opens the database if needed; reads no session file and builds nothing.
+    t.set(
+        "index_notice",
+        lua.create_function(|_, ()| {
+            let ix = mare_store::index::shared(&sessions_root()).map_err(rt_err)?;
+            let why = ix.lock().unwrap_or_else(|e| e.into_inner()).take_notice();
+            Ok(why)
+        })?,
+    )?;
     // index_rebuild() -> row count: every row re-derived from the session files (order and
     // checkpoints kept)
     t.set(

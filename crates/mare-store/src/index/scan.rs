@@ -38,10 +38,8 @@ pub struct Row {
     pub updated_at: i64,
     pub seq: i64,
     pub message_count: i64,
-    pub branch_count: i64,
     pub tokens_in: i64,
     pub tokens_out: i64,
-    pub cost_usd: f64,
     pub format_version: i64,
     /// reconcile watermark: the file's length (at a line boundary) and mtime (ns) when parsed
     pub indexed_len: i64,
@@ -63,10 +61,8 @@ impl Row {
             "updated": self.updated_at,
             "seq": self.seq,
             "messages": self.message_count,
-            "branches": self.branch_count,
             "tokens_in": self.tokens_in,
             "tokens_out": self.tokens_out,
-            "cost": self.cost_usd,
             "archived": self.archived_at.is_some(),
         });
         let m = v.as_object_mut().expect("object");
@@ -159,7 +155,6 @@ struct Line<'a> {
     #[serde(rename = "type", borrow)]
     ty: Option<Cow<'a, str>>,
     id: Option<Value>,
-    parent: Option<Value>,
     timestamp: Option<Value>,
     name: Option<String>,
     label: Option<String>,
@@ -208,7 +203,6 @@ fn first_text(content: &Value) -> Option<String> {
 struct Acc {
     labels: Vec<(String, String)>,
     archive_entry: Option<Option<i64>>,
-    last_msg: Option<Value>,
     new_messages: i64,
     saw_label: bool,
 }
@@ -273,13 +267,6 @@ fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
             let Some(m) = l.message else { return true };
             row.message_count += 1;
             acc.new_messages += 1;
-            if let (Some(p), Some(last)) = (&l.parent, &acc.last_msg)
-                && !p.is_null()
-                && p != last
-            {
-                row.branch_count += 1;
-            }
-            acc.last_msg = l.id.clone();
             if let Some(t) = num(&l.timestamp) {
                 row.updated_at = row.updated_at.max(t);
             }
@@ -455,7 +442,7 @@ mod tests {
     }
 
     /// Everything the picker shows comes from the file: counts, first own prompt, last name,
-    /// labels (cleared ones dropped), archive state, tokens, model, branches.
+    /// labels (cleared ones dropped), archive state, tokens, model.
     #[test]
     fn a_full_parse_derives_the_row_from_the_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -478,7 +465,7 @@ mod tests {
         );
         let r = parse_full(&p).unwrap().unwrap();
         assert_eq!((r.id.as_str(), r.kind.as_str(), r.cwd.as_str()), ("a", "main", "/w"));
-        assert_eq!((r.message_count, r.branch_count, r.tokens_in, r.tokens_out), (4, 1, 10, 3));
+        assert_eq!((r.message_count, r.tokens_in, r.tokens_out), (4, 10, 3));
         assert_eq!((r.created_at, r.updated_at, r.archived_at), (5, 9, Some(10)));
         assert_eq!(r.preview.as_deref(), Some("fix the parser"));
         assert_eq!(r.title.as_deref(), Some("Parser work"));

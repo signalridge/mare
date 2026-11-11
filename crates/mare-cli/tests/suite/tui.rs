@@ -1906,6 +1906,26 @@ async fn the_resume_picker_refreshes_when_the_background_reconcile_finds_session
     .await
 }
 
+/// An index of an older schema is set aside and rebuilt from the session files; the user sees
+/// one notice at startup, and the rows are back.
+#[tokio::test]
+async fn a_schema_change_rebuilds_the_index_and_says_so_once() {
+    local(async {
+        let mut t = Term::build(json!([]), json!({}), json!({}), 100, 24, |env| {
+            write_two_sessions(env);
+            let c = rusqlite::Connection::open(env.home.path().join("state/sessions/index.sqlite")).unwrap();
+            c.execute_batch("CREATE TABLE sessions (id, cost_usd, branch_count); PRAGMA user_version = 1;").unwrap();
+        })
+        .await;
+        t.until("the notice", |s| s.contains("session index rebuilt (schema version 1")).await;
+        // handed out once: the picker's own reconcile has nothing more to say
+        t.submit("/resume").await;
+        t.until("the picker", |s| s.contains("refactor the parser") && s.contains("fix the flaky test")).await;
+        assert_eq!(eval::<Option<String>>(&t.vt.host, "return mare.store.index_notice()").await, None);
+    })
+    .await
+}
+
 /// A read-only view (`-r` of a session another process holds) shows as a status-bar badge
 /// plus one notice, and a turn in it raises no error card.
 #[tokio::test]

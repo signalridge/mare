@@ -74,6 +74,8 @@ mare-store.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# writes an index of an older schema for the rebuild test
+rusqlite.workspace = true
 # in-process virtual terminal for the TUI e2e tests (Codex test_backend.rs VT100Backend)
 vt100.workspace = true
 insta.workspace = true
