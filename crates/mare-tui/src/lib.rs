@@ -8,6 +8,7 @@ pub mod highlight;
 pub mod image;
 pub mod keys;
 pub mod markdown;
+mod markdown_ascii;
 pub mod modes;
 pub mod out;
 pub mod render;

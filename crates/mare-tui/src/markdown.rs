@@ -11,6 +11,7 @@
 use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use super::highlight::highlight;
+use super::markdown_ascii::ASCII_GLYPHS;
 use super::style::*;
 
 fn options() -> Options {
@@ -286,6 +287,12 @@ impl<'t> Renderer<'t> {
         }
         if self.theme.icons == "nerd"
             && let Some((_, g)) = NERD.iter().find(|(k, _)| *k == key)
+        {
+            return g.to_string();
+        }
+        // emoji-ambiguous terminals (`emoji_wide = false`) select icons = "ascii" (SPEC §8.1)
+        if self.theme.icons == "ascii"
+            && let Some((_, g)) = ASCII_GLYPHS.iter().find(|(k, _)| *k == key)
         {
             return g.to_string();
         }
@@ -1514,6 +1521,23 @@ fn main() {
         // display math and the math fence are code cards (edge, source row, edge)
         assert!(p.iter().any(|l| l.contains("\\sum_i x_i")) && p.iter().any(|l| l.contains("a^2+b^2")), "{p:?}");
         assert_eq!(lines.iter().filter(|l| l.plain().starts_with('▄')).count(), 2, "{p:?}");
+    }
+
+    #[test]
+    fn ascii_icons_switch_the_symbols() {
+        let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut t = flavor(true);
+        t.icons = "ascii".into();
+        let doc = "- one\n  - two\n- [x] done\n- [ ] todo\n\n> quoted\n\n> [!WARNING]\n> careful\n\n---\n\n| a | b |\n|--|--|\n| 1 | 2 |\n";
+        let all = render_markdown(doc, 40, &t).iter().map(Line::plain).collect::<Vec<_>>().join("\n");
+        assert!(all.is_ascii(), "{all}");
+        assert!(
+            all.contains("* one") && all.contains("- two") && all.contains("[x] done") && all.contains("| quoted"),
+            "{all}"
+        );
+        // a user glyph override still wins
+        t.md.glyphs.insert("bullet1".into(), "+".into());
+        assert!(render_markdown("- one\n", 40, &t)[0].plain().starts_with("+ one"));
     }
 
     #[test]
