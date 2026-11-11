@@ -374,15 +374,21 @@ fn tiered_mcp_server(env: &TestEnv) -> (std::path::PathBuf, std::path::PathBuf) 
     let log = env.home.path().join("tiered_mcp.log");
     std::fs::write(
         &server,
-        r#"import json, sys, time
+        r#"import json, os, sys, time
 open(sys.argv[1], "a").write("start\n")
 delay = float(sys.argv[2])
+release = sys.argv[3] if len(sys.argv) > 3 else None
 for line in sys.stdin:
     m = json.loads(line)
     if "id" not in m:
         continue
     if m["method"] == "initialize":
         time.sleep(delay)
+        # parked until the test creates the release file (60 s cap, so a hang ends)
+        for _ in range(3000):
+            if release is None or os.path.exists(release):
+                break
+            time.sleep(0.02)
         r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}}
     elif m["method"] == "tools/list":
         r = {"tools": [
@@ -499,32 +505,58 @@ async fn mcp_non_direct_servers_connect_on_first_use() {
 /// returns at once while the server is still connecting, `/mcp` state says "connecting", and the
 /// tools join only after the turn that was running when the connect finished. A `required`
 /// server is waited for instead, without a time cap, so its tools are in the first request.
+///
+/// Ordering, not timing: the server's `initialize` answer is parked until the test creates a
+/// release file. A `direct` prompt must build its request (and finish) while the connect is still
+/// parked; a `required` one must not have built a request when the test releases it.
 #[cfg(unix)]
 #[tokio::test]
 async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
     local(async {
-        for (required, delay) in [(false, 6.0), (true, 0.8)] {
+        for required in [false, true] {
             let env = TestEnv::new().await;
             let (server, log) = tiered_mcp_server(&env);
+            let release = env.home.path().join("mcp-release");
             let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": {
-                "command": "python3", "args": [server.to_string_lossy(), log.to_string_lossy(), delay.to_string()],
+                "command": "python3",
+                "args": [server.to_string_lossy(), log.to_string_lossy(), "0", release.to_string_lossy()],
                 "tier": "direct", "required": required } } } } });
-            let h = env.host().config(cfg).no_session().build().await;
+            let script = serde_json::json!([{ "text": "first" }, { "text": "second" }]);
+            let h = env.host().faux(script).config(cfg).no_session().build().await;
             expose(&h);
-            let (took, declared, state): (f64, bool, String) = eval(
+            // what each request saw when it was built: (server state, mcp tool declared)
+            exec(
                 &h,
-                r#"local t0 = mare.task.clock()
-                   C:emit("request/prepare", {})
-                   local took = mare.task.clock() - t0
-                   C:emit("agent/turn-start", {})
-                   return took, T:get(nil, 'mcp__fake__echo') ~= nil, C:service("mcp"):status().servers[1].state"#,
+                r#"mare._builds = {}
+                   C:on("request/build", function(req)
+                     table.insert(mare._builds, { C:service("mcp"):status().servers[1].state, T:get(nil, 'mcp__fake__echo') ~= nil })
+                     return req
+                   end)"#,
             )
             .await;
             if required {
-                assert!(took >= 500.0 && declared && state == "connected", "required waited ({took:.0}ms, {state})");
+                // the prompt waits for the connect: parked, no request has been built yet
+                let (result, builds_when_released) = tokio::join!(h.prompt("hi", serde_json::json!({})), async {
+                    wait_until(WAIT_SECS, "the server to start connecting", || async { starts(&log) == 1 }).await;
+                    let n: i64 = eval(&h, "return #mare._builds").await;
+                    std::fs::write(&release, "go").unwrap();
+                    n
+                });
+                assert!(result.unwrap()["error"].is_null());
+                assert_eq!(builds_when_released, 0, "a required server is waited for before the first request");
+                let first: (String, bool) = eval(&h, "return mare._builds[1][1], mare._builds[1][2]").await;
+                assert_eq!(first, ("connected".to_string(), true), "its tools are in the first request");
             } else {
-                // the prepare step must not wait for the connect (6 s): a loose bound that still catches a wait
-                assert!(took < 4000.0 && !declared && state == "connecting", "no wait ({took:.0}ms, {state})");
+                // the connect is parked for the whole turn: the prompt must reach the provider anyway
+                wait_until(WAIT_SECS, "the server to start connecting", || async { starts(&log) == 1 }).await;
+                let result = h.prompt("hi", serde_json::json!({})).await.unwrap();
+                assert!(result["error"].is_null() && result["text"] == "first", "{result}");
+                assert!(!release.exists(), "the turn finished while the connect was still parked");
+                let first: (String, bool) = eval(&h, "return mare._builds[1][1], mare._builds[1][2]").await;
+                assert_eq!(first, ("connecting".to_string(), false), "the first request went out without the tools");
+                // a turn is running when the connect finishes: its tools wait for the boundary
+                exec(&h, r#"C:emit("agent/turn-start", {})"#).await;
+                std::fs::write(&release, "go").unwrap();
                 let during: bool = eval(
                     &h,
                     r#"local deadline = mare.task.clock() + 60000
@@ -543,6 +575,11 @@ async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
                 )
                 .await;
                 assert!(after, "tools declared from the next turn");
+                // and the next prompt's request carries them
+                let result = h.prompt("again", serde_json::json!({})).await.unwrap();
+                assert!(result["error"].is_null() && result["text"] == "second", "{result}");
+                let second: (String, bool) = eval(&h, "return mare._builds[2][1], mare._builds[2][2]").await;
+                assert_eq!(second, ("connected".to_string(), true), "the server joined on the next turn");
             }
             h.shutdown().await;
         }
