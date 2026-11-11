@@ -2,15 +2,62 @@
 //! socket registers itself as `<state>/peers/<pid>.json`. This module reads the registry (dropping
 //! entries whose process is gone) and holds this process's own entry; the frontend (mare-cli
 //! `peer.rs`) writes it. Lua: `mare.peers.list()` / `mare.peers.self()` for the `peers` plugin.
+//!
+//! Core knows no plugin's data: a plugin puts its own into the entry with
+//! `mare.peers.publish(namespace, fields)`, stored under `plugins.<namespace>` (dsh's
+//! `plugin:<package>` session records: one namespace per owner, the owner validates what it
+//! reads back). Readers keep whatever they don't know.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use mlua::{Lua, Table};
-use serde_json::Value;
+use serde_json::{Map, Value};
+use tokio::sync::watch;
 
 /// This session's registry entry, once registered.
 static SELF: Mutex<Option<Value>> = Mutex::new(None);
+
+/// What this VM's plugins published, by namespace (`plugins` in the entry): per Lua VM, not per
+/// process, because sub-agents run their own plugins in fresh VMs of the same process and must
+/// not overwrite the session's. A watch, so the registry writer (mare-cli `peer.rs`) rewrites the
+/// file when it changes.
+struct Published(watch::Sender<Map<String, Value>>);
+
+/// A namespace: one segment of dsh's plugin record grammar (lowercase letters, digits, `.`, `_`,
+/// `-`, starting with a letter or digit), by convention the publishing plugin's name.
+fn valid_namespace(ns: &str) -> bool {
+    let mut c = ns.chars();
+    c.next().is_some_and(|f| f.is_ascii_lowercase() || f.is_ascii_digit())
+        && c.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '.' | '_' | '-'))
+}
+
+fn sender(lua: &Lua) -> watch::Sender<Map<String, Value>> {
+    if let Some(p) = lua.app_data_ref::<Published>() {
+        return p.0.clone();
+    }
+    let tx = watch::channel(Map::new()).0;
+    lua.set_app_data(Published(tx.clone()));
+    tx
+}
+
+/// Replace namespace `ns` with `fields` (an object), or remove it (`None`). Other namespaces and
+/// the core fields are never touched.
+fn publish(lua: &Lua, ns: &str, fields: Option<Map<String, Value>>) {
+    sender(lua).send_if_modified(|m| match fields {
+        Some(f) if m.get(ns).and_then(Value::as_object) == Some(&f) => false,
+        Some(f) => {
+            m.insert(ns.to_string(), Value::Object(f));
+            true
+        }
+        None => m.remove(ns).is_some(),
+    });
+}
+
+/// Follow what this VM's plugins publish (`borrow_and_update()` for the current set).
+pub fn published(lua: &Lua) -> watch::Receiver<Map<String, Value>> {
+    sender(lua).subscribe()
+}
 
 pub fn dir() -> PathBuf {
     mare_shared::paths::state_dir().join("peers")
@@ -137,7 +184,8 @@ fn ensure_private_dir(d: &Path) -> std::io::Result<()> {
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let t = lua.create_table()?;
-    // list() -> { {name, pid, cwd, socket, status, started}, ... } (dead sessions pruned)
+    // list() -> { {name, pid, cwd, socket, mode, status, started, plugins?}, ... } (dead sessions
+    // pruned; `plugins` = what plugins published, absent in older entries)
     t.set("list", lua.create_function(|lua, ()| mare_shared::lua::json_to_lua(lua, &Value::Array(list())))?)?;
     // self() -> this session's entry, or nil when it isn't registered as a peer
     t.set(
@@ -148,6 +196,31 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         })?,
     )?;
     t.set("dir", lua.create_function(|_, ()| Ok(dir().to_string_lossy().into_owned()))?)?;
+    // publish(namespace, fields|nil): this process's `plugins.<namespace>` (replaced whole; nil
+    // removes it). Written with the next registry rewrite (throttled); kept but unwritten while
+    // the session isn't registered.
+    t.set(
+        "publish",
+        lua.create_function(|lua, (ns, fields): (String, Option<Table>)| {
+            if !valid_namespace(&ns) {
+                return Err(mlua::Error::runtime(format!(
+                    "mare.peers.publish: namespace {ns:?} must be lowercase letters, digits, `.`, `_`, `-`"
+                )));
+            }
+            let fields = match fields {
+                None => None,
+                Some(t) => match mare_shared::lua::lua_to_json(lua, mlua::Value::Table(t))? {
+                    Value::Object(m) => Some(m),
+                    Value::Array(a) if a.is_empty() => Some(Map::new()),
+                    _ => {
+                        return Err(mlua::Error::runtime("mare.peers.publish: fields must be a table of named fields"));
+                    }
+                },
+            };
+            publish(lua, &ns, fields);
+            Ok(())
+        })?,
+    )?;
     mare.set("peers", t)?;
     Ok(())
 }
@@ -179,5 +252,22 @@ mod tests {
         let l = list_in(d.path());
         assert_eq!(l.len(), 1);
         assert_eq!(l[0]["pid"], me);
+    }
+
+    /// An entry written before `plugins` existed still lists; fields this version doesn't know
+    /// (top-level or published) are kept as they are.
+    #[test]
+    fn older_and_newer_entries_both_list() {
+        let d = tempfile::tempdir().unwrap();
+        let me = std::process::id();
+        let old = format!(r#"{{"name":"w-1a2b","pid":{me},"cwd":"/w","socket":"/s","mode":"tui","started":1}}"#);
+        std::fs::write(d.path().join(format!("{me}.json")), old).unwrap();
+        let l = list_in(d.path());
+        assert_eq!((l.len(), l[0]["name"].as_str()), (1, Some("w-1a2b")));
+        assert!(l[0].get("plugins").is_none(), "{}", l[0]);
+        let newer = format!(r#"{{"name":"w","pid":{me},"future":true,"plugins":{{"x":{{"y":[1]}}}}}}"#);
+        std::fs::write(d.path().join(format!("{me}.json")), newer).unwrap();
+        let l = list_in(d.path());
+        assert_eq!((l[0]["future"].as_bool(), &l[0]["plugins"]["x"]["y"]), (Some(true), &serde_json::json!([1])));
     }
 }

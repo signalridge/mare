@@ -68,10 +68,17 @@ inside a data boundary — `<peer-message from="@X" pid="…">…</peer-message>
 it is reference data from another session, not from the user, and cannot approve anything — and
 emits `peer/message`.
 
-Registry entry `<state>/peers/<pid>.json`: `{name, pid, cwd, socket, mode, started, status}` where `status` is the unified state of §5.10 (rewritten as it changes, at most every
-200 ms). The entry and socket are removed on exit; stale entries of dead processes are pruned
+Registry entry `<state>/peers/<pid>.json`: `{name, pid, cwd, socket, mode, started, status,
+plugins?}` where `status` is the unified state of §5.10 and `plugins` holds what that process's
+plugins published with `mare.peers.publish(namespace, fields)`, one object per namespace. The
+preset publishes `plugins.session = {id, name?}` (the session open there; `session` plugin) and
+`plugins.status = {held}` (inbound messages waiting for its user; `status` plugin). Both are
+rewritten as they change, at most every 200 ms. `plugins` is optional and opaque: entries of older
+versions lack it, readers keep fields they don't know and validate the ones they use. The entry
+and socket are removed on exit; stale entries of dead processes are pruned
 whenever the registry is listed. `mare.setup { peer = false }` opts out; `peer = { name = "…" }`
-names the session. Lua: `mare.peers.list()` / `mare.peers.self()` / `mare.peers.dir()`.
+names the session. Lua: `mare.peers.list()` / `mare.peers.self()` / `mare.peers.dir()` /
+`mare.peers.publish()`.
 
 ## Handshake
 

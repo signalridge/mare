@@ -323,6 +323,27 @@ return {
 			end
 			publish()
 		end)
+		-- inbound peer messages waiting for this user's answer, in the peer registry entry
+		-- (`plugins.status.held`, SPEC §5.11): each held message ends released or rejected
+		if mare.peers then
+			local held = 0
+			local function set_held(n)
+				held = math.max(n, 0)
+				mare.peers.publish("status", { held = held })
+			end
+			set_held(0)
+			ctx:on("peer/held", function()
+				set_held(held + 1)
+			end)
+			for _, ev in ipairs({ "peer/released", "peer/rejected" }) do
+				ctx:on(ev, function()
+					set_held(held - 1)
+				end)
+			end
+			ctx:on_dispose(function()
+				mare.peers.publish("status", nil)
+			end)
+		end
 		ctx:on("agent/child-start", function(ev)
 			if type(ev) == "table" and ev.id then
 				children[ev.id] = ev.label or false

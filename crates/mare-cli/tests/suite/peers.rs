@@ -415,3 +415,40 @@ fn a_child_process_sends_to_its_own_session_and_the_message_is_held() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("MARE_PEER_SOCKET is not set"));
     s.shutdown();
 }
+
+/// Re-read the registry entry, as another process sees it, until `ok` holds (or panic after 20 s).
+fn registry_until(s: &Session, what: &str, ok: impl Fn(&Value) -> bool) -> Value {
+    let t0 = Instant::now();
+    loop {
+        let e: Value = std::fs::read_to_string(&s.json_path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(Value::Null);
+        if ok(&e) {
+            return e;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(20), "registry never showed {what}: {e}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// What a plugin publishes (`mare.peers.publish`) reaches the registry file other processes read,
+/// and follows it: the `session` plugin's open session across `/name` and `/new`.
+#[test]
+fn published_fields_reach_the_registry_and_stay_current() {
+    let mut s = session(json!([]), "");
+    let _wd = watchdog(s.child.id(), 50);
+    let state = s.primary.call("state.get", json!({}), |_| json!(null));
+    let first = state["result"]["session_id"].as_str().expect("a session id").to_string();
+    registry_until(&s, "the session id", |e| e["plugins"]["session"]["id"] == first.as_str());
+
+    s.primary.call("command.run", json!({ "text": "/name alpha" }), |_| json!(null));
+    registry_until(&s, "the new name", |e| e["plugins"]["session"]["name"] == "alpha");
+
+    s.primary.call("command.run", json!({ "text": "/new" }), |_| json!(null));
+    let e = registry_until(&s, "a new session", |e| {
+        e["plugins"]["session"]["id"].is_string() && e["plugins"]["session"]["id"] != first.as_str()
+    });
+    assert!(e["plugins"]["session"].get("name").is_none(), "the new session is unnamed: {e}");
+    s.shutdown();
+}

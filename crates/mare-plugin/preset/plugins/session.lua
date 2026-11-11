@@ -58,6 +58,20 @@ return {
 		D.pickers = require("session.pickers")(D)
 		require("session.startup")(D)
 
+		-- the open session in this process's peer registry entry (`plugins.session`): another
+		-- process's /resume can tell it is open here (SPEC §5.11)
+		if mare.peers then
+			local function publish()
+				mare.peers.publish("session", { id = S.id, name = S.name })
+			end
+			for _, ev in ipairs({ "session/start", "session/changed", "session/new", "session/loaded", "session/named" }) do
+				ctx:on(ev, publish)
+			end
+			ctx:on_dispose(function()
+				mare.peers.publish("session", nil)
+			end)
+		end
+
 		if ctx.commands then
 			D.rewind = require("session.rewind")(D)
 			require("session.commands")(D)
