@@ -65,13 +65,15 @@ local function args_text(a)
 	return ok and s or ""
 end
 
---- transform_messages(messages, model, tools, id_policy) -> converted copy
+--- transform_messages(messages, model, tools, id_policy, route?, default_route?) -> converted copy
 ---   - thinking from another model → plain text, never its signature (OpenAI reasoning likewise);
+---     with `route` (a provider with several routes) another route of the same model counts as
+---     another model; a message without a route went over `default_route`
 ---     server-side raw blocks of another provider are dropped
 ---   - tool call ids normalized for the target provider (calls and results together)
 ---   - calls to tools that are no longer offered → "called X(args)" text, and their results → text
 ---   - images → "Attachment: <path>" text when the model takes no images
-local function transform_messages(messages, model, tools, id_policy)
+local function transform_messages(messages, model, tools, id_policy, route, default_route)
 	local offered
 	if tools then
 		offered = {}
@@ -91,7 +93,9 @@ local function transform_messages(messages, model, tools, id_policy)
 	local out = {}
 	for _, m in ipairs(messages) do
 		if m.role == "assistant" then
-			local same = (m.provider == nil or m.provider == model.provider) and (m.model == nil or m.model == model.id)
+			local same = (m.provider == nil or m.provider == model.provider)
+				and (m.model == nil or m.model == model.id)
+				and (route == nil or (m.route or default_route) == route)
 			local content = {}
 			for _, b in ipairs(m.content or {}) do
 				if b.type == "thinking" then

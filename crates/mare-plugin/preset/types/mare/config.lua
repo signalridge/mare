@@ -137,6 +137,10 @@ function mare.tools.disable(names) end
 ---@field cost? {input?: number, output?: number, cache_read?: number, cache_write?: number} USD per 1M tokens
 ---@field edit_tool? "apply_patch"|"replace"
 ---@field alias? string another name: `/model <alias>`; with plain `params` values it pins them
+--- a provider with several routes (opencode-go): this model's route, above every other layer
+---@field route? "responses"|"anthropic"|"chat"
+--- Anthropic route: replay unsigned thinking within the current tool loop (overrides the route)
+---@field replay_unsigned_thinking? boolean
 --- this model's parameters: a definition (mare.ParamDef) adds or changes one, a plain value is
 --- its default (or, with `alias`, the value the alias pins)
 ---@field params? table<string, mare.ParamDef|string|boolean>
