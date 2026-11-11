@@ -1,0 +1,116 @@
+//! The startup gate: ready, blocked, recovered; the command-line prompt.
+
+use crate::app::*;
+
+/// Listen for what lifts a startup block (see [`StartupFailure`]): sends
+/// [`AppMsg::StartupRecovered`]. Returns the listener ids (removed once recovered).
+fn watch_startup_recovery(
+    host: &Arc<Host>,
+    tx: mpsc::UnboundedSender<AppMsg>,
+    kind: StartupFailure,
+) -> mlua::Result<Vec<u64>> {
+    let root = mare_kernel::root_ctx(&host.kernel)?;
+    let root_id = root.borrow::<mare_kernel::Ctx>()?.id;
+    let events: &[&str] = match kind {
+        StartupFailure::Resume => &["session/new", "session/loaded"],
+        StartupFailure::Trust => &["reload/done"],
+    };
+    let mut ids = vec![];
+    for &event in events {
+        let tx = tx.clone();
+        let reload = event == "reload/done";
+        let f = host.lua().create_function(move |_, args: mlua::MultiValue| {
+            // a reload with notices (a package, plugin or hook failed) leaves the block in place
+            let clean = !reload
+                || match args.into_iter().next() {
+                    Some(mlua::Value::Table(t)) => {
+                        t.get::<Option<mlua::Table>>("notices").ok().flatten().is_none_or(|n| n.raw_len() == 0)
+                    }
+                    _ => true,
+                };
+            if clean {
+                let _ = tx.send(AppMsg::StartupRecovered);
+            }
+            Ok(())
+        })?;
+        ids.push(host.kernel.on(root_id, event, f, -1000)?);
+    }
+    Ok(ids)
+}
+
+impl App {
+    /// While startup is in progress or blocked, Enter sends nothing and keeps nothing for later
+    /// (SPEC §3.3; pi `interactive-mode.ts` `handleStartupSubmit`): like every refused prompt,
+    /// "not sent: <reason>" in the transcript (a card while startup still sets the transcript
+    /// up) and the text back in the input box ([`crate::not_sent`]). A blocked startup never
+    /// traps the input: slash commands (/new, /resume, /reload, /quit, …) still run. True when
+    /// `text` was refused.
+    pub(in crate::app) fn refused_during_startup(&mut self, text: &str) -> bool {
+        let reason = match &self.startup_error {
+            Some(_) if text.trim_start().starts_with('/') => return false,
+            Some(error) => format!("startup is blocked: {error} — /new, /resume or /reload can fix it"),
+            None if self.starting => "startup is still in progress — press Enter once it's ready".into(),
+            None => return false,
+        };
+        crate::not_sent::restore(&mut self.editor, text);
+        if self.starting {
+            // the transcript is still being set up (a resumed session replaces it): a card
+            self.push_notice((format!("not sent: {reason}"), "warning".into(), Instant::now()));
+        } else {
+            let node = crate::not_sent::notice(&self.ui.theme.read().unwrap(), &reason);
+            self.handle_cmd(UiCmd::Print { node });
+        }
+        true
+    }
+
+    /// The command-line prompt: sent once startup is ready, in the input box when it's blocked.
+    pub(in crate::app) fn startup_prompt(&mut self, prompt: String) {
+        if self.starting || self.startup_error.is_some() {
+            self.startup_prompt = Some(prompt);
+        } else {
+            self.dispatch(prompt, Vec::new());
+        }
+    }
+
+    /// Startup is ready: prompts may be sent (the command-line prompt goes now).
+    pub(in crate::app) fn startup_ready(&mut self) {
+        self.starting = false;
+        if let Some(prompt) = self.startup_prompt.take() {
+            self.dispatch(prompt, Vec::new());
+        }
+    }
+
+    /// Startup failed: prompts are refused (slash commands still run) until what failed is
+    /// fixed; the command-line prompt goes into the input box instead of being sent.
+    pub(in crate::app) fn startup_failed(&mut self, error: String, kind: StartupFailure) {
+        self.starting = false;
+        self.startup_error = Some(error.clone());
+        if let Some(prompt) = self.startup_prompt.take()
+            && self.editor.text().trim().is_empty()
+        {
+            self.editor.set_text(&prompt);
+        }
+        self.push_notice((startup_blocked_notice(&error), "error".into(), Instant::now()));
+        if self.startup_watch.is_empty() {
+            match watch_startup_recovery(&self.host, self.app_tx.clone(), kind) {
+                Ok(ids) => self.startup_watch = ids,
+                Err(e) => tracing::warn!("startup recovery: {e}"),
+            }
+        }
+    }
+
+    /// The startup block lifted: prompts may be sent again; nothing is sent on its own.
+    pub(in crate::app) fn startup_recovered(&mut self) {
+        for id in self.startup_watch.drain(..) {
+            self.host.kernel.off(id);
+        }
+        if self.startup_error.take().is_some() {
+            self.push_notice(("Startup unblocked".into(), "info".into(), Instant::now()));
+        }
+    }
+}
+
+/// The notice while startup is blocked: what failed and what lifts it (nothing is held).
+fn startup_blocked_notice(error: &str) -> String {
+    format!("Startup blocked: {error} — /new, /resume or /reload can fix it; prompts are not sent until then")
+}

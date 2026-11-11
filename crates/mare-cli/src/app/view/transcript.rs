@@ -1,0 +1,272 @@
+//! The Ctrl+T transcript overlay.
+
+use crate::app::*;
+
+pub(in crate::app) struct TranscriptCache {
+    width: usize,
+    /// blocks rendered into `prefix`
+    blocks: usize,
+    prefix: Vec<Line>,
+}
+
+#[derive(Default)]
+pub(in crate::app) struct TranscriptSearch {
+    query: String,
+    typing: bool,
+    matches: Vec<usize>,
+}
+
+impl App {
+    // --------------------------------------------------------------
+    // Ctrl+T transcript (alternate screen, expanded content)
+    // --------------------------------------------------------------
+    pub(super) fn transcript_lines(&mut self) -> Vec<Line> {
+        let theme = self.theme();
+        let w = self.width.saturating_sub(2).max(20);
+        let frame = self.anim_frame();
+        let help = "↑/↓ PgUp/PgDn g/G, / search, y copy, Esc to close";
+        if let Some((title, node)) = &self.transcript_src {
+            let mut lines = vec![Line::styled(format!(" {title} — {help}"), theme.fg("dim")), Line::empty()];
+            lines.extend(render_node(node, w, &theme, frame).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])));
+            return lines;
+        }
+        // committed blocks never change: render them once per open overlay (and width)
+        let committed = self.committed.min(self.blocks.len());
+        let stale = self.tcache.as_ref().is_none_or(|c| c.width != w || c.blocks > committed);
+        if stale {
+            self.tcache = Some(TranscriptCache {
+                width: w,
+                blocks: 0,
+                prefix: vec![
+                    match &self.transcript_hint {
+                        Some(h) => Line::styled(format!(" Transcript · {h} — {help}"), theme.fg("dim")),
+                        None => Line::styled(format!(" Transcript (expanded) — {help}"), theme.fg("dim")),
+                    },
+                    Line::empty(),
+                ],
+            });
+        }
+        let c = self.tcache.as_mut().expect("just set");
+        for b in &mut self.blocks[c.blocks..committed] {
+            c.prefix.extend(b.render(w, &theme, frame, true).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])));
+            c.prefix.push(Line::empty());
+        }
+        c.blocks = committed;
+        let mut lines = c.prefix.clone();
+        for b in &mut self.blocks[committed..] {
+            lines.extend(b.render(w, &theme, frame, true).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])));
+            lines.push(Line::empty());
+        }
+        lines
+    }
+
+    /// Ctrl+T: expanded transcript on the alternate screen. Non-blocking — the event loop keeps
+    /// running (streaming, agent, plugins); content refreshes as blocks change.
+    pub(in crate::app) fn transcript_overlay(&mut self) {
+        self.tframe.clear();
+        mare_tui::modes::set_alt_screen(true);
+        let n = self.transcript_lines().len();
+        self.transcript = Some(n.saturating_sub(self.height.saturating_sub(1)));
+    }
+
+    /// Ctrl+O on output already in the scrollback: the transcript, scrolled to block `i`, with a
+    /// header that says why it opened (it doesn't claim the scrollback was expanded).
+    pub(in crate::app) fn transcript_at(&mut self, i: usize) {
+        self.transcript_hint = Some("already in the scrollback, which can't be redrawn — full output here".into());
+        self.tcache = None;
+        self.tframe.clear();
+        mare_tui::modes::set_alt_screen(true);
+        let n = self.transcript_lines().len();
+        let theme = self.theme();
+        let w = self.width.saturating_sub(2).max(20);
+        let frame = self.anim_frame();
+        // the overlay's two header lines, then each block followed by a blank line
+        let mut line = 2;
+        for b in self.blocks.iter_mut().take(i) {
+            line += b.render(w, &theme, frame, true).len() + 1;
+        }
+        let max_top = n.saturating_sub(self.height.saturating_sub(1));
+        self.transcript = Some(line.min(max_top));
+    }
+
+    pub(in crate::app) fn close_transcript(&mut self) {
+        self.transcript_hint = None;
+        self.tframe.clear();
+        self.transcript = None;
+        self.tcache = None;
+        self.tsearch = None;
+        self.transcript_src = None;
+        *self.ui.transcript_title.write().unwrap() = None;
+        mare_tui::modes::set_alt_screen(false);
+        self.renderer.invalidate();
+    }
+
+    /// Ctrl+T `y`: the message at the reading position (a third down the page, like search) as
+    /// `copy/request {text, kind, from = "transcript"}` for the `copy` plugin (SPEC §6.5.2, after
+    /// pi tree-selector.ts:1226) — the Markdown source when the block has one, else its text.
+    fn copy_transcript_message(&mut self) {
+        if self.transcript_src.is_some() {
+            return;
+        }
+        let page = self.height.saturating_sub(1).max(1);
+        let at = self.transcript.unwrap_or(0) + page / 3;
+        let theme = self.theme();
+        let w = self.width.saturating_sub(2).max(20);
+        let frame = self.anim_frame();
+        // the overlay's two header lines, then each block followed by a blank line
+        let mut line = 2;
+        let mut found = self.blocks.len().checked_sub(1);
+        for (i, b) in self.blocks.iter_mut().enumerate() {
+            let n = b.render(w, &theme, frame, true).len() + 1;
+            if at < line + n {
+                found = Some(i);
+                break;
+            }
+            line += n;
+        }
+        let Some(b) = found.and_then(|i| self.blocks.get_mut(i)) else { return };
+        let text = match &b.md {
+            Some(md) => md.text().to_string(),
+            None => b.render(w, &theme, frame, true).iter().map(|l| l.plain()).collect::<Vec<_>>().join("\n"),
+        };
+        if text.trim().is_empty() {
+            return;
+        }
+        let kind = b.kind.clone();
+        self.emit("copy/request", serde_json::json!({ "text": text, "kind": kind, "from": "transcript" }));
+    }
+
+    pub(in crate::app) fn handle_transcript_key(&mut self, k: KeyEvent) {
+        let page = self.height.saturating_sub(1).max(1);
+        let ctrl_c = k.code == KeyCode::Char('c') && k.modifiers.contains(Modifiers::CONTROL);
+        // typing a search query: `/` opened it, Enter jumps to the first match, Esc cancels
+        if self.tsearch.as_ref().is_some_and(|se| se.typing) {
+            match k.code {
+                KeyCode::Escape => self.tsearch = None,
+                _ if ctrl_c => self.tsearch = None,
+                KeyCode::Backspace => {
+                    if let Some(se) = self.tsearch.as_mut() {
+                        se.query.pop();
+                    }
+                }
+                KeyCode::Enter => {
+                    let lines = self.transcript_lines();
+                    let max_top = lines.len().saturating_sub(page);
+                    let se = self.tsearch.as_mut().expect("checked");
+                    se.typing = false;
+                    se.matches = mare_tui::search::find(&lines, &se.query);
+                    let from = self.transcript.unwrap_or(0);
+                    if let Some(m) = mare_tui::search::step(&se.matches, from, false) {
+                        self.transcript = Some(m.saturating_sub(page / 3).min(max_top));
+                    }
+                }
+                KeyCode::Char(c) if !k.modifiers.contains(Modifiers::CONTROL) => {
+                    if let Some(se) = self.tsearch.as_mut() {
+                        se.query.push(c);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        let max_top = self.transcript_lines().len().saturating_sub(page);
+        match k.code {
+            KeyCode::Char('/') => {
+                self.tsearch = Some(TranscriptSearch { typing: true, ..Default::default() });
+                return;
+            }
+            KeyCode::Char('y') if !k.modifiers.contains(Modifiers::CONTROL) => {
+                self.copy_transcript_message();
+                return;
+            }
+            KeyCode::Char(c @ ('n' | 'N')) if self.tsearch.is_some() => {
+                let back = c == 'N';
+                let se = self.tsearch.as_ref().expect("checked");
+                // the match at the reading position (a third down the page) is the current one
+                let cur = self.transcript.unwrap_or(0) + page / 3;
+                let from = if back { cur } else { cur + 1 };
+                if let Some(m) = mare_tui::search::step(&se.matches, from, back) {
+                    self.transcript = Some(m.saturating_sub(page / 3).min(max_top));
+                }
+                return;
+            }
+            // Esc first clears an active search, then closes the overlay
+            _ if (k.code == KeyCode::Escape || ctrl_c) && self.tsearch.is_some() => {
+                self.tsearch = None;
+                return;
+            }
+            _ => {}
+        }
+        let Some(top) = self.transcript.as_mut() else { return };
+        match k.code {
+            // Ctrl+C closes it like Esc (SPEC §6.8.1 row 6)
+            _ if ctrl_c => self.close_transcript(),
+            KeyCode::Escape | KeyCode::Char('q') => self.close_transcript(),
+            KeyCode::Char('t') if k.modifiers.contains(Modifiers::CONTROL) => self.close_transcript(),
+            KeyCode::Up | KeyCode::Char('k') => *top = top.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => *top = (*top + 1).min(max_top),
+            KeyCode::PageUp | KeyCode::Char('b') => *top = top.saturating_sub(page),
+            KeyCode::PageDown | KeyCode::Char(' ') | KeyCode::Char('f') => *top = (*top + page).min(max_top),
+            KeyCode::Char('g') | KeyCode::Home => *top = 0,
+            KeyCode::Char('G') | KeyCode::End => *top = max_top,
+            _ => {}
+        }
+    }
+
+    pub(super) fn render_transcript(&mut self) {
+        let lines = self.transcript_lines();
+        let page = self.height.saturating_sub(1).max(1);
+        let top = self.transcript.unwrap_or(0).min(lines.len().saturating_sub(page));
+        let color = self.renderer.color;
+        let theme = self.theme();
+        // a search reserves the last row for its prompt / match count
+        let (rows, status) = match &self.tsearch {
+            Some(se) => {
+                let text = if se.typing {
+                    format!("/{}", se.query)
+                } else if se.matches.is_empty() {
+                    format!("/{}  no matches", se.query)
+                } else {
+                    let cur = top + page / 3;
+                    let i = se.matches.iter().position(|&m| m >= cur.min(top + page)).unwrap_or(0);
+                    format!("/{}  {} of {}  n/N next/previous, Esc clears", se.query, i + 1, se.matches.len())
+                };
+                (page.saturating_sub(1).max(1), Some(Line::styled(text, theme.style("MareAccent"))))
+            }
+            None => (page, None),
+        };
+        let query = self.tsearch.as_ref().filter(|se| !se.typing).map(|se| se.query.as_str()).unwrap_or("");
+        let hl = theme.style("MareAccent").reverse();
+        // the screen as rows of bytes, diffed against the last frame: scrolling or a streaming
+        // block rewrites only the rows that changed, an unchanged frame writes nothing
+        let mut frame: Vec<String> = vec![String::new(); page + 1];
+        for (i, l) in lines.iter().skip(top).take(rows).enumerate() {
+            let shown = if query.is_empty() { l.clone() } else { mare_tui::search::highlight(l, query, hl) };
+            frame[i] = line_to_ansi(&shown, self.width, color);
+        }
+        if let Some(st) = status {
+            frame[page] = line_to_ansi(&st, self.width, color);
+        }
+        let full = self.tframe.len() != frame.len() || self.tframe_width != self.width;
+        let mut s = String::new();
+        for (i, row) in frame.iter().enumerate() {
+            if !full && self.tframe.get(i) == Some(row) {
+                continue;
+            }
+            // erase after an SGR reset, so no leftover background paints the cleared cells
+            let _ = std::fmt::Write::write_fmt(&mut s, format_args!("\x1b[{};1H\x1b[0m\x1b[2K", i + 1));
+            s.push_str(row);
+        }
+        if full {
+            s.insert_str(0, "\x1b[H\x1b[0m\x1b[2J");
+        }
+        self.tframe = frame;
+        self.tframe_width = self.width;
+        if s.is_empty() {
+            return;
+        }
+        s.insert_str(0, "\x1b[?2026h");
+        s.push_str("\x1b[?2026l");
+        mare_tui::out::write(s.into_bytes());
+    }
+}
