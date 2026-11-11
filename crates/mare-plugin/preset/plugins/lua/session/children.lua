@@ -8,7 +8,10 @@ return function(D)
 	--- stored as `<session dir>/agents/<run_id>/<seq>-<label>.jsonl` in the normal session
 	--- format, written and locked through the same store. spec = {run_id, seq, label, meta?}.
 	--- handle: {path, id, append(entry, opts), close()} — `append` takes ordinary entries
-	--- (e.g. {type="message", message=...}); ids/parents are filled in.
+	--- (e.g. {type="message", message=...}); ids/parents are filled in. The file carries the
+	--- session's open/close markers ({type="state"} "running" now, "closed" on close), so a
+	--- reader (the agents list) tells a running, a finished and a crashed sub-agent apart by the
+	--- same rule as a resumed session (SPEC §3.6 part four).
 	function session.child(_, caller, spec)
 		assert(type(spec) == "table" and spec.run_id, "session:child needs run_id")
 		local label = tostring(spec.label or "agent"):gsub("[^%w%-_.]", "-")
@@ -26,6 +29,7 @@ return function(D)
 			label = spec.label,
 			meta = spec.meta,
 		}, { sync = true })
+		file:append({ type = "state", state = "running", timestamp = mare.task.now() }, { sync = true })
 		local last
 		local h = { path = path, id = id }
 		function h.append(entry, opts)
@@ -41,6 +45,7 @@ return function(D)
 			local f = file
 			file = nil
 			if f then
+				pcall(f.append, f, { type = "state", state = "closed", timestamp = mare.task.now() }, { sync = true })
 				pcall(f.close, f)
 			end
 		end

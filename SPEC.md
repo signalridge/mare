@@ -1398,7 +1398,7 @@ return { reviewed = #reviews, confirmed = verified }
 #### 三、记录和事件（照 dsh）
 
 - **会话记录**：父会话的 JSONL 里写 `workflow/run-start`，每个成员的 `agent-start` 和 `agent-end` 按 seq 配对，结果拿到、资源全部清理完之后才写 `run-end`。规则是：每次运行只有一个 start；成员 seq 唯一；还有成员没结束时，不能写运行结束。日志尾部缺少 end，表示运行被中断，不算文件损坏。第一次写入失败后，这次运行就不再写记录，保证日志要么为空，要么是一段合法的前缀。
-- **子代理对话**：每个子代理的完整对话存成子会话，路径是 `<会话目录>/agents/<run-id>/<seq>-<label>.jsonl`，可以单独打开。
+- **子代理对话**：每个子代理的完整对话存成子会话，路径是 `<会话目录>/agents/<run-id>/<seq>-<label>.jsonl`，可以单独打开。文件里和主会话一样有打开 / 关闭标记（`session:child` 建文件时写 `{type="state", state="running"}`，`close()` 时写 `closed`），所以 agents 列表按续接的同一条规则区分运行中、已结束和崩溃（最后一个 `running` 后面没有 `closed`，且不再有写入方）。
 - **不做恢复，不做已保存的 workflow，不做 token 预算**：dsh 也把这三项列为暂缓。进程重启后，运行不会继续，只会显示为已中断。
 - **事件**：`workflow/start`、`workflow/phase`、`workflow/log`、`workflow/agent-start`、`workflow/agent-end`、`workflow/end`，都是只读快照，监听器拿不到取消的权限；每个监听器各自隔离，出错只记日志。`status` 插件根据这些事件把状态设为 working，message 写成 `workflow 3/7`。
 
