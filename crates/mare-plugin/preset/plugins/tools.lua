@@ -1059,12 +1059,24 @@ return {
 		function tools.with_file_lock(_, _, paths, fn)
 			local keys, seen = {}, {}
 			for _, p in ipairs(paths) do
-				-- the file's identity when it exists (two spellings of one file share a lock); a
-				-- file still to be created is keyed by its resolved path
-				local k = mare.fs.identity(p) or mare.fs.realpath(p)
-				if not seen[k] then
-					seen[k] = true
-					keys[#keys + 1] = k
+				-- always the resolved path: an atomic write renames a new file over the old one, so
+				-- the identity changes under a waiting caller and can't be the only key; plus the
+				-- identity when the file exists, so two hard-linked names still share a lock
+				-- (the canonical directory plus the name: the same before and after the file exists,
+				-- which a canonicalized file path is not)
+				local id = mare.fs.identity(p)
+				local abs = mare.fs.resolve(p)
+				local dir, name = abs:match("^(.*)[/\\]([^/\\]+)$")
+				local real = dir and dir ~= "" and (mare.fs.realpath(dir) .. "/" .. name) or mare.fs.realpath(abs)
+				local ks = { "path:" .. real }
+				if id then
+					ks[2] = "id:" .. tostring(id)
+				end
+				for _, k in ipairs(ks) do
+					if not seen[k] then
+						seen[k] = true
+						keys[#keys + 1] = k
+					end
 				end
 			end
 			table.sort(keys)

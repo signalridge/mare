@@ -811,6 +811,42 @@ async fn apply_patch_and_edit_of_one_file_are_queued_not_stale() {
     .await
 }
 
+/// The per-file lock holds across an atomic write: the writer renames a new file over the old one
+/// (a new identity), and a caller that arrives after the rename still waits for the lock instead
+/// of keying it by the new identity and running alongside (a flaky stale error on Linux CI).
+#[tokio::test]
+async fn the_file_lock_holds_across_an_atomic_rewrite() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("r.txt"), "one\n").unwrap();
+        let h = host(&env).await;
+        let order: String = eval(
+            &h,
+            r#"local log, tx, rx = {}, mare.task.channel()
+               local a = mare.task.spawn(function()
+                 T:with_file_lock(nil, { "r.txt" }, function()
+                   mare.fs.write("r.txt", "two\n", { atomic = true })
+                   log[#log + 1] = "a-wrote"
+                   rx:recv()
+                   log[#log + 1] = "a-done"
+                 end)
+               end)
+               for _ = 1, 6000 do if #log > 0 then break end mare.task.sleep(10) end
+               local b = mare.task.spawn(function()
+                 T:with_file_lock(nil, { "r.txt" }, function() log[#log + 1] = "b" end)
+               end)
+               mare.task.sleep(100)
+               tx:send(true)
+               a:wait(); b:wait()
+               return table.concat(log, ",")"#,
+        )
+        .await;
+        assert_eq!(order, "a-wrote,a-done,b", "the second caller ran inside the first one's lock");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// editing a hard-linked file updates the shared content (written in place, not renamed over)
 #[cfg(unix)]
 #[tokio::test]
