@@ -453,7 +453,9 @@ async fn a_request_interrupted_by_a_crash_is_retried_with_the_same_id_and_counte
                 break g[i + 5..].split('"').next().unwrap().to_string();
             }
             assert!(child.try_wait().unwrap().is_none(), "mare exited before the request was in flight");
-            assert!(t0.elapsed() < std::time::Duration::from_secs(30), "the request never got in flight");
+            // a ceiling only (a debug build starting under a loaded machine takes tens of seconds);
+            // the marker is the condition
+            assert!(t0.elapsed() < std::time::Duration::from_secs(100), "the request never got in flight");
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
         child.kill().unwrap(); // SIGKILL mid-request: no cleanup

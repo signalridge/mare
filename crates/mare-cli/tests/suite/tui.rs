@@ -13,6 +13,10 @@ use serde_json::{Value, json};
 
 use crate::common::*;
 
+/// Ceiling of every wait on the app (a condition poll, not a sleep): generous so a loaded
+/// machine finishes first, and a real hang still fails with the screen in the message.
+const WAIT: Duration = Duration::from_secs(60);
+
 /// The app plus a virtual terminal with scrollback.
 struct Term {
     vt: Vt,
@@ -59,7 +63,7 @@ impl Term {
 
     /// Draw frames until `f(screen)` holds (polling with a deadline; no fixed sleeps).
     async fn until(&mut self, what: &str, f: impl Fn(&str) -> bool) {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + WAIT;
         loop {
             self.step().await;
             if f(&self.screen()) {
@@ -119,7 +123,7 @@ impl Term {
 
     /// Wait until the turn started by the last [`Self::submit`] has ended, then draw.
     async fn idle(&mut self) {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + WAIT;
         loop {
             self.step().await;
             if self.vt.turns_ended() > self.ended && !self.vt.busy() {
@@ -555,7 +559,7 @@ async fn double_esc_never_overwrites_a_draft() {
         t.until("the rewind picker", |s| s.contains("Rewind the conversation") && s.contains("question one")).await;
         assert_eq!(t.vt.editor_text(), "", "the picker rewinds nothing by itself");
         t.key(KeyCode::Enter, Modifiers::NONE);
-        let end = Instant::now() + Duration::from_secs(5);
+        let end = Instant::now() + WAIT;
         while t.vt.editor_text() != "question two" {
             assert!(Instant::now() < end, "no rewind; input: {:?}", t.vt.editor_text());
             t.step().await;
@@ -917,7 +921,7 @@ async fn exit_with_running_background_jobs_asks_first() {
         t.key(KeyCode::Char('d'), Modifiers::CONTROL);
         t.until("the exit confirmation again", |s| s.contains("still running")).await;
         t.key(KeyCode::Char('y'), Modifiers::NONE);
-        let end = Instant::now() + Duration::from_secs(5);
+        let end = Instant::now() + WAIT;
         while !t.vt.quit_requested() {
             assert!(Instant::now() < end, "confirmed exit never quit; screen:\n{}", t.screen());
             t.step().await;
@@ -1123,7 +1127,7 @@ async fn the_dumb_terminal_session_is_plain_text() {
 impl Term {
     /// Draw frames until `f(self)` holds (for conditions that aren't screen text).
     async fn until_vt(&mut self, what: &str, f: impl Fn(&mut Self) -> bool) {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + WAIT;
         loop {
             self.step().await;
             if f(self) {
@@ -1219,25 +1223,40 @@ async fn streaming_keys_interrupt_and_give_queued_messages_back() {
     .await
 }
 
+/// Whether a process runs with exactly this command line (`ps`, macOS and Linux).
+#[cfg(unix)]
+fn process_running(command_line: &str) -> bool {
+    let out = std::process::Command::new("ps").args(["-axo", "args="]).output().expect("ps");
+    String::from_utf8_lossy(&out.stdout).lines().any(|l| l.trim() == command_line)
+}
+
 /// Row 4 (a command running): Esc interrupts and the working line says how to force the stop;
 /// Ctrl+C then forces it (the real SIGKILL is covered in tui_pty.rs).
 #[cfg(unix)]
 #[tokio::test]
 async fn a_running_command_stops_on_esc_and_ctrl_c_forces_it() {
     local(async {
+        // The shell runs `trap` before it starts the sleep, so a process whose whole command line
+        // is this (odd) `sleep` says the traps are in place: a stop sent earlier kills the shell
+        // at once and never shows "stopping…" (a race under load). The tool's sandbox lets the
+        // command write no marker file, and its output is shown only when it ends.
+        const NAP: &str = "sleep 30.25";
         let script = json!([
             // ignores every polite signal (Linux stops start with INT/HUP, macOS with TERM), so
             // the stop always reaches "stopping…" and only the second Ctrl+C's SIGKILL ends it; a
             // command that exits on the first signal rightly shows "interrupted" at once
-            { "tool_calls": [{ "name": "bash", "arguments": { "command": "trap '' INT TERM HUP; sleep 30", "description": "nap" } }] },
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": format!("trap '' INT TERM HUP; {NAP}"), "description": "nap" } }] },
             { "text": "unreachable" }
         ]);
         let cfg = json!({ "plugins": { "permissions": { "preset": "full-access" } } });
         let mut t = Term::with(script, cfg, 80, 20).await;
         t.submit("nap").await;
         t.until("the command running", |s| s.contains("esc to interrupt") && s.contains("nap")).await;
+        t.until_vt("the command to have set its traps", |_| process_running(NAP)).await;
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("the stopping hint", |s| s.contains("stopping… (Ctrl+C again to force)")).await;
+        // a forced stop reaches only trees already registered (or registering within 3 s)
+        t.until_vt("the cancellation to reach the command's process tree", |_| mare_binding::stopping::active()).await;
         t.ctrl('c');
         t.until_vt("the turn to end", |t| !t.vt.busy()).await;
         assert!(!t.vt.quit_requested());
@@ -1341,7 +1360,7 @@ async fn shell_mode_esc_leaves_it_and_esc_or_ctrl_c_abort_the_command() {
                 t.ctrl('c');
             }
             t.until_vt("the command to stop", |t| !t.vt.busy()).await;
-            assert!(t0.elapsed() < Duration::from_secs(10));
+            assert!(t0.elapsed() < Duration::from_secs(25), "the stop waited for the 30 s sleep");
             t.until("the abort note", |s| s.contains("[command aborted]")).await;
             if stop == '\x1b' {
                 // had the aborting Esc counted, this one would complete a double-Esc (/undo)
@@ -1751,9 +1770,9 @@ async fn startup_input_is_not_sent_when_trusted_project_config_fails() {
     .await
 }
 
-/// Draw frames until `done(vt, screen)` holds (10 s at most).
+/// Draw frames until `done(vt, screen)` holds (WAIT at most).
 async fn pump_until(vt: &mut Vt, parser: &mut vt100::Parser, what: &str, mut done: impl FnMut(&mut Vt, &str) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + WAIT;
     loop {
         vt.frame().await;
         parser.process(&vt.output());
@@ -1779,16 +1798,23 @@ async fn settle(vt: &mut Vt, parser: &mut vt100::Parser) {
 fn write_two_sessions(env: &TestEnv) {
     let dir = env.home.path().join("state/sessions").join(mare_store::cwd_slug(&env.cwd));
     std::fs::create_dir_all(&dir).unwrap();
-    for (file, id, text) in [
-        ("2026-01-01T00-00-00_aaa.jsonl", "sa", "refactor the parser"),
-        ("2026-01-02T00-00-00_bbb.jsonl", "sb", "fix the flaky test"),
+    // The index orders sessions by their last update, which for these (timestamp-less) files is
+    // the file's mtime in ms: two files written back to back can share one, and then their order
+    // is arbitrary. Pin it: `sb` is newer than `sa`, both older than a file written afterwards.
+    let now = std::time::SystemTime::now();
+    for (file, id, text, age) in [
+        ("2026-01-01T00-00-00_aaa.jsonl", "sa", "refactor the parser", 20),
+        ("2026-01-02T00-00-00_bbb.jsonl", "sb", "fix the flaky test", 10),
     ] {
         let lines = [
             json!({ "type": "session", "version": 2, "id": id, "cwd": env.cwd }),
             json!({ "type": "message", "id": format!("{id}-1"), "parent": null,
                 "message": { "role": "user", "content": [{ "type": "text", "text": text }] } }),
         ];
-        std::fs::write(dir.join(file), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        let path = dir.join(file);
+        std::fs::write(&path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_modified(now - Duration::from_secs(age)).unwrap();
     }
 }
 
@@ -1867,16 +1893,35 @@ async fn resume_with_a_full_id_skips_the_picker() {
     .await
 }
 
+/// Whether a reconcile of the session index has finished (it stamps `reconciled_at`).
+fn reconciled(index: &std::path::Path) -> bool {
+    let Ok(c) = rusqlite::Connection::open_with_flags(index, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+        return false;
+    };
+    c.query_row("SELECT v FROM kv WHERE k = 'reconciled_at'", [], |r| r.get::<_, i64>(0)).is_ok()
+}
+
 /// The picker opens on the index and catches up behind it: sessions another process wrote
 /// since (here: after startup) show up in the open picker, which stays open with the cursor on the same session.
 #[tokio::test]
 async fn the_resume_picker_refreshes_when_the_background_reconcile_finds_sessions() {
     local(async {
         let mut t = Term::build(json!([]), json!({}), json!({}), 100, 24, write_two_sessions).await;
-        // the startup reconcile has indexed the first two: the third is written after that
-        let end = Instant::now() + Duration::from_secs(10);
-        while eval::<i64>(&t.vt.host, "return select(2, mare.store.index_read({ scope = 'all' }))").await < 2 {
-            assert!(Instant::now() < end, "the startup reconcile never indexed the sessions");
+        // Startup is over and the startup reconcile has run to its end (it stamps `reconciled_at`
+        // when it finishes): the third session is written only after that. While the reconcile
+        // is still going, a file written now can be picked up by the first read of the open
+        // picker (no refresh to test) or be missed by a reconcile the picker joins.
+        t.until_vt("startup to finish", |t| !t.vt.starting()).await;
+        let index = t._env.home.path().join("state/sessions/index.sqlite");
+        let end = Instant::now() + WAIT;
+        while !reconciled(&index) {
+            assert!(Instant::now() < end, "the startup reconcile never finished");
+            t.step().await;
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert_eq!(eval::<i64>(&t.vt.host, "return select(2, mare.store.index_read({ scope = 'all' }))").await, 2);
+        // the plugin takes the finished reconcile's result a few frames later
+        for _ in 0..20 {
             t.step().await;
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
@@ -2177,7 +2222,7 @@ async fn a_key_binding_can_wait_on_a_dialog_from_a_nested_coroutine() {
         t.until("the dialog", |s| s.contains("Nested?")).await;
         t.key(KeyCode::Char('y'), Modifiers::NONE);
         t.until("the dialog to close", |s| !s.contains("Nested?")).await;
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + WAIT;
         loop {
             t.step().await;
             if eval::<Option<String>>(&t.vt.host, "return mare.g.nested").await.as_deref() == Some("yes") {
@@ -2237,7 +2282,7 @@ async fn an_answer_image_takes_its_rows_or_shows_a_placeholder() {
         t.vt.type_str("img");
         t.key(KeyCode::Enter, Modifiers::NONE);
         let mut bytes = Vec::new();
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + WAIT;
         while !(t.vt.turns_ended() > t.ended && !t.vt.busy()) {
             assert!(Instant::now() < end, "turn never ended; screen:\n{}", t.screen());
             t.vt.frame().await;
