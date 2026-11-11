@@ -545,12 +545,21 @@ async fn cancelling_a_stalled_stream_is_never_retried() {
         let server = MockServer::start().await;
         server.route("/anthropic", vec![Resp::sse(fixture("anthropic.sse")).stall(60, 5000)]);
         let h = provider_host(&mut env, &server, json!({})).await;
+        // cancel once the server has the request (not after a fixed delay: on a loaded machine
+        // the request may not even have gone out yet, and then nothing was cancelled mid-stream)
+        let seen = server.counter("/anthropic");
+        let seen = h.lua().create_function(move |_, ()| Ok(seen())).unwrap();
+        h.lua().globals().set("SEEN", seen).unwrap();
         let v: mlua::Value = h
             .lua()
             .load(r#"
 local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
 local tok = mare.task.token()
-mare.task.spawn(function() mare.task.sleep(200); tok:cancel() end)
+mare.task.spawn(function()
+  while SEEN() < 1 do mare.task.sleep(10) end
+  mare.task.sleep(100)
+  tok:cancel()
+end)
 return LLM:stream(nil, { model = m, cancel = tok, messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)
 "#)
             .eval_async()
@@ -1839,10 +1848,16 @@ async fn a_refresh_checks_the_account_after_waiting_for_the_lock() {
             &h,
             r#"
 LOGIN("old", "r1", 0, "acct-a")
-local guard = mare.lock.file(mare.paths.auth .. ".lock", { timeout_ms = 5000 })
+local lock_file = mare.lock.file
+local guard = lock_file(mare.paths.auth .. ".lock", { timeout_ms = 5000 })
+-- the refresh reads the account and then asks for the lock; wait for that ask (it can only be
+-- granted after the release below), not for a fixed time that a loaded machine can overrun
+local asked_tx, asked_rx = mare.task.channel()
+mare.lock.file = function(...) asked_tx:send(true); return lock_file(...) end
 local tx, rx = mare.task.channel()
 mare.task.spawn(function() tx:send(ASK()) end)
-mare.task.sleep(200)
+asked_rx:recv()
+mare.lock.file = lock_file
 LOGIN("other", "rb", 0, "acct-b")
 guard:release()
 return rx:recv()"#,

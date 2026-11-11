@@ -323,6 +323,13 @@ impl MockServer {
     pub fn count(&self, prefix: &str) -> usize {
         self.requests().iter().filter(|r| r.path.starts_with(prefix)).count()
     }
+
+    /// A handle that outlives a borrow of the server (a Lua test hook can wait on it): how many
+    /// requests under `prefix` have arrived so far.
+    pub fn counter(&self, prefix: &str) -> impl Fn() -> usize + 'static {
+        let (requests, prefix) = (self.requests.clone(), prefix.to_string());
+        move || requests.lock().unwrap().iter().filter(|r| r.path.starts_with(&prefix)).count()
+    }
 }
 
 async fn handle(mut sock: tokio::net::TcpStream, routes: Routes, requests: Arc<Mutex<Vec<Request>>>) {

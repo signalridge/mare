@@ -15,6 +15,7 @@ pub(super) fn validate_utf8(value: &[u8]) -> Result<&str, Utf8Error> {
 
 #[inline]
 pub(super) fn find_data_line_end(bytes: &[u8]) -> Option<usize> {
+    crate::sse::note_scanned(bytes.len());
     const SCALAR_MAX_LEN: usize = 16;
     if bytes.len() > SCALAR_MAX_LEN {
         return memchr::memchr2(b'\n', b'\r', bytes);
@@ -28,6 +29,7 @@ pub(super) fn find_data_line_end(bytes: &[u8]) -> Option<usize> {
 /// [`memchr2`](memchr::memchr2): SIMD dispatch does not pay off on short lines.
 #[inline]
 pub(super) fn find_line_end(bytes: &[u8]) -> Option<usize> {
+    crate::sse::note_scanned(bytes.len());
     /// How many leading bytes are scanned scalar before delegating to `memchr2`.
     const SCALAR_HEAD: usize = 16;
 
