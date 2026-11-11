@@ -18,6 +18,19 @@ function M.label_of(o)
 	return r and (l .. " · run " .. r) or l
 end
 
+local PRETTY = { left = "←", right = "→", up = "↑", down = "↓" }
+
+--- the shortest input key bound to the `agents` action, as a hint shows it ("←"), or nil
+function M.agents_key()
+	local best
+	for _, k in ipairs(mare.keymap.keys_for("agents", "editor")) do
+		if not best or #k < #best or (#k == #best and k < best) then
+			best = k
+		end
+	end
+	return best and (PRETTY[best] or best) or nil
+end
+
 --- the line for `labels` (oldest first), or nil when nobody waits
 function M.render(labels)
 	local first = labels[1]
@@ -34,6 +47,12 @@ function M.render(labels)
 		spans[#spans + 1] = U.Span((" (+%d)"):format(#labels - 1), "MareDim")
 	end
 	spans[#spans + 1] = U.Span("  · answered in order", "MareDim")
+	-- where to see them: the agents screen, only while its action has a key (Codex ends the line
+	-- with `/agent to switch threads`, pending_thread_approvals.rs:58-66)
+	local key = M.agents_key()
+	if key then
+		spans[#spans + 1] = U.Span(" · " .. key .. " for agents", "MareDim")
+	end
 	return U.Line(spans):wrapped()
 end
 
