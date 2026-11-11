@@ -140,10 +140,12 @@ impl Host {
             &self.cwd,
             self.reload.project_trusted.get(),
             self.reload.no_user_plugins,
-            &mut |src, e| {
+            &mut |src, e, slot| {
                 let running = plugin_failures::running_def(&self.kernel, src);
-                // responsible for what the same-name definition it would replace provides
-                let same_name = self.kernel.def(&src.name_hint).map(|d| d.services()).unwrap_or_default();
+                // responsible for what the same-name definition it would replace provides: the
+                // running one, or the one read now (a left-out built-in's slot included)
+                let mut same_name = self.kernel.def(&src.name_hint).map(|d| d.services()).unwrap_or_default();
+                same_name.extend(slot.iter().filter(|s| !same_name.contains(s)).cloned().collect::<Vec<_>>());
                 let failure =
                     PluginFailure::plugin(&src.name_hint, "definition", e.clone(), Some(src), &same_name, false);
                 match running {

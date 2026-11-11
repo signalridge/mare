@@ -110,7 +110,9 @@ return {
 		-- replaced) everything runs with full access, and the capsule says so
 		local mode = ctx.permissions and ctx.permissions:preset() or "full-access"
 		local workflow = false
-		local ephemeral = mare.args and mare.args.no_session and true or false
+		-- nothing is persisted: --no-session, or no `session` service (disabled, or a replacement
+		-- that provides none) — the same badge either way
+		local ephemeral = (mare.args and mare.args.no_session or not ctx.session) and true or false
 		-- a read-only view of a session (locked elsewhere, or damaged): nothing is saved
 		local readonly_view = false
 		ctx:on("session/changed", function()
@@ -163,7 +165,8 @@ return {
 							style = MODE_STYLE[mode] or "MareModeCustom",
 						}
 				end
-				-- --no-session (SPEC §5.1): nothing is persisted and a crash can't be recovered
+				-- --no-session or no session service (SPEC §5.1): nothing is persisted and a crash
+				-- can't be recovered
 				if ephemeral then
 					segs[#segs + 1] = { text = "ephemeral", style = "MareWarning" }
 				end

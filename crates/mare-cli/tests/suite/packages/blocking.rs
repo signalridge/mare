@@ -237,13 +237,14 @@ async fn required_and_essential_plugin_failures_block_requests_until_reload() {
     .await
 }
 
-/// Essential is a service, not a name: with the built-in `session` turned off, a failing user
-/// plugin that happens to be named `session` but provides no service only warns.
+/// SPEC §3.3 rule ②: a plugin holding the slot (name) of a built-in that is turned off takes
+/// over the built-in's services, so when it fails — even declaring no `provide` — the essential
+/// service it was to provide has no provider and requests are blocked with a reason naming both.
 #[tokio::test]
-async fn a_plugin_named_like_a_core_service_but_providing_none_only_warns() {
+async fn a_failing_plugin_holding_a_core_builtins_slot_blocks() {
     local(async {
         let env = TestEnv::new().await;
-        user_plugin(&env, "session", "return { name = 'session', apply = function() error('name sentinel') end }");
+        user_plugin(&env, "session", "return { name = 'session', apply = function() error('slot sentinel') end }");
         std::fs::write(
             env.config_dir().join("init.lua"),
             "mare.setup { model = 'faux/echo' }\nmare.builtins.disable { 'session' }",
@@ -251,11 +252,64 @@ async fn a_plugin_named_like_a_core_service_but_providing_none_only_warns() {
         .unwrap();
         let opts = env.host().user_config(false).no_session().opts;
         let h = mare_host::Host::new(opts).await.unwrap();
-        assert_eq!(blocked_reason(&h).await, None, "no essential service is involved");
-        assert!(h.plugin_warnings().iter().any(|w| w.contains("name sentinel")), "{:?}", h.plugin_warnings());
+        let reason = blocked_reason(&h).await.expect("the session slot's holder failed");
+        assert!(
+            reason.contains("plugin `session`")
+                && reason.contains("slot sentinel")
+                && reason.contains("essential service `session` has no provider"),
+            "{reason}"
+        );
         h.shutdown().await;
     })
     .await
+}
+
+/// SPEC §3.3 / §5.9: a `permissions` slot-holder that runs but provides no `permissions` service
+/// is exactly an explicit `mare.builtins.disable { 'permissions' }` — the same "permissions
+/// service is off" notice (statusline.lua's `not ctx.permissions` branch, which also draws the
+/// PERMISSIONS OFF capsule; doctor keys on the same missing service) and the same tool behaviour
+/// (no approvals: a write outside the workspace goes through, where the built-in would ask and
+/// headless deny). If it fails instead, requests are blocked: never a silent run without the
+/// policy it was to provide.
+#[test]
+fn a_permissions_slot_holder_is_an_explicit_disable_when_it_runs_and_blocks_when_it_fails() {
+    let home = tempfile::tempdir().unwrap();
+    let (config, work) = (home.path().join("config"), home.path().join("work"));
+    let holder = config.join("plugins/permissions/init.lua");
+    std::fs::create_dir_all(holder.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(config.join("init.lua"), "mare.builtins.disable { 'permissions' }\n").unwrap();
+    let outside = home.path().join("outside.txt");
+    let script = home.path().join("faux.json");
+    let call = json!({ "name": "write", "arguments": { "path": outside, "content": "x" } });
+    std::fs::write(&script, json!([{ "tool_calls": [call] }, { "text": "done" }]).to_string()).unwrap();
+    // (exit code, stderr, whether the write outside the workspace happened)
+    let run = || {
+        let _ = std::fs::remove_file(&outside);
+        let out = Command::new(mare_bin())
+            .args(["-p", "go", "--model", "faux/echo", "--no-session"])
+            .current_dir(&work)
+            .env("MARE_HOME", home.path())
+            .env("HOME", home.path())
+            .env("MARE_FAUX_SCRIPT", &script)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned(), outside.exists())
+    };
+    let disabled = run();
+    assert!(disabled.1.contains("Built-in permissions service is off") && disabled.2, "{disabled:?}");
+    std::fs::write(&holder, "return { name = 'permissions', apply = function() end }").unwrap();
+    assert_eq!(run(), disabled, "a slot-holder providing nothing is the explicit disable");
+    std::fs::write(&holder, "return { name = 'permissions', apply = function() error('perm sentinel') end }").unwrap();
+    let (code, err, wrote) = run();
+    assert!(code != Some(0) && !wrote, "{err}");
+    assert!(
+        err.contains("plugin `permissions` setup failed")
+            && err.contains("perm sentinel")
+            && err.contains("essential service `permissions` has no provider"),
+        "{err}"
+    );
 }
 
 /// A failed provider plugin blocks only requests with the selected model of that provider:
