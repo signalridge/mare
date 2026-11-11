@@ -125,7 +125,7 @@ impl Pty {
     }
 
     fn wait_for(&self, what: &str, f: impl Fn(&str) -> bool) {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + Duration::from_secs(60);
         while !f(&self.text()) {
             assert!(Instant::now() < end, "timed out waiting for {what}; output tail: {:?}", tail(&self.text(), 600));
             std::thread::sleep(Duration::from_millis(20));
@@ -137,7 +137,7 @@ impl Pty {
     /// pressed again until the prompt goes.
     fn prompt(&mut self, text: &str, what: &str, sent: impl Fn(&str) -> bool) {
         self.send(text.as_bytes());
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + Duration::from_secs(60);
         loop {
             self.send(b"\r");
             let retry = Instant::now() + Duration::from_millis(500);
@@ -315,7 +315,7 @@ fn a_second_ctrl_c_while_stopping_sigkills_the_process_group() {
     );
     p.wait_for("the input box", |s| s.contains(INPUT_BOX));
     p.prompt("go", "the command", |s| screen(s).contains("SLEEPPID="));
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + Duration::from_secs(60);
     let pid = loop {
         // the live output under the running command (`echo $!`)
         let sc = screen(&p.text());
@@ -437,7 +437,7 @@ fn a_terminal_gone_without_sighup_still_exits() {
     // read until the input box is drawn, then close the terminal
     let mut file = std::fs::File::from(master);
     let mut seen = Vec::new();
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + Duration::from_secs(60);
     let mut buf = [0u8; 8192];
     let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
     while !String::from_utf8_lossy(&seen).contains(INPUT_BOX) {

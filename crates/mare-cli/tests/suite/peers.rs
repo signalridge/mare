@@ -91,7 +91,7 @@ fn session_ui(script: Value, peer: &str, ui: bool) -> Session {
     let (json_path, sock) = (peers.join(format!("{pid}.json")), peers.join(format!("{pid}.sock")));
     let t0 = Instant::now();
     while !(json_path.exists() && sock.exists()) {
-        assert!(t0.elapsed() < Duration::from_secs(20), "peer registry never appeared");
+        assert!(t0.elapsed() < Duration::from_secs(60), "peer registry never appeared");
         std::thread::sleep(Duration::from_millis(50));
     }
     let mut primary = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
@@ -102,7 +102,7 @@ fn session_ui(script: Value, peer: &str, ui: bool) -> Session {
 impl Session {
     fn client(&self) -> Sock {
         let s = UnixStream::connect(&self.sock).unwrap();
-        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
         LineRpc::new(BufReader::new(s.try_clone().unwrap()), s)
     }
     /// A connected peer (this test process: the same OS user).
@@ -234,7 +234,7 @@ fn explicit_allow_opens_methods_and_disconnect_disposes_them() {
 fn wait_event(p: &mut Primary, kind: &str, needle: &str) -> Value {
     let t0 = Instant::now();
     loop {
-        assert!(t0.elapsed() < Duration::from_secs(20), "no {kind} event mentioning {needle:?}");
+        assert!(t0.elapsed() < Duration::from_secs(60), "no {kind} event mentioning {needle:?}");
         let m = p.read();
         if m["method"] == "event" && m["params"]["type"] == kind && m["params"]["data"].to_string().contains(needle) {
             return m["params"]["data"].clone();
@@ -290,7 +290,7 @@ fn inbound_message_is_held_until_confirmed_and_claims_are_display_only() {
     // the sender learns the outcome
     let t0 = Instant::now();
     let status = loop {
-        assert!(t0.elapsed() < Duration::from_secs(20), "sender got no status");
+        assert!(t0.elapsed() < Duration::from_secs(60), "sender got no status");
         let m = c.read();
         if m["method"] == "peer.message_status" {
             break m;

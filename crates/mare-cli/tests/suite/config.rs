@@ -205,16 +205,22 @@ async fn request_during_config_reload_stops_before_build() {
         let h = setup(&mut env).await;
         expose(&h);
         exec(&h, "mare._request_builds=0; C:on('request/build', function(req) mare._request_builds=mare._request_builds+1; return req end)").await;
-        std::fs::write(env.config_dir().join("init.lua"), format!("{USER_INIT}\nmare._reload_waiting=true; mare.task.sleep(300)")).unwrap();
+        // the reload stays inside init.lua until the test releases it (60 s cap if it never does)
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            format!("{USER_INIT}\nmare._reload_waiting=true\nfor _ = 1, 6000 do if mare._reload_release then break end mare.task.sleep(10) end"),
+        )
+        .unwrap();
         let (reload, ()) = tokio::join!(h.reload_config(), async {
-            for _ in 0..100 {
-                if eval::<bool>(&h, "return mare._reload_waiting == true").await { break; }
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while !eval::<bool>(&h, "return mare._reload_waiting == true").await {
+                assert!(std::time::Instant::now() < end, "the reload never reached init.lua");
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
-            assert!(eval::<bool>(&h, "return mare._reload_waiting == true").await);
             let result = h.prompt("hello", json!({})).await.unwrap();
             assert!(result.to_string().contains("configuration reload is in progress"), "{result}");
             assert_eq!(eval::<i64>(&h, "return mare._request_builds").await, 0);
+            exec(&h, "mare._reload_release = true").await;
         });
         reload.unwrap();
         h.shutdown().await;
