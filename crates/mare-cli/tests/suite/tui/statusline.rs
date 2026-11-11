@@ -137,3 +137,21 @@ async fn statusline_picker_hides_a_segment_and_saves_it() {
     })
     .await
 }
+
+/// The combined layout (a candidate; the classic bar stays the default): the mode capsule and
+/// Codex's hint row on the left, the model and mare's context gauge on the right.
+#[tokio::test]
+async fn the_combined_layout_draws_hints_left_and_status_right() {
+    local(async {
+        let cfg = json!({ "plugins": { "statusline": { "layout": "combined" } } });
+        let mut t = Term::with(json!([]), cfg, 120, 20).await;
+        t.until("the combined bar", |s| {
+            s.lines().any(|l| {
+                let (hint, model) = (l.find("for shortcuts"), l.find("Faux Echo"));
+                hint.zip(model).is_some_and(|(h, m)| h < m) && l.contains("▱")
+            })
+        })
+        .await;
+    })
+    .await
+}
