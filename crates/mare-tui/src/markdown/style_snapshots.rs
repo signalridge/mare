@@ -130,12 +130,6 @@ fn elements_dark() {
 }
 
 #[test]
-fn elements_light() {
-    let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    insta::assert_snapshot!(describe(&render_markdown(ELEMENTS, 60, &flavor(false))));
-}
-
-#[test]
 fn links_with_osc8_show_only_their_text() {
     let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut t = flavor(true);

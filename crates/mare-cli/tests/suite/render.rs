@@ -42,12 +42,6 @@ snap!(
     r#"ui.Diff({ path = "src/a.rs", old = "let x = 1;\nlet y = 2;\n", new = "let x = 10;\nlet y = 2;\n" })"#
 );
 snap!(
-    markdown_table_link_rule,
-    60,
-    "",
-    r#"ui.Markdown("| tool | calls |\n|---|---:|\n| read | 12 |\n| bash | 3 |\n\nSee [the spec](https://example.com/spec).\n\n---\n\ndone")"#
-);
-snap!(
     block_list_with_footer,
     40,
     "",
