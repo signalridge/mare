@@ -197,11 +197,11 @@ return {
 		ctx:on("sandbox/changed", function()
 			cache = nil
 		end)
-		ctx:provide("context", context)
 		-- plugins that own a section but apply before this one, or don't depend on it (tools,
-		-- permissions), register it now — and again whenever this plugin is applied anew. Not an
-		-- optional dependency the other way: `/reload context` must not reload them.
-		ctx:emit("context/sections", context)
+		-- permissions), follow this service with `ctx:with_service("context", ...)`: their sections
+		-- are registered here, during `provide`. Not an optional dependency the other way:
+		-- `/reload context` must not reload them.
+		ctx:provide("context", context)
 
 		-- subdirectory instruction files (SPEC §3.3; context.instructions), registered here so
 		-- each listener keeps its place among this plugin's session/changed listeners

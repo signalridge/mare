@@ -104,20 +104,13 @@ function M.save_state(ctx, key, value, notify)
 end
 
 --- Register a system prompt section owned by a plugin that applies before `context` or doesn't
---- depend on it (tools, permissions): now, if the `context` service is up, and again whenever
---- `context` is applied anew (`context/sections`) — once per context instance. The section is
---- withdrawn when the calling plugin is disposed.
+--- depend on it (tools, permissions): a thin wrapper over `ctx:with_service("context", ...)` —
+--- registered now if the `context` service is up and again for each new provider of it;
+--- withdrawn with that provider and when the calling plugin is disposed.
 function M.prompt_section(ctx, def)
-	local into = nil -- the context instance holding the section
-	local function register()
-		local svc = ctx:service("context")
-		if svc and svc ~= into then
-			into = svc
-			ctx:inject("context"):section(def)
-		end
-	end
-	register()
-	ctx:on("context/sections", register)
+	ctx:with_service("context", function(context)
+		context:section(def)
+	end)
 end
 
 --- The readiness contract's order (SPEC §3.6 part six): the built-in listeners of request/prepare
