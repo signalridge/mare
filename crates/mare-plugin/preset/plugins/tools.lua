@@ -670,6 +670,10 @@ return {
 						refused = true,
 					},
 						frozen
+				elseif sandbox ~= nil and mare.agent and mare.agent.rule_lift then
+					-- a sub-agent: a call its parent's rules allow escalates past the inherited
+					-- ceiling, like the main agent's (decided host-side, SPEC §5.9 part six)
+					mare.agent.rule_lift(frozen, info)
 				end
 				-- re-check right before running: an approval binds this exact snapshot
 				local cur = {

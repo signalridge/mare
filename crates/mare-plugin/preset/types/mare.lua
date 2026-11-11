@@ -938,6 +938,12 @@ function PermissionsService:rules() end
 ---@param info? {side_effect?: string, unconfined?: boolean}
 ---@return {decision: "allow"|"ask"|"deny", reason?: string, sandbox?: any, amendment?: table}
 function PermissionsService:check(call, info) end
+--- What the configured and remembered rules alone decide about a call (this agent's
+--- session-only rules aside): the host escalates a sub-agent sharing this configuration by it.
+---@param call table
+---@param info? {side_effect?: string, unconfined?: boolean}
+---@return {decision: "allow", sandbox: any}|{decision: "deny", reason?: string}|nil
+function PermissionsService:rule_verdict(call, info) end
 --- A preset's description (built-in or added through the `presets` option).
 ---@param name string
 ---@return {label: string, desc: string, like: "read-only"|"auto"|"full-access", level: string}|nil
@@ -2135,6 +2141,18 @@ mare.agent = {}
 ---@param opts {prompt: string, model?: string, effort?: string, system?: string, cwd?: string, tools?: string[], messages?: table[], config?: table}
 ---@return {next_event: async fun(self): {name: string, payload: any}|nil, wait: async fun(self): {text: string, messages: table[], usage: table, error?: string}, cancel: fun(self), steer: fun(self, text: string): boolean}
 function mare.agent.spawn(opts) end
+--- The sub-agent rule the parent's approval dialog showed and the user chose to remember, once,
+--- by the `rule_token` of its `tool/approval-result` (the permissions plugin persists it).
+---@param token integer
+---@return table|nil rule
+function mare.agent.take_rule(token) end
+--- In a sub-agent sharing its parent's permission configuration (the tools service calls it):
+--- lift the inherited ceiling for this allowed call when the parent's rules allow it too.
+---@async
+---@param call table the frozen call (id, approval_key, name, arguments, cwd)
+---@param info table
+---@return boolean lifted
+function mare.agent.rule_lift(call, info) end
 
 ---@class mare.Sandbox
 local Sandbox = {}
@@ -2643,7 +2661,8 @@ function mare.loader.prune() end
 --   args + the tool/before verdict: answers an "ask" with allow | allow_session | allow_amend
 --   (+ amendment) | deny | abort; without listeners the TUI asks, headless denies; an RPC host
 --   with capabilities.approvals answers via approval.request),
--- tool/approval-result {call, info, decision, amendment?, source = "policy"|"user"|"none"}
+-- tool/approval-result {call, info, decision, amendment?, source = "policy"|"user"|"none"|"rule",
+--   rule_token? (a sub-agent's remembered rule: see mare.agent.take_rule)}
 --   (what was decided — the permissions plugin caches allow_session / persists amendments),
 -- net/approval (policy {host, port}: a sandboxed command wants a host outside the network
 --   allow list; nobody listening = refused; allow_session / allow_amend are cached per

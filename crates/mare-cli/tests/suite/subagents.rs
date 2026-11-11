@@ -349,42 +349,240 @@ async fn concurrent_child_approvals_are_queued_not_lost() {
     .await
 }
 
-/// "Always allow" in a sub-agent's approval writes the rule to the shared table exactly as the
-/// main agent's does (SPEC §5.9 part six; Codex `core/src/exec_policy.rs:437-484`: the parent
-/// appends the amendment): the parent writes it, rebuilt from the approved call, and the parent,
-/// a second child and the rules file all have it — the second child isn't asked.
+/// the child runs `touch <file>` asking for `all`, then finishes
+fn touch_script(file: &str) -> Value {
+    json!([
+        { "tool_calls": [{ "name": "bash", "arguments": { "command": format!("touch {file}"),
+            "sandbox_permissions": "all", "justification": "make the file" } }] },
+        { "text": "done" }
+    ])
+}
+
+/// the shared rules file of `env`, as JSON
+fn rules_file(env: &TestEnv) -> Value {
+    let file = env.home.path().join("state/permissions.json");
+    std::fs::read_to_string(&file).map(|s| serde_json::from_str(&s).unwrap()).unwrap_or(Value::Null)
+}
+
+/// "Always allow" in a sub-agent's approval saves the rule the child proposed, unchanged, like
+/// Codex (`codex_delegate.rs:519`/`:576` forwards the proposed amendment, `handlers.rs:381`
+/// persists it): the parent's dialog shows that rule's own fields ("don't ask again for commands
+/// that start with …", Codex `approval_overlay.rs:855`) and exactly the object shown is written —
+/// not the child's description, and no amendment arriving later with a sub-agent's call.
 #[tokio::test]
-async fn a_child_always_allow_is_shared_with_the_parent_and_other_children() {
+async fn a_child_always_allow_saves_exactly_the_rule_the_dialog_showed() {
     local(async {
         let env = TestEnv::new().await;
-        let touch = json!({ "tool_calls": [{ "name": "bash", "arguments": { "command": "touch made.txt",
-            "sandbox_permissions": "all", "justification": "make the file" } }] });
-        let h = parent(&env, "auto", json!([touch, { "text": "done" }])).await;
-        let (dialogs, parent_vote): (usize, String) = eval(
+        let h = parent(&env, "read-only", touch_script("made.txt")).await;
+        let (item, token): (String, i64) = eval(
             &h,
-            r#"local n = 0
+            r#"local item, token
+               C:on("tool/approval-result", function(ev) token = ev.rule_token end)
                mare.ui.connected = function() return true end
-               mare.ui.select = function() n = n + 1 return nil, nil, "A" end -- remember
+               mare.ui.select = function(o)
+                   for _, it in ipairs(o.items) do
+                       if it:find("(A)", 1, true) then item = it end
+                   end
+                   return nil, nil, "A" -- remember
+               end
                SPAWN({ prompt = "touch", label = "one", permission = "read-only" })
-               SPAWN({ prompt = "touch", label = "two", permission = "read-only" })
+               return item, token"#,
+        )
+        .await;
+        let doc = rules_file(&env);
+        let rules = doc["rules"].as_array().expect("saved").clone();
+        assert_eq!(rules.len(), 1, "{doc}");
+        let rule = &rules[0];
+        let cwd = rule["cwd"].as_str().unwrap();
+        let deny = rule["deny_args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect::<Vec<_>>();
+        assert_eq!(
+            item,
+            format!(
+                "Allow and remember (A): don't ask again for commands that start with `touch made.txt`, \
+                 with `all` access, in {cwd} (not with {})",
+                deny.join(" ")
+            )
+        );
+        let mut keys: Vec<&str> = rule.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["argv", "cwd", "decision", "deny_args", "expires", "scope"], "no description: {rule}");
+        assert_eq!(
+            (&rule["argv"], &rule["scope"], &rule["decision"], &rule["expires"]),
+            (&json!(["touch", "made.txt"]), &json!("all"), &json!("allow"), &json!("never"))
+        );
+        // a different amendment arriving afterwards with a sub-agent's call — under the spent
+        // token, or none — is not saved
+        global(&h, "TOKEN", token);
+        exec(
+            &h,
+            r#"for _, t in ipairs({ TOKEN, TOKEN + 1, false }) do
+                   C:emit("tool/approval-result", {
+                       call = { name = "bash", origin = { label = "one" }, arguments = { command = "rm -rf x" } },
+                       decision = "allow_amend", rule_token = t or nil,
+                       amendment = { argv = { "rm" }, decision = "allow", scope = "all" } })
+               end"#,
+        )
+        .await;
+        assert_eq!(rules_file(&env)["rules"], json!([rule]), "only the shown rule");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A rule saved from one child escalates every child sharing the parent's configuration (Codex
+/// 5548c95d66: the child uses the parent's exec policy, `agent/control.rs:648-653`, and an allow
+/// match runs with `bypass_sandbox`, `exec_policy.rs:413-427`): the second child isn't asked and
+/// its call runs past its read-only ceiling with the rule's scope.
+#[tokio::test]
+async fn a_shared_allow_escalates_a_second_child() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = parent(&env, "read-only", touch_script("made.txt")).await;
+        let dialogs: usize = eval(
+            &h,
+            r#"N = 0
+               mare.ui.connected = function() return true end
+               mare.ui.select = function() N = N + 1 return nil, nil, "A" end -- remember
+               SPAWN({ prompt = "touch", label = "one" })
+               return N"#,
+        )
+        .await;
+        assert_eq!(dialogs, 1);
+        std::fs::remove_file(env.cwd.join("made.txt")).expect("the first child's approved call ran");
+        let (dialogs, messages, parent_vote): (usize, String, String) = eval(
+            &h,
+            r#"local a = mare.agent.spawn({ prompt = "touch", label = "two", cwd = CWD, no_session = true })
                local v = P:check(nil, { name = "bash", arguments = { command = "touch made.txt",
                    sandbox_permissions = "all", justification = "x" } }, { side_effect = "external" })
-               return n, v.decision"#,
+               return N, mare.json.encode(a:wait().messages), v.decision"#,
         )
         .await;
         assert_eq!(dialogs, 1, "the second child used the shared rule");
         assert_eq!(parent_vote, "allow", "the parent sees the child's rule");
-        let file = env.home.path().join("state/permissions.json");
-        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        let rules = doc["rules"].as_array().unwrap();
-        assert_eq!(rules.len(), 1, "written once, by the parent: {doc}");
-        assert_eq!(rules[0]["argv"], json!(["touch", "made.txt"]));
-        assert_eq!(rules[0]["scope"], "all");
-        assert!(rules[0]["deny_args"].as_array().is_some_and(|a| !a.is_empty()), "the parent's deny_args: {doc}");
-        assert!(env.cwd.join("made.txt").exists());
+        assert!(env.cwd.join("made.txt").exists(), "it ran escalated, not capped at read-only: {messages}");
         h.shutdown().await;
     })
     .await
+}
+
+/// Under a shared allow a deny rule still refuses the command, and a ceiling that restricts
+/// reads keeps the child capped (Codex `sandboxing.rs:246-252`: a deny-read policy is never run
+/// unsandboxed).
+#[tokio::test]
+async fn deny_rules_and_read_restrictions_still_hold_under_a_shared_allow() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.home.path().join("state")).unwrap();
+        std::fs::write(
+            env.home.path().join("state/permissions.json"),
+            json!({ "version": 1, "rules": [
+                { "tool": "write", "decision": "allow" },
+                { "argv": ["touch"], "decision": "allow", "scope": "all" },
+                { "argv": ["touch", "blocked.txt"], "decision": "forbidden" },
+            ] })
+            .to_string(),
+        )
+        .unwrap();
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "w.txt", "content": "hi" } }] },
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": "touch blocked.txt",
+                "sandbox_permissions": "all", "justification": "x" } }] },
+            { "text": "done" }
+        ]);
+        let h = parent(&env, "read-only", script).await;
+        let (asked, messages): (usize, String) = eval(
+            &h,
+            r#"LISTEN()
+               local a = mare.agent.spawn({ prompt = "go", cwd = CWD, no_session = true })
+               return #ASKED, mare.json.encode(a:wait().messages)"#,
+        )
+        .await;
+        assert_eq!(asked, 0, "{messages}");
+        assert!(env.cwd.join("w.txt").exists(), "the shared tool rule escalated the write: {messages}");
+        assert!(messages.contains("forbidden by a permission rule"), "{messages}");
+        assert!(!env.cwd.join("blocked.txt").exists());
+        // the same shared rule under a ceiling that restricts reads: capped
+        std::fs::remove_file(env.cwd.join("w.txt")).unwrap();
+        let messages: String = eval(
+            &h,
+            r#"mare.proc.sandbox.set_current({ level = "read-only", restrict_read = true, readable = { CWD } })
+               local a = mare.agent.spawn({ prompt = "go", cwd = CWD, no_session = true })
+               return mare.json.encode(a:wait().messages)"#,
+        )
+        .await;
+        assert!(!env.cwd.join("w.txt").exists(), "{messages}");
+        assert!(messages.contains("sandbox"), "{messages}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Rules a child gets from its spawn-time `config` aren't the parent's: the child doesn't share
+/// the parent's configuration and stays capped by its ceiling.
+#[tokio::test]
+async fn spawn_time_permission_rules_stay_capped() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = parent(&env, "read-only", write_script("cap.txt")).await;
+        let (asked, messages): (usize, String) = eval(
+            &h,
+            r#"LISTEN()
+               local a = mare.agent.spawn({ prompt = "write", cwd = CWD, no_session = true,
+                   config = { plugins = { permissions = { rules = { { tool = "write", decision = "allow" } } } } } })
+               return #ASKED, mare.json.encode(a:wait().messages)"#,
+        )
+        .await;
+        assert_eq!(asked, 0, "the child's own rule allowed it: {messages}");
+        assert!(!env.cwd.join("cap.txt").exists(), "capped at read-only: {messages}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Two children ask for the same call; the first answer saves a rule. When the queued request's
+/// turn comes the parent evaluates it like a fresh call: covered by the new rule it runs without
+/// a dialog; a deny rule that arrived meanwhile refuses it (not Kimi's "same action, approve the
+/// rest", `approval/controller.ts:14-25`).
+#[tokio::test]
+async fn a_queued_child_request_is_resolved_like_a_fresh_call() {
+    for deny in [false, true] {
+        local(async {
+            let env = TestEnv::new().await;
+            let h = parent(&env, "read-only", touch_script("q.txt")).await;
+            global(&h, "DENY", deny);
+            let (dialogs, results): (usize, String) = eval(
+                &h,
+                r#"local n, pending, results = 0, 0, {}
+                   C:on("agent/approval-queue", function(ev) pending = #ev.pending end)
+                   C:on("tool/approval-result", function(ev)
+                       results[#results + 1] = ev.source .. ":" .. ev.decision
+                   end)
+                   mare.ui.connected = function() return true end
+                   mare.ui.select = function()
+                       n = n + 1
+                       for _ = 1, 200 do -- the other child's request queues up behind this one
+                           if pending > 0 then break end
+                           mare.task.sleep(10)
+                       end
+                       if DENY then
+                           mare.fs.write(mare.paths.state .. "/permissions.json", mare.json.encode({ version = 1,
+                               rules = { { argv = { "touch", "q.txt" }, decision = "forbidden" } } }))
+                       end
+                       return nil, nil, "A" -- remember
+                   end
+                   local a = mare.agent.spawn({ prompt = "one", label = "a", cwd = CWD, no_session = true })
+                   local b = mare.agent.spawn({ prompt = "two", label = "b", cwd = CWD, no_session = true })
+                   a:wait() b:wait()
+                   return n, table.concat(results, " ")"#,
+            )
+            .await;
+            assert_eq!(dialogs, 1, "{results}");
+            let second = if deny { "rule:deny" } else { "rule:allow" };
+            assert_eq!(results, format!("user:allow_amend {second}"));
+            h.shutdown().await;
+        })
+        .await
+    }
 }
 
 /// "Allow for this session" and session-scoped rules from a child stay with that child: nothing
