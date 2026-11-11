@@ -27,6 +27,7 @@ pub mod proc;
 pub mod proxyenv;
 pub mod pty;
 pub mod ptybridge;
+pub mod read_mask;
 pub mod sandbox;
 pub mod shell;
 pub mod shellparse;

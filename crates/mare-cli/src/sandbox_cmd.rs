@@ -2,9 +2,14 @@
 
 use mare_binding::winsandbox_user::{self as wsu, Gate};
 
-/// Deny-read list: built-in defaults (unless disabled) + `sandbox.deny_read` + `--deny-read`.
+/// Deny-read list: built-in defaults (unless disabled) + `sandbox.deny_read` + `--deny-read`;
+/// also returns the user-configured part (only those make escalations stay sandboxed, SPEC §5.9).
 #[cfg_attr(not(windows), allow(dead_code))]
-fn deny_list(cfg: &serde_json::Value, extra: &[std::path::PathBuf], no_defaults: bool) -> Vec<std::path::PathBuf> {
+fn deny_list(
+    cfg: &serde_json::Value,
+    extra: &[std::path::PathBuf],
+    no_defaults: bool,
+) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
     let sb = cfg.get("sandbox");
     let mut more: Vec<std::path::PathBuf> = sb
         .and_then(|s| s.get("deny_read"))
@@ -14,14 +19,8 @@ fn deny_list(cfg: &serde_json::Value, extra: &[std::path::PathBuf], no_defaults:
     more.extend(extra.iter().cloned());
     let use_defaults =
         !no_defaults && sb.and_then(|s| s.get("deny_read_defaults")).and_then(|v| v.as_bool()) != Some(false);
-    let home = dirs_home();
-    let env = |k: &str| std::env::var_os(k).map(std::path::PathBuf::from);
-    let defaults = wsu::default_deny_read(&home, env("LOCALAPPDATA").as_deref(), env("APPDATA").as_deref());
-    wsu::deny_read_list(defaults, &more, use_defaults)
-}
-
-fn dirs_home() -> std::path::PathBuf {
-    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(Into::into).unwrap_or_default()
+    let user = wsu::deny_read_list(vec![], &more, false);
+    (wsu::deny_read_list(wsu::env_default_deny_read(), &more, use_defaults), user)
 }
 
 pub fn setup(cfg: &serde_json::Value, remove: bool, extra: &[std::path::PathBuf], no_defaults: bool) -> i32 {
@@ -53,7 +52,8 @@ pub fn setup(cfg: &serde_json::Value, remove: bool, extra: &[std::path::PathBuf]
                 }
             };
         }
-        let opts = win::SetupOpts { deny_read: deny_list(cfg, extra, no_defaults) };
+        let (deny_read, deny_read_user) = deny_list(cfg, extra, no_defaults);
+        let opts = win::SetupOpts { deny_read, deny_read_user };
         match win::setup(&opts, &mut log) {
             Ok(s) => {
                 println!("enhanced sandbox installed in {}", wsu::sandbox_dir().display());
@@ -84,7 +84,11 @@ pub fn status(require_full: bool) -> i32 {
             println!("setup: {} (version {})", wsu::setup_file(&dir).display(), s.version);
             println!("accounts: {} / {} (group {})", s.offline.name, s.online.name, wsu::GROUP);
             println!("helper: {}", s.helper.display());
-            println!("deny-read: {} path(s)", s.deny_read.len());
+            let user = s.user_deny_read(&wsu::env_default_deny_read()).len();
+            println!(
+                "deny-read: {} path(s), {user} configured by you (only those keep approved escalations sandboxed)",
+                s.deny_read.len()
+            );
             println!("WFP filters: {}; proxy ports {}-{}", s.wfp_filters, s.proxy_range.0, s.proxy_range.1);
         }
         Ok(None) => println!("setup: not installed (`mare sandbox setup`)"),

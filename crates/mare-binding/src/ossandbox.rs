@@ -387,6 +387,11 @@ pub fn probe_caps(b: Backend) -> Vec<Cap> {
             if run_ok("bwrap", &args, SocketBlock::default()) {
                 caps.push(NetBlock);
             }
+            // reads: an empty root with only the allowed roots bound (crate::read_mask)
+            let read = crate::read_mask::bwrap_probe_args(BWRAP_BASE);
+            if run_ok("bwrap", &read.iter().map(String::as_str).collect::<Vec<_>>(), SocketBlock::default()) {
+                caps.push(FsRead);
+            }
             // seccomp on bwrap itself (inherited by the command) blocks AF_UNIX
             if run_ok("true", &[], SocketBlock { unix: true, inet: false }) {
                 caps.push(UnixSocket);
@@ -398,6 +403,10 @@ pub fn probe_caps(b: Backend) -> Vec<Cap> {
             // Landlock doesn't cover sockets here: seccomp on the socket families does
             if run_ok("true", &[], SocketBlock { unix: true, inet: true }) {
                 caps.extend([NetBlock, UnixSocket]);
+            }
+            // reads: rights beneath the allowed roots only (crate::read_mask)
+            if crate::read_mask::landlock_probe() {
+                caps.push(FsRead);
             }
         }
         // restricted token + ACLs: writes only; no Unix-socket daemons to guard on Windows
@@ -785,7 +794,7 @@ fn darwin_user_temp_dir() -> Option<PathBuf> {
 }
 
 /// Roots every process needs to read when reads are restricted (binaries, libraries, config).
-const SYSTEM_READ_ROOTS: &[&str] = &[
+pub(crate) const SYSTEM_READ_ROOTS: &[&str] = &[
     "/bin",
     "/sbin",
     "/usr",
@@ -794,6 +803,7 @@ const SYSTEM_READ_ROOTS: &[&str] = &[
     "/Applications",
     "/opt",
     "/nix",
+    "/run/current-system/sw",
     "/etc",
     "/private/etc",
     "/private/var/db",
@@ -820,7 +830,7 @@ pub(crate) fn dedup(mut v: Vec<PathBuf>) -> Vec<PathBuf> {
 }
 
 /// Directory of the sudo askpass socket (SPEC §6.8): sandboxed commands must still reach it.
-fn passthrough_dirs() -> Vec<PathBuf> {
+pub(crate) fn passthrough_dirs() -> Vec<PathBuf> {
     std::env::var_os("MARE_ASKPASS_SOCK")
         .and_then(|s| PathBuf::from(s).parent().map(Path::to_path_buf))
         .and_then(|d| dunce::canonicalize(d).ok())
@@ -1254,6 +1264,8 @@ impl Policy {
     /// namespace with its own /proc; workspace-write adds an ephemeral /tmp and binds the roots.
     pub fn bwrap_args(&self, cwd: &Path) -> Vec<String> {
         let mut a: Vec<String> = BWRAP_BASE.iter().map(|s| (*s).to_string()).collect();
+        // restricted reads: an empty root with only the readable roots on it (crate::read_mask)
+        let masked = crate::read_mask::visible(self).is_some_and(|v| crate::read_mask::bwrap_mask(&mut a, &v));
         let bind = |a: &mut Vec<String>, p: &Path| {
             let s = p.to_string_lossy().into_owned();
             a.extend(["--bind".into(), s.clone(), s]);
@@ -1279,6 +1291,9 @@ impl Policy {
         for d in passthrough_dirs() {
             bind(&mut a, &d);
         }
+        if masked {
+            a.extend(crate::read_mask::BWRAP_SEAL.iter().map(|s| (*s).to_string()));
+        }
         if matches!(&self.network, Network::Proxy(n) if n.is_deny_all()) {
             a.push("--unshare-net".into());
         }
@@ -1286,9 +1301,10 @@ impl Policy {
         a
     }
 
-    /// Landlock grants: read everywhere, write `/dev/null` (+ `/tmp` and the roots under
+    /// Landlock grants: read everywhere (or only the allowed roots under restricted reads,
+    /// [`crate::read_mask::landlock_grants`]), write `/dev/null` (+ `/tmp` and the roots under
     /// workspace-write).
-    pub fn landlock_rw(&self) -> Vec<PathBuf> {
+    pub fn landlock_grants(&self) -> crate::read_mask::LandlockGrants {
         let mut rw: Vec<PathBuf> = vec!["/dev/null".into()];
         if self.level == Level::WorkspaceWrite {
             // the same temp roots every other backend grants (/tmp, temp_dir, $TMPDIR)
@@ -1296,7 +1312,7 @@ impl Policy {
             rw.extend(self.workspace_roots());
         }
         rw.extend(passthrough_dirs());
-        rw
+        crate::read_mask::landlock_grants(self, rw)
     }
 
     /// What this policy enforces on this platform (SPEC §5.9 "如实报告"): every required
@@ -1336,6 +1352,11 @@ impl Policy {
             if !matches!(self.network, Network::Open) {
                 t.set("network_control", "WFP: loopback proxy ports only (self-test passed)")?;
             }
+        }
+        if self.restrict_read
+            && let Some(note) = crate::read_mask::reads_note(b)
+        {
+            t.set("reads", note)?;
         }
         if b == (Backend::Landlock { partial: true }) {
             // older ABI (< 3): truncate(2) isn't covered — still write-restricted otherwise
@@ -1558,8 +1579,8 @@ pub struct Wrapped {
     pub prog: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
-    /// Landlock: writable paths, applied in the child right before exec
-    pub landlock_rw: Option<Vec<PathBuf>>,
+    /// Landlock: the grants, applied in the child right before exec
+    pub landlock: Option<crate::read_mask::LandlockGrants>,
     /// Linux: socket families blocked in the child (seccomp)
     pub socket_block: SocketBlock,
 }
@@ -1605,6 +1626,9 @@ impl Prepared {
     pub fn from_policy(policy: Policy, cwd: &Path) -> mlua::Result<Self> {
         let backend = ensure_supported(&policy)?;
         policy.revalidate().map_err(rt_err)?;
+        if backend == Backend::Bwrap {
+            crate::read_mask::bwrap_check(&policy).map_err(rt_err)?;
+        }
         let proxy = match &policy.network {
             Network::Proxy(np) => {
                 let range = (backend == Backend::WinUser).then_some(crate::winsandbox_user::PROXY_PORT_RANGE);
@@ -1677,7 +1701,7 @@ impl Prepared {
                     prog: "bwrap".into(),
                     args: a,
                     env,
-                    landlock_rw: None,
+                    landlock: None,
                     // the network namespace handles inet; Unix sockets on the (read-only) host
                     // filesystem are still reachable without seccomp
                     socket_block: SocketBlock { unix: restricted_net, inet: false },
@@ -1687,7 +1711,7 @@ impl Prepared {
                 prog: cmd.into(),
                 args: args.to_vec(),
                 env,
-                landlock_rw: Some(self.policy.landlock_rw()),
+                landlock: Some(self.policy.landlock_grants()),
                 socket_block: SocketBlock { unix: restricted_net, inet: blocked_net },
             },
             Backend::WinAcl | Backend::WinUser => {
@@ -1718,7 +1742,7 @@ impl Prepared {
                     prog: crate::winsandbox::helper_exe().to_string_lossy().into_owned(),
                     args: a,
                     env,
-                    landlock_rw: None,
+                    landlock: None,
                     socket_block: SocketBlock::default(),
                 }
             }
@@ -1731,7 +1755,7 @@ impl Prepared {
                     prog: SEATBELT_EXEC.into(),
                     args: a,
                     env,
-                    landlock_rw: None,
+                    landlock: None,
                     socket_block: SocketBlock::default(),
                 }
             }
@@ -1765,10 +1789,11 @@ impl Prepared {
     }
 }
 
-/// Apply Landlock to the current (child) process: read everywhere, write only under `rw`.
-/// Called from `pre_exec`, right before exec.
+/// Apply Landlock to the current (child) process: read where `g` grants it (everywhere unless
+/// reads are restricted), write only under its writable paths. Called from `pre_exec`, right
+/// before exec.
 #[cfg(target_os = "linux")]
-pub fn landlock_restrict(rw: &[PathBuf]) -> std::io::Result<()> {
+pub fn landlock_restrict(g: &crate::read_mask::LandlockGrants) -> std::io::Result<()> {
     use landlock::{
         ABI, Access, AccessFs, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, path_beneath_rules,
     };
@@ -1779,9 +1804,11 @@ pub fn landlock_restrict(rw: &[PathBuf]) -> std::io::Result<()> {
         .map_err(err)?
         .create()
         .map_err(err)?
-        .add_rules(path_beneath_rules(["/"], AccessFs::from_read(abi)))
+        .add_rules(path_beneath_rules(g.read.as_deref().unwrap_or(&[PathBuf::from("/")]), AccessFs::from_read(abi)))
         .map_err(err)?
-        .add_rules(path_beneath_rules(rw, AccessFs::from_all(abi)))
+        .add_rules(path_beneath_rules(&g.rw, AccessFs::from_all(abi)))
+        .map_err(err)?
+        .add_rules(path_beneath_rules(&g.write_only, AccessFs::from_write(abi)))
         .map_err(err)?
         .restrict_self()
         .map_err(err)?;
@@ -1850,9 +1877,12 @@ pub fn seccomp_filter(b: SocketBlock) -> std::io::Result<Vec<libc::sock_filter>>
 /// In the child, right before exec: Landlock (when `rw` is given), then the seccomp socket
 /// filter (when given). Only syscalls — the filter is built in the parent.
 #[cfg(target_os = "linux")]
-pub fn child_restrict(rw: Option<&[PathBuf]>, filter: Option<&[libc::sock_filter]>) -> std::io::Result<()> {
-    if let Some(rw) = rw {
-        landlock_restrict(rw)?;
+pub fn child_restrict(
+    landlock: Option<&crate::read_mask::LandlockGrants>,
+    filter: Option<&[libc::sock_filter]>,
+) -> std::io::Result<()> {
+    if let Some(g) = landlock {
+        landlock_restrict(g)?;
     }
     if let Some(f) = filter {
         let prog = libc::sock_fprog { len: f.len() as u16, filter: f.as_ptr() as *mut libc::sock_filter };
@@ -1936,6 +1966,10 @@ pub fn classify(
     }
     let proxied = matches!(policy.network, Network::Proxy(_));
     for line in output.lines() {
+        // bwrap under restricted reads: a masked path is missing (crate::read_mask)
+        if let Some(d) = crate::read_mask::hidden_read(policy, cwd, line, backend) {
+            return Some(d);
+        }
         let l = line.to_ascii_lowercase();
         let fs_denial = l.contains("operation not permitted")
             || l.contains("read-only file system")
@@ -1989,7 +2023,7 @@ fn connect_host(line: &str) -> Option<String> {
 
 /// Path-looking tokens in an error line: quoted strings and `word:`-prefixed segments such as
 /// `touch: /etc/x: Operation not permitted` or `PermissionError: [Errno 1] ...: '/etc/x'`.
-fn path_candidates(line: &str) -> Vec<String> {
+pub(crate) fn path_candidates(line: &str) -> Vec<String> {
     let mut out = vec![];
     for q in ['\'', '"', '`'] {
         let parts: Vec<&str> = line.split(q).collect();

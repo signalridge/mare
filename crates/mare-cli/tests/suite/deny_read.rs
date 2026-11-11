@@ -3,6 +3,8 @@
 //! allows one stay sandboxed with those reads denied — for the main agent and for a sub-agent
 //! (approved by the parent, or allowed by a shared rule). Without a read restriction they leave
 //! the sandbox as before. A backend that can't enforce `fs_read` refuses the call instead.
+//! Seatbelt, bubblewrap (masked root, `mare_binding::read_mask`) and Landlock enforce it once
+//! probed (DENYREAD2), so on Linux the kept call runs; each refuses a denied read its own way.
 #![cfg(unix)]
 
 use crate::common::*;
@@ -91,13 +93,23 @@ async fn escalate(h: &mare_host::Host, cmd: &str, restrict: bool) -> (String, i6
     .await
 }
 
+/// How `mech` refuses a denied read inside the sandbox: Seatbelt `EPERM`, Landlock `EACCES`,
+/// bubblewrap hides the path (`ENOENT`, mare_binding::read_mask).
+fn read_refused(mech: &str, content: &str) -> bool {
+    match mech {
+        "bwrap" => content.contains("No such file or directory"),
+        "landlock" => content.contains("Permission denied"),
+        _ => content.contains("Operation not permitted"),
+    }
+}
+
 /// What a backend that runs the kept policy shows, or the refusal of one that can't.
 fn assert_kept(o: &Outside, content: &str, mech: &str, fs_read: bool) {
     assert!(!content.contains(TOKEN), "{mech}: the denied read leaked: {content}");
     assert!(!o.out.exists(), "{mech}: the escalation left the sandbox: {content}");
     if fs_read {
         // it ran, inside the sandbox: the read was refused, not the call
-        assert!(content.contains("Operation not permitted") && !content.contains("SANDBOX_"), "{mech}: {content}");
+        assert!(read_refused(mech, content) && !content.contains("SANDBOX_"), "{mech}: {content}");
     } else {
         assert!(content.contains("SANDBOX_INSUFFICIENT") && content.contains("stays sandboxed"), "{content}");
     }
@@ -179,7 +191,111 @@ async fn an_approved_increment_keeps_the_denied_reads() {
                return tostring(type(r.content) == "string" and r.content or r.content[1].text)"#,
         )
         .await;
-        assert!(!content.contains(TOKEN) && content.contains("Operation not permitted"), "{content}");
+        assert!(!content.contains(TOKEN) && read_refused(&mech, &content), "{content}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A readable directory outside the workspace and the temp areas (the session reads it, the
+/// escalation may write it); removed on drop.
+struct Shared(std::path::PathBuf);
+
+impl Shared {
+    fn new(tag: &str) -> Self {
+        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+        let d = home.join(format!(".mare-denyread-{}-{tag}-shared", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("note"), "shared-note").unwrap();
+        Self(dunce::canonicalize(&d).unwrap())
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Run `cmd` as an approved escalation `perm` under a session restricting reads to the
+/// workspace, temp areas and `shared`: the tool result text.
+async fn kept_call(h: &mare_host::Host, shared: &Shared, perm: &str, cmd: &str) -> String {
+    global(h, "SHARED", shared.0.to_string_lossy().to_string());
+    global(h, "PERM", perm.to_string());
+    global(h, "CMD", cmd.to_string());
+    exec(
+        h,
+        r#"mare.proc.sandbox.set_current({ level = "workspace-write", restrict_read = true, network = false,
+             readable = { SHARED } })"#,
+    )
+    .await;
+    eval(
+        h,
+        r#"local r = T:execute(nil, { id = "k" .. math.random(1e9), name = "bash", arguments = {
+               command = CMD, sandbox_permissions = PERM, justification = "needs it" } }, {
+             approve = function() return { decision = "allow", source = "user" } end,
+           })
+           return tostring(type(r.content) == "string" and r.content or (r.content[1] or {}).text)"#,
+    )
+    .await
+}
+
+/// DENYREAD2: a kept escalation still does what it was approved for — an approved `write:` on a
+/// readable directory writes there — while the denied read stays denied, and the readable and
+/// writable roots stay readable. Real kernel enforcement on every backend with `fs_read`
+/// (bubblewrap and Landlock in the Linux runs).
+#[tokio::test]
+async fn a_kept_escalation_still_does_what_was_approved() {
+    local(async {
+        let env = TestEnv::new().await;
+        let o = Outside::new("approved-write");
+        let shared = Shared::new("write");
+        std::fs::write(env.cwd.join("ws-note"), "ws-note").unwrap();
+        let h = main_host(&env, json!([])).await;
+        let (mech, fs_read) = backend(&h).await;
+        if mech == "none" || !fs_read {
+            return h.shutdown().await;
+        }
+        let d = shared.0.display();
+        let cmd = format!(
+            "cat '{}'; cat '{d}/note'; cat ws-note; echo approved > '{d}/out' && cat '{d}/out'",
+            o.secret.display()
+        );
+        let content = kept_call(&h, &shared, &format!("write:{d}"), &cmd).await;
+        assert!(!content.contains(TOKEN) && read_refused(&mech, &content), "{mech}: {content}");
+        assert!(content.contains("shared-note") && content.contains("ws-note"), "{mech}: roots readable: {content}");
+        assert!(content.contains("approved"), "{mech}: the approved write: {content}");
+        assert_eq!(std::fs::read_to_string(shared.0.join("out")).unwrap().trim(), "approved", "{mech}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A root the escalation may write but the session doesn't read: Landlock and Seatbelt grant the
+/// write alone; bubblewrap can't (a bind mount is readable) and refuses rather than exposing it.
+#[tokio::test]
+async fn a_write_outside_the_kept_reads_is_write_only_or_refused() {
+    local(async {
+        let env = TestEnv::new().await;
+        let o = Outside::new("write-only");
+        let shared = Shared::new("readable");
+        let target = Shared::new("unread");
+        std::fs::write(target.0.join("secret"), TOKEN).unwrap();
+        let h = main_host(&env, json!([])).await;
+        let (mech, fs_read) = backend(&h).await;
+        if mech == "none" || !fs_read {
+            return h.shutdown().await;
+        }
+        let t = target.0.display();
+        let cmd = format!("cat '{t}/secret'; echo w > '{t}/out'; cat '{}'", o.secret.display());
+        let content = kept_call(&h, &shared, &format!("write:{t}"), &cmd).await;
+        assert!(!content.contains(TOKEN), "{mech}: {content}");
+        if mech == "bwrap" {
+            assert!(content.contains("SANDBOX_INSUFFICIENT") && content.contains("bind mount"), "{content}");
+            assert!(!target.0.join("out").exists());
+        } else {
+            assert_eq!(std::fs::read_to_string(target.0.join("out")).unwrap().trim(), "w", "{mech}: {content}");
+        }
         h.shutdown().await;
     })
     .await

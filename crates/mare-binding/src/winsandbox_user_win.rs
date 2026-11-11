@@ -707,6 +707,8 @@ fn remove_wfp() -> Result<(), String> {
 
 pub struct SetupOpts {
     pub deny_read: Vec<PathBuf>,
+    /// the user-configured part of `deny_read` (the rest are built-in defaults)
+    pub deny_read_user: Vec<PathBuf>,
 }
 
 /// `mare sandbox setup` (must run elevated). Idempotent: re-running refreshes passwords, the
@@ -780,6 +782,11 @@ pub fn setup(opts: &SetupOpts, log: &mut dyn FnMut(&str)) -> Result<SetupState, 
         group_sid: group_sid.clone(),
         helper,
         helper_sha256,
+        deny_read_user: Some({
+            let user: std::collections::HashSet<String> =
+                opts.deny_read_user.iter().map(|p| super::path_key(p)).collect();
+            denied.iter().filter(|p| user.contains(&super::path_key(p))).cloned().collect()
+        }),
         deny_read: denied,
         canary,
         proxy_range: PROXY_PORT_RANGE,
