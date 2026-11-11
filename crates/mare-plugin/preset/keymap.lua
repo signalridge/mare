@@ -16,16 +16,25 @@ end
 -- "suspend", "steer", "history-search", "external-editor", "paste-image", "select-mode")
 -- or Lua functions.
 ---------------------------------------------------------------------------
-mare.keymap = { _maps = {}, _fns = {}, _n = 0 }
+mare.keymap = { _maps = {}, _fns = {}, _n = 0, _seq = 0 }
+
+-- the core keeps a copy of each layer's stack (preset entries live here, in `_maps[key]`, with
+-- their mode): after a change the key's whole stack goes to the core, layer by layer
+local LAYERS = { "editor", "transcript" }
 
 local function rebind(key)
 	local st = mare.keymap._maps[key]
-	local top = st and st[#st]
-	if top then
-		ui.bind(key, top.action)
-	else
+	if st and #st == 0 then
 		mare.keymap._maps[key] = nil
-		ui.unbind(key)
+	end
+	for _, layer in ipairs(LAYERS) do
+		local list = {}
+		for _, e in ipairs(st or {}) do
+			if (e.mode == "transcript") == (layer == "transcript") then
+				list[#list + 1] = { action = e.action, seq = e.seq }
+			end
+		end
+		ui._set_bindings(layer, key, list)
 	end
 end
 
@@ -152,15 +161,17 @@ function mare.keymap.set(mode, key, action, opts)
 	mare.keymap._maps[key] = st
 	local entries = {}
 	for _, m in ipairs(modes) do
+		mare.keymap._seq = mare.keymap._seq + 1
 		local entry = {
 			mode = m,
 			action = id,
 			desc = opts.desc or (type(action) == "string" and action or nil),
+			seq = mare.keymap._seq,
 		}
 		table.insert(st, entry)
 		entries[#entries + 1] = entry
 	end
-	ui.bind(key, id)
+	rebind(key)
 	local handle = { key = key, entry = entries[1], entries = entries }
 	function handle.remove(h)
 		mare.keymap.remove(h or handle)

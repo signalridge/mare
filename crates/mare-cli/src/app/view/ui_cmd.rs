@@ -203,12 +203,7 @@ impl App {
                 }
             }
             UiCmd::EditorHint { text } => self.hint = if text.is_empty() { None } else { Some(text) },
-            UiCmd::Bind { key, action } => {
-                self.keymap.insert(key, action);
-            }
-            UiCmd::Unbind { key } => {
-                self.keymap.remove(&key);
-            }
+            UiCmd::SetBindings { layer, key, entries } => self.keymap.set(layer, key, entries),
             UiCmd::ThemeChanged => {}
             UiCmd::Clear => {
                 self.blocks.clear();

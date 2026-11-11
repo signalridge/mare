@@ -3,6 +3,7 @@
 mod completion;
 mod external_editor;
 mod key_help;
+mod keymap;
 mod keys;
 mod paste;
 pub(in crate::app) mod prompt_history;

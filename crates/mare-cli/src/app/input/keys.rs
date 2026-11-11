@@ -191,19 +191,14 @@ impl App {
         // which-key (Yazi): after a prefix of multi-key bindings (`ctrl+x` of `ctrl+x g`), the next
         // key completes the sequence; Esc or an unbound key cancels
         if let Some(p) = self.pending_prefix.take() {
-            if key.code != KeyCode::Escape
-                && let Some(a) = self.keymap.get(&format!("{p} {ks}")).cloned()
-            {
-                self.run_action(&a);
+            if key.code != KeyCode::Escape {
+                self.run_bindings(Layer::Editor, &format!("{p} {ks}"));
             }
             return;
         }
-        if !self.keymap.contains_key(&ks) {
-            let prefix = format!("{ks} ");
-            if self.keymap.keys().any(|k| k.starts_with(&prefix)) {
-                self.pending_prefix = Some(ks);
-                return;
-            }
+        if self.keymap.is_prefix(Layer::Editor, &ks) {
+            self.pending_prefix = Some(ks);
+            return;
         }
         // completion popup navigation
         if let Some(c) = &mut self.completion {
@@ -257,9 +252,7 @@ impl App {
                 return;
             }
         }
-        if let Some(action) = self.keymap.get(&ks).cloned()
-            && self.run_action(&action)
-        {
+        if self.run_bindings(Layer::Editor, &ks) {
             return;
         }
         // `?` on an empty input: all key bindings (Claude Code "? for shortcuts", lazygit menu)

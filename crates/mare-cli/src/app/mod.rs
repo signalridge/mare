@@ -1,7 +1,7 @@
 //! Interactive TUI frontend. Owns the terminal, the transcript blocks, widgets, status bar,
 //! editor and modals; plugins drive it through `mare.ui` commands.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,6 +11,7 @@ use mare_tui::tty::{self, Event, KeyCode, KeyEvent, KeyEventKind, Modifiers};
 use tokio::sync::{mpsc, oneshot};
 
 use mare_host::{Host, HostOptions};
+use mare_shared::bindings::{Keymap, Layer};
 use mare_shared::style::*;
 use mare_shared::ui::{BlockPatch, Node, SelectItem, SelectReply, SelectTab, UiCmd, UiShared};
 use mare_tui::editor::{Editor, EditorAction, EditorRenderOpts};
@@ -139,7 +140,7 @@ struct App {
     pending_prefix: Option<String>,
     completion: Option<Completion>,
     completion_seq: u64,
-    keymap: HashMap<String, String>,
+    keymap: Keymap,
     history: Vec<String>,
     hist_idx: Option<usize>,
     draft: String,

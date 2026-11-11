@@ -337,7 +337,7 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
                     .ui
                     .keymap
                     .read()
-                    .map(|m| m.iter().map(|(k, a)| (k.clone(), a.clone())).collect())
+                    .map(|m| mare_shared::bindings::Layer::ALL.iter().flat_map(|&l| m.bindings(l)).collect())
                     .unwrap_or_default();
                 let mut table = mare_tui::keyconflict::builtin();
                 if let Some(list) = host.kernel.config().get("key_conflicts").and_then(|v| v.as_array().cloned()) {
