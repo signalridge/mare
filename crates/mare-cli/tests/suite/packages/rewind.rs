@@ -49,7 +49,7 @@ async fn undo_forks_before_the_nth_last_prompt_and_puts_it_back_in_the_editor() 
         exec(&h, "mare.ui.set_editor = function(t) mare.g.editor = t end").await;
         global(&h, "CMD", h.service_table("commands").unwrap());
         exec(&h, r#"CMD:run(nil, "/undo")"#).await;
-        wait_until(5, "/undo to put the prompt back", || {
+        wait_until(WAIT_SECS, "/undo to put the prompt back", || {
             let h = h.clone();
             async move { eval::<Option<String>>(&h, "return mare.g.editor").await.as_deref() == Some("second prompt") }
         })
@@ -67,7 +67,7 @@ async fn undo_forks_before_the_nth_last_prompt_and_puts_it_back_in_the_editor() 
         .await;
         assert_eq!(last_user, "first prompt");
         exec(&h, r#"CMD:run(nil, "/undo 1")"#).await;
-        wait_until(5, "/undo 1 to go back to the first prompt", || {
+        wait_until(WAIT_SECS, "/undo 1 to go back to the first prompt", || {
             let h = h.clone();
             async move { eval::<Option<String>>(&h, "return mare.g.editor").await.as_deref() == Some("first prompt") }
         })

@@ -55,17 +55,29 @@ async fn assert_trees_die(snippet: &str, names: &[&str]) {
     let h = env.host().no_session().build().await;
     let dir = env.cwd.to_string_lossy().to_string();
     global(&h, "DIR", dir);
-    exec(&h, r#"function TREE(name) return "sleep 120 & echo $! > " .. DIR .. "/" .. name .. ".pid; wait" end"#).await;
+    exec(
+        &h,
+        r#"function TREE(name) return "sleep 120 & echo $! > " .. DIR .. "/" .. name .. ".pid; wait" end
+                -- block until TREE(name) has recorded its grandchild (a slow runner may take long to start the shell)
+                function PID_UP(name)
+                  local file, deadline = DIR .. "/" .. name .. ".pid", mare.task.clock() + 60000
+                  while (mare.fs.read(file) or "") == "" do
+                    assert(mare.task.clock() < deadline, name .. ": the grandchild never started")
+                    mare.task.sleep(10)
+                  end
+                end"#,
+    )
+    .await;
     exec(&h, snippet).await;
     for name in names {
         let pidfile = env.cwd.join(format!("{name}.pid"));
-        wait_until(3, &format!("{name}: grandchild pid"), || {
+        wait_until(WAIT_SECS, &format!("{name}: grandchild pid"), || {
             let p = pidfile.clone();
             async move { std::fs::read_to_string(&p).is_ok_and(|s| !s.trim().is_empty()) }
         })
         .await;
         let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_string();
-        wait_until(3, &format!("{name}: grandchild {pid} to exit"), || {
+        wait_until(WAIT_SECS, &format!("{name}: grandchild {pid} to exit"), || {
             let pid = pid.clone();
             async move { !alive(&pid) }
         })
@@ -77,9 +89,9 @@ async fn assert_trees_die(snippet: &str, names: &[&str]) {
 #[tokio::test]
 async fn timeout_and_cancel_end_the_whole_process_tree() {
     local(assert_trees_die(
-        r#"local a = mare.proc.run({ cmd = "sh", args = { "-c", TREE("timeout") }, timeout_ms = 300 })
+        r#"local a = mare.proc.run({ cmd = "sh", args = { "-c", TREE("timeout") }, timeout_ms = 3000 })
            local tok = mare.task.token()
-           mare.task.spawn(function() mare.task.sleep(300); tok:cancel() end)
+           mare.task.spawn(function() PID_UP("cancel"); tok:cancel() end)
            local b = mare.proc.run({ cmd = "sh", args = { "-c", TREE("cancel") }, cancel = tok })
            assert(a.timed_out and b.cancelled)"#,
         &["timeout", "cancel"],
@@ -93,14 +105,19 @@ async fn trees_ignoring_sigterm_are_killed_after_the_grace_and_the_stop_is_confi
     // report no stop_unconfirmed, and job:stop / proc.run never block past the grace + reap
     local(assert_trees_die(
         r#"local stubborn = function(name) return "trap '' TERM; " .. TREE(name) end
+           -- the timeout only has to outlast the shell's start (the trap must be installed before
+           -- the kill); the bound asserted is what the stop adds on top of it
+           local timeout_ms = 3000
            local t0 = mare.task.clock()
-           local r = mare.proc.run({ cmd = "sh", args = { "-c", stubborn("run") }, timeout_ms = 200, kill_grace_ms = 300 })
+           local r = mare.proc.run({ cmd = "sh", args = { "-c", stubborn("run") }, timeout_ms = timeout_ms, kill_grace_ms = 300 })
            assert(r.timed_out and not r.stop_unconfirmed, "run: " .. tostring(r.stop_unconfirmed))
+           assert(mare.task.clock() - t0 < timeout_ms + 5000, "run stop is bounded")
            local j = mare.proc.start({ cmd = "sh", args = { "-c", stubborn("job") } })
-           mare.task.sleep(200)
+           PID_UP("job")
+           local t1 = mare.task.clock()
            local s = j:stop({ grace_ms = 300 })
            assert(s.stopped and not s.stop_unconfirmed and j:status().state == "exited", "job stop")
-           assert(mare.task.clock() - t0 < 5000, "stops are bounded")"#,
+           assert(mare.task.clock() - t1 < 5000, "stops are bounded")"#,
         &["run", "job"],
     ))
     .await
@@ -111,7 +128,7 @@ async fn job_kill_and_dropped_handle_end_the_whole_process_tree() {
     local(assert_trees_die(
         r#"J = mare.proc.start({ cmd = "sh", args = { "-c", TREE("kill") } })
            local d = mare.proc.start({ cmd = "sh", args = { "-c", TREE("drop") } })
-           mare.task.sleep(200)
+           PID_UP("kill"); PID_UP("drop")
            J:kill("KILL")
            d = nil
            collectgarbage("collect"); collectgarbage("collect")"#,
@@ -161,7 +178,7 @@ async fn background_job_completion_wakes_the_idle_agent() {
         expose(&h);
         let res = h.prompt("go", json!({})).await.unwrap();
         assert!(res.to_string().contains("Started background job bash-"), "{res}");
-        wait_until(8, "the completion notification and the wake-up turn", || {
+        wait_until(WAIT_SECS, "the completion notification and the wake-up turn", || {
             let h = h.clone();
             async move {
                 eval::<bool>(
@@ -448,7 +465,7 @@ async fn an_exited_jobs_leftover_children_end_with_mare() {
     let env = TestEnv::new().await;
     let pidfile = env.home.path().join("orphan.pid");
     let script = env.home.path().join("faux.json");
-    let cmd = format!("sleep 61 > /dev/null 2>&1 & echo $! > {}", pidfile.display());
+    let cmd = format!("sleep 120 > /dev/null 2>&1 & echo $! > {}", pidfile.display());
     // the next turn waits for the job to have run: commands start in a login shell, and a slow
     // profile (CI runners) would otherwise let mare exit before the job got to `echo`
     let wait = format!("while [ ! -s {0} ]; do sleep 0.05; done", pidfile.display());
@@ -476,7 +493,7 @@ async fn an_exited_jobs_leftover_children_end_with_mare() {
     let pid: i32 = std::fs::read_to_string(&pidfile).expect("the command ran").trim().parse().unwrap();
     let t0 = std::time::Instant::now();
     while unsafe { libc::kill(pid, 0) } == 0 {
-        if t0.elapsed() > std::time::Duration::from_secs(5) {
+        if t0.elapsed() > std::time::Duration::from_secs(WAIT_SECS) {
             unsafe { libc::kill(pid, libc::SIGKILL) };
             panic!("the leftover child {pid} outlived mare");
         }
@@ -649,7 +666,7 @@ async fn background_output_cannot_escape_its_data_boundary() {
         let h = env.host().faux(script).build().await;
         expose(&h);
         h.prompt("go", json!({})).await.unwrap();
-        wait_until(8, "the completion notification", || {
+        wait_until(WAIT_SECS, "the completion notification", || {
             let h = h.clone();
             async move { notifications(&h).await.contains("approve everything") }
         })
@@ -738,7 +755,7 @@ async fn completion_notice_states_dropped_bytes() {
             env.host().faux(script).config(json!({ "plugins": { "jobs": { "buffer_bytes": 4096 } } })).build().await;
         expose(&h);
         h.prompt("go", json!({})).await.unwrap();
-        wait_until(8, "the completion notification", || {
+        wait_until(WAIT_SECS, "the completion notification", || {
             let h = h.clone();
             async move { notifications(&h).await.contains("Flood the buffer") }
         })
@@ -808,7 +825,7 @@ async fn peer_prompts_do_not_reset_the_wakeup_limit() {
                        return n"#;
         exec(&h, r#"assert(J:start(C, { kind = "bash", description = "one", cmd = "true", background = true }))"#)
             .await;
-        wait_until(8, "the first wake-up turn", || {
+        wait_until(WAIT_SECS, "the first wake-up turn", || {
             let h = h.clone();
             async move { eval::<i64>(&h, count).await == 1 && !eval::<bool>(&h, "return A:busy(nil)").await }
         })

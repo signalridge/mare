@@ -212,7 +212,7 @@ async fn context_breakdown_counts_each_source() {
             .sum();
         assert_eq!(b["total"].as_i64().unwrap(), sum, "{b}");
         exec(&h, r#"CM:run(nil, "/context")"#).await;
-        wait_until(5, "the /context report", || {
+        wait_until(WAIT_SECS, "the /context report", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return REPORT ~= nil").await }
         })
@@ -287,7 +287,7 @@ async fn branch_summary_interrupt_cancels_the_request_and_allows_another_run() {
         let env = TestEnv::new().await;
         let h = env
             .host()
-            .faux(json!([{ "text": "a slow branch summary", "delay_ms": 100 }, { "text": "NEXT-SUMMARY" }]))
+            .faux(json!([{ "text": "a slow branch summary ".repeat(50), "delay_ms": 100 }, { "text": "NEXT-SUMMARY" }]))
             .no_session()
             .build()
             .await;

@@ -15,19 +15,13 @@ async fn failed_yielding_config_does_not_remove_concurrent_runtime_registrations
             mare.ui.renderer('test/config-owned', { id = 'config-only' })
             mare.on('test/config-owner', function() mare._config_event = true end)
             mare._config_test_started = true
-            mare.task.sleep(300)
+            for _ = 1, 12000 do if mare._reload_release then break end mare.task.sleep(5) end
             error('config failure sentinel')
             "#,
         )
         .unwrap();
         let (reload, ()) = tokio::join!(h.reload_config(), async {
-            for _ in 0..100 {
-                if eval::<bool>(&h, "return mare._config_test_started == true").await {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-            assert!(eval::<bool>(&h, "return mare._config_test_started == true").await);
+            wait_flag(&h, "_config_test_started").await;
             assert!(eval::<bool>(&h, "return rawget(mare.config, 'logo') == nil").await);
             exec(
                 &h,
@@ -36,6 +30,7 @@ async fn failed_yielding_config_does_not_remove_concurrent_runtime_registrations
                    mare.on('test/config-owner', function() mare._runtime_event = true end)"#,
             )
             .await;
+            release_reload(&h).await;
         });
         assert!(reload.unwrap_err().to_string().contains("config failure sentinel"));
         assert!(eval::<bool>(&h, "return rawget(mare.config, 'logo') == nil").await);
@@ -57,16 +52,13 @@ async fn yielding_config_publishes_managed_ui_only_after_success() {
         let init = env.config_dir().join("init.lua");
         std::fs::write(&init, format!("{USER_INIT}\nmare.keymap.set('editor', '<C-k>', 'old')\nmare.ui.renderer('test/staged', {{id='old'}})\nmare._old_status=mare.ui.Status:children_add(function() end)")).unwrap();
         h.reload_config().await.unwrap();
-        std::fs::write(&init, format!("{USER_INIT}\nmare.keymap.set('editor', '<C-k>', 'new')\nmare.ui.renderer('test/staged', {{id='new'}})\nmare._new_status=mare.ui.Status:children_add(function() end)\nmare._staged_started = true; mare.task.sleep(300)")).unwrap();
+        std::fs::write(&init, format!("{USER_INIT}\nmare.keymap.set('editor', '<C-k>', 'new')\nmare.ui.renderer('test/staged', {{id='new'}})\nmare._new_status=mare.ui.Status:children_add(function() end)\nmare._staged_started = true; for _ = 1, 12000 do if mare._reload_release then break end mare.task.sleep(5) end")).unwrap();
         let (result, ()) = tokio::join!(h.reload_config(), async {
-            for _ in 0..100 {
-                if eval::<bool>(&h, "return mare._staged_started == true").await { break; }
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-            assert!(eval::<bool>(&h, "return mare._staged_started == true").await);
+            wait_flag(&h, "_staged_started").await;
             assert_eq!(eval::<String>(&h, "local m=mare.keymap._maps['ctrl+k']; return m[#m].action").await, "old");
             assert_eq!(eval::<String>(&h, "return mare.ui.get_renderer('test/staged').id").await, "old");
             assert!(eval::<bool>(&h, "local old,new=false,false; for _,v in ipairs(mare.ui.Status._left) do old=old or v.id==mare._old_status; new=new or v.id==mare._new_status end; return old and not new").await);
+            release_reload(&h).await;
         });
         result.unwrap();
         assert_eq!(eval::<String>(&h, "local m=mare.keymap._maps['ctrl+k']; return m[#m].action").await, "new");
@@ -85,13 +77,9 @@ async fn yielding_config_option_reads_stay_on_the_callers_version() {
         std::fs::write(&init, format!("{USER_INIT}\nmare.setup {{ logo = 'compact' }}")).unwrap();
         h.reload_config().await.unwrap();
         exec(&h, "mare._old_logo_source = mare.config_sources().logo.where; mare._cached_options = mare.o; mare._cached_theme = mare.o.theme").await;
-        std::fs::write(&init, format!("{USER_INIT}\n\nmare.setup {{ logo = false }}\nassert(mare.o.logo == false and mare.config.logo == false and rawget(mare, 'config').logo == false); assert(mare.config_sources().logo.where ~= mare._old_logo_source); mare._option_stage_started=true; mare.task.sleep(300); assert(mare.o.logo == false)")).unwrap();
+        std::fs::write(&init, format!("{USER_INIT}\n\nmare.setup {{ logo = false }}\nassert(mare.o.logo == false and mare.config.logo == false and rawget(mare, 'config').logo == false); assert(mare.config_sources().logo.where ~= mare._old_logo_source); mare._option_stage_started=true; for _ = 1, 12000 do if mare._reload_release then break end mare.task.sleep(5) end; assert(mare.o.logo == false)")).unwrap();
         let (result, ()) = tokio::join!(h.reload_config(), async {
-            for _ in 0..100 {
-                if eval::<bool>(&h, "return mare._option_stage_started == true").await { break; }
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-            assert!(eval::<bool>(&h, "return mare._option_stage_started == true").await);
+            wait_flag(&h, "_option_stage_started").await;
             assert_eq!(eval::<String>(&h, "return mare.o.logo").await, "compact");
             assert_eq!(eval::<String>(&h, "return rawget(rawget(mare, 'config'), 'logo')").await, "compact");
             assert!(eval::<bool>(&h, "return mare.config_sources().logo.where == mare._old_logo_source").await);
@@ -101,6 +89,7 @@ async fn yielding_config_option_reads_stay_on_the_callers_version() {
             assert!(eval::<bool>(&h, r#"local ok, e = pcall(function() mare._cached_theme.marker = 1 end); return not ok and tostring(e):find('retry afterwards', 1, true) ~= nil"#).await);
             assert!(eval::<bool>(&h, r#"local ok, e = pcall(function() mare.setup {logo='changed'} end); return not ok and tostring(e):find('retry afterwards', 1, true) ~= nil"#).await);
             assert!(eval::<bool>(&h, r#"local ok, e = pcall(function() mare.provider('race', {}) end); return not ok and tostring(e):find('retry afterwards', 1, true) ~= nil"#).await);
+            release_reload(&h).await;
         });
         result.unwrap();
         assert!(eval::<bool>(&h, "return mare.o.logo == false").await);
@@ -116,14 +105,11 @@ async fn concurrent_direct_config_mutation_aborts_reload_without_losing_update()
         let init = env.config_dir().join("init.lua");
         std::fs::write(&init, format!("{USER_INIT}\nmare.setup {{ theme = {{ marker = 'old' }} }}")).unwrap();
         h.reload_config().await.unwrap();
-        std::fs::write(&init, format!("{USER_INIT}\nmare.setup {{ theme = {{ marker = 'new' }} }}\nmare._conflict_started=true; mare.task.sleep(300)")).unwrap();
+        std::fs::write(&init, format!("{USER_INIT}\nmare.setup {{ theme = {{ marker = 'new' }} }}\nmare._conflict_started=true; for _ = 1, 12000 do if mare._reload_release then break end mare.task.sleep(5) end")).unwrap();
         let (result, ()) = tokio::join!(h.reload_config(), async {
-            for _ in 0..100 {
-                if eval::<bool>(&h, "return mare._conflict_started == true").await { break; }
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-            assert!(eval::<bool>(&h, "return mare._conflict_started == true").await);
+            wait_flag(&h, "_conflict_started").await;
             exec(&h, "mare.config.theme.marker = 'runtime'").await;
+            release_reload(&h).await;
         });
         assert!(result.unwrap_err().to_string().contains("config changed during reload"));
         assert_eq!(eval::<String>(&h, "return mare.config.theme.marker").await, "runtime");
@@ -139,18 +125,13 @@ async fn concurrent_cached_default_table_mutation_aborts_reload() {
         exec(&h, "mare._cached_pkg_default = mare.options.pkg.default").await;
         std::fs::write(
             env.config_dir().join("init.lua"),
-            format!("{USER_INIT}\nmare._default_conflict_started=true; mare.task.sleep(300)"),
+            format!("{USER_INIT}\nmare._default_conflict_started=true; for _ = 1, 12000 do if mare._reload_release then break end mare.task.sleep(5) end"),
         )
         .unwrap();
         let (result, ()) = tokio::join!(h.reload_config(), async {
-            for _ in 0..100 {
-                if eval::<bool>(&h, "return mare._default_conflict_started == true").await {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-            assert!(eval::<bool>(&h, "return mare._default_conflict_started == true").await);
+            wait_flag(&h, "_default_conflict_started").await;
             exec(&h, "mare._cached_pkg_default.timeout = 17").await;
+            release_reload(&h).await;
         });
         assert!(result.unwrap_err().to_string().contains("config changed during reload"));
         assert_eq!(eval::<i64>(&h, "return mare.o.pkg.timeout").await, 17);
@@ -167,14 +148,11 @@ async fn staged_unique_keymap_rechecks_concurrent_runtime_bindings() {
         let init = env.config_dir().join("init.lua");
         std::fs::write(&init, format!("{USER_INIT}\nmare.keymap.set('editor', '<C-k>', 'old')")).unwrap();
         h.reload_config().await.unwrap();
-        std::fs::write(&init, format!("{USER_INIT}\nmare.keymap.set('editor', '<C-k>', 'new', {{unique=true}})\nmare._unique_started=true; mare.task.sleep(300)")).unwrap();
+        std::fs::write(&init, format!("{USER_INIT}\nmare.keymap.set('editor', '<C-k>', 'new', {{unique=true}})\nmare._unique_started=true; for _ = 1, 12000 do if mare._reload_release then break end mare.task.sleep(5) end")).unwrap();
         let (result, ()) = tokio::join!(h.reload_config(), async {
-            for _ in 0..100 {
-                if eval::<bool>(&h, "return mare._unique_started == true").await { break; }
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-            assert!(eval::<bool>(&h, "return mare._unique_started == true").await);
+            wait_flag(&h, "_unique_started").await;
             exec(&h, "mare.keymap.set('editor', '<C-k>', 'runtime')").await;
+            release_reload(&h).await;
         });
         assert!(result.unwrap_err().to_string().contains("unique = true"));
         let actions: (String, String) = eval(&h, "local m=mare.keymap._maps['ctrl+k']; return m[#m-1].action,m[#m].action").await;
@@ -197,7 +175,7 @@ async fn new_config_events_are_active_while_plugin_reload_is_waiting() {
         h.reload_config().await.unwrap();
         std::fs::write(
             env.config_dir().join("plugins/probe2/init.lua"),
-            r#"return {name='probe2', apply=function() mare._plugin_stage_started=true; mare.task.sleep(300) end}"#,
+            r#"return {name='probe2', apply=function() mare._plugin_stage_started=true; for _ = 1, 12000 do if mare._reload_release then break end mare.task.sleep(5) end end}"#,
         )
         .unwrap();
         std::fs::write(
@@ -209,15 +187,10 @@ async fn new_config_events_are_active_while_plugin_reload_is_waiting() {
         )
         .unwrap();
         let (result, ()) = tokio::join!(h.reload_config(), async {
-            for _ in 0..100 {
-                if eval::<bool>(&h, "return mare._plugin_stage_started == true").await {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-            assert!(eval::<bool>(&h, "return mare._plugin_stage_started == true").await);
+            wait_flag(&h, "_plugin_stage_started").await;
             h.kernel.emit_json("probe/stage", json!({})).await;
             assert!(eval::<bool>(&h, "return mare._new_stage_event == true and mare._old_stage_event == nil").await);
+            release_reload(&h).await;
         });
         result.unwrap();
         h.shutdown().await;
@@ -235,19 +208,13 @@ async fn concurrent_reload_is_rejected_and_cancellation_releases_guard() {
             r#"
             mare.setup { notify = 'always' }
             mare._reload_waiting = true
-            mare.task.sleep(5000)
+            mare.task.sleep(600000) -- only the cancellation ends it
         "#,
         )
         .unwrap();
         let host = h.clone();
         let task = tokio::task::spawn_local(async move { host.reload_config().await });
-        tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            while !eval::<bool>(&h, "return mare._reload_waiting == true").await {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+        wait_flag(&h, "_reload_waiting").await;
         let err = h.reload_all().await.unwrap_err().to_string();
         assert!(err.contains("reload already in progress"), "{err}");
         task.abort();

@@ -338,7 +338,7 @@ async fn timers_stop_inner() {
         k.lua().load("return mare._a, mare._b").eval().unwrap()
     }
     async fn wait_until(k: &Kernel, f: impl Fn((i64, i64)) -> bool) {
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(crate::common::WAIT_SECS);
         while !f(count(k)) {
             assert!(std::time::Instant::now() < end, "timers stuck at {:?}", count(k));
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;

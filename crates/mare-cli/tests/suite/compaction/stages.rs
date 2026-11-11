@@ -238,7 +238,7 @@ async fn failed_cancelled_or_concurrent_compactions_replace_nothing() {
         let script = json!([
             { "text": "   " },
             { "text": "## Summary\ncut off", "stop": "length" },
-            { "text": "## Summary\nslow summary that gets cancelled", "delay_ms": 50 },
+            { "text": format!("## Summary\n{}", "slow summary that gets cancelled ".repeat(60)), "delay_ms": 50 },
             { "tool_calls": [{ "name": "ls", "arguments": {} }] },
             { "text": "## Summary\nAFTER-TOOL-RETRY" }
         ]);

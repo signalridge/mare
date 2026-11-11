@@ -111,17 +111,14 @@ async fn request_holds_reload_lease_through_build_and_releases_afterwards() {
         let mut env = TestEnv::new().await;
         let h = setup(&mut env).await;
         expose(&h);
-        exec(&h, r#"C:on('request/build', function(req) mare._build_lease_started=true; mare.task.sleep(300); return req end)"#).await;
+        exec(&h, r#"C:on('request/build', function(req) mare._build_lease_started=true; for _ = 1, 12000 do if mare._reload_release then break end mare.task.sleep(5) end; return req end)"#).await;
         let (prompt, ()) = tokio::join!(h.prompt("hello", json!({})), async {
-            for _ in 0..100 {
-                if eval::<bool>(&h, "return mare._build_lease_started == true").await { break; }
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-            assert!(eval::<bool>(&h, "return mare._build_lease_started == true").await);
+            wait_flag(&h, "_build_lease_started").await;
             let error = h.reload_config().await.unwrap_err().to_string();
             assert!(error.contains("model request is active"), "{error}");
             let plugin_error = h.kernel.reload(Some("probe")).await.unwrap_err().to_string();
             assert!(plugin_error.contains("model request"), "{plugin_error}");
+            release_reload(&h).await;
         });
         let prompt = prompt.unwrap();
         assert!(prompt["error"].is_null(), "{prompt}");
@@ -162,15 +159,12 @@ async fn reload_during_started_persistence_invalidates_tool_approval() {
           description='probe', parameters={type='object'}, execute=function() mare._guard_runs=mare._guard_runs+1; return 'ok' end })"#).await;
         let (result, ()) = tokio::join!(eval::<(bool, String)>(&h, r#"
           local r=T:execute(nil, {id='x', name='reload_race_probe', arguments={}}, {
-            on_state=function(_, state) if state == 'started' then mare._guard_started=true; mare.task.sleep(300) end; return true end,
+            on_state=function(_, state) if state == 'started' then mare._guard_started=true; for _ = 1, 12000 do if mare._reload_release then break end mare.task.sleep(5) end end; return true end,
           }); return r.refused == true, tostring(r.content)
         "#), async {
-            for _ in 0..100 {
-                if eval::<bool>(&h, "return mare._guard_started == true").await { break; }
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-            assert!(eval::<bool>(&h, "return mare._guard_started == true").await);
+            wait_flag(&h, "_guard_started").await;
             h.reload_config().await.unwrap();
+            release_reload(&h).await;
         });
         assert!(result.0 && result.1.contains("approval changed"), "{result:?}");
         assert_eq!(eval::<i64>(&h, "return mare._guard_runs").await, 0);
@@ -208,7 +202,7 @@ async fn cancelled_plugin_reload_retries_all_changed_plugins() {
         let plugin = env.config_dir().join("plugins/probe/init.lua");
         std::fs::write(
             &plugin,
-            r#"return { name = "probe", apply = function() mare._reload_started = true; mare.task.sleep(5000) end }"#,
+            r#"return { name = "probe", apply = function() mare._reload_started = true; mare.task.sleep(600000) end }"#,
         )
         .unwrap();
         std::fs::write(
@@ -216,9 +210,11 @@ async fn cancelled_plugin_reload_retries_all_changed_plugins() {
             USER_INIT.replace("x = 1,", "x = 4,").replace("n = 1,", "n = 2,"),
         )
         .unwrap();
-        let cancelled = tokio::time::timeout(std::time::Duration::from_millis(250), h.reload_config()).await;
-        assert!(cancelled.is_err(), "reload unexpectedly completed: {cancelled:?}");
-        assert!(eval::<bool>(&h, "return mare._reload_started == true").await);
+        // cancel the reload once it is parked inside the plugin's apply
+        tokio::select! {
+            r = h.reload_config() => panic!("reload unexpectedly completed: {r:?}"),
+            () = wait_flag(&h, "_reload_started") => {}
+        }
         std::fs::write(plugin, PROBE.replace("NAME", "probe")).unwrap();
         let retry = h.reload_config().await.unwrap();
         assert_eq!(retry["failures"], json!([]), "{retry}");
@@ -357,12 +353,16 @@ async fn cancelled_reload_restores_previous_configuration() {
             mare.on('probe/cancel', function() mare._cancel_new = true end)
             mare.keymap.set('editor', '<C-k>', function() return 'new' end)
             mare.ui.renderer('test/cancel', { id = 'new' })
-            mare.task.sleep(5000)
+            mare._cancel_parked = true
+            mare.task.sleep(600000)
         "#,
         )
         .unwrap();
-        let result = tokio::time::timeout(std::time::Duration::from_millis(75), h.reload_config()).await;
-        assert!(result.is_err(), "reload unexpectedly completed: {result:?}");
+        // cancel the reload once init.lua is parked
+        tokio::select! {
+            r = h.reload_config() => panic!("reload unexpectedly completed: {r:?}"),
+            () = wait_flag(&h, "_cancel_parked") => {}
+        }
         assert_eq!(eval::<String>(&h, "return mare.o.notify").await, "never");
         let key: String =
             eval(&h, "local s = mare.keymap._maps['ctrl+k']; return mare.keymap.callback(s[#s].action)()").await;

@@ -99,7 +99,7 @@ async fn skills_follow_the_agent_skills_spec_leniently() {
         assert_eq!((&item["label"], &item["hint"]), (&json!("/skill:full-spec"), &json!("[pr-number] [--draft]")));
         // /skill:<name> sends the body without the frontmatter
         exec(&h, r#"CMD:run(nil, "/skill:full-spec 42")"#).await;
-        wait_until(5, "the skill prompt", || {
+        wait_until(WAIT_SECS, "the skill prompt", || {
             let h = h.clone();
             async move {
                 eval::<bool>(&h, r#"return mare.json.encode(A:messages(nil)):find("FULL-SPEC-BODY", 1, true) ~= nil"#)
@@ -228,7 +228,7 @@ async fn prompt_templates_read_yaml_frontmatter_and_show_the_argument_hint() {
         let item = menu.and_then(|m| m.as_array().and_then(|a| a.first().cloned())).expect("a menu item");
         assert_eq!(item["hint"], "<file> [focus]");
         exec(&h, r#"CMD:run(nil, "/explain src/a.rs")"#).await;
-        wait_until(5, "the template prompt", || {
+        wait_until(WAIT_SECS, "the template prompt", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return #A:messages(nil) > 0").await }
         })

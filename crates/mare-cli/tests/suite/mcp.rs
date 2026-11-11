@@ -19,7 +19,7 @@ mod server_process;
 /// `start` on each launch. Options: `tools` (names), `pages` (always another cursor),
 /// `list_delay` (seconds before answering tools/list), `stderr` (lines printed at start),
 /// `env_dump` (file to write its environment to). Tools: `echo`, `crash` (exits), `slow`
-/// (answers after 5 s), `change` (switches to `changed_tools` and sends three list_changed),
+/// (answers after 10 min: never, within a test), `change` (switches to `changed_tools` and sends three list_changed),
 /// `big` (a 60 KB text, a resource link, audio and structured content). `rich` adds a resource,
 /// a template and a `greet` prompt; `instructions` is sent in the initialize result.
 const SERVER: &str = r#"import json, os, sys, threading, time
@@ -82,7 +82,7 @@ for line in sys.stdin:
             os._exit(3)
         if name == "slow":
             def later(i=m["id"]):
-                time.sleep(5)
+                time.sleep(600)
                 send({"jsonrpc": "2.0", "id": i, "result": {"content": [{"type": "text", "text": "late"}]}})
             threading.Thread(target=later, daemon=True).start()
             continue

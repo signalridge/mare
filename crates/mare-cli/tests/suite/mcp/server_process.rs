@@ -112,7 +112,7 @@ async fn mcp_stderr_is_captured_and_cancellation_is_sent() {
         expose(&h);
         global(&h, "SPEC", mare_shared::lua::json_to_lua(h.lua(), &spec).unwrap());
         exec(&h, "CL = mare.mcp.connect(SPEC)").await;
-        wait_until(5, "stderr", || {
+        wait_until(WAIT_SECS, "stderr", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return #CL:stderr() >= 2").await }
         })
@@ -126,19 +126,21 @@ async fn mcp_stderr_is_captured_and_cancellation_is_sent() {
         let err: String =
             eval(&h, "local ok, e = pcall(CL.call, CL, 'slow', {}, { timeout_ms = 300 }); return tostring(e)").await;
         assert!(err.contains("timed out after 300ms"), "{err}");
-        wait_until(5, "the cancellation after the timeout", || {
+        wait_until(WAIT_SECS, "the cancellation after the timeout", || {
             let f = fake.lines();
             async move { f.iter().filter(|l| l.starts_with("notify notifications/cancelled")).count() == 1 }
         })
         .await;
         // abandoned: the task running the call is aborted
-        exec(
-            &h,
-            r#"local t = C:spawn(function() CL:call('slow', {}, { timeout_ms = 60000 }) end)
-               mare.task.sleep(200) t:abort() mare.task.sleep(100)"#,
-        )
+        exec(&h, r#"CALL_TASK = C:spawn(function() CL:call('slow', {}, { timeout_ms = 600000 }) end)"#).await;
+        // abort only once the server has the request: an abort before it is sent cancels nothing
+        wait_until(WAIT_SECS, "the abandoned call to reach the server", || {
+            let f = fake.lines();
+            async move { f.iter().filter(|l| l.as_str() == "tools/call").count() == 2 }
+        })
         .await;
-        wait_until(5, "the cancellation of the abandoned call", || {
+        exec(&h, "CALL_TASK:abort()").await;
+        wait_until(WAIT_SECS, "the cancellation of the abandoned call", || {
             let f = fake.lines();
             async move { f.iter().filter(|l| l.starts_with("notify notifications/cancelled")).count() == 2 }
         })

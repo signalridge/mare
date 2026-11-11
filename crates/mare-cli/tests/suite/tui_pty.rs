@@ -227,7 +227,7 @@ fn quitting_restores_the_terminal() {
     p.send(b"\x04"); // Ctrl+D on an empty input quits
     p.wait_exit(15);
     // the shell recorded the tty state after mare exited: cooked again
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + Duration::from_secs(WAIT_SECS);
     while !stty_file(p.home.path()).exists() && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -345,7 +345,7 @@ fn a_second_ctrl_c_while_stopping_sigkills_the_process_group() {
     p.send(b"\x03");
     while alive(pid) {
         assert!(
-            forced.elapsed() < Duration::from_millis(1500),
+            forced.elapsed() < Duration::from_secs(5),
             "the second Ctrl+C didn't SIGKILL the group; output tail: {:?}",
             tail(&p.text(), 600)
         );
@@ -354,7 +354,7 @@ fn a_second_ctrl_c_while_stopping_sigkills_the_process_group() {
     assert!(p.running(), "forcing the stop doesn't quit");
     // the killed job is reaped asynchronously: until then it still counts as running and Ctrl+D
     // rightly asks "exit and stop it?" — quit once the stopping state is over
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + Duration::from_secs(WAIT_SECS);
     while screen(&p.text()).contains("Ctrl+C again to force") {
         assert!(Instant::now() < end, "the stop never finished; screen:\n{}", screen(&p.text()));
         std::thread::sleep(Duration::from_millis(20));

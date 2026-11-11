@@ -259,7 +259,7 @@ async fn resuming_a_missing_file_or_a_stale_index_line_creates_nothing() {
         std::fs::remove_file(&dead).unwrap();
         global(&h, "CM", h.service_table("commands").unwrap());
         exec(&h, r#"CM:run(nil, "/resume dead0000")"#).await;
-        wait_until(5, "the notice", || {
+        wait_until(WAIT_SECS, "the notice", || {
             let h = h.clone();
             async move { !notices(&h).await.is_empty() }
         })
@@ -293,7 +293,7 @@ async fn resume_matches_an_id_prefix_or_a_name_and_refuses_ambiguity() {
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
         exec(&h, r#"CM:run(nil, "/resume abc")"#).await;
-        wait_until(5, "the ambiguity", || {
+        wait_until(WAIT_SECS, "the ambiguity", || {
             let h = h.clone();
             async move { notices(&h).await.contains("matches 2 sessions") }
         })
@@ -301,7 +301,7 @@ async fn resume_matches_an_id_prefix_or_a_name_and_refuses_ambiguity() {
         for (arg, want) in [("ALPHA", "abc11111-x"), ("abc2", "abc22222-y")] {
             exec(&h, &format!(r#"CM:run(nil, "/resume {arg}")"#)).await;
             let want = want.to_string();
-            wait_until(5, "the resume", || {
+            wait_until(WAIT_SECS, "the resume", || {
                 let (h, want) = (h.clone(), want.clone());
                 async move { eval::<String>(&h, "return S:info(nil).id").await == want }
             })

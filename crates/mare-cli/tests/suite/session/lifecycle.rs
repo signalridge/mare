@@ -49,7 +49,7 @@ async fn deleting_a_session_takes_its_lock_and_writes_a_tombstone() {
                CM:run(nil, "/resume")"#,
         )
         .await;
-        wait_until(5, "the refusal", || {
+        wait_until(WAIT_SECS, "the refusal", || {
             let h = h.clone();
             async move { notices(&h).await.contains("not deleted") }
         })
@@ -60,12 +60,12 @@ async fn deleting_a_session_takes_its_lock_and_writes_a_tombstone() {
         global(&h, "P", path.clone());
         exec(&h, "S.load(S, nil, P)").await;
         exec(&h, r#"CM:run(nil, "/delete")"#).await;
-        wait_until(5, "the delete", || {
+        wait_until(WAIT_SECS, "the delete", || {
             let p = path.clone();
             async move { !std::path::Path::new(&p).exists() }
         })
         .await;
-        wait_until(5, "the row removed", || {
+        wait_until(WAIT_SECS, "the row removed", || {
             let id = id.clone();
             async move { index_rows().iter().all(|l| l["id"] != id.as_str()) }
         })
@@ -98,7 +98,7 @@ async fn archive_unarchive_and_rename_go_through_the_session_file() {
         let (apath, aid): (String, String) = eval(&h, "return S:info(nil).path, S:info(nil).id").await;
         exec(&h, r#"CM:run(nil, "/archive")"#).await;
         let row = |id: String| async move { index_rows().into_iter().find(|r| r["id"] == id.as_str()) };
-        wait_until(5, "the archived row", || {
+        wait_until(WAIT_SECS, "the archived row", || {
             let aid = aid.clone();
             async move { row(aid).await.is_some_and(|r| r["archived"] == true) }
         })
@@ -137,7 +137,7 @@ async fn archive_unarchive_and_rename_go_through_the_session_file() {
                CM:run(nil, "/resume")"#,
         )
         .await;
-        wait_until(5, "the unarchive", || {
+        wait_until(WAIT_SECS, "the unarchive", || {
             let aid = aid.clone();
             async move { row(aid).await.is_some_and(|r| r["archived"] == false) }
         })
@@ -179,7 +179,7 @@ async fn resuming_an_archived_session_by_id_is_refused_with_a_hint() {
         for arg in ["arch1111-x", "oldwork", "arch1"] {
             exec(&h, "N = {}").await;
             exec(&h, &format!(r#"CM:run(nil, "/resume {arg}")"#)).await;
-            wait_until(5, "the refusal", || {
+            wait_until(WAIT_SECS, "the refusal", || {
                 let h = h.clone();
                 async move { notices(&h).await.contains("is archived") }
             })
@@ -199,7 +199,7 @@ async fn resuming_an_archived_session_by_id_is_refused_with_a_hint() {
 async fn commands_that_move_the_session_refuse_while_a_turn_runs() {
     local(async {
         let env = TestEnv::new().await;
-        let script = json!([{ "text": "one" }, { "text": "x".repeat(4000), "delay_ms": 10 }]);
+        let script = json!([{ "text": "one" }, { "text": "x".repeat(40_000), "delay_ms": 10 }]);
         let h = env.host().faux(script).build().await;
         expose(&h);
         fake_ui(&h).await;
@@ -207,7 +207,7 @@ async fn commands_that_move_the_session_refuse_while_a_turn_runs() {
         h.prompt("first", json!({})).await.unwrap();
         let h2 = h.clone();
         let run = tokio::task::spawn_local(async move { h2.prompt("long one", json!({})).await });
-        wait_until(5, "the turn", || {
+        wait_until(WAIT_SECS, "the turn", || {
             let h = h.clone();
             async move { h.is_busy().await }
         })
@@ -217,7 +217,7 @@ async fn commands_that_move_the_session_refuse_while_a_turn_runs() {
             exec(&h, "N = {}").await;
             exec(&h, &format!(r#"CM:run(nil, "{cmd}")"#)).await;
             let h3 = h.clone();
-            wait_until(5, cmd, move || {
+            wait_until(WAIT_SECS, cmd, move || {
                 let h = h3.clone();
                 // `availability = "idle"` (commands) or the session's own check (/tree's actions)
                 async move {

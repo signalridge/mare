@@ -121,7 +121,7 @@ async fn logout_without_a_provider_opens_a_picker_of_the_logged_in_ones() {
                CM:run(nil, "/logout")"#,
         )
         .await;
-        wait_until(5, "the anthropic logout", || {
+        wait_until(WAIT_SECS, "the anthropic logout", || {
             let h = h.clone();
             async move { eval::<bool>(&h, r#"return LLM:auth_get(nil, "anthropic") == nil"#).await }
         })
@@ -458,10 +458,12 @@ async fn an_expired_login_is_refreshed_before_the_prompt_or_refuses_it() {
             ],
         );
         server.route("/codex", vec![Resp::sse(fixture("openai-responses.sse"))]);
-        let h = host(&env, &server, model).await;
+        // (the fixture asks for a tool on every turn: the run ends at the turn limit, so cap it low;
+        // the default 200 turns take ~10 s idle and minutes on a starved box)
+        let capped = json!({ "model": "openai/gpt-6.1-terra", "plugins": { "agent": { "max_turns": 2 } } });
+        let h = host(&env, &server, capped).await;
         exec(&h, expired).await;
         let prompt = h.prompt("hello", json!({})).await.unwrap();
-        // (the fixture asks for a tool on every turn: the run ends at the turn limit)
         assert!(prompt["not_sent"].is_null(), "a temporary failure doesn't refuse: {}", prompt["error"]);
         assert_eq!(server.count("/auth/oauth/token"), 2, "the 429 was tried again");
         assert!(server.count("/codex") >= 1, "the prompt went out");

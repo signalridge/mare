@@ -284,15 +284,19 @@ async fn disposing_a_tools_owner_cancels_its_calls_in_flight() {
             -- ignores its cancel token: cut off after the grace period
             T:register(O, "stubborn", { description = "x", parameters = { type = "object", properties = {} },
                 side_effect = "read", idempotent = true,
-                execute = function() while true do mare.task.sleep(50) end end })
-            RESULT = nil
+                execute = function() STARTED = true; while true do mare.task.sleep(50) end end })
+            STARTED, RESULT = false, nil
             mare.task.spawn(function() RESULT = T:execute(nil, { id = "s1", name = "stubborn", arguments = {} }, {}) end)
         "#,
         )
         .await;
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        wait_until(WAIT_SECS, "the call to start", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return STARTED").await }
+        })
+        .await;
         h.kernel.dispose_ctx(owner_id).await;
-        wait_until(6, "in-flight call to be cancelled", || {
+        wait_until(WAIT_SECS, "in-flight call to be cancelled", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return RESULT ~= nil and RESULT.cancelled == true").await }
         })
@@ -558,8 +562,10 @@ async fn an_interrupted_persistent_shell_command_gets_sigint_and_the_next_call_k
         let h = host(&env).await;
         let r = call(&h, "bash", json!({ "command": "cd sub && export ESC_X=kept" })).await;
         assert!(text(&r).contains("[Command finished with exit code 0]"), "{r}");
-        // the command answers SIGINT only: a stop that starts with SIGTERM never writes the file
-        let cmd = "touch started; sh -c 'trap \"echo int > got_int; exit 0\" INT; trap \"\" TERM; while :; do sleep 0.05; done'";
+        // the command answers SIGINT only: a stop that starts with SIGTERM never writes the file.
+        // `started` is touched once the INT trap is installed: an interrupt before that would hit
+        // the default action and the test would race the shell's start
+        let cmd = "sh -c 'trap \"echo int > got_int; exit 0\" INT; trap \"\" TERM; touch started; while :; do sleep 0.05; done'";
         global(
             &h,
             "CALL",
@@ -573,13 +579,13 @@ async fn an_interrupted_persistent_shell_command_gets_sigint_and_the_next_call_k
         )
         .await;
         let started = env.cwd.join("sub/started");
-        wait_until(10, "the command to start", || {
+        wait_until(WAIT_SECS, "the command to start", || {
             let p = started.clone();
             async move { p.exists() }
         })
         .await;
         exec(&h, "TOK:cancel()").await;
-        wait_until(10, "the interrupted call to end", || {
+        wait_until(WAIT_SECS, "the interrupted call to end", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return RESULT ~= nil").await }
         })

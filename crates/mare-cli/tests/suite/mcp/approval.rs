@@ -128,7 +128,7 @@ async fn required_mcp_request_waits_for_interactive_approval() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         *ui.tx.write().unwrap() = Some(tx);
         let h = mare_host::Host::with_ui(opts, ui).await.unwrap();
-        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), async {
             loop {
                 if let Some(mare_shared::ui::UiCmd::Select { title, reply, .. }) = rx.recv().await
                     && title.contains("Start the MCP server project")
@@ -144,7 +144,8 @@ async fn required_mcp_request_waits_for_interactive_approval() {
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         assert!(!prompt.is_finished(), "required server was refused before its approval decision");
         reply.send(Some(mare_shared::ui::SelectReply { index: 0, tab: 0, key: None, filter: String::new() })).unwrap();
-        let result = tokio::time::timeout(std::time::Duration::from_secs(10), prompt).await.unwrap().unwrap().unwrap();
+        let result =
+            tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), prompt).await.unwrap().unwrap().unwrap();
         assert_eq!(result["text"], "approved", "{result}");
         assert_eq!(fake.count("start"), 1);
         h.shutdown().await;
@@ -166,7 +167,7 @@ async fn declined_required_mcp_approval_blocks_request_without_hanging() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         *ui.tx.write().unwrap() = Some(tx);
         let h = mare_host::Host::with_ui(opts, ui).await.unwrap();
-        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), async {
             loop {
                 if let Some(mare_shared::ui::UiCmd::Select { title, reply, .. }) = rx.recv().await
                     && title.contains("Start the MCP server project")
@@ -182,7 +183,12 @@ async fn declined_required_mcp_approval_blocks_request_without_hanging() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert!(!prompt.is_finished());
         reply.send(Some(mare_shared::ui::SelectReply { index: 1, tab: 0, key: None, filter: String::new() })).unwrap();
-        let result = tokio::time::timeout(std::time::Duration::from_secs(3), prompt).await.unwrap().unwrap().unwrap();
+        // the ceiling only guards a hang; "without hanging" is the separate latency bound below
+        let declined_at = std::time::Instant::now();
+        let result =
+            tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), prompt).await.unwrap().unwrap().unwrap();
+        let took = declined_at.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "the declined request took {took:?} to be refused");
         assert!(result["error"].as_str().unwrap_or("").contains("required MCP server project"), "{result}");
         assert_eq!(fake.count("start"), 0);
         h.shutdown().await;

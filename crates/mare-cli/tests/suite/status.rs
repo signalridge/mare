@@ -57,7 +57,7 @@ async fn state_transitions_drive_coalesced_hooks_and_exit_always_fires() {
         )
         .await;
         // the coalesced hook catches up with the final idle state (no fixed sleeps)
-        wait_until(5, "status hook to record the final idle state", || {
+        wait_until(WAIT_SECS, "status hook to record the final idle state", || {
             let p = hook_out.clone();
             async move {
                 let r = runs(&p);
