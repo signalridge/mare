@@ -27,12 +27,15 @@
 -- client_secret, client_name, callback_port, auth_server_metadata_url }, tls = { ca_bundle };
 -- plus type, enabled, required, tier, tools = { [tool] = tier }, enabled_tools, disabled_tools
 -- (`*` patterns), description, startup_timeout_ms (default 60 s, at most 300 s),
--- call_timeout_ms. Strings expand `${VAR}`, `${env:VAR}` and `${VAR:-default}` (names A-Z 0-9 _).
+-- call_timeout_ms. `required = true` (Codex `required`): a request waits for this server, with no
+-- time cap, until it is connected or failed; a failure denies the request with the reason.
+-- Strings expand `${VAR}`, `${env:VAR}` and `${VAR:-default}` (names A-Z 0-9 _).
 --
 -- Exposure tiers (SPEC §5.5; default `deferred`, after Claude Code's ToolSearch and pi
 -- docs/mcp.md "Control tool exposure"):
---   direct   — connected in the background at startup, tools declared like built-ins; the first
---              request waits for it (at most `ready_timeout_ms`, 10 s, SPEC §3.6 part six)
+--   direct   — connected in the background at startup, tools declared like built-ins; a request
+--              never waits for it: while it is still connecting its tools join from the next turn
+--              (only `required = true` servers are waited for, with no time cap, SPEC §3.2.1)
 --   deferred — not declared and not connected at startup; the model finds tools with
 --              `tool_search`, the found ones are declared from the next request on, and the
 --              server connects on first use (its tool list is cached on disk for searching)
@@ -168,7 +171,6 @@ return {
 		tier = "deferred", -- default exposure tier for servers without their own
 		startup_timeout_ms = 60000, -- initialize + the first listings (at most 300000)
 		call_timeout_ms = 120000, -- one tools/call (progress notifications reset it)
-		ready_timeout_ms = 10000, -- how long the first request waits for `direct` servers
 		search_results = 5, -- tool_search default result count
 		text_limit = 20 * 1024, -- longer text results are cut in the middle (pi mcp.md:234)
 		files = true, -- read mcp.json / .mcp.json / .mare/mcp.json / $MARE_MCP_CONFIG
@@ -496,7 +498,7 @@ return {
 			end
 			return false
 		end
-		--- connects at startup and is waited for by the first request
+		--- connects at startup (in the background; only `required` ones are waited for)
 		local function eager(e)
 			return e.tier == "direct" or e.srv.required == true or (has_direct_tools(e) and not e.cached)
 		end
@@ -1166,7 +1168,7 @@ return {
 				return
 			end
 			if eager(e) then
-				e.connecting = true -- the barrier waits from the start
+				e.connecting = true -- a required server is waited for from the start
 				e.state = "connecting"
 				ctx:spawn(function()
 					e.connecting = false
@@ -1264,57 +1266,43 @@ return {
 			end
 		end)
 
-		-- send-time readiness barrier (SPEC §3.2.1, §3.6 part six): the first request waits for
-		-- `direct` servers still connecting, at most ready_timeout_ms; `required` servers are
-		-- waited for until they connect or fail, and a failed one stops the request
-		local waited = false
+		-- send-time wait (SPEC §3.2.1): only `required` servers are waited for — until they connect
+		-- or fail, no time cap — and a failed one stops the request in request/ready below. Other
+		-- servers (`direct` included) never delay a prompt: one still connecting contributes its
+		-- tools from the next turn on (a connect that finishes mid-turn is queued by in_turn) and
+		-- /mcp shows it as "connecting" (Claude Code does the same)
 		ctx:on("request/prepare", function(event)
 			flush_cache()
-			if waited then
-				return
-			end
 			local cancel = event and event.cancel
-			local deadline = mare.task.clock() + (cfg.ready_timeout_ms or 10000)
 			local function pending()
-				local names, required, awaiting_approval = {}, false, false
+				local names, awaiting_approval = {}, false
 				for _, n in ipairs(order) do
 					local e = servers[n]
-					local approval = e.srv.required and e.approval_pending and mare.ui.connected() and enabled(e)
-					if (e.connecting and eager(e)) or approval then
-						names[#names + 1] = n
-						required = required or e.srv.required == true
-						awaiting_approval = awaiting_approval or approval
+					if e.srv.required then
+						local approval = e.approval_pending and mare.ui.connected() and enabled(e)
+						if (e.connecting and eager(e)) or approval then
+							names[#names + 1] = n
+							awaiting_approval = awaiting_approval or approval
+						end
 					end
 				end
-				return names, required, awaiting_approval
+				return names, awaiting_approval
 			end
-			local names, required, awaiting_approval = pending()
+			local names, awaiting_approval = pending()
 			local shown = false
-			while #names > 0 and (required or mare.task.clock() < deadline) do
+			while #names > 0 do
 				shown = true
 				local label = awaiting_approval and "Waiting for MCP approval: " or "Connecting MCP: "
 				pcall(mare.ui.working, label .. table.concat(names, ", "))
 				if not mare.task.sleep(25, cancel) then
 					return
 				end
-				names, required, awaiting_approval = pending()
+				names, awaiting_approval = pending()
 			end
-			waited = true
 			-- the turn is running (the ui plugin showed "Thinking" on agent/start): put that back
-			-- after our own label, never clear it — clearing hid the running turn whenever the first
-			-- request went out with nothing to wait for
+			-- after our own label, never clear it
 			if shown then
 				pcall(mare.ui.working, "Thinking")
-			end
-			if #names > 0 then
-				mare.ui.notify(
-					("MCP %s not ready after %ds; sending without %s tools"):format(
-						table.concat(names, ", "),
-						math.floor((cfg.ready_timeout_ms or 10000) / 1000),
-						#names == 1 and "its" or "their"
-					),
-					"warning"
-				)
 			end
 		end, { timeout_ms = false }) -- approvals may require human input; connection I/O has its own timeout
 
@@ -1682,6 +1670,9 @@ return {
 			return "http", mare.mcp.redact(tostring(e.srv.url))
 		end
 		local function state_of(e)
+			if e.connecting then
+				return "connecting" -- `e.client` exists before the tools are registered
+			end
 			if e.client then
 				local ok, st = pcall(e.client.status, e.client)
 				if ok and st ~= "connected" then

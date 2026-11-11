@@ -489,33 +489,49 @@ async fn mcp_non_direct_servers_connect_on_first_use() {
     .await
 }
 
-/// The send-time readiness barrier (SPEC §3.2.1, §3.6 part six): the first request waits for a
-/// `direct` server still connecting, so its tools are declared; with a short `ready_timeout_ms`
-/// it gives up and the request goes out without them.
+/// No send-time wait for `direct` servers (SPEC §3.2.1, after Claude Code): a prompt's prepare step
+/// returns at once while the server is still connecting, `/mcp` state says "connecting", and the
+/// tools join only after the turn that was running when the connect finished. A `required`
+/// server is waited for instead, without a time cap, so its tools are in the first request.
 #[cfg(unix)]
 #[tokio::test]
-async fn mcp_first_request_waits_for_direct_servers_and_times_out() {
+async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
     local(async {
-        for (delay, timeout, ready) in [(0.6, 5000, true), (5.0, 300, false)] {
+        for (required, delay) in [(false, 1.5), (true, 0.8)] {
             let env = TestEnv::new().await;
             let (server, log) = tiered_mcp_server(&env);
-            let cfg = serde_json::json!({ "plugins": { "mcp": { "ready_timeout_ms": timeout, "servers": { "fake": {
+            let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": {
                 "command": "python3", "args": [server.to_string_lossy(), log.to_string_lossy(), delay.to_string()],
-                "tier": "direct" } } } } });
+                "tier": "direct", "required": required } } } } });
             let h = env.host().config(cfg).no_session().build().await;
             expose(&h);
-            let (took, declared): (f64, bool) = eval(
+            let (took, declared, state): (f64, bool, String) = eval(
                 &h,
                 r#"local t0 = mare.task.clock()
                    C:emit("request/prepare", {})
-                   return mare.task.clock() - t0, T:get(nil, 'mcp__fake__echo') ~= nil"#,
+                   local took = mare.task.clock() - t0
+                   C:emit("agent/turn-start", {})
+                   return took, T:get(nil, 'mcp__fake__echo') ~= nil, C:service("mcp"):status().servers[1].state"#,
             )
             .await;
-            assert_eq!(declared, ready, "delay {delay}s, timeout {timeout}ms (waited {took:.0}ms)");
-            if ready {
-                assert!(took >= 300.0, "waited for the server ({took:.0}ms)");
+            if required {
+                assert!(took >= 500.0 && declared && state == "connected", "required waited ({took:.0}ms, {state})");
             } else {
-                assert!((250.0..2500.0).contains(&took), "gave up near the timeout ({took:.0}ms)");
+                assert!(took < 500.0 && !declared && state == "connecting", "no wait ({took:.0}ms, {state})");
+                let during: bool = eval(
+                    &h,
+                    r#"mare.task.sleep(2500)
+                       return T:get(nil, 'mcp__fake__echo') ~= nil"#,
+                )
+                .await;
+                assert!(!during, "tools wait for the turn boundary");
+                let after: bool = eval(
+                    &h,
+                    r#"C:emit("agent/turn-end", {})
+                       return T:get(nil, 'mcp__fake__echo') ~= nil and C:service("mcp"):status().servers[1].state == "connected""#,
+                )
+                .await;
+                assert!(after, "tools declared from the next turn");
             }
             h.shutdown().await;
         }

@@ -261,9 +261,9 @@ return {
 | 3. 第一帧 | 画出输入框和状态栏，**到这里计为“启动到可以输入”** |
 | 4. `ui/ready` | 第一帧画完、事件循环空闲后触发，用来启动**不影响第一次请求**的后台工作：预热到当前 provider 的 HTTP 连接（只做 DNS 和 TLS 握手，放进连接池；WebSocket 不预热，第一次请求时才建立，第 4 节）、刷新模型目录、后台更新 skills 和会话列表的索引（启动时先用磁盘缓存）、加载语法集 |
 
-**“能打字”和“能发送”分开**：第一帧之前**不等网络、不等可以推迟的项目扫描**；必要的本地读取（`state.json`、`init.lua`、插件字节码）计入启动测量。第 6.7 节的性能数值仅供参考，不作为默认配置或项目完成的硬门槛；第三方插件和用户配置的耗时由 `/profile` 如实报告。画出第一帧就能打字；发送消息时才等一个就绪屏障（当前 provider 的认证、`direct` 级别的 MCP 工具、AGENTS.md、skills 的索引）。这些工作在第一帧之后立刻在后台并行开始；按下回车时还没就绪，状态栏显示正在等什么（如“正在连接 MCP: github”），就绪后自动发送。
+**“能打字”和“能发送”分开**：第一帧之前**不等网络、不等可以推迟的项目扫描**；必要的本地读取（`state.json`、`init.lua`、插件字节码）计入启动测量。第 6.7 节的性能数值仅供参考，不作为默认配置或项目完成的硬门槛；第三方插件和用户配置的耗时由 `/profile` 如实报告。画出第一帧就能打字；发送消息时才等一个就绪屏障（当前 provider 的认证、AGENTS.md、skills 的索引、标为 `required = true` 的 MCP server）。这些工作在第一帧之后立刻在后台并行开始；按下回车时还没就绪，状态栏显示正在等什么（如“Connecting MCP: github”，只会是 `required` 的 server），就绪后自动发送。**MCP 的 `direct` 级别不在屏障里**（用户决定，照 Claude Code：不等）：提示立刻发出，还在连接的 server 从它连上之后的下一轮起提供工具（工具清单只在两轮之间变，第 5.5 节），`/mcp` 和 `mcp` 服务的状态显示 “connecting”；只有 `required = true` 的 server 才等，不设时限，等到连上或失败，失败就拒绝请求并写明原因（Codex 的 `required` 同样如此）。依据：Claude Code v2.1.322 实测，一个 stdio server 启动后睡 25 秒，提示约 1 秒内就得到回答，`/mcp` 同时显示该 server 仍在连接（“… slow”）；Claude Code `CHANGELOG.md` 第 3001 行（v2.1.122）“Fixed ToolSearch missing MCP tools that connected after session start in nonblocking mode”，第 1004 行（v2.1.224）“Fixed MCP tools that connect mid-turn being deferred for tool search without their names announced to the model”；jcode `crates/jcode-app-core/src/agent.rs:313-321`：“we deliberately do NOT block the first turn on MCP connection, so the user can talk to the agent immediately”；Codex `codex-rs/codex-mcp/src/connection_manager/required.rs` 的 `validate_required_servers` 只等 `required` 的 server，失败汇总成 “required MCP servers failed to initialize: …”。
 
-**启动还没完成或被阻止时，回车不发送、也不暂存**（用户决定，照 pi `packages/coding-agent/src/modes/interactive/interactive-mode.ts:1025-1028` 启动期间把提交交给 `handleStartupSubmit`、`:3310-3313` 把文字放回输入框并显示 “Startup is still in progress”；不照 Codex `tui/src/chatwidget/input_flow.rs` 在会话配置好之前把消息排队、之后自动发送）：两种情形——启动被阻止（`-c` / `--resume` 续接失败、信任或项目配置加载失败），或者还在进行（缺包的安装画面、信任询问、续接选择器）。这时按回车，普通提示留在输入框，通知和状态行写明原因（进行中：“Startup is still in progress”；被阻止：“Startup blocked: <原因> — /new, /resume or /reload can fix it”），不排队；阻止解除或启动就绪后**不自动发送**，用户再按一次回车才发出。被阻止时斜杠命令照常执行（`/new`、`/resume`、`/reload`、`/quit` 等用来修复或退出）；还在进行时照 pi 连斜杠命令也留在输入框。命令行给的初始提示在启动就绪后发送，启动被阻止时放进输入框。headless 续接失败报错退出（退出码 1），RPC 的 `prompt` 返回错误（`startup blocked: …`），都不等待。**上面的就绪屏障不变**：启动完成之后发出的消息，照旧在发送时等 provider 认证、`direct` 级别的 MCP（最多 10 秒）等就绪，状态栏显示在等什么。
+**启动还没完成或被阻止时，回车不发送、也不暂存**（用户决定，照 pi `packages/coding-agent/src/modes/interactive/interactive-mode.ts:1025-1028` 启动期间把提交交给 `handleStartupSubmit`、`:3310-3313` 把文字放回输入框并显示 “Startup is still in progress”；不照 Codex `tui/src/chatwidget/input_flow.rs` 在会话配置好之前把消息排队、之后自动发送）：两种情形——启动被阻止（`-c` / `--resume` 续接失败、信任或项目配置加载失败），或者还在进行（缺包的安装画面、信任询问、续接选择器）。这时按回车，普通提示留在输入框，通知和状态行写明原因（进行中：“Startup is still in progress”；被阻止：“Startup blocked: <原因> — /new, /resume or /reload can fix it”），不排队；阻止解除或启动就绪后**不自动发送**，用户再按一次回车才发出。被阻止时斜杠命令照常执行（`/new`、`/resume`、`/reload`、`/quit` 等用来修复或退出）；还在进行时照 pi 连斜杠命令也留在输入框。命令行给的初始提示在启动就绪后发送，启动被阻止时放进输入框。headless 续接失败报错退出（退出码 1），RPC 的 `prompt` 返回错误（`startup blocked: …`），都不等待。**上面的就绪屏障不变**：启动完成之后发出的消息，照旧在发送时等 provider 认证等就绪（MCP 只等 `required` 的 server，`direct` 不等，见上），状态栏显示在等什么。
 
 **真正可以推迟的工作**（第一次用到时才做）：
 
@@ -623,8 +623,8 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | AGENTS.md、CLAUDE.md | 每次都重新读；发现规则和大小上限见第 3.3 节 | 超出上限的部分截断并提示 |
 | skills 的名字和描述 | 用磁盘上的索引，但先逐个检查 SKILL.md 的修改时间；有变化的立即重新读 | 读取失败的 skill 跳过，并提示 |
 | provider 的认证 | 必须有效；token 快过期时先刷新 | 等待刷新；失败就提示重新登录 |
-| 非必需的 `direct` MCP 工具 | 等它完成连接和工具注册，最多 10 秒（照 pi） | 超时就不带这个 server 的工具发送，并提示 |
-| 标为 `required` 的 MCP server | 等它完成连接、工具注册并保持可用；每次请求前检查 | 失败或断线则拒绝请求并提示；用户可取消等待 |
+| 非必需的 `direct` MCP 工具 | **不等**（用户决定，照 Claude Code）：提示立刻发出；还在连接的 server 在连上后的下一轮起提供工具，`/mcp` 显示 “connecting” | — |
+| 标为 `required = true` 的 MCP server | 等它完成连接、工具注册并保持可用，不设时限；每次请求前检查 | 失败或断线则拒绝请求并写明原因；用户可取消等待 |
 | 模型目录 | 用磁盘缓存，后台刷新 | — |
 
 内置 agent 先通过 `emit_checked` 发 `request/prepare` 刷新数据，再对 `request/ready` 做拒绝式 policy 投票；准备监听器报错或超时、就绪拒绝、就绪监听器报错或超时都在构建模型请求之前停止；等待用户交互的监听器可显式取消该监听器时限，但底层连接仍有自己的超时。MCP 插件在该投票中逐次检查必需 server，普通 `emit` 只记录监听器错误，不能单独充当阻断。这个流程由可替换的 Lua agent 调用，替换 agent 必须遵守同一契约；当前宿主不会强制阻止自行绕过它的第三方实现。
@@ -747,7 +747,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 
 ### 5.2.1 MCP 的完整要求（2026-11-09 逐项对照 Codex、pi、Kimi、dsh、Claude Code 后定）
 
-**已有**：stdio 和 streamable HTTP 传输；启动和调用超时；静态 headers 和 bearer token；OAuth 登录（本机回调、0600 文件存储、`/mcp login|logout`）；每个 server 的 `enabled`；`direct`/`deferred`/`codemode`/`hidden` 四级暴露和按工具覆盖；`tool_search`；就绪屏障；工具清单缓存；tools/list 分页；`readOnlyHint`；环境变量过滤；文本、图片、resource 结果块；`doctor` 检查。
+**已有**：stdio 和 streamable HTTP 传输；启动和调用超时；静态 headers 和 bearer token；OAuth 登录（本机回调、0600 文件存储、`/mcp login|logout`）；每个 server 的 `enabled`；`direct`/`deferred`/`codemode`/`hidden` 四级暴露和按工具覆盖；`tool_search`；`required` server 的就绪等待（其余 server 不等，连上后下一轮起提供工具）；工具清单缓存；tools/list 分页；`readOnlyHint`；环境变量过滤；文本、图片、resource 结果块；`doctor` 检查。
 
 **要补的**（每条后面是参照）：
 
@@ -763,7 +763,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 - **能力**：声明并实现 elicitation（界面里弹表单：接受、拒绝、取消；headless 下一律拒绝。Codex `rmcp_client.rs:70`、`:315`，Claude Code changelog）、roots（报告工作区根目录）、进度通知（收到进度就重置调用超时，pi `mcp.md:68`）、取消（超时或用户中断时发 `notifications/cancelled`）；**sampling 不做**（参考项目都没做）；
 - **resources**：`list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource` 三个工具（pi `mcp.md:240-250`、Codex `resource_client.rs:75`、`:99`、dsh `mcp-resources`）；
 - **prompts**：注册成斜杠命令 `/mcp__<server>__<prompt>`，参数照 prompt 的声明（Claude Code changelog）；
-- **工具名**：清洗后超过 64 个字符或和已有工具冲突时，加一段短哈希后缀；两个 server 清洗后同名时拒绝第二个并报错，绝不静默覆盖（Codex `codex-mcp/src/tools.rs:109-226`、pi `mcp.md:60`）；server 名比较时把 `-` 和 `_` 当成同一个字符（照 pi），工具名里保留 `-`；`tools.register` 返回一个移除函数，工具列表变化后用它撤下工具；`required = true` 的 server 连不上时，启动本身不阻塞（否则最长要卡满整个超时），第一次请求时报错并中止这一轮，`mare mcp list` 以退出码 1 退出；
+- **工具名**：清洗后超过 64 个字符或和已有工具冲突时，加一段短哈希后缀；两个 server 清洗后同名时拒绝第二个并报错，绝不静默覆盖（Codex `codex-mcp/src/tools.rs:109-226`、pi `mcp.md:60`）；server 名比较时把 `-` 和 `_` 当成同一个字符（照 pi），工具名里保留 `-`；`tools.register` 返回一个移除函数，工具列表变化后用它撤下工具；`required = true`（照 Codex 的 `required`）的 server 连不上时，启动本身不阻塞（否则最长要卡满整个超时），请求前等它连上（不设时限，可取消）；连不上就报错并中止这一轮（`request/ready` 拒绝，写明 server 和原因）；`mare mcp list` 也以退出码 1 退出（其余 server 从不拖慢提示）；
 - **结果**：超过 20KB 的文本中间截断，完整内容写进临时文件并在结果里给出路径（pi `mcp.md:234`）；完整内容无法落盘时返回工具错误，不静默返回不可恢复的截断结果；`resource_link` 显示成名字加地址；同时有文本和 `structuredContent` 时两者都给；音频等不支持的类型给出说明，不输出原始 JSON（dsh）；模型不支持图片时图片换成说明；
 - **server 的 `instructions`**：配置里没写 `description` 时，用 server 的 instructions 第一行作为系统提示词里的那一行描述（dsh、pi）；
 - **出错时**：server 启动或连接失败，在下一次请求里告诉模型一次“某某 server 不可用”（Claude Code changelog）；日志里的地址和 headers 经过脱敏；

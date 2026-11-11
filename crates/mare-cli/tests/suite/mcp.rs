@@ -913,8 +913,8 @@ async fn mcp_large_result_spill_failure_is_a_tool_error() {
     .await
 }
 
-/// A deferred server's tools overridden to `direct` are declared for the first request (the
-/// server connects in the background when there's no cached list), the rest stay deferred.
+/// A deferred server's tools overridden to `direct` are declared once the background connect
+/// finishes (no send-time wait, SPEC §3.2.1; no cached list here), the rest stay deferred.
 #[tokio::test]
 async fn mcp_direct_tools_of_a_deferred_server_are_declared_at_startup() {
     local(async {
@@ -926,6 +926,8 @@ async fn mcp_direct_tools_of_a_deferred_server_are_declared_at_startup() {
         let (echo, other): (bool, bool) = eval(
             &h,
             r#"C:emit("request/prepare", {})
+               local deadline = mare.task.clock() + 10000
+               while not T:get(nil, 'mcp__fake__echo') and mare.task.clock() < deadline do mare.task.sleep(25) end
                return T:get(nil, 'mcp__fake__echo') ~= nil, T:get(nil, 'mcp__fake__other') ~= nil"#,
         )
         .await;
@@ -989,6 +991,45 @@ async fn required_mcp_waits_until_tool_registration_finishes() {
         exec(&h, "mare._test_mcp_status = 'connected'").await;
         let retried = h.prompt("after recovery", json!({})).await.unwrap();
         assert_eq!(retried["text"], "ok again", "{retried}");
+        h.shutdown().await;
+    }).await
+}
+
+/// SPEC §3.2.1: a slow non-required `direct` server does not delay the first request; its tools are
+/// absent from that request and declared in the next prompt's.
+#[tokio::test]
+async fn slow_direct_mcp_does_not_delay_first_request_and_joins_later() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), r#"
+            mare.setup { model = 'faux/echo' }
+            mare.mcp.connect = function()
+              return {
+                info = function() return {} end,
+                status = function() return 'connected' end,
+                resources = function() return {} end,
+                resource_templates = function() return {} end,
+                tools = function() mare.task.sleep(2000); return { { name = 'late_tool', inputSchema = { type = 'object' } } } end,
+                prompts = function() return {} end,
+                close = function() end,
+                next_event = function() mare.task.sleep(5000); return nil end,
+              }
+            end
+            mare.plugin('mcp', { servers = { slow = { command = 'fake', tier = 'direct' } } })
+        "#).unwrap();
+        let h = env.host().user_config(false).faux(json!([{ "text": "one" }, { "text": "two" }])).no_session().build().await;
+        expose(&h);
+        exec(&h, "SEEN = {}; C:on('request/build', function(req) local f = false; for _, t in ipairs(req.tools) do if t.name == 'mcp__slow__late_tool' then f = true end end; SEEN[#SEEN + 1] = f; return req end)").await;
+        let started = std::time::Instant::now();
+        let first = h.prompt("hello", json!({})).await.unwrap();
+        assert_eq!(first["text"], "one", "{first}");
+        assert!(started.elapsed() < std::time::Duration::from_millis(1500), "first request waited for the server ({:?})", started.elapsed());
+        wait_until(5, "slow MCP to connect", || { let h = h.clone(); async move { eval::<bool>(&h, "return C:service('mcp'):status().servers[1].state == 'connected'").await } }).await;
+        let second = h.prompt("again", json!({})).await.unwrap();
+        assert_eq!(second["text"], "two", "{second}");
+        let seen: Vec<bool> = eval(&h, "return SEEN").await;
+        assert_eq!(seen, vec![false, true], "tools join from the next turn");
         h.shutdown().await;
     }).await
 }
