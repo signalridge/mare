@@ -181,14 +181,20 @@ async fn the_working_line_draws_glyph_frames_from_data() {
 }
 
 /// A notification card never covers the working line (it used to overlay the right of the live
-/// area, cutting "… esc to interrupt)" off): the live area grows above the line instead.
+/// area, cutting "… esc to interrupt)" off): the live area grows above the line instead. The card
+/// is posted while the answer streams, taller than the rows above the working line (never the
+/// startup card: on Windows the first-launch terminal hint makes that one a "Warning" card, and
+/// it may expire before the turn starts), and the answer streams until Esc ends it.
 #[tokio::test]
 async fn a_notification_card_never_covers_the_working_line() {
     local(async {
-        let slow: String = "word ".repeat(60);
-        let mut t = Term::with(json!([{ "text": slow, "delay_ms": 30 }]), json!({}), 80, 24).await;
+        let slow: String = "word ".repeat(4000);
+        let mut t = Term::with(json!([{ "text": slow, "delay_ms": 20 }]), json!({}), 80, 24).await;
         t.submit("go").await;
-        t.until("the working line under the startup card", |s| s.contains("Info") && s.contains("Responding…")).await;
+        t.until("the working line", |s| s.contains("Responding…")).await;
+        t.vt.dismiss_notices();
+        exec(&t.vt.host, "mare.ui.notify('CARD-MARK a tall notice\\ntwo\\nthree\\nfour', 'info')").await;
+        t.until("the card above the working line", |s| s.contains("CARD-MARK") && s.contains("Responding…")).await;
         // every frame while the card shows: the working line is whole
         let end = Instant::now() + Duration::from_millis(400);
         while Instant::now() < end {
@@ -198,7 +204,9 @@ async fn a_notification_card_never_covers_the_working_line() {
             }
             t.step().await;
         }
-        t.idle().await;
+        assert!(t.screen().contains("CARD-MARK"), "the card still shows:\n{}", t.screen());
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until_vt("the turn to end", |t| !t.vt.busy()).await;
     })
     .await
 }
