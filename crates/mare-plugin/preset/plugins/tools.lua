@@ -1903,11 +1903,13 @@ return {
 		local function bash_quote(v)
 			return "$'" .. v:gsub("\\", "\\\\"):gsub("'", "\\'"):gsub("\r", "\\r"):gsub("\n", "\\n") .. "'"
 		end
+		--- `stop`: false leaves the old shell running (it still has a command to finish), a table
+		--- is the job's stop options, nil a quick stop
 		function reset_shell(stop)
 			local old = pshell
 			pshell = nil
 			if old and stop ~= false then
-				pcall(old.h.stop, old.h, { grace_ms = 500 })
+				pcall(old.h.stop, old.h, type(stop) == "table" and stop or { grace_ms = 500 })
 			end
 		end
 		ctx:on("dispose", function()
@@ -2289,7 +2291,11 @@ return {
 					return res
 				end
 				if st.cancelled or (t.cancel and t.cancel:is_cancelled()) then
-					reset_shell()
+					-- the user's interrupt (SPEC §6.8.1 row 4): SIGINT, 1 s, SIGTERM, the grace
+					-- period, SIGKILL — a second Ctrl+C forces it. The signals go to the shell's
+					-- process group, which the command shares (no job control); the shell is
+					-- reset either way (SPEC §8.1: cancellation resets, never repairs)
+					reset_shell({ interrupt = true })
 					notes[#notes + 1] = "[command aborted]"
 					notes[#notes + 1] = SHELL_RESET
 					local res = so_far()

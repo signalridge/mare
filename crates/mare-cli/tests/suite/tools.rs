@@ -545,6 +545,57 @@ async fn bash_runs_in_one_persistent_shell_that_resets_on_exit() {
     .await
 }
 
+/// An interrupted command in the persistent shell (Esc, SPEC §6.8.1 row 4) gets SIGINT first —
+/// the hard stop's SIGTERM comes only after a second — and the shell is reset (SPEC §8.1:
+/// cancellation resets, never repairs): the next call starts in the last directory with a fresh
+/// environment.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_interrupted_persistent_shell_command_gets_sigint_and_the_next_call_keeps_the_directory() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.cwd.join("sub")).unwrap();
+        let h = host(&env).await;
+        let r = call(&h, "bash", json!({ "command": "cd sub && export ESC_X=kept" })).await;
+        assert!(text(&r).contains("[Command finished with exit code 0]"), "{r}");
+        // the command answers SIGINT only: a stop that starts with SIGTERM never writes the file
+        let cmd = "touch started; sh -c 'trap \"echo int > got_int; exit 0\" INT; trap \"\" TERM; while :; do sleep 0.05; done'";
+        global(
+            &h,
+            "CALL",
+            mare_shared::lua::json_to_lua(h.lua(), &json!({ "id": "t2", "name": "bash", "arguments": { "command": cmd } }))
+                .unwrap(),
+        );
+        exec(
+            &h,
+            r#"TOK = mare.task.token(); RESULT = nil
+               mare.task.spawn(function() RESULT = T:execute(nil, CALL, { cancel = TOK }) end)"#,
+        )
+        .await;
+        let started = env.cwd.join("sub/started");
+        wait_until(10, "the command to start", || {
+            let p = started.clone();
+            async move { p.exists() }
+        })
+        .await;
+        exec(&h, "TOK:cancel()").await;
+        wait_until(10, "the interrupted call to end", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return RESULT ~= nil").await }
+        })
+        .await;
+        assert!(env.cwd.join("sub/got_int").exists(), "the interrupt reached the command as SIGINT");
+        let v: mlua::Value = eval(&h, "return RESULT").await;
+        let t = text(&mare_shared::lua::lua_to_json(h.lua(), v).unwrap());
+        assert!(t.contains("[command aborted]") && t.contains("was reset"), "{t}");
+        let r = call(&h, "bash", json!({ "command": "pwd -P; echo ${ESC_X:-fresh}" })).await;
+        let t = text(&r);
+        assert!(t.lines().next().unwrap_or("").ends_with("/sub") && t.contains("fresh"), "{t}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn the_persistent_shell_sees_this_sessions_current_mare_variables() {

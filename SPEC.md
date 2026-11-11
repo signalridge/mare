@@ -617,7 +617,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
   - **线程和 `spawn_blocking` 里的工作只承诺协作取消**：取消令牌在 `mare.*` 原语的调用点生效；已经开始的阻塞调用（比如一次大文件读取）跑完才停，mare 不能强行打断它；
   - **需要硬性时限的工作放进子进程**：shell 命令、MCP server、codemode 和 workflow 的脚本 VM（以后）、进程外的子代理；取消时先发协作的停止信号，等宽限期（默认 3 秒，dsh `stopGraceMs`），然后结束整个进程组（Unix 先 SIGTERM 再 SIGKILL，Windows 结束 Job Object）并等待回收；
   - **确认不了已经停下时如实报告**：进程没有回收、进程组里还有残留进程、线程里的工作还在跑，都标成 `stop_unconfirmed`（Codex `code-mode-host` 关闭超时时报告失败；dsh ACP 的不干净结束记为 `error` 而不是 `completed`），相关资源在确认停止前不复用；**不宣称“已经全部清理”**，外部副作用是否停止也无法保证；
-  - **实现**：`mare.proc.run` 超时或取消、`job:stop { grace_ms }`、`pty:stop { grace_ms }` 都按“SIGTERM 进程组 → 等宽限期（默认 3 秒，`kill_grace_ms`）→ SIGKILL / 结束 Job Object → 最多再等 2 秒回收、2 秒确认进程组为空”执行；没回收或进程组里还有成员就返回 `stop_unconfirmed = true`，后台任务保留在列表里不清理，bash 工具结果里写明；MCP、codemode、workflow 的脚本 VM、进程外子代理接入时走同一个实现；
+  - **实现**：`mare.proc.run` 超时或取消、`job:stop { grace_ms }`、`pty:stop { grace_ms }` 都按“SIGTERM 进程组 → 等宽限期（默认 3 秒，`kill_grace_ms`）→ SIGKILL / 结束 Job Object → 最多再等 2 秒回收、2 秒确认进程组为空”执行；用户中断（第 6.8.1 节第 4 行）时，`mare.proc.run` 的取消和 `job:stop { interrupt = true }`（常驻 shell 里的命令被 Esc 中断）先给进程组发 SIGINT、等 1 秒，再进入这个流程；没回收或进程组里还有成员就返回 `stop_unconfirmed = true`，后台任务保留在列表里不清理，bash 工具结果里写明；MCP、codemode、workflow 的脚本 VM、进程外子代理接入时走同一个实现；
 - **取消**：取消令牌只在 `mare.*` 原语的调用点生效，不配合的纯 Lua 计算靠看门狗兜底；
 - **模块环境**：插件入口和它 `require` 进来的子模块用**同一个插件环境**，子模块写的全局变量不会漏进共享的全局表；
 - **服务覆盖顺序**：同名服务按 `(来源, 加载顺序)` 排序，来源优先级 内置 < 已安装的包 < 用户目录 < 项目目录，同一来源里后加载的覆盖先加载的；**服务引用在每次调用时解析到当前的提供者**，提供者被撤销后自动回落到下一个，没有了就报“服务不可用”；

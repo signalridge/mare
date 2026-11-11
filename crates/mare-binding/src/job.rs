@@ -318,14 +318,19 @@ impl UserData for Job {
             t.set("cancelled", cancelled)?;
             Ok(t)
         });
-        // stop{grace_ms?} -> {stopped, stop_unconfirmed} — hard stop (SPEC §3.6 part five): SIGTERM
-        // the group, wait grace_ms (default 3000) for the exit, SIGKILL / end the job, then wait
-        // (bounded) for the reap and for the rest of the group. Unconfirmed → stop_unconfirmed.
+        // stop{grace_ms?, interrupt?} -> {stopped, stop_unconfirmed} — hard stop (SPEC §3.6 part
+        // five): SIGTERM the group, wait grace_ms (default 3000) for the exit, SIGKILL / end the
+        // job, then wait (bounded) for the reap and for the rest of the group. Unconfirmed →
+        // stop_unconfirmed. `interrupt`: a user's interrupt (SPEC §6.8.1 row 4), SIGINT to the
+        // group and a moment to stop first, like `run`'s cancellation.
         m.add_async_method("stop", |lua, this, opts: Option<Table>| async move {
             let grace = opts
+                .as_ref()
                 .and_then(|o| o.get::<Option<f64>>("grace_ms").ok().flatten())
                 .map(|ms| Duration::from_millis(ms.max(0.0) as u64))
                 .unwrap_or(super::proc::STOP_GRACE);
+            let interrupt =
+                opts.as_ref().and_then(|o| o.get::<Option<bool>>("interrupt").ok().flatten()).unwrap_or(false);
             let rx = this.exited.clone();
             let wait_exit = |d: Duration| {
                 let mut rx = rx.clone();
@@ -333,6 +338,15 @@ impl UserData for Job {
             };
             // registered while it lasts: a second Ctrl+C SIGKILLs the tree at once (§6.8.1)
             let _stopping = super::stopping::Guard::new(this.pid);
+            if interrupt {
+                kill_group(this.pid, Signal::Int);
+                if wait_exit(super::proc::INTERRUPT_WAIT).await && !crate::platform::tree_alive(this.pid) {
+                    let t = lua.create_table()?;
+                    t.set("stopped", true)?;
+                    t.set("stop_unconfirmed", false)?;
+                    return Ok(t);
+                }
+            }
             kill_group(this.pid, Signal::Term);
             let mut exited = wait_exit(grace).await;
             if !exited || crate::platform::tree_alive(this.pid) {
