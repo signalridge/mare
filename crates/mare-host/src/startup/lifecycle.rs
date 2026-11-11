@@ -1,0 +1,267 @@
+//! Building a host in startup order, the reload policy it installs, and shutdown.
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use mlua::{MultiValue, Table};
+
+use crate::config::eval::evaluate_config;
+use crate::plugins::defs::wanted_defs;
+use crate::plugins::packages::{install_packages, package_hooks};
+use crate::plugins::plugin_failures::PluginFailure;
+use crate::plugins::{plugin_disabled, plugin_failures};
+use crate::startup::request_gate;
+use crate::ui_wait::UiWaits;
+use crate::{Host, HostOptions, InstallStart, ReloadInfo, agent};
+use mare_kernel::Kernel;
+use mare_plugin::{self as lua, Env, Mode};
+use mare_shared::ui::UiShared;
+
+impl Host {
+    pub async fn new(opts: HostOptions) -> Result<Arc<Self>> {
+        let ui = UiShared::new();
+        Self::with_ui(opts, ui).await
+    }
+
+    pub async fn with_ui(opts: HostOptions, ui: Arc<UiShared>) -> Result<Arc<Self>> {
+        Self::with_ui_inherited(opts, ui, None, None).await
+    }
+
+    /// For the interactive frontend: signal when package installation would start, then wait for
+    /// the frontend to show its initial input frame before beginning any installation network I/O.
+    pub async fn with_ui_first_frame(
+        opts: HostOptions,
+        ui: Arc<UiShared>,
+        before_install: tokio::sync::oneshot::Sender<InstallStart>,
+    ) -> Result<Arc<Self>> {
+        Self::with_ui_inherited(opts, ui, None, Some(before_install)).await
+    }
+
+    pub(crate) async fn new_child(
+        opts: HostOptions,
+        ceiling: Option<mare_binding::ossandbox::Policy>,
+    ) -> Result<Arc<Self>> {
+        Self::with_ui_inherited(opts, UiShared::new(), Some(ceiling), None).await
+    }
+
+    async fn with_ui_inherited(
+        opts: HostOptions,
+        ui: Arc<UiShared>,
+        ceiling: Option<Option<mare_binding::ossandbox::Policy>>,
+        before_install: Option<tokio::sync::oneshot::Sender<InstallStart>>,
+    ) -> Result<Arc<Self>> {
+        let lua = lua::new_lua()?;
+        let env = Env {
+            cwd: opts.cwd.clone(),
+            mode: opts.mode,
+            ui: ui.clone(),
+            config: opts.config.clone(),
+            args: opts.args.clone(),
+        };
+        mare_shared::profile::mark("host: before lua install");
+        let mare = lua::install(&lua, &env)?;
+        if let Some(ceiling) = ceiling {
+            mare_binding::ossandbox::set_inherited_ceiling(&lua, ceiling);
+        }
+        mare_shared::profile::mark("host: lua install");
+        agent::install(&lua, &mare)?;
+        mare.set("trusted", opts.project_trusted)?;
+        // --no-user-plugins: built-in plugins only; packages' skills, prompts, themes and types
+        // stay out too (`mare.pkg.dirs` returns nothing)
+        mare.set("no_user_plugins", opts.no_user_plugins)?;
+        // per-callback limit for Lua that never yields (SPEC §3.6): `watchdog_ms` (default 10s)
+        let watchdog_ms = opts
+            .config
+            .get("watchdog_ms")
+            .and_then(|v| v.as_u64())
+            .or_else(|| std::env::var("MARE_WATCHDOG_MS").ok().and_then(|v| v.parse().ok()))
+            .unwrap_or(10_000);
+        let _watchdog = mare_kernel::install_watchdog(&lua, std::time::Duration::from_millis(watchdog_ms))?;
+        // init.lua runs in the host VM (like Neovim) so closures — keymaps, component overrides,
+        // renderers — are live; data calls (setup/plugin/packages/tool.command) fill mare.config.
+        mare_shared::profile::mark("rust init + primitives");
+        let t_init = std::time::Instant::now();
+        // init.lua errors don't stop startup (WezTerm, Neovim): reported, defaults used
+        let mut config_errors = vec![];
+        let config = if opts.load_init {
+            evaluate_config(&lua, &mare, &opts.cwd, opts.project_trusted, &opts.config, Some(&mut config_errors))
+                .await?
+        } else {
+            opts.config.clone()
+        };
+        mare_shared::profile::record("init.lua", t_init.elapsed());
+        // packages (SPEC §3.3): extras.json renames, missing packages installed before plugins
+        // load; enabled packages that cannot load prevent an incomplete first request.
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let mut pkg_notices: Vec<String> = vec![];
+        let interactive_startup = before_install.is_some();
+        // SPEC §3.3: what the first request needs and couldn't get (unavailable packages, package
+        // hooks, essential / required / package plugins whose definition or start failed) is
+        // reported and blocks requests until a full /reload succeeds; the host still starts so
+        // /pkg and /reload can repair it (offline with a newly declared package, mare must not
+        // refuse to start). Checked the same way whether or not any package is declared. Other
+        // plugin failures only warn ([`PluginFailure`]).
+        let mut blocked: Vec<String> = vec![];
+        if opts.load_init && !opts.no_user_plugins {
+            let mut progress = None;
+            if interactive_startup && mare_pkg::needs_install(&config) {
+                let (shown, wait) = tokio::sync::oneshot::channel();
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                if let Some(notify) = before_install {
+                    notify
+                        .send(InstallStart { shown, progress: rx })
+                        .map_err(|_| anyhow::anyhow!("startup UI closed before package installation"))?;
+                    wait.await.map_err(|_| anyhow::anyhow!("startup UI closed before first frame"))?;
+                    progress = Some(tx);
+                }
+            }
+            pkg_notices = install_packages(&config, &cancel, progress).await.0;
+            let unavailable = mare_pkg::unavailable(&config);
+            if !unavailable.is_empty() {
+                let details =
+                    if pkg_notices.is_empty() { String::new() } else { format!(" ({})", pkg_notices.join("; ")) };
+                blocked.push(format!(
+                    "required packages unavailable: {}{details} — run /pkg to install them, then /reload",
+                    unavailable.join(", ")
+                ));
+            }
+            mare_shared::profile::mark("packages");
+        }
+        let kernel = Kernel::new(lua, config.clone())?;
+        // SPEC §3.3: a failed plugin blocks requests only when it is essential, required or
+        // from a package ([`PluginFailure::new`]); the others are warnings
+        let mut failures: Vec<PluginFailure> = vec![];
+        for (file, e) in config_errors {
+            // Neovim's wording; the whole error stays in the problems (/plugins, doctor)
+            kernel.add_problem(format!("Error detected while processing {}: {e}", file.display()));
+            failures.push(PluginFailure::config_file(file, e));
+        }
+        let mut problems_seen = vec![];
+        let defs =
+            wanted_defs(&kernel, &config, &opts.cwd, opts.project_trusted, opts.no_user_plugins, &mut |src, e| {
+                // never printed here: the frontend shows it once (a TUI's screen must not get
+                // stray stderr lines), the log and the problems keep it whole
+                tracing::warn!("{e}");
+                // a definition that can't be read can't declare `required` either
+                failures.push(PluginFailure::plugin(&src.name_hint, "definition", e.clone(), Some(src), &[], false));
+                problems_seen.push(e);
+            });
+        for e in problems_seen {
+            kernel.add_problem(e);
+        }
+        // a same-name definition without `override = true` is refused (the kernel recorded the
+        // problem); the earlier one stays, so it only warns
+        failures.extend(kernel.set_defs(defs).iter().map(PluginFailure::override_refused));
+        let root = mare_kernel::root_ctx(&kernel)?;
+        // packages' `init(pkg)` (lazy.nvim `init`): before their plugins load
+        if opts.load_init {
+            let problems = package_hooks(&kernel, "init", &config).await;
+            if !problems.is_empty() {
+                blocked.push(format!("package initialization failed: {}", problems.join("; ")));
+            }
+            for p in problems {
+                kernel.add_problem(p);
+            }
+        }
+        let t_plugins = std::time::Instant::now();
+        kernel.start().await.context("starting plugins")?;
+        mare_shared::profile::record("plugins (all)", t_plugins.elapsed());
+        for f in failures.iter().chain(plugin_failures::start_failures(&kernel).iter()) {
+            tracing::warn!("{}", f.notice());
+        }
+        for n in pkg_notices {
+            kernel.add_problem(n);
+        }
+        // packages' `config = function(pkg, opts)` (lazy.nvim `config`): after their plugins load,
+        // only for packages that are installed and loaded
+        if opts.load_init {
+            let problems = package_hooks(&kernel, "config", &config).await;
+            if !problems.is_empty() {
+                blocked.push(format!("package configuration failed: {}", problems.join("; ")));
+            }
+            for p in problems {
+                kernel.add_problem(p);
+            }
+        }
+        // the bytecode cache drops entries that can't be used again (at most daily, off-thread)
+        tokio::task::spawn_blocking(mare_kernel::loader_prune_if_due);
+        // Host lives on the single-threaded actor runtime; Arc (not Rc) so frontends can share it
+        // the same way across modes. It is intentionally !Send.
+        let reload = ReloadInfo {
+            load_init: opts.load_init,
+            project_trusted: std::cell::Cell::new(opts.project_trusted),
+            no_user_plugins: opts.no_user_plugins,
+            cli: opts.config.clone(),
+        };
+        let waits = std::rc::Rc::new(UiWaits::default());
+        let reload_gate = kernel.reload_gate();
+        #[allow(clippy::arc_with_non_send_sync)]
+        let host = Arc::new(Self {
+            kernel,
+            ui,
+            mode: opts.mode,
+            cwd: opts.cwd,
+            root,
+            reload,
+            reload_gate,
+            reload_active: std::cell::Cell::new(false),
+            reload_pending: std::cell::RefCell::new(std::collections::BTreeSet::new()),
+            reload_retry: std::cell::RefCell::new(std::collections::BTreeSet::new()),
+            reload_epoch: std::cell::Cell::new(0),
+            reload_full_incomplete: std::cell::Cell::new(false),
+            startup_blocked: std::cell::RefCell::new(blocked),
+            plugin_failures: std::cell::RefCell::new(failures),
+            reloaded: std::cell::Cell::new(false),
+            startup_problems: std::cell::RefCell::new(vec![]),
+            cancel,
+            waits,
+        });
+        if let Some(reason) = host.blocked_reason() {
+            tracing::warn!("{reason}");
+            host.kernel.add_problem(reason);
+        }
+        host.startup_problems.replace(host.kernel.problems());
+        host.lua().set_app_data(agent::ParentHost(Arc::downgrade(&host)));
+        host.install_config_runtime()?;
+        host.install_reload_policy()?;
+        // the network proxy's approver is process-wide: a child agent must not take it over (its
+        // host goes away with it, and every later network approval of the parent would be
+        // refused); a child's network requests are answered by the parent session
+        if opts.mode != Mode::Child {
+            host.install_net_approver();
+        }
+        host.install_wait_hook()?;
+        host.forward_child_events();
+        // The interactive TUI emits app/ready itself *after* its first frame, so session restore
+        // (-c / -r) and other app/ready work never delay the input box (SPEC §3.2.1).
+        if opts.mode != Mode::Tui {
+            host.kernel.emit("app/ready", MultiValue::new()).await;
+        }
+        Ok(host)
+    }
+
+    fn install_reload_policy(self: &Arc<Self>) -> Result<()> {
+        let lua = self.lua().clone();
+        let mare: Table = lua.globals().get("mare")?;
+        request_gate::install(self, &mare)?;
+        plugin_disabled::install(self, &mare)?;
+        // `mare._plugin_failures()` -> {{plugin, error, blocks}}: startup's failed plugins until a
+        // full /reload completes (the llm plugin's provider check, /status, the status line)
+        let weak = Arc::downgrade(self);
+        mare.set(
+            "_plugin_failures",
+            lua.create_function(move |lua, ()| match weak.upgrade() {
+                Some(host) => plugin_failures::to_lua(lua, &host.failures()),
+                None => lua.create_table(),
+            })?,
+        )?;
+        Ok(())
+    }
+
+    pub async fn shutdown(&self) {
+        // package operations (git) the host started stop now (SPEC §3.3: cancellable)
+        self.cancel.cancel();
+        self.kernel.emit("app/shutdown", MultiValue::new()).await;
+        self.kernel.shutdown().await;
+    }
+}

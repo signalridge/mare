@@ -1,0 +1,99 @@
+//! The configuration's runtime surface, installed after startup: `mare.on` subscriptions,
+//! `option/changed`, `mare.reload_config` and the config sources / warnings (SPEC §9.1).
+
+use std::sync::Arc;
+
+use anyhow::Result;
+use mlua::{Function, MultiValue, ObjectLike, Table, Value};
+
+use crate::Host;
+
+impl Host {
+    /// After startup: register `mare.on` subscriptions from init.lua on the root ctx, make
+    /// `mare.o.x = v` emit `option/changed`, and expose `mare.reload_config` / `config_sources` / `config_warnings` (SPEC §9.1).
+    pub(crate) fn install_config_runtime(self: &Arc<Self>) -> Result<()> {
+        let lua = self.lua().clone();
+        let mare: Table = lua.globals().get("mare")?;
+        mare.set("_layer", "runtime")?;
+        mare.set("_layer_runtime", "runtime")?;
+        let root = self.root.clone();
+        let on_now = lua.create_function(move |_, (event, f): (String, Function)| {
+            let on: Function = root.get("on")?;
+            on.call::<Function>((root.clone(), event, f))
+        })?;
+        mare.set("_on_now", on_now.clone())?;
+        let unsubs = lua.create_table()?;
+        if let Ok(Value::Table(pending)) = mare.get::<Value>("_pending_on") {
+            for e in pending.sequence_values::<Table>() {
+                let e = e?;
+                let off: Function = on_now.call((e.get::<String>(1)?, e.get::<Function>(2)?))?;
+                unsubs.push(off)?;
+            }
+            mare.set("_pending_on", lua.create_table()?)?;
+        }
+        mare.set("_on_unsub", unsubs)?;
+        let k = self.kernel.clone();
+        mare.set(
+            "_option_changed",
+            lua.create_function(move |lua, (name, value): (String, Value)| {
+                // keep the kernel's config copy current so plugins (re)started later see the
+                // runtime value, not the one init.lua produced
+                let mut cfg = k.config();
+                if let Some(o) = cfg.as_object_mut() {
+                    o.insert(name.clone(), mare_shared::lua::lua_to_json(lua, value.clone())?);
+                    k.set_config(cfg);
+                }
+                let payload = lua.create_table()?;
+                payload.set("name", name)?;
+                payload.set("value", value)?;
+                let k = k.clone();
+                tokio::task::spawn_local(async move {
+                    k.emit("option/changed", MultiValue::from_vec(vec![Value::Table(payload)])).await;
+                });
+                Ok(())
+            })?,
+        )?;
+        let weak = Arc::downgrade(self);
+        // public config introspection used by /config and /reload config (SPEC §3.5.1: builtins
+        // only use public API, so a replacement commands plugin can do the same)
+        lua.load(
+            r#"local mare = ...
+            function mare.config_sources()
+              if mare._config_old_sources and not (mare._in_config and mare._config_coroutine == coroutine.running()) then
+                return mare._config_old_sources
+              end
+              return mare._sources or {}
+            end
+            function mare.config_warnings() return rawget(mare, "_warnings") or {} end"#,
+        )
+        .set_name("=config_introspection")
+        .call::<()>(mare.clone())?;
+        let weak_all = Arc::downgrade(self);
+        mare.set(
+            "reload",
+            lua.create_async_function(move |lua, ()| {
+                let weak = weak_all.clone();
+                async move {
+                    let Some(h) = weak.upgrade() else { return Ok(Value::Nil) };
+                    // detached: the reload disposes the plugin that asked for it (and its task)
+                    let job = tokio::task::spawn_local(async move { h.reload_all().await });
+                    let r = job.await.map_err(|e| mlua::Error::runtime(e.to_string()))?;
+                    let r = r.map_err(|e| mlua::Error::runtime(format!("{e:#}")))?;
+                    mare_shared::lua::json_to_lua(&lua, &r)
+                }
+            })?,
+        )?;
+        mare.set(
+            "reload_config",
+            lua.create_async_function(move |lua, ()| {
+                let weak = weak.clone();
+                async move {
+                    let Some(h) = weak.upgrade() else { return Ok(Value::Nil) };
+                    let r = h.reload_config().await.map_err(|e| mlua::Error::runtime(e.to_string()))?;
+                    mare_shared::lua::json_to_lua(&lua, &r)
+                }
+            })?,
+        )?;
+        Ok(())
+    }
+}

@@ -26,8 +26,8 @@ pub enum ChildEvent {
     /// answers it through its own approval path (see [`ChildApproval`]).
     Approval(Box<ChildApproval>),
     /// A call the child's own vote allowed with a per-call sandbox: do the parent's rules allow
-    /// it too (a shared rule escalates every child, see [`crate::shared_rule`])?
-    RuleCheck(Box<crate::shared_rule::RuleCheck>),
+    /// it too (a shared rule escalates every child, see [`crate::approvals::shared_rule`])?
+    RuleCheck(Box<crate::approvals::shared_rule::RuleCheck>),
 }
 
 /// A child's `tool/approval` request, forwarded to the parent host. A child has no UI of its own;
@@ -196,7 +196,7 @@ fn bridge_approvals(
 ) -> mlua::Result<()> {
     let lua = host.lua();
     if shares_rules {
-        crate::shared_rule::install(lua, tx.clone())?;
+        crate::approvals::shared_rule::install(lua, tx.clone())?;
     }
     let f = lua.create_async_function(move |lua, args: MultiValue| {
         let tx = tx.clone();
@@ -229,7 +229,7 @@ fn bridge_approvals(
             if vote.get("decision").and_then(|d| d.as_str()) == Some("allow") {
                 match rule_lift {
                     Some(spec) => {
-                        crate::shared_rule::lift(&lua, &call, &spec)?;
+                        crate::approvals::shared_rule::lift(&lua, &call, &spec)?;
                     }
                     None => lift_approved(&lua, &call, &verdict, vote.get("grant").and_then(|g| g.as_str()))?,
                 }
@@ -328,7 +328,7 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
         let _ = tx.send(ChildEvent::Start { id: child_id, label });
     }
     let origin = origin_of(child_id, &spec);
-    let shares_rules = crate::shared_rule::shares_parent_rules(&spec);
+    let shares_rules = crate::approvals::shared_rule::shares_parent_rules(&spec);
     if spec.get("agent_label").is_none()
         && let Some(l) = origin.get("label").cloned()
     {
@@ -422,7 +422,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     lua.set_app_data(ChildEventsRx(std::sync::Mutex::new(Some(rx))));
     let t = lua.create_table()?;
     t.set("spawn", lua.create_function(spawn)?)?;
-    crate::proposed_rule::install(lua, &t)?;
+    crate::approvals::proposed_rule::install(lua, &t)?;
     mare.set("agent", t)?;
     Ok(())
 }
