@@ -264,6 +264,7 @@ return {
 			ctx.context:section({
 				name = "mcp",
 				order = 9500,
+				interpolate = false, -- server names and descriptions: third-party text, verbatim
 				text = function()
 					local lines = {}
 					for _, n in ipairs(order) do

@@ -360,12 +360,19 @@ async fn tool_table_changes_are_recorded_for_profile() {
 }
 
 /// The runtime info lists what the current sandbox already allows (open network, writable
-/// directories) and tells the model not to request it (SPEC §5.9).
+/// directories) and tells the model not to request it (SPEC §5.9). The sandbox section is the
+/// permissions plugin's.
 #[tokio::test]
 async fn runtime_info_lists_what_is_already_allowed() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).no_session().build().await;
+        let h = env
+            .host()
+            .faux(json!([]))
+            .config(json!({ "plugins": { "permissions": { "enabled": true } } }))
+            .no_session()
+            .build()
+            .await;
         expose(&h);
         global(&h, "X", h.service_table("context").unwrap());
         let (open, filtered, blocked): (String, String, String) = eval(

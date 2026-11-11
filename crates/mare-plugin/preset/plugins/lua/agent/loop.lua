@@ -92,7 +92,9 @@ return function(D)
 			requested = true
 			ctx:emit("agent/turn-start", { turn = turns })
 			local model = ctx.llm:current()
-			local system = opts.system or (ctx.context and ctx.context:system_prompt(model)) or ""
+			-- a sub-agent's prompt is assembled for it (its agent-layer sections, SPEC §5.5)
+			local agent = mare.mode == "child" and mare.args and mare.args.agent_label or nil
+			local system = opts.system or (ctx.context and ctx.context:system_prompt(model, agent)) or ""
 			local history = orphans().repair(table.copy(A.messages))
 			history = ctx:waterfall("context/transform", history, model) or history
 			local req = {
