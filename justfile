@@ -7,7 +7,7 @@ fmt:
     cargo fmt
     stylua crates/mare-plugin/preset
 
-# lint without modifying files (what CI runs)
+# lint without modifying files (what `just accept` runs)
 lint:
     cargo fmt --check
     cargo clippy --workspace --all-targets -- -D warnings
@@ -33,9 +33,32 @@ release:
 shear:
     cargo shear
 
-# licenses, advisories, bans and sources (deny.toml); what CI runs
+# licenses, advisories, bans and sources (deny.toml)
 deny:
     if command -v cargo-deny >/dev/null; then cargo deny check; else echo "cargo-deny not installed (cargo install cargo-deny)" >&2; exit 1; fi
+
+# local final acceptance on this platform (CI is off while the repo is private): fmt, stylua,
+# test flags, clippy, nextest, doctests, cargo-deny; never runs live tests (`just live`).
+# Appends a per-platform section to ~/.cache/mare-dev/acceptance/<YYYY-MM-DD>.md
+accept:
+    #!/usr/bin/env sh
+    exec sh scripts/accept.sh
+
+# run `just accept` on a remote over ssh (host = ssh alias, dir = its mare checkout) and copy the
+# remote's section into the local acceptance file; e.g. `just accept-remote win 'C:/src/mare'`
+accept-remote host dir=env_var_or_default("MARE_REMOTE_DIR", ""):
+    #!/usr/bin/env sh
+    set -eu
+    [ -n "{{dir}}" ] || { echo "usage: just accept-remote HOST DIR (or set MARE_REMOTE_DIR)" >&2; exit 2; }
+    out="$HOME/.cache/mare-dev/acceptance"
+    mkdir -p "$out"
+    tmp=$(mktemp "${TMPDIR:-/tmp}/mare-accept-remote.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    { ssh "{{host}}" just --justfile "{{dir}}/justfile" --working-directory "{{dir}}" accept; echo $? > "$tmp.rc"; } | tee "$tmp"
+    rc=$(cat "$tmp.rc")
+    rm -f "$tmp.rc"
+    awk '/<!-- accept-section-begin -->/ {p=1} p {print} /<!-- accept-section-end -->/ {p=0}' "$tmp" >> "$out/$(date +%Y-%m-%d).md"
+    exit "$rc"
 
 # performance reference values (SPEC §6.7): startup, RSS, frame p99, plugin load — not run in CI
 # `just bench --check` fails only when measurements are incomplete or invalid

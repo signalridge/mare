@@ -68,7 +68,7 @@
 | 字节扫描 | memchr | 2.8 | SSE 解码器找换行（移植自 `sse-stream` 0.3.0，第 8.1 节）；本来就在依赖树里（regex 引入），改成直接依赖 |
 | 会话索引 | rusqlite（`bundled`，SQLite 编进二进制） | 0.41 | 会话元数据索引（第 6.7 节“会话列表”）；SQLite 是公有领域、rusqlite 是 MIT。索引随时可以从会话文件重建，不放会话内容 |
 | PTY | 不用库：mare 自己实现（`mare_binding::platform::Terminal`） | — | Unix 用 openpty 加 `std::process::Command` 的 `pre_exec`，Windows 自己调 ConPTY 并放进 Job Object；portable-pty 已整个删掉（测试也不用）。理由和用户确认见依赖原则、第 8.1 节 |
-| 依赖审计 | cargo-deny（`deny.toml`，`just deny`；CI 里单独一个 ubuntu job） | 0.20 | 检查许可证、安全公告、来源和重复版本。许可证白名单是常规的 MIT、Apache-2.0、BSD、ISC、Unicode、Zlib 等，另加 MPL-2.0（`nucleo-matcher`、`option-ext`）、BSL-1.0（`arboard` 引入的 `clipboard-win`）、CDLA-Permissive-2.0（`webpki-root-certs`）；公告只忽略两个 ID，各自写明理由：RUSTSEC-2025-0141（bincode 停止维护，syntect 只用它读编进二进制的语法数据）、RUSTSEC-2024-0320（yaml-rust 停止维护，只在开发依赖里）；重复版本只警告 |
+| 依赖审计 | cargo-deny（`deny.toml`，`just deny`；`just accept` 里的一步） | 0.20 | 检查许可证、安全公告、来源和重复版本。许可证白名单是常规的 MIT、Apache-2.0、BSD、ISC、Unicode、Zlib 等，另加 MPL-2.0（`nucleo-matcher`、`option-ext`）、BSL-1.0（`arboard` 引入的 `clipboard-win`）、CDLA-Permissive-2.0（`webpki-root-certs`）；公告只忽略两个 ID，各自写明理由：RUSTSEC-2025-0141（bincode 停止维护，syntect 只用它读编进二进制的语法数据）、RUSTSEC-2024-0320（yaml-rust 停止维护，只在开发依赖里）；重复版本只警告 |
 | 存储 | 配置用 Lua（`init.lua`），会话用 JSONL，mare 自己的状态用 JSON；会话的元数据索引用 SQLite（只是会话文件的派生物，可以删掉重建） | — | 一种语言管配置和插件；会话文件是唯一的事实来源 |
 
 ### 2.1 仓库结构（照 Yazi）
@@ -174,7 +174,7 @@ strip = false
   - **进程**：shell 的 pid 一结束就找不到它启动的子进程（pi 的 `bash.ts` 有注释），所以**必须用 Job Object**，不能只记 pid；启动子进程不弹控制台窗口（`CREATE_NO_WINDOW`，照 pi 的 `windowsHide`）；**PTY 启动的子进程也必须放进 Job Object**，结束时清理整棵树（mare 自己创建 ConPTY 进程，`CREATE_SUSPENDED` 启动、先进 `KILL_ON_JOB_CLOSE` 的 Job 再恢复，见第 8.1 节）；恢复被挂起的主线程按 SPEC 应该用 `CreateProcess` 返回的主线程句柄，但 `tokio::process` 不暴露它，**接受用线程快照的局限**；`CreateJobObject` 或 `AssignProcessToJobObject` 失败时不恢复、直接结束进程，绝不让它在沙箱外跑；
   - **pi 本身没有沙箱**，Windows 沙箱只参考 dsh 和 Codex。
 
-**CI 和发布**：CI 增加 `windows-latest`（2026-11-09 用户决定：Windows 的实际运行测试就靠它，仓库推到私有的 `signalridge/mare` 后由 CI 跑全部测试，不另找实体机器）；发布增加 `x86_64-pc-windows-msvc` 和 `aarch64-pc-windows-msvc`。
+**CI 和发布**：最终验收在 Linux、macOS、Windows 本机用 `just accept` 跑（2026-11-12 用户决定：私有仓库的 GitHub Actions 额度用尽；`.github/workflows/ci.yml` 暂时只留手动触发，仓库开源后可以再用 CI 作为选项）；发布增加 `x86_64-pc-windows-msvc` 和 `aarch64-pc-windows-msvc`。
 
 **沙箱里的 Git Bash（MSYS2）**（2026-11-09 调查后用户决定）：MSYS2 运行库启动时自己创建信号管道 `msys-<key>-<pid>-sigwait`，并显式给它设了只含“令牌用户、Administrators、SYSTEM”的 DACL，紧接着以写权限打开；WRITE_RESTRICTED 令牌的写访问还必须匹配某个 restricting SID，这三项都不在其中，于是被拒（Process Monitor 实测；改令牌默认 DACL、去掉 Low 完整性级别、设 MSYS/CYGWIN 环境变量都无效；Codex 同样的问题 openai/codex#15016 在非提权档至今未修）。因此：
 - **增强档**：照 Codex `windows-sandbox-rs/src/token.rs`（`create_readonly_token_with_caps_and_user_from`，只用于专用沙箱账户的后端），把沙箱账户自己的 SID 加进 restricting SIDs，Git Bash 可以在沙箱里运行；**前提**：沙箱账户对 `%ProgramData%\mare\sandbox` 和 helper（`bin\mare-sandbox.exe`）没有任何写权限（否则被沙箱的命令能篡改之后的运行），由 `mare sandbox setup` 设置、`mare doctor` 检查，并有测试；
@@ -2041,7 +2041,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
   - 真实终端矩阵（Ghostty、kitty、WezTerm、iTerm2、Windows Terminal、tmux、Zellij）暂不做；
   - 实现：主力层 `mare_cli::testkit::Vt`（驱动真实的 `App`，输入是按键、粘贴、缩放事件，帧从统一写出口截获）喂给 `vt100` 0.18，断言屏幕和滚动历史；拍快照前清掉会按时间消失的通知卡片，临时路径（连同后面的填充）替换成 `<tmp>`；底线层 `suite::tui_pty`（mare 自己的 PTY `mare_binding::platform::Terminal`，**只在 Unix**：ConPTY 会改写输出，Windows 也没有可模拟的终端挂断），挂断的做法是关掉所有主端 fd；本地层 `just tui-e2e` 即 `scripts/tui_e2e.py`，只在 herdr 窗格里（`HERDR_ENV=1`）运行，key 经 0600 文件交给包装脚本，不出现在命令行；图片只能核对“没有退回文字占位”（herdr 读不到像素）；`provider-faux` 按字符边界切分流，不能切坏多字节字符；
 - **TUI 只给关键状态做快照**（活动区、浮层、提交进滚动历史、缩放前后），其余靠手动跑；渲染器替换时用第 6.4.1 节的对比测试。
-- **CI**：macOS、Linux、Windows 三平台跑 `cargo test`（nextest）和 `cargo clippy`；不追求覆盖率。
+- **验收**：macOS、Linux、Windows 三平台各自本机跑 `just accept`（fmt、stylua、clippy、nextest、doctest、cargo-deny，结果追加到 `~/.cache/mare-dev/acceptance/`）；CI 暂时只留手动触发，开源后可再启用；不追求覆盖率。
 
 ### 8.1 边界情况清单（照参考项目的修复记录，经过对抗复核）
 

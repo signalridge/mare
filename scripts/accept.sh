@@ -1,0 +1,118 @@
+#!/bin/sh
+# Local final acceptance on the current platform (`just accept`; CI is off while the repo is
+# private). Runs fmt, stylua, test-flag check, clippy, nextest, doctests and cargo-deny, and
+# appends one per-platform section to ~/.cache/mare-dev/acceptance/<YYYY-MM-DD>.md.
+# Never enables the usage-costing live tests: they are #[ignore]d (`just live` only), and the
+# live-model credentials are unset below. The section is also printed between marker lines so
+# `just accept-remote` can copy it back over ssh. Exit status: non-zero if any step failed.
+set -u
+cd "$(dirname "$0")/.."
+
+# arch Linux: cargo goes through the mbx shim when it exists (harmless elsewhere)
+[ -d "$HOME/.local/share/mbx/bin" ] && PATH="$HOME/.local/share/mbx/bin:$PATH"
+export PATH
+export CARGO_INCREMENTAL=0
+unset MARE_LIVE_OPENCODE_KEY OPENCODE_API_KEY MARE_LIVE_MODEL MARE_LIVE_CANDY_MODEL MARE_LIVE_CANDY_EFFORT
+
+outdir="$HOME/.cache/mare-dev/acceptance"
+mkdir -p "$outdir"
+day=$(date +%Y-%m-%d)
+report="$outdir/$day.md"
+work=$(mktemp -d "${TMPDIR:-/tmp}/mare-accept.XXXXXX")
+case "$work" in */mare-accept.*) ;; *)
+	echo "unexpected temp dir: $work" >&2
+	exit 2
+	;;
+esac
+trap 'rm -rf "$work"' EXIT
+
+sha=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
+dirty=""
+[ -n "$(git status --porcelain 2>/dev/null)" ] && dirty=" (dirty tree)"
+host=$(uname -n 2>/dev/null || echo unknown)
+platform="$(uname -s) $(uname -m)"
+started=$(date '+%Y-%m-%d %H:%M:%S %z')
+t_all=$(date +%s)
+
+table="$work/table"
+: >"$table"
+failed=0
+nextest_line=""
+doc_line=""
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# step NAME CMD...: stream output, record status and duration in the table
+step() {
+	name=$1
+	shift
+	echo "==> $name: $*"
+	t0=$(date +%s)
+	{
+		"$@"
+		echo $? >"$work/rc"
+	} 2>&1 | tee "$work/last"
+	rc=$(cat "$work/rc")
+	dur=$(($(date +%s) - t0))
+	if [ "$rc" -eq 0 ]; then status=pass; else
+		status=FAIL
+		failed=1
+	fi
+	printf '| %s | %s | %ss |\n' "$name" "$status" "$dur" >>"$table"
+}
+
+skip() {
+	echo "==> $1: skipped ($2)"
+	printf '| %s | skip (%s) | - |\n' "$1" "$2" >>"$table"
+}
+
+sum_results() {
+	awk '/^test result:/ { p += $4; f += $6; i += $8 } END { printf "%d passed, %d failed, %d ignored", p, f, i }' "$work/last"
+}
+
+step "cargo fmt --check" cargo fmt --all --check
+if have stylua; then
+	step "stylua --check" stylua --check crates/mare-plugin/preset
+else
+	skip "stylua --check" "stylua not installed"
+fi
+step "check_test_flags" sh scripts/check_test_flags.sh
+step "clippy -D warnings" cargo clippy --workspace --all-targets -- -D warnings
+if have cargo-nextest; then
+	step "nextest" cargo nextest run --workspace --no-fail-fast
+	nextest_line=$(grep -E 'Summary \[' "$work/last" | tail -n 1 | sed 's/^ *//')
+else
+	step "cargo test (nextest missing)" cargo test --workspace --no-fail-fast
+	nextest_line="cargo test: $(sum_results)"
+fi
+step "doctests" cargo test --workspace --doc
+doc_line=$(sum_results)
+if have cargo-deny; then
+	step "cargo deny check" cargo deny check
+else
+	skip "cargo deny check" "cargo-deny not installed"
+fi
+
+total=$(($(date +%s) - t_all))
+if [ "$failed" -eq 0 ]; then verdict=PASS; else verdict=FAIL; fi
+{
+	echo "<!-- accept-section-begin -->"
+	echo "## $platform @ $host: $verdict"
+	echo
+	echo "- git: \`$sha\`$dirty"
+	echo "- started: $started, total ${total}s"
+	echo "- tests: ${nextest_line:-n/a}"
+	echo "- doctests: ${doc_line:-n/a}"
+	echo
+	echo "| step | result | duration |"
+	echo "|---|---|---|"
+	cat "$table"
+	echo
+	echo "<!-- accept-section-end -->"
+} >"$work/section"
+
+cat "$work/section" >>"$report"
+echo
+cat "$work/section"
+echo "appended to $report"
+exit "$failed"
