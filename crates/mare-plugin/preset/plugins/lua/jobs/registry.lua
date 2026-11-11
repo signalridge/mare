@@ -118,6 +118,11 @@ return function(D)
 		}
 		jobs[job.id] = job
 		order[#order + 1] = job.id
+		-- tracking never refuses (a timed-out shell must keep running); only start() enforces
+		-- the cap, so flag the overshoot for the caller to tell the model
+		if running_count(job.owner) > cfg.max_running then
+			job.over_limit = cfg.max_running
+		end
 		prune()
 		record({ event = "start", id = job.id, kind = kind, description = job.description })
 		changed(job)

@@ -659,6 +659,7 @@ return function(D)
 				reset_shell(false)
 				local J = ctx:service("jobs")
 				local id
+				local job_over_limit
 				local res
 				if J then
 					res = so_far(true)
@@ -669,6 +670,7 @@ return function(D)
 						background = true,
 					})
 					id = job and job.id
+					job_over_limit = job and job.over_limit
 				else
 					pcall(h.stop, h, { grace_ms = 500 })
 				end
@@ -687,6 +689,11 @@ return function(D)
 					notes[#notes + 1] = id
 							and ("[still running after %dms; moved to background job %s]"):format(limit, id)
 						or ("[command timed out after %.1fs]"):format((now - t0) / 1000)
+				end
+				if id and job_over_limit then
+					notes[#notes + 1] = ("[this job exceeds the limit of %d running background jobs; stop one with job_kill]"):format(
+						job_over_limit
+					)
 				end
 				res = res or so_far()
 				local hint = input_prompt_hint(res.out)

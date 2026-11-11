@@ -852,11 +852,14 @@ async fn a_timed_out_shell_keeps_running_as_a_job_beyond_the_cap() {
         let h = env.host().no_session().faux(json!([{ "text": "noted" }])).build().await;
         expose(&h);
         global(&h, "J", h.service_table("jobs").unwrap());
-        let max: i64 = eval(&h, r#"for i = 1, 8 do
+        let max: i64 = eval(
+            &h,
+            r#"for i = 1, 8 do
                  assert(J:start(C, { kind = "bash", description = "filler" .. i, cmd = "sleep", args = { "60" } }))
                end
                local _, err = J:start(C, { kind = "bash", description = "ninth", cmd = "true" })
-               return err and 8 or 0"#)
+               return err and 8 or 0"#,
+        )
         .await;
         assert_eq!(max, 8, "the cap is full: a ninth job is refused");
         let r = call_tool(&h, "bash", json!({ "command": "echo early; sleep 30", "timeout_ms": 1000 })).await;
