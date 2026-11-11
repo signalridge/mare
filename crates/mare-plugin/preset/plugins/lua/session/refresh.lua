@@ -56,10 +56,16 @@ return function(ctx)
 	end
 
 	--- run a reconcile in the background; when the index changed since `seen` (the value of
-	--- `changes` read before the caller's own index read), call `on_changed()`
+	--- `changes` read before the caller's own index read), call `on_changed()`. A reconcile
+	--- already running when the watch starts may have scanned before a file the caller should
+	--- see was written, so joining one is followed by a reconcile of the watch's own.
 	function M.watch(seen, on_changed)
 		return ctx:spawn(function()
+			local joined = waiting ~= nil
 			M.reconcile()
+			if joined then
+				M.reconcile()
+			end
 			if M.changes ~= seen then
 				on_changed()
 			end
