@@ -11,7 +11,7 @@
 return {
 	name = "statusline",
 	inject = { "ui", "llm" },
-	optional = { "usage", "session", "status", "permissions", "commands" },
+	optional = { "usage", "session", "status", "permissions", "commands", "mcp" },
 	config = {
 		command = nil, -- string (run via the shell) or argv table
 		command_timeout_ms = 1000,
@@ -103,6 +103,33 @@ return {
 		local mode = ctx.permissions and ctx.permissions:preset() or "full-access"
 		local workflow = false
 		local ephemeral = mare.args and mare.args.no_session and true or false
+		-- a read-only view of a session (locked elsewhere, or damaged): nothing is saved
+		local readonly_view = false
+		ctx:on("session/changed", function()
+			local info = ctx.session and ctx.session:info() or {}
+			readonly_view = info.readonly == true
+		end)
+		-- MCP servers still connecting (the mcp service may be off: then none). Redrawn on the
+		-- plugin's own events, never polled.
+		local function mcp_connecting()
+			local mcp = ctx.mcp
+			if not (mcp and mcp.status) then
+				return 0
+			end
+			local ok, st = pcall(mcp.status, mcp)
+			local n = 0
+			for _, sv in ipairs(ok and st and st.servers or {}) do
+				if sv.state == "connecting" then
+					n = n + 1
+				end
+			end
+			return n
+		end
+		for _, ev in ipairs({ "mcp/changed", "mcp/ready", "mcp/error", "mcp/loaded" }) do
+			ctx:on(ev, function()
+				ctx.ui:invalidate("left")
+			end)
+		end
 		local partial = false
 		local jobs_running = {}
 		local MODE_STYLE = {
@@ -131,6 +158,13 @@ return {
 				-- --no-session (SPEC §5.1): nothing is persisted and a crash can't be recovered
 				if ephemeral then
 					segs[#segs + 1] = { text = "ephemeral", style = "MareWarning" }
+				end
+				if readonly_view then
+					segs[#segs + 1] = { text = "read-only", style = "MareWarning" }
+				end
+				local connecting = mcp_connecting()
+				if connecting > 0 then
+					segs[#segs + 1] = { text = "MCP connecting " .. connecting, style = "MareStatus" }
 				end
 				-- plugins or config files that failed at startup (SPEC §3.3, §3.6): stays until a
 				-- full /reload succeeds

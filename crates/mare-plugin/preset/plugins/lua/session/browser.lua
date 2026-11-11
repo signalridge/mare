@@ -3,6 +3,7 @@
 return function(deps)
 	local ctx, S, dir = deps.ctx, deps.state, deps.dir
 	local msg_text, own_prompt, after_pick = deps.msg_text, deps.own_prompt, deps.after_pick
+	local refresh = deps.refresh
 
 	--- "just now", "5m ago", "3h ago", "2d ago", else a date (Claude Code / Kimi pickers)
 	local function relative_time(ms)
@@ -24,25 +25,7 @@ return function(deps)
 	--- of `limit` rows (nil: all). A row whose file is gone (deleted behind the index's back,
 	--- until the next reconcile) is skipped, never resumed as a new empty session. Returns the
 	--- rows and how many the index holds in all.
-	-- listings catch the index up with the session files first (stat only for unchanged files,
-	-- a few ms): sessions another mare process created, or written after this one started, show
-	-- up at once rather than after the next startup's background reconcile (Codex
-	-- `tui/src/lib.rs` ScanAndRepair). At most once per 2 s; a failure keeps the index as it is.
-	local caught_up_at
-	local function catch_up()
-		local now = mare.task.now()
-		if caught_up_at and now - caught_up_at < 2000 then
-			return
-		end
-		caught_up_at = now
-		local ok, err = pcall(mare.store.index_reconcile)
-		if not ok then
-			ctx:log("warn", "session index not reconciled: " .. tostring(err))
-		end
-	end
-
-	local function index_list(all, include_current, any, limit)
-		catch_up()
+	local function index_rows(all, include_current, any, limit)
 		local rows, total = mare.store.index_read({
 			scope = all and "all" or "cwd",
 			archived = any and "any" or false,
@@ -58,11 +41,22 @@ return function(deps)
 		return out, total or #out
 	end
 
+	--- the same, after a catch-up with the session files: for lookups that need the answer now
+	--- (an id, `-N`, content search; Codex `tui/src/lib.rs` ScanAndRepair — stat only for
+	--- unchanged files, a few ms, at most once per 2 s). The picker doesn't: it opens on
+	--- `index_rows` as it is and refreshes when the background reconcile changed something.
+	local function index_list(...)
+		refresh.catch_up()
+		return index_rows(...)
+	end
+
 	--- resolve_resume(arg, all) -> path, known | nil, err. `-N`: the Nth most recent session
 	--- here (Cursor `--resume -1`); a file path; otherwise an exact id, the session's name
 	--- (case-insensitive) or an id prefix — several matches are an error, never "the newest"
-	--- (SPEC §5.3.2; no substring match on paths)
-	local function resolve_resume(arg, all)
+	--- (SPEC §5.3.2; no substring match on paths). `interactive` (the TUI's `-r <arg>`, Claude
+	--- Code): only a full id, `-N` or a file resumes at once; anything else comes back as
+	--- nil, nil, true — "search": the caller opens the picker with `arg` as the search text.
+	local function resolve_resume(arg, all, interactive)
 		if arg == nil or arg == "" then
 			return nil, "no session given"
 		end
@@ -90,12 +84,19 @@ return function(deps)
 			if s.id == arg then
 				return s.path, s
 			end
+			if interactive then
+				goto next_row
+			end
 			local by_name = s.title and s.title:lower() == lower
 			local by_id = s.id and s.id:sub(1, #arg) == arg
 			if (by_name or by_id) and not seen[s.path] then
 				seen[s.path] = true
 				hits[#hits + 1] = s
 			end
+			::next_row::
+		end
+		if interactive then
+			return nil, nil, true
 		end
 		if #hits == 1 then
 			return hits[1].path, hits[1]
@@ -364,7 +365,7 @@ return function(deps)
 
 	--- archived sessions (`/archive`) of this directory, or of all — from the index
 	local function archived_list(all)
-		catch_up()
+		refresh.catch_up()
 		local rows = mare.store.index_read({ scope = all and "all" or "cwd", archived = true })
 		local out = {}
 		for _, e in ipairs(rows) do
@@ -416,13 +417,25 @@ return function(deps)
 
 	--- /resume picker (Codex resume_picker.rs, pi session-selector.ts, Cursor): reads only the
 	--- session index, never session files (the conversation tail of the highlighted row is
-	--- read lazily). Tabs: this directory │ all (←→, h/l); j/k with a count; typing searches
+	--- read lazily). It opens at once on the index as it is; a background reconcile follows and,
+	--- when it changed rows, the open picker is rebuilt in place keeping the highlighted session
+	--- (SPEC §6.7). Tabs: this directory │ all (←→, h/l); j/k with a count; typing searches
 	--- (`re:` regex, `"exact phrase"`; `/` first for a query starting with j/k/h/l/g); Ctrl
 	--- keys sort, filter to named sessions, rename, delete (asks first) and list the archive,
-	--- so letters always search. `fixed` = rows to show instead (search hits).
+	--- so letters always search. `fixed` = rows to show instead (search hits); `search` = the
+	--- text the search starts with (`-r <text>`, Claude Code): nothing matching shows
+	--- "(no matches)", the first Esc clears it and shows the whole list.
 	local function pick_session(all, opts)
 		opts = opts or {}
-		local st = { sort = "updated", named = false, filter = "", tab = all and 2 or 1, limit = PAGE }
+		local st = {
+			sort = "updated",
+			named = false,
+			filter = opts.search or "",
+			prefill = opts.search ~= nil and opts.search ~= "",
+			tab = all and 2 or 1,
+			limit = PAGE,
+			gen = 0,
+		}
 		local keys = {
 			{ key = "ctrl+d", label = "delete (asks first)" },
 			{ key = "ctrl+r", label = "rename" },
@@ -430,17 +443,24 @@ return function(deps)
 			{ key = "ctrl+n", label = "named only" },
 			{ key = "ctrl+a", label = "archived" },
 		}
-		while true do
-			-- one page per tab from the index (`limit`), and how many more it holds
+		local cur = { maps = {} } -- the maps of the picker on screen (replaced by a refresh)
+
+		--- the rows of both tabs, one page each (`limit`), and how many more the index holds
+		local function read_lists()
 			local lists, more = {}, {}
 			if opts.fixed then
 				lists[1], more[1] = opts.fixed, 0
 			else
-				for t, all in ipairs({ false, true }) do
-					local l, total = index_list(all, false, false, st.limit)
+				for t, scope_all in ipairs({ false, true }) do
+					local l, total = index_rows(scope_all, false, false, st.limit)
 					lists[t], more[t] = l, math.max(0, total - st.limit)
 				end
 			end
+			return lists, more
+		end
+
+		--- the select spec and the row actions for `lists`; nil when there is nothing to list
+		local function build(lists, more)
 			local tabs, maps, rowsets = {}, {}, {}
 			for t, l in ipairs(lists) do
 				local rows = picker_rows(l, st)
@@ -456,19 +476,33 @@ return function(deps)
 				tabs[t] = { name = t == 1 and "This directory" or "All", items = items, selected = sel }
 			end
 			if #rowsets[1] == 0 and (not rowsets[2] or #rowsets[2] == 0) and not st.named then
-				ui.notify(opts.fixed and "No matching sessions" or "No sessions found")
-				return
+				return nil
+			end
+			-- until the highlight is reported, the cursor is on the first session of the tab
+			-- (the core skips the day heading): a refresh right away keeps that one
+			if not st.sel_id then
+				local first
+				for i, a in pairs(maps[st.tab] or {}) do
+					if a.session and (not first or i < first) then
+						first, st.sel_id = i, a.session.id
+					end
+				end
 			end
 			local title = (opts.title or "Resume session")
 				.. (st.named and " · named only" or "")
 				.. (st.sort == "created" and " · by creation" or "")
 			local spec = {
 				title = title,
-				vim = true,
+				-- a search that starts filled in takes letters as text (j/k/h/l move once it's gone)
+				vim = not st.prefill,
 				filter = st.filter,
 				keys = keys,
 				on_highlight = function(i, t)
-					local a = maps[t] and maps[t][i]
+					local a = cur.maps[t] and cur.maps[t][i]
+					-- the row the user is on survives a refresh
+					if a and a.session then
+						st.sel_id, st.tab = a.session.id, t
+					end
 					return a and a.session and session_preview(a.session, true) or nil
 				end,
 			}
@@ -477,49 +511,126 @@ return function(deps)
 			else
 				spec.items, spec.selected = tabs[1].items, tabs[1].selected
 			end
-			local i, tab, key, filter = ui.select(spec)
-			if not i then
+			return spec, maps
+		end
+
+		--- ui.select, plus the refresh: the background reconcile may put another picker in place
+		--- of this one (calling `ui.select` again replaces the open one, and its call returns
+		--- nil); the answer then arrives through `st.handoff`.
+		local function show(spec, maps)
+			cur.maps = maps
+			st.in_select, st.gen = true, st.gen + 1
+			local r = table.pack(ui.select(spec))
+			while r[1] == nil and st.handoff do
+				local rx = st.handoff
+				st.handoff = nil
+				r = table.pack(rx:recv())
+			end
+			st.in_select = false
+			return table.unpack(r, 1, r.n)
+		end
+
+		--- the index changed under the picker: read it again and show a fresh picker in place.
+		--- Only while the list itself is open — a dialog on top of it (delete, rename) or an
+		--- action in progress keeps its screen, and the next list reads the fresh index anyway.
+		local function refresh_open()
+			if not st.in_select then
+				st.stale = true
 				return
 			end
-			st.tab, st.filter = tab or 1, filter or ""
-			local a = maps[st.tab] and maps[st.tab][i]
-			if not a or a.header then
+			local gen = st.gen
+			local lists, more = read_lists()
+			-- the user may have chosen something while the index was being read
+			if not st.in_select or st.gen ~= gen then
+				st.stale = true
 				return
 			end
-			st.sel_id = a.session and a.session.id or st.sel_id
-			if a.more then
-				st.limit = st.limit + PAGE
-			elseif key == "ctrl+s" then
-				st.sort = st.sort == "updated" and "created" or "updated"
-			elseif key == "ctrl+n" then
-				st.named = not st.named
-			elseif key == "ctrl+a" then
-				pick_archived(st.tab == 2)
-			elseif key == "ctrl+d" and a.session then
-				if delete_session(a.session) then
-					tail_cache[a.session.path] = nil
-					if opts.fixed then
-						for k, s in ipairs(opts.fixed) do
-							if s == a.session then
-								table.remove(opts.fixed, k)
-								break
+			local spec, maps = build(lists, more)
+			if not spec then
+				return
+			end
+			cur.maps = maps
+			local tx, rx = mare.task.channel()
+			st.handoff = rx
+			tx:send(table.pack(ui.select(spec)))
+		end
+
+		local seen = refresh.changes
+		local watching = opts.fixed ~= nil
+		local synced = watching
+		while true do
+			st.stale = false
+			local lists, more = read_lists()
+			local spec, maps = build(lists, more)
+			if not spec and not synced then
+				-- an index that knows no sessions at all may just not have caught up: with
+				-- nothing to show yet, wait for the reconcile before saying "No sessions found"
+				synced = true
+				refresh.reconcile()
+				seen = refresh.changes
+				lists, more = read_lists()
+				spec, maps = build(lists, more)
+			end
+			if not spec then
+				ui.notify(opts.fixed and "No matching sessions" or "No sessions found")
+				return
+			end
+			if not watching then
+				watching = true
+				refresh.watch(seen, refresh_open)
+			end
+			do
+				local i, tab, key, filter = show(spec, maps)
+				if not i and st.prefill then
+					-- Esc on a search that started filled in: clear it, show the whole list
+					st.prefill, st.filter = false, ""
+					goto continue
+				end
+				if not i then
+					return
+				end
+				st.prefill = false
+				st.tab, st.filter = tab or 1, filter or ""
+				local a = cur.maps[st.tab] and cur.maps[st.tab][i]
+				if not a or a.header then
+					return
+				end
+				st.sel_id = a.session and a.session.id or st.sel_id
+				if a.more then
+					st.limit = st.limit + PAGE
+				elseif key == "ctrl+s" then
+					st.sort = st.sort == "updated" and "created" or "updated"
+				elseif key == "ctrl+n" then
+					st.named = not st.named
+				elseif key == "ctrl+a" then
+					pick_archived(st.tab == 2)
+				elseif key == "ctrl+d" and a.session then
+					if delete_session(a.session) then
+						tail_cache[a.session.path] = nil
+						if opts.fixed then
+							for k, s in ipairs(opts.fixed) do
+								if s == a.session then
+									table.remove(opts.fixed, k)
+									break
+								end
 							end
 						end
 					end
-				end
-			elseif key == "ctrl+r" and a.session then
-				local name = ui.input({ title = "Rename session", placeholder = a.session.title or "" })
-				if name and name ~= "" then
-					if rename_session(a.session, name) and opts.fixed then
-						a.session.title = name
+				elseif key == "ctrl+r" and a.session then
+					local name = ui.input({ title = "Rename session", placeholder = a.session.title or "" })
+					if name and name ~= "" then
+						if rename_session(a.session, name) and opts.fixed then
+							a.session.title = name
+						end
 					end
+				elseif a.session then
+					if refuse_busy("/resume") then
+						return
+					end
+					return after_pick(a.session, opts)
 				end
-			elseif a.session then
-				if refuse_busy("/resume") then
-					return
-				end
-				return after_pick(a.session, opts)
 			end
+			::continue::
 		end
 	end
 

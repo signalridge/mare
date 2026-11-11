@@ -682,6 +682,32 @@ async fn the_statusline_marks_explicitly_allowed_peer_methods() {
     .await
 }
 
+/// The statusline counts MCP servers that are still connecting, redrawn on the mcp plugin's
+/// events; the segment goes away when none is.
+#[tokio::test]
+async fn the_statusline_shows_mcp_servers_that_are_connecting() {
+    local(async {
+        let mut t = Term::with(json!([]), json!({}), 120, 20).await;
+        expose(&t.vt.host);
+        global(&t.vt.host, "MCP", t.vt.host.service_table("mcp").unwrap());
+        exec(
+            &t.vt.host,
+            r#"CONNECTING = 2
+               MCP.status = function()
+                 local servers = {}
+                 for i = 1, 3 do servers[i] = { name = "s" .. i, state = i <= CONNECTING and "connecting" or "connected" } end
+                 return { servers = servers, errors = {} }
+               end
+               C:emit("mcp/changed", { server = "s1" })"#,
+        )
+        .await;
+        t.until("the segment", |s| s.contains("MCP connecting 2")).await;
+        exec(&t.vt.host, r#"CONNECTING = 0 C:emit("mcp/ready", { server = "s1" })"#).await;
+        t.until("the segment to go", |s| !s.contains("MCP connecting")).await;
+    })
+    .await
+}
+
 /// SPEC §6.8: Ctrl+O on a tool call that is already in the scrollback (which an inline UI can't
 /// redraw) opens the transcript, expanded and scrolled to that call, saying why.
 #[tokio::test]
@@ -1722,25 +1748,167 @@ async fn settle(vt: &mut Vt, parser: &mut vt100::Parser) {
     }
 }
 
-/// `mare -r <id>` that matches nothing says so once: the startup block names the reason; the
-/// session plugin adds no second warning toast with the same text.
+/// Two earlier sessions of the workspace (ids `sa`, `sb`), written as files.
+fn write_two_sessions(env: &TestEnv) {
+    let dir = env.home.path().join("state/sessions").join(mare_store::cwd_slug(&env.cwd));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, id, text) in [
+        ("2026-01-01T00-00-00_aaa.jsonl", "sa", "refactor the parser"),
+        ("2026-01-02T00-00-00_bbb.jsonl", "sb", "fix the flaky test"),
+    ] {
+        let lines = [
+            json!({ "type": "session", "version": 2, "id": id, "cwd": env.cwd }),
+            json!({ "type": "message", "id": format!("{id}-1"), "parent": null,
+                "message": { "role": "user", "content": [{ "type": "text", "text": text }] } }),
+        ];
+        std::fs::write(dir.join(file), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    }
+}
+
+/// `mare -r <text>` that is not a full session id opens the picker with the text as the search
+/// (Claude Code, v2.1.322 `claude -r f7cb2b23`): nothing fitting shows "(no matches)", the first
+/// Esc clears the search and shows the whole list, the second leaves for a new session. Not a
+/// startup error.
 #[tokio::test]
-async fn a_resume_that_matches_nothing_says_so_once() {
+async fn resume_with_text_opens_the_picker_searching_it() {
     local(async {
         let env = TestEnv::new().await;
-        let mut opts = env.host().faux(json!([])).args(json!({ "resume": "nosuchid" })).opts;
+        write_two_sessions(&env);
+        let mut opts = env.host().faux(json!([])).args(json!({ "resume": "nosuchtext" })).opts;
         opts.mode = Mode::Tui;
-        let mut vt = Vt::new(opts, 160, 24).await.unwrap();
-        let mut parser = vt100::Parser::new(nz(24), nz(160), 0);
-        pump_until(&mut vt, &mut parser, "the startup error", |_, s| s.contains("no session matches")).await;
-        for _ in 0..20 {
-            vt.frame().await;
-            parser.process(&vt.output());
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let mut vt = Vt::new(opts, 100, 24).await.unwrap();
+        let mut parser = vt100::Parser::new(nz(24), nz(100), 2000);
+        pump_until(&mut vt, &mut parser, "the empty search", |_, s| s.contains("(no matches)")).await;
         let screen = parser.screen().contents();
-        assert_eq!(screen.matches("no session matches").count(), 1, "{screen}");
+        assert!(screen.contains("Resume session") && screen.contains("nosuchtext"), "{screen}");
+        vt.key(KeyEvent::new(KeyCode::Escape, Modifiers::NONE));
+        pump_until(&mut vt, &mut parser, "the whole list", |_, s| {
+            s.contains("refactor the parser") && s.contains("fix the flaky test") && !s.contains("(no matches)")
+        })
+        .await;
+        vt.key(KeyEvent::new(KeyCode::Escape, Modifiers::NONE));
+        pump_until(&mut vt, &mut parser, "startup did not finish", |vt, _| !vt.starting()).await;
+        let screen = parser.screen().contents();
+        assert!(!screen.contains("Startup blocked") && !screen.contains("no session matches"), "{screen}");
+        assert!(crate_resume_error(&vt).await.is_none());
         vt.host.shutdown().await;
+    })
+    .await
+}
+
+/// The search text can match: only those sessions are listed, and Enter resumes the one on.
+#[tokio::test]
+async fn resume_with_text_lists_the_matches_and_resumes_one() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_two_sessions(&env);
+        let mut opts = env.host().faux(json!([])).args(json!({ "resume": "flaky" })).opts;
+        opts.mode = Mode::Tui;
+        let mut vt = Vt::new(opts, 100, 24).await.unwrap();
+        let mut parser = vt100::Parser::new(nz(24), nz(100), 2000);
+        pump_until(&mut vt, &mut parser, "the matching list", |_, s| {
+            s.contains("fix the flaky test") && !s.contains("refactor the parser")
+        })
+        .await;
+        vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
+        pump_until(&mut vt, &mut parser, "startup did not finish", |vt, _| !vt.starting()).await;
+        global(&vt.host, "SS", vt.host.service_table("session").unwrap());
+        let id: String = eval(&vt.host, "return SS:info(nil).id").await;
+        assert_eq!(id, "sb");
+        vt.host.shutdown().await;
+    })
+    .await
+}
+
+/// A full session id resumes at once, with no picker.
+#[tokio::test]
+async fn resume_with_a_full_id_skips_the_picker() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_two_sessions(&env);
+        let mut opts = env.host().faux(json!([])).args(json!({ "resume": "sa" })).opts;
+        opts.mode = Mode::Tui;
+        let mut vt = Vt::new(opts, 100, 24).await.unwrap();
+        let mut parser = vt100::Parser::new(nz(24), nz(100), 2000);
+        pump_until(&mut vt, &mut parser, "startup did not finish", |vt, _| !vt.starting()).await;
+        assert!(!parser.screen().contents().contains("Resume session"), "{}", parser.screen().contents());
+        global(&vt.host, "SS", vt.host.service_table("session").unwrap());
+        let id: String = eval(&vt.host, "return SS:info(nil).id").await;
+        assert_eq!(id, "sa");
+        vt.host.shutdown().await;
+    })
+    .await
+}
+
+/// The picker opens on the index and catches up behind it: sessions another process wrote
+/// since (here: after startup) show up in the open picker, which stays open with the cursor on the same session.
+#[tokio::test]
+async fn the_resume_picker_refreshes_when_the_background_reconcile_finds_sessions() {
+    local(async {
+        let mut t = Term::build(json!([]), json!({}), json!({}), 100, 24, write_two_sessions).await;
+        // the startup reconcile has indexed the first two: the third is written after that
+        let end = Instant::now() + Duration::from_secs(10);
+        while eval::<i64>(&t.vt.host, "return select(2, mare.store.index_read({ scope = 'all' }))").await < 2 {
+            assert!(Instant::now() < end, "the startup reconcile never indexed the sessions");
+            t.step().await;
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let dir = t._env.home.path().join("state/sessions").join(mare_store::cwd_slug(&t._env.cwd));
+        let lines = [
+            json!({ "type": "session", "version": 2, "id": "sc", "cwd": t._env.cwd }),
+            json!({ "type": "message", "id": "sc-1", "parent": null,
+                "message": { "role": "user", "content": [{ "type": "text", "text": "write the changelog" }] } }),
+        ];
+        std::fs::write(
+            dir.join("2026-01-03T00-00-00_ccc.jsonl"),
+            lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+        )
+        .unwrap();
+        t.submit("/resume").await;
+        t.until("all three sessions in the open picker", |s| {
+            s.contains("Resume session")
+                && s.contains("write the changelog")
+                && s.contains("refactor the parser")
+                && s.contains("fix the flaky test")
+        })
+        .await;
+        // the refresh keeps the session the cursor was on (the newest then, "fix the flaky test"):
+        // the new session lands above it, so the cursor is on the third row of four
+        assert!(t.screen().contains("3 of 4"), "{}", t.screen());
+    })
+    .await
+}
+
+/// A read-only view (`-r` of a session another process holds) shows as a status-bar badge
+/// plus one notice, and a turn in it raises no error card.
+#[tokio::test]
+async fn a_read_only_view_shows_a_badge_and_no_error_per_turn() {
+    local(async {
+        let mut lock = None;
+        let script = json!([{ "text": "an answer" }]);
+        let mut t = Term::build(script, json!({}), json!({ "resume": "s1" }), 160, 30, |env| {
+            let p = env.write_session("2026-01-01T00-00-00_locked.jsonl", &[msg("m1", None, "user", "hello")]);
+            let f = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(mare_store::lock_path(&p))
+                .unwrap();
+            f.try_lock().unwrap();
+            lock = Some(f);
+        })
+        .await;
+        t.until("the choice", |s| s.contains("View read-only")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("the badge and the notice", |s| s.contains("read-only view") && s.contains("/fork")).await;
+        assert!(t.screen().contains(" read-only "), "the status-bar badge: {}", t.screen());
+        t.submit("go").await;
+        t.idle().await;
+        let screen = t.screen();
+        assert!(screen.contains("an answer") && screen.contains(" read-only "), "{screen}");
+        assert!(!screen.contains("Error") && !screen.contains("write failed"), "{screen}");
+        drop(lock);
     })
     .await
 }
