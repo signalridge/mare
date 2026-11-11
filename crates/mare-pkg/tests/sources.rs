@@ -100,13 +100,36 @@ fn startup_install_never_waits_for_credentials_and_says_how_to_check() {
     }
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _h = home();
-    // no credential helpers from the machine's config: git has nothing but the (disabled) prompt
-    let empty = tempfile::NamedTempFile::new().unwrap();
+    // only a recording credential helper from the config (none of the machine's), and a GUI
+    // askpass in the environment, as Git Bash on Windows exports (`/etc/profile.d/env.sh`
+    // SSH_ASKPASS=git-askpass.exe) and Linux desktops do: git must not run it — it opens a dialog
+    // and waits. The helper still runs (stored credentials keep working), told never to prompt
+    // (Git Credential Manager: GCM_INTERACTIVE=never)
+    let scratch = tempfile::tempdir().unwrap();
+    let fwd = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    let script = |name: &str, body: &str| {
+        let p = scratch.path().join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        p
+    };
+    let asked = scratch.path().join("asked");
+    let askpass = script("askpass", &format!("echo asked >> '{}'\necho x", fwd(&asked)));
+    let helper_log = scratch.path().join("helper.log");
+    let helper = script("helper", &format!("echo \"$1 GCM_INTERACTIVE=$GCM_INTERACTIVE\" >> '{}'", fwd(&helper_log)));
+    let global = scratch.path().join("gitconfig");
+    std::fs::write(&global, format!("[credential]\n\thelper = \"!'{}'\"\n", fwd(&helper))).unwrap();
     unsafe {
-        std::env::set_var("GIT_CONFIG_GLOBAL", empty.path());
+        std::env::set_var("GIT_CONFIG_GLOBAL", &global);
         std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        std::env::set_var("SSH_ASKPASS", fwd(&askpass));
+        std::env::set_var("GIT_ASKPASS", fwd(&askpass));
         // a git hook's environment must not point package commands at another repository
-        std::env::set_var("GIT_DIR", empty.path());
+        std::env::set_var("GIT_DIR", &global);
     }
     let port = auth_server();
     let private = format!("http://127.0.0.1:{port}/team/private.git");
@@ -121,7 +144,12 @@ fn startup_install_never_waits_for_credentials_and_says_how_to_check() {
         std::env::remove_var("GIT_CONFIG_GLOBAL");
         std::env::remove_var("GIT_CONFIG_NOSYSTEM");
         std::env::remove_var("GIT_DIR");
+        std::env::remove_var("SSH_ASKPASS");
+        std::env::remove_var("GIT_ASKPASS");
     }
+    assert!(!asked.exists(), "git ran the askpass program");
+    let helper_log = std::fs::read_to_string(&helper_log).unwrap_or_default();
+    assert!(helper_log.contains("get GCM_INTERACTIVE=never"), "the credential helper: {helper_log:?}");
     assert!(elapsed < Duration::from_secs(60), "took {elapsed:?}");
     let all = notices.join("\n");
     assert_eq!(notices.len(), 2, "{all}");

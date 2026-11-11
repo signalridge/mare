@@ -1,5 +1,5 @@
-//! Running git (SPEC §3.3 part one): never waits for terminal input (lazy.nvim
-//! `manage/process.lua` `Process:env`: `GIT_TERMINAL_PROMPT=0`, `ssh -oBatchMode=yes`, no
+//! Running git (SPEC §3.3 part one): never waits for terminal input or a credential dialog
+//! ([`NON_INTERACTIVE`]; lazy.nvim `manage/process.lua` `Process:env`: `GIT_TERMINAL_PROMPT=0`, `ssh -oBatchMode=yes`, no
 //! inherited `GIT_DIR` / `GIT_WORK_TREE` / `GIT_INDEX_FILE`), carries the transport allowlist,
 //! and is killed with its process group on timeout (lazy.nvim `git.timeout`) or cancellation.
 
@@ -31,6 +31,20 @@ const REPO_ENV: &[&str] = &[
     "GIT_PREFIX",
     "GIT_SHALLOW_FILE",
 ];
+
+/// The environment that keeps git from asking anyone anything (SPEC §3.3 part one).
+/// - `GIT_TERMINAL_PROMPT=0`: no prompt on the terminal (lazy.nvim, Codex
+///   `core-plugins/src/marketplace_upgrade/git.rs:140`).
+/// - `GIT_ASKPASS=` (empty): git's prompt asks `GIT_ASKPASS`, then `core.askPass`, then
+///   `SSH_ASKPASS` before the terminal (git `prompt.c` `git_prompt`); an empty `GIT_ASKPASS` is
+///   "set" and so skips the other two. Git Bash exports `SSH_ASKPASS=git-askpass.exe`
+///   (`/etc/profile.d/env.sh`) and Linux desktops a GUI askpass: without this git opens a
+///   dialog and waits for it until the timeout.
+/// - `GCM_INTERACTIVE=never`: Git Credential Manager (the credential helper Git for Windows
+///   installs) answers from what it has stored, or fails, instead of opening a sign-in window.
+///   Other credential helpers still run, so stored credentials keep working.
+const NON_INTERACTIVE: &[(&str, &str)] =
+    &[("GIT_TERMINAL_PROMPT", "0"), ("GIT_ASKPASS", ""), ("GCM_INTERACTIVE", "never")];
 
 /// lazy.nvim `git.timeout` (seconds).
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -390,7 +404,7 @@ fn run_with(
     }
     c.args(crate::source::protocol_flags(allow_insecure))
         .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
+        .envs(NON_INTERACTIVE.iter().copied())
         .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
