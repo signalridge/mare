@@ -216,6 +216,9 @@ pub async fn run(
     host.kernel.add_tap(tx);
     let extra = public_extra(&host);
     let mut approval_unavailable = false;
+    // an approval answered `abort` (it cancels the turn); the calls denied because nobody could answer
+    let mut approval_abort = false;
+    let mut denials: Vec<String> = Vec::new();
     // the run's cost so far (the usage plugin's running total): `settled.usage.cost`, like Claude
     // Code's `total_cost_usd` — the agent result's usage has tokens only
     let mut run_cost: Option<serde_json::Value> = None;
@@ -225,10 +228,15 @@ pub async fn run(
         {
             run_cost = Some(c.clone());
         }
-        if ev.name == "tool/approval-result"
-            && ev.payload.get("decision").and_then(|d| d.as_str()) == Some("unavailable")
-        {
-            approval_unavailable = true;
+        if ev.name == "tool/approval-result" {
+            match ev.payload.get("decision").and_then(|d| d.as_str()) {
+                Some("unavailable") => {
+                    approval_unavailable = true;
+                    denials.push(denial_line(&ev.payload));
+                }
+                Some("abort") => approval_abort = true,
+                _ => {}
+            }
         }
         if json && json_event(&ev.name, &extra, stream_deltas) {
             write_line(&ev.name, ev.payload);
@@ -313,9 +321,11 @@ pub async fn run(
             let outcome = match (forced, kind, &error) {
                 (Some(f), _, _) => f,
                 (None, Some("max_turns"), _) => Outcome::MaxTurns,
-                (None, _, Some(_)) if approval_unavailable => Outcome::ApprovalUnavailable,
+                // exit 3 only when the run *stopped* because of an approval: the turn was aborted
+                // (an `abort` answer, or a policy abort after a denial nobody could answer); a
+                // turn that completed after denied calls is a normal completion (exit 0)
+                (None, Some("aborted"), _) if approval_abort || approval_unavailable => Outcome::ApprovalUnavailable,
                 (None, _, Some(_)) => Outcome::Error,
-                (None, _, None) if approval_unavailable => Outcome::ApprovalUnavailable,
                 (None, _, None) => Outcome::Completed,
             };
             let mut usage = v.get("usage").cloned();
@@ -329,7 +339,7 @@ pub async fn run(
             forced.unwrap_or(Outcome::Error),
         ),
     };
-    if settled.error.is_none() && outcome == Outcome::ApprovalUnavailable {
+    if outcome == Outcome::ApprovalUnavailable && settled.error.as_deref().is_none_or(|e| e == "aborted") {
         settled.error = Some("an approval was needed and nobody could answer (denied)".into());
     }
     settled.exit_code = outcome.code();
@@ -345,10 +355,50 @@ pub async fn run(
     if stdout_closed() {
         return Ok(STDOUT_CLOSED_CODE);
     }
+    // what was denied, whatever the exit code (Codex prints one `declined` line per command)
+    if !denials.is_empty() {
+        let n = denials.len();
+        let (s, were) = if n == 1 { ("", "was") } else { ("s", "were") };
+        eprintln!("mare: {n} approval{s} {were} needed and nobody could answer (denied)");
+        for d in &denials {
+            eprintln!("{d}");
+        }
+    }
     if let Some(e) = &settled.error {
         eprintln!("mare: {e}");
     }
     Ok(settled.exit_code)
+}
+
+/// Widest a denied call's summary goes on its stderr line.
+const DENIAL_SUMMARY_WIDTH: usize = 100;
+
+/// `mare:   denied <tool>: <one-line summary> (<reason or source>)` for a `tool/approval-result`
+/// nobody answered (Codex `event_processor_with_human_output.rs:144-148` prints one `declined`
+/// line per command the same way).
+fn denial_line(payload: &serde_json::Value) -> String {
+    let call = payload.get("call");
+    let tool = call.and_then(|c| c.get("name")).and_then(|n| n.as_str()).unwrap_or("tool");
+    let args = call.and_then(|c| c.get("arguments"));
+    let text = |k: &str| args.and_then(|a| a.get(k)).and_then(|v| v.as_str());
+    let what = text("command")
+        .or_else(|| text("path"))
+        .or_else(|| text("file_path"))
+        .map(str::to_string)
+        .or_else(|| args.filter(|a| !a.is_null()).map(|a| a.to_string()))
+        .unwrap_or_default();
+    let mut one_line = what.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() > DENIAL_SUMMARY_WIDTH {
+        one_line = one_line.chars().take(DENIAL_SUMMARY_WIDTH - 1).collect::<String>() + "…";
+    }
+    let why = payload
+        .get("reason")
+        .and_then(|r| r.as_str())
+        .filter(|r| !r.is_empty())
+        .or_else(|| payload.get("source").and_then(|s| s.as_str()))
+        .unwrap_or("no answer");
+    let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("mare:   denied {tool}: {one_line} ({why})")
 }
 
 #[cfg(test)]

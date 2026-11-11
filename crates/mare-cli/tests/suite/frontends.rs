@@ -237,9 +237,19 @@ fn headless_sigint_cancels_the_turn_instead_of_hanging() {
 
 /// `mare --json …` with a faux script: (exit code, the `settled` line's data).
 fn headless_run(script: Value, extra: &[&str]) -> (Option<i32>, Value) {
+    let (code, settled, _) = headless_run_with(script, extra, "");
+    (code, settled)
+}
+
+/// [`headless_run`] with Lua as the config's `init.lua`, plus the run's stderr.
+fn headless_run_with(script: Value, extra: &[&str], init_lua: &str) -> (Option<i32>, Value, String) {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("faux.json");
     std::fs::write(&path, script.to_string()).unwrap();
+    if !init_lua.is_empty() {
+        std::fs::create_dir_all(home.path().join("config")).unwrap();
+        std::fs::write(home.path().join("config/init.lua"), init_lua).unwrap();
+    }
     let mut args = vec!["--json", "--model", "faux/echo", "--no-session"];
     args.extend_from_slice(extra);
     let out = Command::new(mare_bin())
@@ -251,10 +261,11 @@ fn headless_run(script: Value, extra: &[&str]) -> (Option<i32>, Value) {
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let last = stdout.lines().last().unwrap_or_else(|| panic!("no output: {}", String::from_utf8_lossy(&out.stderr)));
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let last = stdout.lines().last().unwrap_or_else(|| panic!("no output: {stderr}"));
     let ev: Value = serde_json::from_str(last).unwrap();
     assert_eq!(ev["type"], "settled", "{stdout}");
-    (out.status.code(), ev["data"].clone())
+    (out.status.code(), ev["data"].clone(), stderr)
 }
 
 /// Headless exit codes (SPEC §5.1): each outcome has its code, and `settled` says the same.
@@ -275,14 +286,72 @@ fn headless_exit_codes_follow_the_outcome_and_are_in_settled() {
     // 4: --timeout reached (a slow reply)
     let (code, s) = headless_run(json!([{ "text": "x".repeat(4000), "delay_ms": 20 }]), &["--timeout", "300ms", "go"]);
     assert_eq!((code, s["reason"].as_str()), (Some(4), Some("timeout")), "{s}");
-    // 3: an approval was needed and nobody could answer
+    // an approval nobody could answer is a denied call, not a failed run: the turn completes (0)
     let ask = json!({ "tool_calls": [{ "name": "bash", "arguments": {
         "command": "touch x", "sandbox_permissions": "all", "justification": "test" } }] });
     let (code, s) = headless_run(json!([ask, { "text": "gave up" }]), &["--permission", "read-only", "go"]);
-    assert_eq!((code, s["reason"].as_str()), (Some(3), Some("approval_unavailable")), "{s}");
+    assert_eq!((code, s["reason"].as_str(), s["error"].is_null()), (Some(0), Some("completed"), true), "{s}");
     // 2: bad arguments (an unparseable --timeout) — still one settled line in --json
     let (code, s) = headless_run(json!([]), &["--timeout", "soon", "go"]);
     assert_eq!((code, s["reason"].as_str()), (Some(2), Some("usage")), "{s}");
+}
+
+/// Headless denials (SPEC §5.1; Codex `exec/src/lib.rs:1795-1797`, pi `print-mode.ts:146-169`, dsh
+/// `headless/README.md:96`): calls denied because nobody could answer are listed on stderr, and a
+/// turn that completes after them still exits 0 with no `settled.error`.
+#[test]
+fn headless_denied_calls_are_listed_on_stderr_and_the_completed_turn_exits_0() {
+    let ask = |cmd: &str| {
+        json!({ "tool_calls": [{ "name": "bash", "arguments": {
+            "command": cmd, "sandbox_permissions": "all", "justification": "test" } }] })
+    };
+    let (code, s, err) = headless_run_with(
+        json!([ask("touch one"), ask("rm -rf /tmp/two"), { "text": "done anyway" }]),
+        &["--permission", "read-only", "go"],
+        "",
+    );
+    assert_eq!(
+        (code, s["reason"].as_str(), s["text"].as_str()),
+        (Some(0), Some("completed"), Some("done anyway")),
+        "{s}\n{err}"
+    );
+    assert!(s["error"].is_null(), "a completed turn has no error: {s}");
+    assert!(err.contains("mare: 2 approvals were needed and nobody could answer (denied)"), "{err}");
+    let lines: Vec<&str> = err.lines().filter(|l| l.starts_with("mare:   denied bash: ")).collect();
+    assert_eq!(lines.len(), 2, "one line per denied call: {err}");
+    assert!(lines[0].contains("touch one") && lines[1].contains("rm -rf /tmp/two"), "{err}");
+    assert!(lines.iter().all(|l| l.ends_with(')')), "each line ends with its reason: {err}");
+}
+
+/// A turn stopped by an approval (an `abort` answer) after a denial nobody could answer: exit 3,
+/// `settled.error` says why, and the denied call is on stderr.
+#[test]
+fn headless_run_aborted_by_an_approval_exits_3_with_the_error_and_the_denial_lines() {
+    let ask = |cmd: &str| {
+        json!({ "tool_calls": [{ "name": "bash", "arguments": {
+            "command": cmd, "sandbox_permissions": "all", "justification": "test" } }] })
+    };
+    let init = r#"local n = 0
+mare.on("tool/approval", function()
+  n = n + 1
+  if n == 1 then return { decision = "deny", unavailable = true, reason = "nobody here" } end
+  return { decision = "deny", abort = true, reason = "stop the turn" }
+end)
+"#;
+    let (code, s, err) = headless_run_with(
+        json!([ask("touch one"), ask("touch two"), { "text": "never reached" }]),
+        &["--permission", "read-only", "go"],
+        init,
+    );
+    assert_eq!(
+        (code, s["exit_code"].as_i64(), s["reason"].as_str()),
+        (Some(3), Some(3), Some("approval_unavailable")),
+        "{s}\n{err}"
+    );
+    assert_eq!(s["error"], "an approval was needed and nobody could answer (denied)", "{s}");
+    assert!(err.contains("mare: 1 approval was needed and nobody could answer (denied)"), "{err}");
+    assert!(err.contains("mare:   denied bash: touch one (nobody here)"), "{err}");
+    assert!(err.contains("mare: an approval was needed and nobody could answer (denied)"), "{err}");
 }
 
 /// `mare doctor` lists a session's half-written last entry (a crash mid-write) as a warning and a
