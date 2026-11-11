@@ -120,18 +120,24 @@ async fn the_status_bar_shows_changed_files_from_git() {
     .await
 }
 
-/// /statusline toggles a segment and remembers it: hiding the mode capsule removes READ/AUTO.
+/// /statusline toggles a segment and remembers it: hiding the mode capsule removes READ/AUTO
+/// from the status bar. The bar is the bottom row: the welcome notice above it also names the
+/// permission mode and only fades after several seconds, so the whole screen can't be the judge.
 #[tokio::test]
 async fn statusline_picker_hides_a_segment_and_saves_it() {
     local(async {
+        let capsule = |s: &str| {
+            let bar = s.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("");
+            bar.contains("READ") || bar.contains("AUTO")
+        };
         let mut t = Term::new(json!([]), 90, 24).await;
-        t.until("the mode capsule", |s| s.contains("READ") || s.contains("AUTO")).await;
+        t.until("the mode capsule", capsule).await;
         t.submit("/statusline").await;
         t.until("the segment picker", |s| s.contains("[x] mode")).await;
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.until("mode unticked", |s| s.contains("[ ] mode")).await;
         t.key(KeyCode::Escape, Modifiers::NONE);
-        t.until("the capsule gone", |s| !s.contains("[ ] mode") && !s.contains("READ") && !s.contains("AUTO")).await;
+        t.until("the capsule gone", |s| !s.contains("[ ] mode") && !capsule(s)).await;
         let state = std::fs::read_to_string(t._env.home.path().join("state/state.json")).unwrap();
         assert!(state.contains("statusline_hidden") && state.contains("mode"), "{state}");
     })

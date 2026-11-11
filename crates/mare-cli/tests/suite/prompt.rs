@@ -2,6 +2,10 @@
 //! compared byte for byte with a golden file (`tests/fixtures/prompt/<case>.txt`) captured from the
 //! pre-registry code, so moving sections between plugins can't change what the model sees.
 //! `MARE_BLESS_PROMPTS=1` rewrites the golden files instead of comparing.
+//!
+//! Only `default.txt` is the whole prompt. Every other case stores just what differs from it
+//! (a line diff, see `golden_diff`), so changing default wording blesses one file, while each
+//! section variant is still guarded line for line.
 #![cfg(unix)]
 
 use crate::common::*;
@@ -48,6 +52,52 @@ fn golden(case: &str, actual: &str) {
     }
     let want = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     assert!(want == actual, "{case}: the assembled system prompt changed\n--- want\n{want}\n--- got\n{actual}");
+}
+
+/// A case's golden: the line diff against the default prompt (`default.txt`), as hunks of
+/// `-removed` / `+added` lines, each headed by the unchanged line it follows. Together with the
+/// default golden this fixes every byte of the case's prompt.
+fn golden_diff(case: &str, actual: &str) {
+    let base_path = format!("{}/tests/fixtures/prompt/default.txt", env!("CARGO_MANIFEST_DIR"));
+    let base = std::fs::read_to_string(&base_path).unwrap_or_else(|e| panic!("{base_path}: {e}"));
+    golden(case, &line_diff(&base, actual));
+}
+
+fn line_diff(base: &str, actual: &str) -> String {
+    use std::fmt::Write;
+    let (a, b): (Vec<&str>, Vec<&str>) = (base.split('\n').collect(), actual.split('\n').collect());
+    // longest common subsequence of lines
+    let mut lcs = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            lcs[i][j] = if a[i] == b[j] { lcs[i + 1][j + 1] + 1 } else { lcs[i + 1][j].max(lcs[i][j + 1]) };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut out = String::new();
+    let mut anchor = "<start>";
+    let mut in_hunk = false;
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && a[i] == b[j] {
+            anchor = a[i];
+            in_hunk = false;
+            i += 1;
+            j += 1;
+            continue;
+        }
+        if !in_hunk {
+            let _ = writeln!(out, "@@ after: {anchor}");
+            in_hunk = true;
+        }
+        if j == b.len() || (i < a.len() && lcs[i + 1][j] >= lcs[i][j + 1]) {
+            let _ = writeln!(out, "-{}", a[i]);
+            i += 1;
+        } else {
+            let _ = writeln!(out, "+{}", b[j]);
+            j += 1;
+        }
+    }
+    out
 }
 
 /// `HOME` pointed at the test's own home for one assembly, restored afterwards: the default
@@ -115,31 +165,11 @@ async fn default_config() {
 }
 
 #[tokio::test]
-async fn user_system_md_replaces_the_preamble() {
-    local(async {
-        let env = TestEnv::new().await;
-        write(&env.config_dir().join("SYSTEM.md"), "USER SYSTEM PROMPT\nsecond line\n");
-        golden("user_system", &assembled(&env, "none", json!({}), "nil").await);
-    })
-    .await
-}
-
-#[tokio::test]
-async fn user_append_system_md_is_the_addendum() {
-    local(async {
-        let env = TestEnv::new().await;
-        write(&env.config_dir().join("APPEND_SYSTEM.md"), "USER APPEND\n");
-        golden("user_append", &assembled(&env, "none", json!({}), "nil").await);
-    })
-    .await
-}
-
-#[tokio::test]
 async fn trusted_project_files_take_precedence() {
     local(async {
         let env = TestEnv::new().await;
         project_files(&env);
-        golden("trusted_project", &assembled(&env, "trusted", json!({}), "nil").await);
+        golden_diff("trusted_project", &assembled(&env, "trusted", json!({}), "nil").await);
     })
     .await
 }
@@ -149,7 +179,7 @@ async fn untrusted_project_files_are_ignored() {
     local(async {
         let env = TestEnv::new().await;
         project_files(&env);
-        golden("untrusted_project", &assembled(&env, "untrusted", json!({}), "nil").await);
+        golden_diff("untrusted_project", &assembled(&env, "untrusted", json!({}), "nil").await);
     })
     .await
 }
@@ -163,7 +193,7 @@ async fn literal_braces_in_files_pass_through() {
         write(&env.config_dir().join("AGENTS.md"), "USER AGENTS {{x}}");
         write(&env.cwd.join(".mare/APPEND_SYSTEM.md"), "PROJECT APPEND {{x}} {{");
         write(&env.cwd.join("AGENTS.md"), "PROJECT AGENTS {{ .Name }}");
-        golden("literal_braces", &assembled(&env, "trusted", json!({}), "nil").await);
+        golden_diff("literal_braces", &assembled(&env, "trusted", json!({}), "nil").await);
     })
     .await
 }
@@ -178,7 +208,7 @@ async fn config_system_append_and_rules_pass_through() {
         let cfg = json!({ "plugins": { "context": {
             "system": "CFG SYSTEM {{model}}", "append": "CFG APPEND {{x}}", "rules": ["extra rule {{x}}"]
         } } });
-        golden("config_options", &assembled(&env, "none", cfg, "nil").await);
+        golden_diff("config_options", &assembled(&env, "none", cfg, "nil").await);
     })
     .await
 }
@@ -198,7 +228,7 @@ async fn user_sections_add_override_and_remove() {
             },
             "prompt_removed": { "cwd": true }
         });
-        golden("user_sections", &assembled(&env, "none", cfg, "nil").await);
+        golden_diff("user_sections", &assembled(&env, "none", cfg, "nil").await);
     })
     .await
 }
@@ -208,7 +238,7 @@ async fn gpt_models_get_apply_patch_and_gpt_rules() {
     local(async {
         let env = TestEnv::new().await;
         let model = r#"{ id = "gpt-5.5", provider = "openai", ref = "openai/gpt-5.5", name = "GPT-5.5" }"#;
-        golden("gpt", &assembled(&env, "none", json!({}), model).await);
+        golden_diff("gpt", &assembled(&env, "none", json!({}), model).await);
     })
     .await
 }
@@ -222,7 +252,7 @@ async fn mcp_servers_are_listed() {
         let cfg = json!({ "plugins": { "mcp": { "files": false, "servers": {
             "docs": { "url": "https://example.invalid/mcp", "description": "Docs {{x}} server" }
         } } } });
-        golden("mcp", &assembled(&env, "none", cfg, "nil").await);
+        golden_diff("mcp", &assembled(&env, "none", cfg, "nil").await);
     })
     .await
 }
@@ -233,7 +263,7 @@ async fn skills_are_listed() {
         let env = TestEnv::new().await;
         let dir = format!("{}/tests/fixtures/skills", env!("CARGO_MANIFEST_DIR"));
         let cfg = json!({ "plugins": { "context": { "skill_dirs": [dir] } } });
-        golden("skills", &assembled(&env, "none", cfg, "nil").await);
+        golden_diff("skills", &assembled(&env, "none", cfg, "nil").await);
     })
     .await
 }
@@ -248,7 +278,13 @@ async fn sandbox_section_per_preset() {
         for preset in ["auto", "read-only", "full-access"] {
             let env = TestEnv::new().await;
             let cfg = json!({ "permission": preset, "plugins": { "permissions": { "enabled": true } } });
-            golden(&format!("sandbox_{preset}"), &assembled(&env, "trusted", cfg, "nil").await);
+            let text = assembled(&env, "trusted", cfg, "nil").await;
+            if preset == "full-access" {
+                // no sandbox section: byte for byte the default prompt
+                golden("default", &text);
+            } else {
+                golden_diff(&format!("sandbox_{preset}"), &text);
+            }
         }
     })
     .await

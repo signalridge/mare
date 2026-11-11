@@ -136,10 +136,10 @@ mod tests {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
             move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
         };
-        assert_eq!(max_rows(&env(&[("TERM_PROGRAM", "vscode")])), 1_000);
-        assert_eq!(max_rows(&env(&[("WT_SESSION", "x")])), 9_001);
-        assert_eq!(max_rows(&env(&[("TERM_PROGRAM", "WezTerm")])), 3_500);
-        assert_eq!(max_rows(&env(&[("TERM", "alacritty")])), 10_000);
-        assert_eq!(max_rows(&env(&[])), 1_000);
+        assert_eq!(max_rows(&env(&[("TERM_PROGRAM", "vscode")])), VSCODE_MAX_ROWS);
+        assert_eq!(max_rows(&env(&[("WT_SESSION", "x")])), WINDOWS_TERMINAL_MAX_ROWS);
+        assert_eq!(max_rows(&env(&[("TERM_PROGRAM", "WezTerm")])), WEZTERM_MAX_ROWS);
+        assert_eq!(max_rows(&env(&[("TERM", "alacritty")])), ALACRITTY_MAX_ROWS);
+        assert_eq!(max_rows(&env(&[])), FALLBACK_MAX_ROWS);
     }
 }

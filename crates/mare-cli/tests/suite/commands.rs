@@ -219,7 +219,10 @@ async fn model_preview_effort_and_profile_show_the_parameters() {
         )
         .await;
         assert!(preview.contains("parameters"), "{preview}");
-        assert!(preview.contains("effort medium ← builtin"), "{preview}");
+        assert!(
+            preview.lines().any(|l| l.trim_start().starts_with("effort ") && l.contains("← builtin")),
+            "the effort row names its source layer: {preview}"
+        );
         assert!(preview.contains("options low medium high"), "{preview}");
         exec(&h, r#"CM:run(nil, "/effort high")"#).await;
         let saved: String = eval(&h, r#"return mare.state.read().model_params["faux/echo"].effort"#).await;

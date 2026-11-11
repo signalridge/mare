@@ -339,24 +339,35 @@ mod tests {
     fn smooth_by_default_and_catch_up_on_depth_or_age() {
         let now = Instant::now();
         let mut p = AdaptiveChunkingPolicy::default();
-        assert_eq!(p.decide(snapshot(1, 10), now).drain_plan, DrainPlan::Single);
+        assert_eq!(p.decide(snapshot(1, 1), now).drain_plan, DrainPlan::Single);
         let mut p = AdaptiveChunkingPolicy::default();
-        let d = p.decide(snapshot(8, 10), now);
-        assert_eq!((d.mode, d.drain_plan), (ChunkingMode::CatchUp, DrainPlan::Batch(8)));
+        let d = p.decide(snapshot(ENTER_QUEUE_DEPTH_LINES, 1), now);
+        assert_eq!((d.mode, d.drain_plan), (ChunkingMode::CatchUp, DrainPlan::Batch(ENTER_QUEUE_DEPTH_LINES)));
         let mut p = AdaptiveChunkingPolicy::default();
-        assert_eq!(p.decide(snapshot(2, 120), now).mode, ChunkingMode::CatchUp);
+        let age = ENTER_OLDEST_AGE.as_millis() as u64;
+        assert_eq!(p.decide(snapshot(EXIT_QUEUE_DEPTH_LINES, age), now).mode, ChunkingMode::CatchUp);
     }
 
     #[test]
     fn catch_up_exits_only_after_the_hold_and_does_not_flap() {
+        let ms = |d: Duration| d.as_millis() as u64;
+        let at = |t0: Instant, n: u64| t0 + Duration::from_millis(n);
+        let (hold, low_age) = (ms(EXIT_HOLD), ms(EXIT_OLDEST_AGE));
         let t0 = Instant::now();
         let mut p = AdaptiveChunkingPolicy::default();
-        p.decide(snapshot(9, 10), t0);
-        assert_eq!(p.decide(snapshot(2, 40), t0 + Duration::from_millis(200)).mode, ChunkingMode::CatchUp);
-        assert_eq!(p.decide(snapshot(2, 40), t0 + Duration::from_millis(460)).mode, ChunkingMode::Smooth);
+        p.decide(snapshot(ENTER_QUEUE_DEPTH_LINES + 1, 1), t0);
+        // the backlog drops below the exit thresholds: still catching up until the hold passes
+        let low_since = hold - 50;
+        let low = snapshot(EXIT_QUEUE_DEPTH_LINES, low_age);
+        assert_eq!(p.decide(low, at(t0, low_since)).mode, ChunkingMode::CatchUp);
+        let exit = low_since + hold + 10;
+        assert_eq!(p.decide(low, at(t0, exit)).mode, ChunkingMode::Smooth);
         // re-entry is held back right after an exit (unless the backlog is severe)
-        assert_eq!(p.decide(snapshot(8, 10), t0 + Duration::from_millis(500)).mode, ChunkingMode::Smooth);
-        assert_eq!(p.decide(snapshot(64, 10), t0 + Duration::from_millis(510)).mode, ChunkingMode::CatchUp);
+        assert!(ms(REENTER_CATCH_UP_HOLD) > 50);
+        let shallow = snapshot(ENTER_QUEUE_DEPTH_LINES, 1);
+        assert_eq!(p.decide(shallow, at(t0, exit + 40)).mode, ChunkingMode::Smooth);
+        let severe = snapshot(SEVERE_QUEUE_DEPTH_LINES, 1);
+        assert_eq!(p.decide(severe, at(t0, exit + 50)).mode, ChunkingMode::CatchUp);
     }
 
     // ---- mare: chunking-independent commits ----

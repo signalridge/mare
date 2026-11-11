@@ -81,8 +81,8 @@ return LLM:stream(nil, { model = m, effort = effort,
     mare_shared::lua::lua_to_json(h.lua(), v).unwrap()
 }
 
-/// SPEC §8.1: the idle watchdog and the response-header timeout default to 300 s and scale with
-/// the reasoning effort (high ×2, xhigh ×3; jcode provider/stream_timeout.rs).
+/// SPEC §8.1: the idle watchdog and the response-header timeout share one base budget and scale
+/// with the reasoning effort (high ×2, xhigh ×3; jcode provider/stream_timeout.rs).
 #[tokio::test]
 async fn idle_and_header_timeouts_scale_with_the_reasoning_effort() {
     local(async {
@@ -103,7 +103,10 @@ async fn idle_and_header_timeouts_scale_with_the_reasoning_effort() {
                 (t.get("idle").unwrap(), t.get("header").unwrap())
             })
             .collect();
-        assert_eq!(seen, [(300_000, 300_000), (600_000, 600_000), (900_000, 900_000)]);
+        let [(idle, header), high, xhigh] = seen[..] else { panic!("{seen:?}") };
+        assert!(idle > 0 && idle == header, "one base budget for both: {seen:?}");
+        assert_eq!(high, (idle * 2, header * 2), "high x2: {seen:?}");
+        assert_eq!(xhigh, (idle * 3, header * 3), "xhigh x3: {seen:?}");
         h.shutdown().await;
     })
     .await

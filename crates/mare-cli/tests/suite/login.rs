@@ -318,14 +318,39 @@ async fn model_aliases_resolve() {
         let env = TestEnv::new().await;
         let server = MockServer::start().await;
         let h = host(&env, &server, json!({ "model_aliases": { "fast": "deepseek/deepseek-chat" } })).await;
-        let (fast, opus, sonnet): (String, String, String) = eval(
+        let fast: String = eval(&h, r#"return LLM:resolve(nil, "fast").ref"#).await;
+        assert_eq!(fast, "deepseek/deepseek-chat");
+        // a family alias is the newest catalogue entry of that family (computed from the
+        // catalogue here, so a new model never needs this test touched)
+        let (ok, detail): (bool, String) = eval(
             &h,
-            r#"return LLM:resolve(nil, "fast").ref, LLM:resolve(nil, "opus").ref, LLM:resolve(nil, "sonnet").ref"#,
+            r###"local function key(id)
+                 local k = {}
+                 for n in id:gmatch("%d+") do if #n < 8 then k[#k + 1] = tonumber(n) end end
+                 return k
+               end
+               local function newer(a, b)
+                 local x, y = key(a), key(b)
+                 for i = 1, math.max(#x, #y) do
+                   if (x[i] or -1) ~= (y[i] or -1) then return (x[i] or -1) > (y[i] or -1) end
+                 end
+                 return false
+               end
+               for _, fam in ipairs({ "opus", "sonnet", "haiku" }) do
+                 local got = LLM:resolve(nil, fam).ref
+                 local found = false
+                 for _, m in ipairs(LLM:models()) do
+                   if m.provider == "anthropic" and m.id:find(fam, 1, true) then
+                     if m.ref == got then found = true end
+                     if newer(m.id, got:match("[^/]+$")) then return false, fam .. ": " .. m.ref .. " is newer than " .. got end
+                   end
+                 end
+                 if not found then return false, fam .. ": " .. got .. " is not an anthropic " .. fam end
+               end
+               return true, "ok""###,
         )
         .await;
-        assert_eq!(fast, "deepseek/deepseek-chat");
-        assert_eq!(opus, "anthropic/claude-opus-5-5");
-        assert_eq!(sonnet, "anthropic/claude-sonnet-5-5", "the newest sonnet, not 4.5");
+        assert!(ok, "{detail}");
         h.shutdown().await;
     })
     .await

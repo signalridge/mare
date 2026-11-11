@@ -228,10 +228,16 @@ async fn overloaded_is_retried_but_only_a_few_times() {
         let server = MockServer::start().await;
         let err = r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#;
         server.route("/anthropic", vec![Resp::status(529, err)]);
-        let h = provider_host(&mut env, &server, json!({})).await;
+        // overloaded has its own, smaller budget than the general `retries`
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "llm": { "retries": 5, "overloaded_retries": 1 } } }),
+        )
+        .await;
         let msg = stream(&h, "anthropic/claude-sonnet-5-5").await;
         assert_eq!(msg["error_kind"], "overloaded", "{msg}");
-        assert_eq!(server.count("/anthropic"), 4, "1 + overloaded_retries (3)");
+        assert_eq!(server.count("/anthropic"), 2, "1 + overloaded_retries (1), not 1 + retries");
         h.shutdown().await;
     })
     .await
