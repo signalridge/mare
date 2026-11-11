@@ -210,11 +210,37 @@ return function(D)
 			})
 		end,
 	})
+	--- fork at `e` (a message of yours): a new session holding what came before it, the message
+	--- back in the input to send again or edit (pi's /fork)
+	local function fork_at(e)
+		session.fork(session, ctx, e.id)
+		ui.set_editor(user_text(e.message), { keep_draft = true })
+		ui.notify("Forked to new session")
+	end
+
 	reg("fork", {
-		description = "Fork into a new session from an earlier message",
+		description = "Fork into a new session from your latest message (/fork pick: choose one)",
+		args = "[pick]",
 		availability = { "idle", "session" },
-		run = function()
+		run = function(args)
 			if refuse_busy("/fork") then
+				return
+			end
+			-- no argument: the latest message of yours on this branch (Codex /fork forks the
+			-- conversation as it stands; the message comes back into the input)
+			if args == nil or args == "" then
+				ensure_full()
+				local path = path_to(S.leaf)
+				for k = #path, 1, -1 do
+					local e = path[k]
+					if e.type == "message" and own_prompt(e.message) then
+						return fork_at(e)
+					end
+				end
+				ui.notify("Nothing to fork yet")
+				return
+			elseif args ~= "pick" then
+				ui.notify("Usage: /fork (from your latest message) or /fork pick", "warning")
 				return
 			end
 			ctx:spawn(function()
@@ -253,9 +279,7 @@ return function(D)
 				if not i or refuse_busy("/fork") then
 					return
 				end
-				session.fork(session, ctx, list[i].id)
-				ui.set_editor(user_text(list[i].message), { keep_draft = true })
-				ui.notify("Forked to new session")
+				fork_at(list[i])
 			end)
 		end,
 	})

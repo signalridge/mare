@@ -347,6 +347,38 @@ async fn set_leaf_checks_its_target_and_ids_resist_collisions_and_cycles() {
     .await
 }
 
+/// `/fork` without an argument forks from your latest message (agents-ui lua-batch, user
+/// decision 2026-11-12): a new session holding what came before it, the message back in the
+/// input (without overwriting a draft).
+#[tokio::test]
+async fn fork_without_an_argument_forks_from_the_latest_message() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "a" }, { "text": "b" }])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        for p in ["one", "two"] {
+            h.prompt(p, json!({})).await.unwrap();
+        }
+        exec(&h, "OLD = S:info().id; CM:run(nil, '/fork')").await;
+        let (ed, keep, same, users): (String, bool, bool, String) = eval(
+            &h,
+            r#"local users = {}
+               for _, e in ipairs(S:path_to(nil, nil)) do
+                 if e.type == "message" and e.message.role == "user" then
+                   users[#users + 1] = e.message.content[1].text
+                 end
+               end
+               return ED, ED_KEEP == true, S:info().id == OLD, table.concat(users, ",")"#,
+        )
+        .await;
+        assert_eq!((ed.as_str(), keep, same, users.as_str()), ("two", true, false, "one"));
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// SE bug 2 (Lua side): /undo, /tree and /fork never put text over a draft — they ask for
 /// `keep_draft`, which the TUI honours (suite::tui::keys::double_esc_never_overwrites_a_draft).
 #[tokio::test]

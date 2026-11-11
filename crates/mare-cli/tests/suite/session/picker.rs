@@ -133,8 +133,8 @@ async fn the_tree_shows_all_nodes_with_filters_and_fork_lists_every_branch() {
         assert!(!views[2].contains("answer"), "your messages only:\n{}", views[2]);
         assert!(views[3].contains("LBL") && !views[3].contains("question"), "labeled only:\n{}", views[3]);
         assert!(views[4].contains("bash command"), "everything:\n{}", views[4]);
-        // /fork: every message of yours, on this branch or not
-        exec(&h, r#"mare.ui.select = function(o) FORK = o.items return nil end CM:run(nil, "/fork")"#).await;
+        // /fork pick: every message of yours, on this branch or not
+        exec(&h, r#"mare.ui.select = function(o) FORK = o.items return nil end CM:run(nil, "/fork pick")"#).await;
         wait_until(WAIT_SECS, "the fork list", || {
             let h = h.clone();
             async move { eval::<Option<i64>>(&h, "return FORK and #FORK").await.is_some() }
