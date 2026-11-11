@@ -191,3 +191,58 @@ async fn an_undeclared_replacement_of_a_core_service_blocks_when_it_fails() {
     })
     .await
 }
+
+/// SPEC §3.5.1: the minimal profile keeps every built-in provider (Codex: a profile only picks
+/// the model, every built-in provider is always there), so a resumed session or a `/model`
+/// choice in state.json whose provider isn't the configured model's sends normally — no switch,
+/// no refusal. A provider the user disabled explicitly still refuses.
+#[tokio::test]
+async fn the_minimal_profile_keeps_every_builtin_provider() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::create_dir_all(env.home.path().join("state")).unwrap();
+        let init = env.config_dir().join("init.lua");
+        let minimal = "mare.builtins.profile = 'minimal'\n";
+
+        // state.json's /model choice (init.lua names no model)
+        std::fs::write(&init, minimal).unwrap();
+        std::fs::write(env.home.path().join("state/state.json"), r#"{"model":"faux/echo2"}"#).unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        let prompt = h.prompt("from state", json!({})).await.unwrap();
+        assert!(prompt["error"].is_null(), "{prompt}");
+        assert_eq!(prompt["text"], "echo: from state");
+        h.shutdown().await;
+        std::fs::remove_file(env.home.path().join("state/state.json")).unwrap();
+
+        // a resumed session whose model belongs to another built-in provider than init.lua's
+        let openai = "mare.setup { model = 'openai/gpt-6.1-terra' }\n";
+        std::fs::write(&init, format!("{minimal}{openai}")).unwrap();
+        env.write_session(
+            "2026-01-01T00-00-00_mn.jsonl",
+            &[
+                msg("m1", None, "user", "earlier"),
+                msg("m2", Some("m1"), "assistant", "answer"),
+                json!({ "type": "model", "model": "faux/echo", "at": "m2" }),
+            ],
+        );
+        let h = env.host().user_config(false).resume().build().await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo", "the session's model");
+        let prompt = h.prompt("go on", json!({})).await.unwrap();
+        assert!(prompt["error"].is_null(), "{prompt}");
+        assert_eq!(prompt["text"], "echo: go on");
+        h.shutdown().await;
+
+        // the same session with its provider disabled explicitly: kept, and refused
+        std::fs::write(&init, format!("{minimal}{openai}mare.builtins.disable {{ 'provider-faux' }}\n")).unwrap();
+        let h = env.host().user_config(false).resume().build().await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo");
+        let prompt = h.prompt("go on", json!({})).await.unwrap();
+        assert_eq!(prompt["not_sent"], true, "{prompt}");
+        assert!(prompt["error"].as_str().unwrap().contains("provider faux is disabled"), "{prompt}");
+        h.shutdown().await;
+    })
+    .await
+}

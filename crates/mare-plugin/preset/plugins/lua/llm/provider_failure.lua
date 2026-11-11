@@ -62,10 +62,11 @@ function M.declares(plugin, name)
 end
 
 --- disabled(name) -> reason | nil: provider `name` is missing because the plugin that declares
---- it is turned off (`enabled = false`, `mare.builtins.disable`, the minimal profile). The same
---- rule as a failed one: the model stays selected and its prompts are refused, never a silent
---- switch to another provider (Codex core/src/session/mod.rs:1322-1340 keeps a session's
---- model; Kimi provider-manager.ts:96-104 refuses a model whose provider isn't there).
+--- it is turned off (`enabled = false`, `mare.builtins.disable`; the minimal profile keeps
+--- every built-in provider). The same rule as a failed one: the model stays selected and its
+--- prompts are refused, never a silent switch to another provider (Codex
+--- core/src/session/mod.rs:1322-1340 keeps a session's model; Kimi provider-manager.ts:96-104
+--- refuses a model whose provider isn't there).
 function M.disabled(name)
 	if not mare._plugin_disabled then
 		return nil

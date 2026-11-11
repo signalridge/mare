@@ -131,8 +131,10 @@ pub fn builtin_module_texts() -> Vec<(String, std::borrow::Cow<'static, str>)> {
     }
 }
 
-/// Core builtins kept by `mare.builtins.profile = "minimal"` (plus the provider of the
-/// configured model).
+/// Core builtins kept by `mare.builtins.profile = "minimal"`, plus every built-in provider
+/// (`provider-*`): a session or `/model` may pick any of them, so the profile never decides which
+/// provider is there (Codex profiles only choose the model; every built-in provider is always
+/// merged in, `core/src/config/mod.rs:3655-3656`).
 pub const MINIMAL: &[&str] =
     &["agent", "llm", "tools", "session", "context", "ui", "statusline", "commands", "theme-default", "permissions"];
 
@@ -153,20 +155,7 @@ pub fn builtin_enabled(name: &str, cfg: &serde_json::Value) -> bool {
         return true;
     }
     if b.and_then(|b| b.get("profile")).and_then(|v| v.as_str()) == Some("minimal") {
-        if MINIMAL.contains(&name) {
-            return true;
-        }
-        // the provider of the configured model
-        let prov = cfg.get("model").and_then(|m| m.as_str()).and_then(|m| m.split('/').next()).unwrap_or("openai");
-        let want = match prov {
-            // opencode Go speaks the Responses API through provider-openai (SPEC §5.1)
-            "openai" | "opencode-go" => "provider-openai",
-            "anthropic" => "provider-anthropic",
-            "google" => "provider-google",
-            "faux" => "provider-faux",
-            _ => "provider-openai-compat",
-        };
-        return name == want;
+        return MINIMAL.contains(&name) || name.starts_with("provider-");
     }
     true
 }
