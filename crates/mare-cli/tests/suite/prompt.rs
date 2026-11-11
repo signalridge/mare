@@ -50,8 +50,38 @@ fn golden(case: &str, actual: &str) {
     assert!(want == actual, "{case}: the assembled system prompt changed\n--- want\n{want}\n--- got\n{actual}");
 }
 
+/// `HOME` pointed at the test's own home for one assembly, restored afterwards: the default
+/// `skill_dirs` (`~/.config/mare/skills`, `~/.agents/skills`) and other `~` paths must not pick
+/// up this machine's files. Callers hold the environment lock through their `TestEnv`.
+struct HomeGuard(Option<std::ffi::OsString>);
+
+impl HomeGuard {
+    fn new(env: &TestEnv) -> Self {
+        let old = std::env::var_os("HOME");
+        // SAFETY: the caller's TestEnv holds the global environment lock
+        unsafe { std::env::set_var("HOME", env.home.path()) };
+        Self(old)
+    }
+}
+
+impl Drop for HomeGuard {
+    fn drop(&mut self) {
+        // SAFETY: as in `new`
+        unsafe {
+            match self.0.take() {
+                Some(v) => std::env::set_var("HOME", v),
+                None => std::env::remove_var("HOME"),
+            }
+        }
+    }
+}
+
 /// The prompt as `context:system_prompt(model)` assembles it (`model_lua`: a Lua expression).
+/// The workspace is a project root of its own (`.git`), so no instruction file above the temp
+/// dir is picked up.
 async fn assembled(env: &TestEnv, trust: &str, cfg: Value, model_lua: &str) -> String {
+    let _home = HomeGuard::new(env);
+    std::fs::create_dir_all(env.cwd.join(".git")).unwrap();
     let mut b = env.host().faux(json!([])).config(cfg).args(json!({ "no_session": true, "trust": trust }));
     b.opts.project_trusted = trust == "trusted";
     let h = b.build().await;
@@ -183,6 +213,20 @@ async fn gpt_models_get_apply_patch_and_gpt_rules() {
     .await
 }
 
+/// One line per MCP server; a deferred server is listed without connecting, and its description
+/// (third-party text) passes through verbatim.
+#[tokio::test]
+async fn mcp_servers_are_listed() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "mcp": { "files": false, "servers": {
+            "docs": { "url": "https://example.invalid/mcp", "description": "Docs {{x}} server" }
+        } } } });
+        golden("mcp", &assembled(&env, "none", cfg, "nil").await);
+    })
+    .await
+}
+
 #[tokio::test]
 async fn skills_are_listed() {
     local(async {
@@ -194,15 +238,17 @@ async fn skills_are_listed() {
     .await
 }
 
-/// The sandbox section, per preset (macOS: the seatbelt backend is always there).
-#[cfg(target_os = "macos")]
+/// The sandbox section, per preset. The project is trusted: an untrusted one always starts in
+/// `untrusted_preset` (read-only), whatever `permission` says. The text only depends on the
+/// policy (level, normalized roots, network), not on the backend, so it is the same on macOS and
+/// Linux.
 #[tokio::test]
 async fn sandbox_section_per_preset() {
     local(async {
         for preset in ["auto", "read-only", "full-access"] {
             let env = TestEnv::new().await;
             let cfg = json!({ "permission": preset, "plugins": { "permissions": { "enabled": true } } });
-            golden(&format!("sandbox_{preset}"), &assembled(&env, "none", cfg, "nil").await);
+            golden(&format!("sandbox_{preset}"), &assembled(&env, "trusted", cfg, "nil").await);
         }
     })
     .await
