@@ -1,0 +1,111 @@
+-- session.recorder: what the agent and plugins write into the session (name, plugin
+-- records, tool states, messages, request markers, queued inputs);
+-- part of the `session` plugin (plugins/session.lua), loaded at the start of its apply (SPEC §3.2.1).
+return function(D)
+	local ctx, S, session = D.ctx, D.S, D.session
+	local new_id, add = D.store.new_id, D.store.add
+	local index_update = D.history.index_update
+
+	--- set_name(name) -> true | nil, err. Written before it takes effect; a session without a
+	--- file yet keeps it for the first write (naming alone never creates a session).
+	function session.set_name(_, _, name)
+		local ok, err = add({ type = "name", name = name }, S.file ~= nil)
+		if not ok then
+			return nil, "session write failed: " .. tostring(err)
+		end
+		S.name = name
+		index_update()
+		ctx:emit("session/named", { name = name })
+		return true
+	end
+	--- record(kind, data) -> true | nil, err: a plugin's own entry ({type="custom", kind, data}),
+	--- outside the message tree (no id, the leaf does not move). Written only once the session
+	--- file exists, so recording alone never creates a session.
+	function session.record(_, _, kind, data)
+		-- approval records pass the unified redactor before they're written (SPEC §3.3.1)
+		if type(kind) == "string" and (kind:find("^permission/") or kind:find("^approval/")) then
+			data = mare.text.redact(data)
+		end
+		local e = { type = "custom", kind = kind, data = data, timestamp = mare.task.now() }
+		return add(e, S.file ~= nil)
+	end
+	--- records(kind) -> data list of this kind among the loaded entries (file order)
+	function session.records(_, _, kind)
+		local out = {}
+		for _, e in ipairs(S.list) do
+			if e.type == "custom" and e.kind == kind then
+				out[#out + 1] = e.data
+			end
+		end
+		return out
+	end
+	-- persist every agent message on the current branch
+	-- persistence barrier (SPEC §5.1): the agent asks before acting on a message (model
+	-- request / tool run) and stops when the write fails — notifications can't fail
+	ctx:on("agent/tool-state", function(ev)
+		S.tool_states[ev.call_id] = { state = ev.state, side_effect = ev.side_effect, idempotent = ev.idempotent }
+		local ok, err = add({
+			type = "tool_state",
+			call_id = ev.call_id,
+			name = ev.name,
+			state = ev.state,
+			side_effect = ev.side_effect,
+			idempotent = ev.idempotent,
+			timestamp = mare.task.now(),
+		}, nil, ev.durable)
+		if not ok then
+			return { error = "session write failed: " .. tostring(err) }
+		end
+		return true
+	end)
+	ctx:on("agent/persist", function(ev)
+		local id = new_id()
+		local e = { type = "message", id = id, parent = S.leaf, message = ev.message, timestamp = mare.task.now() }
+		S.ids[ev.message] = id
+		local ok, err = add(e, nil, ev.durable)
+		if not ok then
+			return { error = "session write failed: " .. tostring(err) }
+		end
+		S.leaf = id
+		S.msg_count = S.msg_count + 1
+		if not S.preview and ev.message.role == "user" and not ev.message.compaction then
+			for _, b in ipairs(ev.message.content or {}) do
+				if b.type == "text" then
+					S.preview = b.text
+					break
+				end
+			end
+		end
+		-- the index follows the session from its first message (not only at agent/end), so a
+		-- crash mid-run still leaves it resumable from /resume
+		if ev.message.role == "user" and not ev.message.notification then
+			index_update()
+		end
+		return true
+	end)
+	ctx:on("agent/end", function()
+		index_update()
+	end)
+	-- request markers (SPEC §3.6 part four): written before every model request (durably), so a
+	-- resume can tell a request that never got its reply; only markers, never partial replies
+	for _, kind in ipairs({ "agent/request", "agent/request-end", "agent/request-aborted" }) do
+		ctx:on(kind, function(ev)
+			local data = { request_id = ev.request_id, attempt = ev.attempt }
+			local ok, err = add(
+				{ type = "custom", kind = kind, data = data, timestamp = mare.task.now() },
+				S.file ~= nil,
+				ev.durable
+			)
+			if not ok and S.file then
+				return { error = "session write failed: " .. tostring(err) }
+			end
+			return true
+		end)
+	end
+	-- queued inputs (steer / follow-up) are logged so a crash doesn't lose them (dsh inbox);
+	-- written only once the session file exists
+	ctx:on("agent/queue", function(q)
+		S.queue = q
+		add({ type = "custom", kind = "agent/queue", data = q, timestamp = mare.task.now() }, S.file ~= nil)
+	end)
+end
