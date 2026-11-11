@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 
 use crate::platform::{self, IpcBackend};
 
-/// The local IPC stream of this platform (Unix domain socket; named pipe on Windows later).
+/// The local IPC stream of this platform (Unix domain socket; named pipe on Windows).
 type Stream = <platform::Ipc as IpcBackend>::Stream;
 
 const DEFAULT_TIMEOUT_MS: u64 = 5000;
