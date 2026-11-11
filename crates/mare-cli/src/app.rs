@@ -928,9 +928,8 @@ impl App {
                 }
             }
             UiCmd::SetEditor { text, keep_draft, prepend } => {
-                if prepend && !self.editor.is_empty() {
-                    let draft = self.editor.raw_text();
-                    self.editor.set_text(&format!("{text}\n\n{draft}"));
+                if prepend {
+                    crate::not_sent::restore(&mut self.editor, &text);
                 } else if keep_draft && !self.editor.is_empty() {
                     // the draft wins; say where the message text would have gone
                     if !text.is_empty() {
@@ -1096,20 +1095,26 @@ impl App {
     }
 
     /// While startup is in progress or blocked, Enter sends nothing and keeps nothing for later
-    /// (SPEC §3.3; pi `interactive-mode.ts` `handleStartupSubmit`): the text goes back into the
-    /// input box and a notice says why. A blocked startup never traps the input: slash commands
-    /// (/new, /resume, /reload, /quit, …) still run. True when `text` was refused.
+    /// (SPEC §3.3; pi `interactive-mode.ts` `handleStartupSubmit`): like every refused prompt,
+    /// "not sent: <reason>" in the transcript (a card while startup still sets the transcript
+    /// up) and the text back in the input box ([`crate::not_sent`]). A blocked startup never
+    /// traps the input: slash commands (/new, /resume, /reload, /quit, …) still run. True when
+    /// `text` was refused.
     fn refused_during_startup(&mut self, text: &str) -> bool {
-        let notice = match &self.startup_error {
+        let reason = match &self.startup_error {
             Some(_) if text.trim_start().starts_with('/') => return false,
-            Some(error) => startup_blocked_notice(error),
-            None if self.starting => {
-                "Startup is still in progress — your text stays in the input box; press Enter once it's ready".into()
-            }
+            Some(error) => format!("startup is blocked: {error} — /new, /resume or /reload can fix it"),
+            None if self.starting => "startup is still in progress — press Enter once it's ready".into(),
             None => return false,
         };
-        self.editor.set_text(text);
-        self.push_notice((notice, "warning".into(), Instant::now()));
+        crate::not_sent::restore(&mut self.editor, text);
+        if self.starting {
+            // the transcript is still being set up (a resumed session replaces it): a card
+            self.push_notice((format!("not sent: {reason}"), "warning".into(), Instant::now()));
+        } else {
+            let node = crate::not_sent::notice(&self.ui.theme.read().unwrap(), &reason);
+            self.handle_cmd(UiCmd::Print { node });
+        }
         true
     }
 

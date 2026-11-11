@@ -1667,7 +1667,7 @@ async fn startup_input_is_not_sent_while_project_trust_is_undecided() {
         assert_eq!(vt.turns_ended(), 0, "prompt ran before trust was decided");
         vt.key(KeyEvent::new(KeyCode::Escape, Modifiers::NONE));
         pump_until(&mut vt, &mut parser, "startup did not finish", |vt, _| !vt.starting()).await;
-        pump_until(&mut vt, &mut parser, "the notice", |_, s| s.contains("Startup is still in progress")).await;
+        pump_until(&mut vt, &mut parser, "the notice", |_, s| s.contains("not sent: startup is still")).await;
         settle(&mut vt, &mut parser).await;
         assert_eq!(vt.turns_ended(), 0, "nothing is sent on its own once startup is ready");
         assert_eq!(vt.editor_text(), "typed while trusting");
@@ -2210,6 +2210,44 @@ async fn an_answer_image_takes_its_rows_or_shows_a_placeholder() {
         assert!(!screen.contains("[image:"), "no text fallback:\n{screen}");
         mare_tui::image::set_protocol(mare_tui::image::Protocol::None);
         mare_tui::image::set_cell_px(9, 18);
+    })
+    .await
+}
+
+/// SPEC §3.6 part five (Claude Code, Kimi `restoreInput`): a prompt a hook refuses is "not sent:
+/// <reason>" in the transcript, is not added to the conversation, and its text goes back into the
+/// input box — in front of what was typed since.
+#[tokio::test]
+async fn a_refused_prompt_goes_back_into_the_input_box() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "answered" }]), 90, 30).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"mare._veto = true
+               C:on("request/ready", function()
+                 if mare._veto then return { decision = "deny", reason = "held by the test hook" } end
+               end)"#,
+        )
+        .await;
+        t.submit("please refactor").await;
+        t.idle().await;
+        t.until("the refusal", |s| s.contains("not sent: held by the test hook")).await;
+        assert_eq!(t.vt.editor_text(), "please refactor");
+        let messages: String = eval(&t.vt.host, "return mare.json.encode(A:messages(nil))").await;
+        assert!(!messages.contains("please refactor"), "a refused prompt is not in the conversation: {messages}");
+        // typed meanwhile: the refused text goes in front of it
+        t.key(KeyCode::Char('c'), Modifiers::CONTROL);
+        t.ended = t.vt.turns_ended();
+        exec(&t.vt.host, r#"A:prompt(nil, "from a plugin")"#).await;
+        t.vt.type_str("new draft");
+        t.idle().await;
+        assert_eq!(t.vt.editor_text(), "from a plugin\n\nnew draft");
+        exec(&t.vt.host, "mare._veto = false").await;
+        t.key(KeyCode::Char('c'), Modifiers::CONTROL);
+        t.submit("please refactor").await;
+        t.idle().await;
+        t.until("the answer", |s| s.contains("answered")).await;
     })
     .await
 }

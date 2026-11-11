@@ -349,13 +349,6 @@ return {
 			A.halt = nil
 			-- a previous run that died mid-tool (crash, kill, dispose): record what is known
 			orphans().settle()
-			if first_user then
-				append(first_user)
-			end
-			-- notifications that waited for this prompt go in before the first request
-			if #A.notes > 0 then
-				append(note_message(drain(A.notes)))
-			end
 			local turns = 0
 			-- false while nothing went to the model: a refused readiness vote says "not sent"
 			local requested = false
@@ -382,6 +375,19 @@ return {
 					run_error = (readiness and readiness.reason) or "request readiness was not approved"
 					ctx:emit("agent/error", { error = run_error })
 				end
+			end
+			-- a refused prompt (preparation or readiness: a blocking plugin failure, an init.lua
+			-- error, a hook's veto) is not part of the conversation: the frontend gives its text
+			-- back to the input box (SPEC §3.6 part five, Claude Code), so sending it again
+			-- doesn't repeat it. An interrupt keeps it, as does a turn of notifications (no one
+			-- would send those again); pending notifications wait for the next prompt.
+			local refused = run_error and run_error ~= "aborted"
+			if first_user and (not refused or first_user.notification) then
+				append(first_user)
+			end
+			-- notifications that waited for this prompt go in before the first request
+			if not refused and #A.notes > 0 then
+				append(note_message(drain(A.notes)))
 			end
 			-- the tool list is stable (SPEC §5.5): it's re-read between requests only when tools
 			-- were added or removed (e.g. MCP tools loaded by tool_search) or the model changed —

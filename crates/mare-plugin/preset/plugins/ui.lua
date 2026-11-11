@@ -629,8 +629,10 @@ return {
 			return (string.gsub(e, "%s+$", ""))
 		end
 
-		ctx:on("agent/start", function()
+		ctx:on("agent/start", function(ev)
 			interrupted_shown = false
+			-- the user's prompt, given back to the input box if it isn't sent
+			cur.prompt = type(ev) == "table" and not ev.source and ev.text or nil
 			cur.out_chars = 0
 			cur.started = mare.task.now()
 			working("Thinking")
@@ -782,7 +784,13 @@ return {
 			-- nothing was sent: no "stopped after 0s" line under the "not sent" notice
 			if res and res.not_sent then
 				cur.started = nil
+				-- "not sent: <reason>" above, the prompt back in the input box, in front of
+				-- anything typed since (SPEC §3.6 part five; Claude Code, Kimi restoreInput)
+				if cur.prompt and cur.prompt ~= "" then
+					U.set_editor(cur.prompt, { prepend = true })
+				end
 			end
+			cur.prompt = nil
 			if cur.started then
 				local secs = (mare.task.now() - cur.started) / 1000
 				cur.started = nil

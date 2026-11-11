@@ -18,6 +18,7 @@ mod hardening;
 mod headless;
 mod login_cmd;
 mod peer;
+mod not_sent;
 mod plain;
 mod rpc;
 mod sandbox_cmd;
