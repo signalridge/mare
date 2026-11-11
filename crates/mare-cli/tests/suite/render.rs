@@ -267,3 +267,25 @@ async fn the_rust_fallback_palette_matches_theme_default_dark() {
     })
     .await
 }
+
+/// N6: the core-drawn spinner's glyphs are theme data (`mare.o.spinner` → `ui.set_spinner`): the
+/// default is the braille set, an override takes effect, and unsetting restores the default.
+#[tokio::test]
+async fn the_spinner_glyphs_are_theme_data_with_a_braille_default() {
+    local(async {
+        let env = TestEnv::new().await;
+        let spin = r#"ui.Spinner(ui.Line({ ui.Span("work") }))"#;
+        assert_eq!(render(&env, 40, "", spin).await, "⠋ work", "default unchanged");
+        assert_eq!(render(&env, 40, r#"mare.ui.set_spinner({ "-", "+" }, "o")"#, spin).await, "- work");
+        // the next section of a run: back to the built-in glyphs
+        let reset = r#"mare.ui.set_spinner({ "-" }); mare.ui.set_spinner(nil)"#;
+        assert_eq!(render(&env, 40, reset, spin).await, "⠋ work");
+        // an empty list or an empty glyph is not a spinner: the built-in stays
+        assert_eq!(render(&env, 40, r#"mare.ui.set_spinner({})"#, spin).await, "⠋ work");
+        // the option reaches the theme through the `ui` plugin
+        let h = env.host().config(serde_json::json!({ "spinner": ["a", "b", "c"] })).no_session().build().await;
+        assert_eq!(h.ui.theme.read().unwrap().spinner, ["a", "b", "c"]);
+        h.shutdown().await;
+    })
+    .await
+}

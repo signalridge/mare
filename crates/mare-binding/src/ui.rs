@@ -451,6 +451,26 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
             Ok(())
         })?,
     )?;
+    // set_spinner(frames?, still?): the core-drawn spinner's glyphs (`mare.o.spinner`); nil, an
+    // empty list or a non-string element restores the built-in braille. Written once here; the
+    // renderer only reads the theme.
+    let s = sh!();
+    ui.set(
+        "set_spinner",
+        lua.create_function(move |_, (frames, still): (Option<Vec<String>>, Option<String>)| {
+            let frames = frames.filter(|f| !f.is_empty() && f.iter().all(|g| !g.is_empty()));
+            {
+                let mut t = s.theme.write().unwrap();
+                t.spinner = frames
+                    .unwrap_or_else(|| mare_shared::style::SPINNER_FRAMES.iter().map(|g| g.to_string()).collect());
+                t.spinner_still =
+                    still.filter(|g| !g.is_empty()).unwrap_or_else(|| mare_shared::style::SPINNER_STILL.to_string());
+            }
+            mare_shared::style::theme_changed();
+            s.send(UiCmd::ThemeChanged);
+            Ok(())
+        })?,
+    )?;
     let s = sh!();
     ui.set(
         "set_icons",

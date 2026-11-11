@@ -145,7 +145,7 @@ impl App {
         let working_row = (self.stopping() || self.working.is_some()).then_some(live.len());
         if self.stopping() {
             live.push(Line::new(vec![
-                Span::styled(format!("{} ", spinner_glyph(frame)), theme.fg("MareSpinner")),
+                Span::styled(format!("{} ", spinner_glyph(&theme, frame)), theme.fg("MareSpinner")),
                 Span::styled(STOP_HINT, theme.fg("dim")),
             ]));
         } else if let Some((label, detail, started, background)) = &self.working {
@@ -157,7 +157,7 @@ impl App {
                 live.extend(render_node(&n, w, &theme, frame).into_iter().take(1));
             } else {
                 let mut l = Line::new(vec![
-                    Span::styled(format!("{} ", spinner_glyph(frame)), theme.fg("MareSpinner")),
+                    Span::styled(format!("{} ", spinner_glyph(&theme, frame)), theme.fg("MareSpinner")),
                     Span::styled(format!("{label}…"), theme.fg("MareSpinner")),
                 ]);
                 let mut extra = vec![format!("{secs}s")];

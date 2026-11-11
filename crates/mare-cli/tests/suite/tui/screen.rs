@@ -157,7 +157,7 @@ async fn reduce_motion_holds_the_spinner_still() {
             s.lines().any(|l| l.trim_start().starts_with("• ") && l.contains("esc to interrupt"))
         })
         .await;
-        let spinning = |s: &str| s.chars().any(|c| mare_tui::render::SPINNER.iter().any(|g| g.starts_with(c)));
+        let spinning = |s: &str| s.chars().any(|c| mare_shared::style::SPINNER_FRAMES.iter().any(|g| g.starts_with(c)));
         assert!(!spinning(&t.screen()), "no braille spinner:\n{}", t.screen());
         t.idle().await;
     })

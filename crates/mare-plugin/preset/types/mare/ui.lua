@@ -235,6 +235,12 @@ function ui.icon_set() end
 function ui.set_icons(name) end
 ---@param name "rounded"|"single"|"double"|"thick"|"hidden"
 function ui.set_border(name) end
+--- Glyphs of the core-drawn spinners (`mare.o.spinner`): `frames` one per step, `still` the
+--- marker under reduce_motion; nil restores the built-in braille / `•`. Read once here; the
+--- render path only reads the theme.
+---@param frames? string[]
+---@param still? string
+function ui.set_spinner(frames, still) end
 --- The working line (SPEC §6.3): `render(info)` returns a node (usually a Row of Frames) or nil
 --- for the core's built-in line. info = { label, detail?, secs, hints = {…}, color =
 --- "truecolor"|"256"|"none" }; asked again only when one of them changes. The `ui` plugin sets
