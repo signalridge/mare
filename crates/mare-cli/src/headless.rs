@@ -322,9 +322,9 @@ pub async fn run(
                 (Some(f), _, _) => f,
                 (None, Some("max_turns"), _) => Outcome::MaxTurns,
                 // exit 3 only when the run *stopped* because of an approval: the turn was aborted
-                // (an `abort` answer, or a policy abort after a denial nobody could answer); a
-                // turn that completed after denied calls is a normal completion (exit 0)
-                (None, Some("aborted"), _) if approval_abort || approval_unavailable => Outcome::ApprovalUnavailable,
+                // and an approval answered `abort` in it; a denial nobody could answer never
+                // changes the exit code (a completed turn is 0, an unrelated abort is 1)
+                (None, Some("aborted"), _) if approval_abort => Outcome::ApprovalUnavailable,
                 (None, _, Some(_)) => Outcome::Error,
                 (None, _, None) => Outcome::Completed,
             };

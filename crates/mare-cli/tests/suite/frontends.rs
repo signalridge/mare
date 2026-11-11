@@ -323,6 +323,29 @@ fn headless_denied_calls_are_listed_on_stderr_and_the_completed_turn_exits_0() {
     assert!(lines.iter().all(|l| l.ends_with(')')), "each line ends with its reason: {err}");
 }
 
+/// A denial nobody could answer followed by an abort that has nothing to do with approvals (a
+/// `tool/before` policy abort): exit 1, not 3, and the denial is still listed on stderr.
+#[test]
+fn headless_unrelated_abort_after_a_denial_exits_1_and_still_lists_the_denial() {
+    let ask = |cmd: &str| {
+        json!({ "tool_calls": [{ "name": "bash", "arguments": {
+            "command": cmd, "sandbox_permissions": "all", "justification": "test" } }] })
+    };
+    let init = r#"mare.on("tool/before", function(call)
+  if call.arguments.command == "touch two" then return { decision = "deny", abort = true, reason = "policy stop" } end
+end)
+"#;
+    let (code, s, err) = headless_run_with(
+        json!([ask("touch one"), ask("touch two"), { "text": "never reached" }]),
+        &["--permission", "read-only", "go"],
+        init,
+    );
+    assert_eq!((code, s["exit_code"].as_i64(), s["reason"].as_str()), (Some(1), Some(1), Some("error")), "{s}\n{err}");
+    assert_eq!(s["error"], "aborted", "no approval sentence outside exit 3: {s}");
+    assert!(err.contains("mare: 1 approval was needed and nobody could answer (denied)"), "{err}");
+    assert!(err.contains("mare:   denied bash: touch one"), "{err}");
+}
+
 /// A turn stopped by an approval (an `abort` answer) after a denial nobody could answer: exit 3,
 /// `settled.error` says why, and the denied call is on stderr.
 #[test]
