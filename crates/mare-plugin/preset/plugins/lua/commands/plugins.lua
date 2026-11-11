@@ -8,6 +8,11 @@ return function(ctx)
 			ui.Span(("%-24s"):format(p.name)),
 			ui.Span(p.origin):hl("MareMuted"),
 		})
+		-- `override = true` replaced a same-name definition (SPEC §3.5.1)
+		if p.overrides then
+			local what = p.overrides == "builtin" and "built-in" or (p.overrides .. " plugin")
+			lines[#lines]:push(ui.Span(("  overrides %s %s"):format(what, p.name)):hl("MareWarning"))
+		end
 	end
 	-- every recorded failure with its traceback (one Line per line), until a full /reload clears it
 	for _, pr in ipairs(ctx:problems()) do

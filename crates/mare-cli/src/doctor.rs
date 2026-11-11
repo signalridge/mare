@@ -281,6 +281,15 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
             for p in &problems {
                 r.line(false, "  plugin", p);
             }
+            // `override = true` replaced a same-name definition (SPEC §3.5.1)
+            for (name, was) in host.kernel.plugin_overrides() {
+                let what = if was == mare_kernel::Origin::Builtin {
+                    "built-in".to_string()
+                } else {
+                    format!("{} plugin", was.as_str())
+                };
+                r.line(true, "  override", &format!("{name} overrides {what} {name}"));
+            }
             // configured writable directories that don't exist: the permissions plugin skips them
             // (sandbox roots must be existing directories) — say so instead of silently
             let missing = missing_writable_dirs(&host.kernel.config(), cwd);

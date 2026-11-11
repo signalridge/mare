@@ -61,7 +61,7 @@ async fn reload_picks_up_edited_lua_modules() {
         std::fs::create_dir_all(pdir.join("lua/review")).unwrap();
         std::fs::write(
             pdir.join("init.lua"),
-            r#"return { name = "review", provide = { "review" }, apply = function(ctx)
+            r#"return { name = "review", override = true, provide = { "review" }, apply = function(ctx)
                  ctx:provide("review", { run = function() return require("review.run").go() end })
                end }"#,
         )
@@ -894,4 +894,108 @@ async fn require_never_loads_modules_from_the_working_directory() {
         h.shutdown().await;
     })
     .await
+}
+
+/// Write `~/.config/mare/plugins/review.lua`, a user plugin named like the built-in `review`.
+fn user_review(env: &TestEnv, override_line: &str) {
+    let dir = env.config_dir().join("plugins");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("review.lua"),
+        format!("return {{ name = 'review', {override_line} apply = function() mare.g.user_review = true end }}"),
+    )
+    .unwrap();
+}
+
+fn status_of(h: &mare_host::Host, name: &str) -> (String, bool) {
+    let (_, origin, active) = h.kernel.plugin_status().into_iter().find(|p| p.0 == name).unwrap();
+    (origin, active)
+}
+
+/// SPEC §3.2 / §3.5.1 (user decision C9): a user plugin with a built-in's name isn't loaded
+/// without `override = true`; the built-in stays, the error names it and both fixes, and it is
+/// a warning (not an essential-plugin failure). Disabling the built-in is the other fix.
+#[tokio::test]
+async fn a_user_plugin_colliding_with_a_builtin_is_refused_without_override() {
+    local(async {
+        let env = TestEnv::new().await;
+        user_review(&env, "");
+        let opts = env.host().user_plugins().no_session().opts;
+        let h = mare_host::Host::new(opts).await.expect("a refused definition must not stop startup");
+        assert_eq!(status_of(&h, "review"), ("builtin".to_string(), true), "the built-in stays active");
+        assert!(!eval::<bool>(&h, "return mare.g.user_review == true").await, "the user plugin didn't run");
+        let warnings = h.plugin_warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let w = &warnings[0];
+        assert!(w.contains("built-in `review`") && w.contains("not loaded"), "{w}");
+        assert!(w.contains("override = true") && w.contains("mare.builtins.disable { \"review\" }"), "{w}");
+        assert!(w.contains("requests continue"), "not a blocking failure: {w}");
+        assert!(h.kernel.problems().iter().any(|p| p.contains("built-in `review`")), "{:?}", h.kernel.problems());
+        assert_eq!(h.startup_notices(), vec![(w.clone(), "warning")], "shown once");
+        let failure: (String, bool) = eval(&h, "local f = mare._plugin_failures()[1]; return f.plugin, f.blocks").await;
+        assert_eq!(failure, ("review".to_string(), false));
+        assert!(h.prompt("hello", serde_json::json!({})).await.unwrap()["error"].is_null());
+        h.shutdown().await;
+
+        // the other fix: switch the built-in off, the user plugin then loads without a word
+        let h = env
+            .host()
+            .user_plugins()
+            .no_session()
+            .config(serde_json::json!({ "builtins": { "disabled": ["review"] } }))
+            .build()
+            .await;
+        assert_eq!(status_of(&h, "review"), ("user".to_string(), true));
+        assert!(eval::<bool>(&h, "return mare.g.user_review == true").await);
+        assert!(h.kernel.plugin_overrides().is_empty());
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// With `override = true` the user plugin wins as before and `/plugins` shows what it replaced.
+#[tokio::test]
+async fn a_user_plugin_with_override_replaces_the_builtin_and_is_listed() {
+    local(async {
+        let env = TestEnv::new().await;
+        user_review(&env, "override = true,");
+        let h = env.host().user_plugins().no_session().build().await;
+        assert_eq!(status_of(&h, "review"), ("user".to_string(), true));
+        assert!(eval::<bool>(&h, "return mare.g.user_review == true").await);
+        assert!(h.startup_notices().is_empty(), "{:?}", h.startup_notices());
+        global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
+        let overrides: Option<String> =
+            eval(&h, "for _, p in ipairs(RC:plugins()) do if p.name == 'review' then return p.overrides end end").await;
+        assert_eq!(overrides.as_deref(), Some("builtin"));
+        // the /plugins command renders the "overrides built-in review" note without error
+        global(&h, "CMD", h.service_table("commands").unwrap());
+        exec(&h, "CMD:run(nil, '/plugins')").await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `mare doctor` lists an override and reports a refused collision with its two fixes.
+#[test]
+fn doctor_shows_overrides_and_refused_collisions() {
+    let run = |override_line: &str| {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("review.lua"), format!("return {{ name = 'review', {override_line} }}")).unwrap();
+        let out = std::process::Command::new(mare_bin())
+            .arg("doctor")
+            .env("MARE_HOME", home.path())
+            .env("NO_COLOR", "1")
+            .current_dir(home.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let text = run("override = true,");
+    assert!(text.contains("review overrides built-in review"), "{text}");
+    let text = run("");
+    assert!(!text.contains("overrides built-in"), "{text}");
+    assert!(text.contains("built-in `review`") && text.contains("override = true"), "{text}");
 }
