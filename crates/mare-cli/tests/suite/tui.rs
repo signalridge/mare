@@ -1566,7 +1566,7 @@ async fn ctrl_b_moves_a_running_command_to_the_background() {
 }
 
 /// The resumed view is the live view (SPEC §6.8.1): `Ran cmd` (not `Bash(cmd)`), exploration
-/// grouped as `Explored`; a failed call has the error style and its exit code (Kimi, Codex); a
+/// grouped under a count header (`Read 1 file`); a failed call has the error style and its exit code (Kimi, Codex); a
 /// long output shows its last lines (Codex).
 #[tokio::test]
 async fn replayed_tool_calls_look_like_the_live_ones() {
@@ -1590,7 +1590,7 @@ async fn replayed_tool_calls_look_like_the_live_ones() {
         let h = t.history();
         assert!(h.contains("Ran seq 20") && !h.contains("Bash("), "the live form:\n{h}");
         assert!(h.contains("line 20") && !h.contains("line 1\n"), "the last lines, not the first:\n{h}");
-        assert!(h.contains("Explored") && h.contains("Read missing.txt (exit 1)"), "a failed read:\n{h}");
+        assert!(h.contains("Read 1 file") && h.contains("Read missing.txt (exit 1)"), "a failed read:\n{h}");
         assert!(h.contains("Ran make build (exit 2)"), "a failed command:\n{h}");
         // the exit code is in the error color
         let screen = t.parser.screen();
@@ -1601,6 +1601,32 @@ async fn replayed_tool_calls_look_like_the_live_ones() {
             screen.cell(r, row[..c].chars().count() as u16 + 1).map(|x| x.fgcolor())
         });
         assert!(matches!(red, Some(c) if c != vt100::Color::Default), "exit code uncolored: {red:?}");
+    })
+    .await
+}
+
+/// Consecutive reads, searches and listings are one group whose header counts them (Claude Code's
+/// "Read 3 files, searched 2 patterns"): a file read twice is one file, singular and plural.
+#[tokio::test]
+async fn an_exploration_group_header_counts_what_was_read_and_searched() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 30).await;
+        let call = |id: &str, cmd: &str| json!({ "type": "tool_call", "id": id, "name": "bash", "arguments": { "command": cmd } });
+        let result = |id: &str| json!({ "role": "tool_result", "tool_call_id": id, "tool_name": "bash",
+            "content": [{ "type": "text", "text": "ok" }], "is_error": false, "details": { "code": 0, "output": "ok" } });
+        let cmds = ["cat a.txt", "cat b.txt", "cat a.txt", "rg foo src", "ls docs"];
+        let calls: Vec<_> = cmds.iter().enumerate().map(|(i, c)| call(&format!("c{i}"), c)).collect();
+        let mut msgs = vec![
+            json!({ "role": "user", "content": [{ "type": "text", "text": "go" }] }),
+            json!({ "role": "assistant", "content": calls }),
+        ];
+        msgs.extend((0..cmds.len()).map(|i| result(&format!("c{i}"))));
+        msgs.push(json!({ "role": "assistant", "content": [{ "type": "text", "text": "all done" }] }));
+        t.vt.host.emit_json("session/loaded", json!({ "messages": msgs })).await;
+        t.until("the replay", |s| s.contains("all done")).await;
+        let h = t.history();
+        assert!(h.contains("Read 2 files, searched 1 pattern, listed 1 directory"), "the counts:\n{h}");
+        assert!(!h.contains("Explored"), "no bare header:\n{h}");
     })
     .await
 }

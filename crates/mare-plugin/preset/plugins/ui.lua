@@ -273,8 +273,8 @@ return {
 
 		-- Exploration grouping (Codex tui/src/exec_cell/render.rs + shell-command parse_command.rs):
 		-- each call is classified Read / ListFiles / Search / Unknown; consecutive non-Unknown calls
-		-- form one group shown as "Exploring" while running and "Explored" when done. Ctrl+T keeps
-		-- every call.
+		-- form one group whose header counts them ("Reading 3 files, searching 2 patterns" while
+		-- running, "Read 3 files, searched 2 patterns" when done). Ctrl+T keeps every call.
 		local function first_arg(words, from)
 			for i = from or 2, #words do
 				local w = words[i]
@@ -400,10 +400,12 @@ return {
 					ui.Span(l.note or ""):hl("MareError"),
 				})
 			end
-			local head = running and ui.Spinner({ ui.Span("Exploring"):hl("MareToolName") })
+			-- the header counts what was read / searched / listed (plugins/lua/ui/explore_summary.lua)
+			local summary = require("ui.explore_summary").text(group.items, running)
+			local head = running and ui.Spinner({ ui.Span(summary):hl("MareToolName") })
 				or ui.Line({
 					ui.Span("● "):hl(failed and "MareToolError" or "MareToolOk"),
-					ui.Span("Explored"):hl("MareToolName"),
+					ui.Span(summary):hl("MareToolName"),
 				})
 			if hidden > 0 then
 				table.insert(body, 1, ui.Line({ ui.Span(("    … %d earlier"):format(hidden)):hl("MareDim") }))
