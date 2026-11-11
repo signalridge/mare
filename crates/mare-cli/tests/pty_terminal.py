@@ -25,9 +25,19 @@ import subprocess
 import sys
 import tempfile
 import termios
+import threading
 import time
 
 INPUT_BOX = "╰".encode()
+# ceilings for event waits (a loaded CI box can be slow; a healthy run never reaches them)
+BOOT = 60
+STEP = 2
+NOTICE_LIFE = 6  # app.rs NOTICE_LIFE: how long a notification card stays
+
+
+def plain(raw):
+    """Printable text of terminal output (escape sequences dropped), for failure messages."""
+    return re.sub(rb"\x1b\[[0-9;?<>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", b"", raw).decode("utf-8", "replace")
 
 
 class Tty:
@@ -61,30 +71,78 @@ class Tty:
         )
         os.close(slave)
 
-    def pump(self, secs, until=None):
-        """Read output for up to `secs`; answer the startup probe like a terminal would."""
+    def _read(self, timeout):
+        """One select+read: the bytes, b"" for nothing yet, None at EOF; answers the startup
+        probe like a terminal would."""
+        r, _, _ = select.select([self.master], [], [], timeout)
+        if not r:
+            return b""
+        try:
+            chunk = os.read(self.master, 65536)
+        except OSError:
+            chunk = b""
+        if not chunk:
+            if self.p.poll() is not None:
+                return None  # mare is gone and the pty is drained
+            time.sleep(0.02)  # EIO / EOF while mare lives: nothing to read yet
+            return b""
+        self.out += chunk
+        if not self.answered and b"\x1b[6n" in self.out:
+            self.answered = True
+            reply = (b"\x1b[?1u" if self.answer_kitty else b"") + b"\x1b[3;1R\x1b[?62;22c"
+            os.write(self.master, reply)
+        return chunk
+
+    def pump(self, secs, until=None, until_exit=False):
+        """Read output for up to `secs` (a ceiling, not a wait: `until` or `until_exit` ends it
+        as soon as the event happens)."""
         got = b""
         end = time.monotonic() + secs
+        if until and until(self.out):
+            return got  # the event already happened (an earlier pump read past it)
         while time.monotonic() < end:
-            r, _, _ = select.select([self.master], [], [], 0.05)
-            if not r:
-                continue
-            try:
-                chunk = os.read(self.master, 65536)
-            except OSError:
+            chunk = self._read(0.05)
+            if chunk is None:
                 break
             if not chunk:
-                break
+                if until_exit and self.p.poll() is not None:
+                    break  # exited and the pty is drained
+                continue
             got += chunk
-            self.out += chunk
-            if not self.answered and b"\x1b[6n" in self.out:
-                self.answered = True
-                reply = (
-                    b"\x1b[?1u" if self.answer_kitty else b""
-                ) + b"\x1b[3;1R\x1b[?62;22c"
-                os.write(self.master, reply)
             if until and until(self.out):
                 break
+        return got
+
+    def raw(self):
+        """mare has put the terminal into raw mode: from here typed bytes reach its input
+        reader instead of the line discipline (which would eat or echo them)."""
+        try:
+            return not (termios.tcgetattr(self.master)[3] & termios.ICANON)
+        except termios.error:
+            return False
+
+    def ready(self):
+        """The TUI is up and reads keys: the input box is drawn and the terminal is raw, then
+        the startup output has stopped."""
+        deadline = time.monotonic() + BOOT
+        self.pump(BOOT, until=lambda b: INPUT_BOX in b)
+        while not self.raw() and time.monotonic() < deadline:
+            self.pump(0.05)
+        self.settle(0.5)
+
+    def settle(self, quiet, ceiling=BOOT):
+        """Read until the terminal has been silent for `quiet` seconds (startup is over when
+        the output stops, however long a loaded box takes to get there)."""
+        got = b""
+        deadline = time.monotonic() + ceiling
+        last = time.monotonic()
+        while time.monotonic() < deadline and time.monotonic() - last < quiet:
+            chunk = self._read(0.05)
+            if chunk is None:
+                break
+            if chunk:
+                got += chunk
+                last = time.monotonic()
         return got
 
     def quit(self):
@@ -96,25 +154,31 @@ class Tty:
                 except OSError:
                     pass
 
-        send(b"\x04")
+        # Ctrl-D exits an idle empty prompt (it never exits while a turn is still ending). Then
+        # Ctrl-C: it interrupts work, clears a draft, and two presses within the 2 s quit window
+        # exit; sent every 0.5 s so any state reaches that second press. Each wait ends the
+        # moment mare exits (the ceiling only matters when mare is stuck), then the pty drains.
         tail = b""
-        for keys in (None, b"\x03", b"\x03"):
-            if keys:
-                send(keys)
-            tail += self.pump(1.5)
+        send(b"\x04")
+        tail += self.pump(STEP, until_exit=True)
+        for _ in range(60):
             if self.p.poll() is not None:
                 break
-        self.p.wait(timeout=10)
-        tail += self.pump(0.3)
+            send(b"\x03")
+            tail += self.pump(0.5, until_exit=True)
+        self.p.wait(timeout=30)
+        tail += self.pump(1.0, until_exit=True)
         return tail
 
 
 def kitty_query_first(binary):
     for answer in (True, False):
         t = Tty(binary, [], answer)
-        t.pump(20, until=lambda b: INPUT_BOX in b)
+        t.pump(BOOT, until=lambda b: INPUT_BOX in b)
         assert INPUT_BOX in t.out, f"no input box: {t.out[-300:]!r}"
-        t.pump(1.0)  # probe answered, kitty decision made
+        if answer:
+            t.pump(BOOT, until=lambda b: b"\x1b[>1u" in b)  # the push follows the answer
+        t.settle(1.0)  # probe answered, kitty decision made (an unanswered probe pushes nothing)
         before_quit = t.out
         tail = t.quit()
         q = before_quit.find(b"\x1b[6n")
@@ -132,8 +196,13 @@ def kitty_query_first(binary):
 
 def idle_writes_nothing(binary):
     t = Tty(binary, [], False)
-    t.pump(20, until=lambda b: INPUT_BOX in b)
-    t.pump(1.5)  # settle: probe, welcome, ui/ready
+    t.pump(BOOT, until=lambda b: INPUT_BOX in b)
+    # The startup permissions card disappears on its own NOTICE_LIFE (6 s) after it appears: that
+    # redraw is the product's one timed write, not idleness. Wait it out from the moment the card
+    # is known to be on screen (never earlier than its creation), then require silence.
+    t.pump(BOOT, until=lambda b: b"Permissions" in b)
+    t.pump(NOTICE_LIFE + 1, until=lambda b: False)
+    t.settle(1.0)  # probe, welcome, ui/ready, the card's removal are all behind us
     idle = t.pump(2.0)
     t.quit()
     assert idle == b"", f"an idle TUI wrote {len(idle)} bytes: {idle[:200]!r}"
@@ -141,11 +210,15 @@ def idle_writes_nothing(binary):
 
 def resize_redraws_at_the_new_width(binary):
     t = Tty(binary, [], False)
-    t.pump(20, until=lambda b: INPUT_BOX in b)
-    t.pump(1.0)
+    t.pump(BOOT, until=lambda b: INPUT_BOX in b)
+    t.settle(1.0)
     # 30 rows x 80 columns: the kernel sends SIGWINCH to the foreground process group
+    mark = len(t.out)
     fcntl.ioctl(t.master, termios.TIOCSWINSZ, b"\x1e\x00\x50\x00\x00\x00\x00\x00")
-    after = t.pump(3.0, until=lambda b: False)
+    # the redraw is the event: the first complete input box after the resize
+    t.pump(BOOT, until=lambda b: re.search("╰(?:─)+╯".encode(), b[mark:]) is not None)
+    t.settle(0.5)
+    after = t.out[mark:]
     assert t.p.poll() is None, f"mare exited on a resize: {after[-400:]!r}"
     widths = [len(m) for m in re.findall("╰─+╯", after.decode("utf-8", "replace"))]
     assert widths and max(widths) <= 80, f"input box not redrawn within 80 columns: {widths}"
@@ -166,10 +239,9 @@ def hostile_output_is_filtered(binary):
             f,
         )
     t = Tty(binary, ["--yolo"], False, {"MARE_FAUX_SCRIPT": script})
-    t.pump(20, until=lambda b: INPUT_BOX in b)
-    t.pump(1.0)
+    t.ready()
     os.write(t.master, b"go\r")
-    t.pump(20, until=lambda b: b"all done" in b)
+    t.pump(BOOT, until=lambda b: b"all done" in b)
     t.quit()
     out = t.out
     assert b"all done" in out, f"turn didn't finish: {out[-400:]!r}"
@@ -193,15 +265,20 @@ def extension_points(binary):
             'mare.on("ui/caps", function(c) c.sync = false; return c end)\n'
         )
     Tty.__init__(t, binary, [], False, {"MARE_HOME": home})
-    t.pump(20, until=lambda b: INPUT_BOX in b)
-    t.pump(1.0)
+    t.ready()
+    # the welcome banner is a commit too (it carries the hook's line): let it come first, so
+    # the line this test waits for can only be the one of the "hello" turn
+    t.pump(BOOT, until=lambda b: b"HOOKED-LINE" in b)
+    t.settle(0.5)
     mark = len(t.out)
     os.write(t.master, b"hello\r")
-    t.pump(10, until=lambda b: b"HOOKED-LINE" in b)
-    t.pump(0.5)
+    t.pump(BOOT, until=lambda b: b"HOOKED-LINE" in b[mark:])
+    t.settle(0.3)
     t.quit()
     after = t.out[mark:]
-    assert b"HOOKED-LINE" in after, f"commit hook output missing: {after[-400:]!r}"
+    assert b"HOOKED-LINE" in after, (
+        f"commit hook output missing (exit {t.p.poll()}): {plain(t.out)[-1500:]!r}"
+    )
     assert b"\x1b[?2026h" not in after, "ui/caps set sync = false: no synchronized-output brackets"
 
 
@@ -219,9 +296,9 @@ def write_paths_are_filtered(binary):
             "end)\n"
         )
     Tty.__init__(t, binary, [], False, {"MARE_HOME": home})
-    t.pump(20, until=lambda b: INPUT_BOX in b)
-    t.pump(10, until=lambda b: b"FRAME-" in b and b"\x1b]9;" in b)
-    t.pump(0.5)
+    t.pump(BOOT, until=lambda b: INPUT_BOX in b)
+    t.pump(BOOT, until=lambda b: b"FRAME-" in b and b"\x1b]9;" in b)
+    t.settle(0.3)
     t.quit()
     out = t.out
     assert b"\x1b]2;" in out and b"TITLE-" in out, f"title not written: {out[-400:]!r}"
@@ -248,9 +325,9 @@ def osc52_copy_goes_through_the_write_exit(binary):
         )
     # debug-only seam: skip the native / WSL / tmux paths so OSC 52 is exercised everywhere
     Tty.__init__(t, binary, [], False, {"MARE_HOME": home, "MARE_TEST_CLIPBOARD": "osc52"})
-    t.pump(20, until=lambda b: INPUT_BOX in b)
-    t.pump(10, until=lambda b: b"CB-" in b and b"-END" in b)
-    t.pump(0.3)
+    t.pump(BOOT, until=lambda b: INPUT_BOX in b)
+    t.pump(BOOT, until=lambda b: b"CB-" in b and b"-END" in b)
+    t.settle(0.3)
     t.quit()
     out = t.out
     assert b"CB-osc52-false-false-END" in out, f"unexpected result: {out[-600:]!r}"
@@ -258,15 +335,38 @@ def osc52_copy_goes_through_the_write_exit(binary):
     assert out.count(b"\x1b]52;") == 1, "the over-cap copy reached the terminal"
 
 
+SCENARIOS = (
+    kitty_query_first,
+    idle_writes_nothing,
+    resize_redraws_at_the_new_width,
+    hostile_output_is_filtered,
+    extension_points,
+    write_paths_are_filtered,
+    osc52_copy_goes_through_the_write_exit,
+)
+
+
 def main():
     binary = os.path.abspath(sys.argv[1])
-    kitty_query_first(binary)
-    idle_writes_nothing(binary)
-    resize_redraws_at_the_new_width(binary)
-    hostile_output_is_filtered(binary)
-    extension_points(binary)
-    write_paths_are_filtered(binary)
-    osc52_copy_goes_through_the_write_exit(binary)
+    # every scenario owns its pty, MARE_HOME and process: run them side by side so the wall
+    # time is the slowest startup, not the sum of eight (waits are events with ceilings)
+    failures = []
+
+    def run(scenario):
+        try:
+            scenario(binary)
+        except BaseException as e:  # noqa: BLE001 - report every scenario's failure
+            failures.append((scenario.__name__, e))
+
+    threads = [threading.Thread(target=run, args=(s,)) for s in SCENARIOS]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if failures:
+        for name, e in failures:
+            print(f"FAILED {name}: {e!r}", file=sys.stderr)
+        sys.exit(1)
     print("ok")
 
 
