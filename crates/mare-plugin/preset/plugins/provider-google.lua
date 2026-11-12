@@ -147,11 +147,16 @@ function M.new_parser(sink, on_error)
 		end
 		local c = d.candidates and d.candidates[1]
 		if c then
-			local lossless = mare.json.decode_lossless(data)
-			local candidate = lossless.candidates[1]
-			local lossless_parts = type(candidate.content) == "table" and candidate.content.parts or {}
+			local lossless_parts
 			for part_index, part in ipairs(c.content and c.content.parts or {}) do
 				if part.functionCall then
+					-- Text-only chunks do not need a second parse. Decode only chunks that
+					-- actually carry tool arguments, retaining null and empty containers.
+					if not lossless_parts then
+						local lossless = mare.json.decode_lossless(data)
+						local candidate = lossless.candidates[1]
+						lossless_parts = type(candidate.content) == "table" and candidate.content.parts or {}
+					end
 					local fc = part.functionCall
 					local id = type(fc.id) == "string" and fc.id ~= "" and fc.id or nil
 					if not id or P.ids[id] then

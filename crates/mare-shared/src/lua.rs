@@ -28,12 +28,13 @@ pub fn lua_to_json(lua: &Lua, v: Value) -> mlua::Result<serde_json::Value> {
         }
         v => lua.from_value_with(v, de_opts())?,
     };
-    sort_json(&mut j);
-    apply_marked_schemas(lua, source, &mut j, 0, &mut Vec::new())?;
+    if sort_json(&mut j) {
+        apply_marked_schemas(lua, source, &mut j, 0, &mut Vec::new())?;
+    }
     Ok(j)
 }
 
-/// Lossless JSON conversion for untrusted tool schemas and arguments. Tables must be
+/// Lossless conversion of Lua values to JSON for tool schemas and arguments. Tables must be
 /// dense arrays or string-keyed objects; opaque metatables and all non-JSON values fail.
 pub fn strict_lua_to_json(lua: &Lua, value: Value) -> mlua::Result<serde_json::Value> {
     use serde_json::{Map, Number, Value as J};
@@ -110,7 +111,8 @@ pub fn strict_lua_to_json(lua: &Lua, value: Value) -> mlua::Result<serde_json::V
     walk(lua, value, "$", 0, &mut 10_000, &mut Vec::new())
 }
 
-/// JSON to Lua without dropping nulls (used for tool arguments and schemas only).
+/// Convert an already parsed JSON value to Lua without further loss. This cannot recover
+/// number precision or duplicate keys lost during the initial serde_json parse.
 pub fn json_to_lua_lossless(lua: &Lua, value: &serde_json::Value) -> mlua::Result<Value> {
     let result = lua.to_value_with(value, SerializeOptions::new())?;
     let roundtrip = strict_lua_to_json(lua, result.clone())?;
@@ -177,20 +179,26 @@ pub fn mark_tool_schema(lua: &Lua, value: &Value) -> mlua::Result<()> {
     schema_markers(lua)?.raw_set(t.clone(), true)
 }
 
-fn sort_json(v: &mut serde_json::Value) {
+// Most messages contain no schema ordering hint. Detect it while sorting so ordinary
+// JSON avoids a second traversal of Lua tables and registry lookups.
+fn sort_json(v: &mut serde_json::Value) -> bool {
     match v {
         serde_json::Value::Object(m) => {
             m.sort_keys();
-            for v in m.values_mut() {
-                sort_json(v);
+            let mut has_order = m.contains_key("x-mare-order");
+            for value in m.values_mut() {
+                has_order |= sort_json(value);
             }
+            has_order
         }
         serde_json::Value::Array(a) => {
-            for v in a {
-                sort_json(v);
+            let mut has_order = false;
+            for value in a {
+                has_order |= sort_json(value);
             }
+            has_order
         }
-        _ => {}
+        _ => false,
     }
 }
 
@@ -776,6 +784,15 @@ mod tests {
         assert_eq!(encoded["properties"]["a"]["const"]["x-mare-order"], serde_json::json!(["kept"]));
         assert!(encoded.get("x-mare-order").is_none());
         assert_eq!(encoded["properties"].as_object().unwrap().keys().next().unwrap(), "z");
+        let nested = lua
+            .to_value(&serde_json::json!({"type":"object", "properties":{
+                "nested":{"type":"object", "x-mare-order":["z","a"], "properties":{"a":{},"z":{}}}
+            }}))
+            .unwrap();
+        super::mark_tool_schema(&lua, &nested).unwrap();
+        let encoded = super::lua_to_json(&lua, nested).unwrap();
+        assert_eq!(encoded["properties"]["nested"]["properties"].as_object().unwrap().keys().next().unwrap(), "z");
+        assert!(encoded["properties"]["nested"].get("x-mare-order").is_none());
     }
 
     #[test]

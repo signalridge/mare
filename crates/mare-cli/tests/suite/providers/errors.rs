@@ -315,3 +315,27 @@ async fn streamed_function_calls_reject_missing_or_empty_json_arguments() {
         }
     }).await
 }
+
+#[tokio::test]
+async fn google_text_events_skip_tool_argument_decoding() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let events = [
+            json!({"candidates":[{"content":{"parts":[{"text":"one"}]}}]}),
+            json!({"candidates":[{"content":{"parts":[{"text":"two"}]}}]}),
+            json!({"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"n":null,"a":[],"o":{}}}}]},"finishReason":"STOP"}]}),
+        ];
+        let sse = events.iter().map(|event| format!("data: {event}\n\n")).collect::<String>();
+        server.route("/google", vec![Resp::sse(sse)]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        exec(&h, r#"LOSSLESS_DECODES = 0 local original = mare.json.decode_lossless
+            mare.json.decode_lossless = function(...) LOSSLESS_DECODES = LOSSLESS_DECODES + 1 return original(...) end"#).await;
+        let result = ask(&h, "google/gemini-2.5-pro").await;
+        assert_eq!(text_of(&result), "onetwo");
+        let call = result["content"].as_array().unwrap().iter().find(|v| v["type"] == "tool_call").unwrap();
+        assert_eq!(call["arguments"], json!({"n":null,"a":[],"o":{}}));
+        assert_eq!(eval::<i64>(&h, "return LOSSLESS_DECODES").await, 1, "only the tool-bearing event needs the second decode");
+        h.shutdown().await;
+    }).await
+}
