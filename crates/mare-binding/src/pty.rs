@@ -222,6 +222,7 @@ fn spawn_native(
     extra_env: &[(String, String)],
     restrict: Option<PreExec>,
     tx: mpsc::UnboundedSender<Vec<u8>>,
+    sandbox: Option<&Prepared>,
 ) -> mlua::Result<Inner> {
     // scrubbed parent environment first, explicit variables after (SPEC §3.6 part two.6)
     let env = super::subenv::scrubbed_parent_env(&s.env_policy)
@@ -240,6 +241,9 @@ fn spawn_native(
         None => Terminal::spawn(c),
     };
     let (term, mut reader, mut w) = started.map_err(|e| rt_err(format!("spawn {prog}: {e}")))?;
+    if let Some(sb) = sandbox {
+        sb.protect_process(Some(term.pid()))?;
+    }
     let (writer, input) = std::sync::mpsc::channel::<Vec<u8>>();
     std::thread::Builder::new()
         .name("mare-pty-writer".into())
@@ -357,7 +361,7 @@ fn spawn(lua: &Lua, opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
     let sandbox = Prepared::new(lua, &requested, std::path::Path::new(&s.cwd))?;
     let (tx, rx) = mpsc::unbounded_channel();
     let inner = match &sandbox {
-        None => spawn_native(&s, &s.cmd, &s.args, &[], None, tx)?,
+        None => spawn_native(&s, &s.cmd, &s.args, &[], None, tx, None)?,
         Some(p) => match p.backend {
             Backend::WinAcl | Backend::WinUser => spawn_bridged(&s, p, tx)?,
             // Seatbelt / bubblewrap: the wrapper runs in the PTY and execs the command confined;
@@ -371,7 +375,7 @@ fn spawn(lua: &Lua, opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
                     g.rw.push("/dev/tty".into());
                 }
                 let restrict = pre_exec_restrict(&w)?;
-                spawn_native(&s, &w.prog, &w.args, &w.env, restrict, tx)?
+                spawn_native(&s, &w.prog, &w.args, &w.env, restrict, tx, Some(p))?
             }
         },
     };
@@ -409,7 +413,7 @@ mod windows_tests {
             rows: 24,
         };
         let (tx, rx) = mpsc::unbounded_channel();
-        let inner = spawn_native(&s, &s.cmd, &s.args, &[], None, tx).expect("spawn");
+        let inner = spawn_native(&s, &s.cmd, &s.args, &[], None, tx, None).expect("spawn");
         let pty = Pty { inner, rx: AsyncMutex::new(rx), _sandbox: None, _tree: crate::trees::Tree::new(None, None) };
         let pid = pty.pid();
         assert!(platform::tree_alive(pid), "the ConPTY child must be inside a Job Object");

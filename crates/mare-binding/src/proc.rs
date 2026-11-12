@@ -315,8 +315,12 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
             let o = parse_opts(&opts)?;
             let mut child =
                 platform::spawn(&mut build(lua, &o, &cwd2)?).map_err(|e| rt_err(format!("spawn {}: {e}", o.cmd)))?;
+            let sandbox = o.prepared.take();
+            if let Some(sb) = &sandbox {
+                sb.protect_process(child.id())?;
+            }
             Ok(Process {
-                sandbox: o.prepared.take(),
+                sandbox,
                 pid: child.id(),
                 _tree: super::trees::Tree::new(child.id(), Some(super::trees::Owner::of(lua))),
                 stdin: AsyncMutex::new(child.stdin.take()),
@@ -364,6 +368,7 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                 let sandbox = so.prepared.take();
                 let mut child = platform::spawn(&mut cmd).map_err(|e| rt_err(format!("spawn: {e}")))?;
                 let pid = child.id();
+                if let Some(sb) = &sandbox { sb.protect_process(pid)?; }
                 // registered until the tree is gone: a run abandoned midway (its task aborted,
                 // the runtime shutting down) ends the whole tree, not only the root
                 let tree = super::trees::Tree::new(pid, Some(super::trees::Owner::of(&lua)));

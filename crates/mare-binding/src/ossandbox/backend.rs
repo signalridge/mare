@@ -234,12 +234,25 @@ pub(crate) fn probe_unix() -> Backend {
 impl Policy {
     /// Whether bubblewrap cannot safely mount one of this policy's protected paths.
     pub(super) fn bwrap_metadata_gap(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if !super::bwrap_guard::registry_safe(self) {
+            return true;
+        }
         let grants = self.granted_in_protected();
         self.protected_subpaths().iter().any(|p| {
             let granted = grants.iter().any(|g| p.starts_with(g));
             !granted
                 && match std::fs::symlink_metadata(p) {
-                    Ok(meta) => meta.file_type().is_symlink(),
+                    Ok(_) => {
+                        #[cfg(target_os = "linux")]
+                        {
+                            !super::bwrap_guard::synthetic(self, p)
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        {
+                            true
+                        }
+                    }
                     Err(e) => e.kind() != std::io::ErrorKind::NotFound || p.file_name().is_none_or(|n| n != ".mare"),
                 }
         })

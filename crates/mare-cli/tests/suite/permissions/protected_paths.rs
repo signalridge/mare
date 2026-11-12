@@ -30,7 +30,7 @@ async fn git_and_mare_metadata_stay_read_only_until_write_git_is_granted() {
         if mech == "seatbelt" || mech == "bwrap" {
             let (blocked, allowed): (i64, i64) = eval(
                 &h,
-                r#"local a = mare.proc.run({ cmd = "sh", args = { "-c", "echo x > .git/hooks/pre-commit" }, sandbox = "workspace-write" })
+                r#"local a = mare.proc.run({ cmd = "sh", args = { "-c", "echo x > .git/hooks/pre-commit" }, sandbox = { level = "workspace-write", accept_partial = { "fs_protect" } } })
                    local b = mare.proc.run({ cmd = "sh", args = { "-c", "echo x > .git/hooks/pre-commit" },
                                             sandbox = { level = "workspace-write", writable = { ROOT .. "/.git" } } })
                    return a.code, b.code"#,
@@ -289,4 +289,53 @@ async fn a_missing_writable_root_is_reported_once_by_name() {
         h.shutdown().await;
     })
     .await
+}
+
+/// Real bubblewrap preflight is quiet for an empty workspace and asks for existing metadata.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn bubblewrap_existing_metadata_requires_approval_but_empty_workspace_does_not() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({ "network": true, "rules": [
+            { "argv": ["printf", "ordinary"], "decision": "allow" }
+        ] }), json!({ "no_session": true })).await;
+        let mechanism: String = eval(&h, "return mare.proc.sandbox.capabilities().mechanism").await;
+        if mechanism != "bwrap" { return h.shutdown().await; }
+        exec(&h, VOTE).await;
+        let empty: String = eval(&h, r#"return VOTE(BASH("printf ordinary")).decision"#).await;
+        assert_eq!(empty, "allow");
+        std::fs::create_dir(env.cwd.join(".git")).unwrap();
+        let (vote, denied, content, enforcement, count): (String, bool, String, String, i64) = eval(&h, r#"
+            local vote = VOTE(BASH("printf ordinary")).decision
+            local count = 0
+            local function call(id, decision)
+                return T:execute(nil, { id = id, name = "bash", arguments = { command = "printf ordinary" } }, {
+                    approve = function() count = count + 1; return { decision = decision } end,
+                })
+            end
+            local no = call("s7-deny", "deny")
+            local yes = call("s7-allow", "allow")
+            return vote, no.refused == true, tostring(yes.content), tostring(yes.details and yes.details.sandbox and yes.details.sandbox.enforcement), count
+        "#).await;
+        assert_eq!(vote, "ask");
+        assert!(denied);
+        assert_eq!(count, 2);
+        assert_eq!(enforcement, "partial", "{content}");
+        assert!(content.contains("fs_protect"), "{content}");
+        h.shutdown().await;
+        let accepted = host(&env, true, json!({ "network": true, "accept_partial": ["fs_protect"], "rules": [
+            { "argv": ["printf", "ordinary"], "decision": "allow" }
+        ] }), json!({ "no_session": true })).await;
+        let (calls, enforcement): (i64, String) = eval(&accepted, r#"
+            local calls = 0
+            local result = T:execute(nil, { id = "s7-accepted", name = "bash", arguments = { command = "printf ordinary" } }, {
+                approve = function() calls = calls + 1; return { decision = "deny" } end,
+            })
+            return calls, tostring(result.details and result.details.sandbox and result.details.sandbox.enforcement)
+        "#).await;
+        assert_eq!(calls, 0, "explicit acceptance must not add a prompt");
+        assert_eq!(enforcement, "partial");
+        accepted.shutdown().await;
+    }).await
 }

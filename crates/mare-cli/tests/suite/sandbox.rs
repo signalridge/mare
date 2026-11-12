@@ -785,3 +785,120 @@ async fn paths_resolve_like_the_kernel_and_protected_names_hold() {
     })
     .await
 }
+
+/// Existing metadata requires an explicit protection downgrade on bubblewrap.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn existing_metadata_requires_acceptance_and_reports_partial() {
+    local(async {
+        for metadata in [".git", ".mare"] {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.cwd.join(metadata)).unwrap();
+        let h = host(&env).await;
+        if mechanism(&h).await != "bwrap" {
+            return h.shutdown().await;
+        }
+        let (strict, detail, code, enforcement, missing): (bool, String, i64, String, bool) = eval(
+            &h,
+            r#"
+            local strict, err = pcall(mare.proc.run, { cmd = "true", sandbox = {level = "workspace-write", network = true} })
+            local result = mare.proc.run({ cmd = "true", sandbox = {level = "workspace-write", network = true, accept_partial = {"fs_protect"}} })
+            local missing = false
+            for _, cap in ipairs(result.sandbox.unavailable or {}) do
+                if cap == "fs_protect" then missing = true end
+            end
+            return strict, tostring(err), result.code, result.sandbox.enforcement, missing
+            "#,
+        ).await;
+        assert!(!strict && detail.contains("fs_protect"), "strict={strict} detail={detail}");
+        assert_eq!(code, 0);
+        assert_eq!(enforcement, "partial");
+        assert!(missing);
+        h.shutdown().await;
+        }
+    }).await
+}
+
+/// Two live commands share the missing-target lifecycle without sharing writable protection.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn concurrent_missing_metadata_sandboxes_keep_protection_until_both_exit() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        if mechanism(&h).await != "bwrap" {
+            return h.shutdown().await;
+        }
+        if env.cwd.join(".mare").exists() {
+            std::fs::remove_dir_all(env.cwd.join(".mare")).unwrap();
+        }
+        let (first, second, result): (String, String, i64) = eval(&h, r#"
+            local policy = { level = "workspace-write", network = true }
+            local script = "echo ready; read release; if rm -rf .mare 2>/dev/null; then exit 7; fi; printf ok > ordinary; exit 0"
+            local function start()
+                local p = mare.proc.spawn({cmd = "sh", args = {"-c", script}, stdin = true, sandbox = policy})
+                assert(p:read_line() == "ready")
+                return p
+            end
+            local a = start()
+            local first = a:sandbox().enforcement
+            local b = start()
+            local second = b:sandbox().enforcement
+            a:kill("KILL")
+            a:wait()
+            a = nil
+            collectgarbage("collect")
+            b:write("go\n")
+            local result = b:wait().code
+            b = nil
+            collectgarbage("collect")
+            return first, second, result
+        "#).await;
+        assert_eq!((first.as_str(), second.as_str(), result), ("full", "full", 0));
+        assert_eq!(std::fs::read_to_string(env.cwd.join("ordinary")).unwrap(), "ok");
+        for _ in 0..100 {
+            if !env.cwd.join(".mare").exists() { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(!env.cwd.join(".mare").exists(), "last holder must clean the temporary target");
+        h.shutdown().await;
+    }).await
+}
+
+/// Cancellation and background job stop must not release another live call's protection.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn cancelled_run_and_stopped_job_keep_other_sandbox_protected() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        if mechanism(&h).await != "bwrap" { return h.shutdown().await; }
+        if env.cwd.join(".mare").exists() { std::fs::remove_dir_all(env.cwd.join(".mare")).unwrap(); }
+        let (cancelled, stopped, code): (bool, bool, i64) = eval(&h, r#"
+            local policy = { level = "workspace-write", network = true }
+            local keeper = mare.proc.spawn({ cmd = "sh", args = { "-c",
+                "echo ready; read x; if rm -rf .mare 2>/dev/null; then exit 9; fi; exit 0" }, stdin = true, sandbox = policy })
+            assert(keeper:read_line() == "ready")
+            local tok = mare.task.token()
+            mare.task.spawn(function() mare.task.sleep(200); tok:cancel() end)
+            local run = mare.proc.run({ cmd = "sleep", args = { "30" }, cancel = tok, sandbox = policy })
+            local job = mare.proc.start({ cmd = "sleep", args = { "30" }, sandbox = policy })
+            local stop = job:stop({ grace_ms = 50 })
+            job = nil
+            collectgarbage("collect")
+            keeper:write("go\n")
+            local code = keeper:wait().code
+            keeper = nil
+            collectgarbage("collect")
+            return run.cancelled, stop.stopped, code
+        "#).await;
+        assert!(cancelled && stopped);
+        assert_eq!(code, 0, "the live sandbox's target remains protected");
+        for _ in 0..100 {
+            if !env.cwd.join(".mare").exists() { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(!env.cwd.join(".mare").exists());
+        h.shutdown().await;
+    }).await
+}

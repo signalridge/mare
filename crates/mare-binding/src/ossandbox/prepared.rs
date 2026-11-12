@@ -35,9 +35,11 @@ pub struct Prepared {
     pub win_sids: Vec<String>,
     /// Missing `.mare` mount points owned by this prepared sandbox.
     #[cfg(target_os = "linux")]
-    protected_mounts: Vec<super::bwrap_guard::SyntheticMount>,
+    protected_mounts: std::sync::Mutex<Vec<std::sync::Arc<super::bwrap_guard::SyntheticMount>>>,
     /// A per-call protection failure accepted explicitly after preflight.
     protection_failure: Option<String>,
+    required_caps: Vec<Cap>,
+    missing_caps: Vec<Cap>,
     /// Linux bubblewrap with a filtered network: the bridge from the command's loopback-only
     /// network namespace to `proxy` (SPEC §5.9 `net_proxy`; [`super::netns`])
     #[cfg(target_os = "linux")]
@@ -119,7 +121,7 @@ impl Prepared {
                 Ok(mounts) => {
                     // A concurrently created symlink cannot become an unreported protection gap.
                     ensure_supported(&policy)?;
-                    mounts
+                    mounts.into_iter().map(std::sync::Arc::new).collect()
                 }
                 Err(e) if policy.accept_partial.contains(&Cap::FsProtect) => {
                     protection_failure = Some(e);
@@ -130,6 +132,8 @@ impl Prepared {
         } else {
             vec![]
         };
+        let required_caps = policy.required();
+        let missing_caps = policy.missing(backend);
         Ok(Self {
             policy,
             proxy,
@@ -137,11 +141,74 @@ impl Prepared {
             backend,
             win_sids,
             protection_failure,
+            required_caps,
+            missing_caps,
             #[cfg(target_os = "linux")]
-            protected_mounts,
+            protected_mounts: std::sync::Mutex::new(protected_mounts),
             #[cfg(target_os = "linux")]
             netns,
         })
+    }
+
+    /// Keep mount leases until the bubblewrap process has actually exited, even if its Lua
+    /// owner is collected or its caller is cancelled. A failed monitor retains the lease until
+    /// process exit: early cleanup could otherwise expose a running sandbox.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn protect_process(&self, pid: Option<u32>) -> mlua::Result<()> {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let mounts = std::mem::take(&mut *self.protected_mounts.lock().unwrap());
+        if mounts.is_empty() {
+            return Ok(());
+        }
+        let Some(pid) = pid else {
+            tracing::warn!("sandbox: retaining protection lease because child PID is unavailable");
+            std::mem::forget(mounts);
+            return Ok(());
+        };
+        for mount in &mounts {
+            if let Err(e) = mount.mark_child(pid) {
+                tracing::warn!("sandbox: retaining protection lease; cannot record child: {e}");
+                std::mem::forget(mounts);
+                return Ok(());
+            }
+        }
+        let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) as i32 };
+        if raw < 0 {
+            std::mem::forget(mounts);
+            return Err(rt_err(format!(
+                "sandbox: cannot monitor protected process: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        let backup = mounts.clone();
+        let started = std::thread::Builder::new().name("mare-protection-wait".into()).spawn(move || {
+            let mut poll = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            loop {
+                let ret = unsafe { libc::poll(&mut poll, 1, -1) };
+                if ret > 0 {
+                    break;
+                }
+                if ret < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                std::mem::forget(mounts);
+                return;
+            }
+            drop(mounts);
+        });
+        if let Err(err) = started {
+            tracing::warn!("sandbox: retaining protection lease; cannot start monitor: {err}");
+            std::mem::forget(backup);
+            return Ok(());
+        }
+        drop(backup);
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn protect_process(&self, _pid: Option<u32>) -> mlua::Result<()> {
+        Ok(())
     }
 
     /// Linux: the bridge's read-only mounts and the command line run through it, when the
@@ -173,8 +240,13 @@ impl Prepared {
                 let mounts: Option<Vec<&Path>> =
                     bridged.as_ref().map(|(m, _)| m.iter().map(PathBuf::as_path).collect());
                 #[cfg(target_os = "linux")]
-                let masks: Vec<PathBuf> =
-                    self.protected_mounts.iter().filter_map(|m| m.synthetic_path().map(Path::to_path_buf)).collect();
+                let masks: Vec<PathBuf> = self
+                    .protected_mounts
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|m| m.synthetic_path().map(Path::to_path_buf))
+                    .collect();
                 #[cfg(not(target_os = "linux"))]
                 let masks: Vec<PathBuf> = vec![];
                 let mut a = self.policy.bwrap_args_with_masks(&self.cwd, mounts.as_deref(), &masks);
@@ -254,7 +326,13 @@ impl Prepared {
     }
 
     pub fn report(&self, lua: &Lua) -> mlua::Result<Table> {
-        let report = self.policy.report(lua, self.proxy.as_ref())?;
+        let report = self.policy.report_with_caps(
+            lua,
+            self.proxy.as_ref(),
+            self.backend,
+            &self.required_caps,
+            &self.missing_caps,
+        )?;
         if let Some(reason) = &self.protection_failure {
             let enforced = report.get::<Table>("enforced")?;
             let filtered = lua.create_table()?;

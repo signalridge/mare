@@ -76,14 +76,24 @@ impl Policy {
     ///
     /// [`ensure_supported`]: crate::ossandbox::ensure_supported
     pub fn report(&self, lua: &Lua, proxy: Option<&ProxyHandle>) -> mlua::Result<Table> {
+        let b = backend();
+        self.report_with_caps(lua, proxy, b, &self.required(), &self.missing(b))
+    }
+
+    pub(super) fn report_with_caps(
+        &self,
+        lua: &Lua,
+        proxy: Option<&ProxyHandle>,
+        b: Backend,
+        required: &[Cap],
+        missing: &[Cap],
+    ) -> mlua::Result<Table> {
         let t = lua.create_table()?;
         t.set("level", self.level.as_str())?;
         let enforced = lua.create_table()?;
         let unavailable = lua.create_table()?;
-        let b = backend();
-        let missing = self.missing(b);
-        for c in self.required() {
-            if missing.contains(&c) { unavailable.push(c.name())? } else { enforced.push(c.name())? }
+        for c in required {
+            if missing.contains(c) { unavailable.push(c.name())? } else { enforced.push(c.name())? }
         }
         match &self.network {
             Network::Open => t.set("network", "open")?,
@@ -125,7 +135,7 @@ impl Policy {
         if b == Backend::Bwrap && missing.contains(&Cap::FsProtect) {
             t.set(
                 "protected_paths",
-                "unavailable: capability narrowed, a protected path is missing or a symlink, or an opaque profile is in use",
+                "unavailable: existing metadata cannot be fully protected, a protected path is unavailable, or capability is narrowed",
             )?;
         }
         // read-only `.git` / `.mare`: Seatbelt and bubblewrap carve them out of the writable
@@ -143,7 +153,7 @@ impl Policy {
         }
         if !missing.is_empty() {
             let acc = lua.create_table()?;
-            for c in &missing {
+            for c in missing {
                 acc.push(c.name())?;
             }
             t.set("accepted_partial", acc)?;

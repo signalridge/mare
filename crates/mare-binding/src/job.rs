@@ -383,6 +383,9 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
     let sandbox = o.prepared.take();
     let mut child = super::platform::spawn(&mut cmd).map_err(|e| rt_err(format!("spawn: {e}")))?;
     let pid = child.id();
+    if let Some(sb) = &sandbox {
+        sb.protect_process(pid)?;
+    }
     // registered from the start: ends with the host, the runtime (this task) or mare
     let tree = super::trees::Tree::new(pid, Some(super::trees::Owner::of(lua)));
     let state = Arc::new(Mutex::new(State {
