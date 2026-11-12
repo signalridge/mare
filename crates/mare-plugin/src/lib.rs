@@ -20,6 +20,9 @@ pub fn ui_prelude() -> std::borrow::Cow<'static, str> {
 pub fn ui_components() -> std::borrow::Cow<'static, str> {
     mare_macro::preset_text!("ui_components.lua")
 }
+pub fn ui_shell() -> std::borrow::Cow<'static, str> {
+    mare_macro::preset_text!("ui_shell.lua")
+}
 pub fn keymap_lua() -> std::borrow::Cow<'static, str> {
     mare_macro::preset_text!("keymap.lua")
 }
@@ -110,6 +113,7 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     let ui_table: Table = lua.load(&*ui_prelude()).set_name("@preset/ui_prelude.lua").eval()?;
     ui::install(lua, &mare, ui_table, env.ui.clone())?;
     lua.load(&*ui_components()).set_name("@preset/ui_components.lua").call::<()>(mare.clone())?;
+    lua.load(&*ui_shell()).set_name("@preset/ui_shell.lua").call::<()>(mare.clone())?;
     lua.load(&*keymap_lua()).set_name("@preset/keymap.lua").call::<()>(mare.clone())?;
     image::install(lua, &mare, env.cwd.clone())?;
     mare_binding::clipboard::install(lua, &mare, env.ui.clone())?;
