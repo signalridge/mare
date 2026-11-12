@@ -710,7 +710,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = policy(dir.path());
         let prepared = Prepared::from_policy(p, dir.path()).unwrap();
-        let wrapped = prepared.wrap("sh", &["-c".into(), "echo ready; read x".into()]);
+        let wrapped = prepared.wrap_monitored("sh", &["-c".into(), "echo ready; read x".into()]);
         let monitor = prepared.start_monitor().unwrap().unwrap();
         let mut command = std::process::Command::new(wrapped.prog);
         command.args(wrapped.args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
@@ -942,7 +942,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let prepared = Prepared::from_policy(policy(dir.path()), dir.path()).unwrap();
-        let wrapped = prepared.wrap("/nonexistent/mare-test-command", &[]);
+        let wrapped = prepared.wrap_monitored("/nonexistent/mare-test-command", &[]);
         let monitor = prepared.start_monitor().unwrap().unwrap();
         let mut command = std::process::Command::new(wrapped.prog);
         command.args(wrapped.args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());

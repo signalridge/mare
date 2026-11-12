@@ -422,7 +422,7 @@ fn spawn(lua: &Lua, opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
             // Landlock: the command itself, restricted in the terminal's pre-exec step
             _ => {
                 #[allow(unused_mut)]
-                let mut w = p.wrap(&s.cmd, &s.args);
+                let mut w = p.wrap_monitored(&s.cmd, &s.args);
                 // a terminal program reopens its controlling terminal by name (`/dev/tty`: ssh,
                 // sudo, editors); the device is its own, so writing it confines nothing
                 if let Some(g) = w.landlock.as_mut() {
@@ -497,7 +497,7 @@ mod linux_failure_tests {
         spec.set("network", true).unwrap();
         let policy = Policy::from_lua(&lua, &mlua::Value::Table(spec), dir.path()).unwrap().unwrap();
         let prepared = Prepared::from_policy(policy, dir.path()).unwrap();
-        let wrapped = prepared.wrap("sh", &["-c".into(), "sleep 1; touch continued".into()]);
+        let wrapped = prepared.wrap_monitored("sh", &["-c".into(), "sleep 1; touch continued".into()]);
         let s = Spec {
             cmd: "sh".into(),
             args: vec![],
@@ -509,7 +509,8 @@ mod linux_failure_tests {
         };
         let (tx, _) = mpsc::unbounded_channel();
         FAIL_PTY_WORKER.with(|flag| flag.set(true));
-        assert!(spawn_native(&s, &wrapped.prog, &wrapped.args, &wrapped.env, None, tx, Some(&prepared)).is_err());
+        let restrict = pre_exec_restrict(&wrapped).unwrap();
+        assert!(spawn_native(&s, &wrapped.prog, &wrapped.args, &wrapped.env, restrict, tx, Some(&prepared)).is_err());
         std::thread::sleep(std::time::Duration::from_millis(1100));
         assert!(!dir.path().join("continued").exists(), "child continued after an error return");
         for _ in 0..100 {

@@ -61,7 +61,7 @@ pub(crate) fn build(lua: &Lua, o: &SpawnOpts, default_cwd: &str) -> mlua::Result
     let mut extra_env = vec![];
     let mut c = match &prepared {
         Some(sb) => {
-            let w = sb.wrap(&o.cmd, &o.args);
+            let w = sb.wrap_monitored(&o.cmd, &o.args);
             extra_env = w.env;
             let mut c = Command::new(w.prog);
             c.args(w.args);

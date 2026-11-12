@@ -46,6 +46,8 @@ pub struct Prepared {
     protected_mounts: std::sync::Mutex<Vec<std::sync::Arc<super::bwrap_guard::SyntheticMount>>>,
     #[cfg(target_os = "linux")]
     lifecycle_gate: std::sync::Mutex<Option<super::bwrap_lifecycle::Gate>>,
+    #[cfg(target_os = "linux")]
+    lifecycle_armed: std::sync::atomic::AtomicBool,
     /// A per-call protection failure accepted explicitly after preflight.
     protection_failure: Option<String>,
     required_caps: Vec<Cap>,
@@ -395,6 +397,8 @@ impl Prepared {
             #[cfg(target_os = "linux")]
             lifecycle_gate: std::sync::Mutex::new(lifecycle_gate),
             #[cfg(target_os = "linux")]
+            lifecycle_armed: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
             netns,
         })
     }
@@ -408,6 +412,7 @@ impl Prepared {
                 return Ok(None);
             }
             let gate = self.lifecycle_gate.lock().unwrap().take();
+            let gate = if self.lifecycle_armed.load(std::sync::atomic::Ordering::Acquire) { gate } else { None };
             ProtectionMonitor::start(mounts, gate).map(Some).map_err(rt_err)
         }
         #[cfg(not(target_os = "linux"))]
@@ -435,6 +440,21 @@ impl Prepared {
     /// Like [`Prepared::wrap`]; `pty = Some((cols, rows))` asks the Windows runner to attach the
     /// command to a ConPTY and bridge it (Unix wrappers run inside the caller's PTY as they are).
     pub fn wrap_with(&self, cmd: &str, args: &[String], pty: Option<(u16, u16)>) -> Wrapped {
+        self.wrap_inner(cmd, args, pty, false)
+    }
+
+    /// The host's spawn paths pass the inherited descriptors and attach a protection monitor.
+    pub(crate) fn wrap_monitored(&self, cmd: &str, args: &[String]) -> Wrapped {
+        self.wrap_inner(cmd, args, None, true)
+    }
+
+    fn wrap_inner(&self, cmd: &str, args: &[String], pty: Option<(u16, u16)>, monitored: bool) -> Wrapped {
+        #[cfg(target_os = "linux")]
+        if monitored {
+            self.lifecycle_armed.store(true, std::sync::atomic::Ordering::Release);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = monitored;
         let env = self.proxy.as_ref().map(ProxyHandle::env).unwrap_or_default();
         let restricted_net = matches!(self.policy.network, Network::Proxy(_));
         let blocked_net = matches!(&self.policy.network, Network::Proxy(n) if n.is_deny_all());
@@ -447,7 +467,11 @@ impl Prepared {
                 let mut a =
                     self.policy.bwrap_args_with_plan(&self.cwd, mounts.as_deref(), Some(&self.bwrap_protection));
                 #[cfg(target_os = "linux")]
-                let lifecycle_fds = self.lifecycle_gate.lock().unwrap().as_ref().map(|gate| gate.inherited());
+                let lifecycle_fds = if monitored {
+                    self.lifecycle_gate.lock().unwrap().as_ref().map(|gate| gate.inherited())
+                } else {
+                    None
+                };
                 #[cfg(target_os = "linux")]
                 if let Some([info, block]) = lifecycle_fds {
                     a.extend(["--info-fd".into(), info.to_string(), "--block-fd".into(), block.to_string()]);
@@ -691,7 +715,7 @@ mod snapshot_tests {
             let dir = tempfile::tempdir().unwrap();
             let policy = Policy::build(Level::WorkspaceWrite, dir.path(), None, &Value::Boolean(true)).unwrap();
             let prepared = Prepared::from_policy(policy, dir.path()).unwrap();
-            let wrapped = prepared.wrap("sh", &["-c".into(), "sleep 1; touch continued".into()]);
+            let wrapped = prepared.wrap_monitored("sh", &["-c".into(), "sleep 1; touch continued".into()]);
             MONITOR_FAULT.with(|f| f.set(fault));
             let started = prepared.start_monitor();
             if fault == 1 {
@@ -742,7 +766,7 @@ mod snapshot_tests {
         let dir = tempfile::tempdir().unwrap();
         let policy = Policy::build(Level::WorkspaceWrite, dir.path(), None, &Value::Boolean(true)).unwrap();
         let prepared = Prepared::from_policy(policy, dir.path()).unwrap();
-        let wrapped = prepared.wrap("sh", &["-c".into(), "sleep 30".into()]);
+        let wrapped = prepared.wrap_monitored("sh", &["-c".into(), "sleep 30".into()]);
         MONITOR_FAULT.with(|f| f.set(5));
         let monitor = prepared.start_monitor().unwrap().unwrap();
         let mut cmd = tokio::process::Command::new(wrapped.prog);
@@ -768,6 +792,7 @@ mod snapshot_tests {
         let dir = tempfile::tempdir().unwrap();
         let policy = Policy::build(Level::WorkspaceWrite, dir.path(), None, &Value::Boolean(true)).unwrap();
         let prepared = Prepared::from_policy(policy, dir.path()).unwrap();
+        let _wrapped = prepared.wrap_monitored("true", &[]);
         let monitor = prepared.start_monitor().unwrap().unwrap();
         monitor.after_kill();
         tokio::time::timeout(std::time::Duration::from_secs(2), monitor.finished()).await.unwrap();
@@ -804,7 +829,7 @@ mod snapshot_tests {
                 let missing = report.get::<Table>("unavailable").unwrap();
                 assert!(missing.sequence_values::<String>().any(|v| v.unwrap() == "fs_protect"));
                 assert!(prepared.bwrap_protection.masks.is_empty());
-                let wrapped = prepared.wrap("sh", &["-c".into(), "printf ok > ordinary".into()]);
+                let wrapped = prepared.wrap_monitored("sh", &["-c".into(), "printf ok > ordinary".into()]);
                 let monitor = prepared.start_monitor().unwrap().unwrap();
                 let mut command = std::process::Command::new(wrapped.prog);
                 command.args(wrapped.args);
