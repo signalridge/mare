@@ -528,6 +528,43 @@ fn delete_takes_the_lock_and_removes_everything_of_the_session() {
 }
 
 #[test]
+fn deleting_a_session_rejects_non_sessions_and_preserves_unrelated_child_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let ordinary = dir.path().join("ordinary.txt");
+    std::fs::write(&ordinary, "keep me").unwrap();
+    assert!(delete_session(&ordinary).is_err());
+    assert_eq!(std::fs::read_to_string(&ordinary).unwrap(), "keep me");
+    let session = dir.path().join("session.jsonl");
+    std::fs::write(&session, "{\"type\":\"session\",\"id\":\"S\"}\n").unwrap();
+    let run = dir.path().join("agents/run");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(run.join("000-child.jsonl"), "{\"type\":\"session\",\"id\":\"C\",\"parent_session\":\"S\"}\n")
+        .unwrap();
+    std::fs::write(run.join("unrelated.txt"), "keep me too").unwrap();
+    std::fs::write(run.join("unrelated.jsonl"), "{\"type\":\"other\",\"parent_session\":\"S\"}\n").unwrap();
+    delete_session(&session).unwrap();
+    assert!(!run.join("000-child.jsonl").exists());
+    assert_eq!(std::fs::read_to_string(run.join("unrelated.txt")).unwrap(), "keep me too");
+    assert!(run.join("unrelated.jsonl").exists(), "a non-session record is not a child session");
+}
+
+#[cfg(unix)]
+#[test]
+fn deleting_a_session_does_not_follow_an_agents_directory_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let session = dir.path().join("session.jsonl");
+    std::fs::write(&session, "{\"type\":\"session\",\"id\":\"S\"}\n").unwrap();
+    let run = outside.path().join("run");
+    std::fs::create_dir(&run).unwrap();
+    let child = run.join("child.jsonl");
+    std::fs::write(&child, "{\"type\":\"session\",\"id\":\"C\",\"parent_session\":\"S\"}\n").unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("agents")).unwrap();
+    delete_session(&session).unwrap();
+    assert!(child.exists(), "an agents symlink must not make outside files part of the session");
+}
+
+#[test]
 fn slug() {
     assert_eq!(cwd_slug(Path::new("/Users/me/my proj")), "--Users-me-my-proj--");
 }

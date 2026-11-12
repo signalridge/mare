@@ -32,6 +32,12 @@ pub(crate) fn backups(path: &Path) -> Vec<PathBuf> {
 
 /// Every file of a session: the session file, its lock file and its migration backup (delete).
 pub fn session_files(path: &Path) -> Vec<PathBuf> {
+    let mut out = single_session_files(path);
+    out.extend(child_session_files(path));
+    out
+}
+
+fn single_session_files(path: &Path) -> Vec<PathBuf> {
     let mut out = vec![path.to_path_buf(), lock_path(path)];
     out.extend(backups(path));
     // directories that belong to the session: pasted images and the file snapshot journal
@@ -45,48 +51,44 @@ pub fn session_files(path: &Path) -> Vec<PathBuf> {
             out.push(d);
         }
     }
-    out.extend(child_session_files(path));
     out
 }
 
 /// The sub-agent sessions of a session (`<dir>/agents/<run_id>/*.jsonl` whose header names it
-/// as `parent_session`, SPEC §5.12): a run directory that holds only this session's children
-/// goes whole; otherwise its matching files and their locks.
+/// as `parent_session`, SPEC §5.12). Only matching session files and their own artifacts are
+/// included; other files in a run directory are not necessarily owned by this session.
 fn child_session_files(path: &Path) -> Vec<PathBuf> {
     let Some(id) = read_header(path).and_then(|h| h.get("id").and_then(Value::as_str).map(str::to_string)) else {
         return vec![];
     };
     let Some(agents) = path.parent().map(|d| d.join("agents")) else { return vec![] };
+    if !std::fs::symlink_metadata(&agents).is_ok_and(|m| m.file_type().is_dir()) {
+        return vec![];
+    }
     let mut out = vec![];
     for run in std::fs::read_dir(&agents).into_iter().flatten().flatten() {
-        let run = run.path();
-        if !run.is_dir() {
+        // Never traverse a symlink supplied in the agents directory.
+        if !run.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
         }
-        let (mut mine, mut others) = (vec![], false);
+        let run = run.path();
+        let mut mine = vec![];
         for f in std::fs::read_dir(&run).into_iter().flatten().flatten() {
             let f = f.path();
             if f.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                 continue;
             }
-            let parent =
-                read_header(&f).and_then(|h| h.get("parent_session").and_then(Value::as_str).map(str::to_string));
-            if parent.as_deref() == Some(id.as_str()) {
+            let belongs = read_header(&f).is_some_and(|h| {
+                h.get("type").and_then(Value::as_str) == Some("session")
+                    && h.get("id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+                    && h.get("parent_session").and_then(Value::as_str) == Some(id.as_str())
+            });
+            if belongs {
                 mine.push(f);
-            } else {
-                others = true;
             }
         }
-        if mine.is_empty() {
-            continue;
-        }
-        if others {
-            for f in mine {
-                out.push(lock_path(&f));
-                out.push(f);
-            }
-        } else {
-            out.push(run);
+        for f in mine {
+            out.extend(single_session_files(&f));
         }
     }
     out
@@ -102,7 +104,19 @@ pub fn delete_session(path: &Path) -> Result<()> {
     if !path.exists() {
         anyhow::bail!("{NOT_FOUND}: {}", path.display());
     }
+    let is_session = || {
+        read_header(path).is_some_and(|h| {
+            h.get("type").and_then(Value::as_str) == Some("session")
+                && h.get("id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+        })
+    };
+    if !is_session() {
+        anyhow::bail!("not a session file: {}", path.display());
+    }
     let guard = lock_session(path)?;
+    if !is_session() {
+        anyhow::bail!("not a session file: {}", path.display());
+    }
     let lock = lock_path(path);
     let mut failed = vec![];
     for f in session_files(path) {
@@ -118,7 +132,12 @@ pub fn delete_session(path: &Path) -> Result<()> {
     }
     drop(guard);
     let _ = std::fs::remove_file(&lock);
-    if let Some(agents) = path.parent().map(|d| d.join("agents")) {
+    if let Some(agents) = path.parent().map(|d| d.join("agents"))
+        && std::fs::symlink_metadata(&agents).is_ok_and(|m| m.file_type().is_dir())
+    {
+        for run in std::fs::read_dir(&agents).into_iter().flatten().flatten() {
+            let _ = std::fs::remove_dir(run.path()); // only empty run directories
+        }
         let _ = std::fs::remove_dir(agents); // only when it became empty
     }
     sync_dir(path);

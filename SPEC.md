@@ -432,7 +432,7 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 - **不收集遥测**：mare 不发送任何使用数据；需要联网的只有 provider 请求、包管理和 `update-check` 插件的版本检查（可关）；文中提到的“后台队列”只用于本地的索引和日志；
 - **脱敏**：日志、会话文件里的审批记录、崩溃报告写入前都过同一个脱敏器：去掉 `Authorization`、`Cookie` 等请求头，URL 里的凭据和查询参数里像密钥的值，以及看起来像密钥的字符串（照 pi `core/bug-report.ts` 的 `redactUrl` / `redactJsonValue`，Claude Code 对 MCP 日志的凭据脱敏）；`tracing` 默认不记请求头和请求体；脱敏覆盖崩溃报告、`tracing` 日志和审批记录；键名按子串匹配（`apikey`、`token`、`secret`、`authorization`、`password`、`cookie`，只对字符串值）；另外覆盖 URL 里的凭据、像密钥的查询参数、JWT（`eyJ…`）、GitHub（`ghp_`、`github_pat_`）和 Google（`AIza`）的 key；
 - **文件权限**：`$XDG_STATE_HOME/mare/sessions` 目录 0700、会话文件 0600；日志按大小轮转（默认单个 10 MB、保留 5 个），级别用 `MARE_LOG` 控制；
-- **数据保留**：会话永久保留，`/delete` 或删文件手动清理（自动清理以后再做）；粘贴的图片存在 `<会话>.attachments/` 里，删除会话时一起删除。
+- **数据保留**：会话永久保留，`/delete` 或删文件手动清理（自动清理以后再做）；粘贴的图片存在 `<会话>.attachments/` 里，删除会话时一起删除。删除要求有效的会话头，并只删除该会话和其所属的附件、快照、备份及匹配父会话的子日志；子代理目录中的无关文件保留，不跟随 agents 目录的符号链接。
 
 ### 3.3.2 登录和 provider 管理的完整要求（2026-11-09 逐项对照 Codex、pi、Kimi、dsh、Claude Code、Cursor 后定）
 
