@@ -973,3 +973,15 @@ async fn a_model_cannot_call_a_tool_removed_from_its_request() {
         h.shutdown().await;
     }).await
 }
+
+#[tokio::test]
+async fn direct_tool_call_rejects_a_json_text_string_as_the_argument_root() {
+    local(async {
+        let (refused, voted, ran): (bool, i64, i64) = policy_eval(r#"RAN, VOTED = 0, 0
+            T:register(C, "root_probe", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 end })
+            C:on("tool/before", function(call) if call.name == "root_probe" then VOTED = VOTED + 1 end end)
+            local r = T:execute(nil, { id = "1", name = "root_probe", arguments = "{}" }, {})
+            return r.refused == true, VOTED, RAN"#).await;
+        assert_eq!((refused, voted, ran), (true, 0, 0));
+    }).await
+}

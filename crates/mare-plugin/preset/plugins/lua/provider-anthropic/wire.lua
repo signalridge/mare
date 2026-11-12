@@ -209,7 +209,11 @@ function M.new_parser(sink, on_error)
 				if type(cb.id) ~= "string" or cb.id == "" or type(cb.name) ~= "string" or cb.name == "" then
 					malformed("tool_use block without id or name")
 				end
-				b = { type = "tool_call", id = cb.id, name = cb.name, json = "" }
+				-- The official MessageStream accumulator retains an explicit initial input when
+				-- no input_json_delta arrives; a delta, including an empty one, replaces it.
+				-- https://github.com/anthropics/anthropic-sdk-typescript/blob/main/src/lib/MessageStream.ts#L2958-L3012
+				local original = mare.json.decode_lossless(ev.data).content_block.input
+				b = { type = "tool_call", id = cb.id, name = cb.name, json = "", initial_input = original }
 				sink({ type = "tool_call_start", id = cb.id, name = cb.name })
 			elseif cb.type then
 				-- server-side tool blocks: kept raw for replay
@@ -231,6 +235,7 @@ function M.new_parser(sink, on_error)
 			elseif delta.type == "signature_delta" then
 				b.signature = (b.signature or "") .. delta.signature
 			elseif delta.type == "input_json_delta" then
+				b.input_delta = true
 				b.json = (b.json or "") .. delta.partial_json
 				if b.type == "tool_call" then
 					sink({ type = "tool_call_delta", id = b.id, delta = delta.partial_json })
@@ -239,10 +244,18 @@ function M.new_parser(sink, on_error)
 		elseif t == "content_block_stop" then
 			local b = P.blocks[(d.index or 0) + 1]
 			if b and b.type == "tool_call" then
-				local args, perr = require("mare_lib").parse_args(b.json)
+				local args, perr
+				if b.input_delta then
+					args, perr = require("mare_lib").parse_args(b.json)
+				else
+					args = b.initial_input
+					if type(args) ~= "table" then
+						perr = "arguments are not a JSON object"
+					end
+				end
 				b.arguments, b.parse_error = args, perr
-				b.raw_arguments = perr and b.json or nil
-				b.json = nil
+				b.raw_arguments = perr and b.input_delta and b.json or nil
+				b.json, b.initial_input, b.input_delta = nil, nil, nil
 			elseif b and b.type == "provider_raw" then
 				if b.json ~= "" then
 					b.raw.input = mare.json.decode(b.json) or b.raw.input

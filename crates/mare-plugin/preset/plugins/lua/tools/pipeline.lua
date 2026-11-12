@@ -105,13 +105,6 @@ return function(D)
 			return mare.json.decode_lossless(mare.json.encode_strict(v))
 		end
 		local args = call.arguments
-		if type(args) == "string" then
-			local parsed, err = mare.json.decode_lossless(args)
-			if err then
-				return { content = "Invalid arguments: " .. tostring(err), is_error = true, refused = true }
-			end
-			args = parsed
-		end
 		local pristine = clone(args)
 		local requested = opts.sandbox
 		for _ = 1, 3 do

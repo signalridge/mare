@@ -590,3 +590,28 @@ async fn fallback_request_hook_cannot_change_model_after_declarations() {
         h.shutdown().await;
     }).await
 }
+
+#[tokio::test]
+async fn faux_provider_rejects_missing_and_non_object_tool_arguments() {
+    local(async {
+        for (label, arguments) in [
+            ("missing", None), ("false", Some(json!(false))), ("null", Some(json!(null))),
+            ("array", Some(json!([]))), ("string", Some(json!("{}"))),
+        ] {
+            let env = TestEnv::new().await;
+            let mut call = json!({"name":"root_args_probe"});
+            if let Some(value) = arguments { call["arguments"] = value; }
+            let script = json!([{ "tool_calls": [call] }, { "text":"done" }]);
+            let h = env.host().config(json!({ "model":"faux/echo", "plugins": { "provider-faux": { "script_json": script.to_string() } } })).no_session().build().await;
+            expose(&h);
+            exec(&h, r#"RAN, VOTES = 0, 0
+                T:register(C, "root_args_probe", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 return "ran" end })
+                C:on("tool/before", function(call) if call.name == "root_args_probe" then VOTES = VOTES + 1 end end)"#).await;
+            let result = h.prompt("go", json!({})).await.unwrap();
+            let (ran, votes): (i64, i64) = eval(&h, "return RAN, VOTES").await;
+            assert_eq!((ran, votes), (0, 0), "{label}: {result}");
+            assert!(result.to_string().contains("arguments"), "{label}: {result}");
+            h.shutdown().await;
+        }
+    }).await
+}

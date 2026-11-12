@@ -350,3 +350,33 @@ async fn legacy_function_declarations_cannot_be_injected_by_a_request_hook() {
     })
     .await
 }
+
+#[tokio::test]
+async fn openai_custom_grammar_missing_input_is_not_defaulted_to_empty_string() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let events = [
+            json!({"type":"response.output_item.done", "item":{"id":"c1","type":"custom_tool_call","call_id":"call_1","name":"grammar_missing"}}),
+            json!({"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1,"output_tokens":1}}}),
+        ];
+        let sse = events.iter().map(|e| format!("data: {e}\n\n")).collect::<String>();
+        let end = [
+            json!({"type":"response.output_item.done","item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}),
+            json!({"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1,"output_tokens":1}}}),
+        ].iter().map(|e| format!("data: {e}\n\n")).collect::<String>();
+        server.route("/openai", vec![Resp::sse(sse), Resp::sse(end)]);
+        let h = provider_host(&mut env, &server, json!({"model":"openai/gpt-6.1-terra"})).await;
+        expose(&h);
+        exec(&h, r#"RAN, VOTES = 0, 0
+            T:register(C, "grammar_missing", { description = "probe", freeform = { syntax = "lark", definition = "start: /.*/" },
+              parameters = { type = "object", properties = { input = { type = "string" } }, required = { "input" } },
+              execute = function() RAN = RAN + 1 return "ran" end })
+            C:on("tool/before", function(call) if call.name == "grammar_missing" then VOTES = VOTES + 1 end end)"#).await;
+        let result = h.prompt("go", json!({})).await.unwrap();
+        let (ran, votes): (i64, i64) = eval(&h, "return RAN, VOTES").await;
+        assert_eq!((ran, votes), (0, 0), "{result}");
+        assert!(result.to_string().contains("custom tool input must be a string"), "{result}");
+        h.shutdown().await;
+    }).await
+}

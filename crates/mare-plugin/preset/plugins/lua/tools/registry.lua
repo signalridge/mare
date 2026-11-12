@@ -169,10 +169,10 @@ return function(D)
 		local f = d.concurrency_safe
 		if type(f) == "function" then
 			local args = call.arguments
-			if type(args) == "string" then
-				args = mare.json.decode(args) or {}
+			if type(args) ~= "table" then
+				return false
 			end
-			local ok, v = pcall(f, args or {})
+			local ok, v = pcall(f, args)
 			return ok and v == true
 		elseif type(f) == "boolean" then
 			return f

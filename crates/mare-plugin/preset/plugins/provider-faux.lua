@@ -90,10 +90,13 @@ return {
 				for n, tc in ipairs(step.tool_calls or {}) do
 					local id = "call_" .. turn .. "_" .. n
 					sink({ type = "tool_call_start", id = id, name = tc.name })
-					table.insert(
-						content,
-						{ type = "tool_call", id = id, name = tc.name, arguments = tc.arguments or {} }
-					)
+					table.insert(content, {
+						type = "tool_call",
+						id = id,
+						name = tc.name,
+						arguments = tc.arguments,
+						parse_error = type(tc.arguments) ~= "table" and "arguments are not a JSON object" or nil,
+					})
 				end
 				local input_tokens = 0
 				for _, m in ipairs(req.messages) do

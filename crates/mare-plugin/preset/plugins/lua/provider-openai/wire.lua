@@ -477,7 +477,8 @@ function M.new_parser(sink)
 					type = "tool_call",
 					id = item.call_id,
 					name = item.name,
-					arguments = { input = item.input or "" },
+					arguments = type(item.input) == "string" and { input = item.input } or nil,
+					parse_error = type(item.input) ~= "string" and "custom tool input must be a string" or nil,
 					custom = true,
 				})
 				P.stop = "tool_use"

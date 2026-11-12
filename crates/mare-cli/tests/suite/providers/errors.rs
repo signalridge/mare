@@ -226,3 +226,92 @@ async fn google_missing_call_ids_blocked_prompts_and_json_bodies() {
     })
     .await
 }
+
+#[tokio::test]
+async fn google_rejects_missing_and_non_object_tool_arguments_in_sse_and_json() {
+    local(async {
+        for as_sse in [true, false] {
+            for (label, arguments) in [
+                ("missing", None), ("false", Some(json!(false))), ("null", Some(json!(null))),
+                ("array", Some(json!([]))), ("string", Some(json!("{}"))),
+            ] {
+                let mut env = TestEnv::new().await;
+                let server = MockServer::start().await;
+                let mut function = json!({"name":"root_args_probe"});
+                if let Some(value) = arguments { function["args"] = value; }
+                let chunk = json!({"candidates":[{"content":{"parts":[{"functionCall":function}]},"finishReason":"STOP"}]});
+                let first = if as_sse { Resp::sse(format!("data: {chunk}\n\n")) } else { Resp::status(200, chunk.to_string()) };
+                let done = json!({"candidates":[{"content":{"parts":[{"text":"done"}]},"finishReason":"STOP"}]});
+                server.route("/google", vec![first, Resp::sse(format!("data: {done}\n\n"))]);
+                let h = provider_host(&mut env, &server, json!({ "model":"google/gemini-2.5-pro" })).await;
+                expose(&h);
+                exec(&h, r#"RAN, VOTES = 0, 0
+                    T:register(C, "root_args_probe", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 return "ran" end })
+                    C:on("tool/before", function(call) if call.name == "root_args_probe" then VOTES = VOTES + 1 end end)"#).await;
+                let result = h.prompt("go", json!({})).await.unwrap();
+                let (ran, votes): (i64, i64) = eval(&h, "return RAN, VOTES").await;
+                assert_eq!((ran, votes), (0, 0), "{label}, sse={as_sse}: {result}");
+                assert!(result.to_string().contains("arguments"), "{label}, sse={as_sse}: {result}");
+                h.shutdown().await;
+            }
+        }
+    }).await
+}
+
+#[tokio::test]
+async fn streamed_function_calls_reject_missing_or_empty_json_arguments() {
+    local(async {
+        for (model, route, kind, explicit_empty) in [
+            ("openai/gpt-6.1-terra", "/openai", "missing", false),
+            ("openai/gpt-6.1-terra", "/openai", "empty", false),
+            ("openai/gpt-6.1-terra", "/openai", "object", true),
+            ("deepseek/deepseek-chat", "/compat", "missing", false),
+            ("deepseek/deepseek-chat", "/compat", "empty", false),
+            ("deepseek/deepseek-chat", "/compat", "object", true),
+            ("anthropic/claude-sonnet-5-5", "/anthropic", "missing", false),
+            ("anthropic/claude-sonnet-5-5", "/anthropic", "empty", false),
+            ("anthropic/claude-sonnet-5-5", "/anthropic", "explicit", true),
+        ] {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            let events = if route == "/openai" {
+                let mut item = json!({"type":"function_call","id":"i","call_id":"call-1","name":"root_args_probe"});
+                if kind == "empty" { item["arguments"] = json!(""); }
+                if kind == "object" { item["arguments"] = json!("{}"); }
+                vec![json!({"type":"response.output_item.done", "item":item}), json!({"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1,"output_tokens":1}}})]
+            } else if route == "/compat" {
+                let mut function = json!({"name":"root_args_probe"});
+                if kind == "empty" { function["arguments"] = json!(""); }
+                if kind == "object" { function["arguments"] = json!("{}"); }
+                vec![json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":function}]}}]}), json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})]
+            } else {
+                let mut block = json!({"type":"tool_use","id":"call-1","name":"root_args_probe"});
+                if explicit_empty { block["input"] = json!({}); }
+                let mut events = vec![json!({"type":"content_block_start","index":0,"content_block":block})];
+                if kind == "empty" { events.push(json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}})); }
+                events.extend([json!({"type":"content_block_stop","index":0}), json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":1}}), json!({"type":"message_stop"})]);
+                events
+            };
+            let sse = events.iter().map(|event| format!("data: {event}\n\n")).collect::<String>();
+            let done = if route == "/openai" {
+                vec![json!({"type":"response.output_item.done","item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}), json!({"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1,"output_tokens":1}}})]
+            } else if route == "/compat" {
+                vec![json!({"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]})]
+            } else {
+                vec![json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":"done"}}), json!({"type":"content_block_stop","index":0}), json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}), json!({"type":"message_stop"})]
+            }.iter().map(|event| format!("data: {event}\n\n")).collect::<String>();
+            server.route(route, vec![Resp::sse(sse), Resp::sse(done)]);
+            let h = provider_host(&mut env, &server, json!({"model":model})).await;
+            expose(&h);
+            exec(&h, r#"RAN, VOTES = 0, 0
+                T:register(C, "root_args_probe", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 return "ran" end })
+                C:on("tool/before", function(call) if call.name == "root_args_probe" then VOTES = VOTES + 1 end end)"#).await;
+            let result = h.prompt("go", json!({})).await.unwrap();
+            let (ran, votes): (i64, i64) = eval(&h, "return RAN, VOTES").await;
+            let expected = i64::from(explicit_empty);
+            assert_eq!((ran, votes), (expected, expected), "{model}, {kind}: {result}");
+            if !explicit_empty { assert!(result.to_string().contains("arguments"), "{model}, {kind}: {result}"); }
+            h.shutdown().await;
+        }
+    }).await
+}

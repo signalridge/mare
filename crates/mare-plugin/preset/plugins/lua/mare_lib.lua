@@ -11,14 +11,14 @@ local M = {}
 --- Tool-call arguments as a table. A parse failure is never silently `{}` (SPEC §3.6): the
 --- call keeps `parse_error` + `raw_arguments` and the agent returns the error to the model.
 function M.parse_args(raw)
-	if raw == nil or raw == "" then
-		return {}
+	if type(raw) ~= "string" or raw == "" then
+		return nil, "arguments are missing or empty JSON"
 	end
 	local v, err = mare.json.decode_lossless(raw)
 	if type(v) == "table" then
 		return v
 	end
-	return {}, err and tostring(err) or "arguments are not a JSON object"
+	return nil, err and tostring(err) or "arguments are not a JSON object"
 end
 
 --- Freeze the provider-specific tool declarations before parameter/request hooks. A transport

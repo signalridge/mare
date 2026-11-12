@@ -160,11 +160,13 @@ function M.new_parser(sink, on_error)
 					end
 					P.ids[id] = true
 					sink({ type = "tool_call_start", id = id, name = fc.name })
+					local arguments = lossless_parts[part_index].functionCall.args
 					P.content[#P.content + 1] = {
 						type = "tool_call",
 						id = id,
 						name = fc.name,
-						arguments = lossless_parts[part_index].functionCall.args or {},
+						arguments = arguments,
+						parse_error = type(arguments) ~= "table" and "arguments are not a JSON object" or nil,
 						signature = part.thoughtSignature,
 					}
 				elseif part.text ~= nil then
