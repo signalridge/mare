@@ -21,6 +21,9 @@ return function(D)
 	--- record(kind, data, opts?) -> true | nil, err: a plugin's own entry outside the message
 	--- tree. By default recording alone never creates a session; opts.persist creates it.
 	function session.record(_, _, kind, data, opts)
+		if type(kind) ~= "string" then
+			return nil, "session record kind must be a string"
+		end
 		-- approval records pass the unified redactor before they're written (SPEC §3.3.1)
 		if type(kind) == "string" and (kind:find("^permission/") or kind:find("^approval/")) then
 			data = mare.text.redact(data)

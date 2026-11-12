@@ -79,6 +79,11 @@ async fn child_session_from_tool_uses_the_host_writer_without_escaping_sandbox()
                 child.append({ type = "message", message = { role = "assistant", content = "child record" } })
                 child.close()
                 local traversal = pcall(S.child, S, C, { run_id = "../escape" })
+                local bad_kind = setmetatable({}, { __tostring = function()
+                  pcall(mare.fs.write, CWD .. "/escaped-kind", "bad"); return "bad"
+                end })
+                local saved = S:record(bad_kind, {})
+                assert(saved == nil, "record kind must not carry executable metamethods")
                 local caller_tried = false
                 local caller = setmetatable({}, { __index = function()
                   caller_tried = true
@@ -98,6 +103,7 @@ async fn child_session_from_tool_uses_the_host_writer_without_escaping_sandbox()
         assert!(contents.contains("child record") && contents.contains("closed"), "{contents}");
         assert!(results.contains("false"), "traversal should be refused: {results}");
         assert!(!env.cwd.join("escaped").exists(), "a caller metamethod ran without the tool sandbox");
+        assert!(!env.cwd.join("escaped-kind").exists(), "a record kind metamethod escaped the tool sandbox");
         h.shutdown().await;
     })
     .await
