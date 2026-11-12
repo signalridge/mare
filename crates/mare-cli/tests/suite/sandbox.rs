@@ -15,6 +15,39 @@ async fn host(env: &TestEnv) -> Arc<Host> {
     env.host().no_session().build().await
 }
 
+/// Explicit platform acceptance: requires `cc` and `git` on PATH and the expected backend.
+#[tokio::test]
+#[ignore = "platform matrix: requires cc, git and MARE_MATRIX_EXPECT"]
+async fn unix_toolchain_matrix() {
+    local(async {
+        let expected = std::env::var("MARE_MATRIX_EXPECT").expect("set MARE_MATRIX_EXPECT to the expected backend");
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let mech = mechanism(&h).await;
+        assert_eq!(mech, expected, "matrix cell did not select its required backend");
+        let (code, output, failed): (i64, String, Option<String>) = eval(
+            &h,
+            r#"local r = mare.proc.run({ cmd = "sh", args = { "-c", [[
+                set -eu
+                export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+                printf 'int main(void) { return 0; }\n' > hello.c
+                cc hello.c -o hello
+                ./hello
+                git init -q .
+                git status --porcelain
+                echo matrix-ok
+            ]] }, sandbox = { level = "workspace-write", network = true }, timeout_ms = 120000 })
+            return r.code, r.stdout .. r.stderr, r.sandbox_failed"#,
+        )
+        .await;
+        assert_eq!(failed, None, "sandbox failed: {output}");
+        assert_eq!(code, 0, "toolchain failed: {output}");
+        assert!(output.contains("matrix-ok"), "{output}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn path_checks_share_the_spawn_policy_rules() {
     local(async {
