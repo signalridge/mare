@@ -2,7 +2,6 @@
 //! sources, redacted approval records, session attachments, the per-source /context breakdown,
 //! branch summaries through compaction, sub-agent/workflow status, tool-table changes in
 //! /profile, and the runtime info's "already allowed" list.
-#![cfg(unix)]
 
 use std::process::{Command, Stdio};
 
@@ -10,12 +9,16 @@ use crate::common::*;
 use serde_json::json;
 
 fn write_auth(env: &TestEnv, body: serde_json::Value) {
-    use std::os::unix::fs::PermissionsExt;
     let dir = env.config_dir();
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("auth.json");
     std::fs::write(&p, body.to_string()).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    // owner-only, as credential files must be on Unix (Windows has no mode bits to set)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
 }
 
 /// Environment variables have the lowest priority: auth.json wins over them (SPEC §3.3.1).
