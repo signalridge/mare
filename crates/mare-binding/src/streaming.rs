@@ -9,6 +9,26 @@
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct TextBuffer(Vec<u8>);
 
+impl mlua::UserData for TextBuffer {
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method_mut("append", |_, this, bytes: mlua::LuaString| {
+            this.append(bytes.as_bytes().as_ref());
+            Ok(())
+        });
+        methods.add_method("snapshot", |lua, this, ()| lua.create_string(this.as_bytes()));
+        methods.add_method_mut("clear", |_, this, ()| {
+            this.clear();
+            Ok(())
+        });
+        methods.add_method("len", |_, this, ()| Ok(this.len()));
+    }
+}
+
+/// Private plugin primitive: providers decide when to materialize a complete string.
+pub fn install(lua: &mlua::Lua, mare: &mlua::Table) -> mlua::Result<()> {
+    mare.set("_stream_buffer", lua.create_function(|_, ()| Ok(TextBuffer::new()))?)
+}
+
 impl TextBuffer {
     pub fn new() -> Self {
         Self::default()
@@ -123,5 +143,7 @@ impl<Id: PartialEq> DeltaCoalescer<Id> {
     }
 }
 
+#[cfg(test)]
+mod lua_tests;
 #[cfg(test)]
 mod tests;

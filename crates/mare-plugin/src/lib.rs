@@ -118,6 +118,7 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     net_unix::install(lua, &mare)?;
     peers::install(lua, &mare)?;
     codec::install(lua, &mare)?;
+    streaming::install(lua, &mare)?;
     text::install(lua, &mare, env.cwd.clone())?;
     store::install(lua, &mare)?;
     let ui_table: Table = lua.load(&*ui_prelude()).set_name("@preset/ui_prelude.lua").eval()?;
