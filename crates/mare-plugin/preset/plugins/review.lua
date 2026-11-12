@@ -176,12 +176,7 @@ return {
 			return ui.Lines({ head, body, ui.Gap and ui.Gap(1) or ui.Line({}) })
 		end
 
-		local function relpath(p)
-			if string.sub(p, 1, #mare.cwd + 1) == mare.cwd .. "/" then
-				return string.sub(p, #mare.cwd + 2)
-			end
-			return p
-		end
+		local relpath = mare.fs.relative
 
 		--- the journal's turns, each file's own change in that turn (changes:diffs())
 		local function journal_turns()
