@@ -86,6 +86,30 @@ return function(D)
 			false
 	end
 
+	-- Keep endpoint credentials away from parameter mapping functions. Custom endpoint headers
+	-- are retained, and the existing project mapping guard still protects credential names.
+	local function take_auth(headers)
+		local auth = {}
+		for k, v in pairs(headers) do
+			local name = type(k) == "string" and string.lower(k)
+			if name == "authorization" or name == "x-api-key" or name == "x-goog-api-key" then
+				auth[k], headers[k] = v, nil
+			end
+		end
+		return auth
+	end
+
+	local function put_auth(headers, auth)
+		for k, v in pairs(auth) do
+			for existing in pairs(headers) do
+				if type(existing) == "string" and string.lower(existing) == string.lower(k) then
+					headers[existing] = nil
+				end
+			end
+			headers[k] = v
+		end
+	end
+
 	-- x-codex-turn-state token of the running turn (reset when a new prompt starts)
 	local turn_state
 	ctx:on("agent/start", function()
@@ -101,6 +125,7 @@ return function(D)
 
 	local function stream_for(prov, req, sink, retried_auth)
 		local url, headers, codex = endpoint(prov)
+		local auth = take_auth(headers)
 		local model = req.model
 		local body = {
 			model = model.id,
@@ -152,6 +177,7 @@ return function(D)
 		-- for models that have them; Codex client.rs); reasoning.summary only when the model
 		-- supports summaries; no service_tier
 		llm:apply_params(req, { body = body, headers = headers }, "responses")
+		put_auth(headers, auth)
 		if body.reasoning and model.reasoning_summary then
 			body.reasoning.summary = cfg.reasoning_summary or "auto"
 		end
@@ -320,6 +346,7 @@ return function(D)
 	--- the whole input into a replacement history. Returns {items, model} | nil, err.
 	local function compact(req)
 		local url, headers, codex = endpoint()
+		local auth = take_auth(headers)
 		url = url .. "/compact"
 		headers["accept"] = "application/json"
 		local model = req.model
@@ -338,6 +365,7 @@ return function(D)
 			body.tools = tools
 		end
 		llm:apply_params(req, { body = body, headers = headers }, "responses", { only = { effort = true } })
+		put_auth(headers, auth)
 		if req.session_id then
 			body.prompt_cache_key = req.session_id
 			headers["session-id"] = req.session_id

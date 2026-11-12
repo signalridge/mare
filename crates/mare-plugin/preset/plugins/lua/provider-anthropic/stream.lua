@@ -45,14 +45,16 @@ return function(D)
 			["anthropic-version"] = M.VERSION,
 			["accept"] = "text/event-stream",
 		}
-		if endpoint.auth == "bearer" then
-			headers["authorization"] = "Bearer " .. endpoint.key
-		else
-			headers["x-api-key"] = endpoint.key
-		end
 		-- the model's parameters (effort → adaptive thinking or a thinking budget; the
 		-- mappings are registered by the plugins that own the route)
 		llm:apply_params(req, { body = body, headers = headers }, "anthropic")
+		local auth_name = endpoint.auth == "bearer" and "authorization" or "x-api-key"
+		for name in pairs(headers) do
+			if type(name) == "string" and string.lower(name) == auth_name then
+				headers[name] = nil
+			end
+		end
+		headers[auth_name] = endpoint.auth == "bearer" and ("Bearer " .. endpoint.key) or endpoint.key
 		for _, f in ipairs(endpoint.drop_fields or {}) do
 			body[f] = nil
 		end

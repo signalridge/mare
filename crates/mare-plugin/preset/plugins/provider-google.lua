@@ -266,9 +266,15 @@ return {
 				llm:base_url("google", cfg.base_url),
 				model.id
 			)
-			local headers = { ["x-goog-api-key"] = key, accept = "text/event-stream" }
+			local headers = { accept = "text/event-stream" }
 			-- the model's parameters (effort → thinkingLevel or thinkingBudget; mappings below)
 			llm:apply_params(req, { body = body, headers = headers }, "google")
+			for name in pairs(headers) do
+				if type(name) == "string" and string.lower(name) == "x-goog-api-key" then
+					headers[name] = nil
+				end
+			end
+			headers["x-goog-api-key"] = key
 			-- extension points (SPEC §4 "能接入", like provider-openai): rewrite the wire request,
 			-- let a transport plugin take it (bail → a response with :next_event()), else HTTP SSE
 			for k, v in pairs(cfg.headers or {}) do

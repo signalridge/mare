@@ -490,11 +490,16 @@ return {
 					body.max_tokens = req.max_tokens
 				end
 				local headers = { accept = "text/event-stream" }
-				if key then
-					headers.authorization = "Bearer " .. key
-				end
 				-- the model's parameters (effort → the endpoint's `effort_param` field; below)
 				llm:apply_params(req, { body = body, headers = headers }, "chat")
+				if key then
+					for name in pairs(headers) do
+						if type(name) == "string" and string.lower(name) == "authorization" then
+							headers[name] = nil
+						end
+					end
+					headers.authorization = "Bearer " .. key
+				end
 				-- plugin-wide headers first, the endpoint's own win
 				for k, v in pairs(cfg.headers or {}) do
 					headers[k] = v

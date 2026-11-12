@@ -247,6 +247,48 @@ async fn a_custom_model_declares_its_own_bool_parameter() {
     .await
 }
 
+/// Parameter functions run before each built-in provider adds its credentials.
+#[tokio::test]
+async fn parameter_mapping_cannot_read_provider_credentials() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/openai", vec![Resp::sse(responses_text("ok"))]);
+        server.route("/anthropic", vec![Resp::sse(fixture("anthropic-text.sse"))]);
+        server.route("/compat", vec![Resp::sse(compat_events(&[compat_text("ok"), compat_stop()]))]);
+        server.route("/google", vec![Resp::sse(fixture("google.sse"))]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        exec(&h, r#"SEEN = {}
+          local function check(req, c)
+            for k in pairs(req.headers) do
+              local n = string.lower(k)
+              if n == "authorization" or n == "x-api-key" or n == "x-goog-api-key" then
+                SEEN[c.model.ref] = true
+              end
+            end
+            SEEN[c.model.ref] = SEEN[c.model.ref] or false
+          end
+          mare.config.param_rules = {
+            { _layer = "project", route = "responses", define = { probe = { type = "bool", default = true, wire = { responses = check } } } },
+            { _layer = "project", route = "anthropic", define = { probe = { type = "bool", default = true, wire = { anthropic = check } } } },
+            { _layer = "project", route = "chat", define = { probe = { type = "bool", default = true, wire = { chat = check } } } },
+            { _layer = "project", route = "google", define = { probe = { type = "bool", default = true, wire = { google = check } } } },
+          }"#).await;
+        for (model, header, expected) in [
+            ("openai/gpt-6.1-terra", "authorization", "Bearer test-openai"),
+            ("anthropic/claude-sonnet-5-5", "x-api-key", "test-anthropic"),
+            ("deepseek/deepseek-reasoner", "authorization", "Bearer test-deepseek"),
+            ("google/gemini-2.5-pro", "x-goog-api-key", "test-google"),
+        ] {
+            send(&h, &server, model).await;
+            let seen: Option<bool> = eval(&h, &format!("return SEEN[{model:?}]")).await;
+            assert_eq!(seen, Some(false), "mapping must run without credentials for {model}");
+            assert_eq!(server.requests().pop().unwrap().header(header), Some(expected), "{model}");
+        }
+        h.shutdown().await;
+    }).await
+}
+
 /// A project-scope function mapping may change the body but not the credentials headers.
 #[tokio::test]
 async fn a_project_function_mapping_cannot_write_credential_headers() {
