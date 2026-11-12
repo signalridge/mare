@@ -173,6 +173,9 @@ return {
 				end
 				local saved, err = write()
 				if not saved then
+					saved, err = write()
+				end
+				if not saved then
 					warn_unsaved(err)
 				end
 			end

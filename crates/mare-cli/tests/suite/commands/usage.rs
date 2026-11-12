@@ -205,3 +205,83 @@ async fn read_only_side_usage_does_not_write_to_the_locked_session() {
     })
     .await
 }
+
+#[tokio::test]
+async fn failed_side_usage_write_retries_warns_and_allows_session_exit() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "U", h.service_table("usage").unwrap());
+        exec(
+            &h,
+            r#"CALLS = 0
+            local record = S.record
+            S.record = function(...) CALLS = CALLS + 1; return record(...) end"#,
+        )
+        .await;
+        let planned: String = eval(&h, "return S:info(nil).planned").await;
+        let path = std::path::Path::new(&planned);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(mare_store::lock_path(path))
+            .unwrap();
+        lock.try_lock().unwrap();
+        exec(
+            &h,
+            r#"local info = S:info(nil)
+            C:emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
+                usage = { input = 77, output = 3 } })"#,
+        )
+        .await;
+        let (side, warning, id): (i64, String, String) =
+            eval(&h, "return U:totals(nil).side_requests, table.concat(N, '\\n'), S:info(nil).id").await;
+        assert_eq!(side, 1, "usage remains visible in memory");
+        assert!(warning.contains("Usage was not saved and will be lost"), "{warning}");
+        assert_eq!(eval::<i64>(&h, "return CALLS").await, 2, "one retry follows the failed append");
+        assert!(!path.exists(), "a failed write must not create a session file");
+        exec(&h, "S:new(nil)").await;
+        assert_ne!(eval::<String>(&h, "return S:info(nil).id").await, id, "the warning must not block exit");
+        drop(lock);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn transient_side_usage_write_failure_retries_once_without_duplicate() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "U", h.service_table("usage").unwrap());
+        let (calls, side, path, warning): (i64, i64, String, String) = eval(
+            &h,
+            r#"
+            CALLS = 0
+            local record = S.record
+            S.record = function(...)
+                CALLS = CALLS + 1
+                if CALLS == 1 then return nil, "temporary write failure" end
+                return record(...)
+            end
+            local info = S:info(nil)
+            C:emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
+                usage = { input = 77, output = 3 } })
+            return CALLS, U:totals(nil).side_requests, S:info(nil).path, table.concat(N, "\n")"#,
+        )
+        .await;
+        assert_eq!((calls, side), (2, 1));
+        assert!(!warning.contains("Usage was not saved"), "{warning}");
+        h.shutdown().await;
+        let text = std::fs::read_to_string(path).unwrap();
+        let entries: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        assert_eq!(entries.iter().filter(|e| e["kind"] == "usage/side-v1").count(), 1, "{text}");
+    })
+    .await
+}
