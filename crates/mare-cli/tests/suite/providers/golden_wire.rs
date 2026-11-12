@@ -55,7 +55,7 @@ async fn golden_host(env: &mut TestEnv, server: &MockServer, extra: Value) -> Ar
         "providers": { "myresp": { "wire_api": "responses", "base_url": format!("{base}/myresp"), "api_key_env": "MYRESP_KEY" } },
         "plugins": {
             "llm": { "retries": 0 },
-            "provider-opencode-go": { "base_url": format!("{base}"), "routes": { "responses": { "path": "/og" } } },
+            "provider-opencode-go": { "base_url": base, "routes": { "responses": { "path": "/og" } } },
             "provider-openai-compat": { "endpoints": {
                 "openrouter": { "base_url": format!("{base}/openrouter") },
                 "localre": { "base_url": format!("{base}/localre"), "no_key": true, "effort_param": "reasoning_effort",

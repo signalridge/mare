@@ -15,7 +15,7 @@ async fn params_host(env: &mut TestEnv, server: &MockServer, extra: Value) -> Ar
     server.route("/localre", vec![Resp::sse(compat_events(&[compat_text("ok"), compat_stop()]))]);
     let mut config = json!({ "plugins": {
         "llm": { "retries": 0 },
-        "provider-opencode-go": { "base_url": format!("{base}"), "routes": { "responses": { "path": "/og" } } },
+        "provider-opencode-go": { "base_url": base, "routes": { "responses": { "path": "/og" } } },
         "provider-openai-compat": { "endpoints": { "localre": { "base_url": format!("{base}/localre"), "no_key": true,
             "models": [{ "id": "qwen3", "context_window": 32000, "max_output": 8000 }] } } },
     } });
