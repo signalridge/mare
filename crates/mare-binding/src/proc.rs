@@ -127,6 +127,9 @@ pub(crate) const STOP_GRACE: Duration = Duration::from_secs(3);
 pub(crate) const INTERRUPT_WAIT: Duration = Duration::from_secs(1);
 /// How long to wait for the reap and for leftovers of the group after SIGKILL.
 pub(crate) const REAP_TIMEOUT: Duration = Duration::from_secs(2);
+/// Give normal protection cleanup a brief chance to finish without making a finished command
+/// wait indefinitely for procfs visibility. The independent monitor retains the lease afterwards.
+const PROTECTION_CLEANUP_GRACE: Duration = Duration::from_millis(100);
 
 /// Hard stop of a child process tree (SPEC §3.6 part five, after dsh ptc-runtime and Codex
 /// code-mode-host): SIGTERM the group, wait `grace` for the exit, SIGKILL the group, then wait
@@ -529,10 +532,11 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                 if let Some(f) = spill.as_mut() {
                     let _ = f.flush().await;
                 }
-                // Wait for the lease cleanup only after confirmed process exit. An unconfirmed
-                // stop leaves the independent monitor responsible for the still-running child.
+                // Prefer completing ordinary cleanup before returning, but never tie a finished
+                // command to procfs availability. On timeout the independent monitor still owns
+                // the lease and will remove the target only after it can verify the group is gone.
                 if !stop_unconfirmed && let Some(monitor) = monitor {
-                    monitor.finished().await;
+                    let _ = tokio::time::timeout(PROTECTION_CLEANUP_GRACE, monitor.finished()).await;
                 }
                 // what the command left running in the background still ends with the host
                 tree.linger();

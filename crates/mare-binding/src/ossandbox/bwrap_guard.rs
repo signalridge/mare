@@ -333,16 +333,21 @@ fn scan_process_group(proc_root: &Path, group: u32) -> std::io::Result<bool> {
         }
         // ENOENT can be produced by access policy as well as process exit. Retry the whole
         // observation instead of treating any unreadable numeric entry as absent.
-        let stat = std::fs::read_to_string(entry.path().join("stat"))?;
-        let (_, rest) = stat.rsplit_once(") ").ok_or_else(|| std::io::Error::other("invalid process stat"))?;
-        let fields: Vec<_> = rest.split_whitespace().collect();
+        // comm is an arbitrary byte sequence, not necessarily UTF-8. Only the numeric fields
+        // after the final closing parenthesis are interpreted as ASCII.
+        let stat = std::fs::read(entry.path().join("stat"))?;
+        let end = stat
+            .windows(2)
+            .rposition(|bytes| bytes == b") ")
+            .ok_or_else(|| std::io::Error::other("invalid process stat"))?;
+        let fields: Vec<_> = stat[end + 2..].split(|b| b.is_ascii_whitespace()).filter(|f| !f.is_empty()).collect();
         let state = fields.first().ok_or_else(|| std::io::Error::other("missing process state"))?;
         let pgrp = fields
             .get(2)
-            .and_then(|s| s.parse::<u32>().ok())
+            .and_then(|s| std::str::from_utf8(s).ok()?.parse::<u32>().ok())
             .ok_or_else(|| std::io::Error::other("missing process group"))?;
         if pgrp == group {
-            if *state != "Z" && *state != "X" {
+            if *state != b"Z" && *state != b"X" {
                 #[cfg(test)]
                 if force_enoent {
                     continue;
@@ -353,7 +358,7 @@ fn scan_process_group(proc_root: &Path, group: u32) -> std::io::Result<bool> {
             // one-thread zombie group is conclusively inert; missing data is never assumed safe.
             let threads = fields
                 .get(17)
-                .and_then(|s| s.parse::<u32>().ok())
+                .and_then(|s| std::str::from_utf8(s).ok()?.parse::<u32>().ok())
                 .ok_or_else(|| std::io::Error::other("missing process thread count"))?;
             if threads != 1 {
                 #[cfg(test)]
@@ -739,6 +744,58 @@ mod tests {
         std::fs::hard_link(&original, dir.path().join("identity")).unwrap();
         assert!(write_identity(dir.path(), "replacement").is_err());
         assert_eq!(std::fs::read_to_string(original).unwrap(), "keep");
+    }
+
+    #[test]
+    fn stat_scanner_treats_comm_as_bytes_but_rejects_bad_numeric_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid = dir.path().join("123");
+        std::fs::create_dir(&pid).unwrap();
+        let record = |group: &[u8], threads: &[u8]| {
+            let mut fields = vec![b"0".as_slice(); 18];
+            fields[0] = b"Z";
+            fields[2] = group;
+            fields[17] = threads;
+            let mut data = b"123 (a) \xff name) ".to_vec();
+            for field in fields {
+                data.extend_from_slice(field);
+                data.push(b' ');
+            }
+            data
+        };
+        std::fs::write(pid.join("stat"), record(b"123", b"1")).unwrap();
+        assert!(!scan_process_group(dir.path(), 123).unwrap());
+        std::fs::write(pid.join("stat"), record(b"123", b"2")).unwrap();
+        assert!(scan_process_group(dir.path(), 123).unwrap());
+        std::fs::write(pid.join("stat"), record(b"\xff", b"1")).unwrap();
+        assert!(scan_process_group(dir.path(), 123).is_err());
+        std::fs::write(pid.join("stat"), record(b"123", b"\xff")).unwrap();
+        assert!(scan_process_group(dir.path(), 123).is_err());
+    }
+
+    #[test]
+    fn unrelated_non_utf8_process_name_does_not_block_scanning() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Child, Command, Stdio};
+        struct Cleanup(Child);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        if Command::new("python3").arg("--version").output().is_err() || !can_inspect_lifecycle() {
+            eprintln!("skipped: python3 or complete procfs visibility is unavailable");
+            return;
+        }
+        let code = r#"import ctypes,time; assert ctypes.CDLL(None).prctl(15,b'\xff\xfe',0,0,0)==0; print('ready',flush=True); time.sleep(30)"#;
+        let mut child = Cleanup(Command::new("python3").args(["-c", code]).stdout(Stdio::piped()).spawn().unwrap());
+        let mut line = String::new();
+        BufReader::new(child.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "ready");
+        let comm = std::fs::read(format!("/proc/{}/comm", child.0.id())).unwrap();
+        assert!(std::str::from_utf8(&comm).is_err(), "fixture must use a non-UTF-8 name");
+        assert!(group_has_live_processes(u32::MAX).is_ok(), "unrelated names are opaque bytes");
     }
 
     #[test]

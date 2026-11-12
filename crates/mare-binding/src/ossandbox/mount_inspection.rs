@@ -71,13 +71,15 @@ fn validate_proc(table: &[Mount]) -> io::Result<()> {
     if unsafe { libc::statfs(c"/proc".as_ptr(), &mut stat) } != 0 || stat.f_type as u64 != 0x9fa0 {
         return Err(invalid());
     }
-    let status = std::fs::read_to_string("/proc/self/status")?;
+    // Name is an opaque byte string too; decode only the numeric namespace field.
+    let status = std::fs::read("/proc/self/status")?;
     let ids: Vec<u32> = status
-        .lines()
-        .find_map(|l| l.strip_prefix("NSpid:"))
+        .split(|b| *b == b'\n')
+        .find_map(|line| line.strip_prefix(b"NSpid:"))
         .ok_or_else(invalid)?
-        .split_whitespace()
-        .map(|x| x.parse().map_err(|_| invalid()))
+        .split(|b| b.is_ascii_whitespace())
+        .filter(|field| !field.is_empty())
+        .map(|field| std::str::from_utf8(field).map_err(|_| invalid())?.parse().map_err(|_| invalid()))
         .collect::<io::Result<_>>()?;
     if ids.as_slice() != [std::process::id()] {
         return Err(invalid());
@@ -205,6 +207,31 @@ mod tests {
         assert!(!supported_at(&table, Path::new("/tmp/registry")).unwrap());
         let stacked = vec![mount("/", b"ext4"), mount("/workspace", b"tmpfs"), mount("/workspace", b"overlay")];
         assert!(!supported_at(&stacked, Path::new("/workspace/project")).unwrap());
+    }
+
+    #[test]
+    fn non_utf8_own_process_name_does_not_hide_pid_view() {
+        if std::env::var_os("MARE_S7_NONUTF8_SELF").is_some() {
+            if visible_proc().is_err() {
+                eprintln!("skipped: complete procfs visibility is unavailable");
+                return;
+            }
+            std::fs::write("/proc/self/comm", b"\xffself").unwrap();
+            assert!(std::str::from_utf8(&std::fs::read("/proc/self/status").unwrap()).is_err());
+            assert!(visible_proc().is_ok(), "only the ASCII NSpid field must be decoded");
+            assert!(super::super::bwrap_guard::group_has_live_processes(u32::MAX).is_ok());
+            return;
+        }
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ossandbox::mount_inspection::tests::non_utf8_own_process_name_does_not_hide_pid_view",
+                "--nocapture",
+            ])
+            .env("MARE_S7_NONUTF8_SELF", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     #[test]

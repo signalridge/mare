@@ -632,7 +632,11 @@ async fn missing_mare_is_protected_for_processes_and_file_tools() {
         assert_ne!(attempt, 0, "sandboxed shell must not create .mare/init.lua");
         assert_eq!(std::fs::read_to_string(env.cwd.join("ordinary.txt")).unwrap(), "ok");
         assert!(!env.cwd.join(".mare/init.lua").exists());
-        assert!(!env.cwd.join(".mare").exists(), "the synthetic mount point must not remain in the workspace");
+        for _ in 0..200 {
+            if !env.cwd.join(".mare").exists() { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(!env.cwd.join(".mare").exists(), "the synthetic mount point must eventually be removed");
         h.shutdown().await;
     }).await
 }
@@ -1111,4 +1115,116 @@ async fn protected_process_and_terminal_keep_wait_and_kill_semantics() {
         h.shutdown().await;
     })
     .await
+}
+
+/// A finished command returns even if lifecycle visibility becomes unavailable; cleanup waits.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn finished_run_returns_while_protection_cleanup_waits_for_procfs() {
+    if std::env::var_os("MARE_S7_PROC_CHANGE_CHILD").is_some() {
+        local(async {
+            let env = TestEnv::new().await;
+            let h = host(&env).await;
+            if mechanism(&h).await != "bwrap" {
+                eprintln!("skipped: bubblewrap is unavailable in the test namespace");
+                return h.shutdown().await;
+            }
+            global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+            let can_protect: bool = eval(&h, r#"
+                local policy = mare.proc.sandbox.policy({level = "workspace-write", network = true})
+                for _, cap in ipairs(policy.unavailable or {}) do if cap == "fs_protect" then return false end end
+                return true
+            "#).await;
+            if !can_protect {
+                eprintln!("skipped: full protected-target capability is unavailable in the test namespace");
+                return h.shutdown().await;
+            }
+            let result = tokio::time::timeout(std::time::Duration::from_secs(3), eval::<(i64, String)>(
+                &h,
+                r#"
+                mare.task.spawn(function()
+                    while not mare.fs.exists(CWD .. "/ready") do mare.task.sleep(10) end
+                    local result = mare.proc.run({cmd = "mount", args = {"-o", "remount,hidepid=2", "/proc"}})
+                    assert(result.code == 0, "procfs remount must succeed")
+                    mare.fs.write(CWD .. "/release", "go")
+                end)
+                local result = mare.proc.run({cmd = "sh", args = {"-c", "touch ready; while [ ! -f release ]; do sleep .01; done; printf done"}, sandbox = {level = "workspace-write", network = true}})
+                return result.code, result.stdout
+                "#,
+            )).await.expect("finished command must not wait indefinitely for procfs recovery");
+            assert_eq!(result, (0, "done".to_string()));
+            assert!(env.cwd.join(".mare").is_dir(), "unverified cleanup must retain its target");
+            assert!(std::process::Command::new("mount").args(["-o", "remount,hidepid=0", "/proc"]).status().unwrap().success());
+            for _ in 0..300 {
+                if !env.cwd.join(".mare").exists() { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert!(!env.cwd.join(".mare").exists(), "cleanup should finish after visibility recovers");
+            h.shutdown().await;
+        }).await;
+        return;
+    }
+    let args = ["--user", "--map-root-user", "--pid", "--mount", "--fork", "--mount-proc"];
+    let usable = std::process::Command::new("unshare")
+        .args(args)
+        .args(["sh", "-c", "mount -o remount,hidepid=2 /proc && mount -o remount,hidepid=0 /proc"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !usable {
+        eprintln!("skipped: a private procfs cannot be remounted");
+        return;
+    }
+    let status = std::process::Command::new("unshare")
+        .args(args)
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "suite::sandbox::finished_run_returns_while_protection_cleanup_waits_for_procfs",
+            "--nocapture",
+        ])
+        .env("MARE_S7_PROC_CHANGE_CHILD", "1")
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+/// An unrelated process name is opaque bytes and must not block a sandboxed command.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn unrelated_non_utf8_process_does_not_block_sandboxed_run() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Command, Stdio};
+    struct Cleanup(Child);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    local(async {
+        if Command::new("python3").arg("--version").output().is_err() { return; }
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        if mechanism(&h).await != "bwrap" { return h.shutdown().await; }
+        let can_protect: bool = eval(&h, r#"
+            local policy = mare.proc.sandbox.policy({level = "workspace-write", network = true})
+            for _, cap in ipairs(policy.unavailable or {}) do if cap == "fs_protect" then return false end end
+            return true
+        "#).await;
+        if !can_protect { eprintln!("skipped: full protected-target capability is unavailable"); return h.shutdown().await; }
+        let code = r#"import ctypes,time; assert ctypes.CDLL(None).prctl(15,b'\xff\xfe',0,0,0)==0; print('ready',flush=True); time.sleep(30)"#;
+        let mut child = Cleanup(Command::new("python3").args(["-c", code]).stdout(Stdio::piped()).spawn().unwrap());
+        let mut line = String::new();
+        BufReader::new(child.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "ready");
+        assert!(std::str::from_utf8(&std::fs::read(format!("/proc/{}/comm", child.0.id())).unwrap()).is_err());
+        let result: (i64, String, String) = eval(&h, r#"
+            local result = mare.proc.run({cmd = "sh", args = {"-c", "printf ok"}, sandbox = {level = "workspace-write", network = true}})
+            return result.code, result.stdout, result.sandbox.enforcement
+        "#).await;
+        assert_eq!(result, (0, "ok".into(), "full".into()));
+        h.shutdown().await;
+    }).await
 }
