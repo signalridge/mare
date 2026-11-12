@@ -250,6 +250,37 @@ async fn a_single_message_larger_than_the_window_fails_without_replacing() {
     .await
 }
 
+/// Manual compaction does nothing when the whole conversation fits in the retained tail.
+#[tokio::test]
+async fn manual_compaction_with_no_cut_keeps_history_and_sends_no_request() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "stages": ["local"], "keep_recent_tokens": 32000 } } });
+        let h = env.host().faux(json!([{ "text": "short summary" }])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(&h, RECORD_REQUESTS).await;
+        let (ok, err, before, after, requests): (bool, String, String, String, i64) = eval(
+            &h,
+            r#"
+            A:set_messages(nil, {
+              { role = "user", content = { { type = "text", text = string.rep("hello ", 200) } } },
+              { role = "assistant", content = { { type = "text", text = string.rep("answer ", 200) } } },
+            })
+            local before = mare.json.encode(A:messages())
+            local ok, err = K:run(nil)
+            return ok == true, tostring(err), before, mare.json.encode(A:messages()), #SENT"#,
+        )
+        .await;
+        assert!(!ok && err.contains("nothing to compact"), "{err}");
+        assert_eq!(requests, 0, "a no-op must not send a model request");
+        assert_eq!(before, after, "a no-op must preserve the conversation exactly");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// /compact twice with nothing new: no model call and the kept user messages stay (pi
 /// compaction.ts:901); a later compaction lets earlier kept messages compete again (Codex
 /// compact.rs:526-545); the previous summary is sent once, without mare's footer and lists.

@@ -101,10 +101,6 @@ return function(D)
 		-- already exceed the target, no retained-history choice can possibly converge.
 		local empty_envelope = SUMMARY_PREFIX .. SUMMARY_SUFFIX
 		local minimum = D.overhead() + msg_tokens({ content = { { type = "text", text = empty_envelope } } })
-		if minimum > D.threshold() * 0.9 then
-			st.exhausted = true
-			return nil, "fixed request overhead leaves no room for a summary below the target"
-		end
 		-- mid-turn (Codex compact.rs InitialContextInjection::BeforeLastUserMessage): the agent is
 		-- inside a turn, between its tool results and the next request. The model is trained to
 		-- see the summary as the last item then, so nothing is kept after it: the whole turn goes
@@ -131,6 +127,11 @@ return function(D)
 			cut = #msgs + 1
 		end
 		if not cut or cut <= 1 then
+			-- Manual /compact preserves the previous no-op when the first retention budget
+			-- contains the whole conversation. Automatic pressure recovery may still shrink it.
+			if st.reason == "manual" and attempt == 1 then
+				return nil, "nothing to compact"
+			end
 			if attempt < 3 then
 				st.local_attempt = attempt + 1
 				return nil, nil, "retry"
@@ -143,11 +144,18 @@ return function(D)
 			return nil, "nothing to compact"
 		end
 		if cut <= start and (not prev or estimate(msgs) + D.overhead() <= D.threshold() * 0.9) then
+			if st.reason == "manual" and attempt == 1 then
+				return nil, "nothing to compact"
+			end
 			if not prev and attempt < 3 then
 				st.local_attempt = attempt + 1
 				return nil, nil, "retry"
 			end
 			return nil, "nothing to compact"
+		end
+		if minimum > D.threshold() * 0.9 then
+			st.exhausted = true
+			return nil, "fixed request overhead leaves no room for a summary below the target"
 		end
 		-- Select only tiers whose fixed cost fits even with an empty summary. The final
 		-- tier uses a minimal latest-user message: an optimistic feasibility bound.
