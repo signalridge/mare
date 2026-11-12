@@ -206,6 +206,8 @@ strip = false
 | `mare.ui` | 组件树（`ui.Line` / `ui.Span` / `ui.Paragraph` / `ui.List` / `ui.Markdown` / `ui.Diff` …）、组件区 widget 和弹窗的注册、`invalidate`、状态栏 segment、输入框 hook、快捷键（详见第 6 节） |
 | `mare.store` | 会话 JSONL 的追加和读取；会话索引的更新和查询（不暴露 SQL） |
 
+`mare.task.select` 并行运行分支；首个分支结束后先中止其余分支、等待其 Lua 任务结束和关闭作用域，再返回首个分支的结果或错误；被取消分支的关闭错误不替代胜出结果。外层取消 select 时请求中止所有分支，清理在运行时处理取消后完成。同步代码和关闭钩子可能拖慢返回；独立 spawn 的任务、阻塞线程、子进程和远端副作用可能在 Lua 任务结束后继续，不能以 join 证明它们已停止。
+
 OAuth token 照 pi 存进 `~/.config/mare/auth.json`（权限 0600），不接系统钥匙串。
 
 重活（解析、diff、渲染、网络）都在原语里做，Lua 只负责调度和决策。不提供逐 token 的插件 hook，流式输出按块回调。

@@ -41,7 +41,11 @@ function mare.task.sleep(ms, cancel) end
 function mare.task.channel() end
 ---@return mare.Token
 function mare.task.token() end
---- Run functions concurrently; returns the index and results of the first to finish.
+--- Run functions concurrently; abort losing branches and wait for their Lua tasks to finish
+--- before returning the first branch's index and results. Cancelling select requests abort of
+--- every branch. A losing branch's cancellation or closing error does not replace the winner.
+--- Synchronous code and closing hooks can delay cleanup; separately spawned tasks,
+--- blocking work, processes and remote side effects may continue after the Lua task ends.
 ---@async
 ---@param ... async fun(): any
 ---@return integer, any ...

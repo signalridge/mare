@@ -34,6 +34,7 @@ mod session;
 mod shutdown_trees;
 mod status;
 mod subagents;
+mod task_select;
 mod tools;
 mod trust;
 mod tui;

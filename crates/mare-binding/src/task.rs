@@ -3,12 +3,58 @@
 use std::time::Duration;
 
 use futures_util::future::select_all;
-use mlua::{AnyUserData, Function, Lua, MultiValue, Table, UserData, UserDataMethods, Value};
+use mlua::{AnyUserData, Function, Lua, MultiValue, Table, Thread, UserData, UserDataMethods, Value};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 pub use mare_shared::lua::TaskHandle;
+
+/// A dropped select must not detach any of the tasks it created.
+struct AbortBranches(Vec<AbortHandle>);
+
+impl Drop for AbortBranches {
+    fn drop(&mut self) {
+        for task in &self.0 {
+            task.abort();
+        }
+    }
+}
+
+/// Context-bound threads are not recyclable mlua AsyncThreads. Explicitly close them before
+/// unbinding the execution context, including when the branch future is dropped.
+struct ContextThreadCleanup {
+    lua: Lua,
+    thread: Thread,
+    noop: Function,
+}
+
+impl Drop for ContextThreadCleanup {
+    fn drop(&mut self) {
+        if let Err(e) = self.thread.reset(self.noop.clone()) {
+            tracing::warn!("select branch cleanup failed: {e}");
+        }
+        let _ = mare_shared::exec_ctx::bind(&self.lua, &self.thread, None);
+    }
+}
+
+async fn run_select_branch(lua: &Lua, context: Option<Table>, f: Function) -> mlua::Result<MultiValue> {
+    match context {
+        None => f.call_async::<MultiValue>(()).await,
+        Some(context) => {
+            let thread = lua.create_thread(f)?;
+            mare_shared::exec_ctx::bind(lua, &thread, Some(context))?;
+            let cleanup = ContextThreadCleanup {
+                lua: lua.clone(),
+                thread: thread.clone(),
+                noop: lua.create_function(|_, ()| Ok(()))?,
+            };
+            let result = thread.into_async::<MultiValue>(())?.await;
+            drop(cleanup);
+            result
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct Token(pub CancellationToken);
@@ -113,15 +159,20 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                     .into_iter()
                     .map(|f| {
                         let (lua, ectx) = (lua.clone(), ectx.clone());
-                        tokio::task::spawn_local(async move {
-                            mare_shared::exec_ctx::call_in::<MultiValue>(&lua, ectx, f, ()).await
-                        })
+                        tokio::task::spawn_local(async move { run_select_branch(&lua, ectx, f).await })
                     })
                     .collect();
+                let abort = AbortBranches(handles.iter().map(JoinHandle::abort_handle).collect());
                 let (res, idx, rest) = select_all(handles).await;
-                for h in rest {
+                for h in &rest {
                     h.abort();
                 }
+                // Completion of a losing Lua task precedes the result, though separately spawned
+                // tasks, blocking work, remote requests and OS side effects may outlive it.
+                for h in rest {
+                    let _ = h.await;
+                }
+                drop(abort);
                 let vals = res.map_err(|e| mlua::Error::runtime(e.to_string()))??;
                 let mut out = MultiValue::new();
                 out.push_back(Value::Integer(idx as i64 + 1));
