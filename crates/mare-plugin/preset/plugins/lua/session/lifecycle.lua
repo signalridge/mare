@@ -58,7 +58,7 @@ return function(D)
 		-- Keep the current writer open while reading its own session. A concurrent turn must not
 		-- lose its journal or fail because this load temporarily owns its lock.
 		local revision = { leaf = S.leaf, count = #S.list, file = S.file }
-		local reuse = S.file ~= nil and S.path == path
+		local reuse = S.file ~= nil and S.file:matches_path(path)
 		local opened, f
 		if reuse then
 			opened, f = true, S.file
@@ -141,6 +141,9 @@ return function(D)
 		D.store.require_idle()
 		if S.id ~= owner or S.leaf ~= revision.leaf or #S.list ~= revision.count or S.file ~= revision.file then
 			error("Cannot switch sessions: the active session changed", 0)
+		end
+		if reuse and not f:matches_path(path) then
+			error("Cannot reload session: the file changed while it was being read", 0)
 		end
 		if reuse then
 			S.file = nil

@@ -111,6 +111,10 @@ impl UserData for LuaSessionFile {
             check_handle_read(lua, this)?;
             Ok(this.file.lock().unwrap().as_ref().ok_or_else(closed)?.path().to_string_lossy().into_owned())
         });
+        m.add_method("matches_path", |lua, this, path: String| {
+            host_only(lua, "matches_path")?;
+            Ok(this.file.lock().unwrap().as_ref().ok_or_else(closed)?.matches_path(Path::new(&path)))
+        });
     }
 }
 

@@ -40,8 +40,8 @@ mare.store = {}
 ---@type string
 mare.store.root = ""
 --- Open a session for writing (SPEC §3.6): a non-blocking flock on `<path>.lock` (re-checked
---- against the inode at that path) first, then strict validation and migration of an old
---- format (keeping `<path>.v<N>.bak`) — all under the lock. Fails with "session locked by
+--- against the inode at that path) first, then strict validation of the current format — all
+--- under the lock. Unsupported versions are refused unchanged. Fails with "session locked by
 --- another process", "session is already open in this process" (a second open here is refused
 --- until the first handle is closed) or "session file is corrupt" (file untouched). A torn final
 --- entry is cut before the first append. With a resume checkpoint in the session index (length
@@ -62,7 +62,7 @@ mare.store.root = ""
 --- The host admits that call into `mare.exec.run` once after the write and fsync succeed.
 ---@param path string
 ---@param opts? {existing?: boolean, auxiliary?: boolean}
----@return {append: fun(self, entry: table, opts?: {sync?: boolean, ack?: string}), append_batch: fun(self, entries: table[], opts?: {sync?: boolean, ack?: string}), activate: fun(self), flush: fun(self): boolean, close: fun(self), path: fun(self): string, checkpoint: async fun(self): boolean, stats: fun(self): {scanned_from: integer, checkpoint_mismatch: boolean, torn_bytes: integer}}
+---@return {append: fun(self, entry: table, opts?: {sync?: boolean, ack?: string}), append_batch: fun(self, entries: table[], opts?: {sync?: boolean, ack?: string}), activate: fun(self), flush: fun(self): boolean, close: fun(self), path: fun(self): string, matches_path: fun(self, path: string): boolean, checkpoint: async fun(self): boolean, stats: fun(self): {scanned_from: integer, checkpoint_mismatch: boolean, torn_bytes: integer}}
 function mare.store.open(path, opts) end
 --- Read all entries, lock-free, up to the end as of the call; an unterminated final entry
 --- (still being written, or torn) never counts. Strict: any other unparseable line is an error

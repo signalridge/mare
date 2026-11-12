@@ -31,6 +31,16 @@ pub struct LockGuard {
     key: PathBuf,
 }
 
+impl LockGuard {
+    /// Check the actual locked file, including names that differ by case or separators.
+    pub(crate) fn matches_path(&self, session_path: &Path) -> bool {
+        if !cfg!(any(unix, windows)) {
+            return false;
+        }
+        matches!((file_id(&self._file), path_id(&lock_path(session_path))), (Ok(a), Ok(b)) if a == b)
+    }
+}
+
 impl Drop for LockGuard {
     fn drop(&mut self) {
         if let Ok(mut g) = OPEN.lock()
@@ -81,7 +91,7 @@ pub fn file_identity(path: &Path) -> Option<String> {
 }
 
 /// [`file_id`] of the file currently at `path`.
-fn path_id(path: &Path) -> std::io::Result<(u64, u64)> {
+pub(crate) fn path_id(path: &Path) -> std::io::Result<(u64, u64)> {
     file_id(&File::open(path)?)
 }
 

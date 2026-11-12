@@ -7,6 +7,35 @@ use crate::session_file::FAIL_NEXT_SYNC;
 use serde_json::json;
 
 #[test]
+fn writer_matches_equivalent_spelling_but_not_hardlinks_or_replaced_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let mut writer = SessionFile::open(&path).unwrap();
+    writer.append(&json!({"type":"session","version":2,"id":"s"}), true).unwrap();
+    let alternate = std::path::PathBuf::from(format!("{}/./session.jsonl", dir.path().display()));
+    assert!(writer.matches_path(&alternate), "different spelling of the same lock path must match");
+    let alias = dir.path().join("hardlink.jsonl");
+    std::fs::hard_link(&path, &alias).unwrap();
+    assert!(!writer.matches_path(&alias), "a different lock name must not reuse this writer");
+    std::fs::rename(&path, dir.path().join("old.jsonl")).unwrap();
+    std::fs::write(&path, SESSION).unwrap();
+    assert!(!writer.matches_path(&path), "a replacement file must not reuse the old handle");
+}
+
+#[cfg(unix)]
+#[test]
+fn writer_does_not_match_a_replaced_lock_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let mut writer = SessionFile::open(&path).unwrap();
+    writer.append(&json!({"type":"session","version":2,"id":"s"}), true).unwrap();
+    let lock = lock_path(&path);
+    std::fs::rename(&lock, dir.path().join("old.lock")).unwrap();
+    std::fs::write(&lock, "replacement").unwrap();
+    assert!(!writer.matches_path(&path), "a different lock inode must not reuse the writer");
+}
+
+#[test]
 fn session_lock_is_exclusive_across_handles() {
     // a child forked by another test inherits our fds until it execs, keeping the flock alive
     let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());

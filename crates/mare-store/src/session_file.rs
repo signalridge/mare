@@ -114,6 +114,12 @@ impl SessionFile {
         &self.path
     }
 
+    /// Reuse is safe only when the target has the same lock name and still names this handle.
+    pub fn matches_path(&self, path: &Path) -> bool {
+        self._lock.matches_path(path)
+            && matches!((crate::lock::file_id(&self.file), crate::lock::path_id(path)), (Ok(a), Ok(b)) if a == b)
+    }
+
     /// A resume checkpoint of everything written so far (fsyncs pending writes first). `None`
     /// after a failed write that could not be rolled back, or when the file's length isn't what
     /// this handle wrote. The caller records it in the session index.
