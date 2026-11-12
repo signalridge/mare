@@ -66,6 +66,7 @@ impl Policy {
         }
         t.set("roots", s(&self.writable))?;
         t.set("readable", s(&self.readable))?;
+        t.set("deny_read", self.deny_read.iter().map(|d| d.input.to_string_lossy().into_owned()).collect::<Vec<_>>())?;
         t.set("restrict_read", self.restrict_read)?;
         if self.reads_pinned {
             t.set("reads_pinned", true)?;

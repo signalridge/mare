@@ -5,6 +5,8 @@
 pub enum Cap {
     /// reads restricted to allowed roots
     FsRead,
+    /// explicit paths hidden from reads even when their parent is readable
+    FsDenyRead,
     /// writes restricted to allowed roots
     FsWrite,
     /// protected workspace metadata remains unwritable by confined processes
@@ -18,12 +20,20 @@ pub enum Cap {
 }
 
 impl Cap {
-    pub const ALL: [Self; 6] =
-        [Self::FsRead, Self::FsWrite, Self::FsProtect, Self::NetBlock, Self::NetProxy, Self::UnixSocket];
+    pub const ALL: [Self; 7] = [
+        Self::FsRead,
+        Self::FsDenyRead,
+        Self::FsWrite,
+        Self::FsProtect,
+        Self::NetBlock,
+        Self::NetProxy,
+        Self::UnixSocket,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::FsRead => "fs_read",
+            Self::FsDenyRead => "fs_deny_read",
             Self::FsWrite => "fs_write",
             Self::FsProtect => "fs_protect",
             Self::NetBlock => "net_block",
@@ -35,6 +45,7 @@ impl Cap {
     pub(super) fn why(self) -> &'static str {
         match self {
             Self::FsRead => "reads restricted to the allowed roots",
+            Self::FsDenyRead => "explicit denied-read paths hidden from processes",
             Self::FsWrite => "writes restricted to the writable roots",
             Self::FsProtect => "protected workspace metadata blocked from process writes",
             Self::NetBlock => "the network blocked by the kernel",
@@ -49,6 +60,7 @@ impl Cap {
         Ok(match name {
             "network" => vec![Self::NetBlock, Self::NetProxy, Self::UnixSocket],
             "read" | "fs_read" => vec![Self::FsRead],
+            "fs_deny_read" => vec![Self::FsDenyRead],
             "write" | "fs_write" => vec![Self::FsWrite],
             "fs_protect" => vec![Self::FsProtect],
             "net_block" => vec![Self::NetBlock],
@@ -56,7 +68,7 @@ impl Cap {
             "unix_socket" | "unix" => vec![Self::UnixSocket],
             o => {
                 return Err(format!(
-                    "accept_partial: unknown capability `{o}` (fs_read, fs_write, fs_protect, net_block, net_proxy, unix_socket, \
+                    "accept_partial: unknown capability `{o}` (fs_read, fs_deny_read, fs_write, fs_protect, net_block, net_proxy, unix_socket, \
                      network)"
                 ));
             }

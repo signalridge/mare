@@ -35,11 +35,13 @@ return {
 		-- extra writable roots for `auto` (existing absolute directories; missing ones are skipped)
 		writable = {},
 		readable = {},
+		-- Explicit paths excluded from reads. Empty by default; paths must exist and are literal.
+		deny_read = {},
 		-- `auto` network: true (open) | false | { default = "deny", allow = {...}, allow_local = false }
 		network = true,
 		-- sandbox dimensions you accept as unenforced when this platform's backend can't provide
 		-- them (SPEC §5.9: otherwise such calls are refused with SANDBOX_INSUFFICIENT), e.g.
-		-- { "network" }; names: fs_read, fs_write, fs_protect, net_block, net_proxy, unix_socket, network.
+		-- { "network" }; names: fs_read, fs_deny_read, fs_write, fs_protect, net_block, net_proxy, unix_socket, network.
 		-- nil (default): {} everywhere except Windows' default tier (no `mare sandbox setup`),
 		-- where it is { "network" } — after dsh: run, mark PARTIAL, file writes stay strict.
 		-- An explicit {} always means strict refusal.
@@ -64,7 +66,7 @@ return {
 		-- persisted rules ("always allow"); default <state>/permissions.json
 		rules_file = nil,
 		-- extra presets (SPEC §1 "能增补"): name → { like = "read-only"|"auto"|"full-access"
-		--   (approval behaviour), level?, label?, desc?, writable?, readable?, network? }
+		--   (approval behaviour), level?, label?, desc?, writable?, readable?, deny_read?, network? }
 		-- an entry named like a built-in overrides its label / description / sandbox fields
 		presets = {},
 		-- command parsing (SPEC §5.9 part five): extra fixed redirect targets that keep a command

@@ -244,13 +244,22 @@ pub struct LuaIndex(Arc<Index>);
 impl UserData for LuaIndex {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         // refresh{min_interval_ms = 1000} -> generation
-        m.add_async_method("refresh", |_, this, opts: Option<Table>| async move {
-            let ms = opts.and_then(|o| o.get::<Option<u64>>("min_interval_ms").ok().flatten()).unwrap_or(1000);
-            let idx = this.0.clone();
-            tokio::task::spawn_blocking(move || idx.refresh(Duration::from_millis(ms))).await.map_err(rt_err)
+        m.add_async_method("refresh", |lua, this, opts: Option<Table>| {
+            let allowed = crate::exec_ctx::check(&lua, "read", &this.0.root.to_string_lossy())
+                .and_then(|()| crate::exec_ctx::refuse_deny_read(&lua, "file index refresh"));
+            async move {
+                allowed?;
+                let ms = opts.and_then(|o| o.get::<Option<u64>>("min_interval_ms").ok().flatten()).unwrap_or(1000);
+                let idx = this.0.clone();
+                tokio::task::spawn_blocking(move || idx.refresh(Duration::from_millis(ms))).await.map_err(rt_err)
+            }
         });
         // files() -> relative paths (directories end in "/" with `dirs`)
-        m.add_method("files", |_, this, ()| Ok(this.0.files()));
+        m.add_method("files", |lua, this, ()| {
+            crate::exec_ctx::check(lua, "read", &this.0.root.to_string_lossy())?;
+            crate::exec_ctx::refuse_deny_read(lua, "file index files")?;
+            Ok(this.0.files())
+        });
     }
 }
 

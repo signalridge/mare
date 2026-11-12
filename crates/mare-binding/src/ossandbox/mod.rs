@@ -45,6 +45,7 @@ mod bwrap_guard;
 mod bwrap_lifecycle;
 mod caps;
 mod classify;
+mod deny_path;
 pub mod deny_read;
 mod landlock;
 mod level;
@@ -139,6 +140,8 @@ pub struct Policy {
     /// every canonical writable root (root + extra + temp areas); empty under read-only
     pub writable: Vec<PathBuf>,
     pub readable: Vec<PathBuf>,
+    /// Explicit denied-read paths and the identities observed at policy construction.
+    pub deny_read: Vec<DenyReadPath>,
     pub restrict_read: bool,
     /// the read set is `readable` alone: writable roots granted on top don't add reads (an
     /// escalation kept sandboxed for the session's denied reads, [`crate::deny_read`])
@@ -151,6 +154,13 @@ pub struct Policy {
     pub unix_sockets: Vec<PathBuf>,
     /// dimensions the user explicitly accepted as unenforced (`accept_partial`)
     pub accept_partial: Vec<Cap>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DenyReadPath {
+    pub input: PathBuf,
+    pub target: PathBuf,
+    pub identity: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,6 +199,9 @@ impl Denial {
 
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod s8_tests;
 
 #[cfg(all(test, windows))]
 mod win_tests;

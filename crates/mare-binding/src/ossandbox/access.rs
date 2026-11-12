@@ -10,6 +10,17 @@ use crate::realpath::{dangling_link, expand, path_within, resolve};
 
 impl Policy {
     pub fn can_write(&self, path: &Path) -> bool {
+        if !self.deny_read.is_empty() {
+            if self.deny_read.iter().any(|d| super::deny_path::validate(d).is_err()) {
+                return false;
+            }
+            let Some(p) = super::deny_path::access_path(path) else { return false };
+            // Mutation of a denied path or one of its ancestors can move protected content
+            // into view; snapshots also read pre-existing contents during writes and renames.
+            if self.deny_read.iter().any(|d| path_within(&p, &d.target) || path_within(&d.target, &p)) {
+                return false;
+            }
+        }
         // a symlink whose target doesn't exist counts as outside the sandbox (oh-my-pi): writing
         // through it would create the target wherever it points
         if dangling_link(path) {
@@ -30,6 +41,15 @@ impl Policy {
     }
 
     pub fn can_read(&self, path: &Path) -> bool {
+        if !self.deny_read.is_empty() {
+            if self.deny_read.iter().any(|d| super::deny_path::validate(d).is_err()) {
+                return false;
+            }
+            let Some(p) = super::deny_path::access_path(path) else { return false };
+            if self.deny_read.iter().any(|d| path_within(&p, &d.target)) {
+                return false;
+            }
+        }
         if !self.restrict_read {
             return true;
         }

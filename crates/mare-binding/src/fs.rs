@@ -757,11 +757,13 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
         lua.create_async_function(move |lua, p: String| {
             let dir = resolve(&c, &p);
             let denied = crate::exec_ctx::check(&lua, "read", &dir.to_string_lossy());
+            let policy = crate::exec_ctx::active(&lua)?.map(|a| a.policy);
             async move {
                 denied?;
                 let mut v: Vec<(String, bool)> = tokio::task::spawn_blocking(move || match std::fs::read_dir(dir) {
                     Ok(rd) => rd
                         .flatten()
+                        .filter(|e| policy.as_ref().is_none_or(|p| p.can_read(&e.path())))
                         .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path().is_dir()))
                         .collect(),
                     Err(_) => vec![],
@@ -787,8 +789,10 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
         lua.create_async_function(move |lua, (p, opts): (Option<String>, Option<Table>)| {
             let root = resolve(&c, p.as_deref().unwrap_or("."));
             let denied = crate::exec_ctx::check(&lua, "read", &root.to_string_lossy());
+            let recursive = crate::exec_ctx::refuse_deny_read(&lua, "mare.fs.walk");
             async move {
                 denied?;
+                recursive?;
                 let get_b =
                     |k: &str, d: bool| opts.as_ref().and_then(|o| o.get::<Option<bool>>(k).ok().flatten()).unwrap_or(d);
                 let globs: Option<Vec<String>> = match opts.as_ref().map(|o| o.get::<Value>("glob")).transpose()? {
@@ -817,6 +821,7 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
         lua.create_function(move |lua, (p, opts): (Option<String>, Option<Table>)| {
             let root = resolve(&c, p.as_deref().unwrap_or("."));
             crate::exec_ctx::check(lua, "read", &root.to_string_lossy())?;
+            crate::exec_ctx::refuse_deny_read(lua, "mare.fs.index")?;
             let get_b =
                 |k: &str, d: bool| opts.as_ref().and_then(|o| o.get::<Option<bool>>(k).ok().flatten()).unwrap_or(d);
             let o = super::fileindex::Opts {

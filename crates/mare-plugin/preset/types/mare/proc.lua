@@ -131,6 +131,7 @@ function Process:kill(sig) end
 ---@field write? string[] replace the workspace root with these writable dirs
 ---@field roots? string[] (normalized output) every effective writable root
 ---@field readable? string[] extra readable dirs (matters with restrict_read)
+---@field deny_read? string[] literal existing files or directories excluded from reads; their identities are rechecked at spawn
 ---@field restrict_read? boolean only system roots + writable + readable are readable
 ---@field reads_pinned? boolean keep readable roots fixed instead of adding writable roots
 ---@field network? boolean|mare.SandboxNetwork
@@ -141,10 +142,10 @@ function Process:kill(sig) end
 ---@field marker? string (normalized output) the denial marker for this level
 ---@alias mare.SandboxSpec boolean|mare.SandboxLevel|"current"|mare.SandboxPolicy
 --- A sandbox capability dimension (SPEC §5.9 part one). A policy requires fs_write (always),
---- fs_protect (protected paths under writable workspace roots), fs_read (restrict_read), net_block (network = false) or net_proxy (domain filtering) plus
+--- fs_protect (protected paths under writable workspace roots), fs_read (restrict_read), fs_deny_read (deny_read paths), net_block (network = false) or net_proxy (domain filtering) plus
 --- unix_socket (any restricted network); a backend lacking one refuses the call
 --- (`SANDBOX_INSUFFICIENT: …`) unless it is in `accept_partial`.
----@alias mare.SandboxCap "fs_read"|"fs_write"|"fs_protect"|"net_block"|"net_proxy"|"unix_socket"|"network"|"read"|"write"
+---@alias mare.SandboxCap "fs_read"|"fs_deny_read"|"fs_write"|"fs_protect"|"net_block"|"net_proxy"|"unix_socket"|"network"|"read"|"write"
 --- What a sandbox actually enforces here: every required dimension is in `enforced` or
 --- `unavailable`; `enforcement` is "partial" only when something required is unavailable, which
 --- happens only for dimensions the policy listed in `accept_partial`.

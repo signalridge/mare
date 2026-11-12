@@ -643,8 +643,13 @@ fn check_supported(policy: &Policy, b: Backend, missing: &[Cap]) -> mlua::Result
     }
     if !refused.is_empty() {
         let dims = refused.iter().map(|c| format!("{} ({})", c.name(), c.why())).collect::<Vec<_>>().join(", ");
+        let detail = if refused.contains(&Cap::FsDenyRead) {
+            format!("; {}", super::deny_path::gap_reason(b, policy.profile.is_some()))
+        } else {
+            String::new()
+        };
         return Err(rt_err(format!(
-            "{SANDBOX_INSUFFICIENT}: the {} sandbox can't enforce what this call requires: {dims}; refusing to run \
+            "{SANDBOX_INSUFFICIENT}: the {} sandbox can't enforce what this call requires: {dims}{detail}; refusing to run \
              with weaker constraints. To run anyway with these left unenforced, accept them explicitly: \
              mare.plugin(\"permissions\", {{ accept_partial = {{ {} }} }})",
             b.name(),

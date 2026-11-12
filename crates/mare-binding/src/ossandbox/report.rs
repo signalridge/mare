@@ -128,6 +128,9 @@ impl Policy {
         {
             t.set("reads", note)?;
         }
+        if missing.contains(&Cap::FsDenyRead) {
+            t.set("denied_reads", super::deny_path::gap_reason(b, self.profile.is_some()))?;
+        }
         if b == (Backend::Landlock { partial: true }) {
             // older ABI (< 3): truncate(2) isn't covered — still write-restricted otherwise
             t.set("note", "landlock ABI < 3: file truncation is not restricted")?;

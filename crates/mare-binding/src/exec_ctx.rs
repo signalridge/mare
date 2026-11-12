@@ -262,6 +262,14 @@ pub fn refuse_unconfinable(lua: &Lua, what: &str) -> mlua::Result<()> {
     }
 }
 
+/// Refuse a tool operation whose implicit file accesses cannot be checked per path yet.
+pub fn refuse_deny_read(lua: &Lua, what: &str) -> mlua::Result<()> {
+    if active(lua)?.is_some_and(|a| !a.policy.deny_read.is_empty()) {
+        return Err(rt_err(format!("sandbox: {what} cannot be safely confined with deny_read")));
+    }
+    Ok(())
+}
+
 /// `mare.exec`: `run(ctx, fn, ...)` runs `fn` in a fresh thread tagged with `ctx` (used by the
 /// tools service for every tool call), `current()`, `check(op, target)`; plus context
 /// inheritance for `coroutine.create/wrap` and checks on the raw stdlib escape hatches

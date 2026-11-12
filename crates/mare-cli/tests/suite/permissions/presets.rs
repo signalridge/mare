@@ -31,6 +31,35 @@ async fn presets_map_to_sandbox_levels_and_badges() {
 }
 
 #[tokio::test]
+async fn explicit_deny_read_reaches_builtin_and_custom_presets() {
+    local(async {
+        let env = TestEnv::new().await;
+        let first = env.cwd.join("first");
+        let second = env.cwd.join("second");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let h = host(
+            &env,
+            true,
+            json!({ "deny_read": [first], "presets": { "custom-deny": { "deny_read": [second] } } }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        let (default, custom): (Vec<String>, Vec<String>) = eval(
+            &h,
+            r#"local default = mare.proc.sandbox.current().deny_read
+               assert(P:set(nil, "custom-deny"))
+               return default, mare.proc.sandbox.current().deny_read"#,
+        )
+        .await;
+        assert_eq!(default, [first.to_string_lossy().to_string()]);
+        assert_eq!(custom, [second.to_string_lossy().to_string()]);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn untrusted_project_starts_read_only_unless_the_cli_says_otherwise() {
     local(async {
         let env = TestEnv::new().await;

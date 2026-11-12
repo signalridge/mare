@@ -47,6 +47,10 @@ impl Policy {
             root_writable: legacy.is_none(),
             writable: vec![],
             readable: dedup(list("readable")?.iter().map(|p| resolve(&expand(p, cwd))).collect()),
+            deny_read: list("deny_read")?
+                .iter()
+                .map(|p| super::deny_path::build(p, cwd).map_err(rt_err))
+                .collect::<mlua::Result<Vec<_>>>()?,
             restrict_read: match t {
                 Some(t) => t.get::<Option<bool>>("restrict_read")?.unwrap_or(false),
                 None => false,
@@ -87,6 +91,9 @@ impl Policy {
         }
         if self.restrict_read {
             v.push(Cap::FsRead);
+        }
+        if !self.deny_read.is_empty() {
+            v.push(Cap::FsDenyRead);
         }
         if let Network::Proxy(np) = &self.network {
             v.push(if np.is_deny_all() { Cap::NetBlock } else { Cap::NetProxy });
@@ -165,6 +172,11 @@ impl Policy {
         p.level = level;
         p.network = network;
         p.profile = profile;
+        for d in &o.deny_read {
+            if !p.deny_read.contains(d) {
+                p.deny_read.push(d.clone());
+            }
+        }
         p.restrict_read = self.restrict_read || o.restrict_read;
         p.readable = match (self.restrict_read, o.restrict_read) {
             (true, true) => within(&self.readable, &o.readable),
@@ -190,6 +202,9 @@ impl Policy {
     pub fn revalidate(&self) -> Result<(), String> {
         for r in &self.extra {
             validate_root(r)?;
+        }
+        for d in &self.deny_read {
+            super::deny_path::validate(d)?;
         }
         Ok(())
     }

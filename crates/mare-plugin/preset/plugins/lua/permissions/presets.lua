@@ -96,6 +96,7 @@ return function(D)
 		if type(spec) == "table" then
 			spec.accept_partial = spec.accept_partial or accepted()
 			spec.unix_sockets = spec.unix_sockets or cfg.unix_sockets
+			spec.deny_read = spec.deny_read or cfg.deny_read
 		end
 		return spec
 	end
@@ -107,7 +108,7 @@ return function(D)
 		if level == "danger-full-access" then
 			return false
 		elseif level == "read-only" then
-			return with_common({ level = "read-only", readable = def.readable or cfg.readable })
+			return with_common({ level = "read-only", readable = def.readable or cfg.readable, deny_read = def.deny_read })
 		end
 		local network = def.network
 		if network == nil then
@@ -117,6 +118,7 @@ return function(D)
 			level = "workspace-write",
 			writable = existing_dirs(def.writable or cfg.writable),
 			readable = def.readable or cfg.readable,
+			deny_read = def.deny_read,
 			network = network,
 		})
 	end

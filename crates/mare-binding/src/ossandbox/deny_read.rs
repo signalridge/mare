@@ -44,7 +44,23 @@ pub fn keep(lua: &Lua, effective: Option<Policy>) -> Option<Policy> {
 /// the user configured on its own (`acl`: the Windows enhanced tier's user deny-read entries).
 pub fn decide(effective: Option<Policy>, session: Option<Policy>, acl: bool) -> Option<Policy> {
     match session {
-        Some(s) if s.restrict_read => Some(preserve(effective, &s)),
+        Some(s) if s.restrict_read || !s.deny_read.is_empty() => {
+            let mut p = if s.restrict_read { preserve(effective, &s) } else { effective.unwrap_or_else(|| s.clone()) };
+            for d in &s.deny_read {
+                if !p.deny_read.contains(d) {
+                    p.deny_read.push(d.clone());
+                }
+            }
+            if !s.deny_read.is_empty() {
+                // Only the session can accept this read gap, not an escalated tool request.
+                p.accept_partial.retain(|c| *c != Cap::FsDenyRead);
+                if s.accept_partial.contains(&Cap::FsDenyRead) {
+                    p.accept_partial.push(Cap::FsDenyRead);
+                    p.accept_partial.sort();
+                }
+            }
+            Some(p)
+        }
         // the deny-read ACEs bind every sandboxed process: an unconfined call takes the
         // session's sandbox (Codex `RequireEscalated` → `UseDefault`), anything else already
         // runs inside one

@@ -56,9 +56,18 @@ return setmetatable({}, {
         let loader = lua.create_table()?;
         loader.set(
             "reset",
-            lua.create_function(|_, path: Option<String>| Ok(loader_reset(path.as_deref().map(std::path::Path::new))))?,
+            lua.create_function(|lua, path: Option<String>| {
+                mare_binding::exec_ctx::refuse_deny_read(lua, "loader.reset")?;
+                Ok(loader_reset(path.as_deref().map(std::path::Path::new)))
+            })?,
         )?;
-        loader.set("prune", lua.create_function(|_, ()| Ok(loader_prune()))?)?;
+        loader.set(
+            "prune",
+            lua.create_function(|lua, ()| {
+                mare_binding::exec_ctx::refuse_deny_read(lua, "loader.prune")?;
+                Ok(loader_prune())
+            })?,
+        )?;
         mare.raw_set("loader", loader)
     }
 }
