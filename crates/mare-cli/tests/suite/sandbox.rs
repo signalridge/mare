@@ -1067,7 +1067,15 @@ async fn completed_terminal_releases_target_before_handle_is_dropped() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert!(!env.cwd.join(".mare").exists(), "completed terminal retains the temporary target");
-        let code: i64 = eval(&h, "return P:try_wait()").await;
+        // Mount cleanup follows the namespace init, which can exit before the outer PTY
+        // wrapper. Wait for the wrapper itself before checking its retained exit status.
+        let code: i64 = tokio::time::timeout(std::time::Duration::from_secs(2), eval(&h, r#"
+            while true do
+                local code = P:try_wait()
+                if code ~= nil then return code end
+                mare.task.sleep(10)
+            end
+        "#)).await.expect("the terminal wrapper must exit");
         assert_eq!(code, 7, "automatic reaping preserves the terminal exit status");
         h.shutdown().await;
     }).await
