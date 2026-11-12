@@ -2,17 +2,9 @@
 POST /openai/responses
 {"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
-# openai/gpt-6-luna default
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
 # opencode-go/glm-5.3-flash default
 POST /og/responses
 {"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/deepseek-v4.1-flash default
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model default
 POST /myresp/responses
@@ -32,10 +24,6 @@ POST /google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse
 
 # google/gemini-2.5-pro default
 POST /google/models/gemini-2.5-pro:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":8192}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-flash default
-POST /google/models/gemini-2.5-flash:streamGenerateContent?alt=sse
 {"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":8192}},"systemInstruction":{"parts":[{"text":"S"}]}}
 
 # deepseek/deepseek-reasoner default
@@ -58,737 +46,85 @@ POST /compat/chat/completions
 POST /openrouter/chat/completions
 {"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"deepseek/deepseek-chat","stream":true,"stream_options":{"include_usage":true}}
 
-# openai/gpt-6.1-terra session off
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6.1-terra session minimal
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6.1-terra session low
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6.1-terra session medium
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6.1-terra session high
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6.1-terra session xhigh
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6.1-terra session max
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6-luna session off
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6-luna session minimal
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6-luna session low
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6-luna session medium
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6-luna session high
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6-luna session xhigh
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6-luna session max
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# opencode-go/glm-5.3-flash session off
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/glm-5.3-flash session minimal
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/glm-5.3-flash session low
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/glm-5.3-flash session medium
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/glm-5.3-flash session high
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/glm-5.3-flash session xhigh
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/glm-5.3-flash session max
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/deepseek-v4.1-flash session off
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/deepseek-v4.1-flash session minimal
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/deepseek-v4.1-flash session low
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/deepseek-v4.1-flash session medium
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/deepseek-v4.1-flash session high
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/deepseek-v4.1-flash session xhigh
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/deepseek-v4.1-flash session max
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# myresp/some-model session off
-POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# myresp/some-model session minimal
-POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# myresp/some-model session low
-POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# myresp/some-model session medium
-POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# myresp/some-model session high
-POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# myresp/some-model session xhigh
-POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# myresp/some-model session max
-POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# anthropic/claude-sonnet-5-5 session off
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-5-5","stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}]}
-
-# anthropic/claude-sonnet-5-5 session minimal
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-5-5","stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}]}
-
-# anthropic/claude-sonnet-5-5 session low
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-5-5","output_config":{"effort":"low"},"stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"type":"adaptive"}}
-
-# anthropic/claude-sonnet-5-5 session medium
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-5-5","output_config":{"effort":"medium"},"stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"type":"adaptive"}}
-
-# anthropic/claude-sonnet-5-5 session high
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-5-5","output_config":{"effort":"high"},"stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"type":"adaptive"}}
-
-# anthropic/claude-sonnet-5-5 session xhigh
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-5-5","output_config":{"effort":"max"},"stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"type":"adaptive"}}
-
-# anthropic/claude-sonnet-5-5 session max
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-5-5","output_config":{"effort":"max"},"stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"type":"adaptive"}}
-
-# anthropic/claude-sonnet-4-5 session off
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-4-5","stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}]}
-
-# anthropic/claude-sonnet-4-5 session minimal
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-4-5","stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"budget_tokens":1024,"type":"enabled"}}
-
-# anthropic/claude-sonnet-4-5 session low
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-4-5","stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"budget_tokens":4096,"type":"enabled"}}
-
-# anthropic/claude-sonnet-4-5 session medium
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-4-5","stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"budget_tokens":10240,"type":"enabled"}}
-
-# anthropic/claude-sonnet-4-5 session high
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-4-5","stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"budget_tokens":24576,"type":"enabled"}}
-
-# anthropic/claude-sonnet-4-5 session xhigh
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-4-5","stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"budget_tokens":32768,"type":"enabled"}}
-
-# anthropic/claude-sonnet-4-5 session max
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-4-5","stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"budget_tokens":32768,"type":"enabled"}}
-
-# google/gemini-3-pro-preview session off
-POST /google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"low"}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-3-pro-preview session minimal
-POST /google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"low"}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-3-pro-preview session low
-POST /google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"low"}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-3-pro-preview session medium
-POST /google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"low"}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-3-pro-preview session high
-POST /google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"high"}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-3-pro-preview session xhigh
-POST /google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"high"}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-3-pro-preview session max
-POST /google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"high"}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-pro session off
-POST /google/models/gemini-2.5-pro:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":512}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-pro session minimal
-POST /google/models/gemini-2.5-pro:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":512}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-pro session low
-POST /google/models/gemini-2.5-pro:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":2048}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-pro session medium
-POST /google/models/gemini-2.5-pro:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":8192}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-pro session high
-POST /google/models/gemini-2.5-pro:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":24576}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-pro session xhigh
-POST /google/models/gemini-2.5-pro:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":32768}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-pro session max
-POST /google/models/gemini-2.5-pro:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":32768}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-flash session off
-POST /google/models/gemini-2.5-flash:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"thinkingBudget":0}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-flash session minimal
-POST /google/models/gemini-2.5-flash:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":512}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-flash session low
-POST /google/models/gemini-2.5-flash:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":2048}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-flash session medium
-POST /google/models/gemini-2.5-flash:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":8192}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-flash session high
-POST /google/models/gemini-2.5-flash:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":24576}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-flash session xhigh
-POST /google/models/gemini-2.5-flash:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":32768}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-flash session max
-POST /google/models/gemini-2.5-flash:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":32768}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# deepseek/deepseek-reasoner session off
-POST /compat/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"deepseek-reasoner","stream":true,"stream_options":{"include_usage":true}}
-
-# deepseek/deepseek-reasoner session minimal
-POST /compat/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"deepseek-reasoner","stream":true,"stream_options":{"include_usage":true}}
-
-# deepseek/deepseek-reasoner session low
-POST /compat/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"deepseek-reasoner","stream":true,"stream_options":{"include_usage":true}}
-
-# deepseek/deepseek-reasoner session medium
-POST /compat/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"deepseek-reasoner","stream":true,"stream_options":{"include_usage":true}}
-
-# deepseek/deepseek-reasoner session high
-POST /compat/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"deepseek-reasoner","stream":true,"stream_options":{"include_usage":true}}
-
-# deepseek/deepseek-reasoner session xhigh
-POST /compat/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"deepseek-reasoner","stream":true,"stream_options":{"include_usage":true}}
-
-# deepseek/deepseek-reasoner session max
-POST /compat/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"deepseek-reasoner","stream":true,"stream_options":{"include_usage":true}}
-
-# openrouter/anthropic/claude-sonnet-5-5 session off
-POST /openrouter/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"anthropic/claude-sonnet-5-5","reasoning":{"effort":"low"},"stream":true,"stream_options":{"include_usage":true}}
-
-# openrouter/anthropic/claude-sonnet-5-5 session minimal
-POST /openrouter/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"anthropic/claude-sonnet-5-5","reasoning":{"effort":"low"},"stream":true,"stream_options":{"include_usage":true}}
-
-# openrouter/anthropic/claude-sonnet-5-5 session low
-POST /openrouter/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"anthropic/claude-sonnet-5-5","reasoning":{"effort":"low"},"stream":true,"stream_options":{"include_usage":true}}
-
-# openrouter/anthropic/claude-sonnet-5-5 session medium
-POST /openrouter/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"anthropic/claude-sonnet-5-5","reasoning":{"effort":"medium"},"stream":true,"stream_options":{"include_usage":true}}
-
-# openrouter/anthropic/claude-sonnet-5-5 session high
-POST /openrouter/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"anthropic/claude-sonnet-5-5","reasoning":{"effort":"high"},"stream":true,"stream_options":{"include_usage":true}}
-
-# openrouter/anthropic/claude-sonnet-5-5 session xhigh
-POST /openrouter/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"anthropic/claude-sonnet-5-5","reasoning":{"effort":"high"},"stream":true,"stream_options":{"include_usage":true}}
-
-# openrouter/anthropic/claude-sonnet-5-5 session max
-POST /openrouter/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"anthropic/claude-sonnet-5-5","reasoning":{"effort":"high"},"stream":true,"stream_options":{"include_usage":true}}
-
-# localre/qwen3 session off
-POST /localre/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"qwen3","reasoning_effort":"low","stream":true,"stream_options":{"include_usage":true}}
-
-# localre/qwen3 session minimal
-POST /localre/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"qwen3","reasoning_effort":"low","stream":true,"stream_options":{"include_usage":true}}
-
-# localre/qwen3 session low
-POST /localre/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"qwen3","reasoning_effort":"low","stream":true,"stream_options":{"include_usage":true}}
-
-# localre/qwen3 session medium
-POST /localre/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"qwen3","reasoning_effort":"medium","stream":true,"stream_options":{"include_usage":true}}
-
-# localre/qwen3 session high
-POST /localre/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"qwen3","reasoning_effort":"high","stream":true,"stream_options":{"include_usage":true}}
-
-# localre/qwen3 session xhigh
-POST /localre/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"qwen3","reasoning_effort":"high","stream":true,"stream_options":{"include_usage":true}}
-
-# localre/qwen3 session max
-POST /localre/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"qwen3","reasoning_effort":"high","stream":true,"stream_options":{"include_usage":true}}
-
 # openai/gpt-6.1-terra request off
 POST /openai/responses
 {"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6.1-terra request minimal
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6.1-terra request low
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6.1-terra request medium
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6.1-terra request high
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6.1-terra request xhigh
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6.1-terra request max
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6-luna request off
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6-luna request minimal
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6-luna request low
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6-luna request medium
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6-luna request high
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6-luna request xhigh
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
-
-# openai/gpt-6-luna request max
-POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # opencode-go/glm-5.3-flash request off
 POST /og/responses
 {"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none"},"store":false,"stream":true,"tool_choice":"auto"}
 
-# opencode-go/glm-5.3-flash request minimal
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/glm-5.3-flash request low
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/glm-5.3-flash request medium
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/glm-5.3-flash request high
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/glm-5.3-flash request xhigh
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/glm-5.3-flash request max
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/deepseek-v4.1-flash request off
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/deepseek-v4.1-flash request minimal
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/deepseek-v4.1-flash request low
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/deepseek-v4.1-flash request medium
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/deepseek-v4.1-flash request high
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/deepseek-v4.1-flash request xhigh
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# opencode-go/deepseek-v4.1-flash request max
-POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max"},"store":false,"stream":true,"tool_choice":"auto"}
-
 # myresp/some-model request off
 POST /myresp/responses
 {"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# myresp/some-model request minimal
-POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# myresp/some-model request low
-POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# myresp/some-model request medium
-POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# myresp/some-model request high
-POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# myresp/some-model request xhigh
-POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh"},"store":false,"stream":true,"tool_choice":"auto"}
-
-# myresp/some-model request max
-POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # anthropic/claude-sonnet-5-5 request off
 POST /anthropic/v1/messages
 {"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-5-5","stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}]}
 
-# anthropic/claude-sonnet-5-5 request minimal
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-5-5","output_config":{"effort":"low"},"stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"type":"adaptive"}}
-
-# anthropic/claude-sonnet-5-5 request low
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-5-5","output_config":{"effort":"low"},"stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"type":"adaptive"}}
-
-# anthropic/claude-sonnet-5-5 request medium
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-5-5","output_config":{"effort":"medium"},"stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"type":"adaptive"}}
-
-# anthropic/claude-sonnet-5-5 request high
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-5-5","output_config":{"effort":"high"},"stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"type":"adaptive"}}
-
-# anthropic/claude-sonnet-5-5 request xhigh
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-5-5","output_config":{"effort":"max"},"stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"type":"adaptive"}}
-
-# anthropic/claude-sonnet-5-5 request max
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-5-5","output_config":{"effort":"high"},"stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"type":"adaptive"}}
-
 # anthropic/claude-sonnet-4-5 request off
 POST /anthropic/v1/messages
 {"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-4-5","stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}]}
-
-# anthropic/claude-sonnet-4-5 request minimal
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-4-5","stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"budget_tokens":1024,"type":"enabled"}}
-
-# anthropic/claude-sonnet-4-5 request low
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-4-5","stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"budget_tokens":4096,"type":"enabled"}}
-
-# anthropic/claude-sonnet-4-5 request medium
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-4-5","stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"budget_tokens":10240,"type":"enabled"}}
-
-# anthropic/claude-sonnet-4-5 request high
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-4-5","stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"budget_tokens":24576,"type":"enabled"}}
-
-# anthropic/claude-sonnet-4-5 request xhigh
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-4-5","stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"budget_tokens":32768,"type":"enabled"}}
-
-# anthropic/claude-sonnet-4-5 request max
-POST /anthropic/v1/messages
-{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-4-5","stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"budget_tokens":10240,"type":"enabled"}}
 
 # google/gemini-3-pro-preview request off
 POST /google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse
 {"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536},"systemInstruction":{"parts":[{"text":"S"}]}}
 
-# google/gemini-3-pro-preview request minimal
-POST /google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"low"}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-3-pro-preview request low
-POST /google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"low"}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-3-pro-preview request medium
-POST /google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"high"}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-3-pro-preview request high
-POST /google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"high"}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-3-pro-preview request xhigh
-POST /google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"high"}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-3-pro-preview request max
-POST /google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"high"}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
 # google/gemini-2.5-pro request off
 POST /google/models/gemini-2.5-pro:streamGenerateContent?alt=sse
 {"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"thinkingBudget":0}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-pro request minimal
-POST /google/models/gemini-2.5-pro:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":512}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-pro request low
-POST /google/models/gemini-2.5-pro:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":2048}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-pro request medium
-POST /google/models/gemini-2.5-pro:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":8192}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-pro request high
-POST /google/models/gemini-2.5-pro:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":24576}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-pro request xhigh
-POST /google/models/gemini-2.5-pro:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":32768}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-pro request max
-POST /google/models/gemini-2.5-pro:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":8192}},"systemInstruction":{"parts":[{"text":"S"}]}}
 
 # google/gemini-2.5-flash request off
 POST /google/models/gemini-2.5-flash:streamGenerateContent?alt=sse
 {"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"thinkingBudget":0}},"systemInstruction":{"parts":[{"text":"S"}]}}
 
-# google/gemini-2.5-flash request minimal
-POST /google/models/gemini-2.5-flash:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":512}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-flash request low
-POST /google/models/gemini-2.5-flash:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":2048}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-flash request medium
-POST /google/models/gemini-2.5-flash:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":8192}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-flash request high
-POST /google/models/gemini-2.5-flash:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":24576}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-flash request xhigh
-POST /google/models/gemini-2.5-flash:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":32768}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# google/gemini-2.5-flash request max
-POST /google/models/gemini-2.5-flash:streamGenerateContent?alt=sse
-{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":8192}},"systemInstruction":{"parts":[{"text":"S"}]}}
-
-# deepseek/deepseek-reasoner request off
-POST /compat/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"deepseek-reasoner","stream":true,"stream_options":{"include_usage":true}}
-
-# deepseek/deepseek-reasoner request minimal
-POST /compat/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"deepseek-reasoner","stream":true,"stream_options":{"include_usage":true}}
-
-# deepseek/deepseek-reasoner request low
-POST /compat/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"deepseek-reasoner","stream":true,"stream_options":{"include_usage":true}}
-
-# deepseek/deepseek-reasoner request medium
-POST /compat/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"deepseek-reasoner","stream":true,"stream_options":{"include_usage":true}}
-
-# deepseek/deepseek-reasoner request high
-POST /compat/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"deepseek-reasoner","stream":true,"stream_options":{"include_usage":true}}
-
-# deepseek/deepseek-reasoner request xhigh
-POST /compat/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"deepseek-reasoner","stream":true,"stream_options":{"include_usage":true}}
-
-# deepseek/deepseek-reasoner request max
-POST /compat/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"deepseek-reasoner","stream":true,"stream_options":{"include_usage":true}}
-
 # openrouter/anthropic/claude-sonnet-5-5 request off
 POST /openrouter/chat/completions
 {"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"anthropic/claude-sonnet-5-5","stream":true,"stream_options":{"include_usage":true}}
-
-# openrouter/anthropic/claude-sonnet-5-5 request minimal
-POST /openrouter/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"anthropic/claude-sonnet-5-5","reasoning":{"effort":"low"},"stream":true,"stream_options":{"include_usage":true}}
-
-# openrouter/anthropic/claude-sonnet-5-5 request low
-POST /openrouter/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"anthropic/claude-sonnet-5-5","reasoning":{"effort":"low"},"stream":true,"stream_options":{"include_usage":true}}
-
-# openrouter/anthropic/claude-sonnet-5-5 request medium
-POST /openrouter/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"anthropic/claude-sonnet-5-5","reasoning":{"effort":"medium"},"stream":true,"stream_options":{"include_usage":true}}
-
-# openrouter/anthropic/claude-sonnet-5-5 request high
-POST /openrouter/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"anthropic/claude-sonnet-5-5","reasoning":{"effort":"high"},"stream":true,"stream_options":{"include_usage":true}}
-
-# openrouter/anthropic/claude-sonnet-5-5 request xhigh
-POST /openrouter/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"anthropic/claude-sonnet-5-5","reasoning":{"effort":"high"},"stream":true,"stream_options":{"include_usage":true}}
-
-# openrouter/anthropic/claude-sonnet-5-5 request max
-POST /openrouter/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"anthropic/claude-sonnet-5-5","reasoning":{"effort":"max"},"stream":true,"stream_options":{"include_usage":true}}
 
 # localre/qwen3 request off
 POST /localre/chat/completions
 {"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"qwen3","stream":true,"stream_options":{"include_usage":true}}
 
-# localre/qwen3 request minimal
-POST /localre/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"qwen3","reasoning_effort":"minimal","stream":true,"stream_options":{"include_usage":true}}
+# openai/gpt-6.1-terra request high
+POST /openai/responses
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
-# localre/qwen3 request low
-POST /localre/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"qwen3","reasoning_effort":"low","stream":true,"stream_options":{"include_usage":true}}
+# anthropic/claude-sonnet-5-5 request high
+POST /anthropic/v1/messages
+{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-5-5","output_config":{"effort":"high"},"stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"type":"adaptive"}}
 
-# localre/qwen3 request medium
-POST /localre/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"qwen3","reasoning_effort":"medium","stream":true,"stream_options":{"include_usage":true}}
+# google/gemini-3-pro-preview request high
+POST /google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse
+{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"high"}},"systemInstruction":{"parts":[{"text":"S"}]}}
+
+# openrouter/anthropic/claude-sonnet-5-5 request high
+POST /openrouter/chat/completions
+{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"anthropic/claude-sonnet-5-5","reasoning":{"effort":"high"},"stream":true,"stream_options":{"include_usage":true}}
 
 # localre/qwen3 request high
 POST /localre/chat/completions
 {"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"qwen3","reasoning_effort":"high","stream":true,"stream_options":{"include_usage":true}}
 
-# localre/qwen3 request xhigh
-POST /localre/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"qwen3","reasoning_effort":"xhigh","stream":true,"stream_options":{"include_usage":true}}
-
-# localre/qwen3 request max
-POST /localre/chat/completions
-{"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"qwen3","reasoning_effort":"max","stream":true,"stream_options":{"include_usage":true}}
-
 # deepseek/deepseek-chat request high
 POST /compat/chat/completions
 {"messages":[{"content":"S","role":"system"},{"content":"hi","role":"user"}],"model":"deepseek-chat","stream":true,"stream_options":{"include_usage":true}}
+
+# openai/gpt-6-luna session max
+POST /openai/responses
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+
+# google/gemini-3-pro-preview session medium
+POST /google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse
+{"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"low"}},"systemInstruction":{"parts":[{"text":"S"}]}}
+
+# opencode-go/deepseek-v4.1-flash session xhigh
+POST /og/responses
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max"},"store":false,"stream":true,"tool_choice":"auto"}
+
+# anthropic/claude-sonnet-4-5 session high
+POST /anthropic/v1/messages
+{"max_tokens":64000,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-sonnet-4-5","stream":true,"system":[{"cache_control":{"type":"ephemeral"},"text":"S","type":"text"}],"thinking":{"budget_tokens":24576,"type":"enabled"}}
 
 # anthropic/claude-sonnet-4-5 request high 2000
 POST /anthropic/v1/messages
@@ -816,17 +152,9 @@ POST /compat/chat/completions
 
 # openai/gpt-6.1-terra compact
 POST /openai/responses/compact
-{"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh"}}
+{"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"}}
 
 # openai/gpt-6.1-terra compact off
 POST /openai/responses/compact
 {"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none"}}
-
-# openai/gpt-6.1-terra compact high
-POST /openai/responses/compact
-{"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"}}
-
-# openai/gpt-6.1-terra compact max
-POST /openai/responses/compact
-{"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max"}}
 

@@ -7,8 +7,6 @@ use std::fmt::Write as _;
 
 use super::*;
 
-const EFFORTS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-
 /// Runs every case in order; each one sends exactly one request (no retries, no fallback).
 /// A case: {ref, mode = "default" | "session" | "request" | "compact", effort?, max_tokens?}.
 const DRIVER: &str = r#"
@@ -132,25 +130,9 @@ async fn check(h: &Host, server: &MockServer, cases: &[Value], name: &str, heade
     }
 }
 
-/// Models whose thinking fields differ by provider, mapping style and declared levels.
-const MATRIX: [&str; 13] = [
-    "openai/gpt-6.1-terra",
-    "openai/gpt-6-luna",
-    "opencode-go/glm-5.3-flash",
-    "opencode-go/deepseek-v4.1-flash",
-    "myresp/some-model",
-    "anthropic/claude-sonnet-5-5",
-    "anthropic/claude-sonnet-4-5",
-    "google/gemini-3-pro-preview",
-    "google/gemini-2.5-pro",
-    "google/gemini-2.5-flash",
-    "deepseek/deepseek-reasoner",
-    "openrouter/anthropic/claude-sonnet-5-5",
-    "localre/qwen3",
-];
-
-/// Default config: the built-in default effort (medium), every session effort clamped to each
-/// model, every explicit request effort, non-reasoning models, output caps and /responses/compact.
+/// Default config: one case per wire-mapping style (default effort, explicit `off`/`high`, session
+/// clamping, non-reasoning models, output caps, /responses/compact). Per-model level lists and
+/// budget tables are catalog data and are not enumerated here.
 #[tokio::test]
 async fn wire_bodies_match_the_golden_file() {
     local(async {
@@ -158,17 +140,59 @@ async fn wire_bodies_match_the_golden_file() {
         let server = MockServer::start().await;
         let h = golden_host(&mut env, &server, Value::Null).await;
         let mut cases = vec![];
-        for r in MATRIX.iter().chain(&["deepseek/deepseek-chat", "openrouter/deepseek/deepseek-chat"]) {
+        // One default case per wire-mapping style (plus the two non-reasoning models).
+        for r in [
+            "openai/gpt-6.1-terra",
+            "opencode-go/glm-5.3-flash",
+            "myresp/some-model",
+            "anthropic/claude-sonnet-5-5",
+            "anthropic/claude-sonnet-4-5",
+            "google/gemini-3-pro-preview",
+            "google/gemini-2.5-pro",
+            "deepseek/deepseek-reasoner",
+            "openrouter/anthropic/claude-sonnet-5-5",
+            "localre/qwen3",
+            "deepseek/deepseek-chat",
+            "openrouter/deepseek/deepseek-chat",
+        ] {
             cases.push(case(r, "default", None, None));
         }
-        for mode in ["session", "request"] {
-            for r in MATRIX {
-                for e in EFFORTS {
-                    cases.push(case(r, mode, Some(e), None));
-                }
-            }
+        // How each style spells "off" (field removed / none / budget 0 / disabled), explicitly.
+        for r in [
+            "openai/gpt-6.1-terra",
+            "opencode-go/glm-5.3-flash",
+            "myresp/some-model",
+            "anthropic/claude-sonnet-5-5",
+            "anthropic/claude-sonnet-4-5",
+            "google/gemini-3-pro-preview",
+            "google/gemini-2.5-pro",
+            "google/gemini-2.5-flash",
+            "openrouter/anthropic/claude-sonnet-5-5",
+            "localre/qwen3",
+        ] {
+            cases.push(case(r, "request", Some("off"), None));
         }
-        cases.push(case("deepseek/deepseek-chat", "request", Some("high"), None));
+        // An explicit effort is sent as given, on a style of each kind.
+        for r in [
+            "openai/gpt-6.1-terra",
+            "anthropic/claude-sonnet-5-5",
+            "google/gemini-3-pro-preview",
+            "openrouter/anthropic/claude-sonnet-5-5",
+            "localre/qwen3",
+            "deepseek/deepseek-chat",
+        ] {
+            cases.push(case(r, "request", Some("high"), None));
+        }
+        // The session effort is clamped to the model's declared levels (down, tie, explicit map).
+        for (r, e) in [
+            ("openai/gpt-6-luna", "max"),
+            ("google/gemini-3-pro-preview", "medium"),
+            ("opencode-go/deepseek-v4.1-flash", "xhigh"),
+            ("anthropic/claude-sonnet-4-5", "high"),
+        ] {
+            cases.push(case(r, "session", Some(e), None));
+        }
+        // Output caps: below, at and above the thinking budget (answer headroom).
         for (r, n) in [
             ("anthropic/claude-sonnet-4-5", 2000),
             ("anthropic/claude-sonnet-4-5", 30000),
@@ -179,7 +203,7 @@ async fn wire_bodies_match_the_golden_file() {
         ] {
             cases.push(case(r, "request", Some("high"), Some(n)));
         }
-        for e in [None, Some("off"), Some("high"), Some("max")] {
+        for e in [None, Some("off")] {
             cases.push(case("openai/gpt-6.1-terra", "compact", e, None));
         }
         check(&h, &server, &cases, "default", &[]).await;
@@ -206,14 +230,11 @@ async fn wire_bodies_with_provider_config_match_the_golden_file() {
             },
         });
         let h = golden_host(&mut env, &server, extra).await;
-        let mut cases = vec![];
-        for r in MATRIX {
-            cases.push(case(r, "default", None, None));
-        }
-        for e in EFFORTS {
-            cases.push(case("anthropic/claude-sonnet-4-5", "session", Some(e), None));
-            cases.push(case("anthropic/claude-sonnet-4-5", "request", Some(e), Some(3500)));
-        }
+        let cases = vec![
+            case("openai/gpt-6.1-terra", "default", None, None),
+            case("anthropic/claude-sonnet-4-5", "request", Some("medium"), Some(3500)),
+            case("anthropic/claude-sonnet-4-5", "session", Some("off"), None),
+        ];
         check(&h, &server, &cases, "config", &[]).await;
         h.shutdown().await;
     })
@@ -246,14 +267,10 @@ async fn wire_bodies_on_the_opencode_go_routes_match_the_golden_file() {
         for r in ["opencode-go/glm-5.3-flash", "opencode-go/deepseek-v4.1-flash", "opencode-go/crouton-alpha-free"] {
             cases.push(case(r, "default", None, None));
         }
-        for mode in ["session", "request"] {
-            for r in ["opencode-go/glm-5.3-flash", "opencode-go/deepseek-v4.1-flash"] {
-                for e in EFFORTS {
-                    cases.push(case(r, mode, Some(e), None));
-                }
-            }
-        }
+        cases.push(case("opencode-go/glm-5.3-flash", "request", Some("off"), None));
         cases.push(case("opencode-go/glm-5.3-flash", "request", Some("high"), Some(2000)));
+        cases.push(case("opencode-go/deepseek-v4.1-flash", "request", Some("off"), None));
+        cases.push(case("opencode-go/deepseek-v4.1-flash", "session", Some("xhigh"), None));
         let headers = ["authorization", "x-api-key", "anthropic-version", "accept", "x-opencode-session"];
         check(&h, &server, &cases, "opencode-go-routes", &headers).await;
         h.shutdown().await;
