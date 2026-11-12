@@ -7,6 +7,10 @@ use std::sync::Arc;
 use crate::common::*;
 use mare_host::Host;
 
+#[cfg(target_os = "linux")]
+#[path = "sandbox_churn.rs"]
+mod churn;
+
 async fn mechanism(h: &Host) -> String {
     eval(h, "return mare.proc.sandbox.capabilities().mechanism").await
 }
@@ -633,11 +637,11 @@ async fn missing_mare_is_protected_for_processes_and_file_tools() {
         assert_ne!(attempt, 0, "sandboxed shell must not create .mare/init.lua");
         assert_eq!(std::fs::read_to_string(env.cwd.join("ordinary.txt")).unwrap(), "ok");
         assert!(!env.cwd.join(".mare/init.lua").exists());
-        for _ in 0..200 {
-            if !env.cwd.join(".mare").exists() { break; }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert!(!env.cwd.join(".mare").exists(), "the synthetic mount point must eventually be removed");
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while env.cwd.join(".mare").exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.expect("the synthetic mount point must be removed within two seconds in this normal case");
         h.shutdown().await;
     }).await
 }
@@ -937,11 +941,11 @@ async fn separate_hosts_keep_concurrent_sandboxes_protected() {
             "#).await;
             assert_eq!((code, enforcement.as_str()), (0, "full"));
             if label == "b" {
-                for _ in 0..200 {
-                    if !env.cwd.join(".mare").exists() { break; }
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                }
-                assert!(!env.cwd.join(".mare").exists());
+                tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                    while env.cwd.join(".mare").exists() {
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                }).await.expect("the last target must be removed within two seconds in this normal case");
             }
             h.shutdown().await;
         }).await;
