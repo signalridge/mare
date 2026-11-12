@@ -259,18 +259,17 @@ async fn a_disabled_wire_plugin_refuses_only_the_models_on_its_route() {
     .await
 }
 
-/// `mare.plugin("provider-openai", { opencode_go = { base_url } })` still sets the Responses
-/// route's address, and `mare doctor` warns that it is deprecated.
+/// The Responses route's address comes from provider-opencode-go's route configuration.
 #[tokio::test]
-async fn the_legacy_opencode_go_base_url_still_works_and_doctor_warns() {
+async fn configured_opencode_go_route_sets_the_address() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
-        server.route("/og", vec![Resp::sse(responses_text("ok"))]);
+        server.route("/gw/og", vec![Resp::sse(responses_text("ok"))]);
         let h = routes_host(
             &mut env,
             &server,
-            json!({ "plugins": { "provider-openai": { "opencode_go": { "base_url": format!("{}/og", server.base) } } } }),
+            json!({ "plugins": { "provider-opencode-go": { "routes": { "responses": { "path": "/og" } } } } }),
         )
         .await;
         exec(
@@ -279,7 +278,7 @@ async fn the_legacy_opencode_go_base_url_still_works_and_doctor_warns() {
                  messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)"#,
         )
         .await;
-        assert_eq!(server.requests()[0].path, "/og/responses");
+        assert_eq!(server.requests()[0].path, "/gw/og/responses");
         let check: mlua::Value = eval(
             &h,
             r#"local checks = {} C:emit("doctor", checks)
@@ -287,8 +286,8 @@ async fn the_legacy_opencode_go_base_url_still_works_and_doctor_warns() {
         )
         .await;
         let check = to_json(&h, check);
-        assert_eq!(check["warn"], true, "{check}");
-        assert!(check["detail"].as_str().unwrap().contains("is deprecated"), "{check}");
+        assert_eq!(check["ok"], true, "{check}");
+        assert!(check["detail"].as_str().unwrap().contains("/gw/og/responses"), "{check}");
         h.shutdown().await;
     })
     .await

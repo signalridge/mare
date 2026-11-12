@@ -126,7 +126,7 @@ async fn opencode_go_deepseek_sends_high_and_max_as_they_are() {
         let h = provider_host(
             &mut env,
             &server,
-            json!({ "plugins": { "provider-openai": { "opencode_go": { "base_url": format!("{}/og", server.base) } } } }),
+            json!({ "plugins": { "provider-opencode-go": { "base_url": server.base, "routes": { "responses": { "path": "/og" } } } } }),
         )
         .await;
         exec(
@@ -206,7 +206,7 @@ async fn opencode_go_replays_the_reasoning_item_of_a_tool_call_turn() {
         let h = provider_host(
             &mut env,
             &server,
-            json!({ "plugins": { "provider-openai": { "opencode_go": { "base_url": format!("{}/og", server.base) } } } }),
+            json!({ "plugins": { "provider-opencode-go": { "base_url": server.base, "routes": { "responses": { "path": "/og" } } } } }),
         )
         .await;
         h.lua().load(ROUND_TRIP).into_function().unwrap().call_async::<()>("opencode-go/deepseek-v4.1-flash").await.unwrap();

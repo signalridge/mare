@@ -5,19 +5,8 @@ return function(D)
 	local ctx, cfg, llm = D.ctx, D.cfg, D.llm
 	local NAME, LABEL, ENVS = "opencode-go", "opencode Go", { "OPENCODE_API_KEY" }
 
-	-- the old place of this provider's settings: `mare.plugin("provider-openai", { opencode_go =
-	-- { base_url, session_header, drop_fields, custom_tools } })`, still read (base_url is the
-	-- responses route's full address) with a deprecation warning
-	local legacy = ((mare.config.plugins or {})["provider-openai"] or {}).opencode_go
-	legacy = type(legacy) == "table" and legacy or {}
-	local deprecated
-	if next(legacy) ~= nil then
-		deprecated = 'mare.plugin("provider-openai", { opencode_go = … }) is deprecated: use '
-			.. 'mare.plugin("provider-opencode-go", { … }) (its `opencode_go.base_url` is the responses route\'s address)'
-		ctx:log("warn", deprecated)
-	end
-	local session_header = legacy.session_header or cfg.session_header
-	local custom_tools = legacy.custom_tools == true or cfg.custom_tools == true
+	local session_header = cfg.session_header
+	local custom_tools = cfg.custom_tools == true
 
 	local function routes()
 		local out = {}
@@ -41,14 +30,12 @@ return function(D)
 		return llm:api_key(NAME, ENVS)
 	end
 
-	-- the responses route's base (…/openai/v1): the legacy address, then `mare.provider(
-	-- "opencode-go", { base_url })` (which has always meant this address), then the gateway's
+	-- The Responses route accepts the provider-level base URL override.
 	local function responses_base(rc)
-		return legacy.base_url or llm:base_url(NAME, cfg.base_url .. (rc.path or "/openai/v1"))
+		return llm:base_url(NAME, cfg.base_url .. (rc.path or "/openai/v1"))
 	end
 
-	--- the address of `route` without the wire's own path (the responses route keeps its legacy
-	--- and `mare.provider` addresses)
+	--- the address of `route` without the wire's own path
 	local function route_base(route, rc)
 		if route == "responses" then
 			return responses_base(rc)
@@ -76,7 +63,7 @@ return function(D)
 			transport = "auto",
 			headers = {},
 			session_header = session_header,
-			drop_fields = rc.drop_fields or (route == "responses" and legacy.drop_fields) or {},
+			drop_fields = rc.drop_fields or {},
 			custom_tools = custom_tools,
 		}
 		if session_header and req.session_id then
@@ -232,7 +219,6 @@ return function(D)
 		model_routes = cfg.model_routes,
 		models_dev_routes = cfg.models_dev_routes == true,
 		unavailable_for = unavailable_for,
-		deprecated = deprecated,
 		stream = stream,
 		models = {
 			-- models.dev (2026-11): billed against the Go subscription (billing_source "go"). No
@@ -275,8 +261,8 @@ return function(D)
 		},
 	})
 
-	-- `mare doctor` / `/doctor`: each route's address and wire, and the deprecated config (a
-	-- route whose wire isn't registered shows its base address)
+	-- `mare doctor` / `/doctor`: each route's address and wire (a route whose wire isn't
+	-- registered shows its base address).
 	ctx:on("doctor", function(checks)
 		local parts = {}
 		for name, rc in pairs(routes()) do
@@ -291,9 +277,8 @@ return function(D)
 		table.sort(parts)
 		checks[#checks + 1] = {
 			name = "opencode Go routes",
-			ok = deprecated == nil,
-			warn = deprecated ~= nil,
-			detail = table.concat(parts, "; ") .. (deprecated and (" · " .. deprecated) or ""),
+			ok = true,
+			detail = table.concat(parts, "; "),
 		}
 	end)
 end

@@ -54,7 +54,7 @@ async fn golden_host(env: &mut TestEnv, server: &MockServer, extra: Value) -> Ar
         "providers": { "myresp": { "wire_api": "responses", "base_url": format!("{base}/myresp"), "api_key_env": "MYRESP_KEY" } },
         "plugins": {
             "llm": { "retries": 0 },
-            "provider-openai": { "opencode_go": { "base_url": format!("{base}/og") } },
+            "provider-opencode-go": { "base_url": format!("{base}"), "routes": { "responses": { "path": "/og" } } },
             "provider-openai-compat": { "endpoints": {
                 "openrouter": { "base_url": format!("{base}/openrouter") },
                 "localre": { "base_url": format!("{base}/localre"), "no_key": true, "effort_param": "reasoning_effort",
@@ -245,7 +245,7 @@ async fn wire_bodies_with_provider_config_match_the_golden_file() {
 /// `mare.model{route=}` on the Anthropic route (`/anthropic/v1/messages`, Bearer auth, the session
 /// header, adaptive thinking with `output_config.effort`, off → disabled), crouton on the default
 /// Responses route under the new gateway root. The Responses golden files above keep the legacy
-/// `opencode_go.base_url` and stay byte-identical.
+/// the configured Responses route and stay byte-identical.
 #[tokio::test]
 async fn wire_bodies_on_the_opencode_go_routes_match_the_golden_file() {
     local(async {

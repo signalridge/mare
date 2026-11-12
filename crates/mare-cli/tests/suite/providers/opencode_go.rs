@@ -17,7 +17,7 @@ async fn opencode_go_sends_the_session_header_on_main_and_auxiliary_requests() {
         let h = provider_host(
             &mut env,
             &server,
-            json!({ "plugins": { "provider-openai": { "opencode_go": { "base_url": format!("{}/og", server.base) } } } }),
+            json!({ "plugins": { "provider-opencode-go": { "base_url": server.base, "routes": { "responses": { "path": "/og" } } } } }),
         )
         .await;
         expose(&h);
@@ -58,7 +58,7 @@ async fn opencode_go_declares_freeform_tools_as_function_tools() {
         let h = provider_host(
             &mut env,
             &server,
-            json!({ "plugins": { "provider-openai": { "opencode_go": { "base_url": format!("{}/og", server.base) } } } }),
+            json!({ "plugins": { "provider-opencode-go": { "base_url": server.base, "routes": { "responses": { "path": "/og" } } } } }),
         )
         .await;
         expose(&h);
