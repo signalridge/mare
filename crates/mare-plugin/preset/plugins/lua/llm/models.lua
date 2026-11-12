@@ -285,28 +285,25 @@ return function(D)
 	end
 
 	function llm.effort(self, caller)
-		return self:clamp_effort(caller, self:current(caller)) or self:raw_effort(caller)
+		return self:clamp_effort(caller, self:current(caller))
 	end
-	--- the chosen effort before clamping (the session's, the configured one, else the current
-	--- model's default)
+	--- The selected model's effort before clamping; nil when it has no effort parameter.
 	function llm.raw_effort(self, caller)
 		local m = self:current(caller)
-		local w = m and params.select(m, { only = { effort = true } }).wanted.effort
-		return w or params.builtin_default("effort")
+		return m and params.select(m, { only = { effort = true } }).wanted.effort or nil
 	end
 	function llm.set_effort(self, caller, e, opts)
-		local valid = EFFORT_INDEX[e] or params.known_option("effort", e)
-		if not valid then
-			local m = self:current(caller)
-			local d = m and params.defs(m).effort
-			valid = d and d.index[e] ~= nil
-		end
-		if not valid then
-			error("unknown effort: " .. tostring(e))
-		end
 		local m = self:current(caller)
 		if not m then
 			error("no model selected")
+		end
+		local d = params.defs(m).effort
+		if not d then
+			error(m.ref .. " has no effort parameter")
+		end
+		local valid = EFFORT_INDEX[e] or params.known_option("effort", e) or d.index[e] ~= nil
+		if not valid then
+			error("unknown effort: " .. tostring(e))
 		end
 		state.params[m.ref] = state.params[m.ref] or {}
 		state.params[m.ref].effort = e

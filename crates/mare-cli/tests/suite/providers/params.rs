@@ -645,3 +645,24 @@ async fn request_effort_is_selected_as_a_normal_parameter() {
     })
     .await
 }
+
+#[tokio::test]
+async fn models_without_an_effort_parameter_do_not_get_a_global_effort() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = params_host(&mut env, &server, json!({ "model": "localre/qwen3" })).await;
+        let (selected, raw, accepted, error): (Option<String>, Option<String>, bool, String) = eval(
+            &h,
+            r#"
+          local ok, err = pcall(LLM.set_effort, LLM, nil, "high")
+          return LLM:effort(nil), LLM:raw_effort(nil), ok, tostring(err)
+        "#,
+        )
+        .await;
+        assert_eq!((selected, raw), (None, None));
+        assert!(!accepted && error.contains("no effort parameter"), "{error}");
+        h.shutdown().await;
+    })
+    .await
+}

@@ -145,7 +145,7 @@ function LlmService:current() end
 function LlmService:set_model(ref) end
 ---@return string|nil effort clamped to the current model
 function LlmService:effort() end
----@return string
+---@return string|nil
 function LlmService:raw_effort() end
 ---@param effort string
 function LlmService:set_effort(effort) end

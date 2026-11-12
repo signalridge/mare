@@ -176,12 +176,6 @@ return function(D)
 	local BUILTIN = assert(normalize(BUILTIN_RULE, "builtin", "built-in"))
 	BUILTIN.spec, BUILTIN.seq = 0, 0
 
-	--- the built-in default of a parameter ("medium" for effort)
-	function P.builtin_default(name)
-		local d = BUILTIN.define[name]
-		return d and d.default
-	end
-
 	-- the route a model's requests take (llm/routes: per model for a provider with several)
 	local function route_of(model)
 		local _, _, wire_route = D.routes.route_of(model)
