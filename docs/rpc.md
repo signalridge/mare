@@ -21,10 +21,16 @@ Interactive sessions (and `--rpc`/headless runs started with `--peer`) also list
 - **Socket and directory.** The socket is 0600 inside a 0700 directory; if the directory is a
   symlink or owned by another user, or a chmod fails, the session does not listen.
 - **Same user only.** On accept, mare compares the connecting process's uid with its own (Linux
-  `SO_PEERCRED`, macOS `getpeereid`); another uid is disconnected. On Windows the named pipe's
-  DACL admits only the owner and SYSTEM. Nothing further is verified: any process of the same
-  user can connect and say anything about itself, which is why every inbound message waits for
-  the receiving user (below).
+  `SO_PEERCRED`, macOS `getpeereid`); another uid is disconnected. On Windows the named pipe is
+  owned by the current user's SID and its DACL admits only that SID and SYSTEM (also when mare
+  runs elevated, whose default owner would be Administrators), and remote clients are rejected;
+  the connecting process's pid comes from `GetNamedPipeClientProcessId`. Nothing further is
+  verified: any process of the same user can connect and say anything about itself, which is why
+  every inbound message waits for the receiving user (below).
+- **Clients check the server (Windows).** Pipe names are global, so another local user could
+  create a session's pipe first. A client (`mare peer send`, `mare.net.unix`) refuses a pipe that
+  isn't owned by the current user's SID. Such squatting can still keep a session from listening;
+  the session then says so (a warning in the TUI, stderr otherwise) instead of failing silently.
 - **Bounded input.** A request line on the peer socket is at most 1 MiB (longer lines are
   skipped and answered with `-32600`); at most 32 inbound messages wait for the user at once,
   more are refused with `-32001` until some are answered.

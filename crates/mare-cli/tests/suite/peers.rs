@@ -8,11 +8,9 @@
 //! data boundary.
 //!
 //! Windows: the "socket" is a named pipe (`mare_binding::platform::pipe`) behind a marker file at
-//! the same path; the pipe's DACL admits the owner and SYSTEM only, the marker and registry file
-//! are private by DACL (`mare_shared::private`) — so the assertions are the same, except where a
-//! Unix socket's peer credentials (the connecting pid) are checked: mare-cli `peer.rs` `admit`
-//! reports no pid for a pipe, so a claimed `from` can't be checked against one there (a known gap:
-//! `GetNamedPipeClientProcessId` would give it).
+//! the same path; the pipe is owned by the user's SID and its DACL admits that SID and SYSTEM
+//! only, the marker and registry file are private by DACL (`mare_shared::private`), and the
+//! connecting pid comes from `GetNamedPipeClientProcessId` — so the assertions are the same.
 
 use std::io::BufReader;
 #[cfg(unix)]
@@ -206,6 +204,8 @@ fn registry_and_socket_are_private_and_cleaned_up() {
         use std::os::windows::io::AsRawHandle;
         let pipe = connect(&s.sock);
         assert_eq!(mare_shared::private::check_handle(pipe.as_raw_handle()), Ok(()), "the pipe's DACL");
+        // owned by this user's SID (also when elevated), what `mare peer send` verifies
+        assert_eq!(mare_shared::private::check_owner_handle(pipe.as_raw_handle()), Ok(()), "the pipe's owner");
     }
     let entry: Value = serde_json::from_str(&std::fs::read_to_string(&s.json_path).unwrap()).unwrap();
     // "<dir>-<4 random hex digits>": not `pid & 0xff` (one collision in 256 sessions)
@@ -305,12 +305,9 @@ fn invalid_messages_are_refused() {
     let s = session(json!([]), "");
     let mut c = s.peer();
     assert_eq!(err_code(&c.call("peer.message", json!({ "text": "  " }), |_| json!(null))), -32602);
-    // a `from.pid` that isn't the connecting process (the socket's credentials say otherwise);
-    // Windows: no credentials on the pipe (module doc)
-    if cfg!(unix) {
-        let forged = json!({ "from": { "name": "x", "pid": std::process::id() + 1 }, "text": "hi" });
-        assert_eq!(err_code(&c.call("peer.message", forged, |_| json!(null))), -32602);
-    }
+    // a `from.pid` that isn't the connecting process (the socket's credentials say otherwise)
+    let forged = json!({ "from": { "name": "x", "pid": std::process::id() + 1 }, "text": "hi" });
+    assert_eq!(err_code(&c.call("peer.message", forged, |_| json!(null))), -32602);
     // input is bounded: a line over 1 MiB is answered with -32600 and the connection stays usable
     c.send(json!({ "jsonrpc": "2.0", "id": 99, "method": "peer.info", "params": { "pad": "x".repeat(1_100_000) } }));
     let r = c.read();
@@ -379,11 +376,8 @@ fn a_plugin_can_take_over_inbound_messages() {
     let own = peers_dir.join(format!("{me}.json"));
     std::fs::write(&own, json!({ "name": "test-peer", "pid": me }).to_string()).unwrap();
     let mut c = s.peer();
-    // the session's own registered name, claimed by another process: refused (Windows: no
-    // credentials on the pipe, module doc)
-    if cfg!(unix) {
-        assert_eq!(err_code(&c.call("peer.message", message(&name), |_| json!(null))), -32602);
-    }
+    // the session's own registered name, claimed by another process: refused
+    assert_eq!(err_code(&c.call("peer.message", message(&name), |_| json!(null))), -32602);
     let id = c.request("peer.message", message("test-peer"));
     let t0 = Instant::now();
     let inbound = loop {
@@ -395,9 +389,7 @@ fn a_plugin_can_take_over_inbound_messages() {
         }
     };
     assert_eq!(inbound["from"]["name"], "test-peer", "{inbound}");
-    // Windows: no credential, and the message claims no pid
-    let pid = if cfg!(unix) { json!(me) } else { Value::Null };
-    assert_eq!(inbound["from"]["pid"], pid, "the credential's pid: {inbound}");
+    assert_eq!(inbound["from"]["pid"], json!(me), "the credential's pid: {inbound}");
     assert_eq!(inbound["policy_verified"], false);
     let reply = loop {
         let m = c.read();

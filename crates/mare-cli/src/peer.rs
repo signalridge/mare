@@ -67,9 +67,11 @@ fn current_status(host: &Host) -> J {
 }
 
 /// Admit a connection only from the same OS user (SPEC §5.11): Unix compares the socket's
-/// peer uid (SO_PEERCRED / getpeereid); Windows relies on the pipe's DACL (owner and SYSTEM only).
-/// `Some(pid)` when admitted, with the connecting process's pid where the platform reports it
-/// (a `from` in `peer.message` that disagrees with it is refused, rpc.rs); `None` = refused.
+/// peer uid (SO_PEERCRED / getpeereid); Windows relies on the pipe's DACL (this user's SID and
+/// SYSTEM only, mare-binding `platform/pipe.rs`).
+/// `Some(pid)` when admitted, with the connecting process's pid (Windows:
+/// `GetNamedPipeClientProcessId`) where the platform reports it (a `from` in `peer.message` that
+/// disagrees with it is refused, rpc/inbound.rs); `None` = refused.
 #[cfg(unix)]
 fn admit(stream: &tokio::net::UnixStream) -> Option<Option<u32>> {
     match stream.peer_cred() {
@@ -85,9 +87,9 @@ fn admit(stream: &tokio::net::UnixStream) -> Option<Option<u32>> {
     }
 }
 
-#[cfg(not(unix))]
-fn admit<S>(_stream: &S) -> Option<Option<u32>> {
-    Some(None)
+#[cfg(windows)]
+fn admit(stream: &mare_binding::platform::pipe::PipeStream) -> Option<Option<u32>> {
+    Some(stream.client_pid())
 }
 
 /// Start serving and register this session. Returns `Ok(false)` when disabled by config.

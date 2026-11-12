@@ -17,8 +17,9 @@ use windows_sys::Win32::Security::Authorization::{
     GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
 };
 use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetTokenInformation,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+    TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ,
@@ -95,6 +96,12 @@ fn me() -> io::Result<&'static str> {
         let _free = Local(s.cast());
         Ok(ME.get_or_init(|| utf16_z(s)))
     }
+}
+
+/// The current user's SID (`S-1-5-21-…`), the token's user — the same whether or not the
+/// process runs elevated (unlike its default owner, which elevated is Administrators).
+pub fn user_sid() -> io::Result<&'static str> {
+    me()
 }
 
 /// The private DACL: full control for SYSTEM, Administrators and the current user, nothing
@@ -292,6 +299,51 @@ pub fn check_handle(h: RawHandle) -> Result<(), String> {
     check_sd(sd)
 }
 
+/// Is the open kernel object `h` (the client end of a named pipe) owned by the current user?
+/// What a client checks before trusting a pipe server: pipe names are global, so another local
+/// user could create one under a mare name, and only the current user (or an administrator with
+/// SeRestorePrivilege) can make an object whose owner is this user's SID. The handle needs
+/// `READ_CONTROL` (part of `GENERIC_READ`). `Err` names the owner.
+pub fn check_owner_handle(h: RawHandle) -> Result<(), String> {
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let r = unsafe {
+        GetSecurityInfo(
+            h as HANDLE,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    if r != 0 {
+        return Err(format!("reading the owner: {}", io::Error::from_raw_os_error(r as i32)));
+    }
+    let _free = Local(sd);
+    check_owner_sd(sd)
+}
+
+fn check_owner_sd(sd: PSECURITY_DESCRIPTOR) -> Result<(), String> {
+    let me = me().map_err(|e| e.to_string())?;
+    let mut owner: PSID = std::ptr::null_mut();
+    let mut defaulted = 0;
+    if unsafe { GetSecurityDescriptorOwner(sd, &mut owner, &mut defaulted) } == 0 {
+        return Err(format!("reading the owner: {}", io::Error::last_os_error()));
+    }
+    if owner.is_null() {
+        return Err("no owner".into());
+    }
+    let mut s: *mut u16 = std::ptr::null_mut();
+    if unsafe { ConvertSidToStringSidW(owner, &mut s) } == 0 {
+        return Err(format!("reading the owner: {}", io::Error::last_os_error()));
+    }
+    let _s = Local(s.cast());
+    let owner = utf16_z(s);
+    if owner == me { Ok(()) } else { Err(format!("owned by {owner}, not the current user {me}")) }
+}
+
 /// Test setup only.
 #[doc(hidden)]
 pub mod testing {
@@ -310,5 +362,24 @@ pub mod testing {
     /// the DACL, and delete it through the parent directory) — the counterpart of `chmod 000`.
     pub fn deny_all(path: &std::path::Path) {
         super::set_dacl(path, &super::sd_from("D:P").unwrap()).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The owner check on crafted security descriptors: another user's or a group's (what an
+    /// elevated process's objects default to) ownership is refused, the user's own accepted.
+    #[test]
+    fn only_an_object_owned_by_the_current_user_passes() {
+        let me = super::me().unwrap();
+        let mine = super::sd_from(&format!("O:{me}D:P(A;;GA;;;{me})")).unwrap();
+        assert_eq!(super::check_owner_sd(mine.0), Ok(()));
+        for other in ["SY", "BA", "S-1-5-21-1-2-3-1001"] {
+            let sd = super::sd_from(&format!("O:{other}D:P(A;;GA;;;{me})")).unwrap();
+            let err = super::check_owner_sd(sd.0).unwrap_err();
+            assert!(err.contains("not the current user"), "{other}: {err}");
+        }
+        let no_owner = super::sd_from(&format!("D:P(A;;GA;;;{me})")).unwrap();
+        assert!(super::check_owner_sd(no_owner.0).is_err());
     }
 }

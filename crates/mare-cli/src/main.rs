@@ -602,9 +602,20 @@ async fn session_new(cwd: &std::path::Path, name: Option<String>) -> Result<i32>
     }
 }
 
-/// Serve the peer socket and register (SPEC §5.11); failures only warn — the session still runs.
+/// Serve the peer socket and register (SPEC §5.11); a failure doesn't stop the session, but is
+/// never silent — other sessions can't reach this one (on Windows, e.g., when another local user
+/// holds its pipe's name): a notice in the TUI, stderr otherwise (stdout carries the protocol).
 pub(crate) fn start_peer(host: &std::sync::Arc<Host>) {
-    if let Err(e) = crate::peer::start(host) {
-        tracing::warn!("peer socket unavailable: {e}");
+    let Err(e) = crate::peer::start(host) else { return };
+    let msg = format!("peer socket unavailable, other sessions can't reach this one: {e:#}");
+    tracing::warn!("{msg}");
+    let notify = || -> mlua::Result<()> {
+        let ui = host.lua().globals().get::<mlua::Table>("mare")?.get::<mlua::Table>("ui")?;
+        ui.get::<mlua::Function>("notify")?.call::<()>((msg.as_str(), "warning"))
+    };
+    if host.mode != Mode::Tui {
+        eprintln!("mare: warning: {msg}");
+    } else if let Err(e) = notify() {
+        tracing::warn!("peer socket notice: {e}");
     }
 }
