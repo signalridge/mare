@@ -10,5 +10,6 @@ pub mod paths;
 pub mod private;
 pub mod profile;
 pub mod redact;
+pub mod schema;
 pub mod style;
 pub mod ui;
