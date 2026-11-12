@@ -354,7 +354,11 @@ async fn shell_mode_esc_leaves_it_and_esc_or_ctrl_c_abort_the_command() {
 async fn esc_cancels_a_compaction_without_an_error() {
     local(async {
         let slow = format!("## Summary\n{}", "s".repeat(4000));
-        let script = json!([{ "text": "a1" }, { "text": "a2" }, { "text": slow, "delay_ms": 20 }]);
+        // Keep this history large enough that a summary can shrink it; otherwise
+        // the feasibility precheck correctly finishes before there is anything to cancel.
+        let a1 = format!("a1 {}", "work ".repeat(1000));
+        let a2 = format!("a2 {}", "work ".repeat(1000));
+        let script = json!([{ "text": a1 }, { "text": a2 }, { "text": slow, "delay_ms": 20 }]);
         let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
         let mut t = Term::with(script, cfg, 80, 24).await;
         t.submit("one").await;

@@ -147,10 +147,10 @@ async fn overflow_compacts_at_most_three_times_in_a_row_then_stops() {
     .await
 }
 
-/// A low threshold makes the original runaway impossible to compact below the target. The
-/// three candidate failures happen in one run, leave the conversation intact and stop the turn.
+/// A target below the fixed overhead cannot be reached even with an empty summary.
+/// Detect this before calling the summarizer, leave the conversation intact and stop the turn.
 #[tokio::test]
-async fn auto_compaction_that_frees_no_room_stops_after_three_attempts() {
+async fn auto_compaction_impossible_budget_stalls_without_summary_requests() {
     local(async {
         let env = TestEnv::new().await;
         std::fs::write(env.cwd.join("notes.txt"), "a line of notes to read\n".repeat(80)).unwrap();
@@ -166,28 +166,120 @@ async fn auto_compaction_that_frees_no_room_stops_after_three_attempts() {
             "threshold_tokens": base + 200, "keep_recent_tokens": 1 } } });
         let h = env.host().faux(script).config(cfg).no_session().build().await;
         expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
         exec(
             &h,
-            r#"ATTEMPTS, STALLED = 0, nil
+            r#"ATTEMPTS, REQUESTS, STALLED = 0, 0, nil
+            local complete = L.complete
+            L.complete = function(self, caller, req)
+                if req.purpose == "compact" then REQUESTS = REQUESTS + 1 end
+                return complete(self, caller, req)
+            end
             C:on("compact/start", function() ATTEMPTS = ATTEMPTS + 1 end)
             C:on("compact/stalled", function(ev) STALLED = ev end)"#,
         )
         .await;
         let res = h.prompt("read notes.txt in steps", json!({})).await.unwrap();
-        let (attempts, stalled, summaries): (i64, bool, i64) = eval(
+        let (attempts, requests, stalled, count, summaries, history): (i64, i64, bool, i64, i64, String) = eval(
             &h,
             r#"
             local n = 0 for _, m in ipairs(A:messages(nil)) do if m.compaction then n = n + 1 end end
-            return ATTEMPTS, STALLED ~= nil, n"#,
+            return ATTEMPTS, REQUESTS, STALLED ~= nil, STALLED and STALLED.compactions or -1, n, mare.json.encode(A:messages(nil))"#,
         )
         .await;
-        assert_eq!(attempts, 3, "three attempts within one run: {res}");
+        assert_eq!((attempts, requests), (0, 0), "impossible candidates must not request summaries: {res}");
         assert!(stalled, "compact/stalled is emitted");
+        assert_eq!(count, 0, "stalled event reports the actual number of candidates");
         assert_eq!(summaries, 0, "failed candidates never replace the context");
+        assert!(
+            history.contains("read notes.txt in steps") && history.contains("a line of notes to read"),
+            "{history}"
+        );
         let err = res["error"].as_str().unwrap_or_default();
         assert!(err.contains("can't get the context below the compaction threshold"), "{res}");
+        assert!(err.contains("after 0 attempts"), "{err}");
         assert!(err.contains("/new") && err.contains("keep_recent_tokens"), "actionable: {err}");
         assert!(res["text"] != "done", "the run stopped before the next request: {res}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn no_summary_is_requested_when_even_minimal_user_retention_cannot_fit() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = overhead(&env).await;
+        let probe = env.host().faux(json!([])).no_session().build().await;
+        let (envelope, minimum_user): (i64, i64) = eval(&probe, r#"
+            local envelope = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n\n</summary>"
+            local user = "L\n[... truncated to fit the compacted context ...]"
+            return mare.text.tokens({ { type = "text", text = envelope } }),
+                   mare.text.tokens({ { type = "text", text = user } })"#).await;
+        probe.shutdown().await;
+        let limit = (base + envelope + minimum_user / 2) * 10 / 9;
+        let cfg = json!({ "plugins": { "compact": { "threshold_tokens": limit,
+            "keep_recent_tokens": 1, "recent_user_tokens": 1, "stages": ["local"] } } });
+        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        let (ok, requests, stalled, unchanged): (bool, i64, bool, bool) = eval(&h, r#"
+            REQUESTS, STALLED = 0, false
+            L.complete = function() REQUESTS = REQUESTS + 1; return { stop_reason = "stop", content = {
+                { type = "text", text = "summary" } } } end
+            C:on("compact/stalled", function() STALLED = true end)
+            A:set_messages(nil, {
+                { role = "user", content = { { type = "text", text = string.rep("first ", 1000) } } },
+                { role = "assistant", content = { { type = "text", text = string.rep("answer ", 1000) } } },
+                { role = "user", content = { { type = "text", text = "LATEST " .. string.rep("last ", 1000) } } },
+            })
+            local before = mare.json.encode(A:messages(nil))
+            local ok = K:run(nil, nil, { reason = "auto" })
+            return ok == true, REQUESTS, STALLED, before == mare.json.encode(A:messages(nil))"#).await;
+        assert!(!ok && stalled && unchanged, "unreachable budget must fail without changing the history");
+        assert_eq!(requests, 0, "even the minimum retained user message cannot fit");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn a_nonshrinking_mid_turn_summary_stops_without_repeated_requests() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = overhead(&env).await;
+        let cfg = json!({ "plugins": { "compact": { "threshold_tokens": (base + 900) * 10 / 9,
+            "stages": ["local"] } } });
+        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        let (ok, requests, stalled, attempts, unchanged): (bool, i64, bool, i64, bool) = eval(
+            &h,
+            r#"
+            REQUESTS, STALLED = 0, nil
+            L.complete = function()
+                REQUESTS = REQUESTS + 1
+                return { role = "assistant", stop_reason = "stop", content = {
+                    { type = "text", text = string.rep("long summary ", 500) } } }
+            end
+            C:on("compact/stalled", function(ev) STALLED = ev end)
+            A:set_messages(nil, {
+                { role = "user", content = { { type = "text", text = string.rep("request ", 400) } } },
+                { role = "assistant", content = { { type = "tool_call", id = "call-1", name = "read",
+                    arguments = { path = "notes.txt" } } } },
+                { role = "tool_result", tool_call_id = "call-1", content = {
+                    { type = "text", text = string.rep("result ", 400) } } },
+            })
+            A.busy = function() return true end
+            local before = mare.json.encode(A:messages(nil))
+            local ok = K:run(nil, nil, { reason = "auto" })
+            return ok == true, REQUESTS, STALLED ~= nil, STALLED and STALLED.compactions or -1,
+                before == mare.json.encode(A:messages(nil))"#,
+        )
+        .await;
+        assert!(!ok && stalled && unchanged, "ok={ok} stalled={stalled} unchanged={unchanged} requests={requests}");
+        assert_eq!((requests, attempts), (1, 1), "a full-range nonshrinking summary cannot benefit from retries");
         h.shutdown().await;
     })
     .await
@@ -435,11 +527,11 @@ async fn oversized_retention_converges_before_the_persisted_summary() {
         let env = TestEnv::new().await;
         let base = overhead(&env).await;
         let limit = (base + 2500) * 10 / 9;
-        let answer = "answer ".repeat(860);
-        let summary = json!({ "text": "## Summary\nCONVERGED" });
+        let answer = "answer ".repeat(500);
+        let summary = json!({ "text": format!("## Summary\n{}", "CONVERGED ".repeat(500)) });
         let script = json!([{ "text": answer }, { "text": answer }, summary, summary, summary, summary]);
         let cfg = json!({ "plugins": { "compact": { "auto": false, "threshold_tokens": limit,
-            "keep_recent_tokens": 2000, "recent_user_tokens": 10000, "stages": ["local"] } } });
+            "keep_recent_tokens": 2000, "recent_user_tokens": 100, "stages": ["local"] } } });
         let h = env.host().faux(script).config(cfg.clone()).build().await;
         h.prompt(&"first request ".repeat(430), json!({})).await.unwrap();
         h.prompt(&"second request ".repeat(400), json!({})).await.unwrap();
@@ -470,6 +562,198 @@ async fn oversized_retention_converges_before_the_persisted_summary() {
         expose(&h);
         let resumed: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
         assert!(resumed.contains("CONVERGED"), "resume restores the accepted summary: {resumed}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn last_compaction_tier_keeps_the_latest_user_message_truncated() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = overhead(&env).await;
+        let limit = (base + 1000) * 10 / 9;
+        let cfg = json!({ "plugins": { "compact": { "threshold_tokens": limit,
+            "keep_recent_tokens": 10000, "recent_user_tokens": 10000, "stages": ["local"] } } });
+        let summary = json!({ "text": "small summary" });
+        let h = env.host().faux(json!([summary, summary, summary])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        let (ok, err, latest, used, requests): (bool, String, String, i64, i64) = eval(&h, r#"
+            REQUESTS = 0
+            local complete = L.complete
+            L.complete = function(self, caller, req)
+                if req.purpose == "compact" then REQUESTS = REQUESTS + 1 end
+                return complete(self, caller, req)
+            end
+            A:set_messages(nil, {
+                { role = "user", content = { { type = "text", text = string.rep("first ", 1000) } } },
+                { role = "assistant", content = { { type = "text", text = string.rep("answer ", 1000) } } },
+                { role = "user", content = { { type = "text", text = "LATEST-USER-START " .. string.rep("latest ", 15000) } } },
+            })
+            local ok, err = K:run(nil, nil, { reason = "auto" })
+            local kept = ""
+            for _, m in ipairs(A:messages(nil)) do
+                if m.preserved and m.role == "user" then
+                    for _, b in ipairs(m.content or {}) do kept = kept .. (b.text or "") end
+                end
+            end
+            return ok == true, tostring(err), kept, K:measure(), REQUESTS"#).await;
+        assert!(ok, "{err}");
+        assert!(latest.contains("LATEST-USER-START"), "latest user message must remain: {latest}");
+        assert!(latest.contains("truncated"), "large latest user message should be truncated: {latest}");
+        assert!(used <= limit * 9 / 10, "{used} exceeds target");
+        assert_eq!(requests, 1, "infeasible retained tails must be skipped before calling the model");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn mid_turn_reuses_a_summary_when_only_user_retention_changes() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("notes.txt"), "notes for the task\n".repeat(1000)).unwrap();
+        let base = overhead(&env).await;
+        let limit = (base + 1500) * 10 / 9;
+        let cfg = json!({ "plugins": { "compact": { "auto": false, "threshold_tokens": limit,
+            "recent_user_tokens": 1800, "stages": ["local"] } } });
+        let script = json!([
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "notes.txt" } }] },
+            { "text": "done" }
+        ]);
+        let h = env.host().faux(script).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(
+            &h,
+            r#"
+            REQUESTS, STARTS, COMPACT_OK, COMPACT_ERROR, KEPT = 0, 0, false, nil, ""
+            local complete = L.complete
+            L.complete = function(self, caller, req)
+                if req.purpose == "compact" then
+                    REQUESTS = REQUESTS + 1
+                    return { role = "assistant", stop_reason = "stop", content = {
+                        { type = "text", text = "Summary\n" .. string.rep("summary ", 400) } } }
+                end
+                return complete(self, caller, req)
+            end
+            C:on("compact/start", function() STARTS = STARTS + 1 end)
+            C:on("context/transform", function(msgs)
+                if msgs[#msgs].role ~= "tool_result" or DONE then return msgs end
+                DONE = true
+                COMPACT_OK, COMPACT_ERROR = K:run(nil, nil, { reason = "overflow" })
+                for _, m in ipairs(A:messages(nil)) do
+                    if m.preserved and m.role == "user" then KEPT = m.content[1].text end
+                end
+                return COMPACT_OK and table.copy(A:messages(nil)) or msgs
+            end, { priority = -10 })"#,
+        )
+        .await;
+        let prompt = format!("MID-USER-START {}", "user ".repeat(1000));
+        let res = h.prompt(&prompt, json!({})).await.unwrap();
+        let (ok, err, requests, starts, kept): (bool, String, i64, i64, String) =
+            eval(&h, "return COMPACT_OK == true, tostring(COMPACT_ERROR), REQUESTS, STARTS, KEPT").await;
+        assert_eq!(res["text"], "done", "{res}");
+        assert!(ok, "{err}");
+        assert!(starts >= 2, "the same range must be evaluated at multiple retention tiers: {starts}");
+        assert_eq!(requests, 1, "unchanged summary input must not be requested again");
+        assert!(kept.starts_with("MID-USER-START"), "{kept}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn in_place_history_change_discards_the_stale_summary() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("notes.txt"), "notes for the task\n".repeat(1000)).unwrap();
+        let base = overhead(&env).await;
+        let limit = (base + 1500) * 10 / 9;
+        let cfg = json!({ "plugins": { "compact": { "auto": false, "threshold_tokens": limit,
+            "recent_user_tokens": 1800, "stages": ["local"] } } });
+        let script = json!([
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "notes.txt" } }] },
+            { "text": "done" }
+        ]);
+        let h = env.host().faux(script).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(
+            &h,
+            r#"
+            INPUTS, COMPACT_OK, COMPACT_ERROR = {}, false, nil
+            local complete = L.complete
+            L.complete = function(self, caller, req)
+                if req.purpose == "compact" then
+                    INPUTS[#INPUTS + 1] = mare.json.encode(req.messages)
+                    if #INPUTS == 1 then
+                        local m = A:messages(nil)
+                        local tail = m[#m]
+                        tail.content[1].text = tail.content[1].text .. " MUTATED-IN-PLACE"
+                    end
+                    return { role = "assistant", stop_reason = "stop", content = {
+                        { type = "text", text = "Summary\n" .. string.rep("summary ", 400) } } }
+                end
+                return complete(self, caller, req)
+            end
+            C:on("context/transform", function(msgs)
+                if msgs[#msgs].role ~= "tool_result" or DONE then return msgs end
+                DONE = true
+                COMPACT_OK, COMPACT_ERROR = K:run(nil, nil, { reason = "overflow" })
+                return COMPACT_OK and table.copy(A:messages(nil)) or msgs
+            end, { priority = -10 })"#,
+        )
+        .await;
+        let prompt = format!("MID-USER-START {}", "user ".repeat(1000));
+        let res = h.prompt(&prompt, json!({})).await.unwrap();
+        let (ok, err, requests, summaries): (bool, String, i64, i64) = eval(
+            &h,
+            r#"local n = 0
+                for _, m in ipairs(A:messages(nil)) do if m.compaction then n = n + 1 end end
+                return COMPACT_OK == true, tostring(COMPACT_ERROR), #INPUTS, n"#,
+        )
+        .await;
+        assert_eq!(res["text"], "done", "{res}");
+        assert!(!ok && err.contains("conversation changed during compaction"), "{err}");
+        assert_eq!((requests, summaries), (1, 0), "a stale summary must be discarded without retry or commit");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn tier_preflight_does_not_reject_an_image_that_can_be_offloaded() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = overhead(&env).await;
+        let limit = (base + 600) * 10 / 9;
+        let cfg = json!({ "plugins": { "compact": { "auto": false, "threshold_tokens": limit,
+            "keep_recent_tokens": 1, "recent_user_tokens": 20000, "stages": ["local"] } } });
+        let h = env.host().faux(json!([{ "text": "tiny summary" }])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (ok, err, messages): (bool, String, String) = eval(
+            &h,
+            r#"
+            A:set_messages(nil, {
+                { role = "user", content = { { type = "text", text = "image request" },
+                    { type = "image", mime = "image/png", data = mare.crypto.base64_encode("PNG-CONTENT") } } },
+                { role = "assistant", content = { { type = "text", text = string.rep("work ", 1200) } } },
+                { role = "user", content = { { type = "text", text = "tail request" } } },
+            })
+            local ok, err = K:run(nil)
+            return ok == true, tostring(err), mare.json.encode(A:messages(nil))"#,
+        )
+        .await;
+        assert!(ok, "an offloadable image must not make a feasible tier look impossible: {err}");
+        assert!(
+            messages.contains("[Attachment:") && messages.contains("tiny summary"),
+            "the offloaded reference and summary must survive: {messages}"
+        );
         h.shutdown().await;
     })
     .await
@@ -539,16 +823,22 @@ async fn a_later_custom_stage_can_recover_after_local_candidates_fail() {
     local(async {
         let env = TestEnv::new().await;
         let base = overhead(&env).await;
-        let summary = json!({ "text": "small summary" });
-        let cfg = json!({ "plugins": { "compact": { "threshold_tokens": base + 200,
-            "keep_recent_tokens": 1, "stages": ["local", "rescue"] } } });
+        let summary = json!({ "text": "large but valid summary ".repeat(1000) });
+        let cfg = json!({ "plugins": { "compact": { "threshold_tokens": (base + 2200) * 10 / 9,
+            "keep_recent_tokens": 1, "recent_user_tokens": 100, "stages": ["local", "rescue"] } } });
         let h = env.host().faux(json!([summary, summary, summary])).config(cfg).no_session().build().await;
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
-        let (ok, attempts, rescued, stalled): (bool, i64, bool, bool) = eval(
+        global(&h, "L", h.service_table("llm").unwrap());
+        let (ok, attempts, rescued, stalled, requests, ranges_differ): (bool, i64, bool, bool, i64, bool) = eval(
             &h,
             r#"
             ATTEMPTS, RESCUED, STALLED = 0, false, false
+            local requests, complete = {}, L.complete
+            L.complete = function(self, caller, req)
+                if req.purpose == "compact" then requests[#requests + 1] = mare.json.encode(req.messages) end
+                return complete(self, caller, req)
+            end
             C:on("compact/start", function() ATTEMPTS = ATTEMPTS + 1 end)
             C:on("compact/stalled", function() STALLED = true end)
             K:register_stage(nil, "rescue", function()
@@ -557,16 +847,19 @@ async fn a_later_custom_stage_can_recover_after_local_candidates_fail() {
                 return true
             end, { summary = true })
             A:set_messages(nil, {
-                { role = "user", content = { { type = "text", text = string.rep("first ", 700) } } },
-                { role = "assistant", content = { { type = "text", text = string.rep("answer ", 700) } } },
-                { role = "user", content = { { type = "text", text = string.rep("last ", 700) } } },
+                { role = "user", content = { { type = "text", text = string.rep("first ", 3000) } } },
+                { role = "assistant", content = { { type = "text", text = string.rep("answer ", 3000) } } },
+                { role = "user", content = { { type = "text", text = string.rep("last ", 300) } } },
             })
             local ok = K:run(nil, nil, { reason = "auto" })
-            return ok == true, ATTEMPTS, RESCUED, STALLED"#,
+            return ok == true, ATTEMPTS, RESCUED, STALLED, #requests,
+                #requests == 2 and requests[1] ~= requests[2]"#,
         )
         .await;
         assert!(ok && rescued, "the extension successfully reduced the context");
         assert_eq!(attempts, 3, "the built-in stage exhausted its candidates first");
+        assert_eq!(requests, 2, "equal ranges share a request, changed ranges do not");
+        assert!(ranges_differ, "distinct requests must contain different summary inputs");
         assert!(!stalled, "a recovered run must not trip the circuit breaker");
         h.shutdown().await;
     })

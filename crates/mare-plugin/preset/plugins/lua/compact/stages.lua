@@ -190,17 +190,18 @@ return function(D)
 				end
 			end
 			local kept = math.max(0, after - oh - summary)
+			local attempts = st.local_candidates or 0
 			local text = (
-				"compaction can't get the context below the compaction threshold: after 3 attempts "
+				"compaction can't get the context below the compaction threshold: after %d attempts "
 				.. "it is still %d tokens (threshold %d, window %d; system prompt and tools %d, summary %d, "
 				.. "kept messages %d) — start a new session (/new), switch to a model with a larger context "
 				.. "window, or lower compact.keep_recent_tokens / recent_user_tokens (or raise the threshold)"
-			):format(after, limit, model.context_window, oh, summary, kept)
+			):format(attempts, after, limit, model.context_window, oh, summary, kept)
 			ctx:emit("compact/stalled", {
 				tokens = after,
 				threshold = limit,
 				window = model.context_window,
-				compactions = 3,
+				compactions = attempts,
 				overhead = oh,
 				summary = summary,
 				kept = kept,

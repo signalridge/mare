@@ -3,7 +3,7 @@
 -- loaded at the start of its factory, i.e. on the first compaction (SPEC §3.2.1).
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
-	local tokens, msg_tokens, estimate = D.tokens, D.msg_tokens, D.estimate
+	local msg_tokens, estimate = D.msg_tokens, D.estimate
 	local P = D.prompts
 	local SYSTEM, SUMMARIZE, UPDATE, TURN_PREFIX = P.SYSTEM, P.SUMMARIZE, P.UPDATE, P.TURN_PREFIX
 	local Z = D.summarize
@@ -11,6 +11,10 @@ return function(D)
 	local cut_point, turn_start, track_files = D.cut.cut_point, D.cut.turn_start, D.cut.track_files
 	local persist_projection, offload_plan, stage_impl = D.persist_projection, D.offload_plan, D.stage_impl
 	local commit, strip_summary, recovery_footer = D.commit.commit, D.commit.strip_summary, D.commit.recovery_footer
+	local SUMMARY_PREFIX =
+		"The conversation history before this point was compacted into the following summary:\n\n<summary>\n"
+	local SUMMARY_SUFFIX = "\n</summary>"
+	local TRUNCATED = "\n[... truncated to fit the compacted context ...]"
 
 	--- a verbatim-retention budget (keep_recent_tokens, recent_user_tokens) capped at
 	--- retain_ratio × the message budget (dsh config.ts:195).
@@ -24,7 +28,7 @@ return function(D)
 	--- live on in the summary only. Candidates are the user messages of the summarized range
 	--- and those an earlier compaction kept (Codex compact.rs:526-545 collects every user
 	--- message of the history), so a second compaction doesn't lose them.
-	local function preserve_users(msgs, start, cut, budget)
+	local function preserve_users(msgs, start, cut, budget, max_count)
 		local cands = {}
 		for i = cut - 1, start, -1 do
 			local m = msgs[i]
@@ -51,36 +55,55 @@ return function(D)
 					local text = text_of(m)
 					local n = math.max(1, remaining * 3)
 					local cut_text = cp_head(text, n)
-					while #cut_text > 1 and tokens(cut_text) > remaining do
+					local suffix = TRUNCATED
+					while
+						n > 0
+						and msg_tokens({ content = { { type = "text", text = cut_text .. suffix } } }) > remaining
+					do
 						n = n * 3 // 4
 						cut_text = cp_head(text, n)
 					end
+					if n == 0 then
+						break
+					end
 					local c = table.copy(m)
 					c.content = {
-						{ type = "text", text = cut_text .. "\n[... truncated to fit the compacted context ...]" },
+						{ type = "text", text = cut_text .. suffix },
 					}
 					table.insert(preserved, 1, c)
 					break
 				end
 			end
+			if max_count and #preserved >= max_count then
+				break
+			end
 		end
 		return preserved
 	end
 
-	--- local: incremental structured summary of everything before the cut point
-	function stage_impl.local_(st)
-		local function failed(err, kind)
-			if kind == "cancelled" or kind == "policy" then
-				st.stop = err
-				return false, err
-			end
-			-- A provider/request failure is not evidence that the context cannot converge.
-			-- The auto-compaction caller applies its normal backoff before trying again.
-			return false, err
+	local function minimal_users(msgs, start, cut)
+		local latest = preserve_users(msgs, start, cut, math.huge, 1)[1]
+		if not latest then
+			return {}
 		end
+		local smallest =
+			msg_tokens({ content = { { type = "text", text = cp_head(text_of(latest), 1) .. TRUNCATED } } })
+		return preserve_users(msgs, start, cut, smallest, 1)
+	end
+
+	--- Select one tier using a lower bound before any summary request.
+	local function plan_candidate(st)
 		local msgs = ctx.agent:messages()
 		if #msgs == 0 then
-			return false, "nothing to compact"
+			return nil, "nothing to compact"
+		end
+		-- Even an empty summary has this envelope. If it and the fixed request overhead
+		-- already exceed the target, no retained-history choice can possibly converge.
+		local empty_envelope = SUMMARY_PREFIX .. SUMMARY_SUFFIX
+		local minimum = D.overhead() + msg_tokens({ content = { { type = "text", text = empty_envelope } } })
+		if minimum > D.threshold() * 0.9 then
+			st.exhausted = true
+			return nil, "fixed request overhead leaves no room for a summary below the target"
 		end
 		-- mid-turn (Codex compact.rs InitialContextInjection::BeforeLastUserMessage): the agent is
 		-- inside a turn, between its tool results and the next request. The model is trained to
@@ -108,16 +131,88 @@ return function(D)
 			cut = #msgs + 1
 		end
 		if not cut or cut <= 1 then
-			return false, "nothing to compact"
+			if attempt < 3 then
+				st.local_attempt = attempt + 1
+				return nil, nil, "retry"
+			end
+			return nil, "nothing to compact"
 		end
 		-- A repeated manual compact with no new history is a no-op unless the old summary
 		-- itself still leaves the request above the target.
 		if prev and start > #msgs and estimate(msgs) + D.overhead() <= D.threshold() * 0.9 then
-			return false, "nothing to compact"
+			return nil, "nothing to compact"
 		end
 		if cut <= start and (not prev or estimate(msgs) + D.overhead() <= D.threshold() * 0.9) then
-			return false, "nothing to compact"
+			if not prev and attempt < 3 then
+				st.local_attempt = attempt + 1
+				return nil, nil, "retry"
+			end
+			return nil, "nothing to compact"
 		end
+		-- Select only tiers whose fixed cost fits even with an empty summary. The final
+		-- tier uses a minimal latest-user message: an optimistic feasibility bound.
+		local preview_kept = {}
+		for i = cut, #msgs do
+			preview_kept[#preview_kept + 1] = msgs[i]
+		end
+		local preview_users
+		if attempt == 3 then
+			preview_users = minimal_users(msgs, start, cut)
+		else
+			preview_users = preserve_users(msgs, start, cut, math.floor(retain(cfg.recent_user_tokens) * scale))
+		end
+		-- Offloading a summarized image can make a preserved user message smaller.
+		-- Until that projection is known, zero is the safe lower bound for its users.
+		local may_offload_image = false
+		for i = start, cut - 1 do
+			if msgs[i].role == "user" then
+				for _, block in ipairs(msgs[i].content or {}) do
+					if block.type == "image" then
+						may_offload_image = true
+					end
+				end
+			end
+		end
+		local minimum_candidate = estimate(preview_kept)
+			+ (may_offload_image and 0 or estimate(preview_users))
+			+ msg_tokens({ content = { { type = "text", text = empty_envelope } } })
+		if minimum_candidate + D.overhead() > D.threshold() * 0.9 or minimum_candidate >= estimate(msgs) then
+			if attempt < 3 then
+				st.local_attempt = attempt + 1
+				return nil, nil, "retry"
+			end
+			st.exhausted = true
+			return nil, "no retention tier can fit below the target"
+		end
+		return {
+			msgs = msgs,
+			mid_turn = mid_turn,
+			attempt = attempt,
+			scale = scale,
+			cut = cut,
+			prev = prev,
+			start = start,
+		}
+	end
+
+	--- Evaluate one retention tier. The outer loop selects or retries tiers without
+	--- recursively re-entering the stage.
+	local function local_candidate(st)
+		local function failed(err, kind)
+			if kind == "cancelled" or kind == "policy" then
+				st.stop = err
+				return false, err
+			end
+			-- A provider/request failure is not evidence that the context cannot converge.
+			-- The auto-compaction caller applies its normal backoff before trying again.
+			return false, err
+		end
+		local plan, err, action = plan_candidate(st)
+		if not plan then
+			return false, err, action
+		end
+		local msgs, mid_turn, attempt, scale, cut, prev, start =
+			plan.msgs, plan.mid_turn, plan.attempt, plan.scale, plan.cut, plan.prev, plan.start
 		local split = cut <= #msgs and not mid_turn and msgs[cut].role ~= "user"
 		local history_end, turn = cut - 1, nil
 		if split then
@@ -149,10 +244,14 @@ return function(D)
 				st.stop = err or "failed to persist image offload"
 				return false, st.stop
 			end
-			return stage_impl.local_(st) -- recompute on the offloaded context
+			st.local_cache = nil
+			return nil, nil, "restart" -- recompute on the offloaded context
 		end
 
 		local snapshot = table.copy(msgs)
+		local snapshot_hash_ok, snapshot_hash = pcall(function()
+			return mare.crypto.sha256(mare.json.encode(msgs))
+		end)
 		local focus = (st.instructions and st.instructions ~= "") and ("\n\nAdditional focus: " .. st.instructions)
 			or ""
 		-- the protected prefix: preserved user messages — replayed as is (prompt cache) and never
@@ -165,6 +264,7 @@ return function(D)
 				prefix[#prefix + 1] = msgs[i]
 			end
 		end
+		st.local_candidates = (st.local_candidates or 0) + 1
 		ctx:emit("compact/start", { messages = cut - 1 })
 		local prev_text = prev and not prev.remote and strip_summary(prev.summary or text_of(prev)) or nil
 		local instruction = SYSTEM
@@ -174,21 +274,53 @@ return function(D)
 		local units = units_of(history)
 		local total_units = #units
 		local summary, dropped, kind
-		if #units > 0 or (prev and (prev.remote or not turn)) then
-			summary, dropped, kind = summarize(prefix, units, instruction)
-			if not summary then
-				return failed(dropped, kind)
+		-- Matching indices alone is insufficient if a plugin mutates a message in place.
+		-- If the input cannot be encoded, skip caching rather than guessing equality.
+		local hash_ok, input_hash = pcall(function()
+			return mare.crypto.sha256(mare.json.encode({
+				prefix = prefix,
+				history = history,
+				turn = turn,
+				instruction = instruction,
+			}))
+		end)
+		local cached = st.local_cache
+		local same = hash_ok
+			and cached
+			and cached.input_hash == input_hash
+			and cached.cut == cut
+			and cached.start == start
+			and cached.history_end == history_end
+			and cached.mid_turn == mid_turn
+			and cached.instruction == instruction
+			and #cached.snapshot == #snapshot
+		if same then
+			for i, m in ipairs(snapshot) do
+				if cached.snapshot[i] ~= m then
+					same = false
+					break
+				end
 			end
-		elseif prev_text then
-			summary = prev_text
 		end
-		if turn then
-			-- the /compact focus applies to the turn prefix too (pi compaction.ts:1079)
-			local p, e, k = summarize({}, units_of(turn), SYSTEM .. "\n\n" .. TURN_PREFIX .. focus)
-			if not p then
-				return failed(e, k)
+		if same then
+			summary, dropped = cached.summary, cached.dropped
+		else
+			if #units > 0 or (prev and (prev.remote or not turn)) then
+				summary, dropped, kind = summarize(prefix, units, instruction)
+				if not summary then
+					return failed(dropped, kind)
+				end
+			elseif prev_text then
+				summary = prev_text
 			end
-			summary = (summary and (summary .. "\n\n---\n\n") or "") .. "**Turn context (split turn):**\n\n" .. p
+			if turn then
+				-- the /compact focus applies to the turn prefix too (pi compaction.ts:1079)
+				local p, e, k = summarize({}, units_of(turn), SYSTEM .. "\n\n" .. TURN_PREFIX .. focus)
+				if not p then
+					return failed(e, k)
+				end
+				summary = (summary and (summary .. "\n\n---\n\n") or "") .. "**Turn context (split turn):**\n\n" .. p
+			end
 		end
 		if not summary then
 			return false, "summarization failed"
@@ -203,6 +335,25 @@ return function(D)
 				return false, "the conversation changed during compaction; result discarded"
 			end
 		end
+		if snapshot_hash_ok then
+			local now_hash_ok, now_hash = pcall(function()
+				return mare.crypto.sha256(mare.json.encode(now))
+			end)
+			if not now_hash_ok or now_hash ~= snapshot_hash then
+				return false, "the conversation changed during compaction; result discarded"
+			end
+		end
+		st.local_cache = {
+			input_hash = hash_ok and input_hash or nil,
+			cut = cut,
+			start = start,
+			history_end = history_end,
+			mid_turn = mid_turn,
+			instruction = instruction,
+			snapshot = snapshot,
+			summary = summary,
+			dropped = dropped,
+		}
 
 		local summarized = {}
 		for i = start, cut - 1 do
@@ -250,27 +401,57 @@ return function(D)
 		end
 		full = full .. recovery_footer(summarized[1] or prev, summarized[#summarized] or prev)
 
-		-- user messages of the summarized range kept verbatim (Codex order: before the summary)
-		local preserved = preserve_users(msgs, start, cut, math.floor(retain(cfg.recent_user_tokens) * scale))
 		local kept = {}
 		for i = cut, #msgs do
 			kept[#kept + 1] = msgs[i]
 		end
 		local tokens_before = estimate(msgs)
-		local wrapped = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n"
-			.. full
-			.. "\n</summary>"
+		local wrapped = SUMMARY_PREFIX .. full .. SUMMARY_SUFFIX
+		-- The last tier may discard the tail, but never the latest user message: retain
+		-- as much of it as fits after the fixed overhead and the actual summary.
+		local user_budget = math.floor(retain(cfg.recent_user_tokens) * scale)
+		if attempt == 3 then
+			user_budget = math.max(
+				0,
+				math.floor(
+					D.threshold() * 0.9
+						- D.overhead()
+						- estimate(kept)
+						- msg_tokens({ content = { { type = "text", text = wrapped } } })
+				)
+			)
+		end
+		local preserved = preserve_users(msgs, start, cut, user_budget, attempt == 3 and 1 or nil)
+		if attempt == 3 and #preserved == 0 then
+			for i = 1, cut - 1 do
+				if msgs[i].role == "user" and not msgs[i].compaction then
+					st.exhausted = true
+					return false, "no room to preserve the latest user message below the target"
+				end
+			end
+		end
 		local candidate = estimate(preserved)
 			+ msg_tokens({ content = { { type = "text", text = wrapped } } })
 			+ estimate(kept)
 		if candidate >= tokens_before or candidate + D.overhead() > D.threshold() * 0.9 then
+			if
+				cut > #msgs
+				and candidate >= tokens_before
+				and msg_tokens({ content = { { type = "text", text = wrapped } } })
+						+ estimate(minimal_users(msgs, start, cut))
+					>= tokens_before
+			then
+				st.exhausted = true
+				return false, "summary cannot reduce the context even with minimal retained user text"
+			end
 			if attempt < 3 then
 				st.local_attempt = attempt + 1
-				return stage_impl.local_(st)
+				return nil, nil, "retry"
 			end
 			st.exhausted = true
 			return false,
-				("summary is not smaller than the replaced context or leaves it above the target after 3 attempts (messages %d → %d; overhead %d; threshold %d)"):format(
+				("summary is not smaller than the replaced context or leaves it above the target after %d attempts (messages %d → %d; overhead %d; threshold %d)"):format(
+					st.local_candidates or 0,
 					tokens_before,
 					candidate,
 					D.overhead(),
@@ -296,5 +477,15 @@ return function(D)
 		end
 		st.summary, st.split, st.mid_turn = full, split, mid_turn or nil
 		return true
+	end
+
+	--- local: choose a retention tier, request a summary, then validate before commit.
+	function stage_impl.local_(st)
+		while true do
+			local ok, err, action = local_candidate(st)
+			if action ~= "retry" and action ~= "restart" then
+				return ok, err
+			end
+		end
 	end
 end

@@ -148,7 +148,7 @@ async fn context_overflow_stops_if_even_the_summary_cannot_shrink_history() {
             "local n = 0; for _, m in ipairs(A:messages()) do if m.compaction then n = n + 1 end end; return COMPACT_ATTEMPTS, n",
         )
         .await;
-        assert_eq!(attempts, 3);
+        assert_eq!(attempts, 1, "a nonshrinking full-range summary must stop immediately");
         assert_eq!(committed, 0, "a larger summary must not replace the original history");
         h.shutdown().await;
     })
