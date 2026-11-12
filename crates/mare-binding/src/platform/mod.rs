@@ -102,8 +102,9 @@ pub type Process = Host;
 /// IPC backend of this build.
 pub type Ipc = Host;
 
-/// Named pipe for a path-addressed endpoint: the same path always maps to the same pipe, and a
-/// marker file at the path keeps "exists / remove on close" semantics of a socket file.
+/// The named pipe a mare from before random pipe names listens on for a path-addressed endpoint
+/// (a hash of the path). Current listeners draw a random name and write it to the endpoint file
+/// (`pipe::bind`); clients use this only to reach such an older session (`pipe::resolve`).
 pub fn pipe_name(path: &std::path::Path) -> String {
     use sha2::Digest;
     let norm = path.to_string_lossy().replace('/', "\\").to_ascii_lowercase();

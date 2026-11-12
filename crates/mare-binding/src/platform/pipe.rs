@@ -1,6 +1,7 @@
 //! Windows named pipes behind the path-addressed IPC API.
 
 use std::io;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -58,9 +59,57 @@ impl AsyncWrite for PipeStream {
 pub struct PipeListener {
     name: String,
     next: tokio::sync::Mutex<Option<NamedPipeServer>>,
-    /// the marker file, exclusively locked while the listener lives: a second `bind` of the
-    /// same path fails, and a crashed owner releases it automatically
-    _marker: std::fs::File,
+    /// the lock file, exclusively locked while the listener lives: a second `bind` of the same
+    /// path fails, and a crashed owner releases it automatically
+    _lock: std::fs::File,
+}
+
+const PREFIX: &str = r"\\.\pipe\mare-";
+
+/// How many random names `bind` tries before it gives up (each refused one is held by another
+/// process; a squatter can't predict the next).
+const NAME_TRIES: usize = 8;
+
+/// The lock file of the endpoint at `path` (`<path>.lock`). The endpoint file itself only names
+/// the pipe and stays readable, so clients can find it; the lock lives next to it.
+pub fn lock_path(path: &Path) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(".lock");
+    p.into()
+}
+
+/// A fresh pipe name: 128 random bits, so another local user can't create it first (pipe names
+/// are global; a name derived from the path could be squatted before the session starts).
+fn random_name(_attempt: usize) -> String {
+    // test hook (debug builds): the first draw, to exercise the collision retry
+    #[cfg(debug_assertions)]
+    if _attempt == 0
+        && let Ok(n) = std::env::var("MARE_TEST_PIPE_FIRST_NAME")
+    {
+        return n;
+    }
+    let mut b = [0u8; 16];
+    rand::fill(&mut b[..]);
+    let hex: String = b.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{PREFIX}{hex}")
+}
+
+fn valid_name(n: &str) -> bool {
+    n.strip_prefix(PREFIX).is_some_and(|h| !h.is_empty() && h.len() <= 64 && h.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// The pipe of the endpoint at `path`, read from its endpoint file (what [`bind`] wrote). A mare
+/// from before random names keeps that file locked (`ERROR_LOCK_VIOLATION`) and listens on the
+/// name derived from the path ([`super::pipe_name`]).
+pub fn resolve(path: &Path) -> io::Result<String> {
+    match std::fs::read_to_string(path) {
+        Ok(s) if valid_name(s.trim()) => Ok(s.trim().to_string()),
+        Ok(_) => {
+            Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: not a mare pipe endpoint", path.display())))
+        }
+        Err(e) if e.raw_os_error() == Some(33) => Ok(super::pipe_name(path)),
+        Err(e) => Err(e),
+    }
 }
 
 /// The pipe's security descriptor: owned by the current user's SID, full control for that SID and
@@ -116,7 +165,7 @@ fn create(name: &str, first: bool) -> io::Result<NamedPipeServer> {
 /// when the server is elevated and the client not, whose token it may not open.
 pub async fn connect(path: &str) -> io::Result<PipeStream> {
     use std::os::windows::io::AsRawHandle;
-    let name = super::pipe_name(std::path::Path::new(path));
+    let name = resolve(Path::new(path))?;
     let mut tries = 0;
     loop {
         match ClientOptions::new().open(&name) {
@@ -141,37 +190,52 @@ pub async fn connect(path: &str) -> io::Result<PipeStream> {
     }
 }
 
-pub fn bind(path: &std::path::Path) -> io::Result<PipeListener> {
-    let name = super::pipe_name(path);
+pub fn bind(path: &Path) -> io::Result<PipeListener> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
-    // liveness: the owner holds a lock on the marker file (probing with a client would steal
-    // the listening instance); first_pipe_instance below is a second line of defence
-    let mut marker = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
-    if marker.try_lock().is_err() {
-        return Err(io::Error::new(io::ErrorKind::AddrInUse, format!("{}: already in use", path.display())));
+    // liveness: the owner holds a lock on the lock file (probing with a client would steal the
+    // listening instance); first_pipe_instance below is a second line of defence
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_path(path))?;
+    let in_use = || io::Error::new(io::ErrorKind::AddrInUse, format!("{}: already in use", path.display()));
+    if lock.try_lock().is_err() {
+        return Err(in_use());
     }
-    // ERROR_ACCESS_DENIED although the marker's lock was free: no session of ours holds the name
-    // (a crashed one's pipe is gone with it), so another process does — e.g. another local user
-    // squatting it. Nothing can take it back; say so instead of "in use".
-    let server = create(&name, true).map_err(|e| {
-        if e.raw_os_error() == Some(5) {
-            io::Error::new(
-                io::ErrorKind::AddrInUse,
-                format!("{}: the named pipe {name} is held by another process (not a mare session of this user; possibly another user squatting the name)", path.display()),
-            )
-        } else {
-            e
+    // a mare from before random names locks the endpoint file itself
+    if std::fs::read(path).is_err_and(|e| e.raw_os_error() == Some(33)) {
+        return Err(in_use());
+    }
+    // ERROR_ACCESS_DENIED / ERROR_PIPE_BUSY on a first instance: another process holds this name
+    // (no session of ours: the lock was free) — draw another; a squatter can't predict it. Only
+    // when every draw is taken, say so loudly instead of "in use".
+    let mut attempt = 0;
+    let (name, server) = loop {
+        let name = random_name(attempt);
+        match create(&name, true) {
+            Ok(s) => break (name, s),
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 231)) => {
+                tracing::warn!(
+                    "{}: the named pipe {name} is held by another process; drawing another name",
+                    path.display()
+                );
+                attempt += 1;
+                if attempt == NAME_TRIES {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AddrInUse,
+                        format!(
+                            "{}: {NAME_TRIES} random named pipes were all held by other processes (not mare sessions of this user; possibly another user squatting them)",
+                            path.display()
+                        ),
+                    ));
+                }
+            }
+            Err(e) => return Err(e),
         }
-    })?;
-    // marker file: endpoints are discovered and cleaned up by path, like socket files
-    {
-        use std::io::Write;
-        marker.set_len(0)?;
-        marker.write_all(name.as_bytes())?;
-    }
-    Ok(PipeListener { name, next: tokio::sync::Mutex::new(Some(server)), _marker: marker })
+    };
+    // the endpoint file names the pipe for clients ([`resolve`]): private, replaced atomically
+    // so a reader never sees half a name; cleaned up by path, like a socket file
+    mare_shared::paths::write_atomic(path, name.as_bytes(), Some(0o600))?;
+    Ok(PipeListener { name, next: tokio::sync::Mutex::new(Some(server)), _lock: lock })
 }
 
 pub async fn accept(l: &PipeListener) -> io::Result<PipeStream> {

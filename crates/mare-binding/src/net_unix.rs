@@ -142,6 +142,8 @@ impl UnixServer {
         if let Some(t) = self.task.take() {
             t.abort();
             let _ = std::fs::remove_file(&self.path);
+            #[cfg(windows)]
+            let _ = std::fs::remove_file(platform::pipe::lock_path(&self.path));
         }
     }
 }
