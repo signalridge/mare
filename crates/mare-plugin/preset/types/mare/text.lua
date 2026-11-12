@@ -123,9 +123,18 @@ function mare.text.apply_patch(patch, opts) end
 function mare.text.diff(old, new, opts) end
 ---@return integer added, integer removed
 function mare.text.diff_stats(old, new) end
+--- Lines of `s` (`\n` or `\r\n` ends one; a final line break adds no empty line) and their
+--- count. With `from` only lines from..to (1-based, inclusive, `to` default the last) are
+--- returned, so a window of a big text builds only its own strings; `total` counts all.
 ---@param s string
----@return string[]
-function mare.text.split_lines(s) end
+---@param from? integer
+---@param to? integer
+---@return string[] lines, integer total
+function mare.text.split_lines(s, from, to) end
+--- Whether `s` is valid UTF-8 (what strict `utf8.len` accepts), checked in Rust.
+---@param s string
+---@return boolean
+function mare.text.is_utf8(s) end
 
 --- POSIX-shell word splitting (nil when quoting is malformed) and whether the command uses
 --- compound syntax outside quotes (`;` `&` `|` `<` `>` newline, `$(…)`, backticks). Command rules
