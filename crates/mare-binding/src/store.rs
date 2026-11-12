@@ -1,6 +1,7 @@
 //! `mare.store`: session JSONL append/read.
 
-use std::path::{Path, PathBuf};
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
 
 use mlua::{Lua, Table, UserData, UserDataMethods, Value};
 
@@ -20,6 +21,90 @@ pub struct LuaSessionFile {
     file: Arc<Mutex<Option<SessionFile>>>,
     /// an open journal arms the durable-start gate for tool calls in this VM (SPEC §3.6)
     journal: crate::exec_gate::JournalHold,
+    created_new: bool,
+}
+
+fn attachment_dir(path: &Path) -> PathBuf {
+    let mut name = path.with_extension("").into_os_string();
+    name.push(".attachments");
+    PathBuf::from(name)
+}
+
+/// A private staging directory lives until the owner and every in-flight blocking write release
+/// it. A cancelled Lua future may detach its blocking task; that task's Arc prevents cleanup
+/// until the write has actually stopped using the directory.
+struct StagingDir {
+    path: PathBuf,
+}
+
+impl Drop for StagingDir {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_dir_all(&self.path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("could not remove staged attachments {}: {e}", self.path.display());
+        }
+    }
+}
+
+fn write_staged_attachment(stage: Arc<StagingDir>, name: String, bytes: Vec<u8>) -> std::io::Result<()> {
+    let path = stage.path.join(name);
+    match mare_shared::private::create_new(&path) {
+        Ok(mut file) => {
+            let result = file.write_all(&bytes);
+            drop(file);
+            if result.is_err() {
+                let _ = std::fs::remove_file(&path);
+            }
+            result
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if std::fs::read(&path)? == bytes {
+                Ok(())
+            } else {
+                Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "staged attachment hash collision"))
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
+struct AttachmentStage {
+    inner: Mutex<Option<Arc<StagingDir>>>,
+}
+
+impl AttachmentStage {
+    fn acquire(&self) -> mlua::Result<Arc<StagingDir>> {
+        self.inner.lock().unwrap().clone().ok_or_else(|| rt_err("attachment staging is closed"))
+    }
+}
+
+impl UserData for AttachmentStage {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("close", |lua, this, ()| {
+            host_only(lua, "close attachment staging")?;
+            this.inner.lock().unwrap().take();
+            Ok(())
+        });
+        m.add_async_method("_write", |lua, this, (name, data): (String, mlua::LuaString)| {
+            let allowed = host_only(&lua, "write staged attachment");
+            let stage = this.acquire();
+            let bytes = data.as_bytes().to_vec();
+            async move {
+                allowed?;
+                let stage = stage?;
+                let mut parts = Path::new(&name).components();
+                if !matches!(parts.next(), Some(Component::Normal(_))) || parts.next().is_some() {
+                    return Err(rt_err("invalid staged attachment name"));
+                }
+                tokio::task::spawn_blocking(move || write_staged_attachment(stage, name, bytes))
+                    .await
+                    .map_err(rt_err)?
+                    .map_err(rt_err)?;
+                Ok(true)
+            }
+        });
+    }
 }
 
 fn closed() -> mlua::Error {
@@ -94,6 +179,29 @@ impl UserData for LuaSessionFile {
                 && record_checkpoint(&mut f).is_err()
             {
                 let _ = f.flush();
+            }
+            Ok(())
+        });
+        // Transfer prepared attachments into a newly-created session's exclusive directory.
+        m.add_method("_install_staged_attachments", |lua, this, stage: mlua::AnyUserData| {
+            host_only(lua, "install_staged_attachments")?;
+            if !this.created_new {
+                return Err(rt_err("attachments can only be installed for a newly created session"));
+            }
+            let stage = stage.borrow::<AttachmentStage>()?.acquire()?;
+            let guard = this.file.lock().unwrap();
+            let path = guard.as_ref().ok_or_else(closed)?.path();
+            let entries =
+                std::fs::read_dir(&stage.path).map_err(rt_err)?.collect::<std::io::Result<Vec<_>>>().map_err(rt_err)?;
+            for entry in &entries {
+                if !entry.file_type().map_err(rt_err)?.is_file() {
+                    return Err(rt_err("staged attachment is not a regular file"));
+                }
+            }
+            let destination = attachment_dir(path);
+            mare_shared::private::create_dir_new(&destination).map_err(rt_err)?;
+            for entry in entries {
+                std::fs::rename(entry.path(), destination.join(entry.file_name())).map_err(rt_err)?;
             }
             Ok(())
         });
@@ -267,7 +375,11 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 .transpose()?
                 .flatten()
                 .unwrap_or(false);
-            Ok(LuaSessionFile { file, journal: crate::exec_gate::JournalHold::new(lua, auxiliary, defer_activation)? })
+            Ok(LuaSessionFile {
+                file,
+                journal: crate::exec_gate::JournalHold::new(lua, auxiliary, defer_activation)?,
+                created_new: create_new,
+            })
         })?,
     )?;
     // read(path, {lenient?}) -> entries, skipped, intact, stable (async: parsing runs on the
@@ -299,6 +411,16 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 .map_err(rt_err)?;
                 Ok((json_to_lua(&lua, &serde_json::Value::Array(entries))?, skipped, intact, stable))
             }
+        })?,
+    )?;
+    // A private, exclusively-created staging directory for a not-yet-published fork.
+    t.set(
+        "_reserve_staging_attachments",
+        lua.create_function(|lua, path: String| {
+            host_only(lua, "reserve_staging_attachments")?;
+            let path = attachment_dir(Path::new(&path));
+            mare_shared::private::create_dir_new(&path).map_err(rt_err)?;
+            lua.create_userdata(AttachmentStage { inner: Mutex::new(Some(Arc::new(StagingDir { path }))) })
         })?,
     )?;
     // list(dir) -> { {path, header, mtime, size} } newest first
@@ -552,4 +674,71 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     t.set("root", mare_shared::paths::sessions_dir().to_string_lossy().into_owned())?;
     mare.set("store", t)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod staged_attachment_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_crash_child() {
+        let Some(path) = std::env::var_os("MARE_TEST_STAGING_CRASH") else { return };
+        let path = PathBuf::from(path);
+        mare_shared::private::create_dir_new(&path).unwrap();
+        let _stage = Arc::new(StagingDir { path: path.clone() });
+        std::fs::write(path.join("image.png"), b"staged").unwrap();
+        println!("STAGING_READY");
+        std::io::stdout().flush().unwrap();
+        std::thread::park();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hard_process_kill_can_leave_a_private_staging_directory() {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("stage");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "store::staged_attachment_tests::staging_crash_child", "--nocapture"])
+            .env("MARE_TEST_STAGING_CRASH", &path)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut reader = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert!(reader.read_line(&mut line).unwrap() > 0, "child exited before staging");
+            if line.contains("STAGING_READY") {
+                break;
+            }
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(std::fs::read(path.join("image.png")).unwrap(), b"staged");
+    }
+
+    #[test]
+    fn cancelled_owner_cleans_only_after_the_blocking_write_releases_its_reference() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("stage");
+        mare_shared::private::create_dir_new(&path).unwrap();
+        let stage = Arc::new(StagingDir { path: path.clone() });
+        let worker = stage.clone();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            write_staged_attachment(worker, "image.png".into(), b"image".to_vec()).unwrap();
+        });
+        ready_rx.recv().unwrap();
+        drop(stage);
+        assert!(path.exists(), "a running write still owns the directory");
+        release_tx.send(()).unwrap();
+        handle.join().unwrap();
+        assert!(!path.exists(), "the last write must clean up after itself");
+    }
 }

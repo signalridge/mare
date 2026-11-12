@@ -150,6 +150,15 @@ pub(super) fn create_dir_all(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn create_dir_new(dir: &Path) -> io::Result<()> {
+    let sd = private_sd(true)?;
+    let sa = attributes(&sd);
+    if unsafe { CreateDirectoryW(wide_path(dir).as_ptr(), &sa) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 pub(super) fn create_new(path: &Path) -> io::Result<File> {
     let sd = private_sd(false)?;
     let sa = attributes(&sd);

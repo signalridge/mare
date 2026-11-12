@@ -37,6 +37,19 @@ pub fn create_dir_all(dir: &Path) -> io::Result<()> {
     }
 }
 
+/// Create one private directory exclusively. The parent must already exist.
+pub fn create_dir_new(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(dir)
+    }
+    #[cfg(windows)]
+    {
+        win::create_dir_new(dir)
+    }
+}
+
 /// Create `path` exclusively (fails if it exists), private from creation, open for writing.
 pub fn create_new(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
@@ -67,5 +80,27 @@ pub fn open(o: &mut OpenOptions, path: &Path) -> io::Result<File> {
             Err(e) => return Err(e),
         }
         o.open(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn exclusive_private_directory_rejects_existing_directory() {
+        let root = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        super::testing::open_to_everyone(root.path());
+        let dir = root.path().join("attachments");
+        super::create_dir_new(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        #[cfg(windows)]
+        assert_eq!(super::check(&dir), Ok(()));
+        std::fs::write(dir.join("keep"), "original").unwrap();
+        assert_eq!(super::create_dir_new(&dir).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(dir.join("keep")).unwrap(), "original");
     }
 }
