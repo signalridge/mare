@@ -202,6 +202,24 @@ async fn bang_on_an_empty_input_turns_the_prompt_into_shell_mode() {
     .await
 }
 
+/// Shell mode belongs to whoever sets `editor_config{ shell }` (the shell-mode plugin): once it
+/// is switched off, `!` is an ordinary character.
+#[tokio::test]
+async fn shell_mode_exists_only_while_a_plugin_enables_it() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        exec(&t.vt.host, "mare.ui.editor_config({ shell = false })").await;
+        t.step().await;
+        t.vt.type_str("!");
+        t.step().await;
+        let s = t.screen();
+        assert!(!s.contains("Shell command"), "{s}");
+        t.vt.type_str("x");
+        assert_eq!(t.vt.editor_text(), "!x");
+    })
+    .await
+}
+
 /// SPEC §3.6 part five (Claude Code, Kimi `restoreInput`): a prompt a hook refuses is "not sent:
 /// <reason>" in the transcript, is not added to the conversation, and its text goes back into the
 /// input box — in front of what was typed since.

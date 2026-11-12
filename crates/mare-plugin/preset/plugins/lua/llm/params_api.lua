@@ -298,42 +298,41 @@ return function(D)
 		return P.log()
 	end
 
-	--- where the config's Lua functions in parameter rules are (`mare.params{}` mappings and
-	--- `when`, `mare.model{ params = }` mappings). A sub-agent's config crosses to its VM as JSON
-	--- (mare-host agent.rs `spawn`), which drops functions, so a sub-agent on the same model can
-	--- send other fields than its parent until the child loads the rules itself.
-	local function config_functions()
+	--- spawn_params(model_ref?) -> {param = value} | nil: what a sub-agent on `model_ref` starts
+	--- with in its agent layer (mare-host spawn asks; `spawn{params=}` goes on top) — this
+	--- session's resolved values when it is the current model, nothing for another model (that one
+	--- uses its remembered values or defaults; dsh `subagent/src/child-agent.ts:117`)
+	function llm.spawn_params(self, caller, ref)
+		local cur = self:current(caller)
+		local m = type(ref) == "string" and self:resolve(caller, ref) or nil
+		if not (cur and m and m.ref == cur.ref) then
+			return nil
+		end
 		local out = {}
-		local function scan_define(define, where)
-			for name, d in pairs(type(define) == "table" and define or {}) do
-				if type(d) == "table" then
-					local fn = false
-					for _, m in pairs(type(d.wire) == "table" and d.wire or {}) do
-						fn = fn or type(m) == "function"
-					end
-					for _, o in ipairs(type(d.options) == "table" and d.options or {}) do
-						for _, m in pairs(type(o) == "table" and type(o.wire) == "table" and o.wire or {}) do
-							fn = fn or type(m) == "function"
-						end
-					end
-					if fn then
-						out[#out + 1] = ("%s (%s)"):format(name, where)
-					end
-				end
-			end
+		for k, v in pairs(P.select(cur).params) do
+			out[k] = v
+		end
+		return next(out) and out or nil
+	end
+
+	--- the rule functions a sub-agent's VM would not get (mare.agent.uncarried: one capturing a
+	--- userdata, a thread or a built-in the globals don't reach), each with its rule
+	local function uncarried()
+		local check = mare.agent and mare.agent.uncarried
+		local out = {}
+		if not check then
+			return out
 		end
 		for i, r in ipairs(type(mare.config.param_rules) == "table" and mare.config.param_rules or {}) do
-			if type(r) == "table" then
-				local where = r._where or ("mare.params #" .. i)
-				scan_define(r.define, where)
-				if type(r.when) == "function" then
-					out[#out + 1] = ("when (%s)"):format(where)
-				end
+			for _, p in ipairs(check(r)) do
+				out[#out + 1] = ("mare.params (%s): %s"):format(type(r) == "table" and r._where or ("#" .. i), p)
 			end
 		end
-		for ref, mdef in pairs(type(mare.config.models) == "table" and mare.config.models or {}) do
-			if type(mdef) == "table" then
-				scan_define(mdef.params, "mare.model " .. tostring(ref))
+		for ref, m in pairs(type(mare.config.models) == "table" and mare.config.models or {}) do
+			if type(m) == "table" and type(m.params) == "table" then
+				for _, p in ipairs(check(m.params)) do
+					out[#out + 1] = ("mare.model %s: %s"):format(tostring(ref), p)
+				end
 			end
 		end
 		table.sort(out)
@@ -361,15 +360,14 @@ return function(D)
 			table.insert(parts, 1, ("route %s (%s)"):format(tostring(e.route), e.route_source))
 		end
 		local probs = P.problems()
-		local fns = config_functions()
-		local warn = #fns > 0 and ("sub-agents don't inherit function mappings yet: %s"):format(table.concat(fns, ", "))
+		local lost = uncarried()
 		checks[#checks + 1] = {
 			name = "model params",
 			ok = #probs == 0,
-			warn = #probs > 0 or warn ~= false,
+			warn = #probs > 0 or #lost > 0,
 			detail = (#parts > 0 and table.concat(parts, "; ") or "none")
 				.. (#probs > 0 and (" · " .. table.concat(probs, "; ")) or "")
-				.. (warn and (" · " .. warn) or ""),
+				.. (#lost > 0 and (" · sub-agents run without: " .. table.concat(lost, "; ")) or ""),
 		}
 	end)
 end

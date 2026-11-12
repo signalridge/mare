@@ -130,6 +130,28 @@ return {
 		end
 		local copy = lib.copy_deep
 
+		-- `mare doctor` / `/doctor`: configured writable directories that don't exist are skipped
+		-- as sandbox roots; say so instead of staying silent
+		ctx:on("doctor", function(checks)
+			local all = {}
+			local own = cfg.writable or {}
+			table.move(own, 1, #own, 1, all)
+			for _, preset in pairs(cfg.presets or {}) do
+				local l = preset.writable or {}
+				table.move(l, 1, #l, #all + 1, all)
+			end
+			local missing = roots.missing(all)
+			if #missing > 0 then
+				checks[#checks + 1] = {
+					name = "sandbox writable",
+					ok = false,
+					warn = true,
+					detail = "configured writable directories don't exist and are skipped (not writable in the sandbox): "
+						.. table.concat(missing, ", "),
+				}
+			end
+		end)
+
 		-- structural submodules (plugins/lua/permissions/), loaded here in dependency order
 		local D = {
 			ctx = ctx,

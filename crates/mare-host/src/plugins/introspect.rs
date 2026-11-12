@@ -1,6 +1,7 @@
 //! `mare.plugins` (SPEC §3.5.1): what any plugin can ask the host about the plugins — one
-//! plugin's status, every defined plugin, and what failed at startup or in the latest full
-//! /reload. The host keeps those facts (failures, the blocking rule, explicit disables), so
+//! plugin's status, every defined plugin, what failed at startup or in the latest full
+//! /reload, and which plugins declare a tag or a wire (turned-off ones included). The host
+//! keeps those facts (failures, the blocking rule, explicit disables), so
 //! Lua asks instead of guessing; built-ins use this public API like any third-party plugin.
 //! dsh: `PluginInventoryEntry{enabled, fiberPhase, diagnostic}`
 //! (`packages/host/plugin-inventory/src/types.ts:17-28`), `inactiveEntries`
@@ -42,6 +43,11 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> mlua::Result<()> {
         }
         Ok(out)
     })?;
+    let weak = Arc::downgrade(host);
+    let declaring = lua.create_function(move |lua, (field, value): (String, String)| {
+        let names = weak.upgrade().map(|h| h.kernel.declaring(&field, &value)).unwrap_or_default();
+        lua.create_sequence_from(names)
+    })?;
     // the old private name answers exactly `status(name).disabled`
     let weak = Arc::downgrade(host);
     let is_disabled =
@@ -49,6 +55,7 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> mlua::Result<()> {
     plugins.set("status", status)?;
     plugins.set("list", list)?;
     plugins.set("failures", failures.clone())?;
+    plugins.set("declaring", declaring)?;
     mare.set("plugins", plugins)?;
     // kept working, without a warning: a deprecation notice would be a visible change
     mare.set("_plugin_failures", failures)?;
@@ -62,7 +69,8 @@ fn is_disabled_now(host: &Host, name: &str) -> bool {
 }
 
 /// `mare.PluginStatus` of plugin `name`: {name, defined, active, disabled, origin?, overrides?,
-/// provide, failure?}. An unknown name is `defined = false`.
+/// provide, tags, wires, failure?}. An unknown name is `defined = false`; `tags` and `wires`
+/// also come from a definition turned off by the config.
 fn status_row(lua: &Lua, host: &Host, name: &str, failed: &[PluginFailure]) -> mlua::Result<Table> {
     let k = &host.kernel;
     let t = lua.create_table()?;
@@ -78,6 +86,9 @@ fn status_row(lua: &Lua, host: &Host, name: &str, failed: &[PluginFailure]) -> m
         }
     }
     t.set("provide", lua.create_sequence_from(def.map(|d| d.provide).unwrap_or_default())?)?;
+    let declared = k.declared(name).unwrap_or_default();
+    t.set("tags", lua.create_sequence_from(declared.tags)?)?;
+    t.set("wires", lua.create_sequence_from(declared.wires)?)?;
     if let Some(f) = failed.iter().rev().find(|f| f.plugin == name && f.phase != "config") {
         let row = plugin_failures::to_lua(lua, std::slice::from_ref(f))?;
         t.set("failure", row.get::<Table>(1)?)?;

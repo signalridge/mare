@@ -387,31 +387,36 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
             Ok(())
         })?,
     )?;
-    // set_status(id, align, node|nil, order)
+    // set_status(id, align, node|nil, order, keep) — `keep`: stays whole on a narrow terminal
     let s = sh!();
     ui.set(
         "set_status",
-        lua.create_function(move |_, (id, align, v, order): (String, Option<String>, Value, Option<i64>)| {
-            let theme = s.theme.read().unwrap().clone();
-            let node = match v {
-                Value::Nil => None,
-                v => Some(node_from(&theme, v)?),
-            };
-            s.send(UiCmd::Status {
-                id,
-                align: align.unwrap_or_else(|| "left".into()),
-                order: order.unwrap_or(0),
-                node,
-            });
-            Ok(())
-        })?,
+        lua.create_function(
+            move |_, (id, align, v, order, keep): (String, Option<String>, Value, Option<i64>, Option<bool>)| {
+                let theme = s.theme.read().unwrap().clone();
+                let node = match v {
+                    Value::Nil => None,
+                    v => Some(node_from(&theme, v)?),
+                };
+                s.send(UiCmd::Status {
+                    id,
+                    align: align.unwrap_or_else(|| "left".into()),
+                    order: order.unwrap_or(0),
+                    node,
+                    keep: keep.unwrap_or(false),
+                });
+                Ok(())
+            },
+        )?,
     )?;
-    // working(label|nil, detail)
+    // working(label|nil, detail, {background = true}) — `background`: a shell command the
+    // background key can move aside
     let s = sh!();
     ui.set(
         "working",
-        lua.create_function(move |_, (label, detail): (Option<String>, Option<String>)| {
-            s.send(UiCmd::Working { label, detail });
+        lua.create_function(move |_, (label, detail, opts): (Option<String>, Option<String>, Option<Table>)| {
+            let background = opts.and_then(|o| o.get::<Option<bool>>("background").ok().flatten()).unwrap_or(false);
+            s.send(UiCmd::Working { label, detail, background });
             Ok(())
         })?,
     )?;
@@ -441,6 +446,26 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
         "set_border",
         lua.create_function(move |_, name: String| {
             s.theme.write().unwrap().border = name;
+            mare_shared::style::theme_changed();
+            s.send(UiCmd::ThemeChanged);
+            Ok(())
+        })?,
+    )?;
+    // set_spinner(frames?, still?): the core-drawn spinner's glyphs (`mare.o.spinner`); nil, an
+    // empty list or a non-string element restores the built-in braille. Written once here; the
+    // renderer only reads the theme.
+    let s = sh!();
+    ui.set(
+        "set_spinner",
+        lua.create_function(move |_, (frames, still): (Option<Vec<String>>, Option<String>)| {
+            let frames = frames.filter(|f| !f.is_empty() && f.iter().all(|g| !g.is_empty()));
+            {
+                let mut t = s.theme.write().unwrap();
+                t.spinner = frames
+                    .unwrap_or_else(|| mare_shared::style::SPINNER_FRAMES.iter().map(|g| g.to_string()).collect());
+                t.spinner_still =
+                    still.filter(|g| !g.is_empty()).unwrap_or_else(|| mare_shared::style::SPINNER_STILL.to_string());
+            }
             mare_shared::style::theme_changed();
             s.send(UiCmd::ThemeChanged);
             Ok(())
@@ -761,7 +786,8 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
             Ok(())
         })?,
     )?;
-    // editor_config{prompt=, placeholder=, busy_placeholder=, border = "MareBorder"}
+    // editor_config{prompt=, placeholder=, busy_placeholder=, border = "MareBorder",
+    //   shell = {placeholder=, private_placeholder=, border=} | false}
     let s = sh!();
     ui.set(
         "editor_config",
@@ -771,6 +797,15 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                 placeholder: t.get("placeholder")?,
                 busy_placeholder: t.get("busy_placeholder")?,
                 border: t.get("border")?,
+                shell: match t.get::<Value>("shell")? {
+                    Value::Nil => None,
+                    Value::Table(st) => Some(Some(mare_shared::ui::ShellStyle {
+                        placeholder: st.get::<Option<String>>("placeholder")?.unwrap_or_default(),
+                        private_placeholder: st.get::<Option<String>>("private_placeholder")?.unwrap_or_default(),
+                        border: st.get("border")?,
+                    })),
+                    _ => Some(None),
+                },
             });
             Ok(())
         })?,

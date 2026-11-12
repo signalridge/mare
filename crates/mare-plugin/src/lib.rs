@@ -263,12 +263,58 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     lua.load(mare_config::CONFIG_API).set_name("@core/config_api").call::<()>((mare.clone(), config))?;
     lua.globals().set("mare", mare.clone())?;
     lua.globals().set("ui", mare.get::<Table>("ui")?)?;
+    text_only_loaders(lua)?;
     freeze_stdlib(lua)?;
     Ok(mare)
 }
 
+/// `load`, `loadfile` and `dofile` take source text only, whatever mode the caller names: a
+/// binary chunk from a string or a file never loads from Lua code. Binary chunks load only on
+/// host paths that hold bytecode this process compiled itself (built-in plugins, the module
+/// cache's compiled sources, functions carried to a sub-agent: `mare_shared::carry`). The raw
+/// loaders live in Rust closures, out of reach of `debug.getupvalue`.
+fn text_only_loaders(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    // the mode is argument 3 of `load`, 2 of `loadfile`; arguments after it (env) pass unchanged
+    for (name, mode_at) in [("load", 3usize), ("loadfile", 2)] {
+        let raw: mlua::Function = g.get(name)?;
+        g.set(
+            name,
+            lua.create_function(move |lua, args: mlua::MultiValue| {
+                let mut a = args.into_vec();
+                if a.len() < mode_at {
+                    a.resize(mode_at, mlua::Value::Nil);
+                }
+                a[mode_at - 1] = mlua::Value::String(lua.create_string("t")?);
+                raw.call::<mlua::MultiValue>(mlua::MultiValue::from_vec(a))
+            })?,
+        )?;
+    }
+    // in Lua so a yielding file still yields; it reaches `loadfile` through the globals
+    lua.load(
+        "dofile = function(f) local chunk, err = loadfile(f) if not chunk then error(err, 2) end return chunk() end",
+    )
+    .set_name("@core/dofile")
+    .exec()
+}
+
 #[cfg(test)]
 mod tests {
+    /// `mare.builtins.profile = "minimal"` keeps a built-in by its definition's `tags`, not by a
+    /// `provider-` name: a tagged provider with any name stays, an untagged `provider-*` goes.
+    #[test]
+    fn the_minimal_profile_keeps_builtins_tagged_provider() {
+        use crate::loader::builtin_enabled;
+        let minimal = serde_json::json!({ "builtins": { "profile": "minimal" } });
+        let provider = ["provider".to_string()];
+        assert!(builtin_enabled("bedrock", &provider, &minimal), "tagged, any name");
+        assert!(!builtin_enabled("provider-x", &[], &minimal), "the name alone doesn't count");
+        assert!(builtin_enabled("llm", &[], &minimal), "a core built-in");
+        assert!(builtin_enabled("bedrock", &[], &serde_json::json!({})), "every built-in without a profile");
+        let off = serde_json::json!({ "builtins": { "profile": "minimal", "disabled": ["bedrock"] } });
+        assert!(!builtin_enabled("bedrock", &provider, &off), "an explicit disable still wins");
+    }
+
     /// `types_texts()` ships exactly the files in `preset/types/` (a new namespace file must be
     /// listed, a removed one dropped), and each listed text is that file.
     #[test]

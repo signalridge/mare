@@ -202,7 +202,12 @@ async fn run_init_layers(
             } else if user_modules {
                 env.set("require", user_require.clone())?;
             }
-            let chunk = lua.load(&code).set_name(format!("@{}", f.display())).set_environment(env).into_function()?;
+            let chunk = lua
+                .load(&code)
+                .set_mode(mlua::chunk::ChunkMode::Text)
+                .set_name(format!("@{}", f.display()))
+                .set_environment(env)
+                .into_function()?;
             run_layer.call_async::<()>((chunk, mare.clone())).await?;
             anyhow::Ok(())
         };

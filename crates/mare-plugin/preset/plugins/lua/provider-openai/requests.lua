@@ -285,7 +285,7 @@ return function(D)
 
 	--- M.stream(endpoint, req, sink): one Responses request on another provider's endpoint, the
 	--- wire "openai-responses" (provider-opencode-go routes models over it). endpoint = {provider,
-	--- label, url (…/responses), headers (auth included), session_header, drop_fields,
+	--- label, url (…/responses), key? (sent as Bearer), headers, session_header, drop_fields,
 	--- custom_tools}; Codex-only headers and the WebSocket stay with OpenAI
 	function M.stream(e, req, sink)
 		return stream_for({
@@ -295,7 +295,10 @@ return function(D)
 			drop_fields = e.drop_fields,
 			custom_tools = e.custom_tools,
 			endpoint = function()
-				local h = {}
+				local h = { ["accept"] = "text/event-stream" }
+				if e.key then
+					h["authorization"] = "Bearer " .. e.key
+				end
 				for k, v in pairs(e.headers or {}) do
 					h[k] = v
 				end
@@ -305,7 +308,7 @@ return function(D)
 	end
 	llm:register_wire("openai-responses", function(e, req, sink)
 		return M.stream(e, req, sink)
-	end)
+	end, { route = "responses", path = "/responses", auth = { "bearer" } })
 
 	--- /responses/compact (Codex endpoint/compact.rs + compact_remote.rs): the server compacts
 	--- the whole input into a replacement history. Returns {items, model} | nil, err.

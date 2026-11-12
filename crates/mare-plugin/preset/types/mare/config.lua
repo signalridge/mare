@@ -156,7 +156,7 @@ function mare.model(def) end
 ---@field cost? boolean increases cost (marked in /model)
 --- per route: a field table (`["a.b"] = v`, `"$value"`, `false` removes, `{at_least = n}` raises,
 --- `{value = v}` writes v as it is) or `function(req, ctx)` editing req.body / req.headers
----@field wire? table<"responses"|"anthropic"|"chat"|"google", table|fun(req: {body: table, headers: table}, ctx: {model: mare.Model, route: string, param: string, value: any, params: table})>
+---@field wire? table<"responses"|"anthropic"|"chat"|"google"|string, table|fun(req: {body: table, headers: table}, ctx: {model: mare.Model, route: string, param: string, value: any, params: table})>
 
 --- A model parameter (Cursor's ModelParameterDefinition shape). Without `type` it only changes a
 --- parameter another layer defines.
@@ -174,13 +174,16 @@ function mare.model(def) end
 ---@field on_unsupported? "clamp"|"error"|"as_is"
 --- the parameter's mapping per route, for values whose option has none (`"$value"` passes the
 --- value through; a bool parameter's is keyed by true / false)
----@field wire? table<"responses"|"anthropic"|"chat"|"google", table|function>
+---@field wire? table<"responses"|"anthropic"|"chat"|"google"|string, table|function>
 
 ---@class mare.ParamRule
 ---@field match? string provider/id glob ("opencode-go/glm-*"; without "/" the model id)
 ---@field provider? string
 ---@field family? string
----@field route? "responses"|"anthropic"|"chat"|"google"
+--- a route some plugin provides: a registered wire's `describe.route`, a provider's route, or one
+--- a plugin's own rules map (a third-party wire's route included); another one never matches and
+--- `/doctor` names it
+---@field route? "responses"|"anthropic"|"chat"|"google"|string
 ---@field define? table<string, mare.ParamDef>
 ---@field remove? string[]|table<string, string[]> whole parameters, or options of one
 ---@field on_unsupported? "clamp"|"error"|"as_is" default clamp (nearest option, lower on a tie)

@@ -20,7 +20,6 @@ return function(D)
 	for i, l in ipairs(LAYERS) do
 		RANK[l] = i
 	end
-	local ROUTES = { responses = true, anthropic = true, chat = true, google = true }
 	local TYPES = { enum = true, bool = true }
 	local POLICIES = { clamp = true, error = true, as_is = true }
 	local SCALARS = { "name", "tooltip", "cycleable", "statusline", "visible", "on_unsupported", "affects_cache" }
@@ -69,9 +68,6 @@ return function(D)
 			remove = rule.remove,
 			on_unsupported = rule.on_unsupported,
 		}
-		if r.route ~= nil and not ROUTES[r.route] then
-			return nil, ("unknown route %q (responses, anthropic, chat, google)"):format(tostring(r.route))
-		end
 		if r.on_unsupported ~= nil and not POLICIES[r.on_unsupported] then
 			return nil, ("on_unsupported must be clamp, error or as_is, not %q"):format(tostring(r.on_unsupported))
 		end
@@ -85,11 +81,6 @@ return function(D)
 			if d.on_unsupported ~= nil and not POLICIES[d.on_unsupported] then
 				return nil, ("define.%s: on_unsupported must be clamp, error or as_is"):format(name)
 			end
-			for route in pairs(type(d.wire) == "table" and d.wire or {}) do
-				if not ROUTES[route] then
-					return nil, ("define.%s: unknown route %q in wire"):format(name, tostring(route))
-				end
-			end
 			local opts
 			if type(d.options) == "table" then
 				opts = {}
@@ -100,11 +91,6 @@ return function(D)
 					end
 					if d.type == "enum" and type(o.value) ~= "string" then
 						return nil, ("define.%s.options[%d]: an enum value is a string"):format(name, i)
-					end
-					for route in pairs(type(o.wire) == "table" and o.wire or {}) do
-						if not ROUTES[route] then
-							return nil, ("define.%s.options[%d]: unknown route %q"):format(name, i, tostring(route))
-						end
 					end
 					opts[#opts + 1] = o
 				end
@@ -134,6 +120,57 @@ return function(D)
 		seq = seq + 1
 		r.seq = seq
 		return r
+	end
+
+	-- routes are open: the ones something provides (llm/routes: a registered wire's
+	-- describe.route, a provider's route / routes) and the ones a plugin's own rules map. An
+	-- init.lua or mare.model rule naming another route stays inert and /doctor says so (checked
+	-- when asked, so the order plugins register in doesn't matter)
+	local function known_routes()
+		local known = D.routes.known_routes()
+		for _, r in ipairs(plugin_rules) do
+			if r.route then
+				known[r.route] = true
+			end
+			for _, d in pairs(r.define) do
+				for route in pairs(type(d.wire) == "table" and d.wire or {}) do
+					known[route] = true
+				end
+				for _, o in ipairs(d.options or {}) do
+					for route in pairs(type(o.wire) == "table" and o.wire or {}) do
+						known[route] = true
+					end
+				end
+			end
+		end
+		return known
+	end
+
+	--- the first route of rule `r` nobody provides, as a problem line | nil
+	local function unknown_route(r, known)
+		if r.route ~= nil and not known[r.route] then
+			local names = {}
+			for k in pairs(known) do
+				names[#names + 1] = tostring(k)
+			end
+			table.sort(names)
+			return ("unknown route %q (%s)"):format(tostring(r.route), table.concat(names, ", "))
+		end
+		for name, d in pairs(r.define) do
+			for route in pairs(type(d.wire) == "table" and d.wire or {}) do
+				if not known[route] then
+					return ("define.%s: unknown route %q in wire"):format(name, tostring(route))
+				end
+			end
+			for i, o in ipairs(d.options or {}) do
+				for route in pairs(type(o.wire) == "table" and o.wire or {}) do
+					if not known[route] then
+						return ("define.%s.options[%d]: unknown route %q"):format(name, i, tostring(route))
+					end
+				end
+			end
+		end
+		return nil
 	end
 
 	local BUILTIN = assert(normalize(BUILTIN_RULE, "builtin", "built-in"))
@@ -208,6 +245,8 @@ return function(D)
 			if r then
 				r.spec, r.seq = 4, 0.5
 				out[#out + 1] = r
+				local bad = unknown_route(r, known_routes())
+				problems["model:" .. tostring(model.ref)] = bad and ("mare.model %s: %s"):format(model.ref, bad) or nil
 			else
 				problems["model:" .. tostring(model.ref)] = ("mare.model %s: %s"):format(model.ref, err)
 			end
@@ -530,6 +569,10 @@ return function(D)
 		local defs = P.defs(model, route)
 		local R = { params = {}, sources = {}, wanted = {}, notes = {}, defs = defs, route = route, model = model }
 		local mem
+		-- a sub-agent's selections (`mare.agent.spawn{ params = }`, with what its parent handed
+		-- down: llm.spawn_params)
+		local agent = mare.mode == "child" and type(mare.args) == "table" and mare.args.params
+		agent = type(agent) == "table" and agent or nil
 		for name, d in pairs(defs) do
 			if opts.only and not opts.only[name] then
 				goto continue
@@ -559,7 +602,6 @@ return function(D)
 				local sess = state.params[model.ref]
 				offer("session", 0, sess and sess[name], "session")
 			end
-			local agent = type(mare.config.agent_params) == "table" and mare.config.agent_params or nil
 			offer("agent", 0, agent and agent[name], "agent")
 			offer("request", 0, opts.request and opts.request[name], "request")
 			if best ~= nil then
@@ -654,7 +696,13 @@ return function(D)
 
 	function P.problems()
 		local out = {}
-		from_config()
+		local known = known_routes()
+		for _, r in ipairs(from_config()) do
+			local bad = unknown_route(r, known)
+			if bad then
+				out[#out + 1] = ("mare.params%s: %s"):format(r.where and (" (" .. r.where .. ")") or "", bad)
+			end
+		end
 		for _, p in pairs(problems) do
 			out[#out + 1] = p
 		end

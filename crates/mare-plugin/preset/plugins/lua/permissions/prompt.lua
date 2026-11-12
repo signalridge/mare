@@ -5,7 +5,7 @@
 return function(D)
 	local ctx, P = D.ctx, D.P
 	-- permissions doesn't depend on context: registered through mare_lib.prompt_section (now if
-	-- context is up, and whenever it is applied anew); context rebuilds the prompt on
+	-- context is up, and again for each new provider of it); context rebuilds the prompt on
 	-- permission/changed and sandbox/changed
 	require("mare_lib").prompt_section(ctx, {
 		name = "sandbox",

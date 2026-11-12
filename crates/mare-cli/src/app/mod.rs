@@ -85,8 +85,6 @@ enum AppMsg {
     /// What blocked startup was fixed (a session was started or loaded, or a reload succeeded):
     /// the block lifts (nothing is sent on its own).
     StartupRecovered,
-    /// sub-agents waiting for an approval behind the open one (approvals.rs)
-    PendingApprovals(Vec<String>),
 }
 
 /// Why startup was blocked, which decides what lifts the block: a `-c` / `--resume` that found
@@ -110,10 +108,8 @@ struct App {
     blocks: Vec<Block>,
     committed: usize,
     widgets: BTreeMap<(String, i64, String), Node>,
-    status: BTreeMap<(String, i64, String), Node>,
-    working: Option<(String, Option<String>, Instant)>,
-    /// sub-agent approvals waiting their turn: one line above the status bar (approvals.rs)
-    pending_approvals: crate::approvals::PendingApprovals,
+    status: BTreeMap<(String, i64, String), (Node, bool)>,
+    working: Option<(String, Option<String>, Instant, bool)>,
     /// notification cards (newest last), auto-dismissed (SPEC §6.3.1)
     notices: Vec<(String, String, Instant)>,
     /// the first-launch terminal hint (Windows), while its card can still take in the next
@@ -176,6 +172,8 @@ struct App {
     editor_prompt: String,
     editor_placeholder: Option<String>,
     editor_busy_placeholder: Option<String>,
+    /// shell mode's look; set by the plugin that owns it, `None` = no shell mode
+    shell_style: Option<mare_shared::ui::ShellStyle>,
     editor_border: Option<String>,
     /// image attachments for the next message: (label, image block)
     attachments: Vec<(String, serde_json::Value)>,

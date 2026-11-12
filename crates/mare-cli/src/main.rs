@@ -4,7 +4,6 @@ use anyhow::Result;
 
 mod acp;
 mod app;
-mod approvals;
 /// In-process TUI driver for the e2e tests (not a public API).
 #[doc(hidden)]
 pub use app::testkit;

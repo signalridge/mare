@@ -230,6 +230,8 @@ end
 return {
 	name = "provider-google",
 	inject = { "llm" },
+	-- a provider: the minimal profile keeps it (SPEC §3.5.1)
+	tags = { "provider" },
 	config = {
 		base_url = "https://generativelanguage.googleapis.com/v1beta",
 		headers = {}, -- extra request headers (SPEC §4 "能增补")

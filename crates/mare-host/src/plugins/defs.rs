@@ -34,6 +34,8 @@ pub(crate) fn wanted_defs(
         let slot = defs.iter().find(|d| d.name == s.name_hint).map(|d| d.services()).unwrap_or_default();
         on_error(&s, e, &slot);
     }
+    // what each one declares (`tags`, `wires`) stays known while it is turned off
+    kernel.set_declared(defs.iter().map(mare_kernel::PluginDef::declared).collect());
     let disabled: Vec<String> = config
         .get("plugins")
         .and_then(|p| p.as_object())
@@ -45,9 +47,9 @@ pub(crate) fn wanted_defs(
         })
         .unwrap_or_default();
     defs.retain(|d| !disabled.contains(&d.name));
-    let (kept, left_out): (Vec<_>, Vec<_>) = defs
-        .into_iter()
-        .partition(|d| d.source.origin != mare_kernel::Origin::Builtin || loader::builtin_enabled(&d.name, config));
+    let (kept, left_out): (Vec<_>, Vec<_>) = defs.into_iter().partition(|d| {
+        d.source.origin != mare_kernel::Origin::Builtin || loader::builtin_enabled(&d.name, &d.tags, config)
+    });
     let mut defs = kept;
     for b in left_out {
         if let Some(holder) = defs.iter_mut().find(|d| d.name == b.name) {

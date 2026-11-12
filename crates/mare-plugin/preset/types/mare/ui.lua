@@ -235,6 +235,12 @@ function ui.icon_set() end
 function ui.set_icons(name) end
 ---@param name "rounded"|"single"|"double"|"thick"|"hidden"
 function ui.set_border(name) end
+--- Glyphs of the core-drawn spinners (`mare.o.spinner`): `frames` one per step, `still` the
+--- marker under reduce_motion; nil restores the built-in braille / `•`. Read once here; the
+--- render path only reads the theme.
+---@param frames? string[]
+---@param still? string
+function ui.set_spinner(frames, still) end
 --- The working line (SPEC §6.3): `render(info)` returns a node (usually a Row of Frames) or nil
 --- for the core's built-in line. info = { label, detail?, secs, hints = {…}, color =
 --- "truecolor"|"256"|"none" }; asked again only when one of them changes. The `ui` plugin sets
@@ -307,10 +313,12 @@ function ui.set_widget(id, slot, node, order) end
 ---@param align "left"|"right"|nil
 ---@param node mare.Node
 ---@param order? integer
-function ui.set_status(id, align, node, order) end
+---@param keep? boolean a left segment that stays whole on a narrow terminal while the rest gives way
+function ui.set_status(id, align, node, order, keep) end
 ---@param label string|nil
 ---@param detail? string
-function ui.working(label, detail) end
+---@param opts? { background?: boolean } `background`: a shell command the background key can move aside (the core shows the key hint)
+function ui.working(label, detail, opts) end
 ---@param text string
 ---@param level? "info"|"success"|"warning"|"error"
 function ui.notify(text, level) end
@@ -454,7 +462,7 @@ function ui.reset_style(name, spec) end
 ---@param default? boolean
 ---@return boolean
 function ui.confirm(prompt, default) end
----@param t {prompt?: string, placeholder?: string, busy_placeholder?: string, border?: mare.StyleName}
+---@param t {prompt?: string, placeholder?: string, busy_placeholder?: string, border?: mare.StyleName, shell?: {placeholder?: string, private_placeholder?: string, border?: mare.StyleName}|false}
 function ui.editor_config(t) end
 --- Register a renderer. kind: "tool:<name>", "message:user", "message:assistant", "message:thinking".
 ---@param kind string

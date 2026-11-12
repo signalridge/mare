@@ -22,7 +22,7 @@
 ---@field truncation? {mode: "tokens"|"bytes", limit: integer} tool-output budget (Codex truncation_policy)
 ---@field images? boolean false: the model takes no images — they become "Attachment: <path>" text (SPEC §5.3.1)
 --- a provider with several routes: the catalogue's route for this model (llm/routes layer 3)
----@field route? "responses"|"anthropic"|"chat"|"google"
+---@field route? "responses"|"anthropic"|"chat"|"google"|string
 --- models.dev's wire protocol for a listed model (llm/routes layer 4, when the provider uses it)
 ---@field protocol? "responses"|"messages"|"chat-completions"|"generate-content"
 --- Anthropic route: replay thinking without a signature within the current tool loop (overrides
@@ -72,7 +72,7 @@
 ---@field compact? fun(req: {model: mare.Model, system: string, tools: table[], messages: mare.Message[], session_id?: string, cancel?: any}): ({items: table[], model: string}|nil), string|nil
 --- the wire route its requests take (model parameters map to fields per route); with `routes`,
 --- the default route
----@field route? "responses"|"anthropic"|"chat"|"google"
+---@field route? "responses"|"anthropic"|"chat"|"google"|string
 --- per-model routes (llm/routes, SPEC §5.1): the configured route names; a model's route comes
 --- from mare.model{route=}, `model_routes`, the catalogue, models.dev (`models_dev_routes`), `route`
 ---@field routes? table<string, boolean>
@@ -165,13 +165,27 @@ function LlmService:route_of(model) end
 --- "anthropic-messages"); dropped when the plugin is disposed. `stream(endpoint, req, sink)`:
 --- endpoint = {provider, label, url, headers, key?, auth? = "x-api-key"|"bearer",
 --- session_header?, drop_fields?, custom_tools?, transport?, replay_unsigned_thinking?}.
+--- `describe` tells others how to use it without knowing its plugin: `route` makes that params
+--- route known (init.lua `mare.params` rules may map it), `path` is appended to a gateway
+--- route's address, `auth` lists the key styles it sends (the default first). Declare the name
+--- in the plugin's definition too (`wires = { name }`).
 ---@param name string
 ---@param stream fun(endpoint: table, req: table, sink: fun(ev: table)): mare.Message
-function LlmService:register_wire(name, stream) end
+---@param describe? mare.WireDescribe
+function LlmService:register_wire(name, stream, describe) end
 --- The registered wire `name` and the plugin that registered it, or nil.
 ---@param name string
 ---@return (fun(endpoint: table, req: table, sink: fun(ev: table)): mare.Message)|nil, string|nil
 function LlmService:wire(name) end
+--- The registered wire's `describe` (a copy), or nil when no plugin registers it now.
+---@param name string
+---@return mare.WireDescribe|nil
+function LlmService:describe_wire(name) end
+--- The plugin of wire `name`: the one that registered it, else the first whose definition
+--- declares it (`wires = { name }`, also while that plugin is off or failed), or nil.
+---@param name string
+---@return string|nil
+function LlmService:wire_owner(name) end
 --- Remembers a parameter value for a model (state.json `model_params`; effort also in the
 --- older `model_efforts`). Never from a child process.
 function LlmService:remember_param(ref, name, value) end
@@ -182,6 +196,13 @@ function LlmService:note_param(model, note) end
 --- Recent adjustments (clamped / passed as is / on a model switch), oldest first.
 ---@return {at_ms: number, model: string, param: string, from: any, to: any, kind: string}[]
 function LlmService:params_log() end
+--- What a sub-agent on `model_ref` starts with in its agent layer (mare-host asks at
+--- `mare.agent.spawn`; the spawn's `effort` and `params` go on top): this session's resolved
+--- values when it is the current model, nil for another model (that one uses its remembered
+--- values or defaults).
+---@param model_ref? string
+---@return table<string, any>|nil
+function LlmService:spawn_params(model_ref) end
 ---@async
 --- Retries per SPEC §8.1 (shared classifier; Retry-After over `retry_after_max_ms` fails at once;
 --- overloaded at most `overloaded_retries`; ±10% jitter; transport retries on a fresh connection);
@@ -859,6 +880,17 @@ function Ctx:inject(name) end
 ---@param name string
 ---@return table|nil raw implementation
 function Ctx:service(name) end
+--- Follow a service without depending on it (Cordis `ctx.inject`): `fn(svc, scope)` runs now if
+--- the service is available, and again whenever a new provider of it starts (a reload, a
+--- shadowing override, a fallback). `svc` is the service bound to `scope`, a child ctx of this
+--- one: whatever `fn` registers through `svc` or `scope` is withdrawn when that provider goes
+--- away, before the next run, and when this ctx is disposed. This plugin is not reloaded with
+--- the provider. `fn` runs synchronously (no yielding; use `scope:spawn` for async work); an
+--- error of the first run is raised here, later ones are reported as the plugin's problem.
+---@param name string
+---@param fn fun(svc: table, scope: mare.Ctx)
+---@return fun() stop stop following and withdraw the current run's registrations
+function Ctx:with_service(name, fn) end
 ---@param fn fun()
 function Ctx:on_dispose(fn) end
 ---@param fn async fun(...)
@@ -903,11 +935,24 @@ function Ctx:problems() end
 ---@field credits? string
 ---@field reached? string
 
+--- What a wire tells other plugins about itself (`llm:register_wire`).
+---@class mare.WireDescribe
+---@field route? string the params route its requests use (`llm:apply_params(…, route)`)
+---@field path? string appended to a gateway route's address ("/responses", "/v1/messages")
+---@field auth? string[] the key styles it sends, the default first ("bearer", "x-api-key")
+
 ---@class mare.PluginDef
 ---@field name string
 ---@field inject? string[] required services
 ---@field optional? string[] optional services (applied after their providers)
 ---@field provide? string[]
+--- What kind of plugin it is, read without running it. `"provider"`: a model provider —
+--- `mare.builtins.profile = "minimal"` keeps every built-in tagged so. `mare.plugins.declaring
+--- ("tags", tag)` lists the plugins with a tag.
+---@field tags? string[]
+--- The llm wire formats it registers (`llm:register_wire`), read without running it: a route over
+--- a wire that isn't registered blames this plugin (`llm:wire_owner`), also while it is off.
+---@field wires? string[]
 --- true: if this plugin fails to start, every request is refused (with the reason) until a full
 --- `/reload` succeeds — as for any plugin responsible for an essential service (agent, llm,
 --- tools, permissions, session: declared in `provide`, provided at runtime, or inherited from the

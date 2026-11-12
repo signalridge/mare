@@ -6,6 +6,8 @@
 return {
 	name = "provider-faux",
 	inject = { "llm" },
+	-- a provider: the minimal profile keeps it (SPEC §3.5.1)
+	tags = { "provider" },
 	config = { script = nil },
 	apply = function(ctx, cfg)
 		local script = cfg.script

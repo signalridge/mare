@@ -3,7 +3,7 @@
 use mlua::{Lua, Table, Value};
 
 use crate::plugins::overrides;
-use crate::{Kernel, Origin, OverrideRefusal, PluginDef, PluginSource};
+use crate::{Declared, Kernel, Origin, OverrideRefusal, PluginDef, PluginSource};
 
 /// What a plugin file's top level may read (SPEC §3.2.1: it may only `return { ... }`): the
 /// pure standard library, enough for constant tables built from other constants.
@@ -103,6 +103,8 @@ impl Kernel {
         let inject = list("inject")?;
         let optional = list("optional")?;
         let provide = list("provide")?;
+        let tags = list("tags")?;
+        let wires = list("wires")?;
         let overrides = table.get::<Option<bool>>("override")?.unwrap_or(false);
         Ok(PluginDef {
             name,
@@ -112,6 +114,8 @@ impl Kernel {
             inject,
             optional,
             provide,
+            tags,
+            wires,
             overrides,
             replaced: None,
             replaced_provide: vec![],
@@ -148,6 +152,46 @@ impl Kernel {
     /// The registered definition named `name` (the one that runs or would run).
     pub fn def(&self, name: &str) -> Option<PluginDef> {
         self.st().defs.iter().find(|d| d.name == name).cloned()
+    }
+
+    /// Records what every definition read for the current config declares (the host calls it
+    /// with all of them, before leaving out the turned-off ones).
+    pub fn set_declared(&self, declared: Vec<Declared>) {
+        self.st().declared = declared;
+    }
+
+    /// What plugin `name` declares: its registered definition, else the last definition read
+    /// under that name (one turned off by the config).
+    pub fn declared(&self, name: &str) -> Option<Declared> {
+        let st = self.st();
+        st.defs
+            .iter()
+            .find(|d| d.name == name)
+            .map(PluginDef::declared)
+            .or_else(|| st.declared.iter().rev().find(|d| d.name == name).cloned())
+    }
+
+    /// The plugins whose definition declares `value` in `field` (`"tags"` or `"wires"`):
+    /// registered definitions in definition order, then the turned-off ones.
+    pub fn declaring(&self, field: &str, value: &str) -> Vec<String> {
+        let has = |d: &Declared| match field {
+            "tags" => d.tags.iter().any(|t| t == value),
+            "wires" => d.wires.iter().any(|w| w == value),
+            _ => false,
+        };
+        let st = self.st();
+        let mut out: Vec<String> = st.defs.iter().map(PluginDef::declared).filter(&has).map(|d| d.name).collect();
+        // a turned-off name counts by its last definition read (the one that would have run)
+        let mut seen: Vec<&str> = st.defs.iter().map(|d| d.name.as_str()).collect();
+        for d in st.declared.iter().rev() {
+            if !seen.contains(&d.name.as_str()) {
+                seen.push(&d.name);
+                if has(d) {
+                    out.push(d.name.clone());
+                }
+            }
+        }
+        out
     }
 
     /// The plugins that replaced a same-name definition (`override = true`): (name, the origin

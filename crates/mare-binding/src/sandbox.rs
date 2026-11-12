@@ -159,7 +159,14 @@ impl UserData for Sandbox {
                     Ok(VmState::Continue)
                 }
             })?;
-            let f = match this.vm.load(&code).set_name("=codemode").set_environment(this.env.clone()).into_function() {
+            let f = match this
+                .vm
+                .load(&code)
+                .set_mode(mlua::chunk::ChunkMode::Text)
+                .set_name("=codemode")
+                .set_environment(this.env.clone())
+                .into_function()
+            {
                 Ok(f) => f,
                 Err(e) => return nil_err(&lua, e),
             };

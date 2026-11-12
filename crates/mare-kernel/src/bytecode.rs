@@ -24,7 +24,12 @@ pub fn compile_cached(lua: &Lua, path: &std::path::Path, chunk_name: &str) -> an
         return Ok(data[stamp.len()..].to_vec());
     }
     let src = std::fs::read_to_string(path)?;
-    let f = lua.load(&src).set_name(chunk_name).into_function().map_err(|e| anyhow::anyhow!("{e}"))?;
+    let f = lua
+        .load(&src)
+        .set_mode(mlua::chunk::ChunkMode::Text)
+        .set_name(chunk_name)
+        .into_function()
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     let code = f.dump(false);
     if let Some(d) = cache.parent() {
         let _ = std::fs::create_dir_all(d);

@@ -1,7 +1,8 @@
 //! Plugin kernel (Cordis-style).
 //!
 //! * every plugin gets its own `ctx`; everything registered through it is reclaimed on dispose
-//! * services: `ctx:provide(name, impl)` / `inject = {...}`; later providers shadow earlier ones
+//! * services: `ctx:provide(name, impl)` / `inject = {...}`; later providers shadow earlier ones;
+//!   `ctx:with_service(name, fn)` follows a service without depending on it (Cordis `ctx.inject`)
 //! * events: `emit` (notify all), `bail` (first non-nil wins), `waterfall` (sequential rewrite)
 //! * static dependency resolution at startup (topological sort, cycles are an error)
 //! * `/reload [plugin]` disposes and re-applies (plus dependents)
@@ -34,7 +35,7 @@ pub use lua_env::watchdog::install_watchdog;
 pub use plugins::ctx_api::{DEFAULT_POLICY_TIMEOUT, root_ctx};
 pub use plugins::overrides::OverrideRefusal;
 pub use plugins::reload::ReloadReport;
-pub use source::{Origin, PluginDef, PluginSource};
+pub use source::{Declared, Origin, PluginDef, PluginSource};
 
 struct Listener {
     id: u64,
@@ -53,9 +54,23 @@ struct Listener {
 
 struct ServiceEntry {
     ctx: u64,
+    /// unique per `provide` call: a watcher ([`Watcher`]) reruns when the top entry changes
+    seq: u64,
     /// (origin priority, load index): builtin < package < user < project, then load order
     rank: (u8, usize),
     value: Value,
+}
+
+/// `ctx:with_service(name, fn)`: `fn` ran for the provider entry `entry` inside the child ctx
+/// `scope`; both are `None` while the service is missing (or `fn` failed for that entry).
+struct Watcher {
+    id: u64,
+    /// the caller: disposing it stops the watcher and disposes `scope`
+    ctx: u64,
+    name: String,
+    func: Function,
+    entry: Option<u64>,
+    scope: Option<u64>,
 }
 
 struct CtxState {
@@ -71,12 +86,16 @@ struct CtxState {
 struct State {
     next_id: u64,
     defs: Vec<PluginDef>,
+    /// what every definition read for the current config declares, the ones left out
+    /// (`enabled = false`, `mare.builtins`) included ([`Kernel::set_declared`])
+    declared: Vec<Declared>,
     /// plugin name -> ctx id (active only)
     active: HashMap<String, u64>,
     /// activation order (names)
     order: Vec<String>,
     listeners: HashMap<String, Vec<Listener>>,
     services: HashMap<String, Vec<ServiceEntry>>,
+    watchers: Vec<Watcher>,
     /// plugin name -> the services it called `ctx:provide` for since its latest apply, declared
     /// or not (refused): kept after a failure, so the host can tell a failed replacement of a
     /// core service (dsh/cordis marks a provider when `ctx.provide` runs)

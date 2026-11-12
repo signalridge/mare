@@ -35,6 +35,7 @@ mare.options = mare.options or {
   border = { type = "string", default = "rounded", desc = "panel/popup borders: rounded|single|double|thick|hidden" },
   icons = { type = "string", desc = "icon set: nerd|unicode|ascii (default: auto-detect)" },
   ambiwidth = { type = "string", desc = "width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single|double, like Vim (default single)" },
+  spinner = { type = "table", desc = "spinner glyphs: a list { \"a\", \"b\", … } or { frames = {…}, still = \"•\" } (still: the marker under reduce_motion); default braille" },
   markdown = { type = "table", desc = "Markdown rendering: { glyphs = { bullet1 = \"•\", rule = \"─\", … }, code_line_numbers = false }" },
   images_protocol = { type = "string", desc = "terminal image protocol: kitty|iterm2|sixel|none (default: detected)" },
   copy = { type = "table", desc = "/copy (SPEC §6.5.2): { always_full = true } skips the code-block picker and copies the whole response" },

@@ -32,6 +32,7 @@ macro_rules! builtins {
             "agent",
             "repeat-guard",
             "permissions",
+            "agent-approvals",
             "commands",
             "review",
             "changes",
@@ -133,16 +134,28 @@ pub fn builtin_module_texts() -> Vec<(String, std::borrow::Cow<'static, str>)> {
     }
 }
 
-/// Core builtins kept by `mare.builtins.profile = "minimal"`, plus every built-in provider
-/// (`provider-*`): a session or `/model` may pick any of them, so the profile never decides which
-/// provider is there (Codex profiles only choose the model; every built-in provider is always
-/// merged in, `core/src/config/mod.rs:3655-3656`).
-pub const MINIMAL: &[&str] =
-    &["agent", "llm", "tools", "session", "context", "ui", "statusline", "commands", "theme-default", "permissions"];
+/// Core builtins kept by `mare.builtins.profile = "minimal"`, plus every built-in tagged
+/// `provider` (`tags = { "provider" }` in its definition): a session or `/model` may pick any of
+/// them, so the profile never decides which provider is there (Codex profiles only choose the
+/// model; every built-in provider is always merged in, `core/src/config/mod.rs:3655-3656`).
+pub const MINIMAL: &[&str] = &[
+    "agent",
+    "llm",
+    "tools",
+    "session",
+    "context",
+    "ui",
+    "statusline",
+    "commands",
+    "theme-default",
+    "permissions",
+    "agent-approvals",
+];
 
 /// Which builtin plugins to load for this config: `mare.builtins.profile`, `.disable{}`,
-/// `.enable{}` and `mare.plugin(name, { enabled = false })` (SPEC §3.5.1).
-pub fn builtin_enabled(name: &str, cfg: &serde_json::Value) -> bool {
+/// `.enable{}` and `mare.plugin(name, { enabled = false })` (SPEC §3.5.1); `tags` are the ones
+/// its definition declares.
+pub fn builtin_enabled(name: &str, tags: &[String], cfg: &serde_json::Value) -> bool {
     let b = cfg.get("builtins");
     let list = |k: &str| -> Vec<String> {
         b.and_then(|b| b.get(k))
@@ -157,7 +170,7 @@ pub fn builtin_enabled(name: &str, cfg: &serde_json::Value) -> bool {
         return true;
     }
     if b.and_then(|b| b.get("profile")).and_then(|v| v.as_str()) == Some("minimal") {
-        return MINIMAL.contains(&name) || name.starts_with("provider-");
+        return MINIMAL.contains(&name) || tags.iter().any(|t| t == "provider");
     }
     true
 }
