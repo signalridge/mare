@@ -499,6 +499,79 @@ async fn a_tool_cannot_supply_an_opaque_seatbelt_profile() {
     .await
 }
 
+/// Store primitives and pre-opened journal handles must respect the caller's tool context.
+#[tokio::test]
+async fn store_cannot_bypass_the_tool_execution_context() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let path = outside.path().join("session.jsonl");
+        std::fs::write(&path, "{\"type\":\"session\",\"id\":\"test\"}\n").unwrap();
+        global(&h, "OUTSIDE", path.to_string_lossy().to_string());
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        let (delete, append, close, read, search, handle_leaks): (bool, bool, bool, bool, bool, String) = eval(
+            &h,
+            r#"local journal = mare.store.open(OUTSIDE, { existing = true, auxiliary = true })
+               local result = table.pack(mare.exec.run({ cwd = CWD, sandbox = {
+                   level = "read-only", restrict_read = true, readable = { CWD }, network = false,
+               } }, function()
+                   local leaks = {}
+                   local probes = {
+                       append_batch = function() return journal:append_batch({}) end,
+                       flush = function() return journal:flush() end,
+                       activate = function() return journal:activate() end,
+                       checkpoint = function() return journal:checkpoint() end,
+                       path = function() return journal:path() end,
+                       stats = function() return journal:stats() end,
+                   }
+                   for name, f in pairs(probes) do if pcall(f) then leaks[#leaks + 1] = name end end
+                   local search = pcall(mare.store.search, OUTSIDE, "session")
+                   return pcall(mare.store.delete, OUTSIDE),
+                          pcall(function() journal:append({ type = "message" }) end),
+                          pcall(function() journal:close() end),
+                          pcall(mare.store.read, OUTSIDE),
+                          search, table.concat(leaks, ",")
+               end))
+               journal:close()
+               return table.unpack(result, 1, 6)"#,
+        )
+        .await;
+        assert!(!delete && !append && !close && !read && !search, "store operations escaped tool restrictions");
+        assert!(handle_leaks.is_empty(), "unrestricted handle methods: {handle_leaks}");
+        std::fs::write(env.cwd.join("allowed.jsonl"), "{\"type\":\"session\",\"id\":\"allowed\"}\n").unwrap();
+        let (leaks, allowed): (String, bool) = eval(
+            &h,
+            r#"return mare.exec.run({ cwd = CWD, sandbox = {
+            level = "read-only", restrict_read = true, readable = { CWD }, network = false,
+        } }, function()
+            local bad = {}
+            local probes = {
+                open = function() return mare.store.open(OUTSIDE) end,
+                files = function() return mare.store.files(OUTSIDE) end,
+                list = function() return mare.store.list(CWD) end,
+                read_tail = function() return mare.store.read_tail(OUTSIDE, 1) end,
+                read_from_compaction = function() return mare.store.read_from_compaction(OUTSIDE) end,
+                file_contains = function() return mare.store.file_contains(OUTSIDE, "test") end,
+                index_append = function() return mare.store.index_append({}) end,
+                index_read = function() return mare.store.index_read() end,
+                index_reconcile = function() return mare.store.index_reconcile() end,
+                index_notice = function() return mare.store.index_notice() end,
+                index_rebuild = function() return mare.store.index_rebuild() end,
+            }
+            for name, f in pairs(probes) do if pcall(f) then bad[#bad + 1] = name end end
+            return table.concat(bad, ","), pcall(mare.store.read, CWD .. "/allowed.jsonl")
+        end)"#,
+        )
+        .await;
+        assert!(leaks.is_empty(), "unrestricted store operations: {leaks}");
+        assert!(allowed, "reading an allowed session remains possible");
+        assert!(path.exists(), "the session must remain on disk");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn a_tools_own_policy_combines_per_dimension_with_the_context() {
     local(async {
