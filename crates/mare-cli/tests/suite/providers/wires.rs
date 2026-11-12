@@ -243,3 +243,67 @@ async fn an_inflight_request_uses_the_wire_that_selected_its_parameters() {
         h.shutdown().await;
     }).await
 }
+
+/// Parser state is reachable through each built-in's M.new_parser. Exercise raw table operations
+/// while a stream is active, including the effect of a caller replacing an accumulated field.
+#[tokio::test]
+async fn parser_state_remains_a_native_lua_table_during_streaming() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        for (name, global_name) in [
+            ("provider-anthropic", "ANTHROPIC"),
+            ("provider-openai", "RESPONSES"),
+            ("provider-openai-compat", "COMPAT"),
+            ("provider-google", "GOOGLE"),
+        ] {
+            let def = h.kernel.def(name).unwrap();
+            global(&h, global_name, def.table.get::<mlua::Table>("M").unwrap());
+        }
+        let checks: String = eval(
+            &h,
+            r#"
+local function feed(p, d) p.feed({data = mare.json.encode(d)}) end
+local function check(t, key, after)
+  local found = false
+  for k in next, t do if k == key then found = true end end
+  local before = rawget(t, key)
+  rawset(t, key, "replaced")
+  after()
+  local replaced = rawget(t, key)
+  rawset(t, key, nil)
+  local ok = pcall(after)
+  return tostring(before) .. "/" .. tostring(found) .. "/" .. tostring(replaced) .. "/" .. tostring(ok)
+end
+local a = ANTHROPIC.new_parser(function() end)
+feed(a, {type="content_block_start", index=0, content_block={type="text", text=""}})
+feed(a, {type="content_block_delta", index=0, delta={type="text_delta", text="a"}})
+local ar = check(a.blocks[1], "text", function()
+  feed(a, {type="content_block_delta", index=0, delta={type="text_delta", text="z"}})
+end)
+local r = RESPONSES.new_parser(function() end)
+feed(r, {type="response.output_item.added", item={type="function_call", id="item", call_id="call", name="f"}})
+feed(r, {type="response.function_call_arguments.delta", item_id="item", delta="a"})
+local rr = check(r.tools.item, "args", function()
+  feed(r, {type="response.function_call_arguments.delta", item_id="item", delta="z"})
+end)
+local c = COMPAT.new_parser(function() end)
+feed(c, {choices={{delta={content="a"}}}})
+local cr = check(c, "text", function() feed(c, {choices={{delta={content="z"}}}}) end)
+local g = GOOGLE.new_parser(function() end)
+feed(g, {candidates={{content={parts={{text="a"}}}}}})
+local gr = check(g.content[1], "text", function()
+  feed(g, {candidates={{content={parts={{text="z"}}}}}})
+end)
+return table.concat({ar, rr, cr, gr}, "|")
+"#,
+        )
+        .await;
+        assert_eq!(
+            checks,
+            "a/true/replacedz/false|a/true/replacedz/false|a/true/replacedz/false|a/true/replacedz/false"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
