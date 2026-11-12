@@ -177,9 +177,9 @@ return function(D)
 		rule_verdict = function(_, _, call, info)
 			shared.refresh()
 			local co = coroutine.running()
-			quiet[co], P.call_cwd = true, call.cwd
+			quiet[co] = true
 			local v = vote(call, info or {})
-			quiet[co], P.call_cwd = nil, nil
+			quiet[co] = nil
 			if v.decision == "deny" then
 				return { decision = "deny", reason = v.reason }
 			elseif v.decision == "allow" and v.basis == "rule" and not v.own_rule then

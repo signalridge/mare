@@ -259,9 +259,12 @@ def main():
         # 4. approvals over RPC: tool/before asks, the host answers approval.request —
         #    allow_session runs the first call, abort refuses the second and ends the turn
         one, two = os.path.join(work, "one"), os.path.join(work, "two")
+        subdir = os.path.join(work, "subdir")
+        os.mkdir(subdir)
         with open(script, "w") as f:
             json.dump(
                 [
+                    {"tool_calls": [{"name": "bash", "arguments": {"command": f"cd {subdir}"}}]},
                     {"tool_calls": [{"name": "bash", "arguments": {"command": f"touch {one}"}}]},
                     {"tool_calls": [{"name": "bash", "arguments": {"command": f"touch {two}"}}]},
                     {"text": "never reached"},
@@ -275,13 +278,16 @@ def main():
         )
         assert init["capabilities"]["callbacks"]["approvals"], init
         c.call("hooks.subscribe", {"hooks": [{"event": "tool/before", "mode": "policy"}]})
-        c.on_hook = lambda params: {"decision": "ask", "reason": "needs approval"}
+        c.on_hook = lambda params: (
+            None if params["args"][0]["arguments"]["command"].startswith("cd ")
+            else {"decision": "ask", "reason": "needs approval"}
+        )
         c.on_approval = lambda p: "allow_session" if p["command"].endswith("one") else "abort"
         r = c.call("prompt", {"text": "go", "wait": True})
         assert os.path.exists(one) and not os.path.exists(two), r
         assert r["result"].get("error") == "aborted", r
         first = c.approvals[0]
-        assert first["kind"] == "tool" and first["tool"] == "bash" and first["cwd"], first
+        assert first["kind"] == "tool" and first["tool"] == "bash" and first["cwd"] == subdir, first
         assert first["reason"] == "needs approval", first
         assert c.call("shutdown")["ok"]
         c.p.stdin.close()

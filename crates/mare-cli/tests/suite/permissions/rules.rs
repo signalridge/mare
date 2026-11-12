@@ -109,6 +109,35 @@ async fn two_writers_never_lose_a_saved_rule() {
 }
 
 #[tokio::test]
+async fn approval_and_saved_rule_use_the_command_working_directory() {
+    local(async {
+        let env = TestEnv::new().await;
+        let sub = env.cwd.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        global(&h, "SUB", sub.to_string_lossy().to_string());
+        let (reason, saved, inside, outside): (String, String, String, String) = eval(
+            &h,
+            r#"
+            local c = BASH("git push origin main", "all", "test")
+            c.cwd = SUB
+            local v = VOTE(c)
+            C:emit("tool/approval-result", { call = c, decision = "allow_amend", amendment = v.amendment })
+            local inside, outside = BASH("git push", "all", "test"), BASH("git push", "all", "test")
+            inside.cwd, outside.cwd = SUB, mare.cwd
+            return v.reason, v.amendment.cwd, VOTE(inside).decision, VOTE(outside).decision"#,
+        )
+        .await;
+        assert!(reason.contains(&sub.to_string_lossy().to_string()), "{reason}");
+        assert_eq!(saved, sub.to_string_lossy());
+        assert_eq!((inside.as_str(), outside.as_str()), ("allow", "ask"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn sequences_match_rules_per_segment() {
     local(async {
         let env = TestEnv::new().await;

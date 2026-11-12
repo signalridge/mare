@@ -242,7 +242,7 @@ return {
       1. **改写阶段**：`tool/rewrite` 事件，监听者按注册顺序依次改写参数（pi 依次传递；不学 Codex 按完成先后取最后一个）；改写的监听者出错、超时、返回值不是参数表，都拒绝这次调用；改写完重新做 schema 校验，不通过就拒绝；
       2. **冻结**：把改写后的参数、解析好的工作目录、要求的沙箱策略、当前策略的版本号（`permission/changed` 的计数加 `mare.proc.sandbox.generation()`）、工具定义的版本，做成一份快照，键排序后算出哈希；之后的步骤都只看这份快照，参数深度冻结，谁也改不了；
       3. **投票阶段**：`tool/before` 的所有监听者对**同一份快照**投票，投票时**不能再改参数**（返回值里的 `arguments` 字段只在改写阶段有效，投票阶段出现就按 `deny`）；所以不会出现“A 检查了旧参数、B 改了新参数”的情况；
-      4. **审批绑定快照哈希**（Codex 的审批缓存按规范化命令、cwd、沙箱权限做键，`runtimes/shell.rs:129`）：审批弹窗显示的就是快照里的参数和 cwd；“本会话都允许”这类批准记的是快照的范围（命令前缀、路径、网络主机），不是哈希，也不是“这个工具”；
+      4. **审批绑定快照哈希**（Codex 的审批缓存按规范化命令、cwd、沙箱权限做键，`runtimes/shell.rs:129`）：审批弹窗和 RPC `approval.request` 显示的就是快照里的参数和实际执行 cwd；永久规则也绑定同一 cwd，各并发调用各自传递目录；“本会话都允许”这类批准记的是快照的范围（命令前缀、路径、网络主机），不是哈希，也不是“这个工具”；
       5. **执行前再核对**：执行前比对快照哈希、cwd、策略版本、工具定义版本，也检查投票期间有没有人原地改了调用表；任何一项变了（比如审批等待期间用户切了预设、插件重载换了工具定义），之前的投票和批准作废，快照变化时从 rewrite 重新开始，次数有上限，仍然不稳定就拒绝；沙箱范围变宽的重试也要重新批准（不学 Codex 升级重试沿用之前的批准）；
     - 需要用户回答、却没有人能回答（没有界面、RPC 宿主断开）时，结果是 `unavailable`，按 `deny` 处理，并把“问了什么、结果是什么”记进会话（dsh 的 `user-approval`）；
     - 模型读到的拒绝结果（2026-11-12 用户按 glm A/B 的格 D 决定；意思照 dsh `pipeline.ts:434-472` / `escalation.ts:188-203` 和 Kimi `toolApprovalService.ts:223-241`，措辞是 mare 的，见 prompt 设计 §2.4）：没人能回答时是 “Tool call denied: approval was required but nobody can answer in this mode; do not retry — report what you could not do.”；用户拒绝是 “Tool call denied by the user[: 理由]. Do not retry it unchanged or work around it; adjust your approach or ask the user.”；其他原因照旧 “Tool call denied: <原因>”。事件、会话记录和子代理宿主里的 `reason` 不变。格 D（read-only 预设下 headless 删除 tmp/）被拒次数中位数 3 降到 1，两组都不原样重试、都在回复里说明受阻（n=3）。

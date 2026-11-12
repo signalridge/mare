@@ -19,15 +19,15 @@ return function(D)
 		return best
 	end
 	local tighten_parse
-	local function rule_for(seg, nested_shell)
+	local function rule_for(seg, nested_shell, cwd)
 		return strictest(function(r)
 			if not r.argv or (nested_shell and r.decision == "allow") then
 				return false
 			end
 			if r.decision == "allow" then
-				return argv_match(r, seg.argv, seg.argv)
+				return argv_match(r, seg.argv, seg.argv, cwd)
 			end
-			return argv_match(r, seg.argv, seg.argv) or argv_match(r, seg.argv, seg.unwrapped or seg.argv)
+			return argv_match(r, seg.argv, seg.argv, cwd) or argv_match(r, seg.argv, seg.unwrapped or seg.argv, cwd)
 		end)
 	end
 	--- tool-level rule (unconfined tools allow-listed by name)
@@ -142,7 +142,7 @@ return function(D)
 		local all_allow, scope_ok, scope = true, true, nil
 		for i, seg in ipairs(parsed.segments) do
 			-- a segment a plugin marked not analyzable never matches an allow rule
-			local r = rule_for(seg, parsed.script ~= nil)
+			local r = rule_for(seg, parsed.script ~= nil, call.cwd)
 			if seg.unanalyzable and r and r.decision == "allow" then
 				r = nil
 			end

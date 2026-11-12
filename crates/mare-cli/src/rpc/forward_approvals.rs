@@ -58,7 +58,7 @@ pub(super) fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                         command: s(&args, "command"),
                         diff: s(&args, "patch").or_else(|| s(&args, "input")).or_else(|| s(&args, "diff")),
                         arguments: args,
-                        cwd: conn.host.cwd.to_string_lossy().into(),
+                        cwd: s(call, "cwd").unwrap_or_else(|| conn.host.cwd.to_string_lossy().into()),
                         reason: s(verdict, "reason"),
                         side_effect: s(info, "side_effect"),
                         unconfined: info.get("unconfined").and_then(|v| v.as_bool()).unwrap_or(false),

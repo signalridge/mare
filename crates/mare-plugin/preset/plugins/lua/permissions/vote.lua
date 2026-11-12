@@ -76,6 +76,7 @@ return function(D)
 
 	local function vote(call, info)
 		local args = type(call.arguments) == "table" and call.arguments or {}
+		local cwd = type(call.cwd) == "string" and call.cwd or mare.cwd
 		local sv, argv
 		if SHELL_TOOLS[call.name] and type(args.command) == "string" then
 			sv = shell_verdict(call, args.command)
@@ -186,13 +187,7 @@ return function(D)
 		else
 			key_cmd = "=" .. mare.json.encode(args)
 		end
-		local key = call.name
-			.. "|"
-			.. tostring(P.call_cwd or mare.cwd)
-			.. "|"
-			.. key_cmd
-			.. "|"
-			.. tostring(scope or "")
+		local key = call.name .. "|" .. tostring(cwd) .. "|" .. key_cmd .. "|" .. tostring(scope or "")
 		-- read-only promises "no network without asking"; where the backend can't block the
 		-- network (Windows default tier, accepted as partial) approval has to keep that promise:
 		-- every shell command asks (SPEC §3.6 part two.4 — a mare rule, no reference has it)
@@ -213,7 +208,7 @@ return function(D)
 				why and (" · because: " .. why) or "",
 				-- one display rule for directories (SPEC §6.5): `~` for home; the dialog
 				-- title shortens the rest to its width
-				mare.ui.display_path(mare.cwd),
+				mare.ui.display_path(cwd),
 				reason and (" · " .. reason) or ""
 			)
 			local st = segments_text(sv)
@@ -240,7 +235,7 @@ return function(D)
 					deny_args = DEFAULT_DENY_ARGS,
 					decision = "allow",
 					scope = scope,
-					cwd = mare.cwd,
+					cwd = cwd,
 					expires = "never",
 					description = ("always allow `%s`%s"):format(
 						table.concat(prefix, " "),

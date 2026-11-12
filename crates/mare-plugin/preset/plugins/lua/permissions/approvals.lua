@@ -12,9 +12,7 @@ return function(D)
 	local pending = setmetatable({}, { __mode = "k" })
 	ctx:on("tool/before", function(call, info)
 		shared.refresh() -- rules another session or this session's parent saved since
-		P.call_cwd = call.cwd
 		local v = vote(call, info or {})
-		P.call_cwd = nil
 		-- other plugins (org policy…) vote on the verdict: a policy event, so they can only
 		-- tighten it (allow → ask → deny); an error, timeout or invalid vote counts as deny
 		-- (SPEC §3.2: security-relevant extension points never use waterfall/bail)

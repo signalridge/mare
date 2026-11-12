@@ -1,19 +1,15 @@
 -- permissions.argv: argv normalization (executable key, wrappers) and argv / cwd rule matching;
 -- part of the `permissions` plugin (plugins/permissions.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
-	local P = D.P
-
 	---------------------------------------------------------------------------
 	-- rules
 	---------------------------------------------------------------------------
-	-- the directory the call runs in (bash: the carried-over shell directory, SPEC §8.1 part
-	-- three); set by the tool/before listener for the call being judged
-	-- kept in P.call_cwd (written by the tool/before listener and the service's rule_verdict)
-	local function glob_ok(pattern)
+	-- The execution directory is passed per call, never shared across concurrent votes.
+	local function glob_ok(pattern, cwd)
 		if not pattern then
 			return true
 		end
-		local here = P.call_cwd or mare.cwd
+		local here = cwd or mare.cwd
 		local p = mare.fs.resolve((pattern:gsub("/%*%*$", "")))
 		return here == p or string.sub(here, 1, #p + 1) == p .. "/"
 	end
@@ -36,7 +32,7 @@ return function(D)
 		end
 		return out
 	end
-	local function argv_match(rule, argv, unwrapped)
+	local function argv_match(rule, argv, unwrapped, cwd)
 		if type(rule.argv) ~= "table" or #rule.argv == 0 then
 			return false
 		end
@@ -57,7 +53,7 @@ return function(D)
 				end
 			end
 		end
-		return glob_ok(rule.cwd)
+		return glob_ok(rule.cwd, cwd)
 	end
 
 	return { norm_argv = norm_argv, argv_match = argv_match, exe_key = exe_key }
