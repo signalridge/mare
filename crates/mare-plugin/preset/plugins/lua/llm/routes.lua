@@ -87,10 +87,32 @@ return function(D)
 				nil,
 				("provider %s route %s has no available wire route for %s"):format(p.name, route, rc.wire)
 		end
-		return route, source, wire.describe.route
+		local styles = wire.describe.auth
+		local auth = rc.auth or (type(styles) == "table" and styles[1]) or "bearer"
+		if type(styles) == "table" and #styles > 0 then
+			local supported = false
+			for _, style in ipairs(styles) do
+				if style == auth then
+					supported = true
+					break
+				end
+			end
+			if not supported then
+				return route,
+					source,
+					nil,
+					("provider %s route %s auth %s is unsupported by wire %s"):format(
+						p.name,
+						route,
+						tostring(auth),
+						rc.wire
+					)
+			end
+		end
+		return route, source, wire.describe.route, nil, auth
 	end
 
-	--- route_of(model?) -> gateway route, source, wire parameter route, error
+	--- route_of(model?) -> gateway route, source, wire parameter route, error, auth
 	function llm.route_of(self, caller, model)
 		model = model or self:current(caller)
 		return R.route_of(model)

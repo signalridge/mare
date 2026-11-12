@@ -59,7 +59,7 @@ return function(D)
 			route = route,
 			url = route_url(route, rc),
 			key = key,
-			auth = rc.auth or "bearer",
+			auth = (req._routes and req._routes.auth) or rc.auth or "bearer",
 			transport = "auto",
 			headers = {},
 			session_header = session_header,
@@ -81,7 +81,7 @@ return function(D)
 	--- why `model` can't be sent on its route, or nil: the route isn't configured, or its wire's
 	--- plugin is disabled / failed (only the models on that route are refused, SPEC §3.3 "归咎要精确")
 	local function unavailable_for(model)
-		local route, src = llm:route_of(model)
+		local route, src, _, route_error = llm:route_of(model)
 		local rc = route and routes()[route]
 		if not rc then
 			return ("provider %s has no route %s (chosen by %s; configured: %s)"):format(
@@ -92,7 +92,7 @@ return function(D)
 			)
 		end
 		if llm:wire(rc.wire) then
-			return nil
+			return route_error
 		end
 		-- the plugin declaring the wire (`wires = { … }` in its definition), even while it is off
 		local plugin = llm:wire_owner(rc.wire)

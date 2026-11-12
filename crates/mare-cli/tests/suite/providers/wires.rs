@@ -161,3 +161,59 @@ async fn gateway_alias_uses_the_wires_route_for_selection_and_mapping() {
     })
     .await
 }
+
+#[tokio::test]
+async fn gateway_auth_is_checked_against_the_selected_wire() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = wire_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "provider-opencode-go": {
+          "routes": { "echo": { "auth": "x-api-key" } },
+        } } }),
+        )
+        .await;
+        let (why, stop, err): (String, String, String) = eval(
+            &h,
+            r#"
+          local m = LLM:resolve(nil, "opencode-go/crouton-alpha-free")
+          local why = LLM:provider(nil, "opencode-go").unavailable_for(m)
+          local msg = LLM:stream(nil, { model = m, messages = {}, no_fallback = true }, function() end)
+          return tostring(why), msg.stop_reason, tostring(msg.error)
+        "#,
+        )
+        .await;
+        assert!(why.contains("x-api-key") && why.contains("echo-chat"), "{why}");
+        assert_eq!(stop, "error");
+        assert!(err.contains("x-api-key") && err.contains("echo-chat"), "{err}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn gateway_defaults_to_the_selected_wires_first_auth_style() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = wire_host(&mut env, &server, json!({})).await;
+        let text: String = eval(
+            &h,
+            r#"
+          local stream = LLM:wire(nil, "echo-chat")
+          LLM:register_wire(nil, "echo-alt", stream,
+            { route = "echo", path = "/echo/send", auth = { "x-api-key", "bearer" } })
+          LLM:provider(nil, "opencode-go").routes.echo.wire = "echo-alt"
+          local m = LLM:resolve(nil, "opencode-go/crouton-alpha-free")
+          local msg = LLM:stream(nil, { model = m, messages = {}, no_fallback = true }, function() end)
+          return msg.content[1].text
+        "#,
+        )
+        .await;
+        assert_eq!(text, format!("{}/gw/x/echo/send x-api-key nil", server.base));
+        h.shutdown().await;
+    })
+    .await
+}
