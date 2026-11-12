@@ -6,7 +6,15 @@ use super::*;
 async fn allow_session_skips_the_next_identical_request() {
     local(async {
         let env = TestEnv::new().await;
-        let h = host(&env, true, json!({ "network": false }), json!({ "no_session": true })).await;
+        // This test isolates network-scope session approval. Explicitly accept the separate
+        // metadata protection gap on backends that cannot enforce it.
+        let h = host(
+            &env,
+            true,
+            json!({ "network": false, "accept_partial": ["fs_protect"] }),
+            json!({ "no_session": true }),
+        )
+        .await;
         exec(&h, VOTE).await;
         let (first, second, other): (String, String, String) = eval(
             &h,
@@ -140,7 +148,7 @@ async fn approval_and_saved_rule_use_the_command_working_directory() {
         let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
         exec(&h, VOTE).await;
         global(&h, "SUB", sub.to_string_lossy().to_string());
-        let (reason, saved, inside, outside): (String, String, String, String) = eval(
+        let (reason, displayed_cwd, saved, inside, outside): (String, String, String, String, String) = eval(
             &h,
             r#"
             local c = BASH("git push origin main", "all", "test")
@@ -149,10 +157,10 @@ async fn approval_and_saved_rule_use_the_command_working_directory() {
             C:emit("tool/approval-result", { call = c, decision = "allow_amend", amendment = v.amendment })
             local inside, outside = BASH("git push", "all", "test"), BASH("git push", "all", "test")
             inside.cwd, outside.cwd = SUB, mare.cwd
-            return v.reason, v.amendment.cwd, VOTE(inside).decision, VOTE(outside).decision"#,
+            return v.reason, mare.ui.display_path(SUB), v.amendment.cwd, VOTE(inside).decision, VOTE(outside).decision"#,
         )
         .await;
-        assert!(reason.contains(&sub.to_string_lossy().to_string()), "{reason}");
+        assert!(reason.contains(&format!(" · cwd {displayed_cwd}")), "{reason}");
         assert_eq!(saved, sub.to_string_lossy());
         assert_eq!((inside.as_str(), outside.as_str()), ("allow", "ask"));
         h.shutdown().await;
