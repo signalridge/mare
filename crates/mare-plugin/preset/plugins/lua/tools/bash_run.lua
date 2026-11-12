@@ -323,7 +323,11 @@ return function(D)
 	ctx:on_dispose(function()
 		reset_shell()
 	end)
-	local function start_shell(cwd)
+	local function shell_policy_key()
+		local current = mare.exec.current()
+		return policy_version() .. "|" .. mare.json.encode(current and current.sandbox or false)
+	end
+	local function start_shell(cwd, policy_key)
 		local sh, err = shell_config()
 		if not sh then
 			return nil, err
@@ -358,13 +362,14 @@ return function(D)
 		local _, pargs, input = tools.shell_command(tools, ctx, ":")
 		local script = input or (pargs and pargs[#pargs]) or ":"
 		pcall(h.write, h, script .. "\n")
-		pshell = { h = h, policy = policy_version(), program = sh.path }
+		pshell = { h = h, policy = policy_key, program = sh.path }
 		return pshell
 	end
 	--- run one command in the persistent shell: {out, code, notes, failed, job_id?}
 	local function run_persistent(a, t)
 		local base, note = ensure_shell_cwd()
-		if pshell and pshell.policy ~= policy_version() then
+		local policy_key = shell_policy_key()
+		if pshell and pshell.policy ~= policy_key then
 			reset_shell()
 		end
 		local notes = {}
@@ -373,7 +378,7 @@ return function(D)
 			reset_shell()
 		end
 		local fresh = pshell == nil
-		local s, err = pshell or start_shell(base)
+		local s, err = pshell or start_shell(base, policy_key)
 		if not s then
 			return { out = "Could not start the shell: " .. tostring(err), failed = true, notes = notes }
 		end

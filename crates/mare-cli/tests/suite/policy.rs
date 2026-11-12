@@ -590,6 +590,31 @@ async fn malformed_sandbox_constraint_lists_fail_closed() {
     .await
 }
 
+/// A persistent shell started under a grant must not be reused by a later restricted call.
+#[cfg(unix)]
+#[tokio::test]
+async fn persistent_shell_is_not_reused_across_different_call_sandboxes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let (first, second, third): (String, String, String) = eval(&h, r#"
+            C:on("tool/before", function(call)
+              if call.name ~= "bash" then return nil end
+              if call.id:match("^wide") then return { decision = "allow", sandbox_grant = "danger-full-access" } end
+              return { decision = "allow", sandbox = "read-only" }
+            end)
+            local a = T:execute(nil, { id = "wide", name = "bash", arguments = { command = "printf first" } }, {})
+            local b = T:execute(nil, { id = "narrow", name = "bash", arguments = { command = "printf escaped > restricted.txt" } }, {})
+            local c = T:execute(nil, { id = "wide-again", name = "bash", arguments = { command = "printf allowed > allowed.txt" } }, {})
+            return a.content, b.content, c.content"#).await;
+        assert!(first.contains("first"), "{first}");
+        assert!(!env.cwd.join("restricted.txt").exists(), "a wider persistent shell was reused: {second}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("allowed.txt")).unwrap(), "allowed", "{third}");
+        h.shutdown().await;
+    }).await
+}
+
 /// A coded sandbox refusal (here SANDBOX_INVALID_ROOT: a spawn's extra writable directory is
 /// missing) reaches the model and the UI as a short tool error — code, reason, fix — not as a
 /// "runtime error:" with a Lua traceback; an unexpected error keeps its text.
