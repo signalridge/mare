@@ -6,18 +6,29 @@
 //! What a sender says about itself (name, policy) is display-only; every inbound message is held
 //! until the receiving user confirms (or a plugin takes it over) and reaches the agent inside a
 //! data boundary.
-#![cfg(unix)]
+//!
+//! Windows: the "socket" is a named pipe (`mare_binding::platform::pipe`) behind a marker file at
+//! the same path; the pipe's DACL admits the owner and SYSTEM only, the marker and registry file
+//! are private by DACL (`mare_shared::private`) — so the assertions are the same, except where a
+//! Unix socket's peer credentials (the connecting pid) are checked: mare-cli `peer.rs` `admit`
+//! reports no pid for a pipe, so a claimed `from` can't be checked against one there (a known gap:
+//! `GetNamedPipeClientProcessId` would give it).
 
 use std::io::BufReader;
-use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream as Conn;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::common::*;
 use serde_json::{Value, json};
 
-type Sock = LineRpc<BufReader<UnixStream>, UnixStream>;
+/// Windows: a client end of the session's named pipe, opened as a file (byte mode, synchronous;
+/// each connection is used by one thread at a time).
+#[cfg(windows)]
+type Conn = std::fs::File;
+type Sock = LineRpc<BufReader<Conn>, Conn>;
 type Primary = LineRpc<BufReader<ChildStdout>, ChildStdin>;
 
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -47,7 +58,12 @@ fn watchdog(pid: u32, secs: u64) -> Watchdog {
             std::thread::sleep(Duration::from_millis(100));
         }
         eprintln!("watchdog: killing {pid} after {secs}s");
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGKILL)
+        };
+        #[cfg(windows)]
+        let _ = Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]).output();
     });
     Watchdog(done)
 }
@@ -99,10 +115,34 @@ fn session_ui(script: Value, peer: &str, ui: bool) -> Session {
     Session { child, primary, json_path, sock, _home: home }
 }
 
+/// Connect to the session's peer endpoint.
+fn connect(sock: &Path) -> Conn {
+    #[cfg(unix)]
+    {
+        let s = Conn::connect(sock).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        s
+    }
+    #[cfg(windows)]
+    {
+        let name = mare_binding::platform::pipe_name(sock);
+        let t0 = Instant::now();
+        loop {
+            match std::fs::OpenOptions::new().read(true).write(true).open(&name) {
+                Ok(f) => return f,
+                // ERROR_PIPE_BUSY: the server creates the next instance right after accepting
+                Err(e) if e.raw_os_error() == Some(231) && t0.elapsed() < Duration::from_secs(10) => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => panic!("connecting to {name}: {e}"),
+            }
+        }
+    }
+}
+
 impl Session {
     fn client(&self) -> Sock {
-        let s = UnixStream::connect(&self.sock).unwrap();
-        s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        let s = connect(&self.sock);
         LineRpc::new(BufReader::new(s.try_clone().unwrap()), s)
     }
     /// A connected peer (this test process: the same OS user).
@@ -148,11 +188,25 @@ fn next_idle(c: &mut Sock, until_id: Option<u64>) -> Option<Value> {
 #[test]
 fn registry_and_socket_are_private_and_cleaned_up() {
     let s = session(json!([]), "");
-    use std::os::unix::fs::PermissionsExt;
-    assert_eq!(std::fs::metadata(&s.sock).unwrap().permissions().mode() & 0o777, 0o600);
-    assert_eq!(std::fs::metadata(&s.json_path).unwrap().permissions().mode() & 0o777, 0o600);
-    let dir = s.sock.parent().unwrap();
-    assert_eq!(std::fs::metadata(dir).unwrap().permissions().mode() & 0o777, 0o700);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&s.sock).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(&s.json_path).unwrap().permissions().mode() & 0o777, 0o600);
+        let dir = s.sock.parent().unwrap();
+        assert_eq!(std::fs::metadata(dir).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+    // the marker file, the registry file, their directory, and the pipe itself (its DACL, read
+    // through a client handle: GENERIC_READ includes READ_CONTROL)
+    #[cfg(windows)]
+    {
+        for p in [&s.sock, &s.json_path, &s.sock.parent().unwrap().to_path_buf()] {
+            assert_eq!(mare_shared::private::check(p), Ok(()));
+        }
+        use std::os::windows::io::AsRawHandle;
+        let pipe = connect(&s.sock);
+        assert_eq!(mare_shared::private::check_handle(pipe.as_raw_handle()), Ok(()), "the pipe's DACL");
+    }
     let entry: Value = serde_json::from_str(&std::fs::read_to_string(&s.json_path).unwrap()).unwrap();
     // "<dir>-<4 random hex digits>": not `pid & 0xff` (one collision in 256 sessions)
     let name = entry["name"].as_str().unwrap();
@@ -251,9 +305,12 @@ fn invalid_messages_are_refused() {
     let s = session(json!([]), "");
     let mut c = s.peer();
     assert_eq!(err_code(&c.call("peer.message", json!({ "text": "  " }), |_| json!(null))), -32602);
-    // a `from.pid` that isn't the connecting process (the socket's credentials say otherwise)
-    let forged = json!({ "from": { "name": "x", "pid": std::process::id() + 1 }, "text": "hi" });
-    assert_eq!(err_code(&c.call("peer.message", forged, |_| json!(null))), -32602);
+    // a `from.pid` that isn't the connecting process (the socket's credentials say otherwise);
+    // Windows: no credentials on the pipe (module doc)
+    if cfg!(unix) {
+        let forged = json!({ "from": { "name": "x", "pid": std::process::id() + 1 }, "text": "hi" });
+        assert_eq!(err_code(&c.call("peer.message", forged, |_| json!(null))), -32602);
+    }
     // input is bounded: a line over 1 MiB is answered with -32600 and the connection stays usable
     c.send(json!({ "jsonrpc": "2.0", "id": 99, "method": "peer.info", "params": { "pad": "x".repeat(1_100_000) } }));
     let r = c.read();
@@ -322,8 +379,11 @@ fn a_plugin_can_take_over_inbound_messages() {
     let own = peers_dir.join(format!("{me}.json"));
     std::fs::write(&own, json!({ "name": "test-peer", "pid": me }).to_string()).unwrap();
     let mut c = s.peer();
-    // the session's own registered name, claimed by another process: refused
-    assert_eq!(err_code(&c.call("peer.message", message(&name), |_| json!(null))), -32602);
+    // the session's own registered name, claimed by another process: refused (Windows: no
+    // credentials on the pipe, module doc)
+    if cfg!(unix) {
+        assert_eq!(err_code(&c.call("peer.message", message(&name), |_| json!(null))), -32602);
+    }
     let id = c.request("peer.message", message("test-peer"));
     let t0 = Instant::now();
     let inbound = loop {
@@ -335,7 +395,9 @@ fn a_plugin_can_take_over_inbound_messages() {
         }
     };
     assert_eq!(inbound["from"]["name"], "test-peer", "{inbound}");
-    assert_eq!(inbound["from"]["pid"], me, "the credential's pid: {inbound}");
+    // Windows: no credential, and the message claims no pid
+    let pid = if cfg!(unix) { json!(me) } else { Value::Null };
+    assert_eq!(inbound["from"]["pid"], pid, "the credential's pid: {inbound}");
     assert_eq!(inbound["policy_verified"], false);
     let reply = loop {
         let m = c.read();

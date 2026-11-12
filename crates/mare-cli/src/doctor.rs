@@ -439,13 +439,20 @@ fn fs_checks(fix: bool) -> Vec<(&'static str, String, bool)> {
         },
         missing.is_empty(),
     ));
-    #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let mut loose = vec![];
         let mut check = |p: std::path::PathBuf, want: u32| {
-            let Ok(m) = std::fs::metadata(&p) else { return };
-            if m.permissions().mode() & 0o077 != 0 {
+            let Ok(_m) = std::fs::metadata(&p) else { return };
+            // Unix: no group/other bits; Windows: a DACL that admits only this user, SYSTEM and
+            // Administrators (`mare_shared::private`)
+            #[cfg(unix)]
+            let open = {
+                use std::os::unix::fs::PermissionsExt;
+                _m.permissions().mode() & 0o077 != 0
+            };
+            #[cfg(windows)]
+            let open = mare_shared::private::check(&p).is_err();
+            if open {
                 if fix {
                     set_mode(&p, want);
                 } else {
@@ -468,6 +475,8 @@ fn fs_checks(fix: bool) -> Vec<(&'static str, String, bool)> {
             "permissions",
             if loose.is_empty() {
                 "credentials and sessions are private".into()
+            } else if cfg!(windows) {
+                format!("readable by other users: {} (mare doctor --fix restricts them to you)", loose.join(", "))
             } else {
                 format!("readable by group/others: {} (mare doctor --fix sets 0700 / 0600)", loose.join(", "))
             },
@@ -477,14 +486,16 @@ fn fs_checks(fix: bool) -> Vec<(&'static str, String, bool)> {
     out
 }
 
+/// Unix: chmod `mode`; Windows (no mode bits): the private DACL of `mare_shared::private`.
 fn set_mode(p: &std::path::Path, mode: u32) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode));
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = (p, mode);
+        let _ = mode;
+        let _ = mare_shared::private::restrict(p);
     }
 }

@@ -448,16 +448,21 @@ fn doctor_reports_the_session_index_state() {
 }
 
 /// `mare doctor --fix` only creates missing directories and tightens permissions (SPEC §5.1).
-#[cfg(unix)]
+/// Windows: DACLs (`mare_shared::private`) — auth.json inherits a MARE_HOME open to everyone.
 #[test]
 fn doctor_fix_creates_directories_and_tightens_permissions() {
-    use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    mare_shared::private::testing::open_to_everyone(home.path());
     let config = home.path().join("config");
     std::fs::create_dir_all(&config).unwrap();
     let auth = config.join("auth.json");
     std::fs::write(&auth, "{}").unwrap();
-    std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o644)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
     let doctor = |fix: bool| {
         let mut c = Command::new(mare_bin());
         c.arg("doctor").env("MARE_HOME", home.path()).current_dir(home.path()).stdin(Stdio::null());
@@ -467,9 +472,17 @@ fn doctor_fix_creates_directories_and_tightens_permissions() {
         String::from_utf8_lossy(&c.output().unwrap().stdout).to_string()
     };
     let before = doctor(false);
-    assert!(before.contains("readable by group/others") && before.contains("auth.json"), "{before}");
+    // the Windows wording names users, not mode bits
+    let loose = if cfg!(windows) { "readable by other users" } else { "readable by group/others" };
+    assert!(before.contains(loose) && before.contains("auth.json"), "{before}");
     let _ = doctor(true);
-    assert_eq!(std::fs::metadata(&auth).unwrap().permissions().mode() & 0o777, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&auth).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    #[cfg(windows)]
+    assert_eq!(mare_shared::private::check(&auth), Ok(()));
     let after = doctor(false);
     assert!(after.contains("credentials and sessions are private"), "{after}");
     assert!(!after.contains("directories") || !after.contains("missing:"), "{after}");

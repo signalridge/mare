@@ -147,7 +147,9 @@ fn temp_sibling(path: &std::path::Path) -> std::path::PathBuf {
 /// (Unix; no window where a secret sits at umask permissions), written, fsynced, renamed over
 /// `path` (retrying Windows sharing violations), then the directory fsynced. Readers see the old
 /// or the new contents, never a mix; a failed write leaves no temp file behind. `mode = None`:
-/// the platform default (0666 minus umask). The directory must already exist.
+/// the platform default (0666 minus umask). On Windows a private mode (no group/other bits)
+/// creates the temp file with the private DACL of [`crate::private`]. The directory must already
+/// exist.
 pub fn write_atomic(path: &std::path::Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<()> {
     use std::io::Write;
     let mut attempt = 0;
@@ -160,7 +162,13 @@ pub fn write_atomic(path: &std::path::Path, bytes: &[u8], mode: Option<u32>) -> 
             use std::os::unix::fs::OpenOptionsExt;
             o.mode(m);
         }
-        match o.open(&tmp) {
+        // Windows has no mode bits: a private mode (no group/other bits) means a private DACL,
+        // set when the file is created
+        #[cfg(windows)]
+        let opened = if mode.is_some_and(|m| m & 0o077 == 0) { crate::private::create_new(&tmp) } else { o.open(&tmp) };
+        #[cfg(not(windows))]
+        let opened = o.open(&tmp);
+        match opened {
             Ok(f) => break (tmp, f),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 16 => attempt += 1,
             Err(e) => return Err(e),
@@ -211,16 +219,26 @@ mod tests {
 
     /// The mode is set when the temp file is created (`OpenOptionsExt::mode`), so the new file
     /// never exists with wider permissions; it does not inherit the old file's 0644 either.
-    #[cfg(unix)]
+    /// Windows: the same for the private DACL (`crate::private`), below a directory open to
+    /// everyone (the old file inherits that).
     #[test]
     fn write_atomic_mode_is_private_from_creation() {
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("secret");
+        #[cfg(windows)]
+        crate::private::testing::open_to_everyone(d.path());
         std::fs::write(&p, b"old").unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        #[cfg(windows)]
+        assert!(crate::private::check(&p).is_err(), "the old file is readable by everyone");
         write_atomic(&p, b"token", Some(0o600)).unwrap();
+        #[cfg(unix)]
         assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        #[cfg(windows)]
+        assert_eq!(crate::private::check(&p), Ok(()));
         // a watcher that catches temp files mid-write never sees one readable by others
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let watcher = {
@@ -229,11 +247,19 @@ mod tests {
                 let mut seen = 0;
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                     for e in std::fs::read_dir(&dir).unwrap().flatten() {
-                        if e.file_name().to_string_lossy().ends_with(".tmp")
-                            && let Ok(m) = e.metadata()
-                        {
+                        if !e.file_name().to_string_lossy().ends_with(".tmp") {
+                            continue;
+                        }
+                        #[cfg(unix)]
+                        if let Ok(m) = e.metadata() {
                             assert_eq!(m.permissions().mode() & 0o077, 0, "temp file open to others");
                             seen += 1;
+                        }
+                        // (a temp file renamed away meanwhile can't be read: skipped)
+                        #[cfg(windows)]
+                        match crate::private::check(&e.path()) {
+                            Ok(()) => seen += 1,
+                            Err(err) => assert!(!err.contains("grants"), "temp file open to others: {err}"),
                         }
                     }
                 }
@@ -246,7 +272,10 @@ mod tests {
         }
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = watcher.join().unwrap();
+        #[cfg(unix)]
         assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        #[cfg(windows)]
+        assert_eq!(crate::private::check(&p), Ok(()));
     }
 
     #[test]

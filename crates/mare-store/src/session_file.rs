@@ -2,7 +2,7 @@
 //! with rollback on failure.
 
 use super::*;
-use crate::lock::private_file;
+use crate::lock::open_private;
 use crate::validate::validate;
 
 #[cfg(test)]
@@ -77,8 +77,7 @@ impl SessionFile {
         // read + write, not O_APPEND: on Windows an append-only handle lacks FILE_WRITE_DATA, so
         // `set_len` (cutting a torn tail, rolling back a failed batch) fails with access denied.
         // We hold the lock, so every write seeks to the end of the complete lines itself.
-        let file = private_file(OpenOptions::new().create(!must_exist).truncate(false).read(true).write(true))
-            .open(path)
+        let file = open_private(OpenOptions::new().truncate(false).read(true).write(true), path, !must_exist)
             .with_context(|| format!("opening session {}", path.display()))?;
         if !existed {
             // the new file's directory entry is durable before anything relies on it (dsh
