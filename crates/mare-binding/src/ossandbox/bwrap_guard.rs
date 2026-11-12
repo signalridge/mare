@@ -4,7 +4,7 @@
 //! child exits; a target is synthetic only while a live lease and its recorded inode agree.
 
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
@@ -15,19 +15,94 @@ use sha2::{Digest, Sha256};
 use super::Policy;
 
 fn registry() -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Some(path) = TEST_REGISTRY.with(|value| value.borrow().clone()) {
+        return Ok(path);
+    }
     let tmp = dunce::canonicalize("/tmp").map_err(|e| format!("sandbox: cannot resolve protection registry: {e}"))?;
     Ok(tmp.join(format!("mare-protected-{}", unsafe { libc::geteuid() })))
 }
 
+fn writable_roots(policy: &Policy) -> Vec<PathBuf> {
+    let mut roots = policy.workspace_roots();
+    roots.extend(super::roots::passthrough_dirs());
+    roots
+}
+
+pub(super) fn metadata_mounts_safe(policy: &Policy) -> bool {
+    super::mount_inspection::writable_mounts_safe(&writable_roots(policy), None).unwrap_or(false)
+}
+
 pub(super) fn registry_safe(policy: &Policy) -> bool {
     let Ok(dir) = registry() else { return false };
-    !policy.workspace_roots().iter().chain(super::roots::passthrough_dirs().iter()).any(|root| dir.starts_with(root))
+    let roots = writable_roots(policy);
+    if roots.iter().any(|root| dir.starts_with(root)) {
+        return false;
+    }
+    super::mount_inspection::writable_mounts_safe(&roots, Some(&dir)).unwrap_or(false)
+}
+
+pub(super) fn registry_usable(policy: &Policy) -> bool {
+    if !registry_safe(policy) {
+        return false;
+    }
+    let Ok(dir) = registry() else { return false };
+    match std::fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(_) => return false,
+        Ok(meta) if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 => {
+            return false;
+        }
+        Ok(_) => (),
+    }
+    match std::fs::symlink_metadata(dir.join("lock")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+        Ok(meta) => safe_file_metadata(&meta),
+    }
 }
 
 #[cfg(test)]
 thread_local! {
+    static AFTER_MARKER_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
+    static FORCE_SCAN_ENOENT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static TEST_REGISTRY: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     pub(super) static FAIL_REGISTRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static FAIL_PROC_INSPECTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn safe_file_metadata(meta: &std::fs::Metadata) -> bool {
+    meta.is_file() && meta.uid() == unsafe { libc::geteuid() } && meta.nlink() == 1 && meta.mode() & 0o077 == 0
+}
+
+fn validate_file(file: &File) -> Result<(), String> {
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if safe_file_metadata(&meta) { Ok(()) } else { Err("sandbox: unsafe protection registry file".into()) }
+}
+
+fn read_identity(dir: &Path) -> Result<String, String> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(dir.join("identity"))
+        .map_err(|e| e.to_string())?;
+    validate_file(&file)?;
+    let mut text = String::new();
+    file.read_to_string(&mut text).map_err(|e| e.to_string())?;
+    Ok(text)
+}
+
+fn write_identity(dir: &Path, text: &str) -> Result<(), String> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(dir.join("identity"))
+        .map_err(|e| e.to_string())?;
+    validate_file(&file)?;
+    file.set_len(0).map_err(|e| e.to_string())?;
+    file.write_all(text.as_bytes()).map_err(|e| e.to_string())
 }
 
 struct RegistryLock(File);
@@ -56,6 +131,7 @@ impl RegistryLock {
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(dir.join("lock"))
             .map_err(|e| e.to_string())?;
+        validate_file(&file)?;
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
             return Err(format!("sandbox: cannot lock protection registry: {}", std::io::Error::last_os_error()));
         }
@@ -214,30 +290,83 @@ fn wait_child(pid: u32) {
     }
 }
 
+const MAX_PROC_OBSERVATIONS: usize = 256;
+
 pub(crate) fn group_has_live_processes(group: u32) -> std::io::Result<bool> {
     #[cfg(test)]
     if FAIL_PROC_INSPECTION.with(|flag| flag.get()) {
         return Err(std::io::Error::other("injected procfs failure"));
     }
-    for entry in std::fs::read_dir("/proc")? {
+    // A process can disappear between readdir and stat. Restart the entire observation; a
+    // persistent ENOENT (including one disguised by access policy) remains an error.
+    for _ in 0..MAX_PROC_OBSERVATIONS {
+        super::mount_inspection::visible_proc()?;
+        match scan_process_group(Path::new("/proc"), group) {
+            Ok(live) => {
+                if !live {
+                    super::mount_inspection::visible_proc()?;
+                }
+                return Ok(live);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::thread::yield_now(),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("process visibility remained unstable"))
+}
+
+fn scan_process_group(proc_root: &Path, group: u32) -> std::io::Result<bool> {
+    #[cfg(test)]
+    let force_enoent = FORCE_SCAN_ENOENT.with(|count| {
+        let n = count.get();
+        if n > 0 {
+            count.set(n - 1);
+            true
+        } else {
+            false
+        }
+    });
+    for entry in std::fs::read_dir(proc_root)? {
         let entry = entry?;
         if entry.file_name().to_string_lossy().parse::<u32>().is_err() {
             continue;
         }
-        let stat = match std::fs::read_to_string(entry.path().join("stat")) {
-            Ok(s) => s,
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied) => {
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-        let Some((_, rest)) = stat.rsplit_once(") ") else { continue };
+        // ENOENT can be produced by access policy as well as process exit. Retry the whole
+        // observation instead of treating any unreadable numeric entry as absent.
+        let stat = std::fs::read_to_string(entry.path().join("stat"))?;
+        let (_, rest) = stat.rsplit_once(") ").ok_or_else(|| std::io::Error::other("invalid process stat"))?;
         let fields: Vec<_> = rest.split_whitespace().collect();
-        let Some(state) = fields.first() else { continue };
-        let Some(pgrp) = fields.get(2).and_then(|s| s.parse::<u32>().ok()) else { continue };
-        if pgrp == group && *state != "Z" && *state != "X" {
-            return Ok(true);
+        let state = fields.first().ok_or_else(|| std::io::Error::other("missing process state"))?;
+        let pgrp = fields
+            .get(2)
+            .and_then(|s| s.parse::<u32>().ok())
+            .ok_or_else(|| std::io::Error::other("missing process group"))?;
+        if pgrp == group {
+            if *state != "Z" && *state != "X" {
+                #[cfg(test)]
+                if force_enoent {
+                    continue;
+                }
+                return Ok(true);
+            }
+            // A thread-group leader can be a zombie while sibling threads still run. Only a
+            // one-thread zombie group is conclusively inert; missing data is never assumed safe.
+            let threads = fields
+                .get(17)
+                .and_then(|s| s.parse::<u32>().ok())
+                .ok_or_else(|| std::io::Error::other("missing process thread count"))?;
+            if threads != 1 {
+                #[cfg(test)]
+                if force_enoent {
+                    continue;
+                }
+                return Ok(true);
+            }
         }
+    }
+    #[cfg(test)]
+    if force_enoent {
+        return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
     }
     Ok(false)
 }
@@ -260,7 +389,7 @@ fn child_exited_with(pid: u32, force_proc: bool) -> bool {
 }
 
 fn state(entry: &Path, path: &Path) -> Result<LeaseState, String> {
-    let Ok(record) = std::fs::read_to_string(entry.join("identity")) else { return Ok(LeaseState::Unknown) };
+    let Ok(record) = read_identity(entry) else { return Ok(LeaseState::Unknown) };
     let Some(id) = identity(path) else { return Ok(LeaseState::Unknown) };
     if record != format!("{} {} {}", id.0, id.1, id.2) {
         return Ok(LeaseState::Unknown);
@@ -277,6 +406,7 @@ fn state(entry: &Path, path: &Path) -> Result<LeaseState, String> {
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(e.path())
             .map_err(|e| e.to_string())?;
+        validate_file(&f)?;
         if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             if std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock {
                 return Ok(LeaseState::Active);
@@ -303,6 +433,7 @@ fn reset_absent_target(entry: &Path) -> Result<(), String> {
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(e.path())
             .map_err(|e| e.to_string())?;
+        validate_file(&file)?;
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return Err("sandbox: an active sandbox still owns the missing protected target".into());
         }
@@ -320,7 +451,7 @@ pub(super) fn can_inspect_lifecycle() -> bool {
     if FAIL_PROC_INSPECTION.with(|flag| flag.get()) {
         return false;
     }
-    std::fs::read_dir("/proc").is_ok() && std::fs::read_to_string("/proc/self/stat").is_ok()
+    group_has_live_processes(std::process::id()).is_ok()
 }
 
 pub(super) fn is_marked(path: &Path) -> bool {
@@ -332,10 +463,24 @@ pub(super) fn live_or_unmarked(policy: &Policy, path: &Path) -> bool {
     if identity(path).is_none() {
         return true;
     }
+    #[cfg(test)]
+    AFTER_MARKER_CHECK.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().take() {
+            hook();
+        }
+    });
     if !registry_safe(policy) {
         return false;
     }
     let Ok(_lock) = RegistryLock::acquire() else { return false };
+    // The last holder can finish between the initial marker read and this lock. Once locked,
+    // disappearance is the ordinary missing-target case, not an abandoned lease.
+    if identity(path).is_none() {
+        return match std::fs::symlink_metadata(path) {
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            Ok(meta) => !meta.file_type().is_symlink(),
+        };
+    }
     let Ok(dir) = entry(path) else { return false };
     state(&dir, path).ok() == Some(LeaseState::Active)
 }
@@ -393,6 +538,7 @@ impl SyntheticMount {
     }
 
     pub fn mark_child(&self, pid: u32) -> Result<(), String> {
+        validate_file(&self.lease)?;
         self.lease.set_len(0).map_err(|e| e.to_string())?;
         self.lease.write_all_at(format!("pid {pid}\n").as_bytes(), 0).map_err(|e| e.to_string())
     }
@@ -439,7 +585,9 @@ pub(super) fn prepare_paths(policy: &Policy, paths: &[PathBuf]) -> Result<Vec<Sy
     group_has_live_processes(std::process::id())
         .map_err(|e| format!("sandbox: cannot inspect process lifecycle: {e}"))?;
     if !registry_safe(policy) {
-        return Err("sandbox: protection registry is sandbox-writable".into());
+        return Err(
+            "sandbox: cannot exclude writable mount aliases to protected paths or the protection registry".into()
+        );
     }
     let mut mounts = Vec::new();
     let lock = RegistryLock::acquire()?;
@@ -447,7 +595,15 @@ pub(super) fn prepare_paths(policy: &Policy, paths: &[PathBuf]) -> Result<Vec<Sy
         for path in candidates {
             let dir = entry(&path)?;
             let mut new_target = None;
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+                Err(e) => return Err(e.to_string()),
+            }
+            let meta = std::fs::symlink_metadata(&dir).map_err(|e| e.to_string())?;
+            if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } {
+                return Err("sandbox: unsafe protection registry entry".into());
+            }
             let create = match std::fs::symlink_metadata(&path) {
                 Ok(_) => match state(&dir, &path)? {
                     LeaseState::Active => false,
@@ -477,8 +633,7 @@ pub(super) fn prepare_paths(policy: &Policy, paths: &[PathBuf]) -> Result<Vec<Sy
                 };
                 new_target =
                     Some(NewTarget { path: path.clone(), entry: dir.clone(), id: id.clone(), committed: false });
-                std::fs::write(dir.join("identity"), format!("{} {} {}", id.0, id.1, id.2))
-                    .map_err(|e| e.to_string())?;
+                write_identity(&dir, &format!("{} {} {}", id.0, id.1, id.2))?;
             }
             let id = identity(&path).ok_or("sandbox: protected mount target changed")?;
             let mut tmp = tempfile::Builder::new().prefix("lease-").tempfile_in(&dir).map_err(|e| e.to_string())?;
@@ -545,6 +700,118 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         wait_until(|| !dir.path().join(".mare").exists());
+    }
+
+    #[test]
+    fn finishing_last_holder_during_status_check_is_not_a_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = policy(dir.path());
+        let target = dir.path().join(".mare");
+        let held = prepare(&p).unwrap();
+        let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+        let check_target = target.clone();
+        let worker = std::thread::spawn(move || {
+            AFTER_MARKER_CHECK.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    arrived_tx.send(()).unwrap();
+                    resume_rx.recv().unwrap();
+                }))
+            });
+            live_or_unmarked(&p, &check_target)
+        });
+        arrived_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        drop(held);
+        assert!(!target.exists());
+        resume_tx.send(()).unwrap();
+        assert!(worker.join().unwrap(), "a normally removed target is safe to recreate");
+    }
+
+    #[test]
+    fn hardlinked_registry_files_are_refused_without_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("ordinary");
+        std::fs::write(&original, "keep").unwrap();
+        let mut mode = std::fs::metadata(&original).unwrap().permissions();
+        use std::os::unix::fs::PermissionsExt;
+        mode.set_mode(0o600);
+        std::fs::set_permissions(&original, mode).unwrap();
+        std::fs::hard_link(&original, dir.path().join("identity")).unwrap();
+        assert!(write_identity(dir.path(), "replacement").is_err());
+        assert_eq!(std::fs::read_to_string(original).unwrap(), "keep");
+    }
+
+    #[test]
+    fn zombie_leader_with_live_thread_keeps_group_live() {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let code = "import ctypes,threading,time; threading.Thread(target=lambda:time.sleep(2)).start(); print('ready',flush=True); ctypes.CDLL(None).pthread_exit(None)";
+        let mut command = Command::new("python3");
+        command.args(["-c", code]).stdout(Stdio::piped()).process_group(0);
+        let mut child = command.spawn().unwrap();
+        let pid = child.id();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "ready");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+            let fields: Vec<_> = stat.rsplit_once(") ").unwrap().1.split_whitespace().collect();
+            if fields[0] == "Z" {
+                assert!(fields[17].parse::<u32>().unwrap() > 1);
+                break;
+            }
+            assert!(Instant::now() < deadline, "leader did not enter zombie state");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(group_has_live_processes(pid).unwrap(), "a live sibling thread must keep the group live");
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn scan_retry_exhaustion_remains_unknown_and_keeps_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = policy(dir.path());
+        let held = prepare(&p).unwrap();
+        let mut samples = Vec::new();
+        for _ in 0..20 {
+            let started = Instant::now();
+            let result = group_has_live_processes(u32::MAX);
+            samples.push((started.elapsed().as_micros(), result.is_ok()));
+        }
+        eprintln!("normal observations (microseconds, success): {samples:?}");
+        assert!(samples.iter().all(|(_, ok)| *ok), "normal observations must complete");
+        FORCE_SCAN_ENOENT.with(|count| count.set(3));
+        assert!(group_has_live_processes(u32::MAX).is_ok(), "transient ENOENT is retried");
+        FORCE_SCAN_ENOENT.with(|count| count.set(MAX_PROC_OBSERVATIONS));
+        let started = Instant::now();
+        let result = group_has_live_processes(u32::MAX);
+        eprintln!("exhausted {} observations in {:?}", MAX_PROC_OBSERVATIONS, started.elapsed());
+        assert!(result.is_err(), "exhaustion must never be treated as an empty group");
+        assert!(dir.path().join(".mare").exists(), "unknown state must retain protection");
+        drop(held);
+        assert!(!dir.path().join(".mare").exists());
+    }
+
+    #[test]
+    fn unreadable_or_malformed_process_stat_is_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid = dir.path().join("123");
+        std::fs::create_dir(&pid).unwrap();
+        std::fs::write(pid.join("stat"), "malformed").unwrap();
+        assert!(scan_process_group(dir.path(), 123).is_err());
+        std::fs::remove_file(pid.join("stat")).unwrap();
+        std::fs::create_dir(pid.join("stat")).unwrap();
+        assert!(scan_process_group(dir.path(), 123).is_err());
+        std::fs::remove_dir_all(&pid).unwrap();
+        let live = dir.path().join(std::process::id().to_string());
+        std::fs::create_dir(&live).unwrap();
+        assert!(scan_process_group(dir.path(), 123).is_err(), "ENOENT for a live PID is not proof of exit");
     }
 
     #[test]

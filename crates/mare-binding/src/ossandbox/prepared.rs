@@ -257,6 +257,12 @@ impl Prepared {
         let mut protection_gap = protection_failure.is_some();
         #[cfg(target_os = "linux")]
         {
+            if backend == Backend::Bwrap && policy.level == Level::WorkspaceWrite {
+                protection_gap |= !super::bwrap_guard::metadata_mounts_safe(&policy);
+                if !protected_mounts.is_empty() {
+                    protection_gap |= !super::bwrap_guard::registry_safe(&policy);
+                }
+            }
             protection_gap |= protected_mounts.iter().any(|m| !m.valid());
         }
         if backend == Backend::Bwrap && policy.level == Level::WorkspaceWrite {

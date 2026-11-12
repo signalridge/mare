@@ -234,6 +234,10 @@ pub(crate) fn probe_unix() -> Backend {
 impl Policy {
     /// Whether bubblewrap cannot safely mount one of this policy's protected paths.
     pub(super) fn bwrap_metadata_gap(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.level == super::level::Level::WorkspaceWrite && !super::bwrap_guard::metadata_mounts_safe(self) {
+            return true;
+        }
         let grants = self.granted_in_protected();
         self.protected_subpaths().iter().any(|p| {
             if grants.iter().any(|g| p.starts_with(g)) {
@@ -255,7 +259,7 @@ impl Policy {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound && p.file_name().is_some_and(|n| n == ".mare") => {
                     #[cfg(target_os = "linux")]
                     {
-                        !super::bwrap_guard::registry_safe(self) || !super::bwrap_guard::can_inspect_lifecycle()
+                        !super::bwrap_guard::registry_usable(self) || !super::bwrap_guard::can_inspect_lifecycle()
                     }
                     #[cfg(not(target_os = "linux"))]
                     {

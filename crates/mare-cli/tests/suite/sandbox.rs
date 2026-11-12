@@ -917,7 +917,11 @@ async fn separate_hosts_keep_concurrent_sandboxes_protected() {
             assert_eq!(mechanism(&h).await, "bwrap");
             global(&h, "LABEL", label.clone());
             if label == "crash" {
-                let _: i64 = eval(&h, r#"CRASH_CHILD = mare.proc.spawn({cmd = "sleep", args = {"0.3"}, sandbox = {level = "workspace-write", network = true}}); return CRASH_CHILD:pid()"#).await;
+                let _: i64 = eval(&h, r#"
+                    CRASH_CHILD = mare.proc.spawn({cmd = "sh", args = {"-c", "echo ready; sleep 2"}, sandbox = {level = "workspace-write", network = true}})
+                    assert(CRASH_CHILD:read_line() == "ready", "sandbox command must be running before host crash")
+                    return CRASH_CHILD:pid()
+                "#).await;
                 unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
                 unreachable!("the crash fixture should be terminated");
             }
@@ -1016,4 +1020,95 @@ async fn stopping_sandbox_also_ends_detached_session() {
         assert!(!env.cwd.join(".mare").exists(), "the last stopped sandbox releases its target");
         h.shutdown().await;
     }).await
+}
+
+/// A completed process should release its target even if a caller still retains its handle.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn completed_process_releases_target_before_handle_is_dropped() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        if mechanism(&h).await != "bwrap" { return h.shutdown().await; }
+        if env.cwd.join(".mare").exists() { std::fs::remove_dir_all(env.cwd.join(".mare")).unwrap(); }
+        let _: i64 = eval(&h, r#"P = mare.proc.spawn({cmd = "true", sandbox = {level = "workspace-write", network = true}}); return P:pid()"#).await;
+        for _ in 0..200 {
+            if !env.cwd.join(".mare").exists() { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(!env.cwd.join(".mare").exists(), "completed child retains the temporary target");
+        let code: i64 = eval(&h, "return P:wait().code").await;
+        assert_eq!(code, 0, "automatic reaping preserves the exit status");
+        h.shutdown().await;
+    }).await
+}
+
+/// A completed terminal retains its exit status without retaining the protection target.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn completed_terminal_releases_target_before_handle_is_dropped() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        if mechanism(&h).await != "bwrap" { return h.shutdown().await; }
+        if env.cwd.join(".mare").exists() { std::fs::remove_dir_all(env.cwd.join(".mare")).unwrap(); }
+        let _: i64 = eval(&h, r#"P = mare.pty.spawn({cmd = "sh", args = {"-c", "exit 7"}, sandbox = {level = "workspace-write", network = true}}); return P:pid()"#).await;
+        for _ in 0..200 {
+            if !env.cwd.join(".mare").exists() { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(!env.cwd.join(".mare").exists(), "completed terminal retains the temporary target");
+        let code: i64 = eval(&h, "return P:try_wait()").await;
+        assert_eq!(code, 7, "automatic reaping preserves the terminal exit status");
+        h.shutdown().await;
+    }).await
+}
+
+/// Confirm existing process and terminal wait/kill behavior with protected-target monitoring.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn protected_process_and_terminal_keep_wait_and_kill_semantics() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        if mechanism(&h).await != "bwrap" {
+            return h.shutdown().await;
+        }
+        let (p1, p2, s1, s2, t1, t2, k1, k2): (i64, i64, i64, i64, i64, i64, i64, i64) = eval(
+            &h,
+            r#"
+            local policy = {level = "workspace-write", network = true}
+            local p = mare.proc.spawn({cmd = "sh", args = {"-c", "echo ready; exit 7"}, sandbox = policy})
+            assert(p:read_line() == "ready")
+            local p1, p2 = p:wait().code, p:wait().code
+            local q = mare.proc.spawn({cmd = "sh", args = {"-c", "echo ready; sleep 30"}, sandbox = policy})
+            assert(q:read_line() == "ready")
+            q:kill("KILL")
+            local s1, s2 = q:wait().signal, q:wait().signal
+            local function wait_pty(t)
+                for _ = 1, 200 do
+                    local code = t:try_wait()
+                    if code ~= nil then return code end
+                    mare.task.sleep(10)
+                end
+                error("terminal did not exit")
+            end
+            local t = mare.pty.spawn({cmd = "sh", args = {"-c", "exit 7"}, sandbox = policy})
+            local t1, t2 = wait_pty(t), wait_pty(t)
+            local k = mare.pty.spawn({cmd = "sh", args = {"-c", "echo ready; sleep 30"}, sandbox = policy})
+            assert((k:read() or ""):find("ready", 1, true))
+            k:kill()
+            local k1, k2 = wait_pty(k), wait_pty(k)
+            return p1, p2, s1, s2, t1, t2, k1, k2
+        "#,
+        )
+        .await;
+        assert_eq!((p1, p2), (7, 7));
+        assert_eq!((s1, s2), (libc::SIGKILL as i64, libc::SIGKILL as i64));
+        assert_eq!((t1, t2), (7, 7));
+        assert_ne!(k1, 0);
+        assert_eq!(k1, k2);
+        h.shutdown().await;
+    })
+    .await
 }

@@ -47,6 +47,8 @@ pub mod deny_read;
 mod landlock;
 mod level;
 mod lua_api;
+#[cfg(target_os = "linux")]
+mod mount_inspection;
 mod msys;
 #[cfg(target_os = "linux")]
 mod netns;
