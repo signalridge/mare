@@ -143,8 +143,8 @@ static GATE_CV: std::sync::Condvar = std::sync::Condvar::new();
 
 /// Called by `prepare` after decoding (tests only).
 pub(super) fn gate(src: &Source) {
-    if let Source::Bytes(b) = src
-        && b.ends_with(b"gated")
+    if matches!(src, Source::Bytes(b) if b.ends_with(b"gated"))
+        || matches!(src, Source::Path(p) if p.ends_with("-gated.png"))
     {
         let g = GATE.lock().unwrap_or_else(|e| e.into_inner());
         drop(GATE_CV.wait_while(g, |closed| *closed).unwrap_or_else(|e| e.into_inner()));
@@ -357,6 +357,61 @@ fn a_burst_of_pictures_all_arrive() {
     for s in &srcs {
         assert_eq!(render_when_ready(s, 10, 40).len(), 2);
     }
+    set_protocol(Protocol::None);
+    set_cell_px(9, 18);
+}
+
+#[test]
+fn streaming_markdown_does_not_cache_a_pending_picture_or_failure() {
+    use crate::markdown::StreamingMarkdown;
+    use std::time::{Duration, Instant};
+
+    let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("mare-stream-image-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let theme = Theme::default();
+    set_protocol(Protocol::Kitty);
+    set_cell_px(2, 2);
+    for broken in [false, true] {
+        let mut bytes = tiny();
+        if broken {
+            let n = bytes.len();
+            for byte in &mut bytes[n - 20..n - 12] {
+                *byte ^= 0xff;
+            }
+        }
+        let path = dir.join(if broken { "bad-gated.png" } else { "ok-gated.png" });
+        std::fs::write(&path, bytes).unwrap();
+        let mut md = StreamingMarkdown::new();
+        md.set_text(&format!("![picture]({})", path.display().to_string().replace('\\', "/")));
+        let initial_generation = generation();
+        let closed = close_gate();
+        for _ in 0..2 {
+            let before = unsettled();
+            let lines = md.render(40, &theme);
+            assert_eq!(unsettled(), before + 1, "every pending frame must render again");
+            assert!(lines.iter().all(|line| line.raw.is_none()));
+        }
+        drop(closed);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let ready = loop {
+            let before = unsettled();
+            let lines = md.render(40, &theme);
+            if unsettled() == before {
+                break lines;
+            }
+            assert!(Instant::now() < deadline, "picture did not complete");
+            std::thread::yield_now();
+        };
+        assert_eq!(generation(), initial_generation, "job completion does not bump image generation");
+        if broken {
+            assert!(ready.iter().any(|line| line.plain().contains("[image:") && line.plain().contains(" — ")));
+        } else {
+            assert!(ready.iter().any(|line| line.raw.is_some()), "prepared image placement is drawn");
+        }
+        assert_eq!(md.render(40, &theme), ready, "completed result stays stable");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
     set_protocol(Protocol::None);
     set_cell_px(9, 18);
 }

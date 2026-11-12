@@ -490,9 +490,9 @@ fn prepare(key: &CacheKey) -> Done {
     let (src, max_cols, max_rows, proto, (cw, ch)) = key;
     let (max_cols, max_rows, proto, cw, ch) = (*max_cols, *max_rows, *proto, *cw, *ch);
     (|| {
-        let img = src.load()?;
         #[cfg(test)]
         tests::gate(src);
+        let img = src.load()?;
         // the same layout the reserved area had (from the header's size)
         let (cols, rows) = fit_in(img.width(), img.height(), max_cols, max_rows, (cw, ch));
         // pixels the cells hold: never send more than that (and never more than the cap)
