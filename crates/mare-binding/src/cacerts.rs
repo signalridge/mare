@@ -241,17 +241,25 @@ UYIxA0feId1N6ZRCnZo=
         assert!(l.warnings.iter().any(|w| w.contains("broken.pem")), "{:?}", l.warnings);
     }
 
-    #[cfg(unix)]
+    /// Windows: unreadable by an empty DACL (`mare_shared::private::testing::deny_all`).
     #[test]
     fn an_unreadable_file_is_skipped_with_a_warning_and_the_valid_one_loads() {
-        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let locked = write(d.path(), "locked.pem", CA_A);
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        #[cfg(windows)]
+        mare_shared::private::testing::deny_all(Path::new(&locked));
         write(d.path(), "good.pem", CA_B);
+        #[cfg(unix)]
         if std::fs::read(&locked).is_ok() {
             return; // running as root: permissions don't apply
         }
+        #[cfg(windows)]
+        assert!(std::fs::read(&locked).is_err(), "an empty DACL denies reading, even to the owner");
         let l = load(&env(&[(SSL_CERT_DIR_VAR, d.path().display().to_string())])).unwrap();
         assert_eq!(ders(&l), sorted(&[CA_B]));
         assert!(l.warnings.iter().any(|w| w.contains("locked.pem")), "{:?}", l.warnings);

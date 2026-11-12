@@ -37,24 +37,11 @@ async fn acquire(
     {
         // lock files sit next to credentials and state: a directory mare creates is private
         // (0700) and the lock file itself 0600, whatever the umask (pi auth-storage.ts:71,
-        // Codex login/src/auth/storage.rs:213)
-        let mut b = std::fs::DirBuilder::new();
-        b.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            b.mode(0o700);
-        }
-        b.create(dir).map_err(rt_err)?;
+        // Codex login/src/auth/storage.rs:213; Windows: private DACLs, `mare_shared::private`)
+        mare_shared::private::create_dir_all(dir).map_err(rt_err)?;
     }
-    let mut oo = std::fs::OpenOptions::new();
-    oo.create(true).truncate(false).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        oo.mode(0o600);
-    }
-    let f = oo.open(&p).map_err(rt_err)?;
+    let f = mare_shared::private::open(std::fs::OpenOptions::new().create(true).truncate(false).write(true), &p)
+        .map_err(rt_err)?;
     let start = Instant::now();
     loop {
         match f.try_lock() {
@@ -104,17 +91,26 @@ mod tests {
         assert!(acquire(p, Some(Duration::from_millis(500)), None).await.is_ok());
     }
 
-    #[cfg(unix)]
+    /// Windows: private DACLs (`mare_shared::private`), below a directory open to everyone.
     #[tokio::test]
     async fn lock_files_and_new_parent_dirs_are_private() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        mare_shared::private::testing::open_to_everyone(dir.path());
         let sub = dir.path().join("state");
         let p = sub.join("x.lock");
         let g = acquire(p.to_string_lossy().to_string(), None, None).await.unwrap();
-        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&p), 0o600);
-        assert_eq!(mode(&sub), 0o700);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&p), 0o600);
+            assert_eq!(mode(&sub), 0o700);
+        }
+        #[cfg(windows)]
+        for p in [&p, &sub] {
+            assert_eq!(mare_shared::private::check(p), Ok(()));
+        }
         drop(g);
     }
 }

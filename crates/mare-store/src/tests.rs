@@ -94,18 +94,27 @@ fn read_only_access_to_an_old_format_writes_nothing() {
 
 const SESSION: &str = "{\"type\":\"session\",\"id\":\"s\",\"version\":2}\n";
 
-#[cfg(unix)]
+/// Windows: private DACLs (`mare_shared::private`), below a directory open to everyone.
 #[test]
 fn session_dirs_and_files_are_private() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    mare_shared::private::testing::open_to_everyone(dir.path());
     let p = dir.path().join("proj/s.jsonl");
     let mut f = SessionFile::open(&p).unwrap();
     f.append(&json!({"type":"session","id":"s","version":CURRENT_VERSION}), true).unwrap();
-    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&dir.path().join("proj")), 0o700);
-    assert_eq!(mode(&p), 0o600);
-    assert_eq!(mode(&lock_path(&p)), 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir.path().join("proj")), 0o700);
+        assert_eq!(mode(&p), 0o600);
+        assert_eq!(mode(&lock_path(&p)), 0o600);
+    }
+    #[cfg(windows)]
+    for p in [dir.path().join("proj"), p.clone(), lock_path(&p)] {
+        assert_eq!(mare_shared::private::check(&p), Ok(()));
+    }
 }
 
 #[test]

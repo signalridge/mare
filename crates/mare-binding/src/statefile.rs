@@ -36,31 +36,16 @@ pub fn read(path: &Path) -> Result<Option<serde_json::Map<String, serde_json::Va
     }
 }
 
+/// 0700 / 0600 on Unix, private DACLs on Windows (`mare_shared::private`)
 fn private_dir(dir: &Path) -> std::io::Result<()> {
-    let mut b = std::fs::DirBuilder::new();
-    b.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        b.mode(0o700);
-    }
-    b.create(dir)
+    mare_shared::private::create_dir_all(dir)
 }
 
 fn open_private(path: &Path, create_new: bool) -> std::io::Result<std::fs::File> {
-    let mut oo = std::fs::OpenOptions::new();
-    oo.write(true);
     if create_new {
-        oo.create_new(true);
-    } else {
-        oo.create(true).truncate(false);
+        return mare_shared::private::create_new(path);
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        oo.mode(0o600);
-    }
-    oo.open(path)
+    mare_shared::private::open(std::fs::OpenOptions::new().write(true).create(true).truncate(false), path)
 }
 
 fn lock(path: &Path) -> Result<std::fs::File, String> {
@@ -181,6 +166,8 @@ mod tests {
     #[test]
     fn atomic_write_is_private() {
         let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        mare_shared::private::testing::open_to_everyone(dir.path());
         let p = dir.path().join("state.json");
         write_atomic(&p, &serde_json::json!({"a": 1})).unwrap();
         assert_eq!(read(&p).unwrap().unwrap()["a"], 1);
@@ -189,5 +176,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
         }
+        #[cfg(windows)]
+        assert_eq!(mare_shared::private::check(&p), Ok(()));
     }
 }

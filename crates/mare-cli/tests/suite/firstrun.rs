@@ -42,12 +42,13 @@ async fn the_update_check_sends_nothing_when_off_and_only_asks_releases_when_on(
     .await
 }
 
-#[cfg(unix)]
+/// Windows: a private DACL (`mare_shared::private`), below a MARE_HOME open to everyone.
 #[tokio::test]
 async fn login_takes_the_key_masked_and_stores_it_0600() {
-    use std::os::unix::fs::PermissionsExt;
     local(async {
         let env = TestEnv::new().await;
+        #[cfg(windows)]
+        mare_shared::private::testing::open_to_everyone(env.home.path());
         let h = env.host().no_session().build().await;
         global(&h, "LLM", h.service_table("llm").unwrap());
         let secret: bool = eval(
@@ -62,8 +63,14 @@ async fn login_takes_the_key_masked_and_stores_it_0600() {
         .await;
         assert!(secret, "the API key prompt is masked");
         let auth = env.config_dir().join("auth.json");
-        let mode = std::fs::metadata(&auth).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "auth.json is private");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&auth).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "auth.json is private");
+        }
+        #[cfg(windows)]
+        assert_eq!(mare_shared::private::check(&auth), Ok(()), "auth.json is private");
         assert!(std::fs::read_to_string(&auth).unwrap().contains("sk-ant-test-123"));
         h.shutdown().await;
     })

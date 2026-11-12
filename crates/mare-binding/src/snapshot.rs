@@ -65,15 +65,9 @@ fn sha(bytes: &[u8]) -> String {
     })
 }
 
+/// 0700 / 0600 on Unix, private DACLs on Windows (`mare_shared::private`)
 fn private_dir(p: &Path) -> std::io::Result<()> {
-    let mut b = std::fs::DirBuilder::new();
-    b.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        b.mode(0o700);
-    }
-    b.create(p)
+    mare_shared::private::create_dir_all(p)
 }
 
 fn open_private(p: &Path, append: bool) -> std::io::Result<std::fs::File> {
@@ -84,12 +78,7 @@ fn open_private(p: &Path, append: bool) -> std::io::Result<std::fs::File> {
     } else {
         o.write(true).truncate(true);
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
-    }
-    o.open(p)
+    mare_shared::private::open(&mut o, p)
 }
 
 fn append(dir: &Path, rec: &J) -> std::io::Result<()> {

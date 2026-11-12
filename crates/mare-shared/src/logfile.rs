@@ -1,5 +1,6 @@
 //! The log file (SPEC §3.3.1): `<state>/log/mare.log`, rotated by size to `mare.log.1` … `.N`
-//! (file-rotate), files 0600 and the directory 0700. The level comes from `MARE_LOG`.
+//! (file-rotate), files 0600 and the directory 0700 (Windows: a private directory, whose DACL the
+//! files inherit — [`crate::private`]). The level comes from `MARE_LOG`.
 
 use std::path::Path;
 
@@ -10,14 +11,7 @@ pub const KEEP: usize = 5;
 pub type Writer = file_rotate::FileRotate<file_rotate::suffix::AppendCount>;
 
 pub fn writer(dir: &Path, max_bytes: usize, keep: usize) -> Writer {
-    let mut b = std::fs::DirBuilder::new();
-    b.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        b.mode(0o700);
-    }
-    let _ = b.create(dir);
+    let _ = crate::private::create_dir_all(dir);
     let mut open = std::fs::OpenOptions::new();
     open.read(true).create(true).append(true);
     #[cfg(unix)]
@@ -87,6 +81,8 @@ mod tests {
     #[test]
     fn the_log_rotates_by_size_and_keeps_a_bounded_number_of_files() {
         let tmp = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        crate::private::testing::open_to_everyone(tmp.path());
         let dir = tmp.path().join("log");
         let dir = dir.as_path();
         let mut w = super::writer(dir, 100, 2);
@@ -105,6 +101,10 @@ mod tests {
             let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode(&dir.join("mare.log")), 0o600);
             assert_eq!(mode(dir), 0o700);
+        }
+        #[cfg(windows)]
+        for p in [dir.join("mare.log"), dir.join("mare.log.1"), dir.to_path_buf()] {
+            assert_eq!(crate::private::check(&p), Ok(()));
         }
     }
 

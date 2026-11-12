@@ -142,7 +142,9 @@ pub fn self_entry() -> Option<Value> {
 
 /// Create (or check) the registry directory: mode 0700, a real directory (not a symlink) owned by
 /// this user. Any failure — including a failed chmod — means the session must not listen (SPEC
-/// §5.11; Codex `uds`, Claude Code's shared-directory hardening).
+/// §5.11; Codex `uds`, Claude Code's shared-directory hardening). Windows: the private DACL of
+/// `mare_shared::private` instead of the mode (setting it fails unless this user owns the
+/// directory or may change its DACL); the registry files and pipe markers inside inherit it.
 pub fn ensure_dir() -> std::io::Result<PathBuf> {
     let d = dir();
     ensure_private_dir(&d)?;
@@ -171,13 +173,21 @@ fn ensure_private_dir(d: &Path) -> std::io::Result<()> {
                 }
             }
         }
+        #[cfg(unix)]
         Err(e) if e.kind() == ErrorKind::NotFound => std::fs::create_dir_all(d)?,
+        #[cfg(windows)]
+        Err(e) if e.kind() == ErrorKind::NotFound => mare_shared::private::create_dir_all(d)?,
         Err(e) => return Err(e),
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
+    }
+    // the chmod: only when needed (the registry is rewritten every few hundred ms)
+    #[cfg(windows)]
+    if mare_shared::private::check(d).is_err() {
+        mare_shared::private::restrict(d)?;
     }
     Ok(())
 }
@@ -229,16 +239,37 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
+    /// Windows: a private DACL (`mare_shared::private`), below a directory open to everyone — for
+    /// a directory created here and one that already existed; a directory symlink is refused too.
     #[test]
     fn registry_dir_must_be_a_private_real_directory() {
-        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        mare_shared::private::testing::open_to_everyone(d.path());
         let ok = d.path().join("peers");
         ensure_private_dir(&ok).unwrap();
-        assert_eq!(std::fs::metadata(&ok).unwrap().permissions().mode() & 0o777, 0o700);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&ok).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(mare_shared::private::check(&ok), Ok(()));
+            let existing = d.path().join("existing");
+            std::fs::create_dir(&existing).unwrap();
+            assert!(mare_shared::private::check(&existing).is_err());
+            ensure_private_dir(&existing).unwrap();
+            assert_eq!(mare_shared::private::check(&existing), Ok(()));
+        }
         let link = d.path().join("link");
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&ok, &link).unwrap();
+        // creating a directory symlink needs Developer Mode or the privilege: skip that part
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_dir(&ok, &link).is_err() {
+            return;
+        }
         assert!(ensure_private_dir(&link).is_err(), "a symlinked registry dir is refused");
     }
 

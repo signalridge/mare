@@ -303,19 +303,20 @@ fn write_file(
             None => {}
         }
     }
+    // a private file (mode without group/other bits: auth.json, state, locks); Windows has no mode
+    // bits: such a file gets the private DACL instead (`mare_shared::private`), anything else
+    // inherits the directory's ACL
+    let private = mode.is_some_and(|m| m & 0o077 == 0);
     if let Some(d) = path.parent()
         && !d.exists()
     {
-        // a private file (mode without group/other bits: auth.json, state, locks) gets private
-        // parent directories too (0700), whatever the umask; anything else uses the defaults
-        let mut b = std::fs::DirBuilder::new();
-        b.recursive(true);
-        #[cfg(unix)]
-        if mode.is_some_and(|m| m & 0o077 == 0) {
-            use std::os::unix::fs::DirBuilderExt;
-            b.mode(0o700);
+        // ... and private parent directories too (0700), whatever the umask; anything else uses
+        // the defaults
+        if private {
+            mare_shared::private::create_dir_all(d)?;
+        } else {
+            std::fs::create_dir_all(d)?;
         }
-        b.create(d)?;
     }
     let open = |p: &Path, append: bool| -> std::io::Result<std::fs::File> {
         let mut oo = std::fs::OpenOptions::new();
@@ -330,9 +331,10 @@ fn write_file(
             use std::os::unix::fs::OpenOptionsExt;
             oo.mode(m);
         }
-        // Windows has no mode bits; files inherit the directory's ACL
-        #[cfg(not(unix))]
-        let _ = mode;
+        #[cfg(windows)]
+        if private {
+            return mare_shared::private::open(&mut oo, p);
+        }
         oo.open(p)
     };
     if atomic && !append {
@@ -361,6 +363,9 @@ fn write_file(
             use std::os::unix::fs::OpenOptionsExt;
             oo.mode(0o600);
         }
+        #[cfg(windows)]
+        let mut f = if private { mare_shared::private::create_new(&tmp)? } else { oo.open(&tmp)? };
+        #[cfg(not(windows))]
         let mut f = oo.open(&tmp)?;
         let written = f.write_all(data).and_then(|()| f.sync_all());
         let written = written.and_then(|()| match &final_perms {
@@ -383,6 +388,10 @@ fn write_file(
         });
     }
     if create_new {
+        #[cfg(windows)]
+        if private {
+            return mare_shared::private::create_new(path)?.write_all(data);
+        }
         let mut oo = std::fs::OpenOptions::new();
         oo.write(true).create_new(true);
         return oo.open(path)?.write_all(data);
@@ -393,6 +402,11 @@ fn write_file(
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(m))?;
+    }
+    // the chmod of an existing file
+    #[cfg(windows)]
+    if private && path.exists() {
+        mare_shared::private::restrict(path)?;
     }
     open(path, append)?.write_all(data)
 }

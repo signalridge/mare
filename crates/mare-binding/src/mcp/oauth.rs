@@ -116,16 +116,10 @@ impl CredentialStore for FileCredentialStore {
 }
 
 /// Atomic 0600 write (random-named temp, 0600 from creation → fsync → rename), in a 0700 directory
+/// (Windows: private DACLs, `mare_shared::private`)
 pub(crate) fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or(std::path::Path::new("."));
-    let mut b = std::fs::DirBuilder::new();
-    b.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        b.mode(0o700);
-    }
-    b.create(dir)?;
+    mare_shared::private::create_dir_all(dir)?;
     mare_shared::paths::write_atomic(path, data, Some(0o600))
 }
 
@@ -364,6 +358,8 @@ mod tests {
     #[tokio::test]
     async fn oauth_credentials_round_trip_through_a_private_file() {
         let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        mare_shared::private::testing::open_to_everyone(dir.path());
         let store = FileCredentialStore(dir.path().join("mcp-oauth").join("srv.json"));
         assert!(store.load().await.unwrap().is_none());
         store.save(StoredCredentials::new("client-1".into(), None, vec!["read".into()], Some(42))).await.unwrap();
@@ -378,6 +374,10 @@ mod tests {
             let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode(&store.0), 0o600);
             assert_eq!(mode(store.0.parent().unwrap()), 0o700);
+        }
+        #[cfg(windows)]
+        for p in [&store.0, store.0.parent().unwrap()] {
+            assert_eq!(mare_shared::private::check(p), Ok(()));
         }
         store.clear().await.unwrap();
         assert!(store.load().await.unwrap().is_none());

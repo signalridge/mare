@@ -7,6 +7,7 @@ pub mod exec_ctx;
 pub mod logfile;
 pub mod lua;
 pub mod paths;
+pub mod private;
 pub mod profile;
 pub mod redact;
 pub mod style;

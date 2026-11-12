@@ -97,7 +97,7 @@ thread_local! {
 /// one; dsh `lease.ts`). One retry: a lock file that keeps being replaced is an error.
 fn lock_file(lp: &Path) -> Result<File> {
     for _ in 0..2 {
-        let f = private_file(OpenOptions::new().create(true).truncate(false).read(true).write(true)).open(lp)?;
+        let f = open_private(OpenOptions::new().truncate(false).read(true).write(true), lp, true)?;
         #[cfg(test)]
         if let Some(hook) = BETWEEN_OPEN_AND_LOCK.with(|h| h.borrow_mut().take()) {
             hook();
@@ -114,27 +114,17 @@ fn lock_file(lp: &Path) -> Result<File> {
     anyhow::bail!("{LOCKED}: lock file {} keeps changing", lp.display())
 }
 
-/// Session directories are private (SPEC §3.3.1): created 0700 on Unix (existing ones untouched;
-/// `mare doctor --fix` tightens those).
+/// Session directories are private (SPEC §3.3.1): created 0700 on Unix, with the private DACL
+/// on Windows (`mare_shared::private`); existing ones untouched (`mare doctor --fix` tightens
+/// those).
 pub fn private_dir(dir: &Path) -> std::io::Result<()> {
-    let mut b = std::fs::DirBuilder::new();
-    b.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        b.mode(0o700);
-    }
-    b.create(dir)
+    mare_shared::private::create_dir_all(dir)
 }
 
-/// Session and lock files are created 0600 on Unix (SPEC §3.3.1).
-pub(crate) fn private_file(o: &mut OpenOptions) -> &mut OpenOptions {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
-    }
-    o
+/// Open a session or lock file; one created here is private (SPEC §3.3.1): 0600 on Unix, the
+/// private DACL on Windows. `create = false`: it must exist.
+pub(crate) fn open_private(o: &mut OpenOptions, path: &Path, create: bool) -> std::io::Result<File> {
+    if create { mare_shared::private::open(o.create(true), path) } else { o.open(path) }
 }
 
 /// Take the session's lock for writing. Order for writers (SPEC §3.6): lock → read / validate →
