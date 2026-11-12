@@ -148,10 +148,15 @@ fn parent_session_identity(lua: &Lua) -> mlua::Result<Option<ParentSession>> {
         if mare_binding::exec_ctx::active(lua)?.is_some() {
             return Err(rt_err("parent session must be saved before starting a recorded child from a tool"));
         }
-        let (ok, reason): (Option<bool>, Option<String>) =
-            svc.get::<Function>("prepare_children")?.call((svc.clone(), Value::Nil))?;
+        let (ok, reason): (Option<bool>, Option<String>) = svc
+            .get::<Function>("prepare_children")?
+            .call((svc.clone(), Value::Nil))
+            .map_err(|e| rt_err(format!("parent session must be saved before starting a recorded child: {e}")))?;
         if ok != Some(true) {
-            return Err(rt_err(reason.unwrap_or_else(|| "parent session could not be saved".into())));
+            return Err(rt_err(format!(
+                "parent session must be saved before starting a recorded child: {}",
+                reason.unwrap_or_else(|| "session writer unavailable".into())
+            )));
         }
     }
     Ok(Some(ParentSession { id: info.get("id")?, generation: info.get("generation")?, children_dir }))

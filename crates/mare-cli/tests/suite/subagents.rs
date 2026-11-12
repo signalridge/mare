@@ -1385,6 +1385,150 @@ async fn duplicate_child_session_identity_never_selects_a_transcript() {
 }
 
 #[tokio::test]
+async fn real_agent_tool_can_spawn_with_saved_and_ephemeral_parent_sessions() {
+    for ephemeral in [false, true] {
+        local(async {
+            let env = TestEnv::new().await;
+            let script = json!([
+                { "tool_calls": [{ "name": "delegate_probe", "arguments": {} }] },
+                { "text": "parent done" }
+            ]);
+            let mut builder = env.host().faux(script);
+            if ephemeral {
+                builder = builder.no_session();
+            }
+            let h = builder.build().await;
+            expose(&h);
+            global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+            assert!(eval::<bool>(&h, "return S:info(C).path == nil").await);
+            exec(
+                &h,
+                r#"
+                TOOL_ACTIVE, TOOL_PATH, TOOL_DONE, START_PATH = false, nil, nil, nil
+                C:on("agent/tool-start", function(ev)
+                  if ev.call.name == "delegate_probe" then START_PATH = S:info(C).path end
+                end)
+                T:register(C, "delegate_probe", {description="delegate", side_effect="read", idempotent=true,
+                  parameters={type="object", properties={}}, execute=function()
+                    TOOL_ACTIVE = mare.exec.current() ~= nil
+                    TOOL_PATH = S:info(C).path
+                    local a = mare.agent.spawn({prompt="child", label="same", cwd=CWD, no_session=true,
+                      config={plugins={["provider-faux"]={script={{text="child done"}}}}}})
+                    TOOL_DONE = a:wait().text
+                    return TOOL_DONE
+                  end})
+            "#,
+            )
+            .await;
+            let result = h.prompt("delegate", json!({})).await.unwrap();
+            assert!(result.get("error").is_none_or(serde_json::Value::is_null), "{result}");
+            let (active, path, start_path, done, children): (bool, Option<String>, Option<String>, String, usize) =
+                eval(&h, "return TOOL_ACTIVE, TOOL_PATH, START_PATH, TOOL_DONE, #S:children(C)").await;
+            assert!(active, "spawn ran inside a real tool execution context");
+            assert_eq!(done, "child done");
+            if ephemeral {
+                assert!(path.is_none() && start_path.is_none());
+                assert_eq!(children, 0, "an ephemeral parent creates no transcript");
+            } else {
+                let path = path.expect("user message saved the parent before tool execution");
+                assert_eq!(start_path.as_deref(), Some(path.as_str()));
+                assert_eq!(children, 1, "the host recorded the child");
+                let entries = mare_store::read_entries(std::path::Path::new(&path)).unwrap();
+                assert!(entries.iter().any(|e| e["type"] == "message" && e["message"]["role"] == "user"));
+                assert!(
+                    entries
+                        .iter()
+                        .any(|e| e["type"] == "tool_state" && e["name"] == "delegate_probe" && e["state"] == "started")
+                );
+            }
+            h.shutdown().await;
+        })
+        .await
+    }
+}
+
+#[tokio::test]
+async fn real_agent_tool_spawn_in_read_only_parent_does_not_create_a_transcript() {
+    local(async {
+        let env = TestEnv::new().await;
+        let parent = env.write_session("readonly-parent.jsonl", &[]);
+        let original = std::fs::read(&parent).unwrap();
+        let guard = mare_store::lock_session(&parent).unwrap();
+        let h = env
+            .host()
+            .faux(json!([
+                { "tool_calls": [{ "name": "delegate_probe", "arguments": {} }] },
+                { "text": "parent done" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "PARENT_PATH", parent.to_string_lossy().to_string());
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"
+            mare.ui.connected = function() return true end
+            mare.ui.select = function() return 2 end
+            S:load(C, PARENT_PATH)
+            assert(S:info(C).readonly)
+            TOOL_ACTIVE, TOOL_DONE = false, nil
+            T:register(C, "delegate_probe", {description="delegate", side_effect="read", idempotent=true,
+              parameters={type="object", properties={}}, execute=function()
+                TOOL_ACTIVE = mare.exec.current() ~= nil
+                local a = mare.agent.spawn({prompt="child", label="same", cwd=CWD, no_session=true,
+                  config={plugins={["provider-faux"]={script={{text="child done"}}}}}})
+                TOOL_DONE = a:wait().text
+                return TOOL_DONE
+              end})
+        "#,
+        )
+        .await;
+        let result = h.prompt("delegate", json!({})).await.unwrap();
+        assert!(result.get("error").is_none_or(serde_json::Value::is_null), "{result}");
+        let (active, done, children): (bool, String, usize) =
+            eval(&h, "return TOOL_ACTIVE, TOOL_DONE, #S:children(C)").await;
+        assert!(active);
+        assert_eq!(done, "child done");
+        assert_eq!(children, 0);
+        assert_eq!(std::fs::read(&parent).unwrap(), original);
+        h.shutdown().await;
+        drop(guard);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn direct_tool_without_saved_parent_rejects_recorded_spawn_without_creating_files() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "done" }])).build().await;
+        expose(&h);
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        let (result, children, path): (String, usize, Option<String>) = eval(
+            &h,
+            r#"
+            T:register(C, "direct_probe", {description="delegate", side_effect="read", idempotent=true,
+              parameters={type="object", properties={}}, execute=function()
+                assert(mare.exec.current() ~= nil)
+                local ok, err = pcall(mare.agent.spawn, {prompt="child", cwd=CWD, no_session=true})
+                return ok and "unexpected success" or tostring(err)
+              end})
+            local r = T:execute(nil, {id="direct", name="direct_probe", arguments={}}, {on_state=function() return true end})
+            local text = type(r.content) == "string" and r.content or r.content[1].text
+            return text, #S:children(C), S:info(C).path
+        "#,
+        )
+        .await;
+        assert!(result.contains("parent session must be saved"), "{result}");
+        assert_eq!(children, 0);
+        assert!(path.is_none());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn cancelling_child_clears_its_pending_parent_approval() {
     local(async {
         let env = TestEnv::new().await;
