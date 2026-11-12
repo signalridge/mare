@@ -3,14 +3,15 @@
 //! pi `packages/tui/test/exit-restore.test.ts` — only what needs a real process: the terminal is
 //! restored on exit, a hangup exits with the session on disk, and Ctrl+C's two levels.
 //!
-//! Unix only: on Windows ConPTY rewrites the output stream (the final bytes aren't what mare
-//! wrote) and there is no SIGHUP / controlling-tty hangup to provoke; the Windows console
-//! restore path is covered by `mare-tui` unit tests.
-#![cfg(unix)]
+//! Unix: openpty. Windows: a ConPTY (the same `Terminal`, created by mare itself); closing it is
+//! the hangup (its console's clients get CTRL_CLOSE_EVENT). ConPTY renders the console's buffer
+//! instead of passing mare's bytes through, so byte-level checks differ per platform (marked).
 
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -23,14 +24,16 @@ use crate::common::*;
 const INPUT_BOX: &str = "╰";
 
 struct Pty {
-    /// the master and the child; dropped by a hangup (the child is then reaped by pid)
+    /// the master (Windows: the pseudoconsole) and the child; dropped by a hangup (the child
+    /// is then reaped by pid)
     term: Option<Terminal>,
-    pid: libc::pid_t,
+    pid: u32,
     /// exit success, once the child was reaped
     exited: Option<bool>,
     writer: Option<Box<dyn Write + Send>>,
     out: Arc<Mutex<Vec<u8>>>,
     /// tells the reader thread to drop its master fd (a hangup closes every master fd)
+    #[cfg(unix)]
     stop: Arc<AtomicBool>,
     reader: Option<std::thread::JoinHandle<()>>,
     home: tempfile::TempDir,
@@ -86,9 +89,13 @@ impl Pty {
             Terminal::spawn(TerminalCommand { prog, args: &args, cwd: &cwd, env, cols: 100, rows: 30 }).unwrap();
         let out = Arc::new(Mutex::new(Vec::new()));
         let sink = out.clone();
+        #[cfg(unix)]
         let stop = Arc::new(AtomicBool::new(false));
+        #[cfg(unix)]
         let stop2 = stop.clone();
+        #[cfg(unix)]
         let fd = term.as_raw_fd();
+        #[cfg(unix)]
         let reader_thread = std::thread::spawn(move || {
             // poll with a timeout (not a blocking read) so the test can make this thread drop its
             // master fd and produce a real hangup
@@ -107,12 +114,25 @@ impl Pty {
                 }
             }
         });
+        // a blocking read: the output pipe ends (EOF) once the pseudoconsole is closed, and it
+        // must keep being drained meanwhile (closing waits for the console's last output)
+        #[cfg(windows)]
+        let reader_thread = std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => sink.lock().unwrap().extend_from_slice(&buf[..n]),
+                }
+            }
+        });
         Self {
-            pid: term.pid() as libc::pid_t,
+            pid: term.pid(),
             term: Some(term),
             exited: None,
             writer: Some(writer),
             out,
+            #[cfg(unix)]
             stop,
             reader: Some(reader_thread),
             home,
@@ -158,13 +178,26 @@ impl Pty {
     }
 
     /// The terminal goes away: every master fd is closed (the kernel hangs up the session).
+    /// Windows: the pseudoconsole is closed (its clients get CTRL_CLOSE_EVENT) while the reader
+    /// still drains it, then the reader sees the output end.
     fn hang_up(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.reader.take() {
-            let _ = t.join();
+        #[cfg(unix)]
+        {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(t) = self.reader.take() {
+                let _ = t.join();
+            }
+            self.writer.take();
+            self.term.take();
         }
-        self.writer.take();
-        self.term.take();
+        #[cfg(windows)]
+        {
+            self.writer.take();
+            self.term.take();
+            if let Some(t) = self.reader.take() {
+                let _ = t.join();
+            }
+        }
     }
 
     /// Whether mare is still running.
@@ -177,12 +210,18 @@ impl Pty {
         if self.exited.is_none() {
             self.exited = match &mut self.term {
                 Some(t) => t.try_wait().unwrap().map(|code| code == 0),
+                #[cfg(unix)]
                 None => {
                     let mut st = 0;
+                    let pid = self.pid as libc::pid_t;
                     // SAFETY: reaping our own child (the dropped terminal didn't wait for it)
-                    let r = unsafe { libc::waitpid(self.pid, &mut st, libc::WNOHANG) };
-                    (r == self.pid).then(|| libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0)
+                    let r = unsafe { libc::waitpid(pid, &mut st, libc::WNOHANG) };
+                    (r == pid).then(|| libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0)
                 }
+                // the dropped terminal closed the process handle: only whether its job (the
+                // whole tree) has emptied is left, not the exit code
+                #[cfg(windows)]
+                None => (!mare_binding::platform::tree_alive(Some(self.pid))).then_some(true),
             };
         }
         self.exited
@@ -199,8 +238,7 @@ impl Pty {
                 if let Some(t) = &mut self.term {
                     let _ = t.kill();
                 } else {
-                    // SAFETY: our own, not yet reaped child
-                    unsafe { libc::kill(self.pid, libc::SIGKILL) };
+                    mare_binding::platform::signal_tree(Some(self.pid), mare_binding::platform::Signal::Kill);
                 }
                 panic!("mare did not exit; output tail: {:?}", tail(&self.text(), 600));
             }
@@ -221,26 +259,33 @@ fn tail(s: &str, n: usize) -> String {
 
 #[test]
 fn quitting_restores_the_terminal() {
-    let mut p = Pty::start(json!([]), true);
+    // Unix: a shell owns the tty and records `stty -a` after mare exits (Windows has no stty: its
+    // console mode restore is covered by `mare-tui` unit tests)
+    let mut p = Pty::start(json!([]), cfg!(unix));
     p.wait_for("the input box", |s| s.contains(INPUT_BOX));
     let startup = p.text();
     p.send(b"\x04"); // Ctrl+D on an empty input quits
     p.wait_exit(15);
     // the shell recorded the tty state after mare exited: cooked again
-    let end = Instant::now() + Duration::from_secs(WAIT_SECS);
-    while !stty_file(p.home.path()).exists() && Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(20));
+    #[cfg(unix)]
+    {
+        let end = Instant::now() + Duration::from_secs(WAIT_SECS);
+        while !stty_file(p.home.path()).exists() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let stty = std::fs::read_to_string(stty_file(p.home.path())).unwrap_or_default();
+        let flags: Vec<&str> = stty.split_whitespace().collect();
+        assert!(flags.contains(&"icanon") && flags.contains(&"echo"), "tty left in raw mode: {stty}");
     }
-    let stty = std::fs::read_to_string(stty_file(p.home.path())).unwrap_or_default();
-    let flags: Vec<&str> = stty.split_whitespace().collect();
-    assert!(flags.contains(&"icanon") && flags.contains(&"echo"), "tty left in raw mode: {stty}");
     // the last bytes undo what startup enabled
     let out = p.text();
     let restore = tail(&out, 800);
     for (seq, what) in [("\x1b[?2004l", "bracketed paste off"), ("\x1b[?25h", "cursor shown")] {
         assert!(restore.contains(seq), "missing {what}: {restore:?}");
     }
-    if startup.contains("\x1b[?1004h") {
+    // Windows: ConPTY asks its host for focus events itself (the ?1004h at startup is its own)
+    // and keeps them; mare's ?1004l stays in the console (its ?2004l right before it gets through)
+    if cfg!(unix) && startup.contains("\x1b[?1004h") {
         assert!(restore.contains("\x1b[?1004l"), "focus reporting left on: {restore:?}");
     }
     if startup.contains("\x1b[>") {
@@ -298,6 +343,8 @@ fn ctrl_c_interrupts_the_turn_then_quits() {
 /// stopping SIGKILLs the whole group at once. The command (`sh`, which keeps ignored signals
 /// ignored in its children, unlike zsh) and its child ignore INT and TERM, so the leader stays
 /// and the stop waits out its 3 s grace before SIGKILL — unless forced.
+// Unix only: on Windows every stop ends the job at once (`platform::signal_tree`), no grace to force
+#[cfg(unix)]
 #[test]
 fn a_second_ctrl_c_while_stopping_sigkills_the_process_group() {
     let script = json!([
@@ -364,6 +411,7 @@ fn a_second_ctrl_c_while_stopping_sigkills_the_process_group() {
 }
 
 /// The output as the terminal shows it (for failure messages).
+#[cfg(unix)]
 fn screen(out: &str) -> String {
     let mut p = vt100::Parser::new(std::num::NonZeroU16::new(30).unwrap(), std::num::NonZeroU16::new(100).unwrap(), 0);
     p.process(out.as_bytes());
@@ -389,6 +437,9 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 /// terminal (no TIOCSCTTY), so closing the master only shows up as EOF/EIO on reads. mare must
 /// quit, not spin. crossterm 0.29 retried that read forever at 100% CPU; termina reports it
 /// (`UnexpectedEof`), `mare_tui::tty::Events` hands it to the loop and the app treats it as a hangup.
+// Unix only: a tty that isn't the controlling one has no Windows counterpart (closing the
+// pseudoconsole is `a_hangup_exits_with_the_session_on_disk`)
+#[cfg(unix)]
 #[test]
 fn a_terminal_gone_without_sighup_still_exits() {
     use std::os::fd::{FromRawFd, OwnedFd};
@@ -496,13 +547,29 @@ fn a_broken_init_lua_asks_before_the_ui() {
 #[test]
 fn the_config_error_dialog_opens_the_editor_and_rechecks() {
     let dir = tempfile::tempdir().unwrap();
-    let fixer = dir.path().join("fix-config");
-    std::fs::write(
-        &fixer,
-        "#!/bin/sh\nfor f; do :; done\ngrep -v BROKEN \"$f\" > \"$f.new\" && mv \"$f.new\" \"$f\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&fixer, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // the "editor": drops the BROKEN line from the file it is given (its last argument)
+    #[cfg(unix)]
+    let fixer = {
+        let fixer = dir.path().join("fix-config");
+        std::fs::write(
+            &fixer,
+            "#!/bin/sh\nfor f; do :; done\ngrep -v BROKEN \"$f\" > \"$f.new\" && mv \"$f.new\" \"$f\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fixer, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        fixer
+    };
+    // Windows: a batch file (mare passes just the file: `fix-config` has no known line syntax)
+    #[cfg(windows)]
+    let fixer = {
+        let fixer = dir.path().join("fix-config.cmd");
+        std::fs::write(
+            &fixer,
+            "@echo off\r\nfindstr /v BROKEN \"%~1\" > \"%~1.new\"\r\nmove /y \"%~1.new\" \"%~1\" > nul\r\n",
+        )
+        .unwrap();
+        fixer
+    };
     let editor = fixer.to_string_lossy().into_owned();
     let env = [("VISUAL", editor.clone()), ("EDITOR", editor)];
     let mut p = Pty::start_full(json!([{ "text": "fixed and answered" }]), false, "", "error('BROKEN')\n", &env);
