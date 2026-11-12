@@ -77,8 +77,13 @@ return {
 		project_root_markers = { ".git" }, -- Codex default; {} = only the cwd
 		project_doc_max_bytes = 32 * 1024, -- Codex DEFAULT_PROJECT_DOC_MAX_BYTES
 		skill_dirs = { "~/.config/mare/skills", "~/.agents/skills", ".mare/skills", ".agents/skills" },
-		append = nil, -- extra text appended to the system prompt
-		system = nil, -- replace the preamble entirely
+		-- "" = unset (a string default, so `mare.plugin("context", { … })` knows these keys)
+		append = "", -- extra text appended to the system prompt (with APPEND_SYSTEM.md)
+		-- the whole system prompt, verbatim, like SYSTEM.md: no default section is sent, the
+		-- sandbox and untrusted-content ones included (dsh complete section; SPEC §3.3)
+		system = "",
+		persona = "", -- replaces only the identity line; `{{model}}` etc. are interpolated
+
 		-- prompt templates (pi prompt-templates.md): `<dir>/<name>.md` → `/name`; project ones
 		-- (relative paths) load only in trusted projects (SPEC §3.3)
 		-- (nil = `<config dir>/prompts` plus `.mare/prompts`)
@@ -137,6 +142,38 @@ return {
 		function context.invalidate(_, _)
 			cache = nil
 		end
+		--- "system prompt replaced by <source> — …" while SYSTEM.md or `system` replaces the
+		--- default prompt (doctor, /status), else nil
+		function context.replaced(_, _)
+			return D.replaced()
+		end
+
+		-- the sandbox and untrusted-content sections vanish with a full replacement: say so once per
+		-- session. The TUI hears it at app/ready (read on a task of its own: a yielding read inside
+		-- the awaited dispatch stalls later turns); headless / RPC get it on stderr from the first
+		-- prompt build, which every run waits for before its first request, so a short run can't
+		-- exit without it. A sub-agent's VM stays quiet.
+		local announced = mare.mode == "child"
+		local function announce()
+			if announced then
+				return
+			end
+			announced = true
+			local msg = D.replaced()
+			if not msg then
+				return
+			end
+			if mare.ui.connected() then
+				mare.ui.notify(msg, "warning")
+			else
+				io.stderr:write("mare: warning: " .. msg .. "\n")
+			end
+		end
+		ctx:on("app/ready", function()
+			if mare.ui.connected() then
+				ctx:spawn(announce)
+			end
+		end)
 
 		-- a sub-agent's own name: its prompt is assembled for it unless a caller names another
 		local own_agent = mare.mode == "child" and mare.args and mare.args.agent_label or nil
@@ -148,6 +185,9 @@ return {
 				return cache.text
 			end
 			local text = registry.assemble(model, agent)
+			if not mare.ui.connected() then
+				announce()
+			end
 			text = ctx:waterfall("context/system", text, model) or text
 			cache = { key = key, text = text }
 			return text

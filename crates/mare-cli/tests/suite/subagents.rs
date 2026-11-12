@@ -2,7 +2,6 @@
 //! parent's preset as its ceiling and may only be stricter; its approval requests bubble up to the
 //! parent's approval path, labelled with their origin, and are honoured; headless with nobody to
 //! answer denies.
-#![cfg(unix)]
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -261,7 +260,7 @@ async fn the_parent_dialog_shows_the_child_and_its_answer_is_honoured() {
 }
 
 /// Deny in the parent's dialog asks why (as the main approval box does); the reason reaches the
-/// child's tool result. Esc on the reason prompt leaves the plain "declined by the user".
+/// child's tool result. Esc on the reason prompt leaves the plain "denied by the user".
 #[tokio::test]
 async fn a_child_approval_denied_with_a_reason_tells_the_child_why() {
     local(async {
@@ -282,7 +281,7 @@ async fn a_child_approval_denied_with_a_reason_tells_the_child_why() {
         .await;
         assert!(items.contains("Deny, and tell the sub-agent why (n)"), "{items}");
         assert!(prompt.starts_with("Tell the sub-agent why"), "{prompt}");
-        assert!(messages.contains("declined by the user: use the scratch dir"), "{messages}");
+        assert!(messages.contains("denied by the user: use the scratch dir. Do not retry"), "{messages}");
         assert!(!env.cwd.join("w.txt").exists());
         // skipping the reason (Esc / empty): the plain decline
         let messages: String = eval(
@@ -292,7 +291,7 @@ async fn a_child_approval_denied_with_a_reason_tells_the_child_why() {
                return mare.json.encode(a:wait().messages)"#,
         )
         .await;
-        assert!(messages.contains("declined by the user") && !messages.contains("declined by the user:"), "{messages}");
+        assert!(messages.contains("Tool call denied by the user. Do not retry"), "{messages}");
         h.shutdown().await;
     })
     .await

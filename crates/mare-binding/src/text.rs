@@ -531,7 +531,32 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             tokio::task::spawn_blocking(move || mare_edit::diff_stats(&old, &new)).await.map_err(rt_err)
         })?,
     )?;
-    t.set("split_lines", lua.create_function(|_, s: String| Ok(s.lines().map(str::to_string).collect::<Vec<_>>()))?)?;
+    // split_lines(s, from?, to?) -> lines, total. Lines as `str::lines` splits them; with `from`
+    // only lines from..=to (1-based, `to` default the end) become Lua strings — a window of a
+    // big file doesn't build one string per line. Bounds act like Lua's `for i = from, to` over
+    // the full list (a fractional `from` selects nothing, `to` is floored); `total` counts all.
+    t.set(
+        "split_lines",
+        lua.create_function(|_, (s, from, to): (mlua::LuaString, Option<f64>, Option<f64>)| {
+            let s = s.to_str()?;
+            let from = from.unwrap_or(1.0);
+            // a NaN `to` is no bound, like Lua's math.min(total, NaN) = total
+            let to = to.filter(|t| !t.is_nan()).map_or(f64::INFINITY, f64::floor);
+            let mut lines = vec![];
+            let mut total = 0usize;
+            for l in s.lines() {
+                total += 1;
+                let i = total as f64;
+                if from.fract() == 0.0 && i >= from && i <= to {
+                    lines.push(l.to_string());
+                }
+            }
+            Ok((lines, total))
+        })?,
+    )?;
+    // is_utf8(s) -> whether s is valid UTF-8 (the same strings Lua's strict utf8.len accepts:
+    // no overlongs, surrogates or code points past U+10FFFF), validated without a Lua loop
+    t.set("is_utf8", lua.create_function(|_, s: mlua::LuaString| Ok(std::str::from_utf8(&s.as_bytes()).is_ok()))?)?;
     mare.set("text", t)?;
     Ok(())
 }
@@ -582,6 +607,55 @@ mod shell_tests {
         }
         for c in ["git push origin main", "echo 'a; b | c'", "echo \"a && b\"", "grep -r \\; ."] {
             assert!(!is_compound(c), "{c}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod lua_tests {
+    /// The read / edit tools swapped Lua's `utf8.len` and a full `split_lines` + slice for
+    /// these two: they must answer exactly the same.
+    #[test]
+    fn is_utf8_and_windowed_split_lines_match_the_lua_they_replace() {
+        let lua = mlua::Lua::new();
+        let mare = lua.create_table().unwrap();
+        super::install(&lua, &mare, std::env::temp_dir()).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        let utf8_len_ok: mlua::Function = lua.load("return function(s) return utf8.len(s) ~= nil end").eval().unwrap();
+        let is_utf8: mlua::Function = lua.load("return mare.text.is_utf8").eval().unwrap();
+        // random byte strings biased towards UTF-8 lead/continuation bytes and edge values
+        let pool = [0x00, 0x0a, 0x41, 0x7f, 0x80, 0xbf, 0xc0, 0xc2, 0xdf, 0xe0, 0xed, 0xef, 0xf0, 0xf4, 0xf5, 0xff];
+        let mut x = 0x9e37_79b9_7f4a_7c15_u64;
+        for n in 0..20_000 {
+            let mut s = vec![];
+            for _ in 0..n % 9 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                s.push(if x.is_multiple_of(3) { (x >> 8) as u8 } else { pool[(x >> 20) as usize % pool.len()] });
+            }
+            let s = lua.create_string(&s).unwrap();
+            let want: bool = utf8_len_ok.call(&s).unwrap();
+            assert_eq!(is_utf8.call::<bool>(&s).unwrap(), want, "{:?}", s.as_bytes());
+        }
+        let same: mlua::Function = lua
+            .load(
+                r#"return function(s, from, to)
+                    local all = mare.text.split_lines(s)
+                    local want = {}
+                    for i = from, math.min(#all, to) do want[#want + 1] = all[i] end
+                    local got, total = mare.text.split_lines(s, from, to)
+                    if total ~= #all or #got ~= #want then return false end
+                    for i = 1, #want do if got[i] ~= want[i] then return false end end
+                    return true
+                end"#,
+            )
+            .eval()
+            .unwrap();
+        for s in ["", "\n", "a", "a\n", "a\r\nb", "a\r\nb\r\n", "\r", "a\r", "x\n\ny\n\n", "a\rb\nc"] {
+            for (from, to) in [(1.0, 1.0), (1.0, 2000.0), (2.0, 3.0), (3.0, 2.0), (5.0, 9.0), (2.0, 2.5), (1.5, 9.0)] {
+                assert!(same.call::<bool>((s, from, to)).unwrap(), "{s:?} {from}..{to}");
+            }
         }
     }
 }

@@ -81,12 +81,13 @@ async fn a_tier_without_network_control_runs_partial_unless_strict_is_configured
         if eval::<String>(&h, "return mare.proc.sandbox.capabilities().mechanism").await == "none" {
             return h.shutdown().await;
         }
+        exec(&h, VOTE).await;
         let (code, enforcement, label): (i64, String, String) = eval(
             &h,
             r#"local label
                C:on("permission/changed", function(ev) label = ev.label end)
                P:set(nil, "read-only")
-               local r = mare.proc.run({ cmd = "true", sandbox = "current" })
+               local r = mare.proc.run(TRUE({ sandbox = "current" }))
                return r.code, r.sandbox.enforcement, tostring(label)"#,
         )
         .await;
@@ -95,12 +96,13 @@ async fn a_tier_without_network_control_runs_partial_unless_strict_is_configured
         // an explicit empty accept_partial is strict: refused, not silently weaker
         let h = host(&env, true, json!({ "preset": "read-only", "accept_partial": [] }), json!({ "no_session": true }))
             .await;
+        exec(&h, VOTE).await;
         let (refused, label): (String, String) = eval(
             &h,
             r#"local label
                C:on("permission/changed", function(ev) label = ev.label end)
                P:set(nil, "read-only")
-               local _, e = pcall(mare.proc.run, { cmd = "true", sandbox = "current" })
+               local _, e = pcall(mare.proc.run, TRUE({ sandbox = "current" }))
                return tostring(e), tostring(label)"#,
         )
         .await;

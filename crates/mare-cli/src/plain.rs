@@ -316,6 +316,9 @@ pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
     // turn a little later, or be a command that never does)
     let mut quiet_since = std::time::Instant::now();
     let quiet = std::time::Duration::from_millis(300);
+    // one listener for the whole loop: a per-iteration `ctrl_c()` can lose an interrupt
+    // (not interactive: none, SIGINT keeps its default action)
+    let mut sigint = crate::signals::Interrupts::listen(interactive);
     loop {
         if p.quit
             || (eof && p.working.is_none() && p.pending.is_none() && rx.is_empty() && quiet_since.elapsed() > quiet)
@@ -358,7 +361,7 @@ pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
                     }
                 }
             },
-            _ = tokio::signal::ctrl_c(), if interactive => {
+            _ = sigint.recv(), if interactive => {
                 if p.working.is_some() {
                     let _ = host.abort().await;
                 } else {

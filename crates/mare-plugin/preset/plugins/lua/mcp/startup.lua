@@ -88,8 +88,7 @@ return function(D)
 			e.connecting = true -- a required server is waited for from the start
 			e.state = "connecting"
 			ctx:spawn(function()
-				e.connecting = false
-				connect(e.name, false, true)
+				connect(e.name, false, true, true)
 			end)
 		end
 	end

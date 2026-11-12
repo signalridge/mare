@@ -1,6 +1,5 @@
 //! SPEC §3.3 packages (lazy.nvim style) and extras (LazyVim), §5.4.1 /rewind and /undo,
 //! §3.6 `mare.g`, §5.2 lua-console (local-only commands).
-#![cfg(unix)]
 
 use crate::common::*;
 use serde_json::json;

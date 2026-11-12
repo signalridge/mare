@@ -664,6 +664,10 @@ function ContextService:variable(name, fn) end
 ---@param agent? string
 ---@return string
 function ContextService:system_prompt(model, agent) end
+--- "system prompt replaced by <source> — …" while SYSTEM.md or the `system` option replaces the
+--- whole default prompt (no sandbox or untrusted-content section is sent), else nil.
+---@return string?
+function ContextService:replaced() end
 ---@return {path: string, content: string}[]
 function ContextService:files() end
 ---@return {name: string, description: string, path: string}[]

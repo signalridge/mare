@@ -202,7 +202,7 @@ async fn presets_rule_sources_and_verdicts_are_extendable() {
             "#,
         )
         .await;
-        assert_eq!(label, "NET0");
+        assert_eq!(label, if net_controlled(&h).await { "NET0" } else { "PARTIAL" });
         assert!(!net, "the added preset's network = false applies");
         assert_eq!((ruled.as_str(), overridden.as_str()), ("deny", "deny"));
         h.shutdown().await;
@@ -363,7 +363,7 @@ async fn an_external_checker_that_errors_denies_instead_of_falling_back() {
 }
 
 /// peer batch five items 3, 4: rules see the normalized executable (path, wrappers, backslash
-/// escapes; case on macOS) — and interpreters, wrappers or a bare `git` never become a rule;
+/// escapes; case on macOS and Windows, argv.lua FOLD) — and interpreters, wrappers or a bare `git` never become a rule;
 /// a saved rule carries the default deny_args
 #[tokio::test]
 async fn rules_match_the_normalized_executable_and_broad_prefixes_are_never_saved() {
@@ -395,7 +395,7 @@ async fn rules_match_the_normalized_executable_and_broad_prefixes_are_never_save
         )
         .await;
         assert_eq!(offers, ["-", "-", "-", "-", "-", "cargo build|-c"]);
-        assert_eq!(upper, if cfg!(target_os = "macos") { "deny" } else { "ask" });
+        assert_eq!(upper, if cfg!(any(target_os = "macos", windows)) { "deny" } else { "ask" });
         h.shutdown().await;
     })
     .await

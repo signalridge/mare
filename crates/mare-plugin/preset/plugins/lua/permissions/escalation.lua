@@ -178,6 +178,10 @@ return function(D)
 		end
 		return with_common(s)
 	end
+	-- a path separator, and a path's parent directory: Windows paths resolve with `\` (and
+	-- may mix in `/`); elsewhere `\` is an ordinary file name character
+	local SEP = mare.os == "windows" and "[/\\]" or "/"
+	local PARENT = mare.os == "windows" and "^(.*)[/\\][^/\\]*$" or "^(.*)/[^/]*$"
 	--- `sandbox_permissions` → increment
 	local function scope_inc(scope)
 		if scope == "all" or scope == "danger-full-access" then
@@ -197,12 +201,12 @@ return function(D)
 			local st = mare.fs.stat(abs)
 			-- a worktree/submodule `.git` is a pointer file: `write:.git` grants the gitdir it
 			-- names (where git actually writes), not the workspace around it
-			if st and st.kind ~= "dir" and abs:match("/%.git$") then
+			if st and st.kind ~= "dir" and abs:match(SEP .. "%.git$") then
 				local ptr = mare.fs.read(abs)
 				local gd = ptr and ptr:match("^%s*gitdir:%s*(.-)%s*$")
 				if gd and gd ~= "" then
 					if not gd:match("^/") and not gd:match("^%a:[/\\]") then
-						gd = (abs:match("^(.*)/[^/]*$") or ".") .. "/" .. gd
+						gd = (abs:match(PARENT) or ".") .. "/" .. gd
 					end
 					local gst = mare.fs.stat(gd)
 					if gst and gst.kind == "dir" then
@@ -213,7 +217,7 @@ return function(D)
 			-- a file (existing, or one the command is about to create) is checked against its
 			-- parent directory: the grant is that directory
 			if not st or st.kind ~= "dir" then
-				abs = abs:match("^(.*)/[^/]*$") or abs
+				abs = abs:match(PARENT) or abs
 				st = mare.fs.stat(abs)
 				if st and st.kind ~= "dir" then
 					st = nil

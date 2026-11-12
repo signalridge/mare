@@ -2,7 +2,6 @@
 //! prompt templates or the project system prompt; AGENTS.md always loads (root → cwd, plus the
 //! user's), capped, labelled in untrusted projects, with subdirectory files added on read; the
 //! system prompt says tool results and file contents are data. One test per behavior.
-#![cfg(unix)]
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -38,14 +37,17 @@ async fn untrusted_projects_skip_project_skills_templates_and_system_prompt() {
         );
         for (trust, expect) in [("untrusted", false), ("trusted", true)] {
             let h = host(&env, trust, json!([])).await;
-            let (prompt, proj, user, expanded): (String, bool, bool, String) = eval(
+            let (prompt, skill, proj, user, expanded): (String, bool, bool, bool, String) = eval(
                 &h,
-                r#"return (X:system_prompt(nil)), CMD:get(nil, "proj-tpl") ~= nil, CMD:get(nil, "user-tpl") ~= nil,
+                r#"local skill = false
+                   for _, s in ipairs(X:skills(nil)) do skill = skill or s.name == "proj-skill" end
+                   return (X:system_prompt(nil)), skill, CMD:get(nil, "proj-tpl") ~= nil, CMD:get(nil, "user-tpl") ~= nil,
                           X:expand_template(nil, "A ${1:-none} B ${@:2} C $ARGUMENTS", 'one "two three" four')"#,
             )
             .await;
-            assert_eq!(prompt.contains("proj-skill"), expect, "{trust}: project skill");
-            assert_eq!(prompt.contains("PROJECT-SYSTEM-PROMPT"), expect, "{trust}: project SYSTEM.md");
+            assert_eq!(skill, expect, "{trust}: project skill");
+            // a trusted project's SYSTEM.md is the whole prompt (SPEC §3.3)
+            assert_eq!(prompt == "PROJECT-SYSTEM-PROMPT", expect, "{trust}: project SYSTEM.md: {prompt}");
             assert_eq!(proj, expect, "{trust}: project prompt template");
             assert!(user, "{trust}: the user's templates always load");
             assert_eq!(expanded, "A one B two three four C one two three four");
@@ -250,6 +252,8 @@ async fn headless_without_a_decision_skips_project_resources_and_says_so() {
 
 /// The overlay on a real terminal: it appears over a live first frame, Esc = "Not now" (nothing
 /// saved or loaded), Enter on "Trust and load" saves and loads the project plugin.
+// Unix-only: the Python driver runs mare under a POSIX pty (os.openpty, termios, fcntl)
+#[cfg(unix)]
 #[test]
 fn the_trust_overlay_appears_after_the_first_frame_and_answers_take_effect() {
     python_helper("pty_trust.py");

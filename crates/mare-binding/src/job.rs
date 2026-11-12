@@ -195,6 +195,20 @@ fn track(pid: Option<u32>, live: bool) {
     super::pgroups::set(pid, live);
 }
 
+/// Ends a job's whole tree when the task that reads and reaps it is dropped before the tree is
+/// gone — the runtime shutting down (mare exiting) while the job still runs, whether or not Lua
+/// still holds the [`Job`]. Dropping the task drops the `Child`, whose `kill_on_drop` ends only
+/// the root: the rest of the tree would keep the output pipes open, and on Windows (where
+/// tokio reads child pipes with blocking reads on the blocking pool) the runtime's shutdown
+/// would wait for that read forever.
+struct EndTreeOnDrop(Option<u32>);
+
+impl Drop for EndTreeOnDrop {
+    fn drop(&mut self) {
+        kill_group(self.0, Signal::Kill);
+    }
+}
+
 impl Drop for Job {
     fn drop(&mut self) {
         // a job nobody holds any more can't be read or stopped: end it
@@ -437,6 +451,8 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
     let mut err = child.stderr.take();
     let st = state.clone();
     tokio::spawn(async move {
+        // armed until the tree is gone: dropped earlier, the task went with the runtime
+        let mut end_tree = EndTreeOnDrop(pid);
         let mut spill = spill.map(tokio::fs::File::from_std);
         let (mut ob, mut eb) = (vec![0u8; 16384], vec![0u8; 16384]);
         let mut status = None;
@@ -514,6 +530,7 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         track(pid, false);
+        end_tree.0 = None;
     });
     Ok(Job { pid, started: Instant::now(), state, exited: rx, stdin: AsyncMutex::new(stdin), sandbox })
 }
@@ -554,5 +571,72 @@ mod tests {
         assert_eq!((d.as_slice(), next, dropped), (&b"rld!!"[..], 13, 2));
         let (d, _, _) = r.read(8, 100, Some(Stream::Err));
         assert_eq!(d, b"rld!!");
+    }
+
+    #[cfg(unix)]
+    fn gone(pid: i32) -> bool {
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return true;
+        }
+        // killed but not yet reaped by its new parent: gone all the same
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')))
+    }
+
+    /// The runtime going away while a job runs (mare exiting, a test's runtime dropped) ends the
+    /// job's whole tree, not only its root — even while the job itself is still held (Lua keeps
+    /// it until garbage collection). On Windows a survivor holding the output pipes left the
+    /// pipe reader's blocking read pending, and the runtime's shutdown waited for it forever.
+    #[test]
+    fn dropping_the_runtime_ends_the_whole_tree() {
+        let lua = Lua::new();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        let opts = lua.create_table().unwrap();
+        // the root starts a grandchild that inherits the output pipes
+        #[cfg(unix)]
+        let (cmd, args) = ("sh", vec!["-c", "sleep 120 & echo $!; wait"]);
+        #[cfg(windows)]
+        let (cmd, args) = ("cmd", vec!["/c", "ping -n 120 127.0.0.1 >NUL"]);
+        opts.set("cmd", cmd).unwrap();
+        opts.set("args", args).unwrap();
+        let job = {
+            let _rt = rt.enter();
+            start(&lua, &opts, &cwd).unwrap()
+        };
+        let pid = job.pid.unwrap();
+        #[cfg(unix)]
+        let grandchild: i32 = rt.block_on(async {
+            for _ in 0..500 {
+                let text = {
+                    let st = job.state.lock().unwrap();
+                    String::from_utf8_lossy(&st.ring.read(0, 64, None).0).into_owned()
+                };
+                if let Some(line) = text.lines().next().filter(|_| text.contains('\n')) {
+                    return line.trim().parse().unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("the job never printed its grandchild's pid");
+        });
+        #[cfg(windows)]
+        rt.block_on(async { tokio::time::sleep(Duration::from_millis(500)).await });
+        // dropped on another thread: a shutdown that hangs fails the test instead of hanging it
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(rt);
+            let _ = tx.send(());
+        });
+        assert!(rx.recv_timeout(Duration::from_secs(30)).is_ok(), "the runtime's shutdown hung");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        #[cfg(unix)]
+        let ended = || gone(grandchild);
+        #[cfg(windows)]
+        let ended = || !crate::platform::tree_alive(Some(pid));
+        while !ended() {
+            assert!(Instant::now() < deadline, "the job's tree outlived the runtime (root {pid})");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        drop(job);
     }
 }

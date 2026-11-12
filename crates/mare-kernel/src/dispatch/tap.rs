@@ -26,6 +26,14 @@ pub(crate) struct Tap {
     tx: tokio::sync::mpsc::Sender<TapEvent>,
     /// events dropped since the last delivery: reported as one `kernel/tap-dropped {count}`
     dropped: Arc<std::sync::atomic::AtomicU64>,
+    /// the events this tap subscribes to (`None`: all); the others are never converted for it
+    wants: Option<fn(&str) -> bool>,
+}
+
+impl Tap {
+    fn wants(&self, event: &str) -> bool {
+        self.wants.is_none_or(|f| f(event))
+    }
 }
 
 /// Events a tap never drops: security votes and their outcomes, turn and session boundaries,
@@ -46,17 +54,21 @@ impl Kernel {
     /// producer blocks, up to 5 s — while the rest are dropped and reported as one
     /// `kernel/tap-dropped {count}` event once there is room again.
     pub fn add_tap(&self, tx: tokio::sync::mpsc::Sender<TapEvent>) {
-        self.st().taps.push(Tap { tx, dropped: Default::default() });
+        self.st().taps.push(Tap { tx, dropped: Default::default(), wants: None });
     }
 
-    fn tap_payload(&self, args: &MultiValue) -> Option<(Vec<Tap>, serde_json::Value)> {
-        let taps = {
-            let st = self.st();
-            if st.taps.is_empty() {
-                return None;
-            }
-            st.taps.clone()
-        };
+    /// [`Kernel::add_tap`] for a frontend that reads only some events: `wants(name)` picks
+    /// them, and an event no tap wants is never converted to JSON. Same bounds and must-deliver
+    /// rules for the events it gets (`kernel/tap-dropped` counts only those).
+    pub fn add_tap_filtered(&self, tx: tokio::sync::mpsc::Sender<TapEvent>, wants: fn(&str) -> bool) {
+        self.st().taps.push(Tap { tx, dropped: Default::default(), wants: Some(wants) });
+    }
+
+    fn tap_payload(&self, event: &str, args: &MultiValue) -> Option<(Vec<Tap>, serde_json::Value)> {
+        let taps: Vec<Tap> = self.st().taps.iter().filter(|t| t.wants(event)).cloned().collect();
+        if taps.is_empty() {
+            return None;
+        }
         let payload = match args.iter().next() {
             Some(v) => lua_to_json(self.lua(), v.clone()).unwrap_or(serde_json::Value::Null),
             None => serde_json::Value::Null,
@@ -79,7 +91,7 @@ impl Kernel {
     /// Deliver to the taps without waiting: a full tap drops the event (counted, coalesced).
     pub(crate) fn tap(&self, event: &str, args: &MultiValue) {
         use std::sync::atomic::Ordering;
-        let Some((taps, payload)) = self.tap_payload(args) else { return };
+        let Some((taps, payload)) = self.tap_payload(event, args) else { return };
         let mut dead = false;
         for t in &taps {
             Self::flush_dropped(t);
@@ -100,7 +112,7 @@ impl Kernel {
     /// [`TAP_BLOCK_LIMIT`], then the event is dropped and counted).
     pub(crate) async fn tap_wait(&self, event: &str, args: &MultiValue) {
         use std::sync::atomic::Ordering;
-        let Some((taps, payload)) = self.tap_payload(args) else { return };
+        let Some((taps, payload)) = self.tap_payload(event, args) else { return };
         let mut dead = false;
         for t in &taps {
             Self::flush_dropped(t);

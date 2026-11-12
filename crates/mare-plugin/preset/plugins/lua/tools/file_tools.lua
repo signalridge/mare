@@ -106,16 +106,12 @@ return function(D)
 				sel, total = w.lines, w.total
 			else
 				local data = assert(mare.fs.read(path))
-				if not utf8.len(data) then
+				if not mare.text.is_utf8(data) then
 					return not_text
 				end
 				record(path, (version_of(path, data)))
-				local lines = mare.text.split_lines(data)
-				total = #lines
-				sel = {}
-				for i = offset, math.min(total, offset + limit - 1) do
-					sel[#sel + 1] = lines[i]
-				end
+				-- only the window's lines become strings
+				sel, total = mare.text.split_lines(data, offset, offset + limit - 1)
 			end
 			local body = table.concat(sel, "\n")
 			-- head truncation by bytes too (pi: read keeps the beginning, continue with offset)
@@ -146,12 +142,14 @@ return function(D)
 		idempotent = true, -- writing the same content twice leaves the same file
 		snippet = "Create or overwrite files",
 		guidelines = { "Use write only for new files or complete rewrites." },
-		description = "Write content to a file, creating parent directories. To overwrite an existing file, read it first.",
+		-- the second sentence: the glm A/B cell T (prompt design §2.2), against truncated writes
+		description = "Write content to a file, creating parent directories. To overwrite an existing file, read it first."
+			.. " `content` is written exactly as given — always the complete file, never a placeholder or an excerpt.",
 		parameters = {
 			type = "object",
 			properties = {
 				path = { type = "string", description = "File path" },
-				content = { type = "string", description = "Full file content" },
+				content = { type = "string", description = "The complete file content." },
 			},
 			required = { "path", "content" },
 		},

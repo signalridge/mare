@@ -5,7 +5,7 @@ return function(D)
 	local MAX_LINES, MAX_BYTES = cfg.max_lines, cfg.max_bytes
 	local tools, registry = D.registry.tools, D.registry.registry
 	local policy_version, snapshot_hash = D.approval.policy_version, D.approval.snapshot_hash
-	local approve, granted = D.approval.approve, D.approval.granted
+	local approve, granted, denied_text = D.approval.approve, D.approval.granted, D.approval.denied_text
 
 	local function validate(def, args)
 		local schema = type(def.parameters) == "table" and def.parameters or nil
@@ -181,7 +181,7 @@ return function(D)
 				end
 				if not granted(a.decision) then
 					return {
-						content = "Tool call denied: " .. tostring(a.reason or verdict.reason or "not approved"),
+						content = denied_text(a.reason or verdict.reason),
 						is_error = true,
 						refused = true,
 					},

@@ -23,7 +23,6 @@ async fn interrupted_turn_continues_without_a_new_prompt() {
 
 /// Test-only user plugin: an external tool `effect` (declared idempotent — which must not
 /// matter), a read-only `peek`, and park points that write `ready` and sleep at one window.
-#[cfg(unix)]
 const FAULT_PLUGIN: &str = r#"
 return {
   name = "fault",
@@ -58,7 +57,6 @@ return {
 
 /// Run `mare` until it parks at `window`, kill -9 it, resume with `-c`, and return the tool
 /// results persisted in the session file (call id -> texts) plus how often `effect` ran.
-#[cfg(unix)]
 fn crash_and_resume(window: &str) -> (std::collections::HashMap<String, Vec<String>>, String) {
     use std::process::{Command, Stdio};
     let home = tempfile::tempdir().unwrap();
@@ -139,14 +137,12 @@ fn crash_and_resume(window: &str) -> (std::collections::HashMap<String, Vec<Stri
     (results, effects)
 }
 
-#[cfg(unix)]
 fn only(results: &std::collections::HashMap<String, Vec<String>>, id: &str) -> String {
     let v = results.get(id).unwrap_or_else(|| panic!("no persisted result for {id}: {results:?}"));
     assert_eq!(v.len(), 1, "exactly one result per call in the session file: {results:?}");
     v[0].clone()
 }
 
-#[cfg(unix)]
 #[test]
 fn killed_after_prepared_resumes_as_never_started() {
     let (r, effects) = crash_and_resume("prepared");
@@ -155,7 +151,6 @@ fn killed_after_prepared_resumes_as_never_started() {
     assert_eq!(effects, "", "nothing ran, nothing replayed");
 }
 
-#[cfg(unix)]
 #[test]
 fn killed_after_started_resumes_as_outcome_unknown_even_if_idempotent() {
     let (r, effects) = crash_and_resume("started");
@@ -164,7 +159,6 @@ fn killed_after_started_resumes_as_outcome_unknown_even_if_idempotent() {
     assert_eq!(effects, "", "never auto-replayed");
 }
 
-#[cfg(unix)]
 #[test]
 fn killed_after_the_side_effect_resumes_as_outcome_unknown_not_replayed() {
     let (r, effects) = crash_and_resume("effect");
@@ -230,7 +224,6 @@ async fn resuming_a_crash_mid_tool_persists_the_missing_results_once() {
     .await
 }
 
-#[cfg(unix)]
 #[test]
 fn killed_after_the_result_keeps_the_result() {
     let (r, effects) = crash_and_resume("result");

@@ -23,7 +23,8 @@ async fn presets_map_to_sandbox_levels_and_badges() {
         .await;
         assert_eq!((p0.as_str(), l0.as_str()), ("auto", "workspace-write"));
         assert_eq!((p1.as_str(), l1.as_str()), ("read-only", "read-only"));
-        assert_eq!(labels, ["READ", "FULL"]);
+        let read = if net_controlled(&h).await { "READ" } else { "PARTIAL" };
+        assert_eq!(labels, [read, "FULL"]);
         h.shutdown().await;
     })
     .await
@@ -154,7 +155,7 @@ async fn like_full_access_never_switches_the_sandbox_off() {
         // full-access approval behaviour (no prompts) on a read-only sandbox
         let presets = json!({ "quiet-ro": { "like": "full-access", "level": "read-only" } });
         let script = json!([
-            { "tool_calls": [{ "name": "bash", "arguments": { "command": format!("touch {}", target.display()) } }] },
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": create_file_cmd(&target) } }] },
             { "text": "done" }
         ]);
         let mut b = env.host().faux(script).no_session().config(

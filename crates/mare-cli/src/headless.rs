@@ -244,6 +244,8 @@ pub async fn run(
     };
     let mut forced: Option<Outcome> = None;
     let res = {
+        // listening before the turn starts, for the whole loop (see `Interrupts`)
+        let mut sigint = crate::signals::Interrupts::new();
         // empty prompt + -c: continue the interrupted turn instead of starting a new one
         let fut = async {
             if prompt.trim().is_empty() { host.continue_turn().await } else { host.prompt(&prompt, json!({})).await }
@@ -277,7 +279,7 @@ pub async fn run(
                     }
                 }
                 r = &mut fut => break r,
-                _ = tokio::signal::ctrl_c() => {
+                _ = sigint.recv() => {
                     interrupts += 1;
                     forced = Some(Outcome::Interrupted);
                     if interrupts == 1 {

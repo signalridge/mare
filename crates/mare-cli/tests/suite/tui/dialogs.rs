@@ -43,7 +43,7 @@ async fn the_approval_dialog_allows_and_denies() {
         assert!(!cwd.join("b.txt").exists(), "denied write must not run");
         global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
         let messages: String = eval(&t.vt.host, "return mare.json.encode(AG:messages(nil))").await;
-        assert!(messages.contains("declined by the user: use the scratch dir"), "{messages}");
+        assert!(messages.contains("denied by the user: use the scratch dir. Do not retry"), "{messages}");
     })
     .await
 }
@@ -352,7 +352,7 @@ async fn the_ask_dialog_answers_over_a_transcript_search() {
         assert!(!cwd.join("c.txt").exists(), "denied write must not run");
         global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
         let messages: String = eval(&t.vt.host, "return mare.json.encode(AG:messages(nil))").await;
-        assert!(messages.contains("declined by the user: use scratch"), "{messages}");
+        assert!(messages.contains("denied by the user: use scratch. Do not retry"), "{messages}");
         // the overlay and its search are untouched: no key leaked into the query
         t.until("the search prompt again, the dialogs gone", |s| {
             in_transcript(s) && s.contains("/abo") && !s.contains("Tell the model why")

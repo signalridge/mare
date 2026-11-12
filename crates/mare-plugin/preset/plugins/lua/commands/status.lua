@@ -65,6 +65,13 @@ return function(ctx)
 	else
 		lines[#lines + 1] = row("permissions", "off — no sandbox, no approvals", "MareWarning")
 	end
+	-- SYSTEM.md (or `system`) replaces the whole prompt: the sandbox and untrusted-content
+	-- sections are not sent (SPEC §3.3)
+	local cx = svc(ctx, "context")
+	local replaced = cx and cx.replaced and cx:replaced()
+	if replaced then
+		lines[#lines + 1] = row("prompt", replaced, "MareWarning")
+	end
 	-- tokens, cost and the context window
 	if usage then
 		local t = usage:totals()

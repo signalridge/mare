@@ -19,6 +19,12 @@ return function(D)
 	local startup_files = {} -- path / realpath / content -> true: files in the system prompt
 	local omitted_docs = {} -- startup files left out because the budget ran out
 	local TRUNCATED = "\n[truncated: instruction files exceed the size limit]"
+	-- a path separator, a path's parent directory and one path component: Windows paths
+	-- (mare.cwd, mare.fs.resolve) use `\` and may mix in `/`; elsewhere `\` is an ordinary
+	-- file name character (as in permissions/escalation.lua)
+	local SEP = mare.os == "windows" and "[/\\]" or "/"
+	local PARENT = mare.os == "windows" and "^(.*)[/\\][^/\\]+$" or "^(.*)/[^/]+$"
+	local PART = mare.os == "windows" and "[^/\\]+" or "[^/]+"
 	local warned_docs = {}
 	--- one instruction file (pi resource-loader, Codex agents_md): BOM stripped, invalid UTF-8
 	--- replaced; nil when missing, blank, or unreadable — a read error is logged (once per
@@ -81,7 +87,7 @@ return function(D)
 			if root then
 				break
 			end
-			d = string.match(d, "^(.*)/[^/]+$")
+			d = string.match(d, PARENT)
 		end
 		if not root then
 			chain = { mare.cwd } -- no marker found: only the cwd (Codex)
@@ -186,15 +192,15 @@ return function(D)
 		end
 		local abs = mare.fs.resolve(path)
 		local base = mare.cwd
-		if abs:sub(1, #base + 1) ~= base .. "/" then
+		if abs:sub(1, #base) ~= base or not abs:sub(#base + 1, #base + 1):match("^" .. SEP .. "$") then
 			return res
 		end
-		local rel_dir = abs:sub(#base + 2):match("^(.*)/[^/]+$")
+		local rel_dir = abs:sub(#base + 2):match(PARENT)
 		if not rel_dir then
 			return res
 		end
 		local blocks, dir = {}, base
-		for part in rel_dir:gmatch("[^/]+") do
+		for part in rel_dir:gmatch(PART) do
 			dir = dir .. "/" .. part
 			for _, name in ipairs(cfg.files) do
 				local p = dir .. "/" .. name

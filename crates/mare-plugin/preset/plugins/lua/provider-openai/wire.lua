@@ -38,6 +38,27 @@ function M.trim_outputs_to_window(input, instructions, model)
 	return input
 end
 
+--- the main loop's output cap: min(model.max_output, what the window leaves after this request's
+--- estimated input), after pi ai/src/api/simple-options.ts:14-35 `clampMaxTokensToContext` (the
+--- margin keeps room for an input counted higher than estimated); nil when the model's
+--- max_output isn't known (missing, or only the provider's fallback: no cap, as before). Sent so
+--- the gateway's own (undocumented) default never applies silently.
+function M.output_cap(model, instructions, input, tools)
+	local max, window = model and model.max_output, model and model.context_window
+	if not max or model.max_output_default then
+		return nil
+	end
+	if not window or window <= 0 then
+		return max
+	end
+	local used = mare.text.tokens(instructions or "") + mare.text.tokens(input or {}) + mare.text.tokens(tools or {})
+	local room = window - used - math.max(4096, math.ceil(used * 0.15))
+	if room < 32768 then
+		room = math.min(32768, window - used - 4096)
+	end
+	return math.min(max, math.max(1, room))
+end
+
 --- Codex compact_remote.rs `should_keep_compacted_history_item`: of the server's compacted
 --- history keep user / assistant messages and compaction items; drop developer messages (stale
 --- instructions), reasoning, tool calls / outputs and anything unknown.

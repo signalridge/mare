@@ -1,0 +1,153 @@
+//! The configurable stdio server (`tests/suite/mcp.rs` documents the options): every message it
+//! receives is appended to `log` as `<method>` (`notify <method> <requestId>` for
+//! notifications), and it writes `start` on each launch.
+
+use crate::{append, die, is_request, messages, method, print_line, reply, text_arg};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+/// Python truthiness of a config value (absent and null are false).
+fn truthy(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64() != Some(0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Object(o)) => !o.is_empty(),
+    }
+}
+
+/// `%s` of a JSON value the way Python prints it (`None` for null or absent).
+fn py_str(v: Option<&Value>) -> String {
+    match v {
+        None | Some(Value::Null) => "None".into(),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Bool(true)) => "True".into(),
+        Some(Value::Bool(false)) => "False".into(),
+        Some(v) => v.to_string(),
+    }
+}
+
+fn names(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap_or_else(|| die(&format!("tool names {v}")))
+        .iter()
+        .map(|n| n.as_str().unwrap_or_else(|| die(&format!("tool name {n}"))).to_string())
+        .collect()
+}
+
+fn tool(cfg: &Value, n: &str, changed: bool) -> Value {
+    let mut result = json!({ "name": n, "description": format!("tool {n}"),
+                             "inputSchema": { "type": "object", "properties": { "text": { "type": "string" } } } });
+    if truthy(cfg.get("change_definition")) && n == "echo" {
+        result["annotations"] = json!({ "readOnlyHint": !changed });
+        if changed {
+            result["inputSchema"]["required"] = json!(["text"]);
+        }
+    }
+    if truthy(cfg.get("change_empty_default")) && n == "echo" {
+        result["inputSchema"]["properties"]["text"]["default"] = if changed { json!([]) } else { json!({}) };
+    }
+    result
+}
+
+pub fn run(cfg_text: &str) {
+    let cfg: Value = serde_json::from_str(cfg_text).unwrap_or_else(|e| die(&format!("config: {e}")));
+    let log = cfg["log"].as_str().unwrap_or_else(|| die("config without a log")).to_string();
+    append(&log, "start");
+    for l in cfg.get("stderr").and_then(Value::as_array).into_iter().flatten() {
+        eprintln!("{}", l.as_str().unwrap_or_else(|| die("stderr line")));
+    }
+    if truthy(cfg.get("env_dump")) {
+        let env: serde_json::Map<String, Value> = std::env::vars_os()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), Value::String(v.to_string_lossy().into_owned())))
+            .collect();
+        let path = cfg["env_dump"].as_str().unwrap_or_else(|| die("env_dump"));
+        std::fs::write(path, Value::Object(env).to_string()).unwrap_or_else(|e| die(&format!("env_dump: {e}")));
+    }
+    let mut tools = cfg.get("tools").map_or_else(|| vec!["echo".to_string()], names);
+    let mut changed = false;
+    for m in messages() {
+        if !is_request(&m) {
+            let params = m.get("params").filter(|p| truthy(Some(p)));
+            let req = params.and_then(|p| p.get("requestId"));
+            append(&log, &format!("notify {} {}", py_str(m.get("method")), py_str(req)));
+            continue;
+        }
+        let meth = method(&m).to_string();
+        append(&log, &meth);
+        let id = &m["id"];
+        let p = &m["params"];
+        let r = match meth.as_str() {
+            "initialize" => {
+                let mut caps = json!({ "tools": { "listChanged": true } });
+                if truthy(cfg.get("rich")) {
+                    caps["resources"] = json!({});
+                    caps["prompts"] = json!({});
+                }
+                Some(json!({ "protocolVersion": "2025-06-18", "capabilities": caps,
+                             "serverInfo": { "name": "fake", "version": "1" },
+                             "instructions": cfg.get("instructions").cloned().unwrap_or(json!("")) }))
+            }
+            "resources/list" => {
+                Some(json!({ "resources": [{ "uri": "mem://a", "name": "a", "mimeType": "text/plain" }] }))
+            }
+            "resources/templates/list" => {
+                Some(json!({ "resourceTemplates": [{ "uriTemplate": "mem://{x}", "name": "x" }] }))
+            }
+            "resources/read" => {
+                let uri = p["uri"].as_str().unwrap_or_else(|| die("resources/read uri"));
+                Some(json!({ "contents": [{ "uri": uri, "text": format!("body of {uri}") }] }))
+            }
+            "prompts/list" => Some(json!({ "prompts": [{ "name": "greet", "description": "say hi",
+                                                         "arguments": [{ "name": "who", "required": true }] }] })),
+            "prompts/get" => {
+                let who = p["arguments"]["who"].as_str().unwrap_or_else(|| die("prompts/get who"));
+                Some(
+                    json!({ "messages": [{ "role": "user", "content": { "type": "text", "text": format!("Hello {who}") } }] }),
+                )
+            }
+            "tools/list" => {
+                let delay = cfg.get("list_delay").and_then(Value::as_f64).unwrap_or(0.0);
+                std::thread::sleep(Duration::from_secs_f64(delay));
+                let mut r = json!({ "tools": tools.iter().map(|n| tool(&cfg, n, changed)).collect::<Vec<_>>() });
+                if truthy(cfg.get("pages")) {
+                    r["nextCursor"] = json!("more");
+                }
+                Some(r)
+            }
+            "tools/call" => match p["name"].as_str().unwrap_or_else(|| die("tools/call name")) {
+                "crash" => std::process::exit(3),
+                "slow" => {
+                    // answers after 10 min: never, within a test
+                    let id = id.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(600));
+                        print_line(&reply(&id, Some(json!({ "content": [{ "type": "text", "text": "late" }] }))));
+                    });
+                    continue;
+                }
+                "change" => {
+                    tools = names(&cfg["changed_tools"]);
+                    changed = true;
+                    print_line(&reply(id, Some(json!({ "content": [{ "type": "text", "text": "changed" }] }))));
+                    for _ in 0..3 {
+                        print_line(&json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
+                    }
+                    continue;
+                }
+                "big" => Some(json!({
+                    "content": [{ "type": "text", "text": format!("{}MIDDLE{}", "A".repeat(30000), "Z".repeat(30000)) },
+                                { "type": "resource_link", "uri": "mem://a", "name": "a" },
+                                { "type": "audio", "data": "AAAA", "mimeType": "audio/wav" }],
+                    "structuredContent": { "n": 1 } })),
+                _ => Some(
+                    json!({ "content": [{ "type": "text", "text": format!("echo: {}", text_arg(&m, Some(""))) }] }),
+                ),
+            },
+            _ => None,
+        };
+        print_line(&reply(id, r));
+    }
+}

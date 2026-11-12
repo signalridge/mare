@@ -136,9 +136,9 @@ pub fn start(host: &Arc<Host>) -> Result<bool> {
     });
 
     // keep the registry's status and published fields current (throttled; the last change is
-    // always written)
+    // always written); the tap carries only `status/changed`, so no other event is converted
     let (tx, mut rx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
-    host.kernel.add_tap(tx);
+    host.kernel.add_tap_filtered(tx, |e| e == "status/changed");
     let e2 = entry.clone();
     let status = tokio::task::spawn_local(async move {
         // `None` = the tap closed (shutting down)
