@@ -125,10 +125,7 @@ return function(ctx, args)
 			return
 		end
 		-- the level this model would run at: the one remembered for it, else the current one
-		local now = E.remembered()[m.ref]
-		if not (now and table.find(levels, now)) then
-			now = ctx.llm:clamp_effort(m, ctx.llm:raw_effort())
-		end
+		local now = ctx.llm:clamp_effort(m)
 		local opts, at = {}, 1
 		for k, e in ipairs(levels) do
 			opts[k] = { label = e, detail = e == now and "current" or nil }

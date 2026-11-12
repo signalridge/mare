@@ -709,8 +709,8 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
   - 内置映射放在各 provider 插件里（`llm:define_params`），值就是原来写死的常量，wire body 和改动前逐字节一致（`tests/fixtures/golden-wire/` 的 golden 测试守着）；内置 effort 的兜底默认 `medium` 在内置层；按模型的默认值写在 provider 目录条目的 `params` 里（模型层，prompt 设计 §1.5.2）：opencode Go 的 `glm-5.3-flash` 是 `medium`（2026-11-12 用户按 glm A/B 决定：单看 effort，high 对 medium 两两盲评 10:0、花费 +30–45%，但和新默认提示叠加时思考和花费约 4–5 倍、出现过一次 19 分钟的失控，所以默认 medium，需要时 `/effort high`）；其他模型的默认值不变。出处见 prompt 设计 5.4：CLIProxyAPI `internal/thinking`、pi-ai 各 provider、dsh `serialize.ts` 和 `catalog.ts`、Codex 模型元数据。
   - 用户用 `mare.params{ match/provider/family/route =, define =, remove =, on_unsupported = }` 和 `mare.model{ params = }` 增加参数或选项、改映射、删掉不支持的选项，不用写代码；`mare.model{ alias =, params = { effort = "…" } }` 的别名固定这些值。规则写错（未知类型、选项值和类型不符）时不生效，`mare doctor` 和 `/doctor` 写明原因和位置；`init.lua` 和 `mare.model` 的规则写了没有任何插件提供的线路时，那部分永远匹配不上，`mare doctor` 和 `/doctor` 在查看时（不是定义时，所以和插件注册的先后无关）警告并列出已知线路。
   - 内置 provider 在参数映射之后、`provider/request` 钩子之前加入其 `authorization` / `x-api-key` / `x-goog-api-key` 凭据；函数映射看不到这些待加入的凭据，自定义请求头和自定义 provider 的行为由其实现决定。受信任项目（`.mare/init.lua`）里的函数映射不能写或删除 `authorization` / `x-api-key` / `x-goog-api-key` 请求头（大小写不敏感），改动会被还原并记日志；替换整个请求头表会拒绝该请求。**子代理持有父会话的同一份规则，函数也在内**（规则是配置，只有选择作为值过边界；照 dsh 子代理建在父级上下文里共用规则 `subagent/src/manager.ts:851`、Codex 按同一套配置层重建子代理配置 `core/src/agent/role.rs:168-200`）：子代理的配置以 JSON 传给它的 VM，`spawn` 时宿主把 `param_rules` 和 `models.*.params` 里的函数连同它们捕获的值一起带过去（字节码加上值：普通值和表复制，配置块自己的环境重建，全局里能找到的 `string`、`math.max`、`mare` 等按路径取子 VM 自己的；实现在 `mare-shared/src/carry.rs` 和 mare-host `child_params.rs`），子 VM 在插件启动前把它们放回 `mare.config`。带过去的就是父会话当前生效的规则（`/reload` 之后的也是），`_layer` 原样保留，所以受信任项目规则的请求头保护在子代理里照样生效；子 VM 不读 `init.lua`。**只有宿主能加载字节码**：Lua 代码里的 `load`、`loadfile`、`dofile` 一律按文本加载（不管传什么 mode，二进制块被拒绝；mare-plugin `lib.rs` 的 `text_only_loaders`），宿主读用户文件（init.lua、插件和模块源码、codemode）时也指定文本模式；二进制只在宿主内部加载本进程自己编译或 dump 出来的字节码（内置插件、模块编译缓存、带给子代理的函数）。带不过去的函数（捕获了 userdata、线程或全局里找不到的内置函数）在子代理里没有，不悄悄丢：第一次 spawn 时每条只提示一次（界面通知，没有界面时写 stderr `mare: warning: …`），`mare doctor` / `/doctor` 的 “model params” 一项给出警告，写明规则（`mare.params (<位置>)` 或 `mare.model <ref>`）和原因（`mare.agent.uncarried(value)` 判断）；两个函数共享的同一个上值变量在子 VM 里各有一份。
-  - 选择存进 `state.json` 的 `model_params`（按模型记；effort 同时写旧的 `model_efforts`，旧数据照常读取）。
-  - 优先级：内置 < provider < 模型 < 用户配置（同层里 provider < 线路 < 家族或 glob < 具体模型；`init.lua` 写明的值优先于 `state.json` 记住的值）< 受信任项目 < agent 预设或子代理 < 本会话 < 单次请求。
+  - 选择存进 `state.json` 的 `model_params`，包括每个模型的 effort；没有全局 effort 选项或旧格式回退。`--effort` 覆盖 `MARE_EFFORT`，两者都覆盖模型选择。
+  - 优先级：内置 < provider < 模型 < 用户配置（同层里 provider < 线路 < 家族或 glob < 具体模型；`init.lua` 写明的值优先于 `state.json` 记住的值）< 受信任项目 < agent 预设或子代理 < 本会话 < `MARE_EFFORT` < `--effort` < 单次请求（后两层适用于 effort）。
   - 子代理的 agent 层（照 dsh `subagent/src/child-agent.ts:98-119`、Cursor `RequestedModel{model_id, parameters}`）：子代理的模型等于父会话当前模型时，从父会话解析出的参数值开始（`llm:spawn_params(model)`，宿主在 `mare.agent.spawn` 时问父级）；换了模型就不继承，用那个模型记住的值或默认值（CC changelog:430）；`spawn{ effort = }` 等于 `params.effort`，`spawn{ params = { … } }` 盖过前两者；子 VM 的 llm 从 `mare.args.params` 读这一层，子代理不改父会话，也不写 `state.json`。
   - 换模型时当前选项不被支持：默认 `clamp` 夹到最近的一档（平局取低）；也可以设成 `error`（请求不发出，写明可选项）或 `as_is`（当前线路有 `$value` 映射时原样发，没有就退回 clamp）；每次调整都写进 `/profile`、发 `llm/params-adjusted`，不悄悄改。
   - `/model` 预览列出当前模型的参数、实际发出的字段和来源层；`/effort` 是 effort 参数的快捷方式，模型没有 effort 但有别的参数时说明它有哪些参数；`cycleable` 的参数可以绑键循环（默认 Alt+, 和 Alt+. 循环 effort，`commands.param_cycle_keys` 可以绑别的参数）；`mare doctor` 显示生效值、实际发出的字段和来源层；Lua 接口 `llm:explain_params(ref)`。
@@ -1088,7 +1088,7 @@ mare.tool.command {
 | `prompt` | 发送一条消息，支持附件（文件、图片）；返回这一轮的 `turnId`。可选的 `requestId`：同一会话内重复提交返回第一次的答复（`duplicate: true`，不带 `result`），同一 id 内容不同报 `-32003`；记录上限 4096 条；TUI 不需要；协议版本 1.5 |
 | `session.messages` / `session.entries` / `models.list` | 读取当前对话、会话的全部条目（树）和当前叶子、可用模型 |
 | `steer` / `follow_up` / `abort` | 插话、排队、中断 |
-| `options.get` / `options.set` | 读写选项（相当于 `mare.o.xxx`），包括模型和 effort |
+| `options.get` / `options.set` | 读写选项（相当于 `mare.o.xxx`），包括模型 |
 | `command.run` | 执行斜杠命令 |
 | `state.get` | 当前状态：会话、模型、用量、是否正在运行、后台任务 |
 | `compact` | 触发上下文压缩 |
@@ -2163,8 +2163,8 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 ```lua
 mare.setup {
   model = "openai/gpt-6.1-terra",  -- 认证方式由 /login 决定：ChatGPT 订阅或 API key
-  effort = "xhigh",
 }
+mare.model { provider = "openai", id = "gpt-6.1-terra", params = { effort = "xhigh" } }
 
 -- 插件配置：覆盖插件的默认值
 mare.plugin("tools", { bash_timeout_ms = 120000 })
@@ -2177,7 +2177,8 @@ mare.tool.command { name = "grep", ... }
 
 -- 可以写逻辑：按机器、按环境变量区分
 if mare.env.hostname():match("^work") then
-  mare.setup { model = "openai/gpt-6.1-terra", effort = "high" }
+  mare.setup { model = "openai/gpt-6.1-terra" }
+  mare.model { provider = "openai", id = "gpt-6.1-terra", params = { effort = "high" } }
 end
 ```
 
@@ -2191,7 +2192,7 @@ end
 
 **一、所有可调的值都是选项，并且能查**
 
-- **核心选项**照 Neovim 的 `vim.o`：`mare.o.model`、`mare.o.effort`、`mare.o.theme`、`mare.o.notify`、`mare.o.scroll_lines`（**已弃用**：这两个选项登记过、可以读写，但没有任何代码读取它们；通知的实际行为由 `notify` 插件的 `plugins.notify.*` 控制。照“先弃用、再删除”：在 `init.lua` 里设置时，每次加载配置只警告一次“option X is unused and will be removed”，`MARE_NOTIFY` / `MARE_SCROLL_LINES` 也在环境变量层的警告里报；值照样生效，以后的版本再删掉，删掉之后就按拼错的选项报警告。参考：Codex 对旧配置键发 `DeprecationNotice`（“`X` is deprecated and will be removed soon”，`features/src/lib.rs:582-629`，会话开始时发出，`core/src/session/session.rs:800-808`）；Claude Code 先标记弃用、几个版本后才删除（CHANGELOG 里 Windows managed settings 路径先弃用、后来的 Breaking change 才移除）；dsh 删除后的键在加载时直接报错，如 `team/tool-agent-team/src/index.ts:93-97`）、`mare.o.editor`（Ctrl+G 用的编辑器）等。读写都用 `mare.o.xxx`，写入后立即生效；
+- **核心选项**照 Neovim 的 `vim.o`：`mare.o.model`、`mare.o.theme`、`mare.o.notify`、`mare.o.scroll_lines`（**已弃用**：这两个选项登记过、可以读写，但没有任何代码读取它们；通知的实际行为由 `notify` 插件的 `plugins.notify.*` 控制。照“先弃用、再删除”：在 `init.lua` 里设置时，每次加载配置只警告一次“option X is unused and will be removed”，`MARE_NOTIFY` / `MARE_SCROLL_LINES` 也在环境变量层的警告里报；值照样生效，以后的版本再删掉，删掉之后就按拼错的选项报警告。参考：Codex 对旧配置键发 `DeprecationNotice`（“`X` is deprecated and will be removed soon”，`features/src/lib.rs:582-629`，会话开始时发出，`core/src/session/session.rs:800-808`）；Claude Code 先标记弃用、几个版本后才删除（CHANGELOG 里 Windows managed settings 路径先弃用、后来的 Breaking change 才移除）；dsh 删除后的键在加载时直接报错，如 `team/tool-agent-team/src/index.ts:93-97`）、`mare.o.editor`（Ctrl+G 用的编辑器）等。读写都用 `mare.o.xxx`，写入后立即生效；
 - **插件选项**放在每个插件的 `opts` 里，类型和默认值写进 `types/`，写配置时有补全和类型检查。`mare.plugin(name, opts)` 做深度合并（照 lazy.nvim 的 `opts` 合并规则：表递归合并，列表整体替换）；
 - **不做强制的 schema 校验**（照 pi 和 dsh），但类型不对、名字拼错（不存在的选项）时给出警告，并提示最接近的正确名字；
 - **`/config`**：列出所有选项的当前值，以及这个值是从哪一层来的（默认值、用户配置、项目配置、命令行、运行时）。照 Neovim 的 `:verbose set`，能看到是哪个文件的哪一行设置的。 列表、详情和筛选共用脱敏：递归遮盖凭据字段、通用 headers 和 query 参数；插件可用 `mare.config_sensitive("plugins.<name>.<path>")` 标记自定义敏感值。不能声称这会自动清理任意插件输出或外部日志。

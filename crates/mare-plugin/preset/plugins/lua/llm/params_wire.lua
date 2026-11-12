@@ -108,8 +108,8 @@ return function(P, D)
 	local GUARDED = { authorization = true, ["x-api-key"] = true, ["x-goog-api-key"] = true }
 
 	--- apply(req, wire, route, opts) → the applied mappings. Writes the request's parameters into
-	--- wire.body / wire.headers. The effort is req.effort as it is (already chosen and clamped
-	--- by llm.stream, or an explicit per-request value); the other parameters come from select.
+	--- wire.body / wire.headers. Request parameters are already selected by llm.stream;
+	--- absent values are resolved from the model's parameter layers.
 	--- opts: only = {param = true}, ctx = extra fields for mapping functions
 	function P.apply(req, wire, route, opts)
 		opts = opts or {}
@@ -119,9 +119,7 @@ return function(P, D)
 		local others
 		for name in pairs(defs) do
 			if not opts.only or opts.only[name] then
-				if name == "effort" then
-					values.effort = req.effort
-				elseif req.params and req.params[name] ~= nil then
+				if req.params and req.params[name] ~= nil then
 					values[name] = req.params[name]
 				else
 					others = others or P.select(model, { route = route })

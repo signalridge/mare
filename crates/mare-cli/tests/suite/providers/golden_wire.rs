@@ -17,6 +17,7 @@ for _, c in ipairs(cases) do
   local req = { model = m, system = "S", session_id = "sess-golden", messages = msgs,
     max_tokens = c.max_tokens, no_fallback = true }
   if c.mode == "session" then
+    LLM:set_model(nil, c.ref, { save = false })
     LLM:set_effort(nil, c.effort, { save = false })
   elseif c.mode == "request" then
     req.effort = c.effort
@@ -212,7 +213,7 @@ async fn wire_bodies_match_the_golden_file() {
     .await
 }
 
-/// Provider and global config that reach the wire: the configured default effort, the
+/// Provider and model config that reach the wire: the configured model effort, the
 /// Responses verbosity override, Anthropic's thinking budgets and answer headroom.
 #[tokio::test]
 async fn wire_bodies_with_provider_config_match_the_golden_file() {
@@ -220,7 +221,7 @@ async fn wire_bodies_with_provider_config_match_the_golden_file() {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
         let extra = json!({
-            "effort": "high",
+            "models": { "openai/gpt-6.1-terra": { "params": { "effort": "high" } } },
             "plugins": {
                 "provider-openai": { "verbosity": "medium" },
                 "provider-anthropic": {

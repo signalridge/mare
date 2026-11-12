@@ -40,7 +40,6 @@ pub const CONFIG_API: &str = include_str!("../preset/config_api.lua");
 /// two in sync), for the `MARE_<NAME>` environment layer (SPEC §9.1 layer 5).
 pub const CORE_OPTIONS: &[&str] = &[
     "model",
-    "effort",
     "theme",
     "notify",
     "scroll_lines",
@@ -82,11 +81,14 @@ pub const CORE_OPTIONS: &[&str] = &[
 pub const DEPRECATED_OPTIONS: &[&str] = &["notify", "scroll_lines"];
 
 /// Environment layer: `MARE_<OPTION>` for every core option (value parsed as JSON, else string:
-/// `MARE_REDUCE_MOTION=true`, `MARE_PERF='{"highlight_cache":64}'`, `MARE_BORDER=single`). A
+/// `MARE_REDUCE_MOTION=true`, `MARE_PERF='{"highlight_cache":64}'`, `MARE_BORDER=single`).
+/// `MARE_EFFORT` is an invocation-only model parameter override. A
 /// value that looks like JSON but doesn't parse is skipped (see [`env_warnings`]).
 pub fn env_overrides() -> Vec<(String, Value)> {
     CORE_OPTIONS
         .iter()
+        .copied()
+        .chain(std::iter::once("effort"))
         .filter_map(|name| {
             let v = std::env::var(format!("MARE_{}", name.to_uppercase())).ok()?;
             Some((name.to_string(), parse_value(&v).ok()?))
@@ -99,12 +101,14 @@ pub fn env_overrides() -> Vec<(String, Value)> {
 pub fn env_warnings() -> Vec<String> {
     CORE_OPTIONS
         .iter()
+        .copied()
+        .chain(std::iter::once("effort"))
         .filter_map(|name| {
             let var = format!("MARE_{}", name.to_uppercase());
             let v = std::env::var(&var).ok()?;
             match parse_value(&v) {
                 Err(e) => Some(format!("{var}: {e} (ignored)")),
-                Ok(_) if DEPRECATED_OPTIONS.contains(name) => {
+                Ok(_) if DEPRECATED_OPTIONS.contains(&name) => {
                     Some(format!("{var}: option `{name}` is unused and will be removed"))
                 }
                 Ok(_) => None,

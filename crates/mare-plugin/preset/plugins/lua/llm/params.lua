@@ -538,23 +538,6 @@ return function(D)
 		return false
 	end
 
-	-- the source layer of the configured effort (mare.setup, state.json, env, CLI, mare.o)
-	local function effort_layer()
-		if state.effort_src == "session" then
-			return "session", 0, "session"
-		end
-		local s = mare.config_sources and (mare.config_sources() or {}).effort
-		local l = type(s) == "table" and s.layer or "user"
-		if l == "project" then
-			return "project", 0, "project init.lua" .. (s.where and (" " .. s.where) or "")
-		elseif l == "state" then
-			return "user", -1, "state.json"
-		elseif l == "cli" or l == "runtime" or tostring(l):find("^env") then
-			return "session", 0, tostring(l)
-		end
-		return "user", 0, "init.lua" .. (type(s) == "table" and s.where and (" " .. s.where) or "")
-	end
-
 	-- state.json `model_params`, read once at load and kept current by llm.remember_param
 	local function remembered(ref)
 		local t = type(state.remembered) == "table" and state.remembered[ref]
@@ -592,18 +575,20 @@ return function(D)
 			if dr then
 				offer(dr.layer, dr.spec, d.default, dr.where)
 			end
-			if name == "effort" then
-				if state.effort ~= nil then
-					local l, s, w = effort_layer()
-					offer(l, s, state.effort, w)
-				end
-			else
-				mem = mem or remembered(model.ref)
-				offer("user", -1, mem[name], "state.json")
-				local sess = state.params[model.ref]
-				offer("session", 0, sess and sess[name], "session")
-			end
+			mem = mem or remembered(model.ref)
+			offer("user", -1, mem[name], "state.json")
+			local sess = state.params[model.ref]
+			offer("session", 0, sess and sess[name], "session")
 			offer("agent", 0, agent and agent[name], "agent")
+			-- --effort and MARE_EFFORT are invocation overrides, above per-model selections.
+			-- Old global init.lua/state.json effort values are deliberately ignored.
+			if name == "effort" then
+				local sources = mare.config_sources and mare.config_sources() or mare._sources or {}
+				local source = sources.effort and sources.effort.layer
+				if source == "cli" or (type(source) == "string" and source:find("^env ")) then
+					offer("session", 100, mare.config.effort, source)
+				end
+			end
 			offer("request", 0, opts.request and opts.request[name], "request")
 			if best ~= nil then
 				R.wanted[name] = best

@@ -131,11 +131,7 @@ return {
 		local overrides = (mare.config.models or {})
 		local state = {
 			model = mare.config.model,
-			-- the chosen effort (unclamped); nil: the model's default from the parameter rules
-			-- (built-in "medium"). effort_src = "session" once set at runtime
-			effort = mare.config.effort,
-			effort_src = nil,
-			-- other parameters chosen in this session, per model ref (`llm:set_param`)
+			-- parameters chosen in this session, per model ref (`llm:set_param`)
 			params = {},
 			-- state.json `model_params` (remembered per model, below init.lua's values)
 			remembered = type(mare.config.model_params) == "table" and mare.config.model_params or nil,
@@ -230,17 +226,12 @@ return {
 			return readiness().ready(req)
 		end, { priority = band })
 
-		-- mare.o.model / mare.o.effort = ... take effect immediately (SPEC §9.1)
+		-- mare.o.model = ... takes effect immediately (SPEC §9.1)
 		ctx:on("option/changed", function(ev)
 			if ev.name == "model" and type(ev.value) == "string" and ev.value ~= state.model then
 				local ok, err = pcall(llm.set_model, llm, ctx, ev.value)
 				if not ok then
 					ctx:log("warn", "mare.o.model: " .. tostring(err))
-				end
-			elseif ev.name == "effort" and type(ev.value) == "string" and ev.value ~= state.effort then
-				local ok, err = pcall(llm.set_effort, llm, ctx, ev.value)
-				if not ok then
-					ctx:log("warn", "mare.o.effort: " .. tostring(err))
 				end
 			end
 		end)

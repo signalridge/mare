@@ -42,8 +42,7 @@ return function(D)
 		return P.apply(req, wire, route, opts)
 	end
 
-	--- remember(ref, name, value): state.json `model_params[ref][name]` (and the legacy
-	--- `model_efforts[ref]` for effort, still read by older builds); never from a child
+	--- remember(ref, name, value): state.json `model_params[ref][name]`; never from a child
 	local function remember(ref, name, value)
 		if mare.mode == "child" then
 			return
@@ -52,10 +51,6 @@ return function(D)
 			st.model_params = type(st.model_params) == "table" and st.model_params or {}
 			st.model_params[ref] = type(st.model_params[ref]) == "table" and st.model_params[ref] or {}
 			st.model_params[ref][name] = value
-			if name == "effort" then
-				st.model_efforts = type(st.model_efforts) == "table" and st.model_efforts or {}
-				st.model_efforts[ref] = value
-			end
 			return st
 		end)
 		if not ok then
@@ -92,7 +87,6 @@ return function(D)
 	--- set_param(name, value, opts?) -> the value in effect | nil, err. The current model's
 	--- parameter for this session; remembered for the model unless opts.save == false. An
 	--- option the model doesn't offer is adjusted to the nearest one (the result says so).
-	--- `effort` goes through set_effort.
 	function llm.set_param(self, caller, name, value, opts)
 		opts = opts or {}
 		local m = self:current(caller)
@@ -118,16 +112,15 @@ return function(D)
 				return nil, ("%s: %s is not one of %s"):format(name, tostring(value), table.concat(d.list, " "))
 			end
 		end
-		if name == "effort" then
-			self:set_effort(caller, used, opts)
-		else
-			state.params[m.ref] = state.params[m.ref] or {}
-			state.params[m.ref][name] = used
-		end
+		state.params[m.ref] = state.params[m.ref] or {}
+		state.params[m.ref][name] = used
 		if opts.save ~= false then
 			remember(m.ref, name, used)
 		end
 		ctx:emit("llm/params-changed", { model = m, param = name, value = used, requested = value })
+		if name == "effort" then
+			ctx:emit("llm/model-changed", { model = m, effort = self:effort(caller) })
+		end
 		return used
 	end
 

@@ -51,7 +51,7 @@ async fn unknown_and_mistyped_options_warn_with_their_location() {
         let warnings: Vec<String> = eval(&h, "return mare.config_warnings()").await;
         let joined = warnings.join("\n");
         assert!(joined.contains("unknown option `modle` — did you mean `model`?"), "{joined}");
-        assert!(joined.contains("option `effort` expects a string, got number"), "{joined}");
+        assert!(joined.contains("option `editor` expects a string, got number"), "{joined}");
         assert!(joined.contains("init.lua:"), "{joined}");
         h.shutdown().await;
     })

@@ -152,7 +152,7 @@ POST /compat/chat/completions
 
 # openai/gpt-6.1-terra compact
 POST /openai/responses/compact
-{"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"}}
+{"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"}}
 
 # openai/gpt-6.1-terra compact off
 POST /openai/responses/compact

@@ -7,7 +7,6 @@
 
 ---@class mare.SetupOpts
 ---@field model? string "provider/id"
----@field effort? "off"|"minimal"|"low"|"medium"|"high"|"xhigh"|"max"
 ---@field theme? table<mare.StyleName, string|mare.Style>
 ---@field keys? table<string, string|false> key → action shorthand
 ---@field models? table<string, table> per-model overrides, e.g. ["openai/gpt-6.1-terra"] = { context_window = 921000 }

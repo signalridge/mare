@@ -71,16 +71,18 @@ async fn custom_options_map_to_fields_and_functions_per_route() {
             eval(&h, r#"return table.concat(LLM:param_list(nil, LLM:resolve(nil, "anthropic/claude-sonnet-4-5"))[1].list, " ")"#)
                 .await;
         assert_eq!(levels, "off low medium high deep");
-        exec(&h, r#"LLM:set_effort(nil, "deep", { save = false })"#).await;
+        exec(&h, r#"LLM:set_model(nil, "anthropic/claude-sonnet-4-5", { save = false }) LLM:set_effort(nil, "deep", { save = false })"#).await;
         let body = send(&h, &server, "anthropic/claude-sonnet-4-5").await;
         assert_eq!(body["thinking"], json!({ "type": "enabled", "budget_tokens": 48000 }), "{body}");
         assert_eq!(body["max_tokens"], 64000, "max(64000, 57000)");
+        exec(&h, r#"LLM:set_model(nil, "openai/gpt-6.1-terra", { save = false }) LLM:set_effort(nil, "deep", { save = false })"#).await;
         let body = send(&h, &server, "openai/gpt-6.1-terra").await;
         assert_eq!(body["reasoning"]["effort"], "xhigh", "{body}");
         assert!(body.get("parallel_tool_calls").is_none(), "removed by `false`: {body}");
         assert_eq!(body["max_output_tokens"], 200000, "at_least raised the default cap (128000)");
         // another Anthropic model doesn't define deep: a level it doesn't know clamps to the
         // middle (medium), and the adjustment is recorded for /profile
+        exec(&h, r#"LLM:set_model(nil, "anthropic/claude-sonnet-5-5", { save = false }) LLM:set_effort(nil, "deep", { save = false })"#).await;
         let body = send(&h, &server, "anthropic/claude-sonnet-5-5").await;
         assert_eq!(body["output_config"]["effort"], "medium", "{body}");
         let log: String = eval(
@@ -107,6 +109,7 @@ async fn unsupported_options_clamp_error_or_pass_as_is() {
             r#"mare.config.param_rules = {
               { match = "opencode-go/glm-*", remove = { effort = { "high" } }, on_unsupported = "error" },
             }
+            LLM:set_model(nil, "opencode-go/glm-5.3-flash", { save = false })
             LLM:set_effort(nil, "xhigh", { save = false })"#,
         )
         .await;
@@ -132,7 +135,7 @@ async fn unsupported_options_clamp_error_or_pass_as_is() {
         let body = send(&h, &server, "opencode-go/glm-5.3-flash").await;
         assert_eq!(body["reasoning"]["effort"], "xhigh", "{body}");
         // ... the Anthropic adaptive route has no "$value" mapping: clamped, and noted
-        exec(&h, r#"mare.config.param_rules = { { route = "anthropic", on_unsupported = "as_is" } } LLM:set_effort(nil, "max", { save = false })"#)
+        exec(&h, r#"mare.config.param_rules = { { route = "anthropic", on_unsupported = "as_is" } } LLM:set_model(nil, "anthropic/claude-sonnet-5-5", { save = false }) LLM:set_effort(nil, "max", { save = false })"#)
             .await;
         let body = send(&h, &server, "anthropic/claude-sonnet-5-5").await;
         assert_eq!(body["output_config"]["effort"], "max", "max clamped to xhigh (sent as max): {body}");
@@ -206,15 +209,10 @@ async fn values_follow_the_layers_and_explain_names_their_source() {
         assert!(lines.contains(r#"sends reasoning.effort="high""#), "{lines}");
         assert!(lines.contains(r#"sends text.verbosity="high""#), "{lines}");
         assert!(lines.contains("options off low medium high xhigh"), "{lines}");
-        // set_param("effort") is /effort's engine: remembered in model_params and the legacy key
+        // set_param("effort") stores the same per-model record as other parameters.
         exec(&h, r#"LLM:set_param(nil, "effort", "low")"#).await;
-        let (a, b): (String, String) = eval(
-            &h,
-            r#"local st = mare.state.read()
-               return st.model_params["openai/gpt-6.1-terra"].effort, st.model_efforts["openai/gpt-6.1-terra"]"#,
-        )
-        .await;
-        assert_eq!((a.as_str(), b.as_str()), ("low", "low"));
+        let a: String = eval(&h, r#"return mare.state.read().model_params["openai/gpt-6.1-terra"].effort"#).await;
+        assert_eq!(a, "low");
         h.shutdown().await;
     })
     .await
@@ -308,6 +306,7 @@ async fn a_project_function_mapping_cannot_write_credential_headers() {
                mare.config.param_rules = {
                  { _layer = "project", route = "responses", define = { effort = { wire = { responses = fn } } } },
                }
+               LLM:set_model(nil, "opencode-go/glm-5.3-flash", { save = false })
                LLM:set_effort(nil, "high", { save = false })"#,
         )
         .await;
@@ -527,6 +526,121 @@ async fn doctor_names_rule_functions_sub_agents_run_without() {
             ),
             "{detail}"
         );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn effort_is_remembered_per_model_without_global_fallback() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = params_host(&mut env, &server, json!({ "model": "openai/gpt-6.1-terra" })).await;
+        exec(
+            &h,
+            r#"LLM:set_effort(nil, "high")
+          LLM:set_model(nil, "opencode-go/glm-5.3-flash")"#,
+        )
+        .await;
+        let effort: String = eval(&h, "return LLM:effort(nil)").await;
+        assert_eq!(effort, "medium", "another model must keep its own default");
+        exec(
+            &h,
+            r#"LLM:set_effort(nil, "low")
+          LLM:set_model(nil, "openai/gpt-6.1-terra")"#,
+        )
+        .await;
+        let effort: String = eval(&h, "return LLM:effort(nil)").await;
+        assert_eq!(effort, "high", "switching back restores the first model's value");
+        let (has_global, legacy): (bool, bool) =
+            eval(&h, "local s = mare.state.read() return s.effort ~= nil, s.model_efforts ~= nil").await;
+        assert!(!has_global, "global effort must not be saved");
+        assert!(!legacy, "legacy model_efforts must not be saved");
+        h.shutdown().await;
+        let h =
+            env.host().user_config(false).config(json!({ "model": "openai/gpt-6.1-terra" })).no_session().build().await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        let values: (String, String) = eval(
+            &h,
+            r#"local a = LLM:resolve(nil, "openai/gpt-6.1-terra")
+          local b = LLM:resolve(nil, "opencode-go/glm-5.3-flash")
+          return LLM:resolve_params(nil, a).params.effort, LLM:resolve_params(nil, b).params.effort"#,
+        )
+        .await;
+        assert_eq!(values, ("high".into(), "low".into()));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn invocation_effort_overrides_per_model_values_in_cli_then_environment_order() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_EFFORT", "high");
+        let h =
+            env.host().user_config(false).config(json!({ "model": "openai/gpt-6.1-terra" })).no_session().build().await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        exec(&h, r#"LLM:set_effort(nil, "low")"#).await;
+        let effort: String = eval(&h, "return LLM:effort(nil)").await;
+        assert_eq!(effort, "high", "environment overrides a model selection");
+        h.shutdown().await;
+        let h = env
+            .host()
+            .user_config(false)
+            .config(json!({ "model": "openai/gpt-6.1-terra", "effort": "xhigh" }))
+            .no_session()
+            .build()
+            .await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        let effort: String = eval(&h, "return LLM:effort(nil)").await;
+        assert_eq!(effort, "xhigh", "CLI overrides the environment");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn old_global_effort_state_does_not_override_the_model_default() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h =
+            env.host().user_config(false).config(json!({ "model": "openai/gpt-6.1-terra" })).no_session().build().await;
+        exec(
+            &h,
+            r#"mare.state.update(function(s)
+          s.effort = "xhigh"
+          s.model_efforts = { ["openai/gpt-6.1-terra"] = "high" }
+          return s
+        end)"#,
+        )
+        .await;
+        h.shutdown().await;
+        let h =
+            env.host().user_config(false).config(json!({ "model": "openai/gpt-6.1-terra" })).no_session().build().await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        let effort: String = eval(&h, "return LLM:effort(nil)").await;
+        assert_eq!(effort, "medium");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn request_effort_is_selected_as_a_normal_parameter() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = params_host(&mut env, &server, json!({})).await;
+        exec(
+            &h,
+            r#"local m = LLM:resolve(nil, "openai/gpt-6.1-terra")
+          LLM:stream(nil, { model = m, params = { effort = "high" }, no_fallback = true,
+            messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)"#,
+        )
+        .await;
+        assert_eq!(server.requests().last().unwrap().json()["reasoning"]["effort"], "high");
         h.shutdown().await;
     })
     .await

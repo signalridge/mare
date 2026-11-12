@@ -224,12 +224,8 @@ return function(D)
 		local pinned = (mare.config.model_alias_params or {})[ref]
 		if type(pinned) == "table" then
 			for k, v in pairs(pinned) do
-				if k == "effort" then
-					state.effort, state.effort_src = v, "session"
-				else
-					state.params[m.ref] = state.params[m.ref] or {}
-					state.params[m.ref][k] = v
-				end
+				state.params[m.ref] = state.params[m.ref] or {}
+				state.params[m.ref][k] = v
 			end
 		end
 		if not (opts and opts.save == false) then
@@ -294,9 +290,6 @@ return function(D)
 	--- the chosen effort before clamping (the session's, the configured one, else the current
 	--- model's default)
 	function llm.raw_effort(self, caller)
-		if state.effort ~= nil then
-			return state.effort
-		end
 		local m = self:current(caller)
 		local w = m and params.select(m, { only = { effort = true } }).wanted.effort
 		return w or params.builtin_default("effort")
@@ -311,11 +304,16 @@ return function(D)
 		if not valid then
 			error("unknown effort: " .. tostring(e))
 		end
-		state.effort, state.effort_src = e, "session"
-		if not (opts and opts.save == false) then
-			lib.save_state(ctx, "effort", e, true)
+		local m = self:current(caller)
+		if not m then
+			error("no model selected")
 		end
-		ctx:emit("llm/model-changed", { model = self:current(caller), effort = self:effort(caller) })
+		state.params[m.ref] = state.params[m.ref] or {}
+		state.params[m.ref].effort = e
+		if not (opts and opts.save == false) then
+			self:remember_param(caller, m.ref, "effort", e)
+		end
+		ctx:emit("llm/model-changed", { model = m, effort = self:effort(caller) })
 	end
 
 	return { provider_failure = provider_failure }

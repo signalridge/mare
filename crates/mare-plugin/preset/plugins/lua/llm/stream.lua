@@ -171,7 +171,7 @@ return function(D)
 		-- default asks for, adjusted to what the model offers (never silently: llm/params-adjusted
 		-- and /profile); an explicit req.effort is sent as it is
 		if req.effort == nil then
-			local sel = params.select(model, { only = { effort = true }, route = wire_route })
+			local sel = params.select(model, { only = { effort = true }, route = wire_route, request = req.params })
 			for _, n in ipairs(sel.notes) do
 				params.note(model, n)
 			end
@@ -188,6 +188,12 @@ return function(D)
 			end
 			req.effort = sel.params.effort
 		end
+		local request_params = {}
+		for k, v in pairs(req.params or {}) do
+			request_params[k] = v
+		end
+		request_params.effort = req.effort
+		req.params = request_params
 		-- text streamed so far in the current attempt: an aborted / failed response keeps it,
 		-- marked interrupted (dsh interruptedBlocks). Thinking and partial tool calls are not
 		-- kept (unsigned thinking / cut-off arguments can't be replayed).
@@ -527,6 +533,12 @@ return function(D)
 		if req.effort == nil then
 			req.effort = self:clamp_effort(caller, model)
 		end
+		local request_params = {}
+		for k, v in pairs(req.params or {}) do
+			request_params[k] = v
+		end
+		request_params.effort = request_params.effort or req.effort
+		req.params = request_params
 		local ok, res, err, kind, failed_usage, failed_subscription = pcall(p.compact, req)
 		local function emit_compact_usage(usage, subscription)
 			if type(usage) == "table" then

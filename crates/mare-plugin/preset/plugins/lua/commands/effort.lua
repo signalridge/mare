@@ -1,8 +1,8 @@
 -- Reasoning effort, the command side (/thinking, /effort, /model Tab, Alt+, / Alt+.): the
 -- shortcut for the model's `effort` parameter (llm/params). Only the levels the model offers are
 -- listed, an unsupported request says what it was adjusted to (never a silent clamp), and the
--- choice is remembered per model (state.json `model_params[ref].effort`, mirrored to the older
--- `model_efforts`; Codex keeps one per model too); `session = true` changes this session only.
+-- choice is remembered per model in state.json `model_params[ref].effort`; `session = true`
+-- changes this session only.
 local M = {}
 
 --- the levels `model` offers, in its order; nil when it has no effort parameter. With `llm`
@@ -25,15 +25,11 @@ function M.levels(model, llm)
 	return model.efforts or { "low", "medium", "high" }
 end
 
---- remembered effort per model ref (state.json `model_params`, then the legacy
---- `model_efforts`), {} when none / unreadable
+--- remembered effort per model ref (state.json `model_params`), {} when none / unreadable
 function M.remembered()
 	local ok, st = pcall(mare.state.read)
 	local out = {}
 	if ok and type(st) == "table" then
-		for ref, v in pairs(type(st.model_efforts) == "table" and st.model_efforts or {}) do
-			out[ref] = v
-		end
 		for ref, t in pairs(type(st.model_params) == "table" and st.model_params or {}) do
 			if type(t) == "table" and t.effort ~= nil then
 				out[ref] = t.effort
@@ -41,12 +37,6 @@ function M.remembered()
 		end
 	end
 	return out
-end
-
-local function remember(ctx, ref, level)
-	if ctx.llm.remember_param then
-		ctx.llm:remember_param(ref, "effort", level)
-	end
 end
 
 --- the names of `model`'s parameters, for "it has no effort parameter" notes
@@ -82,9 +72,6 @@ function M.set(ctx, level, opts)
 		used = ctx.llm:clamp_effort(m, level) or level
 	end
 	ctx.llm:set_effort(used, { save = not opts.session })
-	if m and not opts.session then
-		remember(ctx, m.ref, used)
-	end
 	if not opts.quiet then
 		local where = m and (" · " .. (m.name or m.id)) or ""
 		local scope = opts.session and " (this session)" or ""
@@ -128,11 +115,6 @@ end
 function M.on_model_changed(ctx, m)
 	local levels = M.levels(m, ctx.llm)
 	if not levels then
-		return
-	end
-	local want = M.remembered()[m.ref]
-	if want and table.find(levels, want) and want ~= ctx.llm:raw_effort() then
-		ctx.llm:set_effort(want, { save = false })
 		return
 	end
 	local raw = ctx.llm:raw_effort()

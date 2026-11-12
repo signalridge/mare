@@ -226,8 +226,7 @@ function LlmService:describe_wire(name) end
 ---@param name string
 ---@return string|nil
 function LlmService:wire_owner(name) end
---- Remembers a parameter value for a model (state.json `model_params`; effort also in the
---- older `model_efforts`). Never from a child process.
+--- Remembers a parameter value for a model in state.json `model_params`. Never from a child process.
 function LlmService:remember_param(ref, name, value) end
 --- Records an adjustment (shown in /profile, event `llm/params-adjusted`).
 ---@param model mare.Model

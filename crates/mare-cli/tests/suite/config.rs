@@ -22,7 +22,7 @@ const PROBE: &str = r#"return { name = "NAME", config = { a = { x = 0, y = 0 }, 
 
 const USER_INIT: &str = r#"
 mare.setup { model = "faux/echo", notify = "always", scroll_lines = 5, modle = "typo" }
-mare.o.effort = 42 -- wrong type: warns, still set
+mare.o.editor = 42 -- wrong type: warns, still set
 mare.plugin("probe", { a = { x = 1, y = 2 }, list = { 1, 2, 3 } })
 mare.plugin("probe2", { n = 1, cb = function() return 42 end })
 mare.builtins.disable { "usage", "file-ref", "notify" }

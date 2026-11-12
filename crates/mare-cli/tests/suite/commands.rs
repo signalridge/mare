@@ -179,19 +179,19 @@ async fn thinking_adjusts_unsupported_levels_out_loud_and_remembers_one_per_mode
         assert!(notices(&h).await.contains("unknown effort \"banana\""));
         // remembered for faux/echo; another model without reasoning; back on echo it returns
         exec(&h, r#"CM:run(nil, "/thinking low")"#).await;
-        let saved: String = eval(&h, r#"return mare.state.read().model_efforts["faux/echo"]"#).await;
+        let saved: String = eval(&h, r#"return mare.state.read().model_params["faux/echo"].effort"#).await;
         assert_eq!(saved, "low");
         exec(&h, r#"L:set_effort(nil, "medium", { save = false }) L:set_model(nil, "faux/echo2") L:set_model(nil, "faux/echo")"#)
             .await;
         let eff: String = eval(&h, "return L:raw_effort(nil)").await;
-        assert_eq!(eff, "low", "the level remembered for faux/echo");
+        assert_eq!(eff, "medium", "the session selection stays with faux/echo");
         // a model without reasoning effort: /thinking says so instead of setting anything
         exec(&h, r#"L:set_model(nil, "faux/echo2") CM:run(nil, "/thinking high")"#).await;
         assert!(notices(&h).await.contains("has no reasoning effort"));
         // --session doesn't touch state.json
         exec(&h, r#"L:set_model(nil, "faux/echo") CM:run(nil, "/thinking --session high")"#).await;
         let (eff, saved): (String, String) =
-            eval(&h, r#"return L:raw_effort(nil), mare.state.read().model_efforts["faux/echo"]"#).await;
+            eval(&h, r#"return L:raw_effort(nil), mare.state.read().model_params["faux/echo"].effort"#).await;
         assert_eq!((eff.as_str(), saved.as_str()), ("high", "low"));
         h.shutdown().await;
     })

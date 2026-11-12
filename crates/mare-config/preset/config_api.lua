@@ -21,7 +21,6 @@ end
 --- Core options: name -> { type, default, desc }. Plugins' options live in their `config` (opts).
 mare.options = mare.options or {
   model = { type = "string", desc = "model as provider/id" },
-  effort = { type = "string", default = "medium", desc = "reasoning effort: off|minimal|low|medium|high|xhigh|max" },
   theme = { type = "table", desc = "named style overrides { MareX = spec }" },
   -- deprecated: registered but read by nothing (notifications are `plugins.notify.*`); setting
   -- one warns once, and a later release removes them (SPEC §9.1)
@@ -173,7 +172,7 @@ local function merge(dst, src)
 end
 mare._merge = merge
 
---- mare.setup { model = ..., effort = ..., keys = {...}, theme = {...}, models = {...} }
+--- mare.setup { model = ..., keys = {...}, theme = {...}, models = {...} }
 function mare.setup(t)
   guard_option_write()
   local at = where()
