@@ -571,6 +571,7 @@ fn slug() {
 
 #[test]
 fn deletion_refuses_a_parent_with_an_open_child_transcript() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let parent = dir.path().join("parent.jsonl");
     let child = dir.path().join("agents/run/001-child.jsonl");
@@ -585,6 +586,47 @@ fn deletion_refuses_a_parent_with_an_open_child_transcript() {
     assert!(parent.exists() && child.exists(), "refusal leaves both files intact");
     c.append(&json!({"type":"state", "state":"closed"}), true).unwrap();
     drop(c);
+    delete_session(&parent).unwrap();
+    assert!(!parent.exists() && !child.exists());
+}
+
+#[test]
+fn deletion_refuses_a_child_created_after_its_snapshot() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("parent.jsonl");
+    let child = dir.path().join("agents/run/001-late.jsonl");
+    let mut p = SessionFile::open(&parent).unwrap();
+    p.append(&json!({"type":"session", "version":CURRENT_VERSION, "id":"parent"}), true).unwrap();
+    drop(p);
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let worker = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let child_for_hook = child.clone();
+    let worker_for_hook = worker.clone();
+    crate::files::AFTER_CHILD_SNAPSHOT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            // A separate writer disregards the parent lock and starts after the snapshot.
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let join = std::thread::spawn(move || {
+                let mut f = SessionFile::open(&child_for_hook).unwrap();
+                f.append(
+                    &json!({"type":"session", "version":CURRENT_VERSION, "id":"late", "parent_session":"parent"}),
+                    true,
+                )
+                .unwrap();
+                ready_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                drop(f);
+            });
+            ready_rx.recv().unwrap();
+            *worker_for_hook.borrow_mut() = Some(join);
+        }));
+    });
+    let error = delete_session(&parent).unwrap_err().to_string();
+    assert!(error.contains("child sessions changed"), "{error}");
+    assert!(parent.exists() && child.exists(), "no file was removed");
+    release_tx.send(()).unwrap();
+    worker.borrow_mut().take().unwrap().join().unwrap();
     delete_session(&parent).unwrap();
     assert!(!parent.exists() && !child.exists());
 }

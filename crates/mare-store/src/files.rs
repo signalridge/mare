@@ -94,6 +94,11 @@ fn child_session_files(path: &Path) -> Vec<PathBuf> {
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static AFTER_CHILD_SNAPSHOT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Delete a session and everything that belongs to it ([`session_files`]: lock, migration
 /// backup, attachments, snapshot journal, sub-agent sessions), holding its lock meanwhile (Codex
 /// `delete_thread.rs`): a session open in another process ([`LOCKED`]) or in this one
@@ -119,14 +124,29 @@ pub fn delete_session(path: &Path) -> Result<()> {
     }
     // A child can outlive the active parent session. Hold every child lock before
     // removing anything so deletion cannot unlink a transcript still being written.
-    let children = child_session_files(path);
+    let mut children = child_session_files(path);
+    children.sort();
+    #[cfg(test)]
+    if let Some(hook) = AFTER_CHILD_SNAPSHOT.with(|h| h.borrow_mut().take()) {
+        hook();
+    }
     let mut child_guards = Vec::new();
     for child in children.iter().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("jsonl") && p.is_file()) {
         child_guards.push(lock_session(child)?);
     }
+    // Never delete from a later enumeration: only files whose child writers were
+    // locked above belong to this deletion. The parent lock excludes conforming
+    // child creators; this check also detects an uncoordinated change so far.
+    let mut current = child_session_files(path);
+    current.sort();
+    if current != children {
+        anyhow::bail!("child sessions changed while acquiring deletion locks; retry");
+    }
     let lock = lock_path(path);
     let mut failed = vec![];
-    for f in session_files(path) {
+    let mut files = single_session_files(path);
+    files.extend(children);
+    for f in files {
         if f == lock {
             continue;
         }
