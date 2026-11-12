@@ -100,10 +100,7 @@ impl UserData for McpClient {
             };
             let expected = opts.as_ref().and_then(|o| o.get::<Option<u64>>("tools_generation").ok().flatten());
             let peer = this.0.peer().await.map_err(rt_err)?;
-            if expected.is_some_and(|g| this.0.tools_generation() != g) {
-                return Err(rt_err("MCP tool definition changed before dispatch"));
-            }
-            let res = conn::call_tool(peer, name, args, timeout).await.map_err(rt_err)?;
+            let res = conn::call_tool(peer, name, args, timeout, &this.0, expected).await.map_err(rt_err)?;
             json_to_lua(&lua, &res)
         });
         m.add_async_method("read_resource", |lua, this, (uri, opts): (String, Option<Table>)| async move {

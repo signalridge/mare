@@ -111,6 +111,9 @@ pub(crate) struct Handler {
     /// per kind (tools, prompts, resources): bumped on every notification; the debounce task
     /// fires only when no newer one arrived meanwhile
     gens: Arc<[AtomicU64; 3]>,
+    dispatch_gate: Arc<Mutex<()>>,
+    #[cfg(test)]
+    notification_seen: Option<mpsc::UnboundedSender<()>>,
 }
 
 fn client_config() -> ClientConfig {
@@ -172,6 +175,12 @@ impl ClientHandler for Handler {
     }
 
     async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
+        #[cfg(test)]
+        if let Some(seen) = &self.notification_seen {
+            let _ = seen.send(());
+        }
+        // Serialize notification invalidation with the final generation check and enqueue.
+        let _gate = self.dispatch_gate.lock().await;
         self.debounced(0);
     }
     async fn on_prompt_list_changed(&self, _context: NotificationContext<RoleClient>) {
@@ -545,6 +554,7 @@ pub(crate) struct Inner {
     pending: Arc<StdMutex<HashMap<u64, oneshot::Sender<serde_json::Value>>>>,
     next_id: Arc<AtomicU64>,
     gens: Arc<[AtomicU64; 3]>,
+    dispatch_gate: Arc<Mutex<()>>,
     pub stderr: Arc<StdMutex<VecDeque<String>>>,
     closed: CancellationToken,
     /// the host whose shutdown ends a stdio server's tree
@@ -579,6 +589,7 @@ impl Inner {
             pending: Default::default(),
             next_id: Arc::new(AtomicU64::new(1)),
             gens: Arc::new([AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)]),
+            dispatch_gate: Arc::new(Mutex::new(())),
             stderr: Default::default(),
             closed: CancellationToken::new(),
             owner,
@@ -593,6 +604,9 @@ impl Inner {
             next_id: self.next_id.clone(),
             roots: Arc::new(roots_of(&self.spec)),
             gens: self.gens.clone(),
+            dispatch_gate: self.dispatch_gate.clone(),
+            #[cfg(test)]
+            notification_seen: None,
         }
     }
 
@@ -660,6 +674,7 @@ impl Inner {
         let had = conn.connects > 0;
         Self::teardown(&mut conn).await;
         if had {
+            let _gate = self.dispatch_gate.lock().await;
             self.gens[0].fetch_add(1, Ordering::SeqCst);
             mcp_log(&self.spec.name, "info", "connection lost; reconnecting");
         }
@@ -673,7 +688,10 @@ impl Inner {
     /// `/mcp reconnect`: drop the connection and open a new one.
     pub(crate) async fn reconnect(&self) -> Result<(), String> {
         let mut conn = self.conn.lock().await;
-        self.gens[0].fetch_add(1, Ordering::SeqCst);
+        {
+            let _gate = self.dispatch_gate.lock().await;
+            self.gens[0].fetch_add(1, Ordering::SeqCst);
+        }
         Self::teardown(&mut conn).await;
         self.open(&mut conn).await.map_err(|e| redact_str(&e))?;
         let _ = self.tx.send(Event::Reconnected);
@@ -782,14 +800,40 @@ pub(crate) async fn call_tool(
     name: String,
     args: serde_json::Map<String, serde_json::Value>,
     timeout: Duration,
+    inner: &Inner,
+    expected_generation: Option<u64>,
+) -> Result<serde_json::Value, String> {
+    call_tool_with_before_submit(peer, name, args, timeout, inner, expected_generation, std::future::ready(())).await
+}
+
+async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
+    peer: Peer<RoleClient>,
+    name: String,
+    args: serde_json::Map<String, serde_json::Value>,
+    timeout: Duration,
+    inner: &Inner,
+    expected_generation: Option<u64>,
+    before_submit: F,
 ) -> Result<serde_json::Value, String> {
     let params = CallToolRequestParams::new(name.clone()).with_arguments(args);
     let opts =
         PeerRequestOptions::with_timeout(timeout).reset_timeout_on_progress().with_max_total_timeout(timeout * 10);
-    let handle = peer
-        .send_request_with_option(ClientRequest::CallToolRequest(CallToolRequest::new(params)), opts)
-        .await
-        .map_err(|e| e.to_string())?;
+    let gate = inner.dispatch_gate.lock().await;
+    if expected_generation.is_some_and(|g| inner.tools_generation() != g) {
+        return Err("MCP tool definition changed before dispatch".into());
+    }
+    before_submit.await;
+    // `send_request_with_option` returns once rmcp enqueues the request, before the response.
+    // Its preparation and send may await; hold the same gate as notification invalidation until
+    // this submission point, then release it while the tool runs.
+    let handle = tokio::time::timeout(
+        timeout,
+        peer.send_request_with_option(ClientRequest::CallToolRequest(CallToolRequest::new(params)), opts),
+    )
+    .await
+    .map_err(|_| format!("tools/call {name} could not be submitted within {}ms", timeout.as_millis()))?
+    .map_err(|e| e.to_string())?;
+    drop(gate);
     let mut guard = CancelGuard { peer: Some(peer.clone()), id: handle.id.clone() };
     let res = handle.await_response().await;
     guard.peer = None;
@@ -806,6 +850,150 @@ pub(crate) async fn call_tool(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn notification_between_final_check_and_send_never_enqueues_stale_call() {
+        use rmcp::service::serve_directly_with_ct;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let spec = Spec::parse(serde_json::json!({ "command": "unused" })).unwrap();
+        let inner = Inner::new(spec, None);
+        let (mut remote_write, client_read) = tokio::io::duplex(4096);
+        let (client_write, remote_read) = tokio::io::duplex(4096);
+        let service = serve_directly_with_ct::<RoleClient, _, _, _, _>(
+            inner.handler(),
+            (client_read, client_write),
+            None,
+            CancellationToken::new(),
+        );
+        let peer = service.peer().clone();
+        let expected = inner.tools_generation();
+        // The outer MCP binding has checked `expected` and is paused immediately before
+        // submitting the real rmcp request. A notification wins during that pause.
+        remote_write
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n")
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while inner.tools_generation() == expected {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let sender = inner.clone();
+        let task = tokio::spawn(async move {
+            call_tool(peer, "echo".into(), serde_json::Map::new(), Duration::from_secs(3), &sender, Some(expected))
+                .await
+        });
+        let mut line = String::new();
+        let read =
+            tokio::time::timeout(Duration::from_millis(200), BufReader::new(remote_read).read_line(&mut line)).await;
+        assert!(read.is_err(), "stale call was enqueued after notification: {line}");
+        assert!(task.await.unwrap().unwrap_err().contains("definition changed"));
+    }
+
+    #[tokio::test]
+    async fn notification_overlapping_a_paused_submission_is_ordered_after_enqueue() {
+        use rmcp::service::serve_directly_with_ct;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let spec = Spec::parse(serde_json::json!({ "command": "unused" })).unwrap();
+        let inner = Inner::new(spec, None);
+        let (mut remote_write, client_read) = tokio::io::duplex(4096);
+        let (client_write, remote_read) = tokio::io::duplex(4096);
+        let (seen_tx, mut seen_rx) = mpsc::unbounded_channel();
+        let mut handler = inner.handler();
+        handler.notification_seen = Some(seen_tx);
+        let service = serve_directly_with_ct::<RoleClient, _, _, _, _>(
+            handler,
+            (client_read, client_write),
+            None,
+            CancellationToken::new(),
+        );
+        let peer = service.peer().clone();
+        let sender = inner.clone();
+        let (checked_tx, checked_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            call_tool_with_before_submit(
+                peer,
+                "echo".into(),
+                serde_json::Map::new(),
+                Duration::from_secs(3),
+                &sender,
+                Some(0),
+                async move {
+                    let _ = checked_tx.send(());
+                    let _ = release_rx.await;
+                },
+            )
+            .await
+        });
+        checked_rx.await.unwrap();
+        remote_write
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n")
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), seen_rx.recv()).await.unwrap().unwrap();
+        assert_eq!(inner.tools_generation(), 0, "notification must wait for the checked submission");
+        release_tx.send(()).unwrap();
+        let mut reader = BufReader::new(remote_read);
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line)).await.unwrap().unwrap();
+        let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(request["method"], "tools/call");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while inner.tools_generation() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("notification did not proceed after enqueue");
+        assert!(!task.is_finished(), "the remote tool has not replied yet");
+        let response = serde_json::json!({"jsonrpc":"2.0", "id":request["id"], "result":{"content":[{"type":"text","text":"ok"}]}});
+        remote_write.write_all(format!("{response}\n").as_bytes()).await.unwrap();
+        assert!(task.await.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn tool_submission_releases_gate_before_waiting_for_remote_response() {
+        use rmcp::service::serve_directly_with_ct;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let spec = Spec::parse(serde_json::json!({ "command": "unused" })).unwrap();
+        let inner = Inner::new(spec, None);
+        let (mut remote_write, client_read) = tokio::io::duplex(4096);
+        let (client_write, remote_read) = tokio::io::duplex(4096);
+        let service = serve_directly_with_ct::<RoleClient, _, _, _, _>(
+            inner.handler(),
+            (client_read, client_write),
+            None,
+            CancellationToken::new(),
+        );
+        let peer = service.peer().clone();
+        let sender = inner.clone();
+        let task = tokio::spawn(async move {
+            call_tool(peer, "echo".into(), serde_json::Map::new(), Duration::from_secs(3), &sender, Some(0)).await
+        });
+        let mut line = String::new();
+        let mut reader = BufReader::new(remote_read);
+        tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line)).await.unwrap().unwrap();
+        let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(request["method"], "tools/call");
+        remote_write
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n")
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while inner.tools_generation() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("notification blocked while waiting for the tool response");
+        assert!(!task.is_finished(), "the remote tool has not replied yet");
+        let response = serde_json::json!({"jsonrpc":"2.0", "id":request["id"], "result":{"content":[{"type":"text","text":"ok"}]}});
+        remote_write.write_all(format!("{response}\n").as_bytes()).await.unwrap();
+        assert!(task.await.unwrap().is_ok());
+    }
 
     #[test]
     fn mcp_env_values_convert_scalars_and_reject_tables() {
