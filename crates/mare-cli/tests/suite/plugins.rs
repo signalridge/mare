@@ -313,37 +313,11 @@ async fn large_file_reads_do_not_block_timers() {
 
 /// The builtin `mcp` plugin: a stdio server's tools are registered as `mcp__<server>__<tool>`
 /// (unconfined) and calls go through `tools/call`.
-#[cfg(unix)]
 #[tokio::test]
 async fn mcp_servers_tools_are_registered_and_callable() {
     local(async {
         let env = TestEnv::new().await;
-        let server = env.home.path().join("fake_mcp.py");
-        std::fs::write(
-            &server,
-            r#"import json, sys
-for line in sys.stdin:
-    m = json.loads(line)
-    if "id" not in m:
-        continue
-    if m["method"] == "initialize":
-        r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}}
-    elif m["method"] == "tools/list":
-        r = {"tools": [{"name": "echo", "description": "echo back", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}]}
-    elif m["method"] == "tools/call":
-        r = {"content": [{"type": "text", "text": "echo: " + m["params"]["arguments"]["text"]}]}
-    else:
-        r = None
-    out = {"jsonrpc": "2.0", "id": m["id"]}
-    if r is None:
-        out["error"] = {"code": -32601, "message": "nope"}
-    else:
-        out["result"] = r
-    print(json.dumps(out), flush=True)
-"#,
-        )
-        .unwrap();
-        let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": { "command": "python3", "args": [server.to_string_lossy()], "tier": "direct" } } } } });
+        let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": { "command": fake_mcp_bin(), "args": ["simple"], "tier": "direct" } } } } });
         let h = env.host().config(cfg).no_session().build().await;
         expose(&h);
         wait_until(15, "the MCP tool to be registered", || {
@@ -366,51 +340,13 @@ for line in sys.stdin:
     .await
 }
 
-/// A stdio MCP server for the tier tests: appends a line to `log` every time it starts, waits
-/// `delay` seconds before answering `initialize`, and has `echo` and `shout` tools.
-#[cfg(unix)]
-fn tiered_mcp_server(env: &TestEnv) -> (std::path::PathBuf, std::path::PathBuf) {
-    let server = env.home.path().join("tiered_mcp.py");
-    let log = env.home.path().join("tiered_mcp.log");
-    std::fs::write(
-        &server,
-        r#"import json, os, sys, time
-open(sys.argv[1], "a").write("start\n")
-delay = float(sys.argv[2])
-release = sys.argv[3] if len(sys.argv) > 3 else None
-for line in sys.stdin:
-    m = json.loads(line)
-    if "id" not in m:
-        continue
-    if m["method"] == "initialize":
-        time.sleep(delay)
-        # parked until the test creates the release file (60 s cap, so a hang ends)
-        for _ in range(3000):
-            if release is None or os.path.exists(release):
-                break
-            time.sleep(0.02)
-        r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}}
-    elif m["method"] == "tools/list":
-        r = {"tools": [
-            {"name": "echo", "description": "echo text back", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}},
-            {"name": "shout", "description": "upper-case text", "inputSchema": {"type": "object"}}]}
-    elif m["method"] == "tools/call":
-        r = {"content": [{"type": "text", "text": "echo: " + m["params"]["arguments"].get("text", "")}]}
-    else:
-        r = None
-    out = {"jsonrpc": "2.0", "id": m["id"]}
-    if r is None:
-        out["error"] = {"code": -32601, "message": "nope"}
-    else:
-        out["result"] = r
-    print(json.dumps(out), flush=True)
-"#,
-    )
-    .unwrap();
-    (server, log)
+/// A stdio MCP server for the tier tests (`mare-test-mcp tiered <log> <delay> [release]`): appends
+/// a line to `log` every time it starts, waits `delay` seconds before answering `initialize`, and
+/// has `echo` and `shout` tools.
+fn tiered_mcp_server(env: &TestEnv) -> (&'static str, std::path::PathBuf) {
+    (fake_mcp_bin(), env.home.path().join("tiered_mcp.log"))
 }
 
-#[cfg(unix)]
 fn starts(log: &std::path::Path) -> usize {
     std::fs::read_to_string(log).map(|s| s.lines().count()).unwrap_or(0)
 }
@@ -419,14 +355,13 @@ fn starts(log: &std::path::Path) -> usize {
 /// `tool_search` is. A search connects the server (first use, no cached list yet) and loads the
 /// matching tool — declared from the next request on (the tools generation moves) — and the tool
 /// is callable.
-#[cfg(unix)]
 #[tokio::test]
 async fn mcp_deferred_tools_stay_hidden_until_tool_search_loads_them() {
     local(async {
         let env = TestEnv::new().await;
         let (server, log) = tiered_mcp_server(&env);
         let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": {
-            "command": "python3", "args": [server.to_string_lossy(), log.to_string_lossy(), "0"],
+            "command": server, "args": ["tiered", log.to_string_lossy(), "0"],
             "tools": { "shout": "hidden" } } } } } });
         let h = env.host().config(cfg).no_session().build().await;
         expose(&h);
@@ -458,14 +393,13 @@ async fn mcp_deferred_tools_stay_hidden_until_tool_search_loads_them() {
 
 /// A deferred server whose tool list is cached from an earlier run: tool_search answers from the
 /// cache without starting it, and the server starts when a loaded tool is first called.
-#[cfg(unix)]
 #[tokio::test]
 async fn mcp_non_direct_servers_connect_on_first_use() {
     local(async {
         let env = TestEnv::new().await;
         let (server, log) = tiered_mcp_server(&env);
         let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": {
-            "command": "python3", "args": [server.to_string_lossy(), log.to_string_lossy(), "0"] } } } } });
+            "command": server, "args": ["tiered", log.to_string_lossy(), "0"] } } } } });
         // first run: the search connects and the tool list is cached before the next request
         let h = env.host().config(cfg.clone()).no_session().build().await;
         expose(&h);
@@ -509,7 +443,6 @@ async fn mcp_non_direct_servers_connect_on_first_use() {
 /// Ordering, not timing: the server's `initialize` answer is parked until the test creates a
 /// release file. A `direct` prompt must build its request (and finish) while the connect is still
 /// parked; a `required` one must not have built a request when the test releases it.
-#[cfg(unix)]
 #[tokio::test]
 async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
     local(async {
@@ -518,8 +451,8 @@ async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
             let (server, log) = tiered_mcp_server(&env);
             let release = env.home.path().join("mcp-release");
             let cfg = serde_json::json!({ "plugins": { "mcp": { "servers": { "fake": {
-                "command": "python3",
-                "args": [server.to_string_lossy(), log.to_string_lossy(), "0", release.to_string_lossy()],
+                "command": server,
+                "args": ["tiered", log.to_string_lossy(), "0", release.to_string_lossy()],
                 "tier": "direct", "required": required } } } } });
             let script = serde_json::json!([{ "text": "first" }, { "text": "second" }]);
             let h = env.host().faux(script).config(cfg).no_session().build().await;
@@ -588,57 +521,20 @@ async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
 }
 
 /// Streamable HTTP through `mare.mcp` (rmcp): headers from the config reach the server, tools are
-/// registered and callable. The server is a tiny Python mock that answers JSON (no SSE).
-#[cfg(unix)]
+/// registered and callable. The server is a tiny mock (`mare-test-mcp http`) that answers JSON
+/// (no SSE).
 #[tokio::test]
 async fn mcp_http_servers_tools_are_registered_and_callable() {
     local(async {
         let env = TestEnv::new().await;
-        let script = env.home.path().join("http_mcp.py");
         let port_file = env.home.path().join("port");
         let headers_file = env.home.path().join("headers");
-        std::fs::write(
-            &script,
-            format!(
-                r#"import json, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
-class H(BaseHTTPRequestHandler):
-    def log_message(self, *a): pass
-    def do_GET(self):
-        self.send_response(405); self.end_headers()
-    def do_DELETE(self):
-        self.send_response(200); self.end_headers()
-    def do_POST(self):
-        open({headers:?}, "a").write(self.headers.get("x-team", "") + "\n")
-        m = json.loads(self.rfile.read(int(self.headers["content-length"])))
-        if "id" not in m:
-            self.send_response(202); self.end_headers(); return
-        if m["method"] == "initialize":
-            r = {{"protocolVersion": m["params"]["protocolVersion"], "capabilities": {{"tools": {{}}}}, "serverInfo": {{"name": "http-fake", "version": "1"}}}}
-        elif m["method"] == "tools/list":
-            r = {{"tools": [{{"name": "add", "description": "add numbers", "inputSchema": {{"type": "object", "properties": {{"a": {{"type": "number"}}, "b": {{"type": "number"}}}}}}}}]}}
-        elif m["method"] == "tools/call":
-            a = m["params"]["arguments"]
-            r = {{"content": [{{"type": "text", "text": str(a["a"] + a["b"])}}]}}
-        else:
-            r = {{}}
-        body = json.dumps({{"jsonrpc": "2.0", "id": m["id"], "result": r}}).encode()
-        self.send_response(200)
-        self.send_header("content-type", "application/json")
-        self.send_header("mcp-session-id", "s1")
-        self.send_header("content-length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-s = HTTPServer(("127.0.0.1", 0), H)
-open({port:?}, "w").write(str(s.server_port))
-s.serve_forever()
-"#,
-                headers = headers_file.to_string_lossy(),
-                port = port_file.to_string_lossy()
-            ),
-        )
-        .unwrap();
-        let mut child = std::process::Command::new("python3").arg(&script).spawn().unwrap();
+        let mut child = std::process::Command::new(fake_mcp_bin())
+            .arg("http")
+            .arg(&headers_file)
+            .arg(&port_file)
+            .spawn()
+            .unwrap();
         let t0 = std::time::Instant::now();
         let port = loop {
             if let Ok(p) = std::fs::read_to_string(&port_file)
