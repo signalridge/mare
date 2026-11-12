@@ -289,8 +289,15 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         r#"local exec = ...
         local open, lines, output, remove, rename = io.open, io.lines, io.output, os.remove, os.rename
         local popen, execute = io.popen, os.execute
-        local function mode_op(m) return (m and m:find("[wa+]")) and "write" or "read" end
-        rawset(io, "open", function(path, m) exec.check(mode_op(m), path) return open(path, m) end)
+        rawset(io, "open", function(path, m)
+            -- Update modes can read as well as write. Check before opening, since w+
+            -- truncates the file as part of opening it.
+            if not m or m:find("r", 1, true) or m:find("+", 1, true) then exec.check("read", path) end
+            if m and (m:find("w", 1, true) or m:find("a", 1, true) or m:find("+", 1, true)) then
+                exec.check("write", path)
+            end
+            return open(path, m)
+        end)
         rawset(io, "lines", function(path, ...) if path then exec.check("read", path) end return lines(path, ...) end)
         rawset(io, "output", function(f) if type(f) == "string" then exec.check("write", f) end return output(f) end)
         rawset(os, "remove", function(path) exec.check("write", path) return remove(path) end)

@@ -85,6 +85,47 @@ async fn tool_cannot_write_outside_the_workspace_by_any_route() {
 }
 
 #[tokio::test]
+async fn io_update_modes_require_read_and_write_before_opening() {
+    local(async {
+        let env = TestEnv::new().await;
+        let outside_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let outside = dunce::canonicalize(outside_dir.path()).unwrap();
+        let secret = outside.join("secret");
+        std::fs::write(&secret, "secret").unwrap();
+        let script = json!([{ "tool_calls": [{ "name": "io_modes", "arguments": {} }] }, { "text": "done" }]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        global(&h, "OUT", outside.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"
+            mare.proc.sandbox.set_current({ level = "workspace-write", writable = { OUT },
+                restrict_read = true, reads_pinned = true, readable = { "." } })
+            T:register(C, "io_modes", {
+                description = "x", parameters = { type = "object", properties = {} },
+                execute = function()
+                    local results = {}
+                    for _, mode in ipairs({ "r", "r+", "w+", "a+" }) do
+                        local ok = pcall(io.open, OUT .. "/secret", mode)
+                        results[#results + 1] = mode .. "=" .. tostring(ok)
+                    end
+                    return table.concat(results, ",")
+                end,
+            })
+        "#,
+        )
+        .await;
+        let dump = h.prompt("go", json!({})).await.unwrap().to_string();
+        for mode in ["r", "r+", "w+", "a+"] {
+            assert!(dump.contains(&format!("{mode}=false")), "{dump}");
+        }
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "secret", "w+ must not truncate before denial");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn policy_hook_timeout_denies_the_tool() {
     local(async {
         let env = TestEnv::new().await;
