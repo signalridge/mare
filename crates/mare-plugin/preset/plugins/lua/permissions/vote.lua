@@ -80,7 +80,7 @@ return function(D)
 		if SHELL_TOOLS[call.name] and type(args.command) == "string" then
 			sv = shell_verdict(call, args.command)
 			-- the segment a new rule would cover: the only segment, or the only unmatched one
-			if sv.parsed.analyzable then
+			if sv.parsed.analyzable and not sv.parsed.script then
 				for _, sg in ipairs(sv.segs) do
 					if #sv.segs == 1 or not (sg.rule and sg.rule.decision == "allow") then
 						argv = argv == nil and sg.argv or false
@@ -175,10 +175,10 @@ return function(D)
 		-- tools key on their exact arguments: one approved edit never approves all edits (that
 		-- is the separate "always allow" option below)
 		local key_cmd
-		if sv and sv.parsed.analyzable then
+		if sv and sv.parsed.analyzable and not sv.parsed.script then
 			local ps = {}
 			for _, sg in ipairs(sv.segs) do
-				ps[#ps + 1] = table.concat(norm_argv(sg.argv), "\0")
+				ps[#ps + 1] = tostring(sg.op or "") .. "\0" .. table.concat(norm_argv(sg.argv), "\0")
 			end
 			key_cmd = table.concat(ps, " ; ")
 		elseif sv then
@@ -286,11 +286,11 @@ return function(D)
 			end
 			return v
 		end
-		if P.session_cache[key] then
-			return auto_allow("session approval", sandbox)
-		end
 		if rule and rule.decision == "prompt" then
 			return ask("a rule asks before this command")
+		end
+		if P.session_cache[key] then
+			return auto_allow("session approval", sandbox)
 		end
 		if info.unconfined then
 			return ask("not confined by the local sandbox")

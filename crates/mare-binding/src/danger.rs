@@ -205,7 +205,7 @@ fn exec_match(argv: &[String], depth: usize, windows: bool) -> Option<Match> {
         "rm" if rm_forced(rest) => return Some(Match::ForcedRm),
         // wrappers that run their operand: skip their own options (and option values), then
         // check the wrapped command
-        "sudo" | "doas" | "env" | "command" | "exec" | "nohup" | "nice" | "timeout" | "xargs" | "time" | "stdbuf" => {
+        _ if is_wrapper(&cmd) => {
             let i = wrapped_start(&cmd, rest);
             return exec_match(&rest[i.min(rest.len())..], depth + 1, windows);
         }
@@ -266,6 +266,40 @@ fn exec_match(argv: &[String], depth: usize, windows: bool) -> Option<Match> {
         }
     }
     None
+}
+
+/// Wrappers shared by dangerous-command analysis and permission rule parsing.
+fn is_wrapper(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "sudo"
+            | "doas"
+            | "env"
+            | "command"
+            | "exec"
+            | "nohup"
+            | "nice"
+            | "timeout"
+            | "xargs"
+            | "time"
+            | "stdbuf"
+            | "chronic"
+    )
+}
+
+/// Peel known command wrappers for conservative deny/prompt matching. Never use this for allow rules.
+pub fn unwrap_argv(argv: &[String]) -> Vec<String> {
+    let mut rest = argv;
+    for _ in 0..MAX_DEPTH {
+        let Some(first) = rest.first() else { break };
+        let name = base(first);
+        if !is_wrapper(&name) || rest.len() < 2 {
+            break;
+        }
+        let offset = wrapped_start(&name, &rest[1..]);
+        rest = &rest[(1 + offset).min(rest.len())..];
+    }
+    rest.to_vec()
 }
 
 /// Index of the wrapped command in a wrapper's arguments: its options, the values of options

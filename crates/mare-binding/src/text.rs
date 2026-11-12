@@ -389,6 +389,7 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             let segs = lua.create_table()?;
             for s in p.segments {
                 let seg = lua.create_table()?;
+                seg.set("unwrapped", crate::danger::unwrap_argv(&s.argv))?;
                 seg.set("argv", s.argv)?;
                 seg.set("op", s.op)?;
                 segs.push(seg)?;

@@ -154,7 +154,8 @@ function mare.text.shell_split(cmd) end
 ---@param cmd string
 --- `safe_sinks`: extra fixed redirect targets that keep a command analyzable (e.g. "/dev/stderr").
 ---@param opts? {shell?: "bash"|"powershell", budget_ms?: integer, max_nodes?: integer, safe_sinks?: string[]}
----@return {analyzable: boolean, reason?: string, segments: {argv: string[], op?: "&&"|"||"|";"|"|"}[], script?: string}
+--- Each segment's `unwrapped` is for conservative denial/prompt matching, never allow rules.
+---@return {analyzable: boolean, reason?: string, segments: {argv: string[], unwrapped: string[], op?: "&&"|"||"|";"|"|"}[], script?: string}
 function mare.text.shell_parse(cmd, opts) end
 --- Built-in dangerous-command rules (Codex command_safety; SPEC §5.9 part 5.5): the rule a
 --- command hits ("forced_rm": rm -f/--force or find -delete anywhere, through sudo/env/trap/

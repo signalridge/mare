@@ -3,7 +3,7 @@
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local copy, all_rules = D.copy, D.all_rules
-	local norm_argv, argv_match = D.argv.norm_argv, D.argv.argv_match
+	local norm_argv, argv_match, exe_key = D.argv.norm_argv, D.argv.argv_match, D.argv.exe_key
 
 	--- the first argv rule matching one segment's argv
 	-- several rules can match one command: the strictest wins, whatever their order or
@@ -19,9 +19,15 @@ return function(D)
 		return best
 	end
 	local tighten_parse
-	local function rule_for(argv)
+	local function rule_for(seg, nested_shell)
 		return strictest(function(r)
-			return r.argv and argv_match(r, argv)
+			if not r.argv or (nested_shell and r.decision == "allow") then
+				return false
+			end
+			if r.decision == "allow" then
+				return argv_match(r, seg.argv, seg.argv)
+			end
+			return argv_match(r, seg.argv, seg.argv) or argv_match(r, seg.argv, seg.unwrapped or seg.argv)
 		end)
 	end
 	--- tool-level rule (unconfined tools allow-listed by name)
@@ -108,13 +114,20 @@ return function(D)
 		if not parsed.analyzable then
 			-- allow rules never apply; a forbidden/prompt rule whose command word appears
 			-- anywhere in the text still asks (unanalyzable syntax must not dodge it)
-			local words = mare.text.shell_split(command) or {}
+			local _, commands = mare.text.dangerous(command, { shell = shell })
 			local seen = {}
-			for _, w in ipairs(words) do
-				seen[w] = true
+			for _, argv in ipairs(commands or {}) do
+				if argv[1] then
+					seen[exe_key(argv[1])] = true
+				end
+			end
+			-- A syntax error or unsupported shell may have no literal parse. Over-reporting
+			-- command-like words is safe for deny/prompt rules; it must never grant an allow.
+			for word in command:gmatch("[^%s;&|()<>\"'`]+") do
+				seen[exe_key(word)] = true
 			end
 			for _, r in ipairs(all_rules()) do
-				if r.argv and r.argv[1] and seen[r.argv[1]] and r.decision ~= "allow" then
+				if r.argv and r.argv[1] and seen[exe_key(r.argv[1])] and r.decision ~= "allow" then
 					v.decision, v.rule = "prompt", r
 					break
 				end
@@ -129,7 +142,7 @@ return function(D)
 		local all_allow, scope_ok, scope = true, true, nil
 		for i, seg in ipairs(parsed.segments) do
 			-- a segment a plugin marked not analyzable never matches an allow rule
-			local r = rule_for(seg.argv)
+			local r = rule_for(seg, parsed.script ~= nil)
 			if seg.unanalyzable and r and r.decision == "allow" then
 				r = nil
 			end
@@ -190,7 +203,7 @@ return function(D)
 	end
 
 	--- "git push" — the command prefix offered for "always allow" rules (after normalizing the
-	--- executable and peeling wrappers). nil when the command is too general to become a
+	--- executable without peeling wrappers). nil when the command is too general to become a
 	--- rule: interpreters and wrappers run anything, and a bare `git`/`npm`… covers every
 	--- subcommand (Codex core/src/exec_policy.rs:53-100, :949 banned prefixes)
 	local NEVER_RULE = {}

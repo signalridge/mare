@@ -131,6 +131,69 @@ async fn sequences_match_rules_per_segment() {
     .await
 }
 
+/// Allow rules cannot be borrowed by wrappers that change execution or its environment.
+#[tokio::test]
+async fn wrapped_commands_do_not_borrow_allow_rules_and_denies_still_match() {
+    local(async {
+        let env = TestEnv::new().await;
+        let rules = json!([
+            { "argv": ["git", "status"], "decision": "allow", "scope": "all" },
+            { "argv": ["git", "push"], "decision": "forbidden" },
+            { "argv": ["sudo", "git", "config"], "decision": "forbidden" },
+        ]);
+        let h = host(&env, true, json!({ "rules": rules }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let (ordinary, wrapped, denied, dynamic, wrapper_rule): (String, String, String, String, String) = eval(
+            &h,
+            r#"
+            local function verdict(command) return VOTE(BASH(command, "all", "test")).decision end
+            local a = {}
+            for _, command in ipairs({
+                "env -S 'sh -c id' git status", "env PATH=/tmp/evil git status",
+                "env -C /tmp git status", "sudo git status", "xargs git status",
+                "bash -lc 'git status'",
+            }) do a[#a + 1] = verdict(command) end
+            return verdict("git status"), table.concat(a, ","), verdict("sudo --user nobody git push"),
+                   verdict("/usr/bin/git push $(echo origin)"), verdict("sudo git config")"#,
+        )
+        .await;
+        assert_eq!(ordinary, "allow");
+        assert_eq!(wrapped, "ask,ask,ask,ask,ask,ask");
+        assert_eq!(denied, "deny");
+        assert_eq!(dynamic, "ask");
+        assert_eq!(wrapper_rule, "deny", "explicit wrapper denial still applies");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn session_approval_does_not_cross_a_wrapper_or_nested_shell_boundary() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let (first, same, wrapped, nested, offered): (String, String, String, String, bool) = eval(
+            &h,
+            r#"
+            local function call(cmd) return BASH(cmd) end
+            local info = { side_effect = "write" }
+            local c = call("git status")
+            local first = VOTE(c, info).decision
+            C:emit("tool/approval-result", { call = c, decision = "allow_session", info = info })
+            local same = VOTE(call("git status"), info).decision
+            local wrapped = VOTE(call("sudo git status"), info).decision
+            local nested = VOTE(call("bash -lc 'git status'"), info)
+            return first, same, wrapped, nested.decision, nested.amendment ~= nil"#,
+        )
+        .await;
+        assert_eq!((first.as_str(), same.as_str(), wrapped.as_str(), nested.as_str()), ("ask", "allow", "ask", "ask"));
+        assert!(!offered, "a nested shell must not offer a rule for its inner command");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn unanalyzable_commands_never_match_allow_rules() {
     local(async {
@@ -150,7 +213,8 @@ async fn unanalyzable_commands_never_match_allow_rules() {
                       d.decision, d.reason"#,
         )
         .await;
-        assert_eq!((subst.as_str(), nested.as_str(), sink.as_str()), ("ask", "allow", "allow"));
+        // S1: the login shell is the outer command and cannot borrow the inner git allow rule.
+        assert_eq!((subst.as_str(), nested.as_str(), sink.as_str()), ("ask", "ask", "allow"));
         // a forbidden command hidden behind unanalyzable syntax still asks (never allowed)
         assert_eq!(dodge, "ask");
         assert!(why.contains("not analyzable: command substitution"), "{why}");

@@ -17,11 +17,8 @@ return function(D)
 		local p = mare.fs.resolve((pattern:gsub("/%*%*$", "")))
 		return here == p or string.sub(here, 1, #p + 1) == p .. "/"
 	end
-	-- argv[0] as rules see it (Codex execpolicy policy.rs:24-31, :137 and
-	-- is_dangerous_command.rs executable_name_lookup_key): basename, no backslash escapes,
-	-- case-folded where the file system is case-insensitive; known wrappers are peeled off so
-	-- `/usr/bin/git push`, `env git push`, `sudo -u x git push`, `command git push`, `g\it push`
-	-- and (macOS/Windows) `Git push` all match a `git push` rule
+	-- Executable key (Codex execpolicy): basename and platform case normalization.
+	-- Only deny/prompt matching may use the core's unwrapped command.
 	local FOLD = mare.os == "macos" or mare.os == "windows"
 	local function exe_key(w)
 		w = tostring(w or ""):gsub("\\", "")
@@ -31,71 +28,19 @@ return function(D)
 		end
 		return FOLD and w:lower() or w
 	end
-	-- wrappers and how many of their own operands to skip (flags taking a value)
-	local WRAP_OPTS = {
-		env = { ["-u"] = 1, ["--unset"] = 1, ["-C"] = 1, ["--chdir"] = 1, ["-S"] = 1, ["--split-string"] = 1 },
-		sudo = {
-			["-u"] = 1,
-			["-g"] = 1,
-			["-U"] = 1,
-			["-C"] = 1,
-			["-D"] = 1,
-			["-h"] = 1,
-			["-p"] = 1,
-			["-r"] = 1,
-			["-t"] = 1,
-		},
-		doas = { ["-u"] = 1, ["-C"] = 1 },
-		nice = { ["-n"] = 1, ["--adjustment"] = 1 },
-		timeout = { ["-s"] = 1, ["--signal"] = 1, ["-k"] = 1, ["--kill-after"] = 1 },
-		xargs = { ["-I"] = 1, ["-L"] = 1, ["-n"] = 1, ["-P"] = 1, ["-s"] = 1, ["-d"] = 1, ["-E"] = 1, ["-a"] = 1 },
-		command = {},
-		exec = { ["-a"] = 1 },
-		nohup = {},
-		time = {},
-		stdbuf = {},
-		chronic = {},
-	}
+	-- Allow rules and session approvals keep the original execution argv.
 	local function norm_argv(argv)
-		local i, n = 1, #argv
-		for _ = 1, 8 do
-			local w = exe_key(argv[i])
-			local opts = WRAP_OPTS[w]
-			if not opts or i >= n then
-				break
-			end
-			i = i + 1
-			while i <= n do
-				local a = tostring(argv[i])
-				if opts[a] then
-					i = i + 2
-				elseif a == "--" then
-					i = i + 1
-					break
-				elseif a:match("^%-") or (w == "env" and a:match("^[%w_]+=")) then
-					i = i + 1
-				elseif w == "timeout" and a:match("^[%d%.]+[smhd]?$") then
-					i = i + 1 -- the duration
-					break
-				else
-					break
-				end
-			end
-		end
 		local out = {}
-		for j = i, n do
-			out[#out + 1] = argv[j]
-		end
-		if out[1] then
-			out[1] = exe_key(out[1])
+		for i, word in ipairs(argv) do
+			out[i] = i == 1 and exe_key(word) or word
 		end
 		return out
 	end
-	local function argv_match(rule, argv)
+	local function argv_match(rule, argv, unwrapped)
 		if type(rule.argv) ~= "table" or #rule.argv == 0 then
 			return false
 		end
-		argv = norm_argv(argv)
+		argv = norm_argv(rule.decision ~= "allow" and unwrapped or argv)
 		if #argv < #rule.argv then
 			return false
 		end
@@ -115,5 +60,5 @@ return function(D)
 		return glob_ok(rule.cwd)
 	end
 
-	return { norm_argv = norm_argv, argv_match = argv_match }
+	return { norm_argv = norm_argv, argv_match = argv_match, exe_key = exe_key }
 end
