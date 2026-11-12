@@ -31,6 +31,13 @@ return function(D)
 	local session_fork_all -- defined with the service below (fork of a locked session)
 	local load_opened -- the rest of load_file, once the open was tried
 	local function load_file(path, known)
+		local drained, drain_err = D.store.drain_side()
+		if not drained then
+			if mare.ui.connected() then
+				ui.notify(drain_err, "warning")
+			end
+			error(drain_err, 0)
+		end
 		-- one writer per session (SPEC §3.6): take the lock first — `open` validates the file,
 		-- migrates an old format and repairs a torn tail under it — and only then read. A file
 		-- locked elsewhere or damaged (a bad line that isn't a torn tail) is left untouched; the
@@ -334,6 +341,13 @@ return function(D)
 		return load_file(path)
 	end
 	function session.new(_, _)
+		local drained, drain_err = D.store.drain_side()
+		if not drained then
+			if mare.ui.connected() then
+				ui.notify(drain_err, "warning")
+			end
+			error(drain_err, 0)
+		end
 		reset()
 		if sandbox_base ~= nil then
 			sandbox_apply(nil)

@@ -120,6 +120,227 @@ async fn new_does_not_reset_a_different_session_while_waiting() {
 }
 
 #[tokio::test]
+async fn new_cancels_and_drains_a_running_side_request_before_switching() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "initial reply" }])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "U", h.service_table("usage").unwrap());
+        h.prompt("old session", json!({})).await.unwrap();
+        let old_id: String = eval(&h, "return S:info(nil).id").await;
+        exec(&h, r#"
+            SIDE_STARTED, SIDE_DONE, SIDE_CANCELLED = false, false, false
+            L:register_provider(C, {
+                name = "sideprobe", is_configured = function() return true end,
+                models = { { id = "m", name = "Side Probe", context_window = 100000, max_output = 4096 } },
+                stream = function(req)
+                    SIDE_STARTED = true
+                    mare.task.sleep(150)
+                    SIDE_CANCELLED = req.cancel and req.cancel:is_cancelled() or false
+                    return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "side answer" } },
+                        usage = { input = 50, output = 5, cache_read = 0, cache_write = 0 } }
+                end,
+            })
+            C:spawn(function()
+                L:complete(nil, { model = L:resolve(nil, "sideprobe/m"), purpose = "btw",
+                    messages = { { role = "user", content = { { type = "text", text = "side question" } } } }, tools = {} })
+                SIDE_DONE = true
+            end)"#).await;
+        wait_until(5, "side request starts", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return SIDE_STARTED").await }
+        }).await;
+        exec(&h, r#"CM:run(nil, "/new")"#).await;
+        let id_during: String = eval(&h, "return S:info(nil).id").await;
+        assert_eq!(id_during, old_id, "the old session must remain until the side request is drained");
+        global(&h, "OLD_ID", old_id);
+        wait_until(5, "side request drains and session changes", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return SIDE_DONE and S:info(nil).id ~= OLD_ID").await }
+        }).await;
+        let (cancelled, side): (bool, i64) = eval(&h, "return SIDE_CANCELLED, U:totals(nil).side_requests").await;
+        assert!(cancelled, "the old session's side request must receive cancellation");
+        assert_eq!(side, 0, "late old-session usage must not enter new session totals");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn direct_session_switches_drain_side_requests_before_closing_the_old_log() {
+    local(async {
+        for action in ["new", "load", "fork"] {
+            let env = TestEnv::new().await;
+            let target = env.write_session("target.jsonl", &[]);
+            let h = env.host().faux(json!([{ "text": "initial reply" }])).build().await;
+            expose(&h);
+            global(&h, "L", h.service_table("llm").unwrap());
+            global(&h, "TARGET", target.to_string_lossy().to_string());
+            h.prompt("old session", json!({})).await.unwrap();
+            let old_id: String = eval(&h, "return S:info(nil).id").await;
+            exec(&h, r#"
+                SIDE_STARTED, SIDE_DONE, SIDE_CANCELLED = false, false, false
+                L:register_provider(C, {
+                    name = "sideprobe", is_configured = function() return true end,
+                    models = { { id = "m", name = "Side Probe", context_window = 100000, max_output = 4096 } },
+                    stream = function(req)
+                        SIDE_STARTED = true
+                        mare.task.sleep(150)
+                        SIDE_CANCELLED = req.cancel and req.cancel:is_cancelled() or false
+                        return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "side" } },
+                            usage = { input = 51, output = 5, cache_read = 0, cache_write = 0 } }
+                    end,
+                })
+                C:spawn(function()
+                    L:complete(nil, { model = L:resolve(nil, "sideprobe/m"), purpose = "btw",
+                        messages = { { role = "user", content = { { type = "text", text = "side question" } } } }, tools = {} })
+                    SIDE_DONE = true
+                end)"#).await;
+            wait_until(5, "side request starts", || {
+                let h = h.clone();
+                async move { eval::<bool>(&h, "return SIDE_STARTED").await }
+            }).await;
+            let command = match action {
+                "new" => "S:new(nil)",
+                "load" => "S:load(nil, TARGET)",
+                "fork" => "S:fork(nil, nil, true)",
+                _ => unreachable!(),
+            };
+            exec(&h, command).await;
+            let (id, done, cancelled): (String, bool, bool) =
+                eval(&h, "return S:info(nil).id, SIDE_DONE, SIDE_CANCELLED").await;
+            assert_ne!(id, old_id, "{action}");
+            assert!(done && cancelled, "{action}: side request must be cancelled and drained");
+            h.shutdown().await;
+        }
+    }).await
+}
+
+#[tokio::test]
+async fn new_cancels_running_compaction_before_switching() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "text": format!("first answer {}", "work ".repeat(1000)) },
+            { "text": format!("second answer {}", "work ".repeat(1000)) },
+            { "text": "slow summary ".repeat(1000), "delay_ms": 10 }
+        ]);
+        let cfg = json!({ "plugins": { "compact": { "auto": false, "keep_recent_tokens": 1, "stages": ["local"] } } });
+        let h = env.host().faux(script).config(cfg).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        h.prompt("first question", json!({})).await.unwrap();
+        h.prompt("second question", json!({})).await.unwrap();
+        let (old_id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+        global(&h, "OLD_ID", old_id.clone());
+        exec(&h, r#"CM:run(nil, "/compact")"#).await;
+        wait_until(5, "compaction side request", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return K:busy(nil) and L:side_requests_pending(nil, OLD_ID)").await }
+        })
+        .await;
+        exec(&h, r#"CM:run(nil, "/new")"#).await;
+        wait_until(5, "compaction stops before the session switch", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return not K:busy(nil) and S:info(nil).id ~= OLD_ID").await }
+        })
+        .await;
+        let old_log = std::fs::read_to_string(old_path).unwrap();
+        assert!(!old_log.contains("\"type\":\"compaction\""), "cancelled compaction must not commit: {old_log}");
+        assert_eq!(eval::<i64>(&h, "return #A:messages(nil)").await, 0, "new session starts empty");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn queued_side_commands_do_not_start_in_a_replaced_session() {
+    local(async {
+        for command in ["/btw question", "/compact"] {
+            let env = TestEnv::new().await;
+            let h = env.host().faux(json!([])).build().await;
+            expose(&h);
+            fake_ui(&h).await;
+            global(&h, "CM", h.service_table("commands").unwrap());
+            global(&h, "K", h.service_table("compact").unwrap());
+            global(&h, "L", h.service_table("llm").unwrap());
+            global(&h, "COMMAND", command.to_string());
+            exec(
+                &h,
+                r#"
+                CALLS = 0
+                K.run = function() CALLS = CALLS + 1; return true end
+                L.complete = function()
+                    CALLS = CALLS + 1
+                    return { stop_reason = "stop", content = { { type = "text", text = "answer" } } }
+                end
+                CM:run(nil, COMMAND)
+                CM:run(nil, "/new")"#,
+            )
+            .await;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            assert_eq!(eval::<i64>(&h, "return CALLS").await, 0, "{command} must not start in the new session");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn new_refuses_to_switch_when_a_side_request_ignores_cancellation() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "initial reply" }])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "U", h.service_table("usage").unwrap());
+        h.prompt("old session", json!({})).await.unwrap();
+        let old_id: String = eval(&h, "return S:info(nil).id").await;
+        exec(&h, r#"
+            SIDE_STARTED, SIDE_DONE = false, false
+            L:register_provider(C, {
+                name = "slow-side", is_configured = function() return true end,
+                models = { { id = "m", name = "Slow Side", context_window = 100000, max_output = 4096 } },
+                stream = function()
+                    SIDE_STARTED = true
+                    mare.task.sleep(1300)
+                    return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "side" } },
+                        usage = { input = 51, output = 5, cache_read = 0, cache_write = 0 } }
+                end,
+            })
+            C:spawn(function()
+                L:complete(nil, { model = L:resolve(nil, "slow-side/m"), purpose = "btw",
+                    messages = { { role = "user", content = { { type = "text", text = "side question" } } } }, tools = {} })
+                SIDE_DONE = true
+            end)"#).await;
+        wait_until(5, "side request starts", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return SIDE_STARTED").await }
+        }).await;
+        exec(&h, r#"CM:run(nil, "/new")"#).await;
+        wait_until(5, "side cancellation timeout", || {
+            let h = h.clone();
+            async move { notices(&h).await.contains("side requests did not stop in time") }
+        }).await;
+        assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, old_id);
+        wait_until(5, "the late side result", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return SIDE_DONE").await }
+        }).await;
+        assert_eq!(eval::<i64>(&h, "return U:totals(nil).side_requests").await, 1);
+        assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, old_id);
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
 async fn deleting_a_session_takes_its_lock_and_writes_a_tombstone() {
     local(async {
         let env = TestEnv::new().await;

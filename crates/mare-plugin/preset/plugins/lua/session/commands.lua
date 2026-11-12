@@ -36,10 +36,15 @@ return function(D)
 				ui.notify("A new session is already waiting for the current turn to stop", "warning")
 				return
 			end
-			if ctx.agent:busy() then
+			local was_busy = ctx.agent:busy()
+			local side_pending = D.store.requests_pending(S.id)
+			if was_busy or side_pending then
 				local old_id, old_end = S.id, ended
 				new_pending = true
-				local aborted, abort_err = pcall(ctx.agent.abort, ctx.agent)
+				local aborted, abort_err = true, nil
+				if was_busy then
+					aborted, abort_err = pcall(ctx.agent.abort, ctx.agent)
+				end
 				if not aborted then
 					new_pending = false
 					ui.notify("Could not cancel the previous turn: " .. tostring(abort_err), "warning")
@@ -47,15 +52,11 @@ return function(D)
 				end
 				ctx:spawn(function()
 					local ok, err = pcall(function()
-						local deadline = mare.task.clock() + 1000
-						while ended == old_end or ctx.agent:busy() do
-							if mare.task.clock() >= deadline then
-								return "Could not start a new session: the previous turn did not stop in time"
-							end
-							mare.task.sleep(10)
-						end
-						if S.id ~= old_id or ctx.agent:busy() then
-							return "Could not start a new session: the active session changed"
+						local drained, why = D.store.drain_side(function()
+							return (was_busy and ended == old_end) or ctx.agent:busy()
+						end, old_id)
+						if not drained then
+							return why
 						end
 						session.new(session, ctx)
 						ui.clear()
@@ -432,7 +433,11 @@ return function(D)
 				ui.notify("No model available", "warning")
 				return
 			end
+			local owner = S.id
 			ctx:spawn(function()
+				if S.id ~= owner then
+					return
+				end
 				-- the conversation as plain text (newest kept when long): no tool
 				-- declarations, so any provider accepts it
 				local parts = {}
@@ -471,6 +476,9 @@ return function(D)
 					cache = false,
 				})
 				mare.ui.working(nil)
+				if S.id ~= owner or (ok and res.stop_reason == "aborted") then
+					return
+				end
 				if not ok or res.stop_reason == "error" then
 					ui.notify("Side question failed: " .. tostring(ok and res.error or res), "warning")
 					return

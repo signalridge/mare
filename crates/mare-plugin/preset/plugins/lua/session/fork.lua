@@ -32,6 +32,13 @@ return function(D)
 	--- labels.test.ts): their labels, prunes (a pruned output stays pruned), the model record
 	--- of the path and the sandbox mode; the message count and preview follow the copy.
 	function session.fork(_, _, before_id, keep_all, opts)
+		local drained, drain_err = D.store.drain_side()
+		if not drained then
+			if mare.ui.connected() then
+				ui.notify(drain_err, "warning")
+			end
+			error(drain_err, 0)
+		end
 		opts = opts or {}
 		if
 			opts.id

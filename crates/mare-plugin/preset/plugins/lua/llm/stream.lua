@@ -7,6 +7,55 @@ return function(D)
 	local params = D.params
 	local classify = D.errors.classify
 	local transform_messages = D.history.transform_messages
+	local side_calls = {}
+
+	--- Track auxiliary work until its result and usage event have both been handled.
+	--- The token is a child of the caller's token, so either owner can cancel it.
+	local function with_side_request(req, run)
+		if (req.purpose or "other") == "agent" then
+			return run(req)
+		end
+		local copy = {}
+		for k, v in pairs(req) do
+			copy[k] = v
+		end
+		local session = ctx:inject("session")
+		local info = session and session.info and session:info() or nil
+		copy._usage_owner = info and info.id or nil
+		copy._usage_at = info and info.leaf or nil
+		copy.cancel = req.cancel and req.cancel:child() or mare.task.token()
+		local entry = { owner = copy._usage_owner, token = copy.cancel }
+		side_calls[entry] = true
+		local result = table.pack(pcall(run, copy))
+		side_calls[entry] = nil
+		if not result[1] then
+			error(result[2], 0)
+		end
+		return table.unpack(result, 2, result.n)
+	end
+
+	function llm.cancel_side_requests(_, _, owner)
+		for entry in pairs(side_calls) do
+			if entry.owner == owner then
+				entry.token:cancel()
+			end
+		end
+	end
+
+	function llm.side_requests_pending(_, _, owner)
+		for entry in pairs(side_calls) do
+			if entry.owner == owner then
+				return true
+			end
+		end
+		return false
+	end
+
+	ctx:on_dispose(function()
+		for entry in pairs(side_calls) do
+			entry.token:cancel()
+		end
+	end)
 
 	local function err_text(err)
 		if type(err) == "table" then
@@ -349,6 +398,8 @@ return function(D)
 				subscription = res.subscription,
 				purpose = req.purpose or "other",
 				request_id = req.request_id,
+				session_id = req._usage_owner,
+				at = req._usage_at,
 			})
 		end
 		return res
@@ -378,15 +429,24 @@ return function(D)
 			)
 	end
 	local stream_one = llm.stream
-	function llm.stream(self, caller, req, sink)
+	local function stream_with_fallback(self, caller, req, sink)
 		local res = stream_one(self, caller, req, sink)
 		local fb = mare.config.fallback_models
-		if type(fb) ~= "table" or #fb == 0 or req.no_fallback or not fallback_worthy(res) then
+		if
+			(req.cancel and req.cancel:is_cancelled())
+			or type(fb) ~= "table"
+			or #fb == 0
+			or req.no_fallback
+			or not fallback_worthy(res)
+		then
 			return res
 		end
 		local first = req.model or llm.current(llm, caller)
 		local tried = { [first and first.ref or ""] = true }
 		for i = 1, math.min(#fb, 3) do
+			if req.cancel and req.cancel:is_cancelled() then
+				break
+			end
 			local m = llm.resolve(llm, caller, fb[i])
 			if m and not tried[m.ref] then
 				tried[m.ref] = true
@@ -417,6 +477,12 @@ return function(D)
 		return res
 	end
 
+	function llm.stream(self, caller, req, sink)
+		return with_side_request(req, function(owned)
+			return stream_with_fallback(self, caller, owned, sink)
+		end)
+	end
+
 	--- supports_remote_compact(model?) → whether compact_remote can work for the model: its
 	--- provider has a compaction endpoint and the model doesn't opt out (remote_compact = false).
 	--- The compact plugin checks this before preparing a remote request (offloading images).
@@ -428,7 +494,7 @@ return function(D)
 
 	--- Provider-side compaction (SPEC §5.5.1: OpenAI /responses/compact). Returns
 	--- {items, model, provider} | nil, err ("unsupported" when the provider has none).
-	function llm.compact_remote(self, caller, req)
+	local function compact_remote(self, caller, req)
 		local model = req.model or self:current(caller)
 		if not self:supports_remote_compact(caller, model) then
 			return nil, "unsupported", "unsupported"
@@ -443,12 +509,17 @@ return function(D)
 			return nil, type(res) == "table" and (res.message or mare.json.encode(res)) or tostring(res), "server"
 		end
 		if not res then
-			-- kind: "cancelled" / "policy" stop compaction; anything else falls back to local
 			return nil, err or "remote compaction failed", kind or "server"
 		end
 		res.provider = model.provider
 		res.model = res.model or model.id
 		return res
+	end
+
+	function llm.compact_remote(self, caller, req)
+		return with_side_request(req, function(owned)
+			return compact_remote(self, caller, owned)
+		end)
 	end
 
 	--- Non-streaming convenience: returns assistant message.

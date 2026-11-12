@@ -200,6 +200,9 @@ function CompactService:measure() end
 ---@return integer|nil
 function CompactService:threshold(model) end
 function CompactService:abort() end
+--- Optional extension: whether compaction or a branch summary is still running.
+---@return boolean
+function CompactService:busy() end
 --- Optional extension. The offload stage on its own, for a provider's `image_limit` error (SPEC §5.5.1): images older
 --- than the most recent `opts.keep` (default `offload_keep_images`; 0 = every image) become
 --- attachment files, persisted like the stage. Returns how many were offloaded (0 = none left).

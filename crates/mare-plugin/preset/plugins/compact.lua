@@ -330,6 +330,10 @@ return {
 				S.token:cancel()
 			end
 		end
+		--- Optional lifecycle capability for session switching.
+		function compact.busy(_, _)
+			return S.busy
+		end
 
 		--- run(instructions?, opts?) → true | nil, reason
 		--- opts: {cancel, reason = "auto"|"overflow"|"manual" (default manual), summarize_only,
@@ -460,7 +464,12 @@ return {
 						ui.notify("Wait for the current run to finish", "warning")
 						return
 					end
+					local session = ctx:inject("session")
+					local owner = session and session.info and session:info().id or nil
 					ctx:spawn(function()
+						if owner and (not session or session:info().id ~= owner) then
+							return
+						end
 						local ok, err, kind = compact.run(compact, ctx, args)
 						if not ok and kind ~= "cancelled" then
 							ui.notify("Compaction skipped: " .. tostring(err), "warning")

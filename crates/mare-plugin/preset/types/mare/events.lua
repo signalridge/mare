@@ -59,7 +59,7 @@
 -- input/transform / context/transform / request/build / context/system (waterfall),
 -- llm/model-changed, model/changed {model, ref, provider, id}, llm/retry, usage/changed,
 -- llm/usage {usage = {input, output, cache_read, cache_write}, model (ref), provider,
---   subscription?, purpose, request_id?} (after every provider request that reported usage, each
+--   subscription?, purpose, request_id?, session_id?, at?} (after every provider request that reported usage, each
 --   fallback attempt on its own; purpose "agent" = the conversation's requests, which also arrive
 --   on their assistant message — usage plugins count the others from here),
 -- tool/rewrite (strict chain, before voting: return new arguments or nil; see Ctx:rewrite),

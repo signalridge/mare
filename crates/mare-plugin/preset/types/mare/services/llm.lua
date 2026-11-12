@@ -85,6 +85,13 @@
 ---@class mare.LlmService
 ---@field EFFORTS string[]
 local LlmService = {}
+--- Optional lifecycle extension: cancel auxiliary requests belonging to a session.
+---@param session_id string
+function LlmService:cancel_side_requests(session_id) end
+--- Optional lifecycle extension: whether auxiliary requests still belong to a session.
+---@param session_id string
+---@return boolean
+function LlmService:side_requests_pending(session_id) end
 ---@param p mare.Provider
 function LlmService:register_provider(p) end
 ---@return mare.Provider[]

@@ -31,6 +31,65 @@ return function(D)
 	end
 	ctx:on_dispose(close_file)
 
+	-- A switch must not close the writer while an auxiliary request can still
+	-- report usage. Non-yieldable callers fail rather than switch unsafely.
+	local function requests_pending(owner)
+		local llm = ctx.llm
+		local compact = ctx:inject("compact")
+		return (llm and type(llm.side_requests_pending) == "function" and llm:side_requests_pending(owner))
+			or (compact and type(compact.busy) == "function" and compact:busy())
+	end
+
+	local function drain_side(wait_turn, expected_owner)
+		local llm = ctx.llm
+		local compact = ctx:inject("compact")
+		local owner = expected_owner or S.id
+		if S.id ~= owner then
+			return nil, "Could not start a new session: the active session changed"
+		end
+		local function side_pending()
+			return llm and type(llm.side_requests_pending) == "function" and llm:side_requests_pending(owner)
+		end
+		if side_pending() then
+			if type(llm.cancel_side_requests) ~= "function" then
+				return nil, "Cannot switch sessions: side requests cannot be cancelled"
+			end
+			llm:cancel_side_requests(owner)
+		end
+		if compact and type(compact.busy) == "function" and compact:busy() then
+			if type(compact.abort) ~= "function" then
+				return nil, "Cannot switch sessions: compaction cannot be cancelled"
+			end
+			compact:abort()
+		end
+		local function pending()
+			return (wait_turn and wait_turn()) or requests_pending(owner)
+		end
+		if not pending() then
+			return true
+		end
+		if not coroutine.isyieldable() then
+			return nil, "Cannot switch sessions: requests are still stopping; try again"
+		end
+		local deadline = mare.task.clock() + 1000
+		while pending() do
+			if S.id ~= owner then
+				return nil, "Could not start a new session: the active session changed"
+			end
+			if mare.task.clock() >= deadline then
+				if wait_turn and wait_turn() then
+					return nil, "Could not start a new session: the previous turn did not stop in time"
+				end
+				return nil, "Cannot switch sessions: side requests did not stop in time"
+			end
+			mare.task.sleep(10)
+		end
+		if S.id ~= owner then
+			return nil, "Could not start a new session: the active session changed"
+		end
+		return true
+	end
+
 	local function reset()
 		close_file()
 		S.unstable = nil
@@ -228,6 +287,8 @@ return function(D)
 	end
 
 	return {
+		drain_side = drain_side,
+		requests_pending = requests_pending,
 		new_id = new_id,
 		close_file = close_file,
 		reset = reset,

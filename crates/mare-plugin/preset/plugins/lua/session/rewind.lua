@@ -20,6 +20,7 @@ return function(D)
 	--- cancelled = fun(): true once the user pressed Esc — the summary is then dropped}
 	local function summarize_branch(msgs, from_id, opts)
 		opts = opts or {}
+		local owner = S.id
 		if not ctx.llm then
 			return
 		end
@@ -96,6 +97,9 @@ return function(D)
 		end
 		if mare.ui.connected() then
 			mare.ui.working(nil)
+		end
+		if S.id ~= owner or ferr == "compaction cancelled" then
+			return
 		end
 		if opts.cancelled and opts.cancelled() then
 			return
