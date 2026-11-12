@@ -146,7 +146,7 @@ impl Vt {
 
     /// Startup (trust, `app/ready`, the -c / --resume session) hasn't finished yet.
     pub fn starting(&self) -> bool {
-        self.app.starting
+        self.app.startup.starting
     }
 
     /// The editor's current text.

@@ -39,6 +39,7 @@ mod view;
 
 pub use event_loop::run;
 use event_loop::{handle_event, resume_hint};
+use startup::gate::StartupGate;
 use startup::trust::settle_and_ask_trust;
 pub(crate) use term::term_guard::{hand_off_terminal, take_back_terminal};
 use view::block::Block;
@@ -119,15 +120,8 @@ struct App {
     first_card: Option<String>,
     started_at: Instant,
     editor: Editor,
-    /// Trust and `app/ready` haven't finished yet: no prompt is sent (SPEC §3.3, pi
-    /// `handleStartupSubmit`: the text stays in the input box).
-    starting: bool,
-    /// the command-line prompt (`mare "…"`), sent once startup is ready; put back into the
-    /// input box when startup is blocked
-    startup_prompt: Option<String>,
-    startup_error: Option<String>,
-    /// listeners waiting for what lifts a startup block ([`watch_startup_recovery`])
-    startup_watch: Vec<u64>,
+    /// the startup gate (ready / blocked / recovered, the command-line prompt)
+    startup: StartupGate,
     hint: Option<String>,
     modal: Option<Modal>,
     /// modals under the current one (`?` help opened from a list returns to it)

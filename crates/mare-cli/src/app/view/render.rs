@@ -463,7 +463,7 @@ impl App {
                 badge_end = left.len();
             }
         }
-        if self.startup_error.is_some() {
+        if self.startup.error.is_some() {
             left.push(sep.clone());
             left.push(Span::styled("Startup blocked", theme.fg("dim")));
         }
