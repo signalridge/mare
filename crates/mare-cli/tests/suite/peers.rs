@@ -80,6 +80,10 @@ fn session(script: Value, peer: &str) -> Session {
 }
 
 fn session_ui(script: Value, peer: &str, ui: bool) -> Session {
+    session_env(script, peer, ui, &[])
+}
+
+fn session_env(script: Value, peer: &str, ui: bool, env: &[(&str, &str)]) -> Session {
     let home = tempfile::tempdir().unwrap();
     let work = home.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
@@ -94,6 +98,7 @@ fn session_ui(script: Value, peer: &str, ui: bool) -> Session {
         .args(["--rpc", "--peer", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
+        .envs(env.iter().copied())
         .current_dir(&work)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -123,7 +128,8 @@ fn connect(sock: &Path) -> Conn {
     }
     #[cfg(windows)]
     {
-        let name = mare_binding::platform::pipe_name(sock);
+        // the pipe's name comes from the endpoint file (random, so nobody can squat it in advance)
+        let name = mare_binding::platform::pipe::resolve(sock).unwrap();
         let t0 = Instant::now();
         loop {
             match std::fs::OpenOptions::new().read(true).write(true).open(&name) {
@@ -194,11 +200,12 @@ fn registry_and_socket_are_private_and_cleaned_up() {
         let dir = s.sock.parent().unwrap();
         assert_eq!(std::fs::metadata(dir).unwrap().permissions().mode() & 0o777, 0o700);
     }
-    // the marker file, the registry file, their directory, and the pipe itself (its DACL, read
-    // through a client handle: GENERIC_READ includes READ_CONTROL)
+    // the endpoint and lock files, the registry file, their directory, and the pipe itself (its
+    // DACL, read through a client handle: GENERIC_READ includes READ_CONTROL)
     #[cfg(windows)]
     {
-        for p in [&s.sock, &s.json_path, &s.sock.parent().unwrap().to_path_buf()] {
+        let lock = mare_binding::platform::pipe::lock_path(&s.sock);
+        for p in [&s.sock, &lock, &s.json_path, &s.sock.parent().unwrap().to_path_buf()] {
             assert_eq!(mare_shared::private::check(p), Ok(()));
         }
         use std::os::windows::io::AsRawHandle;
@@ -217,6 +224,79 @@ fn registry_and_socket_are_private_and_cleaned_up() {
     let (json_path, sock) = (s.json_path.clone(), s.sock.clone());
     s.shutdown();
     assert!(!json_path.exists() && !sock.exists(), "registry not cleaned up");
+    #[cfg(windows)]
+    assert!(!mare_binding::platform::pipe::lock_path(&sock).exists(), "lock file not cleaned up");
+}
+
+/// `peer.info` through mare's own client (`IpcBackend::connect`: the pipe name from the endpoint
+/// file, then the owner check).
+#[cfg(windows)]
+fn peer_info_via_mare_client(sock: &Path) -> Value {
+    use mare_binding::platform::{Ipc, IpcBackend};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let conn = <Ipc as IpcBackend>::connect(sock.to_str().unwrap()).await.unwrap();
+        let (r, mut w) = tokio::io::split(conn);
+        let mut r = tokio::io::BufReader::new(r);
+        let calls = [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} } }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "peer.info", "params": {} }),
+        ];
+        for c in calls {
+            w.write_all(format!("{c}\n").as_bytes()).await.unwrap();
+        }
+        let read = async {
+            loop {
+                let mut line = String::new();
+                assert!(r.read_line(&mut line).await.unwrap() > 0, "connection closed");
+                let v: Value = serde_json::from_str(&line).unwrap();
+                if v["id"] == 2 {
+                    return v;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), read).await.expect("no peer.info answer")
+    })
+}
+
+/// The pipe's name is random (not derived from the socket path, which anyone can predict) and
+/// recorded in the endpoint file, which stays readable — the lock is a separate file — so a client
+/// finds the session through it.
+#[cfg(windows)]
+#[test]
+fn a_client_finds_the_random_pipe_through_the_endpoint_file() {
+    let s = session(json!([]), "");
+    let name = std::fs::read_to_string(&s.sock).unwrap();
+    let hex = name.strip_prefix(r"\\.\pipe\mare-").unwrap_or_else(|| panic!("{name}"));
+    assert!(hex.len() == 32 && hex.chars().all(|c| c.is_ascii_hexdigit()), "{name}");
+    assert_ne!(name, mare_binding::platform::pipe_name(&s.sock), "derived from the path");
+    assert!(mare_binding::platform::pipe::lock_path(&s.sock).exists());
+    let info = peer_info_via_mare_client(&s.sock);
+    assert_eq!(info["result"]["pid"], s.child.id(), "{info}");
+    s.shutdown();
+}
+
+/// Another process already holds the name the session draws first (forced by the debug-build hook
+/// `MARE_TEST_PIPE_FIRST_NAME`; the squatter's pipe is created here, with the default DACL rather
+/// than the session's): the session draws another name, listens, and is reachable through the
+/// endpoint file; the squatter's pipe is untouched.
+#[cfg(windows)]
+#[test]
+fn a_squatted_pipe_name_does_not_keep_the_session_from_listening() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let squatted = format!(r"\\.\pipe\mare-{}", uuid::Uuid::new_v4().simple());
+    let squat = {
+        let _g = rt.enter();
+        tokio::net::windows::named_pipe::ServerOptions::new().first_pipe_instance(true).create(&squatted).unwrap()
+    };
+    let s = session_env(json!([]), "", false, &[("MARE_TEST_PIPE_FIRST_NAME", &squatted)]);
+    let name = std::fs::read_to_string(&s.sock).unwrap();
+    assert!(name.starts_with(r"\\.\pipe\mare-") && name != squatted, "{name}");
+    let info = peer_info_via_mare_client(&s.sock);
+    assert_eq!(info["result"]["pid"], s.child.id(), "{info}");
+    s.shutdown();
+    drop(squat);
 }
 
 #[test]

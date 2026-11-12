@@ -28,9 +28,14 @@ Interactive sessions (and `--rpc`/headless runs started with `--peer`) also list
   verified: any process of the same user can connect and say anything about itself, which is why
   every inbound message waits for the receiving user (below).
 - **Clients check the server (Windows).** Pipe names are global, so another local user could
-  create a session's pipe first. A client (`mare peer send`, `mare.net.unix`) refuses a pipe that
-  isn't owned by the current user's SID. Such squatting can still keep a session from listening;
-  the session then says so (a warning in the TUI, stderr otherwise) instead of failing silently.
+  create a pipe first. A session's pipe therefore has a random 128-bit name, written to the
+  endpoint file at the socket path (private; the single-instance lock is the separate
+  `<path>.lock`), and clients (`mare peer send`, `mare.peers.list()` entries, `mare.net.unix`)
+  read the name from there. A name already taken is redrawn (up to 8 times; then the session
+  says so — a warning in the TUI, stderr otherwise — instead of failing silently). A client still
+  refuses a pipe that isn't owned by the current user's SID. A mare from before random names
+  keeps its endpoint file locked; newer clients then fall back to its path-derived name, but its
+  clients can't reach newer sessions.
 - **Bounded input.** A request line on the peer socket is at most 1 MiB (longer lines are
   skipped and answered with `-32600`); at most 32 inbound messages wait for the user at once,
   more are refused with `-32001` until some are answered.

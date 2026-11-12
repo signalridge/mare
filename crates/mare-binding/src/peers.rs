@@ -88,6 +88,9 @@ pub fn alive(pid: u32) -> bool {
 fn remove_entry_in(d: &Path, pid: u32) {
     let _ = std::fs::remove_file(d.join(format!("{pid}.json")));
     let _ = std::fs::remove_file(d.join(format!("{pid}.sock")));
+    // Windows: the pipe's lock file next to the endpoint file
+    #[cfg(windows)]
+    let _ = std::fs::remove_file(crate::platform::pipe::lock_path(&d.join(format!("{pid}.sock"))));
 }
 
 /// All registered sessions (this one included), sorted by pid. Entries of dead processes are
@@ -144,7 +147,7 @@ pub fn self_entry() -> Option<Value> {
 /// this user. Any failure — including a failed chmod — means the session must not listen (SPEC
 /// §5.11; Codex `uds`, Claude Code's shared-directory hardening). Windows: the private DACL of
 /// `mare_shared::private` instead of the mode (setting it fails unless this user owns the
-/// directory or may change its DACL); the registry files and pipe markers inside inherit it.
+/// directory or may change its DACL); the registry files and pipe endpoint / lock files inside inherit it.
 pub fn ensure_dir() -> std::io::Result<PathBuf> {
     let d = dir();
     ensure_private_dir(&d)?;
