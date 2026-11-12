@@ -180,7 +180,7 @@ strip = false
 - **增强档**：照 Codex `windows-sandbox-rs/src/token.rs`（`create_readonly_token_with_caps_and_user_from`，只用于专用沙箱账户的后端），把沙箱账户自己的 SID 加进 restricting SIDs，Git Bash 可以在沙箱里运行；**前提**：沙箱账户对 `%ProgramData%\mare\sandbox` 和 helper（`bin\mare-sandbox.exe`）没有任何写权限（否则被沙箱的命令能篡改之后的运行），由 `mare sandbox setup` 设置、`mare doctor` 检查，并有测试；
 - **默认档**：不加真实用户的 SID（加了以后能写其他工作区、其他会话的临时目录，去掉 Low 后整个用户目录都能写，按目录划分的隔离就没了）。默认档沙箱里的 shell 工具**默认用 PowerShell**；模型明确调用 bash 而运行库起不来时，返回 `SANDBOX_MSYS_UNSUPPORTED`，提示三种办法：改用 PowerShell、`mare sandbox setup` 开增强档、或者批准这一次在沙箱外运行；不在沙箱里运行时（`full-access` 或批准沙箱外）照常默认 Git Bash。
 
-**排期**：这一批先把平台相关的部分抽象好（核心里不写死只有 Unix 才有的东西）；Windows 的后端（Git Bash 查找、`powershell` 工具、Job Object、ConPTY、ACL 沙箱、命名管道）单独一批，接在当前这批之后。
+**排期**：这一批先把平台相关的部分抽象好（核心里不写死只有 Unix 才有的东西）；Windows 的后端（Git Bash 查找、`powershell` 工具、Job Object、ConPTY、ACL 沙箱、命名管道）已经做完（Windows 原生 MSVC 上 `just accept` 通过，见第 7 节“平台证据的边界”）。
 
 ## 3. 架构
 
@@ -250,7 +250,7 @@ return {
 - **JSON 编码稳定**：Lua 表转 JSON 时对象的键一律排序，相同内容得到相同的字节：会话记录、索引、快照哈希、provider 请求的前缀都依赖这一点（前缀字节不稳定会让 prompt cache 失效）；
 - **热重载**：`/reload [plugin]`，流程见第 3.6 节第五部分。只做启动时的静态依赖解析（拓扑排序，循环依赖直接报错），**不做**运行时响应式的服务替换。
 - **加载顺序**：内置插件（打包进二进制）→ 已安装的包（`~/.local/share/mare/packages/*`）→ `~/.config/mare/plugins/*` → 项目里的 `.mare/plugins/*`（只有信任的项目才加载，第 3.3 节）。
-- **同名插件必须显式声明覆盖（用户决定 C9）**：后加载的来源和先加载的同名时，只有插件定义里写了 `override = true` 才会替换；没写就**不加载**这个后来的定义，先加载的（比如内置插件）继续生效。这条对所有来源一致：包 → 内置、用户 → 内置或包、项目 → 内置、包或用户都一样（SPEC 原先没有区分来源，这里统一按“任何低优先级的同名定义”处理）；同一来源里的重名（两个包目录里各有一个同名插件）仍然后加载的覆盖先加载的。拒绝加载按普通插件失败处理（第 3.3 节）：报错点名被撞的内置插件，并给两个办法——加 `override = true`，或用 `mare.builtins.disable { "名字" }` 关掉内置的；它**不属于关键插件失败**（被撞的插件还在，请求照常），只是警告，出现在 `/plugins` 和 `mare doctor` 的问题列表里。写了 `override = true` 的，`/plugins` 和 `mare doctor` 显示“overrides built-in <名字>”（被覆盖的不是内置插件时显示它的来源）。依据：Kimi Code 目录里发现的 agent 文件只有 frontmatter 写了 `override: true` 才能替换同名内置 agent（`docs/en/customization/agents.md:76`、`:81`），插件提供的 agent 替换内置 agent 同样需要（`docs/en/customization/plugins.md:416`）；dsh 的内置组成只能靠按 id 指定的补丁改（`packages/boot/app-boot/src/index.ts:505-512`、`packages/boot/plugin-manager/src/patch.ts:16-26`），重复的 id 一律拒绝而不是替换（`packages/extensions/tool-cordis/src/api-catalog.ts:3518`、`:4306`）。
+- **同名插件必须显式声明覆盖（用户决定 C9）**：后加载的来源和先加载的同名时，只有插件定义里写了 `override = true` 才会替换；没写就**不加载**这个后来的定义，先加载的（比如内置插件）继续生效。这条对所有来源一致：包 → 内置、用户 → 内置或包、项目 → 内置、包或用户都一样（SPEC 原先没有区分来源，这里统一按“任何低优先级的同名定义”处理）；同一来源里的重名（两个包目录里各有一个同名插件）仍然后加载的覆盖先加载的。拒绝加载按普通插件失败处理（第 3.3 节）：报错点名被撞的内置插件，并给两个办法——加 `override = true`，或用 `mare.builtins.disable { "名字" }` 关掉内置的；它**不属于关键插件失败**（被撞的插件还在，请求照常），只是警告，出现在 `/plugins` 和 `mare doctor` 的问题列表里。写了 `override = true` 的，`/plugins` 和 `mare doctor` 显示“overrides built-in <名字>”（被覆盖的不是内置插件时显示它的来源）。依据：Kimi Code 目录里发现的 agent 文件只有 frontmatter 写了 `override: true` 才能替换同名内置 agent（`docs/en/customization/agents.md:76`、`:81`），插件提供的 agent 替换内置 agent 同样需要（`docs/en/customization/plugins.md:416`）；dsh 的内置组成只能靠按 id 指定的补丁改（`packages/boot/app-boot/src/index.ts:505-512`、`packages/boot/plugin-manager/src/patch.ts:16-26`），重复的 id 一律拒绝而不是替换（加载器把条目移进已有同 id 条目的树时直接抛 `entry … already exists in the target tree`，`vendor/loader/src/config/tree.ts:153`）。
 
 ### 3.2.1 启动流程（暂不做按需加载）
 
@@ -741,7 +741,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | 终端通知原语 | 发送 OSC 9 或响铃；跟踪终端是否失焦，可以设成只在失焦时通知（Codex、Kimi） |
 | CLI 参数和管道输入 | `--model`、`--thinking`、`-c`（续接最近的会话）、`-r`（选择会话续接）、`--tools`、`--append-system-prompt`、`--max-turns <n>`、`--timeout <时长>`、`--no-session`（不落盘、不能续接、没有崩溃恢复保证，状态栏和 headless 首行标出 `ephemeral`）；管道输入作为提示，输出不是终端时自动切到 headless，`@文件` 作为附件（pi） |
 | headless 退出码 | `0` 正常完成；`1` 运行出错；`2` 参数或配置错误；`3` 本轮因审批而中止（本轮以 aborted 结束，并且本轮里有一次审批结果的 `decision` 是 `abort`；没人能回答的拒绝本身不影响退出码，和审批无关的中止——比如 `tool/before` 策略的 `abort`——退出 `1`，即使本轮早些时候有调用被拒；`settled.error` 此时写“an approval was needed and nobody could answer (denied)”）。**只是有调用因没人能回答而被拒绝、本轮照常完成的，退出码仍是 `0`，也没有 `settled.error`**（Codex `exec/src/lib.rs:1795-1797`：单次拒绝不置错误；pi `print-mode.ts:146-169`；dsh `headless/README.md:96`）；被拒的调用不进 `settled`，事件流里的 `tool/approval-result` 已带 `call`、`decision`、`source`，由 stderr 逐条列出：一行 `mare: N approval(s) were needed and nobody could answer (denied)`，每个被拒的调用一行 `mare:   denied <工具>: <命令或输入的一行摘要，截断> (<原因或来源>)`（照 Codex `event_processor_with_human_output.rs:144-148` 对每条被拒命令打一行 `declined`）；`4` 到了 `--max-turns` 或 `--timeout` 的上限；`130` 被 SIGINT 中断；`141` stdout 被关闭（比如 `| head` 已经退出，本轮随即中止，不再继续花 token）；JSON 事件流的最后一行 `settled` 记录里带 `exit_code` 和 `reason` |
-| `mare doctor` | 检查配置、登录状态、provider 连通性（只检查配置了的 provider）和插件加载错误；在所有平台上按静态表报告终端能力，并检查按键冲突；`mare doctor --fix` 建缺的 config、state、data、sessions、log 目录（0700），把 `auth.json` 和会话文件改成 0600、目录改成 0700（残留的锁和溢出文件启动时已经自动清理）；凭据文件对组或其他用户可读时提示 `chmod 600`（照 dsh `credentials-local`），**拒绝使用这样的凭据排在阶段 F**，目前只有 doctor 检查和 `--fix`；插件可以通过 `doctor` 事件补充自己的检查项（Kimi、jcode） |
+| `mare doctor` | 检查配置、登录状态、provider 连通性（只检查配置了的 provider）和插件加载错误；在所有平台上按静态表报告终端能力，并检查按键冲突；`mare doctor --fix` 建缺的 config、state、data、sessions、log 目录（0700），把 `auth.json` 和会话文件改成 0600、目录改成 0700（残留的锁和溢出文件启动时已经自动清理）；凭据文件对组或其他用户可读时提示 `chmod 600`（照 dsh `credentials-local`），**拒绝使用这样的凭据已经做了**（`llm.auth_get` 读到对组或其他用户可读的 `auth.json` 时报错并提示 `mare doctor --fix`，`lua/llm/auth_store.lua:40-44`，测试 `permissions/protected_paths.rs:79` 的 `credential_files_readable_by_others_are_refused`）；插件可以通过 `doctor` 事件补充自己的检查项（Kimi、jcode） |
 | `mare runtime`、`mare init` | 打印运行时目录；生成默认的 `init.lua` 和 `.luarc.json`（第 3.5 节） |
 | 注入环境变量 | 工具和 hook 运行时自动带上 `MARE_SESSION_ID`、`MARE_MODEL`、`MARE_EFFORT`、`MARE_CWD`（pi）；会话开了 peer socket 时再带 `MARE_PEER_SOCKET`（第 5.11 节） |
 | 会话格式版本和迁移 | 会话文件带格式版本号；读到旧版本时按迁移链升级，迁移前留一份 `.v<N>.bak`（第 3.6 节第四部分） |
@@ -850,7 +850,6 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | `model-router`：虚拟模型 | pi | llm |
 | `model-cycle`：常用模型快捷切换 | pi | 快捷键 |
 | `presets`：系统提示词、模型、工具的预设组合 | dsh | — |
-| `btw`：不打断主任务的旁支提问 | dsh、pi-btw | llm、弹窗 |
 | `schedule`：定时任务（mare 运行期间有效） | dsh | task 定时器 |
 | 其他主题 | pi | 主题机制 |
 | `peers`：会话之间发消息、查看忙闲、空闲通知，设计见第 5.11 节 | Claude Code、jcode、dsh | RPC 通过本机 socket 提供、`mare.net.unix.listen`、`status` |
@@ -1510,7 +1509,7 @@ mare.ui.renderer("workflow/panel", function(run, width, max_height) --[[ 整块�
 | 主题机制、spinner 组件 | 主题本身 |
 | 快捷键分发 | 快捷键绑定 |
 
-**组件模型（照搬 pi-tui）**：组件的 `render(width)` 返回节点树（多数组件和宽度无关，可以不用这个参数），由 Rust 按当前宽度排版成行，每一行是带样式的 span 序列（pi-tui 的 `render(width, max_height)` 签名只有 **widget** 用上了（`ctx.ui:widget` 的 `render(width, max_height)`，见第 6.4 节“组件区可用高度”）；其他组件仍然只收 `width`，改成带宽高的签名要改动全部组件和插件。活动区的高度上限由宿主在绘制时保证：整个活动区最多“终端高度 − 1”行，超出部分从顶部裁掉，输入框和状态栏始终保留；输入框最多占屏幕的 1/3；信息类浮层最多“终端高度 − 8”行，超出时可以滚动）。渲染器比较新旧两份行列表，只重写变化的行；内容稳定后提交进滚动历史。弹窗是在活动区的行上合成出来的。不用 ratatui：它的 inline viewport 是为固定高度区域设计的，和“活动区高度随内容变化、持续把内容提交进历史”这个模型配合得不好。pi-tui 的 TypeScript 源码约 1.4 万行，去掉全屏、图片、LaTeX 这些用不上的部分，需要移植的核心（`tui.ts`、`tui-main-screen.ts`、editor、markdown、select-list、loader、autocomplete、keys、paste 处理）规模小得多。
+**组件模型（照搬 pi-tui）**：组件的 `render(width)` 返回节点树（多数组件和宽度无关，可以不用这个参数），由 Rust 按当前宽度排版成行，每一行是带样式的 span 序列（pi-tui 的 `render(width, max_height)` 签名只有 **widget** 用上了（`ctx.ui:widget` 的 `render(width, max_height)`，见第 5.12 节第六部分“组件区可用高度”）；其他组件仍然只收 `width`，改成带宽高的签名要改动全部组件和插件。活动区的高度上限由宿主在绘制时保证：整个活动区最多“终端高度 − 1”行，超出部分从顶部裁掉，输入框和状态栏始终保留；输入框最多占屏幕的 1/3；信息类浮层最多“终端高度 − 8”行，超出时可以滚动）。渲染器比较新旧两份行列表，只重写变化的行；内容稳定后提交进滚动历史。弹窗是在活动区的行上合成出来的。不用 ratatui：它的 inline viewport 是为固定高度区域设计的，和“活动区高度随内容变化、持续把内容提交进历史”这个模型配合得不好。pi-tui 的 TypeScript 源码约 1.4 万行，去掉全屏、图片、LaTeX 这些用不上的部分，需要移植的核心（`tui.ts`、`tui-main-screen.ts`、editor、markdown、select-list、loader、autocomplete、keys、paste 处理）规模小得多。
 
 **插件不会在每一帧都被调用**：插件的 `render` 只在 `ctx.ui:invalidate(id)` 之后调用一次，返回一棵组件树，由核心缓存起来，每一帧直接渲染缓存。热路径（流式输出、按键）完全不进 Lua。
 
@@ -1735,7 +1734,7 @@ xx...xx....xx. ........xx xx...... .xxxxxxx..
   - 实现：选择器里 `w` 写文件、`a` 记住“总是复制完整回答”（存进 `state.json` 的 `copy_always_full`，`mare.o.copy.always_full` 和插件选项优先）；`mare.ui.select` 为此新增 `keys = { {key, label} }` 和 `body`，按下额外的键时返回第三个值 `key`；`/tree` 里用 `Ctrl+Y`、`Ctrl+T` 浮层里用 `y`，经事件 `copy/request {text, kind, from}` 交给 copy 插件；
   - 事件 `copy/done { method, bytes, target }`，插件可以监听；服务 `copy` 可以整个替换；
 - 原语的实现：`crates/mare-binding/src/clipboard.rs`，返回 `{ ok, method, verified, bytes, error? }`，OSC 52 时 `verified = false`；TUI 运行时 OSC 52 经 `UiHooks::osc52` 交给统一写出口，没有 TUI 时写 `/dev/tty`，从不写 stdout；
-- **活动区的鼠标选区复制**在核心渲染器里（第 6.5 节，照 OpenTUI，已实现：`Alt+S` 或拖选，`app.rs` 的选区处理），复制时用同一个剪贴板原语；滚动历史里的内容用终端原生的选择和复制。
+- **活动区的鼠标选区复制**在核心渲染器里（第 6.5 节，照 OpenTUI，已实现：`Alt+S` 或拖选，`mare-cli/src/app/view/selection.rs` 的选区处理），复制时用同一个剪贴板原语；滚动历史里的内容用终端原生的选择和复制。
 
 ### 6.5.3 Markdown 的样式
 
@@ -1851,7 +1850,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 **会话列表（`/resume`）**：pi 的 `/resume` 慢，因为 `PI/coding-agent/src/core/session-manager.ts` 的 `buildSessionInfo` 把每个会话文件的每一行都解析一遍（只为统计消息数、第一条消息和最后活动时间），还把所有消息文本留在内存里。Codex 快，因为 `CODEX/rollout/src/list.rs` 分页读取（固定条数、游标翻页）、每个文件只读开头 10 条记录、扫描文件数有上限、元数据另存一份（`codex-rs/state` 用 SQLite）。mare 照 Codex 把元数据另存进一个 SQLite 索引，但**会话 JSONL 文件仍然是唯一的事实来源**：索引只是从会话文件派生出来的元数据，随时可以删掉重建；不放会话内容，不做全文索引：
 
 - **会话索引** `~/.local/state/mare/sessions/index.sqlite`（在 STATE 下，和会话文件放在一起；实现在 `mare-store` 的 `index/`）：一张 `sessions` 表，每个会话一行：id、路径、类型（`main` 主会话 / `fork` 分叉 / `agent` 子代理）、父会话和子代理的 run id、工作目录和项目根目录（向上找到的第一个带 `.git` 的目录）、标题（最后一条 `name` 记录）、预览（第一条用户自己的输入）、标签、归档时间、最后用的模型和 provider、git 分支、创建和最后活动时间、`seq`、消息数、输入和输出 token 数、格式版本，再加两组位置：`indexed_len` / `indexed_mtime`（索引已经解析到文件的哪里，对账用）和 `verified_len` / `verified_mtime`（续接检查点，第 3.6 节第四部分）；另有一张 `kv` 表放 `seq` 计数器、是否已导入旧索引、上次对账时间。**`user_version` 现为 3**（2026-11-12 用户决定：加 `last_input` 列——最近一条用户自己的输入（一行），由同一条追赶解析顺带算出（只解码用户自己的消息，不多一次 fsync），`/resume` 显示用；版本不符走下面的重建）；版本 2（2026-11-11 用户决定）：去掉从不写入、永远为 0 的 `cost_usd`，和只靠增量启发式计数、增量更新时会少算、选择器也不再显示的 `branch_count`（代码里没有别的地方用它，`mare.store` 的行也不再有 `cost`、`branches`）；版本不符走原有的“改名保留、从会话文件重建”路径（重建后顺序按最后活动时间重排，续接检查点丢失，下次续接做一次完整校验）。`git_branch` 是活跃的写入方追加时记录的分支（会话所在项目根的 `.git/HEAD`），只靠文件重建的行没有分支；按类型和归档、项目、工作目录、父会话各建一个索引；
-- **连接**：每个进程对一个数据库只开一条连接；`journal_mode = WAL`（开不了 WAL 时，比如网络文件系统，退回 `DELETE`），`synchronous = NORMAL`，`busy_timeout = 5000`；写入一律 `BEGIN IMMEDIATE`，多个 mare 进程同时写是安全的。`PRAGMA user_version = 1`；版本对不上、`quick_check` 不通过或者根本不是数据库文件时，把它改名成 `index.sqlite.bad-<unix 时间戳>` 留着，再从会话文件重建；
+- **连接**：每个进程对一个数据库只开一条连接；`journal_mode = WAL`（开不了 WAL 时，比如网络文件系统，退回 `DELETE`），`synchronous = NORMAL`，`busy_timeout = 5000`；写入一律 `BEGIN IMMEDIATE`，多个 mare 进程同时写是安全的。`PRAGMA user_version` 记格式版本（现为 3，`mare-store/src/index/mod.rs:41` 的 `SCHEMA_VERSION`）；版本对不上、`quick_check` 不通过或者根本不是数据库文件时，把它改名成 `index.sqlite.bad-<unix 时间戳>` 留着，再从会话文件重建；
 - **写入**：一律**先追加会话文件，再更新索引**；更新时只解析这个文件在 `indexed_len` 之后新追加的部分（文件变短、被改写、版本变了或者遇到标签记录时整个重新解析一遍），所以每次更新的开销和新写的内容成正比。行是新的或者多了消息时，在同一个事务里从 `kv` 取下一个 `seq`（`UPDATE kv SET v = v + 1 WHERE k = 'seq' RETURNING v`）；列表按 `seq` 排序，不按时间戳（时钟回拨或者同一毫秒的两次写入不会排错，第 8.1 节）。改名、打标签、归档只改对应的列，不改 `seq`。**索引更新失败只记日志，从不让会话操作失败**：下一次对账会从会话文件补上；
 - **改名、标签、归档**：`session` 插件先在会话文件里追加记录（`name`、`label`，以及新的 `archive` 记录 `{ type = "archive", archived = true | false }`），再更新索引。会话正被别的进程打开（锁被别人拿着）时拒绝操作，提示“已在另一个窗口打开”，**不做只改索引的编辑**：这样索引里的所有内容都能从会话文件重建，也不会有跨进程的更新丢失。`/archive` 不再移动文件；旧版本移进 `<会话目录>/archive/` 的文件当作已归档（文件里有 `archive` 记录时以记录为准）；
 - **删除**：只在没有别的写入方持锁时进行，先删会话文件（连同锁文件、附件、快照日志、子代理会话），再删索引行（连同子代理的行）；
@@ -1875,13 +1874,13 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
   | 缓存 | 上限 | 淘汰 | 代码 |
   |---|---|---|---|
   | 代码块高亮 | 256 个代码块（可调） | LRU | `mare-tui/src/highlight.rs`（`DEFAULT_CACHE_CAP`，照 jcode） |
-  | 流式 Markdown | 每条消息一份（只缓存已结束的块，宽度变了就作废） | 消息结束后释放 | `mare-tui/src/markdown.rs` 的 `StreamingMarkdown` |
-  | `Ctrl+T` 浮层 | 一份已提交部分的渲染结果 | 浮层关闭时释放 | `mare-cli/src/app.rs` 的 `TranscriptCache` |
+  | 流式 Markdown | 每条消息一份（只缓存已结束的块，宽度变了就作废） | 消息结束后释放 | `mare-tui/src/markdown/stream.rs` 的 `StreamingMarkdown` |
+  | `Ctrl+T` 浮层 | 一份已提交部分的渲染结果 | 浮层关闭时释放 | `mare-cli/src/app/view/transcript.rs` 的 `TranscriptCache` |
   | 外部输出截获 | 10000 行，单行 16 KiB | 超出丢最旧的并计数 | `mare-tui/src/capture.rs` |
   | 图片 | 解码最大 4096×4096，再按单元格能容纳的像素缩小，超过 4 倍拒绝解码；编码后单张最多 2 MiB（超过就像素减半，最多 4 次）；源文件最多 32 MiB；编码缓存 32 份；写出口登记 4096 条；预处理（解码、缩放、编码）最多 2 个工作线程同时进行，按图片去重，超出的排队等待、不丢弃 | 编码缓存 LRU | `mare-tui/src/image.rs` |
-  | Markdown 按内容哈希的渲染结果 | 128 份 / 共 2 万行（`perf.*` 可调） | LRU | `mare-tui/src/markdown.rs` |
-  | 换行结果（内容加宽度） | 1024 段 / 共 2 万行（`perf.*` 可调） | LRU | `mare-tui` |
-  | 工具输出预览 | 256 份 / 共 4096 行（`perf.*` 可调） | LRU | `mare-tui` |
+  | Markdown 按内容哈希的渲染结果 | 128 份 / 共 2 万行（`perf.*` 可调，init.lua、`MARE_PERF`、`--set perf=…` 各层合并后生效） | LRU | `mare-tui/src/render.rs` 的 `MARKDOWN` |
+  | 换行结果（内容加宽度） | 1024 段 / 共 2 万行（`perf.*` 可调，init.lua、`MARE_PERF`、`--set perf=…` 各层合并后生效） | LRU | `mare-tui` |
+  | 工具输出预览 | 256 份 / 共 4096 行（`perf.*` 可调，init.lua、`MARE_PERF`、`--set perf=…` 各层合并后生效） | LRU | `mare-tui` |
 
 - **分配器**：用 `mimalloc`，启动时（`mare-cli/src/alloc.rs`，在 `main` 之前）关掉 `arena_eager_commit`，空闲内存实测 43.9 → 35.9 MB（Linux、release、faux，n=4）、代价是帧耗时约 +3%、CPU 约 +4%（`MIMALLOC_ARENA_EAGER_COMMIT` 环境变量优先）；jemalloc 已删（空闲 84 MB，三项都输）。系统分配器在 Linux 上空闲内存 28 MB、长会话内存也更低，但大工具输出多耗 10–38% CPU；macOS 和 Windows 没测过，**等这两个平台的 `just bench` 数字出来再定，现在不改**；缓存都有上限，不另做定时归还内存。
 
@@ -1922,7 +1921,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 
 **插件仓库里做的**：
 
-- 权限插件：连续 3 次选择更宽松的选项时，询问要不要设成默认，选“以后再说”后 7 天内不再问；
+- 权限插件：连续 3 次选择更宽松的选项时的提示已经内置（第 5.9 节，`suggest_after`，`permissions.lua:63`、`lua/permissions/approvals.lua:108-122`）；“选‘以后再说’后 7 天内不再问”还没有做，留在这里；
 - 子代理插件：子代理那一行实时显示它当前在做什么（比如“正在读 X”）；按 `↓` 或 `/agents` 打开 Agents 浮层，`Enter` 进入某个子代理的对话视图，`Esc` 返回；后台任务和子代理放在同一个列表里，可以中止。完整设计见第 5.12 节第四部分；
 - `/btw` 已经内置（第 5.3.2 节），这里不再单列；
 - 等待时的小提示（用户确认要）：模型工作时，在 spinner 旁边偶尔显示一条使用技巧，不占用输入框；也可以作为状态栏的一个 segment（照 Kimi 的 `tips`）。
@@ -2005,9 +2004,9 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 | 阶段二 5 RPC、ACP、进程沙箱 | 全部协议和平台要求，含外部客户端的互操作 |
 
 - 日常使用的验收场景（上面六条）：目前只有本地的假 provider、TUI 和进程测试覆盖——长会话和 compaction（脚本化的 compaction 和续接测试）、中断（faux 和 TUI 的中断测试）、杀进程后续接（在几个落盘窗口里杀掉真实子进程）、超过 120 秒的命令（真实跑 123 秒的 shell 命令，验证默认 120 秒转后台、完成通知和 agent 被唤醒）、herdr（状态 hook 和 RPC 测试）、订阅登录（模拟登录和 provider）。还缺的都是**真实环境的手动确认**：真实模型的长时间使用、目标终端和权限配置、真实的 herdr 与重启续接、真实订阅的授权和过期刷新；
-- 平台证据的边界：Linux 沙箱在容器里验证过 Landlock 和 bubblewrap 两条路径（bubblewrap 需要容器有 `SYS_ADMIN` 才能建 mount 和 network 命名空间，否则 `mare doctor` 只报 Landlock），包括“沙箱里的命令连不上沙箱外可达的本地监听”；这只代表那个容器和内核，不代表所有 Linux 主机。Windows 只做过交叉编译和 clippy（`x86_64-pc-windows-gnu`），没有验证 MSVC 链接，也没有执行 Windows 沙箱、ConPTY、ACL、WFP；
+- 平台证据的边界：Linux 沙箱在容器里验证过 Landlock 和 bubblewrap 两条路径（bubblewrap 需要容器有 `SYS_ADMIN` 才能建 mount 和 network 命名空间，否则 `mare doctor` 只报 Landlock），包括“沙箱里的命令连不上沙箱外可达的本地监听”；这只代表那个容器和内核，不代表所有 Linux 主机。Windows 原生（MSVC）已经跑过 `just accept`：b8d2bed 839/839，7a0601b 1086/1087（失败的是 `suite::session::edit_results` 里一条），日志在 `~/.cache/mare-dev/acceptance/win-*.log`；ConPTY（866e650 的 `suite::tui_pty`）、ACL 和命名管道（2ba803c、7d1153c）的测试都在其中执行。还没有做的是：在交互式会话里亲手验证默认档沙箱的写拒绝（SSH 下沙箱里的 powershell 起不来，这几条断言被跳过），以及增强档（WFP）在交互式管理员会话里的验证；
 - `suite::live`（用真实模型）默认忽略，没有在这些检查里跑过；跑之前先通知用户（用户要求在真实外部 API 测试前暂停并通知）；
-- 性能基线还没齐：启动的三种配置（第 6.7 节）和长会话的内存、延迟对比没有全部测过；已有的单机测量说明启动中位数和最慢的插件加载曾超过参考值，定位用 `/profile` 和启动各阶段的计时（插件定义求值、`init.lua`、插件加载），但不能据此断定单一原因；流式输出的帧时间远低于 16 ms；测量用离线的 faux 配置，不能代表所有环境。
+- 性能基线只在 Linux 上测全（`~/.cache/mare-dev/perf/baseline.md`）：启动三种配置（静机、n=20，输入框出现的中位数 default 20.6 ms、minimal 19.4 ms、40 个插件加 300 个 skills 的 many 43.3 ms，只有 many 超出参考值）、回放 200 轮和 1000 轮会话后的 RSS 66.2 MB 和 74.8 MB；macOS 和 Windows 的 `just bench` 还没测，系统分配器的取舍等这些数字。更早的单机测量说明启动中位数和最慢的插件加载曾超过参考值，定位用 `/profile` 和启动各阶段的计时（插件定义求值、`init.lua`、插件加载），但不能据此断定单一原因；流式输出的帧时间远低于 16 ms；测量用离线的 faux 配置，不能代表所有环境。
 
 ## 8. 测试策略（轻量，但关键保证要有故障测试）
 
@@ -2060,7 +2059,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
   - **底线：真实进程**（照 pi `exit-restore.test.ts`，只做 3–4 条，用 mare 自己的 PTY `mare_binding::platform::Terminal`）：退出后终端复原（键盘模式出栈、光标显示、括号粘贴和焦点上报关闭，按最后写出的字节核对）、挂断（关掉伪终端主端，mare 退出、会话已落盘）、`Ctrl+C` 两级取消；
   - **本地：herdr 驱动**（`just tui-e2e`，不进 CI，类似 lazygit 的 `just e2e-tui`）：用 `herdr pane split` / `run` / `send-keys` / `send-text` / `wait-output` / `read` / `resize` / `close` 在真实终端里驱动 mare，模型用 `just live` 同一个真实模型，跑交互场景（审批、浮层、缩放、长输出、`/tree`），并核对 mare 报给 herdr 的状态（第 5.10 节）；没装 herdr 时跳过；
   - 真实终端矩阵（Ghostty、kitty、WezTerm、iTerm2、Windows Terminal、tmux、Zellij）暂不做；
-  - 实现：主力层 `mare_cli::testkit::Vt`（驱动真实的 `App`，输入是按键、粘贴、缩放事件，帧从统一写出口截获）喂给 `vt100` 0.18，断言屏幕和滚动历史；拍快照前清掉会按时间消失的通知卡片，临时路径（连同后面的填充）替换成 `<tmp>`；底线层 `suite::tui_pty`（mare 自己的 PTY `mare_binding::platform::Terminal`，**只在 Unix**：ConPTY 会改写输出，Windows 也没有可模拟的终端挂断），挂断的做法是关掉所有主端 fd；本地层 `just tui-e2e` 即 `scripts/tui_e2e.py`，只在 herdr 窗格里（`HERDR_ENV=1`）运行，key 经 0600 文件交给包装脚本，不出现在命令行；图片只能核对“没有退回文字占位”（herdr 读不到像素）；`provider-faux` 按字符边界切分流，不能切坏多字节字符；
+  - 实现：主力层 `mare_cli::testkit::Vt`（驱动真实的 `App`，输入是按键、粘贴、缩放事件，帧从统一写出口截获）喂给 `vt100` 0.18，断言屏幕和滚动历史；拍快照前清掉会按时间消失的通知卡片，临时路径（连同后面的填充）替换成 `<tmp>`；底线层 `suite::tui_pty`（mare 自己的 PTY `mare_binding::platform::Terminal`，7 条里有 5 条在 Windows 上经 ConPTY 运行（866e650），其余 2 条只在 Unix：第二次 Ctrl+C 杀进程组和“终端消失但没有 SIGHUP”都依赖 Unix 信号和进程组；ConPTY 会改写输出，所以屏幕断言仍由 `Vt` 层承担），挂断的做法是关掉所有主端 fd；本地层 `just tui-e2e` 即 `scripts/tui_e2e.py`，只在 herdr 窗格里（`HERDR_ENV=1`）运行，key 经 0600 文件交给包装脚本，不出现在命令行；图片只能核对“没有退回文字占位”（herdr 读不到像素）；`provider-faux` 按字符边界切分流，不能切坏多字节字符；
 - **TUI 只给关键状态做快照**（活动区、浮层、提交进滚动历史、缩放前后），其余靠手动跑；渲染器替换时用第 6.4.1 节的对比测试。
 - **验收**：macOS、Linux、Windows 三平台各自本机跑 `just accept`（fmt、stylua、clippy、nextest、doctest、cargo-deny，结果追加到 `~/.cache/mare-dev/acceptance/`）；CI 暂时只留手动触发，开源后可再启用；不追求覆盖率。
 
@@ -2175,7 +2174,7 @@ end
 
 **一、所有可调的值都是选项，并且能查**
 
-- **核心选项**照 Neovim 的 `vim.o`：`mare.o.model`、`mare.o.effort`、`mare.o.theme`、`mare.o.notify`（何时发终端通知）、`mare.o.scroll_lines`、`mare.o.editor`（Ctrl+G 用的编辑器）等。读写都用 `mare.o.xxx`，写入后立即生效；
+- **核心选项**照 Neovim 的 `vim.o`：`mare.o.model`、`mare.o.effort`、`mare.o.theme`、`mare.o.notify`（何时发终端通知）、`mare.o.scroll_lines`（这两个选项已登记、可以读写，但目前没有任何代码读取它们，是否接上或删除等用户决定；通知的实际行为由 `notify` 插件的 `plugins.notify.*` 控制）、`mare.o.editor`（Ctrl+G 用的编辑器）等。读写都用 `mare.o.xxx`，写入后立即生效；
 - **插件选项**放在每个插件的 `opts` 里，类型和默认值写进 `types/`，写配置时有补全和类型检查。`mare.plugin(name, opts)` 做深度合并（照 lazy.nvim 的 `opts` 合并规则：表递归合并，列表整体替换）；
 - **不做强制的 schema 校验**（照 pi 和 dsh），但类型不对、名字拼错（不存在的选项）时给出警告，并提示最接近的正确名字；
 - **`/config`**：列出所有选项的当前值，以及这个值是从哪一层来的（默认值、用户配置、项目配置、命令行、运行时）。照 Neovim 的 `:verbose set`，能看到是哪个文件的哪一行设置的。 列表、详情和筛选共用脱敏：递归遮盖凭据字段、通用 headers 和 query 参数；插件可用 `mare.config_sensitive("plugins.<name>.<path>")` 标记自定义敏感值。不能声称这会自动清理任意插件输出或外部日志。
@@ -2226,7 +2225,7 @@ end
 - **失败的重载保留旧状态，但不叫“原子”**（WezTerm 重新加载失败时保留旧配置，但它的 Lua 上下文是新建的；mare 的存活 VM 持有插件服务、回调和可变的 UI 状态）：yield 的 `init.lua`、并发回调、取消、插件 apply 失败、直接改 UI 都可能暴露或留下半个状态；所以只对受管理的注册做暂存和提交，测试覆盖失败求值、并发读取和未完成的工作；任意文件写入、进程和网络操作无法回滚；
 - **回调变更检测不等于行为等价**：字节码只能区分函数体变了，看不到捕获值和外部可变状态（Yazi 把阻塞回调转到另一个 VM 时直接拒绝捕获局部变量，说明序列化代码不等于序列化闭包）；mare 比较函数字节码和可检查的捕获值，普通的捕获表按内容比较；循环、重复引用、不透明句柄和超出比较上限的值保守地强制重载（持有配置模块加载器的环境目前也算不透明，捕获它的回调会让插件在配置没变时重载）；外部资源和共享全局状态可以独立变化；退役的回调映射用弱引用，运行中的回调能让函数活着，但注册表不会永远留着所有历史配置；
 - **不把现有的存活闭包搬到后台 Lua 线程**（Yazi 为每个后台任务新建 Lua VM，只传受限的回调和可发送的值）：mare 的闭包、服务、权限状态和 UI 句柄不能只改一个 `await` 就搬走；先测用户可见的延迟，任何 worker API 都要先写清数据归属、取消、策略传递和生命周期；
-- **缺包安装和就绪**：第一帧不等于就绪（第 3.3 节、第 5.3.2 节的规则；启动流程见第 3.2.1 节）；有一个 PTY 测试用延迟的本地 Git 包装脚本和 faux provider 验证“安装期间回车不发送、之后也不发送、再按一次回车才发”；provider、直接 MCP、项目上下文和替换插件各条就绪路径还没逐条验证；临时输入读取器已经在工作时，终端能力探测目前跳过；
+- **缺包安装和就绪**：第一帧不等于就绪（第 3.3 节、第 5.3.2 节的规则；启动流程见第 3.2.1 节）；有一个 PTY 测试用延迟的本地 Git 包装脚本和 faux provider 验证“安装期间回车不发送、之后也不发送、再按一次回车才发”；就绪路径已经逐条验证了 provider（prepare 的重试、永久失败、取消、关掉的 provider）、未声明的核心服务替换插件（`tests/suite/readiness.rs:39-208`）和直接 MCP（`tests/suite/mcp/required.rs:66`）；项目上下文这一条还没有专门的测试；临时输入读取器已经在工作时，终端能力探测目前跳过；
 - **目录信任按目录，不按内容**：只哈希 `.mare/init.lua` 盖不住模块、符号链接和之后才加载的插件代码；保持按目录的语义并说明信任包括之后的变化；按内容固定的信任要另做完整的依赖和身份设计；
 - **脱敏的边界**：字段名启发式认不全所有秘密，通用的 header 和 query 名可能带任意值；`/config` 的各个视图在编码和截断之前脱敏，保守地隐藏 header 和 query 表，插件可标记自定义路径；不声称任意插件输出、错误、各种形式的 URL 和日志都已清理，这些是单独的通道，要单独测试；编辑时不打印敏感值。测试用假的敏感串覆盖完整视图和过滤视图；
 - **选哪个优化之前先在目标平台测发布版**：启动的首帧、可输入和可发请求的时间；流式帧的 p95/p99 和慢回调；长会话的恢复、compaction、`/tree` 延迟和内存。这里不给出任何发布版的测量结果。
