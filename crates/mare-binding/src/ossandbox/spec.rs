@@ -46,7 +46,9 @@ impl Policy {
             return Ok(None);
         }
         let root = t.get::<Option<String>>("cwd")?.map(PathBuf::from).unwrap_or_else(|| cwd.to_path_buf());
-        Self::build(level, &root, Some(t), &t.get::<Value>("network")?).map(Some)
+        let mut policy = Self::build(level, &root, Some(t), &t.get::<Value>("network")?)?;
+        policy.reads_pinned = t.get::<Option<bool>>("reads_pinned")?.unwrap_or(false);
+        Ok(Some(policy))
     }
 
     /// Round-trippable table: feeding it back to `from_lua` / `set_current` gives the same
@@ -56,10 +58,21 @@ impl Policy {
         let s = |v: &[PathBuf]| v.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>();
         t.set("level", self.level.as_str())?;
         t.set("cwd", self.root.to_string_lossy().into_owned())?;
-        t.set("writable", s(&self.extra))?;
+        if self.root_writable {
+            t.set("writable", s(&self.extra))?;
+        } else {
+            // `write` replaces the root set; serializing it as `writable` would add cwd back.
+            t.set("write", s(&self.extra))?;
+        }
         t.set("roots", s(&self.writable))?;
         t.set("readable", s(&self.readable))?;
         t.set("restrict_read", self.restrict_read)?;
+        if self.reads_pinned {
+            t.set("reads_pinned", true)?;
+        }
+        if let Some(profile) = &self.profile {
+            t.set("profile", profile.clone())?;
+        }
         match &self.network {
             Network::Open => t.set("network", true)?,
             Network::Proxy(p) if p.is_deny_all() => t.set("network", false)?,

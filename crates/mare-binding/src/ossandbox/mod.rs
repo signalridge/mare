@@ -175,3 +175,6 @@ mod win_tests;
 /// Platform-independent pieces (run on every OS).
 #[cfg(test)]
 mod portable_tests;
+
+#[cfg(test)]
+mod roundtrip_tests;

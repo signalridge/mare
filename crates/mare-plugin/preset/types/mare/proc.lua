@@ -128,9 +128,11 @@ function Process:kill(sig) end
 ---@field level? mare.SandboxLevel default "workspace-write"
 ---@field cwd? string workspace root (default: the call's cwd)
 ---@field writable? string[] extra writable dirs (absolute, `~` expanded)
+---@field write? string[] replace the workspace root with these writable dirs
 ---@field roots? string[] (normalized output) every effective writable root
 ---@field readable? string[] extra readable dirs (matters with restrict_read)
 ---@field restrict_read? boolean only system roots + writable + readable are readable
+---@field reads_pinned? boolean keep readable roots fixed instead of adding writable roots
 ---@field network? boolean|mare.SandboxNetwork
 ---@field profile? string raw seatbelt profile (macOS)
 ---@field unix_sockets? string[] Unix sockets reachable while the network is restricted (policy layer and kernel use this one list; the askpass socket is always included)
