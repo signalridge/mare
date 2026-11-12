@@ -63,7 +63,7 @@ async fn custom_options_map_to_fields_and_functions_per_route() {
               { match = "openai/gpt-6.1-terra", define = { effort = {
                   only = { "low", "high", "deep" },
                   options = { { value = "deep", wire = { responses = {
-                    ["reasoning.effort"] = "xhigh", ["parallel_tool_calls"] = false, ["max_output_tokens"] = { at_least = 5000 } } } } } } } },
+                    ["reasoning.effort"] = "xhigh", ["parallel_tool_calls"] = false, ["max_output_tokens"] = { at_least = 200000 } } } } } } } },
             }"#,
         )
         .await;
@@ -78,7 +78,7 @@ async fn custom_options_map_to_fields_and_functions_per_route() {
         let body = send(&h, &server, "openai/gpt-6.1-terra").await;
         assert_eq!(body["reasoning"]["effort"], "xhigh", "{body}");
         assert!(body.get("parallel_tool_calls").is_none(), "removed by `false`: {body}");
-        assert_eq!(body["max_output_tokens"], 5000, "at_least raised an absent field");
+        assert_eq!(body["max_output_tokens"], 200000, "at_least raised the default cap (128000)");
         // another Anthropic model doesn't define deep: a level it doesn't know clamps to the
         // middle (medium), and the adjustment is recorded for /profile
         let body = send(&h, &server, "anthropic/claude-sonnet-5-5").await;
@@ -371,7 +371,7 @@ async fn a_child_on_the_same_model_sends_the_parents_function_mapped_fields() {
             &h,
             r#"local env = setmetatable({}, { __index = _G }) env._G = env
                assert(load([==[
-                 local B = { budget = 4242, tag = "deep" }
+                 local B = { budget = 424242, tag = "deep" }
                  function shape(v) return B.tag .. ":" .. v end
                  mare.config.param_rules = { { _where = "init.lua:3", _layer = "user",
                    match = "openai/gpt-6.1-terra", when = function(m) return m.id:find("terra") ~= nil end,
@@ -388,7 +388,7 @@ async fn a_child_on_the_same_model_sends_the_parents_function_mapped_fields() {
         .await;
         let parent = send(&h, &server, "openai/gpt-6.1-terra").await;
         assert_eq!(parent["metadata"], json!({ "variant": "deep:deep" }), "{parent}");
-        assert_eq!(parent["max_output_tokens"], 4242, "{parent}");
+        assert_eq!(parent["max_output_tokens"], 424242, "{parent}");
         let child = child_body(&h, &env, &server, r#"{ model = "openai/gpt-6.1-terra" }"#).await;
         for field in ["reasoning", "metadata", "max_output_tokens"] {
             assert_eq!(child[field].to_string(), parent[field].to_string(), "{field}: {child}");

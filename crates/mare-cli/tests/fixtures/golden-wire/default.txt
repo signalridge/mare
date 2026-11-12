@@ -1,22 +1,22 @@
 # openai/gpt-6.1-terra default
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6-luna default
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # opencode-go/glm-5.3-flash default
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/deepseek-v4.1-flash default
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model default
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # anthropic/claude-sonnet-5-5 default
 POST /anthropic/v1/messages
@@ -60,143 +60,143 @@ POST /openrouter/chat/completions
 
 # openai/gpt-6.1-terra session off
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6.1-terra session minimal
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6.1-terra session low
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6.1-terra session medium
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6.1-terra session high
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6.1-terra session xhigh
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6.1-terra session max
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6-luna session off
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6-luna session minimal
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6-luna session low
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6-luna session medium
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6-luna session high
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6-luna session xhigh
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6-luna session max
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # opencode-go/glm-5.3-flash session off
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/glm-5.3-flash session minimal
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/glm-5.3-flash session low
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/glm-5.3-flash session medium
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/glm-5.3-flash session high
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/glm-5.3-flash session xhigh
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/glm-5.3-flash session max
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/deepseek-v4.1-flash session off
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/deepseek-v4.1-flash session minimal
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/deepseek-v4.1-flash session low
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/deepseek-v4.1-flash session medium
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/deepseek-v4.1-flash session high
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/deepseek-v4.1-flash session xhigh
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/deepseek-v4.1-flash session max
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model session off
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model session minimal
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model session low
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model session medium
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model session high
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model session xhigh
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model session max
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # anthropic/claude-sonnet-5-5 session off
 POST /anthropic/v1/messages
@@ -424,143 +424,143 @@ POST /localre/chat/completions
 
 # openai/gpt-6.1-terra request off
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6.1-terra request minimal
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6.1-terra request low
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6.1-terra request medium
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6.1-terra request high
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6.1-terra request xhigh
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6.1-terra request max
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6.1-terra","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6-luna request off
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6-luna request minimal
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6-luna request low
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6-luna request medium
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6-luna request high
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6-luna request xhigh
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # openai/gpt-6-luna request max
 POST /openai/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":128000,"model":"gpt-6-luna","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max","summary":"auto"},"store":false,"stream":true,"text":{"verbosity":"low"},"tool_choice":"auto"}
 
 # opencode-go/glm-5.3-flash request off
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/glm-5.3-flash request minimal
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/glm-5.3-flash request low
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/glm-5.3-flash request medium
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/glm-5.3-flash request high
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/glm-5.3-flash request xhigh
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/glm-5.3-flash request max
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":131072,"model":"glm-5.3-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/deepseek-v4.1-flash request off
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/deepseek-v4.1-flash request minimal
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/deepseek-v4.1-flash request low
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/deepseek-v4.1-flash request medium
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/deepseek-v4.1-flash request high
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/deepseek-v4.1-flash request xhigh
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/deepseek-v4.1-flash request max
 POST /og/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":384000,"model":"deepseek-v4.1-flash","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model request off
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model request minimal
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model request low
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model request medium
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model request high
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model request xhigh
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model request max
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # anthropic/claude-sonnet-5-5 request off
 POST /anthropic/v1/messages
