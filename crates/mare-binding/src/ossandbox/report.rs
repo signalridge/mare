@@ -107,7 +107,10 @@ impl Policy {
         if b == Backend::WinUser {
             t.set("reads", "controlled (sandbox account + deny-read ACLs; self-test passed)")?;
             if !matches!(self.network, Network::Open) {
-                t.set("network_control", "WFP: loopback proxy ports only (self-test passed)")?;
+                t.set(
+                    "network_control",
+                    "WFP proxy ports are shared across calls; per-call isolation is not enforced",
+                )?;
             }
         }
         if self.restrict_read

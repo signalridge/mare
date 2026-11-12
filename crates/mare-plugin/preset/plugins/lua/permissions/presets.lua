@@ -71,11 +71,13 @@ return function(D)
 		if cfg.accept_partial ~= nil then
 			return false
 		end
-		-- cheap checks first: only the Windows tier (or a simulated capability set in tests)
-		if not (mare.os == "windows" or (mare.env("MARE_SANDBOX_CAPS") or "") ~= "") then
-			return false
+		-- Only the default Windows tier has implicit acceptance. An enhanced tier whose
+		-- per-call network isolation is unavailable must require explicit acceptance.
+		if mare.os == "windows" then
+			return caps().mechanism == "windows-acl" and no_net_control()
 		end
-		return no_net_control()
+		-- Tests can simulate the default tier's capability set on other platforms.
+		return (mare.env("MARE_SANDBOX_CAPS") or "") ~= "" and no_net_control()
 	end
 	local function accepted()
 		return cfg.accept_partial or (win_default() and { "network" }) or {}

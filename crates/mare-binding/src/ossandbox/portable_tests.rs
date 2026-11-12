@@ -51,3 +51,13 @@ fn doctor_reports_git_bash_per_tier() {
     assert!(warn && d.contains("not locked: inherits"), "{d}");
     assert_eq!(msys_verdict(Backend::Seatbelt, None), None);
 }
+
+/// The enhanced Windows account shares proxy ports across calls (R1), so neither network
+/// capability is safe to advertise until proxy access is bound to an individual call.
+#[test]
+fn windows_enhanced_does_not_claim_per_call_network_isolation() {
+    let caps = super::backend::probe_caps(Backend::WinUser);
+    assert!(caps.contains(&Cap::FsRead) && caps.contains(&Cap::FsWrite));
+    assert!(!caps.contains(&Cap::NetBlock), "a call can reach another call's proxy: {caps:?}");
+    assert!(!caps.contains(&Cap::NetProxy), "proxy policy is not bound to a call: {caps:?}");
+}

@@ -178,3 +178,30 @@ async fn like_full_access_never_switches_the_sandbox_off() {
     })
     .await
 }
+
+/// Implicit network downgrade belongs only to the default Windows tier, not the enhanced tier.
+#[tokio::test]
+async fn enhanced_windows_requires_explicit_acceptance_of_missing_network_isolation() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        global(&h, "PRESETS_SOURCE", include_str!("../../../../mare-plugin/preset/plugins/lua/permissions/presets.lua"));
+        let (default, enhanced): (bool, bool) = eval(
+            &h,
+            r#"local old_os, old_caps = mare.os, mare.proc.sandbox.capabilities
+               mare.os = "windows"
+               local build = assert(load(PRESETS_SOURCE, "=permissions-presets", "t"))()
+               local function check(mechanism)
+                   mare.proc.sandbox.capabilities = function() return { mechanism = mechanism, caps = { "fs_write" } } end
+                   local presets = build({ cfg = {}, P = {}, ctx = {} })
+                   return presets.win_default()
+               end
+               local default, enhanced = check("windows-acl"), check("windows-user")
+               mare.os, mare.proc.sandbox.capabilities = old_os, old_caps
+               return default, enhanced"#,
+        ).await;
+        assert!(default, "the default tier retains its documented PARTIAL default");
+        assert!(!enhanced, "the enhanced tier must not silently accept missing network isolation");
+        h.shutdown().await;
+    }).await
+}

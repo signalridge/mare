@@ -135,9 +135,9 @@ pub fn probe_caps(b: Backend) -> Vec<Cap> {
         }
         // restricted token + ACLs: writes only; no Unix-socket daemons to guard on Windows
         Backend::WinAcl => caps.extend([FsWrite, UnixSocket]),
-        // sandbox account + deny-read ACLs + WFP: only reported after the in-sandbox self-test
-        // passed (crate::winsandbox_user::gate), which probes reads, writes and the network
-        Backend::WinUser => caps.extend([FsRead, FsWrite, NetBlock, NetProxy, UnixSocket]),
+        // WFP's proxy port range is shared by the sandbox account, so a restricted call can
+        // use another call's proxy. Do not claim per-call network isolation until R1 is fixed.
+        Backend::WinUser => caps.extend([FsRead, FsWrite, UnixSocket]),
         #[allow(unreachable_patterns)]
         _ => {}
     }

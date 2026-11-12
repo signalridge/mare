@@ -96,8 +96,9 @@ pub fn status(require_full: bool) -> i32 {
     }
     match wsu::gate() {
         Gate::Full(_) => {
-            println!("self-test: passed — enhanced tier active (enforcement: full)");
-            0
+            println!("self-test: passed — enhanced tier active (enforcement: partial)");
+            println!("network: per-call isolation unavailable: proxy ports are shared across sandbox calls");
+            if require_full { 1 } else { 0 }
         }
         Gate::NotConfigured => {
             println!("self-test: skipped — default tier (enforcement: partial)");
