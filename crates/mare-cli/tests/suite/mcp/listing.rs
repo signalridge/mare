@@ -130,11 +130,9 @@ async fn mcp_service_status_reports_state_tools_and_last_error() {
 fn mcp_cli_list_prints_servers() {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
-    let script = home.path().join("srv.py");
-    std::fs::write(&script, SERVER).unwrap();
     let log = home.path().join("srv.log");
     std::fs::create_dir_all(home.path().join("config")).unwrap();
-    let entry = json!({ "command": "python3", "args": [script.to_string_lossy(), json!({ "log": log }).to_string()] });
+    let entry = json!({ "command": fake_mcp_bin(), "args": ["scripted", json!({ "log": log }).to_string()] });
     std::fs::write(home.path().join("config/mcp.json"), json!({ "mcpServers": { "cli": entry } }).to_string()).unwrap();
     let out = std::process::Command::new(mare_bin())
         .args(["mcp", "list"])

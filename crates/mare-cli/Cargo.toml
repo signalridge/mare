@@ -10,7 +10,7 @@ rust-version.workspace = true
 
 # one integration-test binary (tests/all.rs + tests/suite/*): one link instead of one per file
 autotests = false
-# src/main.rs is the library root (see [lib]); the only binary is src/bin/mare.rs
+# src/main.rs is the library root (see [lib]); the product binary is src/bin/mare.rs
 autobins = false
 
 # The crate root stays `src/main.rs` but builds as a library, so the integration tests can drive
@@ -21,6 +21,12 @@ path = "src/main.rs"
 [[bin]]
 name = "mare"
 path = "src/bin/mare.rs"
+test = false
+
+# the scripted MCP servers the integration tests run (CARGO_BIN_EXE_mare-test-mcp); never packaged
+[[bin]]
+name = "mare-test-mcp"
+path = "tests/fake_mcp/main.rs"
 test = false
 
 [[test]]

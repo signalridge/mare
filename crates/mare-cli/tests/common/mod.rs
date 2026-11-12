@@ -496,6 +496,11 @@ pub fn mare_bin() -> &'static str {
     env!("CARGO_BIN_EXE_mare")
 }
 
+/// The scripted MCP servers (`tests/fake_mcp`): `scripted <config>`, `simple`, `tiered …`, `http …`.
+pub fn fake_mcp_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_mare-test-mcp")
+}
+
 /// Run a stdlib-only Python helper from tests/ against the binary (skipped without python3).
 pub fn python_helper(script: &str) {
     let path = format!("{}/tests/{script}", env!("CARGO_MANIFEST_DIR"));
