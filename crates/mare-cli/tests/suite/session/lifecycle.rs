@@ -3,6 +3,123 @@
 use super::*;
 
 #[tokio::test]
+async fn new_during_stream_keeps_the_aborted_turn_in_the_old_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "text": format!("OLD-STREAM-{}", "old ".repeat(1500)), "delay_ms": 10 },
+            { "text": "NEW-REPLY" }
+        ]);
+        let h = env.host().faux(script).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        exec(
+            &h,
+            r#"STREAM_STARTED = false
+            C:on("agent/stream", function(e) if e.type == "text_delta" then STREAM_STARTED = true end end)"#,
+        )
+        .await;
+        let old = h.clone();
+        let run = tokio::task::spawn_local(async move { old.prompt("OLD-REQUEST", json!({})).await.unwrap() });
+        wait_until(10, "old stream to start", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return STREAM_STARTED").await }
+        })
+        .await;
+        let (old_id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+        exec(&h, r#"CM:run(nil, "/new")"#).await;
+        run.await.unwrap();
+        global(&h, "OLD_ID", old_id.clone());
+        wait_until(10, "new session after old turn ends", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return S:info(nil).id ~= OLD_ID and not A:busy(nil)").await }
+        })
+        .await;
+        let res = h.prompt("NEW-REQUEST", json!({})).await.unwrap();
+        assert_eq!(res["text"], "NEW-REPLY", "{res}");
+        let new_path: String = eval(&h, "return S:info(nil).path").await;
+        assert_ne!(old_path, new_path);
+        h.shutdown().await;
+        let old_log = std::fs::read_to_string(&old_path).unwrap();
+        let new_log = std::fs::read_to_string(&new_path).unwrap();
+        assert!(new_log.contains("NEW-REQUEST") && new_log.contains("NEW-REPLY"), "{new_log}");
+        assert!(
+            !new_log.contains("OLD-REQUEST") && !new_log.contains("OLD-STREAM") && !new_log.contains("turn_aborted"),
+            "old turn leaked into new session: {new_log}"
+        );
+        assert!(old_log.contains("OLD-REQUEST") && old_log.contains("turn_aborted"), "{old_log}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn new_refuses_to_switch_if_the_aborted_turn_never_finishes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "old reply" }])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        h.prompt("old request", json!({})).await.unwrap();
+        let old_id: String = eval(&h, "return S:info(nil).id").await;
+        exec(
+            &h,
+            r#"
+            BUSY, ABORTS = true, 0
+            A.busy = function() return BUSY end
+            A.abort = function() ABORTS = ABORTS + 1; BUSY = false end
+            CM:run(nil, "/new")
+            CM:run(nil, "/new")"#,
+        )
+        .await;
+        wait_until(5, "the cancellation timeout warning", || {
+            let h = h.clone();
+            async move { notices(&h).await.contains("previous turn did not stop in time") }
+        })
+        .await;
+        let (id, aborts, warnings): (String, i64, String) =
+            eval(&h, "return S:info(nil).id, ABORTS, table.concat(N, '\\n')").await;
+        assert_eq!(id, old_id, "a missing agent/end must never switch sessions");
+        assert_eq!(aborts, 1, "a repeated /new must not launch another cancellation");
+        assert!(warnings.contains("already waiting") && warnings.contains("did not stop in time"), "{warnings}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn new_does_not_reset_a_different_session_while_waiting() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        exec(
+            &h,
+            r#"
+            BUSY = true
+            A.busy = function() return BUSY end
+            A.abort = function() BUSY = false end
+            CM:run(nil, "/new")
+            S:new(nil)
+            CHANGED_ID = S:info(nil).id
+            C:emit("agent/end", {})"#,
+        )
+        .await;
+        wait_until(5, "the session-change warning", || {
+            let h = h.clone();
+            async move { notices(&h).await.contains("active session changed") }
+        })
+        .await;
+        assert!(eval::<bool>(&h, "return S:info(nil).id == CHANGED_ID").await);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn deleting_a_session_takes_its_lock_and_writes_a_tombstone() {
     local(async {
         let env = TestEnv::new().await;

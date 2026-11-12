@@ -25,11 +25,49 @@ return function(D)
 			ctx.commands:alias(n, target)
 		end
 	end
+	local ended, new_pending = 0, false
+	ctx:on("agent/end", function()
+		ended = ended + 1
+	end)
 	reg("new", {
 		description = "Start a new session",
 		run = function()
+			if new_pending then
+				ui.notify("A new session is already waiting for the current turn to stop", "warning")
+				return
+			end
 			if ctx.agent:busy() then
-				ctx.agent:abort()
+				local old_id, old_end = S.id, ended
+				new_pending = true
+				local aborted, abort_err = pcall(ctx.agent.abort, ctx.agent)
+				if not aborted then
+					new_pending = false
+					ui.notify("Could not cancel the previous turn: " .. tostring(abort_err), "warning")
+					return
+				end
+				ctx:spawn(function()
+					local ok, err = pcall(function()
+						local deadline = mare.task.clock() + 1000
+						while ended == old_end or ctx.agent:busy() do
+							if mare.task.clock() >= deadline then
+								return "Could not start a new session: the previous turn did not stop in time"
+							end
+							mare.task.sleep(10)
+						end
+						if S.id ~= old_id or ctx.agent:busy() then
+							return "Could not start a new session: the active session changed"
+						end
+						session.new(session, ctx)
+						ui.clear()
+					end)
+					new_pending = false
+					if not ok then
+						ui.notify("Could not start a new session: " .. tostring(err), "warning")
+					elseif err then
+						ui.notify(err, "warning")
+					end
+				end)
+				return
 			end
 			session.new(session, ctx)
 			ui.clear()
