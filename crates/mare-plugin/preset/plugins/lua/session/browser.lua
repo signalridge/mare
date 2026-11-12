@@ -19,12 +19,13 @@ return function(deps)
 	--- until the next reconcile) is skipped, never resumed as a new empty session. Returns the
 	--- rows and how many the index holds in all.
 	local function index_rows(all, include_current, any, limit, project)
-		local rows, total = mare.store.index_read({
+		local rows, total, unsupported = mare.store.index_read({
 			scope = all and "all" or (project and "project" or "cwd"),
 			archived = any and "any" or false,
 			nonempty = not any,
 			limit = limit,
 		})
+		refresh.warn_unsupported(unsupported)
 		local out = {}
 		for _, e in ipairs(rows) do
 			if (include_current or e.id ~= S.id) and mare.fs.exists(e.path) then

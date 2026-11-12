@@ -6,6 +6,23 @@
 return function(ctx)
 	local M = { changes = 0 }
 	local waiting -- list of channels while a reconcile runs
+	local warned_unsupported = {}
+	function M.warn_unsupported(paths)
+		local new_warnings = {}
+		for _, path in ipairs(paths or {}) do
+			if not warned_unsupported[path] then
+				warned_unsupported[path] = true
+				new_warnings[#new_warnings + 1] = path
+			end
+		end
+		if #new_warnings > 0 then
+			ui.notify(
+				"Skipped sessions with an unsupported version (use /delete <path> to delete):\n"
+					.. table.concat(new_warnings, "\n"),
+				"warning"
+			)
+		end
+	end
 
 	--- one notice when the index had to be rebuilt in this process (damaged, a schema change,
 	--- missing): the first reconcile after the open — at startup or when the session list is
@@ -33,8 +50,11 @@ return function(ctx)
 		if not ok then
 			ctx:log("warn", "session index not reconciled: " .. tostring(r))
 			r = nil
-		elseif (r.updated or 0) + (r.removed or 0) > 0 then
-			M.changes = M.changes + 1
+		else
+			M.warn_unsupported(r.unsupported)
+			if (r.updated or 0) + (r.removed or 0) > 0 then
+				M.changes = M.changes + 1
+			end
 		end
 		for _, tx in ipairs(joined) do
 			tx:send(r or false)

@@ -61,11 +61,28 @@ return function(D)
 		return S.ids[msg]
 	end
 	function session.list(_, _, all)
+		local warnings = {}
+		local function listed(path)
+			local rows, unsupported = mare.store.list(path)
+			for _, p in ipairs(unsupported or {}) do
+				warnings[#warnings + 1] = p
+			end
+			return rows
+		end
+		local function announce()
+			if #warnings > 0 then
+				ui.notify(
+					"Skipped sessions with an unsupported version (use /delete <path> to delete):\n"
+						.. table.concat(warnings, "\n"),
+					"warning"
+				)
+			end
+		end
 		if all then
 			local out = {}
 			for _, d in ipairs(mare.fs.list(mare.store.root)) do
 				if d.kind == "dir" then
-					for _, s in ipairs(mare.store.list(mare.store.root .. "/" .. d.name)) do
+					for _, s in ipairs(listed(mare.store.root .. "/" .. d.name)) do
 						out[#out + 1] = s
 					end
 				end
@@ -73,9 +90,12 @@ return function(D)
 			table.sort(out, function(a, b)
 				return a.mtime > b.mtime
 			end)
+			announce()
 			return out
 		end
-		return mare.store.list(dir)
+		local out = listed(dir)
+		announce()
+		return out
 	end
 	--- id_of(msg) -> the session entry id of a message in the current context (nil when unknown)
 	function session.id_of(_, _, msg)

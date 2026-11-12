@@ -414,7 +414,7 @@ async fn unsupported_session_is_rejected_without_switching_or_modifying_it() {
 }
 
 #[tokio::test]
-async fn rebuilding_index_reports_unsupported_session_version() {
+async fn rebuilding_index_skips_and_reports_unsupported_session_version() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().build().await;
@@ -422,16 +422,69 @@ async fn rebuilding_index_reports_unsupported_session_version() {
         let body = std::fs::read_to_string(&path).unwrap().replacen("\"version\":2", "\"version\":99", 1);
         assert!(body.contains("\"version\":99"));
         std::fs::write(&path, &body).unwrap();
-        let (ok, err): (bool, String) = eval(
+        let (ok, warnings): (bool, String) = eval(
             &h,
             r#"
-            local ok, err = pcall(mare.store.index_rebuild)
-            return ok, tostring(err)
+            local ok = pcall(mare.store.index_rebuild)
+            local _, _, warnings = mare.store.index_read({scope = "all", kind = "any", archived = "any"})
+            return ok, table.concat(warnings or {}, "\n")
         "#,
         )
         .await;
-        assert!(!ok && err.contains("unsupported session format version") && err.contains("future.jsonl"), "{err}");
+        assert!(ok && warnings.contains("future.jsonl"), "{warnings}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn unsupported_session_warns_in_resume_and_can_be_deleted_by_path() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        let good = env.write_session("2026-01-01T00-00-00_good.jsonl", &[msg("m1", None, "user", "valid")]);
+        let bad = env.write_session("2026-01-02T00-00-00_future.jsonl", &[msg("m2", None, "user", "future")]);
+        let body = std::fs::read_to_string(&bad).unwrap().replacen("\"version\":2", "\"version\":99", 1);
+        std::fs::write(&bad, &body).unwrap();
+        global(&h, "BAD", bad.to_string_lossy().to_string());
+        exec(&h, r#"mare.ui.select = function() return nil end; CM:run(nil, "/resume")"#).await;
+        wait_until(WAIT_SECS, "unsupported version warning", || {
+            let h = h.clone();
+            async move { notices(&h).await.contains("future.jsonl") }
+        })
+        .await;
+        let message = notices(&h).await;
+        assert!(message.contains("unsupported version") && message.contains("/delete <path>"), "{message}");
+        assert!(good.exists() && bad.exists(), "listing must leave session files intact");
+        exec(&h, r#"CM:run(nil, "/delete " .. BAD)"#).await;
+        wait_until(WAIT_SECS, "delete unsupported session", || {
+            let bad = bad.clone();
+            async move { !bad.exists() }
+        })
+        .await;
+        assert!(good.exists(), "the supported session remains");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn continue_skips_a_newer_unsupported_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let good = env.write_session("2026-01-01T00-00-00_good.jsonl", &[msg("m1", None, "user", "valid")]);
+        let bad = env.write_session("2026-01-02T00-00-00_future.jsonl", &[msg("m2", None, "user", "future")]);
+        let body = std::fs::read_to_string(&bad).unwrap().replacen("\"version\":2", "\"version\":99", 1);
+        std::fs::write(&bad, &body).unwrap();
+        let h = env.host().resume().build().await;
+        expose(&h);
+        let resumed: String = eval(&h, "return S:info(nil).path").await;
+        assert_eq!(std::path::Path::new(&resumed), good);
+        assert_eq!(std::fs::read_to_string(&bad).unwrap(), body);
         h.shutdown().await;
     })
     .await

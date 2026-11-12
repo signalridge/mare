@@ -340,7 +340,7 @@ fn unknown_schema_is_discarded_and_rebuilt_from_sessions_without_backup() {
 }
 
 #[test]
-fn incompatible_session_aborts_rebuild_without_changing_any_session() {
+fn incompatible_session_is_skipped_without_changing_any_session() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let good = root.join("--w--/a.jsonl");
@@ -350,12 +350,51 @@ fn incompatible_session_aborts_rebuild_without_changing_any_session() {
     let good_before = std::fs::read(&good).unwrap();
     let bad_before = std::fs::read(&bad).unwrap();
     let mut ix = Index::open(root).unwrap();
-    let err = ix.ensure_built().unwrap_err().to_string();
-    assert!(err.contains(crate::UNSUPPORTED_VERSION) && err.contains("future.jsonl"), "{err}");
-    assert_eq!(ix.count().unwrap(), 0);
-    assert!(scan_list(root, &Query::default()).unwrap_err().to_string().contains(crate::UNSUPPORTED_VERSION));
+    assert!(ix.ensure_built().unwrap());
+    assert_eq!(ids(&all(&ix)), ["a"]);
+    assert_eq!(ix.unsupported(), [bad.to_string_lossy().to_string()]);
+    let (rows, _, warnings) = scan_list_with_unsupported(root, &Query::default()).unwrap();
+    assert_eq!(ids(&rows), ["a"]);
+    assert_eq!(warnings, [bad.to_string_lossy().to_string()]);
     assert_eq!(std::fs::read(&good).unwrap(), good_before);
     assert_eq!(std::fs::read(&bad).unwrap(), bad_before);
+}
+
+#[test]
+fn reconcile_removes_stale_row_when_session_becomes_unsupported() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let good = root.join("--w--/good.jsonl");
+    let changed = root.join("--w--/changed.jsonl");
+    append(&good, &[header("good", "/w")]);
+    append(&changed, &[header("changed", "/w")]);
+    let index = Arc::new(Mutex::new(Index::open(root).unwrap()));
+    index.lock().unwrap().ensure_built().unwrap();
+    std::fs::write(&changed, "{\"type\":\"session\",\"version\":99,\"id\":\"changed\"}\n").unwrap();
+    let original = std::fs::read(&changed).unwrap();
+    let result = reconcile(&index).unwrap();
+    assert_eq!(result.removed, 1);
+    let index = index.lock().unwrap();
+    assert_eq!(ids(&all(&index)), ["good"]);
+    assert_eq!(index.unsupported(), [changed.to_string_lossy().to_string()]);
+    assert_eq!(std::fs::read(&changed).unwrap(), original);
+}
+
+#[test]
+fn listing_checks_a_stale_page_before_reconcile() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = dir.path().join("--w--/good.jsonl");
+    let changed = dir.path().join("--w--/changed.jsonl");
+    append(&good, &[header("good", "/w")]);
+    append(&changed, &[header("changed", "/w")]);
+    let mut index = Index::open(dir.path()).unwrap();
+    index.ensure_built().unwrap();
+    std::fs::write(&changed, "{\"type\":\"session\",\"version\":99,\"id\":\"changed\"}\n").unwrap();
+    let query = Query { kinds: Kinds::Any, ..Default::default() };
+    let (rows, total) = index.list_checked(&query).unwrap();
+    assert_eq!(ids(&rows), ["good"]);
+    assert_eq!(total, 1);
+    assert_eq!(index.unsupported(), [changed.to_string_lossy().to_string()]);
 }
 
 #[test]

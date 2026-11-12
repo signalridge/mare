@@ -123,7 +123,11 @@ pub fn delete_session(path: &Path) -> Result<()> {
     if !is_session() {
         anyhow::bail!("not a session file: {}", path.display());
     }
-    crate::format::check_file_header(path)?;
+    if let Err(e) = crate::format::check_file_header(path)
+        && !e.to_string().contains(UNSUPPORTED_VERSION)
+    {
+        return Err(e);
+    }
     // A child can outlive the active parent session. Hold every child lock before
     // removing anything so deletion cannot unlink a transcript still being written.
     let mut children = child_session_files(path);
@@ -135,7 +139,11 @@ pub fn delete_session(path: &Path) -> Result<()> {
     let mut child_guards = Vec::new();
     for child in children.iter().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("jsonl") && p.is_file()) {
         child_guards.push(lock_session(child)?);
-        crate::format::check_file_header(child)?;
+        if let Err(e) = crate::format::check_file_header(child)
+            && !e.to_string().contains(UNSUPPORTED_VERSION)
+        {
+            return Err(e);
+        }
     }
     // Never delete from a later enumeration: only files whose child writers were
     // locked above belong to this deletion. The parent lock excludes conforming
@@ -188,9 +196,15 @@ pub struct SessionInfo {
 
 /// List `*.jsonl` sessions in a directory, newest first.
 pub fn list_sessions(dir: &Path) -> Vec<SessionInfo> {
+    list_sessions_with_unsupported(dir).0
+}
+
+/// List sessions and report files whose well-formed session headers use an unsupported version.
+pub fn list_sessions_with_unsupported(dir: &Path) -> (Vec<SessionInfo>, Vec<String>) {
     let mut out = Vec::new();
+    let mut unsupported = Vec::new();
     let Ok(rd) = std::fs::read_dir(dir) else {
-        return out;
+        return (out, unsupported);
     };
     for e in rd.flatten() {
         let p = e.path();
@@ -198,15 +212,24 @@ pub fn list_sessions(dir: &Path) -> Vec<SessionInfo> {
             continue;
         }
         let Ok(meta) = e.metadata() else { continue };
+        let header = read_header(&p);
+        if header
+            .as_ref()
+            .is_some_and(|h| crate::format::check_header(h).is_err_and(|e| e.to_string().contains(UNSUPPORTED_VERSION)))
+        {
+            unsupported.push(p.to_string_lossy().into_owned());
+            continue;
+        }
         out.push(SessionInfo {
-            header: read_header(&p),
+            header,
             path: p,
             modified: meta.modified().unwrap_or(std::time::UNIX_EPOCH),
             size: meta.len(),
         });
     }
     out.sort_by_key(|s| std::cmp::Reverse(s.modified));
-    out
+    unsupported.sort();
+    (out, unsupported)
 }
 
 /// Directory name for a cwd, pi-style: `--Users-me-project--`.

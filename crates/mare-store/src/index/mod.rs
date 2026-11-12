@@ -22,7 +22,7 @@
 mod scan;
 mod search;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -389,6 +389,7 @@ pub struct Index {
     journal: String,
     /// why the index had to be rebuilt, until [`Index::take_notice`] hands it out
     notice: Option<String>,
+    unsupported: BTreeSet<String>,
 }
 
 impl Index {
@@ -418,7 +419,15 @@ impl Index {
                     } else {
                         Status::Ok
                     };
-                    return Ok(Self { conn, _guard: guard, root: root.to_path_buf(), status, journal, notice });
+                    return Ok(Self {
+                        conn,
+                        _guard: guard,
+                        root: root.to_path_buf(),
+                        status,
+                        journal,
+                        notice,
+                        unsupported: BTreeSet::new(),
+                    });
                 }
                 Err(OpenError::Other(e)) => return Err(e.context(format!("opening {}", db.display()))),
                 Err(OpenError::Bad(_) | OpenError::Unsupported(_)) => {}
@@ -456,6 +465,11 @@ impl Index {
         self.notice.take()
     }
 
+    /// Unsupported session files skipped during the latest scan, in stable order.
+    pub fn unsupported(&self) -> Vec<String> {
+        self.unsupported.iter().cloned().collect()
+    }
+
     /// "wal", or "delete" where WAL couldn't be enabled
     pub fn journal_mode(&self) -> &str {
         &self.journal
@@ -489,15 +503,17 @@ impl Index {
         // parse outside the write lock (the slow part); ids seen twice keep the newest file
         let mut seen = HashSet::new();
         let mut rows = Vec::new();
+        let mut unsupported = BTreeSet::new();
         for path in session_files(&self.root) {
             match scan::parse_full(&path) {
                 Ok(Some(row)) if seen.insert(row.id.clone()) => rows.push(row),
                 Err(e) if e.to_string().contains(crate::UNSUPPORTED_VERSION) => {
-                    anyhow::bail!("indexing {}: {e:#}", path.display())
+                    unsupported.insert(path.to_string_lossy().into_owned());
                 }
                 _ => {}
             }
         }
+        self.unsupported = unsupported;
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if initial && Self::built(&tx)? {
             return Ok(0); // another process built it meanwhile
@@ -642,6 +658,39 @@ impl Index {
         Ok((rows, total))
     }
 
+    /// Verify changed files on the requested page before exposing their indexed rows. A stale
+    /// row whose file has become unsupported must not be selectable while reconcile is running.
+    pub fn list_checked(&mut self, q: &Query) -> Result<(Vec<Row>, i64)> {
+        for _ in 0..3 {
+            let (rows, total) = self.list(q)?;
+            let mut changed = false;
+            for row in &rows {
+                let path = Path::new(&row.path);
+                let stamp = crate::stamp(path);
+                if stamp
+                    .as_ref()
+                    .is_ok_and(|s| s.len as i64 == row.indexed_len && s.mtime_ns as i64 == row.indexed_mtime)
+                {
+                    continue;
+                }
+                match self.update(path, None) {
+                    Ok(Some(_)) => changed = true,
+                    Ok(None) if !path.exists() => changed = true,
+                    Err(e) if e.to_string().contains(crate::UNSUPPORTED_VERSION) => {
+                        self.remove(None, Some(path))?;
+                        self.unsupported.insert(row.path.clone());
+                        changed = true;
+                    }
+                    _ => (),
+                }
+            }
+            if !changed {
+                return Ok((rows, total));
+            }
+        }
+        anyhow::bail!("session index changed repeatedly while listing; try again")
+    }
+
     /// Number of rows.
     pub fn count(&self) -> Result<i64> {
         Ok(self.conn.query_row("SELECT count(*) FROM sessions", [], |r| r.get(0))?)
@@ -691,6 +740,8 @@ pub struct Reconciled {
     pub removed: usize,
     /// files that could not be indexed (unreadable, no header)
     pub failed: usize,
+    /// Files skipped because their session format version is unsupported.
+    pub unsupported: Vec<String>,
 }
 
 /// Make the index agree with the session files: stat every file (never opened when its length
@@ -705,6 +756,7 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
     };
     let mut out = Reconciled::default();
     let mut on_disk = HashSet::new();
+    let mut unsupported = BTreeSet::new();
     for f in session_files(&root) {
         out.files += 1;
         let key = norm(&f);
@@ -713,10 +765,17 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
         if marks.get(&key).is_some_and(|&(len, m)| len == st.len as i64 && m == st.mtime_ns as i64) {
             continue;
         }
-        match lock().update(&f, None) {
+        let result = { lock().update(&f, None) };
+        match result {
             Ok(Some(_)) => out.updated += 1,
             Ok(None) => {}
-            Err(e) if e.to_string().contains(crate::UNSUPPORTED_VERSION) => return Err(e),
+            Err(e) if e.to_string().contains(crate::UNSUPPORTED_VERSION) => {
+                unsupported.insert(f.to_string_lossy().into_owned());
+                if marks.contains_key(&key) {
+                    lock().remove(None, Some(&f))?;
+                    out.removed += 1;
+                }
+            }
             Err(_) => out.failed += 1,
         }
     }
@@ -726,7 +785,9 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
             out.removed += 1;
         }
     }
-    let ix = lock();
+    let mut ix = lock();
+    ix.unsupported = unsupported;
+    out.unsupported = ix.unsupported();
     kv_set(&ix.conn, "reconciled_at", now_ms())?;
     Ok(out)
 }
@@ -751,12 +812,19 @@ pub fn must_report_error(error: &anyhow::Error) -> bool {
 /// The listing without a database (it can't be opened): every session file parsed, filtered
 /// in memory, newest activity first. Slower; for the degraded mode only.
 pub fn scan_list(root: &Path, q: &Query) -> Result<(Vec<Row>, i64)> {
+    let (rows, total, _) = scan_list_with_unsupported(root, q)?;
+    Ok((rows, total))
+}
+
+/// Scan without an index, retaining the paths skipped for an unsupported session version.
+pub fn scan_list_with_unsupported(root: &Path, q: &Query) -> Result<(Vec<Row>, i64, Vec<String>)> {
     let mut rows = Vec::new();
+    let mut unsupported = BTreeSet::new();
     for path in session_files(root) {
         match scan::parse_full(&path) {
             Ok(Some(row)) if q.matches(&row) => rows.push(row),
             Err(e) if e.to_string().contains(crate::UNSUPPORTED_VERSION) => {
-                anyhow::bail!("indexing {}: {e:#}", path.display())
+                unsupported.insert(path.to_string_lossy().into_owned());
             }
             _ => {}
         }
@@ -765,7 +833,7 @@ pub fn scan_list(root: &Path, q: &Query) -> Result<(Vec<Row>, i64)> {
     let total = rows.len() as i64;
     let rows =
         rows.into_iter().skip(q.offset.max(0) as usize).take(q.limit.map_or(usize::MAX, |l| l as usize)).collect();
-    Ok((rows, total))
+    Ok((rows, total, unsupported.into_iter().collect()))
 }
 
 #[cfg(test)]

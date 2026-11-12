@@ -381,9 +381,31 @@ return function(D)
 		end,
 	})
 	reg("delete", {
-		description = "Delete this session file and start a new one",
-		run = function()
+		description = "Delete this session, or delete a session file by path",
+		args = "[path]",
+		run = function(args)
 			ctx:spawn(function()
+				local requested = (args or ""):match("^%s*(.-)%s*$")
+				if requested ~= "" then
+					local ok, path = pcall(mare.fs.resolve, requested)
+					if not ok or not path or not mare.fs.exists(path) then
+						ui.notify("Session file not found: " .. requested, "warning")
+						return
+					end
+					local current = S.path and mare.fs.exists(S.path) and mare.fs.resolve(S.path)
+					if path ~= current then
+						if not ui.confirm(("Delete session file %q permanently?"):format(path), false) then
+							return
+						end
+						local deleted, err = delete_files(path, nil)
+						if deleted then
+							ui.notify("Deleted session file " .. path)
+						else
+							ui.notify("Session not fully deleted: " .. tostring(err), "warning")
+						end
+						return
+					end
+				end
 				if not S.path or not mare.fs.exists(S.path) then
 					ui.notify("Nothing saved to delete")
 					return

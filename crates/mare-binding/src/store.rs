@@ -6,7 +6,7 @@ use mlua::{Lua, Table, UserData, UserDataMethods, Value};
 
 use mare_shared::lua::{json_to_lua, lua_to_json, rt_err};
 use mare_store::index::{Kinds, Query};
-use mare_store::{SessionFile, list_sessions};
+use mare_store::{SessionFile, list_sessions_with_unsupported};
 
 use std::sync::{Arc, Mutex};
 
@@ -322,8 +322,10 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             let allowed = host_only(&lua, "list");
             async move {
                 allowed?;
-                let sessions =
-                    tokio::task::spawn_blocking(move || list_sessions(Path::new(&p))).await.map_err(rt_err)?;
+                let (sessions, unsupported) =
+                    tokio::task::spawn_blocking(move || list_sessions_with_unsupported(Path::new(&p)))
+                        .await
+                        .map_err(rt_err)?;
                 let out = lua.create_table()?;
                 for (i, s) in sessions.into_iter().enumerate() {
                     let e = lua.create_table()?;
@@ -337,7 +339,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                     e.set("size", s.size)?;
                     out.set(i + 1, e)?;
                 }
-                Ok(out)
+                Ok((out, unsupported))
             }
         })?,
     )?;
@@ -427,10 +429,8 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             }
         })?,
     )?;
-    // index_read(opts?) -> rows, total: sessions newest first (`seq`), one page of them and how
-    // many match (options: `query_of`). Reads only the index (built from the session files on
-    // first use); when the index can't be opened, the session files are scanned instead
-    // (slower) and a warning is logged.
+    // index_read(opts?) -> rows, total, unsupported paths. Check changed files on this page so
+    // an unsupported session cannot remain selectable through a stale index row.
     t.set(
         "index_read",
         lua.create_async_function(|lua, opts: Option<Table>| {
@@ -438,21 +438,25 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             async move {
                 allowed?;
                 let q = query_of(&lua, opts)?;
-                let (rows, total) = tokio::task::spawn_blocking(move || match ready_index() {
-                    Ok(ix) => ix.lock().unwrap_or_else(|e| e.into_inner()).list(&q),
+                let (rows, total, unsupported) = tokio::task::spawn_blocking(move || match ready_index() {
+                    Ok(ix) => {
+                        let mut index = ix.lock().unwrap_or_else(|e| e.into_inner());
+                        let (rows, total) = index.list_checked(&q)?;
+                        Ok((rows, total, index.unsupported()))
+                    }
                     Err(e) => {
                         let detail = format!("{e:#}");
                         if mare_store::index::must_report_error(&e) {
                             anyhow::bail!("{detail}");
                         }
                         tracing::warn!("session index unavailable, scanning session files: {detail}");
-                        mare_store::index::scan_list(&sessions_root(), &q)
+                        mare_store::index::scan_list_with_unsupported(&sessions_root(), &q)
                     }
                 })
                 .await
                 .map_err(rt_err)?
                 .map_err(rt_err)?;
-                Ok((rows_to_lua(&lua, &rows)?, total))
+                Ok((rows_to_lua(&lua, &rows)?, total, unsupported))
             }
         })?,
     )?;
@@ -474,6 +478,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 t.set("updated", r.updated)?;
                 t.set("removed", r.removed)?;
                 t.set("failed", r.failed)?;
+                t.set("unsupported", r.unsupported)?;
                 Ok(t)
             }
         })?,

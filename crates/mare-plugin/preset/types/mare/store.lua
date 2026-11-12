@@ -78,6 +78,7 @@ function mare.store.read(path, opts) end
 ---@async
 ---@param dir string
 ---@return {path: string, header?: table, mtime: number, size: integer}[]
+---@return string[] unsupported_paths
 function mare.store.list(dir) end
 --- Every file of a session: the session file, its lock file, migration backup, attachments,
 --- snapshot journal and sub-agent sessions (`<dir>/agents/<run>/` naming it as parent).
@@ -150,12 +151,13 @@ function mare.store.index_append(entry) end
 ---@param opts? {scope?: "all"|"cwd"|"project", cwd?: string, archived?: boolean|"any", kind?: "session"|"main"|"fork"|"agent"|"any", nonempty?: boolean, id?: string, id_prefix?: string, parent?: string, limit?: integer, offset?: integer}
 ---@return mare.store.IndexRow[] rows
 ---@return integer total
+---@return string[] unsupported_paths
 function mare.store.index_read(opts) end
 --- Make the index agree with the session files: unchanged files are only stat'ed, changed ones
 --- caught up, unknown ones added, rows of deleted files dropped (the session plugin runs it in
 --- the background at startup).
 ---@async
----@return {files: integer, updated: integer, removed: integer, failed: integer}
+---@return {files: integer, updated: integer, removed: integer, failed: integer, unsupported: string[]}
 function mare.store.index_reconcile() end
 --- Re-derive every row from the session files in one transaction (order and resume
 --- checkpoints kept). Returns the row count.

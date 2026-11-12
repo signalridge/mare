@@ -612,12 +612,14 @@ fn unsupported_versions_are_rejected_by_all_session_paths_without_mutation() {
             reverse::read_tail(&p, 3).map(|_| ()),
             reverse::read_head(&p, 3, 1000).map(|_| ()),
             check_file(&p).map(|_| ()),
-            delete_session(&p),
         ] {
             assert!(result.unwrap_err().to_string().contains(UNSUPPORTED_VERSION), "{version}");
         }
         assert_eq!(std::fs::read_to_string(&p).unwrap(), body);
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), "keep");
+        delete_session(&p).expect("a verified session file can be explicitly deleted even if its version is unknown");
+        assert!(!p.exists());
+        assert!(!backup.exists());
     }
 }
 
@@ -658,7 +660,7 @@ fn new_session_requires_supported_header_before_first_append() {
 }
 
 #[test]
-fn unsupported_child_blocks_deleting_parent_and_all_backups() {
+fn unsupported_child_is_locked_before_deleting_parent_and_all_backups() {
     let dir = tempfile::tempdir().unwrap();
     let parent = dir.path().join("parent.jsonl");
     let child = dir.path().join("agents/r/child.jsonl");
@@ -668,10 +670,14 @@ fn unsupported_child_blocks_deleting_parent_and_all_backups() {
     std::fs::write(&child, body).unwrap();
     let backup = backup_path(&parent, 1);
     std::fs::write(&backup, "keep").unwrap();
-    assert!(delete_session(&parent).unwrap_err().to_string().contains(UNSUPPORTED_VERSION));
+    let held = lock_session(&child).unwrap();
+    assert!(delete_session(&parent).is_err(), "an active child still prevents deletion");
     assert_eq!(std::fs::read_to_string(&parent).unwrap(), SESSION);
     assert_eq!(std::fs::read_to_string(&child).unwrap(), body);
     assert_eq!(std::fs::read_to_string(&backup).unwrap(), "keep");
+    drop(held);
+    delete_session(&parent).unwrap();
+    assert!(!parent.exists() && !child.exists() && !backup.exists());
 }
 
 #[test]
