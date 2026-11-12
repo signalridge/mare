@@ -12,13 +12,17 @@ async fn resume_restores_the_sessions_model_effort_and_queued_inputs() {
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         h.prompt("hi", json!({})).await.unwrap();
-        exec(&h, r#"L:set_effort(nil, "high") L:set_model(nil, "faux/echo2") A:follow_up(nil, "queued while busy")"#)
-            .await;
+        exec(
+            &h,
+            r#"L:set_model(nil, "faux/echo2") L:set_model(nil, "faux/echo")
+          L:set_effort(nil, "high") A:follow_up(nil, "queued while busy")"#,
+        )
+        .await;
         h.shutdown().await;
         // the saved default moves on; the session keeps what it used
         let h = env.host().config(cfg.clone()).build().await;
         global(&h, "L", h.service_table("llm").unwrap());
-        exec(&h, r#"L:set_model(nil, "faux/echo") L:set_effort(nil, "low")"#).await;
+        exec(&h, r#"L:set_model(nil, "faux/echo") L:set_effort(nil, "low") L:set_model(nil, "faux/echo2")"#).await;
         h.shutdown().await;
 
         let h = env.host().config(cfg).resume().build().await;
@@ -26,7 +30,7 @@ async fn resume_restores_the_sessions_model_effort_and_queued_inputs() {
         global(&h, "L", h.service_table("llm").unwrap());
         let (model, effort, queued): (String, String, String) =
             eval(&h, "return L:current(nil).ref, L:raw_effort(nil), A:queued(nil).follow[1] or ''").await;
-        assert_eq!((model.as_str(), effort.as_str()), ("faux/echo2", "high"));
+        assert_eq!((model.as_str(), effort.as_str()), ("faux/echo", "high"));
         assert_eq!(queued, "queued while busy", "queued input restored after the restart");
         h.shutdown().await;
     })
