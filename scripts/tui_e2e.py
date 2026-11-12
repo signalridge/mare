@@ -185,8 +185,45 @@ def main():
             with open(png, "wb") as f:
                 f.write(tiny_png())
             send_line(pane, "Use the read tool to read the file dot.png, then reply with the single word seen.")
-            wait_output(pane, "seen")
+            # "seen" appears in the prompt too, so waiting for that text alone can match the
+            # input before the model or tool has run. Observe the turn and its saved records.
+            wait_state(pane, {"working"}, 30)
             wait_state(pane, {"idle", "done"})
+            messages = []
+            for root, _, files in os.walk(os.path.join(home, "state", "sessions")):
+                for name in files:
+                    if name.endswith(".jsonl"):
+                        with open(os.path.join(root, name), encoding="utf-8") as f:
+                            for line in f:
+                                entry = json.loads(line)
+                                if entry.get("type") == "message":
+                                    messages.append(entry.get("message", {}))
+            read_ids = {
+                part.get("id")
+                for message in messages
+                if message.get("role") == "assistant"
+                for part in message.get("content", [])
+                if part.get("type") == "tool_call"
+                and part.get("name") == "read"
+                and os.path.basename(part.get("arguments", {}).get("path", "")) == "dot.png"
+            }
+            assert read_ids, "the model never called read on dot.png"
+            image_results = [
+                i
+                for i, message in enumerate(messages)
+                if message.get("role") == "tool_result"
+                and message.get("tool_call_id") in read_ids
+                and not message.get("is_error")
+                and any(part.get("type") == "image" and part.get("mime") == "image/png" for part in message.get("content", []))
+            ]
+            assert image_results, "the read call did not return a PNG image block"
+            assert any(
+                "seen" in part.get("text", "").lower()
+                for message in messages[image_results[-1] + 1 :]
+                if message.get("role") == "assistant"
+                for part in message.get("content", [])
+                if part.get("type") == "text"
+            ), "no assistant reply after the image result"
             vis = read(pane, source="recent")
             assert "[image: dot.png]" not in vis, "text placeholder shown: no image protocol detected"
 
