@@ -17,11 +17,28 @@ end
 -- or Lua functions. Modes are the core's layers: "editor" (the input) and "transcript" (Ctrl+T
 -- and plugin views); a binding's `when` names predicates the core evaluates (no Lua per key).
 ---------------------------------------------------------------------------
-mare.keymap = { _maps = {}, _fns = {}, _n = 0, _seq = 0, _actions = {} }
+mare.keymap = { _maps = {}, _fns = {}, _refs = {}, _n = 0, _seq = 0, _actions = {} }
 
 -- the core keeps a copy of each layer's stack (preset entries live here, in `_maps[key]`, with
 -- their mode): after a change the key's whole stack goes to the core, layer by layer
 local LAYERS = { "editor", "transcript" }
+
+local function retain(id)
+	if mare.keymap._fns[id] then
+		mare.keymap._refs[id] = (mare.keymap._refs[id] or 0) + 1
+	end
+end
+
+local function release(id)
+	local count = mare.keymap._refs[id]
+	if count then
+		count = count - 1
+		mare.keymap._refs[id] = count > 0 and count or nil
+		if count == 0 then
+			mare.keymap._fns[id] = nil
+		end
+	end
+end
 
 local function rebind(key)
 	local st = mare.keymap._maps[key]
@@ -192,6 +209,7 @@ function mare.keymap.set(mode, key, action, opts)
 			_none = none,
 		}
 		table.insert(st, entry)
+		retain(id)
 		entries[#entries + 1] = entry
 	end
 	rebind(key)
@@ -215,7 +233,7 @@ function mare.keymap.del(mode, key)
 	for i = #st, 1, -1 do
 		if st[i].mode == mode then
 			local e = table.remove(st, i)
-			mare.keymap._fns[e.action] = nil
+			release(e.action)
 			break
 		end
 	end
@@ -239,7 +257,7 @@ function mare.keymap.remove(handle)
 		local i = table.find(st, entry)
 		if i then
 			table.remove(st, i)
-			mare.keymap._fns[entry.action] = nil
+			release(entry.action)
 		end
 	end
 	rebind(handle.key)
@@ -276,10 +294,11 @@ function mare.keymap._config_restore(saved, current)
 		local stack = mare.keymap._maps[item.key] or {}
 		mare.keymap._maps[item.key] = stack
 		if not table.find(stack, item.entry) then
+			if item.callback then
+				mare.keymap._fns[item.entry.action] = item.callback
+			end
 			table.insert(stack, math.min(item.index, #stack + 1), item.entry)
-		end
-		if item.callback then
-			mare.keymap._fns[item.entry.action] = item.callback
+			retain(item.entry.action)
 		end
 		keys[item.key] = true
 	end
@@ -388,32 +407,9 @@ end
 
 --- keys_for(action, mode?) -> { "ctrl+b", … }: the keys that run `action` in mode (default
 --- "editor"), newest binding first, so a hint follows a rebind. A binding under an unconditional
---- one in its stack never fires and isn't listed; one with a `when` is.
+--- non-declinable one in its stack never fires and isn't listed; conditional or declinable ones do not hide it.
 function mare.keymap.keys_for(action, mode)
-	mode = mode or "editor"
-	local found = {}
-	for k, st in pairs(mare.keymap._maps) do
-		for i = #st, 1, -1 do
-			local e = st[i]
-			if e.mode == mode then
-				if e.action == action then
-					found[#found + 1] = { key = k, seq = e.seq }
-					break
-				end
-				if e._all == 0 and e._none == 0 then
-					break
-				end
-			end
-		end
-	end
-	table.sort(found, function(a, b)
-		return a.seq > b.seq
-	end)
-	local keys = {}
-	for i, f in ipairs(found) do
-		keys[i] = f.key
-	end
-	return keys
+	return ui._keys_for(action, mode or "editor")
 end
 
 -- default bindings go through the same API, so they can be changed or deleted

@@ -599,6 +599,39 @@ async fn keymap_set_takes_modes_unique_and_returns_an_undo_handle() {
 }
 
 #[tokio::test]
+async fn keymap_uses_rust_shadowing_and_keeps_shared_callbacks() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let (visible, callback, removed, restored): (String, String, bool, String) = eval(
+            &h,
+            r#"local hd = mare.keymap.set({"editor", "transcript"}, "<C-y>", function() return "alive" end)
+               local id = hd.entry.action
+               mare.keymap.set("editor", "<C-z>", "redraw")
+               mare.keymap.set("editor", "<C-z>", function() return false end)
+               local visible = table.concat(mare.keymap.keys_for("redraw"), ",")
+               local saved = mare.keymap._config_snapshot({hd})
+               mare.keymap.del("editor", "<C-y>")
+               local callback = mare.keymap.callback(id)()
+               hd:remove()
+               local removed = mare.keymap.callback(id) == nil
+               mare.keymap._config_restore(saved, {})
+               mare.keymap.del("editor", "<C-y>")
+               local restored = mare.keymap.callback(id)()
+               hd:remove()
+               return visible, callback, removed and mare.keymap.callback(id) == nil, restored"#,
+        )
+        .await;
+        assert!(visible.split(',').any(|key| key == "ctrl+z"));
+        assert_eq!(callback, "alive");
+        assert!(removed);
+        assert_eq!(restored, "alive");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn deprecate_warns_once_per_call_site_naming_the_caller() {
     local(async {
         let env = TestEnv::new().await;

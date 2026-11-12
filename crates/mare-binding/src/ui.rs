@@ -684,6 +684,16 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
             Ok(())
         })?,
     )?;
+    // Use the same shadowing rules for Lua hints and the TUI.
+    let s = sh!();
+    ui.set(
+        "_keys_for",
+        lua.create_function(move |_, (action, layer): (String, String)| {
+            let layer = Layer::parse(&layer).map_err(mlua::Error::runtime)?;
+            let keymap = s.keymap.read().unwrap();
+            Ok(keymap.keys_for(&action, layer).into_iter().map(str::to_owned).collect::<Vec<_>>())
+        })?,
+    )?;
     // keymap() -> { key = action } of the input (the topmost binding of each key)
     let s = sh!();
     ui.set(

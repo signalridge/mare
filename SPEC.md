@@ -1798,7 +1798,7 @@ xx...xx....xx. ........xx xx...... .xxxxxxx..
   - **模式就是层**：`editor`（输入框）和 `transcript`（Ctrl+T 和插件视图）。当前层由界面状态决定（模态框 → 浮层 → 输入框，照 Yazi）；同一个键在不同层互不影响。没绑定的键在 `editor` 层交给编辑器，在 `transcript` 层丢掉。未知的模式名是错误（照 Neovim），错误信息告诉用户该写什么；模态框的名字（`select`、`confirm`、`input`、`help`、`info`）先保留，绑定会报错。序列键只在 `editor` 层。
   - **条件 `when`**：绑定可以带一组谓词，全部成立才接这个键，`!x` 取反，没有“或”。谓词是封闭集合 `editor_empty`、`completion_open`、`paste_burst`、`working`，由核心直接读状态求值，按键不进 Lua。条件不成立时，键交给栈里下面的绑定。
   - **有名字的动作**：`mare.keymap.action(name, fn, opts)`（插件里用 `ctx.ui:action`），再按名字绑键。动作在按键处理时同步执行到第一次让出：返回严格的 `false` 表示拒绝，键继续交给栈里下面的绑定，最后交给编辑器；让出之后剩下的部分照常异步跑完，键算已处理；出错时吞掉这个键并提示 `keymap: <错误>`；让出前超过 8ms 记一次警告。核心动作返回“不处理”也走同一个协议（比如没有在跑的命令时 Ctrl+B 交给编辑器）。不是核心动作也不是 Lua 动作的名字，照旧发事件 `key/<名字>`。
-  - **反查**：`mare.keymap.keys_for(action, mode?)` 列出能触发这个动作的键（最新绑定的在前，被无条件绑定压住的不算），提示文字用它，改键后提示跟着变。`?` 是动作 `keymap-help` 的默认绑定（`when = { "editor_empty", "!completion_open", "!paste_burst" }`），`?` 列表和 `/keys` 都会列出它。
+  - **反查**：`mare.keymap.keys_for(action, mode?)` 列出能触发这个动作的键（最新绑定的在前，被不能放行的无条件绑定压住的不算；上层 Lua 动作可以放行，不能视作完全遮挡），提示文字用它，改键后提示跟着变。`?` 是动作 `keymap-help` 的默认绑定（`when = { "editor_empty", "!completion_open", "!paste_burst" }`），`?` 列表和 `/keys` 都会列出它。
 - **事件无处不在（照 Neovim 的 autocmd）**：会话开始、每一轮开始和结束、工具调用前后、模型切换、窗口缩放等都有事件，UI 插件可以随时监听并刷新。
 - **主题包**：主题是一个包，里面放命名样式的取值和可选的组件覆盖，可以通过包管理安装，类似 Yazi 的 flavor。
 
