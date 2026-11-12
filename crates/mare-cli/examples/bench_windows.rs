@@ -17,6 +17,7 @@ fn main() {
 #[cfg(windows)]
 mod bench {
     use std::ffi::OsString;
+    use std::fmt::Write as _;
     use std::fs;
     use std::io::{Read, Write};
     use std::path::Path;
@@ -373,9 +374,13 @@ mod bench {
             if i > 0 {
                 text.push_str("\n\n");
             }
-            text.push_str(&format!("### Section {i}\n\nSome streaming text with **bold**, `code`, and a table:\n\n| a | b |\n|---|---|\n| {i} | {} |\n\n```python\nfor x in range(10):\n    print(x)\n```", i * 2));
+            write!(
+                text,
+                "### Section {i}\n\nSome streaming text with **bold**, `code`, and a table:\n\n| a | b |\n|---|---|\n| {i} | {} |\n\n```python\nfor x in range(10):\n    print(x)\n```",
+                i * 2
+            )?;
         }
-        text.push_str(&format!("\n\n{END}"));
+        write!(text, "\n\n{END}")?;
         let script = home.join("stream.json");
         let log = home.join("frames.log");
         fs::write(&script, serde_json::to_vec(&json!([{"text": text, "delay_ms": 3}]))?)?;
