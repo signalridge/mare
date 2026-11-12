@@ -1,5 +1,6 @@
 //! Key routing: the main input's actions, keys inside an open modal.
 
+use super::prompt_history::HistNav;
 use crate::app::view::modal::HelpAct;
 use crate::app::*;
 
@@ -226,7 +227,7 @@ impl App {
         }
         // Ctrl+R while browsing history (↑) searches it; otherwise Ctrl+R is whatever the keymap
         // says (the review page by default)
-        if self.hist_idx.is_some() && ks == "ctrl+r" {
+        if self.history.browsing() && ks == "ctrl+r" {
             self.history_search();
             return;
         }
@@ -235,7 +236,7 @@ impl App {
             self.ui.queue_mode.load(std::sync::atomic::Ordering::Relaxed),
             self.ui.queued.load(std::sync::atomic::Ordering::Relaxed),
             self.editor.is_empty(),
-            self.hist_idx.is_some(),
+            self.history.browsing(),
             self.completion.is_open(),
             &key,
         ) {
@@ -256,35 +257,19 @@ impl App {
         match self.editor.handle_key(key) {
             EditorAction::Submit(text) => self.submit(text),
             EditorAction::Changed => {
-                self.hist_idx = None;
+                self.history.reset();
                 self.request_completion(false);
             }
             EditorAction::HistoryPrev => {
-                if self.history.is_empty() {
-                    return;
-                }
-                let idx = match self.hist_idx {
-                    None => {
-                        self.draft = self.editor.raw_text();
-                        self.history.len() - 1
-                    }
-                    Some(i) => i.saturating_sub(1),
-                };
-                self.hist_idx = Some(idx);
-                self.editor.recall(&self.history[idx].clone(), true);
-            }
-            EditorAction::HistoryNext => {
-                if let Some(i) = self.hist_idx {
-                    if i + 1 < self.history.len() {
-                        self.hist_idx = Some(i + 1);
-                        self.editor.recall(&self.history[i + 1].clone(), false);
-                    } else {
-                        self.hist_idx = None;
-                        let d = std::mem::take(&mut self.draft);
-                        self.editor.set_text(&d);
-                    }
+                if let Some(text) = self.history.prev(|| self.editor.raw_text()) {
+                    self.editor.recall(&text, true);
                 }
             }
+            EditorAction::HistoryNext => match self.history.next() {
+                HistNav::Recall(text) => self.editor.recall(&text, false),
+                HistNav::Draft(d) => self.editor.set_text(&d),
+                HistNav::Stay => {}
+            },
             EditorAction::None | EditorAction::Unhandled => {}
         }
     }

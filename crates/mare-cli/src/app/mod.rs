@@ -40,6 +40,7 @@ mod view;
 pub use event_loop::run;
 use event_loop::{handle_event, resume_hint};
 use input::completion::{CompletionItem, CompletionState};
+use input::prompt_history::PromptHistory;
 use startup::gate::StartupGate;
 use startup::trust::settle_and_ask_trust;
 pub(crate) use term::term_guard::{hand_off_terminal, take_back_terminal};
@@ -108,9 +109,7 @@ struct App {
     pending_prefix: Option<String>,
     completion: CompletionState,
     keymap: Keymap,
-    history: Vec<String>,
-    hist_idx: Option<usize>,
-    draft: String,
+    history: PromptHistory,
     renderer: Renderer,
     frame: usize,
     width: usize,

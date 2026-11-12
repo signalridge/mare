@@ -1,6 +1,5 @@
 //! `App::new`.
 
-use super::input::prompt_history::load_history;
 use super::*;
 
 impl App {
@@ -33,9 +32,7 @@ impl App {
             pending_prefix: None,
             completion: CompletionState::default(),
             keymap,
-            history: load_history(),
-            hist_idx: None,
-            draft: String::new(),
+            history: PromptHistory::load(),
             renderer: Renderer::new(w as usize),
             frame: 0,
             width: w as usize,
