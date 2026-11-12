@@ -103,7 +103,9 @@ async fn context_overflow_compacts_once_and_retries() {
     local(async {
         let env = TestEnv::new().await;
         let script = json!([
-            { "text": "looking", "tool_calls": [{ "name": "ls", "arguments": {} }] },
+            // A real overflow leaves enough history for the wrapped summary to be smaller.
+            // The old seven-byte answer was shorter than the summary wrapper itself.
+            { "text": "looking ".repeat(300), "tool_calls": [{ "name": "ls", "arguments": {} }] },
             { "error": "prompt is too long", "kind": "context_overflow" },
             { "text": "## Original Request\nlook around" },
             { "text": "after compaction" }
@@ -118,6 +120,36 @@ async fn context_overflow_compacts_once_and_retries() {
         let res = h.prompt("look", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
         assert_eq!(res["text"], "after compaction");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn context_overflow_stops_if_even_the_summary_cannot_shrink_history() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "text": "looking", "tool_calls": [{ "name": "ls", "arguments": {} }] },
+            { "error": "prompt is too long", "kind": "context_overflow" },
+            { "text": "## Original Request\nlook around" },
+            { "text": "## Original Request\nlook around" },
+            { "text": "## Original Request\nlook around" },
+            { "text": "must not retry with a larger context" }
+        ]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        exec(&h, "COMPACT_ATTEMPTS = 0; C:on('compact/start', function() COMPACT_ATTEMPTS = COMPACT_ATTEMPTS + 1 end)").await;
+        let res = h.prompt("look", json!({})).await.unwrap();
+        assert!(res["error"].as_str().unwrap_or("").contains("prompt is too long"), "{res}");
+        assert_ne!(res["text"], "must not retry with a larger context");
+        let (attempts, committed): (i64, i64) = eval(
+            &h,
+            "local n = 0; for _, m in ipairs(A:messages()) do if m.compaction then n = n + 1 end end; return COMPACT_ATTEMPTS, n",
+        )
+        .await;
+        assert_eq!(attempts, 3);
+        assert_eq!(committed, 0, "a larger summary must not replace the original history");
         h.shutdown().await;
     })
     .await
