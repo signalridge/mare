@@ -1011,7 +1011,7 @@ pi 每轮发出去的上下文明显比 Claude Code、Codex 少，靠的是下�
 - 配置：`threshold_percent` / `threshold_tokens`、`headroom_tokens`、按模型的阈值、`keep_recent_tokens`、阶段顺序 `stages = { "prune", "offload", "remote", "local" }`、修剪的保护区和最小收益、是否用服务端压缩、摘要用的模型（可以用更便宜的模型）；
 - 命令：`/compact [说明]`；
 - 事件：`compact/before`（可以取消，或者交给插件自己的实现，照 pi 的 `session_before_compact`）、`compact/stage`（每个阶段前后）、`compact/after`、`compact/stalled`（防反复压缩停下了这一轮）、`compact/summary-error`（waterfall，插件可以给出替代结果，照 dsh）；
-- 服务 `compact` 只提供 `run`、`abort`、`register_stage`、`measure`，可以整个替换；阶段可以设置 `state.stop` 结束本次压缩；`llm:compact_remote` 失败时返回 `kind`：`unsupported`、`server`、`transport`、`invalid` 可以回退到本地摘要，`cancelled`、`policy` 立即停止；摘要请求带 `tool_choice = "none"`（OpenAI、Anthropic、OpenAI 兼容）；每个阶段是一个注册项，插件可以增加新的阶段或者替换某个阶段；提示词可以覆盖。`run(instructions, { summarize_only = true, messages = ... })` 用同样的预算、按从旧到新的顺序丢弃，只总结给定的消息，不改上下文（`/tree` 的分支摘要用它）；
+- 服务 `compact` 必须提供 `run`、`abort`、`register_stage`、`measure`，可以整个替换；`threshold`、`offload_images` 是可选扩展，缺少 `threshold` 时状态栏不显示压缩临近提示，提供的扩展必须是函数，否则给出诊断；阶段可以设置 `state.stop` 结束本次压缩；`llm:compact_remote` 失败时返回 `kind`：`unsupported`、`server`、`transport`、`invalid` 可以回退到本地摘要，`cancelled`、`policy` 立即停止；摘要请求带 `tool_choice = "none"`（OpenAI、Anthropic、OpenAI 兼容）；每个阶段是一个注册项，插件可以增加新的阶段或者替换某个阶段；提示词可以覆盖。`run(instructions, { summarize_only = true, messages = ... })` 用同样的预算、按从旧到新的顺序丢弃，只总结给定的消息，不改上下文（`/tree` 的分支摘要用它）；
 
 ### 5.6 用户自定义工具
 

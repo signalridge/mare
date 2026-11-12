@@ -3,6 +3,7 @@
 -- state), `L` the look (statusline.looks). The llm data comes through the llm service's own API
 -- (`current()`, `effort()`); usage through the usage service.
 local hints = require("statusline.hints")
+local compact_threshold = require("statusline.compact")
 
 return function(ctx, P, L)
 	local ui = mare.ui
@@ -205,7 +206,7 @@ return function(ctx, P, L)
 			style = pct >= 85 and "MareError" or (pct >= 65 and "MareWarning" or style)
 		end
 		-- within 10% of the auto-compaction threshold (SPEC §5.5.1): say so, in the warning colour
-		local limit = ctx.compact and ctx.compact:threshold(m)
+		local limit = compact_threshold(ctx.compact, m)
 		local soon = limit and used > limit * 0.9
 		local tail = soon and { { " · compacts soon", "MareWarning" } } or {}
 		local function with(text)

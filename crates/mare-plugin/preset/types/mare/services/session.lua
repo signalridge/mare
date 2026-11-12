@@ -194,13 +194,13 @@ function CompactService:register_stage(name, fn, opts) end
 --- belongs to the current context version.
 ---@return integer
 function CompactService:measure() end
---- Tokens at which auto compaction triggers for `model` (default: the current model); nil when
+--- Optional extension. Tokens at which auto compaction triggers for `model` (default: the current model); nil when
 --- `auto` is off or the model's budgets are invalid.
 ---@param model? mare.Model
 ---@return integer|nil
 function CompactService:threshold(model) end
 function CompactService:abort() end
---- The offload stage on its own, for a provider's `image_limit` error (SPEC §5.5.1): images older
+--- Optional extension. The offload stage on its own, for a provider's `image_limit` error (SPEC §5.5.1): images older
 --- than the most recent `opts.keep` (default `offload_keep_images`; 0 = every image) become
 --- attachment files, persisted like the stage. Returns how many were offloaded (0 = none left).
 ---@param opts? {keep?: integer}

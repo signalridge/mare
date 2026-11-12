@@ -2,6 +2,27 @@
 
 use super::*;
 
+#[tokio::test]
+async fn optional_image_offload_preserves_the_provider_error_and_diagnoses_invalid_values() {
+    local(async {
+        for invalid in [false, true] {
+            let env = TestEnv::new().await;
+            let refused = json!({ "error": "Too many images in request", "kind": "image_limit" });
+            let h = env.host().faux(json!([refused])).no_session().build().await;
+            expose(&h);
+            global(&h, "K", h.service_table("compact").unwrap());
+            exec(&h, r#"NOTICES = {} C:on("agent/notice", function(ev) NOTICES[#NOTICES + 1] = ev.text end)"#).await;
+            exec(&h, if invalid { "K.offload_images = true" } else { "K.offload_images = nil" }).await;
+            let res = h.prompt("look", json!({})).await.unwrap();
+            assert!(res.to_string().contains("Too many images in request"), "{res}");
+            let notices: String = eval(&h, r#"return table.concat(NOTICES, "\n")"#).await;
+            assert_eq!(notices.contains("compact.offload_images must be a function"), invalid, "{notices}");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
 /// A provider's "too many images" (error kind image_limit, SPEC §5.5.1) goes through the image
 /// offload stage — the older images first — and the request is sent again.
 #[tokio::test]

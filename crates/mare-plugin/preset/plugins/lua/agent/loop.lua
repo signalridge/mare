@@ -224,7 +224,12 @@ return function(D)
 				and msg.error_kind == "image_limit"
 				and image_rounds < 2
 				and ctx:inject("compact")
-			if KI and KI.offload_images then
+			if KI and KI.offload_images ~= nil and type(KI.offload_images) ~= "function" then
+				ctx:emit(
+					"agent/notice",
+					{ level = "warning", text = "compact.offload_images must be a function when provided" }
+				)
+			elseif KI and KI.offload_images then
 				local n = 0
 				while image_rounds < 2 and n == 0 do
 					image_rounds = image_rounds + 1

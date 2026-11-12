@@ -37,6 +37,7 @@ return {
 		layout_margin = 2, -- cells kept free at the right edge when fitting a layout
 	},
 	apply = function(ctx, cfg)
+		local compact_threshold = require("statusline.compact")
 		-- the segment picker (/statusline; Claude Code /statusline, Codex status-line items)
 		local SEGMENTS = {
 			{ "mode", "permission mode capsule (READ / AUTO / FULL)" },
@@ -231,7 +232,7 @@ return {
 							pct
 						)
 						-- within 10% of the auto-compaction threshold: say it is coming (SPEC §5.5.1)
-						local limit = ctx.compact and ctx.compact:threshold(m)
+						local limit = compact_threshold(ctx.compact, m)
 						if limit and used > limit * 0.9 then
 							text = text .. " · compacts soon"
 							color = "MareWarning"

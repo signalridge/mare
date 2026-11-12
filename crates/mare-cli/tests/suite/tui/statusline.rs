@@ -83,6 +83,79 @@ async fn the_statusline_says_compaction_is_approaching() {
     .await
 }
 
+/// A replacement compact service may omit its optional threshold in either layout.
+#[tokio::test]
+async fn optional_compact_threshold_keeps_the_statusline_visible() {
+    local(async {
+        for layout in ["classic", "codex"] {
+            let cfg = json!({ "plugins": { "statusline": { "layout": layout } } });
+            let mut t = Term::with(json!([]), cfg, 120, 20).await;
+            expose(&t.vt.host);
+            global(&t.vt.host, "LLM", t.vt.host.service_table("llm").unwrap());
+            global(&t.vt.host, "USAGE", t.vt.host.service_table("usage").unwrap());
+            global(&t.vt.host, "COMPACT", t.vt.host.service_table("compact").unwrap());
+            exec(
+                &t.vt.host,
+                r#"
+               LLM.current = function() return { id = "m", name = "model-check", context_window = 100000 } end
+               USAGE.context_tokens = function() return 50000 end
+               COMPACT.threshold = nil
+               C:emit("usage/changed", {})"#,
+            )
+            .await;
+            t.until("model and context without threshold", |s| {
+                s.contains("model-check")
+                    && if layout == "classic" { s.contains("50k/100k") } else { s.contains("50% context left") }
+            })
+            .await;
+            assert!(!t.screen().contains("compacts soon"), "{}", t.screen());
+            exec(&t.vt.host, r#"COMPACT.threshold = true C:emit("usage/changed", {})"#).await;
+            t.until("invalid optional capability diagnostic", |s| s.contains("compact.threshold must be a function"))
+                .await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_four_method_compact_replacement_preserves_the_statusline_after_a_reply() {
+    local(async {
+        let prepare = |env: &TestEnv| {
+            let plugin = env.config_dir().join("plugins/replacement/init.lua");
+            std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
+            std::fs::write(
+                plugin,
+                r#"
+                return { name = "compact-replacement", override = true, provide = { "compact" },
+                  apply = function(ctx)
+                    ctx:provide("compact", { run = function() return true end, abort = function() end,
+                      register_stage = function() end, measure = function() return 0 end })
+                  end }
+            "#,
+            )
+            .unwrap();
+        };
+        let env = TestEnv::new().await;
+        prepare(&env);
+        let mut b = env
+            .host()
+            .user_plugins()
+            .faux(json!([{ "text": "ACK" }]))
+            .config(json!({ "logo": false, "plugins": { "permissions": { "enabled": true } } }));
+        b.opts.mode = Mode::Tui;
+        let vt = Vt::new(b.opts, 120, 20).await.unwrap();
+        let mut t = Term { vt, parser: vt100::Parser::new(nz(20), nz(120), 2000), ended: 0, _env: env };
+        t.step().await;
+        expose(&t.vt.host);
+        global(&t.vt.host, "K", t.vt.host.service_table("compact").unwrap());
+        assert!(eval::<bool>(&t.vt.host, "return K.threshold == nil and type(K.measure) == 'function'").await);
+        t.submit("hello").await;
+        t.until("reply and context with replacement compact", |s| s.contains("ACK") && s.contains("/100k")).await;
+        assert!(!t.screen().contains("compacts soon"), "{}", t.screen());
+    })
+    .await
+}
+
 /// A narrow status bar keeps the permission-mode badge whole and cuts the rest.
 #[tokio::test]
 async fn a_narrow_status_bar_keeps_the_mode_badge() {
