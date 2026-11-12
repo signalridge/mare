@@ -165,6 +165,48 @@ async fn image_load_obeys_tool_read_policy() {
 }
 
 #[tokio::test]
+async fn file_metadata_obeys_tool_read_policy() {
+    local(async {
+        let env = TestEnv::new().await;
+        let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let secret = dunce::canonicalize(outside.path()).unwrap().join("secret");
+        std::fs::write(&secret, "secret").unwrap();
+        std::fs::write(env.cwd.join("inside"), "inside").unwrap();
+        let script = json!([{ "tool_calls": [{ "name": "metadata_policy", "arguments": {} }] }, { "text": "done" }]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        global(&h, "OUT", secret.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"
+            mare.proc.sandbox.set_current({ level = "workspace-write", restrict_read = true })
+            T:register(C, "metadata_policy", {
+                description = "x", parameters = { type = "object", properties = {} },
+                execute = function()
+                    local results = {}
+                    for _, name in ipairs({ "exists", "stat", "identity", "realpath" }) do
+                        local denied = pcall(mare.fs[name], OUT)
+                        local allowed, value = pcall(mare.fs[name], "inside")
+                        results[#results + 1] = name .. "=" .. tostring(denied) .. ":" .. tostring(allowed and value ~= nil)
+                    end
+                    return table.concat(results, ",")
+                end,
+            })
+        "#,
+        )
+        .await;
+        let dump = h.prompt("go", json!({})).await.unwrap().to_string();
+        for name in ["exists", "stat", "identity", "realpath"] {
+            assert!(dump.contains(&format!("{name}=false:true")), "{dump}");
+        }
+        let trusted: bool = eval(&h, "return mare.fs.exists(OUT) and mare.fs.stat(OUT).kind == 'file'").await;
+        assert!(trusted, "calls outside a tool context remain unrestricted");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn policy_hook_timeout_denies_the_tool() {
     local(async {
         let env = TestEnv::new().await;

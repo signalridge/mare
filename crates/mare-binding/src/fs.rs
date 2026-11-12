@@ -597,19 +597,29 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     let c = cwdc!();
     t.set(
         "realpath",
-        lua.create_function(move |_, p: String| {
+        lua.create_function(move |lua, p: String| {
             let p = resolve(&c, &p);
+            crate::exec_ctx::check(lua, "read", &p.to_string_lossy())?;
             Ok(dunce::canonicalize(&p).unwrap_or(p).to_string_lossy().into_owned())
         })?,
     )?;
     let c = cwdc!();
-    t.set("exists", lua.create_function(move |_, p: String| Ok(resolve(&c, &p).exists()))?)?;
+    t.set(
+        "exists",
+        lua.create_function(move |lua, p: String| {
+            let path = resolve(&c, &p);
+            crate::exec_ctx::check(lua, "read", &path.to_string_lossy())?;
+            Ok(path.exists())
+        })?,
+    )?;
     // stat(path) -> {kind, size, mtime} | nil
     let c = cwdc!();
     t.set(
         "stat",
         lua.create_function(move |lua, p: String| {
-            let Ok(m) = std::fs::metadata(resolve(&c, &p)) else { return Ok(None) };
+            let path = resolve(&c, &p);
+            crate::exec_ctx::check(lua, "read", &path.to_string_lossy())?;
+            let Ok(m) = std::fs::metadata(path) else { return Ok(None) };
             let t = lua.create_table()?;
             t.set(
                 "kind",
@@ -697,7 +707,14 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     // identity(path) -> "dev:ino" (Windows "volume:index") | nil: one key per file however the path
     // is spelled (read-before-edit records, file locks, the mutation queue — SPEC §8.1 part three)
     let c = cwdc!();
-    t.set("identity", lua.create_function(move |_, p: String| Ok(mare_store::file_identity(&resolve(&c, &p))))?)?;
+    t.set(
+        "identity",
+        lua.create_function(move |lua, p: String| {
+            let path = resolve(&c, &p);
+            crate::exec_ctx::check(lua, "read", &path.to_string_lossy())?;
+            Ok(mare_store::file_identity(&path))
+        })?,
+    )?;
     // sniff(path) -> {binary, kind, size}: a look at the first 8 KiB only (dsh fs read rejects
     // binary files with their type and size; never loads a large binary to find out)
     let c = cwdc!();
