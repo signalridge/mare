@@ -281,11 +281,11 @@ return function(D)
 			end
 			return v
 		end
-		if rule and rule.decision == "prompt" then
-			return ask("a rule asks before this command")
-		end
 		if P.session_cache[key] then
 			return auto_allow("session approval", sandbox)
+		end
+		if rule and rule.decision == "prompt" then
+			return ask("a rule asks before this command")
 		end
 		if info.unconfined then
 			return ask("not confined by the local sandbox")

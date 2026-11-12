@@ -28,6 +28,29 @@ async fn allow_session_skips_the_next_identical_request() {
     .await
 }
 
+/// A prompt rule may still be approved for the current session (pre-S1 behavior).
+#[tokio::test]
+async fn a_prompt_rule_respects_an_existing_session_approval() {
+    local(async {
+        let env = TestEnv::new().await;
+        let rules = json!([{ "argv": ["git", "push"], "decision": "prompt" }]);
+        let h = host(&env, true, json!({ "rules": rules }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let (first, again): (String, String) = eval(
+            &h,
+            r#"
+            local call = BASH("git push", "all", "test")
+            local first = VOTE(call).decision
+            C:emit("tool/approval-result", { call = call, decision = "allow_session" })
+            return first, VOTE(BASH("git push", "all", "test")).decision"#,
+        )
+        .await;
+        assert_eq!((first.as_str(), again.as_str()), ("ask", "allow"));
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn always_allow_persists_an_argv_prefix_rule() {
     local(async {
