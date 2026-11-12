@@ -412,3 +412,27 @@ async fn unsupported_session_is_rejected_without_switching_or_modifying_it() {
     })
     .await
 }
+
+#[tokio::test]
+async fn rebuilding_index_reports_unsupported_session_version() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        let path = env.write_session("2026-01-01T00-00-00_future.jsonl", &[msg("m1", None, "user", "hello")]);
+        let body = std::fs::read_to_string(&path).unwrap().replacen("\"version\":2", "\"version\":99", 1);
+        assert!(body.contains("\"version\":99"));
+        std::fs::write(&path, &body).unwrap();
+        let (ok, err): (bool, String) = eval(
+            &h,
+            r#"
+            local ok, err = pcall(mare.store.index_rebuild)
+            return ok, tostring(err)
+        "#,
+        )
+        .await;
+        assert!(!ok && err.contains("unsupported session format version") && err.contains("future.jsonl"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        h.shutdown().await;
+    })
+    .await
+}

@@ -36,7 +36,7 @@ fn rows_follow_their_files_and_sort_by_activity() {
     let (a, b) = (root.join("--w--/a.jsonl"), root.join("--w--/b.jsonl"));
     let mut ix = Index::open(root).unwrap();
     assert_eq!(ix.status(), &Status::Created);
-    assert!(ix.ensure_built(&[]).unwrap());
+    assert!(ix.ensure_built().unwrap());
     append(&a, &[header("a", "/w"), user("1", "first", 2000)]);
     append(&b, &[header("b", "/w"), user("1", "second", 1000)]); // the clock went back
     ix.update(&a, Some("/w")).unwrap();
@@ -66,7 +66,7 @@ fn listing_filters_pages_and_counts() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let mut ix = Index::open(root).unwrap();
-    ix.ensure_built(&[]).unwrap();
+    ix.ensure_built().unwrap();
     for (i, cwd) in ["/w", "/w", "/x", "/w"].iter().enumerate() {
         let p = root.join(format!("--s--/{i}.jsonl"));
         append(&p, &[header(&format!("id{i}"), cwd), user("1", "hi", i as i64)]);
@@ -96,74 +96,51 @@ fn listing_filters_pages_and_counts() {
     assert_eq!(q(&|q| (q.kinds, q.parent) = (Kinds::Agent, Some("id0".into()))).0, ["ag"]);
     // the degraded listing (no database) filters the same way
     let mut dq = Query { archived: Some(false), cwd: Some("/w".into()), ..Default::default() };
-    let (rows, _) = scan_list(root, &dq);
+    let (rows, _) = scan_list(root, &dq).unwrap();
     let mut got = ids(&rows);
     got.sort();
     assert_eq!(got, ["id0", "id3", "idE"]);
     dq.kinds = Kinds::Agent;
-    assert_eq!(ids(&scan_list(root, &dq).0), ["ag"]);
+    assert_eq!(ids(&scan_list(root, &dq).unwrap().0), ["ag"]);
     // deleting a session drops its sub-agents' rows too
     ix.remove(Some("id0"), None).unwrap();
     assert!(all(&ix).iter().all(|r| r.id != "id0" && r.id != "ag"));
 }
 
-/// First run after the upgrade: rows come from the files; the old JSONL index lends its order
-/// and resume checkpoints and is renamed out of the way.
 #[test]
-fn first_build_imports_the_old_jsonl_index() {
+fn first_build_ignores_legacy_jsonl_index() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("sessions");
-    let (a, b, c) = (root.join("--w--/a.jsonl"), root.join("--w--/b.jsonl"), root.join("--w--/c.jsonl"));
-    append(&a, &[header("a", "/w"), user("1", "x", 3000)]);
-    append(&b, &[header("b", "/w"), user("1", "y", 1000)]);
-    append(&c, &[header("c", "/w"), user("1", "z", 2000)]);
+    let session = root.join("--w--/a.jsonl");
+    append(&session, &[header("a", "/w"), user("1", "x", 1)]);
     let old = dir.path().join("data/index.jsonl");
-    let lines = [
-        json!({"id":"b","path":b,"seq":7,"updated":1000}),
-        json!({"id":"a","path":a,"seq":3,"updated":500}),
-        json!({"id":"gone","path":"/nowhere.jsonl","seq":9}),
-        json!({"checkpoint":b,"len":12,"mtime_ns":34}),
-    ];
-    append(&old, &lines);
+    append(&old, &[json!({"checkpoint":session,"len":12,"mtime_ns":34})]);
+    let before = std::fs::read(&old).unwrap();
     let mut ix = Index::open(&root).unwrap();
-    assert!(ix.ensure_built(std::slice::from_ref(&old)).unwrap());
-    // a (seq 3) before b (seq 7); c, never indexed, merged in by its time (2000 > b's 1000)
-    assert_eq!(ids(&all(&ix)), ["c", "b", "a"]);
-    assert_eq!(ix.checkpoint(&b).unwrap(), Some(crate::Checkpoint { len: 12, mtime_ns: 34 }));
-    assert!(!old.exists() && dir.path().join("data/index.jsonl.migrated").exists());
-    assert!(!ix.ensure_built(&[]).unwrap(), "built once");
-    // an explicit rebuild keeps the order and the checkpoints
-    assert_eq!(ix.rebuild().unwrap(), 3);
-    assert_eq!(ids(&all(&ix)), ["c", "b", "a"]);
-    assert!(ix.checkpoint(&b).unwrap().is_some());
+    assert!(ix.ensure_built().unwrap());
+    assert_eq!(ids(&all(&ix)), ["a"]);
+    assert_eq!(ix.checkpoint(&session).unwrap(), None);
+    assert_eq!(std::fs::read(&old).unwrap(), before);
+    assert!(!dir.path().join("data/index.jsonl.migrated").exists());
 }
 
-/// A file that isn't a database, or a schema version from elsewhere, is set aside and the
-/// index rebuilt from the session files.
+/// A corrupt database is set aside and rebuilt from the session files.
 #[test]
 fn an_unusable_database_is_set_aside_and_rebuilt() {
-    for bad in [&b"not a database at all, just some text that is long enough to have a header"[..], &b"version"[..]] {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let a = root.join("--w--/a.jsonl");
-        append(&a, &[header("a", "/w"), user("1", "x", 1)]);
-        let db = root.join(DB_NAME);
-        if bad == b"version" {
-            let c = Connection::open(&db).unwrap();
-            c.execute_batch("CREATE TABLE t (x); PRAGMA user_version = 99;").unwrap();
-        } else {
-            std::fs::write(&db, bad).unwrap();
-        }
-        let mut ix = Index::open(root).unwrap();
-        assert!(matches!(ix.status(), Status::Rebuilt(_)), "{:?}", ix.status());
-        assert!(ix.ensure_built(&[]).unwrap());
-        assert!(ix.take_notice().is_some(), "the rebuild is reported");
-        assert_eq!(ix.take_notice(), None, "once");
-        assert_eq!(ids(&all(&ix)), ["a"]);
-        let kept =
-            std::fs::read_dir(root).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(".bad-"));
-        assert!(kept, "the old file is kept aside");
-    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let a = root.join("--w--/a.jsonl");
+    append(&a, &[header("a", "/w"), user("1", "x", 1)]);
+    let db = root.join(DB_NAME);
+    std::fs::write(&db, b"not a database, just some text that is long enough to have a header").unwrap();
+    let mut ix = Index::open(root).unwrap();
+    assert!(matches!(ix.status(), Status::Rebuilt(_)), "{:?}", ix.status());
+    assert!(ix.ensure_built().unwrap());
+    assert!(ix.take_notice().is_some());
+    assert_eq!(ix.take_notice(), None);
+    assert_eq!(ids(&all(&ix)), ["a"]);
+    let kept = std::fs::read_dir(root).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(".bad-"));
+    assert!(kept, "the corrupt file is kept aside");
 }
 
 /// Reconcile: unchanged files are only stat'ed, grown ones caught up, unknown ones added, rows
@@ -175,7 +152,7 @@ fn reconcile_brings_the_index_in_line_with_the_files() {
     let (a, b) = (root.join("--w--/a.jsonl"), root.join("--w--/b.jsonl"));
     append(&a, &[header("a", "/w"), user("1", "x", 1)]);
     append(&b, &[header("b", "/w"), user("1", "y", 2)]);
-    let s = ready(&root, &[]).unwrap();
+    let s = ready(&root).unwrap();
     assert_eq!(reconcile(&s).unwrap(), Reconciled { files: 2, ..Default::default() }, "nothing to do");
     append(&a, &[user("2", "more", 3)]); // written by a mare that crashed before indexing it
     std::fs::remove_file(&b).unwrap();
@@ -216,7 +193,7 @@ fn concurrent_writers_from_processes() {
     }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("sessions");
-    let s = ready(&root, &[]).unwrap();
+    let s = ready(&root).unwrap();
     let exe = std::env::current_exe().unwrap();
     let children: Vec<_> = (0..4)
         .map(|w| {
@@ -265,7 +242,7 @@ fn bench_500_sessions() {
     }
     let total: u64 = session_files(&root).iter().map(|p| std::fs::metadata(p).unwrap().len()).sum();
     let t = std::time::Instant::now();
-    let s = ready(&root, &[]).unwrap();
+    let s = ready(&root).unwrap();
     let build_ms = t.elapsed().as_secs_f64() * 1000.0;
     let t = std::time::Instant::now();
     let r = reconcile(&s).unwrap();
@@ -293,7 +270,7 @@ fn a_schema_bump_rebuilds_the_index_with_one_notice() {
     let c = Connection::open(root.join(DB_NAME)).unwrap();
     c.execute_batch("CREATE TABLE sessions (id, cost_usd, branch_count); PRAGMA user_version = 1;").unwrap();
     drop(c);
-    let s = ready(root, &[]).unwrap();
+    let s = ready(root).unwrap();
     let mut ix = s.lock().unwrap();
     assert!(matches!(ix.status(), Status::Rebuilt(_)));
     let why = ix.take_notice().expect("a notice");
@@ -333,11 +310,132 @@ fn project_scope_includes_subdirectories_of_the_repository() {
     append(&root.join("--s--/b.jsonl"), &[header("b", &sb), user("1", "y", 2)]);
     append(&root.join("--o--/c.jsonl"), &[header("c", &o), user("1", "z", 3)]);
     let mut ix = Index::open(&root).unwrap();
-    ix.ensure_built(&[]).unwrap();
+    ix.ensure_built().unwrap();
     let list = |q: Query| ix.list(&Query { kinds: Kinds::Any, ..q }).unwrap().0;
     // asked from the subdirectory, the repository root's sessions come along
     let here = list(Query { project_root: Some(project_root(&sb)), ..Default::default() });
     assert_eq!(ids(&here), ["b", "a"]);
     assert_eq!(list(Query { cwd: Some(sb.clone()), ..Default::default() }).len(), 1);
     assert_eq!(ids(&list(Query { project_root: Some(project_root(&o)), ..Default::default() })), ["c"]);
+}
+
+#[test]
+fn unknown_schema_is_discarded_and_rebuilt_from_sessions_without_backup() {
+    for version in [0, 1, 99] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let session = root.join("--w--/s.jsonl");
+        append(&session, &[header("s", "/w"), user("m", "hello", 1)]);
+        let before = std::fs::read(&session).unwrap();
+        let db = root.join(DB_NAME);
+        let c = Connection::open(&db).unwrap();
+        c.execute_batch(&format!("CREATE TABLE old (x); PRAGMA user_version = {version};")).unwrap();
+        drop(c);
+        let mut ix = Index::open(root).unwrap();
+        ix.ensure_built().unwrap();
+        assert_eq!(ids(&all(&ix)), ["s"]);
+        assert_eq!(std::fs::read(&session).unwrap(), before);
+        assert!(!std::fs::read_dir(root).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(".bad-")));
+    }
+}
+
+#[test]
+fn incompatible_session_aborts_rebuild_without_changing_any_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let good = root.join("--w--/a.jsonl");
+    let bad = root.join("--w--/future.jsonl");
+    append(&good, &[header("a", "/w")]);
+    append(&bad, &[json!({"type":"session","version":99,"id":"future"})]);
+    let good_before = std::fs::read(&good).unwrap();
+    let bad_before = std::fs::read(&bad).unwrap();
+    let mut ix = Index::open(root).unwrap();
+    let err = ix.ensure_built().unwrap_err().to_string();
+    assert!(err.contains(crate::UNSUPPORTED_VERSION) && err.contains("future.jsonl"), "{err}");
+    assert_eq!(ix.count().unwrap(), 0);
+    assert!(scan_list(root, &Query::default()).unwrap_err().to_string().contains(crate::UNSUPPORTED_VERSION));
+    assert_eq!(std::fs::read(&good).unwrap(), good_before);
+    assert_eq!(std::fs::read(&bad).unwrap(), bad_before);
+}
+
+#[test]
+fn a_live_index_guard_prevents_replacing_an_unsupported_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let session = root.join("--w--/s.jsonl");
+    append(&session, &[header("s", "/w")]);
+    let ix = Index::open(root).unwrap();
+    ix.conn.pragma_update(None, "user_version", 99).unwrap();
+    let err = match Index::open(root) {
+        Ok(_) => panic!("live index was replaced"),
+        Err(e) => e.to_string(),
+    };
+    assert!(err.contains("in use") && err.contains("cannot rebuild"), "{err}");
+    assert_eq!(ix.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 99);
+    drop(ix);
+    let mut rebuilt = Index::open(root).unwrap();
+    rebuilt.ensure_built().unwrap();
+    assert_eq!(ids(&all(&rebuilt)), ["s"]);
+}
+
+#[test]
+fn schema_version_committed_in_wal_is_detected() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = dir.path().join("live");
+    let snapshot = dir.path().join("snapshot");
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::create_dir_all(&snapshot).unwrap();
+    let db = live.join(DB_NAME);
+    let c = Connection::open(&db).unwrap();
+    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE x(a); PRAGMA user_version=99;")
+        .unwrap();
+    std::fs::copy(&db, snapshot.join(DB_NAME)).unwrap();
+    std::fs::copy(live.join("index.sqlite-wal"), snapshot.join("index.sqlite-wal")).unwrap();
+    drop(c);
+    append(&snapshot.join("--w--/s.jsonl"), &[header("s", "/w")]);
+    let mut ix = Index::open(&snapshot).unwrap();
+    assert!(matches!(ix.status(), Status::Rebuilt(why) if why.contains("schema version 99")));
+    ix.ensure_built().unwrap();
+    assert_eq!(ids(&all(&ix)), ["s"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn inaccessible_index_directory_reports_error_and_preserves_session() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let session = root.join("--w--/s.jsonl");
+    append(&session, &[header("s", "/w")]);
+    let before = std::fs::read(&session).unwrap();
+    let db = root.join(DB_NAME);
+    let c = Connection::open(&db).unwrap();
+    c.execute_batch("CREATE TABLE old(x); PRAGMA user_version=99;").unwrap();
+    drop(c);
+    std::fs::write(root.join("index.sqlite.lock"), "").unwrap();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let result = Index::open(root);
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let error = match result {
+        Ok(_) => panic!("read-only index directory accepted"),
+        Err(e) => e,
+    };
+    assert!(must_report_error(&error), "{error:#}");
+    assert!(format!("{error:#}").contains("opening") || format!("{error:#}").contains("removing"), "{error:#}");
+    assert_eq!(std::fs::read(&session).unwrap(), before);
+}
+
+#[test]
+fn failing_to_remove_index_sidecar_is_reported_without_touching_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let db = root.join(DB_NAME);
+    let session = root.join("s.jsonl");
+    std::fs::write(&db, "derived index").unwrap();
+    std::fs::write(&session, "session bytes").unwrap();
+    std::fs::create_dir(root.join("index.sqlite-wal")).unwrap();
+    let err = remove_index(&db).unwrap_err().to_string();
+    assert!(err.contains("removing session index") && err.contains("index.sqlite-wal"), "{err}");
+    assert_eq!(std::fs::read_to_string(&db).unwrap(), "derived index");
+    assert_eq!(std::fs::read_to_string(&session).unwrap(), "session bytes");
 }

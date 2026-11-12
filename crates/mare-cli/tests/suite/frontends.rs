@@ -409,8 +409,7 @@ fn doctor_reports_torn_and_damaged_session_files() {
 }
 
 /// `mare doctor` reports the session index (SPEC §6.7): an unusable file is set aside and
-/// rebuilt from the session files (the old JSONL index imported and retired on the way), then
-/// it is ok, with as many rows as session files.
+/// rebuilt from the session files, then it is ok, with as many rows as session files.
 #[test]
 fn doctor_reports_the_session_index_state() {
     let home = tempfile::tempdir().unwrap();
@@ -442,7 +441,8 @@ fn doctor_reports_the_session_index_state() {
     let detail = first["detail"].as_str().unwrap();
     assert!(first["ok"] == false && first["warn"] == true && detail.starts_with("rebuilt"), "{first}");
     assert!(detail.contains("2 rows, 2 session files"), "{first}");
-    assert!(!legacy.exists() && legacy.with_extension("jsonl.migrated").exists(), "the old index is retired");
+    assert_eq!(std::fs::read_to_string(&legacy).unwrap(), "{\"id\":\"s1\",\"seq\":1}\n");
+    assert!(!legacy.with_extension("jsonl.migrated").exists());
     let second = index_check();
     assert!(second["ok"] == true && second["detail"].as_str().unwrap().starts_with("ok: 2 rows"), "{second}");
 }

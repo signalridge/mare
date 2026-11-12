@@ -36,7 +36,7 @@ async fn notices(h: &mare_host::Host) -> String {
 /// Every row of the session index (all kinds, archived too), as the Lua side sees them.
 fn index_rows() -> Vec<Value> {
     let root = mare_shared::paths::sessions_dir();
-    let ix = mare_store::index::ready(&root, &[]).unwrap();
+    let ix = mare_store::index::ready(&root).unwrap();
     let q = mare_store::index::Query { kinds: mare_store::index::Kinds::Any, ..Default::default() };
     let rows = ix.lock().unwrap().list(&q).unwrap().0;
     rows.iter().map(|r| r.to_json()).collect()

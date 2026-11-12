@@ -172,9 +172,9 @@ fn sessions_root() -> PathBuf {
     mare_shared::paths::sessions_dir()
 }
 
-/// The session index, built on first use (from the session files and an old `index.jsonl`).
+/// The session index, built from session files on first use.
 fn ready_index() -> anyhow::Result<mare_store::index::Shared> {
-    mare_store::index::ready(&sessions_root(), &mare_shared::paths::legacy_session_indexes())
+    mare_store::index::ready(&sessions_root())
 }
 
 /// The resume checkpoint of a session file (none when the index can't be read: a full scan).
@@ -230,9 +230,8 @@ fn rows_to_lua(lua: &Lua, rows: &[mare_store::index::Row]) -> mlua::Result<Value
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let t = lua.create_table()?;
     // open(path) -> handle: lock (`<path>.lock`, inode re-checked) → validate (from the last
-    // checkpoint when it matches) → migrate (keeping `<path>.v<N>.bak`) → append (a torn tail is
-    // cut first). Errors carry mare_store::LOCKED / OPEN_HERE (already open in this process) /
-    // CORRUPT; the file is untouched on any of them.
+    // checkpoint when it matches) → append (a torn tail is cut first). Unsupported versions
+    // are rejected; the file and existing backups are left untouched.
     t.set(
         "open",
         // open(path, {existing = true}): resuming — a missing file is an error carrying
@@ -359,7 +358,6 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             let allowed = crate::exec_ctx::check(&lua, "read", &p);
             async move {
                 allowed?;
-                // read-only: no migration here (writers migrate under the lock in `open`)
                 let (tail, header) = tokio::task::spawn_blocking(move || {
                     let tail = mare_store::reverse::read_from_compaction(Path::new(&p))?;
                     let header = mare_store::read_header(Path::new(&p));
@@ -443,8 +441,12 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 let (rows, total) = tokio::task::spawn_blocking(move || match ready_index() {
                     Ok(ix) => ix.lock().unwrap_or_else(|e| e.into_inner()).list(&q),
                     Err(e) => {
-                        tracing::warn!("session index unavailable, scanning session files: {e:#}");
-                        Ok(mare_store::index::scan_list(&sessions_root(), &q))
+                        let detail = format!("{e:#}");
+                        if mare_store::index::must_report_error(&e) {
+                            anyhow::bail!("{detail}");
+                        }
+                        tracing::warn!("session index unavailable, scanning session files: {detail}");
+                        mare_store::index::scan_list(&sessions_root(), &q)
                     }
                 })
                 .await

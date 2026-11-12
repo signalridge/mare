@@ -14,13 +14,11 @@
 //! * one connection per process and database (`shared`), WAL (DELETE where WAL can't be
 //!   enabled, e.g. a network file system), `synchronous = NORMAL`, `busy_timeout = 5000`, writes
 //!   in `BEGIN IMMEDIATE`; several mare processes share the file safely
-//! * `user_version` other than [`SCHEMA_VERSION`], a failed `quick_check` or a file that isn't a
-//!   database: set aside as `index.sqlite.bad-<unix ts>` and rebuilt from the session files
-//! * first run after the upgrade: the order and the resume checkpoints of an old `index.jsonl`
-//!   (DATA or STATE) are imported, then it is renamed to `index.jsonl.migrated`
+//! * unsupported `user_version`: discard the derived index under an exclusive lock and rebuild
+//!   from session files; corruption is set aside as `index.sqlite.bad-<unix ts>`
+//! * old JSONL indexes are not imported or modified
 //! * resume checkpoints (SPEC §3.6 part four) are the `verified_len` / `verified_mtime` columns
 
-mod legacy;
 mod scan;
 mod search;
 
@@ -265,6 +263,7 @@ fn now_ms() -> i64 {
 /// permissions, I/O: leave the file alone and work without the index for now).
 enum OpenError {
     Bad(String),
+    Unsupported(String),
     Other(anyhow::Error),
 }
 
@@ -299,15 +298,17 @@ fn connect(db: &Path) -> std::result::Result<(Connection, bool, String), OpenErr
         if v == 0 {
             let has_tables: i64 = tx.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
             if has_tables > 0 {
-                return Err(OpenError::Bad("tables without a schema version".into()));
+                return Err(OpenError::Unsupported("schema version 0 with existing tables".into()));
             }
             tx.execute_batch(SCHEMA)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             fresh = true;
+        } else if v != SCHEMA_VERSION {
+            return Err(OpenError::Unsupported(format!("schema version {v}, expected {SCHEMA_VERSION}")));
         }
         tx.commit()?;
     } else if version != SCHEMA_VERSION {
-        return Err(OpenError::Bad(format!("schema version {version}, expected {SCHEMA_VERSION}")));
+        return Err(OpenError::Unsupported(format!("schema version {version}, expected {SCHEMA_VERSION}")));
     } else {
         let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
         if check != "ok" {
@@ -315,6 +316,21 @@ fn connect(db: &Path) -> std::result::Result<(Connection, bool, String), OpenErr
         }
     }
     Ok((conn, fresh, journal))
+}
+
+/// Remove derived index files only while holding the exclusive index lock.
+fn remove_index(db: &Path) -> Result<()> {
+    for ext in ["-wal", "-shm", ""] {
+        let mut name = db.as_os_str().to_owned();
+        name.push(ext);
+        let path = PathBuf::from(name);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("removing session index {}", path.display())),
+        }
+    }
+    Ok(())
 }
 
 /// Move an unusable database out of the way (`index.sqlite.bad-<unix ts>`).
@@ -366,6 +382,8 @@ fn assign_seq(rows: &mut [Row], prior: &[(String, i64)]) {
 
 pub struct Index {
     conn: Connection,
+    /// Shared for this connection lifetime; replacement requires the exclusive lock.
+    _guard: std::fs::File,
     root: PathBuf,
     status: Status,
     journal: String,
@@ -379,22 +397,54 @@ impl Index {
     pub fn open(root: &Path) -> Result<Self> {
         std::fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
         let db = root.join(DB_NAME);
-        let mut notice = None;
-        let (conn, journal, status) = match connect(&db) {
-            Ok((c, fresh, j)) => (c, j, if fresh { Status::Created } else { Status::Ok }),
-            Err(OpenError::Other(e)) => return Err(e.context(format!("opening {}", db.display()))),
-            Err(OpenError::Bad(why)) => {
-                let bad = set_aside(&db)?;
-                let (c, _, j) = match connect(&db) {
-                    Ok(x) => x,
-                    Err(OpenError::Bad(e)) => anyhow::bail!("creating {}: {e}", db.display()),
-                    Err(OpenError::Other(e)) => return Err(e.context(format!("creating {}", db.display()))),
-                };
-                notice = Some(why.clone());
-                (c, j, Status::Rebuilt(format!("{why}; old file kept as {}", bad.display())))
-            }
+        let guard_path = root.join("index.sqlite.lock");
+        let lock_file = || {
+            crate::lock::open_private(
+                std::fs::OpenOptions::new().read(true).write(true).truncate(false),
+                &guard_path,
+                true,
+            )
         };
-        Ok(Self { conn, root: root.to_path_buf(), status, journal, notice })
+        let mut notice: Option<String> = None;
+        loop {
+            let guard = lock_file()?;
+            guard.lock_shared().with_context(|| format!("locking {}", guard_path.display()))?;
+            match connect(&db) {
+                Ok((conn, fresh, journal)) => {
+                    let status = if let Some(why) = &notice {
+                        Status::Rebuilt(why.clone())
+                    } else if fresh {
+                        Status::Created
+                    } else {
+                        Status::Ok
+                    };
+                    return Ok(Self { conn, _guard: guard, root: root.to_path_buf(), status, journal, notice });
+                }
+                Err(OpenError::Other(e)) => return Err(e.context(format!("opening {}", db.display()))),
+                Err(OpenError::Bad(_) | OpenError::Unsupported(_)) => {}
+            }
+            // Release our shared lock and try the exclusive lock; a live connection prevents
+            // replacement. Re-check under the exclusive lock because another opener may win.
+            drop(guard);
+            let guard = lock_file()?;
+            guard
+                .try_lock()
+                .map_err(|e| anyhow::anyhow!("session index is in use; cannot rebuild {}: {e}", db.display()))?;
+            match connect(&db) {
+                Ok((conn, _, _)) => drop(conn),
+                Err(OpenError::Other(e)) => return Err(e.context(format!("opening {}", db.display()))),
+                Err(OpenError::Unsupported(why)) => {
+                    remove_index(&db)?;
+                    notice = Some(why);
+                }
+                Err(OpenError::Bad(why)) => {
+                    let bad = set_aside(&db)?;
+                    notice = Some(format!("{why}; old file kept as {}", bad.display()));
+                }
+            }
+            // Drop exclusive before reopening; no connection can outlive the lock transition.
+            drop(guard);
+        }
     }
 
     pub fn status(&self) -> &Status {
@@ -419,47 +469,44 @@ impl Index {
         Ok(kv_get(c, "built")?.is_some())
     }
 
-    /// Build the index from the session files unless it was built already (a new or rebuilt
-    /// database), importing the order and checkpoints of the old JSONL indexes in `legacy`.
-    /// Returns whether it built.
-    pub fn ensure_built(&mut self, legacy: &[PathBuf]) -> Result<bool> {
+    /// Build the index from the session files unless it was built already. Returns whether it built.
+    pub fn ensure_built(&mut self) -> Result<bool> {
         if Self::built(&self.conn)? {
             return Ok(false);
         }
-        self.build(Some(legacy))?;
+        self.build(true)?;
         Ok(true)
     }
 
     /// Rebuild every row from the session files in one transaction, keeping what the files
     /// can't tell: the order (`seq`), resume checkpoints, and the directory a live writer
-    /// recorded. `legacy`: old JSONL indexes to import (first build only). Returns the row count.
+    /// recorded. Returns the row count.
     pub fn rebuild(&mut self) -> Result<usize> {
-        self.build(None)
+        self.build(false)
     }
 
-    fn build(&mut self, legacy: Option<&[PathBuf]>) -> Result<usize> {
+    fn build(&mut self, initial: bool) -> Result<usize> {
         // parse outside the write lock (the slow part); ids seen twice keep the newest file
         let mut seen = HashSet::new();
-        let mut rows: Vec<Row> = session_files(&self.root)
-            .iter()
-            .filter_map(|p| scan::parse_full(p).ok().flatten())
-            .filter(|r| seen.insert(r.id.clone()))
-            .collect();
-        let mut old = legacy::Legacy::default();
-        let existing: Vec<&PathBuf> = legacy.unwrap_or_default().iter().filter(|p| p.exists()).collect();
-        for p in &existing {
-            legacy::read(p, &mut old);
+        let mut rows = Vec::new();
+        for path in session_files(&self.root) {
+            match scan::parse_full(&path) {
+                Ok(Some(row)) if seen.insert(row.id.clone()) => rows.push(row),
+                Err(e) if e.to_string().contains(crate::UNSUPPORTED_VERSION) => {
+                    anyhow::bail!("indexing {}: {e:#}", path.display())
+                }
+                _ => {}
+            }
         }
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if legacy.is_some() && Self::built(&tx)? {
+        if initial && Self::built(&tx)? {
             return Ok(0); // another process built it meanwhile
         }
         let mut known: Vec<Row> = {
             let mut st = tx.prepare(&format!("SELECT {COLS} FROM sessions ORDER BY seq"))?;
             st.query_map([], row_of)?.collect::<rusqlite::Result<_>>()?
         };
-        let prior: Vec<(String, i64)> =
-            if known.is_empty() { old.order } else { known.iter().map(|r| (r.path.clone(), r.updated_at)).collect() };
+        let prior: Vec<(String, i64)> = known.iter().map(|r| (r.path.clone(), r.updated_at)).collect();
         assign_seq(&mut rows, &prior);
         let known: HashMap<String, Row> = known.drain(..).map(|r| (r.path.clone(), r)).collect();
         for r in &mut rows {
@@ -470,8 +517,6 @@ impl Index {
                     r.project_root = k.project_root.clone();
                 }
                 r.git_branch = k.git_branch.clone();
-            } else if let Some(&(len, mtime)) = old.checkpoints.get(&r.path) {
-                (r.verified_len, r.verified_mtime) = (Some(len), Some(mtime));
             }
         }
         tx.execute("DELETE FROM sessions", [])?;
@@ -480,14 +525,7 @@ impl Index {
         }
         kv_set(&tx, "seq", rows.len() as i64)?;
         kv_set(&tx, "built", now_ms())?;
-        if !existing.is_empty() {
-            let names: Vec<String> = existing.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-            kv_set(&tx, "imported_index_jsonl", names.join("\n"))?;
-        }
         tx.commit()?;
-        for p in existing {
-            legacy::retire(p);
-        }
         Ok(rows.len())
     }
 
@@ -635,10 +673,10 @@ pub fn shared(root: &Path) -> Result<Shared> {
     Ok(s)
 }
 
-/// [`shared`], built (first run: from the session files and the old JSONL indexes).
-pub fn ready(root: &Path, legacy: &[PathBuf]) -> Result<Shared> {
+/// [`shared`], built from the session files on first use.
+pub fn ready(root: &Path) -> Result<Shared> {
     let s = shared(root)?;
-    s.lock().unwrap_or_else(|e| e.into_inner()).ensure_built(legacy)?;
+    s.lock().unwrap_or_else(|e| e.into_inner()).ensure_built()?;
     Ok(s)
 }
 
@@ -678,6 +716,7 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
         match lock().update(&f, None) {
             Ok(Some(_)) => out.updated += 1,
             Ok(None) => {}
+            Err(e) if e.to_string().contains(crate::UNSUPPORTED_VERSION) => return Err(e),
             Err(_) => out.failed += 1,
         }
     }
@@ -692,19 +731,41 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
     Ok(out)
 }
 
+/// Errors that must reach the caller rather than silently falling back to a directory scan.
+pub fn must_report_error(error: &anyhow::Error) -> bool {
+    let detail = format!("{error:#}");
+    detail.contains(crate::UNSUPPORTED_VERSION)
+        || detail.contains("cannot rebuild")
+        || detail.contains("removing session index")
+        || error.chain().any(|cause| {
+            cause.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+                || cause.downcast_ref::<rusqlite::Error>().is_some_and(|e| {
+                    matches!(
+                        e.sqlite_error_code(),
+                        Some(rusqlite::ffi::ErrorCode::ReadOnly | rusqlite::ffi::ErrorCode::PermissionDenied)
+                    )
+                })
+        })
+}
+
 /// The listing without a database (it can't be opened): every session file parsed, filtered
 /// in memory, newest activity first. Slower; for the degraded mode only.
-pub fn scan_list(root: &Path, q: &Query) -> (Vec<Row>, i64) {
-    let mut rows: Vec<Row> = session_files(root)
-        .iter()
-        .filter_map(|p| scan::parse_full(p).ok().flatten())
-        .filter(|r| q.matches(r))
-        .collect();
+pub fn scan_list(root: &Path, q: &Query) -> Result<(Vec<Row>, i64)> {
+    let mut rows = Vec::new();
+    for path in session_files(root) {
+        match scan::parse_full(&path) {
+            Ok(Some(row)) if q.matches(&row) => rows.push(row),
+            Err(e) if e.to_string().contains(crate::UNSUPPORTED_VERSION) => {
+                anyhow::bail!("indexing {}: {e:#}", path.display())
+            }
+            _ => {}
+        }
+    }
     rows.sort_by_key(|r| std::cmp::Reverse(r.updated_at));
     let total = rows.len() as i64;
     let rows =
         rows.into_iter().skip(q.offset.max(0) as usize).take(q.limit.map_or(usize::MAX, |l| l as usize)).collect();
-    (rows, total)
+    Ok((rows, total))
 }
 
 #[cfg(test)]

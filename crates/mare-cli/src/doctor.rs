@@ -395,7 +395,7 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
 /// its rows against the session files after a reconcile.
 fn session_index(r: &mut Report, root: &Path) {
     let files = mare_store::index::session_files(root).len();
-    let s = match mare_store::index::ready(root, &mare_shared::paths::legacy_session_indexes()) {
+    let s = match mare_store::index::ready(root) {
         Ok(s) => s,
         Err(e) => {
             r.line(false, "session index", &format!("degraded, /resume scans the session files: {e:#}"));
