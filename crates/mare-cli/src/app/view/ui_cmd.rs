@@ -88,6 +88,7 @@ impl App {
             UiCmd::Select {
                 title,
                 title_right,
+                split,
                 mut items,
                 selected,
                 filter,
@@ -115,6 +116,7 @@ impl App {
                 self.modal = Some(Modal::Select {
                     title,
                     title_right,
+                    split,
                     items,
                     filter,
                     selected,

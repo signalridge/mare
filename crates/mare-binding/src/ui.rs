@@ -588,6 +588,16 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                     Value::String(r) => vec![Span::styled(r.to_str()?.to_string(), theme.style("MareMuted"))],
                     v => spans_from(&theme, v)?,
                 };
+                // split = { ratio = 0.5, min = 76 }: the list's share of a wide popup
+                let mut split = mare_shared::ui::SelectSplit::default();
+                if let Some(sp) = t.get::<Option<Table>>("split")? {
+                    if let Some(r) = sp.get::<Option<f32>>("ratio")? {
+                        split.ratio = r.clamp(0.1, 0.9);
+                    }
+                    if let Some(m) = sp.get::<Option<usize>>("min")? {
+                        split.min = m;
+                    }
+                }
                 let parse_items = |list: Option<Table>| crate::ui_select::parse_items(&theme, list);
                 let selected = t.get::<Option<usize>>("selected")?.unwrap_or(1).saturating_sub(1);
                 let items = parse_items(t.get("items")?)?;
@@ -642,6 +652,7 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                 let cmd = UiCmd::Select {
                     title,
                     title_right,
+                    split,
                     items,
                     selected,
                     filter,

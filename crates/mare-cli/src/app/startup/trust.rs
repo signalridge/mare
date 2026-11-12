@@ -60,6 +60,7 @@ async fn ask_trust(host: &std::sync::Arc<Host>) -> Result<()> {
     let sent = host.ui.send(mare_shared::ui::UiCmd::Select {
         title: "Trust this folder?".into(),
         title_right: vec![],
+        split: Default::default(),
         items,
         selected: 0,
         filter: String::new(),

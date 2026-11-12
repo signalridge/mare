@@ -7,6 +7,8 @@ pub(in crate::app) enum Modal {
         title: String,
         /// at the right of the top border (`mare.ui.select{title_right=…}`)
         title_right: Vec<Span>,
+        /// the list's share of a wide popup next to a preview (`mare.ui.select{split=…}`)
+        split: mare_shared::ui::SelectSplit,
         items: Vec<SelectItem>,
         filter: String,
         selected: usize,
@@ -186,13 +188,30 @@ impl App {
                     boxed = frame::boxed(&content, pop_w, &o);
                 }
             }
-            Some(Modal::Select { title, title_right, items, filter, selected, tabs, tab, searching, body, .. }) => {
+            Some(Modal::Select {
+                title,
+                title_right,
+                split,
+                items,
+                filter,
+                selected,
+                tabs,
+                tab,
+                searching,
+                body,
+                ..
+            }) => {
                 let preview = filter_items(items, filter).get(*selected).and_then(|&i| items[i].preview.as_ref());
                 let wide = w >= 84;
                 if preview.is_some() {
                     pop_w = w.saturating_sub(2).clamp(20, 140);
                 }
-                let list_w = if preview.is_some() && wide { (pop_w * 2 / 5).max(24) } else { pop_w };
+                // the preview keeps at least 20 columns whatever the split asks
+                let list_w = if preview.is_some() && wide {
+                    ((pop_w as f32 * split.ratio) as usize).max(split.min).min(pop_w.saturating_sub(21)).max(24)
+                } else {
+                    pop_w
+                };
                 let (mut rows, scroll, n) = render_list(items, filter, *selected, list_w - 4);
                 let names: Vec<String> = tabs.iter().map(|t| t.name.clone()).collect();
                 let fr = self.select_frame(title, &names, *tab, *searching || !filter.is_empty(), theme);

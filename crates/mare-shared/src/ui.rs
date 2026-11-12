@@ -159,6 +159,21 @@ pub struct SelectReply {
     pub filter: String,
 }
 
+/// How a select's list and its preview pane share a wide popup (`mare.ui.select{ split = {
+/// ratio, min } }`): the list takes `ratio` of the width, at least `min` columns (the preview
+/// keeps the rest). The default is the shell's 2/5 and 24.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SelectSplit {
+    pub ratio: f32,
+    pub min: usize,
+}
+
+impl Default for SelectSplit {
+    fn default() -> Self {
+        Self { ratio: 0.4, min: 24 }
+    }
+}
+
 /// One entry of a plugin transcript view's header help: the actions (their keys joined by `/`)
 /// and what they do, e.g. `{["agents.prev", "agents.next"], "agent"}` → `Alt+←/Alt+→ agent`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -221,6 +236,8 @@ pub enum UiCmd {
         /// embedded at the right of the top border (`Sort: Updated · Filter: Cwd`, Codex's
         /// picker header); cut first when the width runs out
         title_right: Vec<Span>,
+        /// how a list shares the width with its preview pane (`mare.ui.select{split=…}`)
+        split: SelectSplit,
         items: Vec<SelectItem>,
         selected: usize,
         /// initial filter text (`/model son` opens the picker already filtered)
