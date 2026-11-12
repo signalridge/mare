@@ -382,10 +382,10 @@ fn incompatible_session_is_skipped_without_changing_any_session() {
     let mut ix = Index::open(root).unwrap();
     assert!(ix.ensure_built().unwrap());
     assert_eq!(ids(&all(&ix)), ["a"]);
-    assert_eq!(ix.unsupported(), [bad.to_string_lossy().to_string()]);
+    assert_eq!(ix.unsupported(), [norm(&bad)]);
     let (rows, _, warnings) = scan_list_with_unsupported(root, &Query::default()).unwrap();
     assert_eq!(ids(&rows), ["a"]);
-    assert_eq!(warnings, [bad.to_string_lossy().to_string()]);
+    assert_eq!(warnings, [norm(&bad)]);
     assert_eq!(std::fs::read(&good).unwrap(), good_before);
     assert_eq!(std::fs::read(&bad).unwrap(), bad_before);
 }
@@ -406,7 +406,7 @@ fn reconcile_removes_stale_row_when_session_becomes_unsupported() {
     assert_eq!(result.removed, 1);
     let index = index.lock().unwrap();
     assert_eq!(ids(&all(&index)), ["good"]);
-    assert_eq!(index.unsupported(), [changed.to_string_lossy().to_string()]);
+    assert_eq!(index.unsupported(), [norm(&changed)]);
     assert_eq!(std::fs::read(&changed).unwrap(), original);
 }
 
@@ -424,7 +424,7 @@ fn listing_checks_a_stale_page_before_reconcile() {
     let (rows, total) = index.list_checked(&query).unwrap();
     assert_eq!(ids(&rows), ["good"]);
     assert_eq!(total, 1);
-    assert_eq!(index.unsupported(), [changed.to_string_lossy().to_string()]);
+    assert_eq!(index.unsupported(), [norm(&changed)]);
 }
 
 #[test]
