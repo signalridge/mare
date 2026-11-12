@@ -74,22 +74,8 @@ return function(D)
 				st.stop = err
 				return false, err
 			end
-			-- Malformed history and an individually oversized message cannot be fixed by retrying.
-			if
-				st.reason == "auto"
-				and kind ~= "invalid_history"
-				and kind ~= "too_large"
-				and kind ~= "invalid"
-				and kind ~= "quota"
-				and kind ~= "refusal"
-			then
-				local attempt = st.local_attempt or 1
-				if attempt < 3 then
-					st.local_attempt = attempt + 1
-					return stage_impl.local_(st)
-				end
-				st.exhausted = true
-			end
+			-- A provider/request failure is not evidence that the context cannot converge.
+			-- The auto-compaction caller applies its normal backoff before trying again.
 			return false, err
 		end
 		local msgs = ctx.agent:messages()

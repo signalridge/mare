@@ -387,6 +387,47 @@ async fn auto_compaction_waits_for_context_growth() {
     }).await
 }
 
+#[tokio::test]
+async fn provider_failure_does_not_trip_compaction_circuit_breaker() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = overhead(&env).await;
+        let cfg = json!({ "plugins": { "compact": { "threshold_tokens": base + 1500,
+            "keep_recent_tokens": 1, "failure_backoff_ms": 600000, "stages": ["local"] } } });
+        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        let (calls, stalled, changed, err, first, second): (i64, bool, bool, String, i64, i64) = eval(
+            &h,
+            r#"
+            CALLS, STALLED, LAST_ERROR = 0, false, nil
+            L.complete = function()
+                CALLS = CALLS + 1
+                return { stop_reason = "error", error = "AUTH-FAIL-SENTINEL", error_kind = "auth" }
+            end
+            C:on("compact/stalled", function() STALLED = true end)
+            C:on("compact/end", function(ev) LAST_ERROR = ev.error end)
+            A:set_messages(nil, {
+                { role = "user", content = { { type = "text", text = string.rep("first ", 1600) } } },
+                { role = "assistant", content = { { type = "text", text = string.rep("answer ", 1600) } } },
+                { role = "user", content = { { type = "text", text = string.rep("last ", 1600) } } },
+            })
+            local before = mare.json.encode(A:messages(nil))
+            local model = L:current(nil)
+            C:waterfall("context/transform", A:messages(nil), model)
+            local first = CALLS
+            C:waterfall("context/transform", A:messages(nil), model)
+            return CALLS, STALLED, before ~= mare.json.encode(A:messages(nil)), tostring(LAST_ERROR), first, CALLS"#,
+        )
+        .await;
+        assert_eq!((calls, first, second), (1, 1, 1), "provider failures must use the existing backoff");
+        assert!(!stalled && !changed, "provider failure is not an irreducible context");
+        assert!(err.contains("AUTH-FAIL-SENTINEL"), "{err}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Shrinking retained portions is done before the single durable compaction is written.
 #[tokio::test]
 async fn oversized_retention_converges_before_the_persisted_summary() {
