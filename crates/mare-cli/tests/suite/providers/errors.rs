@@ -286,7 +286,7 @@ async fn streamed_function_calls_reject_missing_or_empty_json_arguments() {
                 vec![json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":function}]}}]}), json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})]
             } else {
                 let mut block = json!({"type":"tool_use","id":"call-1","name":"root_args_probe"});
-                if explicit_empty { block["input"] = json!({}); }
+                if explicit_empty || kind == "empty" { block["input"] = json!({}); }
                 let mut events = vec![json!({"type":"content_block_start","index":0,"content_block":block})];
                 if kind == "empty" { events.push(json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}})); }
                 events.extend([json!({"type":"content_block_stop","index":0}), json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":1}}), json!({"type":"message_stop"})]);
