@@ -62,7 +62,7 @@ struct ServiceEntry {
 }
 
 /// `ctx:with_service(name, fn)`: `fn` ran for the provider entry `entry` inside the child ctx
-/// `scope`; both are `None` while the service is missing (or `fn` failed for that entry).
+/// `scope`; `cleaning` keeps a withdrawn scope as a barrier until disposal completes.
 struct Watcher {
     id: u64,
     /// the caller: disposing it stops the watcher and disposes `scope`
@@ -71,6 +71,11 @@ struct Watcher {
     func: Function,
     entry: Option<u64>,
     scope: Option<u64>,
+    cleaning: Option<u64>,
+    /// Keep a failed entry after cleanup so it is not retried without a provider change.
+    failed: bool,
+    /// A stopped watcher remains only until its in-flight cleanup can be joined.
+    stopped: bool,
 }
 
 struct CtxState {

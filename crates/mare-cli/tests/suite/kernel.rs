@@ -669,3 +669,242 @@ async fn with_service_shadow_inner() {
     assert_eq!((items(&builtin).len(), items(&shadow)), (0, vec!["follower".to_string()]));
     k.shutdown().await;
 }
+
+#[tokio::test]
+async fn with_service_serializes_rapid_replacements() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let lua = k.lua();
+            let gate = std::rc::Rc::new(tokio::sync::Notify::new());
+            let wait = gate.clone();
+            lua.globals()
+                .set(
+                    "wait_for_cleanup",
+                    lua.create_async_function(move |_, ()| {
+                        let wait = wait.clone();
+                        async move {
+                            wait.notified().await;
+                            Ok(())
+                        }
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            lua.globals().set("root", mare_kernel::root_ctx(&k).unwrap()).unwrap();
+            lua.load(
+                r#"
+            events = {}
+            root:provide("rapid", { name = "A" })
+            root:with_service("rapid", function(service, scope)
+                local name = service.name
+                table.insert(events, "start " .. name)
+                scope:on_dispose(function()
+                    table.insert(events, "cleanup begin " .. name)
+                    wait_for_cleanup()
+                    table.insert(events, "cleanup end " .. name)
+                end)
+            end)
+            root:provide("rapid", { name = "B" })
+            root:provide("rapid", { name = "C" })
+        "#,
+            )
+            .exec()
+            .unwrap();
+            settle().await;
+            let events = || lua.load("return table.concat(events, ',')").eval::<String>().unwrap();
+            assert_eq!(events(), "start A,cleanup begin A");
+            lua.load(r#"root:provide("rapid", { name = "D" })"#).exec().unwrap();
+            assert_eq!(events(), "start A,cleanup begin A");
+            gate.notify_one();
+            settle().await;
+            assert_eq!(events(), "start A,cleanup begin A,cleanup end A,start D");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn with_service_disposal_joins_in_flight_cleanup() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for mode in 0..3 {
+                let dispose_owner = mode != 0;
+                let k = kernel();
+                let lua = k.lua();
+                let gate = std::rc::Rc::new(tokio::sync::Notify::new());
+                let wait = gate.clone();
+                lua.globals()
+                    .set(
+                        "wait_for_cleanup",
+                        lua.create_async_function(move |_, ()| {
+                            let wait = wait.clone();
+                            async move {
+                                wait.notified().await;
+                                Ok(())
+                            }
+                        })
+                        .unwrap(),
+                    )
+                    .unwrap();
+                let a = mare_kernel::root_ctx(&k).unwrap();
+                let owner = mare_kernel::root_ctx(&k).unwrap();
+                let id = if dispose_owner {
+                    owner.borrow::<mare_kernel::Ctx>().unwrap().id
+                } else {
+                    a.borrow::<mare_kernel::Ctx>().unwrap().id
+                };
+                lua.globals().set("a", a).unwrap();
+                lua.globals().set("owner", owner).unwrap();
+                lua.globals().set("b", mare_kernel::root_ctx(&k).unwrap()).unwrap();
+                lua.load(
+                    r#"
+                events = {}
+                a:provide("rapid", { name = "A" })
+                a:on_dispose(function() table.insert(events, "provider disposed") end)
+                stop = owner:with_service("rapid", function(service, scope)
+                    local name = service.name
+                    table.insert(events, "start " .. name)
+                    scope:on_dispose(function()
+                        table.insert(events, "cleanup begin " .. name)
+                        wait_for_cleanup()
+                        table.insert(events, "cleanup end " .. name)
+                    end)
+                end)
+                b:provide("rapid", { name = "B" })
+            "#,
+                )
+                .exec()
+                .unwrap();
+                settle().await;
+                if mode == 2 {
+                    lua.load("stop()").exec().unwrap();
+                }
+                let kernel = k.clone();
+                let task = tokio::task::spawn_local(async move { kernel.dispose_ctx(id).await });
+                settle().await;
+                let events = || lua.load("return table.concat(events, ',')").eval::<String>().unwrap();
+                assert!(!task.is_finished(), "disposal must wait for cleanup: {}", events());
+                assert_eq!(events(), "start A,cleanup begin A");
+                gate.notify_one();
+                tokio::time::timeout(std::time::Duration::from_secs(2), task).await.unwrap().unwrap();
+                settle().await;
+                if dispose_owner {
+                    assert_eq!(events(), "start A,cleanup begin A,cleanup end A");
+                } else {
+                    assert!(
+                        events().find("cleanup end A").unwrap() < events().find("provider disposed").unwrap(),
+                        "{}",
+                        events()
+                    );
+                    assert!(events().contains("start B"), "{}", events());
+                }
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn with_service_failed_callback_cleans_before_next_provider() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let lua = k.lua();
+            let gate = std::rc::Rc::new(tokio::sync::Notify::new());
+            let wait = gate.clone();
+            lua.globals()
+                .set(
+                    "wait_for_cleanup",
+                    lua.create_async_function(move |_, ()| {
+                        let wait = wait.clone();
+                        async move {
+                            wait.notified().await;
+                            Ok(())
+                        }
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            lua.globals().set("root", mare_kernel::root_ctx(&k).unwrap()).unwrap();
+            lua.load(
+                r#"
+            events = {}
+            root:with_service("rapid", function(service, scope)
+                local name = service.name
+                table.insert(events, "start " .. name)
+                if name == "B" then
+                    scope:on_dispose(function()
+                        table.insert(events, "cleanup begin B")
+                        wait_for_cleanup()
+                        table.insert(events, "cleanup end B")
+                    end)
+                    error("failed registration")
+                end
+            end)
+            root:provide("rapid", { name = "B" })
+            root:provide("rapid", { name = "C" })
+        "#,
+            )
+            .exec()
+            .unwrap();
+            settle().await;
+            let events = || lua.load("return table.concat(events, ',')").eval::<String>().unwrap();
+            assert_eq!(events(), "start B,cleanup begin B");
+            gate.notify_one();
+            settle().await;
+            assert_eq!(events(), "start B,cleanup begin B,cleanup end B,start C");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn with_service_returns_to_original_provider_after_cleanup() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let lua = k.lua();
+            let gate = std::rc::Rc::new(tokio::sync::Notify::new());
+            let wait = gate.clone();
+            lua.globals()
+                .set(
+                    "wait_for_cleanup",
+                    lua.create_async_function(move |_, ()| {
+                        let wait = wait.clone();
+                        async move {
+                            wait.notified().await;
+                            Ok(())
+                        }
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            let b = mare_kernel::root_ctx(&k).unwrap();
+            let b_id = b.borrow::<mare_kernel::Ctx>().unwrap().id;
+            lua.globals().set("b", b).unwrap();
+            lua.globals().set("a", mare_kernel::root_ctx(&k).unwrap()).unwrap();
+            lua.load(
+                r#"
+            events = {}
+            a:provide("rapid", { name = "A" })
+            a:with_service("rapid", function(service, scope)
+                table.insert(events, "start " .. service.name)
+                scope:on_dispose(function()
+                    table.insert(events, "cleanup begin")
+                    wait_for_cleanup()
+                    table.insert(events, "cleanup end")
+                end)
+            end)
+            b:provide("rapid", { name = "B" })
+        "#,
+            )
+            .exec()
+            .unwrap();
+            settle().await;
+            k.dispose_ctx(b_id).await;
+            let events = || lua.load("return table.concat(events, ',')").eval::<String>().unwrap();
+            assert_eq!(events(), "start A,cleanup begin");
+            gate.notify_one();
+            settle().await;
+            assert_eq!(events(), "start A,cleanup begin,cleanup end,start A");
+        })
+        .await;
+}
