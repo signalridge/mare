@@ -269,6 +269,11 @@ return {
 			local headers = { accept = "text/event-stream" }
 			-- the model's parameters (effort → thinkingLevel or thinkingBudget; mappings below)
 			llm:apply_params(req, { body = body, headers = headers })
+			local mapped_headers = headers
+			headers = {}
+			for name, value in next, mapped_headers do
+				headers[name] = value
+			end
 			for name in pairs(headers) do
 				if type(name) == "string" and string.lower(name) == "x-goog-api-key" then
 					headers[name] = nil

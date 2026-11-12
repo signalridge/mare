@@ -177,6 +177,11 @@ return function(D)
 		-- for models that have them; Codex client.rs); reasoning.summary only when the model
 		-- supports summaries; no service_tier
 		llm:apply_params(req, { body = body, headers = headers })
+		local mapped_headers = headers
+		headers = {}
+		for name, value in next, mapped_headers do
+			headers[name] = value
+		end
 		put_auth(headers, auth)
 		if body.reasoning and model.reasoning_summary then
 			body.reasoning.summary = cfg.reasoning_summary or "auto"
@@ -365,6 +370,11 @@ return function(D)
 			body.tools = tools
 		end
 		llm:apply_params(req, { body = body, headers = headers }, { only = { effort = true } })
+		local mapped_headers = headers
+		headers = {}
+		for name, value in next, mapped_headers do
+			headers[name] = value
+		end
 		put_auth(headers, auth)
 		if req.session_id then
 			body.prompt_cache_key = req.session_id

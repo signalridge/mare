@@ -245,9 +245,9 @@ async fn a_custom_model_declares_its_own_bool_parameter() {
     .await
 }
 
-/// Parameter functions run before each built-in provider adds its credentials.
+/// Parameter functions cannot observe credentials through a retained headers reference.
 #[tokio::test]
-async fn parameter_mapping_cannot_read_provider_credentials() {
+async fn parameter_mapping_retained_headers_do_not_gain_provider_credentials() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
@@ -256,8 +256,9 @@ async fn parameter_mapping_cannot_read_provider_credentials() {
         server.route("/compat", vec![Resp::sse(compat_events(&[compat_text("ok"), compat_stop()]))]);
         server.route("/google", vec![Resp::sse(fixture("google.sse"))]);
         let h = provider_host(&mut env, &server, json!({})).await;
-        exec(&h, r#"SEEN = {}
+        exec(&h, r#"SEEN, SAVED = {}, {}
           local function check(req, c)
+            SAVED[c.model.ref] = req.headers
             for k in pairs(req.headers) do
               local n = string.lower(k)
               if n == "authorization" or n == "x-api-key" or n == "x-goog-api-key" then
@@ -281,6 +282,14 @@ async fn parameter_mapping_cannot_read_provider_credentials() {
             send(&h, &server, model).await;
             let seen: Option<bool> = eval(&h, &format!("return SEEN[{model:?}]")).await;
             assert_eq!(seen, Some(false), "mapping must run without credentials for {model}");
+            let retained_has_auth: bool = eval(&h, &format!(r#"
+              for k in pairs(SAVED[{model:?}]) do
+                local n = string.lower(k)
+                if n == "authorization" or n == "x-api-key" or n == "x-goog-api-key" then return true end
+              end
+              return false
+            "#)).await;
+            assert!(!retained_has_auth, "retained mapping headers gained credentials for {model}");
             assert_eq!(server.requests().pop().unwrap().header(header), Some(expected), "{model}");
         }
         h.shutdown().await;

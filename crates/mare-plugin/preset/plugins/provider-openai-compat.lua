@@ -492,6 +492,11 @@ return {
 				local headers = { accept = "text/event-stream" }
 				-- the model's parameters (effort → the endpoint's `effort_param` field; below)
 				llm:apply_params(req, { body = body, headers = headers })
+				local mapped_headers = headers
+				headers = {}
+				for name, value in next, mapped_headers do
+					headers[name] = value
+				end
 				if key then
 					for name in pairs(headers) do
 						if type(name) == "string" and string.lower(name) == "authorization" then
