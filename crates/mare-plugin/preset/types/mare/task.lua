@@ -50,6 +50,8 @@ function mare.task.token() end
 ---@param ... async fun(): any
 ---@return integer, any ...
 function mare.task.select(...) end
+--- On timeout, closes the callback's Lua scope before returning false, including in a tool
+--- context. Independently spawned work and blocking operations can still outlive the callback.
 ---@async
 ---@param ms number
 ---@param fn async fun(...): any

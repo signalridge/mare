@@ -1,5 +1,10 @@
 //! `mare.task`: spawn, channel, select, sleep, cancellation tokens.
 
+use std::cell::RefCell;
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_util::future::select_all;
@@ -21,39 +26,57 @@ impl Drop for AbortBranches {
     }
 }
 
-/// Context-bound threads are not recyclable mlua AsyncThreads. Explicitly close them before
-/// unbinding the execution context, including when the branch future is dropped.
-struct ContextThreadCleanup {
+/// Keep the explicit owner alive and tagged until the recyclable async callback has closed.
+struct ScopedContext {
     lua: Lua,
-    thread: Thread,
-    noop: Function,
+    owner: Thread,
 }
 
-impl Drop for ContextThreadCleanup {
+impl Drop for ScopedContext {
     fn drop(&mut self) {
-        if let Err(e) = self.thread.reset(self.noop.clone()) {
-            tracing::warn!("select branch cleanup failed: {e}");
-        }
-        let _ = mare_shared::exec_ctx::bind(&self.lua, &self.thread, None);
+        let _ = mare_shared::exec_ctx::bind(&self.lua, &self.owner, None);
     }
 }
 
-async fn run_select_branch(lua: &Lua, context: Option<Table>, f: Function) -> mlua::Result<MultiValue> {
-    match context {
-        None => f.call_async::<MultiValue>(()).await,
-        Some(context) => {
-            let thread = lua.create_thread(f)?;
-            mare_shared::exec_ctx::bind(lua, &thread, Some(context))?;
-            let cleanup = ContextThreadCleanup {
-                lua: lua.clone(),
-                thread: thread.clone(),
-                noop: lua.create_function(|_, ()| Ok(()))?,
-            };
-            let result = thread.into_async::<MultiValue>(())?.await;
-            drop(cleanup);
-            result
-        }
+/// Explicit field drop order: close the Lua future before removing its execution context.
+struct ScopedFuture<F> {
+    future: Option<Pin<Box<F>>>,
+    context: Option<ScopedContext>,
+}
+
+impl<F: Future> Future for ScopedFuture<F> {
+    type Output = F::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.future.as_mut().expect("scoped future present").as_mut().poll(cx)
     }
+}
+
+impl<F> Drop for ScopedFuture<F> {
+    fn drop(&mut self) {
+        drop(self.future.take());
+        drop(self.context.take());
+    }
+}
+
+/// An implicit `call_async` thread reports its root owner from `Lua::current_thread`. Give each
+/// callback a distinct explicitly tagged owner, and construct the recyclable inner call while
+/// that owner is running. The inherited tag then survives cancellation and all closing hooks.
+async fn run_scoped_call(lua: &Lua, context: Option<Table>, f: Function, args: MultiValue) -> mlua::Result<MultiValue> {
+    let Some(context) = context else { return f.call_async::<MultiValue>(args).await };
+    type Pending = mlua::function::AsyncCallFuture<MultiValue>;
+    let slot: Rc<RefCell<Option<Pending>>> = Rc::new(RefCell::new(None));
+    let out = slot.clone();
+    let starter = lua.create_function(move |_, ()| {
+        *out.borrow_mut() = Some(f.call_async::<MultiValue>(args.clone()));
+        Ok(())
+    })?;
+    let owner = lua.create_thread(starter)?;
+    mare_shared::exec_ctx::bind(lua, &owner, Some(context))?;
+    let cleanup = ScopedContext { lua: lua.clone(), owner: owner.clone() };
+    owner.resume::<()>(())?;
+    let future = slot.borrow_mut().take().expect("starter installed the call");
+    ScopedFuture { future: Some(Box::pin(future)), context: Some(cleanup) }.await
 }
 
 #[derive(Clone)]
@@ -159,7 +182,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                     .into_iter()
                     .map(|f| {
                         let (lua, ectx) = (lua.clone(), ectx.clone());
-                        tokio::task::spawn_local(async move { run_select_branch(&lua, ectx, f).await })
+                        tokio::task::spawn_local(async move { run_scoped_call(&lua, ectx, f, MultiValue::new()).await })
                     })
                     .collect();
                 let abort = AbortBranches(handles.iter().map(JoinHandle::abort_handle).collect());
@@ -187,7 +210,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         lua.create_async_function(|lua, (ms, f, args): (f64, Function, MultiValue)| {
             let ectx = mare_shared::exec_ctx::current(&lua);
             async move {
-                let call = mare_shared::exec_ctx::call_in::<MultiValue>(&lua, ectx, f, args);
+                let call = run_scoped_call(&lua, ectx, f, args);
                 match tokio::time::timeout(Duration::from_millis(ms as u64), call).await {
                     Ok(r) => {
                         let mut out = MultiValue::new();
