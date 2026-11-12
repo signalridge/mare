@@ -163,6 +163,27 @@ async fn a_child_approval_reaches_the_parent_with_its_origin_and_allow_runs() {
     .await
 }
 
+#[tokio::test]
+async fn parent_approval_sandbox_constraints_are_enforced_in_the_child() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = parent(&env, "read-only", write_script("constrained.txt")).await;
+        let asked: usize = eval(
+            &h,
+            r#"
+            local n = 0
+            C:on("tool/approval", function() n = n + 1; return { decision = "allow", sandbox = "read-only" } end)
+            SPAWN({ prompt = "write constrained" })
+            return n"#,
+        )
+        .await;
+        assert_eq!(asked, 1);
+        assert!(!env.cwd.join("constrained.txt").exists(), "parent approval restriction must reach the child");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// The parent's sandbox is the child's ceiling, but a call the parent's approval path approves
 /// escalates exactly like the main agent's (SPEC §5.9 part six; Codex `codex_delegate.rs`): it
 /// runs with the policy it was approved under — the workspace write a read-only preset asks

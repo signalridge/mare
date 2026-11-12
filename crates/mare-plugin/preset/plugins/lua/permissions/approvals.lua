@@ -41,7 +41,8 @@ return function(D)
 			decision = v.decision,
 			reason = v.reason,
 			abort = v.decision == "deny" and v.abort or nil,
-			sandbox = v.decision ~= "deny" and v.sandbox or nil,
+			sandbox_grant = v.decision ~= "deny" and v.sandbox or nil,
+			sandbox_constraints = v.decision ~= "deny" and extra.sandboxes or nil,
 			amendment = v.decision ~= "deny" and v.amendment or nil,
 		}
 	end)

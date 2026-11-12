@@ -32,13 +32,14 @@ impl Kernel {
     ///   fields make the vote invalid): `decision` (required) · `reason` · `grant` (with allow:
     ///   `"allow"|"allow_session"|"allow_amend"`, SPEC §3.6 approval decisions) · `abort` (with
     ///   deny: end the turn) · `unavailable` (with deny: nobody could answer) · `amendment` ·
-    ///   `sandbox`. Votes never rewrite: arguments are frozen before voting (an `arguments`
+    ///   `sandbox` (a restriction), `sandbox_constraints` (additional restrictions) and
+    ///   `sandbox_grant` (one explicit tool/before escalation candidate). Votes never rewrite: arguments are frozen before voting (an `arguments`
     ///   field is an invalid vote, i.e. deny) — rewriting happens earlier in [`Kernel::rewrite`];
     /// * stateful checks occupy one decision slot (`{slot = name}`): only the first registered
     ///   listener of a slot runs (dsh `fs-observation-policy`).
     ///
-    /// Returns `{decision, reason?, reasons, grant?, abort?, unavailable?, amendment?, sandbox?,
-    /// block?}` (`block` = the deny reason, for older callers).
+    /// Returns `{decision, reason?, reasons, grant?, abort?, unavailable?, amendment?, sandboxes,
+    /// sandbox_grant?, sandbox?, block?}` (`block` = the deny reason, for older callers).
     pub async fn policy(&self, event: &str, args: MultiValue) -> mlua::Result<Table> {
         record_event(event);
         // a security vote is never dropped from a tap: the producer waits for room
@@ -58,8 +59,9 @@ impl Kernel {
         let mut amendment = Value::Nil;
         // an `ask` vote may propose an amendment (a rule the approval dialog can offer to keep)
         let mut ask_amendment = Value::Nil;
-        // a vote may carry a per-call sandbox (e.g. an approved escalation); the last one wins
-        let mut sandbox = Value::Nil;
+        // Every sandbox vote is a restriction; an explicit grant is a separate baseline.
+        let sandboxes = lua.create_table()?;
+        let mut sandbox_grant: Option<Value> = None;
         let reasons = lua.create_table()?;
         let losers = self.slot_losers(event);
         for (id, f, plugin) in self.listeners(event) {
@@ -98,8 +100,33 @@ impl Kernel {
                 unavailable = vote.unavailable;
                 break;
             }
+            let freeze = |value: Value| -> mlua::Result<Value> {
+                match value {
+                    Value::Table(_) => {
+                        let json = mare_shared::lua::lua_to_json(&lua, value)?;
+                        mare_shared::lua::json_to_lua(&lua, &json)
+                    }
+                    other => Ok(other),
+                }
+            };
             if let Some(sb) = vote.sandbox {
-                sandbox = sb;
+                sandboxes.push(freeze(sb)?)?;
+            }
+            for sb in vote.sandbox_constraints {
+                sandboxes.push(freeze(sb)?)?;
+            }
+            if let Some(sb) = vote.sandbox_grant {
+                if event != "tool/before" {
+                    decision = "deny";
+                    reason = Some("sandbox_grant is only allowed in tool/before votes".into());
+                    break;
+                }
+                if sandbox_grant.is_some() {
+                    decision = "deny";
+                    reason = Some("conflicting policy sandbox grants".into());
+                    break;
+                }
+                sandbox_grant = Some(freeze(sb)?);
             }
             match vote.decision {
                 "ask" => {
@@ -143,7 +170,14 @@ impl Kernel {
                 out.set("block", reason.unwrap_or_else(|| "denied by policy".into()))?;
             }
             d => {
-                out.set("sandbox", sandbox)?;
+                out.set("sandboxes", sandboxes.clone())?;
+                out.set("sandbox_grant", sandbox_grant.clone())?;
+                // Compatibility for observers of a single proposal; consumers must use the list.
+                if sandboxes.raw_len() == 0 {
+                    out.set("sandbox", sandbox_grant)?;
+                } else if sandboxes.raw_len() == 1 && sandbox_grant.is_none() {
+                    out.set("sandbox", sandboxes.raw_get::<Value>(1)?)?;
+                }
                 if d == "allow" {
                     out.set("grant", grant)?;
                     out.set("amendment", amendment)?;
@@ -214,6 +248,8 @@ struct Vote {
     unavailable: bool,
     amendment: Option<Value>,
     sandbox: Option<Value>,
+    sandbox_constraints: Vec<Value>,
+    sandbox_grant: Option<Value>,
 }
 
 impl Vote {
@@ -226,6 +262,8 @@ impl Vote {
             unavailable: false,
             amendment: None,
             sandbox: None,
+            sandbox_constraints: vec![],
+            sandbox_grant: None,
         }
     }
     fn deny(reason: String) -> Self {
@@ -277,6 +315,27 @@ fn parse_vote(v: &Value) -> Result<Vote, String> {
                     ("unavailable", Value::Boolean(b)) if vote.decision == "deny" => vote.unavailable = b,
                     ("amendment", a @ Value::Table(_)) => vote.amendment = Some(a),
                     ("sandbox", sb @ (Value::Table(_) | Value::String(_))) => vote.sandbox = Some(sb),
+                    ("sandbox_grant", sb @ (Value::Table(_) | Value::String(_))) if vote.decision != "deny" => {
+                        vote.sandbox_grant = Some(sb);
+                    }
+                    ("sandbox_constraints", Value::Table(list)) => {
+                        let len = list.raw_len();
+                        for pair in list.clone().pairs::<Value, Value>() {
+                            let (key, val) = pair.map_err(|e| e.to_string())?;
+                            if !matches!(key, Value::Integer(i) if i > 0 && i as usize <= len)
+                                || !matches!(val, Value::Table(_) | Value::String(_))
+                            {
+                                return Err("sandbox_constraints must be a sequence of sandbox specs".into());
+                            }
+                        }
+                        vote.sandbox_constraints = list
+                            .sequence_values::<Value>()
+                            .collect::<mlua::Result<Vec<_>>>()
+                            .map_err(|e| e.to_string())?;
+                        if vote.sandbox_constraints.len() != len {
+                            return Err("sandbox_constraints must not contain holes".into());
+                        }
+                    }
                     ("arguments", _) => {
                         return Err(
                             "votes can't rewrite arguments (they are frozen before voting; rewrite in `tool/rewrite`)"

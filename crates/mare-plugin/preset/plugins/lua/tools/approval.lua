@@ -82,7 +82,7 @@ return function(D)
 				return {
 					decision = v.grant or "allow",
 					amendment = v.amendment,
-					sandbox = v.sandbox,
+					sandbox_constraints = v.sandboxes,
 					source = "policy",
 				}
 			end

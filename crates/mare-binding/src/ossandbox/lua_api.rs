@@ -125,6 +125,11 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
                 }
             };
             let p = match (side(&a)?, side(&b)?) {
+                (Some(x), Some(y)) if x.profile.is_some() || y.profile.is_some() => {
+                    return Err(mare_shared::lua::rt_err(
+                        "sandbox: cannot intersect opaque profiles with other policies",
+                    ));
+                }
                 (Some(x), Some(y)) => Some(x.intersect(&y)),
                 (x, y) => x.or(y),
             };

@@ -173,6 +173,9 @@ impl Host {
                     out[k] = true.into();
                 }
             }
+            if let Value::Table(constraints) = v.get::<Value>("sandboxes")? {
+                out["sandbox_constraints"] = mare_shared::lua::lua_to_json(lua, Value::Table(constraints))?;
+            }
             // a remembered rule is the one proposed to (and shown by) the listener, never another
             if out["decision"] == "allow"
                 && let Value::Table(a) = v.get::<Value>("amendment")?

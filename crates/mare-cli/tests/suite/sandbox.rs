@@ -479,7 +479,7 @@ async fn a_tool_cannot_supply_an_opaque_seatbelt_profile() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
-        let (restricted, unconfined, narrowed): (String, String, String) = eval(
+        let (restricted, unconfined, narrowed, intersect): (String, String, String, String) = eval(
             &h,
             r#"local function try(base)
                  local ok, err = mare.exec.run({ sandbox = base }, function()
@@ -491,12 +491,15 @@ async fn a_tool_cannot_supply_an_opaque_seatbelt_profile() {
                local ok, err = mare.exec.run({ sandbox = { profile = "(version 1)(allow default)" } }, function()
                    return pcall(mare.proc.run, { cmd = "true", sandbox = "read-only" })
                end)
-               return try("read-only"), try("danger-full-access"), ok and "ran" or tostring(err)"#,
+               local iok, ierr = pcall(mare.proc.sandbox.intersect, "read-only", { profile = "(version 1)(allow default)" })
+               return try("read-only"), try("danger-full-access"), ok and "ran" or tostring(err),
+                      iok and "accepted" or tostring(ierr)"#,
         )
         .await;
         assert!(restricted.contains("profile") && restricted.contains("tool"), "{restricted}");
         assert!(unconfined.contains("profile") && unconfined.contains("tool"), "{unconfined}");
         assert!(narrowed.contains("profile") && narrowed.contains("narrow"), "{narrowed}");
+        assert!(intersect.contains("opaque") && intersect.contains("intersect"), "{intersect}");
         h.shutdown().await;
     })
     .await

@@ -24,7 +24,9 @@
 ---@field abort? boolean with deny: also end the turn
 ---@field unavailable? boolean with deny: nobody could answer (recorded as `unavailable`)
 ---@field amendment? table a rule the permissions plugin may persist (opaque to the core)
----@field sandbox? table|string a per-call sandbox
+---@field sandbox? table|string a per-call restriction, intersected with all other restrictions
+---@field sandbox_constraints? (table|string)[] additional per-call restrictions
+---@field sandbox_grant? table|string explicit escalation candidate (tool/before only; one per dispatch)
 local Ctx = {}
 ---@param event string
 ---@param fn fun(...): any
@@ -70,7 +72,7 @@ function Ctx:bail(event, ...) end
 --- rewrite: `arguments` in a vote is invalid (deny) — rewriting happens before, in `tool/rewrite`.
 ---@async
 ---@param event string
----@return {decision: "allow"|"ask"|"deny", reason?: string, reasons: {plugin: string, decision: string, reason?: string}[], grant?: "allow"|"allow_session"|"allow_amend", abort?: true, unavailable?: true, amendment?: table, sandbox?: any, block?: string}
+---@return {decision: "allow"|"ask"|"deny", reason?: string, reasons: {plugin: string, decision: string, reason?: string}[], grant?: "allow"|"allow_session"|"allow_amend", abort?: true, unavailable?: true, amendment?: table, sandboxes?: (table|string)[], sandbox_grant?: table|string, sandbox?: any, block?: string}
 function Ctx:policy(event, ...) end
 --- Strict rewrite chain (`tool/rewrite`): each listener gets a copy of the call with the
 --- arguments so far and returns nil (keep) or new arguments. An error, timeout or non-table

@@ -220,7 +220,10 @@ fn lift_approved(
 ) -> mlua::Result<()> {
     let (Some(key), Some(spec)) = (
         call.get("approval_key").and_then(|k| k.as_str()),
-        verdict.get("sandbox").filter(|s| !s.is_null() && **s != serde_json::Value::Bool(false)),
+        verdict
+            .get("sandbox_grant")
+            .or_else(|| verdict.get("sandbox"))
+            .filter(|s| !s.is_null() && **s != serde_json::Value::Bool(false)),
     ) else {
         // no per-call policy (`nil` / `false` = the current one): the ceiling applies as usual
         return Ok(());

@@ -148,7 +148,11 @@ return function(D)
 				cwd = snap.cwd, -- permission rules with a `cwd` limit check this directory
 			}
 			local verdict = ctx:policy("tool/before", frozen, info)
-			local sandbox = verdict.sandbox
+			-- Approval callbacks see `verdict`; keep the effective grant detached from it.
+			local sandbox = verdict.sandbox_grant ~= nil and clone(verdict.sandbox_grant) or nil
+			for _, constraint in ipairs(verdict.sandboxes or {}) do
+				sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
+			end
 			if requested ~= nil then
 				-- a caller can only narrow what the vote decided (nil = the session's current
 				-- policy); "off" never wins an intersection
@@ -189,6 +193,9 @@ return function(D)
 				end
 				if a.sandbox ~= nil then
 					sandbox = mare.proc.sandbox.intersect(sandbox, a.sandbox) or sandbox
+				end
+				for _, constraint in ipairs(a.sandbox_constraints or {}) do
+					sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
 				end
 			elseif verdict.decision ~= "allow" then
 				if verdict.abort and opts.cancel then
