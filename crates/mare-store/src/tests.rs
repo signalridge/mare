@@ -592,8 +592,10 @@ fn unsupported_session_version_cannot_be_opened_for_writing() {
 #[test]
 fn unsupported_versions_are_rejected_by_all_session_paths_without_mutation() {
     let dir = tempfile::tempdir().unwrap();
-    for version in ["1", "0", "-1", "2.5", "\"2\"", "null", "18446744073709551616", "99", "missing"] {
-        let p = dir.path().join(format!("{version}.jsonl"));
+    for (index, version) in
+        ["1", "0", "-1", "2.5", "\"2\"", "null", "18446744073709551616", "99", "missing"].into_iter().enumerate()
+    {
+        let p = dir.path().join(format!("version-{index}.jsonl"));
         let v = if version == "missing" { String::new() } else { format!(",\"version\":{version}") };
         let body = format!("{{\"type\":\"session\",\"id\":\"s\"{v}}}\n{{\"type\":\"message\"}}\n{{\"torn\"");
         std::fs::write(&p, &body).unwrap();
