@@ -4,6 +4,20 @@
 -- part of the `provider-openai` plugin (plugins/provider-openai.lua), loaded at the start of its apply (SPEC §3.2.1).
 local M = {}
 
+--- Convert provider usage to mare's uncached input and separate cache counts.
+function M.usage(u)
+	u = u or {}
+	local cached = u.input_tokens_details and u.input_tokens_details.cached_tokens or 0
+	local written = u.input_tokens_details and u.input_tokens_details.cache_write_tokens or 0
+	return {
+		input = math.max(0, (u.input_tokens or 0) - cached - written),
+		output = u.output_tokens or 0,
+		cache_read = cached,
+		cache_write = written,
+		reasoning = u.output_tokens_details and u.output_tokens_details.reasoning_tokens or 0,
+	}
+end
+
 --- Codex compact_remote.rs `trim_function_call_history_to_fit_context_window` (Apache-2.0):
 --- before /responses/compact, rewrite the newest tool outputs to a fixed note while the estimate
 --- (instructions + items) exceeds the window; stops at the first item that isn't a tool output.
@@ -471,18 +485,7 @@ function M.new_parser(sink)
 		elseif t == "response.completed" or t == "response.incomplete" then
 			P.completed = true
 			local r = d.response or {}
-			local u = r.usage or {}
-			local cached = u.input_tokens_details and u.input_tokens_details.cached_tokens or 0
-			-- cache writes, when the server reports them (pi openai-responses usage); input never
-			-- goes negative on an inconsistent report
-			local written = u.input_tokens_details and u.input_tokens_details.cache_write_tokens or 0
-			P.usage = {
-				input = math.max(0, (u.input_tokens or 0) - cached - written),
-				output = u.output_tokens or 0,
-				cache_read = cached,
-				cache_write = written,
-				reasoning = u.output_tokens_details and u.output_tokens_details.reasoning_tokens or 0,
-			}
+			P.usage = M.usage(r.usage)
 			if t == "response.incomplete" then
 				-- max_output_tokens → a normal "length" stop (the agent fails the truncated tool
 				-- calls); any other reason (content filter, …) is an error naming it (Codex)

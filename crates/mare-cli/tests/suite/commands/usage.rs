@@ -1,9 +1,9 @@
-//! Side-request usage records, isolation and fork anchors.
+//! Side-request usage persistence, isolation, and recovery.
 
 use super::*;
 
 #[tokio::test]
-async fn side_usage_is_recorded_with_seven_fields() {
+async fn side_request_usage_is_restored_from_the_session_log() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "initial reply" }, { "text": "side reply" }])).build().await;
@@ -11,7 +11,7 @@ async fn side_usage_is_recorded_with_seven_fields() {
         global(&h, "U", h.service_table("usage").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
         h.prompt("initial request", json!({})).await.unwrap();
-        let (path, _before): (String, String) = eval(
+        let (path, before): (String, String) = eval(
             &h,
             r#"
             local result = L:complete(nil, { purpose = "btw", messages = {
@@ -38,19 +38,30 @@ async fn side_usage_is_recorded_with_seven_fields() {
             (Some("btw"), Some("faux"), Some("echo"))
         );
         assert!(records[0].get("id").is_none(), "a side record must not become a tree node");
+        let h = env.host().faux(json!([])).resume().build().await;
+        global(&h, "U", h.service_table("usage").unwrap());
+        let after: String = eval(&h, "return mare.json.encode(U:totals(nil))").await;
+        let before: Value = serde_json::from_str(&before).unwrap();
+        let after: Value = serde_json::from_str(&after).unwrap();
+        for field in ["input", "output", "cache_read", "cache_write", "requests", "side_requests", "cost"] {
+            assert_eq!(before[field], after[field], "{field}: before={before} after={after}");
+        }
+        h.shutdown().await;
     })
     .await
 }
 
 #[tokio::test]
-async fn side_usage_records_follow_the_fork_anchor() {
+async fn side_usage_follows_its_anchor_when_forking_and_survives_resume() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "first answer" }, { "text": "second answer" }])).build().await;
         expose(&h);
+        global(&h, "U", h.service_table("usage").unwrap());
         exec(
             &h,
             r#"local info = S:info(nil)
+            assert(info.leaf == nil)
             C:emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
                 usage = { input = 77, output = 3 } })"#,
         )
@@ -64,33 +75,50 @@ async fn side_usage_records_follow_the_fork_anchor() {
         )
         .await;
         h.prompt("second question", json!({})).await.unwrap();
-        let (original, forked): (String, String) = eval(
+        let (original_path, fork_path, before, navigated, after): (String, String, i64, i64, i64) = eval(
             &h,
             r#"
             local info = S:info(nil)
             C:emit("llm/usage", { session_id = info.id, at = info.leaf, purpose = "compact",
                 provider = "faux", model = "faux/echo", usage = { input = 222, output = 2 } })
-            local before
+            local before = U:totals(nil).side_requests
+            local before_id, first_answer
             for _, e in ipairs(S:entries(nil)) do
                 local m = e.message
-                if m and m.role == "user" and m.content[1].text == "second question" then before = e.id end
+                if m and m.role == "user" and m.content[1].text == "second question" then before_id = e.id end
+                if m and m.role == "assistant" and m.content[1].text == "first answer" then first_answer = e.id end
             end
-            assert(before)
-            S:fork(nil, before)
-            return info.path, S:info(nil).path"#,
+            assert(before_id and first_answer)
+            S:set_leaf(nil, first_answer)
+            local navigated = U:totals(nil).side_requests
+            S:set_leaf(nil, info.leaf)
+            S:fork(nil, before_id)
+            return info.path, S:info(nil).path, before, navigated, U:totals(nil).side_requests"#,
         )
         .await;
+        assert_eq!((before, navigated, after), (3, 3, 2));
         h.shutdown().await;
-        let old = std::fs::read_to_string(original).unwrap();
-        let fork = std::fs::read_to_string(forked).unwrap();
-        assert!(old.contains("\"input\":77") && old.contains("\"input\":111") && old.contains("\"input\":222"));
+        let original = std::fs::read_to_string(original_path).unwrap();
+        let forked = std::fs::read_to_string(&fork_path).unwrap();
         assert!(
-            fork.contains("\"input\":77") && fork.contains("\"input\":111") && !fork.contains("\"input\":222"),
-            "{fork}"
+            original.contains("\"input\":77")
+                && original.contains("\"input\":111")
+                && original.contains("\"input\":222")
         );
-        let entries: Vec<Value> = fork.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        assert!(
+            forked.contains("\"input\":77") && forked.contains("\"input\":111") && !forked.contains("\"input\":222"),
+            "{forked}"
+        );
+        let entries: Vec<Value> = forked.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
         let root = entries.iter().find(|e| e["kind"] == "usage/side-v1" && e["data"]["usage"]["input"] == 77).unwrap();
-        assert!(root["data"]["at"].is_null());
+        assert!(root["data"]["at"].is_null(), "root-anchored usage remains rooted");
+        let h = env.host().faux(json!([])).resume().build().await;
+        expose(&h);
+        global(&h, "U", h.service_table("usage").unwrap());
+        global(&h, "FORK_PATH", fork_path);
+        exec(&h, "S:load(nil, FORK_PATH)").await;
+        assert_eq!(eval::<i64>(&h, "return U:totals(nil).side_requests").await, 2);
+        h.shutdown().await;
     })
     .await
 }
@@ -124,6 +152,86 @@ async fn a_late_side_usage_event_is_not_attributed_to_the_new_session() {
         assert_eq!(path, "nil", "late usage must not create a new session log");
         assert!(warning.contains("Usage was not saved and will be lost"), "{warning}");
         h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn failed_side_usage_write_retries_warns_and_allows_session_exit() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "U", h.service_table("usage").unwrap());
+        exec(
+            &h,
+            r#"CALLS = 0
+            local record = S.record
+            S.record = function(...) CALLS = CALLS + 1; return record(...) end"#,
+        )
+        .await;
+        let planned: String = eval(&h, "return S:info(nil).planned").await;
+        let path = std::path::Path::new(&planned);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(mare_store::lock_path(path))
+            .unwrap();
+        lock.try_lock().unwrap();
+        exec(
+            &h,
+            r#"local info = S:info(nil)
+            C:emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
+                usage = { input = 77, output = 3 } })"#,
+        )
+        .await;
+        let (side, warning, id): (i64, String, String) =
+            eval(&h, "return U:totals(nil).side_requests, table.concat(N, '\\n'), S:info(nil).id").await;
+        assert_eq!(side, 1, "usage remains visible in memory");
+        assert!(warning.contains("Usage was not saved and will be lost"), "{warning}");
+        assert_eq!(eval::<i64>(&h, "return CALLS").await, 2, "one retry follows the failed append");
+        assert!(!path.exists(), "a failed write must not create a session file");
+        exec(&h, "S:new(nil)").await;
+        assert_ne!(eval::<String>(&h, "return S:info(nil).id").await, id, "the warning must not block exit");
+        drop(lock);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn transient_side_usage_write_failure_retries_once_without_duplicate() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "U", h.service_table("usage").unwrap());
+        let (calls, side, path, warning): (i64, i64, String, String) = eval(
+            &h,
+            r#"
+            CALLS = 0
+            local record = S.record
+            S.record = function(...)
+                CALLS = CALLS + 1
+                if CALLS == 1 then return nil, "temporary write failure" end
+                return record(...)
+            end
+            local info = S:info(nil)
+            C:emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
+                usage = { input = 77, output = 3 } })
+            return CALLS, U:totals(nil).side_requests, S:info(nil).path, table.concat(N, "\n")"#,
+        )
+        .await;
+        assert_eq!((calls, side), (2, 1));
+        assert!(!warning.contains("Usage was not saved"), "{warning}");
+        h.shutdown().await;
+        let text = std::fs::read_to_string(path).unwrap();
+        let entries: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        assert_eq!(entries.iter().filter(|e| e["kind"] == "usage/side-v1").count(), 1, "{text}");
     })
     .await
 }
@@ -207,81 +315,82 @@ async fn read_only_side_usage_does_not_write_to_the_locked_session() {
 }
 
 #[tokio::test]
-async fn failed_side_usage_write_retries_warns_and_allows_session_exit() {
+async fn side_usage_counts_returned_failed_attempt_and_fallback_once_each() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).build().await;
+        let cfg = json!({ "fallback_models": ["side-fallback/m"] });
+        let h = env.host().faux(json!([{ "text": "initial reply" }])).config(cfg).build().await;
         expose(&h);
-        fake_ui(&h).await;
         global(&h, "U", h.service_table("usage").unwrap());
-        exec(
+        global(&h, "L", h.service_table("llm").unwrap());
+        h.prompt("initial request", json!({})).await.unwrap();
+        let (path, side, input): (String, i64, i64) = eval(
             &h,
-            r#"CALLS = 0
-            local record = S.record
-            S.record = function(...) CALLS = CALLS + 1; return record(...) end"#,
+            r#"
+            L:register_provider(C, { name = "side-first", is_configured = function() return true end,
+                models = { { id = "m", name = "First", context_window = 100000, max_output = 4096 } },
+                stream = function()
+                    error({ message = "quota exhausted", kind = "quota", retryable = false,
+                        usage = { input = 101, output = 1, cache_read = 0, cache_write = 0 } })
+                end })
+            L:register_provider(C, { name = "side-fallback", is_configured = function() return true end,
+                models = { { id = "m", name = "Fallback", context_window = 100000, max_output = 4096 } },
+                stream = function()
+                    return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } },
+                        usage = { input = 202, output = 2, cache_read = 0, cache_write = 0 } }
+                end })
+            local before = U:totals(nil).input
+            local result = L:complete(nil, { model = L:resolve(nil, "side-first/m"), purpose = "btw",
+                messages = { { role = "user", content = { { type = "text", text = "question" } } } }, tools = {} })
+            assert(result.stop_reason == "stop")
+            return S:info(nil).path, U:totals(nil).side_requests, U:totals(nil).input - before"#,
         )
         .await;
-        let planned: String = eval(&h, "return S:info(nil).planned").await;
-        let path = std::path::Path::new(&planned);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(mare_store::lock_path(path))
-            .unwrap();
-        lock.try_lock().unwrap();
-        exec(
-            &h,
-            r#"local info = S:info(nil)
-            C:emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
-                usage = { input = 77, output = 3 } })"#,
-        )
-        .await;
-        let (side, warning, id): (i64, String, String) =
-            eval(&h, "return U:totals(nil).side_requests, table.concat(N, '\\n'), S:info(nil).id").await;
-        assert_eq!(side, 1, "usage remains visible in memory");
-        assert!(warning.contains("Usage was not saved and will be lost"), "{warning}");
-        assert_eq!(eval::<i64>(&h, "return CALLS").await, 2, "one retry follows the failed append");
-        assert!(!path.exists(), "a failed write must not create a session file");
-        exec(&h, "S:new(nil)").await;
-        assert_ne!(eval::<String>(&h, "return S:info(nil).id").await, id, "the warning must not block exit");
-        drop(lock);
+        assert_eq!((side, input), (2, 303));
         h.shutdown().await;
+        let entries: Vec<Value> =
+            std::fs::read_to_string(path).unwrap().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let records: Vec<_> = entries.iter().filter(|e| e["kind"] == "usage/side-v1").collect();
+        assert_eq!(records.len(), 2, "{records:?}");
+        assert_eq!(records[0]["data"]["provider"], "side-first");
+        assert_eq!(records[1]["data"]["provider"], "side-fallback");
+        assert_ne!(records[0]["data"]["id"], records[1]["data"]["id"]);
     })
     .await
 }
 
 #[tokio::test]
-async fn transient_side_usage_write_failure_retries_once_without_duplicate() {
+async fn side_usage_keeps_reported_usage_from_an_empty_response_retry() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([])).build().await;
+        let cfg = json!({ "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 1 } } });
+        let h = env.host().faux(json!([{ "text": "initial reply" }])).config(cfg).build().await;
         expose(&h);
-        fake_ui(&h).await;
         global(&h, "U", h.service_table("usage").unwrap());
-        let (calls, side, path, warning): (i64, i64, String, String) = eval(
+        global(&h, "L", h.service_table("llm").unwrap());
+        h.prompt("initial request", json!({})).await.unwrap();
+        let (calls, side, input): (i64, i64, i64) = eval(
             &h,
             r#"
             CALLS = 0
-            local record = S.record
-            S.record = function(...)
-                CALLS = CALLS + 1
-                if CALLS == 1 then return nil, "temporary write failure" end
-                return record(...)
-            end
-            local info = S:info(nil)
-            C:emit("llm/usage", { session_id = info.id, purpose = "btw", provider = "faux", model = "faux/echo",
-                usage = { input = 77, output = 3 } })
-            return CALLS, U:totals(nil).side_requests, S:info(nil).path, table.concat(N, "\n")"#,
+            L:register_provider(C, { name = "retry-side", is_configured = function() return true end,
+                models = { { id = "m", name = "Retry", context_window = 100000, max_output = 4096 } },
+                stream = function()
+                    CALLS = CALLS + 1
+                    if CALLS == 1 then return { role = "assistant", stop_reason = "stop", content = {},
+                        usage = { input = 11, output = 1, cache_read = 0, cache_write = 0 } } end
+                    return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } },
+                        usage = { input = 22, output = 2, cache_read = 0, cache_write = 0 } }
+                end })
+            local before = U:totals(nil).input
+            local result = L:complete(nil, { model = L:resolve(nil, "retry-side/m"), purpose = "btw",
+                messages = { { role = "user", content = { { type = "text", text = "question" } } } }, tools = {} })
+            assert(result.stop_reason == "stop")
+            return CALLS, U:totals(nil).side_requests, U:totals(nil).input - before"#,
         )
         .await;
-        assert_eq!((calls, side), (2, 1));
-        assert!(!warning.contains("Usage was not saved"), "{warning}");
+        assert_eq!((calls, side, input), (2, 2, 33));
         h.shutdown().await;
-        let text = std::fs::read_to_string(path).unwrap();
-        let entries: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-        assert_eq!(entries.iter().filter(|e| e["kind"] == "usage/side-v1").count(), 1, "{text}");
     })
     .await
 }

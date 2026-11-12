@@ -183,6 +183,7 @@ async fn direct_session_switches_drain_side_requests_before_closing_the_old_log(
             let h = env.host().faux(json!([{ "text": "initial reply" }])).build().await;
             expose(&h);
             global(&h, "L", h.service_table("llm").unwrap());
+            global(&h, "U", h.service_table("usage").unwrap());
             global(&h, "TARGET", target.to_string_lossy().to_string());
             h.prompt("old session", json!({})).await.unwrap();
             let (old_id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
@@ -215,10 +216,11 @@ async fn direct_session_switches_drain_side_requests_before_closing_the_old_log(
                 _ => unreachable!(),
             };
             exec(&h, command).await;
-            let (id, done, cancelled): (String, bool, bool) =
-                eval(&h, "return S:info(nil).id, SIDE_DONE, SIDE_CANCELLED").await;
+            let (id, done, cancelled, side): (String, bool, bool, i64) =
+                eval(&h, "return S:info(nil).id, SIDE_DONE, SIDE_CANCELLED, U:totals(nil).side_requests").await;
             assert_ne!(id, old_id, "{action}");
             assert!(done && cancelled, "{action}: side request must be cancelled and drained");
+            assert_eq!(side, if action == "fork" { 1 } else { 0 }, "{action}");
             h.shutdown().await;
             let old_log = std::fs::read_to_string(old_path).unwrap();
             assert!(old_log.contains("usage/side-v1") && old_log.contains("sideprobe"), "{action}: {old_log}");

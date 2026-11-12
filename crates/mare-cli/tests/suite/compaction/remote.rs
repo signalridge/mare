@@ -92,7 +92,8 @@ async fn remote_compaction_is_used_when_the_provider_has_it() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
-        let items = json!({ "output": [
+        let items = json!({ "usage": { "input_tokens": 100, "output_tokens": 7,
+            "input_tokens_details": { "cached_tokens": 20, "cache_write_tokens": 10 } }, "output": [
             { "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": "STALE-INSTRUCTIONS" }] },
             { "type": "reasoning", "encrypted_content": "STALE-REASONING" },
             { "type": "function_call", "call_id": "c9", "name": "ls", "arguments": "{}" },
@@ -102,11 +103,15 @@ async fn remote_compaction_is_used_when_the_provider_has_it() {
         server.route("/openai/responses/compact", vec![Resp::status(200, items.to_string())]);
         server.route("/openai/responses", vec![Resp::sse(TEXT_SSE)]);
         let h = openai_host(&mut env, &server).await;
+        global(&h, "U", h.service_table("usage").unwrap());
         let (ok, method): (bool, String) =
             eval(&h, "local ok = K:run(nil); return ok == true, tostring(A:messages(nil)[1].method)").await;
         assert!(ok);
         assert_eq!(method, "remote");
         assert_eq!(server.count("/openai/responses/compact"), 1);
+        let (side, input, output, read, write): (i64, i64, i64, i64, i64) = eval(&h,
+            "local u = U:totals(nil); return u.side_requests, u.input, u.output, u.cache_read, u.cache_write").await;
+        assert_eq!((side, input, output, read, write), (1, 70, 7, 20, 10), "reported remote compaction usage");
         // the next request replays the server's compacted history
         h.prompt("third", json!({})).await.unwrap();
         let req = server.requests().into_iter().rev().find(|r| r.path == "/openai/responses").expect("a request");
@@ -116,6 +121,33 @@ async fn remote_compaction_is_used_when_the_provider_has_it() {
         for stale in ["STALE-INSTRUCTIONS", "STALE-REASONING", "\"c9\""] {
             assert!(!req.body.contains(stale), "{stale} must be filtered out: {}", req.body);
         }
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn invalid_remote_compaction_still_counts_reported_usage() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let response = json!({ "output": [], "usage": { "input_tokens": 90, "output_tokens": 3,
+            "input_tokens_details": { "cached_tokens": 20 } } });
+        server.route("/openai/responses/compact", vec![Resp::status(200, response.to_string())]);
+        let h = openai_host(&mut env, &server).await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "U", h.service_table("usage").unwrap());
+        let (ok, kind, side, input, output, cached): (bool, String, i64, i64, i64, i64) = eval(
+            &h,
+            r#"
+            local result, _, kind = L:compact_remote(nil, { model = L:current(nil), system = "",
+                messages = A:messages(nil), tools = {} })
+            local u = U:totals(nil)
+            return result ~= nil, tostring(kind), u.side_requests, u.input, u.output, u.cache_read"#,
+        )
+        .await;
+        assert!(!ok && kind == "invalid");
+        assert_eq!((side, input, output, cached), (1, 70, 3, 20));
         h.shutdown().await;
     })
     .await

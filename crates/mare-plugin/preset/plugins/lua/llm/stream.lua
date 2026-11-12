@@ -219,6 +219,20 @@ return function(D)
 		req.header_timeout_ms = req.header_timeout_ms or idle
 		req.sse_max_line_bytes = req.sse_max_line_bytes or cfg.sse_max_line_bytes
 		req.sse_max_event_bytes = req.sse_max_event_bytes or cfg.sse_max_event_bytes
+		local function emit_usage(result)
+			if type(result) == "table" and type(result.usage) == "table" then
+				ctx:emit("llm/usage", {
+					usage = result.usage,
+					model = model.ref,
+					provider = model.provider,
+					subscription = result.subscription,
+					purpose = req.purpose or "other",
+					request_id = req.request_id,
+					session_id = req._usage_owner,
+					at = req._usage_at,
+				})
+			end
+		end
 		-- crash guard (core, SPEC §3.6 part four): durably mark this request in flight; a mark a
 		-- dead process left behind is one crash. Refuse to resend after crash_limit crashes.
 		local fp = llm.fingerprint(nil, nil, req)
@@ -279,6 +293,11 @@ return function(D)
 					end
 				end
 				local ok, res = pcall(p.stream, req, wrapped)
+				-- Preserve usage already returned by a side attempt, even if its empty
+				-- response is subsequently retried or another provider is tried.
+				if (req.purpose or "other") ~= "agent" then
+					emit_usage(res)
+				end
 				if
 					ok
 					and res
@@ -390,17 +409,8 @@ return function(D)
 		end
 		-- per-request token usage for usage / statusline plugins (each fallback attempt
 		-- reports its own); the conversation's requests carry purpose "agent"
-		if type(res) == "table" and type(res.usage) == "table" then
-			ctx:emit("llm/usage", {
-				usage = res.usage,
-				model = model.ref,
-				provider = model.provider,
-				subscription = res.subscription,
-				purpose = req.purpose or "other",
-				request_id = req.request_id,
-				session_id = req._usage_owner,
-				at = req._usage_at,
-			})
+		if (req.purpose or "other") == "agent" then
+			emit_usage(res)
 		end
 		return res
 	end
@@ -504,15 +514,34 @@ return function(D)
 		if req.effort == nil then
 			req.effort = self:clamp_effort(caller, model)
 		end
-		local ok, res, err, kind = pcall(p.compact, req)
+		local ok, res, err, kind, failed_usage, failed_subscription = pcall(p.compact, req)
+		local function emit_compact_usage(usage, subscription)
+			if type(usage) == "table" then
+				ctx:emit("llm/usage", {
+					usage = usage,
+					model = model.ref,
+					provider = model.provider,
+					subscription = subscription,
+					purpose = req.purpose or "compact",
+					session_id = req._usage_owner,
+					at = req._usage_at,
+				})
+			end
+		end
 		if not ok then
+			if type(res) == "table" then
+				emit_compact_usage(res.usage, res.subscription)
+			end
 			return nil, type(res) == "table" and (res.message or mare.json.encode(res)) or tostring(res), "server"
 		end
 		if not res then
+			emit_compact_usage(failed_usage, failed_subscription)
+			-- kind: "cancelled" / "policy" stop compaction; anything else falls back to local
 			return nil, err or "remote compaction failed", kind or "server"
 		end
 		res.provider = model.provider
 		res.model = res.model or model.id
+		emit_compact_usage(res.usage, res.subscription)
 		return res
 	end
 

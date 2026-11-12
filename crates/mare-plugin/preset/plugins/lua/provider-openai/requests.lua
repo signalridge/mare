@@ -377,10 +377,16 @@ return function(D)
 		end
 		local j = mare.json.decode(text)
 		local items = type(j) == "table" and type(j.output) == "table" and M.keep_compacted_items(j.output) or {}
+		local usage = type(j) == "table" and type(j.usage) == "table" and M.usage(j.usage) or nil
 		if #items == 0 then
-			return nil, "OpenAI compact returned no usable history", "invalid"
+			return nil, "OpenAI compact returned no usable history", "invalid", usage, codex or nil
 		end
-		return { items = items, model = model.id, subscription = codex or nil }
+		return {
+			items = items,
+			model = model.id,
+			subscription = codex or nil,
+			usage = usage,
+		}
 	end
 
 	llm:register_provider({

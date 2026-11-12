@@ -5,7 +5,7 @@
 -- /resume, `-c`, `-r`, a fork) recounts them from every assistant message in its file, so
 -- nothing carries over from the session before. Requests outside the conversation (compaction
 -- summaries, /btw) are added when the llm service reports them with `llm/usage` and are
--- recorded as custom entries in the originating session. Resume recounting is added separately.
+-- recorded as custom entries in the originating session, so a resume recounts them too.
 return {
 	name = "usage",
 	inject = { "llm" },
@@ -216,6 +216,13 @@ return {
 				for _, m in ipairs(session_messages(ev)) do
 					if m.role == "assistant" and type(m.usage) == "table" then
 						add(m.usage, model_of(m), m.subscription)
+					end
+				end
+				if ctx.session and ctx.session.records then
+					for _, side in ipairs(ctx.session:records("usage/side-v1")) do
+						if type(side) == "table" and type(side.usage) == "table" then
+							add(side.usage, model_of(side), side.subscription, true)
+						end
 					end
 				end
 			end
