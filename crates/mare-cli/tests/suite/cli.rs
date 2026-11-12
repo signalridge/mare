@@ -2,7 +2,6 @@
 //! exec/tests/suite/prompt_stdin.rs), headless output and signals, RPC input limits, config
 //! warnings, `--set` validation, `mare doctor` colour / JSON, version and completion.
 
-#[cfg(unix)]
 use std::io::Read;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
@@ -64,7 +63,6 @@ fn piped_stdin_is_appended_read_with_dash_or_alone_and_empty_input_is_handled() 
 }
 
 /// An inherited pipe that never reaches EOF doesn't hang a run that has a prompt argument.
-#[cfg(unix)]
 #[test]
 fn a_stdin_pipe_without_eof_does_not_hang_a_prompt_argument() {
     let home = tempfile::tempdir().unwrap();

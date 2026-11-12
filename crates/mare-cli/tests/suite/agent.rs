@@ -430,7 +430,6 @@ async fn the_repeat_reminder_preview_cuts_cjk_and_emoji_arguments_on_character_b
 /// SPEC §3.6 part four: a real `mare` killed while a model request is in flight; the resumed
 /// retry reuses the stable request id, so the crash guard counts the crash (the old fingerprint
 /// from the history tail changed once `aborted` was appended, and never accumulated).
-#[cfg(unix)]
 #[tokio::test]
 async fn a_request_interrupted_by_a_crash_is_retried_with_the_same_id_and_counted() {
     local(async {

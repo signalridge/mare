@@ -89,7 +89,6 @@ fn acp_prompt_ends_turn_cancel_cancels_and_unknown_session_errors() {
     let _ = child.wait();
 }
 
-#[cfg(unix)]
 #[test]
 fn headless_json_emits_one_event_per_line_in_turn_order() {
     let home = tempfile::tempdir().unwrap();
@@ -100,7 +99,14 @@ fn headless_json_emits_one_event_per_line_in_turn_order() {
             .to_string(),
     )
     .unwrap();
-    let out = Command::new(mare_bin())
+    let mut mare = Command::new(mare_bin());
+    // Windows' default sandbox tier has no network control, so the read-only preset of this
+    // untrusted folder asks before every shell command (permissions/vote.lua `net_note`) and
+    // headless denies it: the call runs there only without approvals
+    if cfg!(windows) {
+        mare.arg("--yolo");
+    }
+    let out = mare
         .args(["--json", "--model", "faux/echo", "--no-session", "run it"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -136,7 +142,6 @@ fn headless_json_emits_one_event_per_line_in_turn_order() {
 
 /// `--json` is item level (Codex `exec --json`): no per-chunk `agent/stream` events — the
 /// finished message carries the text; `--stream-deltas` adds them back.
-#[cfg(unix)]
 #[test]
 fn headless_json_streams_deltas_only_when_asked() {
     let home = tempfile::tempdir().unwrap();
@@ -165,7 +170,6 @@ fn headless_json_streams_deltas_only_when_asked() {
     assert!(deltas.iter().any(|n| n == "agent/stream"), "--stream-deltas: {deltas:?}");
 }
 
-#[cfg(unix)]
 #[test]
 fn no_session_runs_are_marked_ephemeral_in_the_session_record() {
     let home = tempfile::tempdir().unwrap();

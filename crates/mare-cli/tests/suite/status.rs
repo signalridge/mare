@@ -1,6 +1,6 @@
 //! SPEC §5.10 `status`: the unified state goes idle → working → blocked → idle; `status` shell
 //! hooks are coalesced and skip unchanged states; the `exit` hook always runs and shutdown waits.
-#![cfg(unix)]
+//! The hooks' external programs are the test helper's stdin sinks (`mare-test-mcp record|sink`).
 
 use crate::common::*;
 use serde_json::json;
@@ -9,6 +9,10 @@ fn init(hook: &std::path::Path, exit: &std::path::Path) -> String {
     format!(
         r#"
 mare.setup {{ model = "faux/echo" }}
+-- Windows' default sandbox tier has no network control, so the read-only preset of this
+-- untrusted folder asks before every shell command (permissions/vote.lua `net_note`) and nobody
+-- answers here: the `bash` call below runs there only without the permissions plugin
+if mare.os == "windows" then mare.builtins.disable {{ "permissions" }} end
 mare.plugin("provider-faux", {{ script = {{
   {{ tool_calls = {{ {{ name = "bash", arguments = {{ command = "sleep 0.4" }} }} }} }},
   {{ text = "done" }},
@@ -17,14 +21,15 @@ mare._seen = {{}}
 mare.on("status/changed", function(s) table.insert(mare._seen, s.state .. "|" .. s.message) end)
 -- one line per run: $MARE_STATE <tab> state JSON (stdin)
 mare.status.hook {{ on = {{ "status" }}, throttle_ms = 150,
-  cmd = {{ "sh", "-c", 'printf "%s\t" "$MARE_STATE" >> "$0"; cat >> "$0"; echo >> "$0"', "{hook}" }} }}
--- slow exit hook: shutdown must wait for it
+  cmd = {{ {bin:?}, "record", {hook:?} }} }}
+-- slow exit hook (300 ms, then stdin to the file): shutdown must wait for it
 mare.status.hook {{ on = {{ "exit" }}, cmd = function(s)
-  return {{ "sh", "-c", 'sleep 0.3; cat > "$0"', "{exit}" }}
+  return {{ {bin:?}, "sink", {exit:?}, "300" }}
 end }}
 "#,
-        hook = hook.display(),
-        exit = exit.display()
+        bin = fake_mcp_bin(),
+        hook = hook.to_string_lossy(),
+        exit = exit.to_string_lossy()
     )
 }
 
@@ -190,7 +195,7 @@ async fn notify_cmd_receives_the_event_as_json_on_stdin() {
     local(async {
         let env = TestEnv::new().await;
         let out = env.cwd.join("notify.json");
-        let cmd = json!(["sh", "-c", "cat > \"$0\"", out.to_string_lossy()]);
+        let cmd = json!([fake_mcp_bin(), "sink", out.to_string_lossy()]);
         let h = env
             .host()
             .faux(json!([{ "text": "all done" }]))
@@ -234,7 +239,8 @@ fn rpc_frontends_receive_status_changes_in_order() {
     let pid = child.id();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(30));
-        let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).status();
+        let (kill, force) = if cfg!(windows) { ("taskkill", ["/F", "/PID"]) } else { ("kill", ["-9", "--"]) };
+        let _ = std::process::Command::new(kill).args(force).arg(pid.to_string()).status();
     });
     let mut rpc = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init =

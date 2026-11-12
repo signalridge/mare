@@ -78,6 +78,8 @@ async fn interactive_start_blocks_requests_for_a_missing_package() {
     .await
 }
 
+// Unix-only: drives the TUI through openpty and stalls `git` with an sh wrapper on PATH
+#[cfg(unix)]
 #[tokio::test]
 async fn interactive_frame_and_input_precede_slow_package_install() {
     use std::io::{Read, Write};

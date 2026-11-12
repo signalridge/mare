@@ -2,7 +2,6 @@
 //! YAML parser and lenient validation (pi skills.ts:310-330), prompt templates sharing that
 //! parser, AGENTS.md budget / BOM / blank / duplicate / read-error handling (Codex
 //! agents_md_tests.rs, dsh agent-instructions), and `@file` references (file-ref).
-#![cfg(unix)]
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -126,8 +125,9 @@ async fn skills_follow_the_agent_skills_spec_leniently() {
 }
 
 /// The user's real skills (473 SKILL.md in ~/.agents/skills, ~/.claude/skills, ~/.harnesses/skills
-/// and plugin dirs): `MARE_TEST_SKILL_CORPUS=dir[:dir…]`. Every SKILL.md below those dirs goes
-/// through the context plugin; none may be dropped or read line by line for a YAML error, and
+/// and plugin dirs): `MARE_TEST_SKILL_CORPUS=dir[:dir…]` (`;` on Windows). Every SKILL.md below
+/// those dirs goes through the context plugin; none may be dropped or read line by line for a YAML
+/// error, and
 /// block-scalar descriptions must come out as text, not `>` / `|`.
 #[tokio::test]
 async fn skill_corpus_parses_without_drops() {
@@ -137,7 +137,8 @@ async fn skill_corpus_parses_without_drops() {
     local(async {
         // every SKILL.md below the roots, following symlinks (each real directory once)
         let (mut files, mut seen) = (vec![], std::collections::HashSet::new());
-        let mut stack: Vec<std::path::PathBuf> = roots.split(':').filter(|r| !r.is_empty()).map(Into::into).collect();
+        let mut stack: Vec<std::path::PathBuf> =
+            std::env::split_paths(&roots).filter(|r| !r.as_os_str().is_empty()).collect();
         while let Some(dir) = stack.pop() {
             if !dunce::canonicalize(&dir).is_ok_and(|real| seen.insert(real)) {
                 continue;
@@ -255,7 +256,11 @@ async fn agents_md_budget_keeps_the_nearest_file_and_skips_blank_bom_duplicate_a
         write(&root.join("a/b/AGENTS.md"), "  \n\t\n");
         write(&root.join("a/b/CLAUDE.md"), "B-CLAUDE");
         std::fs::create_dir_all(root.join("a/b/c")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(root.join("a/AGENTS.md"), root.join("a/b/c/AGENTS.md")).unwrap();
+        // needs Developer Mode or an elevated token, as on CI runners
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(root.join("a/AGENTS.md"), root.join("a/b/c/AGENTS.md")).unwrap();
         std::fs::create_dir_all(root.join("a/b/c/d/AGENTS.md")).unwrap(); // unreadable: a directory
         write(&root.join("a/b/c/d/CLAUDE.md"), "D-CLAUDE");
         write(&env.config_dir().join("AGENTS.md"), b"USER\xffDOC");
