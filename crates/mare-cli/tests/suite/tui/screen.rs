@@ -29,7 +29,21 @@ async fn resizing_rewraps_history_and_a_resize_mid_stream_loses_nothing() {
         let para = "alpha bravo charlie delta echo foxtrot golf hotel india juliett kilo lima mike \
                     november oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu";
         let slow = format!("{para} END-OF-STREAM");
-        let mut t = Term::new(json!([{ "text": para }, { "text": slow, "delay_ms": 5 }]), 90, 20).await;
+        // Keep the same permissions-introduction card on all platforms. Windows otherwise adds
+        // a one-time network caveat, changing the number of visible rows before this snapshot.
+        let mut t = Term::build(
+            json!([{ "text": para }, { "text": slow, "delay_ms": 5 }]),
+            json!({}),
+            json!({}),
+            90,
+            20,
+            |env| {
+                let state = env.home.path().join("state");
+                std::fs::create_dir_all(&state).unwrap();
+                std::fs::write(state.join("state.json"), r#"{"sandbox_setup_hint_shown":true}"#).unwrap();
+            },
+        )
+        .await;
         t.submit("first").await;
         t.idle().await;
         t.resize(40, 20).await;
@@ -55,6 +69,43 @@ async fn resizing_rewraps_history_and_a_resize_mid_stream_loses_nothing() {
         assert_eq!(words.matches(para).count(), 2, "both answers must survive the resize:\n{hist}");
         assert_eq!(hist.matches("❯ second").count(), 1, "the second prompt must survive the resize:\n{hist}");
         insta::assert_snapshot!("after_resize_mid_stream", screen);
+    })
+    .await
+}
+
+/// A long notice can push rows into scrollback during resize; neither answer may be lost.
+#[tokio::test]
+async fn a_long_warning_during_midstream_resize_keeps_the_full_conversation() {
+    local(async {
+        let para = "alpha bravo charlie delta echo foxtrot golf hotel india juliett kilo lima mike \
+                    november oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu";
+        let slow = format!("{para} END-OF-STREAM");
+        let mut t = Term::new(json!([{ "text": para }, { "text": slow, "delay_ms": 5 }]), 90, 20).await;
+        t.submit("first").await;
+        t.idle().await;
+        t.vt.dismiss_notices();
+        exec(
+            &t.vt.host,
+            r#"mare.ui.notify("Permissions: READ (read anywhere; writing files or going online needs your approval) — /permission to change\nNetwork isn't sandboxed on this tier (PARTIAL): `mare sandbox setup`", "warning")"#,
+        )
+        .await;
+        t.until("the warning card", |s| s.contains("PARTIAL")).await;
+        t.resize(40, 20).await;
+        t.submit("second").await;
+        t.until_vt("streaming to start", |t| {
+            let src = t.vt.live_source();
+            t.vt.busy() && src.contains("alpha") && !src.contains("END-OF-STREAM")
+        })
+        .await;
+        t.resize(70, 20).await;
+        t.idle().await;
+        let screen = t.snap().await;
+        assert!(screen.contains("END-OF-STREAM") && screen.contains("Ask mare anything"), "{screen}");
+        let hist = t.history();
+        let words = hist.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(words.matches(para).count(), 2, "both answers survive:\n{hist}");
+        assert_eq!(hist.matches("❯ second").count(), 1, "second prompt survives:\n{hist}");
+        assert_eq!(hist.matches("END-OF-STREAM").count(), 1, "{hist}");
     })
     .await
 }
