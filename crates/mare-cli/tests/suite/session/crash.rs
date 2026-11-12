@@ -72,8 +72,10 @@ fn crash_and_resume(window: &str) -> (std::collections::HashMap<String, Vec<Stri
         std::fs::write(&p, v.to_string()).unwrap();
         p
     };
-    let first =
-        script("s1.json", json!([{ "tool_calls": [{ "name": "effect" }, { "name": "peek" }] }, { "text": "done" }]));
+    let first = script(
+        "s1.json",
+        json!([{ "tool_calls": [{ "name": "effect", "arguments": {} }, { "name": "peek", "arguments": {} }] }, { "text": "done" }]),
+    );
     let second = script("s2.json", json!([{ "text": "ok" }]));
     let run = |args: &[&str], faux: &std::path::Path, window: Option<&str>| {
         let mut c = Command::new(mare_bin());
