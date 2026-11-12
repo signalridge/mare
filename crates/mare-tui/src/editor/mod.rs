@@ -18,10 +18,12 @@ mod draw;
 mod edit;
 mod keymap;
 mod motion;
+mod text_line;
 mod tokens;
 mod words;
 mod wrap;
 
+use text_line::TextLine;
 use wrap::WrapRow;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,7 +99,8 @@ fn expand_tabs_from(s: &str, start_col: usize) -> String {
 }
 
 pub struct Editor {
-    lines: Vec<String>,
+    /// shared lines: undo snapshots copy pointers, and only an edited line is duplicated
+    lines: Vec<TextLine>,
     row: usize,
     col: usize,
     pastes: Vec<Paste>,
@@ -105,8 +108,8 @@ pub struct Editor {
     /// Kill ring after pi `packages/tui/src/kill-ring.ts` (MIT): newest entry last.
     kill_ring: Vec<String>,
     /// Buffer state before the last yank, so Alt+Y can replace the yanked text.
-    yank_base: Option<(Vec<String>, usize, usize)>,
-    undo: Vec<(Vec<String>, usize, usize, u8)>,
+    yank_base: Option<(Vec<TextLine>, usize, usize)>,
+    undo: Vec<(Vec<TextLine>, usize, usize, u8)>,
     last_op: LastOp,
     /// `!` shell mode (SPEC §6.8): a `!` typed on an empty input enters it (a second one makes
     /// it `!!`, output kept out of the context); the marks are not in the buffer, the prompt
@@ -132,7 +135,7 @@ impl Default for Editor {
 impl Editor {
     pub fn new() -> Self {
         Self {
-            lines: vec![String::new()],
+            lines: vec![TextLine::default()],
             row: 0,
             col: 0,
             pastes: Vec::new(),
@@ -210,7 +213,7 @@ impl Editor {
             self.shell += 1;
             text = &text[1..];
         }
-        self.lines = normalize_newlines(text).split('\n').map(|l| expand_tabs_from(l, 0)).collect();
+        self.lines = normalize_newlines(text).split('\n').map(|l| expand_tabs_from(l, 0).into()).collect();
         self.row = self.lines.len() - 1;
         self.col = self.lines[self.row].len();
         self.preferred_x = None;
@@ -244,7 +247,7 @@ impl Editor {
 
     pub fn clear(&mut self) {
         self.shell = 0;
-        self.lines = vec![String::new()];
+        self.lines = vec![TextLine::default()];
         self.row = 0;
         self.col = 0;
         self.pastes.clear();
@@ -289,7 +292,7 @@ impl Editor {
         for part in parts {
             let part = expand_tabs_from(part, 0);
             self.col = part.len();
-            self.lines.insert(self.row + 1, part);
+            self.lines.insert(self.row + 1, part.into());
             self.row += 1;
         }
         self.lines[self.row].push_str(&tail);
