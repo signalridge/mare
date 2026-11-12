@@ -128,6 +128,14 @@ fn inherit_permissions(lua: &Lua, spec: &mut serde_json::Value, inherited: &str)
     spec["permission"] = permission.into();
 }
 
+/// The session that owns this child at spawn time, even if the parent later switches.
+fn parent_session_identity(lua: &Lua) -> Option<(String, String)> {
+    let host = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade())?;
+    let svc = host.service_table("session")?;
+    let info: Table = svc.get::<Function>("info").ok()?.call((svc.clone(), Value::Nil)).ok()?;
+    Some((info.get("id").ok()?, info.get("generation").ok()?))
+}
+
 /// What the parent shows as the source of a child's approval requests.
 fn origin_of(child_id: u64, spec: &serde_json::Value) -> serde_json::Value {
     let s = |k: &str| spec.get(k).and_then(|v| v.as_str()).map(str::to_string);
@@ -287,11 +295,16 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
     let (res_tx, res_rx) = oneshot::channel();
     let child_id = NEXT_CHILD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let lifecycle = lua.app_data_ref::<ChildEvents>().map(|c| c.0.clone());
+    let parent_session = parent_session_identity(lua);
     if let Some(tx) = &lifecycle {
         let label = spec.get("label").or_else(|| spec.get("name")).and_then(|v| v.as_str()).map(str::to_string);
-        let _ = tx.send(ChildEvent::Start { id: child_id, label });
+        let _ = tx.send(ChildEvent::Start { id: child_id, label, parent_session: parent_session.clone() });
     }
-    let origin = origin_of(child_id, &spec);
+    let mut origin = origin_of(child_id, &spec);
+    if let Some((id, generation)) = parent_session {
+        origin["parent_session"] = id.into();
+        origin["parent_generation"] = generation.into();
+    }
     let shares_rules = crate::approvals::shared_rule::shares_parent_rules(&spec);
     if spec.get("agent_label").is_none()
         && let Some(l) = origin.get("label").cloned()

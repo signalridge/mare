@@ -9,6 +9,7 @@ pub enum ChildEvent {
     Start {
         id: u64,
         label: Option<String>,
+        parent_session: Option<(String, String)>,
     },
     End {
         id: u64,

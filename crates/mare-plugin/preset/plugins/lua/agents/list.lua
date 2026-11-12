@@ -46,6 +46,9 @@ return function(ctx, cfg, store, peers)
 		-- age at the end): `● name [type]  state · what it did last · 42s`
 		local name = m.label .. (m.type and (" [" .. m.type .. "]") or "")
 		local what = m.activity or (not m.path and "no transcript" or nil)
+		if m.unassociated then
+			what = "unassociated" .. (what and (" · " .. what) or "")
+		end
 		local age = m.started and dur(mare.task.now() - m.started) or nil
 		local detail = word .. (what and (" · " .. what) or "") .. (age and (" · " .. age) or "")
 		local pad = math.max(0, (name_w or 0) - 2 * depth - mare.text.width(name))

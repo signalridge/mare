@@ -31,7 +31,7 @@ impl Host {
                 match weak.upgrade() {
                     Some(h) => {
                         h.kernel.emit_json("agent/approval-queue", q.event()).await;
-                        h.answer_child_approval(a).await
+                        h.answer_child_approval(ticket, a).await
                     }
                     None => {
                         let _ = a.reply.send(child_unavailable("the parent session ended"));
@@ -44,8 +44,14 @@ impl Host {
             while let Some(ev) = rx.recv().await {
                 let Some(h) = weak.upgrade() else { break };
                 match ev {
-                    child_events::ChildEvent::Start { id, label } => {
-                        h.kernel.emit_json("agent/child-start", serde_json::json!({ "id": id, "label": label })).await
+                    child_events::ChildEvent::Start { id, label, parent_session } => {
+                        let (session, generation) = parent_session.unzip();
+                        h.kernel
+                            .emit_json(
+                                "agent/child-start",
+                                serde_json::json!({ "id": id, "label": label, "parent_session": session, "parent_generation": generation }),
+                            )
+                            .await
                     }
                     child_events::ChildEvent::End { id, ok } => {
                         h.kernel.emit_json("agent/child-end", serde_json::json!({ "id": id, "ok": ok })).await
@@ -81,7 +87,7 @@ impl Host {
     /// parent's own approvals. Ported from Claude Code (sub-agent prompts in the main session,
     /// labelled with the agent) and Kimi CLI (`subagents/runner.py`: the root approval runtime
     /// answers a subagent's requests, tagged with its source).
-    async fn answer_child_approval(self: &Arc<Self>, a: child_events::ChildApproval) {
+    async fn answer_child_approval(self: &Arc<Self>, ticket: u64, a: child_events::ChildApproval) {
         let child_events::ChildApproval { origin, mut call, mut info, verdict, shares_rules, reply } = a;
         if reply.is_closed() {
             return; // the child stopped (cancelled) while queued
@@ -99,6 +105,7 @@ impl Host {
                 "agent/child-approval",
                 serde_json::json!({
                     "origin": origin,
+                    "request_id": ticket,
                     "tool": call.get("name"),
                     "command": s(&args, "command"),
                     "path": s(&args, "path"),
@@ -132,6 +139,7 @@ impl Host {
                 serde_json::json!({
                     "call": call,
                     "info": info,
+                    "child_approval_id": ticket,
                     "decision": decision,
                     "amendment": vote.get("amendment"),
                     "rule_token": rule_token,

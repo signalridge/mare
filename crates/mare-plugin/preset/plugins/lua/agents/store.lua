@@ -1,13 +1,13 @@
--- agents.store: what /agents lists, as plain data (no UI). Three sources, merged:
+-- agents.store: what /agents lists, as plain data (no UI). Three independent sources:
 --   1. this session's sub-session files (`session:children()`, header `parent_session` = this
 --      session): one member per file, keyed `<run_id>/<seq>`; its open/close markers say running,
 --      done or crashed (the resume rule; a `running` marker older than this process means it
 --      never closed: crashed);
 --   2. live events: `agent/child-start/end {id, label, ok}` (a sub-agent without a file still
---      shows), `workflow/*` (run names, a member's outcome);
+--      shows), `workflow/*` (run names);
 --   3. approvals: the one being asked (`agent/child-approval`, until its `tool/approval-result`)
 --      and the queue behind it (`agent/approval-queue`), origins `{id, label, run_id, phase}`:
---      their members are marked waiting, with their place in the (FIFO) order.
+--      matching live members are marked waiting, with their place in the (FIFO) order.
 -- Kimi subagent-activity-store.ts keeps the same separation (pure state, the views read it);
 -- the order is first-seen (Codex app/agent_navigation.rs:18-20), never re-sorted.
 return function(ctx)
@@ -18,17 +18,17 @@ return function(ctx)
 	local heads = {} -- path -> {head = header entry} (read once)
 	local tails = {} -- path -> {size, mtime, last = "running"|"closed"|nil, at}
 	local live, live_order = {}, {} -- child id -> {id, label, state}
-	local asking, queue = nil, {} -- approvals: the open one, the ones behind it
+	local asking, asking_request_id, queue = nil, nil, {} -- approvals: the open one, the ones behind it
 	local runs = {} -- run id -> {name, total}
-	local outcome = {} -- "<run>/<seq>" -> false when the workflow reported a failure
-
-	local function key_of(run_id, seq)
-		return tostring(run_id) .. "/" .. tostring(tonumber(seq) or seq)
-	end
-
 	ctx:on("agent/child-start", function(e)
 		if type(e) == "table" and e.id and not live[e.id] then
-			live[e.id] = { id = e.id, label = e.label, state = "running" }
+			live[e.id] = {
+				id = e.id,
+				label = e.label,
+				state = "running",
+				parent_session = e.parent_session,
+				parent_generation = e.parent_generation,
+			}
 			live_order[#live_order + 1] = e.id
 		end
 	end)
@@ -43,21 +43,32 @@ return function(ctx)
 	end)
 	ctx:on("agent/child-approval", function(e)
 		asking = type(e) == "table" and e.origin or nil
+		asking_request_id = type(e) == "table" and e.request_id or nil
 	end)
 	ctx:on("tool/approval-result", function(e)
 		local o = type(e) == "table" and type(e.call) == "table" and e.call.origin
-		if o and asking and o.id == asking.id then
-			asking = nil
+		local request_id = type(e) == "table" and e.child_approval_id
+		if o and asking and asking_request_id ~= nil and request_id == asking_request_id then
+			asking, asking_request_id = nil, nil
 		end
 	end)
 	ctx:on("workflow/start", function(e)
-		if type(e) == "table" and e.run_id then
-			runs[e.run_id] = { name = e.name, total = tonumber(e.total) }
-		end
-	end)
-	ctx:on("workflow/agent-end", function(e)
-		if type(e) == "table" and e.run_id and e.seq and e.ok == false then
-			outcome[key_of(e.run_id, e.seq)] = false
+		-- Unscoped workflow events cannot safely name a run in the current session.
+		local info = ctx.session and ctx.session:info() or {}
+		if
+			type(e) == "table"
+			and e.run_id
+			and e.parent_session
+			and e.parent_generation
+			and e.parent_session == info.id
+			and e.parent_generation == info.generation
+		then
+			runs[e.run_id] = {
+				name = e.name,
+				total = tonumber(e.total),
+				parent_session = info.id,
+				parent_generation = info.generation,
+			}
 		end
 	end)
 
@@ -110,7 +121,11 @@ return function(ctx)
 	--- {members, runs, jobs, waiting}: members in first-seen order — runs oldest first, then
 	--- each run's members by seq; sub-agents without a file after them
 	function M.snapshot()
-		local sid = ctx.session and ctx.session:info().id
+		local info = ctx.session and ctx.session:info() or {}
+		local sid, generation = info.id, info.generation
+		local function belongs(o)
+			return o.parent_session == nil or (o.parent_session == sid and o.parent_generation == generation)
+		end
 		local files = {}
 		if sid then
 			local ok, list = pcall(function()
@@ -130,11 +145,12 @@ return function(ctx)
 			end
 			return a.seq < b.seq
 		end)
-		local members, by_label = {}, {}
+		local members = {}
 		for _, x in ipairs(files) do
 			local meta = type(x.h.meta) == "table" and x.h.meta or {}
 			local m = {
-				key = key_of(x.f.run_id, x.seq),
+				key = "file/" .. x.f.path,
+				unassociated = true,
 				run_id = x.f.run_id,
 				seq = x.seq,
 				label = x.h.label or meta.label or ("agent " .. x.seq),
@@ -147,58 +163,59 @@ return function(ctx)
 			local last, at, activity = marker(x.f.path)
 			m.activity = activity
 			if last == "closed" then
-				m.state = outcome[m.key] == false and "failed" or "done"
+				m.state = "done"
 			elseif last == "running" and (at or 0) < t0 then
 				m.state = "crashed"
 			else
 				m.state = "running"
 			end
 			members[#members + 1] = m
-			by_label[m.label] = by_label[m.label] or {}
-			table.insert(by_label[m.label], m)
 		end
-		-- live sub-agents: matched to a file of the same label (in order), else listed bare
+		-- No binding exists between the two independent APIs. Keep every live child
+		-- separate until a trusted identity connects it to a transcript.
 		for _, id in ipairs(live_order) do
 			local c = live[id]
-			local m
-			for _, cand in ipairs(by_label[c.label or ""] or {}) do
-				if not cand.live_id then
-					m = cand
-					break
-				end
-			end
-			if m then
-				m.live_id = id
-				if c.state == "failed" then
-					m.state = "failed"
-				end
-			else
+			if belongs(c) then
 				members[#members + 1] = {
 					key = "live/" .. tostring(id),
 					label = c.label or ("agent-" .. tostring(id)),
 					state = c.state,
 					live_id = id,
+					unassociated = true,
 				}
 			end
 		end
 		-- waiting for approval, in the order they will be asked (the open one is #0)
 		local order = {}
-		if asking then
+		local current_asking = asking and belongs(asking)
+		if current_asking then
 			order[1] = asking
 		end
 		for _, o in ipairs(queue) do
-			order[#order + 1] = o
+			if belongs(o) then
+				order[#order + 1] = o
+			end
 		end
 		local waiting = 0
 		for i, o in ipairs(order) do
+			local matched
 			for _, m in ipairs(members) do
-				local hit = (o.id ~= nil and m.live_id == o.id)
-					or (o.run_id ~= nil and o.run_id == m.run_id and o.label == m.label)
-				if hit and not m.waiting then
-					m.waiting = asking and (i - 1) or i
+				if o.id ~= nil and m.live_id == o.id and m.waiting == nil then
+					m.waiting = current_asking and (i - 1) or i
 					waiting = waiting + 1
+					matched = true
 					break
 				end
+			end
+			if not matched then
+				members[#members + 1] = {
+					key = "approval/" .. i,
+					label = o.label or o.agent_id or "sub-agent",
+					state = "running",
+					waiting = current_asking and (i - 1) or i,
+					unassociated = true,
+				}
+				waiting = waiting + 1
 			end
 		end
 		local jobs = {}
@@ -210,7 +227,13 @@ return function(ctx)
 				end
 			end
 		end
-		return { members = members, runs = runs, jobs = jobs, waiting = waiting }
+		local current_runs = {}
+		for id, run in pairs(runs) do
+			if run.parent_session == sid and run.parent_generation == generation then
+				current_runs[id] = run
+			end
+		end
+		return { members = members, runs = current_runs, jobs = jobs, waiting = waiting }
 	end
 
 	--- the other mare sessions on this machine (the peer registry, SPEC §5.11), oldest first

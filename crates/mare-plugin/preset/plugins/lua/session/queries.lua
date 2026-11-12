@@ -9,6 +9,7 @@ return function(D)
 		-- ephemeral (--no-session, SPEC §5.1): nothing is persisted, no crash recovery
 		return {
 			id = S.id,
+			generation = S.generation,
 			path = S.path,
 			-- where the file is (or will be, from the first message on): fixed per session,
 			-- so files kept next to it (snapshot journal) can be placed before it exists

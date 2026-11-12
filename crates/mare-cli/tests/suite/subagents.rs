@@ -787,3 +787,162 @@ async fn a_replacing_dialog_shows_the_rule_that_is_stored_and_cannot_swap_it() {
     })
     .await
 }
+
+/// Real children with the same label start in the reverse order of their transcript files.
+/// Without a trusted binding, neither approval may be assigned to a transcript by label.
+#[tokio::test]
+async fn same_named_children_keep_their_transcript_and_approval_identity() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut b = env
+            .host()
+            .faux(write_script("identity.txt"))
+            .config(json!({ "plugins": { "permissions": { "enabled": true } } }))
+            .args(json!({ "permission": "auto" }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        let seen: String = eval(
+            &h,
+            r#"
+            local ctx = { session = {
+              info = function() return S:info(C) end,
+              children = function() return S:children(C) end,
+            } }
+            function ctx:on(n, f) C:on(n, f) end
+            local store = require("agents.store")(ctx)
+            local one = S:child(C, {run_id="r1", seq=1, label="same"})
+            local two = S:child(C, {run_id="r1", seq=2, label="same"})
+            local seen = {}
+            C:on("tool/approval", function(call)
+              local snap = store.snapshot()
+              local origin = call.origin
+              assert(origin.parent_session == S:info(C).id)
+              for _, m in ipairs(snap.members) do
+                if m.waiting == 0 then
+                  assert(m.live_id == origin.id and m.seq == nil and m.unassociated)
+                  seen[#seen+1] = origin.task .. ":unassociated"
+                end
+              end
+              return {decision="deny"}
+            end)
+            local b = mare.agent.spawn({prompt="two", label="same", run_id="r1", seq=2,
+                cwd=CWD, no_session=true, permission="read-only"})
+            local a = mare.agent.spawn({prompt="one", label="same", run_id="r1", seq=1,
+                cwd=CWD, no_session=true, permission="read-only"})
+            a:wait() b:wait()
+            one.close() two.close()
+            table.sort(seen)
+            return table.concat(seen, ",")
+        "#,
+        )
+        .await;
+        assert_eq!(seen, "one:unassociated,two:unassociated");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn approval_without_identity_is_shown_separately_and_cleared_by_request_id() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = parent(&env, "auto", json!([])).await;
+        exec(
+            &h,
+            r#"
+            local ctx = {}
+            function ctx:on(n, f) C:on(n, f) end
+            local store = require("agents.store")(ctx)
+            C:emit("agent/child-start", {id=1, label="same"})
+            C:emit("agent/child-approval", {origin={label="same", run_id="r1"}, request_id=10})
+            local snap = store.snapshot()
+            assert(#snap.members == 2 and snap.waiting == 1)
+            assert(snap.members[1].waiting == nil)
+            assert(snap.members[2].waiting == 0 and snap.members[2].unassociated)
+            C:emit("tool/approval-result", {child_approval_id=11, call={id="same-call", origin={label="same"}}})
+            assert(store.snapshot().waiting == 1)
+            C:emit("tool/approval-result", {child_approval_id=10, call={id="same-call", origin={label="same"}}})
+            assert(store.snapshot().waiting == 0)
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn duplicate_workflow_coordinates_do_not_merge_or_assign_outcomes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            local ctx = {session = {
+              info = function() return S:info(C) end,
+              children = function() return S:children(C) end,
+            }}
+            function ctx:on(n, f) C:on(n, f) end
+            local store = require("agents.store")(ctx)
+            local one = S:child(C, {run_id="r1", seq=1, label="one"})
+            local two = S:child(C, {run_id="r1", seq=1, label="two"})
+            local three = S:child(C, {run_id="r2", seq=1, label="one"})
+            one.close() two.close() three.close()
+            C:emit("workflow/agent-end", {run_id="r1", seq=1, ok=false})
+            C:emit("agent/child-start", {id=20, label="one", run_id="r1", seq=1})
+            C:emit("agent/child-end", {id=20, ok=false})
+            local snap = store.snapshot()
+            assert(#snap.members == 4)
+            local keys = {}
+            for _, m in ipairs(snap.members) do
+              assert(not keys[m.key] and m.unassociated)
+              keys[m.key] = true
+              if m.path then assert(m.state == "done") else assert(m.state == "failed") end
+            end
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn late_child_events_stay_with_the_session_that_started_them() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = parent(&env, "auto", json!([])).await;
+        exec(
+            &h,
+            r#"
+            local sid, gen = "old", "old-gen"
+            local ctx = {session = {info = function() return {id=sid, generation=gen} end,
+                                    children = function() return {} end}}
+            function ctx:on(n, f) C:on(n, f) end
+            local store = require("agents.store")(ctx)
+            C:emit("agent/child-start", {id=100, label="same", parent_session="old", parent_generation="old-gen"})
+            sid, gen = "new", "new-gen"
+            C:emit("agent/child-start", {id=101, label="same", parent_session="new", parent_generation="new-gen"})
+            C:emit("agent/child-start", {id=102, label="same", parent_session="old", parent_generation="old-gen"})
+            C:emit("agent/child-end", {id=100, ok=false})
+            C:emit("agent/child-approval", {origin={id=100, label="same", parent_session="old", parent_generation="old-gen"}, request_id=9})
+            C:emit("agent/approval-queue", {pending={{id=102, label="same", parent_session="old", parent_generation="old-gen"}}})
+            local snap = store.snapshot()
+            assert(#snap.members == 1 and snap.members[1].live_id == 101)
+            assert(snap.members[1].state == "running" and snap.waiting == 0)
+            sid, gen = "old", "new-gen"
+            assert(#store.snapshot().members == 0)
+            gen = "old-gen"
+            snap = store.snapshot()
+            assert(#snap.members == 2 and snap.waiting == 2)
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
