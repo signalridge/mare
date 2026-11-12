@@ -64,7 +64,7 @@
 | CLI | clap | 4.6 | |
 | 错误处理 | thiserror（库）、anyhow（二进制） | 2.0、1.0 | |
 | 日志 | tracing、tracing-subscriber | 0.1 | 写进 `~/.local/state/mare/log`，不打扰 TUI |
-| 分配器 | mimalloc（默认）或 jemalloc（feature） | 0.1 / tikv-jemallocator 0.7 | 两个都保留，默认值按第 6.7 节实测决定；jcode 用 jemalloc 并做了回收调优 |
+| 分配器 | mimalloc，启动时关掉 `arena_eager_commit` | 0.1 | 按第 6.7 节实测决定；jemalloc 已删（空闲 84 MB，三项都输）；是否换系统分配器等 macOS/Windows 实测 |
 | 字节扫描 | memchr | 2.8 | SSE 解码器找换行（移植自 `sse-stream` 0.3.0，第 8.1 节）；本来就在依赖树里（regex 引入），改成直接依赖 |
 | 会话索引 | rusqlite（`bundled`，SQLite 编进二进制） | 0.41 | 会话元数据索引（第 6.7 节“会话列表”）；SQLite 是公有领域、rusqlite 是 MIT。索引随时可以从会话文件重建，不放会话内容 |
 | PTY | 不用库：mare 自己实现（`mare_binding::platform::Terminal`） | — | Unix 用 openpty 加 `std::process::Command` 的 `pre_exec`，Windows 自己调 ConPTY 并放进 Job Object；portable-pty 已整个删掉（测试也不用）。理由和用户确认见依赖原则、第 8.1 节 |
@@ -1870,7 +1870,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
   | 换行结果（内容加宽度） | 1024 段 / 共 2 万行（`perf.*` 可调） | LRU | `mare-tui` |
   | 工具输出预览 | 256 份 / 共 4096 行（`perf.*` 可调） | LRU | `mare-tui` |
 
-- **分配器**：代码里已经有 `mimalloc`（默认）和 `jemalloc` 两个 feature，**默认值由 `just bench` 的实测结果决定**（空闲内存、长会话内存、流式帧耗时三项一起比），不凭印象定；缓存都有上限，不另做定时归还内存。
+- **分配器**：用 `mimalloc`，启动时（`mare-cli/src/alloc.rs`，在 `main` 之前）关掉 `arena_eager_commit`，空闲内存实测 43.9 → 35.9 MB（Linux、release、faux，n=4）、代价是帧耗时约 +3%、CPU 约 +4%（`MIMALLOC_ARENA_EAGER_COMMIT` 环境变量优先）；jemalloc 已删（空闲 84 MB，三项都输）。系统分配器在 Linux 上空闲内存 28 MB、长会话内存也更低，但大工具输出多耗 10–38% CPU；macOS 和 Windows 没测过，**等这两个平台的 `just bench` 数字出来再定，现在不改**；缓存都有上限，不另做定时归还内存。
 
 **二进制**：release 构建开完整 LTO、单个 codegen unit、strip，照 Yazi 的 `Cargo.toml`；**但 `panic` 用 `"unwind"`，不照 Yazi 用 `abort`**：mlua 靠 unwind 把 Rust 回调里的 panic 变成普通的 Lua 错误（mlua README 的 Panic handling 一节），用 `abort` 的话，绑定代码里一个 panic 就会让整个 mare 退出，破坏第 3.6 节的插件错误隔离（jcode 的发行构建是 thin LTO、16 个 codegen unit，Codex 是 thin LTO、4 个，都不 strip；mare 跟 Yazi 一样更看重体积和运行速度）。**开发构建**：热点 crate（渲染核心、Markdown、高亮、JSON 解析）在 dev 配置里单独设 `opt-level = 3`，否则调试版本里一帧就要十几毫秒，不好判断性能（jcode `Cargo.toml:317-620`）。完整语法集压缩嵌入，体积换功能是值得的。保留 `strip = "debuginfo"`（不完全 strip）：崩溃报告需要带函数名的堆栈，实测多出约 5 MB（32.2 MB 对 27.1 MB，+18.8%），接受；
 

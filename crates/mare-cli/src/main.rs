@@ -3,6 +3,7 @@ use std::io::IsTerminal;
 use anyhow::Result;
 
 mod acp;
+mod alloc;
 mod app;
 /// In-process TUI driver for the e2e tests (not a public API).
 #[doc(hidden)]
@@ -33,14 +34,6 @@ use mare_shared::ui::Mode;
 use cli::{Cli, Cmd, McpCmd, ModelsCmd, PeerCmd, PkgCmd, RpcCmd, SandboxCmd, SessionCmd, parse_cli};
 use diagnostics::{CrashGuard, init_logging, install_crash_hook};
 pub(crate) use diagnostics::{TUI_ACTIVE, write_crash_report};
-
-#[cfg(feature = "mimalloc")]
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
-#[cfg(all(feature = "jemalloc", not(feature = "mimalloc")))]
-#[global_allocator]
-static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 /// `@path` prompt arguments: text files are attached inline; anything else stays as written.
 fn expand_attachments(args: &[String], cwd: &std::path::Path) -> String {
