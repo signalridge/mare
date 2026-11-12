@@ -67,6 +67,10 @@ pub struct StreamingMarkdown {
     cache_notes: Vec<Line>,
     /// [`super::image::generation`] the cache was built under (pictures at that size)
     cache_images: u64,
+    cache_theme: Option<Theme>,
+    cache_theme_gen: u64,
+    /// The tail and notes for an unchanged frame; unstable images must never enter this cache.
+    frame: Option<Vec<Line>>,
 }
 
 impl StreamingMarkdown {
@@ -75,6 +79,9 @@ impl StreamingMarkdown {
     }
 
     pub fn set_text(&mut self, src: &str) {
+        if self.text != src {
+            self.frame = None;
+        }
         if !src.starts_with(&self.text[..self.cache_src_len.min(self.text.len())]) {
             self.cache_src_len = 0;
             self.cache.clear();
@@ -84,6 +91,9 @@ impl StreamingMarkdown {
     }
 
     pub fn push(&mut self, delta: &str) {
+        if !delta.is_empty() {
+            self.frame = None;
+        }
         self.text.push_str(delta);
     }
 
@@ -97,6 +107,8 @@ impl StreamingMarkdown {
         self.cache_notes = Vec::new();
         self.cache_src_len = 0;
         self.cache_width = 0;
+        self.cache_theme = None;
+        self.frame = None;
     }
 
     /// Lines (from the last `render`) that belong to the stable prefix and won't change.
@@ -127,7 +139,14 @@ impl StreamingMarkdown {
         // a stable split is right after a blank line outside any fence, where the scanner's
         // state is fresh: scanning on from the cached split finds the same later splits
         let images = super::image::generation();
-        let fresh = width == self.cache_width && images == self.cache_images;
+        let theme_gen = mare_shared::style::theme_gen();
+        let fresh = width == self.cache_width
+            && images == self.cache_images
+            && theme_gen == self.cache_theme_gen
+            && self.cache_theme.as_ref() == Some(theme);
+        if fresh && let Some(rest) = &self.frame {
+            return self.cache.iter().chain(rest).skip(skip).cloned().collect();
+        }
         let from = if fresh { self.cache_src_len.min(self.text.len()) } else { 0 };
         let split = from + stable_split(&self.text[from..]);
         let waited = super::image::unsettled();
@@ -137,6 +156,8 @@ impl StreamingMarkdown {
             self.cache_src_len = split;
             self.cache_width = width;
             self.cache_images = images;
+            self.cache_theme = Some(theme.clone());
+            self.cache_theme_gen = theme_gen;
         } else if split > self.cache_src_len {
             // only the newly completed blocks are parsed; earlier blocks stay cached (SPEC §6.7)
             let (more, notes) = render_parts(&self.text[self.cache_src_len..split], width, theme);
@@ -158,13 +179,12 @@ impl StreamingMarkdown {
         if !self.cache.is_empty() && !rest.is_empty() {
             rest.insert(0, Line::empty());
         }
-        if skip <= self.cache.len() {
-            let mut out = Vec::with_capacity(self.cache.len() - skip + rest.len());
-            out.extend_from_slice(&self.cache[skip..]);
-            out.extend(rest);
-            out
+        if super::image::unsettled() == waited {
+            let frame = self.frame.insert(rest);
+            self.cache.iter().chain(frame.iter()).skip(skip).cloned().collect()
         } else {
-            rest.split_off((skip - self.cache.len()).min(rest.len()))
+            self.frame = None;
+            self.cache.iter().chain(rest.iter()).skip(skip).cloned().collect()
         }
     }
 }

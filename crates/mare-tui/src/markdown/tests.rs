@@ -177,3 +177,32 @@ fn sample_render() {
         println!("{}", line_to_ansi(&l, 60, ColorMode::TrueColor));
     }
 }
+
+#[test]
+fn unchanged_stream_frame_cache_tracks_content_width_and_theme() {
+    let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut theme = Theme::default();
+    let mut sm = StreamingMarkdown::new();
+    sm.set_text("A paragraph.\n\n```rust\nlet one = 1;\n");
+    let check = |sm: &mut StreamingMarkdown, width, theme: &Theme| {
+        let mut fresh = StreamingMarkdown::new();
+        fresh.set_text(sm.text());
+        let expected = fresh.render(width, theme);
+        assert_eq!(sm.render(width, theme), expected);
+        assert_eq!(sm.render(width, theme), expected);
+        for skip in [0, 1, expected.len() / 2, expected.len(), expected.len() + 1] {
+            assert_eq!(sm.render_from(width, theme, skip), expected.iter().skip(skip).cloned().collect::<Vec<_>>());
+        }
+    };
+    check(&mut sm, 40, &theme);
+    sm.set_text("A paragraph.\n\n```rust\nlet two = 2;\n"); // same byte length
+    check(&mut sm, 40, &theme);
+    sm.push("let more = 3;\n");
+    check(&mut sm, 24, &theme);
+    theme.md.code_line_numbers = true; // direct caller change, no global generation bump
+    check(&mut sm, 24, &theme);
+    mare_shared::style::theme_changed();
+    check(&mut sm, 24, &theme);
+    sm.drop_cache();
+    check(&mut sm, 24, &theme);
+}

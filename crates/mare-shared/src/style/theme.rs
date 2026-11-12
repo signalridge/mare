@@ -3,7 +3,7 @@
 use super::*;
 
 /// Semantic color slots. Plugins refer to colors by these names.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
     /// Named styles (Neovim highlight-group style): `MareAccent`, `MareToolName`, ...
     pub styles: HashMap<String, Style>,
@@ -24,7 +24,7 @@ pub const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", 
 pub const SPINNER_STILL: &str = "•";
 
 /// Markdown options from `mare.o.markdown` plus what the terminal supports (OSC 8).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MdConfig {
     /// `mare.o.markdown.glyphs` overrides by name (`bullets`, `rule`, `code_top`, …)
     pub glyphs: HashMap<String, String>,
