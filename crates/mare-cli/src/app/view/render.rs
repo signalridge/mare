@@ -41,12 +41,12 @@ impl App {
             self.held.len(),
             self.width,
             self.height,
-            if self.transcript.is_some() { ", transcript open" } else { "" }
+            if self.transcript.is_open() { ", transcript open" } else { "" }
         )
     }
 
     pub(in crate::app) fn render(&mut self) {
-        if self.transcript.is_some() {
+        if self.transcript.is_open() {
             return self.render_transcript();
         }
         let theme = self.theme();

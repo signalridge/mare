@@ -376,7 +376,7 @@ pub async fn run(
         let animating = app.animating() || !app.notices.is_empty();
         let writer_busy = mare_tui::out::busy();
         let redraw_in = sched.frame_delay(Instant::now());
-        let reflow_next = if app.transcript.is_none() { app.reflow.next() } else { None };
+        let reflow_next = if !app.transcript.is_open() { app.reflow.next() } else { None };
         let reflow_pending = reflow_next.is_some();
         let reflow_at = reflow_next.unwrap_or_else(Instant::now);
         let esc_at = esc_join.deadline();
@@ -540,7 +540,7 @@ pub async fn run(
         }
     }
 
-    if app.transcript.is_some() {
+    if app.transcript.is_open() {
         app.close_transcript();
     }
     // final: commit everything still live so the scrollback is complete

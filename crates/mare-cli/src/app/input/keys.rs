@@ -140,7 +140,7 @@ impl App {
         }
         // an overlay (the transcript, a child's view) with a modal over it: the modal takes the
         // keys, Esc included; the overlay stays open underneath (SPEC §6.1)
-        if self.transcript.is_some() {
+        if self.transcript.is_open() {
             match self.modal {
                 Some(_) => self.handle_modal_key(key),
                 None => self.handle_transcript_key(key),

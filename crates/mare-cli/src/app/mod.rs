@@ -51,7 +51,7 @@ use view::notices::Notices;
 use view::scrollback::HeldCommit;
 pub(crate) use view::select_filter::{filter_items, skip_headers};
 use view::selection::SelectMode;
-use view::transcript::{TranscriptCache, TranscriptSearch};
+use view::transcript::TranscriptView;
 
 /// Two Ctrl+C presses within this window exit (SPEC §6.8.1: pi, Kimi, jcode, Claude Code).
 const QUIT_WINDOW: Duration = Duration::from_secs(2);
@@ -128,19 +128,8 @@ struct App {
     expand_all: bool,
     /// Ctrl+Z: the loop hands the terminal back and stops the process (SIGTSTP)
     suspend_requested: bool,
-    /// Ctrl+T transcript open (top line index)
-    transcript: Option<usize>,
-    /// why the transcript opened, when Ctrl+O opened it (its header line)
-    transcript_hint: Option<String>,
-    /// the transcript's last drawn rows (diffed against the next frame) and their width
-    tframe: Vec<String>,
-    tframe_width: usize,
-    /// the transcript shows the terminal cursor (an input modal over it)
-    tcursor: bool,
-    /// plugin-supplied transcript content (mare.ui.transcript) shown instead of the blocks
-    transcript_src: Option<(String, Node)>,
-    /// the plugin view's own header keys (`ui.transcript(t, node, { keys })`)
-    transcript_keys: Vec<mare_shared::ui::ViewKey>,
+    /// the Ctrl+T transcript overlay
+    transcript: TranscriptView,
     editor_prompt: String,
     editor_placeholder: Option<String>,
     editor_busy_placeholder: Option<String>,
@@ -151,11 +140,6 @@ struct App {
     attachments: Vec<(String, serde_json::Value)>,
     image_counter: usize,
     app_tx: mpsc::UnboundedSender<AppMsg>,
-    /// Ctrl+T: rendered prefix (committed blocks, which can't change) cached while the overlay is
-    /// open; only the live suffix is re-rendered per frame (jcode `ui_prepare.rs` reuse)
-    tcache: Option<TranscriptCache>,
-    /// Ctrl+T search: query, whether it's being typed, matching line indexes
-    tsearch: Option<TranscriptSearch>,
     /// key-conflict table (built-in + `key_conflicts` from init.lua; SPEC §5.1)
     conflict_table: Vec<mare_tui::keyconflict::Entry>,
     /// pastes without bracketed-paste markers / the stray Enter after one (SPEC §8.1 part two)
