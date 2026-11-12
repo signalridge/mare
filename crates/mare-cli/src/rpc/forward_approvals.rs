@@ -44,7 +44,11 @@ pub(super) fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                 let Some(conn) = weak.upgrade() else {
                     return unavailable("RPC host disconnected");
                 };
-                let mut a: Vec<J> = args.into_iter().map(|v| lua_to_json(&lua, v).unwrap_or(J::Null)).collect();
+                let cancel = args.get(3).and_then(|v| match v {
+                    Value::UserData(ud) => ud.borrow::<mare_binding::task::Token>().ok().map(|t| t.0.clone()),
+                    _ => None,
+                });
+                let mut a: Vec<J> = args.into_iter().take(3).map(|v| lua_to_json(&lua, v).unwrap_or(J::Null)).collect();
                 a.resize(3, J::Null);
                 let s = |v: &J, k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
                 let params = if kind == "tool" {
@@ -80,9 +84,21 @@ pub(super) fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                         ..Default::default()
                     }
                 };
-                let Some(v) =
-                    conn.call(methods::APPROVAL_REQUEST, serde_json::to_value(params).unwrap_or(J::Null)).await
-                else {
+                let request = conn.call_with_timeout(
+                    methods::APPROVAL_REQUEST,
+                    serde_json::to_value(params).unwrap_or(J::Null),
+                    conn.approval_timeout.get(),
+                );
+                let result = if let Some(cancel) = cancel {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => None,
+                        value = request => if cancel.is_cancelled() { None } else { value },
+                    }
+                } else {
+                    request.await
+                };
+                let Some(v) = result else {
                     return unavailable("RPC host: no answer to approval.request");
                 };
                 match serde_json::from_value::<proto::ApprovalRequestResult>(v) {

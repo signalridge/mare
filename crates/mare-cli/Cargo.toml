@@ -80,6 +80,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 # writes an index of an older schema for the rebuild test
 rusqlite.workspace = true

@@ -159,7 +159,7 @@ return function(D)
 				sandbox = mare.proc.sandbox.intersect(sandbox, requested) or sandbox
 			end
 			if verdict.decision == "ask" then
-				local a = approve(frozen, info, verdict, opts.approve)
+				local a = approve(frozen, info, verdict, opts.approve, opts.cancel)
 				ctx:emit("tool/approval-result", {
 					call = frozen,
 					info = info,
@@ -314,6 +314,9 @@ return function(D)
 		local refused, frozen, sandbox, args, approved_hash, approval_key = guarded(call, opts, def, info)
 		if refused then
 			return refused, frozen or call
+		end
+		if opts.cancel and opts.cancel:is_cancelled() then
+			return { content = "Tool call cancelled", is_error = true, cancelled = true }, frozen
 		end
 		def = registry[call.name]
 		-- `started` must be on disk before the call runs (crash recovery must know it may have run)

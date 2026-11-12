@@ -72,9 +72,9 @@ return function(D)
 	---   plugin persists) · deny · abort (deny and end the turn).
 	--- tool/approval listeners vote (policy; an RPC host answers via `approval.request`);
 	--- without any, an interactive UI asks the user; otherwise (headless) it's `unavailable`.
-	local function approve_now(call, info, verdict)
+	local function approve_now(call, info, verdict, cancel)
 		if ctx:has_listeners("tool/approval") then
-			local v = ctx:policy("tool/approval", call, info, verdict)
+			local v = ctx:policy("tool/approval", call, info, verdict, cancel)
 			if v.unavailable then
 				return { decision = "unavailable", reason = v.reason, source = "policy" }
 			end
@@ -173,10 +173,25 @@ return function(D)
 	-- one approval at a time: concurrent calls never stack prompts
 	local approval_tx, approval_rx = mare.task.channel()
 	approval_tx:send(true)
-	local function approve(call, info, verdict, custom)
-		approval_rx:recv()
-		local ok, a = pcall(custom or approve_now, call, info, verdict)
+	local function approve(call, info, verdict, custom, cancel)
+		if cancel then
+			while not approval_rx:try_recv() do
+				if not mare.task.sleep(25, cancel) then
+					return { decision = "deny", reason = "approval cancelled", source = "cancelled" }
+				end
+			end
+		else
+			approval_rx:recv()
+		end
+		if cancel and cancel:is_cancelled() then
+			approval_tx:send(true)
+			return { decision = "deny", reason = "approval cancelled", source = "cancelled" }
+		end
+		local ok, a = pcall(custom or approve_now, call, info, verdict, cancel)
 		approval_tx:send(true)
+		if cancel and cancel:is_cancelled() then
+			return { decision = "deny", reason = "approval cancelled", source = "cancelled" }
+		end
 		if not ok then
 			return { decision = "deny", reason = tostring(a), source = "error" }
 		end

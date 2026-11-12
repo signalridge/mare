@@ -88,7 +88,7 @@ impl Host {
     /// labelled with the agent) and Kimi CLI (`subagents/runner.py`: the root approval runtime
     /// answers a subagent's requests, tagged with its source).
     async fn answer_child_approval(self: &Arc<Self>, ticket: u64, a: child_events::ChildApproval) {
-        let child_events::ChildApproval { origin, mut call, mut info, verdict, shares_rules, reply } = a;
+        let child_events::ChildApproval { origin, mut call, mut info, verdict, shares_rules, mut reply } = a;
         if reply.is_closed() {
             return; // the child stopped (cancelled) while queued
         }
@@ -115,15 +115,24 @@ impl Host {
             .await;
         // a rule saved since the child asked (or one only the parent has) decides it like a fresh
         // call; otherwise the parent's approval path answers (see shared_rule.rs)
-        let resolved = shared_rule::resolve_request(self, shares_rules, &call, &info).await;
-        let (vote, source) = match resolved {
-            Some(v) => (v, "rule"),
-            None => self.decide_child_approval(&call, &info, &verdict).await.unwrap_or_else(|e| {
-                (
-                    serde_json::json!({ "decision": "deny", "reason": format!("sub-agent approval failed: {e}") }),
-                    "error",
-                )
-            }),
+        let decision = async {
+            let resolved = shared_rule::resolve_request(self, shares_rules, &call, &info).await;
+            match resolved {
+                Some(v) => (v, "rule"),
+                None => self.decide_child_approval(&call, &info, &verdict).await.unwrap_or_else(|e| {
+                    (
+                        serde_json::json!({ "decision": "deny", "reason": format!("sub-agent approval failed: {e}") }),
+                        "error",
+                    )
+                }),
+            }
+        };
+        let (vote, source) = tokio::select! {
+            biased;
+            _ = reply.closed() => (serde_json::json!({ "decision": "deny", "reason": "sub-agent cancelled" }), "cancelled"),
+            decision = decision => if reply.is_closed() {
+                (serde_json::json!({ "decision": "deny", "reason": "sub-agent cancelled" }), "cancelled")
+            } else { decision },
         };
         // "remember": the rule the dialog showed, handed to the persisting side (proposed_rule.rs)
         let rule_token = vote.get("amendment").map(|r| proposed_rule::approve(self.lua(), r));

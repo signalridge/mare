@@ -146,6 +146,7 @@ async fn serve_inner<R, W>(
         next_id: Cell::new(1),
         caps: RefCell::new(proto::ClientCapabilities::default()),
         timeout: Cell::new(Duration::from_millis(proto::DEFAULT_CALLBACK_TIMEOUT_MS)),
+        approval_timeout: Cell::new(None),
         include: RefCell::new(None),
         exclude: RefCell::new(vec![]),
         ctx,
@@ -274,8 +275,8 @@ async fn serve_inner<R, W>(
                     RequestId::String(s) => s.clone(),
                     RequestId::Number(n) => n.to_string(),
                 };
-                if let Some(tx) = conn.pending.borrow_mut().remove(&key) {
-                    let _ = tx.send(match msg.error {
+                if let Some(request) = conn.pending.borrow_mut().remove(&key) {
+                    let _ = request.reply.send(match msg.error {
                         Some(e) => Err(e),
                         None => Ok(msg.result.unwrap_or(J::Null)),
                     });
@@ -319,19 +320,12 @@ async fn serve_inner<R, W>(
         }
     }
 
-    // callbacks still waiting on the host fail now (policy hooks deny, tools error, UI cancels:
-    // SPEC §3.6) — the running turn must not wait for a host that is gone
-    let fail_pending = |conn: &Rc<Conn>| {
-        for (_, tx) in conn.pending.borrow_mut().drain() {
-            let _ = tx.send(Err(proto::RpcError {
-                code: codes::INTERNAL_ERROR,
-                message: "disconnected".into(),
-                data: None,
-            }));
-        }
-    };
+    // No more replies can arrive after input EOF or connection loss.
+    if conn.output_lost.get() {
+        conn.closed.set(true);
+    }
+    conn.cancel_pending(None, "disconnected");
     conn.closed.set(true);
-    fail_pending(&conn);
     // A clean stdin EOF is a legal half-close; keep the turn running while output is writable.
     // A failed primary writer cancels the currently active turn by ID. A peer disconnect never
     // cancels the shared session. Keep watching the writer during the half-close drain.
@@ -374,7 +368,7 @@ async fn serve_inner<R, W>(
             }
         }
     }
-    fail_pending(&conn);
+    conn.cancel_pending(None, "disconnected");
     restore_ui(&conn);
     host.kernel.dispose_ctx(conn.ctx_id).await;
     events.abort();

@@ -167,6 +167,8 @@ pub mod methods {
     pub const HOOK_CALL: &str = "hook.call";
     /// typed approval request (Codex `item/*/requestApproval`, dsh `approval/request`)
     pub const APPROVAL_REQUEST: &str = "approval.request";
+    /// Server cancels a previously issued callback by its JSON-RPC request ID.
+    pub const CANCEL_REQUEST: &str = "$/cancelRequest";
     pub const UI_SELECT: &str = "ui.select";
     pub const UI_INPUT: &str = "ui.input";
     pub const UI_CONFIRM: &str = "ui.confirm";
@@ -190,6 +192,9 @@ pub struct InitializeParams {
     /// Timeout for callbacks into the host (default 30000).
     #[serde(default)]
     pub callback_timeout_ms: Option<u64>,
+    /// Optional human approval timeout in milliseconds; absent means wait without a deadline.
+    #[serde(default)]
+    pub approval_timeout_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -609,6 +614,12 @@ pub struct HookCallResult {
 // UI callbacks
 // ---------------------------------------------------------------------------
 
+/// Cancels an outstanding mare-to-host request. Late replies to this ID are ignored.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct CancelRequestParams {
+    pub id: RequestId,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiSelectParams {
@@ -872,6 +883,7 @@ pub fn schema() -> Value {
             PEER_NOTIFY_WHEN_IDLE: m(s::<EmptyParams>(), s::<OkResult>()),
         },
         "notifications": {
+            CANCEL_REQUEST: s::<CancelRequestParams>(),
             EVENT: s::<EventParams>(),
             UI_NOTIFY: s::<UiNotifyParams>(),
             STATUS_CHANGED: s::<StatusParams>(),

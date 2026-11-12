@@ -662,6 +662,79 @@ fn rpc_select_forwards_string_and_list_bodies() {
 }
 
 #[test]
+fn rpc_approval_waits_and_abort_cancels_by_request_id() {
+    use std::io::{BufRead, Write};
+    use std::time::Duration;
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(&script, json!([
+        {"tool_calls": [{"name":"bash", "arguments":{"command":"touch should-not-run", "sandbox_permissions":"all", "justification":"test"}}]},
+        {"text":"done"}
+    ]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if tx.send(serde_json::from_str::<Value>(&line).unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let send = |input: &mut std::process::ChildStdin, msg: Value| {
+        writeln!(input, "{msg}").unwrap();
+        input.flush().unwrap();
+    };
+    let next = || rx.recv_timeout(Duration::from_secs(10)).expect("RPC response timed out");
+    send(
+        &mut input,
+        json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"capabilities":{"approvals":true}, "callbackTimeoutMs":30}}),
+    );
+    while next()["id"] != 1 {}
+    send(&mut input, json!({"jsonrpc":"2.0", "id":2, "method":"prompt", "params":{"text":"go"}}));
+    let ask = loop {
+        let m = next();
+        if m["method"] == "approval.request" {
+            break m;
+        }
+    };
+    std::thread::sleep(Duration::from_millis(150));
+    send(&mut input, json!({"jsonrpc":"2.0", "id":3, "method":"abort", "params":{}}));
+    let mut cancelled = false;
+    let mut aborted = false;
+    let mut ended = false;
+    while !(cancelled && aborted) {
+        let m = next();
+        ended |= m["method"] == "event" && m["params"]["type"] == "agent/end";
+        if m["method"] == "$/cancelRequest" {
+            assert_eq!(m["params"]["id"], ask["id"]);
+            cancelled = true;
+        }
+        if m["id"] == 3 {
+            aborted = true;
+        }
+    }
+    send(&mut input, json!({"jsonrpc":"2.0", "id":ask["id"], "result":{"decision":"allow"}}));
+    while !ended {
+        let m = next();
+        ended = m["method"] == "event" && m["params"]["type"] == "agent/end";
+    }
+    send(&mut input, json!({"jsonrpc":"2.0", "id":4, "method":"shutdown", "params":{}}));
+    let _ = child.wait();
+    assert!(!home.path().join("should-not-run").exists(), "late approval must not execute the command");
+}
+
+#[test]
 fn rpc_lost_output_aborts_an_active_primary_turn() {
     use std::io::Write;
     use std::time::{Duration, Instant};
@@ -749,6 +822,72 @@ fn rpc_stdin_half_close_preserves_an_active_turn() {
     let result = result.expect("prompt response missing after half-close");
     assert!(status.success(), "{status}");
     assert_eq!(result["result"]["result"]["text"], "completed after input EOF", "{result}");
+}
+
+#[test]
+fn rpc_explicit_approval_deadline_cancels_the_request() {
+    use std::io::{BufRead, Write};
+    use std::time::Duration;
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(&script, json!([
+        {"tool_calls": [{"name":"bash", "arguments":{"command":"touch should-not-run", "sandbox_permissions":"all", "justification":"test"}}]},
+        {"text":"done"}
+    ]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if tx.send(serde_json::from_str::<Value>(&line).unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let send = |input: &mut std::process::ChildStdin, msg: Value| {
+        writeln!(input, "{msg}").unwrap();
+        input.flush().unwrap();
+    };
+    let next = || rx.recv_timeout(Duration::from_secs(10)).expect("RPC response timed out");
+    send(
+        &mut input,
+        json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"capabilities":{"approvals":true}, "approvalTimeoutMs":40}}),
+    );
+    while next()["id"] != 1 {}
+    send(&mut input, json!({"jsonrpc":"2.0", "id":2, "method":"prompt", "params":{"text":"go"}}));
+    let ask = loop {
+        let m = next();
+        if m["method"] == "approval.request" {
+            break m;
+        }
+    };
+    let cancel = loop {
+        let m = next();
+        if m["method"] == "$/cancelRequest" {
+            break m;
+        }
+    };
+    assert_eq!(cancel["params"]["id"], ask["id"]);
+    send(&mut input, json!({"jsonrpc":"2.0", "id":ask["id"], "result":{"decision":"allow"}}));
+    loop {
+        let m = next();
+        if m["method"] == "event" && m["params"]["type"] == "agent/end" {
+            break;
+        }
+    }
+    send(&mut input, json!({"jsonrpc":"2.0", "id":3, "method":"shutdown", "params":{}}));
+    let _ = child.wait();
+    assert!(!home.path().join("should-not-run").exists());
 }
 
 #[test]
@@ -922,4 +1061,96 @@ fn rpc_refuses_turn_start_if_the_agent_cannot_cancel_by_id() {
     }
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
+}
+
+#[test]
+fn rpc_output_failure_cancels_a_waiting_approval() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(&script, json!([
+        {"tool_calls":[{"name":"bash", "arguments":{"command":"touch should-not-run", "sandbox_permissions":"all", "justification":"test"}}]},
+        {"text":"done"}
+    ]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), &mut input);
+    c.call("initialize", json!({"capabilities":{"approvals":true}}), |_| json!(null));
+    c.request("prompt", json!({"text":"go"}));
+    loop {
+        if c.read()["method"] == "approval.request" {
+            break;
+        }
+    }
+    drop(c); // close stdout's reader, then force an observable write failure
+    writeln!(input, "{}", json!({"jsonrpc":"2.0", "id":99, "method":"status.get", "params":{}})).unwrap();
+    input.flush().unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    let completed = loop {
+        if child.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(completed, "the approval kept waiting after an observed output failure");
+    assert!(!home.path().join("should-not-run").exists());
+}
+
+#[test]
+fn rpc_shutdown_cancels_the_outstanding_approval() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(&script, json!([
+        {"tool_calls":[{"name":"bash", "arguments":{"command":"touch should-not-run", "sandbox_permissions":"all", "justification":"test"}}]}
+    ]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({"capabilities":{"approvals":true}}), |_| json!(null));
+    c.request("prompt", json!({"text":"go"}));
+    let ask = loop {
+        let m = c.read();
+        if m["method"] == "approval.request" {
+            break m;
+        }
+    };
+    let shutdown = c.request("shutdown", json!({}));
+    let mut cancelled = false;
+    let mut answered = false;
+    while !(cancelled && answered) {
+        let m = c.read();
+        if m["method"] == "$/cancelRequest" {
+            assert_eq!(m["params"]["id"], ask["id"]);
+            cancelled = true;
+        }
+        if m["id"] == shutdown {
+            answered = true;
+        }
+    }
+    drop(c);
+    let _ = child.wait();
+    assert!(!home.path().join("should-not-run").exists());
 }

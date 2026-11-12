@@ -119,6 +119,16 @@
             "format": "uint64",
             "minimum": 0,
             "default": null
+          },
+          "approvalTimeoutMs": {
+            "description": "Optional human approval timeout in milliseconds; absent means wait without a deadline.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "default": null
           }
         },
         "$defs": {
@@ -1293,6 +1303,34 @@
     }
   },
   "notifications": {
+    "$/cancelRequest": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "CancelRequestParams",
+      "description": "Cancels an outstanding mare-to-host request. Late replies to this ID are ignored.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "$defs": {
+        "RequestId": {
+          "description": "Request id: number or string.",
+          "anyOf": [
+            {
+              "type": "integer",
+              "format": "int64"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
     "event": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "EventParams",

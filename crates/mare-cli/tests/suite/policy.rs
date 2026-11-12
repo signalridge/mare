@@ -718,3 +718,72 @@ async fn nobody_to_answer_is_unavailable_and_recorded() {
     })
     .await
 }
+
+#[tokio::test]
+async fn dropping_proxy_cancels_an_unanswered_network_approval() {
+    use tokio::io::AsyncWriteExt;
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        exec(&h, r#"ASKED, OUTCOMES = false, {}
+          C:on("net/approval", function() ASKED = true; mare.task.sleep(60000); return { decision = "allow", grant = "allow_session" } end, { timeout_ms = false })
+          C:on("net/approval-result", function(e) OUTCOMES[#OUTCOMES + 1] = e.decision end)"#).await;
+        let proxy = mare_binding::netproxy::ProxyHandle::start(mare_binding::netproxy::NetPolicy::deny_all()).unwrap();
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", proxy.port())).await.unwrap();
+        s.write_all(b"CONNECT cancel-me.invalid:443 HTTP/1.1\r\nHost: cancel-me.invalid:443\r\n\r\n").await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !eval::<bool>(&h, "return ASKED").await { tokio::task::yield_now().await; }
+        }).await.expect("approval never began");
+        drop(proxy);
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while eval::<i64>(&h, "return #OUTCOMES").await == 0 { tokio::task::yield_now().await; }
+        }).await.expect("network approval was left pending");
+        let outcomes: Vec<String> = eval(&h, "return OUTCOMES").await;
+        assert_eq!(outcomes, ["deny"]);
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn cancellation_leaves_the_approval_queue_without_waiting_for_others() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let (finished, denied, ran): (bool, bool, i64) = eval(
+            &h,
+            r#"
+            local entered, ran = false, 0
+            local release, wait = mare.task.channel()
+            C:on("tool/before", function() return "ask" end)
+            C:on("tool/approval", function()
+                entered = true
+                wait:recv()
+                return { decision = "deny" }
+            end, { timeout_ms = false })
+            T:register(C, "approval_queue_probe", { description = "probe", parameters = { type = "object" },
+                execute = function() ran = ran + 1; return "ok" end })
+            local first = mare.task.spawn(function()
+                return T:execute(nil, { id = "one", name = "approval_queue_probe", arguments = {} }, {})
+            end)
+            while not entered do mare.task.sleep(5) end
+            local token = mare.task.token()
+            local second = mare.task.spawn(function()
+                return T:execute(nil, { id = "two", name = "approval_queue_probe", arguments = {} }, { cancel = token })
+            end)
+            mare.task.sleep(20)
+            token:cancel()
+            local finished, result = mare.task.timeout(500, function() return second:wait() end)
+            release:send(true)
+            first:wait()
+            return finished, finished and result.is_error == true, ran
+        "#,
+        )
+        .await;
+        assert!(finished && denied, "queued cancellation must complete without waiting for the first approval");
+        assert_eq!(ran, 0);
+        h.shutdown().await;
+    })
+    .await
+}

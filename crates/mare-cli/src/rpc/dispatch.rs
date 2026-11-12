@@ -68,6 +68,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             }
             conn.timeout
                 .set(Duration::from_millis(ip.callback_timeout_ms.unwrap_or(proto::DEFAULT_CALLBACK_TIMEOUT_MS)));
+            conn.approval_timeout.set(ip.approval_timeout_ms.map(Duration::from_millis));
             // a peer connection never takes over the session's UI
             let mut caps = ip.capabilities.clone();
             caps.ui &= conn.primary;
@@ -214,6 +215,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             Ok(ok())
         }
         methods::ABORT => {
+            conn.cancel_pending(Some(methods::APPROVAL_REQUEST), "turn cancelled");
             host.abort().await.map_err(internal)?;
             Ok(ok())
         }
@@ -284,6 +286,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             Ok(json!({ "ok": !r.is_null() && r != J::Bool(false) }))
         }
         methods::SHUTDOWN => {
+            conn.cancel_pending(None, "shutdown");
             conn.shutdown.set(true);
             Ok(ok())
         }

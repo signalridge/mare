@@ -946,3 +946,38 @@ async fn late_child_events_stay_with_the_session_that_started_them() {
     })
     .await
 }
+
+#[tokio::test]
+async fn cancelling_child_clears_its_pending_parent_approval() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = parent(&env, "read-only", touch_script("cancelled-child.txt")).await;
+        let result: String = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            eval(
+                &h,
+                r#"
+            local asked, result = false, nil
+            C:on("tool/approval", function()
+                asked = true
+                mare.task.sleep(60000)
+                return { decision = "allow", grant = "allow_session" }
+            end, { timeout_ms = false })
+            C:on("tool/approval-result", function(ev) result = ev end)
+            local child = mare.agent.spawn({ prompt = "touch", cwd = CWD, no_session = true })
+            while not asked do mare.task.sleep(5) end
+            child:cancel()
+            pcall(child.wait, child)
+            while not result do mare.task.sleep(5) end
+            return result.decision .. ":" .. result.source
+        "#,
+            ),
+        )
+        .await
+        .expect("the cancelled approval remained pending");
+        assert_eq!(result, "deny:cancelled");
+        assert!(!env.cwd.join("cancelled-child.txt").exists());
+        h.shutdown().await;
+    })
+    .await
+}

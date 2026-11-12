@@ -175,11 +175,18 @@ impl ProxyHandle {
         let policy = Arc::new(policy);
         let d2 = denied.clone();
         let task = tokio::spawn(async move {
-            while let Ok((sock, _)) = listener.accept().await {
-                let (p, d, u) = (policy.clone(), d2.clone(), upstream.clone());
-                tokio::spawn(async move {
-                    let _ = serve(sock, p, d, u).await;
-                });
+            // The proxy owns its client tasks too: dropping the handle closes their sockets and
+            // releases pending approvals, instead of leaving detached connections alive.
+            let mut clients = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let Ok((sock, _)) = accepted else { break };
+                        let (p, d, u) = (policy.clone(), d2.clone(), upstream.clone());
+                        clients.spawn(async move { let _ = serve(sock, p, d, u).await; });
+                    }
+                    _ = clients.join_next(), if !clients.is_empty() => {}
+                }
             }
         })
         .abort_handle();

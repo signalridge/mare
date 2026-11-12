@@ -4,8 +4,8 @@
 //! * host → mare requests are handled concurrently (each in its own local task), so a long
 //!   `prompt {wait: true}` never blocks the responses to mare's own callbacks;
 //! * mare → host callbacks (`tool.call`, `hook.call`, `ui.*`) are JSON-RPC requests with ids
-//!   `mare-<n>`; they time out after `callbackTimeoutMs` (default 30s) and fall back to the
-//!   default behaviour (tool error, hook doesn't intervene, UI cancelled);
+//!   `mare-<n>`; ordinary callbacks time out after `callbackTimeoutMs` (default 30s).
+//!   Human approvals have no deadline unless `approvalTimeoutMs` is explicitly set;
 //! * everything the host registers (tools, hooks, UI forwarding) belongs to one connection ctx
 //!   and is disposed when the connection closes;
 //! * stdout carries protocol messages only — logs go to the log file.
@@ -48,7 +48,25 @@ mod serve;
 
 pub use serve::{run, serve_peer};
 
-type Pending = RefCell<HashMap<String, oneshot::Sender<Result<J, proto::RpcError>>>>;
+struct PendingRequest {
+    method: String,
+    reply: oneshot::Sender<Result<J, proto::RpcError>>,
+}
+type Pending = RefCell<HashMap<String, PendingRequest>>;
+
+/// A dropped callback future must not leave a stale request at the host.
+struct PendingGuard<'a> {
+    conn: &'a Conn,
+    id: String,
+}
+
+impl Drop for PendingGuard<'_> {
+    fn drop(&mut self) {
+        if self.conn.pending.borrow_mut().remove(&self.id).is_some() && !self.conn.closed.get() {
+            self.conn.notify(methods::CANCEL_REQUEST, json!({ "id": self.id }));
+        }
+    }
+}
 
 /// One RPC connection (single-threaded: everything runs on the main LocalSet).
 struct Conn {
@@ -58,6 +76,8 @@ struct Conn {
     next_id: Cell<u64>,
     caps: RefCell<proto::ClientCapabilities>,
     timeout: Cell<Duration>,
+    /// Human approvals wait indefinitely unless the host explicitly sets a limit.
+    approval_timeout: Cell<Option<Duration>>,
     /// event filter (`events.subscribe`)
     include: RefCell<Option<Vec<String>>>,
     exclude: RefCell<Vec<String>>,
@@ -117,9 +137,29 @@ impl Conn {
         self.send(&Message::notification(method, params));
     }
 
-    /// Send a callback request to the host and wait (with the connection timeout). `None` on
-    /// timeout, error, or when the host closed the connection.
+    /// Cancel pending callbacks matching a method, refusing their results and notifying the host.
+    fn cancel_pending(&self, method: Option<&str>, reason: &str) {
+        let pending = {
+            let mut map = self.pending.borrow_mut();
+            let ids: Vec<_> =
+                map.iter().filter(|(_, p)| method.is_none_or(|m| p.method == m)).map(|(id, _)| id.clone()).collect();
+            ids.into_iter().filter_map(|id| map.remove(&id).map(|p| (id, p))).collect::<Vec<_>>()
+        };
+        for (id, p) in pending {
+            if !self.closed.get() {
+                self.notify(methods::CANCEL_REQUEST, json!({ "id": id }));
+            }
+            let _ =
+                p.reply.send(Err(proto::RpcError { code: codes::INTERNAL_ERROR, message: reason.into(), data: None }));
+        }
+    }
+
     async fn call(&self, method: &str, params: J) -> Option<J> {
+        self.call_with_timeout(method, params, Some(self.timeout.get())).await
+    }
+
+    /// Human approval has no default timeout; disconnect and cancellation still end the wait.
+    async fn call_with_timeout(&self, method: &str, params: J, timeout: Option<Duration>) -> Option<J> {
         if self.closed.get() {
             return None;
         }
@@ -127,20 +167,20 @@ impl Conn {
         self.next_id.set(n + 1);
         let id = format!("mare-{n}");
         let (tx, rx) = oneshot::channel();
-        self.pending.borrow_mut().insert(id.clone(), tx);
-        self.send(&Message::request(RequestId::String(id.clone()), method, params));
-        let r = tokio::time::timeout(self.timeout.get(), rx).await;
-        self.pending.borrow_mut().remove(&id);
-        match r {
-            Ok(Ok(Ok(v))) => Some(v),
-            Ok(Ok(Err(e))) => {
+        self.pending.borrow_mut().insert(id.clone(), PendingRequest { method: method.into(), reply: tx });
+        let _guard = PendingGuard { conn: self, id: id.clone() };
+        self.send(&Message::request(RequestId::String(id), method, params));
+        if self.closed.get() {
+            return None;
+        }
+        let result = wait_callback(rx, timeout).await?;
+        match result {
+            Ok(Ok(v)) => Some(v),
+            Ok(Err(e)) => {
                 tracing::debug!("rpc callback {method} failed: {}", e.message);
                 None
             }
-            _ => {
-                tracing::debug!("rpc callback {method} timed out");
-                None
-            }
+            Err(_) => None,
         }
     }
 
@@ -158,6 +198,16 @@ impl Conn {
             // default: the same public event contract as `mare --json` (SPEC §5.1)
             None => proto::headless::is_public_with(event, &crate::headless::public_extra(&self.host)),
         }
+    }
+}
+
+async fn wait_callback(
+    rx: oneshot::Receiver<Result<J, proto::RpcError>>,
+    timeout: Option<Duration>,
+) -> Option<Result<Result<J, proto::RpcError>, oneshot::error::RecvError>> {
+    match timeout {
+        Some(duration) => tokio::time::timeout(duration, rx).await.ok(),
+        None => Some(rx.await),
     }
 }
 
@@ -194,4 +244,26 @@ fn new_turn_id() -> String {
     static N: AtomicU64 = AtomicU64::new(0);
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros()).unwrap_or(0);
     format!("{:x}{:x}", t as u64, N.fetch_add(1, Ordering::Relaxed))
+}
+
+#[cfg(test)]
+mod callback_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn human_approval_can_wait_past_thirty_seconds_without_a_deadline() {
+        let (tx, rx) = oneshot::channel();
+        let task = tokio::spawn(wait_callback(rx, None));
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(31)).await;
+        assert!(!task.is_finished(), "a human approval must not time out by default");
+        tx.send(Ok(json!({"decision":"allow"}))).unwrap();
+        assert_eq!(task.await.unwrap().unwrap().unwrap().unwrap()["decision"], "allow");
+
+        let (_tx, rx) = oneshot::channel();
+        let task = tokio::spawn(wait_callback(rx, Some(Duration::from_millis(10))));
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(11)).await;
+        assert!(task.await.unwrap().is_none(), "an explicit deadline must still expire");
+    }
 }

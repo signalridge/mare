@@ -171,8 +171,12 @@ fn bridge_approvals(
         let tx = tx.clone();
         let origin = origin.clone();
         async move {
+            let cancel = args.get(3).and_then(|v| match v {
+                Value::UserData(ud) => ud.borrow::<mare_binding::task::Token>().ok().map(|t| t.0.clone()),
+                _ => None,
+            });
             let mut a: Vec<serde_json::Value> =
-                args.into_iter().map(|v| lua_to_json(&lua, v).unwrap_or(serde_json::Value::Null)).collect();
+                args.into_iter().take(3).map(|v| lua_to_json(&lua, v).unwrap_or(serde_json::Value::Null)).collect();
             a.resize(3, serde_json::Value::Null);
             let (rtx, rrx) = oneshot::channel();
             let req = ChildApproval {
@@ -189,7 +193,15 @@ fn bridge_approvals(
             };
             let (call, verdict) = (req.call.clone(), req.verdict.clone());
             let mut vote = if tx.send(ChildEvent::Approval(Box::new(req))).is_ok() {
-                rrx.await.unwrap_or_else(|_| gone())
+                if let Some(cancel) = cancel {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => gone(),
+                        reply = rrx => if cancel.is_cancelled() { gone() } else { reply.unwrap_or_else(|_| gone()) },
+                    }
+                } else {
+                    rrx.await.unwrap_or_else(|_| gone())
+                }
             } else {
                 gone()
             };
@@ -207,7 +219,10 @@ fn bridge_approvals(
         }
     })?;
     let on: Function = host.root.get("on")?;
-    on.call::<Value>((host.root.clone(), "tool/approval", f))?;
+    // This listener waits for a person in the parent, not an ordinary policy callback.
+    let options = lua.create_table()?;
+    options.set("timeout_ms", false)?;
+    on.call::<Value>((host.root.clone(), "tool/approval", f, options))?;
     Ok(())
 }
 

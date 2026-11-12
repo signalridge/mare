@@ -102,6 +102,8 @@ names the session. Lua: `mare.peers.list()` / `mare.peers.self()` / `mare.peers.
 ```
 
 Capabilities declare which callbacks the host answers. Undeclared callbacks are never sent.
+`callbackTimeoutMs` applies to ordinary callbacks; `approvalTimeoutMs` is an optional separate
+human approval deadline in milliseconds. When omitted, approvals have no deadline.
 
 ## Host → mare
 
@@ -132,6 +134,8 @@ Capabilities declare which callbacks the host answers. Undeclared callbacks are 
   and init.lua extend the public stream the same way for `--json` and RPC);
   `events.subscribe { include = [...] }` can also opt into internal kernel events by name or `prefix*`.
 - `ui.notify` notification `{text, …}`.
+- `$/cancelRequest` notification `{id}`: the corresponding mare-to-host callback is no longer
+  active. Dismiss its UI and ignore any later answer; mare ignores a late response to that ID.
 - `status/changed` notification: the unified agent state (SPEC §5.10) `{state: "idle"|"working"|"blocked",
   message, session: {id, path, resume}, cwd, model, pid, seq}`; sent to every connection regardless of
   `events.subscribe`. `seq` is strictly increasing — ignore updates older than the last one seen.
@@ -159,17 +163,18 @@ never re-run automatically.
 value the server doesn't know is rejected and treated as `deny` (fail-closed). Extra fields in an
 answer are ignored; `amendment` is opaque to core and passed to the permissions plugin as-is.
 
-Each request runs in its own task, so a long `prompt` never blocks callbacks. Callbacks time out
-after `callbackTimeoutMs` (default 30 s). A timeout, a disconnect or an invalid answer is handled
-by the hook's class (SPEC §3.6 part three): host tools return an error; **policy-class hooks**
+Each request runs in its own task, so a long `prompt` never blocks callbacks. Ordinary callbacks
+time out after `callbackTimeoutMs` (default 30 s); human `approval.request` waits indefinitely
+unless `approvalTimeoutMs` is explicitly set. Turn cancellation, shutdown, or connection loss ends
+an approval wait immediately and counts as denial. A timeout, a disconnect or an invalid answer is
+handled by the hook's class (SPEC §3.6 part three): host tools return an error; **policy-class hooks**
 (`mode: "policy"` — `tool/before`, `tool/approval`, `net/approval` — and `approval.request`)
 count as **deny**; observation-class hooks (`emit`) are logged and ignored; other `bail` /
-`waterfall` hooks count as no intervention; UI calls as cancelled. Tools and hooks registered by a connection are removed when
-it disconnects.
-
-A clean stdin EOF is a half-close: mare lets active turns finish while stdout remains writable.
-A detected stdout write or flush failure cancels the host's active turn by its current ID, including
-a turn started by a command or peer; a peer disconnect does not cancel a shared session.
+`waterfall` hooks count as no intervention; UI calls as cancelled. Tools and hooks registered by a
+connection are removed when it disconnects. A clean stdin EOF is a half-close: mare lets active
+turns finish while stdout remains writable. A detected stdout write or flush failure cancels the
+host's active turn by its current ID, including a turn started by a command or peer; a peer
+disconnect does not cancel a shared session.
 
 ## Errors
 

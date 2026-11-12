@@ -17,7 +17,10 @@ impl Host {
         let weak = Arc::downgrade(self);
         tokio::task::spawn_local(async move {
             let mut cache: std::collections::HashSet<(String, String, u16)> = Default::default();
-            while let Some(ask) = rx.recv().await {
+            while let Some(mut ask) = rx.recv().await {
+                if ask.reply.is_closed() {
+                    continue;
+                }
                 let Some(h) = weak.upgrade() else {
                     let _ = ask.reply.send(false);
                     continue;
@@ -37,23 +40,34 @@ impl Host {
                     let _ = ask.reply.send(true);
                     continue;
                 }
-                let (allowed, decision) = match h.ask_net(&ask.host, ask.port).await {
-                    Ok((d, grant)) => {
+                // If the proxy client disappears, drop the policy wait immediately. Dropping an
+                // RPC approval callback also tells the host to dismiss its request.
+                let answer = tokio::select! {
+                    biased;
+                    _ = ask.reply.closed() => None,
+                    answer = h.ask_net(&ask.host, ask.port) => Some(answer),
+                };
+                let (allowed, mut decision) = match answer {
+                    Some(Ok((d, grant))) => {
                         let ok = d == "allow";
-                        if ok && (grant == "allow_session" || grant == "allow_amend") {
-                            cache.insert(key);
-                        }
                         (ok, if ok { grant } else { d })
                     }
-                    Err(_) => (false, "deny".to_string()),
+                    Some(Err(_)) | None => (false, "deny".to_string()),
                 };
+                // A vanished proxy request must never leave a session-wide grant behind.
+                if ask.reply.send(allowed).is_ok() {
+                    if allowed && (decision == "allow_session" || decision == "allow_amend") {
+                        cache.insert(key);
+                    }
+                } else {
+                    decision = "deny".into();
+                }
                 h.kernel
                     .emit_json(
                         "net/approval-result",
                         serde_json::json!({ "host": ask.host, "port": ask.port, "decision": decision }),
                     )
                     .await;
-                let _ = ask.reply.send(allowed);
             }
         });
     }
