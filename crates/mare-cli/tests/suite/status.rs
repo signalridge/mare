@@ -46,11 +46,29 @@ fn runs(path: &std::path::Path) -> Vec<(String, serde_json::Value)> {
 /// The example must follow Herdr's CLI order, including release-agent's required first pane id.
 #[tokio::test]
 async fn herdr_example_reports_and_releases_the_correct_pane() {
+    // Lua's C runtime on Windows can retain the environment from process startup, so setting
+    // these with std::env::set_var after startup is not enough for os.getenv. Start the test
+    // process with the same inherited variables a real Herdr-launched mare receives.
+    if std::env::var_os("MARE_TEST_HERDR_EXAMPLE_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "suite::status::herdr_example_reports_and_releases_the_correct_pane", "--nocapture"])
+            .env("MARE_TEST_HERDR_EXAMPLE_CHILD", "1")
+            .env("HERDR_ENV", "1")
+            .env("HERDR_PANE_ID", "w9:p3")
+            .env("HERDR_BIN_PATH", "herdr-owner")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+            "child failed: {}\n{}",
+            stdout,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     local(async {
-        let mut env = TestEnv::new().await;
-        env.set_var("HERDR_ENV", "1");
-        env.set_var("HERDR_PANE_ID", "w9:p3");
-        env.set_var("HERDR_BIN_PATH", "herdr-owner");
+        let env = TestEnv::new().await;
         std::fs::create_dir_all(env.config_dir()).unwrap();
         std::fs::write(
             env.config_dir().join("init.lua"),
