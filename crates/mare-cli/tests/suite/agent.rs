@@ -615,3 +615,31 @@ async fn faux_provider_rejects_missing_and_non_object_tool_arguments() {
         }
     }).await
 }
+
+#[tokio::test]
+async fn primary_request_hook_cannot_change_or_mutate_shared_model() {
+    local(async {
+        for replace in [false, true] {
+            let env = TestEnv::new().await;
+            let h = env.host().faux(json!([])).no_session().build().await;
+            expose(&h);
+            global(&h, "L", h.service_table("llm").unwrap());
+            global(&h, "REPLACE", replace);
+            exec(&h, r#"SENT = 0
+                L:register_provider(C, { name = "guard-main", is_configured = function() return true end,
+                    models = { { id = "m", context_window = 100000, max_output = 4096 } },
+                    stream = function() SENT = SENT + 1 return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } } } end })
+                C:on("request/build", function(req)
+                    if REPLACE then req.model = { id = "changed", provider = "guard-main", ref = "guard-main/m", context_window = 100000, max_output = 4096 }
+                    else req.model.id = "changed" end
+                    return req
+                end)
+                L:set_model(nil, "guard-main/m", { save = false })"#).await;
+            let result = h.prompt("go", json!({})).await.unwrap();
+            assert_eq!(eval::<i64>(&h, "return SENT").await, 0, "replace={replace}: {result}");
+            assert_eq!(eval::<String>(&h, "return L:resolve(nil, 'guard-main/m').id").await, "m", "replace={replace}");
+            assert!(result.to_string().contains("changed the request model"), "{result}");
+            h.shutdown().await;
+        }
+    }).await
+}

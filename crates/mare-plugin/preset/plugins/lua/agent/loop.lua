@@ -91,7 +91,10 @@ return function(D)
 			-- such as MCP must not replace tools while this request is being assembled.
 			requested = true
 			ctx:emit("agent/turn-start", { turn = turns })
-			local model = ctx.llm:current()
+			-- Hooks and schema callbacks receive an isolated model value; no request may
+			-- silently change the model after its declarations have been constructed.
+			local model_snapshot = mare.json.encode_strict(ctx.llm:current())
+			local model = mare.json.decode_lossless(model_snapshot)
 			-- a sub-agent's prompt is assembled for it (its agent-layer sections, SPEC §5.5)
 			local agent = mare.mode == "child" and mare.args and mare.args.agent_label or nil
 			local system = opts.system or (ctx.context and ctx.context:system_prompt(model, agent)) or ""
@@ -129,6 +132,9 @@ return function(D)
 				session_id = A.session_id,
 			}
 			req = ctx:waterfall("request/build", req) or req
+			if req.model ~= model or mare.json.encode_strict(req.model) ~= model_snapshot then
+				error("request/build changed the request model after tool declaration")
+			end
 			local declared_tools, request_tools = ctx.tools:bind_declarations(req.tools)
 			req.tools = request_tools
 			-- A fallback is a new provider request and may enable different tools or produce a

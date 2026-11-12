@@ -26,7 +26,9 @@ snapshot before voting or execution. A direct call to a dynamic tool must carry 
 binding associated with its request; direct calls to static tools use their registered snapshot.
 For example, an agent can retain `local bindings = ctx.tools:bind_declarations(declarations)`
 and supply `declarations = bindings` in its `execute` options for the corresponding response.
-Bindings are opaque and must not be reused for another request.
+Bindings are opaque and must not be reused for another request. Each fallback model gets its own
+fresh declarations and binding. A `request/build` hook must not replace or mutate the model after
+declarations are generated; select the model before the request instead.
 
 For tool schemas and arguments, use `mare.json.null` for JSON null and `mare.json.array()` for an
 empty JSON array. `{}` is an empty JSON object. Decode provider arguments with
