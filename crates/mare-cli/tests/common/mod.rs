@@ -35,6 +35,7 @@ pub struct TestEnv {
     /// canonical workspace path (the host's cwd)
     pub cwd: PathBuf,
     vars: Vec<String>,
+    saved_vars: Vec<(String, Option<std::ffi::OsString>)>,
     _lock: tokio::sync::OwnedMutexGuard<()>,
 }
 
@@ -45,7 +46,7 @@ impl TestEnv {
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         let cwd = dunce::canonicalize(work.path()).unwrap();
-        let mut env = Self { home, work, cwd, vars: vec![], _lock: lock };
+        let mut env = Self { home, work, cwd, vars: vec![], saved_vars: vec![], _lock: lock };
         let h = env.home.path().to_path_buf();
         env.set_var("MARE_HOME", h);
         env
@@ -56,6 +57,17 @@ impl TestEnv {
         // SAFETY: tests touching the environment hold the global lock (or run in their own process)
         unsafe { std::env::set_var(k, v) };
         self.vars.push(k.to_string());
+    }
+
+    /// Fix terminal capabilities for a test and restore the caller's environment on drop.
+    pub fn color_terminal(&mut self) {
+        for (name, value) in
+            [("NO_COLOR", ""), ("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("MARE_COLOR", "truecolor")]
+        {
+            self.saved_vars.push((name.to_string(), std::env::var_os(name)));
+            // SAFETY: TestEnv holds the process-wide environment lock.
+            unsafe { std::env::set_var(name, value) };
+        }
     }
 
     pub fn host(&self) -> HostBuilder {
@@ -98,6 +110,16 @@ impl Drop for TestEnv {
     fn drop(&mut self) {
         for k in &self.vars {
             unsafe { std::env::remove_var(k) };
+        }
+        for (name, value) in self.saved_vars.iter().rev() {
+            // SAFETY: TestEnv still holds the environment lock while restoring the caller's values.
+            unsafe {
+                if let Some(value) = value {
+                    std::env::set_var(name, value);
+                } else {
+                    std::env::remove_var(name);
+                }
+            }
         }
     }
 }

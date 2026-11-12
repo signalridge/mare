@@ -42,6 +42,13 @@ impl Term {
         Self::with(script, json!({}), w, h).await
     }
 
+    /// A fixed color-capable terminal for assertions about colored presentation.
+    async fn colored(script: Value, w: u16, h: u16) -> Self {
+        let mut env = TestEnv::new().await;
+        env.color_terminal();
+        Self::in_env(env, script, json!({}), json!({}), w, h).await
+    }
+
     async fn with(script: Value, config: Value, w: u16, h: u16) -> Self {
         Self::build(script, config, json!({}), w, h, |_| {}).await
     }
@@ -50,6 +57,10 @@ impl Term {
     async fn build(script: Value, config: Value, args: Value, w: u16, h: u16, prepare: impl FnOnce(&TestEnv)) -> Self {
         let env = TestEnv::new().await;
         prepare(&env);
+        Self::in_env(env, script, config, args, w, h).await
+    }
+
+    async fn in_env(env: TestEnv, script: Value, config: Value, args: Value, w: u16, h: u16) -> Self {
         // the logo and the welcome line (with the temp cwd) have their own render tests; the
         // permissions plugin on, as in normal use
         let mut b = env

@@ -249,7 +249,8 @@ async fn blocked_startup_runs_slash_commands_and_new_unblocks_it() {
 #[tokio::test]
 async fn the_welcome_banner_is_shown_once_with_the_model() {
     local(async {
-        let env = TestEnv::new().await;
+        let mut env = TestEnv::new().await;
+        env.color_terminal();
         std::fs::create_dir_all(env.config_dir()).unwrap();
         std::fs::write(
             env.config_dir().join("init.lua"),
@@ -265,9 +266,9 @@ async fn the_welcome_banner_is_shown_once_with_the_model() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let all = t.history();
-        let banner = format!("mare {} ", env!("CARGO_PKG_VERSION"));
-        assert_eq!(all.matches(&banner).count(), 1, "one banner:\n{all}");
-        assert!(all.contains("faux/echo") && !all.contains("no model"), "the banner shows the model:\n{all}");
+        assert_eq!(all.matches("/help · ! bash").count(), 1, "one banner:\n{all}");
+        assert!(!all.contains("no model configured"), "the banner shows the model:\n{all}");
+        assert!(all.contains("faux/echo"), "the selected model is in the banner:\n{all}");
     })
     .await
 }

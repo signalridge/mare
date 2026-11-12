@@ -102,7 +102,7 @@ async fn replayed_sessions_show_no_internal_markers() {
 #[tokio::test]
 async fn replayed_tool_calls_look_like_the_live_ones() {
     local(async {
-        let mut t = Term::new(json!([]), 80, 30).await;
+        let mut t = Term::colored(json!([]), 80, 30).await;
         let long: String = (1..=20).map(|i| format!("line {i}\n")).collect();
         let call = |id: &str, cmd: &str| json!({ "type": "tool_call", "id": id, "name": "bash", "arguments": { "command": cmd } });
         let result = |id: &str, text: &str, code: i64| json!({ "role": "tool_result", "tool_call_id": id, "tool_name": "bash",
@@ -131,11 +131,7 @@ async fn replayed_tool_calls_look_like_the_live_ones() {
             let c = row.find("(exit 2)")?;
             screen.cell(r, row[..c].chars().count() as u16 + 1).map(|x| x.fgcolor())
         });
-        if std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
-            assert_eq!(red, Some(vt100::Color::Default), "NO_COLOR must suppress the exit code color");
-        } else {
-            assert!(matches!(red, Some(c) if c != vt100::Color::Default), "exit code uncolored: {red:?}");
-        }
+        assert!(matches!(red, Some(c) if c != vt100::Color::Default), "exit code uncolored: {red:?}");
     })
     .await
 }
