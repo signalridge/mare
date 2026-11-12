@@ -622,6 +622,24 @@ fn unsupported_versions_are_rejected_by_all_session_paths_without_mutation() {
 }
 
 #[test]
+fn failed_first_batch_can_reopen_empty_new_session_and_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("new.jsonl");
+    let entries = [json!({"type":"session","version":2,"id":"s"}), json!({"type":"message","id":"m"})];
+    let mut file = SessionFile::open(&p).unwrap();
+    FAIL_NEXT_SYNC.with(|f| f.set(true));
+    assert!(file.append_batch(&entries, true).is_err());
+    assert_eq!(std::fs::metadata(&p).unwrap().len(), 0);
+    drop(file);
+    assert!(SessionFile::open_existing(&p, None).is_err(), "an empty file is not a resumable session");
+    let mut reopened = SessionFile::open(&p).expect("retry the first write after rollback");
+    assert!(reopened.append(&json!({"type":"message","id":"bad"}), true).is_err());
+    reopened.append_batch(&entries, true).unwrap();
+    drop(reopened);
+    assert_eq!(read_entries(&p).unwrap(), entries);
+}
+
+#[test]
 fn new_session_requires_supported_header_before_first_append() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("new.jsonl");

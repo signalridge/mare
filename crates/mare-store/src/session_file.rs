@@ -64,6 +64,12 @@ impl SessionFile {
         let mut validated_stamp = None;
         if existed {
             let ((v, file_stamp), stable) = stable_read(path, || {
+                let file_stamp = stamp(path)?;
+                // A failed first batch rolls back to an empty newly-created file. The creation
+                // path may retry that file, but resume still requires a complete session header.
+                if !must_exist && file_stamp.len == 0 {
+                    return Ok(((0, None, OpenStats::default()), file_stamp));
+                }
                 crate::format::check_file_header(path)?;
                 let v = validate(path, checkpoint)?;
                 Ok((v, stamp(path)?))
