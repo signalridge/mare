@@ -302,7 +302,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     exec_ctx::install_coroutine_inheritance(lua)?;
     lua.load(
         r#"local exec = ...
-        local open, lines, output, remove, rename = io.open, io.lines, io.output, os.remove, os.rename
+        local open, lines, input, output, remove, rename = io.open, io.lines, io.input, io.output, os.remove, os.rename
         local popen, execute = io.popen, os.execute
         rawset(io, "open", function(path, m)
             -- Update modes can read as well as write. Check before opening, since w+
@@ -314,7 +314,8 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             return open(path, m)
         end)
         rawset(io, "lines", function(path, ...) if path then exec.check_process_path("read", path) end return lines(path, ...) end)
-        rawset(io, "output", function(f) if type(f) == "string" then exec.check_process_path("write", f) end return output(f) end)
+        rawset(io, "input", function(f) if type(f) == "string" or type(f) == "number" then exec.check_process_path("read", f) end return input(f) end)
+        rawset(io, "output", function(f) if type(f) == "string" or type(f) == "number" then exec.check_process_path("write", f) end return output(f) end)
         rawset(os, "remove", function(path) exec.check_process_path("write", path) return remove(path) end)
         rawset(os, "rename", function(a, b)
             exec.check_process_path("read", a) exec.check_process_path("read", b)

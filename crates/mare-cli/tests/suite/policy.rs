@@ -268,7 +268,7 @@ async fn native_lua_file_apis_check_the_process_cwd() {
                 description = "x", parameters = { type = "object", properties = {} },
                 execute = function()
                     local results = {}
-                    for _, op in ipairs({ io.open, io.lines, loadfile, dofile, os.remove }) do
+                    for _, op in ipairs({ io.open, io.lines, io.input, loadfile, dofile, os.remove }) do
                         results[#results + 1] = tostring(pcall(op, REL))
                     end
                     return table.concat(results, ",")
@@ -278,7 +278,7 @@ async fn native_lua_file_apis_check_the_process_cwd() {
         )
         .await;
         let dump = h.prompt("go", json!({})).await.unwrap().to_string();
-        assert!(dump.contains("false,false,false,false,false"), "{dump}");
+        assert!(dump.contains("false,false,false,false,false,false"), "{dump}");
         assert!(source.exists());
         let trusted: String = eval(&h, "return dofile(ABS)").await;
         assert_eq!(trusted, "secret");
