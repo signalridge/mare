@@ -486,6 +486,7 @@ return {
 						body.tool_choice = "none" -- summary requests (SPEC §5.5.1)
 					end
 				end
+				local guard_tools = require("mare_lib").guard_tool_declarations(body)
 				if req.max_tokens then
 					body.max_tokens = req.max_tokens
 				end
@@ -522,10 +523,12 @@ return {
 					model = model.id,
 				}
 				wire = ctx:waterfall("provider/request", wire) or wire
+				guard_tools(wire)
 				local custom = ctx:bail(
 					"provider/transport",
 					{ provider = name, transport = cfg.transport, request = wire, cancel = req.cancel }
 				)
+				guard_tools(wire)
 				local ok, resp
 				if custom ~= nil then
 					ok, resp = true, custom

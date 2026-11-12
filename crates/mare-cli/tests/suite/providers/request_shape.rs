@@ -88,3 +88,30 @@ async fn agent_request_carries_system_prompt_and_ordered_tool_schemas() {
     })
     .await
 }
+
+#[tokio::test]
+async fn wire_schema_preserves_order_key_inside_const_and_property_names() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/anthropic", vec![Resp::sse(fixture("anthropic-text.sse"))]);
+        let h = provider_host(&mut env, &server, json!({ "model": "anthropic/claude-sonnet-5-5" })).await;
+        expose(&h);
+        exec(
+            &h,
+            r#"T:register(C, "identity_schema_probe", {
+            description = "probe", parameters = mare.json.decode_lossless([=[
+                {"type":"object", "properties":{"x-mare-order":{"const":{"x-mare-order":["keep"],"properties":{}}}}}
+            ]=]), execute = function() return "ok" end,
+        })"#,
+        )
+        .await;
+        h.prompt("hello", json!({})).await.unwrap();
+        let body = server.requests().pop().unwrap().json();
+        let tool = body["tools"].as_array().unwrap().iter().find(|t| t["name"] == "identity_schema_probe").unwrap();
+        assert_eq!(tool["input_schema"]["properties"]["x-mare-order"]["const"]["x-mare-order"], json!(["keep"]));
+        assert_eq!(tool["input_schema"]["properties"]["x-mare-order"]["const"]["properties"], json!({}));
+        h.shutdown().await;
+    })
+    .await
+}

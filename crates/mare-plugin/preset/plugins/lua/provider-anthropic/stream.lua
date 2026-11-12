@@ -41,6 +41,7 @@ return function(D)
 				body.tool_choice = { type = "none" } -- summary requests (SPEC §5.5.1)
 			end
 		end
+		local guard_tools = require("mare_lib").guard_tool_declarations(body)
 		local headers = {
 			["anthropic-version"] = M.VERSION,
 			["accept"] = "text/event-stream",
@@ -76,10 +77,12 @@ return function(D)
 			model = model.id,
 		}
 		wire = ctx:waterfall("provider/request", wire) or wire
+		guard_tools(wire)
 		local custom = ctx:bail(
 			"provider/transport",
 			{ provider = endpoint.provider, transport = endpoint.transport, request = wire, cancel = req.cancel }
 		)
+		guard_tools(wire)
 		local ok, resp
 		if custom ~= nil then
 			ok, resp = true, custom

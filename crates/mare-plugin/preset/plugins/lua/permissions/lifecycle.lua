@@ -11,11 +11,16 @@ return function(D)
 	---------------------------------------------------------------------------
 	-- tool parameters for escalation requests (shell tools)
 	---------------------------------------------------------------------------
+	local augmented = {}
 	local function augment()
 		if not ctx.tools then
 			return
 		end
 		for name in pairs(SHELL_TOOLS) do
+			if augmented[name] and augmented[name].alive() then
+				goto continue
+			end
+			augmented[name] = nil
 			local def = ctx.tools:get(name)
 			if def and type(def.parameters) == "table" then
 				local props = def.parameters.properties or {}
@@ -38,7 +43,10 @@ return function(D)
 						description = "Only together with sandbox_permissions: one short question for the user, "
 							.. 'e.g. "Allow downloading packages from pypi.org?". Omit otherwise.',
 					}
+				local remove, alive = ctx.tools:shadow(name, def)
+				augmented[name] = { remove = remove, alive = alive }
 			end
+			::continue::
 		end
 	end
 	augment()

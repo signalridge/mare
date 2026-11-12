@@ -167,6 +167,7 @@ return function(D)
 		if #tools > 0 then
 			body.tools = tools
 		end
+		local guard_tools = require("mare_lib").guard_tool_declarations(body)
 		-- the main loop's cap, min(max_output, window room), before the parameters so an option
 		-- can raise it (`at_least`); an explicit cap (compaction) still wins below. Never for the
 		-- ChatGPT login (Codex sends none); `drop_fields` turns it off per endpoint
@@ -199,11 +200,13 @@ return function(D)
 		-- transport plugin take it (bail → a response with :next_event()); default: HTTP SSE
 		local wire = { provider = prov.name, url = url, headers = headers, body = body, model = model.id }
 		wire = ctx:waterfall("provider/request", wire) or wire
+		guard_tools(wire)
 		local ok, resp
 		local custom = ctx:bail(
 			"provider/transport",
 			{ provider = prov.name, transport = cfg.transport, request = wire, cancel = req.cancel }
 		)
+		guard_tools(wire)
 		if custom == nil and ws_wanted(prov, wire.url) then
 			local r, why = ws_response(prov, wire, req)
 			if r then
@@ -369,6 +372,7 @@ return function(D)
 		if #tools > 0 then
 			body.tools = tools
 		end
+		local guard_tools = require("mare_lib").guard_tool_declarations(body)
 		llm:apply_params(req, { body = body, headers = headers }, { only = { effort = true } })
 		local mapped_headers = headers
 		headers = {}
@@ -393,6 +397,7 @@ return function(D)
 		local wire =
 			{ provider = "openai", url = url, headers = headers, body = body, model = model.id, compact = true }
 		wire = ctx:waterfall("provider/request", wire) or wire
+		guard_tools(wire)
 		local ok, resp = pcall(mare.http.request, {
 			method = "POST",
 			url = wire.url,

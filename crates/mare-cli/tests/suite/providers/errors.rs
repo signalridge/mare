@@ -197,7 +197,7 @@ async fn google_missing_call_ids_blocked_prompts_and_json_bodies() {
         let two_calls = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"read\",\"args\":{\"path\":\"a\"}}}]}}]}\n\n\
                          data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"read\",\"args\":{\"path\":\"b\"}}}]},\"finishReason\":\"STOP\"}]}\n\n";
         let blocked = "data: {\"promptFeedback\":{\"blockReason\":\"SAFETY\"},\"usageMetadata\":{\"promptTokenCount\":3}}\n\n";
-        let json_body = r#"[{"candidates":[{"content":{"parts":[{"text":"plain "}]}}]},{"candidates":[{"content":{"parts":[{"text":"json"}]},"finishReason":"STOP"}]}]"#;
+        let json_body = r#"[{"candidates":[{"content":{"parts":[{"text":"plain "}]}}]},{"candidates":[{"content":{"parts":[{"text":"json"},{"functionCall":{"name":"read","args":{"n":null,"a":[],"o":{}}}}]},"finishReason":"STOP"}]}]"#;
         server.route("/google", vec![Resp::sse(two_calls), Resp::sse(blocked), Resp::status(200, json_body)]);
         let h = provider_host(&mut env, &server, json!({})).await;
 
@@ -219,6 +219,8 @@ async fn google_missing_call_ids_blocked_prompts_and_json_bodies() {
 
         let msg = ask(&h, "google/gemini-2.5-pro").await;
         assert_eq!(text_of(&msg), "plain json", "{msg}");
+        let call = msg["content"].as_array().unwrap().iter().find(|b| b["type"] == "tool_call").unwrap();
+        assert_eq!(call["arguments"], json!({"n":null,"a":[],"o":{}}));
         assert_eq!(server.count("/google"), 3);
         h.shutdown().await;
     })

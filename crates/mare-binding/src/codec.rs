@@ -2,10 +2,50 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use mlua::{Lua, LuaSerdeExt, MultiValue, Table, Value};
+use mlua::{Lua, LuaSerdeExt, MultiValue, Table, UserData, UserDataMethods, Value};
 use sha2::{Digest, Sha256};
 
-use mare_shared::lua::{json_to_lua, lua_to_json, nil_err, rt_err};
+use mare_shared::lua::{json_to_lua, json_to_lua_lossless, lua_to_json, nil_err, rt_err, strict_lua_to_json};
+
+struct ToolSchema {
+    schema: mare_shared::schema::Schema,
+    wire: serde_json::Value,
+}
+
+impl UserData for ToolSchema {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("value", |lua, this, ()| {
+            let value = json_to_lua_lossless(lua, &this.wire)?;
+            mare_shared::lua::mark_tool_schema(lua, &value)?;
+            Ok(value)
+        });
+        m.add_method("validate", |lua, this, value: Value| {
+            let value = strict_lua_to_json(lua, value)?;
+            this.schema.validate(&value).map_err(rt_err)
+        });
+        m.add_method("fingerprint", |_, this, ()| {
+            fn sort(v: &mut serde_json::Value) {
+                match v {
+                    serde_json::Value::Object(m) => {
+                        m.sort_keys();
+                        for value in m.values_mut() {
+                            sort(value);
+                        }
+                    }
+                    serde_json::Value::Array(a) => {
+                        for value in a {
+                            sort(value);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut value = this.wire.clone();
+            sort(&mut value);
+            serde_json::to_string(&value).map_err(rt_err)
+        });
+    }
+}
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let json = lua.create_table()?;
@@ -27,6 +67,19 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             }
         })?,
     )?;
+    json.set(
+        "decode_lossless",
+        lua.create_function(|lua, s: mlua::LuaString| {
+            match serde_json::from_slice::<serde_json::Value>(&s.as_bytes()) {
+                Ok(v) => Ok(MultiValue::from_vec(vec![json_to_lua_lossless(lua, &v)?])),
+                Err(e) => nil_err(lua, e),
+            }
+        })?,
+    )?;
+    json.set(
+        "encode_strict",
+        lua.create_function(|lua, v: Value| serde_json::to_string(&strict_lua_to_json(lua, v)?).map_err(rt_err))?,
+    )?;
     // mark a table to encode as a JSON array (even when empty)
     json.set(
         "array",
@@ -41,6 +94,17 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     )?;
     json.set("null", lua.null())?;
     mare.set("json", json)?;
+
+    let schemas = lua.create_table()?;
+    schemas.set(
+        "compile",
+        lua.create_function(|lua, value: Value| {
+            let wire = strict_lua_to_json(lua, value)?;
+            let schema = mare_shared::schema::Schema::compile(wire.clone()).map_err(rt_err)?;
+            lua.create_userdata(ToolSchema { schema, wire })
+        })?,
+    )?;
+    mare.set("schema", schemas)?;
 
     let c = lua.create_table()?;
     c.set(

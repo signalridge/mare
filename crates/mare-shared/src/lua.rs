@@ -17,10 +17,10 @@ pub fn json_to_lua(lua: &Lua, v: &serde_json::Value) -> mlua::Result<Value> {
     lua.to_value_with(v, ser_opts())
 }
 
-/// Lua → JSON. Functions/userdata are skipped. Object keys come out sorted, except JSON-schema
-/// `properties` next to an `x-mare-order` list, which follow that order (the hint is removed):
-/// models read parameters in schema order (e.g. bash's `description` before `command`).
+/// Lua → JSON. Functions/userdata are skipped. Object keys come out sorted; explicitly
+/// marked tool schemas apply their ordering hint without changing ordinary JSON data.
 pub fn lua_to_json(lua: &Lua, v: Value) -> mlua::Result<serde_json::Value> {
+    let source = v.clone();
     let mut j = match v {
         Value::Nil => return Ok(serde_json::Value::Null),
         Value::LightUserData(ud) if ud == lua.null().as_light_userdata().unwrap_or(ud) && ud.0.is_null() => {
@@ -28,46 +28,240 @@ pub fn lua_to_json(lua: &Lua, v: Value) -> mlua::Result<serde_json::Value> {
         }
         v => lua.from_value_with(v, de_opts())?,
     };
-    apply_property_order(&mut j);
+    sort_json(&mut j);
+    apply_marked_schemas(lua, source, &mut j, 0, &mut Vec::new())?;
     Ok(j)
 }
 
-const ORDER_HINT: &str = "x-mare-order";
+/// Lossless JSON conversion for untrusted tool schemas and arguments. Tables must be
+/// dense arrays or string-keyed objects; opaque metatables and all non-JSON values fail.
+pub fn strict_lua_to_json(lua: &Lua, value: Value) -> mlua::Result<serde_json::Value> {
+    use serde_json::{Map, Number, Value as J};
+    fn walk(
+        lua: &Lua,
+        v: Value,
+        path: &str,
+        depth: usize,
+        budget: &mut usize,
+        stack: &mut Vec<usize>,
+    ) -> mlua::Result<J> {
+        let err = |message: &str| rt_err(format!("{path}: {message}"));
+        if depth > 64 || *budget == 0 {
+            return Err(err("JSON value exceeds resource limit"));
+        }
+        *budget -= 1;
+        Ok(match v {
+            Value::Nil => return Err(err("nil is not a JSON value; use mare.json.null")),
+            Value::LightUserData(ud) if ud.0.is_null() => J::Null,
+            Value::Boolean(v) => J::Bool(v),
+            Value::Integer(v) => J::Number(v.into()),
+            Value::Number(v) => J::Number(Number::from_f64(v).ok_or_else(|| err("non-finite JSON number"))?),
+            Value::String(v) => J::String(v.to_str().map_err(|_| err("JSON strings must be UTF-8"))?.to_string()),
+            Value::Table(t) => {
+                let marked_array = match t.metatable() {
+                    None => false,
+                    Some(mt) if mt == lua.array_metatable() => true,
+                    Some(_) => return Err(err("JSON table has an unsupported metatable")),
+                };
+                let pointer = t.to_pointer() as usize;
+                if stack.contains(&pointer) {
+                    return Err(err("recursive JSON table"));
+                }
+                stack.push(pointer);
+                let mut entries = Vec::new();
+                for pair in t.pairs::<Value, Value>() {
+                    if entries.len() >= *budget {
+                        return Err(err("JSON value exceeds resource limit"));
+                    }
+                    entries.push(pair?);
+                }
+                let has_integer = entries.iter().any(|(k, _)| matches!(k, Value::Integer(_)));
+                let result = if marked_array || has_integer {
+                    let mut values = vec![None; entries.len()];
+                    for (k, v) in entries {
+                        let i = match k {
+                            Value::Integer(i) if i > 0 && (i as usize) <= values.len() => i as usize - 1,
+                            _ => return Err(err("JSON array must have dense positive integer keys")),
+                        };
+                        values[i] = Some(walk(lua, v, &format!("{path}/{i}"), depth + 1, budget, stack)?);
+                    }
+                    J::Array(values.into_iter().collect::<Option<Vec<_>>>().ok_or_else(|| err("sparse JSON array"))?)
+                } else {
+                    let mut values = Map::new();
+                    for (k, v) in entries {
+                        let key = match k {
+                            Value::String(s) => {
+                                s.to_str().map_err(|_| err("JSON object keys must be UTF-8"))?.to_string()
+                            }
+                            _ => return Err(err("JSON object keys must be strings")),
+                        };
+                        let child_path = format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"));
+                        values.insert(key, walk(lua, v, &child_path, depth + 1, budget, stack)?);
+                    }
+                    values.sort_keys();
+                    J::Object(values)
+                };
+                stack.pop();
+                result
+            }
+            _ => return Err(err("unsupported JSON value")),
+        })
+    }
+    walk(lua, value, "$", 0, &mut 10_000, &mut Vec::new())
+}
 
-fn apply_property_order(v: &mut serde_json::Value) {
+/// JSON to Lua without dropping nulls (used for tool arguments and schemas only).
+pub fn json_to_lua_lossless(lua: &Lua, value: &serde_json::Value) -> mlua::Result<Value> {
+    let result = lua.to_value_with(value, SerializeOptions::new())?;
+    let roundtrip = strict_lua_to_json(lua, result.clone())?;
+    if !crate::schema::json_equal(value, &roundtrip) {
+        fn difference(a: &serde_json::Value, b: &serde_json::Value, path: &str) -> String {
+            match (a, b) {
+                (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
+                    for (key, value) in a {
+                        let child = format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"));
+                        match b.get(key) {
+                            Some(other) if !crate::schema::json_equal(value, other) => {
+                                return difference(value, other, &child);
+                            }
+                            None => return child,
+                            _ => {}
+                        }
+                    }
+                }
+                (serde_json::Value::Array(a), serde_json::Value::Array(b)) => {
+                    for (index, value) in a.iter().enumerate() {
+                        let child = format!("{path}/{index}");
+                        match b.get(index) {
+                            Some(other) if !crate::schema::json_equal(value, other) => {
+                                return difference(value, other, &child);
+                            }
+                            None => return child,
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+            path.to_string()
+        }
+        return Err(rt_err(format!(
+            "{}: JSON value cannot be represented losslessly in Lua",
+            difference(value, &roundtrip, "$")
+        )));
+    }
+    Ok(result)
+}
+
+const SCHEMAS_REGISTRY: &str = "mare.tool_schema_markers";
+
+fn schema_markers(lua: &Lua) -> mlua::Result<Table> {
+    match lua.named_registry_value::<Value>(SCHEMAS_REGISTRY)? {
+        Value::Table(t) => Ok(t),
+        _ => {
+            let t = lua.create_table()?;
+            let mt = lua.create_table()?;
+            mt.raw_set("__mode", "k")?;
+            t.set_metatable(Some(mt))?;
+            lua.set_named_registry_value(SCHEMAS_REGISTRY, t.clone())?;
+            Ok(t)
+        }
+    }
+}
+
+/// Mark a schema value without exposing mutable metadata on the Lua table.
+pub fn mark_tool_schema(lua: &Lua, value: &Value) -> mlua::Result<()> {
+    let Value::Table(t) = value else {
+        return Err(rt_err("schema must be a table"));
+    };
+    schema_markers(lua)?.raw_set(t.clone(), true)
+}
+
+fn sort_json(v: &mut serde_json::Value) {
     match v {
         serde_json::Value::Object(m) => {
-            // Lua table iteration order is arbitrary and serde_json keeps insertion order
-            // (`preserve_order`), so sort: identical tables must give identical bytes (session
-            // records, index lines, hashes, provider request prefixes for prompt caching)
             m.sort_keys();
-            let mut ordered = false;
-            if let Some(serde_json::Value::Array(order)) = m.remove(ORDER_HINT)
-                && let Some(serde_json::Value::Object(props)) = m.get_mut("properties")
-            {
-                props.sort_keys();
-                let mut sorted = serde_json::Map::new();
-                for k in order.iter().filter_map(|k| k.as_str()) {
-                    if let Some(p) = props.remove(k) {
-                        sorted.insert(k.to_string(), p);
-                    }
-                }
-                sorted.append(props);
-                *props = sorted;
-                ordered = true;
-            }
-            for (k, v) in m.iter_mut() {
-                match v {
-                    // keep the explicit order: recurse into each property, not the map itself
-                    serde_json::Value::Object(props) if ordered && k == "properties" => {
-                        props.values_mut().for_each(apply_property_order)
-                    }
-                    v => apply_property_order(v),
-                }
+            for v in m.values_mut() {
+                sort_json(v);
             }
         }
-        serde_json::Value::Array(a) => a.iter_mut().for_each(apply_property_order),
+        serde_json::Value::Array(a) => {
+            for v in a {
+                sort_json(v);
+            }
+        }
         _ => {}
+    }
+}
+
+fn apply_marked_schemas(
+    lua: &Lua,
+    source: Value,
+    json: &mut serde_json::Value,
+    depth: usize,
+    stack: &mut Vec<usize>,
+) -> mlua::Result<()> {
+    if depth > 64 {
+        return Ok(());
+    }
+    let Value::Table(t) = source else {
+        return Ok(());
+    };
+    if schema_markers(lua)?.raw_get::<Option<bool>>(t.clone())? == Some(true) {
+        order_schema(json);
+        return Ok(());
+    }
+    let ptr = t.to_pointer() as usize;
+    if stack.contains(&ptr) {
+        return Ok(());
+    }
+    stack.push(ptr);
+    for pair in t.pairs::<Value, Value>() {
+        let (key, value) = pair?;
+        let child = match (&key, &mut *json) {
+            (Value::String(k), serde_json::Value::Object(m)) => k.to_str().ok().and_then(|k| m.get_mut(k.as_ref())),
+            (Value::Integer(i), serde_json::Value::Array(a)) if *i > 0 => a.get_mut(*i as usize - 1),
+            _ => None,
+        };
+        if let Some(child) = child {
+            apply_marked_schemas(lua, value, child, depth + 1, stack)?;
+        }
+    }
+    stack.pop();
+    Ok(())
+}
+
+/// Strip/order annotations only in schema positions, never in const/enum/default data or
+/// property names. Called on a fresh JSON copy, immediately before sending to a provider.
+pub fn order_schema(v: &mut serde_json::Value) {
+    let Some(m) = v.as_object_mut() else {
+        return;
+    };
+    let order = m.remove("x-mare-order");
+    if let Some(serde_json::Value::Object(props)) = m.get_mut("properties") {
+        for schema in props.values_mut() {
+            order_schema(schema);
+        }
+        if let Some(serde_json::Value::Array(order)) = order {
+            let mut sorted = serde_json::Map::new();
+            for k in order.iter().filter_map(|k| k.as_str()) {
+                if let Some(value) = props.remove(k) {
+                    sorted.insert(k.to_string(), value);
+                }
+            }
+            sorted.append(props);
+            *props = sorted;
+        }
+    }
+    for key in ["items", "additionalProperties"] {
+        if let Some(value) = m.get_mut(key) {
+            order_schema(value);
+        }
+    }
+    if let Some(serde_json::Value::Array(branches)) = m.get_mut("oneOf") {
+        for branch in branches {
+            order_schema(branch);
+        }
     }
 }
 
@@ -542,10 +736,54 @@ mod tests {
             .load(r#"return { zeta = 1, alpha = { y = 2, b = 3 }, schema = { ["x-mare-order"] = { "z", "a" }, properties = { a = 1, z = 2 } } }"#)
             .eval()
             .unwrap();
+        if let mlua::Value::Table(t) = &v {
+            super::mark_tool_schema(&lua, &t.get::<mlua::Value>("schema").unwrap()).unwrap();
+        }
         let j = super::lua_to_json(&lua, v).unwrap();
         assert_eq!(
             serde_json::to_string(&j).unwrap(),
             r#"{"alpha":{"b":3,"y":2},"schema":{"properties":{"z":2,"a":1}},"zeta":1}"#
         );
+    }
+    #[test]
+    fn strict_json_rejects_loss_and_preserves_user_order_keys() {
+        use mlua::{LuaSerdeExt, Value};
+        let lua = mlua::Lua::new();
+        for source in [
+            "return { value = function() end }",
+            "return { [1] = 1, [3] = 3 }",
+            "return { value = 0/0 }",
+            "local t = {}; t.self = t; return t",
+            "return setmetatable({}, {})",
+            "return { [true] = 1 }",
+        ] {
+            let v: Value = lua.load(source).eval().unwrap();
+            assert!(super::strict_lua_to_json(&lua, v).is_err(), "{source}");
+        }
+        let invalid: Value = lua.load("return { properties = { x = { const = 0/0 } } }").eval().unwrap();
+        let error = super::strict_lua_to_json(&lua, invalid).unwrap_err().to_string();
+        assert!(error.contains("$/properties/x/const"), "{error}");
+        let source = serde_json::json!({"x-mare-order":["a"], "properties":{"x-mare-order": 1}, "null":null, "array":[], "object":{}});
+        let value = super::json_to_lua_lossless(&lua, &source).unwrap();
+        assert_eq!(super::strict_lua_to_json(&lua, value.clone()).unwrap(), source);
+        assert_eq!(super::lua_to_json(&lua, value).unwrap(), source);
+        let schema: Value = lua
+            .to_value(&serde_json::json!({"type":"object", "x-mare-order":["z","a"],
+            "properties":{"a":{"const":{"x-mare-order":["kept"],"properties":{}}},"z":{"type":"string"}}}))
+            .unwrap();
+        super::mark_tool_schema(&lua, &schema).unwrap();
+        let encoded = super::lua_to_json(&lua, schema).unwrap();
+        assert_eq!(encoded["properties"]["a"]["const"]["x-mare-order"], serde_json::json!(["kept"]));
+        assert!(encoded.get("x-mare-order").is_none());
+        assert_eq!(encoded["properties"].as_object().unwrap().keys().next().unwrap(), "z");
+    }
+
+    #[test]
+    fn lossless_json_rejects_integers_that_lua_cannot_represent() {
+        let lua = mlua::Lua::new();
+        let error = super::json_to_lua_lossless(&lua, &serde_json::json!({"properties":{"n":{"const":u64::MAX}}}))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("$/properties/n/const"), "{error}");
     }
 }

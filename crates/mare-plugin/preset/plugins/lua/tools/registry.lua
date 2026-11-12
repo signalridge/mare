@@ -17,6 +17,8 @@ return function(D)
 
 	local tools = {}
 	local def_seq = 0
+	local declarations = setmetatable({}, { __mode = "k" })
+	local bindings = setmetatable({}, { __mode = "k" })
 	-- bumped whenever a tool is added or removed: the agent re-reads the declarations between
 	-- requests only when it changed (e.g. MCP tools loaded by tool_search, SPEC §5.5)
 	local generation = 0
@@ -36,15 +38,32 @@ return function(D)
 			def.idempotent = def.side_effect == "read"
 		end
 		def.unconfined = def.unconfined == true
-		-- `param_order = {...}`: the order the model sees parameters in (JSON keys are
-		-- otherwise sorted); carried as a schema hint that the JSON encoder applies and drops
-		if def.param_order and type(def.parameters) == "table" then
-			def.parameters["x-mare-order"] = def.param_order
-		end
 	end
 
-	function tools.register(_, caller, name, def)
+	function tools.register(_, caller, name, def, parent)
+		-- Compile before changing the stack or generation; isolate the caller's table.
+		def = table.copy(def)
 		def.name = name
+		if type(def.param_order) == "table" then
+			def.param_order = table.copy(def.param_order)
+		end
+		if type(def.freeform) == "table" then
+			def.freeform = table.copy(def.freeform)
+		end
+		def._removed, def._schema, def._parent, def._remove = nil, nil, parent, nil
+		if type(def.parameters) ~= "function" then
+			local params = def.parameters
+			if def.param_order and type(params) == "table" then
+				params = table.copy(params)
+				params["x-mare-order"] = def.param_order
+			end
+			local ok, schema = pcall(mare.schema.compile, params)
+			if not ok then
+				error(("tool %s schema: %s"):format(tostring(name), tostring(schema)))
+			end
+			def._schema = schema
+			def.parameters = schema:value()
+		end
 		normalize(def)
 		local st = stacks[name]
 		if not st then
@@ -64,6 +83,17 @@ return function(D)
 				return
 			end
 			def._removed = true
+			-- A derived definition cannot outlive the definition it wraps. This also
+			-- revokes descendants created by other plugins, before exposing a fallback.
+			local descendants = {}
+			for _, candidate in ipairs(stacks[name] or {}) do
+				if candidate._parent == def then
+					descendants[#descendants + 1] = candidate
+				end
+			end
+			for _, child in ipairs(descendants) do
+				child._remove()
+			end
 			for tok in pairs(def._running or {}) do
 				tok:cancel()
 			end
@@ -81,8 +111,20 @@ return function(D)
 			end
 			generation = generation + 1
 		end
+		def._remove = remove
 		caller:on_dispose(remove)
-		return remove
+		return remove, function()
+			return not def._removed
+		end
+	end
+
+	-- Wrap only the current exact version; its removal revokes this shadow too.
+	function tools.shadow(self, caller, name, def)
+		local parent = registry[name]
+		if not parent or def._version ~= parent._version then
+			error("cannot shadow changed or missing tool " .. tostring(name))
+		end
+		return self.register(self, caller, name, def, parent)
 	end
 
 	--- generation() -> number that changes whenever a tool is added or removed
@@ -90,8 +132,25 @@ return function(D)
 		return generation
 	end
 
+	local function public_definition(def)
+		if not def then
+			return nil
+		end
+		local copy = table.copy(def)
+		copy._running, copy._schema, copy._removed, copy._parent, copy._remove = nil, nil, nil, nil, nil
+		if def._schema then
+			copy.parameters = def._schema:value()
+		end
+		if type(def.param_order) == "table" then
+			copy.param_order = table.copy(def.param_order)
+		end
+		if type(def.freeform) == "table" then
+			copy.freeform = table.copy(def.freeform)
+		end
+		return copy
+	end
 	function tools.get(_, _, name)
-		return registry[name]
+		return public_definition(registry[name])
 	end
 	--- readonly(name) -> true when the tool declares it has no side effects (may run in parallel)
 	function tools.readonly(_, _, name)
@@ -131,7 +190,7 @@ return function(D)
 	function tools.list(_, _)
 		local out = {}
 		for _, n in ipairs(order) do
-			out[#out + 1] = registry[n]
+			out[#out + 1] = public_definition(registry[n])
 		end
 		return out
 	end
@@ -197,15 +256,61 @@ return function(D)
 				if type(desc) == "function" then
 					desc = desc(model, mode)
 				end
-				local params = d.parameters
-				if type(params) == "function" then
-					params = params(model, mode)
+				local schema = d._schema
+				if not schema then
+					local ok, params = pcall(d.parameters, model, mode)
+					if not ok then
+						error(("tool %s schema: %s"):format(n, tostring(params)))
+					end
+					if d.param_order and type(params) == "table" then
+						params = table.copy(params)
+						params["x-mare-order"] = d.param_order
+					end
+					ok, schema = pcall(mare.schema.compile, params)
+					if not ok then
+						error(("tool %s schema: %s"):format(n, tostring(schema)))
+					end
 				end
-				out[#out + 1] = { name = n, description = desc, parameters = params }
+				local declaration = { name = n, description = desc, parameters = schema:value() }
+				declarations[declaration] = { schema = schema, definition = d, version = d._version }
+				out[#out + 1] = declaration
 			end
 		end
 		return out
 	end
 
-	return { tools = tools, registry = registry }
+	-- Bind the exact request declarations after request/build hooks. A hook may select or
+	-- reorder declarations, but cannot replace or mutate a schema behind the validator.
+	function tools.bind_declarations(_, _, list)
+		local bound, wire = {}, {}
+		for _, declaration in ipairs(list or {}) do
+			local record = declarations[declaration]
+			if
+				not record
+				or registry[declaration.name] ~= record.definition
+				or record.definition._version ~= record.version
+				or bound[declaration.name]
+			then
+				error("unregistered, changed or duplicate tool declaration: " .. tostring(declaration.name))
+			end
+			local ok, schema = pcall(mare.schema.compile, declaration.parameters)
+			if not ok or schema:fingerprint() ~= record.schema:fingerprint() then
+				error("changed or invalid tool schema: " .. tostring(declaration.name))
+			end
+			local token = {}
+			bindings[token] = record
+			bound[declaration.name] = token
+			wire[#wire + 1] =
+				{ name = declaration.name, description = declaration.description, parameters = record.schema:value() }
+		end
+		return bound, wire
+	end
+
+	return {
+		tools = tools,
+		registry = registry,
+		resolve_binding = function(token)
+			return bindings[token]
+		end,
+	}
 end

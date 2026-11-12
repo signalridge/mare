@@ -14,11 +14,35 @@ function M.parse_args(raw)
 	if raw == nil or raw == "" then
 		return {}
 	end
-	local v, err = mare.json.decode(raw)
+	local v, err = mare.json.decode_lossless(raw)
 	if type(v) == "table" then
 		return v
 	end
 	return {}, err and tostring(err) or "arguments are not a JSON object"
+end
+
+--- Freeze the provider-specific tool declarations before parameter/request hooks. A transport
+--- plugin is trusted to send the supplied request; it must not replace its declarations.
+function M.guard_tool_declarations(body)
+	local tools, functions = body.tools, body.functions
+	local function encode(value)
+		return value == nil and "<absent>" or mare.json.encode_strict(value)
+	end
+	local snapshot, legacy_snapshot = encode(tools), encode(functions)
+	return function(wire)
+		if
+			type(wire) ~= "table"
+			or type(wire.body) ~= "table"
+			or encode(wire.body.tools) ~= snapshot
+			or encode(tools) ~= snapshot
+			or encode(wire.body.functions) ~= legacy_snapshot
+			or encode(functions) ~= legacy_snapshot
+		then
+			error("provider request changed frozen tool declarations", 0)
+		end
+		-- Keep the original schema markers, including their property ordering metadata.
+		wire.body.tools, wire.body.functions = tools, functions
+	end
 end
 
 --- `try again in 1.5s` / `in 20ms` / `in 2 seconds` in a rate-limit message → ms, or nil

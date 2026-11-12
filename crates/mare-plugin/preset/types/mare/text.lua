@@ -30,6 +30,14 @@ function mare.json.encode(v, opts) end
 ---@param s string
 ---@return any|nil value, string|nil err
 function mare.json.decode(s) end
+--- Decode JSON while preserving null and empty container identity; errors if Lua cannot represent a value losslessly.
+---@param s string
+---@return any|nil, string|nil
+function mare.json.decode_lossless(s) end
+--- Encode a JSON value; reject functions, non-finite numbers, cycles, sparse arrays and unsupported metatables.
+---@param v any
+---@return string
+function mare.json.encode_strict(v) end
 ---@param t? table
 ---@return table
 function mare.json.array(t) end

@@ -16,6 +16,11 @@ local ToolsService = {}
 ---@param name string
 ---@param def mare.ToolDef
 function ToolsService:register(name, def) end
+--- Re-register a copy returned by get; it is revoked with its exact parent version.
+---@param name string
+---@param def table
+---@return fun(), fun(): boolean
+function ToolsService:shadow(name, def) end
 ---@param def mare.CommandTool
 function ToolsService:command(def) end
 ---@param name string
@@ -27,6 +32,10 @@ function ToolsService:list() end
 ---@param names? string[]
 ---@return table[]
 function ToolsService:definitions(model, names) end
+--- Bind the declarations returned for this request. The tokens are opaque.
+---@param declarations table[]
+---@return table, table[]
+function ToolsService:bind_declarations(declarations) end
 ---@async
 ---@param call {id: string, name: string, arguments: table}
 --- The one guarded entry for running a tool (SPEC §3.6 part one): `tool/rewrite` → schema

@@ -242,13 +242,16 @@ return {
     - 返回值格式严格：`decision` 只能是 `allow`、`deny`、`ask`；其余字段只能是 `grant`、`abort`、`unavailable`、`reason`、`amendment`、`sandbox`、`arguments`；不认识的值和字段一律按 `deny` 处理（照 Cursor CLI 的 hook 输出校验）。这是第 1 节“格式能演进：不认识的字段原样保留”的**例外**：安全投票里的未知字段不保留、不忽略，而是拒绝；
     - **改写和投票分成两个阶段**（顺序照 Codex：`hook_runtime.rs` 先改写 → `exec_policy.rs` → `orchestrator.rs` 审批；参数冻结照 dsh `core/tools/src/pipeline.ts`）：
       1. **改写阶段**：`tool/rewrite` 事件，监听者按注册顺序依次改写参数（pi 依次传递；不学 Codex 按完成先后取最后一个）；改写的监听者出错、超时、返回值不是参数表，都拒绝这次调用；改写完重新做 schema 校验，不通过就拒绝；
-      2. **冻结**：把改写后的参数、解析好的工作目录、要求的沙箱策略、当前策略的版本号（`permission/changed` 的计数加 `mare.proc.sandbox.generation()`）、工具定义的版本，做成一份快照，键排序后算出哈希；之后的步骤都只看这份快照，参数深度冻结，谁也改不了；
+      2. **冻结**：把改写后的参数、解析好的工作目录、要求的沙箱策略、当前策略的版本号（`permission/changed` 的计数加 `mare.proc.sandbox.generation()`）、工具定义的版本和声明 schema，做成一份快照，键排序后算出哈希；之后的步骤都只看这份快照，参数深度冻结，谁也改不了；
       3. **投票阶段**：`tool/before` 的所有监听者对**同一份快照**投票，投票时**不能再改参数**（返回值里的 `arguments` 字段只在改写阶段有效，投票阶段出现就按 `deny`）；所以不会出现“A 检查了旧参数、B 改了新参数”的情况；
       4. **审批绑定快照哈希**（Codex 的审批缓存按规范化命令、cwd、沙箱权限做键，`runtimes/shell.rs:129`）：审批弹窗和 RPC `approval.request` 显示的就是快照里的参数和实际执行 cwd；永久规则也绑定同一 cwd，各并发调用各自传递目录；“本会话都允许”这类批准记的是快照的范围（命令前缀、路径、网络主机），不是哈希，也不是“这个工具”；
-      5. **执行前再核对**：执行前比对快照哈希、cwd、策略版本、工具定义版本，也检查投票期间有没有人原地改了调用表；任何一项变了（比如审批等待期间用户切了预设、插件重载换了工具定义），之前的投票和批准作废，快照变化时从 rewrite 重新开始，次数有上限，仍然不稳定就拒绝；沙箱范围变宽的重试也要重新批准（不学 Codex 升级重试沿用之前的批准）；
+      5. **执行前再核对**：执行前比对快照哈希、cwd、策略版本、工具定义版本，也检查投票期间有没有人原地改了调用表；任何一项变了（比如审批等待期间用户切了预设、插件重载换了工具定义），之前的投票和批准作废；策略、参数或目录变化从 rewrite 重新开始并限制次数，定义被替换则拒绝旧调用，等待下个请求重新声明；沙箱范围变宽的重试也要重新批准（不学 Codex 升级重试沿用之前的批准）；
     - 需要用户回答、却没有人能回答（没有界面、RPC 宿主断开）时，结果是 `unavailable`，按 `deny` 处理，并把“问了什么、结果是什么”记进会话（dsh 的 `user-approval`）；
     - 模型读到的拒绝结果（2026-11-12 用户按 glm A/B 的格 D 决定；意思照 dsh `pipeline.ts:434-472` / `escalation.ts:188-203` 和 Kimi `toolApprovalService.ts:223-241`，措辞是 mare 的，见 prompt 设计 §2.4）：没人能回答时是 “Tool call denied: approval was required but nobody can answer in this mode; do not retry — report what you could not do.”；用户拒绝是 “Tool call denied by the user[: 理由]. Do not retry it unchanged or work around it; adjust your approach or ask the user.”；其他原因照旧 “Tool call denied: <原因>”。事件、会话记录和子代理宿主里的 `reason` 不变。格 D（read-only 预设下 headless 删除 tmp/）被拒次数中位数 3 降到 1，两组都不原样重试、都在回复里说明受阻（n=3）。
   - `waterfall`：依次改写，用于 `request/build`、`context/transform`。**和安全有关的扩展点一律用 `policy`，不用 `waterfall` 或 `bail`**：`waterfall` 里回调出错会保留之前的值、后面的回调可以把 deny 改回 allow，不满足 fail-closed。
+- **工具参数 schema 契约（R7，2026-11-13 决议）**：所有工具须声明 `parameters`；根 schema 必须是 `type = "object"`，调用参数根也必须是 object。支持 `type`（object、array、string、number、integer、boolean、null 或非空且无重复的类型名数组）、`properties`（名称到 schema 的对象）、`required`（无重复字符串数组）、`additionalProperties`（布尔值或 schema）、`items`（单个 schema）、`enum`（1 至 128 项、无 JSON 深相等重复值）、`const` 和 `oneOf`（非空 schema 数组，必须恰好匹配一项）。未指明的额外属性默认允许；object/array 关键字只作用于对应类型。整数要求数值无小数部分；深相等递归比较数组与对象，数字按数值比较而非整数/浮点表示。`title`、`description` 为字符串，`examples` 为数组，`default` 和内部 `x-mare-order` 仅是注释；其余关键字全部拒绝（包括 `$ref`、`$defs`、`anyOf`、`allOf`、`format` 和范围、长度、正则约束），不访问网络。静态 schema 注册前检查；`parameters(model, mode)` 在生成声明时求值、检查并冻结，错误包含工具名和路径。schema 与参数最大深度 64、最多 10000 个值，验证分支也有 10000 次预算，超限拒绝。
+- **声明与执行一致**：每次请求的声明绑定不可变 schema 和定义版本；请求钩子可删减或重排声明，但不能替换或原地改写其 schema。声明复制后经内置 provider 发给模型；Responses custom grammar 例外：模型看到 grammar，原文先包装为 `{input}` 再按绑定的 JSON schema 校验，不声称模型看到了该 JSON schema。改写后的参数投票前按绑定 schema 校验，审批哈希包含 schema，定义在等待期间更换则拒绝旧调用；不得换用新定义的 schema 验证旧声明。静态工具直接调用使用注册时快照；动态工具直接调用须提供请求的声明绑定。`get/list` 返回副本；修改须重新注册；`shadow` 仅包装从当前版本取得的副本，父定义移除时递归撤销派生项。MCP 的坏 schema 单工具隔离并诊断、刷新先撤旧定义，旧工具缓存弃用；RPC 也须显式提供 schema。
+- **工具 JSON 值**：JSON null 使用 `mare.json.null`，空数组使用 `mare.json.array()`，空 object 用 `{}`；提供者和 MCP schema 走无损解码，无法在 Lua 中无损表示的数值拒绝。工具 schema 和参数的严格转换拒绝函数、其他 userdata、NaN/无穷、非字符串对象键、稀疏或混合键数组、循环表和不受支持的 metatable。schema 注释 `x-mare-order` 只在 schema 位置消耗，普通数据和 `const`/`enum` 等里的同名键原样保留。现有插件应为无参工具显式提供 `{ type = "object", properties = {} }`，改用无损解码构造含 null 的参数，并将不支持的约束移除或在工具内部验证；旧宽松声明不作兼容。
 - **JSON 编码稳定**：Lua 表转 JSON 时对象的键一律排序，相同内容得到相同的字节：会话记录、索引、快照哈希、provider 请求的前缀都依赖这一点（前缀字节不稳定会让 prompt cache 失效）；
 - **热重载**：`/reload [plugin]`，流程见第 3.6 节第五部分。只做启动时的静态依赖解析（拓扑排序，循环依赖直接报错），**不做**运行时响应式的服务替换。
 - **加载顺序**：内置插件（打包进二进制）→ 已安装的包（`~/.local/share/mare/packages/*`）→ `~/.config/mare/plugins/*` → 项目里的 `.mare/plugins/*`（只有信任的项目才加载，第 3.3 节）。
@@ -720,7 +723,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 **扩展点**（第 1 节的要求）：
 
 - **能替换**：每个 provider 都是插件，通过 `llm:register_provider` 注册，可以整体换掉；
-- **能接入**：`agent/turn-start` 在上下文转换和 `request/build` 前触发，标记请求构建开始；`request/build`（waterfall，协议无关的请求）→ `provider/request`（waterfall，发出前的线上请求 `{provider, url, headers, body, model}`，可以改写或注入请求头）→ `provider/transport`（bail，传输插件接管请求并返回带 `:next_event()` 的响应；WebSocket 传输从这里接入）→ `provider/event`（waterfall，每个原始流事件；只有有人监听时才派发）→ `llm/retry`、`llm/rate-limits`；
+- **能接入**：`agent/turn-start` 在上下文转换和 `request/build` 前触发，标记请求构建开始；`request/build`（waterfall，协议无关的请求）→ `provider/request`（waterfall，发出前的线上请求 `{provider, url, headers, body, model}`，可以改写或注入请求头；内置 provider 生成声明后不允许参数映射或该钩子更改工具声明，发送前核对，不一致则拒绝）→ `provider/transport`（bail，传输插件接管请求并返回带 `:next_event()` 的响应；WebSocket 传输从这里接入；自定义 provider/transport 受信任且须按核心给出的请求发送，不能在核心控制之外保证第三方发出的字节）→ `provider/event`（waterfall，每个原始流事件；只有有人监听时才派发）→ `llm/retry`、`llm/rate-limits`；
 - **能增补**：`headers` 选项追加请求头；`transport` 选项选择传输（`auto` / `http` / 传输插件的名字）；模型表可以在 `models` 选项里追加或覆盖；
 - **格式能演进**：流事件里不认识的类型忽略；请求体里插件加的字段原样发出。
 

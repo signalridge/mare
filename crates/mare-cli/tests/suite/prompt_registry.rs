@@ -243,3 +243,28 @@ async fn reloads_re_register_sections() {
     })
     .await
 }
+
+#[tokio::test]
+async fn tool_schema_wrappers_follow_their_owners_across_reload() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut b = env.host().faux(json!([])).config(json!({
+            "permission": "auto", "tool_descriptions": {"bash": "custom shell description"},
+            "plugins": { "permissions": { "enabled": true } }
+        })).args(json!({ "no_session": true }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        for name in ["initial", "permissions", "tools", "user-config", "tools"] {
+            if name != "initial" {
+                let report = h.kernel.reload_report(Some(name)).await.unwrap();
+                assert!(report.failures.is_empty(), "{name}: {:?}", report.failures);
+            }
+            expose(&h);
+            let (description, fields): (String, bool) = eval(&h, r#"local d = T:get(nil, "bash")
+                return d.description, d.parameters.properties.sandbox_permissions ~= nil and d.parameters.properties.justification ~= nil"#).await;
+            assert_eq!(description, "custom shell description", "{name}");
+            assert!(fields, "permissions schema disappeared after {name}");
+        }
+        h.shutdown().await;
+    }).await
+}

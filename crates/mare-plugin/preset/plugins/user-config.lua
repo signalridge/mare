@@ -29,16 +29,29 @@ return {
 		local C = mare.config
 		-- tool descriptions: wrap the registered definitions (applied at request time, so tools
 		-- registered later — e.g. by packages — are covered too)
-		if ctx.tools and C.tool_descriptions then
+		local descriptions = {}
+		local function describe_tools()
+			if not ctx.tools or not C.tool_descriptions then
+				return
+			end
 			for name, text in pairs(C.tool_descriptions) do
+				if descriptions[name] and descriptions[name].alive() then
+					goto continue
+				end
+				descriptions[name] = nil
 				local def = ctx.tools:get(name)
 				if def then
 					def.description = text
+					local remove, alive = ctx.tools:shadow(name, def)
+					descriptions[name] = { remove = remove, alive = alive }
 				else
 					ctx:log("warn", "mare.tool.describe: no tool named " .. name)
 				end
+				::continue::
 			end
 		end
+		describe_tools()
+		ctx:on("kernel/reloaded", describe_tools)
 		if ctx.context then
 			for _, sec in pairs(C.prompt_sections or {}) do
 				-- the user layer shadows a plugin's section of the same name; user text is verbatim

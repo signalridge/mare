@@ -787,3 +787,189 @@ async fn cancellation_leaves_the_approval_queue_without_waiting_for_others() {
     })
     .await
 }
+
+#[tokio::test]
+async fn dynamic_tool_schema_rejects_fraction_before_vote() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "dynamic_schema_probe", "arguments": { "count": 1.5 } }] },
+            { "text": "done" }
+        ]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"RAN, VOTED = 0, 0
+            T:register(C, "dynamic_schema_probe", {
+                description = "probe", parameters = function() return {
+                    type = "object", properties = { count = { type = "integer" } }, required = { "count" },
+                } end,
+                execute = function() RAN = RAN + 1 return "ran" end,
+            })
+            C:on("tool/before", function(call) if call.name == "dynamic_schema_probe" then VOTED = VOTED + 1 end end)"#,
+        )
+        .await;
+        let response = h.prompt("go", json!({})).await.unwrap();
+        let (ran, voted): (i64, i64) = eval(&h, "return RAN, VOTED").await;
+        assert_eq!((ran, voted), (0, 0), "invalid dynamic schema arguments reached execution or vote: {response}");
+        assert!(response.to_string().contains("Invalid arguments"), "{response}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn tool_json_null_and_empty_containers_reach_execution_intact() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "json_identity_probe", "arguments": { "null_value": null, "array": [], "object": {} } }] },
+            { "text": "done" }
+        ]);
+        let h = env.host().config(json!({ "model": "faux/echo", "plugins": { "provider-faux": { "script_json": script.to_string() } } })).no_session().build().await;
+        expose(&h);
+        exec(&h, r#"SEEN = "never"
+            T:register(C, "json_identity_probe", {
+                description = "probe", parameters = { type = "object", properties = {
+                    null_value = { type = "null" }, array = { type = "array" }, object = { type = "object" },
+                }, required = { "null_value", "array", "object" } },
+                execute = function(args) SEEN = mare.json.encode(args) return "ran" end,
+            })"#).await;
+        let response = h.prompt("go", json!({})).await.unwrap();
+        let seen: String = eval(&h, "return SEEN").await;
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&seen).ok(), Some(json!({ "null_value": null, "array": [], "object": {} })), "{response}; seen={seen}");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn tool_schema_registration_and_snapshots_fail_closed() {
+    local(async {
+        let (valid, errors, preserved, original, rewritten): (bool, bool, bool, String, String) = policy_eval(r#"
+            RAN, VOTED = 0, 0
+            local def = { description = "probe", parameters = { type = "object", properties = {
+                item = { type = "object", required = { "n" }, properties = { n = { type = "integer" } }, additionalProperties = false },
+            }, required = { "item" } }, execute = function() RAN = RAN + 1 return "ran" end }
+            T:register(C, "strict_probe", def)
+            local generation = T:generation(nil)
+            local a, ea = pcall(T.register, T, C, "strict_probe", { parameters = { type = "object", properties = { x = { format = "uuid" } } }, execute = function() end })
+            local b = pcall(T.register, T, C, "missing_probe", { execute = function() end })
+            local intact = T:generation(nil) == generation and T:get(nil, "missing_probe") == nil
+            def.parameters.properties.item.properties.n.type = "string"
+            local exposed = T:get(nil, "strict_probe")
+            exposed.parameters.properties.item.properties.n.type = "string"
+            local good = T:execute(nil, { id = "a", name = "strict_probe", arguments = { item = { n = 1 } } }, {})
+            local bad = T:execute(nil, { id = "b", name = "strict_probe", arguments = { item = { n = 1.5 } } }, {})
+            C:on("tool/rewrite", function(call) if call.name == "strict_probe" then return { item = { n = 1, extra = true } } end end)
+            C:on("tool/before", function(call) if call.name == "strict_probe" then VOTED = VOTED + 1 end end)
+            local rewrite = T:execute(nil, { id = "c", name = "strict_probe", arguments = { item = { n = 1 } } }, {})
+            return good.content == "ran" and RAN == 1 and VOTED == 0,
+                not a and not b and tostring(ea):find("$/properties/x/format", 1, true) ~= nil,
+                intact, bad.content, rewrite.content
+        "#).await;
+        assert!(valid && errors && preserved, "{valid} {errors} {preserved}");
+        assert!(original.contains("Invalid arguments"), "{original}");
+        assert!(rewritten.contains("Invalid arguments"), "{rewritten}");
+    }).await
+}
+
+#[tokio::test]
+async fn tool_shadow_is_revoked_with_its_parent_and_approval_does_not_transfer() {
+    local(async {
+        let (content, ran, remaining, generation_changed, stale_rejected): (String, i64, bool, bool, bool) = policy_eval(r#"
+            RAN = 0
+            local base = T:register(C, "shadow_probe", { description = "base", parameters = { type = "object" }, execute = function() RAN = RAN + 1 end })
+            local copy = T:get(nil, "shadow_probe")
+            copy.description = "wrapped"
+            T:shadow(C, "shadow_probe", copy)
+            local nested = T:get(nil, "shadow_probe")
+            nested.description = "nested"
+            T:shadow(C, "shadow_probe", nested)
+            local stale = pcall(T.shadow, T, C, "shadow_probe", copy)
+            local declarations = T:definitions(nil, {}, { "shadow_probe" })
+            local bound = T:bind_declarations(nil, declarations)
+            local generation = T:generation(nil)
+            C:on("tool/before", function(call) if call.name == "shadow_probe" then return "ask" end end)
+            local result = T:execute(nil, { id = "a", name = "shadow_probe", arguments = {} }, {
+                declarations = bound, approve = function()
+                    base()
+                    T:register(C, "shadow_probe", { description = "replacement", parameters = { type = "object" }, execute = function() RAN = RAN + 10 end })
+                    return { decision = "allow" }
+                end,
+            })
+            return result.content, RAN, T:get(nil, "shadow_probe").description == "replacement", T:generation(nil) ~= generation, not stale
+        "#).await;
+        assert!(content.contains("blocked"), "{content}");
+        assert_eq!(ran, 0);
+        assert!(remaining && generation_changed && stale_rejected);
+    }).await
+}
+
+#[tokio::test]
+async fn concurrent_dynamic_tool_calls_use_their_own_declaration() {
+    local(async {
+        let (a, b, wrong_a, wrong_b, ran): (String, String, bool, bool, i64) = policy_eval(r#"
+            RAN = 0
+            T:register(C, "per_model", { description = "probe", parameters = function(model)
+                return { type = "object", properties = { v = { type = model.id == "number" and "integer" or "string" } }, required = { "v" } }
+            end, execute = function(args) RAN = RAN + 1 return tostring(args.v) end })
+            local a = T:bind_declarations(nil, T:definitions(nil, { id = "number" }, { "per_model" }))
+            local b = T:bind_declarations(nil, T:definitions(nil, { id = "string" }, { "per_model" }))
+            local function run(id, value, bindings)
+                return T:execute(nil, { id = id, name = "per_model", arguments = { v = value } }, { declarations = bindings })
+            end
+            local x = mare.task.spawn(function() return run("a", 1, a) end)
+            local y = mare.task.spawn(function() return run("b", "text", b) end)
+            local xr, yr = x:wait(), y:wait()
+            local bad_a, bad_b = run("c", "text", a), run("d", 1, b)
+            return xr.content, yr.content, bad_a.refused == true, bad_b.refused == true, RAN
+        "#).await;
+        assert_eq!((a.as_str(), b.as_str(), wrong_a, wrong_b, ran), ("1", "text", true, true, 2));
+    }).await
+}
+
+#[tokio::test]
+async fn rewritten_non_json_values_never_reach_a_vote() {
+    local(async {
+        let (refused, voted, ran): (i64, i64, i64) = policy_eval(r#"
+            RAN, VOTED = 0, 0
+            T:register(C, "non_json", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 end })
+            local rewrites = { function() return { bad = function() end } end,
+                function() return { bad = 0/0 } end, function() return { bad = { [1] = 1, [3] = 3 } } end }
+            C:on("tool/before", function(call) if call.name == "non_json" then VOTED = VOTED + 1 end end)
+            local refused = 0
+            for _, rewrite in ipairs(rewrites) do
+                local off = C:on("tool/rewrite", rewrite)
+                local result = T:execute(nil, { id = "1", name = "non_json", arguments = {} }, {})
+                if result.refused and result.content:find("Invalid arguments", 1, true) then refused = refused + 1 end
+                off()
+            end
+            return refused, VOTED, RAN
+        "#).await;
+        assert_eq!((refused, voted, ran), (3, 0, 0));
+    }).await
+}
+
+#[tokio::test]
+async fn a_model_cannot_call_a_tool_removed_from_its_request() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([
+            { "tool_calls": [{ "name": "not_declared_probe", "arguments": {} }] }, { "text": "done" }
+        ])).no_session().build().await;
+        expose(&h);
+        exec(&h, r#"RAN = 0
+            T:register(C, "not_declared_probe", { description = "probe", parameters = { type = "object" }, execute = function() RAN = RAN + 1 return "ran" end })
+            C:on("request/build", function(req)
+                local keep = {}
+                for _, d in ipairs(req.tools) do if d.name ~= "not_declared_probe" then keep[#keep + 1] = d end end
+                req.tools = keep
+                return req
+            end)"#).await;
+        let result = h.prompt("go", json!({})).await.unwrap();
+        assert_eq!(eval::<i64>(&h, "return RAN").await, 0, "{result}");
+        assert!(result.to_string().contains("not declared"), "{result}");
+        h.shutdown().await;
+    }).await
+}

@@ -10,10 +10,10 @@ return {
 	tags = { "provider" },
 	config = { script = nil },
 	apply = function(ctx, cfg)
-		local script = cfg.script
+		local script = cfg.script_json and mare.json.decode_lossless(cfg.script_json) or cfg.script
 		local path = mare.env("MARE_FAUX_SCRIPT")
 		if path then
-			script = mare.json.decode(assert(mare.fs.read(path), "cannot read faux script"))
+			script = mare.json.decode_lossless(assert(mare.fs.read(path), "cannot read faux script"))
 		end
 		local turn = 0
 
@@ -35,7 +35,7 @@ return {
 			name = "faux",
 			default_model = "echo",
 			is_configured = function()
-				return mare.env("MARE_FAUX_SCRIPT") ~= nil or cfg.script ~= nil
+				return mare.env("MARE_FAUX_SCRIPT") ~= nil or cfg.script ~= nil or cfg.script_json ~= nil
 			end,
 			models = {
 				{

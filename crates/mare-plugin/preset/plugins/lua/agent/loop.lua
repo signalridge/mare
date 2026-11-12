@@ -129,6 +129,8 @@ return function(D)
 				session_id = A.session_id,
 			}
 			req = ctx:waterfall("request/build", req) or req
+			local declared_tools, request_tools = ctx.tools:bind_declarations(req.tools)
+			req.tools = request_tools
 			-- Deltas are coalesced and emitted in chunks (≤ ~20/s), never per token: listeners
 			-- (UI, RPC, ACP) see the same text with far fewer calls into Lua (SPEC §3.1 / §6.2).
 			local pend, last_emit = nil, 0
@@ -320,7 +322,7 @@ return function(D)
 				elseif #A.steer > 0 then
 					return { content = "Skipped: the user sent a new message.", is_error = true }
 				end
-				return run_tool(call, token)
+				return run_tool(call, token, declared_tools)
 			end
 			local function commit(k, res)
 				-- image blocks can't go in every provider's tool result: keep the text there and

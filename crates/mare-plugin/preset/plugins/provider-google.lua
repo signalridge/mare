@@ -147,7 +147,10 @@ function M.new_parser(sink, on_error)
 		end
 		local c = d.candidates and d.candidates[1]
 		if c then
-			for _, part in ipairs(c.content and c.content.parts or {}) do
+			local lossless = mare.json.decode_lossless(data)
+			local candidate = lossless.candidates[1]
+			local lossless_parts = type(candidate.content) == "table" and candidate.content.parts or {}
+			for part_index, part in ipairs(c.content and c.content.parts or {}) do
 				if part.functionCall then
 					local fc = part.functionCall
 					local id = type(fc.id) == "string" and fc.id ~= "" and fc.id or nil
@@ -161,7 +164,7 @@ function M.new_parser(sink, on_error)
 						type = "tool_call",
 						id = id,
 						name = fc.name,
-						arguments = fc.args or {},
+						arguments = lossless_parts[part_index].functionCall.args or {},
 						signature = part.thoughtSignature,
 					}
 				elseif part.text ~= nil then
@@ -262,6 +265,7 @@ return {
 				body.systemInstruction = { parts = { { text = req.system } } }
 			end
 			body.tools = M.convert_tools(req.tools)
+			local guard_tools = require("mare_lib").guard_tool_declarations(body)
 			local url = ("%s/models/%s:streamGenerateContent?alt=sse"):format(
 				llm:base_url("google", cfg.base_url),
 				model.id
@@ -287,10 +291,12 @@ return {
 			end
 			local wire = { provider = "google", url = url, headers = headers, body = body, model = model.id }
 			wire = ctx:waterfall("provider/request", wire) or wire
+			guard_tools(wire)
 			local custom = ctx:bail(
 				"provider/transport",
 				{ provider = "google", transport = cfg.transport, request = wire, cancel = req.cancel }
 			)
+			guard_tools(wire)
 			local ok, resp
 			if custom ~= nil then
 				ok, resp = true, custom
@@ -340,12 +346,12 @@ return {
 					-- a 200 with a plain JSON body (alt=sse ignored, e.g. by a proxy): the chunks as
 					-- one array, a single response, or an error object
 					local text = resp:text()
-					local j = mare.json.decode(text)
+					local j = mare.json.decode_lossless(text)
 					if type(j) ~= "table" then
 						error({ message = "Google: response is neither SSE nor JSON", kind = "malformed_response" })
 					end
 					for _, chunk in ipairs(j[1] ~= nil and j or { j }) do
-						P.feed({ event = "message", data = mare.json.encode(chunk) })
+						P.feed({ event = "message", data = mare.json.encode_strict(chunk) })
 					end
 					return P.finish_message()
 				end

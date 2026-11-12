@@ -266,3 +266,87 @@ async fn a_transport_retry_uses_a_fresh_connection() {
     })
     .await
 }
+
+#[tokio::test]
+async fn provider_request_hooks_cannot_change_the_frozen_tool_declarations() {
+    local(async {
+        for model in
+            ["openai/gpt-6.1-terra", "anthropic/claude-sonnet-5-5", "deepseek/deepseek-chat", "google/gemini-2.5-pro"]
+        {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            let h = provider_host(&mut env, &server, json!({})).await;
+            expose(&h);
+            exec(&h, r#"C:on("provider/request", function(w) w.body.tools = {}; return w end)"#).await;
+            let response = stream(&h, model).await;
+            assert_eq!(response["stop_reason"], "error", "{model}: {response}");
+            assert!(
+                response.to_string().contains("provider request changed frozen tool declarations"),
+                "{model}: {response}"
+            );
+            assert!(server.requests().is_empty(), "{model} sent a changed declaration");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn openai_custom_grammar_is_preserved_and_wrapped_input_is_validated() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let events = [
+            json!({"type":"response.output_item.added", "item":{"id":"c1","type":"custom_tool_call","call_id":"call_1","name":"grammar_probe"}}),
+            json!({"type":"response.output_item.done", "item":{"id":"c1","type":"custom_tool_call","call_id":"call_1","name":"grammar_probe","input":"bad"}}),
+            json!({"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1,"output_tokens":1}}}),
+        ];
+        let sse = events.iter().map(|e| format!("data: {e}\n\n")).collect::<String>();
+        let end = [
+            json!({"type":"response.output_item.done", "item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}),
+            json!({"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1,"output_tokens":1}}}),
+        ].iter().map(|e| format!("data: {e}\n\n")).collect::<String>();
+        server.route("/openai", vec![Resp::sse(sse), Resp::sse(end)]);
+        let h = provider_host(&mut env, &server, json!({ "model":"openai/gpt-6.1-terra" })).await;
+        expose(&h);
+        exec(&h, r#"RAN, VOTED = 0, 0
+            T:register(C, "grammar_probe", { description = "probe", freeform = { syntax = "lark", definition = "start: /.+/" },
+              parameters = { type = "object", properties = { input = { const = "good" } }, required = { "input" } },
+              execute = function() RAN = RAN + 1 return "ran" end })
+            C:on("tool/before", function(call) if call.name == "grammar_probe" then VOTED = VOTED + 1 end end)"#).await;
+        let result = h.prompt("go", json!({})).await.unwrap();
+        let (ran, voted): (i64, i64) = eval(&h, "return RAN, VOTED").await;
+        assert_eq!((ran, voted), (0, 0), "{result}");
+        assert!(result.to_string().contains("Invalid arguments"), "{result}");
+        let requests = server.requests();
+        let first = requests[0].json();
+        let declaration = first["tools"].as_array().unwrap().iter().find(|t| t["name"] == "grammar_probe").unwrap();
+        assert_eq!(declaration["type"], "custom");
+        assert_eq!(declaration["format"]["syntax"], "lark");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn legacy_function_declarations_cannot_be_injected_by_a_request_hook() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = provider_host(&mut env, &server, json!({})).await;
+        expose(&h);
+        exec(
+            &h,
+            r#"C:on("provider/request", function(w)
+            w.body.functions = { { name = "hidden", parameters = { type = "object" } } }
+            return w
+        end)"#,
+        )
+        .await;
+        let response = stream(&h, "deepseek/deepseek-chat").await;
+        assert_eq!(response["stop_reason"], "error", "{response}");
+        assert!(response.to_string().contains("provider request changed frozen tool declarations"), "{response}");
+        assert!(server.requests().is_empty());
+        h.shutdown().await;
+    })
+    .await
+}

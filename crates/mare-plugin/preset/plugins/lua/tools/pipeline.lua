@@ -7,34 +7,6 @@ return function(D)
 	local policy_version, snapshot_hash = D.approval.policy_version, D.approval.snapshot_hash
 	local approve, granted, denied_text = D.approval.approve, D.approval.granted, D.approval.denied_text
 
-	local function validate(def, args)
-		local schema = type(def.parameters) == "table" and def.parameters or nil
-		if not schema then
-			return nil
-		end
-		for _, req in ipairs(schema.required or {}) do
-			if args[req] == nil then
-				return ("missing required parameter `%s`"):format(req)
-			end
-		end
-		for k, v in pairs(args) do
-			local p = schema.properties and schema.properties[k]
-			if p and p.type then
-				local t = type(v)
-				local want = p.type
-				local okt = (want == "string" and t == "string")
-					or (want == "number" and t == "number")
-					or (want == "integer" and t == "number")
-					or (want == "boolean" and t == "boolean")
-					or ((want == "array" or want == "object") and t == "table")
-				if not okt then
-					return ("parameter `%s` must be %s"):format(k, want)
-				end
-			end
-		end
-		return nil
-	end
-
 	--- SPEC §5.5 / pi truncate.ts: 2000 lines or 50KB, keep head and tail, mark the omission.
 	local function truncate_text(text, max_lines, max_bytes, line_chars)
 		local out, info = mare.text.truncate(text, {
@@ -99,13 +71,35 @@ return function(D)
 	---      context with the voted sandbox (capability matching happens there).
 	--- Returns (result, frozen call, sandbox). Errors refused before running carry `refused`.
 	local function guarded(call, opts, def, info)
+		local token = opts.declarations and opts.declarations[call.name] or nil
+		local record = token and D.registry.resolve_binding(token) or nil
+		if opts.declarations and (not record or record.definition ~= def or record.version ~= def._version) then
+			return {
+				content = "Tool call blocked: tool was not declared in this request or its definition changed",
+				is_error = true,
+				refused = true,
+			}
+		end
+		local schema = record and record.schema or def._schema
+		if not schema then
+			return {
+				content = "Tool call blocked: dynamic schema requires a request declaration",
+				is_error = true,
+				refused = true,
+			}
+		end
+		local schema_fingerprint = schema:fingerprint()
 		-- freeze by value: nobody holding the caller's table (or the voted copy) can change what runs
 		local function clone(v)
-			return mare.json.decode(mare.json.encode(v == nil and {} or v))
+			return mare.json.decode_lossless(mare.json.encode_strict(v))
 		end
-		local args = call.arguments or {}
+		local args = call.arguments
 		if type(args) == "string" then
-			args = mare.json.decode(args) or {}
+			local parsed, err = mare.json.decode_lossless(args)
+			if err then
+				return { content = "Invalid arguments: " .. tostring(err), is_error = true, refused = true }
+			end
+			args = parsed
 		end
 		local pristine = clone(args)
 		local requested = opts.sandbox
@@ -115,9 +109,9 @@ return function(D)
 			if rerr then
 				return { content = "Tool call blocked: " .. tostring(rerr), is_error = true, refused = true }
 			end
-			local verr = validate(def, rewritten or {})
-			if verr then
-				return { content = "Invalid arguments: " .. verr, is_error = true, refused = true }
+			local valid, verr = pcall(schema.validate, schema, rewritten)
+			if not valid then
+				return { content = "Invalid arguments: " .. tostring(verr), is_error = true, refused = true }
 			end
 			local snap = {
 				name = call.name,
@@ -126,6 +120,7 @@ return function(D)
 				sandbox = requested,
 				policy_version = policy_version(),
 				tool_version = def._version,
+				schema = schema_fingerprint,
 			}
 			snap.hash = snapshot_hash(snap)
 			-- the same call independent of policy changes: a sub-agent's approved escalation
@@ -137,6 +132,7 @@ return function(D)
 				sandbox = snap.sandbox,
 				policy_version = "",
 				tool_version = snap.tool_version,
+				schema = schema_fingerprint,
 			})
 			-- the frozen call: one table for the vote, the approval and its result event
 			local frozen = {
@@ -220,13 +216,18 @@ return function(D)
 				sandbox = requested,
 				policy_version = policy_version(),
 				tool_version = registry[call.name] and registry[call.name]._version,
+				schema = schema_fingerprint,
 			}
 			if snapshot_hash(cur) == snap.hash and registry[call.name] == def then
-				return nil, frozen, sandbox, snap.arguments, snap.hash, approval_key
+				return nil, frozen, sandbox, snap.arguments, snap.hash, approval_key, schema_fingerprint
 			end
-			def = registry[call.name]
-			if not def then
-				return { content = "Unknown tool: " .. tostring(call.name), is_error = true, refused = true }, frozen
+			if registry[call.name] ~= def then
+				return {
+					content = "Tool call blocked: declared tool definition changed",
+					is_error = true,
+					refused = true,
+				},
+					frozen
 			end
 			-- something changed while voting / waiting for approval: start over from the rewrite
 			ctx:emit("tool/snapshot-void", { call = frozen, reason = "the call changed before it ran" })
@@ -311,7 +312,11 @@ return function(D)
 		if not pok then
 			return perr, call
 		end
-		local refused, frozen, sandbox, args, approved_hash, approval_key = guarded(call, opts, def, info)
+		local ok, refused, frozen, sandbox, args, approved_hash, approval_key, schema_fingerprint =
+			pcall(guarded, call, opts, def, info)
+		if not ok then
+			return { content = "Invalid arguments: " .. tostring(refused), is_error = true, refused = true }, call
+		end
 		if refused then
 			return refused, frozen or call
 		end
@@ -333,6 +338,7 @@ return function(D)
 						sandbox = opts.sandbox,
 						policy_version = policy_version(),
 						tool_version = registry[call.name] and registry[call.name]._version,
+						schema = schema_fingerprint,
 					})
 					== approved_hash
 		end

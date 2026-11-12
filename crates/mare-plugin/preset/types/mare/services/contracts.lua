@@ -140,10 +140,12 @@ return {
 	["tools"] = {
 		required = {
 			"register",
+			"shadow",
 			"command",
 			"get",
 			"list",
 			"definitions",
+			"bind_declarations",
 			"execute",
 			"edit_mode",
 			"observe",

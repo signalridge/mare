@@ -59,11 +59,12 @@ return function(D)
 	local function snapshot_hash(snap)
 		return mare.crypto.sha256(table.concat(canon({
 			name = snap.name,
-			arguments = snap.arguments,
+			arguments = mare.json.encode_strict(snap.arguments),
 			cwd = snap.cwd,
 			sandbox = snap.sandbox or false,
 			policy = snap.policy_version,
 			tool = snap.tool_version,
+			schema = snap.schema,
 		}, {})))
 	end
 
