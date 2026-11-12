@@ -26,6 +26,7 @@ end
 
 return {
 	name = "llm",
+	_runtime_inject = { "session" },
 	config_api = {
 		--- mare.model { provider = "openai", id = "my-model", context_window = ..., cost = {...} }
 		--- `alias = "fast"` also names it: `/model fast`, `--model fast`, `fallback_models`

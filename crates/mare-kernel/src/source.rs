@@ -1,5 +1,6 @@
 //! Where plugin definitions come from: [`Origin`], [`PluginSource`] and the evaluated [`PluginDef`].
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use mlua::{Lua, Table};
@@ -65,6 +66,13 @@ impl PluginSource {
     }
 }
 
+/// Methods declared for a service, independently of any implementation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceContract {
+    pub required: Vec<String>,
+    pub optional: Vec<String>,
+}
+
 /// A loaded (evaluated) plugin definition.
 #[derive(Clone)]
 pub struct PluginDef {
@@ -75,6 +83,10 @@ pub struct PluginDef {
     pub env: Table,
     pub inject: Vec<String>,
     pub optional: Vec<String>,
+    /// Runtime-only dependencies, used for diagnostics and never for ordering.
+    pub runtime_inject: Vec<String>,
+    /// Service contracts declared by this definition, independently of provide/apply.
+    pub contracts: BTreeMap<String, ServiceContract>,
     pub provide: Vec<String>,
     /// `tags = { "provider", … }`: what kind of plugin it is (SPEC §3.5.1); `mare.builtins.profile
     /// = "minimal"` keeps the built-ins tagged `provider`

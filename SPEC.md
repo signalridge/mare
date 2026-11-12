@@ -229,7 +229,7 @@ return {
 - **VM 模型**：所有插件共用**一个主 Lua VM**（同 Neovim、Yazi、WezTerm），每个插件在自己的环境表里运行，互相隔离全局变量。服务在插件之间直接传 Lua table，不需要序列化。主 VM 和 TUI 跑在同一个单线程 tokio 运行时（`LocalSet`）上，以 actor 模式接收事件和调用（核心原语不能在这个线程上阻塞，见第 3.6 节第五部分）；Rust 其他部分（TUI、agent 运行器）通过 channel 向它投递事件和调用，再异步等待结果。只有子代理和 codemode 才另开新的 VM。
 - **ctx**：每个插件有独立的 ctx，注册的 hook、工具、命令、UI segment、后台任务都挂在它上面，dispose 时一并回收：撤销注册、释放 Lua 回调的 `RegistryKey`、通过 ctx 的取消令牌停止它启动的后台任务。
 - **错误隔离**：插件的定义、`apply`、包钩子或事件回调报错，只记日志并在 UI 上提示一次，不影响其他插件和主循环（细则见第 3.6 节第五部分）。
-- **服务**：`ctx:provide(name, impl)` / `inject`。同名服务的覆盖顺序和回落规则见第 3.6 节第五部分（Cordis 在同一作用域里重复注册直接报错，这里是 mare 自己的选择）。
+- **服务**：`ctx:provide(name, impl)` / `inject`。每个服务有独立契约，内置契约在 `types/mare/services/contracts.lua`；新服务在插件定义的 `contracts = { name = { required = { "method" }, optional = { "extension" } } }` 里声明，同名契约不能重复。注册前检查实现是否为表、必需方法是否为函数、可选方法存在时是否为函数；Lua `__index` 方法也有效。缺契约或不合规会拒绝注册并在 `/plugins` 和 `mare doctor` 报错，已有服务和 watcher 不变；之后成功注册清除该契约诊断。同名插件热重载仍先卸载旧实例、失败时尽力重新启动旧定义，不保证保留旧实例或状态，事务式重载与 R5 一起处理。同名服务的覆盖顺序和回落规则见第 3.6 节第五部分（Cordis 在同一作用域里重复注册直接报错，这里是 mare 自己的选择）。
 - **跟随服务而不依赖它**：`ctx:with_service(name, fn) -> stop()`（照 Cordis `ctx.inject(deps, callback)`，`vendor/cordis/src/registry.ts:300-302`）。服务可用时立即调用 `fn(svc, scope)`，之后每当有新的提供者成为当前提供者（重载、遮盖、回落）再调用一次；`scope` 是调用方的子 ctx，`svc` 是绑定到它的服务引用，`fn` 通过它们注册的东西在该提供者离开时（先于提供者自己的 dispose）、下次调用前、调用方 dispose 时撤销。调用方不随提供者重载（不是 `inject`）。`fn` 同步执行；服务已可用且没有旧作用域待清理时立即调用。替换提供者时先异步完成旧作用域清理，再调用当时最新的提供者；清理期间的连续替换可合并，故替换后的注册不保证在 `provide` 返回前完成。第一次调用的错误抛给调用方，之后的记为调用方插件的问题。
 - **事件分发的三种模式**：
   - `emit`：通知类事件，按顺序调用每个监听者，不关心返回值；

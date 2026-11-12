@@ -403,8 +403,5 @@ return function(D)
 		end
 	end)
 
-	ctx:provide("session", session)
-	reset()
-
-	return { load_file = load_file }
+	return { load_file = load_file, reset = reset }
 end

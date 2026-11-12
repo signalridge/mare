@@ -1,8 +1,10 @@
 //! The service registry: provide / inject and the proxy prelude that resolves on every access.
 
-use mlua::Value;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Kernel, Origin, ServiceEntry};
+use mlua::{Table, Value};
+
+use crate::{Kernel, Origin, ServiceContract, ServiceEntry};
 
 pub(crate) const PRELUDE: &str = r#"
 -- Service references resolve on every access and every call (SPEC §3.2): a proxy is bound to
@@ -58,6 +60,55 @@ end
 return make_proxy, function(f) resolve = f end
 "#;
 
+/// Read service contracts without inferring them from any provider implementation.
+pub(crate) fn parse_contracts(value: Value) -> mlua::Result<BTreeMap<String, ServiceContract>> {
+    let Value::Table(contracts) = value else {
+        return Err(mlua::Error::runtime("service contracts must be a table"));
+    };
+    let mut out = BTreeMap::new();
+    for entry in contracts.pairs::<String, Table>() {
+        let (name, contract) = entry?;
+        if name.is_empty() {
+            return Err(mlua::Error::runtime("service contract name is empty"));
+        }
+        for key in contract.clone().pairs::<String, Value>() {
+            let (key, _) = key?;
+            if key != "required" && key != "optional" {
+                return Err(mlua::Error::runtime(format!("service `{name}` contract has unknown field `{key}`")));
+            }
+        }
+        let list = |key: &str| -> mlua::Result<Vec<String>> {
+            let value: Value = contract.get(key)?;
+            match value {
+                Value::Nil => Ok(vec![]),
+                Value::Table(t) => {
+                    let count = t.clone().pairs::<Value, Value>().count();
+                    let methods = t.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?;
+                    if count != methods.len() {
+                        return Err(mlua::Error::runtime(format!(
+                            "service `{name}` contract `{key}` must be a dense list"
+                        )));
+                    }
+                    Ok(methods)
+                }
+                _ => Err(mlua::Error::runtime(format!("service `{name}` contract `{key}` must be a list"))),
+            }
+        };
+        let required = list("required")?;
+        let optional = list("optional")?;
+        let mut seen = BTreeSet::new();
+        for method in required.iter().chain(&optional) {
+            if method.is_empty() || !seen.insert(method) {
+                return Err(mlua::Error::runtime(format!(
+                    "service `{name}` contract has empty or duplicate method `{method}`"
+                )));
+            }
+        }
+        out.insert(name, ServiceContract { required, optional });
+    }
+    Ok(out)
+}
+
 impl Kernel {
     pub(crate) fn service_available(&self, name: &str) -> bool {
         self.st().services.get(name).map(|v| !v.is_empty()).unwrap_or(false)
@@ -66,25 +117,97 @@ impl Kernel {
     /// Register a service. The stack is ordered by origin priority (builtin < package < user <
     /// project, then load order) — not by apply order — so a user override always wins, even
     /// when the builtin it shadows is applied later or reloaded.
-    pub fn provide(&self, ctx: u64, name: &str, value: Value) -> mlua::Result<()> {
+    fn contract_problem(&self, plugin: &str, name: &str, error: Option<&str>) {
+        let prefix = format!("plugin {plugin} service contract `{name}`: ");
         let mut st = self.st();
-        let (rank, plugin) = match st.ctxs.get(&ctx) {
-            Some(c) if !c.disposed => (c.rank, c.plugin.clone()),
-            _ => return Err(mlua::Error::runtime("ctx is disposed")),
-        };
-        if plugin != "<root>" {
-            let names = st.provided.entry(plugin.clone()).or_default();
-            if !names.iter().any(|n| n == name) {
-                names.push(name.to_string());
-            }
+        st.problems.retain(|p| !p.starts_with(&prefix));
+        if let Some(error) = error {
+            st.problems.push(format!("{prefix}{error}"));
         }
-        if plugin != "<root>"
-            && let Some(d) = st.defs.iter().find(|d| d.name == plugin)
-            && !d.provide.iter().any(|p| p == name)
-        {
-            return Err(mlua::Error::runtime(format!(
-                "plugin `{plugin}` provides `{name}` but does not declare it in `provide`"
-            )));
+    }
+
+    /// Install built-in contracts before plugins start; they cannot be replaced by providers.
+    pub fn install_service_contracts(&self, contracts: Table) -> mlua::Result<()> {
+        let contracts = parse_contracts(Value::Table(contracts))?;
+        let mut st = self.st();
+        if !st.services.is_empty() || !st.contracts.is_empty() {
+            return Err(mlua::Error::runtime("service contracts must be installed before services"));
+        }
+        st.contracts = contracts;
+        Ok(())
+    }
+
+    pub fn provide(&self, ctx: u64, name: &str, value: Value) -> mlua::Result<()> {
+        let (rank, plugin, contract) = {
+            let mut st = self.st();
+            let (rank, plugin) = match st.ctxs.get(&ctx) {
+                Some(c) if !c.disposed => (c.rank, c.plugin.clone()),
+                _ => return Err(mlua::Error::runtime("ctx is disposed")),
+            };
+            if plugin != "<root>" {
+                let names = st.provided.entry(plugin.clone()).or_default();
+                if !names.iter().any(|n| n == name) {
+                    names.push(name.to_string());
+                }
+            }
+            if plugin != "<root>"
+                && let Some(d) = st.defs.iter().find(|d| d.name == plugin)
+                && !d.provide.iter().any(|p| p == name)
+            {
+                return Err(mlua::Error::runtime(format!(
+                    "plugin `{plugin}` provides `{name}` but does not declare it in `provide`"
+                )));
+            }
+            let declarations: Vec<&ServiceContract> = st
+                .contracts
+                .get(name)
+                .into_iter()
+                .chain(st.defs.iter().filter_map(|d| d.contracts.get(name)))
+                .collect();
+            let contract = match declarations.as_slice() {
+                [one] => Ok((*one).clone()),
+                [] => Err(format!("service `{name}` has no declared contract")),
+                _ => Err(format!("service `{name}` has multiple declared contracts")),
+            };
+            (rank, plugin, contract)
+        };
+        let contract = match contract {
+            Ok(contract) => contract,
+            Err(message) => {
+                self.contract_problem(&plugin, name, Some(&message));
+                return Err(mlua::Error::runtime(message));
+            }
+        };
+        // Table::get performs Lua indexing, including __index. Do not hold the kernel lock:
+        // an __index function may call back into the kernel.
+        let validate = || -> mlua::Result<()> {
+            let Value::Table(table) = &value else {
+                return Err(mlua::Error::runtime(format!("service `{name}` must be a table")));
+            };
+            for method in &contract.required {
+                if !matches!(table.get::<Value>(method.as_str())?, Value::Function(_)) {
+                    return Err(mlua::Error::runtime(format!(
+                        "service `{name}` requires method `{method}` (function)"
+                    )));
+                }
+            }
+            for method in &contract.optional {
+                if !matches!(table.get::<Value>(method.as_str())?, Value::Nil | Value::Function(_)) {
+                    return Err(mlua::Error::runtime(format!(
+                        "service `{name}` optional method `{method}` must be a function"
+                    )));
+                }
+            }
+            Ok(())
+        };
+        if let Err(e) = validate() {
+            self.contract_problem(&plugin, name, Some(&e.to_string()));
+            return Err(e);
+        }
+        self.contract_problem(&plugin, name, None);
+        let mut st = self.st();
+        if !st.ctxs.get(&ctx).is_some_and(|c| !c.disposed) {
+            return Err(mlua::Error::runtime("ctx is disposed"));
         }
         let seq = st.next_id;
         st.next_id += 1;
@@ -92,7 +215,6 @@ impl Kernel {
         let pos = v.iter().position(|e| e.rank > rank).unwrap_or(v.len());
         v.insert(pos, ServiceEntry { ctx, seq, rank, value });
         drop(st);
-        // `ctx:with_service` callbacks follow the new top provider
         self.watchers_follow(name);
         Ok(())
     }

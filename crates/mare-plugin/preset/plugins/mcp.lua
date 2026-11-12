@@ -69,6 +69,7 @@ end
 
 return {
 	name = "mcp",
+	_runtime_inject = { "codemode", "agent", "llm" },
 	inject = { "tools" },
 	optional = { "commands", "context", "codemode", "agent", "llm" },
 	provide = { "mcp" },

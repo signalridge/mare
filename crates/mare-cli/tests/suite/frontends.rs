@@ -575,7 +575,7 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
       all[#all + 1] = cur
     end
     open("stub-")
-    ctx:provide("session", {
+    ctx:provide("session", setmetatable({
       info = function() return { id = cur.id, path = cur.path, count = 0 } end,
       new = function() open("stub-") end,
       list = function()
@@ -587,7 +587,7 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
       fork = function() open("fork-") end,
       entries = function() return { { id = "e1", type = "message", from = cur.id } } end,
       leaf = function() return "e1" end,
-    })
+    }, { __index = function() return function() end end }))
   end,
 }"#,
     )

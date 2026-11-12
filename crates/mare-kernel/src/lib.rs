@@ -35,7 +35,7 @@ pub use lua_env::watchdog::install_watchdog;
 pub use plugins::ctx_api::{DEFAULT_POLICY_TIMEOUT, root_ctx};
 pub use plugins::overrides::OverrideRefusal;
 pub use plugins::reload::ReloadReport;
-pub use source::{Declared, Origin, PluginDef, PluginSource};
+pub use source::{Declared, Origin, PluginDef, PluginSource, ServiceContract};
 
 struct Listener {
     id: u64,
@@ -100,6 +100,8 @@ struct State {
     order: Vec<String>,
     listeners: HashMap<String, Vec<Listener>>,
     services: HashMap<String, Vec<ServiceEntry>>,
+    /// Built-in service contracts loaded independently of provider implementations.
+    contracts: std::collections::BTreeMap<String, ServiceContract>,
     watchers: Vec<Watcher>,
     /// plugin name -> the services it called `ctx:provide` for since its latest apply, declared
     /// or not (refused): kept after a failure, so the host can tell a failed replacement of a

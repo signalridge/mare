@@ -241,6 +241,7 @@ return {
 		-- permissions), follow this service with `ctx:with_service("context", ...)`: their sections
 		-- are registered here, during `provide`. Not an optional dependency the other way:
 		-- `/reload context` must not reload them.
+		require("context.slash")(D)
 		ctx:provide("context", context)
 
 		-- subdirectory instruction files (SPEC §3.3; context.instructions), registered here so
@@ -248,7 +249,6 @@ return {
 		ctx:on("session/changed", D.instructions.reset_included)
 		ctx:on("tool/after", D.instructions.subdir_instructions)
 
-		require("context.slash")(D)
 		require("context.report")(D)
 	end,
 }

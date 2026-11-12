@@ -164,7 +164,7 @@ function Ctx:problems() end
 
 --- What a wire tells other plugins about itself (`llm:register_wire`).
 ---@class mare.WireDescribe
----@field route? string the params route its requests use (`llm:apply_params(…, route)`)
+---@field route? string the params route its requests use (resolved by `llm:apply_params`)
 ---@field path? string appended to a gateway route's address ("/responses", "/v1/messages")
 ---@field auth? string[] the key styles it sends, the default first ("bearer", "x-api-key")
 
@@ -173,6 +173,8 @@ function Ctx:problems() end
 ---@field inject? string[] required services
 ---@field optional? string[] optional services (applied after their providers)
 ---@field provide? string[]
+--- Independent contracts for newly defined services; built-in contracts cannot be redeclared.
+---@field contracts? table<string, {required?: string[], optional?: string[]}>
 --- What kind of plugin it is, read without running it. `"provider"`: a model provider —
 --- `mare.builtins.profile = "minimal"` keeps every built-in tagged so. `mare.plugins.declaring
 --- ("tags", tag)` lists the plugins with a tag.

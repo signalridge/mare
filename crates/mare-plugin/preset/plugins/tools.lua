@@ -13,6 +13,7 @@ local MAX_BYTES = 50 * 1024
 
 return {
 	name = "tools",
+	_runtime_inject = { "session" },
 	-- config functions this plugin offers to init.lua (installed by the core before init.lua runs)
 	config_api = {
 		--- mare.tool.command { name, description, command = {..., "{param}"}, params }

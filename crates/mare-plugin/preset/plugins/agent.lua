@@ -21,6 +21,7 @@
 
 return {
 	name = "agent",
+	_runtime_inject = { "compact", "session" },
 	inject = { "llm", "tools" },
 	optional = { "context" },
 	provide = { "agent" },

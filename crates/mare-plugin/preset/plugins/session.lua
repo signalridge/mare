@@ -18,6 +18,7 @@
 
 return {
 	name = "session",
+	_runtime_inject = { "compact" },
 	inject = { "agent" },
 	optional = { "commands", "llm" },
 	provide = { "session" },
@@ -89,5 +90,7 @@ return {
 			D.rewind = require("session.rewind")(D)
 			require("session.commands")(D)
 		end
+		ctx:provide("session", session)
+		D.lifecycle.reset()
 	end,
 }

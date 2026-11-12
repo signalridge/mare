@@ -138,6 +138,12 @@ impl Host {
             mare_shared::profile::mark("packages");
         }
         let kernel = Kernel::new(lua, config.clone())?;
+        let contracts: mlua::Table = kernel
+            .lua()
+            .load(mare_plugin::service_contracts_lua().as_ref())
+            .set_name("@builtin/service-contracts")
+            .eval()?;
+        kernel.install_service_contracts(contracts)?;
         // SPEC §3.3: a failed plugin blocks requests only when it is essential, required or
         // from a package ([`PluginFailure::new`]); the others are warnings
         let mut failures: Vec<PluginFailure> = vec![];

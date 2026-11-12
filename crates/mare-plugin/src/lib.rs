@@ -49,6 +49,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/proc.lua", mare_macro::preset_text!("types/mare/proc.lua")),
         ("mare/services/agent.lua", mare_macro::preset_text!("types/mare/services/agent.lua")),
         ("mare/services/ctx.lua", mare_macro::preset_text!("types/mare/services/ctx.lua")),
+        ("mare/services/contracts.lua", mare_macro::preset_text!("types/mare/services/contracts.lua")),
         ("mare/services/extras.lua", mare_macro::preset_text!("types/mare/services/extras.lua")),
         ("mare/services/llm.lua", mare_macro::preset_text!("types/mare/services/llm.lua")),
         ("mare/services/session.lua", mare_macro::preset_text!("types/mare/services/session.lua")),
@@ -58,6 +59,11 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/text.lua", mare_macro::preset_text!("types/mare/text.lua")),
         ("mare/ui.lua", mare_macro::preset_text!("types/mare/ui.lua")),
     ]
+}
+
+/// Built-in service method contracts, loaded by the host before plugin activation.
+pub fn service_contracts_lua() -> std::borrow::Cow<'static, str> {
+    mare_macro::preset_text!("types/mare/services/contracts.lua")
 }
 
 pub struct Env {

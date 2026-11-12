@@ -62,7 +62,7 @@ async fn reload_picks_up_edited_lua_modules() {
         std::fs::write(
             pdir.join("init.lua"),
             r#"return { name = "review", override = true, provide = { "review" }, apply = function(ctx)
-                 ctx:provide("review", { run = function() return require("review.run").go() end })
+                 ctx:provide("review", { run = function() return require("review.run").go() end, viewer = function() end })
                end }"#,
         )
         .unwrap();
@@ -91,7 +91,7 @@ fn write_bumped(path: &std::path::Path, code: &str, secs: u64) {
     std::fs::File::options().write(true).open(path).unwrap().set_modified(t).unwrap();
 }
 
-const COUNTER: &str = r#"return { name = "rel", provide = { "rel" }, apply = function(ctx)
+const COUNTER: &str = r#"return { name = "rel", provide = { "rel" }, contracts = { rel = { required = { "v" } } }, apply = function(ctx)
     mare._applies = (mare._applies or 0) + 1
     ctx:provide("rel", { v = function() return "v1" end })
   end }"#;
@@ -104,7 +104,7 @@ async fn required_modules_run_in_their_plugin_environment() {
         std::fs::create_dir_all(pdir.join("lua/envp")).unwrap();
         std::fs::write(
             pdir.join("init.lua"),
-            r#"return { name = "envp", provide = { "envp" }, apply = function(ctx)
+            r#"return { name = "envp", provide = { "envp" }, contracts = { envp = { required = { "get" } } }, apply = function(ctx)
                  PLUGIN_ONLY = "yes" -- a top-level global write is refused (SPEC §3.2.1)
                  ctx:provide("envp", { get = function() return require("envp.m").get() end })
                end }"#,
@@ -158,7 +158,7 @@ async fn reload_whose_apply_fails_reenables_the_previous_definition() {
         let f = pdir.join("rel.lua");
         std::fs::write(&f, COUNTER).unwrap();
         let h = env.host().user_plugins().build().await;
-        write_bumped(&f, r#"return { name = "rel", provide = { "rel" }, apply = function() error("boom") end }"#, 2);
+        write_bumped(&f, r#"return { name = "rel", provide = { "rel" }, contracts = { rel = { required = { "v" } } }, apply = function() error("boom") end }"#, 2);
         let applied = h.kernel.reload(Some("rel")).await.unwrap();
         assert_eq!(applied, vec!["rel".to_string()]);
         // the old definition came back as a fresh instance (applied a second time)
@@ -183,7 +183,7 @@ async fn full_reload_whose_apply_fails_keeps_the_plugin_running() {
         let f = pdir.join("rel.lua");
         std::fs::write(&f, COUNTER).unwrap();
         let h = env.host().user_plugins().build().await;
-        write_bumped(&f, r#"return { name = "rel", provide = { "rel" }, apply = function() error("boom") end }"#, 2);
+        write_bumped(&f, r#"return { name = "rel", provide = { "rel" }, contracts = { rel = { required = { "v" } } }, apply = function() error("boom") end }"#, 2);
         let out = h.reload_all().await.unwrap();
         assert!(out["notices"].to_string().contains("boom"), "{out}");
         assert!(h.kernel.is_active("rel"), "never left unloaded");

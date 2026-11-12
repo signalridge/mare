@@ -102,6 +102,11 @@ impl Kernel {
         };
         let inject = list("inject")?;
         let optional = list("optional")?;
+        let runtime_inject = list("_runtime_inject")?;
+        let contracts = match table.get::<Value>("contracts")? {
+            Value::Nil => Default::default(),
+            value => crate::dispatch::services::parse_contracts(value)?,
+        };
         let provide = list("provide")?;
         let tags = list("tags")?;
         let wires = list("wires")?;
@@ -113,6 +118,8 @@ impl Kernel {
             env,
             inject,
             optional,
+            runtime_inject,
+            contracts,
             provide,
             tags,
             wires,

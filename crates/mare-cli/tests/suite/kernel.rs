@@ -71,7 +71,19 @@ fn kernel() -> Kernel {
         args: serde_json::Value::Null,
     };
     lua::install(&l, &env).unwrap();
-    Kernel::new(l, Default::default()).unwrap()
+    let k = Kernel::new(l, Default::default()).unwrap();
+    let contracts = k
+        .lua()
+        .load(
+            r#"return {
+      registry = { required = { "add", "count" } },
+      svc = {}, base = {}, x = {}, y = {}, rapid = {},
+    }"#,
+        )
+        .eval()
+        .unwrap();
+    k.install_service_contracts(contracts).unwrap();
+    k
 }
 
 #[tokio::test]
@@ -907,4 +919,83 @@ async fn with_service_returns_to_original_provider_after_cleanup() {
             assert_eq!(events(), "start A,cleanup begin,cleanup end,start A");
         })
         .await;
+}
+
+#[tokio::test]
+async fn service_contract_rejects_invalid_replacements_before_notifying_watchers() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let schema = src(
+                "schema",
+                r#"return { name = "schema", contracts = {
+          example = { required = { "run" }, optional = { "extra" } }
+        } }"#,
+            );
+            let old = src_at(
+                "old",
+                Origin::Builtin,
+                r#"return { name = "old", provide = { "example" }, apply = function(ctx)
+          ctx:provide("example", { run = function() return "old" end })
+        end }"#,
+            );
+            let candidate = src(
+                "candidate",
+                r#"return { name = "candidate", provide = { "example" }, apply = function(ctx)
+          mare._contract_ctx = ctx
+          ctx:with_service("example", function() mare._contract_watch = (mare._contract_watch or 0) + 1 end)
+        end }"#,
+            );
+            k.set_defs(vec![k.load_def(&schema).unwrap(), k.load_def(&old).unwrap(), k.load_def(&candidate).unwrap()]);
+            k.start().await.unwrap();
+            let (missing, missing_error, bad_optional, optional_error, old_value, watched): (bool, String, bool, String, String, i64) = k
+                .lua()
+                .load(
+                    r#"
+          local a, ae = pcall(function() mare._contract_ctx:provide("example", {}) end)
+          local b, be = pcall(function() mare._contract_ctx:provide("example", { run = function() end, extra = false }) end)
+          return a, tostring(ae), b, tostring(be), mare._contract_ctx:service("example").run(), mare._contract_watch
+        "#,
+                )
+                .eval()
+                .unwrap();
+            assert!(!missing && !bad_optional);
+            assert!(missing_error.contains("requires method `run`") && optional_error.contains("optional method `extra`"));
+            assert_eq!(old_value, "old");
+            assert_eq!(watched, 1, "rejected registrations must not notify watchers");
+            let problems = k.problems().join("\n");
+            assert!(problems.contains("optional method `extra`"), "latest rejection remains visible: {problems}");
+            let result: (bool, String) = k
+                .lua()
+                .load(
+                    r#"
+          local ok = pcall(function() mare._contract_ctx:provide("example", setmetatable({}, {
+            __index = function(_, name)
+              assert(mare._contract_ctx:service("example")) -- re-enter the kernel while indexing
+              if name == "run" then return function() return "new" end end
+            end
+          })) end)
+          return ok, mare._contract_ctx:service("example").run()
+        "#,
+                )
+                .eval()
+                .unwrap();
+            assert_eq!(result, (true, "new".into()), "__index methods satisfy the contract");
+            assert!(!k.problems().iter().any(|p| p.contains("service contract `example`")), "success clears the stale diagnostic");
+        })
+        .await
+}
+
+#[test]
+fn service_contract_declarations_are_strict() {
+    let k = kernel();
+    for code in [
+        r#"return { name = "bad", contracts = { x = { required = "run" } } }"#,
+        r#"return { name = "bad", contracts = { x = { required = { [2] = "run" } } } }"#,
+        r#"return { name = "bad", contracts = { x = { required = { "run" }, optional = { "run" } } } }"#,
+        r#"return { name = "bad", contracts = { x = { requred = { "run" } } } }"#,
+    ] {
+        let err = k.load_def(&src("bad", code)).err();
+        assert!(err.is_some(), "must reject invalid contract: {code}");
+    }
 }
