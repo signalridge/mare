@@ -22,12 +22,9 @@ async fn git_and_mare_metadata_stay_read_only_until_write_git_is_granted() {
         assert!(!git, ".git is read-only inside the workspace");
         assert!(why.contains("write:.git"), "the denial names the scope to request: {why}");
         assert!(src, "the rest of the workspace stays writable");
-        assert!(!mare_dir, ".mare is read-only, even before it exists");
+        assert!(mare_dir, "an absent .mare is not a protected path");
         assert!(granted, "an explicit write:.git grant makes it writable");
 
-        // Keep the missing-path policy assertion above, then create its mount target so the
-        // bubblewrap process-level test exercises strict protection without accepting a gap.
-        std::fs::create_dir(env.cwd.join(".mare")).unwrap();
         // the kernel profile agrees (Seatbelt / bubblewrap carve-outs), not just the policy layer
         let mech: String = eval(&h, "return mare.proc.sandbox.capabilities().mechanism").await;
         if mech == "seatbelt" || mech == "bwrap" {
@@ -45,6 +42,73 @@ async fn git_and_mare_metadata_stay_read_only_until_write_git_is_granted() {
         h.shutdown().await;
     })
     .await
+}
+
+/// When the backend cannot protect existing metadata, shell calls need informed approval.
+#[tokio::test]
+async fn unavailable_protected_path_capability_requires_per_command_approval() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_SANDBOX_CAPS", "fs_read,fs_write,net_block,net_proxy,unix_socket");
+        let h = host(&env, true, json!({ "network": true, "rules": [
+            { "argv": ["printf", "ordinary"], "decision": "allow" }
+        ] }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let initial: String = eval(&h, r#"return VOTE(BASH("printf ordinary")).decision"#).await;
+        assert_eq!(initial, "allow", "an empty workspace remains usable without approval");
+        std::fs::create_dir(env.cwd.join(".git")).unwrap();
+        let (first, reason, saved, same, other): (String, String, bool, String, String) = eval(&h, r#"
+            local c = BASH("printf ordinary")
+            local first = VOTE(c)
+            local accepted = false
+            if type(first.sandbox) == "table" then
+              for _, name in ipairs(first.sandbox.accept_partial or {}) do if name == "fs_protect" then accepted = true end end
+            end
+            C:emit("tool/approval-result", { call = c, decision = "allow_session" })
+            return first.decision, tostring(first.reason), accepted,
+                   VOTE(BASH("printf ordinary")).decision, VOTE(BASH("printf different")).decision"#).await;
+        assert_eq!(first, "ask");
+        assert!(reason.contains(".git") && reason.contains(".mare"), "{reason}");
+        assert!(saved, "approved execution must explicitly accept the capability gap");
+        assert_eq!((same.as_str(), other.as_str()), ("allow", "ask"));
+        h.shutdown().await;
+    }).await
+}
+
+/// Approval is meaningful only if denial stops the command and approval runs it as PARTIAL.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn approved_metadata_gap_runs_partial_and_denial_never_runs() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_SANDBOX_CAPS", "fs_read,fs_write,net_block,net_proxy,unix_socket");
+        std::fs::create_dir(env.cwd.join(".git")).unwrap();
+        let h = host(&env, true, json!({ "network": true }), json!({ "no_session": true })).await;
+        let (denied, unavailable, granted, partial, prompt, background, background_partial): (bool, bool, String, String, String, String, String) = eval(&h, r#"
+            local function call(id, file, decision)
+              local result = T:execute(nil, { id = id, name = "bash", arguments = { command = "printf ok > " .. file } }, {
+                approve = function(_, _, verdict) PROMPT = verdict.reason; return { decision = decision } end,
+              })
+              return result
+            end
+            local no = call("no", "denied.txt", "deny")
+            local none = T:execute(nil, { id = "none", name = "bash", arguments = { command = "printf no > unavailable.txt" } }, {})
+            local yes = call("yes", "allowed.txt", "allow")
+            local bg = T:execute(nil, { id = "bg", name = "bash", arguments = { command = "sleep 0.1", run_in_background = true } }, {
+              approve = function() return { decision = "allow" } end,
+            })
+            return no.refused == true, none.refused == true, tostring(yes.content), tostring(yes.details and yes.details.sandbox and yes.details.sandbox.enforcement),
+                   tostring(PROMPT), tostring(bg.content), tostring(bg.details and bg.details.sandbox and bg.details.sandbox.enforcement)"#).await;
+        assert!(denied && !env.cwd.join("denied.txt").exists());
+        assert!(unavailable && !env.cwd.join("unavailable.txt").exists(), "headless calls must not silently run");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("allowed.txt")).unwrap(), "ok", "{granted}");
+        assert_eq!(partial, "partial", "{granted}");
+        assert!(granted.contains("[sandbox: PARTIAL") && granted.contains("fs_protect"), "{granted}");
+        assert!(prompt.contains(".git") && prompt.contains(".mare"), "{prompt}");
+        assert_eq!(background_partial, "partial", "{background}");
+        assert!(background.contains("[sandbox: PARTIAL") && background.contains("fs_protect"), "{background}");
+        h.shutdown().await;
+    }).await
 }
 
 #[tokio::test]

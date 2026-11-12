@@ -27,7 +27,6 @@ async fn sub_agent_cannot_widen_the_inherited_preset() {
 async fn concurrent_child_policies_do_not_change_parent_or_siblings() {
     local(async {
         let env = TestEnv::new().await;
-        env.protected_paths();
         let first_dir = env.cwd.join("child-one");
         let second_dir = env.cwd.join("child-two");
         std::fs::create_dir(&first_dir).unwrap();

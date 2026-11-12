@@ -41,7 +41,6 @@ async fn targeted_hint_only_with_sandbox_evidence() {
 async fn a_denied_write_in_the_persistent_shell_names_the_path() {
     local(async {
         let env = TestEnv::new().await;
-        env.protected_paths();
         let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
         let mech: String = eval(&h, "return mare.proc.sandbox.capabilities().mechanism").await;
         if mech == "none" || cfg!(windows) {
@@ -118,7 +117,9 @@ async fn a_tier_without_network_control_runs_partial_unless_strict_is_configured
 #[tokio::test]
 async fn accepted_protected_path_gap_is_badged_partial() {
     local(async {
-        let env = TestEnv::new().await;
+        let mut env = TestEnv::new().await;
+        std::fs::create_dir(env.cwd.join(".git")).unwrap();
+        env.set_var("MARE_SANDBOX_CAPS", "fs_read,fs_write,net_block,net_proxy,unix_socket");
         let h = host(
             &env,
             true,

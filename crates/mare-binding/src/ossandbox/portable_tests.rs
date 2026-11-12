@@ -62,29 +62,28 @@ fn windows_enhanced_does_not_claim_per_call_network_isolation() {
     assert!(!caps.contains(&Cap::NetProxy), "proxy policy is not bound to a call: {caps:?}");
 }
 
-/// Protected workspace metadata must participate in capability matching (S7).
+/// Only existing protected workspace metadata requires process-level enforcement (S7).
 #[test]
-fn workspace_write_requires_process_level_protected_path_enforcement() {
+fn existing_protected_paths_participate_in_capability_matching() {
     let dir = tempfile::tempdir().unwrap();
     let policy = Policy::build(Level::WorkspaceWrite, dir.path(), None, &mlua::Value::Boolean(true)).unwrap();
-    let required: Vec<_> = policy.required().into_iter().map(|cap| cap.name()).collect();
-    assert!(required.contains(&"fs_protect"), "protected subpaths missing from requirements: {required:?}");
+    assert!(!policy.required().contains(&Cap::FsProtect), "an empty workspace has no protected metadata");
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    assert!(policy.required().contains(&Cap::FsProtect));
     for backend in [Backend::Landlock { partial: false }, Backend::WinAcl, Backend::WinUser] {
-        let missing: Vec<_> = policy.missing(backend).into_iter().map(|cap| cap.name()).collect();
-        assert!(missing.contains(&"fs_protect"), "{backend:?} falsely claims protection: {missing:?}");
+        assert!(policy.missing(backend).contains(&Cap::FsProtect), "{backend:?} falsely claims protection");
     }
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn bubblewrap_cannot_claim_protected_paths_when_a_mount_target_is_missing_or_a_symlink() {
+fn bubblewrap_requires_safe_mounts_only_for_existing_protected_paths() {
     let dir = tempfile::tempdir().unwrap();
     let p = Policy::build(Level::WorkspaceWrite, dir.path(), None, &mlua::Value::Boolean(true)).unwrap();
-    assert!(p.missing(Backend::Bwrap).contains(&Cap::FsProtect));
+    assert!(!p.required().contains(&Cap::FsProtect));
     std::fs::create_dir(dir.path().join(".git")).unwrap();
-    std::fs::create_dir(dir.path().join(".mare")).unwrap();
+    assert!(p.required().contains(&Cap::FsProtect));
     assert!(!p.missing(Backend::Bwrap).contains(&Cap::FsProtect));
-    std::fs::remove_dir(dir.path().join(".mare")).unwrap();
     std::os::unix::fs::symlink(dir.path().join(".git"), dir.path().join(".mare")).unwrap();
     assert!(p.missing(Backend::Bwrap).contains(&Cap::FsProtect));
     let readonly = Policy::build(Level::ReadOnly, dir.path(), None, &mlua::Value::Boolean(true)).unwrap();

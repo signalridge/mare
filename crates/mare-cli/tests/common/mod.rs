@@ -52,12 +52,6 @@ impl TestEnv {
         env
     }
 
-    /// Prepare existing protected paths when a test needs a fully enforceable workspace policy.
-    pub fn protected_paths(&self) {
-        std::fs::create_dir_all(self.cwd.join(".git")).unwrap();
-        std::fs::create_dir_all(self.cwd.join(".mare")).unwrap();
-    }
-
     /// Set an environment variable for this test only (removed on drop).
     pub fn set_var(&mut self, k: &str, v: impl AsRef<std::ffi::OsStr>) {
         // SAFETY: tests touching the environment hold the global lock (or run in their own process)

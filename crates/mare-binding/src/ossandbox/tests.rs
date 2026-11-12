@@ -168,7 +168,9 @@ fn link_dotdot_resolves_like_the_kernel_and_is_refused() {
         assert!(!p.can_write(&ws_dir.join(".GIT/config")));
     }
     assert!(!p.can_write(&ws_dir.join(".git/config")));
-    // .mare is protected before it exists
+    // The user chose to protect only existing metadata directories.
+    assert!(p.can_write(&ws_dir.join(".mare/init.lua")));
+    std::fs::create_dir(ws_dir.join(".mare")).unwrap();
     assert!(!p.can_write(&ws_dir.join(".mare/init.lua")));
 }
 

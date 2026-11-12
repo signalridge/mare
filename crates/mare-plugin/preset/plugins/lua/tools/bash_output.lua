@@ -40,7 +40,17 @@ return function(D)
 		raw = raw or ""
 		return mare.text.sanitize(raw), string.find(raw, "\0", 1, true) ~= nil
 	end
+	local function partial_note(report)
+		if report and report.enforcement == "partial" then
+			return "[sandbox: PARTIAL; unavailable: " .. table.concat(report.unavailable or {}, ", ") .. "]"
+		end
+	end
 	local function bash_result(a, r, spill)
+		local partial = partial_note(r.sandbox)
+		if partial then
+			r.notes = r.notes or {}
+			r.notes[#r.notes + 1] = partial
+		end
 		local out = r.out
 		-- Git Bash/MSYS can't initialise under the Windows sandbox's restricted token
 		-- (openai/codex#15016): a coded error naming the way out, not a raw runtime crash
@@ -180,6 +190,7 @@ return function(D)
 		new_spill = new_spill,
 		clean_output = clean_output,
 		bash_result = bash_result,
+		partial_note = partial_note,
 		input_prompt_hint = input_prompt_hint,
 		new_output_acc = new_output_acc,
 	}

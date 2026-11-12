@@ -13,6 +13,49 @@ return function(D)
 	ctx:on("tool/before", function(call, info)
 		shared.refresh() -- rules another session or this session's parent saved since
 		local v = vote(call, info or {})
+		-- A shell may write metadata indirectly (scripts, tools, aliases, variables). When the
+		-- backend cannot protect existing paths, require informed approval for the exact call.
+		if v.decision ~= "deny" and D.vote.SHELL_TOOLS[call.name] then
+			local policy
+			if v.sandbox == nil then
+				policy = mare.proc.sandbox.current()
+			else
+				policy = mare.proc.sandbox.policy(v.sandbox, call.cwd)
+			end
+			local gap = false
+			for _, cap in ipairs(policy and policy.unavailable or {}) do
+				if cap == "fs_protect" then
+					gap = true
+				end
+			end
+			if gap then
+				local key = "fs-protect|"
+					.. mare.crypto.sha256(mare.json.encode({
+						name = call.name,
+						cwd = call.cwd or mare.cwd,
+						arguments = call.arguments or {},
+					}))
+				local accepted = false
+				policy.accept_partial = policy.accept_partial or {}
+				for _, cap in ipairs(policy.accept_partial) do
+					if cap == "fs_protect" then
+						accepted = true
+					end
+				end
+				if not accepted then
+					policy.accept_partial[#policy.accept_partial + 1] = "fs_protect"
+				end
+				v.sandbox = policy
+				if v.decision ~= "allow" or not P.session_cache[key] then
+					local reason = "This sandbox cannot protect existing .git/.mare paths; this command may modify them"
+					v.reason = v.reason and (v.reason .. " · " .. reason) or reason
+					v.decision = "ask"
+					v.original_key, v.key = v.key, key
+					-- A normal saved argv rule does not express acceptance of this capability gap.
+					v.amendment = nil
+				end
+			end
+		end
 		-- other plugins (org policy…) vote on the verdict: a policy event, so they can only
 		-- tighten it (allow → ask → deny); an error, timeout or invalid vote counts as deny
 		-- (SPEC §3.2: security-relevant extension points never use waterfall/bail)
@@ -65,6 +108,9 @@ return function(D)
 		end
 		if v and (d == "allow_session" or d == "allow_amend") then
 			P.session_cache[v.key] = true
+			if v.original_key then
+				P.session_cache[v.original_key] = true
+			end
 		end
 		-- approved escalation scopes, per kind (Codex handlers/mod.rs): the approval is
 		-- intersected with the request first; "allow" alone covers this call only

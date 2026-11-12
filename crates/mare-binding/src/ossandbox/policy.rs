@@ -190,25 +190,28 @@ impl Policy {
         Ok(())
     }
 
-    /// Read-only subpaths inside the workspace roots (SPEC §5.9 part one, after Codex
-    /// `default_read_only_subpaths_for_writable_root`): `<root>/.git` (a directory, or a
-    /// worktree/submodule `.git` file plus the gitdir it points to) and `<root>/.mare` (protected
-    /// even before it exists, so creating project plugins/config goes through approval).
+    /// Existing read-only subpaths inside workspace roots (SPEC §5.9 part one): `<root>/.git`
+    /// (including a worktree pointer's gitdir) and `<root>/.mare`. Missing paths are not protected.
     pub fn protected_subpaths(&self) -> Vec<PathBuf> {
         let mut out = vec![];
         for root in self.workspace_roots() {
             let git = root.join(".git");
-            if git.is_file() {
-                if let Some(gitdir) = gitdir_from_file(&git) {
+            let exists_or_unknown = |p: &Path| match std::fs::symlink_metadata(p) {
+                Ok(_) => true,
+                Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+            };
+            if exists_or_unknown(&git) {
+                if git.is_file()
+                    && let Some(gitdir) = gitdir_from_file(&git)
+                {
                     out.push(gitdir);
                 }
                 out.push(git);
-            } else {
-                // a directory, or protected before it exists (Codex protected create targets:
-                // a sandboxed `git init` would otherwise plant hooks)
-                out.push(git);
             }
-            out.push(root.join(".mare"));
+            let mare = root.join(".mare");
+            if exists_or_unknown(&mare) {
+                out.push(mare);
+            }
         }
         dedup(out)
     }

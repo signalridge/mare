@@ -8,7 +8,15 @@ return function(D)
 	local shell_config = D.shell_env.shell_config
 	local new_spill, clean_output, bash_result =
 		D.bash_output.new_spill, D.bash_output.clean_output, D.bash_output.bash_result
-	local input_prompt_hint, new_output_acc = D.bash_output.input_prompt_hint, D.bash_output.new_output_acc
+	local input_prompt_hint, new_output_acc, partial_note =
+		D.bash_output.input_prompt_hint, D.bash_output.new_output_acc, D.bash_output.partial_note
+	local function sandbox_report(handle)
+		if not handle or not handle.sandbox then
+			return nil
+		end
+		local ok, report = pcall(handle.sandbox, handle)
+		return ok and report or nil
+	end
 
 	-- the bash tool's carried-over working directory (see bash_with_cwd below)
 	local start_cwd = mare.cwd
@@ -125,10 +133,13 @@ return function(D)
 			return { content = "Could not start the command: " .. tostring(err), is_error = true }
 		end
 		if a.run_in_background then
+			local report = sandbox_report(job.handle)
+			local partial = partial_note(report)
 			return {
 				content = ("Started background job %s. You will be notified when it finishes; "):format(job.id)
-					.. ("read its output any time with job_output(%q)."):format(job.id),
-				details = { job_id = job.id },
+					.. ("read its output any time with job_output(%q)."):format(job.id)
+					.. (partial and ("\n" .. partial) or ""),
+				details = { job_id = job.id, sandbox = report },
 			}
 		end
 		local h = job.handle
@@ -201,9 +212,11 @@ return function(D)
 			else
 				head = ("[still running after %dms; moved to background job %s]"):format(limit, job.id)
 			end
+			local report = sandbox_report(h)
+			local partial = partial_note(report)
 			return {
-				content = head .. (out ~= "" and ("\n" .. out) or ""),
-				details = { output = out, job_id = job.id },
+				content = head .. (out ~= "" and ("\n" .. out) or "") .. (partial and ("\n" .. partial) or ""),
+				details = { output = out, job_id = job.id, sandbox = report },
 			}
 		end
 		local r = h:read({ max_bytes = cfg.bash_read_bytes })
@@ -483,6 +496,7 @@ return function(D)
 			end
 			local res = acc:result()
 			res.out = string.gsub(res.out, "^\r?\n", "")
+			res.sandbox = sandbox_report(h)
 			return res
 		end
 		--- After the move to the background: a job handle for this one command, not for the

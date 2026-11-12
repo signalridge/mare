@@ -33,30 +33,10 @@ pub struct Prepared {
     pub backend: Backend,
     /// Windows: capability SIDs granted on the writable roots (the runner restricts to them)
     pub win_sids: Vec<String>,
-    /// Protected paths (`.git`, `.mare`) that didn't exist when the command started, on backends
-    /// that can't mount over a missing path (bwrap, Landlock, Windows): if the command creates
-    /// one it is removed when the command ends (Codex linux-sandbox protected create targets +
-    /// `cleanup_protected_create_targets`)
-    pub protected_missing: Vec<PathBuf>,
     /// Linux bubblewrap with a filtered network: the bridge from the command's loopback-only
     /// network namespace to `proxy` (SPEC §5.9 `net_proxy`; [`super::netns`])
     #[cfg(target_os = "linux")]
     pub netns: Option<super::netns::NetnsBridge>,
-}
-
-impl Drop for Prepared {
-    fn drop(&mut self) {
-        for p in &self.protected_missing {
-            let Ok(m) = std::fs::symlink_metadata(p) else { continue };
-            let r = if m.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
-            tracing::warn!(
-                "sandbox: a command created the protected path {} — removed ({})",
-                p.display(),
-                if r.is_ok() { "ok" } else { "failed" }
-            );
-            let _ = r;
-        }
-    }
 }
 
 impl Prepared {
@@ -124,25 +104,12 @@ impl Prepared {
                 rt_err(format!("{}granting the sandbox accounts: {e}", crate::winsandbox::RUNNER_SIGNATURE))
             })?;
         }
-        // Seatbelt denies the protected paths by name, existing or not; the other backends can't
-        // mount over / deny a missing path, so creating one is undone when the command ends
-        let protected_missing = if policy.level == Level::WorkspaceWrite && backend != Backend::Seatbelt {
-            let granted = policy.granted_in_protected();
-            policy
-                .protected_subpaths()
-                .into_iter()
-                .filter(|p| std::fs::symlink_metadata(p).is_err() && !granted.iter().any(|g| p.starts_with(g)))
-                .collect()
-        } else {
-            vec![]
-        };
         Ok(Self {
             policy,
             proxy,
             cwd: cwd.to_path_buf(),
             backend,
             win_sids,
-            protected_missing,
             #[cfg(target_os = "linux")]
             netns,
         })

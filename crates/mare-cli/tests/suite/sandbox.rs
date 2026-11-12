@@ -94,7 +94,6 @@ async fn without_a_backend_confined_commands_are_refused() {
 async fn writes_outside_the_workspace_are_structured_denials() {
     local(async {
         let env = TestEnv::new().await;
-        env.protected_paths();
         let h = host(&env).await;
         if mechanism(&h).await == "none" {
             return h.shutdown().await;
@@ -125,7 +124,6 @@ async fn writes_outside_the_workspace_are_structured_denials() {
 async fn a_terminal_under_a_policy_is_confined() {
     local(async {
         let env = TestEnv::new().await;
-        env.protected_paths();
         let h = host(&env).await;
         let mech = mechanism(&h).await;
         if mech == "none" {
@@ -249,7 +247,6 @@ async fn seatbelt_network_goes_through_the_domain_filtering_proxy() {
 async fn linux_sandbox_blocks_a_live_loopback_listener() {
     local(async {
         let env = TestEnv::new().await;
-        env.protected_paths();
         let h = host(&env).await;
         let mech = mechanism(&h).await;
         if mech != "bwrap" && !mech.starts_with("landlock") {
@@ -578,36 +575,36 @@ async fn store_cannot_bypass_the_tool_execution_context() {
     .await
 }
 
-/// Missing protected paths are not protected by a late cleanup; strict calls must fail closed.
+/// A fresh workspace with no protected metadata still runs under the normal sandbox.
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn bubblewrap_requires_protected_mounts_or_explicit_partial_acceptance() {
+async fn an_empty_workspace_runs_without_creating_protected_directories() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
-        if mechanism(&h).await != "bwrap" {
+        if mechanism(&h).await == "none" {
             return h.shutdown().await;
         }
-        let (refusal, partial, unavailable): (String, String, String) = eval(
+        let (code, enforcement): (i64, String) = eval(
             &h,
             r#"
-            local _, e = pcall(mare.proc.run, { cmd = "true", sandbox = { level = "workspace-write", network = true } })
-            local r = mare.proc.run({ cmd = "true", sandbox = { level = "workspace-write", network = true,
-                accept_partial = { "fs_protect" } } })
-            return tostring(e), r.sandbox.enforcement, table.concat(r.sandbox.unavailable, ",")"#,
+            local r = mare.proc.run({ cmd = "sh", args = { "-c", "printf ok > ordinary.txt" },
+                sandbox = { level = "workspace-write", network = true } })
+            return r.code, r.sandbox.enforcement"#,
         )
         .await;
-        assert!(refusal.contains("SANDBOX_INSUFFICIENT") && refusal.contains("fs_protect"), "{refusal}");
-        assert_eq!((partial.as_str(), unavailable.as_str()), ("partial", "fs_protect"));
-        std::fs::create_dir(env.cwd.join(".git")).unwrap();
-        std::fs::create_dir(env.cwd.join(".mare")).unwrap();
-        let enforcement: String = eval(
-            &h,
-            r#"local r = mare.proc.run({ cmd = "true", sandbox = {
-            level = "workspace-write", network = true } }) return r.sandbox.enforcement"#,
-        )
-        .await;
+        assert_eq!(code, 0);
         assert_eq!(enforcement, "full");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("ordinary.txt")).unwrap(), "ok");
+        assert!(!env.cwd.join(".git").exists() && !env.cwd.join(".mare").exists());
+        let created: i64 = eval(
+            &h,
+            r#"local r = mare.proc.run({ cmd = "sh", args = { "-c", "mkdir .mare" },
+            sandbox = { level = "workspace-write", network = true } }) return r.code"#,
+        )
+        .await;
+        assert_eq!(created, 0);
+        assert!(env.cwd.join(".mare").is_dir(), "a previously absent directory is not removed after the command");
         h.shutdown().await;
     })
     .await
@@ -617,7 +614,6 @@ async fn bubblewrap_requires_protected_mounts_or_explicit_partial_acceptance() {
 async fn a_tools_own_policy_combines_per_dimension_with_the_context() {
     local(async {
         let env = TestEnv::new().await;
-        env.protected_paths();
         let h = host(&env).await;
         if mechanism(&h).await == "none" {
             return h.shutdown().await;
@@ -679,8 +675,8 @@ async fn dangling_symlinks_count_as_outside_the_sandbox() {
 #[tokio::test]
 async fn paths_resolve_like_the_kernel_and_protected_names_hold() {
     // peer batch five items 1, 2, 7, 8: `link/..` follows the link first (dsh fs-sandbox), a
-    // directory swapped for a link between calls is re-resolved, protected names hold when
-    // missing, as a pointer file and in another case, and read-only grants no temp
+    // directory swapped for a link between calls is re-resolved, missing metadata is not protected,
+    // existing metadata and pointer files are protected, and read-only grants no temp
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
@@ -711,7 +707,14 @@ async fn paths_resolve_like_the_kernel_and_protected_names_hold() {
                }, ",")"#,
         )
         .await;
-        assert_eq!(r, "denied,ok,denied,false,false,false", "{r}");
+        assert_eq!(r, "denied,ok,denied,true,true,false", "{r}");
+        std::fs::create_dir(env.cwd.join(".mare")).unwrap();
+        let existing_mare: bool = eval(
+            &h,
+            r#"return mare.proc.sandbox.check("write", CWD .. "/.mare/config.lua", { level = "workspace-write" })"#,
+        )
+        .await;
+        assert!(!existing_mare, "an existing .mare remains protected");
         assert!(!out.join("escape.txt").exists() && !out.join("f.txt").exists());
         // a `.git` pointer file (worktree / submodule) and, where the file system folds case, `.GIT`
         std::fs::write(env.cwd.join(".git"), "gitdir: /elsewhere\n").unwrap();
