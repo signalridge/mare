@@ -89,7 +89,7 @@ def build():
         "pip install --break-system-packages -q ziglang >/dev/null 2>&1; export PATH=/opt/tools/bin:$PATH; "
         "command -v cargo-zigbuild >/dev/null || cargo install cargo-zigbuild --locked -q --root /opt/tools; "
         "rustup target add aarch64-unknown-linux-musl x86_64-unknown-linux-musl >/dev/null 2>&1; "
-        "cargo build --release --locked -p mare-cli --target aarch64-unknown-linux-musl; "
+        "cargo zigbuild --release --locked -p mare-cli --target aarch64-unknown-linux-musl; "
         "cargo zigbuild --release --locked -p mare-cli --target x86_64-unknown-linux-musl; "
         "cp /target/aarch64-unknown-linux-musl/release/mare /out/mare-linux-arm64; "
         "cp /target/x86_64-unknown-linux-musl/release/mare /out/mare-linux-amd64"
