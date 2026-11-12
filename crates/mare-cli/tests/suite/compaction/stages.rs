@@ -17,9 +17,9 @@ async fn auto_compaction_summarizes_and_resume_sees_the_same_context() {
     local(async {
         let env = TestEnv::new().await;
         let base = overhead(&env).await;
-        let cfg = json!({ "plugins": { "compact": { "threshold_tokens": base + 300, "keep_recent_tokens": 1 } } });
+        let cfg = json!({ "plugins": { "compact": { "threshold_tokens": base + 2200, "keep_recent_tokens": 1 } } });
         let script = json!([
-            { "text": "first answer" },
+            { "text": format!("first answer {}", "detail ".repeat(700)) },
             { "text": "## Summary\nSUMMARY-MARKER: user asked twice" },
             { "text": "second answer" }
         ]);
@@ -33,7 +33,7 @@ async fn auto_compaction_summarizes_and_resume_sees_the_same_context() {
         .await;
         h.prompt("hi", json!({})).await.unwrap();
         assert_eq!(eval::<i64>(&h, "return COMPACTED").await, 0, "below the threshold nothing is compacted");
-        let res = h.prompt(&"please consider this long request ".repeat(80), json!({})).await.unwrap();
+        let res = h.prompt(&"please consider this long request ".repeat(150), json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
         assert_eq!(res["text"], "second answer");
         assert_eq!(eval::<i64>(&h, "return COMPACTED").await, 1);
@@ -70,7 +70,7 @@ async fn manual_compact_command_rewrites_history() {
             .no_session()
             .build()
             .await;
-        h.prompt("one", json!({})).await.unwrap();
+        h.prompt(&"one detailed request ".repeat(200), json!({})).await.unwrap();
         h.prompt("two", json!({})).await.unwrap();
         expose(&h);
         let before: i64 = eval(&h, "return #A:messages(nil)").await;
@@ -147,57 +147,48 @@ async fn overflow_compacts_at_most_three_times_in_a_row_then_stops() {
     .await
 }
 
-/// The thrash guard (SPEC §5.5.1 part one; CC "autocompact thrash", dsh "still above threshold
-/// after N attempts"): a threshold just above the fixed overhead (system prompt + tools) can never
-/// be reached by a summary, so every step compacted again (the A/B run: 99 compactions in 20 min).
-/// Without the guard every tool batch triggers another summary; with it the run stops after
-/// `stall_limit` (2) with an actionable error and nothing more is sent.
+/// A low threshold makes the original runaway impossible to compact below the target. The
+/// three candidate failures happen in one run, leave the conversation intact and stop the turn.
 #[tokio::test]
-async fn auto_compaction_that_frees_no_room_stops_after_two_in_a_row() {
+async fn auto_compaction_that_frees_no_room_stops_after_three_attempts() {
     local(async {
         let env = TestEnv::new().await;
         std::fs::write(env.cwd.join("notes.txt"), "a line of notes to read\n".repeat(80)).unwrap();
         let base = overhead(&env).await;
-        let read = json!({ "tool_calls": [{ "name": "read", "arguments": { "path": "notes.txt" } }] });
-        let summary = json!({ "text": "## Summary\nstill reading notes.txt" });
         let script = json!([
-            read, summary, read, summary, read, summary, read, summary, { "text": "done" }
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "notes.txt" } }] },
+            { "text": "## Summary\nstill reading notes.txt" },
+            { "text": "## Summary\nstill reading notes.txt" },
+            { "text": "## Summary\nstill reading notes.txt" },
+            { "text": "done" }
         ]);
-        // (compactions, error) of one run with the given stall_limit
-        let run = |stall_limit: i64| {
-            let env = &env;
-            let script = script.clone();
-            async move {
-                let cfg = json!({ "plugins": { "compact": {
-                    "threshold_tokens": base + 200, "keep_recent_tokens": 1, "stall_limit": stall_limit } } });
-                let h = env.host().faux(script).config(cfg).no_session().build().await;
-                expose(&h);
-                exec(
-                    &h,
-                    r#"COMPACTED, STALLED = 0, nil
-                       C:on("compact/after", function(ev) if ev.ok then COMPACTED = COMPACTED + 1 end end)
-                       C:on("compact/stalled", function(ev) STALLED = ev end)"#,
-                )
-                .await;
-                let res = h.prompt("read notes.txt in steps", json!({})).await.unwrap();
-                let (n, stalled): (i64, bool) = eval(&h, "return COMPACTED, STALLED ~= nil").await;
-                h.shutdown().await;
-                (n, stalled, res)
-            }
-        };
-        // guard effectively off (the old behaviour): a compaction before every request
-        let (n, stalled, res) = run(1000).await;
-        assert_eq!(n, 4, "every tool batch compacts again: {res}");
-        assert!(!stalled && res["error"].is_null(), "{res}");
-        assert_eq!(res["text"], "done");
-        // the guard: two compactions that left no room, then the run ends, nothing more sent
-        let (n, stalled, res) = run(2).await;
-        assert_eq!(n, 2, "stops after two compactions in a row: {res}");
+        let cfg = json!({ "plugins": { "compact": {
+            "threshold_tokens": base + 200, "keep_recent_tokens": 1 } } });
+        let h = env.host().faux(script).config(cfg).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"ATTEMPTS, STALLED = 0, nil
+            C:on("compact/start", function() ATTEMPTS = ATTEMPTS + 1 end)
+            C:on("compact/stalled", function(ev) STALLED = ev end)"#,
+        )
+        .await;
+        let res = h.prompt("read notes.txt in steps", json!({})).await.unwrap();
+        let (attempts, stalled, summaries): (i64, bool, i64) = eval(
+            &h,
+            r#"
+            local n = 0 for _, m in ipairs(A:messages(nil)) do if m.compaction then n = n + 1 end end
+            return ATTEMPTS, STALLED ~= nil, n"#,
+        )
+        .await;
+        assert_eq!(attempts, 3, "three attempts within one run: {res}");
         assert!(stalled, "compact/stalled is emitted");
+        assert_eq!(summaries, 0, "failed candidates never replace the context");
         let err = res["error"].as_str().unwrap_or_default();
         assert!(err.contains("can't get the context below the compaction threshold"), "{res}");
         assert!(err.contains("/new") && err.contains("keep_recent_tokens"), "actionable: {err}");
         assert!(res["text"] != "done", "the run stopped before the next request: {res}");
+        h.shutdown().await;
     })
     .await
 }
@@ -322,6 +313,220 @@ async fn failed_cancelled_or_concurrent_compactions_replace_nothing() {
         assert_eq!(n, 7, "cancelled: history untouched");
         let (ok, text): (bool, String) = eval(&h, "local ok = K:run(nil) return ok == true, mare.json.encode(A:messages(nil))").await;
         assert!(ok && text.contains("AFTER-TOOL-RETRY"), "{text}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Failed candidates never enter the session log, and resuming sees the original messages.
+#[tokio::test]
+async fn oversized_candidates_are_not_persisted() {
+    local(async {
+        let env = TestEnv::new().await;
+        let too_long = json!({ "text": "large summary ".repeat(400) });
+        let script = json!([{ "text": "first answer" }, { "text": "second answer" },
+            too_long, too_long, too_long]);
+        let cfg = json!({ "plugins": { "compact": { "auto": false, "keep_recent_tokens": 1,
+            "recent_user_tokens": 0, "stages": ["local"] } } });
+        let h = env.host().faux(script).config(cfg.clone()).build().await;
+        h.prompt(&"first request ".repeat(30), json!({})).await.unwrap();
+        h.prompt(&"second request ".repeat(30), json!({})).await.unwrap();
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (ok, before, after, path): (bool, String, String, String) = eval(
+            &h,
+            r#"
+            local before = mare.json.encode(A:messages(nil))
+            local ok = K:run(nil)
+            return ok == true, before, mare.json.encode(A:messages(nil)), S:info(nil).path"#,
+        )
+        .await;
+        assert!(!ok);
+        assert_eq!(after, before, "rejected summaries do not replace history");
+        h.shutdown().await;
+        let raw = std::fs::read_to_string(path).unwrap();
+        assert!(!raw.lines().any(|line| line.contains(r#""type":"compaction""#)), "no rejected candidate is recorded");
+        let h = env.host().faux(json!([])).config(cfg).resume().build().await;
+        expose(&h);
+        let resumed: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        assert_eq!(resumed, before, "resume rebuilds the original history");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A replacement stage can leave the count above threshold; repeated transforms of the same
+/// context must not call it again, while a growing context becomes eligible again.
+#[tokio::test]
+async fn auto_compaction_waits_for_context_growth() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = overhead(&env).await;
+        let cfg = json!({ "plugins": { "compact": { "threshold_tokens": base + 10,
+            "stages": ["local"] } } });
+        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        let (initial, unchanged, grown): (i64, i64, i64) = eval(&h, r#"
+            COUNT = 0
+            K:register_stage(nil, "local", function() COUNT = COUNT + 1 return true end, { summary = true })
+            A:set_messages(nil, { { role = "user", content = { { type = "text", text = string.rep("x", 400) } } } })
+            local m = L:current(nil)
+            C:waterfall("context/transform", A:messages(nil), m)
+            local initial = COUNT
+            C:waterfall("context/transform", A:messages(nil), m)
+            local unchanged = COUNT
+            local messages = A:messages(nil)
+            messages[#messages + 1] = { role = "assistant", content = { { type = "text", text = string.rep("y", 100) } } }
+            A:set_messages(nil, messages)
+            C:waterfall("context/transform", A:messages(nil), m)
+            return initial, unchanged, COUNT"#).await;
+        assert_eq!((initial, unchanged, grown), (1, 1, 2));
+        h.shutdown().await;
+    }).await
+}
+
+/// Shrinking retained portions is done before the single durable compaction is written.
+#[tokio::test]
+async fn oversized_retention_converges_before_the_persisted_summary() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = overhead(&env).await;
+        let limit = (base + 2500) * 10 / 9;
+        let answer = "answer ".repeat(860);
+        let summary = json!({ "text": "## Summary\nCONVERGED" });
+        let script = json!([{ "text": answer }, { "text": answer }, summary, summary, summary, summary]);
+        let cfg = json!({ "plugins": { "compact": { "auto": false, "threshold_tokens": limit,
+            "keep_recent_tokens": 2000, "recent_user_tokens": 10000, "stages": ["local"] } } });
+        let h = env.host().faux(script).config(cfg.clone()).build().await;
+        h.prompt(&"first request ".repeat(430), json!({})).await.unwrap();
+        h.prompt(&"second request ".repeat(400), json!({})).await.unwrap();
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(&h, r#"ATTEMPTS = 0 C:on("compact/start", function() ATTEMPTS = ATTEMPTS + 1 end)"#).await;
+        let (ok, attempts, used, path): (bool, i64, i64, String) = eval(
+            &h,
+            r#"
+            local ok = K:run(nil)
+            return ok == true, ATTEMPTS, K:measure(), S:info(nil).path"#,
+        )
+        .await;
+        assert!(ok, "a smaller retained portion should converge");
+        assert!((2..=3).contains(&attempts), "candidate attempts: {attempts}");
+        assert!(used <= limit * 9 / 10, "{used} exceeds 90% of {limit}");
+        h.shutdown().await;
+        let entries: Vec<serde_json::Value> = std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .filter(|entry: &serde_json::Value| entry["type"] == "compaction")
+            .collect();
+        assert_eq!(entries.len(), 1, "only the accepted candidate is persisted");
+        assert!(entries[0]["tokens_after"].as_i64().unwrap() < entries[0]["tokens_before"].as_i64().unwrap());
+        assert!(entries[0]["summary"].as_str().unwrap().contains("CONVERGED"));
+        let h = env.host().faux(json!([])).config(cfg).resume().build().await;
+        expose(&h);
+        let resumed: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        assert!(resumed.contains("CONVERGED"), "resume restores the accepted summary: {resumed}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Re-summarizing only the previous checkpoint preserves a usable log range across resume.
+#[tokio::test]
+async fn a_previous_summary_can_be_recompressed_with_a_durable_recovery_range() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = overhead(&env).await;
+        let cfg = json!({ "plugins": { "compact": {
+            "auto": false, "keep_recent_tokens": 1, "recent_user_tokens": 0, "stages": ["local"],
+            "model_thresholds": { "faux/echo2": { "tokens": base + 1000 } } } } });
+        let script = json!([{ "text": "a1" }, { "text": "a2" },
+            { "text": "previous summary ".repeat(500) }, { "text": "turn prefix" },
+            { "text": "SHORT-SUMMARY" }]);
+        let h = env.host().faux(script).config(cfg.clone()).build().await;
+        h.prompt(&"first ".repeat(2000), json!({})).await.unwrap();
+        h.prompt(&"second ".repeat(1700), json!({})).await.unwrap();
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        let (first, first_error, second, second_error, path, replies): (bool, String, bool, String, String, String) = eval(
+            &h,
+            r#"
+            local first, first_error = K:run(nil)
+            L:set_model(nil, "faux/echo2")
+            local replies, complete = {}, L.complete
+            L.complete = function(self, caller, req)
+                local res = complete(self, caller, req)
+                replies[#replies + 1] = #(L:text_of(nil, res) or "")
+                return res
+            end
+            local second, second_error = K:run(nil)
+            return first == true, tostring(first_error), second == true, tostring(second_error), S:info(nil).path, mare.json.encode(replies)"#,
+        )
+        .await;
+        assert!(first && second, "first: {first_error}; second: {second_error}; reply lengths: {replies}");
+        h.shutdown().await;
+        let entries: Vec<serde_json::Value> = std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .filter(|entry: &serde_json::Value| entry["type"] == "compaction")
+            .collect();
+        assert_eq!(entries.len(), 2);
+        let old_id = entries[0]["id"].as_str().unwrap();
+        assert_eq!(entries[1]["range"]["from"], old_id);
+        assert_eq!(entries[1]["range"]["to"], old_id);
+        assert!(
+            entries[1]["summary"].as_str().unwrap().contains(old_id),
+            "the recovery footer points to the old checkpoint"
+        );
+        let h = env.host().faux(json!([])).config(cfg).resume().build().await;
+        expose(&h);
+        let resumed: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        assert!(resumed.contains("SHORT-SUMMARY") && resumed.contains(old_id), "{resumed}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// An extension may recover after the built-in local stage exhausts its candidates.
+#[tokio::test]
+async fn a_later_custom_stage_can_recover_after_local_candidates_fail() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = overhead(&env).await;
+        let summary = json!({ "text": "small summary" });
+        let cfg = json!({ "plugins": { "compact": { "threshold_tokens": base + 200,
+            "keep_recent_tokens": 1, "stages": ["local", "rescue"] } } });
+        let h = env.host().faux(json!([summary, summary, summary])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (ok, attempts, rescued, stalled): (bool, i64, bool, bool) = eval(
+            &h,
+            r#"
+            ATTEMPTS, RESCUED, STALLED = 0, false, false
+            C:on("compact/start", function() ATTEMPTS = ATTEMPTS + 1 end)
+            C:on("compact/stalled", function() STALLED = true end)
+            K:register_stage(nil, "rescue", function()
+                RESCUED = true
+                A:set_messages(nil, {})
+                return true
+            end, { summary = true })
+            A:set_messages(nil, {
+                { role = "user", content = { { type = "text", text = string.rep("first ", 700) } } },
+                { role = "assistant", content = { { type = "text", text = string.rep("answer ", 700) } } },
+                { role = "user", content = { { type = "text", text = string.rep("last ", 700) } } },
+            })
+            local ok = K:run(nil, nil, { reason = "auto" })
+            return ok == true, ATTEMPTS, RESCUED, STALLED"#,
+        )
+        .await;
+        assert!(ok && rescued, "the extension successfully reduced the context");
+        assert_eq!(attempts, 3, "the built-in stage exhausted its candidates first");
+        assert!(!stalled, "a recovered run must not trip the circuit breaker");
         h.shutdown().await;
     })
     .await

@@ -29,6 +29,7 @@ return function(D)
 		changed = changed,
 		budgets = budgets,
 		threshold = threshold,
+		overhead = D.overhead,
 	}
 	SD.prompts = require("compact.stages.prompts")
 	SD.summarize = require("compact.stages.summarize")(SD)
@@ -179,6 +180,34 @@ return function(D)
 			success = summarized
 		end
 		local err = not success and (#errs > 0 and table.concat(errs, "; ") or "nothing to compact") or nil
+		if st.exhausted and not success and reason == "auto" and not cancelled then
+			S.stalled = true
+			local oh = D.overhead(model)
+			local summary = 0
+			for _, m in ipairs(ctx.agent:messages()) do
+				if m.compaction then
+					summary = summary + msg_tokens(m)
+				end
+			end
+			local kept = math.max(0, after - oh - summary)
+			local text = (
+				"compaction can't get the context below the compaction threshold: after 3 attempts "
+				.. "it is still %d tokens (threshold %d, window %d; system prompt and tools %d, summary %d, "
+				.. "kept messages %d) — start a new session (/new), switch to a model with a larger context "
+				.. "window, or lower compact.keep_recent_tokens / recent_user_tokens (or raise the threshold)"
+			):format(after, limit, model.context_window, oh, summary, kept)
+			ctx:emit("compact/stalled", {
+				tokens = after,
+				threshold = limit,
+				window = model.context_window,
+				compactions = 3,
+				overhead = oh,
+				summary = summary,
+				kept = kept,
+				message = text,
+			})
+			ctx.agent:halt(text)
+		end
 		ctx:emit("compact/end", {
 			summary = st.summary,
 			tokens_before = before,

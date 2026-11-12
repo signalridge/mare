@@ -89,6 +89,9 @@ return function(D)
 				-- understand it replay these items instead of the text above
 				remote = summary.remote,
 			}
+			-- A subsequent compaction may summarize this checkpoint itself. Keep its log ID so
+			-- the new range and recovery footer can refer to the previous compaction entry.
+			S.ids[msgs[#msgs]] = summary.id
 		end
 		for i = start, #path do
 			local e = path[i]

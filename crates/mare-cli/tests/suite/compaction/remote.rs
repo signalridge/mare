@@ -62,7 +62,7 @@ async fn remote_with_image(supported: bool) -> (bool, String, String) {
 fn compact_history() -> &'static str {
     r#"A:set_messages(nil, {
         { role = "user", content = { { type = "text", text = "first question" } } },
-        { role = "assistant", content = { { type = "text", text = "first answer" } } },
+		{ role = "assistant", content = { { type = "text", text = "first answer " .. string.rep("detail ", 500) } } },
         { role = "user", content = { { type = "text", text = "second question" } } },
         { role = "assistant", content = { { type = "text", text = "second answer" } } },
     })"#

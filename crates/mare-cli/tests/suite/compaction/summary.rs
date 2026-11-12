@@ -56,6 +56,10 @@ async fn the_most_recent_user_message_is_kept_and_truncated_to_the_budget() {
 async fn mid_turn_compaction_puts_the_summary_last() {
     local(async {
         let env = TestEnv::new().await;
+        // Give the tool result enough content for a framed summary to actually reduce history.
+        for i in 0..100 {
+            std::fs::write(env.cwd.join(format!("file-with-a-long-name-for-compaction-{i:03}")), "x").unwrap();
+        }
         let script = json!([
             { "tool_calls": [{ "name": "ls", "arguments": { "path": "." } }] },
             { "text": "## Summary\nMID-TURN" },
@@ -154,7 +158,7 @@ const TOOL_HISTORY: &str = r#"A:set_messages(nil, {
     { role = "user", content = { { type = "text", text = "list files" } } },
     { role = "assistant", content = { { type = "tool_call", id = "c1", name = "ls", arguments = { path = "OLD-ARGS" } } } },
     { role = "tool_result", tool_call_id = "c1", tool_name = "ls", content = { { type = "text", text = "OLD-RESULT" } } },
-    { role = "assistant", content = { { type = "text", text = "listed" } } },
+    { role = "assistant", content = { { type = "text", text = "listed " .. string.rep("detail ", 300) } } },
     { role = "user", content = { { type = "text", text = "KEEP-ME question" } } },
     { role = "assistant", content = { { type = "text", text = "answer" } } },
     { role = "user", content = { { type = "text", text = "last" } } },
@@ -258,6 +262,10 @@ async fn compacting_again_reuses_the_kept_messages_and_sends_the_previous_summar
         let h = env.host().faux(script).config(cfg).build().await;
         expose(&h);
         exec(&h, &long_history(3)).await;
+        // Retained users stay verbatim; enough assistant content must be removed to pay for the summary.
+        exec(&h, r#"local m = A:messages(nil)
+            for _, item in ipairs(m) do if item.role == "assistant" then item.content[1].text = string.rep("work ", 400) end end
+            A:set_messages(nil, m)"#).await;
         exec(&h, r#"local m = A:messages(nil) m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL-1" } } } A:set_messages(nil, m)"#).await;
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, RECORD_REQUESTS).await;
@@ -271,7 +279,7 @@ async fn compacting_again_reuses_the_kept_messages_and_sends_the_previous_summar
         assert_eq!(eval::<i64>(&h, "return #SENT").await, 1, "no model call for nothing new");
         assert_eq!(eval::<String>(&h, kept).await, first_kept, "the kept messages survive");
         exec(&h, r#"local m = A:messages(nil)
-            m[#m + 1] = { role = "assistant", content = { { type = "text", text = "ack" } } }
+            m[#m + 1] = { role = "assistant", content = { { type = "text", text = string.rep("work ", 400) } } }
             m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL-2" } } }
             A:set_messages(nil, m)"#).await;
         assert!(eval::<bool>(&h, "return K:run(nil) == true").await);

@@ -46,6 +46,7 @@ return function(D)
 			end
 			msgs = new
 		end
+		local snapshot = table.copy(msgs)
 		local res, err, kind = ctx.llm:compact_remote({
 			model = model,
 			system = ctx.context and ctx.context:system_prompt(model) or "",
@@ -60,11 +61,24 @@ return function(D)
 			end
 			return false, err
 		end
-		local size = tokens(res.items)
-		if size > (threshold(model) or math.huge) then
-			return false, "the provider's compacted history is still too large"
+		if S.token:is_cancelled() then
+			st.stop = "compaction cancelled"
+			return false, st.stop
 		end
+		local now = ctx.agent:messages()
+		if #now ~= #snapshot then
+			return false, "the conversation changed during compaction; result discarded"
+		end
+		for i, m in ipairs(snapshot) do
+			if now[i] ~= m then
+				return false, "the conversation changed during compaction; result discarded"
+			end
+		end
+		local size = tokens(res.items)
 		local tokens_before = estimate(msgs)
+		if size >= tokens_before or size + D.overhead(model) > (threshold(model) or math.huge) * 0.9 then
+			return false, "the provider's compacted history is not smaller or is still too large"
+		end
 		local prev_details
 		for _, m in ipairs(msgs) do
 			if m.compaction then

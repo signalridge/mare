@@ -13,11 +13,10 @@ return function(D)
 	local commit, strip_summary, recovery_footer = D.commit.commit, D.commit.strip_summary, D.commit.recovery_footer
 
 	--- a verbatim-retention budget (keep_recent_tokens, recent_user_tokens) capped at
-	--- retain_ratio × the threshold (dsh config.ts:195 scales retention with the budget): what
-	--- a summary keeps stays well below the trigger, so it isn't hit again right away
+	--- retain_ratio × the message budget (dsh config.ts:195).
 	local function retain(n)
-		local limit = D.threshold()
-		return limit and math.min(n, math.floor(limit * cfg.retain_ratio)) or n
+		local budget = D.budgets()
+		return budget and math.min(n, math.floor(budget.message * cfg.retain_ratio)) or n
 	end
 
 	--- user messages kept verbatim, newest first (Codex compact.rs:641-665): while within
@@ -70,8 +69,31 @@ return function(D)
 
 	--- local: incremental structured summary of everything before the cut point
 	function stage_impl.local_(st)
+		local function failed(err, kind)
+			if kind == "cancelled" or kind == "policy" then
+				st.stop = err
+				return false, err
+			end
+			-- Malformed history and an individually oversized message cannot be fixed by retrying.
+			if
+				st.reason == "auto"
+				and kind ~= "invalid_history"
+				and kind ~= "too_large"
+				and kind ~= "invalid"
+				and kind ~= "quota"
+				and kind ~= "refusal"
+			then
+				local attempt = st.local_attempt or 1
+				if attempt < 3 then
+					st.local_attempt = attempt + 1
+					return stage_impl.local_(st)
+				end
+				st.exhausted = true
+			end
+			return false, err
+		end
 		local msgs = ctx.agent:messages()
-		if #msgs < 3 then
+		if #msgs == 0 then
 			return false, "nothing to compact"
 		end
 		-- mid-turn (Codex compact.rs InitialContextInjection::BeforeLastUserMessage): the agent is
@@ -85,10 +107,10 @@ return function(D)
 			and msgs[#msgs].role == "tool_result"
 			and ctx.agent.busy ~= nil
 			and ctx.agent:busy() == true
-		local cut = mid_turn and #msgs + 1 or cut_point(msgs, retain(cfg.keep_recent_tokens))
-		if not cut or cut <= 1 then
-			return false, "nothing to compact"
-		end
+		local attempt = st.local_attempt or 1
+		local scale = attempt == 1 and 1 or (attempt == 2 and 0.5 or 0)
+		local cut = (mid_turn or scale == 0) and #msgs + 1
+			or cut_point(msgs, math.floor(retain(cfg.keep_recent_tokens) * scale))
 		local prev, start = nil, 1
 		while start <= #msgs and (msgs[start].compaction or msgs[start].preserved) do
 			if msgs[start].compaction then
@@ -96,12 +118,21 @@ return function(D)
 			end
 			start = start + 1
 		end
-		-- nothing new since the last summary (e.g. /compact twice): no model call, and the kept
-		-- user messages stay as they are (pi compaction.ts:901)
-		if cut <= start then
+		if not cut and prev then
+			cut = #msgs + 1
+		end
+		if not cut or cut <= 1 then
 			return false, "nothing to compact"
 		end
-		local split = not mid_turn and msgs[cut].role ~= "user"
+		-- A repeated manual compact with no new history is a no-op unless the old summary
+		-- itself still leaves the request above the target.
+		if prev and start > #msgs and estimate(msgs) + D.overhead() <= D.threshold() * 0.9 then
+			return false, "nothing to compact"
+		end
+		if cut <= start and (not prev or estimate(msgs) + D.overhead() <= D.threshold() * 0.9) then
+			return false, "nothing to compact"
+		end
+		local split = cut <= #msgs and not mid_turn and msgs[cut].role ~= "user"
 		local history_end, turn = cut - 1, nil
 		if split then
 			local ts = turn_start(msgs, cut)
@@ -117,13 +148,13 @@ return function(D)
 		for i = start, history_end do
 			history[#history + 1] = msgs[i]
 		end
-		if #history == 0 and not turn then
+		if #history == 0 and not turn and not prev then
 			return false, "nothing to compact"
 		end
 		-- images inside the summarized range are written out first (never silently dropped)
-		local omap, on, failed = offload_plan(msgs, 0, start, cut - 1)
-		if failed > 0 then
-			st.stop = ("failed to offload %d image(s) before summarizing"):format(failed)
+		local omap, on, offload_failed = offload_plan(msgs, 0, start, cut - 1)
+		if offload_failed > 0 then
+			st.stop = ("failed to offload %d image(s) before summarizing"):format(offload_failed)
 			return false, st.stop
 		end
 		if on > 0 then
@@ -135,7 +166,7 @@ return function(D)
 			return stage_impl.local_(st) -- recompute on the offloaded context
 		end
 
-		local snapshot_len, snapshot_last = #msgs, msgs[#msgs]
+		local snapshot = table.copy(msgs)
 		local focus = (st.instructions and st.instructions ~= "") and ("\n\nAdditional focus: " .. st.instructions)
 			or ""
 		-- the protected prefix: preserved user messages — replayed as is (prompt cache) and never
@@ -157,25 +188,19 @@ return function(D)
 		local units = units_of(history)
 		local total_units = #units
 		local summary, dropped, kind
-		if #units > 0 or (prev and prev.remote) then
+		if #units > 0 or (prev and (prev.remote or not turn)) then
 			summary, dropped, kind = summarize(prefix, units, instruction)
 			if not summary then
-				if kind == "cancelled" then
-					st.stop = dropped
-				end
-				return false, dropped
+				return failed(dropped, kind)
 			end
 		elseif prev_text then
-			summary = prev_text -- only a split turn is new: the previous summary carries over as is
+			summary = prev_text
 		end
 		if turn then
 			-- the /compact focus applies to the turn prefix too (pi compaction.ts:1079)
 			local p, e, k = summarize({}, units_of(turn), SYSTEM .. "\n\n" .. TURN_PREFIX .. focus)
 			if not p then
-				if k == "cancelled" then
-					st.stop = e
-				end
-				return false, e
+				return failed(e, k)
 			end
 			summary = (summary and (summary .. "\n\n---\n\n") or "") .. "**Turn context (split turn):**\n\n" .. p
 		end
@@ -184,8 +209,13 @@ return function(D)
 		end
 		-- Kimi: the history changed while summarizing (e.g. the user stepped in) → discard
 		local now = ctx.agent:messages()
-		if #now ~= snapshot_len or now[#now] ~= snapshot_last then
+		if #now ~= #snapshot then
 			return false, "the conversation changed during compaction; result discarded"
+		end
+		for i, m in ipairs(snapshot) do
+			if now[i] ~= m then
+				return false, "the conversation changed during compaction; result discarded"
+			end
 		end
 
 		local summarized = {}
@@ -232,22 +262,47 @@ return function(D)
 				full = full .. "\n\n## Current Todo List\n" .. t
 			end
 		end
-		full = full .. recovery_footer(summarized[1], summarized[#summarized])
+		full = full .. recovery_footer(summarized[1] or prev, summarized[#summarized] or prev)
 
 		-- user messages of the summarized range kept verbatim (Codex order: before the summary)
-		local preserved = preserve_users(msgs, start, cut, retain(cfg.recent_user_tokens))
+		local preserved = preserve_users(msgs, start, cut, math.floor(retain(cfg.recent_user_tokens) * scale))
 		local kept = {}
 		for i = cut, #msgs do
 			kept[#kept + 1] = msgs[i]
 		end
 		local tokens_before = estimate(msgs)
+		local wrapped = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n"
+			.. full
+			.. "\n</summary>"
+		local candidate = estimate(preserved)
+			+ msg_tokens({ content = { { type = "text", text = wrapped } } })
+			+ estimate(kept)
+		if candidate >= tokens_before or candidate + D.overhead() > D.threshold() * 0.9 then
+			if attempt < 3 then
+				st.local_attempt = attempt + 1
+				return stage_impl.local_(st)
+			end
+			st.exhausted = true
+			return false,
+				("summary is not smaller than the replaced context or leaves it above the target after 3 attempts (messages %d → %d; overhead %d; threshold %d)"):format(
+					tokens_before,
+					candidate,
+					D.overhead(),
+					D.threshold()
+				)
+		end
+		if D.S.token:is_cancelled() then
+			st.stop = "compaction cancelled"
+			return false, st.stop
+		end
 		local details = files
 		details.dropped = dropped_range
 		local new, cerr = commit(full, kept, tokens_before, details, {
 			method = "local",
-			range = { summarized[1], summarized[#summarized] },
+			range = { summarized[1] or prev, summarized[#summarized] or prev },
 			preserved = preserved,
 			dropped = dropped_range,
+			tokens_after = candidate,
 		})
 		if not new then
 			st.stop = cerr -- a persistence failure stops the compaction
