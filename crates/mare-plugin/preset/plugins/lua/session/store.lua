@@ -208,7 +208,10 @@ return function(D)
 				or entry.type == "compaction"
 				or (entry.type == "tool_state" and entry.state == "started")
 				or sync == true
-			local ok, err = pcall(S.file.append, S.file, stored_form(entry), { sync = durable })
+			-- a `started` record is the call's durable start: `ack` lets the host admit that
+			-- call into execution once it is fsynced (SPEC §3.6, mare.exec.run)
+			local ack = entry.type == "tool_state" and entry.state == "started" and entry.call_id or nil
+			local ok, err = pcall(S.file.append, S.file, stored_form(entry), { sync = durable, ack = ack })
 			if not ok then
 				table.remove(S.list)
 				forget()

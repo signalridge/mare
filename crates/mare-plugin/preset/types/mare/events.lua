@@ -44,6 +44,9 @@
 --   --no-session and child agents) that is a persistence fault — the record is kept and retried,
 --   no automatic request retry happens and every tool call is refused ("Not run: the session
 --   can't be saved") until a write is acknowledged. A replacement session store must follow this.
+--   The host checks the one record that matters itself: while a session journal is open, a
+--   tool call only runs once its `started` record was written there with `ack = call_id`
+--   (mare.store / mare.exec.run, SPEC §3.6) — returning `true` alone doesn't admit it.
 -- request/prepare {model, cancel} (before the first request of each prompt: refresh what it needs),
 -- request/ready {model} (policy: a deny/error/timeout prevents the built-in agent from sending;
 --   replacement agents must call and honor it to provide the same readiness contract). Both run

@@ -38,6 +38,7 @@ return {
     ctx.tools:register("effect", { description = "side effect", parameters = obj(),
       side_effect = "external", idempotent = true,
       execute = function()
+        park("admitted")
         local prev = mare.fs.read(dir .. "/effects") or ""
         mare.fs.write(dir .. "/effects", prev .. "x")
         park("effect")
@@ -156,6 +157,15 @@ fn killed_after_started_resumes_as_outcome_unknown_even_if_idempotent() {
     let (r, effects) = crash_and_resume("started");
     assert!(only(&r, "call_1_1").starts_with("outcome_unknown:"), "{r:?}");
     assert!(only(&r, "call_1_2").starts_with("interrupted:"), "read-only call: {r:?}");
+    assert_eq!(effects, "", "never auto-replayed");
+}
+
+/// Past the host's durable-start gate (SPEC §3.6: `mare.exec.run` admitted the call on its
+/// fsynced `started`), before the effect: still outcome-unknown, never replayed.
+#[test]
+fn killed_after_the_host_admitted_the_call_resumes_as_outcome_unknown() {
+    let (r, effects) = crash_and_resume("admitted");
+    assert!(only(&r, "call_1_1").starts_with("outcome_unknown:"), "{r:?}");
     assert_eq!(effects, "", "never auto-replayed");
 }
 

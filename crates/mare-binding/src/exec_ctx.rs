@@ -170,10 +170,15 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     t.set(
         "run",
         lua.create_async_function(|lua, (ctx, f, args): (Table, mlua::Function, mlua::MultiValue)| {
-            // decided before the first await: an outer context is never replaced
-            let ctx = exec_ctx::current(&lua).unwrap_or(ctx);
+            // decided before the first await: an outer context is never replaced (a nested run
+            // reuses the outer call); a new call must have a durable start (crate::exec_gate)
+            let ctx = match exec_ctx::current(&lua) {
+                Some(outer) => Ok(outer),
+                None => crate::exec_gate::admit(&lua, &ctx).map(|()| ctx),
+            };
             let th = lua.create_thread(f);
             async move {
+                let ctx = ctx?;
                 let th = th?;
                 exec_ctx::bind(&lua, &th, Some(ctx))?;
                 let r = th.clone().into_async::<mlua::MultiValue>(args)?.await;

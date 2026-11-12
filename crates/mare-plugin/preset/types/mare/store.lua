@@ -52,9 +52,12 @@ mare.store.root = ""
 --- checkpoint (also done on close); `close()` releases the session now.
 --- `existing = true` (resume): a missing file fails with "session file not found" and nothing
 --- is created — a stale path never becomes a new, headerless session.
+--- While any handle is open the host gates tool execution on it (SPEC §3.6): `append(entry,
+--- { ack = call_id })` marks `entry` as that call's durable start — it implies `sync`, and only
+--- once the write and fsync succeeded may the call enter `mare.exec.run` (once).
 ---@param path string
 ---@param opts? {existing?: boolean}
----@return {append: fun(self, entry: table, opts?: {sync?: boolean}), append_batch: fun(self, entries: table[], opts?: {sync?: boolean}), flush: fun(self): boolean, close: fun(self), path: fun(self): string, checkpoint: async fun(self): boolean, stats: fun(self): {scanned_from: integer, checkpoint_mismatch: boolean, torn_bytes: integer}}
+---@return {append: fun(self, entry: table, opts?: {sync?: boolean, ack?: string}), append_batch: fun(self, entries: table[], opts?: {sync?: boolean}), flush: fun(self): boolean, close: fun(self), path: fun(self): string, checkpoint: async fun(self): boolean, stats: fun(self): {scanned_from: integer, checkpoint_mismatch: boolean, torn_bytes: integer}}
 function mare.store.open(path, opts) end
 --- Read all entries, lock-free, up to the end as of the call; an unterminated final entry
 --- (still being written, or torn) never counts. Strict: any other unparseable line is an error
