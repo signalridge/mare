@@ -12,6 +12,18 @@ cd "$(dirname "$0")/.."
 [ -d "$HOME/.local/share/mbx/bin" ] && PATH="$HOME/.local/share/mbx/bin:$PATH"
 export PATH
 export CARGO_INCREMENTAL=0
+
+# fail early when the build disk is nearly full: a full disk makes rustc crash with misleading
+# errors (seen on Windows as STATUS_STACK_BUFFER_OVERRUN). MARE_ACCEPT_MIN_FREE_GB overrides 8.
+min_gb=${MARE_ACCEPT_MIN_FREE_GB:-8}
+target_dir=${CARGO_TARGET_DIR:-target}
+mkdir -p "$target_dir"
+free_kb=$(df -Pk "$target_dir" 2>/dev/null | awk 'NR==2 {print $4}')
+if [ -n "${free_kb:-}" ] && [ "$free_kb" -lt $((min_gb * 1024 * 1024)) ]; then
+	echo "accept: only $((free_kb / 1024 / 1024)) GB free under $target_dir (need $min_gb GB);" \
+		"free space or share one CARGO_TARGET_DIR across checkouts" >&2
+	exit 3
+fi
 unset MARE_LIVE_OPENCODE_KEY OPENCODE_API_KEY MARE_LIVE_MODEL MARE_LIVE_CANDY_MODEL MARE_LIVE_CANDY_EFFORT
 
 outdir="$HOME/.cache/mare-dev/acceptance"
