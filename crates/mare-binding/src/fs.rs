@@ -482,6 +482,13 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
 
     let c = cwdc!();
     t.set("resolve", lua.create_function(move |_, p: String| Ok(resolve(&c, &p).to_string_lossy().into_owned()))?)?;
+    // relative(p) -> p without the cwd in front when it lies below it, else p as given (what
+    // tool results and views show; Windows spellings of the cwd fold to one: relpath.rs)
+    let base = cwd.to_string_lossy().into_owned();
+    t.set(
+        "relative",
+        lua.create_function(move |_, p: String| Ok(crate::relpath::relative_to(&p, &base).unwrap_or(p)))?,
+    )?;
     // read / write / list run on the blocking pool (async): large files never stall the
     // single-threaded runtime. Call them from coroutines (all plugin code runs in one).
     // read(path, {max_bytes}?) -> content | nil, err. With max_bytes the size is checked first

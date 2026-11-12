@@ -342,11 +342,7 @@ return {
 				local outcomes = res.details.outcomes or {}
 				for i, ch in ipairs(res.details.changes) do
 					local status = outcomes[i] and outcomes[i].status or "completed"
-					local path = ch.move_to or ch.path
-					local cwd = mare.cwd .. "/"
-					if string.sub(path, 1, #cwd) == cwd then
-						path = string.sub(path, #cwd + 1)
-					end
+					local path = mare.fs.relative(ch.move_to or ch.path)
 					if status ~= "completed" then
 						-- a stopped patch: only what was actually written is shown as a diff
 						out[#out + 1] = ui.Line({

@@ -28,6 +28,7 @@ pub mod proxyenv;
 pub mod pty;
 pub mod ptybridge;
 mod realpath;
+mod relpath;
 pub mod sandbox;
 pub mod shell;
 pub mod shellparse;
