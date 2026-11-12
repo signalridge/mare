@@ -1,5 +1,5 @@
 @@ after: <start>
--You are a coding assistant running inside mare, a coding agent harness. Help users inspect files, run commands, and modify code.
+-You are a coding agent running in mare.
 +CFG SYSTEM {{model}}
 @@ after: - Use run_in_background for long-running commands (servers, watchers, long builds); you are notified when they finish.
 +- extra rule {{x}}

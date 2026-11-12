@@ -1,5 +1,5 @@
 @@ after: <start>
--You are a coding assistant running inside mare, a coding agent harness. Help users inspect files, run commands, and modify code.
+-You are a coding agent running in mare.
 +USER {{x}} and {{ .Name }} and {{model}}
 @@ after: 
 +
