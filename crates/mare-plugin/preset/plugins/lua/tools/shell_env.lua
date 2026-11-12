@@ -74,10 +74,14 @@ return function(D)
 			local loc = mare.os == "macos" and "en_US.UTF-8" or "C.UTF-8"
 			env.LANG, env.LC_CTYPE = loc, loc
 		end
+		-- MARE_SESSION_*, never MARE_<OPTION>: MARE_MODEL / MARE_EFFORT are the config env layer
+		-- (SPEC §9.1), so a mare started by a tool would take this session's model over its own
+		-- init.lua (Codex CODEX_THREAD_ID, CC CLAUDE_CODE_SESSION_ID, dsh DSH_SESSION_ID are facts
+		-- for children, never config the nested instance reads)
 		local m = ctx.llm and ctx.llm:current()
 		if m then
-			env.MARE_MODEL = m.ref
-			env.MARE_EFFORT = ctx.llm:effort() or ""
+			env.MARE_SESSION_MODEL = m.ref
+			env.MARE_SESSION_EFFORT = ctx.llm:effort() or ""
 		end
 		local ok, st = pcall(function()
 			return ctx.agent and ctx.agent:state()

@@ -77,6 +77,10 @@ pub const CORE_OPTIONS: &[&str] = &[
     "watchdog_ms",
 ];
 
+/// Registered options nothing reads (`deprecated = true` in [`CONFIG_API`]; a test keeps the two in
+/// sync): setting one warns that it will be removed, and a later release drops it (SPEC §9.1).
+pub const DEPRECATED_OPTIONS: &[&str] = &["notify", "scroll_lines"];
+
 /// Environment layer: `MARE_<OPTION>` for every core option (value parsed as JSON, else string:
 /// `MARE_REDUCE_MOTION=true`, `MARE_PERF='{"highlight_cache":64}'`, `MARE_BORDER=single`). A
 /// value that looks like JSON but doesn't parse is skipped (see [`env_warnings`]).
@@ -90,15 +94,21 @@ pub fn env_overrides() -> Vec<(String, Value)> {
         .collect()
 }
 
-/// Problems in the `MARE_<OPTION>` layer (values that look like JSON but don't parse), for the
-/// warnings headless runs print and `--strict-config` refuses.
+/// Problems in the `MARE_<OPTION>` layer (values that look like JSON but don't parse, deprecated
+/// options), for the warnings headless runs print and `--strict-config` refuses.
 pub fn env_warnings() -> Vec<String> {
     CORE_OPTIONS
         .iter()
         .filter_map(|name| {
             let var = format!("MARE_{}", name.to_uppercase());
             let v = std::env::var(&var).ok()?;
-            parse_value(&v).err().map(|e| format!("{var}: {e} (ignored)"))
+            match parse_value(&v) {
+                Err(e) => Some(format!("{var}: {e} (ignored)")),
+                Ok(_) if DEPRECATED_OPTIONS.contains(name) => {
+                    Some(format!("{var}: option `{name}` is unused and will be removed"))
+                }
+                Ok(_) => None,
+            }
         })
         .collect()
 }
@@ -218,6 +228,25 @@ mod tests {
         let mut listed = CORE_OPTIONS.to_vec();
         listed.sort_unstable();
         assert_eq!(listed, registered);
+    }
+
+    /// The deprecated list matches the registry's `deprecated = true` entries.
+    #[test]
+    fn deprecated_options_match_the_registry() {
+        let mut marked: Vec<&str> = CONFIG_API
+            .lines()
+            .filter(|l| l.contains("deprecated = true"))
+            .filter_map(|l| l.trim_start().split_once(" = {").map(|(k, _)| k))
+            .collect();
+        marked.sort_unstable();
+        assert_eq!(marked, DEPRECATED_OPTIONS);
+    }
+
+    /// `MARE_SESSION_*` is what the host injects into child processes (SPEC §3.6 part two.6):
+    /// no core option may make it part of the config env layer.
+    #[test]
+    fn no_option_reads_the_injected_session_variables() {
+        assert!(!CORE_OPTIONS.iter().any(|o| o.starts_with("session")), "{CORE_OPTIONS:?}");
     }
 
     #[test]

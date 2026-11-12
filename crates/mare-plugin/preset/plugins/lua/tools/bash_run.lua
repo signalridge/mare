@@ -381,7 +381,13 @@ return function(D)
 		-- values (SPEC §3.6 part two.6: injected after the scrub, never inherited)
 		local exports = {}
 		local penv = tools.process_env(tools, nil)
-		for _, k in ipairs({ "MARE_SESSION_ID", "MARE_MODEL", "MARE_EFFORT", "MARE_CWD", "MARE_PEER_SOCKET" }) do
+		for _, k in ipairs({
+			"MARE_SESSION_ID",
+			"MARE_SESSION_MODEL",
+			"MARE_SESSION_EFFORT",
+			"MARE_CWD",
+			"MARE_PEER_SOCKET",
+		}) do
 			if penv[k] ~= nil then
 				exports[#exports + 1] = ("export %s=%s; "):format(k, bash_quote(tostring(penv[k])))
 			else

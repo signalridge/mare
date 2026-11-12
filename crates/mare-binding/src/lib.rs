@@ -7,6 +7,7 @@ pub mod codec;
 pub mod crashguard;
 pub mod danger;
 pub mod exec_ctx;
+pub mod exec_gate;
 pub mod fileindex;
 pub mod filelock;
 pub mod fs;

@@ -39,9 +39,8 @@ async fn resizing_rewraps_history_and_a_resize_mid_stream_loses_nothing() {
         // resize while the second answer streams: it ends once, complete
         t.submit("second").await;
         // the answer has started and not finished, read from the app rather than the screen: the
-        // screen can't tell. The first answer may still be on it, and on Windows the widened
-        // first-run notice card (network caveat + terminal hint) covers the streaming rows. The
-        // stream needs ~20 timed chunks, far more than one frame: the resize lands mid-stream
+        // screen can't tell: the first answer may still be on it. The stream needs ~20 timed
+        // chunks, far more than one frame: the resize lands mid-stream
         t.until_vt("streaming to start", |t| {
             let src = t.vt.live_source();
             t.vt.busy() && src.contains("alpha") && !src.contains("END-OF-STREAM")
@@ -212,6 +211,38 @@ async fn a_notification_card_never_covers_the_working_line() {
         assert!(t.screen().contains("CARD-MARK"), "the card still shows:\n{}", t.screen());
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until_vt("the turn to end", |t| !t.vt.busy()).await;
+    })
+    .await
+}
+
+/// On a narrow terminal a card covers most of each row it is drawn on (the Windows first-run
+/// card is widened to the full width): it never overlays the live stream. While the live area
+/// fits on screen it sits in rows added above the answer; every word streamed so far stays on
+/// screen in every frame.
+#[tokio::test]
+async fn a_card_on_a_narrow_terminal_never_covers_the_streaming_answer() {
+    local(async {
+        let words: String = (1..=60).map(|i| format!("w{i:02} ")).collect();
+        let mut t = Term::with(json!([{ "text": words, "delay_ms": 30 }]), json!({}), 40, 24).await;
+        t.submit("go").await;
+        t.until_vt("a few streamed rows", |t| t.vt.live_source().contains("w20")).await;
+        t.vt.dismiss_notices();
+        exec(&t.vt.host, "mare.ui.notify('CARD-MARK narrow', 'info')").await;
+        let mut card_seen = false;
+        let end = Instant::now() + WAIT;
+        while t.vt.busy() {
+            t.step().await;
+            let (screen, src) = (t.screen(), t.vt.live_source());
+            card_seen |= screen.contains("CARD-MARK");
+            // the last word may still be partial
+            let streamed: Vec<&str> = src.split_whitespace().filter(|w| w.len() == 3 && w.starts_with('w')).collect();
+            for w in streamed.iter().take(streamed.len().saturating_sub(1)) {
+                assert!(screen.contains(w), "{w} is hidden (by the card?):\n{screen}");
+            }
+            assert!(Instant::now() < end, "turn never ended:\n{screen}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(card_seen, "the card shows above the answer while it fits:\n{}", t.screen());
     })
     .await
 }
