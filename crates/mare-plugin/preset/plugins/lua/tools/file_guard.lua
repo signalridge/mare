@@ -78,17 +78,24 @@ return function(D)
 		return string.sub(path, 1, #cwd) == cwd and string.sub(path, #cwd + 1) or path
 	end
 
+	-- version (from guard) -> the bytes its hash was computed from: commit compares those
+	-- instead of hashing the file again; weak keys, so it lives as long as the version
+	local hashed = setmetatable({}, { __mode = "k" })
+
 	--- guard(path, verb, tool) -> current {version, data} | nil, error message. verb =
 	--- "edit" (must exist and be observed) | "write" (create, or overwrite an observed file)
 	local function guard(path, verb, tool)
 		-- editing loads the whole file: bounded, and only UTF-8 text (dsh FS_TOO_LARGE /
 		-- FS_NOT_TEXT); a write that replaces the file needn't understand its old bytes
 		local cur, data, rerr = version_of(path, nil, verb == "edit" and cfg.edit_max_bytes or nil)
+		if cur then
+			hashed[cur] = data
+		end
 		if rerr and string.find(tostring(rerr), "(too_large)", 1, true) then
 			return nil,
 				("%s %s: %s"):format(tool, short_path(path), (string.gsub(tostring(rerr), "^cannot read [^:]*: ", "")))
 		end
-		if verb == "edit" and data and not utf8.len(data) then
+		if verb == "edit" and data and not mare.text.is_utf8(data) then
 			return nil,
 				("%s %s: invalid UTF-8 text — %s only edits UTF-8 text files (not_text)"):format(
 					tool,
@@ -138,9 +145,17 @@ return function(D)
 			local stale = not st or st.size ~= cur.version.size or st.mtime ~= cur.version.mtime
 			if not stale then
 				-- same size and mtime isn't the same content (a same-size rewrite with the
-				-- mtime restored): compare the content hash too (dsh fsio.ts:77)
-				local now = mare.fs.read(path)
-				stale = not now or mare.crypto.sha256(now) ~= cur.version.hash
+				-- mtime restored): compare the content too (dsh fsio.ts:77) — against the bytes
+				-- the guard hashed when it has them (equal bytes = equal hash, without hashing
+				-- again), else by hash
+				local now, seen = mare.fs.read(path), hashed[cur.version]
+				if not now then
+					stale = true
+				elseif seen then
+					stale = now ~= seen
+				else
+					stale = mare.crypto.sha256(now) ~= cur.version.hash
+				end
 			end
 			if stale then
 				return nil,

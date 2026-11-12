@@ -256,6 +256,25 @@ fn undo_by_words() {
     assert_eq!(e.raw_text(), "abc");
 }
 
+/// Undo snapshots share unchanged lines: alternating keys in a 5000-line buffer (a snapshot per
+/// key) keep one copy of each line plus one per edit, not one buffer per snapshot.
+#[test]
+fn undo_snapshots_share_unchanged_lines() {
+    let text = (0..5000).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+    let mut e = Editor::new();
+    e.set_text(&text);
+    for _ in 0..150 {
+        e.handle_key(key(KeyCode::Char('1')));
+        e.handle_key(key(KeyCode::Backspace));
+    }
+    assert_eq!(e.undo.len(), 200, "capped");
+    let all = e.undo.iter().flat_map(|(l, ..)| l.iter()).chain(e.lines.iter());
+    let distinct: std::collections::HashSet<*const String> = all.map(|l| std::ptr::from_ref::<String>(l)).collect();
+    assert!(distinct.len() <= 5000 + 201, "{} line allocations", distinct.len());
+    while e.handle_key(ctrl('z')) == EditorAction::Changed {}
+    assert_eq!(e.raw_text(), text, "undo gives back the same states");
+}
+
 #[test]
 fn paste_placeholders_expand_by_position() {
     let big = |tag: &str| (0..12).map(|i| format!("{tag}{i}\n")).collect::<String>();

@@ -40,7 +40,7 @@ impl Editor {
         let mut out = Vec::new();
         for (r, line) in self.lines.iter().enumerate() {
             let c = &mut cache[r];
-            if c.width != w || c.text != *line || c.segs.is_empty() {
+            if c.width != w || c.text != **line || c.segs.is_empty() {
                 let (segs, last_w) = Self::wrap_line(line, w);
                 c.text.clone_from(line);
                 c.width = w;

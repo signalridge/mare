@@ -455,6 +455,27 @@ async fn tap_inner() {
     assert_eq!(rest, ["status/changed", "agent/turn-end"]);
 }
 
+#[tokio::test]
+async fn a_filtered_tap_gets_only_the_events_it_wants() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let (tx, mut only) = tokio::sync::mpsc::channel(8);
+            k.add_tap_filtered(tx, |e| e == "status/changed");
+            let (tx, mut all) = tokio::sync::mpsc::channel(8);
+            k.add_tap(tx);
+            for ev in ["agent/turn-end", "status/changed", "ui/notify"] {
+                k.emit(ev, mlua::MultiValue::new()).await;
+            }
+            let names = |rx: &mut tokio::sync::mpsc::Receiver<mare_kernel::TapEvent>| {
+                std::iter::from_fn(|| rx.try_recv().ok()).map(|ev| ev.name).collect::<Vec<_>>()
+            };
+            assert_eq!(names(&mut only), ["status/changed"]);
+            assert_eq!(names(&mut all), ["agent/turn-end", "status/changed", "ui/notify"]);
+        })
+        .await
+}
+
 /// SPEC §3.2.1 stage 2: a plugin file's top level may only `return { ... }`. Reading `mare` /
 /// `require` / io there, or setting a global, is refused when the definition loads; pure
 /// standard-library helpers for constant tables are fine, and `apply` sees the normal env.
