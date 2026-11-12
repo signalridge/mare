@@ -99,8 +99,8 @@ async fn always_allow_persists_an_argv_prefix_rule() {
 async fn two_writers_never_lose_a_saved_rule() {
     local(async {
         let env = TestEnv::new().await;
-        let a = host(&env, true, json!({}), json!({ "no_session": true })).await;
-        let b = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        let a = host(&env, true, json!({ "accept_partial": ["fs_protect"] }), json!({ "no_session": true })).await;
+        let b = host(&env, true, json!({ "accept_partial": ["fs_protect"] }), json!({ "no_session": true })).await;
         for h in [&a, &b] {
             exec(h, VOTE).await;
         }
@@ -346,6 +346,7 @@ async fn parse_rules_extend_and_parse_hooks_can_only_tighten() {
             ],
             "parse": { "safe_sinks": ["/dev/stderr"], "deny_commands": ["xargs"] },
             "network": false,
+            "accept_partial": ["fs_protect"],
         });
         let h = host(&env, true, opts, json!({ "no_session": true })).await;
         exec(&h, VOTE).await;
@@ -427,7 +428,13 @@ async fn the_strictest_matching_rule_wins() {
             { "argv": ["git", "push"], "decision": "forbidden" },
             { "argv": ["git", "fetch"], "decision": "prompt" },
         ]);
-        let h = host(&env, true, json!({ "rules": rules }), json!({ "no_session": true })).await;
+        let h = host(
+            &env,
+            true,
+            json!({ "rules": rules, "accept_partial": ["fs_protect"] }),
+            json!({ "no_session": true }),
+        )
+        .await;
         exec(&h, VOTE).await;
         let (push, fetch, status): (String, String, String) = eval(
             &h,

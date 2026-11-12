@@ -152,37 +152,46 @@ async fn accepted_protected_path_gap_is_badged_partial() {
 async fn read_only_without_network_control_asks_before_every_shell_command() {
     local(async {
         let mut env = TestEnv::new().await;
-        // Windows default tier: the network can't be blocked, accepted as partial by default
+        // The default Windows tier implicitly accepts the network gap; keep this assertion
+        // separate from the metadata-gap fixture needed for the auto preset below.
         env.set_var("MARE_SANDBOX_CAPS", "fs_write,fs_protect,unix_socket");
         let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
         if eval::<String>(&h, "return mare.proc.sandbox.capabilities().mechanism").await == "none" {
             return h.shutdown().await;
         }
-        let (ro, reason, auto): (String, String, String) = eval(
+        let (ro, reason, implicit_network): (String, String, bool) = eval(
             &h,
             &format!(
                 r#"{VOTE}
                 P:set(nil, "read-only")
+                local current = mare.proc.sandbox.current()
+                local accepted = {{}}
+                for _, cap in ipairs(current.accept_partial or {{}}) do accepted[cap] = true end
                 local v = VOTE(BASH("ls"), {{ side_effect = "read" }})
-                P:set(nil, "auto")
-                local a = VOTE(BASH("ls"), {{ side_effect = "read" }})
-                return v.decision, tostring(v.reason), a.decision"#
+                return v.decision, tostring(v.reason), accepted.net_block == true and accepted.net_proxy == true"#
             ),
         )
         .await;
-        // read-only can't keep "no network" through the sandbox, so approval keeps it
         assert_eq!(ro, "ask");
         assert!(reason.contains("network is not controlled"), "{reason}");
-        // auto allows the network anyway: nothing to keep, no extra question
-        assert_eq!(auto, "allow");
+        assert!(implicit_network, "the default tier must accept the network gap implicitly");
+        h.shutdown().await;
+
+        let h = host(
+            &env,
+            true,
+            json!({ "preset": "auto", "accept_partial": ["fs_protect", "network"] }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        exec(&h, VOTE).await;
+        let auto: String = eval(&h, r#"return VOTE(BASH("ls"), { side_effect = "read" }).decision"#).await;
+        assert_eq!(auto, "allow", "auto permits network, and this fixture accepts the separate metadata gap");
         h.shutdown().await;
     })
     .await
 }
 
-/// SPEC §5.9 part 5.5: a dangerous command asks even in full-access; the session approval cache
-/// can't pass it, an `allow` rule naming the exact command can; the list can be extended and
-/// built-ins turned off.
 #[tokio::test]
 async fn dangerous_commands_ask_in_every_preset() {
     local(async {
