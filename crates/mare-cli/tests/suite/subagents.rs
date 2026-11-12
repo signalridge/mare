@@ -1202,9 +1202,9 @@ async fn same_named_children_finish_in_reverse_order_without_swapping_transcript
               ended[#ended+1] = names[ev.id]
             end)
             local a = mare.agent.spawn({prompt="slow", label="same", task="slow", run_id="run", seq=1,
-              cwd=CWD, no_session=true, config={plugins={["provider-faux"]={script={{text="slow result", delay_ms=500}}}}}})
+              cwd=CWD, no_session=true, config={plugins={["provider-faux"]={script_json='[{"text":"slow result","delay_ms":500}]'}}}})
             local b = mare.agent.spawn({prompt="fast", label="same", task="fast", run_id="run", seq=2,
-              cwd=CWD, no_session=true, config={plugins={["provider-faux"]={script={{text="fast result"}}}}}})
+              cwd=CWD, no_session=true, config={plugins={["provider-faux"]={script_json='[{"text":"fast result"}]'}}}})
             a:wait() b:wait()
             for _=1,100 do if #ended == 2 then break end mare.task.sleep(10) end
             local results = {}
@@ -1238,7 +1238,7 @@ async fn failed_same_named_child_status_survives_session_reload() {
             local a = mare.agent.spawn({prompt="cancel", label="same", task="cancel", run_id="r1", seq=1,
                 cwd=CWD, no_session=true})
             local b = mare.agent.spawn({prompt="finish", label="same", task="finish", run_id="r1", seq=2,
-                cwd=CWD, no_session=true, config={plugins={["provider-faux"]={script={{text="done"}}}}}})
+                cwd=CWD, no_session=true, config={plugins={["provider-faux"]={script_json='[{"text":"done"}]'}}}})
             a:cancel()
             assert(not pcall(a.wait, a))
             b:wait()
@@ -1413,7 +1413,7 @@ async fn real_agent_tool_can_spawn_with_saved_and_ephemeral_parent_sessions() {
                     TOOL_ACTIVE = mare.exec.current() ~= nil
                     TOOL_PATH = S:info(C).path
                     local a = mare.agent.spawn({prompt="child", label="same", cwd=CWD, no_session=true,
-                      config={plugins={["provider-faux"]={script={{text="child done"}}}}}})
+                      config={plugins={["provider-faux"]={script_json='[{"text":"child done"}]'}}}})
                     TOOL_DONE = a:wait().text
                     return TOOL_DONE
                   end})
@@ -1477,7 +1477,7 @@ async fn real_agent_tool_spawn_in_read_only_parent_does_not_create_a_transcript(
               parameters={type="object", properties={}}, execute=function()
                 TOOL_ACTIVE = mare.exec.current() ~= nil
                 local a = mare.agent.spawn({prompt="child", label="same", cwd=CWD, no_session=true,
-                  config={plugins={["provider-faux"]={script={{text="child done"}}}}}})
+                  config={plugins={["provider-faux"]={script_json='[{"text":"child done"}]'}}}})
                 TOOL_DONE = a:wait().text
                 return TOOL_DONE
               end})
@@ -1710,7 +1710,7 @@ async fn killed_child_host_leaves_no_false_tool_recovery_evidence() {
                 mode: mare_shared::ui::Mode::Print,
                 config: json!({"model":"faux/echo", "plugins": {
                     "permissions":{"enabled":false},
-                    "provider-faux":{"script":[{"tool_calls":[{"name":"crash_probe", "arguments":{}}]}]}
+                    "provider-faux":{"script_json":json!([{"tool_calls":[{"name":"crash_probe", "arguments":{}}]}]).to_string()}
                 }}),
                 load_init: false,
                 project_trusted: true,
