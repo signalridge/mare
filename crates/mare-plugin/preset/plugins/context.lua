@@ -148,6 +148,33 @@ return {
 			return D.replaced()
 		end
 
+		-- the sandbox and untrusted-content sections vanish with a full replacement: say so once per
+		-- session. The TUI hears it at app/ready (read on a task of its own: a yielding read inside
+		-- the awaited dispatch stalls later turns); headless / RPC get it on stderr from the first
+		-- prompt build, which every run waits for before its first request, so a short run can't
+		-- exit without it. A sub-agent's VM stays quiet.
+		local announced = mare.mode == "child"
+		local function announce()
+			if announced then
+				return
+			end
+			announced = true
+			local msg = D.replaced()
+			if not msg then
+				return
+			end
+			if mare.ui.connected() then
+				mare.ui.notify(msg, "warning")
+			else
+				io.stderr:write("mare: warning: " .. msg .. "\n")
+			end
+		end
+		ctx:on("app/ready", function()
+			if mare.ui.connected() then
+				ctx:spawn(announce)
+			end
+		end)
+
 		-- a sub-agent's own name: its prompt is assembled for it unless a caller names another
 		local own_agent = mare.mode == "child" and mare.args and mare.args.agent_label or nil
 		--- Built once per session/model/agent; never changes mid-session (cache-friendly).
@@ -158,6 +185,9 @@ return {
 				return cache.text
 			end
 			local text = registry.assemble(model, agent)
+			if not mare.ui.connected() then
+				announce()
+			end
 			text = ctx:waterfall("context/system", text, model) or text
 			cache = { key = key, text = text }
 			return text

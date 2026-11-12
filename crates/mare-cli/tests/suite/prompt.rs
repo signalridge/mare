@@ -289,3 +289,32 @@ async fn sandbox_section_per_preset() {
     })
     .await
 }
+
+/// A full replacement of the system prompt (SYSTEM.md) drops the sandbox and untrusted-content
+/// sections, so a headless run says so once on stderr (the doctor line); no SYSTEM.md, no notice.
+#[test]
+fn a_replaced_system_prompt_is_announced_once_on_stderr() {
+    let home = tempfile::tempdir().unwrap();
+    let (config, work) = (home.path().join("config"), home.path().join("work"));
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(&script, json!([{ "text": "done" }]).to_string()).unwrap();
+    let run = || {
+        let out = std::process::Command::new(mare_bin())
+            .args(["-p", "go", "--model", "faux/echo", "--no-session"])
+            .current_dir(&work)
+            .env("MARE_HOME", home.path())
+            .env("HOME", home.path())
+            .env("MARE_FAUX_SCRIPT", &script)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    assert!(!run().contains("system prompt replaced"), "no SYSTEM.md, no notice");
+    write(&config.join("SYSTEM.md"), "MY PROMPT\n");
+    let err = run();
+    assert_eq!(err.matches("system prompt replaced by").count(), 1, "{err}");
+    assert!(err.contains("SYSTEM.md — no default section is sent"), "{err}");
+}
