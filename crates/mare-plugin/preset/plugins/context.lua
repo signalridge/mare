@@ -153,15 +153,20 @@ return {
 		-- "Built-in permissions service is off"); a sub-agent's VM stays quiet
 		if mare.mode ~= "child" then
 			ctx:on("app/ready", function()
-				local msg = D.replaced()
-				if not msg then
-					return
-				end
-				if mare.ui.connected() then
-					mare.ui.notify(msg, "warning")
-				else
-					io.stderr:write("mare: warning: " .. msg .. "\n")
-				end
+				-- the files are read on a task of their own: mare.fs.read yields, and a handler that
+				-- yields inside the awaited app/ready dispatch stalls the first turns (the TUI
+				-- tests with a tool call hung for 60 s)
+				ctx:spawn(function()
+					local msg = D.replaced()
+					if not msg then
+						return
+					end
+					if mare.ui.connected() then
+						mare.ui.notify(msg, "warning")
+					else
+						io.stderr:write("mare: warning: " .. msg .. "\n")
+					end
+				end)
 			end)
 		end
 
