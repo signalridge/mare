@@ -236,9 +236,12 @@ return function(D)
 		end)
 	end
 
-	connect = function(name, quiet, defer_if_busy)
+	--- `claimed`: the caller (an eager start) already set `e.connecting`; it stays set through the
+	--- checks below, which yield (they read state files), so a required server is never seen as
+	--- neither connecting nor connected while its start is under way
+	connect = function(name, quiet, defer_if_busy, claimed)
 		local e = servers[name]
-		if e.connecting then
+		if e.connecting and not claimed then
 			-- A client can exist while its tools are still being registered.
 			local deadline = mare.task.clock() + spec_of(e).timeout_ms + 5000
 			while e.connecting and mare.task.clock() < deadline do
@@ -247,12 +250,15 @@ return function(D)
 			return e.client ~= nil and not e.connecting and e.state == "connected"
 		end
 		if e.client then
+			e.connecting = false
 			return true
 		end
 		if blocked(e) then
+			e.connecting = false
 			return false
 		end
 		if e.srv.oauth and e.srv.url and not mare.mcp.has_credentials(name, e.srv.url) then
+			e.connecting = false
 			e.state, e.error = "needs_login", ("not logged in — run /mcp login %s"):format(name)
 			return false
 		end
