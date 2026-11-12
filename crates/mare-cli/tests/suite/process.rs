@@ -247,18 +247,24 @@ async fn default_timeout_backgrounds_a_command_over_two_minutes_and_wakes_agent(
         let (preset, level): (String, String) = eval(&h, r#"local p = mare.proc.sandbox.current()
             return PERMS:preset(), p and p.level or "none""#).await;
         assert_eq!((preset.as_str(), level.as_str()), ("read-only", "read-only"), "UNVERIFIED: default permission/sandbox is not active");
-        let (code, enforced): (String, String) = eval(&h, r#"local r = mare.proc.run({ cmd = "sh",
-            args = { "-c", "printf forbidden > .mare-long-job-write-probe" }, sandbox = { level = "read-only" } })
-            return tostring(r.code), r.sandbox and table.concat(r.sandbox.enforced, ",") or "none""#).await;
-        assert!(code != "0" && enforced.contains("fs_write") && !env.cwd.join(".mare-long-job-write-probe").exists(),
-            "UNVERIFIED: read-only sandbox write restriction not demonstrated: code={code}, enforced={enforced}");
         let started = std::time::Instant::now();
         let res = tokio::time::timeout(std::time::Duration::from_secs(150), h.prompt("run the long job", json!({})))
             .await
             .expect("foreground handoff timed out")
             .unwrap();
         assert!(res["error"].is_null(), "{res}");
-        let results = tool_results(&h).await;
+        // Faux assigns the first call this id. Its result reports the sandbox applied to the
+        // long-running bash, rather than the sandbox of a separate process.
+        let result: String = eval(&h, r#"for _, m in ipairs(A:messages(nil)) do
+            if m.role == "tool_result" and m.tool_call_id == "call_1_1" then return mare.json.encode(m) end
+        end
+        return "null""#).await;
+        let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+        let enforced = result["details"]["sandbox"]["enforced"].as_array()
+            .expect("UNVERIFIED: long bash call did not report sandbox enforcement");
+        assert!(enforced.iter().any(|cap| cap == "fs_write"),
+            "UNVERIFIED: long bash call did not enforce write restrictions: {result}");
+        let results = result["content"][0]["text"].as_str().expect("long bash call returned no text");
         assert!(results.contains("[still running after 120000ms; moved to background job bash-"), "{results}");
         assert!(results.contains("long-job-started"), "{results}");
         for i in 1..=5 {
