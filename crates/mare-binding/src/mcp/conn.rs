@@ -20,18 +20,18 @@ use std::time::{Duration, Instant};
 use rmcp::ErrorData as McpError;
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, ClientCapabilities, ClientConfig, ClientRequest, ElicitRequestParams,
-    ElicitResult, Implementation, ListRootsResult, LoggingMessageNotificationParam, PaginatedRequestParams, Root,
-    ServerResult,
+    ElicitResult, Implementation, ListRootsResult, LoggingMessageNotificationParam, PaginatedRequestParams,
+    ProgressNotificationParam, ProgressToken, Root, ServerResult,
 };
 use rmcp::service::{
     ClientCacheConfig, NotificationContext, Peer, PeerRequestOptions, RequestContext, RoleClient, RunningService,
-    ServiceError, ServiceExt,
+    ServiceExt,
 };
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::auth::AuthClient;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::{ClientHandler, model::CancelledNotificationParam};
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::platform::{self, ProcessBackend};
@@ -45,6 +45,10 @@ pub(crate) const DEFAULT_STARTUP: Duration = Duration::from_secs(60);
 pub(crate) const MAX_STARTUP: Duration = Duration::from_secs(300);
 /// list_changed notifications are coalesced over this window (SPEC §5.2.1, after Cursor).
 pub(crate) const DEBOUNCE: Duration = Duration::from_millis(300);
+/// Bounded per-connection progress fanout; lagging calls fail rather than missing progress.
+const PROGRESS_CAPACITY: usize = 4096;
+/// Cancel notifications are best effort; a stalled transport must not retain a task forever.
+const CANCEL_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// Streamable HTTP initialize retries (Codex `STREAMABLE_HTTP_RETRY_DELAYS_MS`).
 const HTTP_RETRY_DELAYS_MS: [u64; 2] = [250, 1_000];
 /// stderr lines kept per server (the `/mcp` tail) and the longest line kept.
@@ -112,8 +116,11 @@ pub(crate) struct Handler {
     /// fires only when no newer one arrived meanwhile
     gens: Arc<[AtomicU64; 3]>,
     dispatch_gate: Arc<Mutex<()>>,
+    progress: broadcast::Sender<ProgressToken>,
     #[cfg(test)]
     notification_seen: Option<mpsc::UnboundedSender<()>>,
+    #[cfg(test)]
+    progress_seen: Option<mpsc::UnboundedSender<ProgressToken>>,
 }
 
 fn client_config() -> ClientConfig {
@@ -182,6 +189,14 @@ impl ClientHandler for Handler {
         // Serialize notification invalidation with the final generation check and enqueue.
         let _gate = self.dispatch_gate.lock().await;
         self.debounced(0);
+    }
+    async fn on_progress(&self, params: ProgressNotificationParam, _context: NotificationContext<RoleClient>) {
+        let token = params.progress_token;
+        let _ = self.progress.send(token.clone());
+        #[cfg(test)]
+        if let Some(seen) = &self.progress_seen {
+            let _ = seen.send(token);
+        }
     }
     async fn on_prompt_list_changed(&self, _context: NotificationContext<RoleClient>) {
         self.debounced(1);
@@ -555,6 +570,7 @@ pub(crate) struct Inner {
     next_id: Arc<AtomicU64>,
     gens: Arc<[AtomicU64; 3]>,
     dispatch_gate: Arc<Mutex<()>>,
+    progress: broadcast::Sender<ProgressToken>,
     pub stderr: Arc<StdMutex<VecDeque<String>>>,
     closed: CancellationToken,
     /// the host whose shutdown ends a stdio server's tree
@@ -575,6 +591,7 @@ fn roots_of(spec: &Spec) -> Vec<Root> {
 impl Inner {
     pub(crate) fn new(spec: Spec, owner: Option<crate::trees::Owner>) -> Arc<Self> {
         let (tx, rx) = mpsc::unbounded_channel();
+        let (progress, _) = broadcast::channel(PROGRESS_CAPACITY);
         Arc::new(Self {
             spec,
             conn: Mutex::new(Conn {
@@ -590,6 +607,7 @@ impl Inner {
             next_id: Arc::new(AtomicU64::new(1)),
             gens: Arc::new([AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)]),
             dispatch_gate: Arc::new(Mutex::new(())),
+            progress,
             stderr: Default::default(),
             closed: CancellationToken::new(),
             owner,
@@ -605,8 +623,11 @@ impl Inner {
             roots: Arc::new(roots_of(&self.spec)),
             gens: self.gens.clone(),
             dispatch_gate: self.dispatch_gate.clone(),
+            progress: self.progress.clone(),
             #[cfg(test)]
             notification_seen: None,
+            #[cfg(test)]
+            progress_seen: None,
         }
     }
 
@@ -779,15 +800,16 @@ impl Drop for Inner {
 struct CancelGuard {
     peer: Option<Peer<RoleClient>>,
     id: rmcp::model::RequestId,
+    reason: &'static str,
 }
 
 impl Drop for CancelGuard {
     fn drop(&mut self) {
         let Some(peer) = self.peer.take() else { return };
-        let param = CancelledNotificationParam::new(Some(self.id.clone()), Some("cancelled by the user".into()));
+        let param = CancelledNotificationParam::new(Some(self.id.clone()), Some(self.reason.into()));
         if let Ok(h) = tokio::runtime::Handle::try_current() {
             h.spawn(async move {
-                let _ = peer.notify_cancelled(param).await;
+                let _ = tokio::time::timeout(CANCEL_SEND_TIMEOUT, peer.notify_cancelled(param)).await;
             });
         }
     }
@@ -816,12 +838,14 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
     before_submit: F,
 ) -> Result<serde_json::Value, String> {
     let params = CallToolRequestParams::new(name.clone()).with_arguments(args);
-    let opts =
-        PeerRequestOptions::with_timeout(timeout).reset_timeout_on_progress().with_max_total_timeout(timeout * 10);
+    // rmcp registers a private progress watcher before awaiting queue capacity and does not
+    // clean it if that future is dropped. Track progress ourselves with a bounded receiver.
+    let opts = PeerRequestOptions::no_options();
     let gate = inner.dispatch_gate.lock().await;
     if expected_generation.is_some_and(|g| inner.tools_generation() != g) {
         return Err("MCP tool definition changed before dispatch".into());
     }
+    let mut progress = inner.progress.subscribe();
     before_submit.await;
     // `send_request_with_option` returns once rmcp enqueues the request, before the response.
     // Its preparation and send may await; hold the same gate as notification invalidation until
@@ -834,22 +858,347 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
     .map_err(|_| format!("tools/call {name} could not be submitted within {}ms", timeout.as_millis()))?
     .map_err(|e| e.to_string())?;
     drop(gate);
-    let mut guard = CancelGuard { peer: Some(peer.clone()), id: handle.id.clone() };
-    let res = handle.await_response().await;
+    let mut guard = CancelGuard { peer: Some(peer.clone()), id: handle.id.clone(), reason: "cancelled by the user" };
+    let token = handle.progress_token.clone();
+    let response = handle.await_response();
+    tokio::pin!(response);
+    let idle = tokio::time::sleep(timeout);
+    tokio::pin!(idle);
+    let total = tokio::time::sleep(timeout.saturating_mul(10));
+    tokio::pin!(total);
+    let res = loop {
+        tokio::select! {
+            biased;
+            result = &mut response => break result.map_err(|e| redact_str(&e.to_string())),
+            _ = &mut idle => {
+                guard.reason = "tool request timed out";
+                return Err(format!("tools/call {name} timed out after {}ms", timeout.as_millis()));
+            }
+            _ = &mut total => {
+                guard.reason = "tool request exceeded its total timeout";
+                return Err(format!("tools/call {name} exceeded its total timeout after {}ms", timeout.saturating_mul(10).as_millis()));
+            }
+            event = progress.recv() => match event {
+                Ok(progress_token) if progress_token == token => idle.as_mut().reset(tokio::time::Instant::now() + timeout),
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    guard.reason = "tool progress notifications overrun";
+                    return Err("MCP tool progress notifications overrun; call cancelled".into());
+                }
+                Err(broadcast::error::RecvError::Closed) => {
+                    guard.reason = "tool progress channel closed";
+                    return Err("MCP tool progress channel closed; call cancelled".into());
+                }
+            }
+        }
+    };
     guard.peer = None;
     match res {
         Ok(ServerResult::CallToolResult(r)) => serde_json::to_value(r).map_err(|e| e.to_string()),
         Ok(_) => Err("unexpected response to tools/call".into()),
-        Err(ServiceError::Timeout { .. }) => {
-            Err(format!("tools/call {name} timed out after {}ms", timeout.as_millis()))
-        }
-        Err(e) => Err(redact_str(&e.to_string())),
+        Err(e) => Err(e),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The backpressure regression runs alone under nextest. Track live bytes rather than RSS so
+    // repeated canceled submissions reveal retained SDK allocations without depending on the OS.
+    struct CountingAllocator;
+    static LIVE_BYTES: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+    #[global_allocator]
+    static ALLOCATOR: CountingAllocator = CountingAllocator;
+    unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
+        unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+            let ptr = unsafe { std::alloc::System.alloc(layout) };
+            if !ptr.is_null() {
+                LIVE_BYTES.fetch_add(layout.size() as isize, Ordering::Relaxed);
+            }
+            ptr
+        }
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+            LIVE_BYTES.fetch_sub(layout.size() as isize, Ordering::Relaxed);
+            unsafe { std::alloc::System.dealloc(ptr, layout) };
+        }
+        unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
+            let next = unsafe { std::alloc::System.realloc(ptr, layout, size) };
+            if !next.is_null() {
+                LIVE_BYTES.fetch_add(size as isize - layout.size() as isize, Ordering::Relaxed);
+            }
+            next
+        }
+    }
+
+    fn progress_test_client() -> (
+        Arc<Inner>,
+        Service,
+        tokio::io::DuplexStream,
+        tokio::io::BufReader<tokio::io::DuplexStream>,
+        mpsc::UnboundedReceiver<ProgressToken>,
+    ) {
+        use rmcp::service::serve_directly_with_ct;
+        let spec = Spec::parse(serde_json::json!({ "command": "unused" })).unwrap();
+        let inner = Inner::new(spec, None);
+        let (remote_write, client_read) = tokio::io::duplex(65536);
+        let (client_write, remote_read) = tokio::io::duplex(65536);
+        let (seen_tx, seen_rx) = mpsc::unbounded_channel();
+        let mut handler = inner.handler();
+        handler.progress_seen = Some(seen_tx);
+        let service = serve_directly_with_ct::<RoleClient, _, _, _, _>(
+            handler,
+            (client_read, client_write),
+            None,
+            CancellationToken::new(),
+        );
+        (inner, service, remote_write, tokio::io::BufReader::new(remote_read), seen_rx)
+    }
+
+    async fn start_progress_test_call(
+        inner: &Arc<Inner>,
+        service: &Service,
+        reader: &mut tokio::io::BufReader<tokio::io::DuplexStream>,
+    ) -> (tokio::task::JoinHandle<Result<serde_json::Value, String>>, serde_json::Value) {
+        use tokio::io::AsyncBufReadExt;
+        let peer = service.peer().clone();
+        let sender = inner.clone();
+        let task = tokio::spawn(async move {
+            call_tool(peer, "echo".into(), serde_json::Map::new(), Duration::from_millis(100), &sender, Some(0)).await
+        });
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let request = serde_json::from_str(&line).unwrap();
+        (task, request)
+    }
+
+    async fn send_test_progress(
+        writer: &mut tokio::io::DuplexStream,
+        seen: &mut mpsc::UnboundedReceiver<ProgressToken>,
+        token: serde_json::Value,
+    ) {
+        use tokio::io::AsyncWriteExt;
+        let event = serde_json::json!({ "jsonrpc":"2.0", "method":"notifications/progress", "params":{"progressToken":token,"progress":1} });
+        writer.write_all(format!("{event}\n").as_bytes()).await.unwrap();
+        seen.recv().await.unwrap();
+        tokio::task::yield_now().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn matching_progress_resets_only_its_call_idle_timeout() {
+        use tokio::io::AsyncWriteExt;
+        let (inner, service, mut writer, mut reader, mut seen) = progress_test_client();
+        let (task, request) = start_progress_test_call(&inner, &service, &mut reader).await;
+        tokio::time::advance(Duration::from_millis(60)).await;
+        send_test_progress(&mut writer, &mut seen, request["params"]["_meta"]["progressToken"].clone()).await;
+        tokio::time::advance(Duration::from_millis(60)).await;
+        assert!(!task.is_finished(), "matching progress did not extend the idle deadline");
+        let response = serde_json::json!({"jsonrpc":"2.0", "id":request["id"], "result":{"content":[{"type":"text","text":"ok"}]}});
+        writer.write_all(format!("{response}\n").as_bytes()).await.unwrap();
+        assert!(task.await.unwrap().is_ok());
+        assert_eq!(inner.progress.receiver_count(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unrelated_progress_does_not_extend_idle_timeout() {
+        use tokio::io::AsyncBufReadExt;
+        let (inner, service, mut writer, mut reader, mut seen) = progress_test_client();
+        let (task, _request) = start_progress_test_call(&inner, &service, &mut reader).await;
+        tokio::time::advance(Duration::from_millis(60)).await;
+        send_test_progress(&mut writer, &mut seen, serde_json::json!("unrelated")).await;
+        tokio::time::advance(Duration::from_millis(41)).await;
+        assert!(task.await.unwrap().unwrap_err().contains("timed out"));
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let cancel: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(cancel["method"], "notifications/cancelled");
+        assert_eq!(inner.progress.receiver_count(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn continuous_progress_cannot_extend_total_timeout() {
+        let (inner, service, mut writer, mut reader, mut seen) = progress_test_client();
+        let (task, request) = start_progress_test_call(&inner, &service, &mut reader).await;
+        let token = request["params"]["_meta"]["progressToken"].clone();
+        for _ in 0..11 {
+            tokio::time::advance(Duration::from_millis(90)).await;
+            send_test_progress(&mut writer, &mut seen, token.clone()).await;
+        }
+        tokio::time::advance(Duration::from_millis(11)).await;
+        assert!(task.await.unwrap().unwrap_err().contains("total timeout"));
+        assert_eq!(inner.progress.receiver_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn canceled_tool_call_releases_progress_receiver_and_notifies_server() {
+        use tokio::io::AsyncBufReadExt;
+        let (inner, service, _writer, mut reader, _seen) = progress_test_client();
+        let (task, _request) = start_progress_test_call(&inner, &service, &mut reader).await;
+        assert_eq!(inner.progress.receiver_count(), 1);
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line)).await.unwrap().unwrap();
+        let cancel: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(cancel["method"], "notifications/cancelled");
+        assert_eq!(inner.progress.receiver_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn progress_overrun_fails_and_releases_receiver() {
+        use tokio::io::AsyncBufReadExt;
+        let (inner, service, _writer, mut reader, _seen) = progress_test_client();
+        let peer = service.peer().clone();
+        let sender = inner.clone();
+        let (checked_tx, checked_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            call_tool_with_before_submit(
+                peer,
+                "echo".into(),
+                serde_json::Map::new(),
+                Duration::from_secs(3),
+                &sender,
+                Some(0),
+                async move {
+                    let _ = checked_tx.send(());
+                    let _ = release_rx.await;
+                },
+            )
+            .await
+        });
+        checked_rx.await.unwrap();
+        for n in 0..=PROGRESS_CAPACITY {
+            let _ = inner.progress.send(ProgressToken(rmcp::model::NumberOrString::Number(n as i64)));
+        }
+        release_tx.send(()).unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        assert!(task.await.unwrap().unwrap_err().contains("overrun"));
+        line.clear();
+        tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line)).await.unwrap().unwrap();
+        let cancel: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(cancel["method"], "notifications/cancelled");
+        assert_eq!(inner.progress.receiver_count(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn canceled_backpressured_submissions_do_not_accumulate_progress_watchers() {
+        // Isolate allocation accounting even when `cargo test` runs other tests concurrently.
+        const CHILD: &str = "MARE_TEST_MCP_BACKPRESSURE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "mcp::conn::tests::canceled_backpressured_submissions_do_not_accumulate_progress_watchers",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        use rmcp::service::{RxJsonRpcMessage, TxJsonRpcMessage, serve_directly_with_ct};
+        use rmcp::transport::Transport;
+        use std::sync::{Condvar, Mutex as ThreadMutex};
+        struct FrozenTransport {
+            entered: Option<oneshot::Sender<()>>,
+            latch: Arc<(ThreadMutex<bool>, Condvar)>,
+        }
+        impl Transport<RoleClient> for FrozenTransport {
+            type Error = std::io::Error;
+            fn send(
+                &mut self,
+                _: TxJsonRpcMessage<RoleClient>,
+            ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + 'static {
+                std::future::ready(Ok(()))
+            }
+            async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleClient>> {
+                if let Some(entered) = self.entered.take() {
+                    let _ = entered.send(());
+                }
+                let (lock, cond) = &*self.latch;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    released = cond.wait(released).unwrap();
+                }
+                None
+            }
+            async fn close(&mut self) -> Result<(), Self::Error> {
+                Ok(())
+            }
+        }
+        struct Release(Arc<(ThreadMutex<bool>, Condvar)>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                let (lock, cond) = &*self.0;
+                *lock.lock().unwrap() = true;
+                cond.notify_all();
+            }
+        }
+        let latch = Arc::new((ThreadMutex::new(false), Condvar::new()));
+        let _release = Release(latch.clone());
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let spec = Spec::parse(serde_json::json!({ "command": "unused" })).unwrap();
+        let inner = Inner::new(spec, None);
+        let service = serve_directly_with_ct::<RoleClient, _, _, _, _>(
+            inner.handler(),
+            FrozenTransport { entered: Some(entered_tx), latch },
+            None,
+            CancellationToken::new(),
+        );
+        entered_rx.await.unwrap();
+        let peer = service.peer().clone();
+        // rmcp's Peer channel holds 1024 messages; its service loop is paused in receive.
+        for _ in 0..1024 {
+            let params = CallToolRequestParams::new("filler").with_arguments(serde_json::Map::new());
+            peer.send_request_with_option(
+                ClientRequest::CallToolRequest(CallToolRequest::new(params)),
+                PeerRequestOptions::no_options(),
+            )
+            .await
+            .unwrap();
+        }
+        let before = LIVE_BYTES.load(Ordering::SeqCst);
+        for _ in 0..4000 {
+            let pending = tokio::task::unconstrained(call_tool(
+                peer.clone(),
+                "echo".into(),
+                serde_json::Map::new(),
+                Duration::from_secs(30),
+                &inner,
+                Some(0),
+            ));
+            tokio::pin!(pending);
+            assert!(
+                futures_util::poll!(pending.as_mut()).is_pending(),
+                "submission did not experience queue backpressure"
+            );
+        }
+        assert_eq!(inner.progress.receiver_count(), 0, "canceled submissions retained subscribers");
+        let result = call_tool(
+            peer.clone(),
+            "timeout".into(),
+            serde_json::Map::new(),
+            Duration::from_millis(1),
+            &inner,
+            Some(0),
+        )
+        .await;
+        assert!(result.unwrap_err().contains("could not be submitted"));
+        assert!(inner.dispatch_gate.try_lock().is_ok(), "submission timeout retained the gate");
+        assert_eq!(inner.progress.receiver_count(), 0, "timed-out submission retained its subscriber");
+        let after = LIVE_BYTES.load(Ordering::SeqCst);
+        let growth = after - before;
+        eprintln!("retained bytes after canceled submissions: {growth}");
+        assert!(growth < 64 * 1024, "canceled submissions retained {growth} bytes");
+    }
 
     #[tokio::test]
     async fn notification_between_final_check_and_send_never_enqueues_stale_call() {
