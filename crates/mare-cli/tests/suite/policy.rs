@@ -875,6 +875,60 @@ async fn tool_schema_registration_and_snapshots_fail_closed() {
 }
 
 #[tokio::test]
+async fn rewrite_cannot_repair_invalid_original_arguments() {
+    local(async {
+        let (refused, rewritten, voted, ran): (bool, i64, i64, i64) = policy_eval(
+            r#"
+            REWRITTEN, VOTED, RAN = 0, 0, 0
+            T:register(C, "original_probe", { parameters = { type = "object", properties = {
+                n = { type = "integer" },
+            }, required = { "n" } }, execute = function() RAN = RAN + 1 end })
+            C:on("tool/rewrite", function(call)
+                if call.name == "original_probe" then REWRITTEN = REWRITTEN + 1; return { n = 1 } end
+            end)
+            C:on("tool/before", function(call) if call.name == "original_probe" then VOTED = VOTED + 1 end end)
+            local result = T:execute(nil, { id = "x", name = "original_probe", arguments = { n = 1.5 } }, {})
+            return result.refused == true and result.content:find("Invalid arguments", 1, true) ~= nil,
+                REWRITTEN, VOTED, RAN
+        "#,
+        )
+        .await;
+        assert!(refused && rewritten == 0 && voted == 0 && ran == 0, "{refused} {rewritten} {voted} {ran}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn original_schema_and_order_hint_are_validated_before_copying() {
+    local(async {
+        let (static_rejected, dynamic_rejected, hints_rejected, preserved): (bool, bool, bool, bool) = policy_eval(r#"
+            local generation = T:generation(nil)
+            local function register(name, params, order)
+                return pcall(T.register, T, C, name, { parameters = params, param_order = order, execute = function() end })
+            end
+            local bad_annotation = { type = "object", ["x-mare-order"] = false }
+            local bad_meta = setmetatable({ type = "object" }, {})
+            local a = register("bad_annotation", bad_annotation, { "a" })
+            local b = register("bad_meta", bad_meta, { "a" })
+            local c = register("bad_order_meta", { type = "object" }, setmetatable({ "a" }, {}))
+            local d = register("bad_order_false", { type = "object" }, false)
+            local e = register("bad_order_sparse", function() return { type = "object" } end, { [1] = "a", [3] = "b" })
+            local before_dynamic = T:generation(nil) == generation
+            local registered = register("bad_dynamic", function() return bad_annotation end, { "a" })
+            local dynamic_ok = pcall(T.definitions, T, nil, {}, { "bad_dynamic" })
+            local hint = { "a" }
+            local good = register("good_order", { type = "object", properties = { a = { type = "string" } } }, hint)
+            hint[1] = "changed"
+            local declaration = T:definitions(nil, {}, { "good_order" })[1]
+            return not a and not b, registered and not dynamic_ok, not c and not d and not e,
+                before_dynamic and good and declaration.parameters["x-mare-order"][1] == "a"
+        "#).await;
+        assert!(static_rejected && dynamic_rejected && hints_rejected && preserved,
+            "{static_rejected} {dynamic_rejected} {hints_rejected} {preserved}");
+    }).await
+}
+
+#[tokio::test]
 async fn tool_shadow_is_revoked_with_its_parent_and_approval_does_not_transfer() {
     local(async {
         let (content, ran, remaining, generation_changed, stale_rejected): (String, i64, bool, bool, bool) = policy_eval(r#"

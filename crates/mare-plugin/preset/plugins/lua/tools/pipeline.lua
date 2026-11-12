@@ -106,6 +106,10 @@ return function(D)
 		end
 		local args = call.arguments
 		local pristine = clone(args)
+		local valid, verr = pcall(schema.validate, schema, pristine)
+		if not valid then
+			return { content = "Invalid arguments: " .. tostring(verr), is_error = true, refused = true }
+		end
 		local requested = opts.sandbox
 		for _ = 1, 3 do
 			if not definition_current(def) then

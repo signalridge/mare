@@ -40,27 +40,39 @@ return function(D)
 		def.unconfined = def.unconfined == true
 	end
 
+	local function compile_schema(name, params, param_order)
+		-- Validate the original value before adding the ordering hint. Copying or overwriting
+		-- first could hide an unsupported metatable or an invalid x-mare-order annotation.
+		local ok, schema = pcall(mare.schema.compile, params)
+		if not ok then
+			error(("tool %s schema: %s"):format(tostring(name), tostring(schema)))
+		end
+		if param_order ~= nil then
+			local value = schema:value()
+			value["x-mare-order"] = param_order
+			ok, schema = pcall(mare.schema.compile, value)
+			if not ok then
+				error(("tool %s schema: %s"):format(tostring(name), tostring(schema)))
+			end
+		end
+		return schema
+	end
+
 	function tools.register(_, caller, name, def, parent)
 		-- Compile before changing the stack or generation; isolate the caller's table.
 		def = table.copy(def)
 		def.name = name
-		if type(def.param_order) == "table" then
-			def.param_order = table.copy(def.param_order)
+		if def.param_order ~= nil then
+			-- Validate and detach the original hint even for dynamic parameter functions.
+			local hint = compile_schema(name, { type = "object" }, def.param_order):value()
+			def.param_order = hint["x-mare-order"]
 		end
 		if type(def.freeform) == "table" then
 			def.freeform = table.copy(def.freeform)
 		end
 		def._removed, def._schema, def._parent, def._remove = nil, nil, parent, nil
 		if type(def.parameters) ~= "function" then
-			local params = def.parameters
-			if def.param_order and type(params) == "table" then
-				params = table.copy(params)
-				params["x-mare-order"] = def.param_order
-			end
-			local ok, schema = pcall(mare.schema.compile, params)
-			if not ok then
-				error(("tool %s schema: %s"):format(tostring(name), tostring(schema)))
-			end
+			local schema = compile_schema(name, def.parameters, def.param_order)
 			def._schema = schema
 			def.parameters = schema:value()
 		end
@@ -262,14 +274,7 @@ return function(D)
 					if not ok then
 						error(("tool %s schema: %s"):format(n, tostring(params)))
 					end
-					if d.param_order and type(params) == "table" then
-						params = table.copy(params)
-						params["x-mare-order"] = d.param_order
-					end
-					ok, schema = pcall(mare.schema.compile, params)
-					if not ok then
-						error(("tool %s schema: %s"):format(n, tostring(schema)))
-					end
+					schema = compile_schema(n, params, d.param_order)
 				end
 				local declaration = { name = n, description = desc, parameters = schema:value() }
 				declarations[declaration] = { schema = schema, definition = d, version = d._version }
