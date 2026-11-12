@@ -386,7 +386,9 @@ mod bench {
         pty.send(b"go\r")?;
         pty.wait_for(START.as_bytes(), Duration::from_secs(10), true).context("stream: start marker")?;
         let initial = frame_values(&log)?.len();
-        pty.wait_for(END.as_bytes(), Duration::from_secs(30), true).context("stream: end marker")?;
+        // The same faux workload sleeps 3 ms per eight bytes; Windows' coarse timer can round
+        // those sleeps to about 16 ms each, so give it time to finish without changing the work.
+        pty.wait_for(END.as_bytes(), Duration::from_secs(60), true).context("stream: end marker")?;
         pty.drain(Duration::from_millis(250))?;
         pty.stop()?;
         let all = frame_values(&log)?;
