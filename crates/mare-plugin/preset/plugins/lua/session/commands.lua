@@ -37,8 +37,9 @@ return function(D)
 				return
 			end
 			local was_busy = ctx.agent:busy()
+			local turn_active = D.store.turn_active()
 			local side_pending = D.store.requests_pending(S.id)
-			if was_busy or side_pending then
+			if turn_active or side_pending then
 				local old_id, old_end = S.id, ended
 				new_pending = true
 				local aborted, abort_err = true, nil
@@ -53,7 +54,7 @@ return function(D)
 				ctx:spawn(function()
 					local ok, err = pcall(function()
 						local drained, why = D.store.drain_side(function()
-							return (was_busy and ended == old_end) or ctx.agent:busy()
+							return (was_busy and ended == old_end) or D.store.turn_active()
 						end, old_id)
 						if not drained then
 							return why

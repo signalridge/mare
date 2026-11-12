@@ -31,6 +31,24 @@ return function(D)
 	end
 	ctx:on_dispose(close_file)
 
+	-- busy can turn false before agent/end listeners finish; track the whole event dispatch.
+	local turns_in_flight = ctx.agent:busy() and 1 or 0
+	ctx:on("agent/start", function()
+		turns_in_flight = turns_in_flight + 1
+	end, { priority = math.maxinteger })
+	ctx:on("agent/end", function()
+		turns_in_flight = math.max(0, turns_in_flight - 1)
+	end, { priority = math.mininteger })
+	local function turn_active()
+		return turns_in_flight > 0 or ctx.agent:busy()
+	end
+	-- All public session switches share this guard, including RPC and plugin callers.
+	local function require_idle()
+		if turn_active() then
+			error("Cannot switch sessions while a turn is running or ending", 0)
+		end
+	end
+
 	-- A switch must not close the writer while an auxiliary request can still
 	-- report usage. Non-yieldable callers fail rather than switch unsafely.
 	local function requests_pending(owner)
@@ -356,6 +374,8 @@ return function(D)
 
 	return {
 		drain_side = drain_side,
+		require_idle = require_idle,
+		turn_active = turn_active,
 		requests_pending = requests_pending,
 		new_id = new_id,
 		close_file = close_file,

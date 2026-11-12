@@ -32,7 +32,9 @@ return function(D)
 	--- labels.test.ts): their labels, prunes (a pruned output stays pruned), the model record
 	--- of the path and the sandbox mode; the message count and preview follow the copy.
 	function session.fork(_, _, before_id, keep_all, opts)
-		local drained, drain_err = D.store.drain_side()
+		D.store.require_idle()
+		local owner, old_leaf = S.id, S.leaf
+		local drained, drain_err = D.store.drain_side(nil, owner)
 		if not drained then
 			if mare.ui.connected() then
 				ui.notify(drain_err, "warning")
@@ -85,6 +87,10 @@ return function(D)
 			end
 		end
 		local sandbox = S.sandbox_mode
+		D.store.require_idle()
+		if S.id ~= owner or S.leaf ~= old_leaf then
+			error("Cannot switch sessions: the active session changed", 0)
+		end
 		reset()
 		if opts.id then
 			S.id = opts.id

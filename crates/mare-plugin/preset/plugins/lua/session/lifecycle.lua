@@ -31,7 +31,9 @@ return function(D)
 	local session_fork_all -- defined with the service below (fork of a locked session)
 	local load_opened -- the rest of load_file, once the open was tried
 	local function load_file(path, known)
-		local drained, drain_err = D.store.drain_side()
+		D.store.require_idle()
+		local owner = S.id
+		local drained, drain_err = D.store.drain_side(nil, owner)
 		if not drained then
 			if mare.ui.connected() then
 				ui.notify(drain_err, "warning")
@@ -52,16 +54,20 @@ return function(D)
 				0
 			)
 		end
-		-- resuming the session that is open right now: release it first (a second open in this
-		-- process is refused)
-		if S.file and S.path == path then
-			close_file()
+		D.store.require_idle()
+		-- Keep the current writer open while reading its own session. A concurrent turn must not
+		-- lose its journal or fail because this load temporarily owns its lock.
+		local revision = { leaf = S.leaf, count = #S.list, file = S.file }
+		local reuse = S.file ~= nil and S.path == path
+		local opened, f
+		if reuse then
+			opened, f = true, S.file
+		else
+			-- `existing`: a missing path never creates a new headerless session.
+			opened, f = pcall(mare.store.open, path, { existing = true })
 		end
-		-- `existing`: a path that no longer exists is an error, never a new headerless session
-		local opened, f = pcall(mare.store.open, path, { existing = true })
-		-- anything failing between taking the lock and handing the handle to S.file releases
-		-- it now, not whenever the GC collects it (dsh lease.ts)
-		local res = table.pack(pcall(load_opened, path, known, opened, f))
+		-- Anything failing before handing the opened handle to S.file releases it now.
+		local res = table.pack(pcall(load_opened, path, known, opened, f, owner, revision, reuse))
 		if not res[1] then
 			if opened and f and S.file ~= f then
 				pcall(f.close, f)
@@ -70,7 +76,7 @@ return function(D)
 		end
 		return table.unpack(res, 2, res.n)
 	end
-	load_opened = function(path, known, opened, f)
+	load_opened = function(path, known, opened, f, owner, revision, reuse)
 		local fork_it, readonly, lenient = false, false, false
 		if not opened then
 			local msg = tostring(f)
@@ -132,7 +138,17 @@ return function(D)
 			)
 		end
 		local entries = tail.entries
+		D.store.require_idle()
+		if S.id ~= owner or S.leaf ~= revision.leaf or #S.list ~= revision.count or S.file ~= revision.file then
+			error("Cannot switch sessions: the active session changed", 0)
+		end
+		if reuse then
+			S.file = nil
+		end -- preserve this already-open writer through reset
 		reset()
+		if reuse then
+			S.file = f
+		end
 		S.path = path
 		S.lenient = lenient or nil
 		S.partial = tail.partial
@@ -341,6 +357,7 @@ return function(D)
 		return load_file(path)
 	end
 	function session.new(_, _)
+		D.store.require_idle()
 		local drained, drain_err = D.store.drain_side()
 		if not drained then
 			if mare.ui.connected() then
@@ -348,6 +365,7 @@ return function(D)
 			end
 			error(drain_err, 0)
 		end
+		D.store.require_idle()
 		reset()
 		if sandbox_base ~= nil then
 			sandbox_apply(nil)

@@ -53,6 +53,135 @@ async fn new_during_stream_keeps_the_aborted_turn_in_the_old_session() {
     .await
 }
 
+/// Every public session switch must refuse an active turn, not only the /new command.
+#[tokio::test]
+async fn direct_session_switches_refuse_a_running_turn_without_cross_session_writes() {
+    local(async {
+        for method in ["new", "load", "fork"] {
+            let env = TestEnv::new().await;
+            let h = env
+                .host()
+                .faux(json!([{ "text": format!("OLD-{}", "slow ".repeat(500)), "delay_ms": 10 }]))
+                .build()
+                .await;
+            expose(&h);
+            exec(
+                &h,
+                r#"STREAM_STARTED = false
+                C:on("agent/stream", function(e) if e.type == "text_delta" then STREAM_STARTED = true end end)"#,
+            )
+            .await;
+            let running = h.clone();
+            let turn = tokio::task::spawn_local(async move { running.prompt("OLD-REQUEST", json!({})).await.unwrap() });
+            wait_until(5, "the old stream to start", || {
+                let h = h.clone();
+                async move { eval::<bool>(&h, "return STREAM_STARTED").await }
+            })
+            .await;
+            let (old_id, old_path): (String, String) = eval(&h, "return S:info().id, S:info().path").await;
+            global(&h, "SWITCH", method);
+            global(&h, "OLD_PATH", old_path.clone());
+            let (ok, err, after): (bool, String, String) = eval(
+                &h,
+                r#"
+                local ok, err = pcall(function()
+                    if SWITCH == "new" then return S:new() end
+                    if SWITCH == "load" then return S:load(OLD_PATH) end
+                    return S:fork(nil, true)
+                end)
+                return ok, tostring(err), S:info().id"#,
+            )
+            .await;
+            turn.await.unwrap();
+            assert!(!ok && err.contains("turn"), "{method}: {err}");
+            assert_eq!(after, old_id, "{method} switched the active session");
+            h.shutdown().await;
+            let log = std::fs::read_to_string(old_path).unwrap();
+            assert!(log.contains("OLD-REQUEST") && log.contains("OLD-"), "{method}: {log}");
+        }
+    })
+    .await
+}
+
+/// A turn is not settled until its agent/end listeners finish, even if agent.busy is false.
+#[tokio::test]
+async fn session_switch_waits_for_agent_end_listeners_to_finish() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "done" }])).build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"ENDING = false
+            C:on("agent/end", function() ENDING = true; mare.task.sleep(300) end)"#,
+        )
+        .await;
+        let running = h.clone();
+        let turn = tokio::task::spawn_local(async move { running.prompt("old turn", json!({})).await.unwrap() });
+        wait_until(5, "the end listener to start", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return ENDING").await }
+        })
+        .await;
+        let (busy, switched, error): (bool, bool, String) = eval(
+            &h,
+            r#"
+            local busy = A:busy()
+            local ok, err = pcall(S.new, S)
+            return busy, ok, tostring(err)"#,
+        )
+        .await;
+        turn.await.unwrap();
+        assert!(!busy, "the regression requires the interval after busy becomes false");
+        assert!(!switched && error.contains("turn"), "the previous turn is still ending: {error}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Reloading the current session must not close its writer while a new turn can still start.
+#[tokio::test]
+async fn reloading_current_session_does_not_drop_a_concurrent_turn() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "seed" }, { "text": "concurrent reply" }])).build().await;
+        expose(&h);
+        h.prompt("seed prompt", json!({})).await.unwrap();
+        let path: String = eval(&h, "return S:info().path").await;
+        exec(
+            &h,
+            r#"LOADING = false
+            local original = mare.store.read_from_compaction
+            mare.store.read_from_compaction = function(...)
+                LOADING = true; mare.task.sleep(300); return original(...)
+            end"#,
+        )
+        .await;
+        global(&h, "LOAD_PATH", path.clone());
+        let load_host = h.clone();
+        let loading = tokio::task::spawn_local(async move {
+            eval::<(bool, String)>(
+                &load_host,
+                r#"local ok, err = pcall(S.load, S, nil, LOAD_PATH) return ok, tostring(err)"#,
+            )
+            .await
+        });
+        wait_until(5, "session reload to pause", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return LOADING").await }
+        })
+        .await;
+        let result = h.prompt("concurrent prompt", json!({})).await.unwrap();
+        let (loaded, reason) = loading.await.unwrap();
+        assert!(!loaded && reason.contains("active session changed"), "stale reload must be refused: {reason}");
+        assert_eq!(result["text"], "concurrent reply", "concurrent turn must not lose its journal: {result}");
+        h.shutdown().await;
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.contains("concurrent prompt") && text.contains("concurrent reply"), "{text}");
+    })
+    .await
+}
+
 #[tokio::test]
 async fn new_refuses_to_switch_if_the_aborted_turn_never_finishes() {
     local(async {

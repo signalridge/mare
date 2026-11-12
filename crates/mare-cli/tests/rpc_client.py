@@ -218,6 +218,12 @@ def main():
         assert r["started"], r
         while not any(t["name"] == "slow" for t in c.tool_calls):
             c.dispatch(c.read())
+        try:
+            c.call("session.new")
+        except RuntimeError as error:
+            assert "turn" in str(error).lower(), error
+        else:
+            raise AssertionError("RPC session.new switched while a turn was running")
         assert c.call("abort")["ok"]
         end = c.wait_event("agent/end")
         assert "never reached" not in json.dumps(end), end
