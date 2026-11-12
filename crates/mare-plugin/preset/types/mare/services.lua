@@ -591,7 +591,8 @@ function SessionService:children(run_id) end
 --- refreshed live while open.
 ---@param path string
 ---@param title? string
-function SessionService:open_transcript(path, title) end
+---@param opts? {keys?: {action: string|string[], label: string}[]} the header's own keys (`ui.transcript`)
+function SessionService:open_transcript(path, title, opts) end
 ---@return table[]
 function SessionService:entries() end
 ---@param leaf? string

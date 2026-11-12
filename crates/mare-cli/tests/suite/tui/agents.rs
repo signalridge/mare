@@ -29,6 +29,10 @@ async fn agents_lists_a_sub_agent_and_enter_opens_its_live_view() {
         t.until("the list", |s| s.contains("Agents") && s.contains("explorer") && s.contains("running")).await;
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.until("its conversation", |s| s.contains("mapping the crate")).await;
+        // the header names the view's own keys from the keymap (`ui.transcript(…, { keys })`)
+        t.until("the view's keys", |s| s.contains("Esc list · Alt+←/Alt+→ agent · Ctrl+t close")).await;
+        exec(&t.vt.host, r#"mare.keymap.set("transcript", "<C-b>", "agents.back")"#).await;
+        t.until("a rebind follows", |s| s.contains("Ctrl+b list")).await;
         exec(&t.vt.host, r#"SAY("found the hint row")"#).await;
         t.until("followed live", |s| s.contains("found the hint row")).await;
         // Alt+→ steps to the next sub-agent of the list, Alt+← back

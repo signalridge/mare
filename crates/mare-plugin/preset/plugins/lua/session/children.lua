@@ -133,14 +133,15 @@ return function(D)
 		return ui.Lines(items)
 	end
 
-	--- open_transcript(path, title?): show any session file — including one still being
-	--- written (a running sub-agent) — in the full-screen transcript view, refreshed while open
-	function session.open_transcript(_, _, path, title)
+	--- open_transcript(path, title?, opts?): show any session file — including one still being
+	--- written (a running sub-agent) — in the full-screen transcript view, refreshed while open;
+	--- `opts.keys` go to `ui.transcript` (the view's own keys in its header)
+	function session.open_transcript(_, _, path, title, opts)
 		title = title or (path:match("([^/]+)%.jsonl$") or path)
 		local function show()
 			-- a live file (a running sub-agent) may end in a half-written line; read-only view
 			local ok, entries = pcall(mare.store.read, path, { lenient = true })
-			ui.transcript(title, transcript_node(ok and entries or {}))
+			ui.transcript(title, transcript_node(ok and entries or {}), opts)
 		end
 		show()
 		ctx:spawn(function()

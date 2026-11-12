@@ -160,13 +160,14 @@ impl App {
                 self.info_scroll_max = usize::MAX;
                 self.modal = Some(Modal::Info { title, node, scroll: 0 })
             }
-            UiCmd::TranscriptView { title, node } => {
+            UiCmd::TranscriptView { title, node, keys } => {
                 let same = self.transcript.is_some() && self.transcript_src.as_ref().is_some_and(|(t, _)| *t == title);
                 // following the end (live tail) keeps following after a refresh
                 let page = self.height.saturating_sub(1).max(1);
                 let at_end = same && self.transcript.unwrap_or(0) + page >= self.transcript_lines().len();
                 *self.ui.transcript_title.write().unwrap() = Some(title.clone());
                 self.transcript_src = Some((title, node));
+                self.transcript_keys = keys;
                 if !same {
                     self.transcript_overlay();
                 } else if at_end {

@@ -372,9 +372,14 @@ function ui.input(t) end
 function ui.overlay(title, node) end
 --- Full-screen transcript view (Ctrl+T style) showing `node`. Calling it again with the same
 --- title while open refreshes it in place (keeps the scroll position, follows the end).
+--- `opts.keys`: the view's own keys for its header, e.g. `{ { action = "agents.back", label =
+--- "list" }, { action = { "agents.prev", "agents.next" }, label = "agent" } }` → `Esc list ·
+--- Alt+←/Alt+→ agent · ↑/↓ PgUp/PgDn …`: the keys bound to those transcript-layer actions now
+--- (an action without a key is left out), so a rebind changes the header.
 ---@param title string
 ---@param node mare.Node
-function ui.transcript(title, node) end
+---@param opts? {keys?: {action: string|string[], label: string}[]}
+function ui.transcript(title, node, opts) end
 --- Title of the plugin transcript view while it's open, else nil.
 ---@return string|nil
 function ui.transcript_title() end

@@ -734,14 +734,35 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
             Ok(())
         })?,
     )?;
-    // transcript(title, node): full-screen transcript view (Ctrl+T style) with this content;
-    // calling again with the same title while it's open refreshes it in place (live tailing)
+    // transcript(title, node, opts?): full-screen transcript view (Ctrl+T style) with this
+    // content; calling again with the same title while it's open refreshes it in place (live
+    // tailing). opts.keys = { { action = "a" | {"a", "b"}, label = "…" }, … }: the view's own keys,
+    // shown in its header by their current bindings (transcript layer)
     let s = sh!();
     ui.set(
         "transcript",
-        lua.create_function(move |_, (title, v): (String, Value)| {
+        lua.create_function(move |_, (title, v, opts): (String, Value, Option<Table>)| {
             let theme = s.theme.read().unwrap().clone();
-            s.send(UiCmd::TranscriptView { title, node: node_from(&theme, v)? });
+            let mut keys = vec![];
+            if let Some(list) = opts.map(|o| o.get::<Option<Table>>("keys")).transpose()?.flatten() {
+                for e in list.sequence_values::<Table>() {
+                    let e = e?;
+                    let actions = match e.get::<Value>("action")? {
+                        Value::String(a) => vec![a.to_str()?.to_string()],
+                        Value::Table(t) => t.sequence_values::<String>().collect::<mlua::Result<_>>()?,
+                        _ => {
+                            return Err(mlua::Error::runtime(
+                                "ui.transcript: keys[i].action must be a string or a list",
+                            ));
+                        }
+                    };
+                    keys.push(mare_shared::ui::ViewKey {
+                        actions,
+                        label: e.get::<Option<String>>("label")?.unwrap_or_default(),
+                    });
+                }
+            }
+            s.send(UiCmd::TranscriptView { title, node: node_from(&theme, v)?, keys });
             Ok(())
         })?,
     )?;

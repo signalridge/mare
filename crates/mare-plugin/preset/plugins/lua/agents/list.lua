@@ -219,11 +219,18 @@ return function(ctx, cfg, store, peers)
 		return #snap.members > 0 or #snap.jobs > 0 or #store.peers() > 0
 	end
 
+	-- the view's header names its own keys by their current bindings (a rebind changes it)
+	local VIEW_KEYS = {
+		{ action = "agents.back", label = "list" },
+		{ action = { "agents.prev", "agents.next" }, label = "agent" },
+		{ action = "view.close", label = "close" },
+	}
+
 	--- open a member's conversation, read-only and live
 	local function watch(m)
 		local title = view_title(m)
 		views[title] = m.key
-		ctx.session:open_transcript(m.path, title)
+		ctx.session:open_transcript(m.path, title, { keys = VIEW_KEYS })
 	end
 
 	--- the /agents screen; `focus` = the member key (or "peer/<pid>") to start on
