@@ -690,6 +690,9 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
         "rename",
         lua.create_function(move |lua, (a, b): (String, String)| {
             let (a, b) = (resolve(&c, &a), resolve(&c, &b));
+            // Moving an unreadable file to a readable location would expose its contents;
+            // snapshot capture also reads both paths before the rename.
+            crate::exec_ctx::check_all(lua, "read", [&*a.to_string_lossy(), &*b.to_string_lossy()])?;
             crate::exec_ctx::check_all(lua, "write", [&*a.to_string_lossy(), &*b.to_string_lossy()])?;
             let snap = crate::snapshot::in_tool(lua);
             if let Some(call) = &snap {

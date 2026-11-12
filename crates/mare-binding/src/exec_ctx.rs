@@ -301,7 +301,11 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         rawset(io, "lines", function(path, ...) if path then exec.check("read", path) end return lines(path, ...) end)
         rawset(io, "output", function(f) if type(f) == "string" then exec.check("write", f) end return output(f) end)
         rawset(os, "remove", function(path) exec.check("write", path) return remove(path) end)
-        rawset(os, "rename", function(a, b) exec.check("write", a) exec.check("write", b) return rename(a, b) end)
+        rawset(os, "rename", function(a, b)
+            exec.check("read", a) exec.check("read", b)
+            exec.check("write", a) exec.check("write", b)
+            return rename(a, b)
+        end)
         if popen then rawset(io, "popen", function(...) exec.refuse_unconfinable("io.popen") return popen(...) end) end
         rawset(os, "execute", function(...) exec.refuse_unconfinable("os.execute") return execute(...) end)"#,
     )
