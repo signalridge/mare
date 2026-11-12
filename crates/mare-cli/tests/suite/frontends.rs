@@ -619,3 +619,44 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
+
+#[test]
+fn rpc_select_forwards_string_and_list_bodies() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("select_body.lua"),
+        r#"return { name = "select-body", optional = { "commands" }, apply = function(ctx)
+      ctx.commands:register("select-body", { run = function()
+        mare.ui.select({title = "first", body = "line one\nline two", items = {"ok"}})
+        mare.ui.select({title = "second", body = {"third", "fourth"}, items = {"ok"}})
+      end })
+    end }"#,
+    )
+    .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+    let mut bodies = Vec::new();
+    let r = c.call("command.run", json!({"text": "/select-body"}), |m| {
+        if m["method"] == "ui.select" {
+            bodies.push(m["params"]["body"].clone());
+            json!({"index": 0})
+        } else {
+            json!(null)
+        }
+    });
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(bodies, vec![json!(["line one", "line two"]), json!(["third", "fourth"])]);
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}

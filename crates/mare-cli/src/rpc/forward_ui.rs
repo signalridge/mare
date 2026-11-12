@@ -34,8 +34,14 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                         }
                     }
                 }
+                let body = match t.get::<Value>("body")? {
+                    Value::String(b) => b.to_str()?.lines().map(str::to_string).collect(),
+                    Value::Table(lines) => lines.sequence_values::<String>().collect::<mlua::Result<_>>()?,
+                    _ => vec![],
+                };
                 let params = proto::UiSelectParams {
                     title: t.get::<Option<String>>("title")?.unwrap_or_default(),
+                    body,
                     items,
                     selected: t.get::<Option<usize>>("selected")?.unwrap_or(1).saturating_sub(1),
                 };

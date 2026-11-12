@@ -22,7 +22,7 @@ use serde_json::Value;
 pub mod headless;
 
 /// Current protocol version (`major.minor`).
-pub const PROTOCOL_VERSION: &str = "1.5";
+pub const PROTOCOL_VERSION: &str = "1.6";
 
 /// Default timeout for callbacks into the host.
 pub const DEFAULT_CALLBACK_TIMEOUT_MS: u64 = 30_000;
@@ -614,6 +614,9 @@ pub struct HookCallResult {
 pub struct UiSelectParams {
     #[serde(default)]
     pub title: String,
+    /// Explanatory lines shown above the options.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body: Vec<String>,
     pub items: Vec<UiSelectItem>,
     /// 0-based preselected index
     #[serde(default)]

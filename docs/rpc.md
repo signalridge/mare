@@ -1,4 +1,4 @@
-# mare RPC (protocol 1.5)
+# mare RPC (protocol 1.6)
 
 `mare --rpc` is mare's only programming interface: any language that can spawn a process and
 read/write lines gets what an SDK would offer — custom tools, hooks, UI callbacks (SPEC §5.8).
@@ -95,9 +95,9 @@ names the session. Lua: `mare.peers.list()` / `mare.peers.self()` / `mare.peers.
 
 ```json
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-     "protocolVersion":"1.5","client":{"name":"my-host"},
+     "protocolVersion":"1.6","client":{"name":"my-host"},
      "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true},"callbackTimeoutMs":30000}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"1.5",
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"1.6",
      "server":{"name":"mare","version":"…"},"capabilities":{"methods":[…],"callbacks":{…}}}}
 ```
 
@@ -142,7 +142,7 @@ Capabilities declare which callbacks the host answers. Undeclared callbacks are 
 | `tool.call` | `{name, callId, arguments}` | `{content, isError?}` |
 | `approval.request` | `{kind: "tool"\|"network", callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?}` | `{decision: "allow"\|"allow_session"\|"allow_amend"\|"deny"\|"abort", amendment?, reason?}` — sent when the host declared `capabilities.approvals` (primary connection only) |
 | `hook.call` | `{event, mode, args}` | `{value?}`: absent/null = don't intervene; bail: first non-null wins (e.g. `tool/before` → `{"block": "reason"}`); waterfall: replaces the value; policy: `{"decision": "allow"\|"ask"\|"deny", "reason"?, "grant"?: "allow"\|"allow_session"\|"allow_amend" (with allow), "abort"?: true (with deny), "amendment"?, "sandbox"?}` — strict: an unknown decision or field (including `arguments`), a timeout, disconnect or invalid answer counts as deny; the first deny stops the dispatch. Arguments are rewritten earlier, by `tool/rewrite` hooks (`{value: <new arguments>}` or null); a failed rewrite refuses the call |
-| `ui.select` | `{title, items: [{label, detail?}], selected?}` | `{index}` (null = cancelled) |
+| `ui.select` | `{title, body?: [string], items: [{label, detail?}], selected?}` | `{index}` (null = cancelled) |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}` (null = cancelled) |
 | `ui.confirm` | `{prompt, default?}` | `{confirmed}` |
 
