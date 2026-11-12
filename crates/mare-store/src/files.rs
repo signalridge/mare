@@ -117,6 +117,13 @@ pub fn delete_session(path: &Path) -> Result<()> {
     if !is_session() {
         anyhow::bail!("not a session file: {}", path.display());
     }
+    // A child can outlive the active parent session. Hold every child lock before
+    // removing anything so deletion cannot unlink a transcript still being written.
+    let children = child_session_files(path);
+    let mut child_guards = Vec::new();
+    for child in children.iter().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("jsonl") && p.is_file()) {
+        child_guards.push(lock_session(child)?);
+    }
     let lock = lock_path(path);
     let mut failed = vec![];
     for f in session_files(path) {
@@ -130,6 +137,7 @@ pub fn delete_session(path: &Path) -> Result<()> {
             failed.push(format!("{} ({e})", f.display()));
         }
     }
+    drop(child_guards);
     drop(guard);
     let _ = std::fs::remove_file(&lock);
     if let Some(agents) = path.parent().map(|d| d.join("agents"))

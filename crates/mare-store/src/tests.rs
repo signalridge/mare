@@ -568,3 +568,23 @@ fn deleting_a_session_does_not_follow_an_agents_directory_symlink() {
 fn slug() {
     assert_eq!(cwd_slug(Path::new("/Users/me/my proj")), "--Users-me-my-proj--");
 }
+
+#[test]
+fn deletion_refuses_a_parent_with_an_open_child_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("parent.jsonl");
+    let child = dir.path().join("agents/run/001-child.jsonl");
+    let mut p = SessionFile::open(&parent).unwrap();
+    p.append(&json!({"type":"session", "version":CURRENT_VERSION, "id":"parent"}), true).unwrap();
+    drop(p);
+    let mut c = SessionFile::open(&child).unwrap();
+    c.append(&json!({"type":"session", "version":CURRENT_VERSION, "id":"child", "parent_session":"parent"}), true)
+        .unwrap();
+    let err = delete_session(&parent).unwrap_err().to_string();
+    assert!(err.contains(OPEN_HERE), "{err}");
+    assert!(parent.exists() && child.exists(), "refusal leaves both files intact");
+    c.append(&json!({"type":"state", "state":"closed"}), true).unwrap();
+    drop(c);
+    delete_session(&parent).unwrap();
+    assert!(!parent.exists() && !child.exists());
+}
