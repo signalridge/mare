@@ -100,6 +100,41 @@ async fn explicit_protected_path_downgrade_does_not_ask_and_reports_partial() {
     }).await
 }
 
+/// The Windows backend has no fs_protect; explicit acceptance must preserve other asks.
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_explicit_metadata_gap_is_partial_without_an_extra_prompt() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir(env.cwd.join(".git")).unwrap();
+        let h = host(
+            &env,
+            true,
+            json!({ "network": true, "accept_partial": ["fs_protect"], "rules": [
+            { "argv": ["git", "push"], "decision": "prompt" }
+        ] }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        let (content, partial): (String, String) = eval(
+            &h,
+            r#"
+            local r = T:execute(nil, { id = "accepted", name = "powershell", arguments = {
+                command = "Set-Content -NoNewline -Path accepted.txt -Value ok" } }, {})
+            return tostring(r.content), tostring(r.details and r.details.sandbox and r.details.sandbox.enforcement)"#,
+        )
+        .await;
+        assert_eq!(std::fs::read_to_string(env.cwd.join("accepted.txt")).unwrap(), "ok", "{content}");
+        assert_eq!(partial, "partial", "{content}");
+        assert!(content.contains("[sandbox: PARTIAL") && content.contains("fs_protect"), "{content}");
+        exec(&h, VOTE).await;
+        let still_asked: String = eval(&h, r#"return VOTE(BASH("git push")).decision"#).await;
+        assert_eq!(still_asked, "ask", "accepting fs_protect must not bypass other approval rules");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Approval is meaningful only if denial stops the command and approval runs it as PARTIAL.
 #[cfg(target_os = "linux")]
 #[tokio::test]
