@@ -1563,7 +1563,7 @@ ctx:on("agent/progress", function(ev) update(state, ev); ctx.ui:invalidate("suba
   - **左边是模式胶囊**，显示当前权限预设：`READ`、`AUTO`、`FULL`、`CUSTOM` 各一种颜色，`FULL` 用醒目的红色，作用类似 Yazi 的 normal、select、unset 模式块。后面依次跟 `ephemeral` / `read-only`（只读查看，见第 3.6 节）标记、MCP 服务器连接中的数量（`MCP connecting N`，读 `mcp` 服务的 `status()` 里 `state == "connecting"` 的个数，随 `mcp/changed`、`mcp/ready`、`mcp/error`、`mcp/loaded` 事件重绘，不轮询，没有在连接的就不显示）、workflow 标记和后台任务数。
   - **右边**是模型和 effort、上下文用量（带一个小进度条）、git 分支。
   - **分段之间**用 Powerline 半圆分隔符 ``（照 Yazi 的 `sep_left`、`sep_right`）。没有 Nerd Font 时，退回到空格加背景色。
-- **通知**：圆角卡片，显示在活动区右侧，标题按级别着色，带图标（info 绿、warn 黄、error 红），几秒后自动消失，可以叠放好几条（照 Yazi 的 `notify`）。
+- **通知**：圆角卡片，显示在活动区右侧，标题按级别着色，带图标（info 绿、warn 黄、error 红），几秒后自动消失，可以叠放好几条（照 Yazi 的 `notify`）。卡片**不盖住工作行，也不盖住正在流式输出的内容**：盖住一行一半以上宽度的卡片（窄终端，或加宽到整行的首次启动卡片）不叠在流式内容上，而是放在它上方新加的行里，只在活动区仍放得下整屏时这样做；放不下就先等着（不计时），流式内容提交到滚动历史后再显示。参考：Codex 的提示是插进历史的单元格（`tui/src/chatwidget/turn_runtime.rs:480-486`、`chatwidget.rs:1212-1234`），Claude Code 的通知放在底栏模式指示那一行，都不叠在对话上。
 - **确认框和输入框**：确认框居中显示，圆角，带标题，按钮写成 `[Y]es` `[N]o`，当前选中的按钮反色（照 Yazi 的 `confirm` 和 `input`）。权限审批用的也是这个确认框。
 - **补全弹窗**：`@` 文件补全和 `/` 命令补全都用圆角弹窗，每项前面带图标，区分文件、目录和命令（照 Yazi 的 `cmp`）。文件名按类型着色（照 Yazi 的 `filetype`），`read`、`edit` 工具摘要里的路径也用同样的颜色。
 - **图标**：`mare.o.icons = "nerd" | "unicode" | "ascii"`，默认值自动检测（照 lazygit 的 `nerdFontsVersion` 和 Yazi 的 `icon`）。
