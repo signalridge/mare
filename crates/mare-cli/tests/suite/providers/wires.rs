@@ -12,7 +12,7 @@ const ECHO_WIRE: &str = r#"return {
   apply = function(ctx)
     ctx.llm:register_wire("echo-chat", function(e, req, sink)
       local w = { body = {}, headers = {} }
-      ctx.llm:apply_params(req, w, "echo")
+      ctx.llm:apply_params(req, w)
       local text = e.url .. " " .. tostring(e.auth) .. " " .. tostring(w.body.level)
       sink({ type = "text_delta", delta = text })
       return { role = "assistant", content = { { type = "text", text = text } }, stop_reason = "stop",
@@ -104,8 +104,59 @@ async fn a_turned_off_wire_plugin_is_blamed_by_its_declaration() {
         )
         .await;
         assert_eq!(why, "provider opencode-go route echo unavailable (plugin echo-wire is disabled)");
+        let err: String = eval(&h, r#"local m = LLM:resolve(nil, "opencode-go/crouton-alpha-free")
+          local msg = LLM:stream(nil, { model = m, messages = {}, no_fallback = true }, function() end)
+          return msg.error"#).await;
+        assert!(err.contains("echo-chat") && err.contains("wire"), "missing wire must refuse the request: {err}");
         let detail = doctor_routes(&h).await;
         assert!(detail.contains(&format!("echo → {}/gw/x (echo-chat, unavailable)", server.base)), "{detail}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn gateway_alias_uses_the_wires_route_for_selection_and_mapping() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = wire_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "provider-opencode-go": {
+            "routes": { "alias": { "path": "/alias", "wire": "echo-chat" } },
+            "model_routes": { "crouton-*": "alias" },
+        } } }),
+        )
+        .await;
+        exec(
+            &h,
+            r#"mare.config.param_rules = { { route = "echo", define = { effort = {
+          default = "high", wire = { echo = { level = "$value" } }
+        } } } }"#,
+        )
+        .await;
+        let (route, wire_route, value): (String, String, String) = eval(
+            &h,
+            r#"
+          local m = LLM:resolve(nil, "opencode-go/crouton-alpha-free")
+          local gateway, _, wire = LLM:route_of(nil, m)
+          return gateway, wire, LLM:resolve_params(nil, m).params.effort
+        "#,
+        )
+        .await;
+        assert_eq!((route.as_str(), wire_route.as_str(), value.as_str()), ("alias", "echo", "high"));
+        let lines: String =
+            eval(&h, r#"return table.concat(LLM:explain_lines(nil, "opencode-go/crouton-alpha-free"), "\n")"#).await;
+        assert!(lines.contains("route alias → echo"), "preview shows both routes: {lines}");
+        let text: String = eval(
+            &h,
+            r#"local m = LLM:resolve(nil, "opencode-go/crouton-alpha-free")
+          local msg = LLM:stream(nil, { model = m, messages = {}, no_fallback = true }, function() end)
+          return msg.content[1].text"#,
+        )
+        .await;
+        assert_eq!(text, format!("{}/gw/alias/echo/send bearer high", server.base));
         h.shutdown().await;
     })
     .await

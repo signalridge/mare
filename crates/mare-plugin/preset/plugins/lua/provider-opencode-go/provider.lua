@@ -151,7 +151,7 @@ return function(D)
 		if why then
 			error({ message = why, retryable = false, kind = "invalid" })
 		end
-		local route = llm:route_of(req.model)
+		local route = req._routes and req._routes.gateway or llm:route_of(req.model)
 		local rc = routes()[route]
 		local wire = llm:wire(rc.wire)
 		local ok, msg = pcall(wire, endpoint(route, rc, req, key), req, sink)
@@ -178,8 +178,8 @@ return function(D)
 	})
 
 	local configured = {}
-	for name in pairs(routes()) do
-		configured[name] = true
+	for name, rc in pairs(routes()) do
+		configured[name] = rc
 	end
 
 	llm:register_provider({

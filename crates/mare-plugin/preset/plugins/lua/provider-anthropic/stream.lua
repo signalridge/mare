@@ -47,7 +47,7 @@ return function(D)
 		}
 		-- the model's parameters (effort → adaptive thinking or a thinking budget; the
 		-- mappings are registered by the plugins that own the route)
-		llm:apply_params(req, { body = body, headers = headers }, "anthropic")
+		llm:apply_params(req, { body = body, headers = headers })
 		local auth_name = endpoint.auth == "bearer" and "authorization" or "x-api-key"
 		for name in pairs(headers) do
 			if type(name) == "string" and string.lower(name) == auth_name then

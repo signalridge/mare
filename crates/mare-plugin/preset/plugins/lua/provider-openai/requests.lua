@@ -176,7 +176,7 @@ return function(D)
 		-- the model's parameters (effort → reasoning.effort, verbosity → text.verbosity, only
 		-- for models that have them; Codex client.rs); reasoning.summary only when the model
 		-- supports summaries; no service_tier
-		llm:apply_params(req, { body = body, headers = headers }, "responses")
+		llm:apply_params(req, { body = body, headers = headers })
 		put_auth(headers, auth)
 		if body.reasoning and model.reasoning_summary then
 			body.reasoning.summary = cfg.reasoning_summary or "auto"
@@ -364,7 +364,7 @@ return function(D)
 		if #tools > 0 then
 			body.tools = tools
 		end
-		llm:apply_params(req, { body = body, headers = headers }, "responses", { only = { effort = true } })
+		llm:apply_params(req, { body = body, headers = headers }, { only = { effort = true } })
 		put_auth(headers, auth)
 		if req.session_id then
 			body.prompt_cache_key = req.session_id

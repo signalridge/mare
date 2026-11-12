@@ -29,9 +29,16 @@ return function(D)
 		return P.select(model, opts)
 	end
 
-	--- apply_params(req, wire, route, opts?) — writes the request's parameters into wire.body /
-	--- wire.headers through the route's mappings (providers call it while building a request)
-	function llm.apply_params(_, _, req, wire, route, opts)
+	--- apply_params(req, wire, opts?) — use the request's resolved wire parameter route.
+	function llm.apply_params(_, _, req, wire, opts)
+		local route = req._routes and req._routes.wire
+		if not route then
+			local _, _, resolved, err = D.routes.route_of(req.model)
+			if err then
+				error(err, 0)
+			end
+			route = resolved
+		end
 		return P.apply(req, wire, route, opts)
 	end
 
@@ -235,11 +242,14 @@ return function(D)
 		end
 		-- a provider with several routes: which layer chose this model's (llm/routes)
 		local p = D.providers[m.provider]
-		local route_source = p and type(p.routes) == "table" and select(2, D.routes.route_of(m)) or nil
+		local gateway, source, wire_route, route_error = D.routes.route_of(m)
+		local route_source = p and type(p.routes) == "table" and source or nil
 		return {
 			model = m.ref,
-			route = R.route,
+			route = gateway,
+			wire_route = wire_route,
 			route_source = route_source,
+			route_error = route_error,
 			rows = rows,
 			notes = R.notes,
 			error = R.error,
@@ -255,7 +265,11 @@ return function(D)
 		end
 		local out = {}
 		if e.route_source then
-			out[#out + 1] = ("route %s ← %s"):format(tostring(e.route), e.route_source)
+			local wire = e.wire_route and e.wire_route ~= e.route and (" → " .. e.wire_route) or ""
+			out[#out + 1] = ("route %s%s ← %s"):format(tostring(e.route), wire, e.route_source)
+			if e.route_error then
+				out[#out + 1] = e.route_error
+			end
 		end
 		for _, r in ipairs(e.rows) do
 			local val = tostring(r.value)

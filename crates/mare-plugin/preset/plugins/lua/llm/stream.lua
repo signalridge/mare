@@ -134,6 +134,18 @@ return function(D)
 				provider = model.provider,
 			}
 		end
+		local gateway, source, wire_route, route_error = D.routes.route_of(model)
+		if route_error then
+			return {
+				role = "assistant",
+				content = {},
+				stop_reason = "error",
+				error = route_error,
+				error_kind = "invalid",
+				model = model.id,
+				provider = model.provider,
+			}
+		end
 		-- the provider sees a converted copy; the caller's (session's) history is untouched
 		do
 			local copy = {}
@@ -142,7 +154,8 @@ return function(D)
 			end
 			-- a provider with several routes: thinking from another route of the same model is not
 			-- replayed (a message without one went over the provider's default route)
-			local route = p.routes and D.routes.route_of(model) or nil
+			local route = p.routes and gateway or nil
+			copy._routes = { gateway = gateway, source = source, wire = wire_route }
 			copy.messages = transform_messages(req.messages or {}, model, req.tools, p.tool_id_policy, route, p.route)
 			-- every request of a session carries its id, auxiliary ones (summaries, titles)
 			-- included: providers key per-session headers on it (opencode Go `x-opencode-session`)
@@ -158,7 +171,7 @@ return function(D)
 		-- default asks for, adjusted to what the model offers (never silently: llm/params-adjusted
 		-- and /profile); an explicit req.effort is sent as it is
 		if req.effort == nil then
-			local sel = params.select(model, { only = { effort = true } })
+			local sel = params.select(model, { only = { effort = true }, route = wire_route })
 			for _, n in ipairs(sel.notes) do
 				params.note(model, n)
 			end

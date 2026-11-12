@@ -268,7 +268,7 @@ return {
 			)
 			local headers = { accept = "text/event-stream" }
 			-- the model's parameters (effort → thinkingLevel or thinkingBudget; mappings below)
-			llm:apply_params(req, { body = body, headers = headers }, "google")
+			llm:apply_params(req, { body = body, headers = headers })
 			for name in pairs(headers) do
 				if type(name) == "string" and string.lower(name) == "x-goog-api-key" then
 					headers[name] = nil

@@ -177,9 +177,8 @@ function LlmService:resolve_params(model, opts) end
 --- Writes the request's parameters into wire.body / wire.headers (providers, while building a request).
 ---@param req table {model, effort?, params?}
 ---@param wire {body: table, headers?: table}
----@param route string
 ---@param opts? {only?: table<string, boolean>, ctx?: table}
-function LlmService:apply_params(req, wire, route, opts) end
+function LlmService:apply_params(req, wire, opts) end
 --- Sets a parameter of the current model for this session (remembered in state.json
 --- `model_params` unless opts.save == false); an option it doesn't offer becomes the nearest.
 ---@param name string
@@ -200,7 +199,7 @@ function LlmService:explain_lines(ref) end
 --- `model_routes "<glob>"`, "built-in catalogue", "models.dev (<protocol>)", "provider default",
 --- or "provider" for a provider with one route).
 ---@param model? mare.Model
----@return string|nil route, string|nil source
+---@return string|nil route, string|nil source, string|nil wire_route, string|nil error
 function LlmService:route_of(model) end
 --- Registers a wire format another provider can route models over ("openai-responses",
 --- "anthropic-messages"); dropped when the plugin is disposed. `stream(endpoint, req, sink)`:

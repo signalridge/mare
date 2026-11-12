@@ -184,7 +184,8 @@ return function(D)
 
 	-- the route a model's requests take (llm/routes: per model for a provider with several)
 	local function route_of(model)
-		return (D.routes.route_of(model))
+		local _, _, wire_route = D.routes.route_of(model)
+		return wire_route
 	end
 	P.route_of = route_of
 

@@ -27,8 +27,10 @@ return function(D)
 		return "^" .. p:gsub("[%^%$%(%)%%%.%[%]%+%-]", "%%%0"):gsub("%*", ".*"):gsub("%?", ".") .. "$"
 	end
 
-	--- route_of(model) -> route, source (nil when the provider is unknown)
-	function R.route_of(model)
+	local wires = {}
+
+	--- Select the gateway route and identify the layer that chose it.
+	local function select_route(model)
 		local p = model and providers[model.provider]
 		if not p then
 			return nil
@@ -63,7 +65,32 @@ return function(D)
 		return p.route, "provider default"
 	end
 
-	--- route_of(model?) -> route, source: the route a model's requests take and which layer chose it
+	--- Resolve the gateway route and the wire's parameter route together. The latter comes from
+	--- the registered wire, so a gateway may give its route any name.
+	function R.route_of(model)
+		local route, source = select_route(model)
+		local p = model and providers[model.provider]
+		if not p or type(p.routes) ~= "table" then
+			return route, source, route
+		end
+		local rc = route and p.routes[route]
+		if type(rc) ~= "table" or type(rc.wire) ~= "string" then
+			return route,
+				source,
+				nil,
+				("provider %s has no configured wire for route %s"):format(p.name, tostring(route))
+		end
+		local wire = wires[rc.wire]
+		if not wire or type(wire.describe.route) ~= "string" then
+			return route,
+				source,
+				nil,
+				("provider %s route %s has no available wire route for %s"):format(p.name, route, rc.wire)
+		end
+		return route, source, wire.describe.route
+	end
+
+	--- route_of(model?) -> gateway route, source, wire parameter route, error
 	function llm.route_of(self, caller, model)
 		model = model or self:current(caller)
 		return R.route_of(model)
@@ -72,8 +99,6 @@ return function(D)
 	-- wires: name → { stream = fn(endpoint, req, sink), plugin, describe }. A provider plugin that
 	-- speaks a wire format registers it; a provider routing a model over that format looks it up
 	-- per request, so a disabled or failed wire plugin only affects the models on its route.
-	local wires = {}
-
 	--- register_wire(name, stream, describe?) — stream(endpoint, req, sink) -> assistant message;
 	--- describe = { route (the params route its requests use), path (appended to a gateway
 	--- route's address), auth = { header styles, the default first } }. Dropped when the
@@ -120,7 +145,7 @@ return function(D)
 	end
 
 	--- known_routes() -> { route = true }: the routes something provides — a registered wire's
-	--- `describe.route`, a registered provider's `route` / `routes` (llm/params checks init.lua
+	--- `describe.route` and a single-route provider's `route` (llm/params checks init.lua
 	--- rules against these)
 	function R.known_routes()
 		local out = {}
@@ -130,11 +155,8 @@ return function(D)
 			end
 		end
 		for _, p in pairs(providers) do
-			if type(p.route) == "string" then
+			if type(p.routes) ~= "table" and type(p.route) == "string" then
 				out[p.route] = true
-			end
-			for r in pairs(type(p.routes) == "table" and p.routes or {}) do
-				out[r] = true
 			end
 		end
 		return out
