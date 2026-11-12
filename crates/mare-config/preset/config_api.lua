@@ -23,8 +23,10 @@ mare.options = mare.options or {
   model = { type = "string", desc = "model as provider/id" },
   effort = { type = "string", default = "medium", desc = "reasoning effort: off|minimal|low|medium|high|xhigh|max" },
   theme = { type = "table", desc = "named style overrides { MareX = spec }" },
-  notify = { type = "string", default = "unfocused", desc = "terminal notifications: always|unfocused|never" },
-  scroll_lines = { type = "number", default = 3, desc = "lines per scroll step in the transcript" },
+  -- deprecated: registered but read by nothing (notifications are `plugins.notify.*`); setting
+  -- one warns once, and a later release removes them (SPEC §9.1)
+  notify = { type = "string", default = "unfocused", desc = "unused (deprecated): see plugins.notify", deprecated = true },
+  scroll_lines = { type = "number", default = 3, desc = "unused (deprecated)", deprecated = true },
   editor = { type = "string", desc = "editor for Ctrl+G (default $VISUAL / $EDITOR)" },
   keys = { type = "table", desc = "key -> action shorthand" },
   perf = { type = "table", desc = "cache sizes (entries, SPEC §6.7) { highlight_cache = 256, markdown_cache = 128, wrap_cache = 1024, preview_cache = 256 }" },
@@ -130,6 +132,15 @@ local function check_option(name, value)
   end
   if value ~= nil and o.type and luatype(value) ~= o.type then
     warn(("option `%s` expects a %s, got %s"):format(name, o.type, luatype(value)))
+  end
+  if o.deprecated then
+    -- once per evaluation, however often it is set (the warning list is per evaluation)
+    local msg = ("option `%s` is unused and will be removed"):format(name)
+    local seen = false
+    for _, w in ipairs(mare._warnings) do
+      if w:sub(1, #msg) == msg then seen = true break end
+    end
+    if not seen then warn(msg) end
   end
   if name == "watchdog_ms" and value ~= nil then
     warn("watchdog_ms only takes effect via --set or MARE_WATCHDOG_MS (the watchdog starts before init.lua)")
