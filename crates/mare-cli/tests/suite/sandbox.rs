@@ -543,7 +543,7 @@ async fn store_cannot_bypass_the_tool_execution_context() {
         let h = host(&env).await;
         let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let path = outside.path().join("session.jsonl");
-        std::fs::write(&path, "{\"type\":\"session\",\"id\":\"test\"}\n").unwrap();
+        std::fs::write(&path, "{\"type\":\"session\",\"version\":2,\"id\":\"test\"}\n").unwrap();
         global(&h, "OUTSIDE", path.to_string_lossy().to_string());
         global(&h, "CWD", env.cwd.to_string_lossy().to_string());
         let (delete, append, close, read, search, handle_leaks): (bool, bool, bool, bool, bool, String) = eval(
@@ -575,7 +575,8 @@ async fn store_cannot_bypass_the_tool_execution_context() {
         .await;
         assert!(!delete && !append && !close && !read && !search, "store operations escaped tool restrictions");
         assert!(handle_leaks.is_empty(), "unrestricted handle methods: {handle_leaks}");
-        std::fs::write(env.cwd.join("allowed.jsonl"), "{\"type\":\"session\",\"id\":\"allowed\"}\n").unwrap();
+        std::fs::write(env.cwd.join("allowed.jsonl"), "{\"type\":\"session\",\"version\":2,\"id\":\"allowed\"}\n")
+            .unwrap();
         let (leaks, allowed): (String, bool) = eval(
             &h,
             r#"return mare.exec.run({ cwd = CWD, sandbox = {
