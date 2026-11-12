@@ -458,6 +458,10 @@ async fn unsupported_session_warns_in_resume_and_can_be_deleted_by_path() {
         let body = std::fs::read_to_string(&bad).unwrap().replacen("\"version\":2", "\"version\":99", 1);
         std::fs::write(&bad, &body).unwrap();
         global(&h, "BAD", bad.to_string_lossy().to_string());
+        let listed: String = eval(&h, r#"return mare.json.encode(S:list(nil, false))"#).await;
+        assert!(listed.contains("good.jsonl") && !listed.contains("future.jsonl"), "{listed}");
+        assert!(notices(&h).await.contains("future.jsonl"), "the plain list must warn too");
+        exec(&h, "N = {}").await;
         exec(&h, r#"mare.ui.select = function() return nil end; CM:run(nil, "/resume")"#).await;
         wait_until(WAIT_SECS, "unsupported version warning", || {
             let h = h.clone();
@@ -467,6 +471,13 @@ async fn unsupported_session_warns_in_resume_and_can_be_deleted_by_path() {
         let message = notices(&h).await;
         assert!(message.contains("unsupported version") && message.contains("/delete <path>"), "{message}");
         assert!(good.exists() && bad.exists(), "listing must leave session files intact");
+        exec(&h, r#"CONFIRM_SEEN = false; mare.ui.confirm = function() CONFIRM_SEEN = true; return false end; CM:run(nil, "/delete " .. BAD)"#).await;
+        wait_until(WAIT_SECS, "the delete confirmation", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return CONFIRM_SEEN").await }
+        }).await;
+        assert!(bad.exists(), "declining deletion must preserve the file");
+        exec(&h, "mare.ui.confirm = function() return true end").await;
         exec(&h, r#"CM:run(nil, "/delete " .. BAD)"#).await;
         wait_until(WAIT_SECS, "delete unsupported session", || {
             let bad = bad.clone();
