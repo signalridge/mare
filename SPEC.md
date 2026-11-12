@@ -1838,6 +1838,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 
 - 所有阻塞操作都走 `spawn_blocking`，单线程的运行时上不允许阻塞；
 - 会话写入：两次必须刷盘的时刻之间，记录只做 `O_APPEND` 写入、不 fsync（jcode 的日志追加就是这样，`jcode-storage/src/lib.rs:704-720`）；按第 3.6 节第四部分，在调用模型之前、有副作用的工具开始之前、每一步开始之前 fsync（dsh 的语义边界刷盘）。这样每一轮只有少数几次 fsync，崩溃安全也不变。**这里 mare 选 dsh 而不是 jcode**：jcode 的日志从不 fsync，崩溃时可能丢掉刚执行过的工具调用记录，和第 3.6 节的不变量冲突；
+- **编辑结果存差异，不存全文**（2026-11-12 P4）：`edit`、`write`、`apply_patch` 的结果原来把文件改前改后的全文写进会话（`details.old` / `new`），改 8.4 MB 文件的一行就写 17 MB；现在只存差异视图要显示的那部分（3 行上下文的统一差异加行数，`details.version = 2`，格式和旧记录的读法见第 3.6 节第四部分“记录内的版本”），照 Codex rollout 的 `FileChange::Update { unified_diff }`。模型看到的结果文字、终端上的差异显示都不变。实测（edit_big：读 + 改 120001 行 8.4 MB 文件的最后一行，headless faux，release，两组各 5 次交替，loadavg 5.6–6.6）：会话写入 17,045,342 → 5,632 字节（这条结果记录 17,040,416 → 1,101 字节），CPU 中位数 291.9 → 162.6 ms、220.0 → 134.1 ms，最大常驻内存 244.4 → 97.7 MB、243.2 → 97.4 MB；
 
 **会话列表（`/resume`）**：pi 的 `/resume` 慢，因为 `PI/coding-agent/src/core/session-manager.ts` 的 `buildSessionInfo` 把每个会话文件的每一行都解析一遍（只为统计消息数、第一条消息和最后活动时间），还把所有消息文本留在内存里。Codex 快，因为 `CODEX/rollout/src/list.rs` 分页读取（固定条数、游标翻页）、每个文件只读开头 10 条记录、扫描文件数有上限、元数据另存一份（`codex-rs/state` 用 SQLite）。mare 照 Codex 把元数据另存进一个 SQLite 索引，但**会话 JSONL 文件仍然是唯一的事实来源**：索引只是从会话文件派生出来的元数据，随时可以删掉重建；不放会话内容，不做全文索引：
 
