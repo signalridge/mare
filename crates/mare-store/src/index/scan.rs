@@ -26,6 +26,8 @@ pub struct Row {
     pub project_root: Option<String>,
     pub title: Option<String>,
     pub preview: Option<String>,
+    /// the latest own prompt (one line), kept current by each catch-up
+    pub last_input: Option<String>,
     pub labels: Vec<String>,
     /// ms since the epoch; `None` = not archived
     pub archived_at: Option<i64>,
@@ -76,6 +78,7 @@ impl Row {
         opt("project_root", &self.project_root);
         opt("title", &self.title);
         opt("preview", &self.preview);
+        opt("last_input", &self.last_input);
         opt("model", &self.model);
         opt("provider", &self.provider);
         opt("git_branch", &self.git_branch);
@@ -285,13 +288,18 @@ fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
                 && !truthy(&m.notification)
                 && !truthy(&m.turn_aborted)
                 && !truthy(&m.branch_summary);
-            if own && row.preview.is_none() {
-                // the content is decoded only here, for the first prompt
+            if own {
+                // the content is decoded only here, for the user's own prompts: the first is the
+                // preview, the latest the last input
                 let v: Value = serde_json::from_slice(raw).unwrap_or(Value::Null);
                 if let Some(t) = first_text(&v["message"]["content"])
                     && !t.starts_with("<bash command=")
                 {
-                    row.preview = Some(one_line(&t));
+                    let t = one_line(&t);
+                    if row.preview.is_none() {
+                        row.preview = Some(t.clone());
+                    }
+                    row.last_input = Some(t);
                 }
             }
         }
@@ -468,6 +476,7 @@ mod tests {
         assert_eq!((r.message_count, r.tokens_in, r.tokens_out), (4, 10, 3));
         assert_eq!((r.created_at, r.updated_at, r.archived_at), (5, 9, Some(10)));
         assert_eq!(r.preview.as_deref(), Some("fix the parser"));
+        assert_eq!(r.last_input.as_deref(), Some("again"), "the latest own prompt");
         assert_eq!(r.title.as_deref(), Some("Parser work"));
         assert_eq!(r.labels, ["start"]);
         assert_eq!((r.model.as_deref(), r.provider.as_deref()), (Some("m1"), Some("p1")));

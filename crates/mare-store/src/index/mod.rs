@@ -38,7 +38,7 @@ pub use search::{content_snippet, file_contains};
 
 /// The database file's name in the sessions directory.
 pub const DB_NAME: &str = "index.sqlite";
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sessions (
@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
   format_version INTEGER NOT NULL,
   indexed_len INTEGER NOT NULL, indexed_mtime INTEGER NOT NULL,
-  verified_len INTEGER, verified_mtime INTEGER
+  verified_len INTEGER, verified_mtime INTEGER,
+  last_input TEXT
 );
 CREATE INDEX IF NOT EXISTS sessions_list ON sessions(kind, archived_at, seq DESC);
 CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project_root, seq DESC);
@@ -65,7 +66,7 @@ INSERT OR IGNORE INTO kv (k, v) VALUES ('seq', 0);
 
 const COLS: &str = "id, path, kind, parent_id, run_id, cwd, project_root, title, preview, labels, archived_at, \
     model, provider, git_branch, created_at, updated_at, seq, message_count, tokens_in, tokens_out, \
-    format_version, indexed_len, indexed_mtime, verified_len, verified_mtime";
+    format_version, indexed_len, indexed_mtime, verified_len, verified_mtime, last_input";
 
 /// How the database was opened in this process.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,6 +196,7 @@ fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         indexed_mtime: r.get(22)?,
         verified_len: r.get(23)?,
         verified_mtime: r.get(24)?,
+        last_input: r.get(25)?,
     })
 }
 
@@ -203,7 +205,7 @@ fn write_row(c: &Connection, r: &Row) -> rusqlite::Result<()> {
         &format!(
             "INSERT OR REPLACE INTO sessions ({COLS}) VALUES \
              (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, \
-              ?23, ?24, ?25)"
+              ?23, ?24, ?25, ?26)"
         ),
         params![
             r.id,
@@ -231,6 +233,7 @@ fn write_row(c: &Connection, r: &Row) -> rusqlite::Result<()> {
             r.indexed_mtime,
             r.verified_len,
             r.verified_mtime,
+            r.last_input,
         ],
     )?;
     Ok(())
