@@ -98,6 +98,12 @@ return function(D)
 			pcall(f.close, f)
 			error(err, 0)
 		end
+		local active, activation_error = pcall(f.activate, f)
+		if not active then
+			S.path = nil
+			pcall(f.close, f)
+			error(activation_error, 0)
+		end
 		S.file = f
 	end
 

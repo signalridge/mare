@@ -30,14 +30,13 @@ impl UserData for LuaSessionFile {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         // append(entry, {sync = false, ack}) — sync fsyncs now (the semantic boundaries of SPEC
         // §3.6: before a model call, before a side-effecting tool, at each step start); otherwise
-        // a plain write, made durable by the next sync / flush. `ack = call_id`: this entry is
-        // that tool call's durable start — implies sync; once written and fsynced the call may
-        // enter `mare.exec.run` (crate::exec_gate)
+        // a plain write, made durable by the next sync / flush. `ack = call_id` requires a
+        // matching tool_state/started entry, implies sync, and admits the call once fsynced.
         m.add_method("append", |lua, this, (v, opts): (Value, Option<Table>)| {
             let j = lua_to_json(lua, v)?;
             this.write(vec![j], opts)
         });
-        // append_batch({entry, ...}, {sync}) — several entries as one write (one fsync with
+        // append_batch({entry, ...}, {sync, ack}) — several entries as one write (one fsync with
         // sync); a failed write or fsync truncates the file back to before the batch
         m.add_method("append_batch", |lua, this, (list, opts): (Table, Option<Table>)| {
             let entries = list
@@ -49,6 +48,8 @@ impl UserData for LuaSessionFile {
         m.add_method("flush", |_, this, ()| {
             this.file.lock().unwrap().as_mut().ok_or_else(closed)?.flush().map_err(rt_err)
         });
+        // Select this writable journal as the session whose tool starts gate execution.
+        m.add_method("activate", |_, this, ()| this.journal.activate());
         // checkpoint(): fsync and record a resume checkpoint (length + mtime) in the session index
         // (SPEC §3.6) — after a compaction; a clean close records one automatically
         m.add_async_method("checkpoint", |_, this, ()| {
@@ -97,10 +98,21 @@ impl LuaSessionFile {
             Some(Value::String(s)) => Some(s.to_string_lossy()),
             Some(v) => return Err(rt_err(format!("append: ack must be a call id string, got {}", v.type_name()))),
         };
+        if let Some(id) = ack.as_deref() {
+            self.journal.check_ack()?;
+            let matching_start = entries.iter().any(|entry| {
+                entry.get("type").and_then(serde_json::Value::as_str) == Some("tool_state")
+                    && entry.get("state").and_then(serde_json::Value::as_str) == Some("started")
+                    && entry.get("call_id").and_then(serde_json::Value::as_str) == Some(id)
+            });
+            if !matching_start {
+                return Err(rt_err("ack requires a tool_state started record with the same call_id"));
+            }
+        }
         let sync = ack.is_some() || matches!(opt("sync"), Some(Value::Boolean(true)));
         self.file.lock().unwrap().as_mut().ok_or_else(closed)?.append_batch(&entries, sync).map_err(rt_err)?;
         if let Some(id) = ack {
-            self.journal.ack(id);
+            self.journal.ack(id)?;
         }
         Ok(())
     }
@@ -203,7 +215,10 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         // mare_store::NOT_FOUND instead of a new, headerless session (nothing is created)
         lua.create_function(|lua, (p, opts): (String, Option<Table>)| {
             crate::exec_ctx::check(lua, "write", &p)?;
-            let existing = opts.and_then(|o| o.get::<Option<bool>>("existing").ok().flatten()).unwrap_or(false);
+            let existing =
+                opts.as_ref().and_then(|o| o.get::<Option<bool>>("existing").ok().flatten()).unwrap_or(false);
+            let auxiliary =
+                opts.as_ref().map(|o| o.get::<Option<bool>>("auxiliary")).transpose()?.flatten().unwrap_or(false);
             // a matching checkpoint lets open validate only what was appended after it
             let cp = read_checkpoint(Path::new(&p));
             let f = if existing {
@@ -212,7 +227,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 SessionFile::open_with(Path::new(&p), cp.as_ref())
             };
             let file = Arc::new(Mutex::new(Some(f.map_err(rt_err)?)));
-            Ok(LuaSessionFile { file, journal: crate::exec_gate::JournalHold::new(lua) })
+            Ok(LuaSessionFile { file, journal: crate::exec_gate::JournalHold::new(lua, auxiliary)? })
         })?,
     )?;
     // read(path, {lenient?}) -> entries, skipped, intact, stable (async: parsing runs on the

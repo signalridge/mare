@@ -525,11 +525,11 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 内置 agent 在普通持久会话中要求持久化事件的监听器明确返回 `true`；没有监听器或没有得到确认时视为持久化故障，阻止工具执行，允许恢复后按顺序重试。`--no-session` 和 child 模式没有持久化监听器时可以继续。`bail` 监听器报错会被记录并继续尝试后续监听器。这些是 Lua 层的契约（纵深防御，提示文字不变）；**回调返回 `true` 本身不让调用执行**，决定权在下面的宿主闸门。
 
 **宿主的落盘闸门**（2026-11-12，SPLIT3 §3.6；照 dsh `session/session-checkpoint-policy/src/index.ts:70-75` 在工具分派的 waterfall 上先 `flush` 再 `next()`、flush 失败不进入工具体，嵌套分派沿用外层调用 :71；dsh 的闸门是可卸载的插件，mare 放进宿主原语；Codex 只在执行前记录调用项、`persist_rollout_items` 只记日志不 fsync，`core/src/stream_events_utils.rs:296-323`、`core/src/session/mod.rs:3625-3630`，不照它）。宿主（`mare-binding` 的 `exec_gate`）按 Lua VM 强制：
-- **不变量**：本 VM 打开着可写的会话日志（`mare.store.open` 的句柄）时，一次工具调用要进入受控执行（没有外层上下文的 `mare.exec.run`），必须先有这份日志为它的 `call_id` **写入并 fsync 成功**的开始记录；否则 `mare.exec.run` 报 `EXEC_NOT_DURABLE: <原因>`，工具体不执行；
-- **确认由宿主签发，不由插件声明**：`append(entry, { ack = call_id })` 表示这条记录就是该调用的开始记录，`ack` 隐含 `sync = true`；写入或 fsync 失败（落盘故障）就不签发。内置 `session` 插件给 `tool_state` 的 `started` 记录带上 `ack`（这条记录本来就 fsync，没有额外 I/O）；第三方存储插件用 `mare.store` 时同样这样确认；
-- **一次确认只放行一次**：进入执行即消耗；同一进程里同一条开始记录不能让同一个调用跑两次；确认按 `call_id` 存成集合，日志打开期间**从不淘汰**：一次响应里的多个调用即使全部先写完 `started`、再逐个执行，也不会有合法调用的确认被挤掉；同一调用重写（故障恢复）不增加条目；没用上的确认（开始之后被拒绝）只随本日志里被拒的调用增长，最后一份日志关闭时清空；
+- **不变量**：本 VM 打开着可写的会话日志（`mare.store.open` 的普通句柄）时，一次工具调用要进入受控执行（没有外层上下文的 `mare.exec.run`），必须先有**当前活动会话日志**为它的 `call_id` **写入并 fsync 成功**的开始记录；其他日志的记录不能放行。否则 `mare.exec.run` 报 `EXEC_NOT_DURABLE: <原因>`，工具体不执行；
+- **确认由宿主签发，不由插件声明**：活动日志的 `append(entry, { ack = call_id })` 或 `append_batch(entries, { ack = call_id })` 必须包含 `type = "tool_state"`、`state = "started"`、`call_id` 与 `ack` 相同的记录；不满足时整次写入被拒绝。`ack` 隐含 `sync = true`；写入或 fsync 失败就不签发。内置 `session` 插件给 `started` 记录带上 `ack`（这条记录本来就 fsync，没有额外 I/O）；第三方存储插件同样用标准开始记录获得宿主保障，仍可写其他自定义记录；
+- **活动日志和一次性确认**：第一个普通句柄自动成为活动日志；会话切换时新句柄调用 `activate()`，切换或关闭活动日志清除其未用确认；还有普通句柄但没有活动日志的切换间隙拒绝执行。查看或写入其他会话、子日志时用 `mare.store.open(path, { auxiliary = true })`，这类句柄不会设为活动日志、不会打开闸门，也不能确认调用。确认进入执行即消耗，按活动日志和 `call_id` 存成集合，活动期间**从不淘汰**：多个调用全部先写完 `started` 再逐个执行也不会挤掉合法确认；同一调用重写不增加条目；
 - **嵌套**：已在某个调用的上下文里再调用 `mare.exec.run` 属于外层调用，不再要求确认（dsh :71）；
-- **没有日志就没有闸门**：`--no-session`、child 模式、只读查看、记录存在 `mare.store` 之外的存储插件（如内存确认的第三方监听器）都没有续接时会读到的日志，也就没有可以重放的记录——这是事实判定，不看模式标志；
+- **没有日志就没有闸门**：没有普通日志句柄时不设闸门，包括 `--no-session`、child 模式、只读查看和记录存在 `mare.store` 之外的存储插件；只剩辅助句柄也不设闸门。`--no-session` 和 child 模式调用 `session:child` 时直接报错且不创建子日志，保证临时会话不会暗中落盘；
 - **调用没有 `call_id`** 而日志打开着：拒绝（没有记录能指名它）。这一条只作用于 `mare.exec.run`（工具调用的执行上下文）：插件在工具调用之外自己用 `mare.proc` / `mare.fs` / `mare.http`——`!` 命令（`shell-mode` 的 `mare.proc.run`）、状态栏的 git 分支、`/review`、`status` 回调、API key 命令——从不经过它，会话打开时照常运行（测试 `suite::tui::input::shell_lines_and_plugin_processes_run_while_the_session_is_saved`）；
 - **覆盖范围**：注册进 tools 服务的每个工具——`read` / `write` / `edit` / `ls`、`apply_patch`、`bash` / `powershell`、jobs 工具、MCP 工具（远端副作用）和 `tool_search`、RPC 宿主注册的工具——都只由内置管线执行，工具体一律在 `mare.exec.run` 里运行（`tools/pipeline.lua` 的 `pcall(def.execute, …)`），所以都在闸门之内；会话自己写附件（粘贴的图片）属于会话日志的写入，不是工具调用；
 - 内置 tools 服务把 `EXEC_NOT_DURABLE` 转成与落盘故障相同的拒绝（`error_code = "persist_failed"`，`refused`，“Not run: the session can't be saved (…)”），内置 agent 因此像落盘故障一样停下工具；

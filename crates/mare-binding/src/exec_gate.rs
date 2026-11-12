@@ -1,27 +1,9 @@
-//! Durable-start gate for tool execution (SPEC §3.6 parts one, two and four): while a writable
-//! session journal (`mare.store.open`) is open in this VM, a tool call enters controlled
-//! execution (`mare.exec.run`) only after that journal has fsynced a record acknowledging the
-//! call's start — `append(entry, { ack = call_id })`. The ack is minted by the store primitive
-//! after the write *and its fsync* succeeded, never by a Lua return value, so a replaced or
-//! buggy loop / listener can't run a call whose start isn't on disk (dsh
-//! `session-checkpoint-policy/src/index.ts:70-75` puts the same barrier on its tool-dispatch
-//! waterfall as a plugin; here it is the host's).
-//!
-//! - An ack is single-use: entering execution consumes it (one durable start, one run).
-//! - Acks are never evicted while a journal is open, so no number of parallel calls acked
-//!   before any of them runs can push a legitimate one out. A set keyed by call id: re-acking
-//!   the same call (fault re-flush) adds nothing, and what is left over (calls refused after
-//!   `started`) is bounded by this journal's refused calls and dropped when the last journal
-//!   closes.
-//! - A nested `mare.exec.run` inside a running call reuses the outer call (dsh :71).
-//! - No journal open → no gate: `--no-session`, child agents, a read-only view and storage
-//!   kept outside `mare.store` have nothing a resume would read, so nothing to replay from.
-//!
-//! Per call: a `Cell` read and a hash-set removal — no I/O (the fsync is the one the
-//! session already does for `started`).
+//! Durable-start gate for tool execution (SPEC §3.6): while a writable session journal is
+//! active in this VM, a tool call enters controlled execution only after that journal fsyncs its
+//! start. Acknowledgements belong to the journal that wrote them, never to the whole VM.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use mlua::{Lua, Table, Value};
@@ -29,9 +11,15 @@ use mlua::{Lua, Table, Value};
 use mare_shared::lua::rt_err;
 
 #[derive(Default)]
+struct State {
+    next: u64,
+    active: Option<u64>,
+    journals: HashMap<u64, HashSet<String>>,
+}
+
+#[derive(Default)]
 pub struct Gate {
-    journals: Cell<usize>,
-    acks: RefCell<HashSet<String>>,
+    state: RefCell<State>,
 }
 
 /// This VM's gate (created on first use).
@@ -44,34 +32,90 @@ pub fn gate(lua: &Lua) -> Rc<Gate> {
     g
 }
 
-/// One open writable journal; released by [`JournalHold::release`] (the handle's `close()`) or
-/// on drop, whichever comes first.
+/// One open journal, or an auxiliary file which must not arm the execution gate.
 pub struct JournalHold {
     gate: Rc<Gate>,
+    id: Option<u64>,
     open: Cell<bool>,
 }
 
 impl JournalHold {
-    pub fn new(lua: &Lua) -> Self {
+    pub fn new(lua: &Lua, auxiliary: bool) -> mlua::Result<Self> {
         let gate = gate(lua);
-        gate.journals.set(gate.journals.get() + 1);
-        Self { gate, open: Cell::new(true) }
+        let id = if auxiliary {
+            None
+        } else {
+            let mut state = gate.state.borrow_mut();
+            let id = state.next.checked_add(1).ok_or_else(|| rt_err("too many session journal handles"))?;
+            state.next = id;
+            // A single journal keeps the existing plugin API: it becomes active on open. When
+            // another is already open, the session owner explicitly selects it after switching.
+            if state.journals.is_empty() {
+                state.active = Some(id);
+            }
+            state.journals.insert(id, HashSet::new());
+            Some(id)
+        };
+        Ok(Self { gate, id, open: Cell::new(true) })
+    }
+
+    /// Select the journal used by this session; stale acks from the former session cannot cross.
+    pub fn activate(&self) -> mlua::Result<()> {
+        let id = self
+            .id
+            .filter(|_| self.open.get())
+            .ok_or_else(|| rt_err("cannot activate an auxiliary or closed journal"))?;
+        let mut state = self.gate.state.borrow_mut();
+        if !state.journals.contains_key(&id) {
+            return Err(rt_err("cannot activate a closed journal"));
+        }
+        if state.active != Some(id) {
+            if let Some(old) = state.active
+                && let Some(acks) = state.journals.get_mut(&old)
+            {
+                acks.clear();
+            }
+            state.active = Some(id);
+        }
+        Ok(())
+    }
+
+    /// Check before writing an acknowledgement: another file cannot vouch for this session.
+    pub fn check_ack(&self) -> mlua::Result<()> {
+        let id = self
+            .id
+            .filter(|_| self.open.get())
+            .ok_or_else(|| rt_err("an auxiliary or closed journal cannot acknowledge a tool call"))?;
+        if self.gate.state.borrow().active != Some(id) {
+            return Err(rt_err("only the active session journal can acknowledge a tool call"));
+        }
+        Ok(())
+    }
+
+    /// Called only after the active journal's append and fsync both succeeded.
+    pub fn ack(&self, call_id: String) -> mlua::Result<()> {
+        self.check_ack()?;
+        let id = self.id.expect("check_ack accepted a tracked journal");
+        let mut state = self.gate.state.borrow_mut();
+        state
+            .journals
+            .get_mut(&id)
+            .ok_or_else(|| rt_err("session journal closed before acknowledgement"))?
+            .insert(call_id);
+        Ok(())
     }
 
     pub fn release(&self) {
-        if self.open.replace(false) {
-            let left = self.gate.journals.get().saturating_sub(1);
-            self.gate.journals.set(left);
-            if left == 0 {
-                // no journal, no gate: unused acks have nothing left to admit against
-                self.gate.acks.borrow_mut().clear();
+        if !self.open.replace(false) {
+            return;
+        }
+        if let Some(id) = self.id {
+            let mut state = self.gate.state.borrow_mut();
+            state.journals.remove(&id);
+            if state.active == Some(id) {
+                state.active = None;
             }
         }
-    }
-
-    /// Record that `call_id`'s start is durable (call only after the fsync succeeded).
-    pub fn ack(&self, call_id: String) {
-        self.gate.acks.borrow_mut().insert(call_id);
     }
 }
 
@@ -85,22 +129,23 @@ fn refuse(why: String) -> mlua::Error {
     rt_err(format!("EXEC_NOT_DURABLE: {why}"))
 }
 
-/// Admit a call entering controlled execution (no enclosing context): free when no journal is
-/// open; otherwise consume the durable-start ack of `ctx.call_id`, or refuse.
+/// Admit a call once against the selected session, or fail closed during a journal switch.
 pub fn admit(lua: &Lua, ctx: &Table) -> mlua::Result<()> {
-    let g = gate(lua);
-    if g.journals.get() == 0 {
+    let gate = gate(lua);
+    let mut state = gate.state.borrow_mut();
+    if state.journals.is_empty() {
         return Ok(());
     }
+    let active = state.active.ok_or_else(|| refuse("no active session journal during a session switch".into()))?;
     let id = match ctx.raw_get::<Value>("call_id")? {
         Value::String(s) => s.to_string_lossy(),
         _ => return Err(refuse("a tool call needs a call_id while the session is being saved".into())),
     };
-    if g.acks.borrow_mut().remove(id.as_str()) {
+    if state.journals.get_mut(&active).is_some_and(|acks| acks.remove(id.as_str())) {
         return Ok(());
     }
     Err(refuse(format!(
         "call {id} has no durable start record in the session, so it may not run \
-             (its `started` record must be written with ack = call id first)"
+         (its `started` record must be written with ack = call id first)"
     )))
 }

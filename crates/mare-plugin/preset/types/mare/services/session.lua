@@ -35,6 +35,7 @@ function SessionService:available() end
 --- `parent_session`, `run_id`, `label`, `meta`; then `{type="state", state="running"}`, and
 --- "closed" when the handle closes (the agents list reads running / done / crashed from them).
 --- Closed when the caller is disposed. `meta` the agents list reads: `phase`, `task`, `type`.
+--- Raises an error without creating a transcript under `--no-session` or in a child agent.
 ---@param spec {run_id: string, seq?: integer, label?: string, meta?: table}
 ---@return {path: string, id: string, append: fun(entry: table, opts?: {sync?: boolean}), close: fun()}
 function SessionService:child(spec) end

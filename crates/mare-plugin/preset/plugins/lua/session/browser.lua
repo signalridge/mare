@@ -160,7 +160,7 @@ return function(deps)
 	--- then catch its index row up: the session file stays the source of truth, so a session
 	--- open in another process (its lock held) is refused — never an index-only edit
 	local function annotate(path, entry)
-		local okf, f = pcall(mare.store.open, path, { existing = true })
+		local okf, f = pcall(mare.store.open, path, { existing = true, auxiliary = true })
 		if not okf then
 			if tostring(f):find("session locked", 1, true) then
 				return nil, "the session is open in another window"

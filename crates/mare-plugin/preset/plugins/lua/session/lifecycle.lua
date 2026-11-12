@@ -244,6 +244,7 @@ return function(D)
 			end
 		end
 		if opened then
+			f:activate()
 			S.file = f
 			-- no clean close after the last open: that run crashed or was killed (an older
 			-- file without markers counts as one too — it can't prove otherwise)

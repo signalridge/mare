@@ -13,10 +13,13 @@ return function(D)
 	--- reader (the agents list) tells a running, a finished and a crashed sub-agent apart by the
 	--- same rule as a resumed session (SPEC §3.6 part four).
 	function session.child(_, caller, spec)
+		if D.disabled then
+			error("sub-session transcripts are unavailable without a saved session", 0)
+		end
 		assert(type(spec) == "table" and spec.run_id, "session:child needs run_id")
 		local label = tostring(spec.label or "agent"):gsub("[^%w%-_.]", "-")
 		local path = ("%s/agents/%s/%03d-%s.jsonl"):format(dir, spec.run_id, tonumber(spec.seq) or 0, label)
-		local file = mare.store.open(path)
+		local file = mare.store.open(path, { auxiliary = true })
 		local id = mare.crypto.uuid()
 		file:append({
 			type = "session",
