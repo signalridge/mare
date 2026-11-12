@@ -193,5 +193,5 @@ mod win_tests;
 #[cfg(test)]
 mod portable_tests;
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod roundtrip_tests;
