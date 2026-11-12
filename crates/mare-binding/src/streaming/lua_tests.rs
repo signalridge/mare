@@ -27,3 +27,31 @@ fn buffers_are_byte_exact_independent_and_snapshots_are_immutable() {
     .exec()
     .unwrap();
 }
+
+#[test]
+fn coalescer_preserves_event_order_and_samples_the_supplied_clock() {
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    install(&lua, &mare).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+    lua.load(
+        r#"
+        local c = mare._stream_coalescer()
+        assert(not c:has_pending() and c:flush(17) == nil)
+        assert(c:append("text_delta", nil, "a"))
+        assert(not c:due(49) and c:due(50))
+        local a = c:flush(50)
+        assert(a.type == "text_delta" and a.id == nil and a.delta == "a")
+        assert(c:append("tool_call_delta", "id\0x", "{"))
+        assert(c:append("tool_call_delta", "id\0x", "}"))
+        assert(not c:append("tool_call_delta", "other", "ignored"))
+        assert(not c:append("thinking_delta", "id\0x", "ignored"))
+        assert(not c:due(99) and c:due(100))
+        local b = c:flush(100)
+        assert(b.type == "tool_call_delta" and b.id == "id\0x" and b.delta == "{}")
+        assert(not c:has_pending())
+        "#,
+    )
+    .exec()
+    .unwrap();
+}

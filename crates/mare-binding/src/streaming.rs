@@ -26,7 +26,8 @@ impl mlua::UserData for TextBuffer {
 
 /// Private plugin primitive: providers decide when to materialize a complete string.
 pub fn install(lua: &mlua::Lua, mare: &mlua::Table) -> mlua::Result<()> {
-    mare.set("_stream_buffer", lua.create_function(|_, ()| Ok(TextBuffer::new()))?)
+    mare.set("_stream_buffer", lua.create_function(|_, ()| Ok(TextBuffer::new()))?)?;
+    mare.set("_stream_coalescer", lua.create_function(|_, ()| Ok(LuaCoalescer::default()))?)
 }
 
 impl TextBuffer {
@@ -140,6 +141,48 @@ impl<Id: PartialEq> DeltaCoalescer<Id> {
 
     pub fn has_pending(&self) -> bool {
         self.pending.is_some()
+    }
+}
+
+/// Lua-facing coalescer for the declared string-or-nil stream-event ID contract. The caller
+/// retains a legacy path for out-of-contract Lua IDs and dispatches all callbacks itself.
+#[derive(Default)]
+struct LuaCoalescer(DeltaCoalescer<Vec<u8>>);
+
+impl mlua::UserData for LuaCoalescer {
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method_mut(
+            "append",
+            |_, this, (kind, id, bytes): (String, Option<mlua::LuaString>, mlua::LuaString)| {
+                let kind = match kind.as_str() {
+                    "text_delta" => DeltaKind::Text,
+                    "thinking_delta" => DeltaKind::Thinking,
+                    "tool_call_delta" => DeltaKind::ToolCall,
+                    _ => return Err(mlua::Error::runtime("unsupported coalesced delta type")),
+                };
+                let id = id.map(|s| s.as_bytes().to_vec());
+                Ok(this.0.append(kind, id, bytes.as_bytes().as_ref()).is_ok())
+            },
+        );
+        methods.add_method("has_pending", |_, this, ()| Ok(this.0.has_pending()));
+        methods.add_method("due", |_, this, now_ms: f64| Ok(this.0.due(now_ms)));
+        methods.add_method_mut("flush", |lua, this, now_ms: f64| {
+            let Some(delta) = this.0.flush(|| now_ms) else { return Ok(None) };
+            let event = lua.create_table()?;
+            event.set(
+                "type",
+                match delta.kind {
+                    DeltaKind::Text => "text_delta",
+                    DeltaKind::Thinking => "thinking_delta",
+                    DeltaKind::ToolCall => "tool_call_delta",
+                },
+            )?;
+            if let Some(id) = delta.id {
+                event.set("id", lua.create_string(id)?)?;
+            }
+            event.set("delta", lua.create_string(delta.bytes)?)?;
+            Ok(Some(event))
+        });
     }
 }
 
