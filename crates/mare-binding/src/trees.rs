@@ -1,0 +1,145 @@
+//! The process trees mare starts end with it (SPEC §8.1). Every child spawn path —
+//! `mare.proc.run` / `spawn` / `start`, PTYs, MCP stdio servers — makes its child the root of
+//! its own tree (Unix process group / Windows job, [`crate::platform`]) and holds a [`Tree`]
+//! for it while the tree may run:
+//! - the tree belongs to its host's Lua state ([`Owner`]): [`end_all`] (`Host::shutdown`, after
+//!   the plugins were disposed) ends every tree still running — whatever a plugin left behind,
+//!   and whatever Lua keeps alive until garbage collection;
+//! - a [`Tree`] dropped while its tree runs (the object holding it collected, the task or call
+//!   holding it dropped with the runtime) ends the whole tree. The child's own `kill_on_drop`
+//!   ends only the root: the rest of the tree keeps the output pipes open, and on Windows (where
+//!   tokio reads child pipes with blocking reads on the blocking pool) the runtime's shutdown
+//!   then waits for that read forever;
+//! - process-wide, trees still running at a normal exit are ended (Unix `atexit`; Windows jobs
+//!   are KILL_ON_JOB_CLOSE), and on macOS they are in the crash registry ([`crate::pgroups`]).
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, Once};
+use std::time::Duration;
+
+use mlua::Lua;
+
+use super::platform::{self, ProcessBackend, Signal};
+
+/// The trees one Lua state (one host) started and that may still run.
+#[derive(Clone, Default)]
+pub struct Owner(Arc<Mutex<HashSet<u32>>>);
+
+impl Owner {
+    /// The owner of everything `lua` starts.
+    pub fn of(lua: &Lua) -> Self {
+        if let Some(o) = lua.app_data_ref::<Self>() {
+            return o.clone();
+        }
+        let o = Self::default();
+        lua.set_app_data(o.clone());
+        o
+    }
+
+    fn set(&self, pid: u32, live: bool) {
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if live {
+            g.insert(pid);
+        } else {
+            g.remove(&pid);
+        }
+    }
+}
+
+/// End every tree `lua` started that is still running. Not waited for: a root nobody reaped yet
+/// keeps its group in existence, and SIGKILL / TerminateJobObject need no grace.
+pub fn end_all(lua: &Lua) {
+    let Some(owner) = lua.app_data_ref::<Owner>().map(|o| o.clone()) else { return };
+    let pids: Vec<u32> = owner.0.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
+    for pid in pids {
+        if platform::tree_alive(Some(pid)) {
+            platform::signal_tree(Some(pid), Signal::Kill);
+        }
+    }
+}
+
+// ---- trees still running, ended when mare exits -------------------------------------------
+static LIVE: Mutex<Option<HashSet<u32>>> = Mutex::new(None);
+static ATEXIT: Once = Once::new();
+
+extern "C" fn end_live_trees() {
+    if let Ok(g) = LIVE.lock()
+        && let Some(set) = g.as_ref()
+    {
+        for &pid in set {
+            let _ = <platform::Process as ProcessBackend>::signal_tree(pid, Signal::Kill);
+        }
+    }
+    super::pgroups::clear();
+}
+
+fn track(pid: u32, live: bool) {
+    ATEXIT.call_once(|| <platform::Process as ProcessBackend>::at_exit(end_live_trees));
+    let mut g = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    let set = g.get_or_insert_with(HashSet::new);
+    if live {
+        set.insert(pid);
+    } else {
+        set.remove(&pid);
+    }
+}
+
+/// A process tree mare started (rooted at `pid`), registered for as long as this value lives;
+/// created right after the spawn. Dropped while the tree still runs, it ends the whole tree.
+pub struct Tree {
+    pid: Option<u32>,
+    owner: Option<Owner>,
+}
+
+impl Tree {
+    pub fn new(pid: Option<u32>, owner: Option<Owner>) -> Self {
+        if let Some(p) = pid {
+            track(p, true);
+            if let Some(o) = &owner {
+                o.set(p, true);
+            }
+            super::pgroups::set(p, true);
+        }
+        Self { pid, owner }
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    /// Keep the tree registered until it is empty, then let it go: what a command left running
+    /// in the background (its root already exited) still ends with the host, the runtime or
+    /// mare.
+    pub fn linger(self) {
+        if !platform::tree_alive(self.pid) {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+        rt.spawn(async move {
+            while platform::tree_alive(self.pid) {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            drop(self);
+        });
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        let Some(p) = self.pid else { return };
+        // the tree check comes first: without a live tree (Windows: its job) a pid may already
+        // name another process
+        if platform::tree_alive(Some(p)) {
+            platform::signal_tree(Some(p), Signal::Kill);
+        }
+        track(p, false);
+        if let Some(o) = &self.owner {
+            o.set(p, false);
+        }
+        // macOS: a group still dying stays in the crash registry; the next mare ends it if this
+        // one is killed first
+        if !platform::tree_alive(Some(p)) {
+            super::pgroups::set(p, false);
+        }
+    }
+}

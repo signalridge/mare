@@ -196,6 +196,26 @@ where
     }
 }
 
+/// Whether a process with this pid runs (Unix: a zombie, killed but not yet reaped, counts as
+/// gone).
+pub fn pid_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let exists = unsafe { libc::kill(pid as i32, 0) == 0 };
+        exists
+            && !std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')))
+    }
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    }
+}
+
 /// All text blocks of all tool results in the agent's context, joined.
 pub async fn tool_results(h: &Host) -> String {
     eval(

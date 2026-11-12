@@ -12,6 +12,11 @@
 //! need no POSIX shell:
 //! `mare-test-mcp record <file>` — appends `$MARE_STATE`, a tab, stdin and a newline
 //! `mare-test-mcp sink <file> [delay ms]` — waits, then writes stdin to the file
+//!
+//! And a small process tree for the shutdown tests (`suite::shutdown_trees`):
+//! `mare-test-mcp tree <pid file>` — starts a `sleep` grandchild that inherits its stdio, writes
+//!   the grandchild's pid to the file, then waits for it
+//! `mare-test-mcp sleep` — sleeps ten minutes
 
 mod http;
 mod scripted;
@@ -27,8 +32,13 @@ fn main() {
         Some("tiered") => tiered(&args[1..]),
         Some("http") => http::run(&args[1], &args[2]),
         Some("record") => record(&args[1]),
+        Some("tree") => {
+            let mut c = grandchild(&args[1]);
+            let _ = c.wait();
+        }
+        Some("sleep") => std::thread::sleep(std::time::Duration::from_secs(600)),
         Some("sink") => sink(&args[1], args.get(2).map_or(Ok(0), |d| d.parse()).unwrap_or_else(|_| die("delay"))),
-        _ => die(&format!("usage: mare-test-mcp scripted|simple|tiered|http|record|sink …, got {args:?}")),
+        _ => die(&format!("usage: mare-test-mcp scripted|simple|tiered|http|record|sink|tree|sleep …, got {args:?}")),
     }
 }
 
@@ -54,6 +64,15 @@ pub fn is_request(m: &Value) -> bool {
 
 pub fn method(m: &Value) -> &str {
     m.get("method").and_then(Value::as_str).unwrap_or_else(|| die("a request without a method"))
+}
+
+/// Start `mare-test-mcp sleep` with this process's stdio (it holds the output pipes too) and
+/// write its pid to `pid_file` (complete once the file ends in a newline).
+pub fn grandchild(pid_file: &str) -> std::process::Child {
+    let exe = std::env::current_exe().unwrap_or_else(|e| die(&format!("current_exe: {e}")));
+    let c = std::process::Command::new(exe).arg("sleep").spawn().unwrap_or_else(|e| die(&format!("grandchild: {e}")));
+    std::fs::write(pid_file, format!("{}\n", c.id())).unwrap_or_else(|e| die(&format!("writing {pid_file}: {e}")));
+    c
 }
 
 /// Write one line to stdout and flush it.

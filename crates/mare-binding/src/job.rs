@@ -4,7 +4,7 @@
 //! Every chunk records its absolute byte offset; bytes pushed out of the ring are reported as
 //! `dropped` by the next read that wanted them.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
@@ -164,49 +164,6 @@ pub struct Job {
     /// sandbox + network proxy: must live as long as the job (the proxy is the only reachable
     /// endpoint for filtered network; dropping it fails closed and loses denial records)
     sandbox: Option<super::ossandbox::Prepared>,
-}
-
-// ---- process groups still running, killed when mare exits --------------------------------
-static LIVE: Mutex<Option<HashSet<i32>>> = Mutex::new(None);
-static ATEXIT: Once = Once::new();
-
-extern "C" fn kill_live_groups() {
-    if let Ok(g) = LIVE.lock()
-        && let Some(set) = g.as_ref()
-    {
-        for pgid in set {
-            let _ = <platform::Process as ProcessBackend>::signal_tree(*pgid as u32, Signal::Kill);
-        }
-    }
-    super::pgroups::clear();
-}
-
-fn track(pid: Option<u32>, live: bool) {
-    let Some(pid) = pid else { return };
-    ATEXIT.call_once(|| <platform::Process as ProcessBackend>::at_exit(kill_live_groups));
-    let mut g = LIVE.lock().unwrap();
-    let set = g.get_or_insert_with(HashSet::new);
-    if live {
-        set.insert(pid as i32);
-    } else {
-        set.remove(&(pid as i32));
-    }
-    // macOS: also on disk, so the next mare ends it if this one is killed (SPEC §8.1)
-    super::pgroups::set(pid, live);
-}
-
-/// Ends a job's whole tree when the task that reads and reaps it is dropped before the tree is
-/// gone — the runtime shutting down (mare exiting) while the job still runs, whether or not Lua
-/// still holds the [`Job`]. Dropping the task drops the `Child`, whose `kill_on_drop` ends only
-/// the root: the rest of the tree would keep the output pipes open, and on Windows (where
-/// tokio reads child pipes with blocking reads on the blocking pool) the runtime's shutdown
-/// would wait for that read forever.
-struct EndTreeOnDrop(Option<u32>);
-
-impl Drop for EndTreeOnDrop {
-    fn drop(&mut self) {
-        kill_group(self.0, Signal::Kill);
-    }
 }
 
 impl Drop for Job {
@@ -426,7 +383,8 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
     let sandbox = o.prepared.take();
     let mut child = super::platform::spawn(&mut cmd).map_err(|e| rt_err(format!("spawn: {e}")))?;
     let pid = child.id();
-    track(pid, true);
+    // registered from the start: ends with the host, the runtime (this task) or mare
+    let tree = super::trees::Tree::new(pid, Some(super::trees::Owner::of(lua)));
     let state = Arc::new(Mutex::new(State {
         ring: Ring::new(cap),
         cursor: 0,
@@ -451,8 +409,9 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
     let mut err = child.stderr.take();
     let st = state.clone();
     tokio::spawn(async move {
-        // armed until the tree is gone: dropped earlier, the task went with the runtime
-        let mut end_tree = EndTreeOnDrop(pid);
+        // held until the tree is gone: dropped earlier, the task went with the runtime and the
+        // tree goes with it (`kill_on_drop` alone would end only the root)
+        let tree = tree;
         let mut spill = spill.map(tokio::fs::File::from_std);
         let (mut ob, mut eb) = (vec![0u8; 16384], vec![0u8; 16384]);
         let mut status = None;
@@ -524,13 +483,12 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
         }
         let _ = tx.send(true);
         // the leader is gone, but what it started in the background may still be running in its
-        // group: keep the group registered (killed when mare exits) until the tree is empty (pi
-        // bash.ts keeps the detached group too)
-        while crate::platform::tree_alive(pid) {
+        // group: keep the group registered (ended with the host / mare) until the tree is empty
+        // (pi bash.ts keeps the detached group too)
+        while crate::platform::tree_alive(tree.pid()) {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        track(pid, false);
-        end_tree.0 = None;
+        drop(tree);
     });
     Ok(Job { pid, started: Instant::now(), state, exited: rx, stdin: AsyncMutex::new(stdin), sandbox })
 }

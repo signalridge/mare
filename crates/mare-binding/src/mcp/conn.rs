@@ -34,7 +34,7 @@ use rmcp::{ClientHandler, model::CancelledNotificationParam};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use crate::platform::{self, ProcessBackend, Signal};
+use crate::platform::{self, ProcessBackend};
 use mare_shared::redact::redact_str;
 
 /// tools/list, resources/list, prompts/list: at most this many pages (dsh `PROBE_MAX_PAGES`);
@@ -255,29 +255,16 @@ pub(crate) fn env_value(k: &str, v: &serde_json::Value) -> Result<String, String
     }
 }
 
-/// The child process of a stdio server; its whole process group (Windows: job) ends with it.
+/// The child process of a stdio server; its whole process group (Windows: job) ends with it,
+/// with the host or with mare ([`crate::trees::Tree`]), whether or not it was closed.
 pub(crate) struct ChildProc {
     child: tokio::process::Child,
-    pid: Option<u32>,
-    /// macOS crash registry entry for the server's group (SPEC §8.1); dropped after `Drop::drop`
-    /// ended the group
-    _pgroup: crate::pgroups::Registered,
+    tree: crate::trees::Tree,
 }
 
 impl ChildProc {
     async fn stop(mut self) {
-        crate::proc::stop_tree(&mut self.child, self.pid, Duration::from_secs(1)).await;
-    }
-}
-
-impl Drop for ChildProc {
-    fn drop(&mut self) {
-        // last resort (dispose without close): the group must not outlive the client
-        if let Some(pid) = self.pid
-            && platform::Process::tree_alive(pid)
-        {
-            crate::proc::kill_group(Some(pid), Signal::Kill);
-        }
+        crate::proc::stop_tree(&mut self.child, self.tree.pid(), Duration::from_secs(1)).await;
     }
 }
 
@@ -336,6 +323,7 @@ async fn spawn_stdio(
     spec: &Spec,
     handler: Handler,
     tail: &Arc<StdMutex<VecDeque<String>>>,
+    owner: Option<crate::trees::Owner>,
 ) -> Result<(Service, ChildProc), String> {
     let cmd = spec.str("command").unwrap_or_default();
     let policy = crate::subenv::EnvPolicy { include: spec.strs("env_include"), exclude: spec.strs("env_exclude") };
@@ -369,14 +357,15 @@ async fn spawn_stdio(
     <platform::Process as ProcessBackend>::isolate(&mut c);
     let mut child = c.spawn().map_err(|e| format!("starting {cmd}: {e}"))?;
     <platform::Process as ProcessBackend>::adopt(&child).map_err(|e| format!("starting {cmd}: {e}"))?;
-    let pid = child.id();
+    // registered from the start: an initialize that fails or times out still ends the tree
+    let tree = crate::trees::Tree::new(child.id(), owner);
     if let Some(err) = child.stderr.take() {
         pump_stderr(Arc::from(spec.name.as_str()), err, tail.clone());
     }
     let (Some(stdout), Some(stdin)) = (child.stdout.take(), child.stdin.take()) else {
         return Err(format!("starting {cmd}: no stdio pipes"));
     };
-    let proc = ChildProc { child, pid, _pgroup: crate::pgroups::Registered::new(pid) };
+    let proc = ChildProc { child, tree };
     let svc = handler.serve((stdout, stdin)).await.map_err(|e| {
         let tail = tail.lock().unwrap_or_else(|e| e.into_inner());
         let last: Vec<&str> = tail.iter().rev().take(3).rev().map(String::as_str).collect();
@@ -557,6 +546,8 @@ pub(crate) struct Inner {
     gens: Arc<[AtomicU64; 3]>,
     pub stderr: Arc<StdMutex<VecDeque<String>>>,
     closed: CancellationToken,
+    /// the host whose shutdown ends a stdio server's tree
+    owner: Option<crate::trees::Owner>,
 }
 
 fn roots_of(spec: &Spec) -> Vec<Root> {
@@ -571,7 +562,7 @@ fn roots_of(spec: &Spec) -> Vec<Root> {
 }
 
 impl Inner {
-    pub(crate) fn new(spec: Spec) -> Arc<Self> {
+    pub(crate) fn new(spec: Spec, owner: Option<crate::trees::Owner>) -> Arc<Self> {
         let (tx, rx) = mpsc::unbounded_channel();
         Arc::new(Self {
             spec,
@@ -589,6 +580,7 @@ impl Inner {
             gens: Arc::new([AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)]),
             stderr: Default::default(),
             closed: CancellationToken::new(),
+            owner,
         })
     }
 
@@ -610,7 +602,7 @@ impl Inner {
         let handler = self.handler();
         let fut = async {
             let (svc, proc) = if self.spec.str("command").is_some() {
-                let (s, p) = spawn_stdio(&self.spec, handler, &self.stderr).await?;
+                let (s, p) = spawn_stdio(&self.spec, handler, &self.stderr, self.owner.clone()).await?;
                 (s, Some(p))
             } else {
                 (connect_http(&self.spec, handler, deadline).await?, None)
@@ -739,7 +731,7 @@ impl Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        // ChildProc's own Drop ends the process group
+        // ChildProc's tree ends the process group
         let conn = self.conn.get_mut();
         conn.svc.take();
         conn.proc.take();

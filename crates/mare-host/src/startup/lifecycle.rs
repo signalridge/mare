@@ -271,5 +271,10 @@ impl Host {
         self.cancel.cancel();
         self.kernel.emit("app/shutdown", MultiValue::new()).await;
         self.kernel.shutdown().await;
+        // every process tree this host started and its plugins left running (or Lua still holds
+        // until garbage collection) ends now: nothing outlives the host (SPEC §8.1), and on
+        // Windows a survivor holding a child's output pipes would keep the runtime from shutting
+        // down
+        mare_binding::trees::end_all(self.lua());
     }
 }
