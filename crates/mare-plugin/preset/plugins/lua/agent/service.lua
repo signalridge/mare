@@ -169,6 +169,14 @@ return function(D)
 		end
 		return queued
 	end
+	--- halt(reason): end the running run before its next request, with `reason` as its error
+	--- (not an interrupt: no turn_aborted marker); e.g. compaction can't free room (SPEC §5.5.1).
+	--- Idle: nothing to stop.
+	function agent.halt(_, _, reason)
+		if A.busy then
+			A.halt = A.halt or tostring(reason or "halted")
+		end
+	end
 	function agent.busy(_, _)
 		return A.busy
 	end

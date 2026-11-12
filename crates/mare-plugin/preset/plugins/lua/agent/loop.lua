@@ -97,6 +97,13 @@ return function(D)
 			local system = opts.system or (ctx.context and ctx.context:system_prompt(model, agent)) or ""
 			local history = orphans().repair(table.copy(A.messages))
 			history = ctx:waterfall("context/transform", history, model) or history
+			-- a context listener stopped the run (agent:halt, e.g. compaction can't free room):
+			-- nothing is sent
+			if A.halt then
+				run_error = A.halt
+				ctx:emit("agent/error", { error = run_error })
+				break
+			end
 			local req = {
 				model = model,
 				system = system,

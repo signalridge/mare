@@ -962,6 +962,7 @@ pi 每轮发出去的上下文明显比 Claude Code、Codex 少，靠的是下�
 
 - **主动**：每次请求之前、每批工具结果回来之后检查（pi、Codex）。用量取 provider 报告的用量和本地估算里较大的那个；压缩之后到下一次 provider 报告用量之前，用本地估算。**只有一个阈值**，照 dsh（`compaction-basic/src/types.ts:17-20`、`config.ts:75`）：`min(0.8 × 窗口, 窗口 − 输出预留 − headroom_tokens)`，`headroom_tokens` 默认 65536；摘要请求的输出上限默认等于 headroom；可以按模型单独设；**配置校验**照 dsh `config.ts:172-190`：某个模型算出来的消息预算或压力预算 ≤ 0 时，选这个模型就报配置错误，并说明该调小哪一项；`keep_recent_tokens` 必须小于阈值；
 - **被动（溢出）**：主请求遇到上下文溢出时，去掉这次失败的回复，压缩后再重试（dsh `index.ts:217`），连续最多 3 次就停下报错（Kimi）；
+- **防止反复压缩（thrash guard）**（2026-11-12，A/B 实测：阈值低于“系统提示词 + 工具声明 + 摘要 + 保留尾部”这个下限时，每批工具结果之后都再压缩一次，20 分钟压缩 99 次、模型反复丢进度）：自动压缩成功后再量一次，结果仍高于 `stall_ratio`（默认 0.9，和“即将压缩”的提醒线相同）× 阈值，记一次“无效”；腾出空间的压缩清零；**连续 `stall_limit`（默认 2，照 dsh `compaction-basic/src/index.ts:350-371` 每次最多 `compactionRetries + 1` = 2 次后报 “still above threshold”）次无效就停**：这一轮在下一次请求发出之前结束（`agent:halt`，不是中断，不加 `<turn_aborted>`），错误给用户而不是模型（模型改不了窗口和配置；照 Codex `core/src/session/turn.rs:446-452` 压缩失败以本轮错误结束、Claude Code 2.1.89 的 autocompact thrash 检测“连续三次压完立刻又满就以可操作的错误停下”，不照 dsh `index.ts:160-171` 记警告后继续本轮）：“compaction can't get the context below the compaction threshold: after N compactions in a row it is still X tokens (threshold Y, window W; system prompt and tools O, summary S, kept messages K) — start a new session (/new), switch to a model with a larger context window, or lower compact.keep_recent_tokens / recent_user_tokens (or raise the threshold)”；同时发 `compact/stalled {tokens, threshold, window, compactions, overhead, summary, kept, message}`（插件事件；headless 里由 `agent/error` 和 `settled.error` 带出同一句，需要结构化数据时用 `public_events` 加上它）。TUI 把它显示为本轮下方的错误提示；headless 写进 `settled.error`，退出码 1（运行出错）。停下之后自动压缩暂停（照 Claude Code 2.1.76 的熔断），直到请求前量得上下文回到 `stall_ratio` × 阈值以下、`/new`、续接或 `/tree` 跳转、换模型、或手动 `/compact` 成功；之后的提示照常发送，真正的溢出仍走上面“最多 3 次”的溢出路径；
 - **提前提醒**：接近阈值（差 10% 以内）时，在状态栏提示即将压缩（Kimi 的 `contextBudgetReminder`）；
 
 **二、分阶段，每一阶段之后重新计量，降到阈值以下就停**（dsh 的 prune-then-remeasure）
@@ -979,7 +980,7 @@ pi 每轮发出去的上下文明显比 Claude Code、Codex 少，靠的是下�
 
 **三、本地摘要怎么做**
 
-- **摘要范围**（照 dsh `region.ts` 的 `selectCompactableRange`）：保留按 token 计价的最近尾部（`keep_recent_tokens`，这是 dsh 的做法），工具调用和它的结果永远在同一侧，system 消息不进范围；一轮在中途被切开时，前半部分单独摘要（pi 的 turn prefix）；
+- **摘要范围**（照 dsh `region.ts` 的 `selectCompactableRange`）：保留按 token 计价的最近尾部（`keep_recent_tokens`，这是 dsh 的做法；**上限是 `retain_ratio`（默认 0.25）× 阈值**，照 dsh `config.ts:195-197` 按预算缩放保留量，两部分原样保留的内容合计不超过阈值的一半，正常情况下压完不会马上又触发；阈值 ≥ 80k 时不起作用），工具调用和它的结果永远在同一侧，system 消息不进范围；一轮在中途被切开时，前半部分单独摘要（pi 的 turn prefix）；
 - **增量摘要，输入有上界**（照 pi `compaction.ts` 的增量更新）：已经有上次摘要时，只把“上次摘要 + 之后新增的消息”交给模型，用 UPDATE 提示词合并成一份新摘要；所以摘要请求的输入有上界，不需要分窗折叠；
 - **摘要请求本身仍然超长时**（照 Codex `core/src/compact.rs:310-316` 遇到 `ContextWindowExceeded` 的处理）：从范围里最旧的条目开始删除再重试。**删除单位是完整的协议单元**：删掉一个工具调用就同时删掉它的结果，反过来也一样（Codex `context_manager/history.rs:190-202` 的 `remove_first_item` 加 `normalize::remove_corresponding_for`）；每次重试前重新校验调用和结果的配对。**这是有损降级**：
   - 请求中存在没有 id 或没有结果的工具调用时，报告无效历史，不发请求，也不提交摘要；`summarize_only` 的错误类型为 `invalid_history`，插件仍可替换整个 `compact` 服务；
@@ -987,7 +988,7 @@ pi 每轮发出去的上下文明显比 Claude Code、Codex 少，靠的是下�
   - 删掉的 seq 区间记进 compaction 记录；摘要末尾附一句给模型：“最早的 seq a..b 没有进入摘要，原文在会话日志里，可以用 read 或 /tree 取回”，同时给用户一条通知；
   - 照常自动提交（不打断自主运行），但如实说明丢了哪一段；
   - 单条消息本身就超过窗口时，这次压缩失败、不替换，报清楚的错误（哪一条、多大、窗口多大）；
-- **最近的用户消息保留**（照 Codex `compact.rs:641-665`）：从新到旧保留用户消息，直到 20k token（Codex、Kimi），超出预算的那一条按剩余预算截断；以前的摘要不算在内。替换后的顺序：Codex 的部分是“选中的用户消息加摘要”（`compact.rs:667-693`），然后接上 dsh 方式保留的最近尾部；
+- **最近的用户消息保留**（照 Codex `compact.rs:641-665`）：从新到旧保留用户消息，直到 20k token（Codex、Kimi；同样不超过 `retain_ratio` × 阈值，Codex 的 20k 约是它窗口的 8%），超出预算的那一条按剩余预算截断；以前的摘要不算在内。替换后的顺序：Codex 的部分是“选中的用户消息加摘要”（`compact.rs:667-693`），然后接上 dsh 方式保留的最近尾部；
 - **提示词**：
   - 结构化摘要格式照 pi：目标、约束、进展（完成、进行中、受阻）、关键决定、下一步、关键上下文；
   - 读过和改过的文件清单累计记录（pi）；
@@ -1009,7 +1010,7 @@ pi 每轮发出去的上下文明显比 Claude Code、Codex 少，靠的是下�
 
 - 配置：`threshold_percent` / `threshold_tokens`、`headroom_tokens`、按模型的阈值、`keep_recent_tokens`、阶段顺序 `stages = { "prune", "offload", "remote", "local" }`、修剪的保护区和最小收益、是否用服务端压缩、摘要用的模型（可以用更便宜的模型）；
 - 命令：`/compact [说明]`；
-- 事件：`compact/before`（可以取消，或者交给插件自己的实现，照 pi 的 `session_before_compact`）、`compact/stage`（每个阶段前后）、`compact/after`、`compact/summary-error`（waterfall，插件可以给出替代结果，照 dsh）；
+- 事件：`compact/before`（可以取消，或者交给插件自己的实现，照 pi 的 `session_before_compact`）、`compact/stage`（每个阶段前后）、`compact/after`、`compact/stalled`（防反复压缩停下了这一轮）、`compact/summary-error`（waterfall，插件可以给出替代结果，照 dsh）；
 - 服务 `compact` 只提供 `run`、`abort`、`register_stage`、`measure`，可以整个替换；阶段可以设置 `state.stop` 结束本次压缩；`llm:compact_remote` 失败时返回 `kind`：`unsupported`、`server`、`transport`、`invalid` 可以回退到本地摘要，`cancelled`、`policy` 立即停止；摘要请求带 `tool_choice = "none"`（OpenAI、Anthropic、OpenAI 兼容）；每个阶段是一个注册项，插件可以增加新的阶段或者替换某个阶段；提示词可以覆盖。`run(instructions, { summarize_only = true, messages = ... })` 用同样的预算、按从旧到新的顺序丢弃，只总结给定的消息，不改上下文（`/tree` 的分支摘要用它）；
 
 ### 5.6 用户自定义工具

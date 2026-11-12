@@ -23,6 +23,10 @@
 -- A summary stage is one atomic replacement: summarized, checked, persisted, then swapped in —
 -- otherwise nothing changes.
 --
+-- Thrash guard: auto compactions that leave no room (above stall_ratio × threshold) stall_limit
+-- times in a row end the run with an actionable error (agent:halt) and pause auto compaction
+-- (dsh "still above threshold after N attempts", CC autocompact thrash detection).
+--
 -- Two layers (SPEC §3.2.1): this file registers the service, hooks, commands and config and
 -- keeps the cheap per-request measuring; the stages, summary requests and the run loop
 -- (lua/compact/stages.lua, with prune / offload and their persistence in
@@ -61,6 +65,16 @@ return {
 		summary_max_tokens = nil, -- output cap of a summary request; default headroom (dsh)
 		failure_backoff_ms = 30000,
 		failure_backoff_max_ms = 600000,
+		-- verbatim retention of a local summary is budgeted against the threshold: the kept tail
+		-- and the preserved user messages each get at most retain_ratio × threshold (dsh scales
+		-- retention with the budget), so what a summary keeps stays well below the trigger
+		retain_ratio = 0.25,
+		-- thrash guard (CC "autocompact thrash", dsh "still above threshold after N attempts"):
+		-- an auto compaction that leaves the context above stall_ratio × threshold is a strike;
+		-- stall_limit strikes in a row end the turn with an actionable error and pause auto
+		-- compaction until the context has room again (or /new, /compact, a model change)
+		stall_ratio = 0.9,
+		stall_limit = 2,
 	},
 	apply = function(ctx, cfg)
 		-- mutable state shared with the implementation modules (lua/compact/*)
@@ -70,6 +84,8 @@ return {
 			version = 0, -- context version: bumped whenever compaction changes the context
 			usage_version = -1, -- the version the provider-reported usage belongs to
 			warned_near = false,
+			strikes = 0, -- auto compactions in a row that left no room (thrash guard)
+			stalled = nil, -- set once the guard tripped: auto compaction pauses
 		}
 
 		-- one token estimate everywhere (SPEC §5.5.1): mare.text.tokens — bytes / 4 for text (Codex
@@ -343,17 +359,66 @@ return {
 		-- after a failed auto-compaction, wait before trying again (doubling backoff)
 		local fail_backoff, retry_at = nil, 0
 
+		--- thrash guard (SPEC §5.5.1 part one): an auto compaction that left the context above
+		--- stall_ratio × the threshold is a strike; stall_limit in a row → stop. The run ends
+		--- with the reason (for the user: the model can't change the window or the config) and
+		--- auto compaction pauses until the context has room again.
+		local function check_stall(limit, model)
+			local after = measure()
+			if after <= limit * cfg.stall_ratio then
+				S.strikes = 0
+				return
+			end
+			S.strikes = S.strikes + 1
+			if S.strikes < cfg.stall_limit then
+				return
+			end
+			local oh = overhead(model)
+			local summary = 0
+			for _, m in ipairs(ctx.agent:messages()) do
+				if m.compaction then
+					summary = summary + msg_tokens(m)
+				end
+			end
+			local kept = math.max(0, after - oh - summary)
+			local text = (
+				"compaction can't get the context below the compaction threshold: after %d compactions in a row "
+				.. "it is still %d tokens (threshold %d, window %d; system prompt and tools %d, summary %d, "
+				.. "kept messages %d) — start a new session (/new), switch to a model with a larger context "
+				.. "window, or lower compact.keep_recent_tokens / recent_user_tokens (or raise the threshold)"
+			):format(S.strikes, after, limit, model.context_window, oh, summary, kept)
+			S.stalled = text
+			ctx:emit("compact/stalled", {
+				tokens = after,
+				threshold = limit,
+				window = model.context_window,
+				compactions = S.strikes,
+				overhead = oh,
+				summary = summary,
+				kept = kept,
+				message = text,
+			})
+			ctx.agent:halt(text)
+		end
+		local function unstall()
+			S.strikes, S.stalled = 0, nil
+		end
+
 		-- before each request (and so after each batch of tool results): compact when over the
 		-- threshold; a status hint when within 10% of it (Kimi contextBudgetReminder)
 		ctx:on("context/transform", function(msgs, model)
 			if cfg.auto and model and model.context_window then
 				local limit = threshold(model)
 				local used = measure(msgs)
-				if limit and used > limit and mare.task.clock() >= retry_at then
+				if S.stalled and limit and used <= limit * cfg.stall_ratio then
+					unstall() -- room again (a rewind, a shorter history)
+				end
+				if limit and used > limit and not S.stalled and mare.task.clock() >= retry_at then
 					local ok = compact.run(compact, ctx, nil, { reason = "auto" })
 					if ok then
 						fail_backoff, retry_at = nil, 0
 						msgs = table.copy(ctx.agent:messages())
+						check_stall(limit, model)
 					else
 						fail_backoff =
 							math.min((fail_backoff or cfg.failure_backoff_ms / 2) * 2, cfg.failure_backoff_max_ms)
@@ -375,6 +440,14 @@ return {
 		ctx:on("session/new", function()
 			S.warned_near = false
 			S.version = S.version + 1
+			unstall()
+		end)
+		ctx:on("session/loaded", unstall)
+		ctx:on("llm/model-changed", unstall)
+		ctx:on("compact/after", function(ev)
+			if ev.reason == "manual" and ev.ok then
+				unstall()
+			end
 		end)
 
 		ctx:on("compact/start", function()

@@ -12,12 +12,20 @@ return function(D)
 	local persist_projection, offload_plan, stage_impl = D.persist_projection, D.offload_plan, D.stage_impl
 	local commit, strip_summary, recovery_footer = D.commit.commit, D.commit.strip_summary, D.commit.recovery_footer
 
+	--- a verbatim-retention budget (keep_recent_tokens, recent_user_tokens) capped at
+	--- retain_ratio × the threshold (dsh config.ts:195 scales retention with the budget): what
+	--- a summary keeps stays well below the trigger, so it isn't hit again right away
+	local function retain(n)
+		local limit = D.threshold()
+		return limit and math.min(n, math.floor(limit * cfg.retain_ratio)) or n
+	end
+
 	--- user messages kept verbatim, newest first (Codex compact.rs:641-665): while within
-	--- `recent_user_tokens`; the one that doesn't fit is truncated to what is left, older ones
+	--- `budget` (recent_user_tokens, see retain); the one that doesn't fit is truncated to what is left, older ones
 	--- live on in the summary only. Candidates are the user messages of the summarized range
 	--- and those an earlier compaction kept (Codex compact.rs:526-545 collects every user
 	--- message of the history), so a second compaction doesn't lose them.
-	local function preserve_users(msgs, start, cut)
+	local function preserve_users(msgs, start, cut, budget)
 		local cands = {}
 		for i = cut - 1, start, -1 do
 			local m = msgs[i]
@@ -30,7 +38,7 @@ return function(D)
 				cands[#cands + 1] = msgs[i]
 			end
 		end
-		local preserved, remaining = {}, cfg.recent_user_tokens
+		local preserved, remaining = {}, budget
 		for _, m in ipairs(cands) do
 			if remaining <= 0 then
 				break
@@ -77,7 +85,7 @@ return function(D)
 			and msgs[#msgs].role == "tool_result"
 			and ctx.agent.busy ~= nil
 			and ctx.agent:busy() == true
-		local cut = mid_turn and #msgs + 1 or cut_point(msgs, cfg.keep_recent_tokens)
+		local cut = mid_turn and #msgs + 1 or cut_point(msgs, retain(cfg.keep_recent_tokens))
 		if not cut or cut <= 1 then
 			return false, "nothing to compact"
 		end
@@ -227,7 +235,7 @@ return function(D)
 		full = full .. recovery_footer(summarized[1], summarized[#summarized])
 
 		-- user messages of the summarized range kept verbatim (Codex order: before the summary)
-		local preserved = preserve_users(msgs, start, cut)
+		local preserved = preserve_users(msgs, start, cut, retain(cfg.recent_user_tokens))
 		local kept = {}
 		for i = cut, #msgs do
 			kept[#kept + 1] = msgs[i]

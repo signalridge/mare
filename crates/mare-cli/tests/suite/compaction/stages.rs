@@ -147,6 +147,61 @@ async fn overflow_compacts_at_most_three_times_in_a_row_then_stops() {
     .await
 }
 
+/// The thrash guard (SPEC §5.5.1 part one; CC "autocompact thrash", dsh "still above threshold
+/// after N attempts"): a threshold just above the fixed overhead (system prompt + tools) can never
+/// be reached by a summary, so every step compacted again (the A/B run: 99 compactions in 20 min).
+/// Without the guard every tool batch triggers another summary; with it the run stops after
+/// `stall_limit` (2) with an actionable error and nothing more is sent.
+#[tokio::test]
+async fn auto_compaction_that_frees_no_room_stops_after_two_in_a_row() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("notes.txt"), "a line of notes to read\n".repeat(80)).unwrap();
+        let base = overhead(&env).await;
+        let read = json!({ "tool_calls": [{ "name": "read", "arguments": { "path": "notes.txt" } }] });
+        let summary = json!({ "text": "## Summary\nstill reading notes.txt" });
+        let script = json!([
+            read, summary, read, summary, read, summary, read, summary, { "text": "done" }
+        ]);
+        // (compactions, error) of one run with the given stall_limit
+        let run = |stall_limit: i64| {
+            let env = &env;
+            let script = script.clone();
+            async move {
+                let cfg = json!({ "plugins": { "compact": {
+                    "threshold_tokens": base + 200, "keep_recent_tokens": 1, "stall_limit": stall_limit } } });
+                let h = env.host().faux(script).config(cfg).no_session().build().await;
+                expose(&h);
+                exec(
+                    &h,
+                    r#"COMPACTED, STALLED = 0, nil
+                       C:on("compact/after", function(ev) if ev.ok then COMPACTED = COMPACTED + 1 end end)
+                       C:on("compact/stalled", function(ev) STALLED = ev end)"#,
+                )
+                .await;
+                let res = h.prompt("read notes.txt in steps", json!({})).await.unwrap();
+                let (n, stalled): (i64, bool) = eval(&h, "return COMPACTED, STALLED ~= nil").await;
+                h.shutdown().await;
+                (n, stalled, res)
+            }
+        };
+        // guard effectively off (the old behaviour): a compaction before every request
+        let (n, stalled, res) = run(1000).await;
+        assert_eq!(n, 4, "every tool batch compacts again: {res}");
+        assert!(!stalled && res["error"].is_null(), "{res}");
+        assert_eq!(res["text"], "done");
+        // the guard: two compactions that left no room, then the run ends, nothing more sent
+        let (n, stalled, res) = run(2).await;
+        assert_eq!(n, 2, "stops after two compactions in a row: {res}");
+        assert!(stalled, "compact/stalled is emitted");
+        let err = res["error"].as_str().unwrap_or_default();
+        assert!(err.contains("can't get the context below the compaction threshold"), "{res}");
+        assert!(err.contains("/new") && err.contains("keep_recent_tokens"), "actionable: {err}");
+        assert!(res["text"] != "done", "the run stopped before the next request: {res}");
+    })
+    .await
+}
+
 #[tokio::test]
 async fn provider_usage_is_void_after_compaction() {
     local(async {
