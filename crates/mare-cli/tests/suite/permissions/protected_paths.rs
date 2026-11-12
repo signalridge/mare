@@ -25,6 +25,9 @@ async fn git_and_mare_metadata_stay_read_only_until_write_git_is_granted() {
         assert!(!mare_dir, ".mare is read-only, even before it exists");
         assert!(granted, "an explicit write:.git grant makes it writable");
 
+        // Keep the missing-path policy assertion above, then create its mount target so the
+        // bubblewrap process-level test exercises strict protection without accepting a gap.
+        std::fs::create_dir(env.cwd.join(".mare")).unwrap();
         // the kernel profile agrees (Seatbelt / bubblewrap carve-outs), not just the policy layer
         let mech: String = eval(&h, "return mare.proc.sandbox.capabilities().mechanism").await;
         if mech == "seatbelt" || mech == "bwrap" {

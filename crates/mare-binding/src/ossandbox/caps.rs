@@ -7,6 +7,8 @@ pub enum Cap {
     FsRead,
     /// writes restricted to allowed roots
     FsWrite,
+    /// protected workspace metadata remains unwritable by confined processes
+    FsProtect,
     /// network fully blocked by the kernel
     NetBlock,
     /// outbound connections only to mare's local proxy, enforced by the kernel
@@ -16,12 +18,14 @@ pub enum Cap {
 }
 
 impl Cap {
-    pub const ALL: [Self; 5] = [Self::FsRead, Self::FsWrite, Self::NetBlock, Self::NetProxy, Self::UnixSocket];
+    pub const ALL: [Self; 6] =
+        [Self::FsRead, Self::FsWrite, Self::FsProtect, Self::NetBlock, Self::NetProxy, Self::UnixSocket];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::FsRead => "fs_read",
             Self::FsWrite => "fs_write",
+            Self::FsProtect => "fs_protect",
             Self::NetBlock => "net_block",
             Self::NetProxy => "net_proxy",
             Self::UnixSocket => "unix_socket",
@@ -32,6 +36,7 @@ impl Cap {
         match self {
             Self::FsRead => "reads restricted to the allowed roots",
             Self::FsWrite => "writes restricted to the writable roots",
+            Self::FsProtect => "protected workspace metadata blocked from process writes",
             Self::NetBlock => "the network blocked by the kernel",
             Self::NetProxy => "connections forced through the filtering proxy (proxy variables alone don't count)",
             Self::UnixSocket => "Unix sockets (local daemons) blocked except the listed ones",
@@ -45,12 +50,13 @@ impl Cap {
             "network" => vec![Self::NetBlock, Self::NetProxy, Self::UnixSocket],
             "read" | "fs_read" => vec![Self::FsRead],
             "write" | "fs_write" => vec![Self::FsWrite],
+            "fs_protect" => vec![Self::FsProtect],
             "net_block" => vec![Self::NetBlock],
             "net_proxy" => vec![Self::NetProxy],
             "unix_socket" | "unix" => vec![Self::UnixSocket],
             o => {
                 return Err(format!(
-                    "accept_partial: unknown capability `{o}` (fs_read, fs_write, net_block, net_proxy, unix_socket, \
+                    "accept_partial: unknown capability `{o}` (fs_read, fs_write, fs_protect, net_block, net_proxy, unix_socket, \
                      network)"
                 ));
             }

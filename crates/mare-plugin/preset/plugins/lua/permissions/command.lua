@@ -105,7 +105,7 @@ return function(D)
 				local caps = mare.proc.sandbox.capabilities()
 				title = title .. "  ·  sandbox " .. tostring(caps.summary or caps.mechanism)
 				if is_partial() then
-					title = title .. "  ·  PARTIAL (network not controlled)"
+					title = title .. "  ·  PARTIAL (some sandbox controls unavailable)"
 				end
 				local i = mare.ui.select({ title = title, items = items, selected = sel })
 				if i then

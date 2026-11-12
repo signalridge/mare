@@ -1124,7 +1124,7 @@ mare.tool.command {
 
 1. **沙箱**，实现照 dsh（`DSH/sandbox/sandbox`、`sandbox-local`、`sandbox-policy`、`fs-sandbox`、`bash-sandbox`）：
    - **后端**照 `sandbox-local`：Linux 依次尝试 bubblewrap 和 Landlock，有多个可用时各探测一次，选第一个能用的并缓存结果；macOS 用 Seatbelt，配置是“默认允许，`deny file-write*`，再按白名单放开写入”，所有路径先解析成真实路径（Seatbelt 按真实路径匹配，`/tmp` 实际是 `/private/tmp`）；bubblewrap 的配置是只读的宿主根目录（限制读时换成空根，见下表）、新的 `/dev`、私有 PID 命名空间里的 `/proc`，`workspace-write` 下再加一个临时的 `/tmp` 和可写目录的绑定；
-   - **按能力维度匹配，不只看有没有后端**（第 3.6 节第二部分）：后端声明自己能提供哪些能力：`fs_read`（限制读）、`fs_write`（限制写）、`net_block`（完全断网）、`net_proxy`（只能经 mare 的代理出网，直连被内核挡住）、`unix_socket`（限制 Unix socket）。**不限制派生进程**（2026-11-11 用户决定，同 Codex `sandboxing/src/seatbelt_base_policy.sbpl:10-12` 允许 fork/exec、dsh `sandbox/src/index.ts:25-28` 不管进程）；Linux 上 Landlock 和 bwrap 两条路径都由 `no_new_privs` 挡住 setuid 提权（bwrap 自己给沙箱子进程设，`bubblewrap.c:2907-2909`，实测子进程 `NoNewPrivs: 1`）。各后端的实际能力：
+   - **按能力维度匹配，不只看有没有后端**（第 3.6 节第二部分）：后端声明自己能提供哪些能力：`fs_read`（限制读）、`fs_write`（限制写）、`fs_protect`（受保护的工作区元数据不能被进程写）、`net_block`（完全断网）、`net_proxy`（只能经 mare 的代理出网，直连被内核挡住）、`unix_socket`（限制 Unix socket）。**不限制派生进程**（2026-11-11 用户决定，同 Codex `sandboxing/src/seatbelt_base_policy.sbpl:10-12` 允许 fork/exec、dsh `sandbox/src/index.ts:25-28` 不管进程）；Linux 上 Landlock 和 bwrap 两条路径都由 `no_new_privs` 挡住 setuid 提权（bwrap 自己给沙箱子进程设，`bubblewrap.c:2907-2909`，实测子进程 `NoNewPrivs: 1`）。各后端的实际能力：
      **能力以后端运行时实际探测到的为准，不按后端名字推断**；下表分开写“现在已经实现的”和“计划实现的”，计划中的能力在实现并通过探测之前一律按“没有”处理：
      | 后端 | fs_read | fs_write | net_block | net_proxy | unix_socket |
      |---|---|---|---|---|---|
@@ -1133,6 +1133,7 @@ mare.tool.command {
      | Landlock（Linux） | ✓ 已实现（DENYREAD2：Landlock 本身是白名单，读/执行权限只授予允许的根之下，可写但读不到的根只授写权限；读文件、列目录从 ABI 1 起就有；探测：只授系统根读权限的子进程列不出 `/var`，失败就没有 `fs_read`，原因写进 `mare doctor` 和 `/permission caps`） | ✓ 已实现 | ✓ 已实现（seccomp 禁止创建 AF_INET/AF_INET6） | ✗（不做：没有网络命名空间；ABI 4 的 `CONNECT_TCP` 只按端口不按地址，seccomp 看不到 `connect` 的地址，放行代理端口等于放行任何主机的这个端口；只能整体断网，按域名放行要求 `net_proxy`，拒绝或 `accept_partial`） | ✓ 已实现（seccomp 禁止创建 AF_UNIX；探测：带过滤器启动子进程成功） |
      | Windows 默认档 | ✗ | ✓ 已实现 | ✗ | ✗（默认 `accept_partial = { "network" }`，见第 2.2 节） | — |
      | Windows 增强档 | ✓ 已实现 | ✓ 已实现 | 暂不声明（代理端口跨调用共享） | 暂不声明（代理端口跨调用共享） | — |
+     额外的 `fs_protect` 维度要求进程不能改写工作区内受保护的 `.git` / `.mare`（已批准的精确子路径除外）：Seatbelt 按路径限制；bubblewrap 只有在未批准的保护路径存在且不是符号链接时才满足；Landlock 和 Windows 两档目前不满足。缺失路径仅在执行结束后清理不算保护；严格策略拒绝，明确接受 `fs_protect` 后才以 `PARTIAL` 执行并在权限状态显示。
      每一格都要写清楚**探测条件**（比如 bubblewrap 能创建网络命名空间、Landlock 的 ABI 版本）和**拒绝条件**（这次调用要求了这一项、探测结果是“没有”）；探测结果在 `mare doctor` 和 `/permission` 里显示；
      代理环境变量（`HTTP_PROXY` 等）**不算** `net_proxy`，程序可以不理会；
      **`accept_partial` 的默认值**：没有设置时，Windows 默认档（探测不到 `net_block`、`net_proxy`）取 `{ "network" }`，这是**内置默认，不算用户显式接受**，所以界面上必须标明（见第 2.2 节）；其他平台取 `{}`；用户显式写 `{}` 一律严格拒绝。只有当前策略确实要求限制网络、而这一项没生效时才显示 `PARTIAL`（`auto` 预设本身允许联网，仍显示 `AUTO`）；

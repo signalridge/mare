@@ -135,13 +135,14 @@ function Process:kill(sig) end
 ---@field profile? string raw seatbelt profile (macOS)
 ---@field unix_sockets? string[] Unix sockets reachable while the network is restricted (policy layer and kernel use this one list; the askpass socket is always included)
 ---@field accept_partial? mare.SandboxCap[] dimensions accepted as unenforced when the backend lacks them (else the call is refused with SANDBOX_INSUFFICIENT); "network" = net_block + net_proxy + unix_socket
+---@field unavailable? mare.SandboxCap[] (normalized output) required capabilities unavailable on this host
 ---@field marker? string (normalized output) the denial marker for this level
 ---@alias mare.SandboxSpec boolean|mare.SandboxLevel|"current"|mare.SandboxPolicy
 --- A sandbox capability dimension (SPEC §5.9 part one). A policy requires fs_write (always),
---- fs_read (restrict_read), net_block (network = false) or net_proxy (domain filtering) plus
+--- fs_protect (protected paths under writable workspace roots), fs_read (restrict_read), net_block (network = false) or net_proxy (domain filtering) plus
 --- unix_socket (any restricted network); a backend lacking one refuses the call
 --- (`SANDBOX_INSUFFICIENT: …`) unless it is in `accept_partial`.
----@alias mare.SandboxCap "fs_read"|"fs_write"|"net_block"|"net_proxy"|"unix_socket"|"network"|"read"|"write"
+---@alias mare.SandboxCap "fs_read"|"fs_write"|"fs_protect"|"net_block"|"net_proxy"|"unix_socket"|"network"|"read"|"write"
 --- What a sandbox actually enforces here: every required dimension is in `enforced` or
 --- `unavailable`; `enforcement` is "partial" only when something required is unavailable, which
 --- happens only for dimensions the policy listed in `accept_partial`.

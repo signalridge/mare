@@ -137,14 +137,30 @@ return function(D)
 		return ok, err
 	end
 
-	--- PARTIAL: the current sandbox restricts the network but the backend can't, and that was
-	--- accepted (Windows default tier) — say so instead of claiming the restriction
-	local function is_partial()
+	--- Network-specific gap: used for the read-only shell approval warning.
+	local function is_network_partial()
 		if not (accepts_network() and no_net_control()) then
 			return false
 		end
 		local cur = mare.proc.sandbox.current()
 		return cur ~= nil and cur.network ~= true
+	end
+	-- Any explicitly accepted missing capability must be visible, including fs_protect.
+	local function is_partial()
+		local cur = mare.proc.sandbox.current()
+		if not cur then
+			return false
+		end
+		local accepted = {}
+		for _, cap in ipairs(cur.accept_partial or {}) do
+			accepted[cap] = true
+		end
+		for _, cap in ipairs(cur.unavailable or {}) do
+			if accepted[cap] then
+				return true
+			end
+		end
+		return false
 	end
 	local function emit()
 		local partial = is_partial()
@@ -229,6 +245,7 @@ return function(D)
 		with_common = with_common,
 		base_spec = base_spec,
 		is_partial = is_partial,
+		is_network_partial = is_network_partial,
 		emit = emit,
 		set_preset = set_preset,
 		initial_preset = initial_preset,

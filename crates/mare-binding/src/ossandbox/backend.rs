@@ -77,7 +77,7 @@ pub fn probe_caps(b: Backend) -> Vec<Cap> {
                     .is_ok_and(|s| s.success())
             };
             // the write allowlist profile is what backend() probed already
-            caps.push(FsWrite);
+            caps.extend([FsWrite, FsProtect]);
             // the three probes are independent processes: run them side by side (startup cost)
             let (read, net, unix) = std::thread::scope(|sc| {
                 let r = sc.spawn(|| ok("(version 1)(allow default)(deny file-read* (subpath \"/private/var/empty\"))"));
@@ -101,7 +101,7 @@ pub fn probe_caps(b: Backend) -> Vec<Cap> {
         }
         #[cfg(target_os = "linux")]
         Backend::Bwrap => {
-            caps.push(FsWrite);
+            caps.extend([FsWrite, FsProtect]);
             let mut args: Vec<&str> = BWRAP_BASE.to_vec();
             args.extend(["--unshare-net", "--", "true"]);
             if run_ok("bwrap", &args, SocketBlock::default()) {
@@ -201,7 +201,16 @@ impl Policy {
     /// Required dimensions `backend` can't enforce.
     pub fn missing(&self, backend: Backend) -> Vec<Cap> {
         let have = backend.caps();
-        self.required().into_iter().filter(|c| !have.contains(c)).collect()
+        let protect_unavailable = self.profile.is_some()
+            || (backend == Backend::Bwrap
+                && self.protected_subpaths().iter().any(|p| {
+                    let granted = self.granted_in_protected().iter().any(|g| p.starts_with(g));
+                    !granted && !std::fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink())
+                }));
+        self.required()
+            .into_iter()
+            .filter(|c| !have.contains(c) || (*c == Cap::FsProtect && protect_unavailable))
+            .collect()
     }
 }
 

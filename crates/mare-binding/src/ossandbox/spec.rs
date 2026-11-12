@@ -71,6 +71,7 @@ impl Policy {
         if !self.accept_partial.is_empty() {
             t.set("accept_partial", self.accept_partial.iter().map(|c| c.name()).collect::<Vec<_>>())?;
         }
+        t.set("unavailable", self.missing(super::backend::backend()).iter().map(|c| c.name()).collect::<Vec<_>>())?;
         t.set("marker", self.level.marker())?;
         Ok(t)
     }

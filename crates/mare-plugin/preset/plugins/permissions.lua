@@ -39,7 +39,7 @@ return {
 		network = true,
 		-- sandbox dimensions you accept as unenforced when this platform's backend can't provide
 		-- them (SPEC §5.9: otherwise such calls are refused with SANDBOX_INSUFFICIENT), e.g.
-		-- { "network" }; names: fs_read, fs_write, net_block, net_proxy, unix_socket, network.
+		-- { "network" }; names: fs_read, fs_write, fs_protect, net_block, net_proxy, unix_socket, network.
 		-- nil (default): {} everywhere except Windows' default tier (no `mare sandbox setup`),
 		-- where it is { "network" } — after dsh: run, mark PARTIAL, file writes stay strict.
 		-- An explicit {} always means strict refusal.

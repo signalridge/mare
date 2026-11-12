@@ -94,6 +94,7 @@ async fn without_a_backend_confined_commands_are_refused() {
 async fn writes_outside_the_workspace_are_structured_denials() {
     local(async {
         let env = TestEnv::new().await;
+        env.protected_paths();
         let h = host(&env).await;
         if mechanism(&h).await == "none" {
             return h.shutdown().await;
@@ -124,6 +125,7 @@ async fn writes_outside_the_workspace_are_structured_denials() {
 async fn a_terminal_under_a_policy_is_confined() {
     local(async {
         let env = TestEnv::new().await;
+        env.protected_paths();
         let h = host(&env).await;
         let mech = mechanism(&h).await;
         if mech == "none" {
@@ -247,6 +249,7 @@ async fn seatbelt_network_goes_through_the_domain_filtering_proxy() {
 async fn linux_sandbox_blocks_a_live_loopback_listener() {
     local(async {
         let env = TestEnv::new().await;
+        env.protected_paths();
         let h = host(&env).await;
         let mech = mechanism(&h).await;
         if mech != "bwrap" && !mech.starts_with("landlock") {
@@ -572,10 +575,46 @@ async fn store_cannot_bypass_the_tool_execution_context() {
     .await
 }
 
+/// Missing protected paths are not protected by a late cleanup; strict calls must fail closed.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn bubblewrap_requires_protected_mounts_or_explicit_partial_acceptance() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        if mechanism(&h).await != "bwrap" {
+            return h.shutdown().await;
+        }
+        let (refusal, partial, unavailable): (String, String, String) = eval(
+            &h,
+            r#"
+            local _, e = pcall(mare.proc.run, { cmd = "true", sandbox = { level = "workspace-write", network = true } })
+            local r = mare.proc.run({ cmd = "true", sandbox = { level = "workspace-write", network = true,
+                accept_partial = { "fs_protect" } } })
+            return tostring(e), r.sandbox.enforcement, table.concat(r.sandbox.unavailable, ",")"#,
+        )
+        .await;
+        assert!(refusal.contains("SANDBOX_INSUFFICIENT") && refusal.contains("fs_protect"), "{refusal}");
+        assert_eq!((partial.as_str(), unavailable.as_str()), ("partial", "fs_protect"));
+        std::fs::create_dir(env.cwd.join(".git")).unwrap();
+        std::fs::create_dir(env.cwd.join(".mare")).unwrap();
+        let enforcement: String = eval(
+            &h,
+            r#"local r = mare.proc.run({ cmd = "true", sandbox = {
+            level = "workspace-write", network = true } }) return r.sandbox.enforcement"#,
+        )
+        .await;
+        assert_eq!(enforcement, "full");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn a_tools_own_policy_combines_per_dimension_with_the_context() {
     local(async {
         let env = TestEnv::new().await;
+        env.protected_paths();
         let h = host(&env).await;
         if mechanism(&h).await == "none" {
             return h.shutdown().await;

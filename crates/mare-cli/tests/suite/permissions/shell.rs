@@ -41,6 +41,7 @@ async fn targeted_hint_only_with_sandbox_evidence() {
 async fn a_denied_write_in_the_persistent_shell_names_the_path() {
     local(async {
         let env = TestEnv::new().await;
+        env.protected_paths();
         let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
         let mech: String = eval(&h, "return mare.proc.sandbox.capabilities().mechanism").await;
         if mech == "none" || cfg!(windows) {
@@ -108,6 +109,39 @@ async fn a_tier_without_network_control_runs_partial_unless_strict_is_configured
         .await;
         assert!(refused.contains("SANDBOX_INSUFFICIENT") && refused.contains("net_block"), "{refused}");
         assert_eq!(label, "READ");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Accepting the protected-path gap is visible even when network access is unrestricted.
+#[tokio::test]
+async fn accepted_protected_path_gap_is_badged_partial() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(
+            &env,
+            true,
+            json!({ "network": true, "accept_partial": ["fs_protect"] }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        let (missing, label): (bool, String) = eval(
+            &h,
+            r#"
+            local label
+            C:on("permission/changed", function(ev) label = ev.label end)
+            P:set(nil, "auto")
+            local cur, missing = mare.proc.sandbox.current(), false
+            for _, name in ipairs(cur.unavailable or {}) do if name == "fs_protect" then missing = true end end
+            return missing, tostring(label)"#,
+        )
+        .await;
+        if missing {
+            assert_eq!(label, "PARTIAL");
+        } else {
+            assert_eq!(label, "AUTO");
+        }
         h.shutdown().await;
     })
     .await

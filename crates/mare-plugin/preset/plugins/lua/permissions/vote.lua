@@ -2,7 +2,7 @@
 return function(D)
 	local cfg = D.cfg
 	local P, child, record = D.P, D.child, D.record
-	local LIKE, is_partial, base_spec = D.presets.LIKE, D.presets.is_partial, D.presets.base_spec
+	local LIKE, is_network_partial, base_spec = D.presets.LIKE, D.presets.is_network_partial, D.presets.base_spec
 	local E = D.escalation
 	local widen, inc_remainder, inc_union, inc_text, writes_widened =
 		E.widen, E.inc_remainder, E.inc_union, E.inc_text, E.writes_widened
@@ -198,7 +198,7 @@ return function(D)
 		-- every shell command asks (SPEC §3.6 part two.4 — a mare rule, no reference has it)
 		local net_note = preset == "read-only"
 			and SHELL_TOOLS[call.name]
-			and is_partial()
+			and is_network_partial()
 			and "network is not controlled; this command may access the network"
 		local function ask(reason)
 			if net_note then

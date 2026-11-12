@@ -75,6 +75,12 @@ impl Policy {
     /// Dimensions this policy needs enforced (SPEC §5.9 part one).
     pub fn required(&self) -> Vec<Cap> {
         let mut v = vec![Cap::FsWrite];
+        if self.level == Level::WorkspaceWrite {
+            let grants = self.granted_in_protected();
+            if self.protected_subpaths().iter().any(|p| !grants.iter().any(|g| p.starts_with(g))) {
+                v.push(Cap::FsProtect);
+            }
+        }
         if self.restrict_read {
             v.push(Cap::FsRead);
         }

@@ -122,6 +122,12 @@ impl Policy {
             // older ABI (< 3): truncate(2) isn't covered — still write-restricted otherwise
             t.set("note", "landlock ABI < 3: file truncation is not restricted")?;
         }
+        if b == Backend::Bwrap && missing.contains(&Cap::FsProtect) {
+            t.set(
+                "protected_paths",
+                "unavailable: capability narrowed, a protected path is missing or a symlink, or an opaque profile is in use",
+            )?;
+        }
         // read-only `.git` / `.mare`: Seatbelt and bubblewrap carve them out of the writable
         // roots; Landlock can't (it only adds grants) and the Windows ACL tier doesn't deny-ACL
         // them, so there only mare's own file tools enforce it
