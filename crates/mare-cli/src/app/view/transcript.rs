@@ -6,7 +6,29 @@ pub(in crate::app) struct TranscriptCache {
     width: usize,
     /// blocks rendered into `prefix`
     blocks: usize,
-    prefix: Vec<Line>,
+    prefix: std::sync::Arc<Vec<Line>>,
+}
+
+/// A stable prefix shared with the cache plus the freshly rendered live suffix.
+struct TranscriptLines {
+    prefix: std::sync::Arc<Vec<Line>>,
+    suffix: Vec<Line>,
+}
+
+impl TranscriptLines {
+    fn len(&self) -> usize {
+        self.prefix.len() + self.suffix.len()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &Line> {
+        self.prefix.iter().chain(self.suffix.iter())
+    }
+
+    fn find(&self, query: &str) -> Vec<usize> {
+        let mut matches = mare_tui::search::find(&self.prefix, query);
+        matches.extend(mare_tui::search::find(&self.suffix, query).into_iter().map(|i| self.prefix.len() + i));
+        matches
+    }
 }
 
 /// The transcript layer's core actions (default keys in preset/keymap.lua).
@@ -78,7 +100,7 @@ impl App {
     // --------------------------------------------------------------
     // Ctrl+T transcript (alternate screen, expanded content)
     // --------------------------------------------------------------
-    pub(super) fn transcript_lines(&mut self) -> Vec<Line> {
+    fn transcript_lines(&mut self) -> TranscriptLines {
         let theme = self.theme();
         let w = self.width.saturating_sub(2).max(20);
         let frame = self.anim_frame();
@@ -87,7 +109,7 @@ impl App {
             let help = self.view_keys_help().unwrap_or(help);
             let mut lines = vec![Line::styled(format!(" {title} — {help}"), theme.fg("dim")), Line::empty()];
             lines.extend(render_node(node, w, &theme, frame).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])));
-            return lines;
+            return TranscriptLines { prefix: Default::default(), suffix: lines };
         }
         // committed blocks never change: render them once per open overlay (and width)
         let committed = self.committed.min(self.blocks.len());
@@ -96,27 +118,28 @@ impl App {
             self.transcript.cache = Some(TranscriptCache {
                 width: w,
                 blocks: 0,
-                prefix: vec![
+                prefix: std::sync::Arc::new(vec![
                     match &self.transcript.hint {
                         Some(h) => Line::styled(format!(" Transcript · {h} — {help}"), theme.fg("dim")),
                         None => Line::styled(format!(" Transcript (expanded) — {help}"), theme.fg("dim")),
                     },
                     Line::empty(),
-                ],
+                ]),
             });
         }
         let c = self.transcript.cache.as_mut().expect("just set");
         for b in &mut self.blocks[c.blocks..committed] {
-            c.prefix.extend(b.render(w, &theme, frame, true).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])));
-            c.prefix.push(Line::empty());
+            let prefix = std::sync::Arc::make_mut(&mut c.prefix);
+            prefix.extend(b.render(w, &theme, frame, true).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])));
+            prefix.push(Line::empty());
         }
         c.blocks = committed;
-        let mut lines = c.prefix.clone();
+        let mut suffix = Vec::new();
         for b in &mut self.blocks[committed..] {
-            lines.extend(b.render(w, &theme, frame, true).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])));
-            lines.push(Line::empty());
+            suffix.extend(b.render(w, &theme, frame, true).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])));
+            suffix.push(Line::empty());
         }
-        lines
+        TranscriptLines { prefix: c.prefix.clone(), suffix }
     }
 
     /// Ctrl+T: expanded transcript on the alternate screen. Non-blocking — the event loop keeps
@@ -313,7 +336,7 @@ impl App {
                     let max_top = lines.len().saturating_sub(page);
                     let se = self.transcript.search.as_mut().expect("checked");
                     se.typing = false;
-                    se.matches = mare_tui::search::find(&lines, &se.query);
+                    se.matches = lines.find(&se.query);
                     let from = self.transcript.top.unwrap_or(0);
                     if let Some(m) = mare_tui::search::step(&se.matches, from, false) {
                         self.transcript.top = Some(m.saturating_sub(page / 3).min(max_top));
@@ -473,5 +496,25 @@ impl App {
         }
         let skipped = boxed.len() - shown;
         cursor.and_then(|(r, c)| (r + 1).checked_sub(skipped).map(|r| (top + r, x + 2 + c)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transcript_pages_and_search_cross_the_shared_prefix_boundary() {
+        let prefix = std::sync::Arc::new(vec![Line::raw("first Needle"), Line::raw("second")]);
+        let lines = TranscriptLines {
+            prefix: prefix.clone(),
+            suffix: vec![Line::raw("third needle"), Line::raw("fourth Needle")],
+        };
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines.iter().skip(1).take(2).map(Line::plain).collect::<Vec<_>>(), ["second", "third needle"]);
+        assert_eq!(lines.find("needle"), [0, 2, 3]);
+        assert_eq!(lines.find("Needle"), [0, 3]);
+        assert!(lines.find("").is_empty());
+        assert_eq!(prefix.len(), 2);
     }
 }
