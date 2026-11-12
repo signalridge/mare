@@ -118,7 +118,11 @@ impl Term {
     }
 
     /// Type `text`, press Enter, and remember how many turns had ended (for [`Self::idle`]).
+    /// Waits for startup to finish first: Enter while startup is still in progress sends
+    /// nothing by design (app/startup/gate.rs), and a slow `app/ready` handler under parallel
+    /// load would otherwise swallow the submission and stall the test until its deadline.
     async fn submit(&mut self, text: &str) {
+        self.until_vt("startup to finish", |t| !t.vt.starting()).await;
         self.ended = self.vt.turns_ended();
         self.vt.type_str(text);
         self.key(KeyCode::Enter, Modifiers::NONE);
