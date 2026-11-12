@@ -1,12 +1,13 @@
--- agents.store: what /agents lists, as plain data (no UI). Three independent sources:
+-- agents.store: what /agents lists, as plain data (no UI). Three sources:
 --   1. this session's sub-session files (`session:children()`, header `parent_session` = this
---      session): one member per file, keyed `<run_id>/<seq>`; its open/close markers say running,
+--      session): one member per file, keyed by path; its open/close markers say running,
 --      done or crashed (the resume rule; a `running` marker older than this process means it
 --      never closed: crashed);
---   2. live events: `agent/child-start/end {id, label, ok}` (a sub-agent without a file still
---      shows), `workflow/*` (run names);
+--   2. live events: `agent/child-start/end` carry the host-assigned child session identity;
+--      only a unique attested identity can associate a live child with a file. Unmatched
+--      children remain separate; `workflow/*` supplies run names;
 --   3. approvals: the one being asked (`agent/child-approval`, until its `tool/approval-result`)
---      and the queue behind it (`agent/approval-queue`), origins `{id, label, run_id, phase}`:
+--      and the queue behind it (`agent/approval-queue`), with the host's origin identity:
 --      matching live members are marked waiting, with their place in the (FIFO) order.
 -- Kimi subagent-activity-store.ts keeps the same separation (pure state, the views read it);
 -- the order is first-seen (Codex app/agent_navigation.rs:18-20), never re-sorted.
@@ -22,19 +23,35 @@ return function(ctx)
 	local runs = {} -- run id -> {name, total}
 	ctx:on("agent/child-start", function(e)
 		if type(e) == "table" and e.id and not live[e.id] then
+			local ok, binding = pcall(function()
+				return mare.agent and mare.agent.identity and mare.agent.identity(e.id)
+			end)
+			local trusted = ok
+				and type(binding) == "table"
+				and binding.child_session_id == e.child_session_id
+				and binding.parent_session == e.parent_session
+				and binding.parent_generation == e.parent_generation
 			live[e.id] = {
 				id = e.id,
 				label = e.label,
 				state = "running",
 				parent_session = e.parent_session,
 				parent_generation = e.parent_generation,
+				child_session_id = trusted and e.child_session_id or nil,
 			}
 			live_order[#live_order + 1] = e.id
 		end
 	end)
 	ctx:on("agent/child-end", function(e)
 		local c = type(e) == "table" and live[e.id]
-		if c then
+		if
+			c
+			and (c.child_session_id == nil or c.child_session_id == e.child_session_id)
+			and (
+				c.parent_session == nil
+				or (c.parent_session == e.parent_session and c.parent_generation == e.parent_generation)
+			)
+		then
 			c.state = e.ok == false and "failed" or "done"
 		end
 	end)
@@ -88,14 +105,14 @@ return function(ctx)
 		local st = mare.fs.stat(path)
 		local t = tails[path]
 		if t and st and t.size == st.size and t.mtime == st.mtime then
-			return t.last, t.at, t.activity
+			return t.last, t.at, t.activity, t.ok
 		end
-		local last, at, activity
+		local last, at, activity, state_ok
 		for _, n in ipairs({ 4, 64 }) do
 			local ok, tail = pcall(mare.store.read_tail, path, n)
 			for _, e in ipairs(ok and tail or {}) do
 				if e.type == "state" then
-					last, at = e.state, e.timestamp
+					last, at, state_ok = e.state, e.timestamp, e.ok
 				end
 				-- what it did last, in one line (Claude Code's agents view shows one per session;
 				-- Codex agent_status_feed.rs:140-200 summarises commands and tools the same way)
@@ -114,8 +131,9 @@ return function(ctx)
 				break
 			end
 		end
-		tails[path] = { size = st and st.size, mtime = st and st.mtime, last = last, at = at, activity = activity }
-		return last, at, activity
+		tails[path] =
+			{ size = st and st.size, mtime = st and st.mtime, last = last, at = at, activity = activity, ok = state_ok }
+		return last, at, activity, state_ok
 	end
 
 	--- {members, runs, jobs, waiting}: members in first-seen order — runs oldest first, then
@@ -145,12 +163,13 @@ return function(ctx)
 			end
 			return a.seq < b.seq
 		end)
-		local members = {}
+		local members, files_by_id, file_counts = {}, {}, {}
 		for _, x in ipairs(files) do
 			local meta = type(x.h.meta) == "table" and x.h.meta or {}
 			local m = {
 				key = "file/" .. x.f.path,
 				unassociated = true,
+				child_session_id = x.h.id,
 				run_id = x.f.run_id,
 				seq = x.seq,
 				label = x.h.label or meta.label or ("agent " .. x.seq),
@@ -160,29 +179,54 @@ return function(ctx)
 				path = x.f.path,
 				started = x.h.created,
 			}
-			local last, at, activity = marker(x.f.path)
+			local last, at, activity, state_ok = marker(x.f.path)
 			m.activity = activity
 			if last == "closed" then
-				m.state = "done"
+				m.state = state_ok == false and "failed" or "done"
 			elseif last == "running" and (at or 0) < t0 then
 				m.state = "crashed"
 			else
 				m.state = "running"
 			end
 			members[#members + 1] = m
+			if type(m.child_session_id) == "string" then
+				files_by_id[m.child_session_id] = m
+				file_counts[m.child_session_id] = (file_counts[m.child_session_id] or 0) + 1
+			end
 		end
-		-- No binding exists between the two independent APIs. Keep every live child
-		-- separate until a trusted identity connects it to a transcript.
+		local live_counts = {}
+		for _, id in ipairs(live_order) do
+			local c = live[id]
+			if belongs(c) and type(c.child_session_id) == "string" then
+				live_counts[c.child_session_id] = (live_counts[c.child_session_id] or 0) + 1
+			end
+		end
+		-- The host supplies the generated transcript id in the start event. Ambiguous
+		-- identities are never joined, even if their labels or run coordinates agree.
 		for _, id in ipairs(live_order) do
 			local c = live[id]
 			if belongs(c) then
-				members[#members + 1] = {
-					key = "live/" .. tostring(id),
-					label = c.label or ("agent-" .. tostring(id)),
-					state = c.state,
-					live_id = id,
-					unassociated = true,
-				}
+				local child_id = c.child_session_id
+				local m = child_id
+						and file_counts[child_id] == 1
+						and live_counts[child_id] == 1
+						and files_by_id[child_id]
+					or nil
+				if m then
+					m.live_id, m.unassociated = id, nil
+					if c.state == "failed" then
+						m.state = "failed"
+					end
+				else
+					members[#members + 1] = {
+						key = "live/" .. tostring(id),
+						label = c.label or ("agent-" .. tostring(id)),
+						state = c.state,
+						live_id = id,
+						child_session_id = child_id,
+						unassociated = true,
+					}
+				end
 			end
 		end
 		-- waiting for approval, in the order they will be asked (the open one is #0)
@@ -200,7 +244,12 @@ return function(ctx)
 		for i, o in ipairs(order) do
 			local matched
 			for _, m in ipairs(members) do
-				if o.id ~= nil and m.live_id == o.id and m.waiting == nil then
+				if
+					o.id ~= nil
+					and m.live_id == o.id
+					and m.waiting == nil
+					and (m.child_session_id == nil or m.child_session_id == o.child_session_id)
+				then
 					m.waiting = current_asking and (i - 1) or i
 					waiting = waiting + 1
 					matched = true

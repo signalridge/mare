@@ -13,6 +13,22 @@ impl Kernel {
         self.on_with(ctx, event, func, priority, None)
     }
 
+    /// Install a root-owned persistence listener ahead of even equally high-priority plugins.
+    /// Later registrations retain their ordinary priority order behind it.
+    pub fn on_host_first(&self, ctx: u64, event: &str, func: Function) -> mlua::Result<u64> {
+        if !self.st().ctxs.get(&ctx).is_some_and(|c| c.plugin == "<root>") {
+            return Err(mlua::Error::runtime("host-first listener requires the root context"));
+        }
+        let id = self.on(ctx, event, func, i64::MAX)?;
+        let mut st = self.st();
+        let listeners = st.listeners.get_mut(event).expect("listener was just installed");
+        if let Some(at) = listeners.iter().position(|listener| listener.id == id) {
+            let listener = listeners.remove(at);
+            listeners.insert(0, listener);
+        }
+        Ok(id)
+    }
+
     /// `on` with a policy timeout (SPEC §3.6: a policy listener that doesn't answer in time
     /// denies).
     pub fn on_with(

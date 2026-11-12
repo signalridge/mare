@@ -15,6 +15,7 @@ use mare_shared::ui::UiShared;
 pub mod agent;
 mod approvals;
 mod child_params;
+mod child_transcript;
 mod config;
 mod frontend;
 mod plugins;

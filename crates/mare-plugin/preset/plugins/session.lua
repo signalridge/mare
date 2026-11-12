@@ -60,6 +60,11 @@ return {
 		local session = {}
 		-- structural submodules (plugins/lua/session/), loaded here in dependency order
 		local D = { ctx = ctx, cfg = cfg, S = S, disabled = disabled, dir = dir, session = session }
+		-- A resumed session may live under a different cwd's directory.
+		D.child_dir = function()
+			local path = S.path or S.planned
+			return path and path:match("^(.*)[/\\][^/\\]+$") or dir
+		end
 		D.store = require("session.store")(D)
 		D.history = require("session.history")(D)
 		require("session.queries")(D)

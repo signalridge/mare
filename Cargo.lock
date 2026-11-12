@@ -2001,11 +2001,13 @@ dependencies = [
  "mare-pkg",
  "mare-plugin",
  "mare-shared",
+ "mare-store",
  "mlua",
  "serde_json",
  "tokio",
  "tokio-util",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

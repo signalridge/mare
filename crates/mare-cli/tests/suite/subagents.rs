@@ -789,7 +789,7 @@ async fn a_replacing_dialog_shows_the_rule_that_is_stored_and_cannot_swap_it() {
 }
 
 /// Real children with the same label start in the reverse order of their transcript files.
-/// Without a trusted binding, neither approval may be assigned to a transcript by label.
+/// Manual transcripts stay separate; each approval follows its host-owned transcript.
 #[tokio::test]
 async fn same_named_children_keep_their_transcript_and_approval_identity() {
     local(async {
@@ -821,8 +821,9 @@ async fn same_named_children_keep_their_transcript_and_approval_identity() {
               assert(origin.parent_session == S:info(C).id)
               for _, m in ipairs(snap.members) do
                 if m.waiting == 0 then
-                  assert(m.live_id == origin.id and m.seq == nil and m.unassociated)
-                  seen[#seen+1] = origin.task .. ":unassociated"
+                  assert(m.live_id == origin.id and m.path and not m.unassociated)
+                  assert(m.child_session_id == origin.child_session_id)
+                  seen[#seen+1] = origin.task .. ":bound"
                 end
               end
               return {decision="deny"}
@@ -838,7 +839,7 @@ async fn same_named_children_keep_their_transcript_and_approval_identity() {
         "#,
         )
         .await;
-        assert_eq!(seen, "one:unassociated,two:unassociated");
+        assert_eq!(seen, "one:bound,two:bound");
         h.shutdown().await;
     })
     .await
@@ -893,8 +894,11 @@ async fn duplicate_workflow_coordinates_do_not_merge_or_assign_outcomes() {
             local three = S:child(C, {run_id="r2", seq=1, label="one"})
             one.close() two.close() three.close()
             C:emit("workflow/agent-end", {run_id="r1", seq=1, ok=false})
-            C:emit("agent/child-start", {id=20, label="one", run_id="r1", seq=1})
-            C:emit("agent/child-end", {id=20, ok=false})
+            local parent = S:info(C)
+            C:emit("agent/child-start", {id=20, label="one", run_id="r1", seq=1,
+                child_session_id=one.id, parent_session=parent.id, parent_generation=parent.generation})
+            C:emit("agent/child-end", {id=20, ok=false,
+                parent_session=parent.id, parent_generation=parent.generation})
             local snap = store.snapshot()
             assert(#snap.members == 4)
             local keys = {}
@@ -939,6 +943,439 @@ async fn late_child_events_stay_with_the_session_that_started_them() {
             gen = "old-gen"
             snap = store.snapshot()
             assert(#snap.members == 2 and snap.waiting == 2)
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The host owns both transcripts and their bindings, even if callers repeat or forge metadata.
+#[tokio::test]
+async fn host_records_and_binds_same_named_concurrent_children() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut b = env
+            .host()
+            .faux(write_script("bound.txt"))
+            .config(json!({ "plugins": { "permissions": { "enabled": true } } }))
+            .args(json!({ "permission": "auto" }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        let count: usize = eval(
+            &h,
+            r#"
+            local ctx = {session = {info=function() return S:info(C) end,
+                                    children=function() return S:children(C) end}}
+            function ctx:on(n, f) C:on(n, f) end
+            local store = require("agents.store")(ctx)
+            local seen = {}
+            assert(S:info(C).path == nil)
+            C:on("tool/approval", function(call)
+              local origin = call.origin
+              assert(origin.child_session_id and origin.child_session_id ~= "forged")
+              for _, m in ipairs(store.snapshot().members) do
+                if m.waiting == 0 then
+                  assert(m.path and not m.unassociated and m.live_id == origin.id)
+                  assert(m.child_session_id == origin.child_session_id)
+                  seen[origin.child_session_id] = true
+                end
+              end
+              return {decision="deny"}
+            end)
+            local a = mare.agent.spawn({prompt="first", label="same", run_id="repeat", seq=1,
+                child_session_id="forged", cwd=CWD, no_session=true, permission="read-only"})
+            local b = mare.agent.spawn({prompt="second", label="same", run_id="repeat", seq=1,
+                child_session_id="forged", cwd=CWD, no_session=true, permission="read-only"})
+            assert(S:info(C).path ~= nil)
+            a:wait() b:wait()
+            local snap = store.snapshot()
+            assert(#snap.members == 2)
+            local n = 0
+            for _, m in ipairs(snap.members) do
+              assert(m.path and m.state == "done" and not m.unassociated)
+              local entries = mare.store.read(m.path)
+              assert(entries[1].id == m.child_session_id and #entries >= 4)
+              if seen[m.child_session_id] then n = n + 1 end
+            end
+            return n
+        "#,
+        )
+        .await;
+        assert_eq!(count, 2);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn real_child_approval_and_end_do_not_cross_a_session_switch() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut b = env
+            .host()
+            .faux(write_script("switch.txt"))
+            .config(json!({ "plugins": { "permissions": { "enabled": true } } }))
+            .args(json!({ "permission": "auto" }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"
+            local ctx = {session = {info=function() return S:info(C) end,
+                                    children=function() return S:children(C) end}}
+            function ctx:on(n, f) C:on(n, f) end
+            local store = require("agents.store")(ctx)
+            local awaiting, release = false, false
+            C:on("tool/approval", function()
+              awaiting = true
+              while not release do mare.task.sleep(10) end
+              return {decision="deny"}
+            end)
+            local a = mare.agent.spawn({prompt="old", label="same", cwd=CWD,
+                no_session=true, permission="read-only"})
+            local old = S:info(C)
+            for _ = 1, 500 do if awaiting then break end mare.task.sleep(10) end
+            assert(awaiting and store.snapshot().waiting == 1)
+            S:new(C)
+            local new = S:info(C)
+            assert(new.id ~= old.id and new.generation ~= old.generation)
+            assert(#store.snapshot().members == 0 and store.snapshot().waiting == 0)
+            local deleted, err = mare.store.delete(old.path)
+            assert(not deleted and err:find("already open"))
+            S:load(C, old.path)
+            local resumed = S:info(C)
+            assert(resumed.id == old.id and resumed.generation ~= old.generation)
+            local snap = store.snapshot()
+            assert(#snap.members == 1 and snap.members[1].unassociated and snap.waiting == 0)
+            release = true
+            a:wait()
+            mare.task.sleep(20)
+            snap = store.snapshot()
+            assert(#snap.members == 1 and snap.members[1].unassociated and snap.waiting == 0)
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_ephemeral_parent_does_not_create_a_child_transcript() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = parent(&env, "auto", json!([{ "text": "done" }])).await;
+        let (n, path): (usize, Option<String>) = eval(
+            &h,
+            r#"
+            local a = mare.agent.spawn({prompt="ephemeral", label="same", cwd=CWD, no_session=true})
+            a:wait()
+            return #S:children(C), S:info(C).path
+        "#,
+        )
+        .await;
+        assert_eq!(n, 0);
+        assert!(path.is_none());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn resumed_session_in_another_directory_keeps_its_children_with_the_parent() {
+    local(async {
+        let env = TestEnv::new().await;
+        let parent_path = env.write_session("foreign.jsonl", &[]);
+        let other = env.work.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        let mut b = env.host().faux(json!([{ "text": "done" }]));
+        b.opts.cwd = other.clone();
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "PARENT_PATH", parent_path.to_string_lossy().to_string());
+        global(&h, "CWD", other.to_string_lossy().to_string());
+        let paths: Vec<String> = eval(
+            &h,
+            r#"
+            S:load(C, PARENT_PATH)
+            local manual = S:child(C, {run_id="manual", seq=1, label="manual"})
+            manual.close()
+            local a = mare.agent.spawn({prompt="go", label="auto", cwd=CWD, no_session=true})
+            a:wait()
+            local out = {}
+            for _, f in ipairs(S:children(C)) do out[#out+1] = f.path end
+            return out
+        "#,
+        )
+        .await;
+        assert_eq!(paths.len(), 2);
+        let dir = parent_path.parent().unwrap();
+        assert!(paths.iter().all(|p| std::path::Path::new(p).starts_with(dir.join("agents"))));
+        h.shutdown().await;
+        drop(h);
+        mare_store::delete_session(&parent_path).unwrap();
+        assert!(paths.iter().all(|p| !std::path::Path::new(p).exists()));
+    })
+    .await
+}
+
+#[tokio::test]
+async fn host_child_writer_precedes_even_a_max_priority_plugin() {
+    local(async {
+        let env = TestEnv::new().await;
+        let pdir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(
+            pdir.join("persist-probe.lua"),
+            r#"
+            return { name="persist-probe", apply=function(ctx)
+              if mare.mode == "child" then
+                ctx:on("agent/persist", function(ev)
+                  ev.message.probe_intercepted = true
+                  return true
+                end, {priority=math.maxinteger})
+              end
+            end }
+        "#,
+        )
+        .unwrap();
+        let ephemeral = env.host().faux(json!([{ "text": "done" }])).no_session().build().await;
+        expose(&ephemeral);
+        global(&ephemeral, "CWD", env.cwd.to_string_lossy().to_string());
+        let hit: bool = eval(
+            &ephemeral,
+            r#"
+            local a = mare.agent.spawn({prompt="probe", cwd=CWD, no_session=true})
+            local r = a:wait()
+            return r.messages[1].probe_intercepted == true
+        "#,
+        )
+        .await;
+        assert!(hit, "the probe really installed in the child");
+        ephemeral.shutdown().await;
+        drop(ephemeral);
+        let h = env.host().faux(json!([{ "text": "done" }])).build().await;
+        expose(&h);
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        let (hit, count): (bool, usize) = eval(
+            &h,
+            r#"
+            local a = mare.agent.spawn({prompt="recorded", cwd=CWD, no_session=true})
+            local r = a:wait()
+            local files = S:children(C)
+            local entries = mare.store.read(files[1].path)
+            return r.messages[1].probe_intercepted == true, #entries
+        "#,
+        )
+        .await;
+        assert!(!hit, "the host's writer answers before the plugin");
+        assert!(count >= 4, "the transcript contains messages");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn same_named_children_finish_in_reverse_order_without_swapping_transcripts() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "default" }])).build().await;
+        expose(&h);
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        let order: String = eval(&h, r#"
+            local names, identities, ended = {}, {}, {}
+            C:on("agent/child-start", function(ev)
+              identities[ev.id] = ev.child_session_id
+              for _, f in ipairs(S:children(C)) do
+                local head = mare.store.read(f.path)[1]
+                if head.id == ev.child_session_id then names[ev.id] = head.meta.task end
+              end
+            end)
+            C:on("agent/child-end", function(ev)
+              assert(ev.child_session_id == identities[ev.id])
+              ended[#ended+1] = names[ev.id]
+            end)
+            local a = mare.agent.spawn({prompt="slow", label="same", task="slow", run_id="run", seq=1,
+              cwd=CWD, no_session=true, config={plugins={["provider-faux"]={script={{text="slow result", delay_ms=500}}}}}})
+            local b = mare.agent.spawn({prompt="fast", label="same", task="fast", run_id="run", seq=2,
+              cwd=CWD, no_session=true, config={plugins={["provider-faux"]={script={{text="fast result"}}}}}})
+            a:wait() b:wait()
+            for _=1,100 do if #ended == 2 then break end mare.task.sleep(10) end
+            local results = {}
+            for _, f in ipairs(S:children(C)) do
+              local entries = mare.store.read(f.path)
+              local task = entries[1].meta.task
+              for _, e in ipairs(entries) do
+                if e.type == "message" and e.message.role == "assistant" then
+                  results[task] = e.message.content[1].text
+                end
+              end
+            end
+            assert(results.slow == "slow result" and results.fast == "fast result")
+            return table.concat(ended, ",")
+        "#).await;
+        assert_eq!(order, "fast,slow");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn failed_same_named_child_status_survives_session_reload() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "done", "delay_ms": 1000 }])).build().await;
+        expose(&h);
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        let parent_path: String = eval(
+            &h,
+            r#"
+            local a = mare.agent.spawn({prompt="cancel", label="same", task="cancel", run_id="r1", seq=1,
+                cwd=CWD, no_session=true})
+            local b = mare.agent.spawn({prompt="finish", label="same", task="finish", run_id="r1", seq=2,
+                cwd=CWD, no_session=true, config={plugins={["provider-faux"]={script={{text="done"}}}}}})
+            a:cancel()
+            assert(not pcall(a.wait, a))
+            b:wait()
+            return S:info(C).path
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+        drop(h);
+        let resumed = env.host().build().await;
+        expose(&resumed);
+        global(&resumed, "PARENT_PATH", parent_path);
+        let states: String = eval(
+            &resumed,
+            r#"
+            S:load(C, PARENT_PATH)
+            local ctx = {session={info=function() return S:info(C) end,
+                                  children=function() return S:children(C) end}}
+            function ctx:on(n, f) C:on(n, f) end
+            local members = require("agents.store")(ctx).snapshot().members
+            local states = {}
+            for _, m in ipairs(members) do states[#states+1] = m.task .. ":" .. m.state end
+            table.sort(states)
+            return table.concat(states, ",")
+        "#,
+        )
+        .await;
+        assert_eq!(states, "cancel:failed,finish:done");
+        resumed.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn child_creation_holds_the_parent_lock_until_the_child_exists() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            assert(S:info(C).path == nil)
+            local child = S:child(C, {run_id="run", seq=1, label="child"})
+            local old = S:info(C).path
+            assert(old and mare.fs.stat(old))
+            local ok, err = mare.store.delete(old)
+            assert(not ok and err:find("already open")) -- parent's writer holds the lock
+            S:new(C)
+            ok, err = mare.store.delete(old)
+            assert(not ok and err:find("already open")) -- now the child writer holds its lock
+            child.close() -- closing an old child is safe after switching sessions
+            ok, err = mare.store.delete(old)
+            assert(ok, err)
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_locked_parent_cannot_gain_a_child_from_its_read_only_view() {
+    local(async {
+        let env = TestEnv::new().await;
+        let parent = env.write_session("locked-parent.jsonl", &[]);
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let parent_for_thread = parent.clone();
+        let worker = std::thread::spawn(move || {
+            let guard = mare_store::lock_session(&parent_for_thread).unwrap();
+            locked_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            drop(guard);
+        });
+        locked_rx.recv().unwrap();
+        let h = env.host().build().await;
+        expose(&h);
+        global(&h, "PARENT_PATH", parent.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"
+            mare.ui.connected = function() return true end
+            mare.ui.select = function() return 2 end -- view the locked parent read-only
+            S:load(C, PARENT_PATH)
+            assert(S:info(C).readonly)
+            local ok = pcall(S.child, S, C, {run_id="run", seq=1, label="child"})
+            assert(not ok and #S:children(C) == 0)
+        "#,
+        )
+        .await;
+        release_tx.send(()).unwrap();
+        worker.join().unwrap();
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn duplicate_child_session_identity_never_selects_a_transcript() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "done", "delay_ms": 1000 }])).build().await;
+        expose(&h);
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"
+            local ctx = {session={info=function() return S:info(C) end,
+                                  children=function() return S:children(C) end}}
+            function ctx:on(n, f) C:on(n, f) end
+            local store = require("agents.store")(ctx)
+            local copied = false
+            C:on("agent/child-start", function(ev)
+              for _, f in ipairs(S:children(C)) do
+                local head = mare.store.read(f.path)[1]
+                if head.id == ev.child_session_id then
+                  local path = f.path:gsub("[^/\\]+$", "999-duplicate.jsonl")
+                  local fake = mare.store.open(path, {auxiliary=true})
+                  fake:append(head, {sync=true})
+                  fake:append({type="state", state="closed"}, {sync=true})
+                  fake:close()
+                  copied = true
+                  break
+                end
+              end
+            end)
+            local a = mare.agent.spawn({prompt="go", label="same", run_id="run", seq=1,
+                cwd=CWD, no_session=true})
+            for _=1,500 do if copied then break end mare.task.sleep(10) end
+            assert(copied)
+            local snap = store.snapshot()
+            assert(#snap.members == 3)
+            for _, m in ipairs(snap.members) do assert(m.unassociated) end
+            a:cancel()
+            pcall(a.wait, a)
         "#,
         )
         .await;

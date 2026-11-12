@@ -17,6 +17,7 @@ pub use crate::approvals::child_events::{ChildApproval, ChildEvent, ChildEventsR
 /// The host that owns this VM, so `mare.agent.spawn` can read the parent's permission preset.
 pub struct ParentHost(pub std::sync::Weak<Host>);
 pub struct ChildEvents(pub mpsc::UnboundedSender<ChildEvent>);
+struct ChildBindings(std::sync::Mutex<std::collections::HashMap<u64, serde_json::Value>>);
 static NEXT_CHILD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 pub struct AgentHandle {
@@ -129,11 +130,31 @@ fn inherit_permissions(lua: &Lua, spec: &mut serde_json::Value, inherited: &str)
 }
 
 /// The session that owns this child at spawn time, even if the parent later switches.
-fn parent_session_identity(lua: &Lua) -> Option<(String, String)> {
-    let host = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade())?;
-    let svc = host.service_table("session")?;
-    let info: Table = svc.get::<Function>("info").ok()?.call((svc.clone(), Value::Nil)).ok()?;
-    Some((info.get("id").ok()?, info.get("generation").ok()?))
+#[derive(Clone)]
+struct ParentSession {
+    id: String,
+    generation: String,
+    children_dir: Option<String>,
+}
+
+fn parent_session_identity(lua: &Lua) -> mlua::Result<Option<ParentSession>> {
+    let Some(host) = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade()) else { return Ok(None) };
+    let Some(svc) = host.service_table("session") else { return Ok(None) };
+    let info: Table = svc.get::<Function>("info")?.call((svc.clone(), Value::Nil))?;
+    let disabled = info.get::<Option<bool>>("ephemeral")?.unwrap_or(false)
+        || info.get::<Option<bool>>("readonly")?.unwrap_or(false);
+    let children_dir = if disabled { None } else { info.get::<Option<String>>("children_dir")? };
+    if children_dir.is_some() && info.get::<Option<String>>("path")?.is_none() {
+        if mare_binding::exec_ctx::active(lua)?.is_some() {
+            return Err(rt_err("parent session must be saved before starting a recorded child from a tool"));
+        }
+        let (ok, reason): (Option<bool>, Option<String>) =
+            svc.get::<Function>("prepare_children")?.call((svc.clone(), Value::Nil))?;
+        if ok != Some(true) {
+            return Err(rt_err(reason.unwrap_or_else(|| "parent session could not be saved".into())));
+        }
+    }
+    Ok(Some(ParentSession { id: info.get("id")?, generation: info.get("generation")?, children_dir }))
 }
 
 /// What the parent shows as the source of a child's approval requests.
@@ -310,15 +331,46 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
     let (res_tx, res_rx) = oneshot::channel();
     let child_id = NEXT_CHILD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let lifecycle = lua.app_data_ref::<ChildEvents>().map(|c| c.0.clone());
-    let parent_session = parent_session_identity(lua);
+    let parent_session = parent_session_identity(lua)?;
+    let transcript = match &parent_session {
+        Some(parent) if parent.children_dir.is_some() => Some(crate::child_transcript::Transcript::create(
+            parent.children_dir.as_deref().unwrap(),
+            &parent.id,
+            &cwd,
+            &spec,
+        )?),
+        _ => None,
+    };
+    let transcript_id = transcript.as_ref().map(|t| t.id.clone());
+    let end_session = parent_session.as_ref().map(|p| (p.id.clone(), p.generation.clone()));
+    let end_child = transcript_id.clone();
+    if let (Some(parent), Some(id), Some(bindings)) =
+        (&parent_session, &transcript_id, lua.app_data_ref::<ChildBindings>())
+    {
+        bindings.0.lock().unwrap().insert(
+            child_id,
+            serde_json::json!({
+                "child_session_id": id, "parent_session": parent.id, "parent_generation": parent.generation
+            }),
+        );
+    }
     if let Some(tx) = &lifecycle {
         let label = spec.get("label").or_else(|| spec.get("name")).and_then(|v| v.as_str()).map(str::to_string);
-        let _ = tx.send(ChildEvent::Start { id: child_id, label, parent_session: parent_session.clone() });
+        let parent_identity = parent_session.as_ref().map(|p| (p.id.clone(), p.generation.clone()));
+        let _ = tx.send(ChildEvent::Start {
+            id: child_id,
+            label,
+            parent_session: parent_identity,
+            child_session_id: transcript_id.clone(),
+        });
     }
     let mut origin = origin_of(child_id, &spec);
-    if let Some((id, generation)) = parent_session {
-        origin["parent_session"] = id.into();
-        origin["parent_generation"] = generation.into();
+    if let Some(parent) = parent_session {
+        origin["parent_session"] = parent.id.into();
+        origin["parent_generation"] = parent.generation.into();
+    }
+    if let Some(id) = transcript_id {
+        origin["child_session_id"] = id.into();
     }
     let shares_rules = crate::approvals::shared_rule::shares_parent_rules(&spec);
     if spec.get("agent_label").is_none()
@@ -331,12 +383,23 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
     let cancel2 = cancel.clone();
     // A child agent gets its own VM, owned by its own thread + single-threaded runtime (the
     // actor model again); it talks to the parent only through Send channels.
+    let on_spawn_error = lifecycle.clone();
+    let failed_session = end_session.clone();
+    let failed_child = end_child.clone();
     std::thread::Builder::new()
         .name("mare-agent".into())
         .spawn(move || {
             let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(rt) => rt,
                 Err(e) => {
+                    if let Some(tx) = &lifecycle {
+                        let _ = tx.send(ChildEvent::End {
+                            id: child_id,
+                            ok: false,
+                            parent_session: end_session.clone(),
+                            child_session_id: end_child.clone(),
+                        });
+                    }
                     let _ = res_tx.send(Err(e.to_string()));
                     return;
                 }
@@ -359,6 +422,10 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
                 )
                 .await
                 .map_err(|e| e.to_string())?;
+                let transcript = transcript.map(|t| std::rc::Rc::new(std::cell::RefCell::new(t)));
+                if let Some(t) = &transcript {
+                    crate::child_transcript::install(&host, t.clone()).map_err(|e| e.to_string())?;
+                }
                 // the child's identity (`mare.agent_id`): background jobs it starts belong to it,
                 // not to the main agent (SPEC §5.7)
                 if let Ok(m) = host.lua().globals().get::<Table>("mare") {
@@ -391,15 +458,45 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
                     }
                 };
                 steer_task.abort();
+                let persist_error = host.service_table("agent").and_then(|svc| {
+                    svc.get::<Function>("persist_error")
+                        .ok()?
+                        .call::<Option<String>>((svc.clone(), Value::Nil))
+                        .ok()
+                        .flatten()
+                });
                 host.shutdown().await;
+                if let Some(error) = persist_error {
+                    return Err(format!("child transcript persistence failed: {error}"));
+                }
+                if let Some(t) = transcript {
+                    let ok = r.as_ref().is_ok_and(|v| v.get("error").is_none_or(serde_json::Value::is_null));
+                    t.borrow_mut().close(ok).map_err(|e| format!("closing child transcript: {e:#}"))?;
+                }
                 r
             });
             if let Some(tx) = &lifecycle {
-                let _ = tx.send(ChildEvent::End { id: child_id, ok: res.is_ok() });
+                let ok = res.as_ref().is_ok_and(|v| v.get("error").is_none_or(serde_json::Value::is_null));
+                let _ = tx.send(ChildEvent::End {
+                    id: child_id,
+                    ok,
+                    parent_session: end_session,
+                    child_session_id: end_child,
+                });
             }
             let _ = res_tx.send(res);
         })
-        .map_err(rt_err)?;
+        .map_err(|e| {
+            if let Some(tx) = on_spawn_error {
+                let _ = tx.send(ChildEvent::End {
+                    id: child_id,
+                    ok: false,
+                    parent_session: failed_session,
+                    child_session_id: failed_child,
+                });
+            }
+            rt_err(e)
+        })?;
     Ok(AgentHandle {
         events: AsyncMutex::new(ev_rx),
         result: AsyncMutex::new(Some(res_rx)),
@@ -412,9 +509,21 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let (tx, rx) = mpsc::unbounded_channel();
     lua.set_app_data(ChildEvents(tx));
+    lua.set_app_data(ChildBindings(std::sync::Mutex::new(std::collections::HashMap::new())));
     lua.set_app_data(ChildEventsRx(std::sync::Mutex::new(Some(rx))));
     let t = lua.create_table()?;
     t.set("spawn", lua.create_function(spawn)?)?;
+    // Only bindings minted by this host are eligible to join a live row to a transcript.
+    t.set(
+        "identity",
+        lua.create_function(|lua, id: u64| {
+            let binding = lua.app_data_ref::<ChildBindings>().and_then(|b| b.0.lock().ok()?.get(&id).cloned());
+            match binding {
+                Some(binding) => json_to_lua(lua, &binding),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
     // what of a config value would not reach a sub-agent's VM (functions it can't carry)
     t.set("uncarried", lua.create_function(|lua, v: Value| mare_shared::carry::uncarried(lua, v))?)?;
     crate::approvals::proposed_rule::install(lua, &t)?;

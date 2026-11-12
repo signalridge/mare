@@ -20,10 +20,12 @@ function SessionService:set_sandbox_mode(spec) end
 --- `ephemeral`: `--no-session` — nothing is persisted, no resume, no crash recovery (SPEC §5.1)
 --- `readonly`: a read-only view; `unstable`: its end still moved on the re-read (SPEC §3.6)
 --- `planned`: where the file is or will be (fixed per session, before the first message);
+--- `generation`: a new opaque value whenever a session is loaded or replaced;
+--- `children_dir`: directory containing this session service's agents/ tree;
 --- `resume_error`: why -c / --resume found nothing at startup (headless exits 1 on it)
 --- `crashed`: the run that last wrote this resumed session never closed it cleanly (no
 --- `{type="state", state="closed"}` after its last "running" marker, SPEC §3.6 part four)
----@return {id: string, path?: string, planned?: string, name?: string, leaf?: string, count: integer, ephemeral?: boolean, readonly?: boolean, unstable?: boolean, resume_error?: string, crashed?: boolean}
+---@return {id: string, generation: string, children_dir?: string, path?: string, planned?: string, name?: string, leaf?: string, count: integer, ephemeral?: boolean, readonly?: boolean, unstable?: boolean, resume_error?: string, crashed?: boolean}
 function SessionService:info() end
 --- Whether the session store can be used now (the commands' "session" availability): false
 --- under `--no-session`, in a child agent and during a persistence fault, with the reason

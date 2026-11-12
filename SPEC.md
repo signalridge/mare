@@ -1423,7 +1423,7 @@ return { reviewed = #reviews, confirmed = verified }
 #### 三、记录和事件（照 dsh）
 
 - **会话记录**：父会话的 JSONL 里写 `workflow/run-start`，每个成员的 `agent-start` 和 `agent-end` 按 seq 配对，结果拿到、资源全部清理完之后才写 `run-end`。规则是：每次运行只有一个 start；成员 seq 唯一；还有成员没结束时，不能写运行结束。日志尾部缺少 end，表示运行被中断，不算文件损坏。第一次写入失败后，这次运行就不再写记录，保证日志要么为空，要么是一段合法的前缀。
-- **子代理对话**：每个子代理的完整对话存成子会话，路径是 `<会话目录>/agents/<run-id>/<seq>-<label>.jsonl`，可以单独打开。文件里和主会话一样有打开 / 关闭标记（`session:child` 建文件时写 `{type="state", state="running"}`，`close()` 时写 `closed`），所以 agents 列表按续接的同一条规则区分运行中、已结束和崩溃（最后一个 `running` 后面没有 `closed`，且不再有写入方）。
+- **子代理对话**：有可写父会话时，`mare.agent.spawn` 由宿主创建和写入子会话，路径为 `<会话目录>/agents/<run-id>/<seq>-<子会话 UUID>.jsonl`；宿主生成的 UUID 贯穿日志、生命周期和审批，run-id、seq、label 只作分组和展示，不作绑定凭据。`--no-session`、只读父会话和没有可用会话存储时不创建文件。日志写入失败时保留持久化错误，不能把丢失的记录当作成功；打开 / 关闭标记用于区分运行、完成和未关闭，关闭标记记录子代理是否失败。身份缺失或冲突时独立显示为未关联；切换或重新打开会话会更换运行时代次，旧事件不会标到新代次的行。`session:child` 仍可独立创建辅助日志，但它不自动与 `spawn` 绑定。未来的 workflow 插件使用 `spawn` 自动记录，并传入 run-id、seq 供展示。
 - **不做恢复，不做已保存的 workflow，不做 token 预算**：dsh 也把这三项列为暂缓。进程重启后，运行不会继续，只会显示为已中断。
 - **事件**：`workflow/start`、`workflow/phase`、`workflow/log`、`workflow/agent-start`、`workflow/agent-end`、`workflow/end`，都是只读快照，监听器拿不到取消的权限；每个监听器各自隔离，出错只记日志。`status` 插件根据这些事件把状态设为 working，message 写成 `workflow 3/7`。
 

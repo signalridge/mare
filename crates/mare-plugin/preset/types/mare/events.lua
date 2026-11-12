@@ -30,6 +30,10 @@
 --   Return {choice = "allow"|"allow_session"|"allow_amend"|"deny"|"abort", reason?} — no choice =
 --   dismissed (a declined request); nil = pass. Nobody answering, an error or any other answer is
 --   `unavailable` (denied). The agent-approvals plugin draws it; a higher priority replaces it),
+-- agent/child-start / agent/child-end {id, label?, ok?, child_session_id?, parent_session?,
+--   parent_generation?}: the host-generated child session identity, where recorded;
+-- agent/child-approval {origin, request_id, ...}, tool/approval-result {child_approval_id, ...}:
+--   request_id pairs the open child approval with its completion independently of model call ids;
 -- agent/approval-queue {pending = [origin, …]} (sub-agent approval requests waiting behind the
 --   one being answered, oldest first; agent-approvals shows them under the editor),
 -- net/approval (policy {host, port}: a sandboxed command wants a host outside the network

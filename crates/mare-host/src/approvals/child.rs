@@ -44,17 +44,25 @@ impl Host {
             while let Some(ev) = rx.recv().await {
                 let Some(h) = weak.upgrade() else { break };
                 match ev {
-                    child_events::ChildEvent::Start { id, label, parent_session } => {
+                    child_events::ChildEvent::Start { id, label, parent_session, child_session_id } => {
                         let (session, generation) = parent_session.unzip();
                         h.kernel
                             .emit_json(
                                 "agent/child-start",
-                                serde_json::json!({ "id": id, "label": label, "parent_session": session, "parent_generation": generation }),
+                                serde_json::json!({ "id": id, "label": label, "parent_session": session, "parent_generation": generation, "child_session_id": child_session_id }),
                             )
                             .await
                     }
-                    child_events::ChildEvent::End { id, ok } => {
-                        h.kernel.emit_json("agent/child-end", serde_json::json!({ "id": id, "ok": ok })).await
+                    child_events::ChildEvent::End { id, ok, parent_session, child_session_id } => {
+                        let (session, generation) = parent_session.unzip();
+                        h.kernel
+                            .emit_json(
+                                "agent/child-end",
+                                serde_json::json!({ "id": id, "ok": ok,
+                            "parent_session": session, "parent_generation": generation,
+                            "child_session_id": child_session_id }),
+                            )
+                            .await
                     }
                     child_events::ChildEvent::RuleCheck(r) => {
                         tokio::task::spawn_local(async move {

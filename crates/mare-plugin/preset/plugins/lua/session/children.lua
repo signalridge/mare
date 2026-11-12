@@ -2,7 +2,20 @@
 -- transcript view;
 -- part of the `session` plugin (plugins/session.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
-	local ctx, cfg, S, dir, session = D.ctx, D.cfg, D.S, D.dir, D.session
+	local ctx, cfg, S, session = D.ctx, D.cfg, D.S, D.session
+
+	-- The host calls this before starting an automatically recorded child. The parent
+	-- header must exist so its auxiliary files remain discoverable and deletable.
+	function session.prepare_children(_, _)
+		if D.disabled or S.readonly then
+			return nil, "child transcripts require a writable saved session"
+		end
+		local owner = S.id
+		return D.store.run_host(function()
+			D.store.ensure_file()
+			return true
+		end, owner)
+	end
 
 	--- child(spec) -> handle: a sub-session (e.g. a sub-agent's conversation, SPEC §5.1/§5.12)
 	--- stored as `<session dir>/agents/<run_id>/<seq>-<label>.jsonl` in the normal session
@@ -25,7 +38,11 @@ return function(D)
 		local original_label = spec.label ~= nil and tostring(spec.label) or nil
 		local meta = D.store.copy_from_tool(spec.meta)
 		local owner = S.id
+		local dir = D.child_dir()
 		local handle, err = D.store.run_host(function()
+			-- Keep the parent writer lock through creation. Parent deletion holds the same
+			-- lock while enumerating and locking every child.
+			D.store.ensure_file()
 			local path = ("%s/agents/%s/%03d-%s.jsonl"):format(dir, run_id, seq, label)
 			local file = mare.store.open(path, { auxiliary = true })
 			local id = mare.crypto.uuid()
@@ -83,7 +100,7 @@ return function(D)
 	--- children(run_id?) -> { {path, run_id, name} } sub-session files (newest run first)
 	function session.children(_, _, run_id)
 		local out = {}
-		local root = dir .. "/agents"
+		local root = D.child_dir() .. "/agents"
 		local runs = run_id and { { name = run_id, kind = "dir" } } or mare.fs.list(root)
 		for _, r in ipairs(runs or {}) do
 			if r.kind == "dir" then

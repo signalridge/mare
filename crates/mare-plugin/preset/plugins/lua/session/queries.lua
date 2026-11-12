@@ -14,6 +14,7 @@ return function(D)
 			-- where the file is (or will be, from the first message on): fixed per session,
 			-- so files kept next to it (snapshot journal) can be placed before it exists
 			planned = (not disabled) and (S.path or S.planned) or nil,
+			children_dir = (not disabled) and D.child_dir() or nil,
 			name = S.name,
 			leaf = S.leaf,
 			count = #S.list,

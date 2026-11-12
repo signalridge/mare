@@ -10,9 +10,15 @@ mare.agent = {}
 --- its config and below its own session): on the parent's current model it starts with the
 --- parent session's values, `effort` = `params.effort`, `params` wins. The parent's parameter
 --- rules (`mare.params{}`, `mare.model{ params = }`) reach it with their Lua functions.
----@param opts {prompt: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table}
+--- In a saved, writable parent session, the host creates and writes a child transcript and assigns
+--- its identity. `run_id` and `seq` are optional grouping metadata, not binding credentials.
+---@param opts {prompt: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table}
 ---@return {next_event: async fun(self): {name: string, payload: any}|nil, wait: async fun(self): {text: string, messages: table[], usage: table, error?: string}, cancel: fun(self), steer: fun(self, text: string): boolean}
 function mare.agent.spawn(opts) end
+--- A host-owned binding, if the child has a transcript. For display association only.
+---@param id integer
+---@return {child_session_id: string, parent_session: string, parent_generation: string}|nil
+function mare.agent.identity(id) end
 --- What of a config value would not reach a sub-agent's VM: "<function site>: <reason>" for each
 --- function inside it that can't be carried (it captures a userdata, a thread or a built-in the
 --- globals don't reach). `mare doctor` uses it for the parameter rules.

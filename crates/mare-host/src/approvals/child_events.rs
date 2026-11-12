@@ -10,10 +10,13 @@ pub enum ChildEvent {
         id: u64,
         label: Option<String>,
         parent_session: Option<(String, String)>,
+        child_session_id: Option<String>,
     },
     End {
         id: u64,
         ok: bool,
+        parent_session: Option<(String, String)>,
+        child_session_id: Option<String>,
     },
     /// An approval the child needs (SPEC §5.9 part six): it bubbles up to the parent, which
     /// answers it through its own approval path (see [`ChildApproval`]).
