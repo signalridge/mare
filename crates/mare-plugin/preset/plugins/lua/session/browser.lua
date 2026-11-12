@@ -7,6 +7,7 @@ return function(deps)
 	local cfg = deps.cfg or {}
 	local R = require("session.picker_rows")({ msg_text = msg_text, own_prompt = own_prompt })
 	local relative_time, session_preview = R.relative_time, R.session_preview
+	local short_id -- (below) the git-style short id of a session
 	local picker_rows, picker_items, tail_cache = R.picker_rows, R.picker_items, R.tail_cache
 
 	--- index rows (newest first) of this directory (`project`: of the project root — the
@@ -49,7 +50,7 @@ return function(deps)
 		if s.archived then
 			return nil,
 				("session %s is archived — unarchive it first: /resume, Ctrl+A lists the archived sessions, Enter unarchives"):format(
-					s.id:sub(1, 8)
+					short_id(s.id)
 				)
 		end
 		return s.path, s
@@ -111,7 +112,7 @@ return function(deps)
 				local s = hits[i]
 				names[#names + 1] = ("%s (%s)"):format(
 					s.title or mare.text.trunc_width(s.preview or "", 30),
-					s.id:sub(1, 8)
+					short_id(s.id)
 				)
 			end
 			return nil,
@@ -151,7 +152,7 @@ return function(deps)
 			ui.notify("Session not deleted: " .. tostring(err), "warning")
 			return false
 		end
-		ui.notify("Deleted session " .. string.sub(s.id or "?", 1, 8))
+		ui.notify("Deleted session " .. (short_id(s.id) or "?"))
 		return true
 	end
 
@@ -188,8 +189,41 @@ return function(deps)
 
 	local PAGE = 100
 
-	-- the /resume look: cards (default) or the compact rows; Ctrl+E switches it for this process
-	local view = { cards = cfg.picker_style ~= "compact" }
+	-- the /resume look (picker_rows' looks): `picker_style` to start with, Ctrl+L steps through
+	-- them for this process
+	local view = { style = cfg.picker_style or "comfortable" }
+
+	-- short ids: the shortest prefix (8+) unique among the sessions `-r` resolves (sessions and
+	-- forks, archived too), read from the index again when a reconcile changed it or an id isn't
+	-- known yet (a new session) — at most every 2 s
+	local shorts = { map = {}, changes = -1, at = 0 }
+	local function short_map()
+		local now = mare.task.now()
+		if shorts.changes ~= refresh.changes or (shorts.miss and now - shorts.at > 2000) then
+			local ok, rows = pcall(mare.store.index_read, { scope = "all", archived = "any" })
+			local ids = {}
+			for _, e in ipairs(ok and rows or {}) do
+				ids[#ids + 1] = e.id
+			end
+			if S.id then
+				ids[#ids + 1] = S.id
+			end
+			shorts.map, shorts.changes, shorts.at, shorts.miss = R.short_ids(ids), refresh.changes, now, false
+		end
+		return shorts.map
+	end
+	--- the short id of session `id` (git-style shortest unique prefix, 8+ characters)
+	function short_id(id)
+		if type(id) ~= "string" then
+			return nil
+		end
+		local s = short_map()[id]
+		if not s then
+			shorts.miss = true
+			s = short_map()[id]
+		end
+		return s or id:sub(1, 8)
+	end
 
 	--- the sessions open in other processes: their peer registry entries (`plugins.session`,
 	--- published by this plugin there), id -> the process's peer name
@@ -290,7 +324,7 @@ return function(deps)
 			ui.notify("Not archived: " .. err, "warning")
 			return false
 		end
-		ui.notify("Archived " .. (s.title or s.preview or string.sub(s.id or "?", 1, 8)))
+		ui.notify("Archived " .. (s.title or s.preview or short_id(s.id) or "?"))
 		return true
 	end
 
@@ -374,7 +408,9 @@ return function(deps)
 			{ key = "ctrl+n", label = "named only" },
 			{ key = "ctrl+a", label = "archived" },
 			{ key = "ctrl+x", label = "archive (asks first)" },
-			{ key = "ctrl+e", label = "cards / compact" },
+			{ key = "ctrl+e", label = "expand" },
+			{ key = "ctrl+t", label = "transcript" },
+			{ key = "ctrl+l", label = "layout" },
 			{ key = "ctrl+g", label = "agents" },
 		}
 		local cur = { maps = {} } -- the maps (and select handle) of the picker on screen
@@ -398,10 +434,11 @@ return function(deps)
 			local tabs, maps, rowsets = {}, {}, {}
 			st.open = st.open or open_elsewhere()
 			local look = {
-				cards = view.cards,
+				rows = R.look(view.style, cfg),
 				wide = (ui.width() or 0) >= 84,
-				card = cfg.picker_card,
 				segments = cfg.picker_segments,
+				expanded = st.expanded,
+				short = short_map(),
 				marks = { current = S.id, open = st.open, crashed = crashed_marks() },
 			}
 			for t, l in ipairs(lists) do
@@ -433,6 +470,9 @@ return function(deps)
 			local spec = {
 				title = opts.title or "Resume session",
 				title_right = options_line(st),
+				-- list and preview share a wide popup about evenly; the list never narrower than a
+				-- row's title, time and mark plus the border options (data: `picker_split`)
+				split = cfg.picker_split or { ratio = 0.5, min = 76 },
 				-- a search that starts filled in takes letters as text (j/k/h/l move once it's gone)
 				vim = not st.prefill,
 				filter = st.filter,
@@ -443,11 +483,11 @@ return function(deps)
 					if a and a.session then
 						st.sel_id, st.tab = a.session.id, t
 					end
-					-- a card carries what a narrow preview would repeat under the list
-					if not a or not a.session or (view.cards and (ui.width() or 0) < 84) then
+					-- below 84 columns the rows carry it: no preview stacked under the list
+					if not a or not a.session or (ui.width() or 0) < 84 then
 						return nil
 					end
-					return session_preview(a.session, true)
+					return session_preview(a.session, true, short_id(a.session.id))
 				end,
 			}
 			if #tabs > 1 then
@@ -561,8 +601,21 @@ return function(deps)
 					st.named = not st.named
 				elseif key == "ctrl+a" then
 					pick_archived(st.tab == 2)
-				elseif key == "ctrl+e" then
-					view.cards = not view.cards
+				elseif key == "ctrl+e" and a.session then
+					-- open the highlighted session up in place, or close it (Codex ctrl+e)
+					st.expanded = st.expanded ~= a.session.id and a.session.id or nil
+				elseif key == "ctrl+l" then
+					local order = R.LOOK_ORDER
+					local at = 1
+					for k, n in ipairs(order) do
+						if n == view.style then
+							at = k
+						end
+					end
+					view.style = order[at % #order + 1]
+				elseif key == "ctrl+t" and a.session then
+					-- the whole conversation, read-only (Codex ctrl+t; Claude Code's preview)
+					return deps.open_transcript(a.session.path, a.session.title or a.session.preview or a.session.id)
 				elseif key == "ctrl+g" then
 					-- the other screen (agents-ui: two screens, cross-linked)
 					if not (ctx.commands and ctx.commands:run("/agents")) then
@@ -648,5 +701,6 @@ return function(deps)
 		refuse_busy = refuse_busy,
 		pick_session = pick_session,
 		search_sessions = search_sessions,
+		short_id = short_id,
 	}
 end

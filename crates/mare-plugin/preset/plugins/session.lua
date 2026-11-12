@@ -28,15 +28,19 @@ return {
 		-- "ask" (TUI; headless uses the current one), "current", "session". "session" moves the
 		-- shell there (bash commands run in it); file tools keep the launch directory
 		resume_cwd = "ask",
-		-- /resume rows (the look is data): "cards" (Kimi's card: title · time · mark / id · dir ·
-		-- branch / › first input) or "compact" (one row); Ctrl+E in the picker switches. A card is
-		-- rows of segment names — `picker_card = { { "title", "time", "mark" }, { "id", "dir" } }` —
-		-- from title, time, mark, id, dir, branch, messages, labels, input, or your own:
-		-- `picker_segments = { name = function(row, info) return text, highlight end }`
-		-- (row: the session index row; info: {current, open = peer name?, crashed})
-		picker_style = "cards",
-		picker_card = nil,
+		-- /resume rows (the look is data, session/picker_rows.lua): "comfortable" (Codex and Claude
+		-- Code: the title, then a dim row of time · short id · directory · branch), "dense" (one
+		-- row, Codex's dense view) or "cards" (Kimi's three rows with the last input); Ctrl+L in
+		-- the picker steps through them. A look is rows of segment names — `picker_looks = { mine =
+		-- { { "title", "mark" }, { "time", "dir", sep = " · " } } }` — from title, time, time_col,
+		-- mark, id, dir, branch, messages, labels, input, or your own: `picker_segments = { name =
+		-- function(row, info) return text, highlight end }` (row: the session index row; info:
+		-- {current, open = peer name?, crashed, short = short id}). `picker_split`: the list's
+		-- share of a wide picker next to its preview, `{ ratio = 0.5, min = 76 }` by default.
+		picker_style = "comfortable",
+		picker_looks = nil,
 		picker_segments = nil,
+		picker_split = nil,
 	},
 	apply = function(ctx, cfg)
 		local S = {

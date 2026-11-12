@@ -48,7 +48,7 @@ async fn agents_lists_a_sub_agent_and_enter_opens_its_live_view() {
         t.until("back to the first", |s| s.contains("mapping the crate")).await;
         t.key(KeyCode::Escape, Modifiers::NONE);
         // the list is open again (its key hints), the view closed
-        t.until("back on the list", |s| s.contains("sessions (/resume)") && !s.contains("mapping the crate")).await;
+        t.until("back on the list", |s| s.contains("sessions (/resume)") && !s.contains("Esc list")).await;
         assert_eq!(eval::<Option<String>>(&t.vt.host, "return mare.ui.transcript_title()").await, None);
         // and Esc on the list closes it
         t.key(KeyCode::Escape, Modifiers::NONE);

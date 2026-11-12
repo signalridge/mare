@@ -587,6 +587,11 @@ function SessionService:child(spec) end
 ---@param run_id? string
 ---@return {path: string, run_id: string, name: string}[]
 function SessionService:children(run_id) end
+--- The shortest prefix (8+ characters) of a session id no other session in the index shares,
+--- like git's short hashes: what `-r <id>` and `/resume <id>` resolve back.
+---@param id string
+---@return string
+function SessionService:short_id(id) end
 --- Open any session file — including one still being written — in the transcript view;
 --- refreshed live while open.
 ---@param path string

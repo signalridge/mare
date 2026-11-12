@@ -20,6 +20,7 @@ return {
 		keys = { open = "<Left>", back = "<Esc>", prev = "<M-Left>", next = "<M-Right>" },
 		refresh_ms = 1000, -- the open list refreshes in place this often (only when it changed)
 		preview_min_width = 84, -- the preview pane from this terminal width (side by side)
+		split = { ratio = 0.5, min = 72 }, -- the list's share of the wide screen (mare.ui.select)
 	},
 	apply = function(ctx, cfg)
 		local store = require("agents.store")(ctx)

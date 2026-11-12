@@ -387,27 +387,42 @@ fn row_and_next(s: &str, text: &str) -> Option<(String, String)> {
     Some((lines[i].to_string(), lines.get(i + 1).copied().unwrap_or("").to_string()))
 }
 
-/// /resume draws each session as a card (agents-ui lua-batch: title · time on the first row, the
-/// id and the directory on the next — `SelectItem.lines`), and Ctrl+E switches to the compact
-/// single row (label · detail) and back; the search runs on the same text either way.
+/// /resume rows are looks (agents-ui lua-batch.md §5, `SelectItem.lines`): the default is the
+/// title over a dim row of time · short id · directory (Codex, Claude Code); Ctrl+L steps to
+/// the one-row dense look, then the three-row card (title · time / id · dir / › last input);
+/// Ctrl+E opens the highlighted session up in place (Codex). The search text is the same.
 #[tokio::test]
-async fn resume_shows_cards_and_ctrl_e_switches_to_compact_rows() {
+async fn resume_looks_switch_with_ctrl_l_and_ctrl_e_expands_a_row() {
     local(async {
         let mut t = Term::new(json!([]), 80, 30).await;
         write_two_sessions(&t._env);
         t.submit("/resume").await;
-        let id_row = |next: &str| next.trim_start_matches(['│', ' ']).starts_with("sa ");
-        t.until("the cards", |s| row_and_next(s, "refactor the parser").is_some_and(|(_, next)| id_row(&next))).await;
-        t.ctrl('e');
-        t.until("one compact row per session", |s| {
-            row_and_next(s, "refactor the parser").is_some_and(|(row, _)| row.contains("msgs") && row.contains(" · sa"))
+        let body = |l: &str| l.trim_start_matches(['│', ' ']).to_string();
+        t.until("two rows per session", |s| {
+            row_and_next(s, "refactor the parser").is_some_and(|(_, next)| body(&next).contains(" · sa · "))
+        })
+        .await;
+        t.ctrl('l');
+        t.until("one row per session", |s| {
+            row_and_next(s, "refactor the parser").is_some_and(|(row, next)| {
+                row.contains("just now")
+                    && row.trim_end_matches(['│', ' ']).ends_with("sa")
+                    && !body(&next).contains(" · sa · ")
+            })
+        })
+        .await;
+        t.ctrl('l');
+        t.until("the cards", |s| {
+            row_and_next(s, "refactor the parser").is_some_and(|(_, next)| body(&next).starts_with("sa "))
+        })
+        .await;
+        t.ctrl('l');
+        t.until("back to two rows", |s| {
+            row_and_next(s, "refactor the parser").is_some_and(|(_, next)| body(&next).contains(" · sa · "))
         })
         .await;
         t.ctrl('e');
-        t.until("the cards again", |s| {
-            row_and_next(s, "refactor the parser").is_some_and(|(row, next)| !row.contains("msgs") && id_row(&next))
-        })
-        .await;
+        t.until("a session opened up", |s| s.contains("│ Session:") && s.contains("└ Last input:")).await;
     })
     .await
 }

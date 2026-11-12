@@ -34,33 +34,34 @@ return function(ctx, cfg, store, peers)
 
 	--- one member's row; `!` and its place in the approval order while it waits (Codex
 	--- pending_thread_approvals.rs:47-52; mare answers in order, so the place is shown)
-	local function member_item(m, depth)
+	local function member_item(m, depth, name_w)
 		local st = STATE[m.state] or STATE.running
 		local sym, hl, word = st[1], st[2], st[3]
 		if m.waiting then
 			sym, hl = "!", "MareError"
 			word = m.waiting == 0 and "approval open" or ("approval #" .. m.waiting)
 		end
-		local detail = word
-		if m.started and m.state == "running" then
-			detail = detail .. " · " .. dur(mare.task.now() - m.started)
-		end
-		if not m.path then
-			detail = detail .. " · no transcript"
-		end
+		-- the row (Codex's /agent picker: status dot and `name [role]`, multi_agents.rs:75-103;
+		-- Claude Code's agents view as observed: a name column, one line of what it is doing, the
+		-- age at the end): `● name [type]  state · what it did last · 42s`
 		local name = m.label .. (m.type and (" [" .. m.type .. "]") or "")
-		return {
-			id = m.key,
-			label = name,
-			detail = detail,
-			lines = {
-				ui.Line({
-					ui.Span(string.rep("  ", depth) .. sym .. " "):hl(hl),
-					ui.Span(mare.text.trunc_width(name, 40)),
-					ui.Span("  " .. detail):hl(m.waiting and "MareError" or "MareMuted"),
-				}),
-			},
+		local what = m.activity or (not m.path and "no transcript" or nil)
+		local age = m.started and dur(mare.task.now() - m.started) or nil
+		local detail = word .. (what and (" · " .. what) or "") .. (age and (" · " .. age) or "")
+		local pad = math.max(0, (name_w or 0) - mare.text.width(name))
+		local spans = {
+			ui.Span(string.rep("  ", depth) .. sym .. " "):hl(hl),
+			ui.Span(name .. string.rep(" ", pad)),
+			ui.Span("  " .. word):hl(m.waiting and "MareError" or hl == "MareAccent" and "MareMuted" or hl),
 		}
+		if what then
+			spans[#spans + 1] = ui.Span(" · "):hl("MareSubtle")
+			spans[#spans + 1] = ui.Span(mare.text.trunc_width(what, 60)):hl("MareDim")
+		end
+		if age then
+			spans[#spans + 1] = ui.Span(" · " .. age):hl("MareSubtle")
+		end
+		return { id = m.key, label = name, detail = detail, lines = { ui.Line(spans) } }
 	end
 
 	local function job_item(j)
@@ -96,6 +97,12 @@ return function(ctx, cfg, store, peers)
 			end
 			table.insert(by_run[r], m)
 		end
+		-- one name column for every member (Claude Code's list aligns its names), up to 28
+		local name_w = 0
+		for _, m in ipairs(snap.members) do
+			local n = m.label .. (m.type and (" [" .. m.type .. "]") or "")
+			name_w = math.min(28, math.max(name_w, mare.text.width(n)))
+		end
 		for _, r in ipairs(run_order) do
 			local list = by_run[r]
 			local info = snap.runs[r] or {}
@@ -121,7 +128,7 @@ return function(ctx, cfg, store, peers)
 					phase = m.phase
 					add({ label = "  " .. phase, header = true }, { header = true })
 				end
-				add(member_item(m, headed and 1 or 0), { member = m })
+				add(member_item(m, headed and 1 or 0, name_w - (headed and 2 or 0)), { member = m })
 			end
 		end
 		for _, j in ipairs(snap.jobs) do
@@ -195,17 +202,30 @@ return function(ctx, cfg, store, peers)
 		for _, p in ipairs(peer_list) do
 			held = held + (p.held or 0)
 		end
-		local right = ("%d agent%s"):format(#snap.members, #snap.members == 1 and "" or "s")
+		-- counts by state, as Claude Code's agents view heads its list (observed), then the peers
+		local n = { running = 0, done = 0 }
+		for _, m in ipairs(snap.members) do
+			if m.state == "running" then
+				n.running = n.running + 1
+			elseif m.state == "done" or m.state == "failed" then
+				n.done = n.done + 1
+			end
+		end
+		local parts = {}
 		if snap.waiting > 0 then
-			right = right .. (" · %d waiting"):format(snap.waiting)
+			parts[#parts + 1] = ("%d waiting"):format(snap.waiting)
 		end
-		right = right .. (" · %d session%s"):format(#peer_list, #peer_list == 1 and "" or "s")
+		parts[#parts + 1] = ("%d running"):format(n.running)
+		parts[#parts + 1] = ("%d done"):format(n.done)
+		parts[#parts + 1] = ("%d session%s"):format(#peer_list, #peer_list == 1 and "" or "s")
 		if held > 0 then
-			right = right .. (" · %d held"):format(held)
+			parts[#parts + 1] = ("%d held"):format(held)
 		end
+		local right = table.concat(parts, " · ")
 		return {
 			title = "Agents",
 			title_right = right,
+			split = cfg.split or { ratio = 0.5, min = 72 },
 			tabs = tabs,
 			tab = st.tab,
 			keys = { { key = "ctrl+g", label = "sessions (/resume)" } },

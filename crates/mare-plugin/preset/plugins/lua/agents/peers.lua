@@ -12,9 +12,26 @@ return function(ctx)
 		idle = { "○", "MareDim" },
 	}
 
+	--- "42s", "3m", "2h", "5d" since `ms`
+	local function since(ms)
+		local s = math.max(0, math.floor((mare.task.now() - ms) / 1000))
+		if s < 60 then
+			return s .. "s"
+		elseif s < 3600 then
+			return (s // 60) .. "m"
+		elseif s < 86400 then
+			return (s // 3600) .. "h"
+		end
+		return (s // 86400) .. "d"
+	end
+
 	--- the tab's items and their actions
 	function M.items(list)
 		local items, map = {}, {}
+		local name_w = 0
+		for _, p in ipairs(list) do
+			name_w = math.min(24, math.max(name_w, mare.text.width(p.name)))
+		end
 		for _, p in ipairs(list) do
 			local state = p.status.state or "idle"
 			local sym, hl = (STATE[state] or STATE.idle)[1], (STATE[state] or STATE.idle)[2]
@@ -24,16 +41,23 @@ return function(ctx)
 				word = ("%d held"):format(p.held)
 			end
 			local dir = p.cwd and ui.display_path(p.cwd, 30) or ""
+			local msg = type(p.status.message) == "string" and p.status.message ~= "" and p.status.message or nil
+			local age = p.started and p.started > 0 and since(p.started) or nil
 			local detail = word .. (dir ~= "" and ("  " .. dir) or "")
 			items[#items + 1] = {
 				id = "peer/" .. tostring(p.pid),
 				label = p.name,
 				detail = detail .. (p.session.name and ("  " .. p.session.name) or ""),
+				-- Claude Code's agents view lists its other sessions the same way (observed): the
+				-- name, what it is doing in one line (its unified status message), how long it has
+				-- run; the directory dim after it
 				lines = {
 					ui.Line({
 						ui.Span(sym .. " "):hl(hl),
-						ui.Span(mare.text.trunc_width(p.name, 28)),
+						ui.Span(p.name .. string.rep(" ", math.max(0, name_w - mare.text.width(p.name)))),
 						ui.Span("  " .. word):hl((p.held or 0) > 0 and "MareError" or "MareMuted"),
+						ui.Span(msg and (" · " .. mare.text.trunc_width(msg, 50)) or ""):hl("MareDim"),
+						ui.Span(age and (" · " .. age) or ""):hl("MareSubtle"),
 						ui.Span(dir ~= "" and ("  " .. dir) or ""):hl("MareDim"),
 					}),
 				},
@@ -55,7 +79,10 @@ return function(ctx)
 		if p.session.id then
 			out[#out + 1] = meta(
 				"session",
-				(p.session.name and (p.session.name .. " ") or "") .. "(" .. string.sub(p.session.id, 1, 8) .. ")"
+				(p.session.name and (p.session.name .. " ") or "")
+					.. "("
+					.. (ctx.session and ctx.session:short_id(p.session.id) or string.sub(p.session.id, 1, 8))
+					.. ")"
 			)
 		end
 		local msg = p.status.message ~= "" and p.status.message or nil

@@ -4,6 +4,7 @@
 -- lazily read conversation tail of the highlighted row.
 return function(deps)
 	local msg_text, own_prompt = deps.msg_text, deps.own_prompt
+	local M = {}
 
 	--- "just now", "5m ago", "3h ago", "2d ago", else a date (Claude Code / Kimi pickers)
 	local function relative_time(ms)
@@ -38,7 +39,7 @@ return function(deps)
 	-- preview pane for a session row (multi-pane overlay, SPEC §6.3.1): the index fields at
 	-- once, the end of the conversation read only for the row the user is on (cached)
 	local tail_cache = {}
-	local function session_preview(s, with_tail)
+	local function session_preview(s, with_tail, short)
 		local meta = function(k, v)
 			return ui.Line({ ui.Span(("%-9s"):format(k)):hl("MareDim"), ui.Span(tostring(v or "")) })
 		end
@@ -47,7 +48,7 @@ return function(deps)
 			ui.Gap(1),
 			meta("updated", relative_time(s.updated or 0)),
 			meta("messages", s.messages or "?"),
-			meta("id", string.sub(s.id or "?", 1, 8)),
+			meta("id", (short or string.sub(s.id or "?", 1, 8)) .. "  " .. (s.id or "")),
 		}
 		if s.cwd then
 			items[#items + 1] = meta("cwd", s.cwd)
@@ -144,17 +145,36 @@ return function(deps)
 		return out
 	end
 
-	-- The /resume card (Kimi session-picker.ts:368-445 look, Codex resume_picker.rs:2558-2613
-	-- second line): rows of segment names, each segment `fn(s, info) -> text, hl` (nil: left
-	-- out; a row with nothing left is dropped). `session` config: `picker_card` (the rows),
-	-- `picker_segments` (add or replace segments). info = {current, open = peer name?, crashed}.
-	local DEFAULT_CARD = { { "title", "time", "mark" }, { "id", "dir", "branch" }, { "input" } }
+	-- /resume rows are looks — data: each look is rows of segment names (`sep` between them); a
+	-- segment is `fn(s, info) -> text, hl` or `-> { {text, hl}, … }` (nil: left out; a row with
+	-- nothing left is dropped). info = {current, open = peer name?, crashed, short = short id}.
+	-- `session` config: `picker_style` (the default look), `picker_looks` (add or replace looks),
+	-- `picker_segments` (add or replace segments). Sources (agents-ui lua-batch.md §5):
+	--   comfortable — Codex resume_picker.rs:2558-2613 (name / time ⌁ cwd branch) and Claude
+	--                 Code's list as observed (title / age · branch · …): two rows, the second dim
+	--   dense       — Codex resume_picker.rs:2638-2750 (one row: time, conversation)
+	--   cards       — Kimi session-picker.ts:368-445 (title time mark / id dir / › input)
+	local LOOKS = {
+		comfortable = {
+			{ "title", "mark" },
+			{ "time", "id", "dir", "branch", sep = " · " },
+		},
+		dense = { { "time_col", "title", "mark", "id" } },
+		cards = { { "title", "time", "mark" }, { "id", "dir", "branch" }, { "input" } },
+	}
+	M.LOOK_ORDER = { "comfortable", "dense", "cards" }
+
 	local SEGMENTS = {
+		-- the session's name, else its first prompt (Codex display_preview, resume_picker.rs:888)
 		title = function(s)
 			return mare.text.trunc_width(s.title or s.preview or "(empty)", 60), "MareText"
 		end,
 		time = function(s)
 			return relative_time(s.updated or 0), "MareMuted"
+		end,
+		-- Codex's dense table keeps the time in a column of its own
+		time_col = function(s)
+			return ("%-9s"):format(relative_time(s.updated or 0)), "MareMuted"
 		end,
 		-- the session open here, in another process (its peer registry entry), or one whose last
 		-- run never closed it (the resume's crash-recovery rule, SPEC §3.6 part four)
@@ -167,13 +187,23 @@ return function(deps)
 				return "⚠ crashed", "MareError"
 			end
 		end,
-		-- the whole id (Kimi): session ids are UUIDv7, whose first 8 digits are the creation
-		-- time and so the same for sessions started minutes apart
-		id = function(s)
-			return s.id or "?", "MareDim"
+		-- the shortest prefix (8+ digits) no other session shares: what `-r <id>` takes back
+		-- (git's short hashes; a UUIDv7's first 8 digits are its creation time)
+		id = function(_, info)
+			return info.short, "MareDim"
 		end,
+		-- the directory dim, its last component brighter (snacks.nvim picker/format.lua:87-105,
+		-- Telescope's path_display), after Codex's ⌁ (resume_picker.rs:74-75)
 		dir = function(s)
-			return s.cwd and ui.display_path(s.cwd, 40), "MareMuted"
+			if not s.cwd then
+				return nil
+			end
+			local p = ui.display_path(s.cwd, 40)
+			local head, base = p:match("^(.*[/\\])([^/\\]+)$")
+			if not base then
+				return { { "⌁ ", "MareDim" }, { p, "MareMuted" } }
+			end
+			return { { "⌁ ", "MareDim" }, { head, "MareDim" }, { base, "MareMuted" } }
 		end,
 		branch = function(s)
 			return s.git_branch and mare.text.trunc_width(s.git_branch, 24), "MareMuted"
@@ -184,19 +214,20 @@ return function(deps)
 		labels = function(s)
 			return s.labels and table.concat(s.labels, ", "), "MareAccent"
 		end,
-		-- the first prompt (what the index keeps), when the title isn't already it
+		-- the latest prompt (the index's last_input), when the title isn't already it
 		input = function(s)
-			if s.title and s.preview and s.preview ~= s.title then
-				return "› " .. mare.text.trunc_width((s.preview:gsub("%s+", " ")), 76), "MareDim"
+			local t = s.last_input or s.preview
+			if t and t ~= (s.title or s.preview) then
+				return "› " .. mare.text.trunc_width((t:gsub("%s+", " ")), 76), "MareDim"
 			end
 		end,
 	}
 
-	--- the card of session `s` at fork depth `depth`: one ui.Line per row with something in it
-	local function card_lines(s, depth, info, look)
+	--- the rows of session `s` at fork depth `depth` in `look` (its `rows`, `segments`)
+	local function look_lines(s, depth, info, look)
 		local segs = look.segments or {}
 		local lines = {}
-		for _, names in ipairs(look.card or DEFAULT_CARD) do
+		for _, names in ipairs(look.rows or LOOKS.comfortable) do
 			local spans = {}
 			for _, name in ipairs(names) do
 				local f = segs[name] or SEGMENTS[name]
@@ -206,10 +237,15 @@ return function(deps)
 					text, hl = ok and t or nil, h
 				end
 				if type(text) == "string" and text ~= "" then
+					text = { { text, hl } }
+				end
+				if type(text) == "table" and #text > 0 then
 					if #spans > 0 then
-						spans[#spans + 1] = ui.Span("  ")
+						spans[#spans + 1] = ui.Span(names.sep or "  "):hl("MareSubtle")
 					end
-					spans[#spans + 1] = hl and ui.Span(text):hl(hl) or ui.Span(text)
+					for _, p in ipairs(text) do
+						spans[#spans + 1] = p[2] and ui.Span(p[1]):hl(p[2]) or ui.Span(p[1])
+					end
 				end
 			end
 			if #spans > 0 then
@@ -224,13 +260,79 @@ return function(deps)
 		return lines
 	end
 
+	--- Ctrl+E: the highlighted session opened up in place (Codex render_expanded_session_details,
+	--- resume_picker.rs:2981-3018): its full id, times, place and its last input
+	local function expanded_lines(s, info)
+		local out = {}
+		local function add(k, v)
+			if v and v ~= "" then
+				out[#out + 1] = { k, tostring(v) }
+			end
+		end
+		add("Session", s.id .. (info.short and info.short ~= s.id and ("  (" .. info.short .. ")") or ""))
+		add("Created", s.created and (relative_time(s.created) .. " · " .. mare.date("%Y-%m-%d %H:%M", s.created)))
+		add("Updated", s.updated and (relative_time(s.updated) .. " · " .. mare.date("%Y-%m-%d %H:%M", s.updated)))
+		add("Directory", s.cwd)
+		add("Branch", s.git_branch)
+		add("Messages", s.messages)
+		add("Last input", s.last_input and mare.text.trunc_width((s.last_input:gsub("%s+", " ")), 100))
+		local lines = {}
+		for i, kv in ipairs(out) do
+			lines[i] = ui.Line({
+				ui.Span(i == #out and "  └ " or "  │ "):hl("MareSubtle"),
+				ui.Span(("%-11s"):format(kv[1] .. ":")):hl("MareDim"),
+				ui.Span(kv[2]):hl("MareMuted"),
+			})
+		end
+		return lines
+	end
+
+	--- the look named `name` (config looks first), as {rows, segments}
+	function M.look(name, cfg)
+		local mine = type(cfg.picker_looks) == "table" and cfg.picker_looks or {}
+		if name == "compact" then
+			name = "dense" -- the earlier name of the one-row look
+		end
+		return mine[name] or LOOKS[name] or LOOKS.comfortable
+	end
+
+	--- git-style short ids: for each id the shortest prefix of at least `min` (8) characters
+	--- that no other id in `ids` shares — sorted once, each compared with its neighbours
+	--- (O(n log n)); `-r <prefix>` and `/resume <prefix>` resolve it back
+	function M.short_ids(ids, min)
+		min = min or 8
+		local sorted = {}
+		for _, id in ipairs(ids) do
+			sorted[#sorted + 1] = id
+		end
+		table.sort(sorted)
+		local function common(a, b)
+			local n = 0
+			while n < #a and n < #b and a:byte(n + 1) == b:byte(n + 1) do
+				n = n + 1
+			end
+			return n
+		end
+		local out = {}
+		for i, id in ipairs(sorted) do
+			local need = min
+			if i > 1 and sorted[i - 1] ~= id then
+				need = math.max(need, common(sorted[i - 1], id) + 1)
+			end
+			if i < #sorted and sorted[i + 1] ~= id then
+				need = math.max(need, common(sorted[i + 1], id) + 1)
+			end
+			out[id] = id:sub(1, need)
+		end
+		return out
+	end
 	--- select items for picker rows: day headings (not selectable), then the sessions; a
 	--- "load more" row past `limit` (the first page shows at once) or when the index holds
 	--- `more` rows beyond the page
-	--- `look` = {cards, wide, card?, segments?, marks = {current, open = {[id] = peer name},
-	--- crashed = {[path] = true}}}: cards draw each session as its card (`lines`; the preview
-	--- only on a wide terminal); label and detail stay the search text either way, and in the
-	--- compact rows the mark ends the detail
+	--- `look` = {rows, segments?, wide, expanded = id?, short = {[id] = short id}, marks =
+	--- {current, open = {[id] = peer name}, crashed = {[path] = true}}}: each session is drawn
+	--- as the look's rows (`lines`; the preview only on a wide terminal, the highlighted one
+	--- opened up with Ctrl+E); label and detail stay the search text whatever the look
 	local function picker_items(rows, show_cwd, limit, deleting, more, look)
 		look = look or {}
 		local marks = look.marks or {}
@@ -279,17 +381,21 @@ return function(deps)
 				current = s.id ~= nil and s.id == marks.current,
 				open = s.id and (marks.open or {})[s.id],
 				crashed = (marks.crashed or {})[s.path],
+				short = (look.short or {})[s.id or ""] or string.sub(s.id or "?", 1, 8),
 			}
 			local mark = SEGMENTS.mark(s, info)
 			local indent = r.depth > 0 and (string.rep("  ", r.depth - 1) .. "  ↳ ") or "  "
 			local item = {
 				id = s.id,
 				label = (deleting and "✕ " or "") .. indent .. mare.text.trunc_width(label, 62 - 2 * r.depth),
-				detail = detail .. " · " .. string.sub(s.id or "?", 1, 8) .. (mark and (" · " .. mark) or ""),
-				preview = (not look.cards or look.wide) and session_preview(s, false) or nil,
+				detail = detail .. " · " .. info.short .. (mark and (" · " .. mark) or ""),
+				preview = look.wide and session_preview(s, false, info.short) or nil,
 			}
-			if look.cards then
-				item.lines = card_lines(s, r.depth, info, look)
+			item.lines = look_lines(s, r.depth, info, look)
+			if look.expanded and look.expanded == s.id then
+				for _, l in ipairs(expanded_lines(s, info)) do
+					item.lines[#item.lines + 1] = l
+				end
 			end
 			row(item, { session = s, current = info.current, open = info.open })
 		end
@@ -302,6 +408,9 @@ return function(deps)
 	end
 
 	return {
+		look = M.look,
+		short_ids = M.short_ids,
+		LOOK_ORDER = M.LOOK_ORDER,
 		relative_time = relative_time,
 		day_group = day_group,
 		session_preview = session_preview,

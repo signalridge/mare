@@ -77,22 +77,34 @@ return function(ctx)
 		local st = mare.fs.stat(path)
 		local t = tails[path]
 		if t and st and t.size == st.size and t.mtime == st.mtime then
-			return t.last, t.at
+			return t.last, t.at, t.activity
 		end
-		local last, at
+		local last, at, activity
 		for _, n in ipairs({ 4, 64 }) do
 			local ok, tail = pcall(mare.store.read_tail, path, n)
 			for _, e in ipairs(ok and tail or {}) do
 				if e.type == "state" then
 					last, at = e.state, e.timestamp
 				end
+				-- what it did last, in one line (Claude Code's agents view shows one per session;
+				-- Codex agent_status_feed.rs:140-200 summarises commands and tools the same way)
+				local m = e.type == "message" and e.message
+				if m and m.role == "assistant" then
+					for _, b in ipairs(type(m.content) == "table" and m.content or {}) do
+						if b.type == "text" and b.text ~= "" then
+							activity = b.text:match("[^\n]*[^%s\n][^\n]*") or activity
+						elseif b.type == "tool_call" then
+							activity = "● " .. tostring(b.name)
+						end
+					end
+				end
 			end
-			if last or not ok then
+			if (last and activity) or not ok then
 				break
 			end
 		end
-		tails[path] = { size = st and st.size, mtime = st and st.mtime, last = last, at = at }
-		return last, at
+		tails[path] = { size = st and st.size, mtime = st and st.mtime, last = last, at = at, activity = activity }
+		return last, at, activity
 	end
 
 	--- {members, runs, jobs, waiting}: members in first-seen order — runs oldest first, then
@@ -132,7 +144,8 @@ return function(ctx)
 				path = x.f.path,
 				started = x.h.created,
 			}
-			local last, at = marker(x.f.path)
+			local last, at, activity = marker(x.f.path)
+			m.activity = activity
 			if last == "closed" then
 				m.state = outcome[m.key] == false and "failed" or "done"
 			elseif last == "running" and (at or 0) < t0 then
