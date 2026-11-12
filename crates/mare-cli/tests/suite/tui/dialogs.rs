@@ -294,7 +294,8 @@ async fn an_approval_shows_and_answers_over_the_open_transcript() {
         let cfg = json!({ "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } });
         let mut t = Term::with(script, cfg, 100, 30).await;
         let cwd = t._env.cwd.clone();
-        let in_transcript = |s: &str| s.contains("Transcript (expanded)");
+        let in_transcript =
+            |s: &str| s.contains("Transcript (expanded) — ↑/↓ PgUp/PgDn g/G, / search, y copy, Esc to close");
 
         t.submit("write a").await;
         t.ctrl('t');
@@ -335,7 +336,8 @@ async fn the_ask_dialog_answers_over_a_transcript_search() {
         let cfg = json!({ "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } });
         let mut t = Term::with(script, cfg, 100, 30).await;
         let cwd = t._env.cwd.clone();
-        let in_transcript = |s: &str| s.contains("Transcript (expanded)");
+        let in_transcript =
+            |s: &str| s.contains("Transcript (expanded) — ↑/↓ PgUp/PgDn g/G, / search, y copy, Esc to close");
 
         t.submit("write c").await;
         t.ctrl('t');

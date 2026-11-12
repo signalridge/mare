@@ -82,9 +82,9 @@ impl App {
         let theme = self.theme();
         let w = self.width.saturating_sub(2).max(20);
         let frame = self.anim_frame();
-        let help = "↑/↓ PgUp/PgDn g/G, / search, y copy, Esc to close";
+        let help = self.view_default_help();
         if let Some((title, node)) = &self.transcript.src {
-            let help = self.view_keys_help().unwrap_or_else(|| help.to_string());
+            let help = self.view_keys_help().unwrap_or(help);
             let mut lines = vec![Line::styled(format!(" {title} — {help}"), theme.fg("dim")), Line::empty()];
             lines.extend(render_node(node, w, &theme, frame).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])));
             return lines;
@@ -168,8 +168,56 @@ impl App {
                 parts.push(format!("{} {}", keys.join("/"), k.label));
             }
         }
-        parts.push("↑/↓ PgUp/PgDn g/G, / search, y copy".into());
+        parts.push(self.view_scroll_help());
         Some(parts.join(" · "))
+    }
+
+    /// The label of the key bound to `action` in the transcript layer: the `preferred` key when
+    /// it is still bound to it (the header's usual wording), else the first key bound now.
+    fn view_key_label(&self, action: &str, preferred: &str) -> Option<String> {
+        let keys = self.keymap.keys_for(action, Layer::Transcript);
+        // a key whose stack holds the action still reaches it when the actions above decline
+        // (the agents plugin's Esc `agents.back` falls through to `view.back` outside its views)
+        let held = self.keymap.stack(Layer::Transcript, preferred).iter().any(|e| e.action == action);
+        let key = if held { preferred } else { keys.first().copied()? };
+        Some(match key {
+            "up" => "↑".into(),
+            "down" => "↓".into(),
+            "pageup" => "PgUp".into(),
+            "pagedown" => "PgDn".into(),
+            // Codex-style sentence hint: bare letters stay as typed (shift+g reads "G")
+            k => match k.strip_prefix("shift+") {
+                Some(c) if c.chars().count() == 1 => c.to_uppercase(),
+                _ if k.chars().count() == 1 => k.to_string(),
+                _ => mare_shared::bindings::key_label(k),
+            },
+        })
+    }
+
+    /// The scrolling and search keys every view has, from the transcript layer's bindings.
+    fn view_scroll_help(&self) -> String {
+        let pair = |a: (&str, &str), b: (&str, &str)| {
+            Some(format!("{}/{}", self.view_key_label(a.0, a.1)?, self.view_key_label(b.0, b.1)?))
+        };
+        let mut parts: Vec<String> = vec![];
+        parts.extend(pair(("view.up", "up"), ("view.down", "down")));
+        parts.extend(pair(("view.page_up", "pageup"), ("view.page_down", "pagedown")));
+        parts.extend(pair(("view.top", "g"), ("view.bottom", "shift+g")));
+        let mut groups = vec![parts.join(" ")];
+        for (action, key, word) in [("view.search", "/", "search"), ("view.copy", "y", "copy")] {
+            groups.extend(self.view_key_label(action, key).map(|k| format!("{k} {word}")));
+        }
+        groups.retain(|g| !g.is_empty());
+        groups.join(", ")
+    }
+
+    /// The built-in transcript views' header help (Ctrl+T and any overlay without its own keys).
+    fn view_default_help(&self) -> String {
+        let scroll = self.view_scroll_help();
+        match self.view_key_label("view.back", "esc") {
+            Some(k) => format!("{scroll}, {k} to close"),
+            None => scroll,
+        }
     }
 
     /// `mare.ui.transcript(title, node, { keys })`: a plugin's content in the overlay (opened, or
