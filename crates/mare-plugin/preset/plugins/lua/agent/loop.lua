@@ -164,24 +164,56 @@ return function(D)
 			-- Deltas are coalesced and emitted in chunks (≤ ~20/s), never per token: listeners
 			-- (UI, RPC, ACP) see the same text with far fewer calls into Lua (SPEC §3.1 / §6.2).
 			local pend, last_emit = nil, 0
+			local native, legacy = mare._stream_coalescer(), false
 			local function flush()
-				if pend then
-					local ev = pend
+				local ev
+				if legacy then
+					ev = pend
 					pend = nil
+				else
+					ev = native:take_pending()
+				end
+				if ev then
 					last_emit = mare.task.clock()
+					native:mark_emitted(last_emit)
 					ctx:emit("agent/stream", ev)
 				end
 			end
 			local function sink(ev)
 				local t = ev.type
 				if t == "text_delta" or t == "thinking_delta" or t == "tool_call_delta" then
+					local delta = ev.delta or ""
+					-- Preserve Lua's full equality/concatenation semantics for out-of-contract custom
+					-- provider events, including table IDs with __eq and values with __concat.
+					if not legacy and ((ev.id ~= nil and type(ev.id) ~= "string") or type(delta) ~= "string") then
+						pend = native:take_pending()
+						legacy = true
+					end
+					if not legacy then
+						if not native:append(t, ev.id, delta) then
+							flush()
+							if not legacy then
+								native:append_after_flush(t, ev.id, delta)
+							else
+								-- A synchronous listener can re-enter the sink during flush.
+								pend = pend or { type = t, id = ev.id, delta = "" }
+								pend.delta = pend.delta .. delta
+							end
+						end
+						if legacy then
+							if mare.task.clock() - last_emit >= 50 then
+								flush()
+							end
+						elseif native:due(mare.task.clock()) then
+							flush()
+						end
+						return
+					end
 					if pend and (pend.type ~= t or pend.id ~= ev.id) then
 						flush()
 					end
-					if not pend then
-						pend = { type = t, id = ev.id, delta = "" }
-					end
-					pend.delta = pend.delta .. (ev.delta or "")
+					pend = pend or { type = t, id = ev.id, delta = "" }
+					pend.delta = pend.delta .. delta
 					if mare.task.clock() - last_emit >= 50 then
 						flush()
 					end

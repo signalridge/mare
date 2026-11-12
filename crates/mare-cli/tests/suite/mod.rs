@@ -33,6 +33,7 @@ mod sandbox;
 mod session;
 mod shutdown_trees;
 mod status;
+mod stream_coalescing;
 mod subagents;
 mod task_select;
 mod tools;
