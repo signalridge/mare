@@ -4,9 +4,8 @@
 -- The totals belong to the session: a new session starts at 0; resuming one (in-process
 -- /resume, `-c`, `-r`, a fork) recounts them from every assistant message in its file, so
 -- nothing carries over from the session before. Requests outside the conversation (compaction
--- summaries, /btw) are added when the llm service reports them with `llm/usage`
--- {usage, model, provider, subscription, purpose}; they aren't in the session file, so a resumed
--- session counts only its conversation.
+-- summaries, /btw) are added when the llm service reports them with `llm/usage` and are
+-- recorded as custom entries in the originating session. Resume recounting is added separately.
 return {
 	name = "usage",
 	inject = { "llm" },
@@ -28,6 +27,15 @@ return {
 			last_cache_read = 0, -- prompt-cache prefix of the last request (compaction prunes after it)
 		}
 		local limits = {} -- provider -> latest rate-limit snapshot {primary, secondary, …, at}
+		local unassigned = {} -- late usage is kept in memory, never attributed to a different session
+
+		local function warn_unsaved(detail)
+			local text = "Usage was not saved and will be lost" .. (detail and (": " .. tostring(detail)) or "")
+			ctx:log("warn", text)
+			if mare.ui.connected() then
+				ui.notify(text, "warning")
+			end
+		end
 
 		local function cost_of(model, u)
 			local c = model and model.cost
@@ -131,8 +139,43 @@ return {
 			if type(ev) ~= "table" or type(ev.usage) ~= "table" or ev.purpose == "agent" then
 				return
 			end
+			local info = ctx.session and ctx.session.info and ctx.session:info() or nil
+			if ev.session_id and (not info or ev.session_id ~= info.id) then
+				unassigned[#unassigned + 1] = table.copy(ev)
+				warn_unsaved("the originating session is no longer active")
+				return
+			end
 			local model = ev.model and ctx.llm:resolve(ev.model) or ctx.llm:current()
 			add(ev.usage, model, ev.subscription, true)
+			if not info or not ev.session_id then
+				warn_unsaved("the originating session is unknown")
+			elseif not info.ephemeral and not info.readonly then
+				local model_id = type(ev.model) == "string" and (ev.model:match("^[^/]+/(.+)$") or ev.model) or ""
+				local data = {
+					id = mare.crypto.uuid(),
+					at = ev.at or mare.json.null,
+					purpose = ev.purpose or "other",
+					provider = ev.provider or "",
+					model = model_id,
+					subscription = ev.subscription == true,
+					usage = ev.usage,
+				}
+				local function write()
+					if not ctx.session.record then
+						return nil, "session recorder is unavailable"
+					end
+					local ok, saved, err =
+						pcall(ctx.session.record, ctx.session, "usage/side-v1", data, { persist = true })
+					if not ok then
+						return nil, saved
+					end
+					return saved, err
+				end
+				local saved, err = write()
+				if not saved then
+					warn_unsaved(err)
+				end
+			end
 			ctx:emit("usage/changed", U)
 		end)
 		ctx:on("llm/rate-limits", function(ev)

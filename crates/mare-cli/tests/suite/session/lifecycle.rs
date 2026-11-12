@@ -130,7 +130,7 @@ async fn new_cancels_and_drains_a_running_side_request_before_switching() {
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "U", h.service_table("usage").unwrap());
         h.prompt("old session", json!({})).await.unwrap();
-        let old_id: String = eval(&h, "return S:info(nil).id").await;
+        let (old_id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
         exec(&h, r#"
             SIDE_STARTED, SIDE_DONE, SIDE_CANCELLED = false, false, false
             L:register_provider(C, {
@@ -164,7 +164,13 @@ async fn new_cancels_and_drains_a_running_side_request_before_switching() {
         let (cancelled, side): (bool, i64) = eval(&h, "return SIDE_CANCELLED, U:totals(nil).side_requests").await;
         assert!(cancelled, "the old session's side request must receive cancellation");
         assert_eq!(side, 0, "late old-session usage must not enter new session totals");
+        h.prompt("new session", json!({})).await.unwrap();
+        let new_path: String = eval(&h, "return S:info(nil).path").await;
         h.shutdown().await;
+        let old_log = std::fs::read_to_string(old_path).unwrap();
+        let new_log = std::fs::read_to_string(new_path).unwrap();
+        assert!(old_log.contains("usage/side-v1") && old_log.contains("sideprobe"), "{old_log}");
+        assert!(!new_log.contains("usage/side-v1") && !new_log.contains("sideprobe"), "{new_log}");
     }).await
 }
 
@@ -179,7 +185,7 @@ async fn direct_session_switches_drain_side_requests_before_closing_the_old_log(
             global(&h, "L", h.service_table("llm").unwrap());
             global(&h, "TARGET", target.to_string_lossy().to_string());
             h.prompt("old session", json!({})).await.unwrap();
-            let old_id: String = eval(&h, "return S:info(nil).id").await;
+            let (old_id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
             exec(&h, r#"
                 SIDE_STARTED, SIDE_DONE, SIDE_CANCELLED = false, false, false
                 L:register_provider(C, {
@@ -214,6 +220,8 @@ async fn direct_session_switches_drain_side_requests_before_closing_the_old_log(
             assert_ne!(id, old_id, "{action}");
             assert!(done && cancelled, "{action}: side request must be cancelled and drained");
             h.shutdown().await;
+            let old_log = std::fs::read_to_string(old_path).unwrap();
+            assert!(old_log.contains("usage/side-v1") && old_log.contains("sideprobe"), "{action}: {old_log}");
         }
     }).await
 }

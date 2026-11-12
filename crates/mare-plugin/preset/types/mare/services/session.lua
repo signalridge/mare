@@ -6,8 +6,9 @@ local SessionService = {}
 --- A plugin's own record ({type="custom", kind, data}); outside the message tree.
 ---@param kind string
 ---@param data table
+---@param opts? {persist?: boolean} create the session file for this record when needed
 ---@return boolean|nil, string? err
-function SessionService:record(kind, data) end
+function SessionService:record(kind, data, opts) end
 ---@param kind string
 ---@return table[]
 function SessionService:records(kind) end

@@ -73,6 +73,17 @@ return function(D)
 				break
 			end
 		end
+		-- Usage belongs to the branch point captured when the side request started.
+		-- The custom entry has no tree id; its data id stays stable in the fork.
+		local side_usage = {}
+		for _, e in ipairs(S.list) do
+			if e.type == "custom" and e.kind == "usage/side-v1" and type(e.data) == "table" then
+				local at = e.data.at
+				if at == nil or at == mare.json.null or on_path[at] then
+					side_usage[#side_usage + 1] = table.copy(e)
+				end
+			end
+		end
 		local sandbox = S.sandbox_mode
 		reset()
 		if opts.id then
@@ -98,6 +109,9 @@ return function(D)
 					end
 				end
 			end
+		end
+		for _, e in ipairs(side_usage) do
+			add(e, false)
 		end
 		local now = mare.task.now()
 		for id, l in pairs(labels) do

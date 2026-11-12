@@ -18,16 +18,15 @@ return function(D)
 		ctx:emit("session/named", { name = name })
 		return true
 	end
-	--- record(kind, data) -> true | nil, err: a plugin's own entry ({type="custom", kind, data}),
-	--- outside the message tree (no id, the leaf does not move). Written only once the session
-	--- file exists, so recording alone never creates a session.
-	function session.record(_, _, kind, data)
+	--- record(kind, data, opts?) -> true | nil, err: a plugin's own entry outside the message
+	--- tree. By default recording alone never creates a session; opts.persist creates it.
+	function session.record(_, _, kind, data, opts)
 		-- approval records pass the unified redactor before they're written (SPEC §3.3.1)
 		if type(kind) == "string" and (kind:find("^permission/") or kind:find("^approval/")) then
 			data = mare.text.redact(data)
 		end
 		local e = { type = "custom", kind = kind, data = data, timestamp = mare.task.now() }
-		return add(e, S.file ~= nil)
+		return add(e, S.file ~= nil or (type(opts) == "table" and opts.persist == true))
 	end
 	--- records(kind) -> data list of this kind among the loaded entries (file order)
 	function session.records(_, _, kind)
