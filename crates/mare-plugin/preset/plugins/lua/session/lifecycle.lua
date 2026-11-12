@@ -90,7 +90,7 @@ return function(D)
 				or locked and "this session is open in another mare process"
 				or ("this session file is damaged and was left untouched (" .. msg .. ")")
 			if not mare.ui.connected() then
-				error(hint .. ": fork it (/fork) or view it read-only from the TUI", 0)
+				error(hint .. ": reopen it in the TUI and choose Fork or View read-only", 0)
 			end
 			local i = ui.select({
 				title = hint,

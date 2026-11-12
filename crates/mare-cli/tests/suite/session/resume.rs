@@ -57,6 +57,7 @@ async fn damaged_session_is_not_resumed_writable_and_left_untouched() {
             eval(&h, "local ok, e = pcall(S.load, S, nil, PATH); return ok, tostring(e)").await;
         assert!(!ok);
         assert!(err.contains("damaged") && err.contains("read-only"), "headless offers fork / read-only: {err}");
+        assert!(err.contains("choose Fork") && !err.contains("/fork"), "{err}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), body, "file bytes unchanged");
         h.shutdown().await;
     })
@@ -92,7 +93,7 @@ async fn session_locked_by_another_holder_is_not_resumed_writable() {
 
 /// A read-only view (the session is locked by another process) is a calm state: one notice
 /// when it opens, then turns run in memory with no write-failed error per turn; a tool with
-/// side effects is refused with a result that names /fork, read-only tools still run, and
+/// side effects is refused with a result explaining how to reopen and fork, read-only tools still run, and
 /// nothing reaches the file or the index.
 #[tokio::test]
 async fn a_read_only_view_runs_turns_in_memory_and_refuses_side_effects() {
@@ -129,7 +130,7 @@ async fn a_read_only_view_runs_turns_in_memory_and_refuses_side_effects() {
         assert!(ok, "{err}");
         let n = notices(&h).await;
         assert_eq!(n.matches("read-only view — nothing is saved").count(), 1, "{n}");
-        assert!(n.contains("/fork"), "{n}");
+        assert!(n.contains("reopen the original session") && n.contains("choose Fork") && !n.contains("/fork"), "{n}");
         let rows_before: String =
             eval(&h, r#"return mare.json.encode((mare.store.index_read({ scope = "all", archived = "any" })))"#).await;
         for text in ["go", "and again"] {
@@ -152,7 +153,13 @@ async fn a_read_only_view_runs_turns_in_memory_and_refuses_side_effects() {
         )
         .unwrap();
         let write = &results.iter().find(|(name, _)| name == "write").unwrap().1;
-        assert!(write.contains("read-only view") && write.contains("/fork"), "{write}");
+        assert!(
+            write.contains("read-only view")
+                && write.contains("reopen the original session")
+                && write.contains("choose Fork")
+                && !write.contains("/fork"),
+            "{write}"
+        );
         let ls = &results.iter().find(|(name, _)| name == "ls").unwrap().1;
         assert!(!ls.contains("blocked"), "read-only tools still run: {ls}");
         let quiet: String = eval(&h, "return table.concat(NOTICES, '\\n')").await;

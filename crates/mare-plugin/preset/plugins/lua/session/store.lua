@@ -270,8 +270,8 @@ return function(D)
 				S.entries[entry.id] = nil
 			end
 		end
-		-- a read-only view keeps what happens in memory only (/fork carries it into a new
-		-- session): nothing is written, and no write error per record either
+		-- a read-only view keeps what happens in memory only: nothing is written, and no write
+		-- error is emitted per record either
 		if S.readonly then
 			table.insert(S.list, entry)
 			return true
