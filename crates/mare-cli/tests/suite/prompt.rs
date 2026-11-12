@@ -1,12 +1,12 @@
 //! System prompt assembly (SPEC §3.3, §5.5): the assembled prompt for each configuration is
-//! compared byte for byte with a golden file (`tests/fixtures/prompt/<case>.txt`) captured from the
+//! compared byte for byte with a golden file (`tests/fixtures/prompt/<case>.txt`; Windows' own
+//! where its prompt differs, see `golden_path`) captured from the
 //! pre-registry code, so moving sections between plugins can't change what the model sees.
 //! `MARE_BLESS_PROMPTS=1` rewrites the golden files instead of comparing.
 //!
 //! Only `default.txt` is the whole prompt. Every other case stores just what differs from it
 //! (a line diff, see `golden_diff`), so changing default wording blesses one file, while each
 //! section variant is still guarded line for line.
-#![cfg(unix)]
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -44,8 +44,19 @@ fn normalize(env: &TestEnv, text: &str) -> String {
     out
 }
 
+/// A case's golden file. Windows' prompt lists the `powershell` tool and its guidelines beside
+/// `bash`, says how Git Bash takes paths, and inside the sandbox points at `powershell` (product
+/// behaviour, SPEC §5.9): there a case reads `prompt/windows/<case>.txt` when the line diff
+/// against Windows' own `default.txt` differs from the shared one (and blessing writes there).
+fn golden_path(case: &str) -> String {
+    let dir = format!("{}/tests/fixtures/prompt", env!("CARGO_MANIFEST_DIR"));
+    let windows = format!("{dir}/windows/{case}.txt");
+    let own = std::env::var_os("MARE_BLESS_PROMPTS").is_some() || std::path::Path::new(&windows).exists();
+    if cfg!(windows) && own { windows } else { format!("{dir}/{case}.txt") }
+}
+
 fn golden(case: &str, actual: &str) {
-    let path = format!("{}/tests/fixtures/prompt/{case}.txt", env!("CARGO_MANIFEST_DIR"));
+    let path = golden_path(case);
     if std::env::var_os("MARE_BLESS_PROMPTS").is_some() {
         write(std::path::Path::new(&path), actual);
         return;
@@ -58,7 +69,7 @@ fn golden(case: &str, actual: &str) {
 /// `-removed` / `+added` lines, each headed by the unchanged line it follows. Together with the
 /// default golden this fixes every byte of the case's prompt.
 fn golden_diff(case: &str, actual: &str) {
-    let base_path = format!("{}/tests/fixtures/prompt/default.txt", env!("CARGO_MANIFEST_DIR"));
+    let base_path = golden_path("default");
     let base = std::fs::read_to_string(&base_path).unwrap_or_else(|e| panic!("{base_path}: {e}"));
     golden(case, &line_diff(&base, actual));
 }
