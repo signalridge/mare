@@ -74,6 +74,7 @@ pub const CORE_OPTIONS: &[&str] = &[
     "working_indicator",
     "favorite_models",
     "trust_default",
+    "watchdog_ms",
 ];
 
 /// Environment layer: `MARE_<OPTION>` for every core option (value parsed as JSON, else string:

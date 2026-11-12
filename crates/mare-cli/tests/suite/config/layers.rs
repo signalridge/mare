@@ -153,3 +153,47 @@ async fn config_views_redact_sensitive_values_without_changing_config() {
     })
     .await
 }
+
+#[tokio::test]
+async fn perf_from_init_lua_reaches_the_merged_config() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.o.perf = { markdown_cache = 7 }").unwrap();
+        let h = env.host().user_config(true).no_session().build().await;
+        // the event loop reads this merged value (not the CLI layer)
+        assert_eq!(h.kernel.config()["perf"]["markdown_cache"], 7);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn perf_from_env_reaches_the_merged_config() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_PERF", r#"{"wrap_cache":9}"#);
+        let h = env.host().user_config(true).no_session().build().await;
+        assert_eq!(h.kernel.config()["perf"]["wrap_cache"], 9);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn watchdog_ms_in_init_lua_warns_but_is_not_a_typo() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.o.watchdog_ms = 500").unwrap();
+        env.set_var("MARE_WATCHDOG_MS", "20000");
+        let h = env.host().user_config(true).no_session().build().await;
+        let joined = eval::<Vec<String>>(&h, "return mare.config_warnings()").await.join("\n");
+        assert!(joined.contains("watchdog_ms only takes effect via --set or MARE_WATCHDOG_MS"), "{joined}");
+        assert!(!joined.contains("unknown option"), "{joined}");
+        // the env layer carries it too (the watchdog itself reads MARE_WATCHDOG_MS at VM start)
+        assert_eq!(h.kernel.config()["watchdog_ms"], 20000);
+        h.shutdown().await;
+    })
+    .await
+}

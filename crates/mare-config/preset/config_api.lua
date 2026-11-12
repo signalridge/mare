@@ -56,6 +56,7 @@ mare.options = mare.options or {
   working_indicator = { default = "spinner", desc = "the working line: a preset (spinner | codex | cc | kimi | combined | shimmer | pulse | dots) optionally followed by element overrides \"combined,glyph=braille,label=accent,time=codex,tokens=on,esc=on,sep=dot\"; or a table { preset = …, glyph = …, …, verbs = { thinking, responding, tool, exploring } }; everything holds still under reduce_motion" },
   favorite_models = { type = "table", desc = "models (provider/id or alias) the model-cycle key steps through; without it, the recently used models" },
   trust_default = { type = "string", default = "ask", desc = "project trust for a folder with no saved decision (after --approve/--no-approve and trust/resolve plugins): ask|trust|distrust" },
+  watchdog_ms = { type = "number", default = 10000, desc = "per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect)" },
 }
 -- structural keys written by config functions (not user-facing options)
 local STRUCT = {
@@ -129,6 +130,9 @@ local function check_option(name, value)
   end
   if value ~= nil and o.type and luatype(value) ~= o.type then
     warn(("option `%s` expects a %s, got %s"):format(name, o.type, luatype(value)))
+  end
+  if name == "watchdog_ms" and value ~= nil then
+    warn("watchdog_ms only takes effect via --set or MARE_WATCHDOG_MS (the watchdog starts before init.lua)")
   end
   return true
 end
