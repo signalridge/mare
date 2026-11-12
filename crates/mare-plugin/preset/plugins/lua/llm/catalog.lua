@@ -4,11 +4,16 @@ return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local providers, models, overrides, llm = D.providers, D.models, D.overrides, D.llm
 
+	--- `max_output_default`: the model's max_output is the provider's fallback, not a known limit
+	--- (the Responses wire then sends no output cap); a configured max_output clears it
 	local function apply_overrides(m)
 		local o = overrides[m.ref]
 		if o then
 			for k, v in pairs(o) do
 				m[k] = v
+			end
+			if o.max_output ~= nil then
+				m.max_output_default = nil
 			end
 		end
 		return m
@@ -44,6 +49,7 @@ return function(D)
 					listed = true,
 					context_window = tonumber(l.context_window) or p.default_context or 128000,
 					max_output = tonumber(l.max_output) or p.default_max_output or 16384,
+					max_output_default = tonumber(l.max_output) == nil or nil,
 					reasoning = l.reasoning,
 					efforts = type(l.efforts) == "table" and l.efforts or nil,
 					input = type(l.input) == "table" and l.input or nil,

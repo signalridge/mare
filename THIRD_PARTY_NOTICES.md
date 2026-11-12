@@ -770,3 +770,32 @@ The `[eventsource-parser]` cases in `crates/mare-binding/src/sse/tests.rs` are t
 eventsource-parser 4.1.3 (https://github.com/rexxars/eventsource-parser, commit
 f46b5575f72682527ed936763983bdda0e1283f5, `test/parse.test.ts`, `test/fixtures.ts`).
 Copyright (c) 2026 Espen Hovlandsdal, MIT License (same text as above).
+
+## Kimi Code — default system prompt (MIT License)
+
+The default system prompt sections `approach`, `rules` and `output` of
+`crates/mare-plugin/preset/plugins/` (the prompt text registered by `lua/context/persona.lua` and
+`lua/context/rules.lua`) reuse, verbatim or lightly adapted, sentences of Kimi Code's
+`packages/agent-core-v2/src/app/agentProfileCatalog/system.md` (lines 9, 13, 15, 17, 21, 23, 25,
+41, 45, 47, 49; the verification sentence at line 47 is shortened) and of
+`packages/agent-core-v2/src/app/agentProfileCatalog/profile-shared.ts` (`DEFAULT_REPLY_STYLE_GUIDE`,
+line 110). The compaction sentence in `output` is reworded after `system.md` line 55.
+Copyright (c) 2026 Moonshot AI, MIT License (full text in the Kimi Code log-redaction section above).
+
+## DeepSeek Harness (dsh) — default persona sentence (MIT License)
+
+The persona sentence of the default system prompt ("You are a coding agent powered by the {{model}}
+model, running in mare.", `crates/mare-plugin/preset/plugins/lua/context/persona.lua`) adapts the
+`personaPrefix` of dsh's `packages/bundle/headless/cordis.patch.yml` (lines 9-12), with "running
+in mare" added.
+Copyright (c) 2026 DeepSeek, MIT License (license text in the dsh section above).
+
+## OpenAI Codex — default system prompt (Apache License 2.0)
+
+The `approach` and `deliverables` sections of mare's default system prompt, and one sentence of
+`output` (`crates/mare-plugin/preset/plugins/lua/context/persona.lua`, `lua/context/rules.lua`),
+are adapted from the `base_instructions` of the gpt-5.5 entry in Codex's
+`codex-rs/models-manager/models.json` (sections "Autonomy and persistence", "Frontend guidance" and
+"Working with the user"). The text was modified: rewritten from first person into imperative
+sentences, shortened and merged, the sentence about `exec_command` removed.
+Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).

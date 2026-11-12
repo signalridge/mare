@@ -186,5 +186,33 @@ return function(D)
 		return d == "allow" or d == "allow_session" or d == "allow_amend"
 	end
 
-	return { policy_version = policy_version, snapshot_hash = snapshot_hash, approve = approve, granted = granted }
+	--- the tool result the model reads for a denied approval (prompt design §2.4, the texts of
+	--- the glm A/B cell D): the user's decline and the headless one say not to retry or work
+	--- around it; the recorded `reason` stays as it is (events, session, sub-agent hosts)
+	local DECLINED, DECLINED_WHY = "declined by the user", "^declined by the user: (.*)$"
+	local HEADLESS = "approval required but nobody can answer (headless)"
+	local NO_RETRY = "Do not retry it unchanged or work around it; adjust your approach or ask the user."
+	local function denied_text(reason)
+		reason = tostring(reason or "not approved")
+		if reason == HEADLESS then
+			return "Tool call denied: approval was required but nobody can answer in this mode;"
+				.. " do not retry — report what you could not do."
+		elseif reason == DECLINED then
+			return "Tool call denied by the user. " .. NO_RETRY
+		end
+		local why = reason:match(DECLINED_WHY)
+		if why then
+			why = why:gsub("[%.%s]+$", "")
+			return ("Tool call denied by the user: %s. %s"):format(why, NO_RETRY)
+		end
+		return "Tool call denied: " .. reason
+	end
+
+	return {
+		policy_version = policy_version,
+		snapshot_hash = snapshot_hash,
+		approve = approve,
+		granted = granted,
+		denied_text = denied_text,
+	}
 end

@@ -146,12 +146,14 @@ return function(D)
 		idempotent = true, -- writing the same content twice leaves the same file
 		snippet = "Create or overwrite files",
 		guidelines = { "Use write only for new files or complete rewrites." },
-		description = "Write content to a file, creating parent directories. To overwrite an existing file, read it first.",
+		-- the second sentence: the glm A/B cell T (prompt design §2.2), against truncated writes
+		description = "Write content to a file, creating parent directories. To overwrite an existing file, read it first."
+			.. " `content` is written exactly as given — always the complete file, never a placeholder or an excerpt.",
 		parameters = {
 			type = "object",
 			properties = {
 				path = { type = "string", description = "File path" },
-				content = { type = "string", description = "Full file content" },
+				content = { type = "string", description = "The complete file content." },
 			},
 			required = { "path", "content" },
 		},

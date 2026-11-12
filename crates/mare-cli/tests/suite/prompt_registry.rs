@@ -176,9 +176,11 @@ async fn a_sub_agent_has_its_own_scoped_sections() {
         global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
         let (ok, text) = try_prompt(&h, "").await;
         assert!(ok, "{text}");
-        assert!(text.starts_with("CHILD PERSONA for echo\n\n<extra>\nEXTRA\n</extra>\n\n<tools>"), "{text}");
+        // `extra` sorts beside the default `approach` (both order 50, then by tag)
+        assert!(text.starts_with("CHILD PERSONA for echo\n\n<approach>"), "{text}");
+        assert!(text.contains("</approach>\n\n<extra>\nEXTRA\n</extra>\n\n<deliverables>"), "{text}");
         assert!(text.contains("<rules>\nCHILD RULES\n</rules>") && !text.contains("Be concise"), "{text}");
-        assert!(!text.contains("You are a coding assistant"), "{text}");
+        assert!(!text.contains("You are a coding agent"), "{text}");
         // a named-agent section applies to that agent only; this VM's prompt is built for its own
         let (ok, text) =
             try_prompt(&h, r#"CX:section(RC, { name = "named", agent = "other", text = "FOR OTHER" })"#).await;

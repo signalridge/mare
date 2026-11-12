@@ -23,7 +23,7 @@ x-api-key: <absent>
 anthropic-version: <absent>
 accept: text/event-stream
 x-opencode-session: sess-golden
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"crouton-alpha-free","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":32000,"model":"crouton-alpha-free","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # opencode-go/glm-5.3-flash session off
 POST /gw/anthropic/v1/messages

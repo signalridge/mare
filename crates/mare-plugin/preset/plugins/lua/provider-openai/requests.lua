@@ -142,6 +142,12 @@ return function(D)
 		if #tools > 0 then
 			body.tools = tools
 		end
+		-- the main loop's cap, min(max_output, window room), before the parameters so an option
+		-- can raise it (`at_least`); an explicit cap (compaction) still wins below. Never for the
+		-- ChatGPT login (Codex sends none); `drop_fields` turns it off per endpoint
+		if not codex and not req.max_tokens then
+			body.max_output_tokens = M.output_cap(model, body.instructions, body.input, body.tools)
+		end
 		-- the model's parameters (effort → reasoning.effort, verbosity → text.verbosity, only
 		-- for models that have them; Codex client.rs); reasoning.summary only when the model
 		-- supports summaries; no service_tier

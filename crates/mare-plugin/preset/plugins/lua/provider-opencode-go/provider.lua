@@ -243,6 +243,10 @@ return function(D)
 				context_window = 1000000,
 				max_output = 131072,
 				reasoning = true,
+				-- the model layer's default effort (prompt design §1.5.2): medium, chosen by the
+				-- glm A/B — high wins on quality, but with the default prompt it multiplies
+				-- thinking and cost (~4-5x, one 19-minute runaway); `/effort high` when wanted
+				params = { effort = "medium" },
 				cost = { input = 0.15, output = 0.50, cache_read = 0.03, cache_write = 0 },
 			},
 			{
