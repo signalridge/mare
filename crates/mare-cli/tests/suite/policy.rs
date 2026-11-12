@@ -288,6 +288,47 @@ async fn native_lua_file_apis_check_the_process_cwd() {
 }
 
 #[tokio::test]
+async fn require_cannot_load_an_unreadable_absolute_module_path() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugin = env.config_dir().join("plugins/require-probe");
+        std::fs::create_dir_all(plugin.join("lua")).unwrap();
+        std::fs::write(plugin.join("init.lua"), "return { name = 'require-probe', apply = function() end }").unwrap();
+        std::fs::write(plugin.join("lua/allowed.lua"), "return 'allowed'").unwrap();
+        let outside = tempfile::Builder::new().prefix("s8-module-").tempdir().unwrap();
+        let module = outside.path().join("secret.lua");
+        std::fs::write(&module, "return 'secret'").unwrap();
+        let module_name = outside.path().join("secret");
+        let script = json!([{ "tool_calls": [{ "name": "require_policy", "arguments": {} }] }, { "text": "done" }]);
+        let h = env.host().faux(script).user_plugins().no_session().build().await;
+        expose(&h);
+        global(&h, "MODULE", module_name.to_string_lossy().to_string());
+        global(&h, "PLUGIN_ROOT", plugin.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"
+            mare.proc.sandbox.set_current({ level = "workspace-write", restrict_read = true,
+                reads_pinned = true, readable = { ".", PLUGIN_ROOT } })
+            T:register(C, "require_policy", {
+                description = "x", parameters = { type = "object", properties = {} },
+                execute = function()
+                    local allowed = require("allowed")
+                    return "allowed=" .. allowed .. ",require=" .. tostring(pcall(require, MODULE))
+                end,
+            })
+        "#,
+        )
+        .await;
+        let dump = h.prompt("go", json!({})).await.unwrap().to_string();
+        assert!(dump.contains("allowed=allowed,require=false"), "{dump}");
+        let trusted: String = eval(&h, "return require(MODULE)").await;
+        assert_eq!(trusted, "secret");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn policy_hook_timeout_denies_the_tool() {
     local(async {
         let env = TestEnv::new().await;

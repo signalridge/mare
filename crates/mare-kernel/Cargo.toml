@@ -12,6 +12,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+mare-binding.workspace = true
 mare-shared.workspace = true
 mlua.workspace = true
 tokio.workspace = true

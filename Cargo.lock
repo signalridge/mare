@@ -2015,6 +2015,7 @@ name = "mare-kernel"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "mare-binding",
  "mare-shared",
  "mlua",
  "serde_json",
