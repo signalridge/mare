@@ -68,6 +68,13 @@ pub fn main() -> Result<()> {
         let args: Vec<String> = std::env::args().skip(2).collect();
         std::process::exit(mare_binding::winsandbox::runner_main(&args));
     }
+    // `mare __netns-proxy …`: inside bubblewrap's network namespace, the loopback bridge to the
+    // sandbox proxy, then the confined command (Linux `net_proxy`)
+    #[cfg(target_os = "linux")]
+    if std::env::args().nth(1).as_deref() == Some(mare_binding::ossandbox::NETNS_ARG) {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(mare_binding::ossandbox::netns_main(&args));
+    }
     // `mare __sandbox-selftest …`: the enhanced tier's self-test, run inside the sandbox
     if std::env::args().nth(1).as_deref() == Some(mare_binding::winsandbox_user::SELFTEST_ARG) {
         let args: Vec<String> = std::env::args().skip(2).collect();
