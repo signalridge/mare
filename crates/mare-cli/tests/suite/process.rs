@@ -233,11 +233,27 @@ async fn foreground_timeout_moves_the_command_to_the_background() {
 #[tokio::test]
 #[ignore = "manual acceptance: runs a real command for over 120 seconds"]
 async fn default_timeout_backgrounds_a_command_over_two_minutes_and_wakes_agent() {
+    sandboxed_background_acceptance(None).await;
+}
+
+/// Exercise the same sandbox and handoff assertions without waiting for the default timeout.
+#[tokio::test]
+async fn sandboxed_background_acceptance_with_short_timeout() {
+    sandboxed_background_acceptance(Some(2_000)).await;
+}
+
+async fn sandboxed_background_acceptance(timeout_ms: Option<u64>) {
     local(async {
         let env = TestEnv::new().await;
+        let sleep_seconds = if timeout_ms.is_some() { 1 } else { 20 };
+        let limit = timeout_ms.unwrap_or(120_000);
+        let command = format!("if (printf forbidden > .mare-long-job-write-attempt) 2>/dev/null; then echo long-job-write-unexpected; else echo long-job-write-denied; fi; echo long-job-started; i=0; while [ ! -f .mare-long-job-release ]; do sleep {sleep_seconds}; i=$((i+1)); echo progress-$i; done; echo long-job-finished");
+        let mut arguments = json!({ "command": command });
+        if let Some(ms) = timeout_ms {
+            arguments["timeout_ms"] = json!(ms);
+        }
         let script = json!([
-            { "tool_calls": [{ "name": "bash", "arguments": {
-                "command": "echo long-job-started; i=0; while [ ! -f .mare-long-job-release ]; do sleep 20; i=$((i+1)); echo progress-$i; done; echo long-job-finished" } }] },
+            { "tool_calls": [{ "name": "bash", "arguments": arguments }] },
             { "text": "waiting for the background job" },
             { "text": "background job completion received" }
         ]);
@@ -247,6 +263,11 @@ async fn default_timeout_backgrounds_a_command_over_two_minutes_and_wakes_agent(
         let (preset, level): (String, String) = eval(&h, r#"local p = mare.proc.sandbox.current()
             return PERMS:preset(), p and p.level or "none""#).await;
         assert_eq!((preset.as_str(), level.as_str()), ("read-only", "read-only"), "UNVERIFIED: default permission/sandbox is not active");
+        let (code, enforced): (String, String) = eval(&h, r#"local r = mare.proc.run({ cmd = "sh",
+            args = { "-c", "printf forbidden > .mare-long-job-write-probe" }, sandbox = { level = "read-only" } })
+            return tostring(r.code), r.sandbox and table.concat(r.sandbox.enforced, ",") or "none""#).await;
+        assert!(code != "0" && enforced.contains("fs_write") && !env.cwd.join(".mare-long-job-write-probe").exists(),
+            "UNVERIFIED: read-only sandbox write restriction not demonstrated: code={code}, enforced={enforced}");
         let started = std::time::Instant::now();
         let res = tokio::time::timeout(std::time::Duration::from_secs(150), h.prompt("run the long job", json!({})))
             .await
@@ -265,13 +286,17 @@ async fn default_timeout_backgrounds_a_command_over_two_minutes_and_wakes_agent(
         assert!(enforced.iter().any(|cap| cap == "fs_write"),
             "UNVERIFIED: long bash call did not enforce write restrictions: {result}");
         let results = result["content"][0]["text"].as_str().expect("long bash call returned no text");
-        assert!(results.contains("[still running after 120000ms; moved to background job bash-"), "{results}");
+        assert!(results.contains("long-job-write-denied") && !results.contains("long-job-write-unexpected"), "{results}");
+        assert!(!env.cwd.join(".mare-long-job-write-attempt").exists(), "the long bash call wrote the protected file");
+        assert!(results.contains(&format!("[still running after {limit}ms; moved to background job bash-")), "{results}");
         assert!(results.contains("long-job-started"), "{results}");
-        for i in 1..=5 {
+        let progress_count = if timeout_ms.is_some() { 1 } else { 5 };
+        for i in 1..=progress_count {
             assert!(results.contains(&format!("progress-{i}")), "{results}");
         }
-        assert!(started.elapsed() >= std::time::Duration::from_secs(120));
-        let job = results.split("[still running after 120000ms; moved to background job ").nth(1)
+        assert!(started.elapsed() >= std::time::Duration::from_millis(limit));
+        let marker = format!("[still running after {limit}ms; moved to background job ");
+        let job = results.split(&marker).nth(1)
             .and_then(|s| s.split(']').next()).expect("missing background job id");
         assert!(job.starts_with("bash-"), "{job}");
         global(&h, "LONG_JOB", job.to_string());
