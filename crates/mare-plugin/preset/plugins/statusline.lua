@@ -84,7 +84,8 @@ return {
 						return string.match(h, "ref: refs/heads/(%S+)") or string.sub(h, 1, 7)
 					end
 				end
-				dir = string.match(dir, "^(.*)/[^/]*$")
+				-- the parent: Windows paths use `\` (and may mix in `/`), as in context/instructions.lua
+				dir = string.match(dir, mare.os == "windows" and "^(.*)[/\\][^/\\]*$" or "^(.*)/[^/]*$")
 			end
 			return nil
 		end

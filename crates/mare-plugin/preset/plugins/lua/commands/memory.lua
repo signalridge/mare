@@ -6,13 +6,18 @@
 -- The system prompt is built once per session (prompt caching, SPEC §5.5): an added note
 -- reaches the model from the next session (/new) on, and the command says so.
 
+-- a path's parent directory: Windows paths (mare.cwd, the context plugin's file paths) use `\`
+-- and may mix in `/`; elsewhere `\` is an ordinary file name character (as in
+-- context/instructions.lua)
+local PARENT = mare.os == "windows" and "^(.*)[/\\][^/\\]+$" or "^(.*)/[^/]+$"
+
 local function project_root()
 	local d = mare.cwd
 	while d and d ~= "" do
 		if mare.fs.exists(d .. "/.git") then
 			return d
 		end
-		d = string.match(d, "^(.*)/[^/]+$")
+		d = string.match(d, PARENT)
 	end
 	return mare.cwd
 end
@@ -60,7 +65,7 @@ return function(ctx, args)
 	local root = project_root()
 	for _, f in ipairs(files) do
 		have_user = have_user or f.scope == "user"
-		have_root = have_root or (string.match(f.path, "^(.*)/[^/]+$") == root)
+		have_root = have_root or (string.match(f.path, PARENT) == root)
 		items[#items + 1] = {
 			label = ui.display_path(f.path, 60),
 			detail = ("%s · %d bytes%s"):format(
