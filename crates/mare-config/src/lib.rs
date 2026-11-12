@@ -220,6 +220,13 @@ mod tests {
         assert_eq!(listed, registered);
     }
 
+    /// `MARE_SESSION_*` is what the host injects into child processes (SPEC §3.6 part two.6):
+    /// no core option may make it part of the config env layer.
+    #[test]
+    fn no_option_reads_the_injected_session_variables() {
+        assert!(!CORE_OPTIONS.iter().any(|o| o.starts_with("session")), "{CORE_OPTIONS:?}");
+    }
+
     #[test]
     fn env_values_parse_as_json_or_string() {
         assert_eq!(parse_value("true"), Ok(Value::Bool(true)));

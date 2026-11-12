@@ -133,7 +133,7 @@
 mare.status = {}
 --- Run a command when the unified state changes ("status"), on session start/resume/fork/switch
 --- ("session") and on exit ("exit", awaited with a timeout). The state goes to stdin as JSON and
---- into MARE_STATE, MARE_MESSAGE, MARE_SESSION_ID, MARE_SESSION_PATH, MARE_CWD, MARE_MODEL.
+--- into MARE_STATE, MARE_MESSAGE, MARE_SESSION_ID, MARE_SESSION_PATH, MARE_CWD, MARE_SESSION_MODEL.
 --- "status" runs are coalesced (at most one per throttle_ms, latest state wins) and skipped when
 --- state and message are unchanged; a run is killed after timeout_ms; failures are only logged.
 ---@param def {on?: ("status"|"session"|"exit")[], cmd: string[]|fun(s: mare.Status): string[], throttle_ms?: integer, timeout_ms?: integer}
