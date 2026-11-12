@@ -162,6 +162,12 @@ impl Vt {
         self.app.blocks.len() - self.app.committed
     }
 
+    /// The markdown source received so far by the live (not yet committed) blocks: what a
+    /// streaming answer holds, whether or not a notice card covers it on screen.
+    pub fn live_source(&self) -> String {
+        self.app.blocks[self.app.committed..].iter().filter_map(|b| b.source()).collect()
+    }
+
     /// The line `run` prints on exit (`Resume this session with: mare -r <id>`), if any.
     pub async fn resume_hint(&self) -> Option<String> {
         super::resume_hint(&self.host).await

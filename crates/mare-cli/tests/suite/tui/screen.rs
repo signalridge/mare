@@ -38,10 +38,15 @@ async fn resizing_rewraps_history_and_a_resize_mid_stream_loses_nothing() {
         assert!(screen.contains("zulu"), "{screen}");
         // resize while the second answer streams: it ends once, complete
         t.submit("second").await;
-        // count in scrollback and screen: a first-run notice card (Windows) can push the first
-        // answer off the screen
-        t.until_vt("streaming to start", |t| format!("{}{}", t.history(), t.screen()).matches("alpha").count() >= 2)
-            .await;
+        // the answer has started and not finished, read from the app rather than the screen: the
+        // screen can't tell. The first answer may still be on it, and on Windows the widened
+        // first-run notice card (network caveat + terminal hint) covers the streaming rows. The
+        // stream needs ~20 timed chunks, far more than one frame: the resize lands mid-stream
+        t.until_vt("streaming to start", |t| {
+            let src = t.vt.live_source();
+            t.vt.busy() && src.contains("alpha") && !src.contains("END-OF-STREAM")
+        })
+        .await;
         t.resize(70, 20).await;
         t.idle().await;
         let hist = t.history();

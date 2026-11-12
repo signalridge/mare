@@ -39,6 +39,11 @@ impl Block {
         }
     }
 
+    /// The markdown source received so far (streaming answers), if this block has one.
+    pub(in crate::app) fn source(&self) -> Option<&str> {
+        self.md.as_ref().map(|md| md.text())
+    }
+
     pub(in crate::app) fn render(&mut self, width: usize, theme: &Theme, frame: usize, expanded: bool) -> Vec<Line> {
         // /show-thinking: finished thinking shows its expanded form instead of "Thought for N s"
         let expanded =
