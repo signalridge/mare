@@ -243,10 +243,12 @@ function ui.set_border(name) end
 function ui.set_spinner(frames, still) end
 --- The working line (SPEC §6.3): `render(info)` returns a node (usually a Row of Frames) or nil
 --- for the core's built-in line. info = { label, detail?, secs, hints = {…}, color =
---- "truecolor"|"256"|"none" }; asked again only when one of them changes. The `ui` plugin sets
---- it from `mare.o.working_indicator` (plugins/lua/ui/working.lua); replace it to draw your own.
+--- "truecolor"|"256"|"none", still } (`still`: reduce_motion — only the still frame of each
+--- ui.Frames is drawn, so animation frames may be left out); asked again only when one of them
+--- changes. The `ui` plugin sets it from `mare.o.working_indicator` (plugins/lua/ui/working.lua);
+--- replace it to draw your own.
 ui.Working = {}
----@param info {label: string, detail?: string, secs: integer, hints: string[], color: string}
+---@param info {label: string, detail?: string, secs: integer, hints: string[], color: string, still: boolean}
 ---@return mare.Node|nil
 function ui.Working:render(info) end
 --- Markdown rendering options (SPEC §6.5.3; the ui plugin applies `mare.o.markdown`): glyph

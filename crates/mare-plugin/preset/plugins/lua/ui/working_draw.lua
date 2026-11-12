@@ -2,6 +2,8 @@
 -- ui.Frames for the glyph and the label, a dim tail — for mare.ui.Working:render. Colours come
 -- from the theme's named styles; `info.color` picks blended RGB (truecolor), three intensity
 -- levels of the named styles (256 colours, Codex shimmer.rs:71-80) or bold only (NO_COLOR).
+-- `info.still` (reduce_motion: the core draws only still frames): each part is its still node,
+-- with no animation frames built.
 local ui = mare.ui
 local M = {}
 
@@ -65,6 +67,9 @@ function M.glyph(L, data, info)
 	if g == "bullet" then
 		-- Codex: nothing under reduced motion; a bold • on truecolor, else •/◦ every 600 ms
 		local empty = ui.Line({})
+		if info.still then
+			return empty
+		end
 		if color == "truecolor" then
 			return ui.Frames({ ui.Line({ ui.Span("• "):hl("MareSpinner"):bold() }) }, 1000, empty)
 		end
@@ -75,7 +80,7 @@ function M.glyph(L, data, info)
 	end
 	if g == "pulse" then
 		local still = ui.Line({ ui.Span("● "):hl("MareSpinner") })
-		if color == "none" then
+		if color == "none" or info.still then
 			return still
 		end
 		local frames = {}
@@ -92,11 +97,15 @@ function M.glyph(L, data, info)
 	if not d.flat and d.ascii and ui.icon_set and ui.icon_set() == "ascii" then
 		d = d.ascii
 	end
+	local still = glyph_line(d.still or d.frames[1], d.flat, color)
+	if info.still then
+		return still
+	end
 	local frames = {}
 	for _, f in ipairs(d.frames) do
 		frames[#frames + 1] = glyph_line(f, d.flat, color)
 	end
-	return ui.Frames(frames, d.ms or 120, glyph_line(d.still or d.frames[1], d.flat, color))
+	return ui.Frames(frames, d.ms or 120, still)
 end
 
 --- the intensity of cell i at position pos of a sweep (nil pos: resting)
@@ -119,6 +128,9 @@ function M.label(L, data, info)
 	local text = info.label .. "…"
 	local still = ui.Line({ ui.Span(text):hl("MareSpinner") })
 	local l, color = L.label, info.color
+	if info.still then
+		return still
+	end
 	if l == "dots" then
 		local frames = {}
 		for n = 0, 3 do

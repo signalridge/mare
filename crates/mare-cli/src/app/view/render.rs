@@ -153,7 +153,8 @@ impl App {
             let bg = self.background_hint(*background);
             // a plugin's `mare.ui.Working:render` draws it (animated by the core); without one,
             // the built-in line
-            if let Some(n) = self.working_node(label, detail.as_deref(), secs, bg.as_slice(), &theme) {
+            let still = frame == STATIC_FRAME;
+            if let Some(n) = self.working_node(label, detail.as_deref(), secs, bg.as_slice(), still, &theme) {
                 live.extend(render_node(&n, w, &theme, frame).into_iter().take(1));
             } else {
                 let mut l = Line::new(vec![
