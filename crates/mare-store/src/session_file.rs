@@ -39,7 +39,7 @@ impl SessionFile {
     /// otherwise the whole file is, before anything can be written. The file is stat'ed before
     /// and after reading and read once more if it changed meanwhile.
     pub fn open_with(path: &Path, checkpoint: Option<&Checkpoint>) -> Result<Self> {
-        Self::open_impl(path, checkpoint, false)
+        Self::open_impl(path, checkpoint, false, false)
     }
 
     /// [`open_with`](Self::open_with) for resuming: the session file must already exist
@@ -47,10 +47,15 @@ impl SessionFile {
     /// `session-manager.ts` setSessionFile, Codex `session_index_tests.rs`). Nothing is created,
     /// not even the lock file, when it is missing.
     pub fn open_existing(path: &Path, checkpoint: Option<&Checkpoint>) -> Result<Self> {
-        Self::open_impl(path, checkpoint, true)
+        Self::open_impl(path, checkpoint, true, false)
     }
 
-    fn open_impl(path: &Path, checkpoint: Option<&Checkpoint>, must_exist: bool) -> Result<Self> {
+    /// Create a new session without ever opening an existing path.
+    pub fn create_new(path: &Path) -> Result<Self> {
+        Self::open_impl(path, None, false, true)
+    }
+
+    fn open_impl(path: &Path, checkpoint: Option<&Checkpoint>, must_exist: bool, must_create: bool) -> Result<Self> {
         if must_exist && !path.is_file() {
             anyhow::bail!("{NOT_FOUND}: {}", path.display());
         }
@@ -60,6 +65,9 @@ impl SessionFile {
         let existed = path.exists();
         if must_exist && !existed {
             anyhow::bail!("{NOT_FOUND}: {}", path.display());
+        }
+        if must_create && existed {
+            anyhow::bail!("session file already exists: {}", path.display());
         }
         let mut validated_stamp = None;
         if existed {

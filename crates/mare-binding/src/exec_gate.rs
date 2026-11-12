@@ -40,7 +40,7 @@ pub struct JournalHold {
 }
 
 impl JournalHold {
-    pub fn new(lua: &Lua, auxiliary: bool) -> mlua::Result<Self> {
+    pub fn new(lua: &Lua, auxiliary: bool, defer_activation: bool) -> mlua::Result<Self> {
         let gate = gate(lua);
         let id = if auxiliary {
             None
@@ -50,7 +50,7 @@ impl JournalHold {
             state.next = id;
             // A single journal keeps the existing plugin API: it becomes active on open. When
             // another is already open, the session owner explicitly selects it after switching.
-            if state.journals.is_empty() {
+            if state.journals.is_empty() && !defer_activation {
                 state.active = Some(id);
             }
             state.journals.insert(id, HashSet::new());

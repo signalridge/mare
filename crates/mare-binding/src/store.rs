@@ -248,13 +248,26 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 opts.as_ref().map(|o| o.get::<Option<bool>>("auxiliary")).transpose()?.flatten().unwrap_or(false);
             // a matching checkpoint lets open validate only what was appended after it
             let cp = read_checkpoint(Path::new(&p));
-            let f = if existing {
+            let create_new =
+                opts.as_ref().map(|o| o.get::<Option<bool>>("create_new")).transpose()?.flatten().unwrap_or(false);
+            if existing && create_new {
+                return Err(rt_err("store.open: existing and create_new are mutually exclusive"));
+            }
+            let f = if create_new {
+                SessionFile::create_new(Path::new(&p))
+            } else if existing {
                 SessionFile::open_existing(Path::new(&p), cp.as_ref())
             } else {
                 SessionFile::open_with(Path::new(&p), cp.as_ref())
             };
             let file = Arc::new(Mutex::new(Some(f.map_err(rt_err)?)));
-            Ok(LuaSessionFile { file, journal: crate::exec_gate::JournalHold::new(lua, auxiliary)? })
+            let defer_activation = opts
+                .as_ref()
+                .map(|o| o.get::<Option<bool>>("defer_activation"))
+                .transpose()?
+                .flatten()
+                .unwrap_or(false);
+            Ok(LuaSessionFile { file, journal: crate::exec_gate::JournalHold::new(lua, auxiliary, defer_activation)? })
         })?,
     )?;
     // read(path, {lenient?}) -> entries, skipped, intact, stable (async: parsing runs on the

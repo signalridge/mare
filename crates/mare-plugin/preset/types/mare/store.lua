@@ -61,7 +61,9 @@ mare.store.root = ""
 --- `type = "tool_state"`, `state = "started"`, and `call_id = call_id`; it implies `sync`.
 --- The host admits that call into `mare.exec.run` once after the write and fsync succeed.
 ---@param path string
----@param opts? {existing?: boolean, auxiliary?: boolean}
+--- `defer_activation = true` opens an ordinary journal without activating it, even when it is the first.
+--- `create_new = true` refuses an existing path and creates atomically.
+---@param opts? {existing?: boolean, create_new?: boolean, auxiliary?: boolean, defer_activation?: boolean}
 ---@return {append: fun(self, entry: table, opts?: {sync?: boolean, ack?: string}), append_batch: fun(self, entries: table[], opts?: {sync?: boolean, ack?: string}), activate: fun(self), flush: fun(self): boolean, close: fun(self), path: fun(self): string, matches_path: fun(self, path: string): boolean, checkpoint: async fun(self): boolean, stats: fun(self): {scanned_from: integer, checkpoint_mismatch: boolean, torn_bytes: integer}}
 function mare.store.open(path, opts) end
 --- Read all entries, lock-free, up to the end as of the call; an unterminated final entry

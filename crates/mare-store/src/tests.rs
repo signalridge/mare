@@ -745,3 +745,12 @@ fn a_new_session_file_can_be_opened_written_and_reopened() {
     assert_eq!(read_entries(&path).unwrap()[0]["id"], "new");
     drop(file);
 }
+
+#[test]
+fn create_new_never_opens_or_changes_an_existing_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("existing.jsonl");
+    std::fs::write(&p, SESSION).unwrap();
+    assert!(SessionFile::create_new(&p).err().unwrap().to_string().contains("already exists"));
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), SESSION);
+}

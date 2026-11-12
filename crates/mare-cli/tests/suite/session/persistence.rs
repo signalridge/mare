@@ -545,3 +545,29 @@ async fn sub_session_is_a_normal_session_readable_while_written() {
     })
     .await
 }
+
+#[tokio::test]
+async fn prepared_session_journal_does_not_activate_before_commit() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().config(json!({ "plugins": { "session": { "enabled": false } } })).build().await;
+        let (before, after): (String, bool) = eval(
+            &h,
+            r#"
+            local f = mare.store.open(mare.paths.state .. "/prepared.jsonl", {defer_activation=true})
+            f:append({type="session", version=2, id="prepared"})
+            local entry = {type="tool_state", state="started", call_id="p"}
+            local _, err = pcall(f.append, f, entry, {ack="p"})
+            f:activate()
+            local ok = pcall(f.append, f, entry, {ack="p"})
+            f:close()
+            return tostring(err), ok
+        "#,
+        )
+        .await;
+        assert!(before.contains("active session journal"), "{before}");
+        assert!(after);
+        h.shutdown().await;
+    })
+    .await
+}
