@@ -83,7 +83,8 @@
 --   substitute), compact/approaching {tokens, threshold}, compact/start, compact/end {summary,
 --   tokens_before, tokens_after, error, changed, split?, mid_turn? (mid-turn: the whole turn was
 --   summarized and the summary is the last message, Codex)}, compact/after {reason, ok, error, tokens_before,
---   tokens_after}, ui/resize,
+--   tokens_after}, compact/stalled {tokens, threshold, window, compactions, overhead, summary,
+--   kept, message} (the thrash guard ended the run: auto compaction can't free room), ui/resize,
 -- trust/resolve (waterfall {cwd, resources = {category = count}, saved = true|false|nil,
 --   default = "ask"|"trust"|"distrust"} → set `decision = true|false` and return the table to
 --   decide this folder's project trust for the session; the first listener that decides owns it

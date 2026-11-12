@@ -108,6 +108,10 @@ function AgentService:steer(text, opts) end
 ---@param text string
 function AgentService:follow_up(text) end
 function AgentService:abort() end
+--- End the running run before its next request with `reason` as its error (not an interrupt);
+--- e.g. the compact plugin's thrash guard. Idle: no effect.
+---@param reason string
+function AgentService:halt(reason) end
 ---@return boolean
 function AgentService:busy() end
 ---@return mare.Message[]
