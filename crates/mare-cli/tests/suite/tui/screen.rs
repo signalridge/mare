@@ -49,12 +49,16 @@ async fn resizing_rewraps_history_and_a_resize_mid_stream_loses_nothing() {
         t.resize(70, 20).await;
         t.idle().await;
         let screen = t.snap().await;
+        assert!(screen.contains("END-OF-STREAM") && screen.contains("Ask mare anything"), "{screen}");
         let hist = t.history();
         assert_eq!(hist.matches("END-OF-STREAM").count(), 1, "{hist}");
         let words = hist.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(words.matches(para).count(), 2, "both answers must survive the resize:\n{hist}");
         assert_eq!(hist.matches("❯ second").count(), 1, "the second prompt must survive the resize:\n{hist}");
-        insta::assert_snapshot!("after_resize_mid_stream", screen);
+        // The viewport may have scrolled, but the full second turn and its wrapping must remain
+        // in scrollback. Compare from the prompt so earlier rows scrolled off-screen still count.
+        let second = hist.find("❯ second").unwrap();
+        insta::assert_snapshot!("after_resize_mid_stream", trimmed(&format!("\n{}", &hist[second..])));
     })
     .await
 }
