@@ -63,8 +63,14 @@ accept-remote host dir=env_var_or_default("MARE_REMOTE_DIR", ""):
 # performance reference values (SPEC §6.7): startup, RSS, frame p99, plugin load — not run in CI
 # `just bench --check` fails only when measurements are incomplete or invalid
 bench *args:
-    cargo build --release --features faux
-    python3 scripts/bench.py target/release/mare {{args}}
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build --release -p mare-cli --bin mare --features faux
+    target_dir="${CARGO_TARGET_DIR:-target}"
+    case "$(uname -s)" in
+        MINGW*|MSYS*) cargo run --release -p mare-cli --example bench_windows --features faux -- "$target_dir/release/mare.exe" {{args}} ;;
+        *) python3 scripts/bench.py "$target_dir/release/mare" {{args}} ;;
+    esac
 
 # end-to-end tests against a real model (SPEC §8): opencode Go `glm-5.3-flash` (override
 # with MARE_LIVE_MODEL; candy, the reasoning task, uses the same default and takes

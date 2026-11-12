@@ -3,6 +3,7 @@ use std::io::IsTerminal;
 use anyhow::Result;
 
 mod acp;
+#[cfg(not(feature = "bench-system-allocator"))]
 mod alloc;
 mod app;
 /// In-process TUI driver for the e2e tests (not a public API).

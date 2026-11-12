@@ -36,6 +36,8 @@ path = "tests/all.rs"
 [features]
 # include the scripted `faux` provider (tests use debug builds; `just bench` uses this)
 faux = ["mare-plugin/faux"]
+# Explicitly labelled measurement build; ordinary builds keep the mimalloc default.
+bench-system-allocator = []
 
 [lints]
 workspace = true
@@ -69,6 +71,13 @@ uuid.workspace = true
 agent-client-protocol.workspace = true
 mlua.workspace = true
 mare-store.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 tempfile.workspace = true
