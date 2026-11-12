@@ -43,6 +43,42 @@ fn runs(path: &std::path::Path) -> Vec<(String, serde_json::Value)> {
         .collect()
 }
 
+/// The example must follow Herdr's CLI order, including release-agent's required first pane id.
+#[tokio::test]
+async fn herdr_example_reports_and_releases_the_correct_pane() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("HERDR_ENV", "1");
+        env.set_var("HERDR_PANE_ID", "w9:p3");
+        env.set_var("HERDR_BIN_PATH", "herdr-owner");
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/herdr/init.lua")),
+        )
+        .unwrap();
+        let h = env.host().user_config(false).build().await;
+        let (report, session, release): (Vec<String>, Vec<String>, Vec<String>) = eval(
+            &h,
+            r#"local s = { state = "idle", message = "", seq = 10,
+                    session = { id = "session-1", path = "/session.jsonl", resume = { "mare", "-r", "session-1" } } }
+               local hooks = mare.config.status_hooks
+               return hooks[1].cmd(s), hooks[2].cmd(s), hooks[3].cmd(s)"#,
+        )
+        .await;
+        for (argv, command) in
+            [(&report, "report-agent"), (&session, "report-agent-session"), (&release, "release-agent")]
+        {
+            assert_eq!(&argv[..4], ["herdr-owner", "pane", command, "w9:p3"], "{argv:?}");
+        }
+        assert!(report.windows(4).any(|w| w == ["--", "mare", "-r", "session-1"]), "{report:?}");
+        assert!(session.windows(4).any(|w| w == ["--", "mare", "-r", "session-1"]), "{session:?}");
+        assert!(!release.iter().any(|arg| arg == "--"), "{release:?}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn state_transitions_drive_coalesced_hooks_and_exit_always_fires() {
     local(async {

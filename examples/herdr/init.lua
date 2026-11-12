@@ -7,10 +7,11 @@
 
 if os.getenv("HERDR_ENV") == "1" and os.getenv("HERDR_PANE_ID") then
 	local pane = os.getenv("HERDR_PANE_ID")
+	local herdr = os.getenv("HERDR_BIN_PATH") or "herdr"
 	local who = { "--source", "mare", "--agent", "mare" }
 
 	local function argv(sub, s, extra)
-		local a = { "herdr", "pane", sub }
+		local a = { herdr, "pane", sub, pane }
 		for _, x in ipairs(who) do
 			a[#a + 1] = x
 		end
@@ -27,7 +28,6 @@ if os.getenv("HERDR_ENV") == "1" and os.getenv("HERDR_PANE_ID") then
 			a[#a + 1] = "--agent-session-path"
 			a[#a + 1] = s.session.path
 		end
-		a[#a + 1] = pane
 		-- how herdr restarts this session after it restarts: `mare -r <id>`
 		if s.session.resume then
 			a[#a + 1] = "--"
@@ -55,16 +55,16 @@ if os.getenv("HERDR_ENV") == "1" and os.getenv("HERDR_PANE_ID") then
 		on = { "exit" },
 		cmd = function(s)
 			return {
-				"herdr",
+				herdr,
 				"pane",
 				"release-agent",
+				pane,
 				"--source",
 				"mare",
 				"--agent",
 				"mare",
 				"--seq",
 				tostring(s.seq),
-				pane,
 			}
 		end,
 	})
