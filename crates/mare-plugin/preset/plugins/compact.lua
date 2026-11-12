@@ -99,9 +99,8 @@ return {
 		end
 
 		--- what every request carries besides the messages: the system prompt and the tool
-		--- declarations (Codex history.rs estimate_token_count adds the base instructions). Cached
-		--- per model, system prompt and tool list; MCP servers with many tools weigh a lot here.
-		local overhead_cache = {}
+		--- declarations (Codex history.rs estimate_token_count adds the base instructions). Tool
+		--- declarations can change in place, so count the actual definitions on every measurement.
 		local function overhead(model)
 			if not model then
 				local okm, m = pcall(ctx.llm.current, ctx.llm)
@@ -116,15 +115,8 @@ return {
 				local ok, d = pcall(ctx.tools.definitions, ctx.tools, model)
 				defs = ok and type(d) == "table" and d or {}
 			end
-			local names = {}
-			for i, d in ipairs(defs) do
-				names[i] = tostring(d.name)
-			end
-			local key = (model and model.ref or "") .. "|" .. #system .. "|" .. table.concat(names, ",")
-			if overhead_cache.key ~= key then
-				overhead_cache = { key = key, system = tokens(system), tools = #defs > 0 and tokens(defs) or 0 }
-			end
-			return overhead_cache.system + overhead_cache.tools, overhead_cache
+			local breakdown = { system = tokens(system), tools = #defs > 0 and tokens(defs) or 0 }
+			return breakdown.system + breakdown.tools, breakdown
 		end
 
 		--- usage = the larger of the provider-reported usage (only while it belongs to the current

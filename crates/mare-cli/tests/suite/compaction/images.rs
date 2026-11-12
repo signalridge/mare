@@ -216,6 +216,33 @@ async fn the_estimate_counts_images_as_a_constant_cjk_by_bytes_and_matches_the_c
     .await
 }
 
+/// Tool declarations can change in place without changing their names (R13).
+#[tokio::test]
+async fn context_estimate_tracks_changes_to_same_named_tool_declarations() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "T", h.service_table("tools").unwrap());
+        let (before, after, restored): (i64, i64, i64) = eval(
+            &h,
+            r#"local declaration = { name = "same", description = "short", parameters = { type = "object" } }
+               T.definitions = function() return { declaration } end
+               local before = K:measure()
+               declaration.parameters.description = string.rep("x", 12000)
+               local after = K:measure()
+               declaration.parameters.description = nil
+               return before, after, K:measure()"#,
+        )
+        .await;
+        assert!(after >= before + 3000, "changed schema must affect estimated budget: {before} -> {after}");
+        assert_eq!(restored, before, "shrinking the declaration must restore the estimate");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Pruning shrinks text blocks one by one and keeps images (dsh tool-result-pruner.spec.ts:147-170);
 /// a result whose images were offloaded is still prunable (dsh :81).
 #[tokio::test]
