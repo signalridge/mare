@@ -372,3 +372,19 @@ fn tokens_for_completion() {
     typ(&mut e, "x\"y z");
     assert_eq!(e.current_token(), Some((27, "z".into())), "a quote inside a word is no reference");
 }
+
+/// N6: the input box draws with `theme.border` (`mare.o.border`); the default is the rounded box.
+#[test]
+fn the_box_follows_the_theme_border() {
+    let mut e = Editor::new();
+    e.set_text("hi");
+    let mut th = Theme::default();
+    let r = e.render(12, &th, &EditorRenderOpts::default());
+    assert_eq!(r.lines[0].plain(), "╭──────────╮");
+    assert_eq!(r.lines[2].plain(), "╰──────────╯");
+    th.border = "double".into();
+    let r = e.render(12, &th, &EditorRenderOpts::default());
+    assert_eq!(r.lines[0].plain(), "╔══════════╗");
+    assert!(r.lines[1].plain().starts_with('║') && r.lines[1].plain().ends_with('║'));
+    assert_eq!(r.lines[2].plain(), "╚══════════╝");
+}

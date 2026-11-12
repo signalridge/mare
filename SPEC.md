@@ -1543,7 +1543,7 @@ ctx:on("agent/progress", function(ev) update(state, ev); ctx.ui:invalidate("suba
 
 分工：对话内容照 Claude Code 和 Kimi Code，保持无边框、安静；**浮层、面板、选择列表、状态栏、通知、确认框这些“界面外壳”照 Yazi 和 lazygit**，做得精致、统一、信息清楚。
 
-- **边框**：所有浮层统一用圆角边框，标题嵌在上边框里（`╭─ Agents ─────╮`）。有焦点的面板边框用强调色加粗，没有焦点的用暗灰；在面板里搜索时，边框换成撞色 `accent2`（照 lazygit 的 `activeBorderColor`、`inactiveBorderColor`、`searchingActiveBorderColor`）。边框样式可选 rounded、single、double、thick、hidden（照 lazygit 的 `border` 和 Yazi 的 `border_set`）。
+- **边框**：所有浮层统一用圆角边框，标题嵌在上边框里（`╭─ Agents ─────╮`）。有焦点的面板边框用强调色加粗，没有焦点的用暗灰；在面板里搜索时，边框换成撞色 `accent2`（照 lazygit 的 `activeBorderColor`、`inactiveBorderColor`、`searchingActiveBorderColor`）。边框样式可选 rounded、single、double、thick、hidden（照 lazygit 的 `border` 和 Yazi 的 `border_set`）。输入框的边框也跟 `mare.o.border`（默认 rounded，和以前逐字相同）。
 - **列表**：选中行整行加背景色，面板失去焦点时只加粗（照 lazygit 的 `selectedLineBgColor`、`inactiveViewSelectedLineBgColor`）。下边框右侧显示 `3 of 42`（照 lazygit 的 list footer），内容超出时右边框上显示细滚动条。`/` 在列表里搜索，匹配的部分高亮。
 - **多面板浮层**（Agents、`/resume`、`/config`、`/model`）：左边列表，右边预览，照 lazygit 的主面板加侧面板。同一个面板里的几个视图放成标签，标签名嵌在边框标题里，比如 `Running │ All`，用 `[` `]` 或 `Tab` 切换（照 lazygit）。当前的排序、过滤等取值可以放在上边框右端（`mare.ui.select` 的 `title_right`，照 Codex 选择器标题行右侧的 `Sort: … · Filter: …`），宽度不够时先截短它、再整段不画，左边的标题优先。终端宽度小于 84 列时，左右布局自动改成上下布局（照 lazygit 的 `portraitMode`）。
 - **按键提示行**：浮层打开时，状态栏换成当前上下文的按键提示，比如 `Enter 打开 │ x 取消 │ / 搜索 │ ? 全部按键`，按键用强调色（照 lazygit 的 options bar 和 `optionsTextColor`）。按 `?` 弹出当前上下文的全部按键列表，可以搜索，选中直接执行（照 lazygit 的 keybindings 菜单和 Yazi 的 help）。

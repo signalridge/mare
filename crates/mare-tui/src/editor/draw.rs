@@ -7,6 +7,9 @@ impl Editor {
         let width = width.max(8);
         let border = theme.fg(opts.border_color.as_deref().unwrap_or("border"));
         let accent = theme.fg("accent");
+        // the box follows `mare.o.border` like every other panel (rounded by default)
+        let set = crate::frame::BorderSet::named(&theme.border);
+        let (left, right) = (format!("{} ", set.v), format!(" {}", set.v));
         let prompt_w = str_width(&opts.prompt);
         let cw = self.content_width(width, prompt_w);
         self.last_width.set(cw);
@@ -27,9 +30,9 @@ impl Editor {
 
         let mut lines = Vec::with_capacity(max + 2);
         let mut top = Line::default();
-        top.push_str("╭", border);
-        top.push_str(&"─".repeat(width - 2), border);
-        top.push_str("╮", border);
+        top.push_str(set.tl, border);
+        top.push_str(&set.h.repeat(width - 2), border);
+        top.push_str(set.tr, border);
         lines.push(top);
 
         let placeholder_style = theme.fg("dim");
@@ -37,7 +40,7 @@ impl Editor {
         let indent = " ".repeat(prompt_w);
         for (vi, (r, seg)) in rows.iter().enumerate().skip(scroll).take(max) {
             let mut l = Line::default();
-            l.push_str("│ ", border);
+            l.push_str(&left, border);
             if vi == 0 {
                 l.push_str(&opts.prompt, accent);
             } else {
@@ -53,14 +56,14 @@ impl Editor {
             if used < cw {
                 l.push_str(&" ".repeat(cw - used), Style::default());
             }
-            l.push_str(" │", border);
+            l.push_str(&right, border);
             lines.push(l);
         }
 
         let mut bottom = Line::default();
-        bottom.push_str("╰", border);
-        bottom.push_str(&"─".repeat(width - 2), border);
-        bottom.push_str("╯", border);
+        bottom.push_str(set.bl, border);
+        bottom.push_str(&set.h.repeat(width - 2), border);
+        bottom.push_str(set.br, border);
         lines.push(bottom);
 
         let crow = 1 + (cv - scroll);
