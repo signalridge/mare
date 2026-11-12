@@ -7,6 +7,11 @@
 //! `mare-test-mcp tiered <log> <delay secs> [release file]` — logs each start, waits `delay` (and
 //!   until the release file exists, 60 s cap) before answering `initialize`; `echo` and `shout`
 //! `mare-test-mcp http <headers file> <port file>` — Streamable HTTP answering JSON (`http.rs`)
+//!
+//! Also the stdin sinks the hook tests run as their external program (`suite::status`), so they
+//! need no POSIX shell:
+//! `mare-test-mcp record <file>` — appends `$MARE_STATE`, a tab, stdin and a newline
+//! `mare-test-mcp sink <file> [delay ms]` — waits, then writes stdin to the file
 
 mod http;
 mod scripted;
@@ -21,7 +26,9 @@ fn main() {
         Some("simple") => simple(),
         Some("tiered") => tiered(&args[1..]),
         Some("http") => http::run(&args[1], &args[2]),
-        _ => die(&format!("usage: mare-test-mcp scripted|simple|tiered|http …, got {args:?}")),
+        Some("record") => record(&args[1]),
+        Some("sink") => sink(&args[1], args.get(2).map_or(Ok(0), |d| d.parse()).unwrap_or_else(|_| die("delay"))),
+        _ => die(&format!("usage: mare-test-mcp scripted|simple|tiered|http|record|sink …, got {args:?}")),
     }
 }
 
@@ -134,4 +141,30 @@ fn tiered(args: &[String]) {
         };
         print_line(&reply(&m["id"], r));
     }
+}
+
+fn stdin_text() -> String {
+    let mut s = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).unwrap_or_else(|e| die(&format!("stdin: {e}")));
+    s
+}
+
+/// `printf "%s\t" "$MARE_STATE" >> file; cat >> file; echo >> file`
+fn record(path: &str) {
+    let state = std::env::var("MARE_STATE").unwrap_or_default();
+    let text = stdin_text();
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap_or_else(|e| die(&format!("opening {path}: {e}")));
+    // one write: a run is one line even if another run appends concurrently
+    f.write_all(format!("{state}\t{text}\n").as_bytes()).unwrap_or_else(|e| die(&format!("writing {path}: {e}")));
+}
+
+/// `sleep <delay>; cat > file`
+fn sink(path: &str, delay_ms: u64) {
+    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+    let text = stdin_text();
+    std::fs::write(path, text).unwrap_or_else(|e| die(&format!("writing {path}: {e}")));
 }
