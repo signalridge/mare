@@ -124,6 +124,36 @@ fn first_build_ignores_legacy_jsonl_index() {
     assert!(!dir.path().join("data/index.jsonl.migrated").exists());
 }
 
+#[test]
+fn rebuilding_preserves_existing_sequence_and_exact_checkpoints() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (a, b, c) = (root.join("--w--/a.jsonl"), root.join("--w--/b.jsonl"), root.join("--w--/c.jsonl"));
+    append(&a, &[header("a", "/w"), user("1", "x", 3000)]);
+    append(&b, &[header("b", "/w"), user("1", "y", 1000)]);
+    append(&c, &[header("c", "/w"), user("1", "z", 2000)]);
+    let mut index = Index::open(root).unwrap();
+    assert!(index.ensure_built().unwrap());
+    // Set an order which differs from wall-clock timestamps.
+    append(&a, &[user("2", "later", 4)]);
+    index.update(&a, None).unwrap();
+    append(&b, &[user("2", "later", 5)]);
+    index.update(&b, None).unwrap();
+    let expected: Vec<String> = all(&index).iter().map(|row| row.id.clone()).collect();
+    assert_eq!(expected[..2], ["b", "a"]);
+    let ca = crate::Checkpoint { len: 12, mtime_ns: 34 };
+    let cb = crate::Checkpoint { len: 56, mtime_ns: 78 };
+    index.set_checkpoint(&a, &ca).unwrap();
+    index.set_checkpoint(&b, &cb).unwrap();
+    assert!(!index.ensure_built().unwrap(), "the initial build is not repeated");
+    for _ in 0..2 {
+        assert_eq!(index.rebuild().unwrap(), 3);
+        assert_eq!(all(&index).iter().map(|row| row.id.clone()).collect::<Vec<_>>(), expected);
+        assert_eq!(index.checkpoint(&a).unwrap(), Some(ca.clone()));
+        assert_eq!(index.checkpoint(&b).unwrap(), Some(cb.clone()));
+    }
+}
+
 /// A corrupt database is set aside and rebuilt from the session files.
 #[test]
 fn an_unusable_database_is_set_aside_and_rebuilt() {
