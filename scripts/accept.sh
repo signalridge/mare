@@ -38,7 +38,8 @@ case "$work" in */mare-accept.*) ;; *)
 esac
 trap 'rm -rf "$work"' EXIT
 
-sha=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
+# a tree shipped as an archive (remote acceptance) has no .git: it carries .shipped-sha instead
+sha=$(git rev-parse --short HEAD 2>/dev/null || head -c 12 .shipped-sha 2>/dev/null || echo unknown)
 dirty=""
 [ -n "$(git status --porcelain 2>/dev/null)" ] && dirty=" (dirty tree)"
 host=$(uname -n 2>/dev/null || echo unknown)
