@@ -1104,7 +1104,7 @@ mare.tool.command {
 
 - 回调都有超时（默认 30 秒，可以用选项调整）；宿主没响应、或者没有声明支持某种回调时，**按第 3.6 节第三部分的分类处理**：宿主工具返回错误；观察类 hook 视为不干预；**策略类 hook（`tool/before`、`canUseTool`、审批）一律按拒绝处理**；界面类调用取消；
 - 宿主注册的工具和 hook 归属于这次 RPC 连接，断开时自动撤销（复用插件内核的 ctx 和 dispose）。
-- **扩展点**（第 1 节的要求）：宿主工具、宿主 hook（含 `policy` 模式）、宿主 UI 都是插件内核的普通注册，和内置插件平等；`approval.request` 的回答里不认识的 `decision` 会被拒收并按 `deny` 处理，多余字段忽略；事件流默认只发公开事件，`public_events` 选项或 `events.subscribe { include }` 可以加入更多事件。
+- **扩展点**（第 1 节的要求）：宿主工具、宿主 hook（含 `policy` 模式）、宿主 UI 都是插件内核的普通注册，和内置插件平等；`approval.request` 的回答里不认识的 `decision` 会被拒收并按 `deny` 处理，多余字段忽略；事件流默认只发公开事件，`public_events` 选项或 `events.subscribe { include }` 可以加入更多事件；含鉴权信息或原始请求的 `provider/request`、`provider/transport`、`provider/event` 仅供进程内插件使用，不进入外部事件流，RPC 的 `hooks.subscribe` 也拒绝这些内部钩子。
 
 **四、协议定义和兼容**
 

@@ -146,6 +146,15 @@ def main():
             and "prompt" in init["capabilities"]["methods"]
         ), init
 
+        # Provider hooks carry credentials and cannot be forwarded to an RPC host.
+        for event in ("provider/request", "provider/transport", "provider/event"):
+            try:
+                c.call("hooks.subscribe", {"hooks": [{"event": event, "mode": "bail"}]})
+            except RuntimeError as error:
+                assert "private" in str(error).lower(), error
+            else:
+                raise AssertionError(f"RPC accepted private hook {event}")
+
         c.call(
             "tools.register",
             {

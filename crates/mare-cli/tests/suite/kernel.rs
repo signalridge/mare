@@ -476,6 +476,48 @@ async fn a_filtered_tap_gets_only_the_events_it_wants() {
         .await
 }
 
+/// Private provider hooks can contain credentials and must never reach any frontend tap.
+#[tokio::test]
+async fn provider_hooks_remain_internal_even_for_unfiltered_taps() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let def = k
+                .load_def(&src(
+                    "provider-hooks",
+                    r#"return {
+            name = "provider-hooks", apply = function(ctx)
+                ctx:on("provider/request", function(w) w.rewritten = true; return w end)
+                ctx:on("provider/transport", function() return "handled" end)
+                ctx:on("provider/event", function() mare._provider_event = true end)
+            end,
+        }"#,
+                ))
+                .unwrap();
+            k.set_defs(vec![def]);
+            k.start().await.unwrap();
+            let (tx, mut all) = tokio::sync::mpsc::channel(16);
+            k.add_tap(tx);
+            let (tx, mut filtered) = tokio::sync::mpsc::channel(16);
+            k.add_tap_filtered(tx, |_| true);
+            let lua = k.lua();
+            let wire: mlua::Value =
+                lua.load(r#"return {headers = {authorization = "synthetic-secret"}}"#).eval().unwrap();
+            let rewritten = k.waterfall("provider/request", wire.clone(), mlua::MultiValue::new()).await;
+            assert!(rewritten.as_table().unwrap().get::<bool>("rewritten").unwrap());
+            let result = k.bail("provider/transport", mlua::MultiValue::from_vec(vec![wire.clone()])).await;
+            assert_eq!(result.as_string().unwrap().to_str().unwrap(), "handled");
+            k.emit("provider/event", mlua::MultiValue::from_vec(vec![wire])).await;
+            assert!(lua.globals().get::<mlua::Table>("mare").unwrap().get::<bool>("_provider_event").unwrap());
+            k.emit("status/changed", mlua::MultiValue::new()).await;
+            for rx in [&mut all, &mut filtered] {
+                let events = std::iter::from_fn(|| rx.try_recv().ok()).map(|e| e.name).collect::<Vec<_>>();
+                assert_eq!(events, ["status/changed"]);
+            }
+        })
+        .await
+}
+
 /// SPEC §3.2.1 stage 2: a plugin file's top level may only `return { ... }`. Reading `mare` /
 /// `require` / io there, or setting a global, is refused when the definition loads; pure
 /// standard-library helpers for constant tables are fine, and `apply` sees the normal env.

@@ -48,6 +48,11 @@ fn must_deliver(event: &str) -> bool {
 }
 
 impl Kernel {
+    /// Provider extension points contain secrets and are available only to in-process plugins.
+    pub fn is_private_event(event: &str) -> bool {
+        matches!(event, "provider/request" | "provider/transport" | "provider/event")
+    }
+
     /// Subscribe a frontend to every kernel event. The channel is bounded (create it with
     /// [`TAP_CAPACITY`]); when it is full, policy-dispatched and other must-deliver events
     /// (approvals and their results, turn / session boundaries, shutdown) wait for room — the
@@ -65,6 +70,11 @@ impl Kernel {
     }
 
     fn tap_payload(&self, event: &str, args: &MultiValue) -> Option<(Vec<Tap>, serde_json::Value)> {
+        // These internal extension points carry provider credentials, complete requests, and
+        // raw responses. Listeners may use them, but no frontend subscription may observe them.
+        if Self::is_private_event(event) {
+            return None;
+        }
         let taps: Vec<Tap> = self.st().taps.iter().filter(|t| t.wants(event)).cloned().collect();
         if taps.is_empty() {
             return None;

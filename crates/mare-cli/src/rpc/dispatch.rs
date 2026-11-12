@@ -288,6 +288,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::HOOKS_SUBSCRIBE => {
             let hp: proto::HooksSubscribeParams = params_req(p).map_err(invalid)?;
+            if let Some(h) = hp.hooks.iter().find(|h| mare_kernel::Kernel::is_private_event(&h.event)) {
+                return Err(invalid(format!("private provider hook cannot be subscribed over RPC: {}", h.event)));
+            }
             for h in hp.hooks {
                 subscribe_hook(conn, h).map_err(|e| internal(e.into()))?;
             }
