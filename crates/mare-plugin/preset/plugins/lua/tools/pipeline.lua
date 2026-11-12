@@ -359,13 +359,23 @@ return function(D)
 		-- (bash: kill the job, return the output so far) stop on their own within the grace
 		-- period; a tool that ignores its token is cut off after that
 		local timed_out = false
+		-- the host admits a call only once its `started` record is durable in the session
+		-- journal (SPEC §3.6; `EXEC_NOT_DURABLE`): whatever on_state claimed, it never ran
+		local not_durable
 		local which, ok, res = mare.task.select(function()
-			return mare.exec.run(ectx, function()
+			local entered, a, b = pcall(mare.exec.run, ectx, function()
 				if not approval_current() then
 					return true, changed_refusal()
 				end
 				return pcall(def.execute, args, tctx)
 			end)
+			if entered then
+				return a, b
+			end
+			not_durable = tostring(a):match("EXEC_NOT_DURABLE:[ \t]*([^\r\n]*)")
+			if not not_durable then
+				error(a, 0)
+			end
 		end, function()
 			if mare.task.sleep(timeout, tok) then
 				timed_out = true
@@ -375,6 +385,17 @@ return function(D)
 		end)
 		if running then
 			running[tok] = nil
+		end
+		if not_durable then
+			return {
+				content = "Not run: the session can't be saved ("
+					.. not_durable
+					.. "); no tool runs until session writes work again.",
+				is_error = true,
+				error_code = "persist_failed",
+				refused = true,
+			},
+				frozen
 		end
 		if which == 2 then
 			if timed_out then

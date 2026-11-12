@@ -18,6 +18,8 @@ pub struct LuaSessionFile {
     /// `None` once closed (`close()`): the session's lock and in-process registry entry are
     /// released at once, not whenever Lua collects the handle
     file: Arc<Mutex<Option<SessionFile>>>,
+    /// an open journal arms the durable-start gate for tool calls in this VM (SPEC §3.6)
+    journal: crate::exec_gate::JournalHold,
 }
 
 fn closed() -> mlua::Error {
@@ -26,9 +28,11 @@ fn closed() -> mlua::Error {
 
 impl UserData for LuaSessionFile {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        // append(entry, {sync = false}) — sync fsyncs now (the semantic boundaries of SPEC §3.6:
-        // before a model call, before a side-effecting tool, at each step start); otherwise a
-        // plain write, made durable by the next sync / flush
+        // append(entry, {sync = false, ack}) — sync fsyncs now (the semantic boundaries of SPEC
+        // §3.6: before a model call, before a side-effecting tool, at each step start); otherwise
+        // a plain write, made durable by the next sync / flush. `ack = call_id`: this entry is
+        // that tool call's durable start — implies sync; once written and fsynced the call may
+        // enter `mare.exec.run` (crate::exec_gate)
         m.add_method("append", |lua, this, (v, opts): (Value, Option<Table>)| {
             let j = lua_to_json(lua, v)?;
             this.write(vec![j], opts)
@@ -62,6 +66,7 @@ impl UserData for LuaSessionFile {
         // close(): flush, record a checkpoint and release the session (lock + in-process registry)
         // now; idempotent. A second open of a session in this process is refused until then.
         m.add_method("close", |_, this, ()| {
+            this.journal.release();
             if let Some(mut f) = this.file.lock().unwrap().take()
                 && record_checkpoint(&mut f).is_err()
             {
@@ -86,8 +91,18 @@ impl UserData for LuaSessionFile {
 
 impl LuaSessionFile {
     fn write(&self, entries: Vec<serde_json::Value>, opts: Option<Table>) -> mlua::Result<()> {
-        let sync = opts.and_then(|o| o.get::<Option<bool>>("sync").ok().flatten()).unwrap_or(false);
-        self.file.lock().unwrap().as_mut().ok_or_else(closed)?.append_batch(&entries, sync).map_err(rt_err)
+        let opt = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<Value>>(k).ok().flatten());
+        let ack = match opt("ack") {
+            None => None,
+            Some(Value::String(s)) => Some(s.to_string_lossy()),
+            Some(v) => return Err(rt_err(format!("append: ack must be a call id string, got {}", v.type_name()))),
+        };
+        let sync = ack.is_some() || matches!(opt("sync"), Some(Value::Boolean(true)));
+        self.file.lock().unwrap().as_mut().ok_or_else(closed)?.append_batch(&entries, sync).map_err(rt_err)?;
+        if let Some(id) = ack {
+            self.journal.ack(id);
+        }
+        Ok(())
     }
 }
 
@@ -196,7 +211,8 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             } else {
                 SessionFile::open_with(Path::new(&p), cp.as_ref())
             };
-            Ok(LuaSessionFile { file: Arc::new(Mutex::new(Some(f.map_err(rt_err)?))) })
+            let file = Arc::new(Mutex::new(Some(f.map_err(rt_err)?)));
+            Ok(LuaSessionFile { file, journal: crate::exec_gate::JournalHold::new(lua) })
         })?,
     )?;
     // read(path, {lenient?}) -> entries, skipped, intact, stable (async: parsing runs on the

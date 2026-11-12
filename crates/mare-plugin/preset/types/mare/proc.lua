@@ -248,7 +248,10 @@ function mare.proc.which(name) end
 
 --- coroutines it starts) is checked by core against the sandbox policy.
 mare.exec = {}
---- Run `fn(...)` tagged with `ctx` (an outer context is never replaced).
+--- Run `fn(...)` tagged with `ctx` (an outer context is never replaced: a nested run belongs
+--- to the outer call). While a session journal (`mare.store.open`) is open, a new call is
+--- admitted only on its durable start — a journal write with `ack = ctx.call_id` (SPEC §3.6);
+--- otherwise it raises `EXEC_NOT_DURABLE: <reason>` and `fn` never runs. Each ack admits once.
 ---@async
 --- `approval_key` names the frozen call (tools service): in a sub-agent, a call the parent
 --- approved is matched by it and escapes the inherited ceiling (SPEC §5.9 part six).

@@ -93,6 +93,44 @@ async fn third_party_persistence_listeners_can_acknowledge_agent_records() {
     .await
 }
 
+/// SPEC §3.6: the host, not a Lua return value, decides that a call's start is durable. A
+/// replaced loop whose `on_state` claims success without writing is refused by
+/// `mare.exec.run` while the session journal is open; an ack minted by an fsynced journal
+/// write admits the call exactly once.
+#[tokio::test]
+async fn the_host_refuses_a_tool_whose_start_was_never_made_durable() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        h.prompt("open the session journal", json!({})).await.unwrap();
+        expose(&h);
+        let (code, text, raw, runs, again): (String, String, String, i64, String) = eval(
+            &h,
+            r#"local res = T:execute(nil, { id = "rogue-1", name = "write",
+                   arguments = { path = "rogue.txt", content = "x" } },
+                 { on_state = function() return true end }) -- claims durable, writes nothing
+               local runs = 0
+               local function body() runs = runs + 1 end
+               local _, raw = pcall(mare.exec.run, { tool = "probe", call_id = "raw-1" }, body)
+               local f = mare.store.open(mare.paths.state .. "/probe-journal.jsonl")
+               f:append({ type = "tool_state", call_id = "raw-1", state = "started" }, { ack = "raw-1" })
+               mare.exec.run({ tool = "probe", call_id = "raw-1" }, body)
+               local _, again = pcall(mare.exec.run, { tool = "probe", call_id = "raw-1" }, body)
+               f:close()
+               return tostring(res.error_code), tostring(res.content), tostring(raw), runs, tostring(again)"#,
+        )
+        .await;
+        assert!(!env.cwd.join("rogue.txt").exists(), "a call without a durable start ran");
+        assert_eq!(code, "persist_failed");
+        assert!(text.contains("call rogue-1 has no durable start record"), "{text}");
+        assert!(raw.contains("EXEC_NOT_DURABLE"), "{raw}");
+        assert_eq!(runs, 1, "the acked start admits the call once");
+        assert!(again.contains("EXEC_NOT_DURABLE"), "an ack is single-use: {again}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn every_entry_is_written_exactly_once() {
     local(async {
