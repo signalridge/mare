@@ -279,7 +279,7 @@ async fn default_timeout_backgrounds_a_command_over_two_minutes_and_wakes_agent(
                        local m = A:messages(nil)
                        for i, x in ipairs(m) do
                          local text = x.content and x.content[1] and x.content[1].text or ""
-                         if x.notification and text:find(LONG_JOB, 1, true) and text:find("long-job-finished", 1, true)
+                         if x.notification and text:find("[background job " .. LONG_JOB .. " finished:", 1, true) and text:find("long-job-finished", 1, true)
                             and text:find("completed (exit 0)", 1, true) then notice = i count = count + 1 end
                          if x.role == "assistant" and text == "background job completion received" then answer = i end
                        end
