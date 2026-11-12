@@ -134,13 +134,35 @@ impl<Id: PartialEq> DeltaCoalescer<Id> {
     /// Remove the pending delta, updating the last emit time before the caller dispatches it.
     /// The clock is not sampled when no delta is pending.
     pub fn flush(&mut self, clock: impl FnOnce() -> f64) -> Option<Delta<Id>> {
-        let mut p = self.pending.take()?;
+        let delta = self.take_pending()?;
         self.last_emit_ms = clock();
+        Some(delta)
+    }
+
+    /// Transfer pending data without emitting or sampling the clock (for a caller fallback).
+    pub fn take_pending(&mut self) -> Option<Delta<Id>> {
+        let mut p = self.pending.take()?;
         Some(Delta { kind: p.kind, id: p.id, bytes: p.bytes.take() })
+    }
+
+    /// Match the existing Lua sink after a change-triggered flush: a synchronous listener may
+    /// have installed a new pending event while the flush was dispatched.
+    pub fn append_after_flush(&mut self, kind: DeltaKind, id: Option<Id>, bytes: &[u8]) {
+        if let Some(p) = &mut self.pending {
+            p.bytes.append(bytes);
+        } else {
+            self.pending = Some(Pending { kind, id, bytes: TextBuffer::new() });
+            self.pending.as_mut().unwrap().bytes.append(bytes);
+        }
     }
 
     pub fn has_pending(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// Record a clock sampled by the caller after it has taken a pending event.
+    pub fn mark_emitted(&mut self, now_ms: f64) {
+        self.last_emit_ms = now_ms;
     }
 }
 
@@ -149,39 +171,65 @@ impl<Id: PartialEq> DeltaCoalescer<Id> {
 #[derive(Default)]
 struct LuaCoalescer(DeltaCoalescer<Vec<u8>>);
 
+fn lua_delta(lua: &mlua::Lua, delta: Delta<Vec<u8>>) -> mlua::Result<mlua::Table> {
+    let event = lua.create_table()?;
+    event.set(
+        "type",
+        match delta.kind {
+            DeltaKind::Text => "text_delta",
+            DeltaKind::Thinking => "thinking_delta",
+            DeltaKind::ToolCall => "tool_call_delta",
+        },
+    )?;
+    if let Some(id) = delta.id {
+        event.set("id", lua.create_string(id)?)?;
+    }
+    event.set("delta", lua.create_string(delta.bytes)?)?;
+    Ok(event)
+}
+
+fn lua_kind(kind: &str) -> mlua::Result<DeltaKind> {
+    match kind {
+        "text_delta" => Ok(DeltaKind::Text),
+        "thinking_delta" => Ok(DeltaKind::Thinking),
+        "tool_call_delta" => Ok(DeltaKind::ToolCall),
+        _ => Err(mlua::Error::runtime("unsupported coalesced delta type")),
+    }
+}
+
 impl mlua::UserData for LuaCoalescer {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method_mut(
             "append",
             |_, this, (kind, id, bytes): (String, Option<mlua::LuaString>, mlua::LuaString)| {
-                let kind = match kind.as_str() {
-                    "text_delta" => DeltaKind::Text,
-                    "thinking_delta" => DeltaKind::Thinking,
-                    "tool_call_delta" => DeltaKind::ToolCall,
-                    _ => return Err(mlua::Error::runtime("unsupported coalesced delta type")),
-                };
+                let kind = lua_kind(&kind)?;
                 let id = id.map(|s| s.as_bytes().to_vec());
                 Ok(this.0.append(kind, id, bytes.as_bytes().as_ref()).is_ok())
             },
         );
+        methods.add_method_mut(
+            "append_after_flush",
+            |_, this, (kind, id, bytes): (String, Option<mlua::LuaString>, mlua::LuaString)| {
+                this.0.append_after_flush(
+                    lua_kind(&kind)?,
+                    id.map(|s| s.as_bytes().to_vec()),
+                    bytes.as_bytes().as_ref(),
+                );
+                Ok(())
+            },
+        );
         methods.add_method("has_pending", |_, this, ()| Ok(this.0.has_pending()));
         methods.add_method("due", |_, this, now_ms: f64| Ok(this.0.due(now_ms)));
+        methods.add_method_mut("mark_emitted", |_, this, now_ms: f64| {
+            this.0.mark_emitted(now_ms);
+            Ok(())
+        });
         methods.add_method_mut("flush", |lua, this, now_ms: f64| {
             let Some(delta) = this.0.flush(|| now_ms) else { return Ok(None) };
-            let event = lua.create_table()?;
-            event.set(
-                "type",
-                match delta.kind {
-                    DeltaKind::Text => "text_delta",
-                    DeltaKind::Thinking => "thinking_delta",
-                    DeltaKind::ToolCall => "tool_call_delta",
-                },
-            )?;
-            if let Some(id) = delta.id {
-                event.set("id", lua.create_string(id)?)?;
-            }
-            event.set("delta", lua.create_string(delta.bytes)?)?;
-            Ok(Some(event))
+            Ok(Some(lua_delta(lua, delta)?))
+        });
+        methods.add_method_mut("take_pending", |lua, this, ()| {
+            this.0.take_pending().map(|delta| lua_delta(lua, delta)).transpose()
         });
     }
 }
