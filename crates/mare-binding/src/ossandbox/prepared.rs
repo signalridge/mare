@@ -23,6 +23,8 @@ pub struct Wrapped {
     pub landlock: Option<crate::read_mask::LandlockGrants>,
     /// Linux: socket families blocked in the child (seccomp)
     pub socket_block: SocketBlock,
+    #[cfg(target_os = "linux")]
+    pub(crate) lifecycle_fds: Option<[std::os::fd::RawFd; 2]>,
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -42,6 +44,8 @@ pub struct Prepared {
     /// Missing `.mare` mount points owned by this prepared sandbox.
     #[cfg(target_os = "linux")]
     protected_mounts: std::sync::Mutex<Vec<std::sync::Arc<super::bwrap_guard::SyntheticMount>>>,
+    #[cfg(target_os = "linux")]
+    lifecycle_gate: std::sync::Mutex<Option<super::bwrap_lifecycle::Gate>>,
     /// A per-call protection failure accepted explicitly after preflight.
     protection_failure: Option<String>,
     required_caps: Vec<Cap>,
@@ -53,7 +57,7 @@ pub struct Prepared {
     pub netns: Option<super::netns::NetnsBridge>,
 }
 
-/// A prestarted lease owner; dropping it before attachment rolls back preparation.
+/// A prestarted lease owner. An unconfirmed handoff retains protection conservatively.
 pub(crate) struct ProtectionMonitor {
     #[cfg(target_os = "linux")]
     tx: std::sync::mpsc::Sender<Option<u32>>,
@@ -65,9 +69,35 @@ pub(crate) struct ProtectionMonitor {
     fault: u8,
 }
 
+#[cfg(target_os = "linux")]
+struct LeaseOwner {
+    mounts: Option<Vec<std::sync::Arc<super::bwrap_guard::SyntheticMount>>>,
+    gate: Option<super::bwrap_lifecycle::Gate>,
+    safe_to_release: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LeaseOwner {
+    fn drop(&mut self) {
+        if !self.safe_to_release {
+            // Closing an unconfirmed gate can launch the command. Retain both it and the
+            // locked leases on panic or a lost sender; process exit will close the descriptors.
+            if let Some(gate) = self.gate.take() {
+                std::mem::forget(gate);
+            }
+            if let Some(mounts) = self.mounts.take() {
+                std::mem::forget(mounts);
+            }
+        }
+    }
+}
+
 impl ProtectionMonitor {
     #[cfg(target_os = "linux")]
-    fn start(mounts: Vec<std::sync::Arc<super::bwrap_guard::SyntheticMount>>) -> Result<Self, String> {
+    fn start(
+        mounts: Vec<std::sync::Arc<super::bwrap_guard::SyntheticMount>>,
+        gate: Option<super::bwrap_lifecycle::Gate>,
+    ) -> Result<Self, String> {
         #[cfg(test)]
         let fault = MONITOR_FAULT.with(|f| f.replace(0));
         #[cfg(not(test))]
@@ -81,28 +111,72 @@ impl ProtectionMonitor {
         std::thread::Builder::new()
             .name("mare-protection-wait".into())
             .spawn(move || {
-                let Ok(Some(pid)) = rx.recv() else { return };
+                let mut owner = LeaseOwner { mounts: Some(mounts), gate, safe_to_release: false };
+                let pid = match rx.recv() {
+                    Ok(Some(pid)) => pid,
+                    Ok(None) => {
+                        owner.safe_to_release = true;
+                        return;
+                    }
+                    Err(_) => return,
+                };
                 let status = (|| {
                     if fault == 2 {
                         return Err("injected child registration failure".into());
                     }
-                    for mount in &mounts {
+                    for mount in owner.mounts.as_ref().unwrap() {
                         mount.mark_child(pid)?;
                     }
-                    super::bwrap_guard::ProcessWatch::open(pid, fault == 3)
+                    if let Some(gate) = &mut owner.gate {
+                        gate.spawned();
+                        let init = gate.bind(pid, std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
+                        gate.release().map_err(|e| e.to_string())?;
+                        #[cfg(test)]
+                        if fault == 5 {
+                            panic!("injected protection monitor panic after release");
+                        }
+                        Ok(Some(init))
+                    } else {
+                        Ok(None)
+                    }
                 })();
                 match status {
-                    Ok(watch) => {
+                    Ok(Some(init)) => {
                         let _ = ack_tx.send(Ok(()));
-                        watch.wait();
+                        if fault == 3
+                            || super::bwrap_lifecycle::wait(&init).is_err()
+                            || super::mount_inspection::visible_proc().is_err()
+                        {
+                            // A failed pidfd observation is not proof of exit.
+                            if let Ok(watch) = super::bwrap_guard::ProcessWatch::open(pid, fault == 3) {
+                                watch.wait();
+                            } else {
+                                return;
+                            }
+                        }
                     }
+                    Ok(None) => match super::bwrap_guard::ProcessWatch::open(pid, fault == 3) {
+                        Ok(watch) => {
+                            let _ = ack_tx.send(Ok(()));
+                            watch.wait();
+                        }
+                        Err(e) => {
+                            let _ = ack_tx.send(Err(e));
+                            if !matches!(rx.recv(), Ok(None)) {
+                                return;
+                            }
+                        }
+                    },
                     Err(e) => {
                         let _ = ack_tx.send(Err(e));
                         // The caller owns the child and sends this only after kill + reap.
-                        let _ = rx.recv();
+                        if !matches!(rx.recv(), Ok(None)) {
+                            return;
+                        }
                     }
                 }
-                drop(mounts);
+                owner.safe_to_release = true;
+                drop(owner);
                 let _ = done_tx.send(());
             })
             .map_err(|e| format!("sandbox: cannot start protection monitor: {e}"))?;
@@ -151,6 +225,11 @@ impl ProtectionMonitor {
 }
 
 impl Prepared {
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn use_legacy_lifecycle_for_test(&self) {
+        self.lifecycle_gate.lock().unwrap().take();
+    }
+
     /// Parse the `sandbox` option; `None` = run unconfined. Errors with `SANDBOX_UNAVAILABLE`
     /// when no backend can enforce the level, `SANDBOX_INVALID_ROOT` for a bad extra root.
     pub fn new(lua: &Lua, v: &Value, cwd: &Path) -> mlua::Result<Option<Self>> {
@@ -295,6 +374,12 @@ impl Prepared {
             .collect();
         check_supported(&policy, backend, &missing_caps)?;
         let bwrap_protection = super::bwrap::ProtectionPlan { binds, masks, grants };
+        #[cfg(target_os = "linux")]
+        let lifecycle_gate = if !protected_mounts.is_empty() && super::bwrap_lifecycle::supported() {
+            Some(super::bwrap_lifecycle::Gate::new().map_err(rt_err)?)
+        } else {
+            None
+        };
         Ok(Self {
             policy,
             proxy,
@@ -308,6 +393,8 @@ impl Prepared {
             #[cfg(target_os = "linux")]
             protected_mounts: std::sync::Mutex::new(protected_mounts),
             #[cfg(target_os = "linux")]
+            lifecycle_gate: std::sync::Mutex::new(lifecycle_gate),
+            #[cfg(target_os = "linux")]
             netns,
         })
     }
@@ -320,7 +407,8 @@ impl Prepared {
             if mounts.is_empty() {
                 return Ok(None);
             }
-            ProtectionMonitor::start(mounts).map(Some).map_err(rt_err)
+            let gate = self.lifecycle_gate.lock().unwrap().take();
+            ProtectionMonitor::start(mounts, gate).map(Some).map_err(rt_err)
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -358,6 +446,12 @@ impl Prepared {
                     bridged.as_ref().map(|(m, _)| m.iter().map(PathBuf::as_path).collect());
                 let mut a =
                     self.policy.bwrap_args_with_plan(&self.cwd, mounts.as_deref(), Some(&self.bwrap_protection));
+                #[cfg(target_os = "linux")]
+                let lifecycle_fds = self.lifecycle_gate.lock().unwrap().as_ref().map(|gate| gate.inherited());
+                #[cfg(target_os = "linux")]
+                if let Some([info, block]) = lifecycle_fds {
+                    a.extend(["--info-fd".into(), info.to_string(), "--block-fd".into(), block.to_string()]);
+                }
                 a.push("--".into());
                 match bridged {
                     Some((_, argv)) => a.extend(argv),
@@ -376,6 +470,8 @@ impl Prepared {
                     // inner half installs the AF_UNIX filter itself right before exec'ing the
                     // command (the bridge must still reach the host's socket)
                     socket_block: SocketBlock { unix: restricted_net && !via_bridge, inet: false },
+                    #[cfg(target_os = "linux")]
+                    lifecycle_fds,
                 }
             }
             Backend::Landlock { .. } => Wrapped {
@@ -384,6 +480,8 @@ impl Prepared {
                 env,
                 landlock: Some(self.policy.landlock_grants()),
                 socket_block: SocketBlock { unix: restricted_net, inet: blocked_net },
+                #[cfg(target_os = "linux")]
+                lifecycle_fds: None,
             },
             Backend::WinAcl | Backend::WinUser => {
                 let mut env = env;
@@ -415,6 +513,8 @@ impl Prepared {
                     env,
                     landlock: None,
                     socket_block: SocketBlock::default(),
+                    #[cfg(target_os = "linux")]
+                    lifecycle_fds: None,
                 }
             }
             // ensure_supported refused Backend::None; seatbelt is the remaining case
@@ -428,6 +528,8 @@ impl Prepared {
                     env,
                     landlock: None,
                     socket_block: SocketBlock::default(),
+                    #[cfg(target_os = "linux")]
+                    lifecycle_fds: None,
                 }
             }
         }
@@ -598,6 +700,11 @@ mod snapshot_tests {
                 let monitor = started.unwrap().unwrap();
                 let mut cmd = tokio::process::Command::new(wrapped.prog);
                 cmd.args(wrapped.args).kill_on_drop(true);
+                if let Some(fds) = wrapped.lifecycle_fds {
+                    unsafe {
+                        cmd.pre_exec(move || super::super::bwrap_lifecycle::inherit(fds));
+                    }
+                }
                 <platform::Process as ProcessBackend>::isolate(&mut cmd);
                 let mut child = platform::spawn(&mut cmd).unwrap();
                 let result = crate::proc::attach_monitor(Some(monitor), &mut child);
@@ -624,6 +731,47 @@ mod snapshot_tests {
         for (fault, dir) in workspaces {
             assert!(!dir.path().join("continued").exists(), "fault {fault} let the child continue after return");
         }
+    }
+
+    #[tokio::test]
+    async fn monitor_panic_retains_the_target_after_a_child_is_started() {
+        use crate::platform::{self, ProcessBackend};
+        if backend() != Backend::Bwrap || !super::super::bwrap_lifecycle::supported() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let policy = Policy::build(Level::WorkspaceWrite, dir.path(), None, &Value::Boolean(true)).unwrap();
+        let prepared = Prepared::from_policy(policy, dir.path()).unwrap();
+        let wrapped = prepared.wrap("sh", &["-c".into(), "sleep 30".into()]);
+        MONITOR_FAULT.with(|f| f.set(5));
+        let monitor = prepared.start_monitor().unwrap().unwrap();
+        let mut cmd = tokio::process::Command::new(wrapped.prog);
+        cmd.args(wrapped.args).kill_on_drop(true);
+        if let Some(fds) = wrapped.lifecycle_fds {
+            unsafe {
+                cmd.pre_exec(move || super::super::bwrap_lifecycle::inherit(fds));
+            }
+        }
+        <platform::Process as ProcessBackend>::isolate(&mut cmd);
+        let mut child = platform::spawn(&mut cmd).unwrap();
+        assert!(crate::proc::attach_monitor(Some(monitor), &mut child).is_err());
+        assert!(child.try_wait().unwrap().is_some(), "failed child must be reaped");
+        drop(prepared);
+        assert!(dir.path().join(".mare").is_dir(), "unknown monitor state must retain the target");
+    }
+
+    #[tokio::test]
+    async fn monitor_releases_the_target_when_spawn_never_started() {
+        if backend() != Backend::Bwrap {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let policy = Policy::build(Level::WorkspaceWrite, dir.path(), None, &Value::Boolean(true)).unwrap();
+        let prepared = Prepared::from_policy(policy, dir.path()).unwrap();
+        let monitor = prepared.start_monitor().unwrap().unwrap();
+        monitor.after_kill();
+        tokio::time::timeout(std::time::Duration::from_secs(2), monitor.finished()).await.unwrap();
+        assert!(!dir.path().join(".mare").exists(), "a failed spawn must release its target");
     }
 
     #[test]
@@ -658,7 +806,15 @@ mod snapshot_tests {
                 assert!(prepared.bwrap_protection.masks.is_empty());
                 let wrapped = prepared.wrap("sh", &["-c".into(), "printf ok > ordinary".into()]);
                 let monitor = prepared.start_monitor().unwrap().unwrap();
-                let mut child = std::process::Command::new(wrapped.prog).args(wrapped.args).spawn().unwrap();
+                let mut command = std::process::Command::new(wrapped.prog);
+                command.args(wrapped.args);
+                if let Some(fds) = wrapped.lifecycle_fds {
+                    use std::os::unix::process::CommandExt;
+                    unsafe {
+                        command.pre_exec(move || super::super::bwrap_lifecycle::inherit(fds));
+                    }
+                }
+                let mut child = command.spawn().unwrap();
                 monitor.attach(Some(child.id())).unwrap();
                 assert!(child.wait().unwrap().success());
                 assert_eq!(std::fs::read_to_string(dir.path().join("ordinary")).unwrap(), "ok");

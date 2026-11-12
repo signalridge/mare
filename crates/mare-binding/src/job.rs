@@ -382,7 +382,15 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
     let mut cmd = build(lua, &o, cwd)?;
     let sandbox = o.prepared.take();
     let monitor = sandbox.as_ref().map(|sb| sb.start_monitor()).transpose()?.flatten();
-    let mut child = super::platform::spawn(&mut cmd).map_err(|e| rt_err(format!("spawn: {e}")))?;
+    let mut child = match super::platform::spawn(&mut cmd) {
+        Ok(child) => child,
+        Err(e) => {
+            if let Some(monitor) = &monitor {
+                monitor.after_kill();
+            }
+            return Err(rt_err(format!("spawn: {e}")));
+        }
+    };
     let _ = super::proc::attach_monitor(monitor, &mut child)?;
     let pid = child.id();
     // registered from the start: ends with the host, the runtime (this task) or mare

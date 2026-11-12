@@ -66,19 +66,25 @@ pub(crate) fn build(lua: &Lua, o: &SpawnOpts, default_cwd: &str) -> mlua::Result
             let mut c = Command::new(w.prog);
             c.args(w.args);
             #[cfg(target_os = "linux")]
-            if w.landlock.is_some() || w.socket_block.any() {
+            if w.landlock.is_some() || w.socket_block.any() || w.lifecycle_fds.is_some() {
                 // restrict the child right before exec: Landlock (its read and write grants) and the seccomp filter, both built here in the parent. Landlock
                 // children always get the filter (its base set: no ptrace / process_vm_*);
                 // bubblewrap only when sockets are restricted — `--unshare-pid` already hides
                 // every process outside the sandbox, and no_new_privs would break a setuid bwrap
                 let rw = w.landlock;
+                let lifecycle_fds = w.lifecycle_fds;
                 let filter = if w.socket_block.any() || rw.is_some() {
                     Some(super::ossandbox::seccomp_filter(w.socket_block).map_err(rt_err)?)
                 } else {
                     None
                 };
                 unsafe {
-                    c.pre_exec(move || super::ossandbox::child_restrict(rw.as_ref(), filter.as_deref()));
+                    c.pre_exec(move || {
+                        if let Some(fds) = lifecycle_fds {
+                            super::ossandbox::inherit_lifecycle(fds)?;
+                        }
+                        super::ossandbox::child_restrict(rw.as_ref(), filter.as_deref())
+                    });
                 }
             }
             #[cfg(not(target_os = "linux"))]
@@ -344,7 +350,15 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
             let mut cmd = build(lua, &o, &cwd2)?;
             let sandbox = o.prepared.take();
             let monitor = sandbox.as_ref().map(|sb| sb.start_monitor()).transpose()?.flatten();
-            let mut child = platform::spawn(&mut cmd).map_err(|e| rt_err(format!("spawn {}: {e}", o.cmd)))?;
+            let mut child = match platform::spawn(&mut cmd) {
+                Ok(child) => child,
+                Err(e) => {
+                    if let Some(monitor) = &monitor {
+                        monitor.after_kill();
+                    }
+                    return Err(rt_err(format!("spawn {}: {e}", o.cmd)));
+                }
+            };
             let _ = attach_monitor(monitor, &mut child)?;
             Ok(Process {
                 sandbox,
@@ -394,7 +408,13 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                 let mut cmd = build(&lua, &so, &cwd)?;
                 let sandbox = so.prepared.take();
                 let monitor = sandbox.as_ref().map(|sb| sb.start_monitor()).transpose()?.flatten();
-                let mut child = platform::spawn(&mut cmd).map_err(|e| rt_err(format!("spawn: {e}")))?;
+                let mut child = match platform::spawn(&mut cmd) {
+                    Ok(child) => child,
+                    Err(e) => {
+                        if let Some(monitor) = &monitor { monitor.after_kill(); }
+                        return Err(rt_err(format!("spawn: {e}")));
+                    }
+                };
                 let monitor = attach_monitor(monitor, &mut child)?;
                 let pid = child.id();
                 // registered until the tree is gone: a run abandoned midway (its task aborted,

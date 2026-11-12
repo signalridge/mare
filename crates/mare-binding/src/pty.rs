@@ -270,7 +270,15 @@ fn spawn_native(
         Some(never) => match never {},
         None => Terminal::spawn(c),
     };
-    let (mut term, mut reader, mut w) = started.map_err(|e| rt_err(format!("spawn {prog}: {e}")))?;
+    let (mut term, mut reader, mut w) = match started {
+        Ok(started) => started,
+        Err(e) => {
+            if let Some(monitor) = &monitor {
+                monitor.after_kill();
+            }
+            return Err(rt_err(format!("spawn {prog}: {e}")));
+        }
+    };
     if let Some(monitor) = monitor
         && let Err(e) = monitor.attach(Some(term.pid()))
     {
@@ -374,12 +382,22 @@ fn spawn_bridged(s: &Spec, p: &Prepared, tx: mpsc::UnboundedSender<Vec<u8>>) -> 
 /// set: no ptrace / process_vm_*); bubblewrap only when Unix sockets are restricted.
 #[cfg(target_os = "linux")]
 fn pre_exec_restrict(w: &super::ossandbox::Wrapped) -> mlua::Result<Option<PreExec>> {
-    if w.landlock.is_none() && !w.socket_block.any() {
+    if w.landlock.is_none() && !w.socket_block.any() && w.lifecycle_fds.is_none() {
         return Ok(None);
     }
     let rw = w.landlock.clone();
-    let filter = super::ossandbox::seccomp_filter(w.socket_block).map_err(rt_err)?;
-    Ok(Some(Box::new(move || super::ossandbox::child_restrict(rw.as_ref(), Some(&filter)))))
+    let filter = if w.landlock.is_some() || w.socket_block.any() {
+        Some(super::ossandbox::seccomp_filter(w.socket_block).map_err(rt_err)?)
+    } else {
+        None
+    };
+    let lifecycle_fds = w.lifecycle_fds;
+    Ok(Some(Box::new(move || {
+        if let Some(fds) = lifecycle_fds {
+            super::ossandbox::inherit_lifecycle(fds)?;
+        }
+        super::ossandbox::child_restrict(rw.as_ref(), filter.as_deref())
+    })))
 }
 
 /// Only Linux backends restrict in the child (Seatbelt wraps; Windows bridges).

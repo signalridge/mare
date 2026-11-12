@@ -456,7 +456,11 @@ pub(super) fn can_inspect_lifecycle() -> bool {
     if FAIL_PROC_INSPECTION.with(|flag| flag.get()) {
         return false;
     }
-    group_has_live_processes(std::process::id()).is_ok()
+    if super::bwrap_lifecycle::supported() {
+        super::mount_inspection::visible_proc().is_ok()
+    } else {
+        group_has_live_processes(std::process::id()).is_ok()
+    }
 }
 
 pub(super) fn is_marked(path: &Path) -> bool {
@@ -587,8 +591,9 @@ pub(super) fn prepare_paths(policy: &Policy, paths: &[PathBuf]) -> Result<Vec<Sy
         return Ok(vec![]);
     }
     // Without procfs we cannot verify that the namespace reaper and its descendants have stopped.
-    group_has_live_processes(std::process::id())
-        .map_err(|e| format!("sandbox: cannot inspect process lifecycle: {e}"))?;
+    if !can_inspect_lifecycle() {
+        return Err("sandbox: cannot inspect process lifecycle".into());
+    }
     if !registry_safe(policy) {
         return Err(
             "sandbox: cannot exclude writable mount aliases to protected paths or the protection registry".into()
@@ -679,6 +684,25 @@ mod tests {
     }
 
     #[test]
+    fn unrelated_process_churn_does_not_report_a_lifecycle_gap_with_pidfd_monitoring() {
+        if crate::ossandbox::backend::backend() != Backend::Bwrap || !super::super::bwrap_lifecycle::supported() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let policy = policy(dir.path());
+        FORCE_SCAN_ENOENT.with(|count| count.set(MAX_PROC_OBSERVATIONS));
+        assert!(
+            !policy.missing(Backend::Bwrap).contains(&super::super::Cap::FsProtect),
+            "unrelated process exits must not report a protection gap"
+        );
+        let prepared =
+            Prepared::from_policy(policy, dir.path()).expect("preparation must not require a full proc scan");
+        drop(prepared);
+        assert!(!dir.path().join(".mare").exists());
+        FORCE_SCAN_ENOENT.with(|count| count.set(0));
+    }
+
+    #[test]
     fn process_exit_not_prepared_drop_releases_the_target() {
         if crate::ossandbox::backend::backend() != Backend::Bwrap {
             return;
@@ -688,12 +712,15 @@ mod tests {
         let prepared = Prepared::from_policy(p, dir.path()).unwrap();
         let wrapped = prepared.wrap("sh", &["-c".into(), "echo ready; read x".into()]);
         let monitor = prepared.start_monitor().unwrap().unwrap();
-        let mut child = std::process::Command::new(wrapped.prog)
-            .args(wrapped.args)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut command = std::process::Command::new(wrapped.prog);
+        command.args(wrapped.args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+        if let Some(fds) = wrapped.lifecycle_fds {
+            use std::os::unix::process::CommandExt;
+            unsafe {
+                command.pre_exec(move || super::super::bwrap_lifecycle::inherit(fds));
+            }
+        }
+        let mut child = command.spawn().unwrap();
         monitor.attach(Some(child.id())).unwrap();
         use std::io::{BufRead, BufReader};
         let mut out = BufReader::new(child.stdout.take().unwrap());
@@ -917,12 +944,15 @@ mod tests {
         let prepared = Prepared::from_policy(policy(dir.path()), dir.path()).unwrap();
         let wrapped = prepared.wrap("/nonexistent/mare-test-command", &[]);
         let monitor = prepared.start_monitor().unwrap().unwrap();
-        let mut child = std::process::Command::new(wrapped.prog)
-            .args(wrapped.args)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut command = std::process::Command::new(wrapped.prog);
+        command.args(wrapped.args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        if let Some(fds) = wrapped.lifecycle_fds {
+            use std::os::unix::process::CommandExt;
+            unsafe {
+                command.pre_exec(move || super::super::bwrap_lifecycle::inherit(fds));
+            }
+        }
+        let mut child = command.spawn().unwrap();
         monitor.attach(Some(child.id())).unwrap();
         assert!(!child.wait().unwrap().success());
         wait_until(|| !dir.path().join(".mare").exists());
@@ -937,6 +967,8 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let prepared = Prepared::from_policy(policy(dir.path()), dir.path()).unwrap();
+        // This fixture runs a plain shell, not bubblewrap; exercise the legacy group watcher.
+        prepared.use_legacy_lifecycle_for_test();
         let monitor = prepared.start_monitor().unwrap().unwrap();
         let mut command = tokio::process::Command::new("sh");
         command.args(["-c", "sleep 0.7 & echo ready"]).stdout(std::process::Stdio::piped()).kill_on_drop(true);

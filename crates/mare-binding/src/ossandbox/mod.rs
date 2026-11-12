@@ -41,6 +41,8 @@ mod backend;
 mod bwrap;
 #[cfg(target_os = "linux")]
 mod bwrap_guard;
+#[cfg(target_os = "linux")]
+mod bwrap_lifecycle;
 mod caps;
 mod classify;
 pub mod deny_read;
@@ -65,6 +67,8 @@ mod session;
 mod spec;
 
 pub use backend::{Sandbox, SandboxBackend, backend, probe_caps, warm};
+#[cfg(target_os = "linux")]
+pub(crate) use bwrap_lifecycle::inherit as inherit_lifecycle;
 pub use caps::Cap;
 pub use classify::classify;
 pub(crate) use classify::path_candidates;
