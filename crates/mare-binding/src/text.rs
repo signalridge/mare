@@ -511,15 +511,18 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             }
         })?,
     )?;
-    // diff(old, new, {context=3, path}) -> unified diff text  (async, blocking pool)
+    // diff(old, new, {context=3, path}) -> unified diff text, added, removed, lines (async,
+    // blocking pool). One diff serves all four: `added` / `removed` count exactly like
+    // `diff_stats`, `lines` is the longer side's line count (`ui.Diff{unified=, lines=}` sizes
+    // its gutter with it) — an edit result stores these instead of both texts (SPEC §6.7).
     t.set(
         "diff",
         lua.create_async_function(|_, (old, new, o): (String, String, Option<Table>)| async move {
             let ctx = o.as_ref().and_then(|o| o.get::<Option<usize>>("context").ok().flatten()).unwrap_or(3);
             let path = o.as_ref().and_then(|o| o.get::<Option<String>>("path").ok().flatten()).unwrap_or_default();
             tokio::task::spawn_blocking(move || {
-                let d = similar::TextDiff::from_lines(&old, &new);
-                d.unified_diff().context_radius(ctx).header(&format!("a/{path}"), &format!("b/{path}")).to_string()
+                let e = mare_edit::unified_edit(&old, &new, ctx, &path);
+                (e.text, e.added, e.removed, e.lines)
             })
             .await
             .map_err(rt_err)

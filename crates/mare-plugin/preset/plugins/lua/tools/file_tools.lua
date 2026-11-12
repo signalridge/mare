@@ -12,6 +12,23 @@ return function(D)
 		return ui.Diff({ old = old or "", new = new, path = path })
 	end
 
+	-- edit / write results store the change, not both texts (SPEC §6.7; one 8 MB edit wrote
+	-- 17 MB into the session). `details.version = 2`: `diff` = mare.text.diff of the old and new
+	-- text (3 lines of context — what the diff view shows), `lines` = the longer side's line
+	-- count (the gutter width). A result without `version` (older sessions) carries `old` / `new`.
+	-- Returns the details, added and removed line counts (one diff for all three).
+	local function stored_change(path, old, new)
+		local diff, add, del, lines = mare.text.diff(old, new, { path = rel(path) })
+		return { version = 2, path = path, diff = diff, lines = lines }, add, del
+	end
+	--- the diff view of a stored result, either version — identical for the same change
+	local function stored_display(path, d)
+		if d.version == 2 then
+			return ui.Diff({ unified = d.diff or "", path = path, lines = d.lines })
+		end
+		return edit_result_display(path, d.old, d.new)
+	end
+
 	local IMAGE_EXT =
 		{ png = "image/png", jpg = "image/jpeg", jpeg = "image/jpeg", gif = "image/gif", webp = "image/webp" }
 
@@ -169,12 +186,18 @@ return function(D)
 					return { content = werr, is_error = true, error_code = "fs_guard" }
 				end
 				local lines = #mare.text.split_lines(a.content)
+				-- a new file: its content is the call's own `content` argument, stored once; old
+				-- bytes that aren't UTF-8 have no text diff (`replaced`: the view shows the result text)
+				local details = { version = 2, path = path, replaced = old and true or nil }
+				if old and mare.text.is_utf8(old) then
+					details = stored_change(path, old, a.content)
+				end
 				return {
 					content = (old and "Updated " or "Created ")
 						.. rel(path)
 						.. (" (%d line%s)"):format(lines, lines == 1 and "" or "s"),
-					details = { path = path, old = old, new = a.content },
-					display = old and edit_result_display(rel(path), old, a.content) or nil,
+					details = details,
+					display = details.diff and stored_display(rel(path), details) or nil,
 				}
 			end)
 		end,
@@ -188,12 +211,16 @@ return function(D)
 				return nil
 			end
 			local d = res.details or {}
-			if d.old then
-				return edit_result_display(rel(d.path), d.old, d.new)
+			if d.old or d.diff then
+				return stored_display(rel(d.path), d)
+			elseif d.replaced then
+				return nil
 			end
-			local n = #mare.text.split_lines(d.new or "")
+			-- a created file: version 2 keeps no copy of the content (it is the call's argument)
+			local new = d.version == 2 and a.content or d.new or ""
+			local n = #mare.text.split_lines(new)
 			if expanded then
-				return ui.Code(d.new or "", string.match(d.path or "", "%.(%w+)$") or "")
+				return ui.Code(new, string.match(d.path or "", "%.(%w+)$") or "")
 			end
 			return ui.Line({ ui.Span(("Wrote %d line%s"):format(n, n == 1 and "" or "s")):hl("MareMuted") })
 		end,
@@ -258,9 +285,9 @@ return function(D)
 				if not ok then
 					return { content = werr, is_error = true, error_code = "fs_guard" }
 				end
-				local add, del = mare.text.diff_stats(old, new)
+				local details, add, del = stored_change(path, old, new)
 				local out = ("Edited %s (+%d -%d)"):format(rel(path), add, del)
-				return { content = out, details = { path = path, old = old, new = new } }
+				return { content = out, details = details }
 			end)
 		end,
 		-- the approval dialog's diff: the replacement applied in memory (nothing when it
@@ -276,7 +303,7 @@ return function(D)
 				return nil
 			end
 			local d = res.details or {}
-			return edit_result_display(rel(d.path or a.path), d.old, d.new)
+			return stored_display(rel(d.path or a.path), d)
 		end,
 	})
 

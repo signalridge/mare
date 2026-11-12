@@ -36,5 +36,6 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage
 
 [dev-dependencies]
 insta.workspace = true
+mare-edit.workspace = true
 syntect = { workspace = true, features = ["default-syntaxes", "default-themes", "dump-create", "yaml-load"] }
 

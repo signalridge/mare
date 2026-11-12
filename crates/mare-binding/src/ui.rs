@@ -175,7 +175,7 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
             lang: t.get::<Option<String>>("lang")?.unwrap_or_default(),
         },
         "diff" => match t.get::<Option<String>>("unified")? {
-            Some(u) => Node::Unified(u),
+            Some(diff) => Node::Unified { diff, path: t.get("path")?, lines: t.get("lines")? },
             None => Node::Diff {
                 old: t.get::<Option<String>>("old")?.unwrap_or_default(),
                 new: t.get::<Option<String>>("new")?.unwrap_or_default(),

@@ -195,18 +195,26 @@ fn parse_hunk(h: &str) -> Option<(usize, usize, usize, usize)> {
 }
 
 /// Render an existing unified diff (e.g. from `git diff` or a patch). Replaced lines get the
-/// same word-level highlight as [`render_diff`].
-pub fn render_unified(diff: &str, width: usize, theme: &Theme) -> Vec<Line> {
-    let mut max_line = 1;
-    for l in diff.lines() {
-        if let Some((a, b, c, d)) = parse_hunk(l) {
-            max_line = max_line.max(a + b).max(c + d);
+/// same word-level highlight as [`render_diff`]. `path` overrides the `+++` headers for
+/// highlighting and `lines` (the longer side's line count) sizes the gutter: with both, a
+/// 3-line-context diff of two texts renders exactly like [`render_diff`] of them (a stored edit
+/// result, SPEC §6.7).
+pub fn render_unified(
+    diff: &str,
+    path_override: Option<&str>,
+    lines: Option<usize>,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line> {
+    let gutter = digits(lines.unwrap_or_else(|| {
+        let mut max_line = 1;
+        for l in diff.lines() {
+            if let Some((a, b, c, d)) = parse_hunk(l) {
+                max_line = max_line.max(a + b).max(c + d);
+            }
         }
-    }
-    let gutter = digits(max_line);
-    let adds = diff.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).count();
-    let dels = diff.lines().filter(|l| l.starts_with('-') && !l.starts_with("---")).count();
-    let mut out = vec![stats_line(adds, dels, theme)];
+        max_line
+    }));
     // rows per hunk; None = separator
     enum Item<'a> {
         Sep,
@@ -216,7 +224,7 @@ pub fn render_unified(diff: &str, width: usize, theme: &Theme) -> Vec<Line> {
     let (mut old_n, mut new_n) = (0usize, 0usize);
     let mut hunks = 0;
     let mut in_hunk = false;
-    let mut path: Option<String> = None;
+    let mut path: Option<String> = path_override.map(str::to_string);
     for l in diff.lines() {
         if let Some((a, _, c, _)) = parse_hunk(l) {
             if hunks > 0 {
@@ -233,7 +241,9 @@ pub fn render_unified(diff: &str, width: usize, theme: &Theme) -> Vec<Line> {
             continue;
         }
         if !in_hunk && (l.starts_with("--- ") || l.starts_with("+++ ")) {
-            if let Some(p) = l.strip_prefix("+++ ") {
+            if let Some(p) = l.strip_prefix("+++ ")
+                && path_override.is_none()
+            {
                 let p = p.trim_start_matches("b/").trim();
                 if p != "/dev/null" {
                     path = Some(p.to_string());
@@ -261,6 +271,9 @@ pub fn render_unified(diff: &str, width: usize, theme: &Theme) -> Vec<Line> {
         };
         items.push(Item::Row(kind, num, text, path.clone()));
     }
+    // counted from the hunk rows: a removed `-- comment` line is `--- comment` in the text
+    let count = |k: Kind| items.iter().filter(|it| matches!(it, Item::Row(kind, ..) if *kind == k)).count();
+    let mut out = vec![stats_line(count(Kind::Add), count(Kind::Del), theme)];
     // word-level pairs: a run of removed lines followed by a run of added lines
     let mut words: Vec<Vec<std::ops::Range<usize>>> = vec![vec![]; items.len()];
     let kind_at = |i: usize| match &items[i] {
@@ -364,9 +377,50 @@ mod tests {
         let (old, new) = sample();
         let u =
             TextDiff::from_lines(&old, &new).unified_diff().context_radius(3).header("a/x.rs", "b/x.rs").to_string();
-        let a: Vec<String> = render_unified(&u, 60, &t).iter().map(|l| l.plain()).collect();
+        let a: Vec<String> = render_unified(&u, None, None, 60, &t).iter().map(|l| l.plain()).collect();
         let b: Vec<String> = render_diff(&old, &new, Some("x.rs"), 60, &t).iter().map(|l| l.plain()).collect();
         assert_eq!(a, b);
+    }
+
+    /// A stored edit result (`mare.text.diff` + path + line count) renders exactly — styles,
+    /// gutter, counts, word highlights — like the two texts it came from (SPEC §6.7): random
+    /// edits over lines that look like diff headers (`-- x`, `++y`), CRLF, no final newline.
+    #[test]
+    fn stored_unified_renders_like_the_texts() {
+        let t = Theme::default();
+        let pool = ["a\n", "b b\n", "-- c\n", "++d\n", "@@ e\n", "\n", "f\r\n", "h\r", "let x = foo(1);\n", "\t g\n"];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..400 {
+            let old: Vec<&str> = (0..next(40)).map(|_| pool[next(pool.len())]).collect();
+            let mut new = old.clone();
+            for _ in 0..1 + next(4) {
+                let at = next(new.len() + 1);
+                match next(3) {
+                    0 if at < new.len() => drop(new.remove(at)),
+                    1 if at < new.len() => new[at] = pool[next(pool.len())],
+                    _ => new.insert(at, pool[next(pool.len())]),
+                }
+            }
+            let (mut old, mut new) = (old.concat(), new.concat());
+            if next(4) == 0 {
+                old = old.trim_end_matches('\n').to_string();
+            }
+            if next(4) == 0 {
+                new = new.trim_end_matches('\n').to_string();
+            }
+            let e = mare_edit::unified_edit(&old, &new, 3, "x");
+            for path in [Some("x.lua"), Some("x.rs")] {
+                let want = render_diff(&old, &new, path, 50, &t);
+                assert_eq!(render_unified(&e.text, path, Some(e.lines), 50, &t), want, "{old:?} -> {new:?}");
+            }
+            assert_eq!((e.added, e.removed), diff_stats(&old, &new));
+        }
     }
 
     #[test]

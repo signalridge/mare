@@ -96,7 +96,11 @@ function ui.Markdown(text) end
 ---@param lang? string
 ---@return mare.Node
 function ui.Code(code, lang) end
----@param t {old?: string, new?: string, path?: string, unified?: string}
+--- `{old=, new=, path=}` diffs two texts (3 lines of context); `{unified=}` renders an existing
+--- unified diff, with `path` (highlighting for every row instead of the `+++` headers) and
+--- `lines` (the longer side's line count, for the gutter width) it renders a 3-line-context
+--- `mare.text.diff` exactly like `{old=, new=, path=}` of the same texts.
+---@param t {old?: string, new?: string, path?: string, unified?: string, lines?: integer}
 ---@return mare.Node
 function ui.Diff(t) end
 ---@param first (mare.Span|string)[]|string

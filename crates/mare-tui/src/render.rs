@@ -51,7 +51,7 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
             highlight::highlight(code, lang, theme).into_iter().flat_map(|l| wrap_line(&l, width)).collect()
         }
         Node::Diff { old, new, path } => diff::render_diff(old, new, path.as_deref(), width, theme),
-        Node::Unified(u) => diff::render_unified(u, width, theme),
+        Node::Unified { diff, path, lines } => diff::render_unified(diff, path.as_deref(), *lines, width, theme),
         Node::Indent { first, rest, child } => {
             let fw: usize = first.iter().map(Span::width).sum();
             let rw: usize = rest.iter().map(Span::width).sum();
@@ -294,7 +294,8 @@ pub mod cache {
                     hash_node(i, h)?;
                 }
             }
-            Node::Markdown(t) | Node::Unified(t) => t.hash(h),
+            Node::Markdown(t) => t.hash(h),
+            Node::Unified { diff, path, lines } => (diff, path, lines).hash(h),
             Node::Code { code, lang } => (code, lang).hash(h),
             Node::Diff { old, new, path } => (old, new, path).hash(h),
             Node::Indent { first, rest, child } => {

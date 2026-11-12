@@ -2110,6 +2110,7 @@ dependencies = [
  "insta",
  "libc",
  "lru",
+ "mare-edit",
  "mare-shared",
  "nucleo-matcher",
  "pulldown-cmark",
