@@ -4,8 +4,10 @@
 use crate::common::*;
 use serde_json::json;
 
+mod shell_lifecycle;
+
 /// Run one tool call through the tools service and return its result as JSON.
-async fn call(h: &mare_host::Host, name: &str, args: serde_json::Value) -> serde_json::Value {
+pub(super) async fn call(h: &mare_host::Host, name: &str, args: serde_json::Value) -> serde_json::Value {
     global(
         h,
         "CALL",
@@ -15,14 +17,14 @@ async fn call(h: &mare_host::Host, name: &str, args: serde_json::Value) -> serde
     mare_shared::lua::lua_to_json(h.lua(), v).unwrap()
 }
 
-fn text(r: &serde_json::Value) -> String {
+pub(super) fn text(r: &serde_json::Value) -> String {
     match &r["content"] {
         serde_json::Value::String(s) => s.clone(),
         c => c.as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
     }
 }
 
-async fn host(env: &TestEnv) -> std::sync::Arc<mare_host::Host> {
+pub(super) async fn host(env: &TestEnv) -> std::sync::Arc<mare_host::Host> {
     let h = env.host().no_session().build().await;
     expose(&h);
     h
