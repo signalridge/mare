@@ -2,7 +2,6 @@
 //! one layer is an error, a nearer layer shadows a farther one, `{{var}}` interpolation is strict,
 //! two complete sections fail the assembly, a sub-agent's own sections live in its agent layer,
 //! and reloading a plugin re-registers its sections without a duplicate.
-#![cfg(unix)]
 
 use crate::common::*;
 use mare_shared::ui::Mode;
