@@ -100,12 +100,7 @@ impl Vt {
                 AppMsg::SetEditor(text) => self.app.editor.set_text(&text),
                 AppMsg::Caps(caps) => self.app.apply_caps(caps),
                 AppMsg::CommitReady(id, lines) => self.app.commit_ready(id, lines),
-                AppMsg::Completions(seq, items) => {
-                    if seq == self.app.completion_seq {
-                        self.app.completion =
-                            if items.is_empty() { None } else { Some(Completion { items, selected: 0 }) };
-                    }
-                }
+                AppMsg::Completions(seq, items) => self.app.completion.apply(seq, items),
             }
         }
     }

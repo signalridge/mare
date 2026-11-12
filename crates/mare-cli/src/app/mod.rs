@@ -39,6 +39,7 @@ mod view;
 
 pub use event_loop::run;
 use event_loop::{handle_event, resume_hint};
+use input::completion::{CompletionItem, CompletionState};
 use startup::gate::StartupGate;
 use startup::trust::settle_and_ask_trust;
 pub(crate) use term::term_guard::{hand_off_terminal, take_back_terminal};
@@ -55,24 +56,6 @@ use view::transcript::{TranscriptCache, TranscriptSearch};
 const QUIT_WINDOW: Duration = Duration::from_secs(2);
 const QUIT_HINT: &str = "Press Ctrl+C again to exit";
 const STOP_HINT: &str = "stopping… (Ctrl+C again to force)";
-
-struct CompletionItem {
-    /// icon and named style from the completion source (file type colors, SPEC §6.3.1)
-    icon: Option<String>,
-    style: Option<String>,
-    label: String,
-    insert: String,
-    detail: Option<String>,
-    /// grey argument hint after the label (`/model [name]`)
-    hint: Option<String>,
-    /// Enter on a bare command runs it right away (command metadata `auto_execute`)
-    auto_execute: bool,
-}
-
-struct Completion {
-    items: Vec<CompletionItem>,
-    selected: usize,
-}
 
 enum AppMsg {
     Completions(u64, Vec<CompletionItem>),
@@ -123,8 +106,7 @@ struct App {
     modal_stack: Vec<Modal>,
     /// which-key: a prefix key of multi-key bindings was pressed (`ctrl+x` of `ctrl+x g`)
     pending_prefix: Option<String>,
-    completion: Option<Completion>,
-    completion_seq: u64,
+    completion: CompletionState,
     keymap: Keymap,
     history: Vec<String>,
     hist_idx: Option<usize>,

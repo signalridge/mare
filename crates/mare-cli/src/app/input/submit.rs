@@ -20,10 +20,9 @@ impl App {
             append_history(&text);
         }
         self.hist_idx = None;
-        self.completion = None;
         // a completion request still on its way is for the text just sent: it must not reopen
         // the menu over the empty input (where Esc would only close it, SPEC §6.8.1 row 7)
-        self.completion_seq += 1;
+        self.completion.invalidate();
         let images = self.take_images(&text);
         self.dispatch(text, images);
     }
@@ -44,8 +43,7 @@ impl App {
             append_history(&text);
         }
         self.hist_idx = None;
-        self.completion = None;
-        self.completion_seq += 1;
+        self.completion.invalidate();
         let images = self.take_images(&text);
         self.emit(event, serde_json::json!({ "text": text, "images": images }));
     }

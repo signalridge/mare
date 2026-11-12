@@ -2,10 +2,62 @@
 
 use crate::app::*;
 
+pub(in crate::app) struct CompletionItem {
+    /// icon and named style from the completion source (file type colors, SPEC §6.3.1)
+    pub(in crate::app) icon: Option<String>,
+    pub(in crate::app) style: Option<String>,
+    pub(in crate::app) label: String,
+    pub(in crate::app) insert: String,
+    pub(in crate::app) detail: Option<String>,
+    /// grey argument hint after the label (`/model [name]`)
+    pub(in crate::app) hint: Option<String>,
+    /// Enter on a bare command runs it right away (command metadata `auto_execute`)
+    pub(in crate::app) auto_execute: bool,
+}
+
+pub(in crate::app) struct Completion {
+    pub(in crate::app) items: Vec<CompletionItem>,
+    pub(in crate::app) selected: usize,
+}
+
+/// The completion popup and the sequence number of the latest request: a result for an older
+/// request (the text changed, or was sent, since it was asked for) is dropped.
+#[derive(Default)]
+pub(in crate::app) struct CompletionState {
+    pub(in crate::app) popup: Option<Completion>,
+    seq: u64,
+}
+
+impl CompletionState {
+    /// The sequence number of a new request (results of earlier ones no longer apply).
+    fn next_seq(&mut self) -> u64 {
+        self.seq += 1;
+        self.seq
+    }
+
+    /// Close the popup and drop the results of requests still on their way.
+    pub(in crate::app) fn invalidate(&mut self) {
+        self.popup = None;
+        self.seq += 1;
+    }
+
+    /// The results of request `seq`: they open the popup (no items close it) unless a later
+    /// request or [`Self::invalidate`] superseded them.
+    pub(in crate::app) fn apply(&mut self, seq: u64, items: Vec<CompletionItem>) {
+        if seq == self.seq {
+            self.popup = if items.is_empty() { None } else { Some(Completion { items, selected: 0 }) };
+        }
+    }
+
+    pub(in crate::app) fn is_open(&self) -> bool {
+        self.popup.is_some()
+    }
+}
+
 impl App {
     pub(super) fn request_completion(&mut self, force: bool) {
         let Some((start, token)) = self.editor.current_token() else {
-            self.completion = None;
+            self.completion.popup = None;
             return;
         };
         let (row, _) = self.editor.cursor();
@@ -13,11 +65,10 @@ impl App {
         let start = if row == 0 { start + self.editor.shell_level() as usize } else { start };
         let auto = token.starts_with('@') || (token.starts_with('/') && start == 0 && row == 0);
         if !auto && !force {
-            self.completion = None;
+            self.completion.popup = None;
             return;
         }
-        self.completion_seq += 1;
-        let seq = self.completion_seq;
+        let seq = self.completion.next_seq();
         let h = self.host.clone();
         let tx = self.app_tx.clone();
         let payload =

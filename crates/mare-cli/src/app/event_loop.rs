@@ -493,11 +493,7 @@ pub async fn run(
                     AppMsg::SetEditor(text) => app.editor.set_text(&text),
                     AppMsg::Caps(caps) => app.apply_caps(caps),
                     AppMsg::CommitReady(id, lines) => app.commit_ready(id, lines),
-                    AppMsg::Completions(seq, items) => {
-                        if seq == app.completion_seq {
-                            app.completion = if items.is_empty() { None } else { Some(Completion { items, selected: 0 }) };
-                        }
-                    }
+                    AppMsg::Completions(seq, items) => app.completion.apply(seq, items),
                 }
                 dirty = true;
             }

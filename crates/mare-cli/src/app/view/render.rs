@@ -186,7 +186,7 @@ impl App {
         }
 
         // completion popup: a rounded list with icons, file-type colors (Yazi cmp)
-        if let Some(c) = &self.completion
+        if let Some(c) = &self.completion.popup
             && !c.items.is_empty()
         {
             let cw = w.min(72);

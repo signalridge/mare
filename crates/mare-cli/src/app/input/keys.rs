@@ -16,8 +16,8 @@ impl App {
             // leaves shell mode (row 8, pi interactive-mode.ts onEscape); otherwise the plugins
             // decide — interrupt the running work, or the double-Esc /undo picker when idle
             "interrupt" => {
-                if self.completion.is_some() {
-                    self.completion = None;
+                if self.completion.is_open() {
+                    self.completion.popup = None;
                 } else if self.working.is_none() && matches!(self.editor.raw_text().trim(), "!" | "!!") {
                     self.editor.clear();
                 } else {
@@ -50,8 +50,8 @@ impl App {
             // is interrupted (rows 3, 4, 8, 9), and only then two presses within 2 s exit (row 1;
             // with background jobs the exit guard asks first, row 10)
             "clear-or-quit" => {
-                if self.completion.is_some() {
-                    self.completion = None;
+                if self.completion.is_open() {
+                    self.completion.popup = None;
                 } else if self.stopping() {
                     mare_binding::stopping::force();
                     self.notices.push(("Force-stopping (SIGKILL)".into(), "warning".into(), Instant::now()));
@@ -71,7 +71,7 @@ impl App {
             // deletes the character after the cursor (rows 2, 11); while working it never exits
             // (rows 3, 4, 9 — Codex exits here, mare doesn't); on an empty input it exits
             "quit-if-empty" => {
-                if self.completion.is_some() {
+                if self.completion.is_open() {
                     return true;
                 }
                 if !self.editor.is_empty() {
@@ -112,7 +112,7 @@ impl App {
             "history-search" => self.history_search(),
             "follow-up" => self.send_special("input/follow-up"),
             "complete" => {
-                if let Some(c) = self.completion.take() {
+                if let Some(c) = self.completion.popup.take() {
                     self.accept_completion(c);
                 } else {
                     self.request_completion(true);
@@ -199,7 +199,7 @@ impl App {
             return;
         }
         // completion popup navigation
-        if let Some(c) = &mut self.completion {
+        if let Some(c) = &mut self.completion.popup {
             match key.code {
                 KeyCode::Up => {
                     c.selected = c.selected.checked_sub(1).unwrap_or(c.items.len().saturating_sub(1));
@@ -210,7 +210,7 @@ impl App {
                     return;
                 }
                 KeyCode::Enter if key.modifiers.is_empty() => {
-                    let c = self.completion.take().unwrap();
+                    let c = self.completion.popup.take().unwrap();
                     let auto = c.items.get(c.selected).is_some_and(|i| i.insert.starts_with('/') && i.auto_execute);
                     self.accept_completion(c);
                     if auto && self.editor.raw_text().split_whitespace().count() == 1 {
@@ -236,7 +236,7 @@ impl App {
             self.ui.queued.load(std::sync::atomic::Ordering::Relaxed),
             self.editor.is_empty(),
             self.hist_idx.is_some(),
-            self.completion.is_some(),
+            self.completion.is_open(),
             &key,
         ) {
             mare_tui::queue_keys::Route::Pass => {}
