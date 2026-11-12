@@ -211,6 +211,13 @@ pub async fn tool_results(h: &Host) -> String {
     .await
 }
 
+/// A model shell command that creates the file `p`, the same on every platform: `echo x > 'p'`
+/// runs in bash, in Git Bash and in PowerShell (the Windows model shell inside the sandbox), and
+/// `/` separators keep the path intact where `\` would be an escape.
+pub fn create_file_cmd(p: &Path) -> String {
+    format!("echo x > '{}'", p.to_string_lossy().replace('\\', "/"))
+}
+
 pub fn fixture(name: &str) -> String {
     std::fs::read_to_string(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
 }

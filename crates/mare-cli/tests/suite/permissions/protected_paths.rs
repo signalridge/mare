@@ -63,12 +63,18 @@ async fn write_git_in_a_worktree_grants_the_gitdir_it_points_to() {
         )
         .await;
         assert!(!protected, "the gitdir a worktree points to is protected too");
-        assert!(scope_dir.ends_with(".gitstore/wt"), "write:.git grants the gitdir: {scope_dir}");
+        assert!(
+            std::path::Path::new(&scope_dir).ends_with(".gitstore/wt"),
+            "write:.git grants the gitdir: {scope_dir}"
+        );
         h.shutdown().await;
     })
     .await
 }
 
+/// Unix only: the check reads POSIX mode bits (`st.mode & 0o077`, llm/auth_store.lua); Windows
+/// files carry ACLs, not mode bits, so there is nothing for this check to read there.
+#[cfg(unix)]
 #[tokio::test]
 async fn credential_files_readable_by_others_are_refused() {
     local(async {

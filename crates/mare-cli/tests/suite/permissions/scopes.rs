@@ -51,28 +51,34 @@ async fn approved_scopes_are_reused_and_only_the_rest_is_asked() {
         let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
         exec(&h, VOTE).await;
         global(&h, "DIR", env.cwd.join("out").to_string_lossy().to_string());
-        let (first, inside, net, narrowed_host, other_host): (String, String, String, String, String) = eval(
+        let (first, inside, net, narrowed_host, other_host, reused): (String, String, String, String, String, Vec<bool>) = eval(
             &h,
             r#"local c = BASH("touch " .. DIR .. "/f", "write:" .. DIR, "write the report")
                local v = VOTE(c)
                C:emit("tool/approval-result", { call = c, decision = "allow_session" })
                -- inside the session-approved scope: no question
-               local inside = VOTE(BASH("touch " .. DIR .. "/sub/g", "write:" .. DIR .. "/sub", "more")).decision
+               local iv = VOTE(BASH("touch " .. DIR .. "/sub/g", "write:" .. DIR .. "/sub", "more"))
                -- a different dimension is still asked, and only that part is shown
                local n = VOTE(BASH("curl a.example", "network:a.example", "fetch"))
                -- the approver grants the whole network: stored is only what was requested
                local c2 = BASH("curl a.example", "network:a.example", "fetch")
                VOTE(c2)
                C:emit("tool/approval-result", { call = c2, decision = "allow_session", permissions = { network = true } })
-               return v.decision, inside, n.reason,
-                   VOTE(BASH("curl a.example", "network:a.example", "again")).decision,
-                   VOTE(BASH("curl c.example", "network:c.example", "other")).decision"#,
+               local again = VOTE(BASH("curl a.example", "network:a.example", "again"))
+               -- `request` is what a question would still ask for: nothing once the scope is approved
+               return v.decision, iv.decision, n.reason, again.decision,
+                   VOTE(BASH("curl c.example", "network:c.example", "other")).decision,
+                   { iv.request == nil, again.request == nil }"#,
         )
         .await;
+        // without network control read-only still asks before every shell command (vote.lua
+        // net_note); the approved scope is reused all the same: nothing is left to request
+        let reused_decision = if net_controlled(&h).await { "allow" } else { "ask" };
         assert_eq!(first, "ask");
-        assert_eq!(inside, "allow", "a request inside an approved scope passes");
+        assert_eq!(inside, reused_decision, "a request inside an approved scope passes");
         assert!(net.contains("requests network:a.example") && !net.contains("write:"), "{net}");
         assert_eq!(narrowed_host, "allow");
+        assert_eq!(reused, [true, true], "the approved scopes are reused, not asked again");
         assert_eq!(other_host, "ask", "an approval can't widen past the request");
         h.shutdown().await;
     })

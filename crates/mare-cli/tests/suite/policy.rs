@@ -1,7 +1,6 @@
 //! SPEC §3.6 policy layer (invariant tests 1–2): a tool from any plugin can't bypass the sandbox
 //! policy (direct, task, coroutine, io.open, timeout), plugins outside tool calls are trusted,
 //! and policy hooks fail closed (timeout, error, invalid vote).
-#![cfg(unix)]
 
 use crate::common::*;
 use serde_json::json;
@@ -91,7 +90,7 @@ async fn policy_hook_timeout_denies_the_tool() {
         let env = TestEnv::new().await;
         let marker = env.cwd.join("ran");
         let script = json!([
-            { "tool_calls": [{ "name": "bash", "arguments": { "command": format!("touch {}", marker.display()) } }] },
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": create_file_cmd(&marker) } }] },
             { "text": "done" }
         ]);
         let h = env.host().faux(script).no_session().build().await;
@@ -149,6 +148,12 @@ async fn approval_decisions_fold_into_the_three_way_vote() {
     .await
 }
 
+// Windows (open product bug): every assertion here passes, but once the bash tool's persistent
+// Git Bash shell has run, the test process never exits after `h.shutdown()` (the shell's
+// processes are gone; something in the runtime stays blocked). `shell_session = "fresh"` and a
+// `mare.proc.start` cmd.exe job exit cleanly; the CLI hides it with `shutdown_timeout`
+// (mare-cli/src/main.rs). Remove this once the persistent shell shuts down cleanly on Windows.
+#[cfg_attr(windows, ignore = "the persistent Git Bash shell keeps the process from exiting after shutdown")]
 #[tokio::test]
 async fn approval_abort_ends_the_turn_and_allow_session_runs_the_tool() {
     local(async {
@@ -156,8 +161,8 @@ async fn approval_abort_ends_the_turn_and_allow_session_runs_the_tool() {
         let (one, two) = (env.cwd.join("one"), env.cwd.join("two"));
         let script = json!([
             { "tool_calls": [
-                { "name": "bash", "arguments": { "command": format!("touch {}", one.display()) } },
-                { "name": "bash", "arguments": { "command": format!("touch {}", two.display()) } }
+                { "name": "bash", "arguments": { "command": create_file_cmd(&one) } },
+                { "name": "bash", "arguments": { "command": create_file_cmd(&two) } }
             ] },
             { "text": "done" }
         ]);
@@ -502,7 +507,7 @@ async fn nobody_to_answer_is_unavailable_and_recorded() {
         let env = TestEnv::new().await;
         let marker = env.cwd.join("ran");
         let script = json!([
-            { "tool_calls": [{ "name": "bash", "arguments": { "command": format!("touch {}", marker.display()) } }] },
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": create_file_cmd(&marker) } }] },
             { "text": "done" }
         ]);
         // headless: no UI and no approval listener can answer the `ask`
