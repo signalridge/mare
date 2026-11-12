@@ -8,28 +8,30 @@
 //! waterfall as a plugin; here it is the host's).
 //!
 //! - An ack is single-use: entering execution consumes it (one durable start, one run).
+//! - Acks are never evicted while a journal is open, so no number of parallel calls acked
+//!   before any of them runs can push a legitimate one out. A set keyed by call id: re-acking
+//!   the same call (fault re-flush) adds nothing, and what is left over (calls refused after
+//!   `started`) is bounded by this journal's refused calls and dropped when the last journal
+//!   closes.
 //! - A nested `mare.exec.run` inside a running call reuses the outer call (dsh :71).
 //! - No journal open → no gate: `--no-session`, child agents, a read-only view and storage
 //!   kept outside `mare.store` have nothing a resume would read, so nothing to replay from.
 //!
-//! Per call: a `Cell` read and a scan of a short list — no I/O (the fsync is the one the
+//! Per call: a `Cell` read and a hash-set removal — no I/O (the fsync is the one the
 //! session already does for `started`).
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use mlua::{Lua, Table, Value};
 
 use mare_shared::lua::rt_err;
 
-/// Acks minted for calls that never ran (refused after `started`, re-flushed after a fault)
-/// are dropped oldest-first beyond this.
-const MAX_ACKS: usize = 256;
-
 #[derive(Default)]
 pub struct Gate {
     journals: Cell<usize>,
-    acks: RefCell<Vec<String>>,
+    acks: RefCell<HashSet<String>>,
 }
 
 /// This VM's gate (created on first use).
@@ -58,17 +60,18 @@ impl JournalHold {
 
     pub fn release(&self) {
         if self.open.replace(false) {
-            self.gate.journals.set(self.gate.journals.get().saturating_sub(1));
+            let left = self.gate.journals.get().saturating_sub(1);
+            self.gate.journals.set(left);
+            if left == 0 {
+                // no journal, no gate: unused acks have nothing left to admit against
+                self.gate.acks.borrow_mut().clear();
+            }
         }
     }
 
     /// Record that `call_id`'s start is durable (call only after the fsync succeeded).
     pub fn ack(&self, call_id: String) {
-        let mut acks = self.gate.acks.borrow_mut();
-        if acks.len() >= MAX_ACKS {
-            acks.remove(0);
-        }
-        acks.push(call_id);
+        self.gate.acks.borrow_mut().insert(call_id);
     }
 }
 
@@ -93,15 +96,11 @@ pub fn admit(lua: &Lua, ctx: &Table) -> mlua::Result<()> {
         Value::String(s) => s.to_string_lossy(),
         _ => return Err(refuse("a tool call needs a call_id while the session is being saved".into())),
     };
-    let mut acks = g.acks.borrow_mut();
-    match acks.iter().position(|a| *a == id) {
-        Some(i) => {
-            acks.remove(i);
-            Ok(())
-        }
-        None => Err(refuse(format!(
-            "call {id} has no durable start record in the session, so it may not run \
-             (its `started` record must be written with ack = call id first)"
-        ))),
+    if g.acks.borrow_mut().remove(id.as_str()) {
+        return Ok(());
     }
+    Err(refuse(format!(
+        "call {id} has no durable start record in the session, so it may not run \
+             (its `started` record must be written with ack = call id first)"
+    )))
 }

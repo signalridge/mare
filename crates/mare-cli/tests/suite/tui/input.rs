@@ -179,6 +179,29 @@ async fn ctrl_s_and_alt_enter_run_commands_and_shell_lines_like_enter() {
     .await
 }
 
+/// SPEC §3.6: the host's durable-start gate covers tool calls only. With the session journal
+/// open, a user's `!` command and a plugin's own process (statusline / review style
+/// `mare.proc.run`, outside any tool call) still run.
+#[cfg(unix)]
+#[tokio::test]
+async fn shell_lines_and_plugin_processes_run_while_the_session_is_saved() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "noted" }]), 100, 40).await;
+        t.submit("hello").await;
+        t.idle().await;
+        global(&t.vt.host, "SS", t.vt.host.service_table("session").unwrap());
+        let journal: bool = eval(&t.vt.host, "return SS:info(nil).path ~= nil").await;
+        assert!(journal, "the session journal is open");
+        t.vt.type_str("!echo bang-$((40+2))");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("the shell output", |s| s.contains("bang-42")).await;
+        let out: String =
+            eval(&t.vt.host, r#"return mare.proc.run({ cmd = "sh", args = { "-c", "echo plugin-ok" } }).stdout"#).await;
+        assert_eq!(out.trim(), "plugin-ok");
+    })
+    .await
+}
+
 /// SPEC §6.8 `!` shell mode: `!` on an empty input becomes the prompt (never shown twice), a
 /// `/path` after it opens no command menu, Backspace on the empty line leaves the mode.
 #[tokio::test]

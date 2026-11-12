@@ -116,6 +116,11 @@ async fn the_host_refuses_a_tool_whose_start_was_never_made_durable() {
                f:append({ type = "tool_state", call_id = "raw-1", state = "started" }, { ack = "raw-1" })
                mare.exec.run({ tool = "probe", call_id = "raw-1" }, body)
                local _, again = pcall(mare.exec.run, { tool = "probe", call_id = "raw-1" }, body)
+               -- many calls of one response, every start acked before any runs: none is lost
+               for i = 1, 300 do
+                 f:append({ type = "tool_state", call_id = "p" .. i, state = "started" }, { ack = "p" .. i })
+               end
+               for i = 1, 300 do mare.exec.run({ tool = "probe", call_id = "p" .. i }, body) end
                f:close()
                return tostring(res.error_code), tostring(res.content), tostring(raw), runs, tostring(again)"#,
         )
@@ -124,7 +129,7 @@ async fn the_host_refuses_a_tool_whose_start_was_never_made_durable() {
         assert_eq!(code, "persist_failed");
         assert!(text.contains("call rogue-1 has no durable start record"), "{text}");
         assert!(raw.contains("EXEC_NOT_DURABLE"), "{raw}");
-        assert_eq!(runs, 1, "the acked start admits the call once");
+        assert_eq!(runs, 301, "each acked start admits its call once, however many wait");
         assert!(again.contains("EXEC_NOT_DURABLE"), "an ack is single-use: {again}");
         h.shutdown().await;
     })

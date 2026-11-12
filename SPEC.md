@@ -527,10 +527,11 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 **宿主的落盘闸门**（2026-11-12，SPLIT3 §3.6；照 dsh `session/session-checkpoint-policy/src/index.ts:70-75` 在工具分派的 waterfall 上先 `flush` 再 `next()`、flush 失败不进入工具体，嵌套分派沿用外层调用 :71；dsh 的闸门是可卸载的插件，mare 放进宿主原语；Codex 只在执行前记录调用项、`persist_rollout_items` 只记日志不 fsync，`core/src/stream_events_utils.rs:296-323`、`core/src/session/mod.rs:3625-3630`，不照它）。宿主（`mare-binding` 的 `exec_gate`）按 Lua VM 强制：
 - **不变量**：本 VM 打开着可写的会话日志（`mare.store.open` 的句柄）时，一次工具调用要进入受控执行（没有外层上下文的 `mare.exec.run`），必须先有这份日志为它的 `call_id` **写入并 fsync 成功**的开始记录；否则 `mare.exec.run` 报 `EXEC_NOT_DURABLE: <原因>`，工具体不执行；
 - **确认由宿主签发，不由插件声明**：`append(entry, { ack = call_id })` 表示这条记录就是该调用的开始记录，`ack` 隐含 `sync = true`；写入或 fsync 失败（落盘故障）就不签发。内置 `session` 插件给 `tool_state` 的 `started` 记录带上 `ack`（这条记录本来就 fsync，没有额外 I/O）；第三方存储插件用 `mare.store` 时同样这样确认；
-- **一次确认只放行一次**：进入执行即消耗；同一进程里同一条开始记录不能让同一个调用跑两次；签发了却没用上的确认（开始之后被拒绝、故障恢复时重写）最多保留 256 条，旧的先丢；
+- **一次确认只放行一次**：进入执行即消耗；同一进程里同一条开始记录不能让同一个调用跑两次；确认按 `call_id` 存成集合，日志打开期间**从不淘汰**：一次响应里的多个调用即使全部先写完 `started`、再逐个执行，也不会有合法调用的确认被挤掉；同一调用重写（故障恢复）不增加条目；没用上的确认（开始之后被拒绝）只随本日志里被拒的调用增长，最后一份日志关闭时清空；
 - **嵌套**：已在某个调用的上下文里再调用 `mare.exec.run` 属于外层调用，不再要求确认（dsh :71）；
 - **没有日志就没有闸门**：`--no-session`、child 模式、只读查看、记录存在 `mare.store` 之外的存储插件（如内存确认的第三方监听器）都没有续接时会读到的日志，也就没有可以重放的记录——这是事实判定，不看模式标志；
-- **调用没有 `call_id`** 而日志打开着：拒绝（没有记录能指名它）；
+- **调用没有 `call_id`** 而日志打开着：拒绝（没有记录能指名它）。这一条只作用于 `mare.exec.run`（工具调用的执行上下文）：插件在工具调用之外自己用 `mare.proc` / `mare.fs` / `mare.http`——`!` 命令（`shell-mode` 的 `mare.proc.run`）、状态栏的 git 分支、`/review`、`status` 回调、API key 命令——从不经过它，会话打开时照常运行（测试 `suite::tui::input::shell_lines_and_plugin_processes_run_while_the_session_is_saved`）；
+- **覆盖范围**：注册进 tools 服务的每个工具——`read` / `write` / `edit` / `ls`、`apply_patch`、`bash` / `powershell`、jobs 工具、MCP 工具（远端副作用）和 `tool_search`、RPC 宿主注册的工具——都只由内置管线执行，工具体一律在 `mare.exec.run` 里运行（`tools/pipeline.lua` 的 `pcall(def.execute, …)`），所以都在闸门之内；会话自己写附件（粘贴的图片）属于会话日志的写入，不是工具调用；
 - 内置 tools 服务把 `EXEC_NOT_DURABLE` 转成与落盘故障相同的拒绝（`error_code = "persist_failed"`，`refused`，“Not run: the session can't be saved (…)”），内置 agent 因此像落盘故障一样停下工具；
 - 开销：每次调用一次计数读取加一次短列表查找，没有 I/O。结果在执行之后写、续接时按证据判定（第四部分）都仍由插件负责；宿主保证的是“日志里有 `started` 才可能执行过”，这正是第四部分判定 `outcome_unknown` 所依赖的证据。
 
