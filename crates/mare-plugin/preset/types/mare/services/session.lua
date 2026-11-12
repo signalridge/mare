@@ -1,0 +1,259 @@
+---@meta _
+-- LuaLS definitions: the session, status, context, commands, compact, usage and ui services, and the system-prompt section (split out of the former types/mare/services.lua; entry: types/mare.lua)
+
+---@class mare.SessionService
+local SessionService = {}
+--- A plugin's own record ({type="custom", kind, data}); outside the message tree.
+---@param kind string
+---@param data table
+---@return boolean|nil, string? err
+function SessionService:record(kind, data) end
+---@param kind string
+---@return table[]
+function SessionService:records(kind) end
+--- Switch this session's sandbox policy: logged in the session, effective from the next call,
+--- restored on resume (emits `sandbox/changed {policy}`).
+---@param spec mare.SandboxSpec|nil
+---@return mare.SandboxPolicy|nil
+function SessionService:set_sandbox_mode(spec) end
+--- `ephemeral`: `--no-session` — nothing is persisted, no resume, no crash recovery (SPEC §5.1)
+--- `readonly`: a read-only view; `unstable`: its end still moved on the re-read (SPEC §3.6)
+--- `planned`: where the file is or will be (fixed per session, before the first message);
+--- `resume_error`: why -c / --resume found nothing at startup (headless exits 1 on it)
+--- `crashed`: the run that last wrote this resumed session never closed it cleanly (no
+--- `{type="state", state="closed"}` after its last "running" marker, SPEC §3.6 part four)
+---@return {id: string, path?: string, planned?: string, name?: string, leaf?: string, count: integer, ephemeral?: boolean, readonly?: boolean, unstable?: boolean, resume_error?: string, crashed?: boolean}
+function SessionService:info() end
+--- Whether the session store can be used now (the commands' "session" availability): false
+--- under `--no-session`, in a child agent and during a persistence fault, with the reason
+--- ("without a saved session (--no-session)", "in a child agent", ...).
+---@return boolean available
+---@return string|nil why
+function SessionService:available() end
+--- A sub-session (e.g. a sub-agent conversation): `<session dir>/agents/<run_id>/<seq>-<label>.jsonl`
+--- in the normal session format, locked for writing like any session. The header records
+--- `parent_session`, `run_id`, `label`, `meta`; then `{type="state", state="running"}`, and
+--- "closed" when the handle closes (the agents list reads running / done / crashed from them).
+--- Closed when the caller is disposed. `meta` the agents list reads: `phase`, `task`, `type`.
+---@param spec {run_id: string, seq?: integer, label?: string, meta?: table}
+---@return {path: string, id: string, append: fun(entry: table, opts?: {sync?: boolean}), close: fun()}
+function SessionService:child(spec) end
+--- Sub-session files, newest run first.
+---@param run_id? string
+---@return {path: string, run_id: string, name: string}[]
+function SessionService:children(run_id) end
+--- The shortest prefix (8+ characters) of a session id no other session in the index shares,
+--- like git's short hashes: what `-r <id>` and `/resume <id>` resolve back.
+---@param id string
+---@return string
+function SessionService:short_id(id) end
+--- Open any session file — including one still being written — in the transcript view;
+--- refreshed live while open.
+---@param path string
+---@param title? string
+---@param opts? {keys?: {action: string|string[], label: string}[]} the header's own keys (`ui.transcript`)
+function SessionService:open_transcript(path, title, opts) end
+---@return table[]
+function SessionService:entries() end
+---@param leaf? string
+---@return table[]
+function SessionService:path_to(leaf) end
+--- The id of the entry the session continues from (nil before the first message).
+---@return string|nil
+function SessionService:leaf() end
+---@async
+---@param path string
+function SessionService:load(path) end
+function SessionService:new() end
+--- Move the leaf to an entry of this session (nil: before the first message). Moves only once
+--- the move is written; an unknown id is an error.
+---@param id string|nil
+---@return table[]|nil context, string? err
+function SessionService:set_leaf(id) end
+--- Written before it takes effect (kept for the first write when there's no file yet).
+---@param name string
+---@return boolean|nil ok, string? err
+function SessionService:set_name(name) end
+--- New session with the path before `before_id` (or the whole current path with `keep_all`),
+--- with the copied entries' labels, prunes, model record and the sandbox mode. `opts.id` /
+--- `opts.name`: the new session's id and name (--fork-session --session-id / --name).
+---@param before_id? string
+---@param keep_all? boolean
+---@param opts? {id?: string, name?: string}
+function SessionService:fork(before_id, keep_all, opts) end
+--- Move back to `before` (an entry id; false/nil = the start), put `text` in the input unless a
+--- draft is there, and with `summarize` carry a summary of what was left onto the new position
+--- (/rewind "files and conversation" / "summarize from here"). Refused while a turn runs.
+---@param before string|false|nil
+---@param opts? {text?: string, summarize?: boolean}
+---@return boolean|nil ok, string? err
+function SessionService:rewind_conversation(before, opts) end
+---@param all? boolean
+---@return table[]
+function SessionService:list(all) end
+
+--- `status` service (built-in `status` plugin, SPEC §5.10): the unified agent state. Replaceable
+--- as a whole; a replacement provides the same method.
+---@class mare.StatusService
+local StatusService = {}
+--- The current state.
+---@return mare.Status
+function StatusService:get() end
+
+---@class mare.ContextService
+local ContextService = {}
+---@param def mare.PromptSection
+function ContextService:section(def) end
+--- Hide a section by name in every scope (global and agent-specific) until the caller is
+--- disposed; sections registered under that name later stay hidden too.
+---@param name string
+function ContextService:remove(name) end
+--- A `{{name}}` for interpolated sections (name: ^[a-z][a-z0-9_]*$), withdrawn when the caller is
+--- disposed; registered twice is an error. Built in: model, provider, cwd, os, shell.
+---@param name string
+---@param fn fun(info: {agent?: string, model?: table, scope: string}): any
+function ContextService:variable(name, fn) end
+--- The assembled prompt (cached per model and agent); raises when it can't be built.
+--- `agent` defaults to this VM's own (a sub-agent's label, nil in the main session).
+---@param model? mare.Model
+---@param agent? string
+---@return string
+function ContextService:system_prompt(model, agent) end
+--- "system prompt replaced by <source> — …" while SYSTEM.md or the `system` option replaces the
+--- whole default prompt (no sandbox or untrusted-content section is sent), else nil.
+---@return string?
+function ContextService:replaced() end
+---@return {path: string, content: string}[]
+function ContextService:files() end
+---@return {name: string, description: string, path: string}[]
+function ContextService:skills() end
+--- Prompt templates (`<config dir>/prompts/*.md`, plus `.mare/prompts/*.md` in a trusted
+--- project; option `prompt_dirs`), each registered as `/name` unless a command with that name
+--- exists (pi prompt-templates.md).
+---@return {name: string, path: string}[]
+function ContextService:templates() end
+--- Fill a template: `$1`…, `$@` / `$ARGUMENTS`, `${1:-default}`, `${@:-default}`, `${@:N}`,
+--- `${@:N:L}`; `args` is split shell-style.
+---@param body string
+---@param args? string
+---@return string
+function ContextService:expand_template(body, args) end
+function ContextService:invalidate() end
+
+---@alias mare.CommandAvailability "always"|"idle"|"session"|"main"
+
+---@class mare.CommandsService
+local CommandsService = {}
+---@param name string
+---@param def {description?: string, run: fun(args: string), complete?: fun(prefix: string): table[], local_only?: boolean, availability?: mare.CommandAvailability|mare.CommandAvailability[], args?: string, auto_execute?: boolean}
+---`availability` (Codex `available_during_task`, Kimi idle-only): one condition or a list, all of which must hold (default "always"):
+---"idle" refuses the command while a turn runs; "session" needs the session store (refused under `--no-session`, in a child agent
+---and while session writes are failing — the built-in /resume /retry /undo /fork /clone /label /continue /tree); "main" refuses it
+---in a child agent. A refused command shows a notice ("/resume isn't available without a saved session (--no-session)") and is
+---dimmed in completion. Arguments arrive trimmed
+---`local_only`: only from the terminal UI's own input (e.g. /lua); RPC `command.run` and peer connections refuse it
+function CommandsService:register(name, def) end
+---@param line string
+---@return boolean local_only
+function CommandsService:local_only(line) end
+--- Register an alias: `/name` runs `/target`; aliases are hidden from /help listings and completion.
+---@param name string
+---@param target string
+function CommandsService:alias(name, target) end
+---@param line string "/name args"
+---@return boolean handled
+function CommandsService:run(line) end
+---@return table[]
+function CommandsService:list() end
+
+--- Staged compaction (SPEC §5.5.1): stages from `stages` (default prune, offload, remote, local),
+--- re-measured after each; auto runs stop once below the threshold, manual / overflow runs stop
+--- after the first summary stage that succeeds; a cancel, policy refusal or persistence failure
+--- stops at once. The local summary is incremental (previous summary + newer messages); a request
+--- that is still too long drops the oldest tool call/result units (recorded, never the previous
+--- summary). Threshold: min(0.8 × window, window − output reserve − headroom_tokens); a model whose
+--- budget is ≤ 0 is a configuration error (run returns it).
+---@class mare.CompactService
+local CompactService = {}
+---@async
+---@param instructions? string extra focus for the summary
+--- With `summarize_only`, summarize the given messages without changing the live context; the
+--- result includes the number of oldest protocol units dropped to fit the summary budget.
+---@param opts? {cancel?: any, reason?: "auto"|"overflow"|"manual", summarize_only?: boolean, messages?: table[]}
+---@return boolean|string|nil result, string|{dropped: integer}|nil details, string|nil kind
+function CompactService:run(instructions, opts) end
+--- Add a stage or replace a built-in one (removed when the calling plugin is disposed). The order
+--- comes from the `stages` option. `fn(state) -> changed, reason`; `opts.summary`: counts as a
+--- summary stage (manual / overflow runs stop after it); set `state.stop = reason` to end the run.
+---@param name string
+---@param fn async fun(state: table): boolean, string|nil
+---@param opts? {summary?: boolean}
+function CompactService:register_stage(name, fn, opts) end
+--- Current usage: the larger of the local estimate and the provider-reported usage while that still
+--- belongs to the current context version.
+---@return integer
+function CompactService:measure() end
+--- Tokens at which auto compaction triggers for `model` (default: the current model); nil when
+--- `auto` is off or the model's budgets are invalid.
+---@param model? mare.Model
+---@return integer|nil
+function CompactService:threshold(model) end
+function CompactService:abort() end
+--- The offload stage on its own, for a provider's `image_limit` error (SPEC §5.5.1): images older
+--- than the most recent `opts.keep` (default `offload_keep_images`; 0 = every image) become
+--- attachment files, persisted like the stage. Returns how many were offloaded (0 = none left).
+---@param opts? {keep?: integer}
+---@return integer|nil count, string|nil err
+function CompactService:offload_images(opts) end
+
+---@class mare.UsageService
+local UsageService = {}
+--- The session's totals: reset by a new session, recounted from the session file on resume.
+---@return {input: integer, output: integer, cache_read: integer, cache_write: integer, cost: number, requests: integer, subscription_requests: integer, side_requests: integer}
+function UsageService:totals() end
+---@return integer
+function UsageService:context_tokens() end
+--- "$0.1234", "subscription, not billed", or both when the session mixes them.
+---@return string
+function UsageService:cost_text() end
+--- Latest subscription quota per provider (the `llm/rate-limits` event).
+---@return table<string, {primary?: {used_percent: number, window_minutes?: number, reset_at?: number}, secondary?: table, credits?: string, reached?: string, at: number}>
+function UsageService:rate_limits() end
+
+---@class mare.UiService
+local UiService = {}
+---@param id string
+--- `render(width, max_height)`: max_height = rows the widget area may currently use.
+---@param def {slot?: "above-editor"|"below-editor", order?: integer, render: fun(width: integer, max_height: integer): mare.Node}
+function UiService:widget(id, def) end
+---@param id string
+---@param def {align?: "left"|"right", order?: integer, render: fun(width: integer): mare.Node}
+function UiService:status(id, def) end
+---@param id string
+function UiService:invalidate(id) end
+---@param key string
+---@param fn fun()
+---@param desc? string
+function UiService:key(key, fn, desc) end
+--- A named key action (`mare.keymap.action`), removed when the plugin is disposed.
+---@param name string
+---@param fn fun(ev: {key?: string, mode?: mare.KeyMode}): boolean?
+---@param opts? {desc?: string}
+function UiService:action(name, fn, opts) end
+-- context service: the system-prompt section registry (dsh-style, SPEC §5.5). Each plugin
+-- registers its own sections; they are withdrawn when it is disposed. Layers, farthest first:
+-- global (plugins), user (`scope = "user"`: mare.prompt.section), agent (a sub-agent's own,
+-- `scope = "agent"`; `agent = "<name>"` for one named agent). A name registered twice in one
+-- layer is an error; a nearer layer shadows a farther one. Sections are sorted by (order, tag).
+-- Legacy names: "preamble" is "persona", "addendum" is "persona_suffix" (same tags).
+---@class mare.PromptSection
+---@field name string unique per layer
+---@field order? number lower first (default 500); 0–999 stable general sections, 1000–9999 plugin sections, >= 10000 runtime facts
+---@field text string|fun(model: table, info: {agent?: string, model?: table, scope: string}): string|nil nil or "" skips the section
+---@field tag? string the XML tag the model sees (default: name)
+---@field when? fun(model: table): boolean
+---@field scope? "global"|"user"|"agent" the layer (default global)
+---@field agent? string only for the agent of this name (agent layer)
+---@field complete? boolean this section is the whole prompt; two active complete sections fail the assembly
+---@field raw? boolean don't wrap in <tag> tags
+---@field interpolate? boolean default true: `{{var}}` replaced strictly (an unknown or malformed variable, or one without a value, fails the assembly: the request is "not sent"); file, user and third-party text uses false
