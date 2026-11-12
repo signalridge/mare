@@ -247,6 +247,47 @@ async fn rename_cannot_move_an_unreadable_file_into_a_readable_root() {
 }
 
 #[tokio::test]
+async fn native_lua_file_apis_check_the_process_cwd() {
+    local(async {
+        let env = TestEnv::new().await;
+        let process_cwd = std::env::current_dir().unwrap();
+        let outside = tempfile::tempdir_in(&process_cwd).unwrap();
+        let source = outside.path().join("secret.lua");
+        std::fs::write(&source, "return 'secret'").unwrap();
+        let relative = std::path::Path::new(outside.path().file_name().unwrap()).join("secret.lua");
+        let script = json!([{ "tool_calls": [{ "name": "native_policy", "arguments": {} }] }, { "text": "done" }]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        global(&h, "REL", relative.to_string_lossy().to_string());
+        global(&h, "ABS", source.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"
+            mare.proc.sandbox.set_current({ level = "workspace-write", restrict_read = true })
+            T:register(C, "native_policy", {
+                description = "x", parameters = { type = "object", properties = {} },
+                execute = function()
+                    local results = {}
+                    for _, op in ipairs({ io.open, io.lines, loadfile, dofile, os.remove }) do
+                        results[#results + 1] = tostring(pcall(op, REL))
+                    end
+                    return table.concat(results, ",")
+                end,
+            })
+        "#,
+        )
+        .await;
+        let dump = h.prompt("go", json!({})).await.unwrap().to_string();
+        assert!(dump.contains("false,false,false,false,false"), "{dump}");
+        assert!(source.exists());
+        let trusted: String = eval(&h, "return dofile(ABS)").await;
+        assert_eq!(trusted, "secret");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn policy_hook_timeout_denies_the_tool() {
     local(async {
         let env = TestEnv::new().await;

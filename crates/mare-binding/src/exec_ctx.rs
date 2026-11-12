@@ -174,6 +174,15 @@ pub fn check(lua: &Lua, op: &str, target: &str) -> mlua::Result<()> {
     }
 }
 
+/// Check a path opened by a native Lua file API, which uses the process cwd.
+pub fn check_process_path(lua: &Lua, op: &str, target: &str) -> mlua::Result<()> {
+    let Some(a) = active(lua)? else { return Ok(()) };
+    let path = std::path::Path::new(target);
+    let path =
+        if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().map_err(rt_err)?.join(path) };
+    check_with(lua, &a, op, &path.to_string_lossy())
+}
+
 /// Like [`check`] with a context captured earlier (use across `.await`: after a suspension
 /// the "current thread" is no longer the caller).
 pub fn check_with(lua: &Lua, a: &Active, op: &str, target: &str) -> mlua::Result<()> {
@@ -282,6 +291,12 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     )?;
     t.set("current", lua.create_function(|lua, ()| public_current(lua))?)?;
     t.set("check", lua.create_function(|lua, (op, target): (String, String)| check(lua, &op, &target))?)?;
+    // Lua's native file APIs resolve relative names against the process cwd, not the
+    // tool's frozen cwd. Check the same path that the native API will open.
+    t.set(
+        "check_process_path",
+        lua.create_function(|lua, (op, target): (String, String)| check_process_path(lua, &op, &target))?,
+    )?;
     t.set("refuse_unconfinable", lua.create_function(|lua, what: String| refuse_unconfinable(lua, &what))?)?;
     mare.set("exec", t.clone())?;
     exec_ctx::install_coroutine_inheritance(lua)?;
@@ -292,18 +307,18 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         rawset(io, "open", function(path, m)
             -- Update modes can read as well as write. Check before opening, since w+
             -- truncates the file as part of opening it.
-            if not m or m:find("r", 1, true) or m:find("+", 1, true) then exec.check("read", path) end
+            if not m or m:find("r", 1, true) or m:find("+", 1, true) then exec.check_process_path("read", path) end
             if m and (m:find("w", 1, true) or m:find("a", 1, true) or m:find("+", 1, true)) then
-                exec.check("write", path)
+                exec.check_process_path("write", path)
             end
             return open(path, m)
         end)
-        rawset(io, "lines", function(path, ...) if path then exec.check("read", path) end return lines(path, ...) end)
-        rawset(io, "output", function(f) if type(f) == "string" then exec.check("write", f) end return output(f) end)
-        rawset(os, "remove", function(path) exec.check("write", path) return remove(path) end)
+        rawset(io, "lines", function(path, ...) if path then exec.check_process_path("read", path) end return lines(path, ...) end)
+        rawset(io, "output", function(f) if type(f) == "string" then exec.check_process_path("write", f) end return output(f) end)
+        rawset(os, "remove", function(path) exec.check_process_path("write", path) return remove(path) end)
         rawset(os, "rename", function(a, b)
-            exec.check("read", a) exec.check("read", b)
-            exec.check("write", a) exec.check("write", b)
+            exec.check_process_path("read", a) exec.check_process_path("read", b)
+            exec.check_process_path("write", a) exec.check_process_path("write", b)
             return rename(a, b)
         end)
         if popen then rawset(io, "popen", function(...) exec.refuse_unconfinable("io.popen") return popen(...) end) end
