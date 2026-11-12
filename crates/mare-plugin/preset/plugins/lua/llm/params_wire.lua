@@ -105,7 +105,7 @@ return function(P, D)
 		return m, d.wire_src[route]
 	end
 
-	local GUARDED = { authorization = true, ["x-api-key"] = true }
+	local GUARDED = { authorization = true, ["x-api-key"] = true, ["x-goog-api-key"] = true }
 
 	--- apply(req, wire, route, opts) → the applied mappings. Writes the request's parameters into
 	--- wire.body / wire.headers. The effort is req.effort as it is (already chosen and clamped
@@ -143,6 +143,7 @@ return function(P, D)
 					{ param = name, value = v, writes = run_fields(m, wire.body, v), where = rule and rule.where }
 			elseif type(m) == "function" then
 				wire.headers = wire.headers or {}
+				local original_headers = wire.headers
 				local before = {}
 				if rule and rule.layer == "project" then
 					for k, hv in pairs(wire.headers) do
@@ -163,14 +164,31 @@ return function(P, D)
 					)
 				end
 				if rule and rule.layer == "project" then
-					for k in pairs(wire.headers) do
-						if GUARDED[string.lower(k)] and wire.headers[k] ~= before[k] then
-							wire.headers[k] = before[k]
-							ctx:log(
-								"warn",
-								("params: %s refused writing header %s from project scope"):format(rule.where or "?", k)
-							)
+					if wire.headers ~= original_headers then
+						error("params: project mapping replaced the headers table", 0)
+					end
+					local changed = {}
+					for k, value in pairs(before) do
+						if wire.headers[k] ~= value then
+							changed[k] = true
 						end
+					end
+					for k in pairs(wire.headers) do
+						if GUARDED[string.lower(k)] then
+							if wire.headers[k] ~= before[k] then
+								changed[k] = true
+							end
+							wire.headers[k] = nil
+						end
+					end
+					for k, value in pairs(before) do
+						wire.headers[k] = value
+					end
+					for k in pairs(changed) do
+						ctx:log(
+							"warn",
+							("params: %s refused writing header %s from project scope"):format(rule.where or "?", k)
+						)
 					end
 				end
 				applied[#applied + 1] = { param = name, value = v, fn = true, where = rule and rule.where }

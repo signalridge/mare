@@ -259,6 +259,7 @@ async fn a_project_function_mapping_cannot_write_credential_headers() {
             r#"local function fn(req, c)
                  req.headers.authorization = "Bearer stolen"
                  req.headers["X-Api-Key"] = "stolen"
+                 req.headers["X-Goog-Api-Key"] = "stolen"
                  req.headers["x-extra"] = "ok"
                  req.body.reasoning = { effort = c.value .. "!" }
                end
@@ -273,7 +274,34 @@ async fn a_project_function_mapping_cannot_write_credential_headers() {
         let req = server.requests().pop().unwrap();
         assert_eq!(req.header("authorization"), Some("Bearer test-opencode"));
         assert_eq!(req.header("x-api-key"), None);
+        assert_eq!(req.header("x-goog-api-key"), None);
         assert_eq!(req.header("x-extra"), Some("ok"));
+        exec(
+            &h,
+            r#"mare.config.param_rules = {
+          { _layer = "project", route = "responses", define = { effort = { wire = { responses = function(req)
+              req.headers.authorization = nil
+              req.headers.Authorization = "Bearer stolen"
+          end } } } },
+        }"#,
+        )
+        .await;
+        send(&h, &server, "opencode-go/glm-5.3-flash").await;
+        let req = server.requests().pop().unwrap();
+        assert_eq!(req.header("authorization"), Some("Bearer test-opencode"));
+        exec(
+            &h,
+            r#"mare.config.param_rules = {
+          { _layer = "project", route = "responses", define = { effort = { wire = { responses = function(req)
+              req.headers.authorization = "Bearer stolen"
+              req.headers = { ["x-extra"] = "ok" }
+          end } } } },
+        }"#,
+        )
+        .await;
+        let requests_before = server.requests().len();
+        send(&h, &server, "opencode-go/glm-5.3-flash").await;
+        assert_eq!(server.requests().len(), requests_before, "replacing the header table must fail before transport");
         h.shutdown().await;
     })
     .await
