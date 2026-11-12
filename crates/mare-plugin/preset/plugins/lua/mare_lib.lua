@@ -53,13 +53,10 @@ function M.copy_deep(t)
 	return o
 end
 
---- `p` relative to the working directory when it lies below it, else `p` unchanged.
+--- `p` relative to the working directory when it lies below it, else `p` unchanged (on Windows
+--- whatever the spelling: `\` or `/`, case, `\\?\`; mare.fs.relative).
 function M.rel(p)
-	local cwd = mare.cwd .. "/"
-	if string.sub(p, 1, #cwd) == cwd then
-		return string.sub(p, #cwd + 1)
-	end
-	return p
+	return mare.fs.relative(p)
 end
 
 --- Read one runtime choice from state.json (the whole state table when `key` is nil); `default`

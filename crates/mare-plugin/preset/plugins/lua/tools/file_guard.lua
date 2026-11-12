@@ -73,10 +73,7 @@ return function(D)
 		return observed[obs_key(mare.fs.resolve(path))]
 	end
 
-	local function short_path(path)
-		local cwd = mare.cwd .. "/"
-		return string.sub(path, 1, #cwd) == cwd and string.sub(path, #cwd + 1) or path
-	end
+	local short_path = rel
 
 	-- version (from guard) -> the bytes its hash was computed from: commit compares those
 	-- instead of hashing the file again; weak keys, so it lives as long as the version

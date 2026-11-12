@@ -9,6 +9,11 @@ mare.fs.home = nil
 ---@param p string
 ---@return string
 function mare.fs.resolve(p) end
+--- `p` without the working directory in front when it lies below it, else `p` as given
+--- (Windows: separators, case and `\\?\` folded; canonical forms compared as a fallback).
+---@param p string
+---@return string
+function mare.fs.relative(p) end
 ---@param p string
 ---@return string|nil content, string|nil err
 function mare.fs.read(p) end
