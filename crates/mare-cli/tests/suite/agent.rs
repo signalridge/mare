@@ -539,8 +539,10 @@ async fn fallback_rebuilds_dynamic_tool_declarations_for_the_actual_model() {
                     error({ message = "quota exhausted", kind = "quota", retryable = false })
                 end })
             L:register_provider(C, { name = "r7-fallback", is_configured = function() return true end,
-                models = { { id = "m", context_window = 100000, max_output = 4096 } },
+                models = { { id = "m", context_window = 100000, max_output = 4096,
+                    params = { custom = { default = true, wire = { responses = function(req) req.test = true end } } } } },
                 stream = function(req)
+                    assert(type(req.model.params.custom.wire.responses) == "function")
                     FALLBACKS = FALLBACKS + 1
                     if FALLBACKS == 1 then
                         for _, tool in ipairs(req.tools) do
@@ -641,5 +643,29 @@ async fn primary_request_hook_cannot_change_or_mutate_shared_model() {
             assert!(result.to_string().contains("changed the request model"), "{result}");
             h.shutdown().await;
         }
+    }).await
+}
+
+#[tokio::test]
+async fn primary_model_snapshot_preserves_function_valued_parameter_rules() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, r#"SENT = 0
+            L:register_provider(C, { name = "model-functions", is_configured = function() return true end,
+                models = { { id = "m", context_window = 100000, max_output = 4096, extra_array = mare.json.array(),
+                    params = { custom = { default = true, wire = { responses = function(req) req.test = true end } } } } },
+                stream = function(req)
+                    assert(type(req.model.params.custom.wire.responses) == "function")
+                    assert(mare.json.encode(req.model.extra_array) == "[]")
+                    SENT = SENT + 1 return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } } }
+                end })
+            L:set_model(nil, "model-functions/m", { save = false })"#).await;
+        let result = h.prompt("go", json!({})).await.unwrap();
+        assert_eq!(eval::<i64>(&h, "return SENT").await, 1, "{result}");
+        assert_eq!(result["text"], "done", "{result}");
+        h.shutdown().await;
     }).await
 }

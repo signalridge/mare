@@ -48,7 +48,8 @@ async fn unparseable_tool_arguments_return_an_error_to_the_model() {
         let done = chunk(json!({ "content": "ok" }), json!("stop")) + "data: [DONE]\n\n";
         server.route("/compat", vec![Resp::sse(bad), Resp::sse(done)]);
         let h = provider_host(&mut env, &server, json!({ "model": "deepseek/deepseek-reasoner" })).await;
-        h.prompt("list", json!({})).await.unwrap();
+        let result = h.prompt("list", json!({})).await.unwrap();
+        assert!(result["error"].is_null(), "{result}");
         let next = server.requests().pop().unwrap().json().to_string();
         assert!(next.contains("arguments are not valid JSON"), "{next}");
         assert!(next.contains(r#"{\"path\": "#), "the raw arguments are replayed, not {{}}: {next}");

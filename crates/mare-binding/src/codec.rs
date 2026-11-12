@@ -92,6 +92,10 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             Ok(t)
         })?,
     )?;
+    json.set(
+        "is_array",
+        lua.create_function(|lua, t: Table| Ok(t.metatable().is_some_and(|mt| mt == lua.array_metatable())))?,
+    )?;
     json.set("null", lua.null())?;
     mare.set("json", json)?;
 

@@ -1,6 +1,7 @@
 -- agent.loop: the agent loop (run: requests, retries, tool dispatch, steering); part of the `agent` plugin (plugins/agent.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
 	local ctx, cfg, A = D.ctx, D.cfg, D.A
+	local model_snapshot = require("agent.model_snapshot")
 	local orphans, append, persist = D.persist.orphans, D.persist.append, D.persist.persist
 	local tool_calls, result_message = D.tool_exec.tool_calls, D.tool_exec.result_message
 	local tool_state, run_tool = D.tool_exec.tool_state, D.tool_exec.run_tool
@@ -93,8 +94,8 @@ return function(D)
 			ctx:emit("agent/turn-start", { turn = turns })
 			-- Hooks and schema callbacks receive an isolated model value; no request may
 			-- silently change the model after its declarations have been constructed.
-			local model_snapshot = mare.json.encode_strict(ctx.llm:current())
-			local model = mare.json.decode_lossless(model_snapshot)
+			local model = model_snapshot.copy(ctx.llm:current())
+			local frozen_model = model_snapshot.copy(model)
 			-- a sub-agent's prompt is assembled for it (its agent-layer sections, SPEC §5.5)
 			local agent = mare.mode == "child" and mare.args and mare.args.agent_label or nil
 			local system = opts.system or (ctx.context and ctx.context:system_prompt(model, agent)) or ""
@@ -132,7 +133,7 @@ return function(D)
 				session_id = A.session_id,
 			}
 			req = ctx:waterfall("request/build", req) or req
-			if req.model ~= model or mare.json.encode_strict(req.model) ~= model_snapshot then
+			if req.model ~= model or not model_snapshot.equal(req.model, frozen_model) then
 				error("request/build changed the request model after tool declaration")
 			end
 			local declared_tools, request_tools = ctx.tools:bind_declarations(req.tools)
@@ -141,14 +142,14 @@ return function(D)
 			-- different dynamic schema. Bind its actual declarations to its response, not to
 			-- the primary model's request.
 			req._rebuild_tool_declarations = function(fallback_req)
-				local model_snapshot = mare.json.encode_strict(fallback_req.model)
-				local fallback_model = mare.json.decode_lossless(model_snapshot)
+				local fallback_model = model_snapshot.copy(fallback_req.model)
+				local frozen_fallback_model = model_snapshot.copy(fallback_model)
 				fallback_req.model = fallback_model
 				fallback_req.tools = ctx.tools:definitions(fallback_model, opts.tools)
 				fallback_req = ctx:waterfall("request/build", fallback_req) or fallback_req
 				if
 					fallback_req.model ~= fallback_model
-					or mare.json.encode_strict(fallback_req.model) ~= model_snapshot
+					or not model_snapshot.equal(fallback_req.model, frozen_fallback_model)
 				then
 					error("request/build changed the fallback model after tool declaration")
 				end

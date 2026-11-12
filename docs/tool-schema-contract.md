@@ -28,7 +28,9 @@ For example, an agent can retain `local bindings = ctx.tools:bind_declarations(d
 and supply `declarations = bindings` in its `execute` options for the corresponding response.
 Bindings are opaque and must not be reused for another request. Each fallback model gets its own
 fresh declarations and binding. A `request/build` hook must not replace or mutate the model after
-declarations are generated; select the model before the request instead.
+declarations are generated; select the model before the request instead. Model descriptor tables
+are copied while parameter mapping functions retain their identities; mutable state captured inside
+those functions is not frozen by this copy.
 
 For tool schemas and arguments, use `mare.json.null` for JSON null and `mare.json.array()` for an
 empty JSON array. `{}` is an empty JSON object. Decode provider arguments with

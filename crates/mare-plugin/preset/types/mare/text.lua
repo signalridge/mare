@@ -42,6 +42,10 @@ function mare.json.encode_strict(v) end
 ---@param t? table
 ---@return table
 function mare.json.array(t) end
+--- Whether a table carries the JSON array marker (including an empty array).
+---@param t table
+---@return boolean
+function mare.json.is_array(t) end
 mare.json.null = nil
 
 mare.crypto = {}
