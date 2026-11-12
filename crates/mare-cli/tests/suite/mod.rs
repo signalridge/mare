@@ -16,6 +16,7 @@ mod live;
 mod login;
 mod mcp;
 mod net;
+mod net_proxy_linux;
 mod operability;
 mod packages;
 mod peers;

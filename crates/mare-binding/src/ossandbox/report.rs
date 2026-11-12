@@ -30,6 +30,33 @@ pub fn capability_summary() -> (bool, String) {
     (true, s)
 }
 
+/// One line for `mare doctor` (`sandbox net_proxy`): whether a filtered network (domain rules)
+/// can be enforced here, and how — or why not. `None` where there's nothing to say (no backend:
+/// the `sandbox` line already says every confined call is refused).
+pub fn net_proxy_line() -> Option<(bool, String)> {
+    let b = backend();
+    if b == Backend::None {
+        return None;
+    }
+    if b.caps().contains(&Cap::NetProxy) {
+        let how = match b {
+            Backend::Bwrap => "loopback-only network namespace bridged to the filtering proxy; direct connections fail",
+            Backend::Seatbelt => "the profile allows only the filtering proxy's port",
+            _ => "only the filtering proxy's loopback ports are reachable",
+        };
+        return Some((true, format!("{}: {how}", b.name())));
+    }
+    let why = match b {
+        #[cfg(target_os = "linux")]
+        Backend::Bwrap => super::netns::probe().err().unwrap_or_else(|| "narrowed by MARE_SANDBOX_CAPS".into()),
+        Backend::Landlock { .. } => {
+            "Landlock can only block the network (install bubblewrap for per-domain rules)".into()
+        }
+        _ => "not available on this backend".into(),
+    };
+    Some((false, format!("{}: {why}; per-domain network rules are refused unless accept_partial", b.name())))
+}
+
 /// SPEC §3.6: on the Windows tiers, the note that the private temp directory is not separately
 /// isolated because one of the writable `roots` contains %TEMP% (mare started in the home folder,
 /// at `C:\` or in %TEMP%); `None` elsewhere.

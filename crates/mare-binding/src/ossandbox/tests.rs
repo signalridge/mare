@@ -218,3 +218,33 @@ fn bwrap_profile() {
     let ro = ws(&cwd, &[]).with_level(Level::ReadOnly).unwrap().bwrap_args(&cwd).join(" ");
     assert!(!ro.contains("--tmpfs") && !ro.contains("--bind "), "{ro}");
 }
+
+/// Linux `net_proxy`: through the bridge the network namespace is unshared and the bridge's
+/// paths are bound read-only after the /tmp tmpfs and before the read seal; without it (an
+/// accepted partial policy) a filtered network keeps the host's namespace.
+#[test]
+fn bwrap_bridge_unshares_the_network_and_binds_before_the_seal() {
+    let d = tempfile::tempdir().unwrap();
+    let cwd = dunce::canonicalize(d.path()).unwrap();
+    let lua = Lua::new();
+    let t: Table = lua.load(r#"return { allow = { "example.com" } }"#).eval().unwrap();
+    let mut p = ws(&cwd, &[]);
+    p.network = Network::Proxy(NetPolicy::from_lua(&t).unwrap());
+    let (sock, helper) = (Path::new("/run/user/1/mare-netproxy-1-0"), Path::new("/usr/bin/mare"));
+    for restrict_read in [false, true] {
+        p.restrict_read = restrict_read;
+        let a = p.bwrap_args_with(&cwd, Some(&[sock, helper]));
+        let at = |w: &[&str]| a.windows(w.len()).position(|x| x == w);
+        let bind = at(&["--ro-bind", "/run/user/1/mare-netproxy-1-0", "/run/user/1/mare-netproxy-1-0"]).unwrap();
+        assert!(at(&["--ro-bind", "/usr/bin/mare", "/usr/bin/mare"]).is_some(), "{a:?}");
+        assert!(at(&["--unshare-net"]).is_some(), "{a:?}");
+        assert!(at(&["--tmpfs", "/tmp"]).unwrap() < bind, "{a:?}");
+        if let Some(seal) = at(&crate::read_mask::BWRAP_SEAL) {
+            assert!(bind < seal, "{a:?}");
+        }
+    }
+    p.restrict_read = false;
+    assert!(!p.bwrap_args(&cwd).contains(&"--unshare-net".to_string()), "partial: no bridge, no unshare");
+    p.network = Network::Proxy(NetPolicy::deny_all());
+    assert!(p.bwrap_args(&cwd).contains(&"--unshare-net".to_string()));
+}

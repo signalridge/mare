@@ -174,6 +174,10 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
     let b = mare_binding::ossandbox::backend();
     let (ok, detail) = mare_binding::deny_read::capability_line(b, &b.caps());
     r.check(ok, !ok, "sandbox deny-read", &detail);
+    // per-domain network rules: forced through the filtering proxy, or refused (SPEC §5.9)
+    if let Some((ok, detail)) = mare_binding::ossandbox::net_proxy_line() {
+        r.check(ok, !ok, "sandbox net_proxy", &detail);
+    }
     // Windows: Git Bash in the sandbox (SPEC §2.2) — the enhanced tier runs it with its directory
     // locked against the sandbox accounts; the default tier can't, so commands default to PowerShell
     if let Some((ok, warn, detail)) = mare_binding::ossandbox::msys_report() {

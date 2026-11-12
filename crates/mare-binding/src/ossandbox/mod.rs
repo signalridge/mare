@@ -23,7 +23,9 @@
 //!
 //! Network-by-domain (not dsh's) is the local proxy in [`crate::netproxy`] (after Codex's
 //! network-proxy): `network` is `true` (open), `false` (blocked) or `{ allow, deny, default,
-//! allow_local }`.
+//! allow_local }`. Seatbelt lets the command connect only to the proxy's port; bubblewrap runs it
+//! in a loopback-only network namespace bridged to the proxy (`netns`, after Codex linux-sandbox
+//! `proxy_routing.rs`); Landlock can only block.
 //!
 //! The session's current policy is enforced by core for every primitive called inside a tool
 //! execution context ([`crate::exec_ctx`], SPEC §3.6).
@@ -44,6 +46,10 @@ mod landlock;
 mod level;
 mod lua_api;
 mod msys;
+#[cfg(target_os = "linux")]
+mod netns;
+#[cfg(target_os = "linux")]
+mod netns_inner;
 mod policy;
 mod prepared;
 mod prexec;
@@ -63,11 +69,15 @@ pub use lua_api::install;
 pub use msys::{
     SANDBOX_MSYS_UNSUPPORTED, STATUS_DLL_INIT_FAILED, is_msys_program, msys_failure, msys_report, msys_verdict,
 };
+#[cfg(target_os = "linux")]
+pub use netns::{NETNS_ARG, NetnsBridge, probe as net_proxy_probe};
+#[cfg(target_os = "linux")]
+pub use netns_inner::netns_main;
 pub use prepared::{Prepared, Wrapped, ensure_supported};
 pub use prexec::SocketBlock;
 #[cfg(target_os = "linux")]
 pub use prexec::{child_restrict, landlock_restrict, seccomp_filter};
-pub use report::{capability_summary, temp_isolation_note};
+pub use report::{capability_summary, net_proxy_line, temp_isolation_note};
 pub use roots::validate_root;
 pub(crate) use roots::{SYSTEM_READ_ROOTS, passthrough_dirs};
 pub use session::{

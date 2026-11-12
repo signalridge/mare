@@ -222,7 +222,12 @@ The wrapper table in `crates/mare-binding/src/danger.rs` extends the same port. 
 set (`ptrace`, `process_vm_readv`, `process_vm_writev`) in `ossandbox/prexec.rs` follows
 `codex-rs/linux-sandbox/src/landlock.rs`, and the post-run removal of protected paths a
 bubblewrap / Landlock / Windows command created follows `codex-rs/linux-sandbox/src/bwrap.rs`
-(protected-path handling). Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
+(protected-path handling). The Linux `net_proxy` bridge (`ossandbox/netns.rs`,
+`ossandbox/netns_inner.rs`) follows `codex-rs/linux-sandbox/src/proxy_routing.rs`: the per-run
+0700 socket directory and its `sun_path` length rule, the stale-directory sweep by owner pid,
+the host bridge (Unix socket → proxy) and the in-namespace loopback bridge (TCP → Unix socket),
+and `linux_run_main.rs` / `landlock.rs` ordering (bridge, then a seccomp filter without AF_UNIX,
+then exec). Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
 
 ## OpenAI Codex — clipboard copy (Apache License 2.0)
 

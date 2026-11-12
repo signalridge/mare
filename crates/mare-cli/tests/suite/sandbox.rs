@@ -313,12 +313,14 @@ async fn missing_capabilities_refuse_unless_explicitly_accepted() {
 }
 
 /// SPEC §5.9 part one: `MARE_SANDBOX_CAPS` only narrows the probed set — declaring a dimension the
-/// backend lacks (`net_proxy` on bubblewrap) doesn't grant it.
+/// backend lacks (`net_proxy` on bubblewrap without its network bridge, on Landlock) doesn't grant it.
 #[tokio::test]
 async fn declared_capabilities_never_widen_the_probed_set() {
     local(async {
         let mut env = TestEnv::new().await;
         env.set_var("MARE_SANDBOX_CAPS", "fs_read,fs_write,net_block,net_proxy,unix_socket");
+        // no helper for the network bridge: bubblewrap probes no net_proxy
+        env.set_var("MARE_SANDBOX_HELPER", "/nonexistent/mare");
         let h = host(&env).await;
         let m = mechanism(&h).await;
         if m == "none" {
@@ -333,7 +335,7 @@ async fn declared_capabilities_never_widen_the_probed_set() {
         .await;
         assert!(simulated);
         assert!(!caps.contains("spawn") && !missing.contains("spawn"), "caps={caps} missing={missing}");
-        if m == "bwrap" {
+        if m == "bwrap" || m == "landlock" {
             assert!(!caps.contains("net_proxy"), "{caps}");
         }
         // process spawning is not a sandbox dimension (SPEC §5.9): `spawn` is an unknown name

@@ -106,6 +106,10 @@ pub fn probe_caps(b: Backend) -> Vec<Cap> {
             args.extend(["--unshare-net", "--", "true"]);
             if run_ok("bwrap", &args, SocketBlock::default()) {
                 caps.push(NetBlock);
+                // the loopback-only namespace bridged to the proxy (super::netns)
+                if super::netns::probe().is_ok() {
+                    caps.push(NetProxy);
+                }
             }
             // reads: an empty root with only the allowed roots bound (crate::read_mask)
             let read = crate::read_mask::bwrap_probe_args(BWRAP_BASE);

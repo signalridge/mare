@@ -38,6 +38,10 @@ pub struct Prepared {
     /// one it is removed when the command ends (Codex linux-sandbox protected create targets +
     /// `cleanup_protected_create_targets`)
     pub protected_missing: Vec<PathBuf>,
+    /// Linux bubblewrap with a filtered network: the bridge from the command's loopback-only
+    /// network namespace to `proxy` (SPEC §5.9 `net_proxy`; [`super::netns`])
+    #[cfg(target_os = "linux")]
+    pub netns: Option<super::netns::NetnsBridge>,
 }
 
 impl Drop for Prepared {
@@ -75,6 +79,21 @@ impl Prepared {
                 Some(ProxyHandle::start_in(np.clone(), range).map_err(|e| rt_err(format!("sandbox proxy: {e}")))?)
             }
             Network::Open => None,
+        };
+        // fail closed: when the bridge can't start the call is refused, never run unconfined
+        #[cfg(target_os = "linux")]
+        let netns = match (&proxy, &policy.network) {
+            (Some(p), Network::Proxy(np))
+                if backend == Backend::Bwrap && !np.is_deny_all() && backend.caps().contains(&Cap::NetProxy) =>
+            {
+                Some(super::netns::NetnsBridge::start(p.port()).map_err(|e| {
+                    rt_err(format!(
+                        "{SANDBOX_UNAVAILABLE}: the sandbox network bridge could not start ({e}); refusing to run \
+                         the command with its network unconfined"
+                    ))
+                })?)
+            }
+            _ => None,
         };
         let win = matches!(backend, Backend::WinAcl | Backend::WinUser);
         let win_sids = if win && policy.level == Level::WorkspaceWrite {
@@ -117,7 +136,27 @@ impl Prepared {
         } else {
             vec![]
         };
-        Ok(Self { policy, proxy, cwd: cwd.to_path_buf(), backend, win_sids, protected_missing })
+        Ok(Self {
+            policy,
+            proxy,
+            cwd: cwd.to_path_buf(),
+            backend,
+            win_sids,
+            protected_missing,
+            #[cfg(target_os = "linux")]
+            netns,
+        })
+    }
+
+    /// Linux: the bridge's read-only mounts and the command line run through it, when the
+    /// network goes through the namespace bridge.
+    fn bridged(&self, cmd: &str, args: &[String]) -> Option<(Vec<PathBuf>, Vec<String>)> {
+        #[cfg(target_os = "linux")]
+        if let Some(b) = &self.netns {
+            return Some((b.mounts().map(Path::to_path_buf).to_vec(), b.argv(cmd, args)));
+        }
+        let _ = (cmd, args);
+        None
     }
 
     /// The command to run in place of `cmd args…`, plus extra environment.
@@ -133,18 +172,29 @@ impl Prepared {
         let blocked_net = matches!(&self.policy.network, Network::Proxy(n) if n.is_deny_all());
         match self.backend {
             Backend::Bwrap => {
-                let mut a = self.policy.bwrap_args(&self.cwd);
+                let bridged = self.bridged(cmd, args);
+                let via_bridge = bridged.is_some();
+                let mounts: Option<Vec<&Path>> =
+                    bridged.as_ref().map(|(m, _)| m.iter().map(PathBuf::as_path).collect());
+                let mut a = self.policy.bwrap_args_with(&self.cwd, mounts.as_deref());
                 a.push("--".into());
-                a.push(cmd.into());
-                a.extend(args.iter().cloned());
+                match bridged {
+                    Some((_, argv)) => a.extend(argv),
+                    None => {
+                        a.push(cmd.into());
+                        a.extend(args.iter().cloned());
+                    }
+                }
                 Wrapped {
                     prog: "bwrap".into(),
                     args: a,
                     env,
                     landlock: None,
                     // the network namespace handles inet; Unix sockets on the (read-only) host
-                    // filesystem are still reachable without seccomp
-                    socket_block: SocketBlock { unix: restricted_net, inet: false },
+                    // filesystem are still reachable without seccomp. Through the bridge, its
+                    // inner half installs the AF_UNIX filter itself right before exec'ing the
+                    // command (the bridge must still reach the host's socket)
+                    socket_block: SocketBlock { unix: restricted_net && !via_bridge, inet: false },
                 }
             }
             Backend::Landlock { .. } => Wrapped {
@@ -212,15 +262,22 @@ impl Prepared {
         if matches!(code, None | Some(0)) {
             return None;
         }
-        let sig = match self.backend {
-            Backend::Seatbelt => "sandbox-exec: ",
-            Backend::Bwrap => "bwrap: ",
-            Backend::WinAcl | Backend::WinUser if code == Some(crate::winsandbox::RUNNER_FAILURE_EXIT) => {
-                crate::winsandbox::RUNNER_SIGNATURE
-            }
+        let runner = code == Some(crate::winsandbox::RUNNER_FAILURE_EXIT);
+        let sigs: &[&str] = match self.backend {
+            Backend::Seatbelt => &["sandbox-exec: "],
+            // bubblewrap itself, or the network bridge's inner half (super::netns_inner)
+            Backend::Bwrap if runner => &["bwrap: ", crate::winsandbox::RUNNER_SIGNATURE],
+            Backend::Bwrap => &["bwrap: "],
+            Backend::WinAcl | Backend::WinUser if runner => &[crate::winsandbox::RUNNER_SIGNATURE],
             _ => return None,
         };
-        stderr.lines().find(|l| l.to_ascii_lowercase().starts_with(sig)).map(str::to_string)
+        stderr
+            .lines()
+            .find(|l| {
+                let l = l.to_ascii_lowercase();
+                sigs.iter().any(|s| l.starts_with(s))
+            })
+            .map(str::to_string)
     }
 
     pub fn classify(&self, output: &str) -> Option<Denial> {
