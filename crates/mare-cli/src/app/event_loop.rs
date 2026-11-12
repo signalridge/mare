@@ -12,6 +12,20 @@ fn replay_keys(app: &mut App, bytes: &[u8]) {
     }
 }
 
+/// Cache sizes from the merged config (`perf` from init.lua, `MARE_PERF` or `--set`; SPEC §6.7):
+/// `perf = { highlight_cache, markdown_cache, wrap_cache, preview_cache }`.
+fn apply_perf(config: &serde_json::Value) {
+    let perf = config.get("perf");
+    if let Some(n) = perf.and_then(|p| p.get("highlight_cache")).and_then(|v| v.as_u64()) {
+        mare_tui::highlight::set_cache_capacity(n as usize);
+    }
+    for c in [&mare_tui::render::cache::MARKDOWN, &mare_tui::render::cache::WRAP, &mare_tui::render::cache::PREVIEW] {
+        if let Some(n) = perf.and_then(|p| p.get(format!("{}_cache", c.name()))).and_then(|v| v.as_u64()) {
+            c.set_capacity(n as usize);
+        }
+    }
+}
+
 /// Non-key terminal events (paste, focus, resize).
 pub(super) fn handle_event(app: &mut App, ui: &UiShared, ev: Event) {
     use std::sync::atomic::Ordering::Relaxed;
@@ -66,7 +80,6 @@ pub async fn run(
     // the width rule from the environment until the probe's mode 2027 answer refines it
     mare_shared::style::set_width_method(mare_tui::termcaps::width_method(&|k| std::env::var(k).ok(), None));
 
-    let opts_perf = opts.config.get("perf").cloned().unwrap_or_else(|| serde_json::json!({}));
     let guard = TermGuard::enter()?;
     // stdout/stderr writes from inside mare (plugin `print`, libraries, inherited child stdio)
     // are captured from here on and committed above the live area (SPEC §6.4.1 外部输出)
@@ -230,15 +243,7 @@ pub async fn run(
     if let Some(b) = host.kernel.config().get("paste_burst").and_then(|v| v.as_bool()) {
         app.burst_enabled = b;
     }
-    if let Some(n) = opts_perf.get("highlight_cache").and_then(|v| v.as_u64()) {
-        mare_tui::highlight::set_cache_capacity(n as usize);
-    }
-    // render caches (SPEC §6.7 cache table): `perf = { markdown_cache, wrap_cache, preview_cache }`
-    for c in [&mare_tui::render::cache::MARKDOWN, &mare_tui::render::cache::WRAP, &mare_tui::render::cache::PREVIEW] {
-        if let Some(n) = opts_perf.get(format!("{}_cache", c.name())).and_then(|v| v.as_u64()) {
-            c.set_capacity(n as usize);
-        }
-    }
+    apply_perf(&host.kernel.config());
     // MARE_FRAME_LOG=<file>: one render duration (µs) per line, for `just bench`
     let mut frame_log = std::env::var_os("MARE_FRAME_LOG").and_then(|p| std::fs::File::create(p).ok());
     let mut input_closed = false;
@@ -593,4 +598,21 @@ pub(super) async fn resume_hint(host: &Host) -> Option<String> {
     }
     let id = t.get::<Option<String>>("id").ok().flatten()?;
     Some(format!("Resume this session with: mare -r {id}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn perf_from_the_merged_config_sets_the_cache_caps() {
+        let cache = &mare_tui::render::cache::PREVIEW;
+        apply_perf(&serde_json::json!({ "perf": { "preview_cache": 1 } }));
+        cache.get_or_insert(1, Vec::new);
+        cache.get_or_insert(2, Vec::new);
+        assert_eq!(cache.len(), 1, "preview_cache = 1 keeps one entry");
+        apply_perf(&serde_json::json!({ "perf": { "preview_cache": 0 } }));
+        assert_eq!(cache.len(), 0, "0 turns the cache off");
+        apply_perf(&serde_json::json!({ "perf": { "preview_cache": 256 } }));
+    }
 }
