@@ -38,6 +38,7 @@ pub mod sse;
 pub mod statefile;
 pub mod stopping;
 pub mod store;
+pub mod streaming;
 pub mod subenv;
 pub mod task;
 pub mod text;
