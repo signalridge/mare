@@ -148,6 +148,23 @@ return {
 			return D.replaced()
 		end
 
+		-- the sandbox and untrusted-content sections vanish with a full replacement: say so once per
+		-- launch, in the TUI and on stderr for headless / RPC (same path as statusline.lua's
+		-- "Built-in permissions service is off"); a sub-agent's VM stays quiet
+		if mare.mode ~= "child" then
+			ctx:on("app/ready", function()
+				local msg = D.replaced()
+				if not msg then
+					return
+				end
+				if mare.ui.connected() then
+					mare.ui.notify(msg, "warning")
+				else
+					io.stderr:write("mare: warning: " .. msg .. "\n")
+				end
+			end)
+		end
+
 		-- a sub-agent's own name: its prompt is assembled for it unless a caller names another
 		local own_agent = mare.mode == "child" and mare.args and mare.args.agent_label or nil
 		--- Built once per session/model/agent; never changes mid-session (cache-friendly).
