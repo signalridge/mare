@@ -39,38 +39,24 @@ mod view;
 
 pub use event_loop::run;
 use event_loop::{handle_event, resume_hint};
+use input::completion::{CompletionItem, CompletionState};
+use input::prompt_history::PromptHistory;
+use startup::gate::StartupGate;
 use startup::trust::settle_and_ask_trust;
 pub(crate) use term::term_guard::{hand_off_terminal, take_back_terminal};
 use view::block::Block;
 use view::lua_components::SelectFrame;
 use view::modal::Modal;
+use view::notices::Notices;
 use view::scrollback::HeldCommit;
 pub(crate) use view::select_filter::{filter_items, skip_headers};
-use view::selection::Selection;
-use view::transcript::{TranscriptCache, TranscriptSearch};
+use view::selection::SelectMode;
+use view::transcript::TranscriptView;
 
 /// Two Ctrl+C presses within this window exit (SPEC §6.8.1: pi, Kimi, jcode, Claude Code).
 const QUIT_WINDOW: Duration = Duration::from_secs(2);
 const QUIT_HINT: &str = "Press Ctrl+C again to exit";
 const STOP_HINT: &str = "stopping… (Ctrl+C again to force)";
-
-struct CompletionItem {
-    /// icon and named style from the completion source (file type colors, SPEC §6.3.1)
-    icon: Option<String>,
-    style: Option<String>,
-    label: String,
-    insert: String,
-    detail: Option<String>,
-    /// grey argument hint after the label (`/model [name]`)
-    hint: Option<String>,
-    /// Enter on a bare command runs it right away (command metadata `auto_execute`)
-    auto_execute: bool,
-}
-
-struct Completion {
-    items: Vec<CompletionItem>,
-    selected: usize,
-}
 
 enum AppMsg {
     Completions(u64, Vec<CompletionItem>),
@@ -110,36 +96,20 @@ struct App {
     widgets: BTreeMap<(String, i64, String), Node>,
     status: BTreeMap<(String, i64, String), (Node, bool)>,
     working: Option<(String, Option<String>, Instant, bool)>,
-    /// notification cards (newest last), auto-dismissed (SPEC §6.3.1)
-    notices: Vec<(String, String, Instant)>,
-    /// the first-launch terminal hint (Windows), while its card can still take in the next
-    /// startup notice: one first-run card, not a stack that pushes the conversation up
-    startup_card: Option<String>,
-    /// the first notice of the startup (the first-run card) and when the app started
-    first_card: Option<String>,
-    started_at: Instant,
+    /// notification cards, auto-dismissed (SPEC §6.3.1)
+    notices: Notices,
     editor: Editor,
-    /// Trust and `app/ready` haven't finished yet: no prompt is sent (SPEC §3.3, pi
-    /// `handleStartupSubmit`: the text stays in the input box).
-    starting: bool,
-    /// the command-line prompt (`mare "…"`), sent once startup is ready; put back into the
-    /// input box when startup is blocked
-    startup_prompt: Option<String>,
-    startup_error: Option<String>,
-    /// listeners waiting for what lifts a startup block ([`watch_startup_recovery`])
-    startup_watch: Vec<u64>,
+    /// the startup gate (ready / blocked / recovered, the command-line prompt)
+    startup: StartupGate,
     hint: Option<String>,
     modal: Option<Modal>,
     /// modals under the current one (`?` help opened from a list returns to it)
     modal_stack: Vec<Modal>,
     /// which-key: a prefix key of multi-key bindings was pressed (`ctrl+x` of `ctrl+x g`)
     pending_prefix: Option<String>,
-    completion: Option<Completion>,
-    completion_seq: u64,
+    completion: CompletionState,
     keymap: Keymap,
-    history: Vec<String>,
-    hist_idx: Option<usize>,
-    draft: String,
+    history: PromptHistory,
     renderer: Renderer,
     frame: usize,
     width: usize,
@@ -158,19 +128,8 @@ struct App {
     expand_all: bool,
     /// Ctrl+Z: the loop hands the terminal back and stops the process (SIGTSTP)
     suspend_requested: bool,
-    /// Ctrl+T transcript open (top line index)
-    transcript: Option<usize>,
-    /// why the transcript opened, when Ctrl+O opened it (its header line)
-    transcript_hint: Option<String>,
-    /// the transcript's last drawn rows (diffed against the next frame) and their width
-    tframe: Vec<String>,
-    tframe_width: usize,
-    /// the transcript shows the terminal cursor (an input modal over it)
-    tcursor: bool,
-    /// plugin-supplied transcript content (mare.ui.transcript) shown instead of the blocks
-    transcript_src: Option<(String, Node)>,
-    /// the plugin view's own header keys (`ui.transcript(t, node, { keys })`)
-    transcript_keys: Vec<mare_shared::ui::ViewKey>,
+    /// the Ctrl+T transcript overlay
+    transcript: TranscriptView,
     editor_prompt: String,
     editor_placeholder: Option<String>,
     editor_busy_placeholder: Option<String>,
@@ -181,11 +140,6 @@ struct App {
     attachments: Vec<(String, serde_json::Value)>,
     image_counter: usize,
     app_tx: mpsc::UnboundedSender<AppMsg>,
-    /// Ctrl+T: rendered prefix (committed blocks, which can't change) cached while the overlay is
-    /// open; only the live suffix is re-rendered per frame (jcode `ui_prepare.rs` reuse)
-    tcache: Option<TranscriptCache>,
-    /// Ctrl+T search: query, whether it's being typed, matching line indexes
-    tsearch: Option<TranscriptSearch>,
     /// key-conflict table (built-in + `key_conflicts` from init.lua; SPEC §5.1)
     conflict_table: Vec<mare_tui::keyconflict::Entry>,
     /// pastes without bracketed-paste markers / the stray Enter after one (SPEC §8.1 part two)
@@ -212,12 +166,8 @@ struct App {
     working_cache: std::cell::RefCell<Option<(String, Option<Node>)>>,
     frame_cache: std::cell::RefCell<Option<(String, Option<SelectFrame>)>>,
     confirm_cache: std::cell::RefCell<Option<(String, Option<Vec<Line>>)>>,
-    /// select mode (SPEC §6.5): mouse reporting on, a drag in the live area selects text and
-    /// releasing copies it through the clipboard primitive (OSC 52 included)
-    select: Option<Selection>,
-    /// the last drawn live area and its screen top (1-based), kept only in select mode
-    sel_live: Vec<Line>,
-    sel_top: usize,
+    /// select mode (SPEC §6.5): mouse selection in the live area, copied on release
+    select: SelectMode,
 }
 
 impl App {

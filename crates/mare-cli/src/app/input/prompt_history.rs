@@ -6,15 +6,98 @@ fn history_path() -> std::path::PathBuf {
     mare_shared::paths::state_dir().join("history.jsonl")
 }
 
-pub(in crate::app) fn load_history() -> Vec<String> {
+fn load_history() -> Vec<String> {
     std::fs::read_to_string(history_path())
         .map(|s| s.lines().filter_map(|l| serde_json::from_str::<String>(l).ok()).collect())
         .unwrap_or_default()
 }
 
-pub(super) fn append_history(s: &str) {
+fn append_history(s: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(history_path()) {
         let _ = writeln!(f, "{}", serde_json::to_string(s).unwrap_or_default());
+    }
+}
+
+/// Where ↓ goes while browsing the history.
+pub(super) enum HistNav {
+    /// a newer entry
+    Recall(String),
+    /// past the newest entry: back to the draft typed before ↑
+    Draft(String),
+    /// not browsing: nothing to do
+    Stay,
+}
+
+/// The prompt history and ↑/↓ browsing through it (written only here).
+pub(in crate::app) struct PromptHistory {
+    entries: Vec<String>,
+    /// the entry shown while browsing (↑)
+    cursor: Option<usize>,
+    /// the input as it was before browsing started, put back by ↓ past the newest entry
+    draft: String,
+}
+
+impl PromptHistory {
+    /// The history file's entries; not browsing.
+    pub(in crate::app) fn load() -> Self {
+        Self { entries: load_history(), cursor: None, draft: String::new() }
+    }
+
+    /// `text` as the newest entry (and in the history file), unless it already is.
+    pub(super) fn record(&mut self, text: &str) {
+        if self.entries.last().map(String::as_str) != Some(text) {
+            self.entries.push(text.to_string());
+            append_history(text);
+        }
+    }
+
+    /// Stop browsing.
+    pub(super) fn reset(&mut self) {
+        self.cursor = None;
+    }
+
+    /// ↑ was pressed and an entry is shown.
+    pub(super) fn browsing(&self) -> bool {
+        self.cursor.is_some()
+    }
+
+    /// ↑: the next older entry (the newest when browsing starts, keeping `current_raw()` as the
+    /// draft); None with no history.
+    pub(super) fn prev(&mut self, current_raw: impl FnOnce() -> String) -> Option<String> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let idx = match self.cursor {
+            None => {
+                self.draft = current_raw();
+                self.entries.len() - 1
+            }
+            Some(i) => i.saturating_sub(1),
+        };
+        self.cursor = Some(idx);
+        Some(self.entries[idx].clone())
+    }
+
+    /// ↓: the next newer entry, or the draft past the newest one.
+    pub(super) fn next(&mut self) -> HistNav {
+        let Some(i) = self.cursor else { return HistNav::Stay };
+        if i + 1 < self.entries.len() {
+            self.cursor = Some(i + 1);
+            HistNav::Recall(self.entries[i + 1].clone())
+        } else {
+            self.cursor = None;
+            HistNav::Draft(std::mem::take(&mut self.draft))
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Ctrl+R's list: newest first, each entry once, at most 500.
+    fn search_entries(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        self.entries.iter().rev().filter(|h| seen.insert((*h).clone())).take(500).cloned().collect()
     }
 }
 
@@ -24,11 +107,10 @@ impl App {
     pub(super) fn clear_draft(&mut self) {
         let text = self.editor.text();
         // a bare `!` / `!!` (shell mode, nothing typed) is no entry worth keeping
-        if !matches!(text.trim(), "" | "!" | "!!") && self.history.last() != Some(&text) {
-            self.history.push(text.clone());
-            append_history(&text);
+        if !matches!(text.trim(), "" | "!" | "!!") {
+            self.history.record(&text);
         }
-        self.hist_idx = None;
+        self.history.reset();
         self.editor.clear_undoable();
     }
 
@@ -38,9 +120,7 @@ impl App {
         if self.history.is_empty() {
             return;
         }
-        let mut seen = std::collections::HashSet::new();
-        let entries: Vec<String> =
-            self.history.iter().rev().filter(|h| seen.insert((*h).clone())).take(500).cloned().collect();
+        let entries: Vec<String> = self.history.search_entries();
         let items =
             entries.iter().map(|h| SelectItem { label: h.replace('\n', " ⏎ "), ..Default::default() }).collect();
         let (tx, rx) = oneshot::channel();

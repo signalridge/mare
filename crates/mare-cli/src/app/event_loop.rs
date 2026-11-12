@@ -175,12 +175,12 @@ pub async fn run(
     mare_shared::profile::mark("app state");
     // one short line per startup failure (SPEC §3.3, §3.6); the tracebacks are in /plugins
     for (p, level) in host.startup_notices() {
-        app.push_notice((p, level.into(), Instant::now()));
+        app.notices.push((p, level.into(), Instant::now()));
     }
     // ambiguous bindings are a configuration error, reported at load (SPEC §8.1 part two)
     for m in app.ambiguous_keys() {
         host.kernel.add_problem(m.clone());
-        app.push_notice((m, "error".into(), Instant::now()));
+        app.notices.push((m, "error".into(), Instant::now()));
     }
     // the command-line prompt goes once trust and session startup finish after the first frame
     if let Some(prompt) = initial_prompt {
@@ -376,7 +376,7 @@ pub async fn run(
         let animating = app.animating() || !app.notices.is_empty();
         let writer_busy = mare_tui::out::busy();
         let redraw_in = sched.frame_delay(Instant::now());
-        let reflow_next = if app.transcript.is_none() { app.reflow.next() } else { None };
+        let reflow_next = if !app.transcript.is_open() { app.reflow.next() } else { None };
         let reflow_pending = reflow_next.is_some();
         let reflow_at = reflow_next.unwrap_or_else(Instant::now);
         let esc_at = esc_join.deadline();
@@ -493,11 +493,7 @@ pub async fn run(
                     AppMsg::SetEditor(text) => app.editor.set_text(&text),
                     AppMsg::Caps(caps) => app.apply_caps(caps),
                     AppMsg::CommitReady(id, lines) => app.commit_ready(id, lines),
-                    AppMsg::Completions(seq, items) => {
-                        if seq == app.completion_seq {
-                            app.completion = if items.is_empty() { None } else { Some(Completion { items, selected: 0 }) };
-                        }
-                    }
+                    AppMsg::Completions(seq, items) => app.completion.apply(seq, items),
                 }
                 dirty = true;
             }
@@ -544,7 +540,7 @@ pub async fn run(
         }
     }
 
-    if app.transcript.is_some() {
+    if app.transcript.is_open() {
         app.close_transcript();
     }
     // final: commit everything still live so the scrollback is complete

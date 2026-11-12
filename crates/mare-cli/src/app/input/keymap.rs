@@ -38,7 +38,7 @@ impl App {
     fn key_state(&self) -> u8 {
         let bit = |on: bool, b: u8| if on { b } else { 0 };
         bit(self.editor.is_empty(), EDITOR_EMPTY)
-            | bit(self.completion.is_some(), COMPLETION_OPEN)
+            | bit(self.completion.is_open(), COMPLETION_OPEN)
             | bit(self.burst_enabled && self.burst.active(Instant::now()), PASTE_BURST)
             | bit(self.working.is_some(), WORKING)
     }
@@ -58,7 +58,7 @@ impl App {
                 true
             }
             Err(e) => {
-                self.push_notice((format!("keymap: {e}"), "error".into(), Instant::now()));
+                self.notices.push((format!("keymap: {e}"), "error".into(), Instant::now()));
                 true
             }
         }

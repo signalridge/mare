@@ -1,6 +1,5 @@
 //! Submitting the input: Enter, steer and follow-up.
 
-use super::prompt_history::append_history;
 use crate::app::*;
 
 /// Input that is no message for the model: a slash command (the commands plugin's test: a
@@ -15,15 +14,11 @@ impl App {
         if text.trim().is_empty() || self.refused_during_startup(&text) {
             return;
         }
-        if self.history.last() != Some(&text) {
-            self.history.push(text.clone());
-            append_history(&text);
-        }
-        self.hist_idx = None;
-        self.completion = None;
+        self.history.record(&text);
+        self.history.reset();
         // a completion request still on its way is for the text just sent: it must not reopen
         // the menu over the empty input (where Esc would only close it, SPEC §6.8.1 row 7)
-        self.completion_seq += 1;
+        self.completion.invalidate();
         let images = self.take_images(&text);
         self.dispatch(text, images);
     }
@@ -39,13 +34,9 @@ impl App {
         if text.trim().is_empty() || self.refused_during_startup(&text) {
             return;
         }
-        if self.history.last() != Some(&text) {
-            self.history.push(text.clone());
-            append_history(&text);
-        }
-        self.hist_idx = None;
-        self.completion = None;
-        self.completion_seq += 1;
+        self.history.record(&text);
+        self.history.reset();
+        self.completion.invalidate();
         let images = self.take_images(&text);
         self.emit(event, serde_json::json!({ "text": text, "images": images }));
     }

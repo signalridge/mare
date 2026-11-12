@@ -1,6 +1,5 @@
 //! `App::new`.
 
-use super::input::prompt_history::load_history;
 use super::*;
 
 impl App {
@@ -24,25 +23,16 @@ impl App {
             status: BTreeMap::new(),
             working: None,
             // Windows: one-time hint about the console host / Windows Terminal keys (SPEC §2.2)
-            notices: startup_hint.iter().map(|h| (h.clone(), "warning".to_string(), Instant::now())).collect(),
-            startup_card: startup_hint.clone(),
-            first_card: startup_hint,
-            started_at: Instant::now(),
+            notices: Notices::new(startup_hint),
             editor: Editor::new(),
-            starting: true,
-            startup_prompt: None,
-            startup_error: None,
-            startup_watch: vec![],
+            startup: StartupGate::new(),
             hint: None,
             modal: None,
             modal_stack: vec![],
             pending_prefix: None,
-            completion: None,
-            completion_seq: 0,
+            completion: CompletionState::default(),
             keymap,
-            history: load_history(),
-            hist_idx: None,
-            draft: String::new(),
+            history: PromptHistory::load(),
             renderer: Renderer::new(w as usize),
             frame: 0,
             width: w as usize,
@@ -54,9 +44,7 @@ impl App {
             exit_guard: false,
             suspend_requested: false,
             expand_all: false,
-            transcript: None,
-            transcript_src: None,
-            transcript_keys: vec![],
+            transcript: TranscriptView::default(),
             editor_prompt: "❯ ".into(),
             editor_placeholder: None,
             editor_busy_placeholder: None,
@@ -70,14 +58,8 @@ impl App {
             burst_enabled: cfg!(windows),
             conflict_table: mare_tui::keyconflict::builtin(),
             paste_guard: Default::default(),
-            tcache: None,
-            tsearch: None,
             reflow_cap: mare_tui::reflow::max_rows(&|k| std::env::var(k).ok()),
             info_scroll_max: usize::MAX,
-            transcript_hint: None,
-            tframe: Vec::new(),
-            tframe_width: 0,
-            tcursor: false,
             held: Default::default(),
             held_seq: 0,
             image_hold: Default::default(),
@@ -88,9 +70,7 @@ impl App {
             working_cache: Default::default(),
             frame_cache: Default::default(),
             confirm_cache: Default::default(),
-            select: None,
-            sel_live: vec![],
-            sel_top: 1,
+            select: SelectMode::new(),
         };
         app.renderer.height = h as usize;
         app

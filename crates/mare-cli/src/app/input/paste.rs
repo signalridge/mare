@@ -55,7 +55,7 @@ impl App {
                         match mare_binding::image::load_path(std::path::Path::new(p), 2000) {
                             Ok(img) => loaded.push(img),
                             Err(e) => {
-                                self.push_notice((format!("image: {e}"), "warning".into(), Instant::now()));
+                                self.notices.push((format!("image: {e}"), "warning".into(), Instant::now()));
                                 return self.editor.handle_paste(text);
                             }
                         }

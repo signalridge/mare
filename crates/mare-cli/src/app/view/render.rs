@@ -1,7 +1,7 @@
 //! Per-frame composition: live area, modals, cards, status bar.
 
 use super::block::node_has_spinner;
-use super::notices::{NOTICE_LIFE, icon_for};
+use super::notices::icon_for;
 use super::selection::highlight_selection;
 use crate::app::*;
 
@@ -41,12 +41,12 @@ impl App {
             self.held.len(),
             self.width,
             self.height,
-            if self.transcript.is_some() { ", transcript open" } else { "" }
+            if self.transcript.is_open() { ", transcript open" } else { "" }
         )
     }
 
     pub(in crate::app) fn render(&mut self) {
-        if self.transcript.is_some() {
+        if self.transcript.is_open() {
             return self.render_transcript();
         }
         let theme = self.theme();
@@ -179,14 +179,14 @@ impl App {
             }
         }
         // notifications: expire old cards (drawn later, over the right of the live area)
-        self.notices.retain(|(_, _, at)| at.elapsed() < NOTICE_LIFE);
+        self.notices.expire();
         // the interrupted work has stopped: the next Ctrl+C is a normal one again
         if self.interrupted.is_some() && !self.stopping() {
             self.interrupted = None;
         }
 
         // completion popup: a rounded list with icons, file-type colors (Yazi cmp)
-        if let Some(c) = &self.completion
+        if let Some(c) = &self.completion.popup
             && !c.items.is_empty()
         {
             let cw = w.min(72);
@@ -353,7 +353,7 @@ impl App {
                 let mut card_w = cw;
                 let mut body = body_at(cw);
                 let mut max_rows = 5;
-                if self.first_card.as_deref() == Some(text.as_str()) && text.contains('\n') {
+                if self.notices.is_first_card(text) && text.contains('\n') {
                     // the first-run card with extra lines (the Windows network caveat and terminal
                     // hint) is never taller than its first line alone: it widens instead, so a
                     // first launch doesn't push the conversation into the scrollback
@@ -390,9 +390,7 @@ impl App {
             let _ = editor_top;
             if deferred {
                 let now = Instant::now();
-                for n in &mut self.notices {
-                    n.2 = now;
-                }
+                self.notices.defer(now);
             }
         }
         // cap to the terminal height (keep the bottom: editor + status)
@@ -403,17 +401,19 @@ impl App {
         }
         // select mode: keep what's drawn (the text to copy) and where it sits on screen; the
         // selection shows in reverse video
-        if let Some(sel) = self.select {
-            self.sel_live = live.clone();
+        let drawn = self.select.sel.map(|sel| {
+            let drawn = live.clone();
             if let Some((a, b)) = sel.range() {
                 highlight_selection(&mut live, a, b, w);
             }
-        }
+            drawn
+        });
         self.renderer.draw(&commit, &live, cursor);
-        if self.select.is_some() {
+        if let Some(drawn) = drawn {
             // the live area's top row: known from the startup probe; else it sits at the bottom
             // of a filled screen
-            self.sel_top = self.renderer.top().unwrap_or_else(|| self.height.saturating_sub(live.len()) + 1);
+            let top = self.renderer.top().unwrap_or_else(|| self.height.saturating_sub(live.len()) + 1);
+            self.select.record(drawn, top);
         }
     }
 
@@ -463,7 +463,7 @@ impl App {
                 badge_end = left.len();
             }
         }
-        if self.startup_error.is_some() {
+        if self.startup.error.is_some() {
             left.push(sep.clone());
             left.push(Span::styled("Startup blocked", theme.fg("dim")));
         }

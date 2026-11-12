@@ -101,7 +101,7 @@ impl App {
             Some(Modal::Help { .. }) => vec![("Enter", "run"), ("type", "search"), ("Esc", "back")],
             Some(Modal::Input { .. }) => vec![("Enter", "confirm"), ("Esc", "cancel")],
             Some(Modal::Info { .. }) => vec![("↑↓", "scroll"), ("any key", "close")],
-            None if self.select.is_some() => vec![("drag", "select text"), ("release", "copy"), ("Esc", "cancel")],
+            None if self.select.active() => vec![("drag", "select text"), ("release", "copy"), ("Esc", "cancel")],
             None => vec![],
         }
     }

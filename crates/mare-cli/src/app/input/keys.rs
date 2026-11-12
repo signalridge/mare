@@ -1,5 +1,6 @@
 //! Key routing: the main input's actions, keys inside an open modal.
 
+use super::prompt_history::HistNav;
 use crate::app::view::modal::HelpAct;
 use crate::app::*;
 
@@ -16,8 +17,8 @@ impl App {
             // leaves shell mode (row 8, pi interactive-mode.ts onEscape); otherwise the plugins
             // decide — interrupt the running work, or the double-Esc /undo picker when idle
             "interrupt" => {
-                if self.completion.is_some() {
-                    self.completion = None;
+                if self.completion.is_open() {
+                    self.completion.popup = None;
                 } else if self.working.is_none() && matches!(self.editor.raw_text().trim(), "!" | "!!") {
                     self.editor.clear();
                 } else {
@@ -43,18 +44,18 @@ impl App {
                 // later blocks commit in the chosen form (Ctrl+T still opens the full transcript)
                 self.expand_all = !self.expand_all;
                 let mode = if self.expand_all { "expanded" } else { "compact" };
-                self.push_notice((format!("Tool output: {mode}"), "info".into(), Instant::now()));
+                self.notices.push((format!("Tool output: {mode}"), "info".into(), Instant::now()));
             }
             // Ctrl+C (SPEC §6.8.1): clear, then interrupt, then exit — a menu closes first (row 7),
             // a stop under way is forced (row 4), a draft is cleared (rows 2, 3, 11), running work
             // is interrupted (rows 3, 4, 8, 9), and only then two presses within 2 s exit (row 1;
             // with background jobs the exit guard asks first, row 10)
             "clear-or-quit" => {
-                if self.completion.is_some() {
-                    self.completion = None;
+                if self.completion.is_open() {
+                    self.completion.popup = None;
                 } else if self.stopping() {
                     mare_binding::stopping::force();
-                    self.push_notice(("Force-stopping (SIGKILL)".into(), "warning".into(), Instant::now()));
+                    self.notices.push(("Force-stopping (SIGKILL)".into(), "warning".into(), Instant::now()));
                 } else if !self.editor.is_empty() {
                     self.clear_draft();
                 } else if self.working.is_some() {
@@ -64,36 +65,38 @@ impl App {
                     self.request_quit();
                 } else {
                     self.quit_armed = Some(Instant::now());
-                    self.push_notice_for(QUIT_HINT, "info", QUIT_WINDOW);
+                    self.notices.push_for(QUIT_HINT, "info", QUIT_WINDOW);
                 }
             }
             // Ctrl+D (SPEC §6.8.1): nothing with a menu open (row 7); with a draft the editor
             // deletes the character after the cursor (rows 2, 11); while working it never exits
             // (rows 3, 4, 9 — Codex exits here, mare doesn't); on an empty input it exits
             "quit-if-empty" => {
-                if self.completion.is_some() {
+                if self.completion.is_open() {
                     return true;
                 }
                 if !self.editor.is_empty() {
                     return false;
                 }
                 if self.working.is_some() {
-                    self.push_notice(("Ctrl+C to stop".into(), "info".into(), Instant::now()));
+                    self.notices.push(("Ctrl+C to stop".into(), "info".into(), Instant::now()));
                 } else {
                     self.request_quit();
                 }
             }
             "quit" => self.request_quit(),
-            "suspend" if cfg!(windows) => {
-                self.push_notice(("Ctrl+Z (suspend) is not supported on Windows".into(), "info".into(), Instant::now()))
-            }
+            "suspend" if cfg!(windows) => self.notices.push((
+                "Ctrl+Z (suspend) is not supported on Windows".into(),
+                "info".into(),
+                Instant::now(),
+            )),
             "suspend" => self.suspend_requested = true,
             // select mode (SPEC §6.5): the mouse selects text in the live area, release copies
             "select-mode" => {
-                if self.select.is_some() {
+                if self.select.active() {
                     self.leave_select_mode();
                 } else {
-                    self.select = Some(Selection::default());
+                    self.select.enter();
                     mare_tui::modes::set_mouse(true);
                 }
             }
@@ -110,7 +113,7 @@ impl App {
             "history-search" => self.history_search(),
             "follow-up" => self.send_special("input/follow-up"),
             "complete" => {
-                if let Some(c) = self.completion.take() {
+                if let Some(c) = self.completion.popup.take() {
                     self.accept_completion(c);
                 } else {
                     self.request_completion(true);
@@ -121,7 +124,7 @@ impl App {
             "paste-image" => match mare_binding::image::from_clipboard(2000) {
                 Ok(Some(img)) => self.attach(img),
                 Ok(None) => return false, // no image: let the editor handle the key
-                Err(e) => self.push_notice((format!("clipboard: {e}"), "warning".into(), Instant::now())),
+                Err(e) => self.notices.push((format!("clipboard: {e}"), "warning".into(), Instant::now())),
             },
             // Ctrl+B: move the running foreground command to the background (`key/background`,
             // the tools plugin); with nothing running the key stays the editor's (cursor left)
@@ -137,7 +140,7 @@ impl App {
         }
         // an overlay (the transcript, a child's view) with a modal over it: the modal takes the
         // keys, Esc included; the overlay stays open underneath (SPEC §6.1)
-        if self.transcript.is_some() {
+        if self.transcript.is_open() {
             match self.modal {
                 Some(_) => self.handle_modal_key(key),
                 None => self.handle_transcript_key(key),
@@ -174,7 +177,7 @@ impl App {
         }
         // select mode: Ctrl+C copies a selection (and does nothing else: no clear, no interrupt);
         // Esc leaves it; any other key leaves it and does what it does
-        if self.select.is_some() {
+        if self.select.active() {
             if key.code == KeyCode::Char('c') && key.modifiers == Modifiers::CONTROL && self.copy_selection() {
                 return;
             }
@@ -197,7 +200,7 @@ impl App {
             return;
         }
         // completion popup navigation
-        if let Some(c) = &mut self.completion {
+        if let Some(c) = &mut self.completion.popup {
             match key.code {
                 KeyCode::Up => {
                     c.selected = c.selected.checked_sub(1).unwrap_or(c.items.len().saturating_sub(1));
@@ -208,7 +211,7 @@ impl App {
                     return;
                 }
                 KeyCode::Enter if key.modifiers.is_empty() => {
-                    let c = self.completion.take().unwrap();
+                    let c = self.completion.popup.take().unwrap();
                     let auto = c.items.get(c.selected).is_some_and(|i| i.insert.starts_with('/') && i.auto_execute);
                     self.accept_completion(c);
                     if auto && self.editor.raw_text().split_whitespace().count() == 1 {
@@ -224,7 +227,7 @@ impl App {
         }
         // Ctrl+R while browsing history (↑) searches it; otherwise Ctrl+R is whatever the keymap
         // says (the review page by default)
-        if self.hist_idx.is_some() && ks == "ctrl+r" {
+        if self.history.browsing() && ks == "ctrl+r" {
             self.history_search();
             return;
         }
@@ -233,8 +236,8 @@ impl App {
             self.ui.queue_mode.load(std::sync::atomic::Ordering::Relaxed),
             self.ui.queued.load(std::sync::atomic::Ordering::Relaxed),
             self.editor.is_empty(),
-            self.hist_idx.is_some(),
-            self.completion.is_some(),
+            self.history.browsing(),
+            self.completion.is_open(),
             &key,
         ) {
             mare_tui::queue_keys::Route::Pass => {}
@@ -254,35 +257,19 @@ impl App {
         match self.editor.handle_key(key) {
             EditorAction::Submit(text) => self.submit(text),
             EditorAction::Changed => {
-                self.hist_idx = None;
+                self.history.reset();
                 self.request_completion(false);
             }
             EditorAction::HistoryPrev => {
-                if self.history.is_empty() {
-                    return;
-                }
-                let idx = match self.hist_idx {
-                    None => {
-                        self.draft = self.editor.raw_text();
-                        self.history.len() - 1
-                    }
-                    Some(i) => i.saturating_sub(1),
-                };
-                self.hist_idx = Some(idx);
-                self.editor.recall(&self.history[idx].clone(), true);
-            }
-            EditorAction::HistoryNext => {
-                if let Some(i) = self.hist_idx {
-                    if i + 1 < self.history.len() {
-                        self.hist_idx = Some(i + 1);
-                        self.editor.recall(&self.history[i + 1].clone(), false);
-                    } else {
-                        self.hist_idx = None;
-                        let d = std::mem::take(&mut self.draft);
-                        self.editor.set_text(&d);
-                    }
+                if let Some(text) = self.history.prev(|| self.editor.raw_text()) {
+                    self.editor.recall(&text, true);
                 }
             }
+            EditorAction::HistoryNext => match self.history.next() {
+                HistNav::Recall(text) => self.editor.recall(&text, false),
+                HistNav::Draft(d) => self.editor.set_text(&d),
+                HistNav::Stay => {}
+            },
             EditorAction::None | EditorAction::Unhandled => {}
         }
     }

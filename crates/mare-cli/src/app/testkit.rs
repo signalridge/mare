@@ -100,12 +100,7 @@ impl Vt {
                 AppMsg::SetEditor(text) => self.app.editor.set_text(&text),
                 AppMsg::Caps(caps) => self.app.apply_caps(caps),
                 AppMsg::CommitReady(id, lines) => self.app.commit_ready(id, lines),
-                AppMsg::Completions(seq, items) => {
-                    if seq == self.app.completion_seq {
-                        self.app.completion =
-                            if items.is_empty() { None } else { Some(Completion { items, selected: 0 }) };
-                    }
-                }
+                AppMsg::Completions(seq, items) => self.app.completion.apply(seq, items),
             }
         }
     }
@@ -146,7 +141,7 @@ impl Vt {
 
     /// Startup (trust, `app/ready`, the -c / --resume session) hasn't finished yet.
     pub fn starting(&self) -> bool {
-        self.app.starting
+        self.app.startup.starting
     }
 
     /// The editor's current text.
@@ -208,7 +203,7 @@ impl Vt {
 
     /// Whether select mode (mouse reporting) is on.
     pub fn selecting(&self) -> bool {
-        self.app.select.is_some()
+        self.app.select.active()
     }
 
     /// Run a keymap action as its key would.
