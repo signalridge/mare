@@ -162,8 +162,9 @@ pub struct Process {
     stdout: AsyncMutex<Option<BufReader<ChildStdout>>>,
     stderr: AsyncMutex<Option<BufReader<ChildStderr>>>,
     sandbox: Option<Prepared>,
-    /// macOS crash registry entry for the group (SPEC §8.1); declared last: dropped after the child
-    _pgroup: super::pgroups::Registered,
+    /// the whole tree ends with this process object, the host or mare (SPEC §8.1); declared
+    /// last: dropped after the child
+    _tree: super::trees::Tree,
 }
 
 pub(crate) fn status_table(lua: &Lua, st: std::process::ExitStatus) -> mlua::Result<Table> {
@@ -317,7 +318,7 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
             Ok(Process {
                 sandbox: o.prepared.take(),
                 pid: child.id(),
-                _pgroup: super::pgroups::Registered::new(child.id()),
+                _tree: super::trees::Tree::new(child.id(), Some(super::trees::Owner::of(lua))),
                 stdin: AsyncMutex::new(child.stdin.take()),
                 stdout: AsyncMutex::new(child.stdout.take().map(BufReader::new)),
                 stderr: AsyncMutex::new(child.stderr.take().map(BufReader::new)),
@@ -363,9 +364,9 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                 let sandbox = so.prepared.take();
                 let mut child = platform::spawn(&mut cmd).map_err(|e| rt_err(format!("spawn: {e}")))?;
                 let pid = child.id();
-                // macOS: on disk until the run is over, so a killed mare's group is ended by the
-                // next one (SPEC §8.1)
-                let _pgroup = super::pgroups::Registered::new(pid);
+                // registered until the tree is gone: a run abandoned midway (its task aborted,
+                // the runtime shutting down) ends the whole tree, not only the root
+                let tree = super::trees::Tree::new(pid, Some(super::trees::Owner::of(&lua)));
                 if let (Some(inp), Some(mut w)) = (input, child.stdin.take()) {
                     let data = inp.as_bytes().to_vec();
                     tokio::spawn(async move {
@@ -498,6 +499,8 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                 if let Some(f) = spill.as_mut() {
                     let _ = f.flush().await;
                 }
+                // what the command left running in the background still ends with the host
+                tree.linger();
                 // not reaped: report honestly instead of blocking forever on wait()
                 let Some(st) = st else {
                     let t = lua.create_table()?;

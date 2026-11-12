@@ -30,6 +30,7 @@ mod readiness;
 mod render;
 mod sandbox;
 mod session;
+mod shutdown_trees;
 mod status;
 mod subagents;
 mod tools;

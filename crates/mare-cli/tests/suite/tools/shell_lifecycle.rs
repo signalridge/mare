@@ -10,21 +10,6 @@ use serde_json::json;
 /// the Windows one through /proc).
 const SHELL_PID: &str = if cfg!(windows) { "cat /proc/$$/winpid" } else { "echo $$" };
 
-fn pid_alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        unsafe { libc::kill(pid as i32, 0) == 0 }
-    }
-    #[cfg(windows)]
-    {
-        let out = std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
-    }
-}
-
 #[tokio::test]
 async fn the_persistent_shell_ends_when_the_host_shuts_down() {
     local(async {

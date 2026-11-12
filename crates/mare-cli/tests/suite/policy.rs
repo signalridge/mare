@@ -150,7 +150,7 @@ async fn approval_decisions_fold_into_the_three_way_vote() {
 
 // Also the Windows regression test for a persistent shell that outlived shutdown: its open output
 // pipes kept a blocking read on the runtime's blocking pool, and the test process never exited
-// (see tools/shell_lifecycle.rs and job.rs `EndTreeOnDrop`).
+// (see tools/shell_lifecycle.rs and trees.rs `Tree`).
 #[tokio::test]
 async fn approval_abort_ends_the_turn_and_allow_session_runs_the_tool() {
     local(async {

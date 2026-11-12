@@ -165,7 +165,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         "connect",
         lua.create_async_function(|lua, spec: Value| async move {
             let spec = conn::Spec::parse(lua_to_json(&lua, spec)?).map_err(rt_err)?;
-            let inner = conn::Inner::new(spec);
+            let inner = conn::Inner::new(spec, Some(crate::trees::Owner::of(&lua)));
             if let Err(e) = inner.start().await {
                 inner.close().await;
                 return Err(rt_err(e));

@@ -40,6 +40,7 @@ pub mod store;
 pub mod subenv;
 pub mod task;
 pub mod text;
+pub mod trees;
 pub mod ui;
 mod ui_select;
 pub mod winsandbox;

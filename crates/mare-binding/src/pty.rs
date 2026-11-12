@@ -46,8 +46,9 @@ pub struct Pty {
     rx: AsyncMutex<mpsc::UnboundedReceiver<Vec<u8>>>,
     /// policy + network proxy: live as long as the terminal
     _sandbox: Option<Prepared>,
-    /// macOS crash registry entry for the terminal's process group (SPEC §8.1)
-    _pgroup: super::pgroups::Registered,
+    /// the terminal's whole tree ends with this object, the host or mare (SPEC §8.1): closing
+    /// the terminal only hangs up its foreground group
+    _tree: super::trees::Tree,
 }
 
 impl Pty {
@@ -379,8 +380,8 @@ fn spawn(lua: &Lua, opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
         Inner::Bridged { pid, .. } => *pid,
     };
     // the child leads its own group (setsid in [`Terminal`] / `isolate`): registered from the start
-    let _pgroup = super::pgroups::Registered::new(pid);
-    Ok(Pty { inner, rx: AsyncMutex::new(rx), _sandbox: sandbox, _pgroup })
+    let _tree = super::trees::Tree::new(pid, Some(super::trees::Owner::of(lua)));
+    Ok(Pty { inner, rx: AsyncMutex::new(rx), _sandbox: sandbox, _tree })
 }
 
 pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
@@ -409,8 +410,7 @@ mod windows_tests {
         };
         let (tx, rx) = mpsc::unbounded_channel();
         let inner = spawn_native(&s, &s.cmd, &s.args, &[], None, tx).expect("spawn");
-        let pty =
-            Pty { inner, rx: AsyncMutex::new(rx), _sandbox: None, _pgroup: crate::pgroups::Registered::new(None) };
+        let pty = Pty { inner, rx: AsyncMutex::new(rx), _sandbox: None, _tree: crate::trees::Tree::new(None, None) };
         let pid = pty.pid();
         assert!(platform::tree_alive(pid), "the ConPTY child must be inside a Job Object");
         pty.kill().expect("kill");
