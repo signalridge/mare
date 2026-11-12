@@ -69,6 +69,9 @@ pub fn now_ms() -> f64 {
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let t = lua.create_table()?;
     t.set("spawn", lua.create_function(|lua, (f, args): (Function, MultiValue)| TaskHandle::spawn(lua, f, args))?)?;
+    // Internal publication boundary: a synchronous Lua call cannot suspend across this Rust
+    // frame. Used where yielding would expose half-published state.
+    t.set("_call_sync", lua.create_function(|_, (f, args): (Function, MultiValue)| f.call::<MultiValue>(args))?)?;
     // sleep(ms [, token]) -> true if the full time elapsed, false if cancelled
     t.set(
         "sleep",
@@ -159,4 +162,18 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     )?;
     mare.set("task", t)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn call_sync_returns_values_and_refuses_a_yield() {
+        let lua = mlua::Lua::new();
+        let mare = lua.create_table().unwrap();
+        super::install(&lua, &mare).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        assert_eq!(lua.load("return mare.task._call_sync(function(a) return a + 1 end, 3)").eval::<i64>().unwrap(), 4);
+        let err = lua.load("return mare.task._call_sync(function() coroutine.yield() end)").exec().unwrap_err();
+        assert!(err.to_string().contains("yield"), "{err}");
+    }
 }
