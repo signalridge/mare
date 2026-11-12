@@ -1,7 +1,8 @@
 //! SPEC §8 "真实模型的端到端测试": two codexradar tasks against a real model (opencode Go,
 //! `glm-5.3-flash` by default, falling back to `deepseek-v4.1-flash` when it is unavailable; the
 //! reasoning task candy uses the same default, user decision; `MARE_LIVE_CANDY_MODEL` /
-//! `MARE_LIVE_CANDY_EFFORT` override it). Manual only — `just live` reads the key from gopass into
+//! `MARE_LIVE_CANDY_EFFORT` override it). `MARE_LIVE_NO_FALLBACK` disables the fallback for a
+//! glm-only run. Manual only — `just live` reads the key from gopass into
 //! `MARE_LIVE_OPENCODE_KEY` and runs the ignored tests; without a key they skip. The key is passed
 //! to the child as `OPENCODE_API_KEY` and never printed, logged or written to a file here.
 
@@ -241,19 +242,20 @@ fn model_unavailable(diag: &str) -> bool {
                 .any(|p| d.contains(p)))
 }
 
+fn fallback_allowed(model: &str, failed: bool, disabled: bool, diag: &str) -> bool {
+    !disabled && model == DEFAULT_MODEL && failed && model_unavailable(diag)
+}
+
 /// `run`, but when the default model (glm-5.3-flash) turns out to be unavailable the task is
 /// run again on `FALLBACK_MODEL` (SPEC §8), said on stderr; any other failure is returned as is.
 async fn run_task(live: &Live, task: &str) -> Run {
     let first = run(live, task).await;
     let failed = first.exit != 0 || !first.of("turn.failed").is_empty();
-    if live.model != DEFAULT_MODEL || !failed {
-        return first;
-    }
     let mut diag = first.stderr.clone();
     for l in first.lines.iter().filter(|l| l["type"] == "turn.failed" || l["type"] == "settled") {
         diag.push_str(&l.to_string());
     }
-    if !model_unavailable(&diag) {
+    if !fallback_allowed(&live.model, failed, std::env::var_os("MARE_LIVE_NO_FALLBACK").is_some(), &diag) {
         return first;
     }
     eprintln!("LIVE {task}: {DEFAULT_MODEL} is unavailable, falling back to {FALLBACK_MODEL}");
@@ -402,6 +404,10 @@ fn live_tests_skip_without_a_key() {
     assert!(model_unavailable("The model `glm-5.3-flash` does not exist"));
     assert!(!model_unavailable("401 Unauthorized: invalid api key"));
     assert!(!model_unavailable("rate limited, retry after 3s"));
+    assert!(fallback_allowed(DEFAULT_MODEL, true, false, "model_not_found"));
+    assert!(!fallback_allowed(DEFAULT_MODEL, true, true, "model_not_found"), "glm-only runs never fall back");
+    assert!(!fallback_allowed(DEFAULT_MODEL, false, false, "model_not_found"));
+    assert!(!fallback_allowed("other", true, false, "model_not_found"));
 }
 
 /// A failing live check keeps the run's MARE_HOME and workspace and names them in the panic; a
