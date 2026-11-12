@@ -29,6 +29,7 @@ use windows_sys::Win32::System::Threading::{
     WaitForSingleObject,
 };
 
+use super::desktop::LaunchDesktop;
 use super::{RunnerArgs, argv_to_command_line};
 
 // not in the windows-sys features this crate enables (winnt.h values)
@@ -46,11 +47,11 @@ const GENERIC_ALL: u32 = 0x1000_0000;
 /// dsh's grant: write + delete, without READ_CONTROL (reads come from the user SID)
 const GRANT_MASK: u32 = (FILE_GENERIC_WRITE | DELETE | FILE_DELETE_CHILD) & !STANDARD_RIGHTS_WRITE;
 
-fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+pub(super) fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
 }
 
-fn last(what: &str) -> String {
+pub(super) fn last(what: &str) -> String {
     format!("{what} failed: {}", std::io::Error::from_raw_os_error(unsafe { GetLastError() } as i32))
 }
 
@@ -86,7 +87,7 @@ impl Drop for LocalSid {
 }
 
 /// A SID in a byte buffer (well-known SIDs, a copied logon SID).
-struct BufSid(Vec<u8>);
+pub(super) struct BufSid(Vec<u8>);
 impl BufSid {
     fn well_known(kind: WELL_KNOWN_SID_TYPE) -> Result<Self, String> {
         let mut buf = vec![0u8; SECURITY_MAX_SID_SIZE as usize];
@@ -97,9 +98,51 @@ impl BufSid {
         buf.truncate(size as usize);
         Ok(Self(buf))
     }
-    fn ptr(&self) -> *mut c_void {
+    pub(super) fn ptr(&self) -> *mut c_void {
         self.0.as_ptr() as *mut c_void
     }
+}
+
+/// The string form of a SID (`S-1-…`, for SDDL).
+pub(super) fn sid_string(sid: *mut c_void) -> Result<String, String> {
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    unsafe {
+        let mut s: *mut u16 = std::ptr::null_mut();
+        if ConvertSidToStringSidW(sid, &mut s) == 0 {
+            return Err(last("ConvertSidToStringSidW"));
+        }
+        let n = (0..).take_while(|&i| *s.add(i) != 0).count();
+        let out = String::from_utf16_lossy(std::slice::from_raw_parts(s, n));
+        LocalFree(s as HLOCAL);
+        Ok(out)
+    }
+}
+
+/// The user SID and the logon SID of this process's token (the confined token keeps both).
+pub(super) fn current_sids() -> Result<(BufSid, BufSid), String> {
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return Err(last("OpenProcessToken"));
+        }
+        let sids = user_sid(token).and_then(|u| Ok((u, logon_sid(token)?)));
+        CloseHandle(token);
+        sids
+    }
+}
+
+/// The desktop a confined process starts on, kept open until it ends: a private one in the
+/// runner's own window station ([`super::desktop`]; Codex `desktop.rs`). The enhanced tier's
+/// inner runner (`account`) runs as the sandbox account, which may not create desktops where it
+/// was started; it keeps the interactive default it always had.
+fn launch_desktop(account: Option<&str>) -> Result<(Option<LaunchDesktop>, Vec<u16>), String> {
+    if account.is_some() {
+        return Ok((None, wide("winsta0\\default")));
+    }
+    let (user, logon) = current_sids()?;
+    let d = LaunchDesktop::private(user.ptr(), logon.ptr())?;
+    let name = d.startup_name();
+    Ok((Some(d), name))
 }
 
 fn explicit(sid: *mut c_void, mode: i32, mask: u32, inherit: u32) -> EXPLICIT_ACCESS_W {
@@ -438,7 +481,10 @@ pub fn run(a: &RunnerArgs) -> Result<i32, String> {
         si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
         // PowerShell fails with STATUS_DLL_INIT_FAILED under a restricted token unless the
         // desktop is named explicitly (Codex process.rs)
-        let mut desktop = wide("winsta0\\default");
+        // a desktop the confined token may use: without one, user32 fails to initialise and
+        // the command dies with STATUS_DLL_INIT_FAILED (PowerShell; every such command over SSH,
+        // where the runner's window station is not WinSta0)
+        let (_desktop, mut desktop) = launch_desktop(a.account.as_deref())?;
         si.lpDesktop = desktop.as_mut_ptr();
         let std = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|k| GetStdHandle(k));
         if std.iter().all(|h| !h.is_null() && *h != INVALID_HANDLE_VALUE) {
@@ -563,7 +609,17 @@ fn run_pty(a: &RunnerArgs, caps: &[LocalSid], (cols, rows): (u16, u16)) -> Resul
         };
         let mut si: STARTUPINFOEXW = std::mem::zeroed();
         si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
-        let mut desktop = wide("winsta0\\default");
+        let (_desktop, mut desktop) = match launch_desktop(a.account.as_deref()) {
+            Ok(d) => d,
+            Err(e) => {
+                CloseHandle(token);
+                DeleteProcThreadAttributeList(attrs);
+                close_all(hpc);
+                CloseHandle(in_wr);
+                CloseHandle(out_rd);
+                return Err(e);
+            }
+        };
         si.StartupInfo.lpDesktop = desktop.as_mut_ptr();
         // no inherited stdio: the console is the pseudoconsole (Codex)
         si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
