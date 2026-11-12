@@ -47,11 +47,45 @@
 --- another route is not replayed)
 ---@field route? string
 
+--- Input to llm:stream. The selected model and resolved effort are filled in before the
+--- request reaches a provider. Providers return the final message; the sink receives deltas.
+---@class mare.LlmRequest
+---@field model? mare.Model
+---@field system? string
+---@field messages mare.Message[]
+---@field tools? table[]
+---@field tool_choice? any
+---@field max_tokens? integer
+---@field effort? string
+---@field params? table<string, any>
+---@field cancel? mare.Token
+---@field cache? boolean
+---@field session_id? string
+---@field request_id? string
+---@field no_fallback? boolean
+---@field purpose? string
+---@field subagent? string
+---@field attempt? integer
+---@field on_attempt? fun(attempt: integer): boolean|nil
+---@field header_timeout_ms? integer
+---@field idle_timeout_ms? integer
+---@field sse_max_event_bytes? integer
+---@field sse_max_line_bytes? integer
+---@field fresh_connection? boolean
+
+--- Incremental provider output. A tool_call_start carries id and name; a tool_call_delta
+--- carries id and delta; text_delta and thinking_delta carry delta.
+---@class mare.StreamEvent
+---@field type "text_delta"|"thinking_delta"|"tool_call_start"|"tool_call_delta"
+---@field delta? string
+---@field id? string
+---@field name? string
+
 ---@class mare.Provider
 ---@field name string
 ---@field models? mare.Model[]
 ---@field default_model? string
----@field stream fun(req: table, sink: fun(ev: table)): mare.Message
+---@field stream fun(req: mare.LlmRequest, sink: fun(ev: mare.StreamEvent)): mare.Message
 ---@field login? async fun()
 ---@field login_label? string
 ---@field is_configured? fun(): boolean
@@ -177,12 +211,12 @@ function LlmService:route_of(model) end
 --- route's address, `auth` lists the key styles it sends (the default first). Declare the name
 --- in the plugin's definition too (`wires = { name }`).
 ---@param name string
----@param stream fun(endpoint: table, req: table, sink: fun(ev: table)): mare.Message
+---@param stream fun(endpoint: table, req: mare.LlmRequest, sink: fun(ev: mare.StreamEvent)): mare.Message
 ---@param describe? mare.WireDescribe
 function LlmService:register_wire(name, stream, describe) end
 --- The registered wire `name` and the plugin that registered it, or nil.
 ---@param name string
----@return (fun(endpoint: table, req: table, sink: fun(ev: table)): mare.Message)|nil, string|nil
+---@return (fun(endpoint: table, req: mare.LlmRequest, sink: fun(ev: mare.StreamEvent)): mare.Message)|nil, string|nil
 function LlmService:wire(name) end
 --- The registered wire's `describe` (a copy), or nil when no plugin registers it now.
 ---@param name string
@@ -220,8 +254,8 @@ function LlmService:spawn_params(model_ref) end
 --- `no_fallback`: never answer with `fallback_models` (the agent sets it during a persistence
 --- fault, SPEC §3.6 part four); `purpose`: reported with `llm/usage` ("agent" for the
 --- conversation's own requests, "compact", "title", …; default "other").
----@param req {model?: mare.Model, system?: string, messages: mare.Message[], tools?: table[], effort?: string, cancel?: mare.Token, cache?: boolean, session_id?: string, no_fallback?: boolean, purpose?: string}
----@param sink? fun(ev: table)
+---@param req mare.LlmRequest
+---@param sink? fun(ev: mare.StreamEvent)
 ---@return mare.Message
 function LlmService:stream(req, sink) end
 --- The shared error classifier (SPEC §8.1, after pi utils/retry.ts): user cancel → non-retryable
