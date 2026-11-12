@@ -25,8 +25,13 @@ return function(D)
 		if type(kind) == "string" and (kind:find("^permission/") or kind:find("^approval/")) then
 			data = mare.text.redact(data)
 		end
+		data = D.store.copy_from_tool(data)
 		local e = { type = "custom", kind = kind, data = data, timestamp = mare.task.now() }
-		return add(e, S.file ~= nil or (type(opts) == "table" and opts.persist == true))
+		local owner = S.id
+		local persist = S.file ~= nil or (type(opts) == "table" and opts.persist == true)
+		return D.store.run_host(function()
+			return add(e, persist)
+		end, owner)
 	end
 	--- records(kind) -> data list of this kind among the loaded entries (file order)
 	function session.records(_, _, kind)

@@ -247,12 +247,19 @@ return function(D)
 		local from = shell_cwd
 		shell_cwd = dir
 		if ctx.session then
-			pcall(
+			local ok, saved, err = pcall(
 				ctx.session.record,
 				ctx.session,
 				"working-directory/change",
 				{ from = from, to = dir, reason = reason }
 			)
+			if not ok or not saved then
+				local message = "Working directory change was not saved: " .. tostring(ok and err or saved)
+				ctx:log("warn", message)
+				if ui and ui.notify then
+					pcall(ui.notify, message, "warning")
+				end
+			end
 		end
 		ctx:emit("working-directory/change", { from = from, to = dir, reason = reason })
 	end

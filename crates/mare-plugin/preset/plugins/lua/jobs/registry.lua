@@ -31,7 +31,14 @@ return function(D)
 
 	local function record(data)
 		if ctx.session and ctx.session.record then
-			pcall(ctx.session.record, ctx.session, "job", data)
+			local ok, saved, err = pcall(ctx.session.record, ctx.session, "job", data)
+			if not ok or not saved then
+				local message = "Background job record was not saved: " .. tostring(ok and err or saved)
+				ctx:log("warn", message)
+				if ui and ui.notify then
+					pcall(ui.notify, message, "warning")
+				end
+			end
 		end
 	end
 

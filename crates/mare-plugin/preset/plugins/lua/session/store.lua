@@ -286,6 +286,74 @@ return function(D)
 		return true
 	end
 
+	-- Session-owned file operations sometimes originate in a sandboxed tool (for example a
+	-- shell cwd change). This private worker starts with the plugin, outside tool context; it
+	-- accepts only closures constructed by session's own modules, never a public escape API.
+	if mare.exec.current() then
+		error("session writer cannot initialize inside a tool context", 0)
+	end
+	local writer_tx, writer_rx = mare.task.channel()
+	local pending, writer_closed = {}, false
+	ctx:on_dispose(function()
+		writer_closed = true
+		for req in pairs(pending) do
+			req.reply:send(table.pack(false, "session writer was disposed"))
+		end
+	end)
+	ctx:spawn(function()
+		while true do
+			local req = writer_rx:recv()
+			if not req then
+				return
+			end
+			if not writer_closed and pending[req] then
+				local result
+				if req.owner and req.owner ~= S.id then
+					result = table.pack(true, nil, "the originating session changed before the record was saved")
+				else
+					result = table.pack(pcall(req.run))
+				end
+				pending[req] = nil
+				req.reply:send(result)
+			end
+		end
+	end)
+	local function run_host(fn, owner)
+		if not mare.exec.current() then
+			if owner and owner ~= S.id then
+				return nil, "the originating session changed before the record was saved"
+			end
+			return fn()
+		end
+		if writer_closed or not coroutine.isyieldable() then
+			return nil, "session writer is unavailable in this tool context"
+		end
+		local tx, rx = mare.task.channel()
+		local req = { run = fn, owner = owner, reply = tx }
+		pending[req] = true
+		if not writer_tx:send(req) then
+			pending[req] = nil
+			return nil, "session writer is unavailable"
+		end
+		local result = rx:recv()
+		pending[req] = nil
+		if not result then
+			return nil, "session writer stopped before responding"
+		end
+		if not result[1] then
+			error(result[2], 0)
+		end
+		return table.unpack(result, 2, result.n)
+	end
+
+	-- Do not let a caller-supplied metatable run later in the host worker.
+	local function copy_from_tool(value)
+		if mare.exec.current() then
+			return mare.json.decode(mare.json.encode(value))
+		end
+		return value
+	end
+
 	return {
 		drain_side = drain_side,
 		requests_pending = requests_pending,
@@ -296,5 +364,7 @@ return function(D)
 		ensure_file = ensure_file,
 		hydrate = hydrate,
 		add = add,
+		run_host = run_host,
+		copy_from_tool = copy_from_tool,
 	}
 end

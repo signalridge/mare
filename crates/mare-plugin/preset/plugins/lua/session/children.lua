@@ -17,43 +17,67 @@ return function(D)
 			error("sub-session transcripts are unavailable without a saved session", 0)
 		end
 		assert(type(spec) == "table" and spec.run_id, "session:child needs run_id")
+		local run_id = tostring(spec.run_id)
+		assert(run_id:match("^[%w_-]+$"), "session:child run_id must be a single safe name")
+		local seq = tonumber(spec.seq) or 0
+		assert(seq >= 0 and seq <= 999999 and seq % 1 == 0, "session:child seq must be a nonnegative integer")
 		local label = tostring(spec.label or "agent"):gsub("[^%w%-_.]", "-")
-		local path = ("%s/agents/%s/%03d-%s.jsonl"):format(dir, spec.run_id, tonumber(spec.seq) or 0, label)
-		local file = mare.store.open(path, { auxiliary = true })
-		local id = mare.crypto.uuid()
-		file:append({
-			type = "session",
-			version = 2,
-			id = id,
-			cwd = mare.cwd,
-			created = mare.task.now(),
-			parent_session = S.id,
-			run_id = spec.run_id,
-			label = spec.label,
-			meta = spec.meta,
-		}, { sync = true })
-		file:append({ type = "state", state = "running", timestamp = mare.task.now() }, { sync = true })
-		local last
-		local h = { path = path, id = id }
-		function h.append(entry, opts)
-			entry.id = entry.id or mare.crypto.random_hex(8)
-			entry.parent = entry.parent == nil and last or entry.parent
-			entry.timestamp = entry.timestamp or mare.task.now()
-			last = entry.id
-			return file:append(entry, { sync = (opts and opts.sync) or entry.type == "message" })
-		end
-		function h.close()
-			-- release the lock and the in-process registry entry now (flush + checkpoint), not
-			-- when the GC collects the handle
-			local f = file
-			file = nil
-			if f then
-				pcall(f.append, f, { type = "state", state = "closed", timestamp = mare.task.now() }, { sync = true })
-				pcall(f.close, f)
+		local original_label = spec.label ~= nil and tostring(spec.label) or nil
+		local meta = D.store.copy_from_tool(spec.meta)
+		local owner = S.id
+		local handle, err = D.store.run_host(function()
+			local path = ("%s/agents/%s/%03d-%s.jsonl"):format(dir, run_id, seq, label)
+			local file = mare.store.open(path, { auxiliary = true })
+			local id = mare.crypto.uuid()
+			file:append({
+				type = "session",
+				version = 2,
+				id = id,
+				cwd = mare.cwd,
+				created = mare.task.now(),
+				parent_session = owner,
+				run_id = run_id,
+				label = original_label,
+				meta = meta,
+			}, { sync = true })
+			file:append({ type = "state", state = "running", timestamp = mare.task.now() }, { sync = true })
+			local last
+			local h = { path = path, id = id }
+			function h.append(entry, opts)
+				entry = D.store.copy_from_tool(entry)
+				local sync = (opts and opts.sync) or entry.type == "message"
+				return D.store.run_host(function()
+					entry.id = entry.id or mare.crypto.random_hex(8)
+					entry.parent = entry.parent == nil and last or entry.parent
+					entry.timestamp = entry.timestamp or mare.task.now()
+					file:append(entry, { sync = sync })
+					last = entry.id
+				end)
 			end
+			function h.close()
+				return D.store.run_host(function()
+					local f = file
+					file = nil
+					if f then
+						pcall(
+							f.append,
+							f,
+							{ type = "state", state = "closed", timestamp = mare.task.now() },
+							{ sync = true }
+						)
+						pcall(f.close, f)
+					end
+				end)
+			end
+			ctx:on_dispose(h.close)
+			return h
+		end, owner)
+		if not handle then
+			return nil, err
 		end
-		caller:on_dispose(h.close)
-		return h
+		-- The caller may be supplied by a tool; never invoke it on the host writer.
+		caller:on_dispose(handle.close)
+		return handle
 	end
 
 	--- children(run_id?) -> { {path, run_id, name} } sub-session files (newest run first)
