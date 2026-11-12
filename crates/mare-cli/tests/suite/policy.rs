@@ -254,12 +254,17 @@ async fn native_lua_file_apis_check_the_process_cwd() {
         let outside = tempfile::tempdir_in(&process_cwd).unwrap();
         let source = outside.path().join("secret.lua");
         std::fs::write(&source, "return 'secret'").unwrap();
+        let number = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() as i64;
+        let numeric_name = number.to_string();
+        let numeric = tempfile::Builder::new().prefix(&numeric_name).rand_bytes(0).tempfile_in(&process_cwd).unwrap();
+        std::fs::write(numeric.path(), "numeric secret").unwrap();
         let relative = std::path::Path::new(outside.path().file_name().unwrap()).join("secret.lua");
         let script = json!([{ "tool_calls": [{ "name": "native_policy", "arguments": {} }] }, { "text": "done" }]);
         let h = env.host().faux(script).no_session().build().await;
         expose(&h);
         global(&h, "REL", relative.to_string_lossy().to_string());
         global(&h, "ABS", source.to_string_lossy().to_string());
+        global(&h, "NUM", number);
         exec(
             &h,
             r#"
@@ -271,6 +276,8 @@ async fn native_lua_file_apis_check_the_process_cwd() {
                     for _, op in ipairs({ io.open, io.lines, io.input, loadfile, dofile, os.remove }) do
                         results[#results + 1] = tostring(pcall(op, REL))
                     end
+                    results[#results + 1] = tostring(pcall(io.input, NUM))
+                    results[#results + 1] = tostring(pcall(io.output, NUM))
                     return table.concat(results, ",")
                 end,
             })
@@ -278,10 +285,17 @@ async fn native_lua_file_apis_check_the_process_cwd() {
         )
         .await;
         let dump = h.prompt("go", json!({})).await.unwrap().to_string();
-        assert!(dump.contains("false,false,false,false,false,false"), "{dump}");
+        assert!(dump.contains("false,false,false,false,false,false,false,false"), "{dump}");
         assert!(source.exists());
+        assert_eq!(std::fs::read_to_string(numeric.path()).unwrap(), "numeric secret");
         let trusted: String = eval(&h, "return dofile(ABS)").await;
         assert_eq!(trusted, "secret");
+        let trusted_numeric: String = eval(
+            &h,
+            "local old = io.input(); local f = io.input(NUM); local s = io.read('*a'); io.input(old); f:close(); return s",
+        )
+        .await;
+        assert_eq!(trusted_numeric, "numeric secret");
         h.shutdown().await;
     })
     .await
