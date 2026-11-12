@@ -310,7 +310,10 @@ return function(D)
 			pcall(old.h.stop, old.h, type(stop) == "table" and stop or { grace_ms = 500 })
 		end
 	end
-	ctx:on("dispose", function()
+	-- the shell ends with the plugin (reload, shutdown): `ctx:on("dispose")` was an event
+	-- nobody emits, so the shell outlived both — on Windows its open output pipes kept a
+	-- blocking reader, and mare, from exiting
+	ctx:on_dispose(function()
 		reset_shell()
 	end)
 	local function start_shell(cwd)

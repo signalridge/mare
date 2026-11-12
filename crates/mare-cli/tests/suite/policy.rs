@@ -148,12 +148,9 @@ async fn approval_decisions_fold_into_the_three_way_vote() {
     .await
 }
 
-// Windows (open product bug): every assertion here passes, but once the bash tool's persistent
-// Git Bash shell has run, the test process never exits after `h.shutdown()` (the shell's
-// processes are gone; something in the runtime stays blocked). `shell_session = "fresh"` and a
-// `mare.proc.start` cmd.exe job exit cleanly; the CLI hides it with `shutdown_timeout`
-// (mare-cli/src/main.rs). Remove this once the persistent shell shuts down cleanly on Windows.
-#[cfg_attr(windows, ignore = "the persistent Git Bash shell keeps the process from exiting after shutdown")]
+// Also the Windows regression test for a persistent shell that outlived shutdown: its open output
+// pipes kept a blocking read on the runtime's blocking pool, and the test process never exited
+// (see tools/shell_lifecycle.rs and job.rs `EndTreeOnDrop`).
 #[tokio::test]
 async fn approval_abort_ends_the_turn_and_allow_session_runs_the_tool() {
     local(async {
