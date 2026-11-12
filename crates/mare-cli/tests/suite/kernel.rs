@@ -5,6 +5,9 @@ use mare_kernel::{Kernel, Origin, PluginSource};
 use mare_plugin::{self as lua, Env, Mode};
 use mare_shared::ui::UiShared;
 
+#[path = "kernel_contracts.rs"]
+mod contracts;
+
 const REGISTRY: &str = r#"
 return {
   name = "registry",

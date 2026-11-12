@@ -107,6 +107,11 @@ impl Kernel {
             Value::Nil => Default::default(),
             value => crate::dispatch::services::parse_contracts(value)?,
         };
+        for service in contracts.keys() {
+            if self.st().contracts.contains_key(service) {
+                anyhow::bail!("plugin `{name}` cannot redeclare the built-in service contract `{service}`");
+            }
+        }
         let provide = list("provide")?;
         let tags = list("tags")?;
         let wires = list("wires")?;
