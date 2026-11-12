@@ -133,8 +133,8 @@ async fn the_tree_shows_all_nodes_with_filters_and_fork_lists_every_branch() {
         assert!(!views[2].contains("answer"), "your messages only:\n{}", views[2]);
         assert!(views[3].contains("LBL") && !views[3].contains("question"), "labeled only:\n{}", views[3]);
         assert!(views[4].contains("bash command"), "everything:\n{}", views[4]);
-        // /fork: every message of yours, on this branch or not
-        exec(&h, r#"mare.ui.select = function(o) FORK = o.items return nil end CM:run(nil, "/fork")"#).await;
+        // /fork pick: every message of yours, on this branch or not
+        exec(&h, r#"mare.ui.select = function(o) FORK = o.items return nil end CM:run(nil, "/fork pick")"#).await;
         wait_until(WAIT_SECS, "the fork list", || {
             let h = h.clone();
             async move { eval::<Option<i64>>(&h, "return FORK and #FORK").await.is_some() }
@@ -225,6 +225,38 @@ async fn the_resume_picker_nests_forks_filters_names_and_renames() {
         h.shutdown().await;
         let parent = std::fs::read_to_string(dir.join("2026-01-01T00-00-00_p.jsonl")).unwrap();
         assert!(parent.contains("\"name\":\"Renamed\""), "and in the session file, so a resume keeps it");
+    })
+    .await
+}
+
+/// Short ids are git-style (user decision 2026-11-12): the shortest prefix, 8 characters at
+/// least, that no other session in the index shares — UUIDv7s started minutes apart share their
+/// first 8 digits — so what a row shows is what `-r <id>` takes back.
+#[tokio::test]
+async fn short_ids_are_the_shortest_unique_prefix_of_eight_or_more() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("state/sessions").join(mare_store::cwd_slug(&env.cwd));
+        for (file, id) in [
+            ("2026-01-01T00-00-00_a.jsonl", "01a1cc17-abf6-74ce"),
+            ("2026-01-01T00-00-01_b.jsonl", "01a1cc17-b03f-76f5"),
+            ("2026-01-01T00-00-02_c.jsonl", "77aa0000-0000-0000"),
+        ] {
+            write_lines(
+                &dir.join(file),
+                &[json!({ "type": "session", "version": 2, "id": id, "cwd": env.cwd }), msg(&format!("{id}-1"), None, "user", "hi")],
+            );
+        }
+        let h = env.host().build().await;
+        expose(&h);
+        exec(&h, "mare.store.index_reconcile()").await;
+        let got: (String, String, String) = eval(
+            &h,
+            "return S:short_id(C, '01a1cc17-abf6-74ce'), S:short_id(C, '01a1cc17-b03f-76f5'), S:short_id(C, '77aa0000-0000-0000')",
+        )
+        .await;
+        assert_eq!(got, ("01a1cc17-a".into(), "01a1cc17-b".into(), "77aa0000".into()));
+        h.shutdown().await;
     })
     .await
 }

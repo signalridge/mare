@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::common::*;
 
+mod agents;
 mod dialogs;
 mod images;
 mod input;

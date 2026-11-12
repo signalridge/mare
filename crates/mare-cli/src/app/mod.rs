@@ -169,6 +169,8 @@ struct App {
     tcursor: bool,
     /// plugin-supplied transcript content (mare.ui.transcript) shown instead of the blocks
     transcript_src: Option<(String, Node)>,
+    /// the plugin view's own header keys (`ui.transcript(t, node, { keys })`)
+    transcript_keys: Vec<mare_shared::ui::ViewKey>,
     editor_prompt: String,
     editor_placeholder: Option<String>,
     editor_busy_placeholder: Option<String>,

@@ -379,3 +379,92 @@ async fn a_schema_change_rebuilds_the_index_and_says_so_once() {
     })
     .await
 }
+
+/// The row of the screen holding `text`, and the one under it.
+fn row_and_next(s: &str, text: &str) -> Option<(String, String)> {
+    let lines: Vec<&str> = s.lines().collect();
+    let i = lines.iter().position(|l| l.contains(text))?;
+    Some((lines[i].to_string(), lines.get(i + 1).copied().unwrap_or("").to_string()))
+}
+
+/// /resume rows are looks (agents-ui lua-batch.md §5, `SelectItem.lines`): the default is the
+/// title over a dim row of time · short id · directory (Codex, Claude Code); Ctrl+L steps to
+/// the one-row dense look, then the three-row card (title · time / id · dir / › last input);
+/// Ctrl+E opens the highlighted session up in place (Codex). The search text is the same.
+#[tokio::test]
+async fn resume_looks_switch_with_ctrl_l_and_ctrl_e_expands_a_row() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 30).await;
+        write_two_sessions(&t._env);
+        t.submit("/resume").await;
+        let body = |l: &str| l.trim_start_matches(['│', ' ']).to_string();
+        // "This project": the session ran in the project's own directory, so no directory
+        let two_rows = |next: &str| {
+            let b = body(next);
+            b.trim_end_matches(['│', ' ']).ends_with("· sa") && !b.contains('⌁')
+        };
+        t.until("two rows per session", |s| {
+            row_and_next(s, "refactor the parser").is_some_and(|(_, next)| two_rows(&next))
+        })
+        .await;
+        t.ctrl('l');
+        t.until("one row per session", |s| {
+            row_and_next(s, "refactor the parser").is_some_and(|(row, next)| {
+                row.contains("just now") && row.trim_end_matches(['│', ' ']).ends_with("sa") && !two_rows(&next)
+            })
+        })
+        .await;
+        t.ctrl('l');
+        t.until("the cards", |s| {
+            row_and_next(s, "refactor the parser").is_some_and(|(_, next)| body(&next).starts_with("sa "))
+        })
+        .await;
+        t.ctrl('l');
+        t.until("back to two rows", |s| {
+            row_and_next(s, "refactor the parser").is_some_and(|(_, next)| two_rows(&next))
+        })
+        .await;
+        // "All": where each session ran
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.until("the directory in All", |s| {
+            row_and_next(s, "refactor the parser").is_some_and(|(_, next)| body(&next).contains("· sa · ⌁ "))
+        })
+        .await;
+        t.ctrl('e');
+        t.until("a session opened up", |s| s.contains("│ Session:") && s.contains("└ Last input:")).await;
+    })
+    .await
+}
+
+/// Ctrl+X in /resume archives the highlighted session (not this one) after asking: an archive
+/// entry in its file, and it leaves the list.
+#[tokio::test]
+async fn resume_archives_another_session_and_it_leaves_the_list() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 30).await;
+        write_two_sessions(&t._env);
+        t.submit("/resume").await;
+        t.until("both sessions", |s| s.contains("refactor the parser") && s.contains("fix the flaky test")).await;
+        t.vt.type_str("flaky");
+        t.until("only the one to archive", |s| s.contains("fix the flaky test") && !s.contains("refactor the parser"))
+            .await;
+        t.ctrl('x');
+        t.until("the question", |s| s.contains("Archive session")).await;
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.until("the list again, without it", |s| {
+            s.contains("Resume session") && !s.contains("Archive session") && !s.contains("fix the flaky test")
+        })
+        .await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the rest of the list", |s| s.contains("refactor the parser") && !s.contains("fix the flaky test"))
+            .await;
+        let archived: bool = eval(
+            &t.vt.host,
+            "for _, r in ipairs(mare.store.index_read({ scope = 'all', archived = true })) do \
+               if r.id == 'sb' then return true end end return false",
+        )
+        .await;
+        assert!(archived, "the session is archived");
+    })
+    .await
+}

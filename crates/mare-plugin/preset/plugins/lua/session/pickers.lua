@@ -40,6 +40,7 @@ return function(D)
 		if not browser then
 			browser = require("session.browser")({
 				ctx = ctx,
+				cfg = D.cfg,
 				refresh = index_refresh(),
 				state = S,
 				dir = dir,
@@ -47,6 +48,9 @@ return function(D)
 				own_prompt = own_prompt,
 				after_pick = function(...)
 					return after_pick(...)
+				end,
+				open_transcript = function(path, title)
+					return session.open_transcript(session, ctx, path, title)
 				end,
 			})
 		end
@@ -72,6 +76,11 @@ return function(D)
 	end
 	local function search_sessions(...)
 		return session_browser().search_sessions(...)
+	end
+	--- short_id(id) -> the shortest prefix (8+ characters) of a session id that no other session
+	--- in the index shares (git's short hashes): what `-r <id>` / `/resume <id>` take back
+	function session.short_id(_, _, id)
+		return session_browser().short_id(id)
 	end
 	after_pick = function(s, opts)
 		load_file(s.path, s)

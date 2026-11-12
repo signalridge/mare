@@ -47,6 +47,7 @@ impl App {
         self.modal = Some(Modal::Select {
             title: "Search history (type to filter)".into(),
             title_right: vec![],
+            split: Default::default(),
             items,
             filter: String::new(),
             selected: 0,

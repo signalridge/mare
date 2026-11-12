@@ -577,7 +577,9 @@ function SessionService:info() end
 function SessionService:available() end
 --- A sub-session (e.g. a sub-agent conversation): `<session dir>/agents/<run_id>/<seq>-<label>.jsonl`
 --- in the normal session format, locked for writing like any session. The header records
---- `parent_session`, `run_id`, `label`, `meta`. Closed when the caller is disposed.
+--- `parent_session`, `run_id`, `label`, `meta`; then `{type="state", state="running"}`, and
+--- "closed" when the handle closes (the agents list reads running / done / crashed from them).
+--- Closed when the caller is disposed. `meta` the agents list reads: `phase`, `task`, `type`.
 ---@param spec {run_id: string, seq?: integer, label?: string, meta?: table}
 ---@return {path: string, id: string, append: fun(entry: table, opts?: {sync?: boolean}), close: fun()}
 function SessionService:child(spec) end
@@ -585,11 +587,17 @@ function SessionService:child(spec) end
 ---@param run_id? string
 ---@return {path: string, run_id: string, name: string}[]
 function SessionService:children(run_id) end
+--- The shortest prefix (8+ characters) of a session id no other session in the index shares,
+--- like git's short hashes: what `-r <id>` and `/resume <id>` resolve back.
+---@param id string
+---@return string
+function SessionService:short_id(id) end
 --- Open any session file — including one still being written — in the transcript view;
 --- refreshed live while open.
 ---@param path string
 ---@param title? string
-function SessionService:open_transcript(path, title) end
+---@param opts? {keys?: {action: string|string[], label: string}[]} the header's own keys (`ui.transcript`)
+function SessionService:open_transcript(path, title, opts) end
 ---@return table[]
 function SessionService:entries() end
 ---@param leaf? string

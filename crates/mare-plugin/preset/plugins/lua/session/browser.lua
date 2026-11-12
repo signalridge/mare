@@ -4,21 +4,11 @@ return function(deps)
 	local ctx, S, dir = deps.ctx, deps.state, deps.dir
 	local msg_text, own_prompt, after_pick = deps.msg_text, deps.own_prompt, deps.after_pick
 	local refresh = deps.refresh
-
-	--- "just now", "5m ago", "3h ago", "2d ago", else a date (Claude Code / Kimi pickers)
-	local function relative_time(ms)
-		local d = (mare.task.now() - ms) / 1000
-		if d < 60 then
-			return "just now"
-		elseif d < 3600 then
-			return ("%dm ago"):format(d // 60)
-		elseif d < 86400 then
-			return ("%dh ago"):format(d // 3600)
-		elseif d < 7 * 86400 then
-			return ("%dd ago"):format(d // 86400)
-		end
-		return mare.date("%Y-%m-%d", ms)
-	end
+	local cfg = deps.cfg or {}
+	local R = require("session.picker_rows")({ msg_text = msg_text, own_prompt = own_prompt })
+	local relative_time, session_preview = R.relative_time, R.session_preview
+	local short_id -- (below) the git-style short id of a session
+	local picker_rows, picker_items, tail_cache = R.picker_rows, R.picker_items, R.tail_cache
 
 	--- index rows (newest first) of this directory (`project`: of the project root — the
 	--- nearest ancestor holding `.git`, else the directory itself; Claude Code lists the sessions
@@ -60,7 +50,7 @@ return function(deps)
 		if s.archived then
 			return nil,
 				("session %s is archived — unarchive it first: /resume, Ctrl+A lists the archived sessions, Enter unarchives"):format(
-					s.id:sub(1, 8)
+					short_id(s.id)
 				)
 		end
 		return s.path, s
@@ -122,7 +112,7 @@ return function(deps)
 				local s = hits[i]
 				names[#names + 1] = ("%s (%s)"):format(
 					s.title or mare.text.trunc_width(s.preview or "", 30),
-					s.id:sub(1, 8)
+					short_id(s.id)
 				)
 			end
 			return nil,
@@ -134,21 +124,6 @@ return function(deps)
 				)
 		end
 		return nil, ("no session matches %q"):format(arg)
-	end
-
-	--- "Today" / "Yesterday" / "N days ago" (Cursor's /resume grouping)
-	local function day_group(ms)
-		local function day(t)
-			return mare.date("%Y-%m-%d", t)
-		end
-		local now = mare.task.now()
-		if day(ms) == day(now) then
-			return "Today"
-		elseif day(ms) == day(now - 86400000) then
-			return "Yesterday"
-		end
-		local d = math.max(2, math.floor((now - ms) / 86400000))
-		return d < 30 and (d .. " days ago") or mare.date("%Y-%m", ms)
 	end
 
 	--- delete a session file and everything that belongs to it, under its lock (refused while
@@ -177,7 +152,7 @@ return function(deps)
 			ui.notify("Session not deleted: " .. tostring(err), "warning")
 			return false
 		end
-		ui.notify("Deleted session " .. string.sub(s.id or "?", 1, 8))
+		ui.notify("Deleted session " .. (short_id(s.id) or "?"))
 		return true
 	end
 
@@ -212,176 +187,180 @@ return function(deps)
 		return ok
 	end
 
-	-- preview pane for a session row (multi-pane overlay, SPEC §6.3.1): the index fields at
-	-- once, the end of the conversation read only for the row the user is on (cached)
-	local tail_cache = {}
-	local function session_preview(s, with_tail)
-		local meta = function(k, v)
-			return ui.Line({ ui.Span(("%-9s"):format(k)):hl("MareDim"), ui.Span(tostring(v or "")) })
-		end
-		local items = {
-			ui.Line({ ui.Span(s.title or s.preview or "(empty)"):hl("MareTitle") }),
-			ui.Gap(1),
-			meta("updated", relative_time(s.updated or 0)),
-			meta("messages", s.messages or "?"),
-			meta("id", string.sub(s.id or "?", 1, 8)),
-		}
-		if s.cwd then
-			items[#items + 1] = meta("cwd", s.cwd)
-		end
-		if s.labels then
-			items[#items + 1] = meta("labels", table.concat(s.labels, ", "))
-		end
-		local tail = with_tail and tail_cache[s.path]
-		if with_tail and tail == nil then
-			local ok, entries = pcall(mare.store.read_tail, s.path, 40)
-			tail = {}
-			for _, e in ipairs(ok and entries or {}) do
-				local m = e.type == "message" and e.message
-				if m and (own_prompt(m) or m.role == "assistant") then
-					local t = msg_text(m)
-					if t ~= "" then
-						tail[#tail + 1] = { role = m.role, text = t }
-					end
-				end
-			end
-			while #tail > 6 do
-				table.remove(tail, 1)
-			end
-			tail_cache[s.path] = tail
-		end
-		if tail and #tail > 0 then
-			items[#items + 1] = ui.Gap(1)
-			for _, t in ipairs(tail) do
-				local who = t.role == "user" and "you  " or "mare "
-				items[#items + 1] = ui.Line({
-					ui.Span(who):hl(t.role == "user" and "MareAccent" or "MareDim"),
-					ui.Span(mare.text.trunc_width((t.text:gsub("%s+", " ")), 200)):hl("MareMuted"),
-				})
-			end
-		elseif s.preview and s.preview ~= s.title then
-			items[#items + 1] = ui.Gap(1)
-			items[#items + 1] = ui.Paragraph(ui.Line({ ui.Span(s.preview):hl("MareMuted") }))
-		end
-		return ui.Lines(items)
-	end
-
 	local PAGE = 100
 
-	--- the picker's rows: sorted by the chosen time, forks under their parent (the index
-	--- records it), only named sessions with `st.named`. "updated" keeps the index's order
-	--- (its monotonic `seq`, not wall-clock times: SPEC §8.1); `key` only labels day groups.
-	local function picker_rows(list, st)
-		local key = function(e)
-			return (st.sort == "created" and (e.created or e.updated) or e.updated) or 0
-		end
-		local rows, by_id, kids, pos = {}, {}, {}, {}
-		for _, e in ipairs(list) do
-			if not st.named or e.title then
-				rows[#rows + 1] = e
-				pos[e] = #rows
-				if e.id then
-					by_id[e.id] = e
-				end
+	-- the /resume look (picker_rows' looks): `picker_style` to start with, Ctrl+L steps through
+	-- them for this process
+	local view = { style = cfg.picker_style or "comfortable" }
+
+	-- short ids: the shortest prefix (8+) unique among the sessions `-r` resolves (sessions and
+	-- forks, archived too), read from the index again when a reconcile changed it or an id isn't
+	-- known yet (a new session) — at most every 2 s
+	local shorts = { map = {}, changes = -1, at = 0 }
+	local function short_map()
+		local now = mare.task.now()
+		if shorts.changes ~= refresh.changes or (shorts.miss and now - shorts.at > 2000) then
+			local ok, rows = pcall(mare.store.index_read, { scope = "all", archived = "any" })
+			local ids = {}
+			for _, e in ipairs(ok and rows or {}) do
+				ids[#ids + 1] = e.id
 			end
-		end
-		-- table.sort isn't stable: equal keys fall back to the index position
-		table.sort(rows, function(a, b)
-			if st.sort == "created" and key(a) ~= key(b) then
-				return key(a) > key(b)
+			if S.id then
+				ids[#ids + 1] = S.id
 			end
-			return pos[a] < pos[b]
+			shorts.map, shorts.changes, shorts.at, shorts.miss = R.short_ids(ids), refresh.changes, now, false
+		end
+		return shorts.map
+	end
+	--- the short id of session `id` (git-style shortest unique prefix, 8+ characters)
+	function short_id(id)
+		if type(id) ~= "string" then
+			return nil
+		end
+		local s = short_map()[id]
+		if not s then
+			shorts.miss = true
+			s = short_map()[id]
+		end
+		return s or id:sub(1, 8)
+	end
+
+	--- the sessions open in other processes: their peer registry entries (`plugins.session`,
+	--- published by this plugin there), id -> the process's peer name
+	local function open_elsewhere()
+		local out = {}
+		local ok, list = pcall(function()
+			return mare.peers and mare.peers.list() or {}
 		end)
-		local roots = {}
-		for _, e in ipairs(rows) do
-			local p = e.parent_session and by_id[e.parent_session]
-			if p and p ~= e then
-				kids[p] = kids[p] or {}
-				table.insert(kids[p], e)
-			else
-				roots[#roots + 1] = e
+		local me = mare.peers and mare.peers.self()
+		for _, p in ipairs(ok and list or {}) do
+			local sess = type(p.plugins) == "table" and p.plugins.session
+			if type(sess) == "table" and type(sess.id) == "string" and not (me and me.pid == p.pid) then
+				out[sess.id] = tostring(p.name or p.pid)
 			end
-		end
-		local out, placed = {}, {}
-		local function put(e, depth, group)
-			if placed[e] then
-				return
-			end
-			placed[e] = true
-			out[#out + 1] = { s = e, depth = depth, group = group }
-			for _, k in ipairs(kids[e] or {}) do
-				put(k, depth + 1, group)
-			end
-		end
-		for _, e in ipairs(roots) do
-			put(e, 0, day_group(key(e)))
-		end
-		-- a fork cycle in a damaged index: list what's left flat
-		for _, e in ipairs(rows) do
-			put(e, 0, day_group(key(e)))
 		end
 		return out
 	end
 
-	--- select items for picker rows: day headings (not selectable), then the sessions; a
-	--- "load more" row past `limit` (the first page shows at once) or when the index holds
-	--- `more` rows beyond the page
-	local function picker_items(rows, show_cwd, limit, deleting, more)
-		local items, map = {}, {}
-		local function row(item, action)
-			items[#items + 1] = item
-			map[#items] = action
+	-- crash marks (the resume's rule, SPEC §3.6 part four: no `closed` marker after the last
+	-- `running` one), by path, for the `updated` time they were read at: the end of the file is
+	-- read in the background once the picker is open, never before it shows. The last 3 entries
+	-- hold `closed` after a clean exit (a rename or archive from a picker may follow it); else
+	-- the last 64 are searched for the latest marker. No marker there: no mark — a file from
+	-- before the markers, or a run longer than that, isn't called a crash on a guess.
+	local crash_cache = {}
+	local function crashed_marks()
+		local out = {}
+		for path, c in pairs(crash_cache) do
+			if c.crashed then
+				out[path] = true
+			end
 		end
-		local group = nil
-		for i, r in ipairs(rows) do
-			if i > limit then
-				row({
-					label = ("▼ %d more session%s — Enter to load"):format(
-						#rows - limit,
-						#rows - limit == 1 and "" or "s"
-					),
-				}, { more = true })
-				break
+		return out
+	end
+	--- read the ends of `rows` not known yet (skipping `skip` ids); true when one is a crash
+	local function scan_crashes(rows, skip)
+		local found = false
+		for _, s in ipairs(rows) do
+			local c = crash_cache[s.path]
+			if s.path and not skip[s.id or ""] and not (c and c.updated == s.updated) then
+				local last
+				for _, n in ipairs({ 3, 64 }) do
+					local ok, tail = pcall(mare.store.read_tail, s.path, n)
+					for _, e in ipairs(ok and tail or {}) do
+						if e.type == "state" then
+							last = e.state
+						end
+					end
+					if last == "closed" or n == 64 or not ok then
+						break
+					end
+					last = nil
+				end
+				crash_cache[s.path] = { updated = s.updated, crashed = last == "running" }
+				found = found or last == "running"
 			end
-			local s = r.s
-			if r.group ~= group and r.depth == 0 then
-				group = r.group
-				row({ label = "── " .. group .. " ──", header = true }, { header = true })
-			end
-			local label = s.title or s.preview or "(empty)"
-			local detail = relative_time(s.updated or 0)
-			-- typing filters on label + detail (Codex resume_picker: name and first message):
-			-- a named session shows its first message here so both can be searched
-			if s.title and s.preview and s.preview ~= s.title then
-				detail = mare.text.trunc_width(s.preview, 40) .. " · " .. detail
-			end
-			if s.messages then
-				detail = detail .. " · " .. s.messages .. " msgs"
-			end
-			-- the git branch the session ran on (Codex resume_picker.rs git_branch)
-			if s.git_branch then
-				detail = detail .. " · " .. mare.text.trunc_width(s.git_branch, 24)
-			end
-			if s.labels then
-				detail = detail .. " · " .. table.concat(s.labels, ", ")
-			end
-			if show_cwd and s.cwd then
-				detail = detail .. " · " .. s.cwd
-			end
-			local indent = r.depth > 0 and (string.rep("  ", r.depth - 1) .. "  ↳ ") or "  "
-			row({
-				id = s.id,
-				label = (deleting and "✕ " or "") .. indent .. mare.text.trunc_width(label, 62 - 2 * r.depth),
-				detail = detail .. " · " .. string.sub(s.id or "?", 1, 8),
-				preview = session_preview(s, false),
-			}, { session = s })
 		end
-		if more and more > 0 and #rows <= limit then
-			row({
-				label = ("▼ %d more session%s — Enter to load"):format(more, more == 1 and "" or "s"),
-			}, { more = true })
+		return found
+	end
+
+	--- the root of this project (the nearest ancestor holding `.git`, else the directory itself —
+	--- the index's `project_root` rule): "This project" rows show only where they differ from it
+	local root_cache
+	local function project_root()
+		if root_cache == nil then
+			local d = mare.cwd
+			root_cache = d
+			while d and d ~= "" do
+				if mare.fs.exists(d .. "/.git") then
+					root_cache = d
+					break
+				end
+				local up = d:match("^(.*)[/\\][^/\\]+$")
+				if not up or up == d then
+					break
+				end
+				d = up ~= "" and up or nil
+			end
 		end
-		return items, map
+		return root_cache
+	end
+
+	--- the columns a row has in the list (the select popup's rule: 2/5 of a wide popup next to
+	--- the preview by default, the picker's `split` here; less the borders and padding)
+	local function list_width()
+		local w = ui.width() or 80
+		local split = cfg.picker_split or { ratio = 0.5, min = 76 }
+		if w >= 84 then
+			local pop = math.max(20, math.min(140, w - 2))
+			local lw = math.max(math.floor(pop * (split.ratio or 0.4)), split.min or 24)
+			return math.max(24, math.min(lw, pop - 21)) - 4
+		end
+		return math.max(20, math.min(96, w - 4)) - 4
+	end
+
+	--- `[updated] created · [all] named` — the sort and the filter (Codex
+	--- resume_picker.rs:1939-2025: the current value in brackets; without its `Sort:` / `Filter:`
+	--- labels so both fit an 80-column top border), at the right end of the picker's top border
+	local function options_line(st)
+		local spans = {}
+		local function opt(name, on)
+			spans[#spans + 1] = on and ui.Span("[" .. name .. "]"):hl("MareAccent") or ui.Span(name):hl("MareDim")
+		end
+		opt("updated", st.sort ~= "created")
+		spans[#spans + 1] = ui.Span(" ")
+		opt("created", st.sort == "created")
+		spans[#spans + 1] = ui.Span(" · "):hl("MareSubtle")
+		opt("all", not st.named)
+		spans[#spans + 1] = ui.Span(" ")
+		opt("named", st.named)
+		return ui.Line(spans)
+	end
+
+	--- archive a session other than this one from the picker: an archive entry in its file (the
+	--- same as /archive; refused while another process has it open), then its index row
+	local function archive_session(s)
+		if s.id == S.id then
+			ui.notify("This is the current session — /archive archives it and starts a new one")
+			return false
+		end
+		if
+			not ui.confirm(
+				("Archive session %q? Ctrl+A lists archived sessions; Enter there brings it back."):format(
+					s.title or s.preview or s.id
+				),
+				true
+			)
+		then
+			return false
+		end
+		local ok, err = annotate(s.path, { type = "archive", archived = true, timestamp = mare.task.now() })
+		if not ok then
+			ui.notify("Not archived: " .. err, "warning")
+			return false
+		end
+		ui.notify("Archived " .. (s.title or s.preview or short_id(s.id) or "?"))
+		return true
 	end
 
 	--- archived sessions (`/archive`) of this project, or of all — from the index
@@ -463,6 +442,11 @@ return function(deps)
 			{ key = "ctrl+s", label = "sort by created / updated" },
 			{ key = "ctrl+n", label = "named only" },
 			{ key = "ctrl+a", label = "archived" },
+			{ key = "ctrl+x", label = "archive (asks first)" },
+			{ key = "ctrl+e", label = "expand" },
+			{ key = "ctrl+t", label = "transcript" },
+			{ key = "ctrl+l", label = "layout" },
+			{ key = "ctrl+g", label = "agents" },
 		}
 		local cur = { maps = {} } -- the maps (and select handle) of the picker on screen
 
@@ -473,7 +457,7 @@ return function(deps)
 				lists[1], more[1] = opts.fixed, 0
 			else
 				for t, scope_all in ipairs({ false, true }) do
-					local l, total = index_rows(scope_all, false, false, st.limit, true)
+					local l, total = index_rows(scope_all, true, false, st.limit, true)
 					lists[t], more[t] = l, math.max(0, total - st.limit)
 				end
 			end
@@ -483,10 +467,21 @@ return function(deps)
 		--- the select spec and the row actions for `lists`; nil when there is nothing to list
 		local function build(lists, more)
 			local tabs, maps, rowsets = {}, {}, {}
+			st.open = st.open or open_elsewhere()
+			local look = {
+				rows = R.look(view.style, cfg),
+				wide = (ui.width() or 0) >= 84,
+				width = list_width(),
+				base = project_root(),
+				segments = cfg.picker_segments,
+				expanded = st.expanded,
+				short = short_map(),
+				marks = { current = S.id, open = st.open, crashed = crashed_marks() },
+			}
 			for t, l in ipairs(lists) do
 				local rows = picker_rows(l, st)
 				rowsets[t] = rows
-				local items, map = picker_items(rows, opts.fixed or t == 2, st.limit, false, more[t])
+				local items, map = picker_items(rows, opts.fixed or t == 2, st.limit, false, more[t], look)
 				maps[t] = map
 				local sel = 1
 				for i, a in pairs(map) do
@@ -509,11 +504,12 @@ return function(deps)
 					end
 				end
 			end
-			local title = (opts.title or "Resume session")
-				.. (st.named and " · named only" or "")
-				.. (st.sort == "created" and " · by creation" or "")
 			local spec = {
-				title = title,
+				title = opts.title or "Resume session",
+				title_right = options_line(st),
+				-- list and preview share a wide popup about evenly; the list never narrower than a
+				-- row's title, time and mark plus the border options (data: `picker_split`)
+				split = cfg.picker_split or { ratio = 0.5, min = 76 },
 				-- a search that starts filled in takes letters as text (j/k/h/l move once it's gone)
 				vim = not st.prefill,
 				filter = st.filter,
@@ -524,7 +520,11 @@ return function(deps)
 					if a and a.session then
 						st.sel_id, st.tab = a.session.id, t
 					end
-					return a and a.session and session_preview(a.session, true) or nil
+					-- below 84 columns the rows carry it: no preview stacked under the list
+					if not a or not a.session or (ui.width() or 0) < 84 then
+						return nil
+					end
+					return session_preview(a.session, true, short_id(a.session.id))
 				end,
 			}
 			if #tabs > 1 then
@@ -535,6 +535,8 @@ return function(deps)
 			return spec, maps
 		end
 
+		local refresh_open -- (below) replace the open picker's items in place
+
 		--- ui.select, keeping the handle of the open one (`on_open`) so a refresh can replace its
 		--- items in place (`sel:update`)
 		local function show(spec, maps)
@@ -542,6 +544,20 @@ return function(deps)
 			st.in_select, st.gen = true, st.gen + 1
 			spec.on_open = function(sel)
 				cur.sel = sel
+				-- the crash marks of the rows on screen, read after the picker shows
+				local gen, rows = st.gen, {}
+				for _, l in ipairs(cur.lists or {}) do
+					for _, s in ipairs(l) do
+						rows[#rows + 1] = s
+					end
+				end
+				local skip = table.copy(st.open or {})
+				skip[S.id or ""] = true
+				ctx:spawn(function()
+					if scan_crashes(rows, skip) and st.gen == gen then
+						refresh_open()
+					end
+				end)
 			end
 			local r = table.pack(ui.select(spec))
 			cur.sel = nil
@@ -555,7 +571,7 @@ return function(deps)
 		--- and opened again. Only while the list itself is open — a dialog on top of it (delete,
 		--- rename) or an action in progress keeps its screen, and the next list reads the fresh
 		--- index anyway.
-		local function refresh_open()
+		function refresh_open()
 			if not (st.in_select and cur.sel) then
 				st.stale = true
 				return
@@ -571,6 +587,7 @@ return function(deps)
 			if not spec then
 				return
 			end
+			cur.lists = lists
 			cur.maps = maps -- the indices the picker answers with refer to the new items
 			sel:update(spec.tabs and { tabs = spec.tabs } or { items = spec.items })
 		end
@@ -580,6 +597,7 @@ return function(deps)
 		local synced = watching
 		while true do
 			st.stale = false
+			st.open = nil -- read the peer registry again for each list
 			local lists, more = read_lists()
 			local spec, maps = build(lists, more)
 			if not spec and not synced then
@@ -595,6 +613,7 @@ return function(deps)
 				ui.notify(opts.fixed and "No matching sessions" or "No sessions found")
 				return
 			end
+			cur.lists = lists
 			if not watching then
 				watching = true
 				refresh.watch(seen, refresh_open)
@@ -619,6 +638,36 @@ return function(deps)
 					st.named = not st.named
 				elseif key == "ctrl+a" then
 					pick_archived(st.tab == 2)
+				elseif key == "ctrl+e" and a.session then
+					-- open the highlighted session up in place, or close it (Codex ctrl+e)
+					st.expanded = st.expanded ~= a.session.id and a.session.id or nil
+				elseif key == "ctrl+l" then
+					local order = R.LOOK_ORDER
+					local at = 1
+					for k, n in ipairs(order) do
+						if n == view.style then
+							at = k
+						end
+					end
+					view.style = order[at % #order + 1]
+				elseif key == "ctrl+t" and a.session then
+					-- the whole conversation, read-only (Codex ctrl+t; Claude Code's preview)
+					return deps.open_transcript(a.session.path, a.session.title or a.session.preview or a.session.id)
+				elseif key == "ctrl+g" then
+					-- the other screen (agents-ui: two screens, cross-linked)
+					if not (ctx.commands and ctx.commands:run("/agents")) then
+						ui.notify("/agents needs the agents plugin", "warning")
+					end
+					return
+				elseif key == "ctrl+x" and a.session then
+					if archive_session(a.session) and opts.fixed then
+						for k, s in ipairs(opts.fixed) do
+							if s == a.session then
+								table.remove(opts.fixed, k)
+								break
+							end
+						end
+					end
 				elseif key == "ctrl+d" and a.session then
 					if delete_session(a.session) then
 						tail_cache[a.session.path] = nil
@@ -638,6 +687,9 @@ return function(deps)
 							a.session.title = name
 						end
 					end
+				elseif a.current then
+					ui.notify("Already in this session")
+					return
 				elseif a.session then
 					if refuse_busy("/resume") then
 						return
@@ -686,5 +738,6 @@ return function(deps)
 		refuse_busy = refuse_busy,
 		pick_session = pick_session,
 		search_sessions = search_sessions,
+		short_id = short_id,
 	}
 end

@@ -47,6 +47,7 @@ macro_rules! builtins {
             "compact",
             "shell-mode",
             "status",
+            "agents",
             "notify",
             "profile",
             "update-check",

@@ -31,6 +31,9 @@ function mare.keymap.list() end
 ---@return string[]
 function mare.keymap.keys_for(action, mode) end
 --- A named Lua action, bound by name: `mare.keymap.set("editor", "<M-c>", "copy.last")`.
+--- Built-in ones: "copy.last" (copy), "agents" (/agents; bound to ← with `when = "editor_empty"`),
+--- "agents.back" / "agents.prev" / "agents.next" (Esc, Alt+←/→ in a sub-agent's view; they
+--- decline in views the agents plugin didn't open).
 --- `fn(ev)` runs as the key is handled, up to its first yield: returning exactly `false` declines
 --- (the key goes on to the binding below, then the editor), anything else takes the key; decide
 --- before waiting on anything. An error takes the key and shows a notice. The handle removes it

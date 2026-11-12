@@ -337,6 +337,9 @@ function ui.notify(text, level) end
 --- `on_highlight(index, tab) -> node|nil` builds the preview of the highlighted item lazily.
 --- `title_right` (a string, drawn muted, or a `ui.Line`) ends the top border, e.g. the current
 --- sort and filter; a narrow box shortens it, then leaves it out (the title always wins).
+--- `split = { ratio, min }`: on a wide terminal (84 columns and more) with a preview pane, the
+--- list takes `ratio` of the popup (default 0.4), at least `min` columns (default 24); the
+--- preview keeps at least 20.
 --- The 4th result is the search text then (re-open a picker after an action without losing it).
 --- A `filter` given up front opens in searching mode: the first Esc clears the search, the next
 --- one closes the select.
@@ -344,7 +347,7 @@ function ui.notify(text, level) end
 --- the items in place while the user is in it (an index that caught up, a list still loading),
 --- keeping the search text, the searching state and the highlighted item — found again by the
 --- item's `id`, else by its label. The index the select returns refers to the latest items.
----@param t {title?: string, title_right?: string|mare.Line, items?: mare.SelectItem[], selected?: integer, filter?: string, tabs?: {name: string, items: mare.SelectItem[], selected?: integer}[], tab?: integer, kind?: "list"|"confirm", keys?: (string|{key: string, label?: string})[], body?: string|string[], vim?: boolean, on_highlight?: fun(index: integer, tab: integer): mare.Node|nil, on_open?: fun(sel: mare.SelectHandle)}
+---@param t {title?: string, title_right?: string|mare.Line, split?: {ratio?: number, min?: integer}, items?: mare.SelectItem[], selected?: integer, filter?: string, tabs?: {name: string, items: mare.SelectItem[], selected?: integer}[], tab?: integer, kind?: "list"|"confirm", keys?: (string|{key: string, label?: string})[], body?: string|string[], vim?: boolean, on_highlight?: fun(index: integer, tab: integer): mare.Node|nil, on_open?: fun(sel: mare.SelectHandle)}
 ---@return integer|nil index, integer|nil tab, string|nil key, string|nil filter
 function ui.select(t) end
 
@@ -374,9 +377,14 @@ function ui.input(t) end
 function ui.overlay(title, node) end
 --- Full-screen transcript view (Ctrl+T style) showing `node`. Calling it again with the same
 --- title while open refreshes it in place (keeps the scroll position, follows the end).
+--- `opts.keys`: the view's own keys for its header, e.g. `{ { action = "agents.back", label =
+--- "list" }, { action = { "agents.prev", "agents.next" }, label = "agent" } }` → `Esc list ·
+--- Alt+←/Alt+→ agent · ↑/↓ PgUp/PgDn …`: the keys bound to those transcript-layer actions now
+--- (an action without a key is left out), so a rebind changes the header.
 ---@param title string
 ---@param node mare.Node
-function ui.transcript(title, node) end
+---@param opts? {keys?: {action: string|string[], label: string}[]}
+function ui.transcript(title, node, opts) end
 --- Title of the plugin transcript view while it's open, else nil.
 ---@return string|nil
 function ui.transcript_title() end

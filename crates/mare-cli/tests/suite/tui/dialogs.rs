@@ -169,22 +169,18 @@ async fn waiting_child_approvals_show_one_line_at_the_bottom() {
 }
 
 /// With the `agents` action on a key the line ends with where to see them (`· ← for agents`,
-/// the key from the live keymap); without one it stays as it was.
+/// the key from the live keymap — the agents plugin binds ← by default); without one it is the
+/// plain line.
 #[tokio::test]
 async fn the_waiting_line_names_the_agents_key_when_one_is_bound() {
     local(async {
         let mut t = Term::new(json!([]), 100, 24).await;
         let pending = json!({ "pending": [{ "label": "explorer" }] });
         t.vt.host.emit_json("agent/approval-queue", pending.clone()).await;
-        t.until("the plain line", |s| s.contains("approval needed: explorer  · answered in order\n")).await;
-        exec(
-            &t.vt.host,
-            r#"mare.keymap.action("agents", function() end)
-               mare.keymap.set("editor", "<Left>", "agents")"#,
-        )
-        .await;
-        t.vt.host.emit_json("agent/approval-queue", pending).await;
         t.until("the hint", |s| s.contains("approval needed: explorer  · answered in order · ← for agents")).await;
+        exec(&t.vt.host, r#"mare.keymap.del("editor", "<Left>")"#).await;
+        t.vt.host.emit_json("agent/approval-queue", pending).await;
+        t.until("the plain line", |s| s.contains("approval needed: explorer  · answered in order\n")).await;
     })
     .await
 }

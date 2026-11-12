@@ -42,6 +42,7 @@ impl App {
         let frame = self.anim_frame();
         let help = "↑/↓ PgUp/PgDn g/G, / search, y copy, Esc to close";
         if let Some((title, node)) = &self.transcript_src {
+            let help = self.view_keys_help().unwrap_or_else(|| help.to_string());
             let mut lines = vec![Line::styled(format!(" {title} — {help}"), theme.fg("dim")), Line::empty()];
             lines.extend(render_node(node, w, &theme, frame).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])));
             return lines;
@@ -105,8 +106,33 @@ impl App {
         self.transcript = Some(line.min(max_top));
     }
 
+    /// A plugin view's header help from its own keys (`ui.transcript(t, node, { keys })`): the
+    /// keys bound to each entry's actions in the transcript layer now, then the scrolling and
+    /// search keys every view has. None without keys (the default text).
+    fn view_keys_help(&self) -> Option<String> {
+        if self.transcript_keys.is_empty() {
+            return None;
+        }
+        let mut parts = vec![];
+        for k in &self.transcript_keys {
+            let keys: Vec<String> = k
+                .actions
+                .iter()
+                .filter_map(|a| {
+                    self.keymap.keys_for(a, Layer::Transcript).first().map(|k| mare_shared::bindings::key_label(k))
+                })
+                .collect();
+            if !keys.is_empty() {
+                parts.push(format!("{} {}", keys.join("/"), k.label));
+            }
+        }
+        parts.push("↑/↓ PgUp/PgDn g/G, / search, y copy".into());
+        Some(parts.join(" · "))
+    }
+
     pub(in crate::app) fn close_transcript(&mut self) {
         self.transcript_hint = None;
+        self.transcript_keys.clear();
         self.tframe.clear();
         self.transcript = None;
         self.tcache = None;

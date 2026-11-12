@@ -1,22 +1,12 @@
 ---
-source: crates/mare-cli/tests/suite/tui.rs
-assertion_line: 526
+source: crates/mare-cli/tests/suite/tui/resume.rs
 expression: t.snap().await
 ---
- ╭─ Resume session  This project │ All ───────────────────────────────────────╮
- │ / flaky▏                                                                   │
- │   fix the flaky test  just now · 1 msgs · sb                               │
- ╰─────────────────────────────────────────────────────────────────── 1 of 1 ─╯
- ╭─ Preview ──────────────────────────────────────────────────────────────────╮
- │ fix the flaky test                                                         │
- │                                                                            │
- │ updated  just now                                                          │
- │ messages 1                                                                 │
- │ id       sb                                                                │
- │ cwd      <tmp> │
- │                                                                            │
- │ you  fix the flaky test                                                    │
- ╰────────────────────────────────────────────────────────────────────────────╯
+  ╭─ Resume session  This project │ All ─── [updated] created · [all] named ─╮
+  │ / flaky▏                                                                 │
+  │   fix the flaky test                                                     │
+  │   just now · sb                                                          │
+  ╰───────────────────────────────────────────────────────────────── 1 of 1 ─╯
 ╭──────────────────────────────────────────────────────────────────────────────╮
 │ ❯ Ask mare anything… (@ files, / commands)                                   │
 ╰──────────────────────────────────────────────────────────────────────────────╯

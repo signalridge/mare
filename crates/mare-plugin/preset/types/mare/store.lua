@@ -109,6 +109,7 @@ function mare.store.read_tail(path, n) end
 ---@field run_id? string sub-agent run
 ---@field title? string the last `name` entry (a sub-agent: its label)
 ---@field preview? string the first own prompt
+---@field last_input? string the latest own prompt
 ---@field labels? string[] the session tree's labels
 ---@field archived boolean
 ---@field archived_at? number ms

@@ -56,6 +56,7 @@ impl App {
             expand_all: false,
             transcript: None,
             transcript_src: None,
+            transcript_keys: vec![],
             editor_prompt: "❯ ".into(),
             editor_placeholder: None,
             editor_busy_placeholder: None,

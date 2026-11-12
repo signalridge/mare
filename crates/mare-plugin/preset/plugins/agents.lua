@@ -1,0 +1,78 @@
+-- agents: the /agents screen (SPEC §5.12 part four, agents-ui design.md, user decisions
+-- 2026-11-12) — this session's sub-agents and workflow members (run → phase → member, then the
+-- background jobs) and, in a Peers tab, the other mare sessions on this machine. Enter on a
+-- sub-agent opens its conversation read-only and live; Esc there comes back to the list and
+-- Alt+←/→ step through the sub-agents; Ctrl+G goes to /resume (and /resume's Ctrl+G here).
+-- Approvals stay in arrival order; a member waiting for one is marked `!` with its place.
+--
+-- Keys (named actions, so `mare.keymap.set` rebinds them and hints follow): `agents` on ← with
+-- an empty input (with text ← moves the cursor; with nothing to list it declines),
+-- `agents.back` / `agents.prev` / `agents.next` in the transcript layer, which decline in any
+-- view this plugin didn't open. `keys = { open = false }` leaves one unbound.
+return {
+	name = "agents",
+	inject = { "ui" },
+	optional = { "session", "jobs", "commands" },
+	desc = "/agents: sub-agents, workflow members, jobs and other sessions (← on an empty input)",
+	config = {
+		-- open: the editor, on an empty input only; back / prev / next: the agent views (the
+		-- transcript layer); false = unbound
+		keys = { open = "<Left>", back = "<Esc>", prev = "<M-Left>", next = "<M-Right>" },
+		refresh_ms = 1000, -- the open list refreshes in place this often (only when it changed)
+		preview_min_width = 84, -- the preview pane from this terminal width (side by side)
+		split = { ratio = 0.5, min = 80 }, -- the list's share of the wide screen (mare.ui.select)
+	},
+	apply = function(ctx, cfg)
+		local store = require("agents.store")(ctx)
+		local peers = require("agents.peers")(ctx)
+		local list = require("agents.list")(ctx, cfg, store, peers)
+
+		ctx.ui:action("agents", function()
+			if not list.any() then
+				return false
+			end
+			list.open()
+		end, { desc = "sub-agents and other sessions (/agents)" })
+		ctx.ui:action("agents.back", function()
+			return list.back()
+		end, { desc = "back to the agents list" })
+		ctx.ui:action("agents.prev", function()
+			return list.step(-1)
+		end, { desc = "the previous sub-agent" })
+		ctx.ui:action("agents.next", function()
+			return list.step(1)
+		end, { desc = "the next sub-agent" })
+
+		local keys = type(cfg.keys) == "table" and cfg.keys or {}
+		local function key(name, default)
+			if keys[name] == nil then
+				return default
+			end
+			return keys[name] or nil
+		end
+		for _, b in ipairs({
+			{ "editor", key("open", "<Left>"), "agents", { "editor_empty" } },
+			{ "transcript", key("back", "<Esc>"), "agents.back" },
+			{ "transcript", key("prev", "<M-Left>"), "agents.prev" },
+			{ "transcript", key("next", "<M-Right>"), "agents.next" },
+		}) do
+			if b[2] then
+				local h = mare.keymap.set(b[1], b[2], b[3], { when = b[4] })
+				ctx:on_dispose(function()
+					mare.keymap.remove(h)
+				end)
+			end
+		end
+
+		if ctx.commands then
+			ctx.commands:register("agents", {
+				description = "Sub-agents, workflow members, jobs and other sessions",
+				run = function()
+					ctx:spawn(function()
+						list.open()
+					end)
+				end,
+			})
+		end
+	end,
+}
