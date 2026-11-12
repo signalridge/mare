@@ -1,0 +1,219 @@
+---@meta _
+-- LuaLS definitions: the tools, agent, permissions and jobs services (ctx.tools / ctx.agent / ctx.permissions / ctx.jobs) (split out of the former types/mare/services.lua; entry: types/mare.lua)
+
+---@class mare.ToolResult
+---@field content string|table[]
+---@field is_error? boolean
+---@field details? table
+---@field display? mare.Node
+---@field max_line_chars? integer
+---@field no_truncate? boolean
+---@field error_code? "tool_timeout"|string set by the tools service (e.g. the call hit its timeout)
+---@field cancelled? boolean the call was cancelled (Esc, or its plugin was reloaded)
+
+---@class mare.ToolsService
+local ToolsService = {}
+---@param name string
+---@param def mare.ToolDef
+function ToolsService:register(name, def) end
+---@param def mare.CommandTool
+function ToolsService:command(def) end
+---@param name string
+---@return mare.ToolDef|nil
+function ToolsService:get(name) end
+---@return mare.ToolDef[]
+function ToolsService:list() end
+---@param model? mare.Model
+---@param names? string[]
+---@return table[]
+function ToolsService:definitions(model, names) end
+---@async
+---@param call {id: string, name: string, arguments: table}
+--- The one guarded entry for running a tool (SPEC §3.6 part one): `tool/rewrite` → schema
+--- check → frozen snapshot + hash → `tool/before` vote → approval bound to the snapshot →
+--- re-check (hash, cwd, policy generation, tool definition; any change restarts from the
+--- rewrite, at most 3 times) → `on_state("started")` → controlled execution. Any caller —
+--- including a replacement agent loop using this service — goes through it. `on_state` is required
+--- for persistent sessions; `--no-session` and child mode may omit it. The caller must persist the
+--- result and completed marker; replacing this Lua service or bypassing it does not enforce this
+--- pipeline. `opts.sandbox` can only narrow the voted policy. Returns the result and frozen call.
+---@param opts? {cancel?: mare.Token, on_update?: fun(partial: table), sandbox?: any, on_state?: fun(call: table, state: "prepared"|"started", info: table): boolean?, string?, approve?: fun(call: table, info: table, verdict: table): table}
+---@return mare.ToolResult result
+---@return table frozen
+function ToolsService:execute(call, opts) end
+---@param model? mare.Model
+---@return "apply_patch"|"replace"
+function ToolsService:edit_mode(model) end
+--- Read-before-edit records (SPEC §5.4): record that the agent has seen `path` now (`data` =
+--- its content when already read; a missing file is recorded as absent). Emits `fs/observed`.
+---@param path string
+---@param data? string
+function ToolsService:observe(path, data) end
+---@param path string
+---@return {kind: "present"|"absent", size?: integer, mtime?: number, hash?: string}|nil
+function ToolsService:observation(path) end
+--- The guard edit tools run before writing: verb "edit" (must exist and have been read,
+--- unchanged since) or "write" (create; overwriting needs a read). Also dispatches the policy
+--- events `fs/edit-intent` / `fs/write-intent` {path, tool, exists, observation}.
+---@param path string
+---@param verb "edit"|"write"
+---@param tool string
+---@return {version: table|nil, data: string|nil}|nil cur, string|nil err
+function ToolsService:fs_guard(path, verb, tool) end
+--- Atomic, version-checked write after fs_guard (re-compares right before writing; creates new
+--- files without clobbering; records the new version).
+---@param path string
+---@param content string
+---@param cur table result of fs_guard
+---@param tool string
+---@return boolean|nil ok, string|nil err
+function ToolsService:fs_commit(path, content, cur, tool) end
+--- Run `fn` with the in-process mutation lock of every file in `paths` (pi file-mutation-queue:
+--- keyed by realpath, taken in sorted order). Edit tools wrap guard + commit in it.
+---@generic T
+---@param paths string[]
+---@param fn fun(): T
+---@return T
+function ToolsService:with_file_lock(paths, fn) end
+---@param name string
+---@return boolean
+function ToolsService:readonly(name) end
+---@param name string
+---@return "read"|"write"|"external" side_effect, boolean idempotent, boolean unconfined
+function ToolsService:side_effect(name) end
+---@param name string
+function ToolsService:disable(name) end
+---@param name string
+function ToolsService:enable(name) end
+---@param cmd string
+---@return string shell, string[] args, string? input stdin for shells that read the script there
+function ToolsService:shell_command(cmd) end
+--- The shell model commands default to (Windows: Git Bash; PowerShell, with `msys_blocked = true`,
+--- inside the default-tier sandbox where Git Bash cannot start — SPEC §2.2).
+---@return mare.ShellConfig|nil, string? err
+function ToolsService:shell() end
+---@return table<string, string> MARE_* environment for child processes
+function ToolsService:process_env() end
+
+---@class mare.AgentService
+local AgentService = {}
+---@async
+---@param text string
+---@param opts? {images?: table[], system?: string, tools?: string[], messages?: mare.Message[]}
+---@return {text: string, messages: mare.Message[], usage: table, error?: string}
+function AgentService:prompt(text, opts) end
+---@param text string
+---@param opts? {images?: table[]}
+function AgentService:steer(text, opts) end
+---@param text string
+function AgentService:follow_up(text) end
+function AgentService:abort() end
+---@return boolean
+function AgentService:busy() end
+---@return mare.Message[]
+function AgentService:messages() end
+---@param msgs mare.Message[]
+function AgentService:set_messages(msgs) end
+--- Restore recorded tool call states on resume: `{ [call_id] = {state, side_effect, idempotent} }`.
+---@param states table
+function AgentService:set_tool_states(states) end
+--- Resume found a request marker without a reply (SPEC §3.6 part four): records `aborted`, counts
+--- the attempt (persisted first) and retries with the same request id — TUI automatically after a
+--- backoff, other frontends on `continue`; past `request_retries` it stays interrupted.
+--- `opts.clean`: the session was closed cleanly after the marker (no crash) — the attempt isn't counted.
+---@param rec {request_id: string, attempt: integer}
+---@param opts? {clean?: boolean}
+function AgentService:set_pending_request(rec, opts) end
+--- The interrupted request a resume will retry, if any.
+---@return {id: string, attempt: integer}|nil
+function AgentService:pending_request() end
+---@param msg mare.Message
+function AgentService:append(msg) end
+---@return table
+function AgentService:state() end
+--- The persistence fault (SPEC §3.6 part four): the failed session write's error, nil once
+--- the missing records were written again.
+---@return string|nil
+function AgentService:persist_error() end
+
+--- notify(text, {wake}): a notification for the model (e.g. a finished background job). While
+--- busy it joins the next step; when idle and wake = true it starts a new turn.
+---@param text string
+---@param opts? {wake?: boolean}
+function AgentService:notify(text, opts) end
+
+---@class mare.JobInfo
+---@field id string "<kind>-<16 hex>"
+---@field kind string
+---@field description string|nil
+---@field label string short display label (label > description > kind)
+---@field owner string
+---@field status "running"|"completed"|"failed"|"killed"|"interrupted"
+---@field code integer|nil
+---@field background boolean
+---@field started integer epoch ms
+---@field ended integer|nil
+---@field handle mare.Job|table
+
+--- The built-in permissions plugin (SPEC §5.9). Presets read-only / auto / full-access; "custom"
+--- when the session's sandbox matches no preset. Emits `permission/changed {preset, label, partial?}` (`partial = true`, label "PARTIAL": the sandbox restricts the network but the backend can not and that was accepted — Windows default tier without `mare sandbox setup`).
+---@class mare.PermissionsService
+local PermissionsService = {}
+---@return "read-only"|"auto"|"full-access"|"custom"
+function PermissionsService:preset() end
+--- Switch preset (`confirm` asks before the first switch to full access).
+---@param name "read-only"|"auto"|"full-access"|"yolo"
+---@param opts? {confirm?: boolean}
+---@return string|nil preset, string? err
+function PermissionsService:set(name, opts) end
+---@return string[]
+function PermissionsService:presets() end
+--- Effective rules: init.lua `rules`, persisted ("always allow") and session rules.
+---@return table[]
+function PermissionsService:rules() end
+--- The vote this plugin casts for a call (for UIs and tests).
+---@param call table
+---@param info? {side_effect?: string, unconfined?: boolean}
+---@return {decision: "allow"|"ask"|"deny", reason?: string, sandbox?: any, amendment?: table}
+function PermissionsService:check(call, info) end
+--- What the configured and remembered rules alone decide about a call (this agent's
+--- session-only rules aside): the host escalates a sub-agent sharing this configuration by it.
+---@param call table
+---@param info? {side_effect?: string, unconfined?: boolean}
+---@return {decision: "allow", sandbox: any}|{decision: "deny", reason?: string}|nil
+function PermissionsService:rule_verdict(call, info) end
+--- A preset's description (built-in or added through the `presets` option).
+---@param name string
+---@return {label: string, desc: string, like: "read-only"|"auto"|"full-access", level: string}|nil
+function PermissionsService:describe(name) end
+--- Add a rule source owned by the calling plugin (removed when it is disposed).
+---@param rules table[] rules in the permissions.json format
+function PermissionsService:add_rules(rules) end
+
+---@class mare.JobsService
+local JobsService = {}
+---@param spec {kind?: string, description?: string, cmd: string, args?: string[], cwd?: string, env?: table, spill?: string, sandbox?: table, owner?: string, background?: boolean}
+---@return mare.JobInfo|nil, string? err
+function JobsService:start(spec) end
+--- Track anything with the mare.Job interface (sub-agents, terminals) as a job.
+---@param spec {kind: string, description?: string, handle: table, owner?: string, background?: boolean}
+---@return mare.JobInfo
+function JobsService:track(spec) end
+---@param id string
+---@param owner? string
+---@return mare.JobInfo|nil
+function JobsService:get(id, owner) end
+---@param owner? string
+---@return mare.JobInfo[]
+function JobsService:list(owner) end
+---@param id string
+function JobsService:background(id) end
+---@param id string
+---@param reason? string
+---@param opts? {silent?: boolean}
+---@return boolean
+function JobsService:kill(id, reason, opts) end
+--- New output with a trailing "[status: ...]" line (consumes it).
+---@param id string
+---@return string|nil
+function JobsService:read(id) end

@@ -1,0 +1,258 @@
+//! Lua → `Node` conversion for `mare.ui`: styles, spans, lines and component trees built by the
+//! prelude (`ui.Line`, `ui.Span`, ...). Split out of `ui.rs` (module size rule); `ui` re-exports
+//! the public entry points.
+
+use mlua::{Table, Value};
+
+use mare_shared::style::{Color, Line, Span, Style, Theme};
+use mare_shared::ui::Node;
+
+// ----------------------------------------------------------------------
+// Lua → Node conversion
+// ----------------------------------------------------------------------
+
+fn color(theme: &Theme, v: Value) -> Option<Color> {
+    match v {
+        Value::String(s) => Some(theme.get(&s.to_str().ok()?)),
+        Value::Integer(n) => Some(Color::Ansi(n as u8)),
+        _ => None,
+    }
+}
+
+pub fn style_from(theme: &Theme, v: &Value) -> Style {
+    let mut st = Style::default();
+    let Value::Table(t) = v else {
+        if let Value::String(s) = v
+            && let Ok(s) = s.to_str()
+        {
+            // a named style ("MareToolName", or a short alias like "accent")
+            return theme.style(&s);
+        }
+        return st;
+    };
+    // {hl = "MareX", bold = true, ...}: start from a named style, then patch
+    if let Ok(Some(name)) = t.get::<Option<String>>("hl") {
+        st = theme.style(&name);
+    }
+    if let Some(c) = t.get::<Value>("fg").ok().and_then(|v| color(theme, v)) {
+        st.fg = Some(c);
+    }
+    if let Some(c) = t.get::<Value>("bg").ok().and_then(|v| color(theme, v)) {
+        st.bg = Some(c);
+    }
+    let b = |k: &str, d: bool| t.get::<Option<bool>>(k).ok().flatten().unwrap_or(d);
+    st.bold = b("bold", st.bold);
+    st.dim = b("dim", st.dim);
+    st.italic = b("italic", st.italic);
+    st.underline = b("underline", st.underline);
+    st.strike = b("strike", st.strike);
+    st.reverse = b("reverse", st.reverse);
+    // link = "https://…": an OSC 8 hyperlink where the terminal supports them (validated http(s)
+    // URLs only; SPEC §6.5 trust boundary)
+    if theme.md.osc8
+        && let Ok(Some(url)) = t.get::<Option<String>>("link")
+    {
+        st = st.link(&url);
+    }
+    st
+}
+
+/// Text from Lua → spans. Untrusted text may carry SGR colors: they are parsed into styled spans
+/// (layered on the span's style); every other escape is removed here (SPEC §6.5 trust boundary).
+fn text_spans(text: &str, style: Style) -> Vec<Span> {
+    let text = mare_shared::style::expand_tabs(text);
+    if !text.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+        return vec![Span::styled(text, style)];
+    }
+    let clean = mare_shared::ansi::sanitize(&text, true);
+    mare_shared::ansi::sgr_spans(&clean, style)
+}
+
+fn span_from(theme: &Theme, v: Value) -> mlua::Result<Vec<Span>> {
+    Ok(match v {
+        Value::String(s) => text_spans(&s.to_str()?, Style::default()),
+        Value::Integer(n) => vec![Span::raw(n.to_string())],
+        Value::Number(n) => vec![Span::raw(n.to_string())],
+        Value::Table(t) => {
+            let text: String = t.get::<Option<String>>("text")?.unwrap_or_default();
+            let style = style_from(theme, &t.get::<Value>("style")?);
+            text_spans(&text, style)
+        }
+        _ => vec![],
+    })
+}
+
+pub(crate) fn spans_from(theme: &Theme, v: Value) -> mlua::Result<Vec<Span>> {
+    match v {
+        Value::Table(t) if t.get::<Option<String>>("type")?.is_none() => {
+            let mut out = vec![];
+            for v in t.sequence_values::<Value>() {
+                out.extend(span_from(theme, v?)?);
+            }
+            Ok(out)
+        }
+        Value::Table(t) if t.get::<Option<String>>("type")?.as_deref() == Some("line") => {
+            spans_from(theme, t.get("spans")?)
+        }
+        v => span_from(theme, v),
+    }
+}
+
+fn line_from(theme: &Theme, t: &Table) -> mlua::Result<Line> {
+    let mut line = Line::new(spans_from(theme, t.get("spans")?)?);
+    let base = style_from(theme, &t.get::<Value>("style")?);
+    if base != Style::default() {
+        line = line.base_style(base);
+    }
+    if let Some(bg) = t.get::<Value>("fill").ok().and_then(|v| color(theme, v)) {
+        line.fill_bg = Some(bg);
+    }
+    Ok(line)
+}
+
+/// One row from Lua: a `ui.Line`, a list of spans, or a plain string (`ui.List` items, a select
+/// item's `lines`).
+pub(crate) fn line_value(theme: &Theme, v: Value) -> mlua::Result<Line> {
+    Ok(match v {
+        Value::Table(it) if it.get::<Option<String>>("type")?.as_deref() == Some("line") => line_from(theme, &it)?,
+        Value::Table(it) => Line::new(spans_from(theme, Value::Table(it))?),
+        Value::String(s) => Line::raw(s.to_str()?.to_string()),
+        _ => Line::empty(),
+    })
+}
+
+pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
+    let t = match v {
+        Value::Nil => return Ok(Node::Empty),
+        Value::String(s) => {
+            return Ok(Node::Paragraph { line: Line::new(text_spans(&s.to_str()?, Style::default())), indent: vec![] });
+        }
+        Value::Table(t) => t,
+        _ => return Ok(Node::Empty),
+    };
+    let ty: Option<String> = t.get("type")?;
+    let Some(ty) = ty else {
+        // plain array of nodes
+        let mut out = vec![];
+        for v in t.sequence_values::<Value>() {
+            out.push(node_from(theme, v?)?);
+        }
+        return Ok(Node::Lines(out));
+    };
+    Ok(match ty.as_str() {
+        "span" => Node::Line(Line::new(span_from(theme, Value::Table(t))?)),
+        "line" => {
+            let line = line_from(theme, &t)?;
+            if t.get::<Option<bool>>("wrap")?.unwrap_or(false) {
+                let indent = spans_from(theme, t.get("indent")?)?;
+                Node::Paragraph { line, indent }
+            } else {
+                Node::Line(line)
+            }
+        }
+        "paragraph" => {
+            let line = line_from(theme, &t)?;
+            Node::Paragraph { line, indent: spans_from(theme, t.get("indent")?)? }
+        }
+        "lines" => {
+            let mut out = vec![];
+            if let Some(items) = t.get::<Option<Table>>("items")? {
+                for v in items.sequence_values::<Value>() {
+                    out.push(node_from(theme, v?)?);
+                }
+            }
+            Node::Lines(out)
+        }
+        "markdown" => Node::Markdown(t.get::<Option<String>>("text")?.unwrap_or_default()),
+        "code" => Node::Code {
+            code: t.get::<Option<String>>("code")?.unwrap_or_default(),
+            lang: t.get::<Option<String>>("lang")?.unwrap_or_default(),
+        },
+        "diff" => match t.get::<Option<String>>("unified")? {
+            Some(diff) => Node::Unified { diff, path: t.get("path")?, lines: t.get("lines")? },
+            None => Node::Diff {
+                old: t.get::<Option<String>>("old")?.unwrap_or_default(),
+                new: t.get::<Option<String>>("new")?.unwrap_or_default(),
+                path: t.get("path")?,
+            },
+        },
+        "indent" => {
+            let first = spans_from(theme, t.get("first")?)?;
+            let rest = match t.get::<Value>("rest")? {
+                Value::Nil => {
+                    let w: usize = first.iter().map(|s| s.width()).sum();
+                    vec![Span::raw(" ".repeat(w))]
+                }
+                v => spans_from(theme, v)?,
+            };
+            Node::Indent { first, rest, child: Box::new(node_from(theme, t.get("child")?)?) }
+        }
+        "gap" => Node::Gap(t.get::<Option<usize>>("n")?.unwrap_or(1)),
+        "image" => Node::Image {
+            path: t.get("path")?,
+            bytes: t.get::<Option<mlua::LuaString>>("bytes")?.map(|b| b.as_bytes().to_vec().into()),
+            max_rows: t.get::<Option<usize>>("max_rows")?.unwrap_or(16),
+            max_cols: t.get::<Option<usize>>("max_cols")?.unwrap_or(80),
+        },
+        "spinner" => Node::Spinner(Line::new(spans_from(theme, t.get("label")?)?)),
+        "frames" => {
+            let mut frames = vec![];
+            if let Some(items) = t.get::<Option<Table>>("frames")? {
+                for v in items.sequence_values::<Value>() {
+                    frames.push(node_from(theme, v?)?);
+                }
+            }
+            let still = match t.get::<Value>("still")? {
+                Value::Nil => frames.first().cloned().unwrap_or(Node::Empty),
+                v => node_from(theme, v)?,
+            };
+            Node::Frames { frames, ms: t.get::<Option<u64>>("ms")?.unwrap_or(100).max(16), still: Box::new(still) }
+        }
+        "row" => {
+            let mut out = vec![];
+            if let Some(items) = t.get::<Option<Table>>("items")? {
+                for v in items.sequence_values::<Value>() {
+                    out.push(node_from(theme, v?)?);
+                }
+            }
+            Node::Row(out)
+        }
+        "block" => Node::Block {
+            title: match t.get::<Value>("title")? {
+                Value::String(s) => vec![Span::styled(s.to_str()?.to_string(), theme.style("MareTitle"))],
+                v => spans_from(theme, v)?,
+            },
+            footer: t.get("footer")?,
+            border_style: t.get::<Option<String>>("border_style")?.unwrap_or_else(|| "MareBorder".into()),
+            border: t.get("border")?,
+            child: Box::new(node_from(theme, t.get("child")?)?),
+        },
+        "list" => {
+            let mut items = vec![];
+            if let Some(list) = t.get::<Option<Table>>("items")? {
+                for v in list.sequence_values::<Value>() {
+                    items.push(line_value(theme, v?)?);
+                }
+            }
+            Node::List {
+                // Lua indices are 1-based
+                selected: t.get::<Option<usize>>("selected")?.and_then(|i| i.checked_sub(1)),
+                focused: t.get::<Option<bool>>("focused")?.unwrap_or(true),
+                height: t.get::<Option<usize>>("height")?.unwrap_or(items.len().max(1)),
+                items,
+            }
+        }
+        "split" => Node::Split {
+            left: Box::new(node_from(theme, t.get("left")?)?),
+            right: Box::new(node_from(theme, t.get("right")?)?),
+            ratio: t.get::<Option<f32>>("ratio")?.unwrap_or(0.4),
+            stack_below: t.get::<Option<usize>>("stack_below")?.unwrap_or(84),
+        },
+        "clip" => Node::Clip {
+            max: t.get::<Option<usize>>("max")?.unwrap_or(5),
+            tail: t.get::<Option<bool>>("tail")?.unwrap_or(false),
+            child: Box::new(node_from(theme, t.get("child")?)?),
+        },
+        _ => Node::Empty,
+    })
+}

@@ -20,6 +20,9 @@ pub fn ui_prelude() -> std::borrow::Cow<'static, str> {
 pub fn ui_components() -> std::borrow::Cow<'static, str> {
     mare_macro::preset_text!("ui_components.lua")
 }
+pub fn ui_shell() -> std::borrow::Cow<'static, str> {
+    mare_macro::preset_text!("ui_shell.lua")
+}
 pub fn keymap_lua() -> std::borrow::Cow<'static, str> {
     mare_macro::preset_text!("keymap.lua")
 }
@@ -44,7 +47,11 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/pkg.lua", mare_macro::preset_text!("types/mare/pkg.lua")),
         ("mare/plugins.lua", mare_macro::preset_text!("types/mare/plugins.lua")),
         ("mare/proc.lua", mare_macro::preset_text!("types/mare/proc.lua")),
-        ("mare/services.lua", mare_macro::preset_text!("types/mare/services.lua")),
+        ("mare/services/agent.lua", mare_macro::preset_text!("types/mare/services/agent.lua")),
+        ("mare/services/ctx.lua", mare_macro::preset_text!("types/mare/services/ctx.lua")),
+        ("mare/services/extras.lua", mare_macro::preset_text!("types/mare/services/extras.lua")),
+        ("mare/services/llm.lua", mare_macro::preset_text!("types/mare/services/llm.lua")),
+        ("mare/services/session.lua", mare_macro::preset_text!("types/mare/services/session.lua")),
         ("mare/std.lua", mare_macro::preset_text!("types/mare/std.lua")),
         ("mare/store.lua", mare_macro::preset_text!("types/mare/store.lua")),
         ("mare/task.lua", mare_macro::preset_text!("types/mare/task.lua")),
@@ -110,6 +117,7 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     let ui_table: Table = lua.load(&*ui_prelude()).set_name("@preset/ui_prelude.lua").eval()?;
     ui::install(lua, &mare, ui_table, env.ui.clone())?;
     lua.load(&*ui_components()).set_name("@preset/ui_components.lua").call::<()>(mare.clone())?;
+    lua.load(&*ui_shell()).set_name("@preset/ui_shell.lua").call::<()>(mare.clone())?;
     lua.load(&*keymap_lua()).set_name("@preset/keymap.lua").call::<()>(mare.clone())?;
     image::install(lua, &mare, env.cwd.clone())?;
     mare_binding::clipboard::install(lua, &mare, env.ui.clone())?;

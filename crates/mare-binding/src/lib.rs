@@ -41,6 +41,7 @@ pub mod subenv;
 pub mod task;
 pub mod text;
 pub mod ui;
+mod ui_node;
 mod ui_select;
 pub mod winsandbox;
 pub mod workspace;

@@ -1,0 +1,330 @@
+---@meta _
+-- LuaLS definitions: the llm service (ctx.llm), models, messages and providers (split out of the former types/mare/services.lua; entry: types/mare.lua)
+
+-- ---------------------------------------------------------------------------
+-- built-in services (ctx.<name>). Through ctx the caller ctx is bound automatically:
+-- call as ctx.tools:register(...). Implementations receive (impl, caller, ...).
+-- ---------------------------------------------------------------------------
+
+---@class mare.Model
+---@field id string
+---@field ref string "provider/id"
+---@field provider string
+---@field name? string
+---@field context_window? integer measured input limit
+---@field max_output? integer
+---@field reasoning? boolean
+---@field efforts? string[]
+---@field cost? {input?: number, output?: number, cache_read?: number, cache_write?: number} USD per million tokens
+---@field edit_tool? "apply_patch"|"replace"
+---@field reasoning_summary? boolean accepts `reasoning.summary` (OpenAI Responses)
+---@field verbosity? "low"|"medium"|"high" default `text.verbosity`; omitted when nil
+---@field truncation? {mode: "tokens"|"bytes", limit: integer} tool-output budget (Codex truncation_policy)
+---@field images? boolean false: the model takes no images — they become "Attachment: <path>" text (SPEC §5.3.1)
+--- a provider with several routes: the catalogue's route for this model (llm/routes layer 3)
+---@field route? "responses"|"anthropic"|"chat"|"google"|string
+--- models.dev's wire protocol for a listed model (llm/routes layer 4, when the provider uses it)
+---@field protocol? "responses"|"messages"|"chat-completions"|"generate-content"
+--- Anthropic route: replay thinking without a signature within the current tool loop (overrides
+--- the route's setting)
+---@field replay_unsigned_thinking? boolean
+
+---@class mare.Message
+---@field role "user"|"assistant"|"tool_result"
+---@field content table[]
+---@field usage? {input?: integer, output?: integer, cache_read?: integer, cache_write?: integer}
+--- `paused`: Anthropic pause_turn (the turn is sent back as it is, no user message); `filtered`:
+--- refusal / content filter (never retried); `other`: a stop reason mare doesn't know (`raw_stop_reason`)
+---@field stop_reason? "stop"|"tool_use"|"length"|"error"|"aborted"|"paused"|"filtered"|"other"
+--- set with stop_reason "error": aborted|context_overflow|quota|usage_limit|invalid|auth|refusal|
+--- malformed_response|payload_too_large|retry_delay_too_long|crash_limit|rate_limit|overloaded|server|
+--- transport|stream_closed (SPEC §8.1 part one)
+---@field error_kind? string
+---@field tool_call_id? string
+---@field tool_name? string
+---@field is_error? boolean
+--- assistant messages of a provider with several routes: the route it came over (thinking from
+--- another route is not replayed)
+---@field route? string
+
+---@class mare.Provider
+---@field name string
+---@field models? mare.Model[]
+---@field default_model? string
+---@field stream fun(req: table, sink: fun(ev: table)): mare.Message
+---@field login? async fun()
+---@field login_label? string
+---@field is_configured? fun(): boolean
+--- Called in request/prepare for the selected model before a prompt's first request (e.g. refresh
+--- a token about to expire; SPEC §3.6 part six). Raising refuses the prompt ("not sent: model
+--- <ref>: <message>"; kind "auth" adds how to log in again); an error with `retryable = true`
+--- (a temporary failure: network, 429, 5xx; optional `retry_after_ms`) is tried again up to 2
+--- times within a few seconds (Esc cancels the wait), then the prompt goes on.
+---@field prepare? async fun(model: mare.Model, opts: {cancel?: any})
+--- tool call id rules of this API: ids are sanitized to [A-Za-z0-9_-] and cut to `max` (made
+--- unique) before every request (SPEC §5.3.1, Kimi tool-call-id.ts)
+---@field tool_id_policy? {max?: integer}
+--- Errors: error({message=, kind=, status=, code=, retry_after_ms=, should_retry=}) — `kind` from
+--- the shared vocabulary (see mare.Message.error_kind); `llm:http_error` builds it from a response.
+--- The end signal is the provider's job: a stream that ends without it raises kind "stream_closed".
+--- Provider-side compaction (SPEC §5.5.1, e.g. OpenAI /responses/compact): returns the replacement
+--- history as provider-native items, replayed by the provider's own message conversion.
+---@field compact? fun(req: {model: mare.Model, system: string, tools: table[], messages: mare.Message[], session_id?: string, cancel?: any}): ({items: table[], model: string}|nil), string|nil
+--- the wire route its requests take (model parameters map to fields per route); with `routes`,
+--- the default route
+---@field route? "responses"|"anthropic"|"chat"|"google"|string
+--- per-model routes (llm/routes, SPEC §5.1): the configured route names; a model's route comes
+--- from mare.model{route=}, `model_routes`, the catalogue, models.dev (`models_dev_routes`), `route`
+---@field routes? table<string, boolean>
+---@field model_routes? table<string, string> glob over model ids (or provider/id) → route; longest wins
+---@field models_dev_routes? boolean take a listed model's route from its models.dev protocol
+--- why this model can't be sent now (e.g. its route's wire plugin is disabled), or nil; the
+--- readiness contract refuses the prompt with it
+---@field unavailable_for? fun(model: mare.Model): string|nil
+
+---@class mare.LlmService
+---@field EFFORTS string[]
+local LlmService = {}
+---@param p mare.Provider
+function LlmService:register_provider(p) end
+---@return mare.Provider[]
+function LlmService:providers() end
+---@param name string
+---@return mare.Provider|nil
+function LlmService:provider(name) end
+---@return mare.Model[]
+function LlmService:models() end
+---@param ref string
+---@return mare.Model|nil
+function LlmService:resolve(ref) end
+---@return mare.Model|nil
+function LlmService:current() end
+---@param ref string
+---@return mare.Model
+function LlmService:set_model(ref) end
+---@return string|nil effort clamped to the current model
+function LlmService:effort() end
+---@return string
+function LlmService:raw_effort() end
+---@param effort string
+function LlmService:set_effort(effort) end
+---@param model mare.Model
+---@param effort? string
+---@return string|nil
+function LlmService:clamp_effort(model, effort) end
+--- Every effort value defined for the model (built-in levels plus options rules add).
+---@param model? mare.Model
+---@return string[]|nil
+function LlmService:effort_options(model) end
+
+--- Model parameters (SPEC §3.3.2 模型参数; engine in plugins/lua/llm/params.lua).
+--- A plugin's parameters and wire mappings (provider layer, or "user" for its own config);
+--- dropped when the plugin is disposed.
+---@param rule mare.ParamRule|{when?: fun(model: mare.Model): boolean, where?: string}
+---@param layer? "provider"|"user"
+function LlmService:define_params(rule, layer) end
+--- The model's parameter definitions in order ({id, name, type, list = offered values, options,
+--- default, cycleable, statusline, visible, tooltip}).
+---@param model? mare.Model
+---@return table[]
+function LlmService:param_list(model) end
+--- Every parameter's value by layer and the unsupported-option policy.
+---@param model? mare.Model
+---@param opts? {request?: table<string, any>, only?: table<string, boolean>}
+---@return {params: table<string, any>, sources: table<string, {layer: string, where?: string}>, wanted: table<string, any>, notes: table[], error?: string, route?: string}
+function LlmService:resolve_params(model, opts) end
+--- Writes the request's parameters into wire.body / wire.headers (providers, while building a request).
+---@param req table {model, effort?, params?}
+---@param wire {body: table, headers?: table}
+---@param route string
+---@param opts? {only?: table<string, boolean>, ctx?: table}
+function LlmService:apply_params(req, wire, route, opts) end
+--- Sets a parameter of the current model for this session (remembered in state.json
+--- `model_params` unless opts.save == false); an option it doesn't offer becomes the nearest.
+---@param name string
+---@param value any
+---@param opts? {save?: boolean}
+---@return any|nil used, string|nil err
+function LlmService:set_param(name, value, opts) end
+--- The next offered option of a `cycleable` parameter (dir +1 / -1, wrapping).
+---@return any|nil value, string|nil err
+function LlmService:cycle_param(name, dir) end
+--- The effective parameters of a model: value, source layer, the exact wire fields, options.
+---@param ref? string|mare.Model
+function LlmService:explain_params(ref) end
+---@param ref? string|mare.Model
+---@return string[]
+function LlmService:explain_lines(ref) end
+--- The route a model's requests take and the layer that chose it ("mare.model",
+--- `model_routes "<glob>"`, "built-in catalogue", "models.dev (<protocol>)", "provider default",
+--- or "provider" for a provider with one route).
+---@param model? mare.Model
+---@return string|nil route, string|nil source
+function LlmService:route_of(model) end
+--- Registers a wire format another provider can route models over ("openai-responses",
+--- "anthropic-messages"); dropped when the plugin is disposed. `stream(endpoint, req, sink)`:
+--- endpoint = {provider, label, url, headers, key?, auth? = "x-api-key"|"bearer",
+--- session_header?, drop_fields?, custom_tools?, transport?, replay_unsigned_thinking?}.
+--- `describe` tells others how to use it without knowing its plugin: `route` makes that params
+--- route known (init.lua `mare.params` rules may map it), `path` is appended to a gateway
+--- route's address, `auth` lists the key styles it sends (the default first). Declare the name
+--- in the plugin's definition too (`wires = { name }`).
+---@param name string
+---@param stream fun(endpoint: table, req: table, sink: fun(ev: table)): mare.Message
+---@param describe? mare.WireDescribe
+function LlmService:register_wire(name, stream, describe) end
+--- The registered wire `name` and the plugin that registered it, or nil.
+---@param name string
+---@return (fun(endpoint: table, req: table, sink: fun(ev: table)): mare.Message)|nil, string|nil
+function LlmService:wire(name) end
+--- The registered wire's `describe` (a copy), or nil when no plugin registers it now.
+---@param name string
+---@return mare.WireDescribe|nil
+function LlmService:describe_wire(name) end
+--- The plugin of wire `name`: the one that registered it, else the first whose definition
+--- declares it (`wires = { name }`, also while that plugin is off or failed), or nil.
+---@param name string
+---@return string|nil
+function LlmService:wire_owner(name) end
+--- Remembers a parameter value for a model (state.json `model_params`; effort also in the
+--- older `model_efforts`). Never from a child process.
+function LlmService:remember_param(ref, name, value) end
+--- Records an adjustment (shown in /profile, event `llm/params-adjusted`).
+---@param model mare.Model
+---@param note {param: string, from: any, to: any, kind: string}
+function LlmService:note_param(model, note) end
+--- Recent adjustments (clamped / passed as is / on a model switch), oldest first.
+---@return {at_ms: number, model: string, param: string, from: any, to: any, kind: string}[]
+function LlmService:params_log() end
+--- What a sub-agent on `model_ref` starts with in its agent layer (mare-host asks at
+--- `mare.agent.spawn`; the spawn's `effort` and `params` go on top): this session's resolved
+--- values when it is the current model, nil for another model (that one uses its remembered
+--- values or defaults).
+---@param model_ref? string
+---@return table<string, any>|nil
+function LlmService:spawn_params(model_ref) end
+---@async
+--- Retries per SPEC §8.1 (shared classifier; Retry-After over `retry_after_max_ms` fails at once;
+--- overloaded at most `overloaded_retries`; ±10% jitter; transport retries on a fresh connection);
+--- every provider gets an idle watchdog (`stream_idle_timeout_ms` × effort: high ×2, xhigh ×3, max ×4)
+--- and the same budget for response headers; SSE lines / events over `sse_max_line_bytes` /
+--- `sse_max_event_bytes` (16 MiB each) are a malformed_response. The provider sees a converted copy of the history
+--- (SPEC §5.3.1); a request that crashed mare `crash_limit` times is refused (error_kind crash_limit).
+--- `no_fallback`: never answer with `fallback_models` (the agent sets it during a persistence
+--- fault, SPEC §3.6 part four); `purpose`: reported with `llm/usage` ("agent" for the
+--- conversation's own requests, "compact", "title", …; default "other").
+---@param req {model?: mare.Model, system?: string, messages: mare.Message[], tools?: table[], effort?: string, cancel?: mare.Token, cache?: boolean, session_id?: string, no_fallback?: boolean, purpose?: string}
+---@param sink? fun(ev: table)
+---@return mare.Message
+function LlmService:stream(req, sink) end
+--- The shared error classifier (SPEC §8.1, after pi utils/retry.ts): user cancel → non-retryable
+--- limits → retryable → context overflow.
+---@param err any provider error table or message
+---@param cancelled? boolean
+---@return string kind, boolean retryable
+function LlmService:classify(err, cancelled) end
+--- An error table for a non-2xx provider response: message/code/type, Retry-After (seconds, HTTP
+--- date, retry-after-ms), x-should-retry, context overflow, 413 body too large, 401/403 auth.
+---@param label string e.g. "Anthropic"
+---@param resp mare.Response
+---@param opts? {overflow?: fun(msg: string, code?: string): boolean, image_limit?: fun(msg: string, code?: string): boolean, map?: fun(err: table, api_err: table, body: any)}
+---@return table
+function LlmService:http_error(label, resp, opts) end
+--- Close a provider response now (its connection is released at once, not at GC); a response
+--- without `close` (a transport plugin's) is left alone.
+---@param resp any
+function LlmService:close_response(resp) end
+--- Run `fn(resp)` and close the response on every exit (end, error, cancel); errors re-raised.
+---@generic T
+---@param resp any
+---@param fn fun(resp: any): T
+---@return T
+function LlmService:with_response(resp, fn) end
+--- A provider's mid-stream error event as an error table classified like an HTTP error: `code`,
+--- `type`, `status` go through the same mapping (overflow, quota, rate limit, overloaded, auth).
+---@param label string
+---@param e {message?: string, code?: any, type?: string, status?: any}
+---@param opts? {overflow?: fun(msg: string, code?: string): boolean, map?: fun(err: table, api_err: table)}
+---@return table
+function LlmService:stream_error(label, e, opts) end
+--- The history as the target model will see it (never written back): other models' thinking → text
+--- (no signatures), tool ids normalized, calls to tools no longer offered → text, images → paths
+--- when the model takes none.
+---@param messages mare.Message[]
+---@param model mare.Model
+---@param tools? table[]
+---@param policy? {max?: integer}
+---@return mare.Message[]
+function LlmService:transform_messages(messages, model, tools, policy) end
+--- The crash-guard key of a request (session, model, tail of the history).
+---@param req table
+---@return string
+function LlmService:fingerprint(req) end
+--- Drop the cached key of a key helper (`api_key = {cmd=...}`): the next call runs it again.
+---@param provider string
+function LlmService:invalidate_api_key(provider) end
+---@async
+---@return mare.Message
+function LlmService:complete(req) end
+--- Whether compact_remote can work for `model` (default: the current model): its provider has a
+--- compaction endpoint and the model doesn't set `remote_compact = false`.
+---@param model? mare.Model
+---@return boolean
+function LlmService:supports_remote_compact(model) end
+--- Provider-side compaction; nil, err, kind when it failed: kind "unsupported" / "server" /
+--- "transport" / "invalid" allow a local fallback, "cancelled" / "policy" stop the compaction.
+---@async
+---@param req {model?: mare.Model, system: string, tools: table[], messages: mare.Message[], session_id?: string, cancel?: any}
+---@return {items: table[], model: string, provider: string}|nil, string|nil err, string|nil kind
+function LlmService:compact_remote(req) end
+---@param msg mare.Message
+---@return string
+function LlmService:text_of(msg) end
+---@param key string
+---@return any
+function LlmService:auth_get(key) end
+---@param key string
+---@param value any
+function LlmService:auth_set(key, value) end
+--- Run a provider's login (`io`: say/ask/choose/key/method; defaults to the TUI), then refresh
+--- its model list. SPEC §3.3.2.
+---@async
+---@param provider string
+---@param io? {say?: fun(text: string), ask?: fun(title: string, opts?: table): string|nil, choose?: fun(title: string, items: table[]): integer|nil, key?: string, method?: "chatgpt"|"device"|"api_key"|"auto"}
+function LlmService:login(provider, io) end
+--- Remove every stored credential of a provider (its `auth_keys`), revoking tokens first.
+---@async
+---@param provider string
+---@return {removed: string[], warnings: string[], kept: string[]}
+function LlmService:logout(provider) end
+--- Providers with something stored in auth.json.
+---@return string[]
+function LlmService:logged_in() end
+--- Every credential present for a provider, the one in use first (never the secret).
+---@return {source: string, kind: "oauth"|"api_key"|"command", account?: string, expires?: number, active: boolean}[]
+function LlmService:credential_sources(provider) end
+--- One line per provider (method, masked account, OAuth expiry) plus warnings for overridden sources.
+---@return {text: string, provider: string, logged_in?: boolean, warning?: boolean}[]
+function LlmService:status_lines() end
+--- Some provider has a usable credential (or the current model needs none).
+---@return boolean
+function LlmService:has_credentials() end
+--- What an alias (`mare.model{ alias = ... }`, built-in `sonnet` / `opus` / `haiku`) points at.
+---@return string|nil
+function LlmService:alias_target(name) end
+--- Refresh model lists (merged with models.dev metadata).
+---@async
+---@param opts? {name?: string, force?: boolean, configured?: boolean, min_age_ms?: number, on_open?: boolean}
+---@return table<string, integer|string>
+function LlmService:refresh_catalog(opts) end
+---@async
+---@param provider string
+---@param env_names? string[]
+---@return string|nil
+function LlmService:api_key(provider, env_names) end
+---@return boolean
+function LlmService:has_api_key(provider, env_names) end
+---@param provider string
+---@param default? string
+---@return string|nil
+function LlmService:base_url(provider, default) end

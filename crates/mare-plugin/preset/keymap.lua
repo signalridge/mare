@@ -1,5 +1,5 @@
 -- Key bindings (vim.keymap-style, SPEC §6.3.1): the binding stacks, their /reload snapshots and
--- the default bindings. Installed by the core right after ui_components.lua, before init.lua runs;
+-- the default bindings. Installed by the core right after ui_components.lua / ui_shell.lua, before init.lua runs;
 -- the defaults go through the same API, so users can change or delete them.
 
 local mare = ...

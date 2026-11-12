@@ -10,7 +10,7 @@ use mare_kernel::Kernel;
 
 /// SPEC §3.3: the services whose loss would silently drop safety or function — the agent loop,
 /// model access, tool execution, the permission and sandbox policy, the session store. These
-/// are service definitions (`types/mare/services.lua`), never plugin names (dsh: "Extension
+/// are service definitions (`types/mare/services/`), never plugin names (dsh: "Extension
 /// plugins depend on Service Definitions, never concrete providers", `packages/README.md:99`):
 /// a failed plugin blocks every request when it is responsible for one of them — declared in
 /// `provide`, provided at runtime with `ctx:provide`, or inherited from the definition it

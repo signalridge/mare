@@ -1,0 +1,193 @@
+---@meta _
+-- LuaLS definitions: ctx itself, tool definitions, rate limits and the plugin definition (split out of the former types/mare/services.lua; entry: types/mare.lua)
+
+---@class mare.Ctx
+---@field name string
+---@field id integer
+---@field config table
+---@field llm mare.LlmService
+---@field tools mare.ToolsService
+---@field agent mare.AgentService
+---@field session mare.SessionService
+---@field jobs mare.JobsService
+---@field context mare.ContextService
+---@field commands mare.CommandsService
+---@field compact mare.CompactService
+---@field usage mare.UsageService
+---@field ui mare.UiService
+---@field status mare.StatusService
+---@field [string] any other injected services
+---@class mare.PolicyVote
+---@field decision "allow"|"deny"|"ask"
+---@field reason? string
+---@field grant? "allow"|"allow_session"|"allow_amend" with allow: the approval decision (SPEC §3.6)
+---@field abort? boolean with deny: also end the turn
+---@field unavailable? boolean with deny: nobody could answer (recorded as `unavailable`)
+---@field amendment? table a rule the permissions plugin may persist (opaque to the core)
+---@field sandbox? table|string a per-call sandbox
+local Ctx = {}
+---@param event string
+---@param fn fun(...): any
+---@param opts? {priority?: integer, timeout_ms?: integer|false, slot?: string, once?: boolean} timeout_ms: for policy / rewrite events, a listener that hasn't answered by then votes deny (default `policy_timeout_ms`, 30 s; `0` or `false`: no limit, for a listener that waits for a person); slot: a stateful policy check's decision slot — only the first registered listener of a slot decides; once: removed before its first call
+---@return fun() unsubscribe
+function Ctx:on(event, fn, opts) end
+--- `ctx:on` with `once = true` (Cordis `once`).
+---@param event string
+---@param fn fun(...): any
+---@param opts? {priority?: integer, timeout_ms?: integer|false, slot?: string}
+---@return fun() unsubscribe
+function Ctx:once(event, fn, opts) end
+--- Run `fn` once after `ms`; cancelled when the plugin is disposed (Cordis `timer`). Errors are
+--- shown in the UI.
+---@param ms number
+---@param fn async fun()
+---@return mare.Task
+function Ctx:after(ms, fn) end
+--- Run `fn` every `ms` until it returns false or the plugin is disposed. Errors are shown in the
+--- UI (the timer keeps going).
+---@param ms number
+---@param fn async fun(): boolean?
+---@return mare.Task
+function Ctx:every(ms, fn) end
+---@async
+---@param event string
+function Ctx:emit(event, ...) end
+--- Emit in listener order and raise when a listener fails or times out. Uses the policy listener
+--- timeout (`timeout_ms = false` allows an interactive wait); `emit` remains best-effort.
+---@async
+---@param event string
+---@param ... any
+function Ctx:emit_checked(event, ...) end
+---@async
+---@param event string
+---@return any first non-nil listener result
+function Ctx:bail(event, ...) end
+--- Security dispatch (SPEC §3.2 `policy`): listeners run in order (priority, then registration)
+--- and the **first deny stops it** (final); otherwise ask > allow. Errors, timeouts,
+--- cancellation and invalid votes count as deny. Used for `tool/before`, `tool/approval`,
+--- `net/approval`. A vote is nil (no objection), "allow" | "deny" | "ask", or a mare.PolicyVote
+--- table with only known fields (unknown decisions or fields = invalid = deny). Votes never
+--- rewrite: `arguments` in a vote is invalid (deny) — rewriting happens before, in `tool/rewrite`.
+---@async
+---@param event string
+---@return {decision: "allow"|"ask"|"deny", reason?: string, reasons: {plugin: string, decision: string, reason?: string}[], grant?: "allow"|"allow_session"|"allow_amend", abort?: true, unavailable?: true, amendment?: table, sandbox?: any, block?: string}
+function Ctx:policy(event, ...) end
+--- Strict rewrite chain (`tool/rewrite`): each listener gets a copy of the call with the
+--- arguments so far and returns nil (keep) or new arguments. An error, timeout or non-table
+--- result fails the rewrite (the call is refused).
+---@async
+---@param event string
+---@param call {id?: string, name: string, arguments: table}
+---@return table? arguments
+---@return string? error
+function Ctx:rewrite(event, call) end
+---@param event string
+---@return boolean
+function Ctx:has_listeners(event) end
+--- Wait until no plugin reload is in progress.
+---@async
+function Ctx:reload_barrier() end
+--- Add a point to the /profile timeline.
+---@param label string
+function Ctx:profile_mark(label) end
+---@async
+---@param event string
+---@param value any
+---@return any
+function Ctx:waterfall(event, value, ...) end
+--- Provide a service. Methods are called as impl.method(impl, caller_ctx, ...).
+---@param name string
+---@param impl table
+function Ctx:provide(name, impl) end
+---@param name string
+---@return table|nil proxy
+function Ctx:inject(name) end
+---@param name string
+---@return table|nil raw implementation
+function Ctx:service(name) end
+--- Follow a service without depending on it (Cordis `ctx.inject`): `fn(svc, scope)` runs now if
+--- the service is available, and again whenever a new provider of it starts (a reload, a
+--- shadowing override, a fallback). `svc` is the service bound to `scope`, a child ctx of this
+--- one: whatever `fn` registers through `svc` or `scope` is withdrawn when that provider goes
+--- away, before the next run, and when this ctx is disposed. This plugin is not reloaded with
+--- the provider. `fn` runs synchronously (no yielding; use `scope:spawn` for async work); an
+--- error of the first run is raised here, later ones are reported as the plugin's problem.
+---@param name string
+---@param fn fun(svc: table, scope: mare.Ctx)
+---@return fun() stop stop following and withdraw the current run's registrations
+function Ctx:with_service(name, fn) end
+---@param fn fun()
+function Ctx:on_dispose(fn) end
+---@param fn async fun(...)
+---@return mare.Task
+function Ctx:spawn(fn, ...) end
+---@param level "debug"|"info"|"warn"|"error"
+---@param msg string
+function Ctx:log(level, msg) end
+---@async
+---@param name? string
+---@return string[]
+function Ctx:reload(name) end
+---@return {name: string, origin: string, active: boolean}[]
+function Ctx:plugins() end
+---@return string[]
+function Ctx:problems() end
+
+---@class mare.ToolDef
+---@field description string|fun(model: table, mode: string): string
+---@field parameters table|fun(model: table, mode: string): table JSON schema
+---@field execute async fun(args: table, tctx: {cancel: mare.Token, update?: fun(partial: table), cwd: string, call_id: string, idempotency_key: string}): table|string
+---@field readonly? boolean no side effects: consecutive read-only calls run in parallel
+---@field side_effect? "read"|"write"|"external" SPEC §3.6 (default: "read" when readonly, else "external"); write = local files only, external = anything beyond them (shell, network, git push)
+---@field idempotent? boolean safe to run twice (default: true only for read); a side-effecting non-idempotent call that crashed mid-way resumes as outcome_unknown, never replayed
+---@field unconfined? boolean runs outside this process (MCP, RPC host): the local sandbox can't confine it; the permissions layer requires approval under safe/auto
+---@field snippet? string one line for the system prompt's tool list
+---@field guidelines? string[] rules added to the system prompt
+---@field summary? fun(args: table): string e.g. "Read(src/main.rs)"
+---@field render? fun(args: table, result: table, expanded: boolean): mare.Node
+---@field enabled? fun(model: table, edit_mode: string): boolean
+---@field timeout_ms? number
+---@field freeform? {description?: string, syntax?: "lark"|"regex", definition: string} grammar form; providers that support custom tools (OpenAI Responses) declare it instead of `parameters`, the raw input arrives as `args.input`
+
+---@class mare.RateLimitWindow
+---@field used_percent number
+---@field window_minutes? number
+---@field reset_at? number unix seconds
+
+---@class mare.RateLimits event `llm/rate-limits`: {provider: string, limits: mare.RateLimits}
+---@field primary? mare.RateLimitWindow
+---@field secondary? mare.RateLimitWindow
+---@field credits? string
+---@field reached? string
+
+--- What a wire tells other plugins about itself (`llm:register_wire`).
+---@class mare.WireDescribe
+---@field route? string the params route its requests use (`llm:apply_params(…, route)`)
+---@field path? string appended to a gateway route's address ("/responses", "/v1/messages")
+---@field auth? string[] the key styles it sends, the default first ("bearer", "x-api-key")
+
+---@class mare.PluginDef
+---@field name string
+---@field inject? string[] required services
+---@field optional? string[] optional services (applied after their providers)
+---@field provide? string[]
+--- What kind of plugin it is, read without running it. `"provider"`: a model provider —
+--- `mare.builtins.profile = "minimal"` keeps every built-in tagged so. `mare.plugins.declaring
+--- ("tags", tag)` lists the plugins with a tag.
+---@field tags? string[]
+--- The llm wire formats it registers (`llm:register_wire`), read without running it: a route over
+--- a wire that isn't registered blames this plugin (`llm:wire_owner`), also while it is off.
+---@field wires? string[]
+--- true: if this plugin fails to start, every request is refused (with the reason) until a full
+--- `/reload` succeeds — as for any plugin responsible for an essential service (agent, llm,
+--- tools, permissions, session: declared in `provide`, provided at runtime, or inherited from the
+--- definition it overrides) and plugins from packages. Otherwise a failure only warns and
+--- requests continue without it.
+---@field required? boolean
+--- true: this definition may replace a same-name built-in (or other lower-precedence) plugin.
+--- Without it the definition is not loaded and the earlier one stays; the error names the two
+--- fixes (`override = true`, or `mare.builtins.disable { name }`). `/plugins` and `mare doctor`
+--- show "overrides built-in <name>".
+---@field override? boolean
+---@field config? table defaults; overridden by [plugins.<name>] in config.toml
+---@field apply? async fun(ctx: mare.Ctx, cfg: table)
