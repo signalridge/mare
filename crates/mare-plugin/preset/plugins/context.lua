@@ -77,8 +77,13 @@ return {
 		project_root_markers = { ".git" }, -- Codex default; {} = only the cwd
 		project_doc_max_bytes = 32 * 1024, -- Codex DEFAULT_PROJECT_DOC_MAX_BYTES
 		skill_dirs = { "~/.config/mare/skills", "~/.agents/skills", ".mare/skills", ".agents/skills" },
-		append = nil, -- extra text appended to the system prompt
-		system = nil, -- replace the preamble entirely
+		-- "" = unset (a string default, so `mare.plugin("context", { … })` knows these keys)
+		append = "", -- extra text appended to the system prompt (with APPEND_SYSTEM.md)
+		-- the whole system prompt, verbatim, like SYSTEM.md: no default section is sent, the
+		-- sandbox and untrusted-content ones included (dsh complete section; SPEC §3.3)
+		system = "",
+		persona = "", -- replaces only the identity line; `{{model}}` etc. are interpolated
+
 		-- prompt templates (pi prompt-templates.md): `<dir>/<name>.md` → `/name`; project ones
 		-- (relative paths) load only in trusted projects (SPEC §3.3)
 		-- (nil = `<config dir>/prompts` plus `.mare/prompts`)
@@ -136,6 +141,11 @@ return {
 		end
 		function context.invalidate(_, _)
 			cache = nil
+		end
+		--- "system prompt replaced by <source> — …" while SYSTEM.md or `system` replaces the
+		--- default prompt (doctor, /status), else nil
+		function context.replaced(_, _)
+			return D.replaced()
 		end
 
 		-- a sub-agent's own name: its prompt is assembled for it unless a caller names another
