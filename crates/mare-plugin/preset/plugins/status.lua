@@ -221,20 +221,29 @@ return {
 						st.pending = s
 						if not st.timer then
 							st.timer = true
+							-- one run of a hook at a time: a change that arrives while it runs waits
+							-- for it, so the hook receives states in order and the last one it gets
+							-- is the latest (overlapping runs could finish in either order)
 							ctx:spawn(function()
-								local wait = (st.last + (h.throttle_ms or cfg.throttle_ms)) - mare.task.clock()
-								if wait > 0 then
-									mare.task.sleep(wait)
+								while st.pending do
+									local wait = (st.last + (h.throttle_ms or cfg.throttle_ms)) - mare.task.clock()
+									if wait > 0 then
+										mare.task.sleep(wait)
+									end
+									local latest = st.pending
+									st.pending = nil
+									-- compare with what the hook last *received*: a burst that ends
+									-- where it started (idle → blocked → idle) delivers nothing new
+									local lkey = latest.state .. "\0" .. (latest.message or "")
+									if lkey ~= st.delivered then
+										st.delivered, st.last = lkey, mare.task.clock()
+										local ok, err = pcall(run_hook, h, latest)
+										if not ok then
+											ctx:log("warn", "status hook: " .. tostring(err))
+										end
+									end
 								end
-								local latest = st.pending
-								st.pending, st.timer = nil, nil
-								-- compare with what the hook last *received*: a burst that ends where it
-								-- started (idle → blocked → idle) delivers nothing new
-								local lkey = latest and (latest.state .. "\0" .. (latest.message or ""))
-								if latest and lkey ~= st.delivered then
-									st.delivered, st.last = lkey, mare.task.clock()
-									run_hook(h, latest)
-								end
+								st.timer = nil
 							end)
 						end
 					end
