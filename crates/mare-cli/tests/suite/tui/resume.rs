@@ -398,16 +398,19 @@ async fn resume_looks_switch_with_ctrl_l_and_ctrl_e_expands_a_row() {
         write_two_sessions(&t._env);
         t.submit("/resume").await;
         let body = |l: &str| l.trim_start_matches(['│', ' ']).to_string();
+        // "This project": the session ran in the project's own directory, so no directory
+        let two_rows = |next: &str| {
+            let b = body(next);
+            b.trim_end_matches(['│', ' ']).ends_with("· sa") && !b.contains('⌁')
+        };
         t.until("two rows per session", |s| {
-            row_and_next(s, "refactor the parser").is_some_and(|(_, next)| body(&next).contains(" · sa · "))
+            row_and_next(s, "refactor the parser").is_some_and(|(_, next)| two_rows(&next))
         })
         .await;
         t.ctrl('l');
         t.until("one row per session", |s| {
             row_and_next(s, "refactor the parser").is_some_and(|(row, next)| {
-                row.contains("just now")
-                    && row.trim_end_matches(['│', ' ']).ends_with("sa")
-                    && !body(&next).contains(" · sa · ")
+                row.contains("just now") && row.trim_end_matches(['│', ' ']).ends_with("sa") && !two_rows(&next)
             })
         })
         .await;
@@ -418,7 +421,13 @@ async fn resume_looks_switch_with_ctrl_l_and_ctrl_e_expands_a_row() {
         .await;
         t.ctrl('l');
         t.until("back to two rows", |s| {
-            row_and_next(s, "refactor the parser").is_some_and(|(_, next)| body(&next).contains(" · sa · "))
+            row_and_next(s, "refactor the parser").is_some_and(|(_, next)| two_rows(&next))
+        })
+        .await;
+        // "All": where each session ran
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.until("the directory in All", |s| {
+            row_and_next(s, "refactor the parser").is_some_and(|(_, next)| body(&next).contains("· sa · ⌁ "))
         })
         .await;
         t.ctrl('e');

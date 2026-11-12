@@ -284,6 +284,41 @@ return function(deps)
 		return found
 	end
 
+	--- the root of this project (the nearest ancestor holding `.git`, else the directory itself —
+	--- the index's `project_root` rule): "This project" rows show only where they differ from it
+	local root_cache
+	local function project_root()
+		if root_cache == nil then
+			local d = mare.cwd
+			root_cache = d
+			while d and d ~= "" do
+				if mare.fs.exists(d .. "/.git") then
+					root_cache = d
+					break
+				end
+				local up = d:match("^(.*)[/\\][^/\\]+$")
+				if not up or up == d then
+					break
+				end
+				d = up ~= "" and up or nil
+			end
+		end
+		return root_cache
+	end
+
+	--- the columns a row has in the list (the select popup's rule: 2/5 of a wide popup next to
+	--- the preview by default, the picker's `split` here; less the borders and padding)
+	local function list_width()
+		local w = ui.width() or 80
+		local split = cfg.picker_split or { ratio = 0.5, min = 76 }
+		if w >= 84 then
+			local pop = math.max(20, math.min(140, w - 2))
+			local lw = math.max(math.floor(pop * (split.ratio or 0.4)), split.min or 24)
+			return math.max(24, math.min(lw, pop - 21)) - 4
+		end
+		return math.max(20, math.min(96, w - 4)) - 4
+	end
+
 	--- `[updated] created · [all] named` — the sort and the filter (Codex
 	--- resume_picker.rs:1939-2025: the current value in brackets; without its `Sort:` / `Filter:`
 	--- labels so both fit an 80-column top border), at the right end of the picker's top border
@@ -436,6 +471,8 @@ return function(deps)
 			local look = {
 				rows = R.look(view.style, cfg),
 				wide = (ui.width() or 0) >= 84,
+				width = list_width(),
+				base = project_root(),
 				segments = cfg.picker_segments,
 				expanded = st.expanded,
 				short = short_map(),

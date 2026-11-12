@@ -5,7 +5,7 @@ expression: t.snap().await
   ╭─ Resume session  This project │ All ─── [updated] created · [all] named ─╮
   │ / flaky▏                                                                 │
   │   fix the flaky test                                                     │
-  │   just now · sb · ⌁ <tmp> │
+  │   just now · sb                                                          │
   ╰───────────────────────────────────────────────────────────────── 1 of 1 ─╯
 ╭──────────────────────────────────────────────────────────────────────────────╮
 │ ❯ Ask mare anything… (@ files, / commands)                                   │

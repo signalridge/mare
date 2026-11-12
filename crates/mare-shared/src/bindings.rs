@@ -197,6 +197,41 @@ impl Keymap {
     }
 }
 
+/// A canonical key (`ctrl+t`, `alt+left`, `esc`) as a hint shows it — `Ctrl+T`, `Alt+←`, `Esc`:
+/// modifiers and named keys capitalised, a single letter upper-cased, arrows as glyphs. The same
+/// rules as the `/keys` list (`commands/keys.lua` `M.pretty`), so every label built from
+/// `keys_for` reads alike.
+pub fn key_label(key: &str) -> String {
+    let parts: Vec<&str> = key.split('+').collect();
+    let last = parts.len().saturating_sub(1);
+    parts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| match *p {
+            "ctrl" => "Ctrl".to_string(),
+            "alt" => "Alt".to_string(),
+            "shift" => "Shift".to_string(),
+            "super" => "Super".to_string(),
+            "esc" => "Esc".to_string(),
+            "enter" => "Enter".to_string(),
+            "tab" => "Tab".to_string(),
+            "space" => "Space".to_string(),
+            "backspace" => "Backspace".to_string(),
+            "pageup" => "PageUp".to_string(),
+            "pagedown" => "PageDown".to_string(),
+            "home" => "Home".to_string(),
+            "end" => "End".to_string(),
+            "left" => "←".to_string(),
+            "right" => "→".to_string(),
+            "up" => "↑".to_string(),
+            "down" => "↓".to_string(),
+            p if i == last && p.chars().count() == 1 => p.to_uppercase(),
+            p => p.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +275,14 @@ mod tests {
         assert_eq!(try_(EDITOR_EMPTY), ["keymap-help", "user"]);
         assert_eq!(try_(EDITOR_EMPTY | COMPLETION_OPEN), ["user"], "a negated predicate");
         assert_eq!(try_(0), ["user"], "a missing predicate");
+    }
+
+    #[test]
+    fn key_labels_read_like_the_keys_list() {
+        assert_eq!(key_label("ctrl+t"), "Ctrl+T");
+        assert_eq!(key_label("alt+left"), "Alt+←");
+        assert_eq!(key_label("esc"), "Esc");
+        assert_eq!(key_label("q"), "Q");
     }
 
     #[test]

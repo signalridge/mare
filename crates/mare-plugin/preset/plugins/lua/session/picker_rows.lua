@@ -194,19 +194,39 @@ return function(deps)
 		end,
 		-- the directory dim, its last component brighter (snacks.nvim picker/format.lua:87-105,
 		-- Telescope's path_display), after Codex's ⌁ (resume_picker.rs:74-75)
-		dir = function(s)
+		-- where it ran, by tab (user decision 2026-11-12): in "This project" nothing for the
+		-- project's own directory, else what differs — the subdirectory (`sub/dir`) or, for
+		-- another root (a worktree), its name; in "All" the `~`-relative path. Shortened first
+		-- when the row is too long, from the left (the end of a path says most)
+		dir = function(s, info)
 			if not s.cwd then
 				return nil
 			end
-			local p = ui.display_path(s.cwd, 40)
-			local head, base = p:match("^(.*[/\\])([^/\\]+)$")
-			if not base then
-				return { { "⌁ ", "MareDim" }, { p, "MareMuted" } }
+			local p
+			if info.all then
+				p = ui.display_path(s.cwd, 0)
+			else
+				local base = info.base
+				if not base or s.cwd == base then
+					return nil
+				end
+				local sep = s.cwd:sub(#base + 1, #base + 1)
+				if s.cwd:sub(1, #base) == base and (sep == "/" or sep == "\\") then
+					p = s.cwd:sub(#base + 2)
+				else
+					p = (s.project_root or s.cwd):match("([^/\\]+)[/\\]*$") or s.cwd
+				end
 			end
-			return { { "⌁ ", "MareDim" }, { head, "MareDim" }, { base, "MareMuted" } }
+			local head, tail = p:match("^(.*[/\\])([^/\\]+)$")
+			local parts = tail and { { "⌁ ", "MareDim" }, { head, "MareDim" }, { tail, "MareMuted" } }
+				or { { "⌁ ", "MareDim" }, { p, "MareMuted" } }
+			parts.shrink = true
+			return parts
 		end,
+		-- the branch whole: it is what tells sessions of one directory apart (the directory gives
+		-- way first)
 		branch = function(s)
-			return s.git_branch and mare.text.trunc_width(s.git_branch, 24), "MareMuted"
+			return s.git_branch, "MareMuted"
 		end,
 		messages = function(s)
 			return s.messages and (s.messages .. " msgs"), "MareDim"
@@ -228,7 +248,8 @@ return function(deps)
 		local segs = look.segments or {}
 		local lines = {}
 		for _, names in ipairs(look.rows or LOOKS.comfortable) do
-			local spans = {}
+			local spans, texts = {}, {}
+			local shrink -- the spans of the segment that gives way when the row is too long
 			for _, name in ipairs(names) do
 				local f = segs[name] or SEGMENTS[name]
 				local text, hl
@@ -242,9 +263,15 @@ return function(deps)
 				if type(text) == "table" and #text > 0 then
 					if #spans > 0 then
 						spans[#spans + 1] = ui.Span(names.sep or "  "):hl("MareSubtle")
+						texts[#texts + 1] = names.sep or "  "
 					end
+					local first = #spans + 1
 					for _, p in ipairs(text) do
 						spans[#spans + 1] = p[2] and ui.Span(p[1]):hl(p[2]) or ui.Span(p[1])
+						texts[#texts + 1] = p[1]
+					end
+					if text.shrink and not shrink then
+						shrink = { from = first, parts = text }
 					end
 				end
 			end
@@ -252,6 +279,39 @@ return function(deps)
 				local lead = "  "
 				if depth > 0 then
 					lead = string.rep("  ", depth - 1) .. (#lines == 0 and "  ↳ " or "    ")
+				end
+				-- too long for the list: the shrinkable segment keeps its end (`…/a/b`), so what
+				-- follows it (the branch) stays whole
+				if shrink and look.width then
+					local used = mare.text.width(lead)
+					for _, t in ipairs(texts) do
+						used = used + mare.text.width(t)
+					end
+					local over = used - look.width
+					if over > 0 then
+						local p = shrink.parts
+						local icon, body = p[1][1], ""
+						for k = 2, #p do
+							body = body .. p[k][1]
+						end
+						local keep = math.max(1, mare.text.width(body) - over - 1)
+						-- the last `keep` columns of the body
+						local chars = {}
+						for _, c in utf8.codes(body) do
+							chars[#chars + 1] = utf8.char(c)
+						end
+						local tailw, k0 = 0, #chars + 1
+						while k0 > 1 and tailw + mare.text.width(chars[k0 - 1]) <= keep do
+							k0 = k0 - 1
+							tailw = tailw + mare.text.width(chars[k0])
+						end
+						local cut = "…" .. table.concat(chars, "", k0)
+						for k = #p, 1, -1 do
+							table.remove(spans, shrink.from + k - 1)
+						end
+						table.insert(spans, shrink.from, ui.Span(icon):hl(p[1][2]))
+						table.insert(spans, shrink.from + 1, ui.Span(cut):hl("MareMuted"))
+					end
 				end
 				table.insert(spans, 1, ui.Span(lead))
 				lines[#lines + 1] = ui.Line(spans)
@@ -382,6 +442,8 @@ return function(deps)
 				open = s.id and (marks.open or {})[s.id],
 				crashed = (marks.crashed or {})[s.path],
 				short = (look.short or {})[s.id or ""] or string.sub(s.id or "?", 1, 8),
+				all = show_cwd,
+				base = look.base,
 			}
 			local mark = SEGMENTS.mark(s, info)
 			local indent = r.depth > 0 and (string.rep("  ", r.depth - 1) .. "  ↳ ") or "  "

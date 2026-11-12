@@ -118,7 +118,9 @@ impl App {
             let keys: Vec<String> = k
                 .actions
                 .iter()
-                .filter_map(|a| self.keymap.keys_for(a, Layer::Transcript).first().map(|k| pretty_key(k)))
+                .filter_map(|a| {
+                    self.keymap.keys_for(a, Layer::Transcript).first().map(|k| mare_shared::bindings::key_label(k))
+                })
                 .collect();
             if !keys.is_empty() {
                 parts.push(format!("{} {}", keys.join("/"), k.label));
@@ -358,25 +360,4 @@ impl App {
         let skipped = boxed.len() - shown;
         cursor.and_then(|(r, c)| (r + 1).checked_sub(skipped).map(|r| (top + r, x + 2 + c)))
     }
-}
-
-/// A key as a header shows it: `esc` → `Esc`, `alt+left` → `Alt+←`.
-fn pretty_key(k: &str) -> String {
-    k.split('+')
-        .map(|p| match p {
-            "esc" => "Esc".to_string(),
-            "left" => "←".to_string(),
-            "right" => "→".to_string(),
-            "up" => "↑".to_string(),
-            "down" => "↓".to_string(),
-            "enter" => "Enter".to_string(),
-            "tab" => "Tab".to_string(),
-            "space" => "Space".to_string(),
-            "alt" => "Alt".to_string(),
-            "ctrl" => "Ctrl".to_string(),
-            "shift" => "Shift".to_string(),
-            other => other.to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join("+")
 }
