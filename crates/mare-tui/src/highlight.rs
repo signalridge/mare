@@ -212,32 +212,98 @@ fn highlight_uncached(code: &str, lang: &str, theme: &Theme, light: bool) -> Vec
         },
     };
     let mut h = HighlightLines::new(syntax, syn_theme(light));
-    let mut out = Vec::new();
-    for raw in code.split_inclusive('\n') {
-        let line_src = expand_tabs(raw);
-        match h.highlight_line(&line_src, ss) {
-            Ok(regions) => {
-                let mut line = Line::empty();
-                for (st, text) in regions {
-                    let text = text.trim_end_matches(['\n', '\r']);
-                    if text.is_empty() {
-                        continue;
-                    }
-                    let mut s = Style::new().fg(convert_color(st.foreground));
-                    if st.font_style.contains(FontStyle::BOLD) {
-                        s = s.bold();
-                    }
-                    if st.font_style.contains(FontStyle::ITALIC) {
-                        s = s.italic();
-                    }
-                    line.push(Span::styled(text, s));
+    code.split_inclusive('\n').map(|raw| highlight_one(&mut h, ss, raw)).collect()
+}
+
+fn highlight_one(h: &mut HighlightLines<'_>, ss: &SyntaxSet, raw: &str) -> Line {
+    let line_src = expand_tabs(raw);
+    match h.highlight_line(&line_src, ss) {
+        Ok(regions) => {
+            let mut line = Line::empty();
+            for (st, text) in regions {
+                let text = text.trim_end_matches(['\n', '\r']);
+                if text.is_empty() {
+                    continue;
                 }
-                out.push(line);
+                let mut s = Style::new().fg(convert_color(st.foreground));
+                if st.font_style.contains(FontStyle::BOLD) {
+                    s = s.bold();
+                }
+                if st.font_style.contains(FontStyle::ITALIC) {
+                    s = s.italic();
+                }
+                line.push(Span::styled(text, s));
             }
-            Err(_) => out.push(Line::raw(line_src.trim_end_matches(['\n', '\r']))),
+            line
         }
+        Err(_) => Line::raw(line_src.trim_end_matches(['\n', '\r'])),
     }
-    out
+}
+
+/// Per-stream highlighter for an append-only, still-open code block.
+#[derive(Default)]
+pub(crate) struct StreamingHighlight {
+    active: Option<HighlightCheckpoint>,
+}
+
+struct HighlightCheckpoint {
+    lang: String,
+    light: bool,
+    source: String,
+    completed: usize,
+    set: &'static SyntaxSet,
+    state: (syntect::highlighting::HighlightState, syntect::parsing::ParseState),
+    lines: Vec<Line>,
+}
+
+impl StreamingHighlight {
+    pub(crate) fn highlight(&mut self, code: &str, lang: &str, theme: &Theme) -> Vec<Line> {
+        let light = is_light(theme);
+        if matches!(lang.trim().to_ascii_lowercase().as_str(), "diff" | "patch" | "udiff") {
+            self.active = None;
+            return highlight(code, lang, theme);
+        }
+        let fresh =
+            self.active.as_ref().is_some_and(|c| c.lang == lang && c.light == light && code.starts_with(&c.source));
+        if !fresh {
+            let (set, syntax) = match find_syntax(lang) {
+                Some(s) => (syntax_set(), s),
+                None => match find_in_full(lang) {
+                    Some(s) => (full_syntax_set(), s),
+                    None => {
+                        self.active = None;
+                        return highlight(code, lang, theme);
+                    }
+                },
+            };
+            let state = HighlightLines::new(syntax, syn_theme(light)).state();
+            self.active = Some(HighlightCheckpoint {
+                lang: lang.to_owned(),
+                light,
+                source: String::new(),
+                completed: 0,
+                set,
+                state,
+                lines: Vec::new(),
+            });
+        }
+        let c = self.active.as_mut().expect("initialized above");
+        let end = code.rfind('\n').map_or(0, |n| n + 1);
+        let mut h = HighlightLines::from_state(syn_theme(light), c.state.0.clone(), c.state.1.clone());
+        for raw in code[c.completed..end].split_inclusive('\n') {
+            c.lines.push(highlight_one(&mut h, c.set, raw));
+        }
+        c.state = h.state();
+        c.completed = end;
+        c.source.clear();
+        c.source.push_str(code);
+        let mut lines = c.lines.clone();
+        if end < code.len() {
+            let mut h = HighlightLines::from_state(syn_theme(light), c.state.0.clone(), c.state.1.clone());
+            lines.push(highlight_one(&mut h, c.set, &code[end..]));
+        }
+        lines
+    }
 }
 
 /// Highlight a single line using the syntax guessed from a file path (stateless; good enough for diffs).

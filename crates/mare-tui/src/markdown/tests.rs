@@ -206,3 +206,50 @@ fn unchanged_stream_frame_cache_tracks_content_width_and_theme() {
     sm.drop_cache();
     check(&mut sm, 24, &theme);
 }
+
+#[test]
+fn incremental_code_highlighting_matches_fresh_streams() {
+    let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut theme = Theme::default();
+    theme.md.code_line_numbers = true;
+    for doc in [
+        "intro\n\n```rust\n/* multi\nline */\nlet s = \"héllo\\nworld\";\n\tlet x = 1;\n```\n",
+        "> ```python\n> def greet():\n>     return 'hi'\n> ```\n",
+        "```diff\n-old\n+new\n```\n",
+        "```unknown-language-xyz\nhello\r\nworld\r\n```\n",
+    ] {
+        let mut streamed = StreamingMarkdown::new();
+        for (i, ch) in doc.char_indices() {
+            streamed.push(&doc[i..i + ch.len_utf8()]);
+            let mut fresh = StreamingMarkdown::new();
+            fresh.set_text(streamed.text());
+            for width in [23, 70] {
+                assert_eq!(streamed.render(width, &theme), fresh.render(width, &theme), "at {i} in {doc:?}");
+            }
+        }
+        streamed.set_text("```rust\nlet x = 1;\nlet z = 3;");
+        let _ = streamed.render(40, &theme);
+        streamed.set_text("```rust\nlet y = 2;\nlet z = 3;");
+        let mut fresh = StreamingMarkdown::new();
+        fresh.set_text(streamed.text());
+        assert_eq!(streamed.render(40, &theme), fresh.render(40, &theme), "same-length replacement");
+    }
+}
+
+#[test]
+fn incremental_code_styles_match_the_full_renderer_at_every_character() {
+    let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut dark = Theme::default();
+    dark.md.code_line_numbers = true;
+    let mut light = dark.clone();
+    light.set_style("md.code_block", Style::new().bg(Color::Rgb(240, 240, 240)));
+    let doc = "```rust\n/* multi\nline */\nlet s = \"héllo\\nworld\";\r\n\tlet x = 1;\n```\n";
+    for theme in [&dark, &light] {
+        let mut sm = StreamingMarkdown::new();
+        for (i, ch) in doc.char_indices() {
+            let text = &doc[i..i + ch.len_utf8()];
+            sm.push(text);
+            assert_eq!(sm.render(40, theme), render_markdown(sm.text(), 40, theme), "at {i}");
+        }
+    }
+}

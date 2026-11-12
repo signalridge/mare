@@ -56,6 +56,15 @@ type Ev<'a> = (Event<'a>, std::ops::Range<usize>);
 /// The body and the footnote definitions of `src`, rendered separately so a streaming message
 /// can keep its footnotes after the still-growing tail.
 fn render_parts(src: &str, width: usize, theme: &Theme) -> (Vec<Line>, Vec<Line>) {
+    render_parts_streaming(src, width, theme, None)
+}
+
+fn render_parts_streaming(
+    src: &str,
+    width: usize,
+    theme: &Theme,
+    mut highlight: Option<&mut super::highlight::StreamingHighlight>,
+) -> (Vec<Line>, Vec<Line>) {
     let width = width.max(4);
     let events = loose_footnote_refs(Parser::new_ext(src, options()).into_offset_iter().collect());
     let (mut body, mut notes) = (Vec::new(), Vec::new());
@@ -71,11 +80,19 @@ fn render_parts(src: &str, width: usize, theme: &Theme) -> (Vec<Line>, Vec<Line>
         }
         if into_notes { notes.push((ev, range)) } else { body.push((ev, range)) }
     }
-    (run(&body, width, theme, src), run(&notes, width, theme, src))
+    let body = run(&body, width, theme, src, highlight.as_deref_mut());
+    let notes = run(&notes, width, theme, src, highlight);
+    (body, notes)
 }
 
-fn run(events: &[Ev], width: usize, theme: &Theme, src: &str) -> Vec<Line> {
-    let mut r = Renderer::new(width, theme, src);
+fn run(
+    events: &[Ev],
+    width: usize,
+    theme: &Theme,
+    src: &str,
+    highlight: Option<&mut super::highlight::StreamingHighlight>,
+) -> Vec<Line> {
+    let mut r = Renderer::new(width, theme, src, highlight);
     for i in 0..events.len() {
         let (ev, range) = events[i].clone();
         if let Event::Start(Tag::List(Some(_))) = &ev {
@@ -224,6 +241,7 @@ struct Renderer<'t> {
     code: Option<(String, String)>, // (lang, text)
     /// the open code block has no closing fence yet (it's streaming)
     code_open: bool,
+    highlight: Option<&'t mut super::highlight::StreamingHighlight>,
     table: Option<TableState>,
     links: Vec<Link>,
     /// a local Markdown image being shown: its path (alt text is not printed)
@@ -231,7 +249,12 @@ struct Renderer<'t> {
 }
 
 impl<'t> Renderer<'t> {
-    fn new(width: usize, theme: &'t Theme, src: &'t str) -> Self {
+    fn new(
+        width: usize,
+        theme: &'t Theme,
+        src: &'t str,
+        highlight: Option<&'t mut super::highlight::StreamingHighlight>,
+    ) -> Self {
         Renderer {
             width,
             theme,
@@ -247,6 +270,7 @@ impl<'t> Renderer<'t> {
             pending_blank: false,
             code: None,
             code_open: false,
+            highlight,
             table: None,
             links: Vec::new(),
             image: None,

@@ -10,7 +10,14 @@ impl Renderer<'_> {
         let avail = self.avail();
         let bg = self.theme.style("md.code_block").bg.or(self.theme.style("code_bg").bg);
         let card = self.st("md.code_block");
-        let mut lines = highlight(text, lang, self.theme);
+        let mut lines = if streaming {
+            match self.highlight.as_deref_mut() {
+                Some(h) => h.highlight(text, lang, self.theme),
+                None => highlight(text, lang, self.theme),
+            }
+        } else {
+            highlight(text, lang, self.theme)
+        };
         if lines.is_empty() {
             lines.push(Line::empty());
         }

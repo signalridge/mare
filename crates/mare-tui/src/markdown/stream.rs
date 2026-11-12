@@ -71,6 +71,7 @@ pub struct StreamingMarkdown {
     cache_theme_gen: u64,
     /// The tail and notes for an unchanged frame; unstable images must never enter this cache.
     frame: Option<Vec<Line>>,
+    highlight: super::super::highlight::StreamingHighlight,
 }
 
 impl StreamingMarkdown {
@@ -81,6 +82,9 @@ impl StreamingMarkdown {
     pub fn set_text(&mut self, src: &str) {
         if self.text != src {
             self.frame = None;
+            if !src.starts_with(&self.text) {
+                self.highlight = Default::default();
+            }
         }
         if !src.starts_with(&self.text[..self.cache_src_len.min(self.text.len())]) {
             self.cache_src_len = 0;
@@ -109,6 +113,7 @@ impl StreamingMarkdown {
         self.cache_width = 0;
         self.cache_theme = None;
         self.frame = None;
+        self.highlight = Default::default();
     }
 
     /// Lines (from the last `render`) that belong to the stable prefix and won't change.
@@ -171,7 +176,7 @@ impl StreamingMarkdown {
             self.cache_width = 0;
         }
         // footnotes stay after the growing tail: at the end of the answer (SPEC §6.5.3)
-        let (tail, tail_notes) = render_parts(&self.text[split..], width, theme);
+        let (tail, tail_notes) = render_parts_streaming(&self.text[split..], width, theme, Some(&mut self.highlight));
         let mut rest = tail;
         let mut notes = self.cache_notes.clone();
         join_blocks(&mut notes, tail_notes);
