@@ -203,7 +203,7 @@ impl Vt {
 
     /// Whether select mode (mouse reporting) is on.
     pub fn selecting(&self) -> bool {
-        self.app.select.is_some()
+        self.app.select.active()
     }
 
     /// Run a keymap action as its key would.

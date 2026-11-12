@@ -78,9 +78,7 @@ impl App {
             working_cache: Default::default(),
             frame_cache: Default::default(),
             confirm_cache: Default::default(),
-            select: None,
-            sel_live: vec![],
-            sel_top: 1,
+            select: SelectMode::new(),
         };
         app.renderer.height = h as usize;
         app

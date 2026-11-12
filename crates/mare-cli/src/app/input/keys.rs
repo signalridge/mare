@@ -93,10 +93,10 @@ impl App {
             "suspend" => self.suspend_requested = true,
             // select mode (SPEC §6.5): the mouse selects text in the live area, release copies
             "select-mode" => {
-                if self.select.is_some() {
+                if self.select.active() {
                     self.leave_select_mode();
                 } else {
-                    self.select = Some(Selection::default());
+                    self.select.enter();
                     mare_tui::modes::set_mouse(true);
                 }
             }
@@ -177,7 +177,7 @@ impl App {
         }
         // select mode: Ctrl+C copies a selection (and does nothing else: no clear, no interrupt);
         // Esc leaves it; any other key leaves it and does what it does
-        if self.select.is_some() {
+        if self.select.active() {
             if key.code == KeyCode::Char('c') && key.modifiers == Modifiers::CONTROL && self.copy_selection() {
                 return;
             }

@@ -51,22 +51,51 @@ pub(super) fn highlight_selection(live: &mut [Line], start: (usize, usize), end:
     }
 }
 
-impl App {
-    pub(in crate::app) fn leave_select_mode(&mut self) {
-        self.select = None;
-        self.sel_live.clear();
-        mare_tui::modes::set_mouse(false);
+/// Select mode (SPEC §6.5): mouse reporting on, a drag in the live area selects text and
+/// releasing copies it through the clipboard primitive (OSC 52 included). Written only here
+/// (render records what it drew through [`Self::record`]).
+pub(in crate::app) struct SelectMode {
+    /// the selection while select mode is on
+    pub(in crate::app) sel: Option<Selection>,
+    /// the last drawn live area and its screen top (1-based), kept only in select mode
+    live: Vec<Line>,
+    top: usize,
+}
+
+impl SelectMode {
+    pub(in crate::app) fn new() -> Self {
+        Self { sel: None, live: vec![], top: 1 }
     }
 
-    /// A mouse event in select mode: press anchors, drag extends, release copies the selection
-    /// through the clipboard primitive (native / tmux / OSC 52, SPEC §6.5.2) and leaves the mode.
-    pub(in crate::app) fn handle_mouse(&mut self, m: tty::MouseEvent) {
+    pub(in crate::app) fn active(&self) -> bool {
+        self.sel.is_some()
+    }
+
+    pub(in crate::app) fn enter(&mut self) {
+        self.sel = Some(Selection::default());
+    }
+
+    /// Off: the selection and the kept live area go (the screen top stays).
+    fn leave(&mut self) {
+        self.sel = None;
+        self.live.clear();
+    }
+
+    /// What the frame drew (before the selection's highlight) and the live area's screen top.
+    pub(in crate::app) fn record(&mut self, live: Vec<Line>, top: usize) {
+        self.live = live;
+        self.top = top;
+    }
+
+    /// A mouse event: press anchors, drag extends; true on a release that ends a selection
+    /// (it is to be copied).
+    fn on_mouse(&mut self, m: tty::MouseEvent) -> bool {
         use tty::{MouseButton, MouseEventKind};
-        let Some(sel) = self.select.as_mut() else { return };
+        let Some(sel) = self.sel.as_mut() else { return false };
         // screen row (0-based) → live-area row
-        let top = self.sel_top.max(1) - 1;
-        let Some(row) = (m.row as usize).checked_sub(top) else { return };
-        let row = row.min(self.sel_live.len().saturating_sub(1));
+        let top = self.top.max(1) - 1;
+        let Some(row) = (m.row as usize).checked_sub(top) else { return false };
+        let row = row.min(self.live.len().saturating_sub(1));
         let pos = (row, m.column as usize);
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
@@ -80,20 +109,41 @@ impl App {
             }
             MouseEventKind::Up(MouseButton::Left) => {
                 if sel.anchor.is_none() {
-                    return;
+                    return false;
                 }
                 sel.head = Some(pos);
-                self.copy_selection();
+                return true;
             }
             _ => {}
+        }
+        false
+    }
+
+    /// The selected text, when something is selected.
+    fn text(&self, width: usize) -> Option<String> {
+        let (a, b) = self.sel.and_then(|s| s.range())?;
+        Some(selection_text(&self.live, a, b, width))
+    }
+}
+
+impl App {
+    pub(in crate::app) fn leave_select_mode(&mut self) {
+        self.select.leave();
+        mare_tui::modes::set_mouse(false);
+    }
+
+    /// A mouse event in select mode: press anchors, drag extends, release copies the selection
+    /// through the clipboard primitive (native / tmux / OSC 52, SPEC §6.5.2) and leaves the mode.
+    pub(in crate::app) fn handle_mouse(&mut self, m: tty::MouseEvent) {
+        if self.select.on_mouse(m) {
+            self.copy_selection();
         }
     }
 
     /// Copy the live-area selection, if there is one, and leave select mode (mouse release, or
     /// Ctrl+C while selecting — SPEC §6.8.1, jcode input.rs). `false` when nothing was selected.
     pub(in crate::app) fn copy_selection(&mut self) -> bool {
-        let Some((a, b)) = self.select.and_then(|s| s.range()) else { return false };
-        let text = selection_text(&self.sel_live, a, b, self.width);
+        let Some(text) = self.select.text(self.width) else { return false };
         self.leave_select_mode();
         if text.trim().is_empty() {
             return true;

@@ -50,7 +50,7 @@ use view::modal::Modal;
 use view::notices::Notices;
 use view::scrollback::HeldCommit;
 pub(crate) use view::select_filter::{filter_items, skip_headers};
-use view::selection::Selection;
+use view::selection::SelectMode;
 use view::transcript::{TranscriptCache, TranscriptSearch};
 
 /// Two Ctrl+C presses within this window exit (SPEC §6.8.1: pi, Kimi, jcode, Claude Code).
@@ -182,12 +182,8 @@ struct App {
     working_cache: std::cell::RefCell<Option<(String, Option<Node>)>>,
     frame_cache: std::cell::RefCell<Option<(String, Option<SelectFrame>)>>,
     confirm_cache: std::cell::RefCell<Option<(String, Option<Vec<Line>>)>>,
-    /// select mode (SPEC §6.5): mouse reporting on, a drag in the live area selects text and
-    /// releasing copies it through the clipboard primitive (OSC 52 included)
-    select: Option<Selection>,
-    /// the last drawn live area and its screen top (1-based), kept only in select mode
-    sel_live: Vec<Line>,
-    sel_top: usize,
+    /// select mode (SPEC §6.5): mouse selection in the live area, copied on release
+    select: SelectMode,
 }
 
 impl App {

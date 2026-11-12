@@ -401,17 +401,19 @@ impl App {
         }
         // select mode: keep what's drawn (the text to copy) and where it sits on screen; the
         // selection shows in reverse video
-        if let Some(sel) = self.select {
-            self.sel_live = live.clone();
+        let drawn = self.select.sel.map(|sel| {
+            let drawn = live.clone();
             if let Some((a, b)) = sel.range() {
                 highlight_selection(&mut live, a, b, w);
             }
-        }
+            drawn
+        });
         self.renderer.draw(&commit, &live, cursor);
-        if self.select.is_some() {
+        if let Some(drawn) = drawn {
             // the live area's top row: known from the startup probe; else it sits at the bottom
             // of a filled screen
-            self.sel_top = self.renderer.top().unwrap_or_else(|| self.height.saturating_sub(live.len()) + 1);
+            let top = self.renderer.top().unwrap_or_else(|| self.height.saturating_sub(live.len()) + 1);
+            self.select.record(drawn, top);
         }
     }
 
