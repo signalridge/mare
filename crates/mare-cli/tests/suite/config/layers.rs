@@ -180,6 +180,31 @@ async fn perf_from_env_reaches_the_merged_config() {
     .await
 }
 
+/// SPEC §9.1: `notify` / `scroll_lines` are registered but read by nothing; they are deprecated
+/// before removal (Codex `features/src/lib.rs` legacy notices, Claude Code's settings
+/// deprecations): setting one warns once however often it is set, and still applies.
+#[tokio::test]
+async fn a_deprecated_option_warns_once_and_still_applies() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { notify = 'never' }\nmare.o.notify = 'always'\nmare.o.scroll_lines = 4\n",
+        )
+        .unwrap();
+        let h = env.host().user_config(true).no_session().build().await;
+        let warnings = eval::<Vec<String>>(&h, "return mare.config_warnings()").await;
+        let joined = warnings.join("\n");
+        assert_eq!(joined.matches("option `notify` is unused and will be removed").count(), 1, "{joined}");
+        assert_eq!(joined.matches("option `scroll_lines` is unused and will be removed").count(), 1, "{joined}");
+        assert!(!joined.contains("unknown option"), "{joined}");
+        assert_eq!(h.kernel.config()["notify"], "always");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn watchdog_ms_in_init_lua_warns_but_is_not_a_typo() {
     local(async {

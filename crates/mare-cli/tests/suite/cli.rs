@@ -225,6 +225,31 @@ fn headless_prints_config_warnings_and_strict_config_refuses() {
     assert!(err.contains("--strict-config") && err.contains("scrol_lines"), "{err}");
 }
 
+/// SPEC §3.6 part two.6: a mare started from a tool's shell inherits the outer session's
+/// `MARE_SESSION_MODEL`; that is a fact for the child, not the `MARE_<OPTION>` config layer, so
+/// the nested mare keeps its own init.lua model (with the old `MARE_MODEL` name it took the
+/// outer one, which outranks init.lua).
+#[test]
+fn a_nested_mare_does_not_take_the_injected_session_model_as_its_model() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg = home.path().join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(cfg.join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
+    let out = Command::new(mare_bin())
+        .args(["-p", "--no-session", "hi"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_SESSION_MODEL", "outer-provider/outer-model")
+        .env("MARE_SESSION_EFFORT", "max")
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert_eq!(stdout.trim_end(), "echo: hi", "{stderr}");
+    assert!(!stderr.contains("outer"), "{stderr}");
+}
+
 /// SPEC §3.3: a non-essential plugin that fails to start is a warning on stderr; the headless
 /// run goes on without it.
 #[test]

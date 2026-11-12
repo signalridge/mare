@@ -136,6 +136,9 @@ impl App {
                 None => live.extend(self.blocks[i].render(w, &theme, frame, self.expand_all).into_iter().skip(partial)),
             }
         }
+        // the rows above hold the live stream (held commits, the answer and tools still running): a
+        // card covering most of a row never overlays them (see the cards below)
+        let stream_end = live.len();
         if !live.is_empty() || self.committed > 0 {
             live.push(Line::empty());
         }
@@ -333,6 +336,14 @@ impl App {
         if !self.notices.is_empty() {
             // the rows above the popup that stay on screen
             let budget = pop_top.map(|top| top.saturating_sub(live.len().saturating_sub(max_h)));
+            // a card that covers more than half a row (a narrow terminal, or the widened first-run
+            // card) would hide the live stream: like the working line, the stream is never
+            // covered — such cards sit in rows added above it, only while the live area still
+            // fits on screen, and otherwise wait (Codex and Claude Code never draw a notice over
+            // the transcript: Codex inserts it as a history cell, Claude Code keeps it in the
+            // footer)
+            let covering_budget = (stream_end > 0).then(|| max_h.saturating_sub(live.len()));
+            let mut covering = false;
             let mut deferred = false;
             let cw = (w / 2).clamp(24, 44).min(w);
             // (x, row): a widened first-run card starts further left
@@ -369,13 +380,21 @@ impl App {
                 o.title = vec![Span::styled(format!("{icon} {name}"), theme.style(style))];
                 let x = w.saturating_sub(card_w);
                 let card = frame::boxed(&body, card_w, &o);
-                if budget.is_some_and(|b| cards.len() + card.len() > b) {
+                let covers = x < w / 2;
+                if budget.is_some_and(|b| cards.len() + card.len() > b)
+                    || covers && covering_budget.is_some_and(|b| cards.len() + card.len() > b)
+                {
                     deferred = true;
                     break;
                 }
+                covering |= covers;
                 cards.extend(card.into_iter().map(|l| (x, l)));
             }
-            let room = pop_top.unwrap_or(editor_top).min(working_row.unwrap_or(usize::MAX));
+            let room = if covering && stream_end > 0 {
+                0
+            } else {
+                pop_top.unwrap_or(editor_top).min(working_row.unwrap_or(usize::MAX))
+            };
             if room < cards.len() {
                 let extra = cards.len() - room;
                 for _ in 0..extra {
