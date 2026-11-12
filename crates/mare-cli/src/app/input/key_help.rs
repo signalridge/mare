@@ -70,7 +70,7 @@ impl App {
         }
         let _ = std::fs::write(&path, &sig);
         let list: Vec<String> = c.iter().map(|c| format!("{} ({})", c.key, c.by)).collect();
-        self.push_notice((
+        self.notices.push((
             format!("Some key bindings may never reach mare: {} — `?` shows how to fix them", list.join(", ")),
             "warning".into(),
             Instant::now(),

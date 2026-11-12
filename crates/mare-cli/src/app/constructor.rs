@@ -24,10 +24,7 @@ impl App {
             status: BTreeMap::new(),
             working: None,
             // Windows: one-time hint about the console host / Windows Terminal keys (SPEC §2.2)
-            notices: startup_hint.iter().map(|h| (h.clone(), "warning".to_string(), Instant::now())).collect(),
-            startup_card: startup_hint.clone(),
-            first_card: startup_hint,
-            started_at: Instant::now(),
+            notices: Notices::new(startup_hint),
             editor: Editor::new(),
             startup: StartupGate::new(),
             hint: None,

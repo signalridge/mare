@@ -107,7 +107,7 @@ impl App {
             Ok(m) => (format!("Copied the selection ({} chars, {})", text.chars().count(), m.name()), "success"),
             Err(e) => (format!("Copy failed: {e}"), "error"),
         };
-        self.push_notice((msg, level.into(), Instant::now()));
+        self.notices.push((msg, level.into(), Instant::now()));
         self.emit("copy/done", serde_json::json!({ "bytes": bytes, "target": "selection" }));
         true
     }

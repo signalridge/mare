@@ -43,7 +43,7 @@ impl App {
                 // later blocks commit in the chosen form (Ctrl+T still opens the full transcript)
                 self.expand_all = !self.expand_all;
                 let mode = if self.expand_all { "expanded" } else { "compact" };
-                self.push_notice((format!("Tool output: {mode}"), "info".into(), Instant::now()));
+                self.notices.push((format!("Tool output: {mode}"), "info".into(), Instant::now()));
             }
             // Ctrl+C (SPEC §6.8.1): clear, then interrupt, then exit — a menu closes first (row 7),
             // a stop under way is forced (row 4), a draft is cleared (rows 2, 3, 11), running work
@@ -54,7 +54,7 @@ impl App {
                     self.completion = None;
                 } else if self.stopping() {
                     mare_binding::stopping::force();
-                    self.push_notice(("Force-stopping (SIGKILL)".into(), "warning".into(), Instant::now()));
+                    self.notices.push(("Force-stopping (SIGKILL)".into(), "warning".into(), Instant::now()));
                 } else if !self.editor.is_empty() {
                     self.clear_draft();
                 } else if self.working.is_some() {
@@ -64,7 +64,7 @@ impl App {
                     self.request_quit();
                 } else {
                     self.quit_armed = Some(Instant::now());
-                    self.push_notice_for(QUIT_HINT, "info", QUIT_WINDOW);
+                    self.notices.push_for(QUIT_HINT, "info", QUIT_WINDOW);
                 }
             }
             // Ctrl+D (SPEC §6.8.1): nothing with a menu open (row 7); with a draft the editor
@@ -78,15 +78,17 @@ impl App {
                     return false;
                 }
                 if self.working.is_some() {
-                    self.push_notice(("Ctrl+C to stop".into(), "info".into(), Instant::now()));
+                    self.notices.push(("Ctrl+C to stop".into(), "info".into(), Instant::now()));
                 } else {
                     self.request_quit();
                 }
             }
             "quit" => self.request_quit(),
-            "suspend" if cfg!(windows) => {
-                self.push_notice(("Ctrl+Z (suspend) is not supported on Windows".into(), "info".into(), Instant::now()))
-            }
+            "suspend" if cfg!(windows) => self.notices.push((
+                "Ctrl+Z (suspend) is not supported on Windows".into(),
+                "info".into(),
+                Instant::now(),
+            )),
             "suspend" => self.suspend_requested = true,
             // select mode (SPEC §6.5): the mouse selects text in the live area, release copies
             "select-mode" => {
@@ -121,7 +123,7 @@ impl App {
             "paste-image" => match mare_binding::image::from_clipboard(2000) {
                 Ok(Some(img)) => self.attach(img),
                 Ok(None) => return false, // no image: let the editor handle the key
-                Err(e) => self.push_notice((format!("clipboard: {e}"), "warning".into(), Instant::now())),
+                Err(e) => self.notices.push((format!("clipboard: {e}"), "warning".into(), Instant::now())),
             },
             // Ctrl+B: move the running foreground command to the background (`key/background`,
             // the tools plugin); with nothing running the key stays the editor's (cursor left)

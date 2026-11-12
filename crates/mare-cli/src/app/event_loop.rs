@@ -175,12 +175,12 @@ pub async fn run(
     mare_shared::profile::mark("app state");
     // one short line per startup failure (SPEC §3.3, §3.6); the tracebacks are in /plugins
     for (p, level) in host.startup_notices() {
-        app.push_notice((p, level.into(), Instant::now()));
+        app.notices.push((p, level.into(), Instant::now()));
     }
     // ambiguous bindings are a configuration error, reported at load (SPEC §8.1 part two)
     for m in app.ambiguous_keys() {
         host.kernel.add_problem(m.clone());
-        app.push_notice((m, "error".into(), Instant::now()));
+        app.notices.push((m, "error".into(), Instant::now()));
     }
     // the command-line prompt goes once trust and session startup finish after the first frame
     if let Some(prompt) = initial_prompt {

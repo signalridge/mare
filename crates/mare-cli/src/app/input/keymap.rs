@@ -58,7 +58,7 @@ impl App {
                 true
             }
             Err(e) => {
-                self.push_notice((format!("keymap: {e}"), "error".into(), Instant::now()));
+                self.notices.push((format!("keymap: {e}"), "error".into(), Instant::now()));
                 true
             }
         }

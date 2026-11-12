@@ -1,7 +1,7 @@
 //! Per-frame composition: live area, modals, cards, status bar.
 
 use super::block::node_has_spinner;
-use super::notices::{NOTICE_LIFE, icon_for};
+use super::notices::icon_for;
 use super::selection::highlight_selection;
 use crate::app::*;
 
@@ -179,7 +179,7 @@ impl App {
             }
         }
         // notifications: expire old cards (drawn later, over the right of the live area)
-        self.notices.retain(|(_, _, at)| at.elapsed() < NOTICE_LIFE);
+        self.notices.expire();
         // the interrupted work has stopped: the next Ctrl+C is a normal one again
         if self.interrupted.is_some() && !self.stopping() {
             self.interrupted = None;
@@ -353,7 +353,7 @@ impl App {
                 let mut card_w = cw;
                 let mut body = body_at(cw);
                 let mut max_rows = 5;
-                if self.first_card.as_deref() == Some(text.as_str()) && text.contains('\n') {
+                if self.notices.is_first_card(text) && text.contains('\n') {
                     // the first-run card with extra lines (the Windows network caveat and terminal
                     // hint) is never taller than its first line alone: it widens instead, so a
                     // first launch doesn't push the conversation into the scrollback
@@ -390,9 +390,7 @@ impl App {
             let _ = editor_top;
             if deferred {
                 let now = Instant::now();
-                for n in &mut self.notices {
-                    n.2 = now;
-                }
+                self.notices.defer(now);
             }
         }
         // cap to the terminal height (keep the bottom: editor + status)

@@ -45,6 +45,7 @@ pub(crate) use term::term_guard::{hand_off_terminal, take_back_terminal};
 use view::block::Block;
 use view::lua_components::SelectFrame;
 use view::modal::Modal;
+use view::notices::Notices;
 use view::scrollback::HeldCommit;
 pub(crate) use view::select_filter::{filter_items, skip_headers};
 use view::selection::Selection;
@@ -111,14 +112,8 @@ struct App {
     widgets: BTreeMap<(String, i64, String), Node>,
     status: BTreeMap<(String, i64, String), (Node, bool)>,
     working: Option<(String, Option<String>, Instant, bool)>,
-    /// notification cards (newest last), auto-dismissed (SPEC §6.3.1)
-    notices: Vec<(String, String, Instant)>,
-    /// the first-launch terminal hint (Windows), while its card can still take in the next
-    /// startup notice: one first-run card, not a stack that pushes the conversation up
-    startup_card: Option<String>,
-    /// the first notice of the startup (the first-run card) and when the app started
-    first_card: Option<String>,
-    started_at: Instant,
+    /// notification cards, auto-dismissed (SPEC §6.3.1)
+    notices: Notices,
     editor: Editor,
     /// the startup gate (ready / blocked / recovered, the command-line prompt)
     startup: StartupGate,

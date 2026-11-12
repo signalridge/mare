@@ -75,7 +75,7 @@ impl App {
         crate::not_sent::restore(&mut self.editor, text);
         if self.startup.starting {
             // the transcript is still being set up (a resumed session replaces it): a card
-            self.push_notice((format!("not sent: {reason}"), "warning".into(), Instant::now()));
+            self.notices.push((format!("not sent: {reason}"), "warning".into(), Instant::now()));
         } else {
             let node = crate::not_sent::notice(&self.ui.theme.read().unwrap(), &reason);
             self.handle_cmd(UiCmd::Print { node });
@@ -110,7 +110,7 @@ impl App {
         {
             self.editor.set_text(&prompt);
         }
-        self.push_notice((startup_blocked_notice(&error), "error".into(), Instant::now()));
+        self.notices.push((startup_blocked_notice(&error), "error".into(), Instant::now()));
         if self.startup.watch.is_empty() {
             match watch_startup_recovery(&self.host, self.app_tx.clone(), kind) {
                 Ok(ids) => self.startup.watch = ids,
@@ -125,7 +125,7 @@ impl App {
             self.host.kernel.off(id);
         }
         if self.startup.error.take().is_some() {
-            self.push_notice(("Startup unblocked".into(), "info".into(), Instant::now()));
+            self.notices.push(("Startup unblocked".into(), "info".into(), Instant::now()));
         }
     }
 }

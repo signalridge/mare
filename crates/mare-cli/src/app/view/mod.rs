@@ -3,7 +3,7 @@
 pub(in crate::app) mod block;
 pub(in crate::app) mod lua_components;
 pub(in crate::app) mod modal;
-mod notices;
+pub(in crate::app) mod notices;
 mod render;
 pub(in crate::app) mod scrollback;
 pub(in crate::app) mod select_filter;

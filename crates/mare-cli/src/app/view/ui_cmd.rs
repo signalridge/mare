@@ -84,7 +84,7 @@ impl App {
                 }
                 None => self.working = None,
             },
-            UiCmd::Notify { text, level } => self.push_notice((text, level, Instant::now())),
+            UiCmd::Notify { text, level } => self.notices.push((text, level, Instant::now())),
             UiCmd::Select {
                 title,
                 title_right,
@@ -190,7 +190,7 @@ impl App {
                 } else if keep_draft && !self.editor.is_empty() {
                     // the draft wins; say where the message text would have gone
                     if !text.is_empty() {
-                        self.push_notice((
+                        self.notices.push((
                             "Kept your draft (the message text was not put in the input)".into(),
                             "info".into(),
                             Instant::now(),
