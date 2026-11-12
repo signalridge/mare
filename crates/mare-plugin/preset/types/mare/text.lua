@@ -118,8 +118,11 @@ function mare.text.replace(content, old, new, all) end
 function mare.text.apply_patch(patch, opts) end
 ---@param old string
 ---@param new string
+--- Unified diff of two texts (`context` lines around each hunk, default 3; `a/<path>` and
+--- `b/<path>` headers), with the added and removed line counts (as `diff_stats`) and the longer
+--- side's line count (`ui.Diff{unified=, lines=}`) from the same diff.
 ---@param opts? {context?: integer, path?: string}
----@return string
+---@return string unified, integer added, integer removed, integer lines
 function mare.text.diff(old, new, opts) end
 ---@return integer added, integer removed
 function mare.text.diff_stats(old, new) end

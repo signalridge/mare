@@ -305,7 +305,19 @@ return {
 						end
 						ctx:emit("fs/changes-inexact", { tool = "apply_patch", paths = unsure })
 					end
-					local details = { changes = changes, outcomes = outcomes, exact = exact }
+					-- the result keeps each written file's diff, not its old and new text (SPEC §6.7,
+					-- `version = 2`; older results carry `old` / `new` per change)
+					local stored = {}
+					for i, ch in ipairs(changes) do
+						local s = { path = ch.path, move_to = ch.move_to, kind = ch.kind }
+						if ch.kind ~= "delete" and outcomes[i].status == "completed" then
+							local diff, _, _, lines =
+								mare.text.diff(ch.old or "", ch.new or "", { path = outcomes[i].path })
+							s.diff, s.lines = diff, lines
+						end
+						stored[i] = s
+					end
+					local details = { version = 2, changes = stored, outcomes = outcomes, exact = exact }
 					if not stop then
 						return { content = "Success. Updated the following files:\n" .. res.summary, details = details }
 					end
@@ -342,6 +354,8 @@ return {
 						})
 					elseif ch.kind == "delete" then
 						out[#out + 1] = ui.Line({ ui.Span("Deleted " .. path):hl("MareMuted") })
+					elseif ch.diff then
+						out[#out + 1] = ui.Diff({ unified = ch.diff, path = path, lines = ch.lines })
 					else
 						out[#out + 1] = ui.Diff({ old = ch.old or "", new = ch.new or "", path = path })
 					end

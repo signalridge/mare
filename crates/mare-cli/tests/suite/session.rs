@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 mod branching;
 mod crash;
+mod edit_results;
 mod lifecycle;
 mod persistence;
 mod picker;

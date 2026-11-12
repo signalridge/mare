@@ -54,7 +54,14 @@ pub enum Node {
         new: String,
         path: Option<String>,
     },
-    Unified(String),
+    /// An existing unified diff. `path` (when given) names the file for every row's highlight
+    /// instead of the `+++` headers; `lines` (when given) is the longer side's line count, so the
+    /// line-number gutter is as wide as [`Node::Diff`]'s for the same texts.
+    Unified {
+        diff: String,
+        path: Option<String>,
+        lines: Option<usize>,
+    },
     /// Prefix the first rendered line with `first`, the rest with `rest`.
     Indent {
         first: Vec<Span>,

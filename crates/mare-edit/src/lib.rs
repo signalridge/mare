@@ -34,6 +34,59 @@ pub(crate) fn line_ending_at(content: &str, offset: usize) -> &'static str {
     }
 }
 
+/// A unified diff of two texts with what an edit result keeps beside it (SPEC §6.7).
+pub struct UnifiedEdit {
+    /// `--- a/<path>` / `+++ b/<path>` and the hunks (`context` lines around each change); empty
+    /// when the texts are equal
+    pub text: String,
+    /// added and removed lines, counted like [`diff_stats`]
+    pub added: usize,
+    pub removed: usize,
+    /// the longer side's `str::lines` count (the diff view's gutter width)
+    pub lines: usize,
+}
+
+/// One diff of `old` → `new` for a stored edit result: similar's unified diff, except that every
+/// row ends in `\n`. similar splits lines at a lone `\r` too and writes such a line without a
+/// `\n`, so a line-based reader would glue it to the next row; here it gets one (a row's
+/// trailing `\r` is dropped by the diff view either way).
+pub fn unified_edit(old: &str, new: &str, context: usize, path: &str) -> UnifiedEdit {
+    use similar::{ChangeTag, TextDiff};
+    use std::fmt::Write as _;
+    let d = TextDiff::from_lines(old, new);
+    let (mut added, mut removed) = (0, 0);
+    let mut text = String::new();
+    for (i, hunk) in d.unified_diff().context_radius(context).iter_hunks().enumerate() {
+        if i == 0 {
+            let _ = writeln!(text, "--- a/{path}\n+++ b/{path}");
+        }
+        let _ = writeln!(text, "{}", hunk.header());
+        for c in hunk.iter_changes() {
+            text.push(match c.tag() {
+                ChangeTag::Insert => '+',
+                ChangeTag::Delete => '-',
+                ChangeTag::Equal => ' ',
+            });
+            let v = c.value();
+            text.push_str(v);
+            if !v.ends_with('\n') {
+                text.push('\n');
+                if !v.ends_with('\r') {
+                    text.push_str("\\ No newline at end of file\n");
+                }
+            }
+        }
+    }
+    for c in d.iter_all_changes() {
+        match c.tag() {
+            ChangeTag::Insert => added += 1,
+            ChangeTag::Delete => removed += 1,
+            ChangeTag::Equal => {}
+        }
+    }
+    UnifiedEdit { text, added, removed, lines: old.lines().count().max(new.lines().count()) }
+}
+
 /// (added, removed) line counts between two texts.
 pub fn diff_stats(old: &str, new: &str) -> (usize, usize) {
     use similar::{ChangeTag, TextDiff};
