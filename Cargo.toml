@@ -100,7 +100,7 @@ anyhow = "1.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 mimalloc = "0.1"
-tikv-jemallocator = "0.7"
+libmimalloc-sys = { version = "0.1", features = ["extended"] }
 futures-util = "0.3"
 open = "5.4"
 uuid = { version = "1.29", features = ["v4", "v7"] }
