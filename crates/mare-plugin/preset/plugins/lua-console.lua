@@ -117,7 +117,9 @@ return {
 				print_lines("  ", tostring(err), "MareError")
 				return
 			end
-			local res = table.pack(xpcall(f, debug.traceback))
+			-- The shared Lua VM intentionally does not expose `debug`; pcall retains multiple
+			-- return values and reports errors without requiring that library.
+			local res = table.pack(pcall(f))
 			if not res[1] then
 				print_lines("  ", tostring(res[2]), "MareError")
 				return

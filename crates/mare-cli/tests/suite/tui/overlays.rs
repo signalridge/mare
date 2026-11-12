@@ -2,6 +2,20 @@
 
 use super::*;
 
+/// `/lua` must work in the real plugin environment, where the debug library is not exposed.
+#[tokio::test]
+async fn lua_console_evaluates_and_reports_errors_without_the_debug_library() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 24).await;
+        t.submit("/lua 6 * 7").await;
+        t.until_vt("the Lua expression result", |t| t.history().lines().any(|line| line.trim() == "42")).await;
+        t.submit("/lua error('console-' .. 'fault')").await;
+        t.until_vt("the Lua error", |t| t.history().contains("console-fault")).await;
+        assert!(!t.history().contains("attempt to index a nil value (global 'debug')"));
+    })
+    .await
+}
+
 #[tokio::test]
 async fn the_transcript_overlay_opens_searches_and_closes() {
     local(async {
