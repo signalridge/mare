@@ -113,6 +113,15 @@ async fn next_line<R: AsyncRead + Unpin>(r: &mut BufReader<R>, max: usize) -> Li
     Line::Text(String::from_utf8_lossy(&buf).into_owned())
 }
 
+async fn write_output<W: AsyncWrite + Unpin>(mut writer: W, mut rx: mpsc::Receiver<String>) -> std::io::Result<()> {
+    while let Some(line) = rx.recv().await {
+        writer.write_all(line.as_bytes()).await?;
+        writer.write_all(b"\n").await?;
+        writer.flush().await?;
+    }
+    Ok(())
+}
+
 async fn serve_inner<R, W>(
     host: Arc<Host>,
     reader: R,
@@ -125,16 +134,8 @@ async fn serve_inner<R, W>(
     W: AsyncWrite + Unpin + Send + 'static,
 {
     // single writer: protocol messages only
-    let (out_tx, mut out_rx) = mpsc::channel::<String>(OUT_QUEUE);
-    let writer = tokio::spawn(async move {
-        let mut w = writer;
-        while let Some(line) = out_rx.recv().await {
-            if w.write_all(line.as_bytes()).await.is_err() || w.write_all(b"\n").await.is_err() {
-                break;
-            }
-            let _ = w.flush().await;
-        }
-    });
+    let (out_tx, out_rx) = mpsc::channel::<String>(OUT_QUEUE);
+    let mut writer = tokio::spawn(write_output(writer, out_rx));
 
     let Ok(ctx) = mare_kernel::root_ctx(&host.kernel) else { return };
     let Ok(ctx_id) = ctx.borrow::<mare_kernel::Ctx>().map(|c| c.id) else { return };
@@ -154,6 +155,7 @@ async fn serve_inner<R, W>(
         closed: Cell::new(false),
         overflowed: Cell::new(false),
         overflow_notify: tokio::sync::Notify::new(),
+        output_lost: Cell::new(false),
         inflight: Cell::new(0),
         primary,
         peer_pid,
@@ -214,8 +216,10 @@ async fn serve_inner<R, W>(
     let term = stop;
     tokio::pin!(term);
     let mut signaled = false;
+    let mut writer_finished = false;
     loop {
         if conn.overflowed.get() {
+            conn.output_lost.set(true);
             break;
         }
         let line = tokio::select! {
@@ -239,7 +243,15 @@ async fn serve_inner<R, W>(
                     break;
                 }
             },
-            _ = conn.overflow_notify.notified() => break,
+            _ = conn.overflow_notify.notified() => {
+                conn.output_lost.set(true);
+                break;
+            },
+            _ = &mut writer => {
+                writer_finished = true;
+                conn.output_lost.set(true);
+                break;
+            },
             _ = &mut term => {
                 signaled = true;
                 break;
@@ -320,17 +332,46 @@ async fn serve_inner<R, W>(
     };
     conn.closed.set(true);
     fail_pending(&conn);
-    // disconnect / shutdown: the primary frontend finishes a running turn first; a peer
-    // connection just leaves (the session keeps running)
+    // A clean stdin EOF is a legal half-close; keep the turn running while output is writable.
+    // A failed primary writer cancels the currently active turn by ID. A peer disconnect never
+    // cancels the shared session. Keep watching the writer during the half-close drain.
     if primary {
-        if signaled {
+        if signaled || conn.shutdown.get() {
             let _ = host.abort().await;
-        } else if !conn.shutdown.get() {
-            while host.is_busy().await {
-                tokio::time::sleep(Duration::from_millis(100)).await;
+        } else {
+            loop {
+                let state = host.state().await;
+                let busy = match state.get("busy").and_then(J::as_bool) {
+                    Some(busy) => busy,
+                    None => host.is_busy().await,
+                };
+                if conn.output_lost.get() && busy {
+                    if let Some(id) = state.get("turn_id").and_then(J::as_str)
+                        && host.kernel.listener_count("frontend/abort-turn") > 0
+                    {
+                        let _ = host.abort_turn(id).await;
+                    } else {
+                        // A replacement agent that cannot identify its active turn cannot be
+                        // conditionally cancelled. Finish shutdown instead of waiting forever.
+                        tracing::error!("rpc: active agent did not provide a turn ID for cancellation");
+                        break;
+                    }
+                }
+                if conn.inflight.get() == 0 && !busy {
+                    break;
+                }
+                tokio::select! {
+                    _ = &mut writer, if !writer_finished => {
+                        writer_finished = true;
+                        conn.output_lost.set(true);
+                    }
+                    _ = &mut term => {
+                        let _ = host.abort().await;
+                        break;
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+                }
             }
-        } else if host.is_busy().await {
-            let _ = host.abort().await;
         }
     }
     fail_pending(&conn);
@@ -342,5 +383,35 @@ async fn serve_inner<R, W>(
     }
     drop(conn);
     drop(out_tx);
-    let _ = tokio::time::timeout(Duration::from_millis(500), writer).await;
+    if !writer_finished {
+        let _ = tokio::time::timeout(Duration::from_millis(500), writer).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    struct FlushFails;
+    impl AsyncWrite for FlushFails {
+        fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+            Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn output_writer_reports_a_flush_failure() {
+        let (tx, rx) = mpsc::channel(1);
+        tx.send("response".into()).await.unwrap();
+        let err = write_output(FlushFails, rx).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    }
 }

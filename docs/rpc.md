@@ -167,6 +167,10 @@ count as **deny**; observation-class hooks (`emit`) are logged and ignored; othe
 `waterfall` hooks count as no intervention; UI calls as cancelled. Tools and hooks registered by a connection are removed when
 it disconnects.
 
+A clean stdin EOF is a half-close: mare lets active turns finish while stdout remains writable.
+A detected stdout write or flush failure cancels the host's active turn by its current ID, including
+a turn started by a command or peer; a peer disconnect does not cancel a shared session.
+
 ## Errors
 
 Standard JSON-RPC codes (`-32700` parse, `-32600` invalid request, `-32601` unknown method,

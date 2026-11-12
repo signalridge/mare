@@ -72,6 +72,8 @@ struct Conn {
     /// the outgoing queue filled up (the host stopped reading): the connection is dropped
     overflowed: Cell<bool>,
     overflow_notify: tokio::sync::Notify,
+    /// The output failed; newly scheduled turns must not start.
+    output_lost: Cell<bool>,
     /// requests being handled right now (bounded by [`MAX_INFLIGHT`])
     inflight: Cell<usize>,
     /// the session's own frontend (stdio `--rpc`); peer socket connections are secondary

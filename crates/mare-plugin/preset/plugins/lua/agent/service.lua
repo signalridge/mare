@@ -268,6 +268,7 @@ return function(D)
 		local m = ctx.llm:current()
 		return {
 			busy = A.busy,
+			turn_id = A.busy and A.turn_id or nil,
 			model = m and m.ref,
 			effort = ctx.llm:effort(),
 			message_count = #A.messages,
@@ -313,6 +314,13 @@ return function(D)
 	end)
 	ctx:on("frontend/abort", function()
 		agent.abort(agent, ctx)
+		return true
+	end)
+	-- The ID check prevents a disconnect from cancelling a different, newer turn.
+	ctx:on("frontend/abort-turn", function(req)
+		if A.busy and req.turn_id == A.turn_id then
+			agent.abort(agent, ctx)
+		end
 		return true
 	end)
 	ctx:on("frontend/continue", function(req)

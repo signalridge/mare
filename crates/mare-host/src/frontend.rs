@@ -58,6 +58,11 @@ impl Host {
         self.frontend("frontend/abort", serde_json::json!({})).await.map(|_| ())
     }
 
+    /// Abort only the named turn. A frontend that cannot verify the ID must decline.
+    pub async fn abort_turn(&self, turn_id: &str) -> Result<()> {
+        self.frontend("frontend/abort-turn", serde_json::json!({ "turn_id": turn_id })).await.map(|_| ())
+    }
+
     pub async fn is_busy(&self) -> bool {
         matches!(self.frontend("frontend/busy", serde_json::json!({})).await, Ok(serde_json::Value::Bool(true)))
     }

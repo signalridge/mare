@@ -660,3 +660,266 @@ fn rpc_select_forwards_string_and_list_bodies() {
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
+
+#[test]
+fn rpc_lost_output_aborts_an_active_primary_turn() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(
+        &script,
+        json!([
+            {"text":"x".repeat(4000), "delay_ms":25,
+             "tool_calls":[{"name":"bash", "arguments":{"command":"touch should-not-run"}}]},
+            {"text":"done"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let mut c = LineRpc::new(BufReader::new(output), &mut input);
+    c.call("initialize", json!({}), |_| json!(null));
+    c.call("events.subscribe", json!({"include":["*"]}), |_| json!(null));
+    c.request("prompt", json!({"text":"go"}));
+    loop {
+        let m = c.read();
+        if m["method"] == "event" && m["params"]["type"] == "agent/stream" {
+            break;
+        }
+    }
+    drop(c); // close the actual read end while keeping stdin open
+    let end = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break Some(s);
+        }
+        if Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let _ = input.flush();
+    assert!(status.is_some(), "RPC process continued after output failed");
+    assert!(!home.path().join("should-not-run").exists());
+}
+
+#[test]
+fn rpc_stdin_half_close_preserves_an_active_turn() {
+    use std::io::BufRead;
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(&script, json!([{"text":"completed after input EOF", "delay_ms":20}]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({}), |_| json!(null));
+    let id = c.request("prompt", json!({"text":"go", "wait": true}));
+    let LineRpc { r, w, .. } = c;
+    drop(w);
+    let mut result = None;
+    for line in r.lines() {
+        let m: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        if m["id"] == id {
+            result = Some(m);
+        }
+    }
+    let status = child.wait().unwrap();
+    let result = result.expect("prompt response missing after half-close");
+    assert!(status.success(), "{status}");
+    assert_eq!(result["result"]["result"]["text"], "completed after input EOF", "{result}");
+}
+
+#[test]
+fn rpc_lost_output_after_stdin_half_close_aborts_the_active_turn() {
+    use std::time::{Duration, Instant};
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(&script, json!([{"text":"x".repeat(4000), "delay_ms":25}]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({}), |_| json!(null));
+    c.call("events.subscribe", json!({"include":["*"]}), |_| json!(null));
+    c.request("prompt", json!({"text":"go", "wait":true}));
+    loop {
+        let m = c.read();
+        if m["method"] == "event" && m["params"]["type"] == "agent/stream" {
+            break;
+        }
+    }
+    let LineRpc { r, w, .. } = c;
+    drop(w);
+    std::thread::sleep(Duration::from_millis(100));
+    drop(r);
+    let end = Instant::now() + Duration::from_secs(5);
+    let completed = loop {
+        if child.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(completed, "RPC process failed to detect output loss after input EOF");
+}
+
+#[test]
+fn rpc_output_failure_aborts_a_command_started_turn() {
+    use std::time::{Duration, Instant};
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("start_turn.lua"),
+        r#"return { name = "start-turn", optional = { "commands", "agent" }, apply = function(ctx)
+      ctx.commands:register("start-turn", { run = function()
+        ctx:spawn(function() ctx.agent:prompt("from command") end)
+      end })
+    end }"#,
+    )
+    .unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(
+        &script,
+        json!([
+            {"text":"x".repeat(4000), "delay_ms":25,
+             "tool_calls":[{"name":"bash", "arguments":{"command":"touch should-not-run"}}]},
+            {"text":"done"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let input = child.stdin.take().unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), input);
+    c.call("initialize", json!({}), |_| json!(null));
+    c.call("events.subscribe", json!({"include":["*"]}), |_| json!(null));
+    c.request("command.run", json!({"text":"/start-turn"}));
+    loop {
+        let m = c.read();
+        if m["method"] == "event" && m["params"]["type"] == "agent/stream" {
+            break;
+        }
+    }
+    let LineRpc { r, w, .. } = c;
+    drop(r); // stdout has lost its reader; keep stdin writable
+    let end = Instant::now() + Duration::from_secs(5);
+    let completed = loop {
+        if child.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    drop(w);
+    assert!(completed, "the command-started turn survived output failure");
+    assert!(!home.path().join("should-not-run").exists());
+}
+
+#[tokio::test]
+async fn conditional_turn_abort_ignores_an_old_id() {
+    use std::time::Duration;
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "text": "first turn" },
+                { "text": "x".repeat(4000), "delay_ms": 20 }
+            ]))
+            .no_session()
+            .build()
+            .await;
+        h.prompt("old", json!({"turn_id":"older"})).await.unwrap();
+        let turn = {
+            let h = h.clone();
+            tokio::task::spawn_local(async move { h.prompt("go", json!({"turn_id":"current"})).await.unwrap() })
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !h.is_busy().await {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(h.state().await["turn_id"], "current");
+        h.abort_turn("older").await.unwrap();
+        assert!(h.is_busy().await, "a stale ID must not cancel the current run");
+        h.abort_turn("current").await.unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(5), turn).await.unwrap().unwrap();
+        assert_eq!(result["error"], "aborted", "{result}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[test]
+fn rpc_refuses_turn_start_if_the_agent_cannot_cancel_by_id() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg = home.path().join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(cfg.join("init.lua"), "mare.setup { plugins = { agent = { enabled = false } } }\n").unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({}), |_| json!(null));
+    for (method, params) in [("prompt", json!({"text":"go"})), ("command.run", json!({"text":"/continue"}))] {
+        let result = c.call(method, params, |_| json!(null));
+        assert!(result["error"]["message"].as_str().unwrap_or("").contains("turn-scoped cancellation"), "{result}");
+    }
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}

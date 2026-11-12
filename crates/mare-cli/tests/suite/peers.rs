@@ -586,3 +586,34 @@ fn published_fields_reach_the_registry_and_stay_current() {
     assert!(e["plugins"]["session"].get("name").is_none(), "the new session is unnamed: {e}");
     s.shutdown();
 }
+
+#[test]
+fn disconnecting_peers_does_not_abort_primary_turn() {
+    let mut s = session(json!([{ "text": "finished normally", "delay_ms": 30 }]), "");
+    let _wd = watchdog(s.child.id(), 45);
+    let a = s.peer();
+    let b = s.peer();
+    let id = s.primary.request("prompt", json!({"text": "go", "wait": true}));
+    wait_event(&mut s.primary, "agent/start", "go");
+    drop(a);
+    drop(b);
+    let result = s.primary.wait(id, |_| json!(null));
+    assert_eq!(result["result"]["result"]["text"], "finished normally", "{result}");
+    s.shutdown();
+}
+
+#[test]
+fn primary_output_loss_aborts_a_peer_started_turn() {
+    let mut s = session(json!([{ "text": "x".repeat(4000), "delay_ms": 40 }]), "allow = { 'prompt' }");
+    let _wd = watchdog(s.child.id(), 45);
+    s.primary.call("events.subscribe", json!({"include":["*"]}), |_| json!(null));
+    let mut peer = s.peer();
+    let id = peer.request("prompt", json!({"text":"peer owns this turn", "wait":true}));
+    wait_event(&mut s.primary, "agent/start", "peer owns this turn");
+    let Session { mut child, primary, .. } = s;
+    drop(primary); // closes stdout's reader and half-closes stdin
+    let result = peer.wait(id, |_| json!(null));
+    assert_eq!(result["result"]["result"]["error"], "aborted", "{result}");
+    drop(peer);
+    let _ = child.wait();
+}

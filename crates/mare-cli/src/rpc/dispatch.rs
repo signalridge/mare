@@ -117,6 +117,11 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::PROMPT => {
             let pp: proto::PromptParams = params_req(p).map_err(invalid)?;
+            // A replacement agent must support conditional abort before this connection may own
+            // a turn; falling back to a global abort could cancel an unrelated peer's turn.
+            if conn.primary && host.kernel.listener_count("frontend/abort-turn") == 0 {
+                return Err((codes::INTERNAL_ERROR, "agent does not support turn-scoped cancellation".into()));
+            }
             // a blocked startup (`-c` / `--resume` found no session) refuses prompts instead of
             // holding them or running them in a silent new session (SPEC §3.3, §5.3.2); the
             // block lifts with `session.new` / `session.resume`
@@ -183,12 +188,18 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             // record before running: a retry while this turn is still going is a duplicate too
             remember(&json!({ "started": true, "queued": false, "turnId": turn_id }));
             if pp.wait {
+                if conn.output_lost.get() {
+                    return Err((codes::INTERNAL_ERROR, "RPC output disconnected".into()));
+                }
                 let r = host.prompt(&text, opts).await.map_err(internal)?;
                 return Ok(json!({ "started": true, "queued": false, "result": r, "turnId": turn_id }));
             }
             let h = host.clone();
+            let c = conn.clone();
             tokio::task::spawn_local(async move {
-                let _ = h.prompt(&text, opts).await;
+                if !c.output_lost.get() {
+                    let _ = h.prompt(&text, opts).await;
+                }
             });
             Ok(json!({ "started": true, "queued": false, "turnId": turn_id }))
         }
@@ -217,6 +228,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::COMMAND_RUN => {
             let cp: proto::CommandRunParams = params_req(p).map_err(invalid)?;
+            if conn.primary && host.kernel.listener_count("frontend/abort-turn") == 0 {
+                return Err((codes::INTERNAL_ERROR, "agent does not support turn-scoped cancellation".into()));
+            }
             if !cp.text.starts_with('/') {
                 return Err((codes::INVALID_PARAMS, "commands start with `/`".into()));
             }
