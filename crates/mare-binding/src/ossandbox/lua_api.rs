@@ -83,6 +83,9 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
     t.set(
         "set_current",
         lua.create_function(move |lua, (spec, cwd): (Value, Option<String>)| {
+            if mare_shared::exec_ctx::current(lua).is_some() {
+                return Err(mare_shared::lua::rt_err("sandbox: cannot change session policy inside a tool call"));
+            }
             let p = Policy::from_lua(lua, &spec, &c3(cwd))?;
             let p = set_current(lua, p);
             let out = p.as_ref().map(|p| p.to_lua(lua)).transpose()?;

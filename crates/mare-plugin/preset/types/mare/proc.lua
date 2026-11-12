@@ -258,7 +258,8 @@ mare.exec = {}
 ---@param ctx {tool: string, call_id?: string, approval_key?: string, cwd?: string, sandbox?: any, unconfined?: boolean}
 ---@param fn async fun(...): ...
 function mare.exec.run(ctx, fn, ...) end
---- The calling code's context (nil outside tool calls). `denials` lists refusals so far.
+--- A detached, read-only view of the calling code's context (nil outside tool calls).
+--- `denials` lists refusals so far; changing this view cannot change the active policy.
 ---@return {tool: string, call_id?: string, denials?: {sandbox_denied: string, path?: string, host?: string, op: string}[]}|nil
 function mare.exec.current() end
 --- Raise if `op` ("write"|"read"|"network") on `target` is refused for the calling code.

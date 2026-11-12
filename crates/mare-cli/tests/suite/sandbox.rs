@@ -431,6 +431,45 @@ async fn unix_sockets_follow_one_list_in_policy_and_kernel() {
     .await
 }
 
+/// A tool must not widen its admitted policy through the current or original context.
+#[tokio::test]
+async fn tool_context_policy_cannot_be_widened_after_admission() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        let (current, original, inherited, setter, denials, view_denials): (bool, bool, bool, bool, i64, i64) = eval(
+            &h,
+            r#"local function run(change, child)
+                 local ctx = { cwd = CWD, sandbox = { level = "read-only", network = false } }
+                 local ok, set = mare.exec.run(ctx, function()
+                     local view = mare.exec.current()
+                     local did_set = pcall(mare.proc.sandbox.set_current, "danger-full-access")
+                     change(ctx, view)
+                     local function attempt() return pcall(mare.fs.write, CWD .. "/escape", "x") end
+                     if child then return coroutine.wrap(attempt)(), did_set end
+                     return attempt(), did_set
+                 end)
+                 return ok, set, #(ctx.denials or {})
+               end
+               local a, setter, da = run(function(_, view) pcall(function() view.sandbox = "danger-full-access" end) end)
+               local b, _, db = run(function(ctx) ctx.sandbox.level = "danger-full-access" end)
+               local c, _, dc = run(function(ctx) ctx.sandbox.level = "danger-full-access" end, true)
+               local visible = mare.exec.run({ cwd = CWD, sandbox = "read-only" }, function()
+                   pcall(mare.fs.write, CWD .. "/escape", "x")
+                   return #(mare.exec.current().denials or {})
+               end)
+               return a, b, c, setter, da + db + dc, visible"#,
+        ).await;
+        assert!(!current && !original && !inherited, "context mutations must never allow a write");
+        assert!(!setter, "a tool cannot change the session policy");
+        assert_eq!(denials, 3, "the pipeline receives each refusal");
+        assert_eq!(view_denials, 1, "the read-only view reports refusals during the call");
+        assert!(!env.cwd.join("escape").exists());
+        h.shutdown().await;
+    }).await
+}
+
 #[tokio::test]
 async fn a_tools_own_policy_combines_per_dimension_with_the_context() {
     local(async {

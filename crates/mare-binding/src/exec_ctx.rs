@@ -18,6 +18,16 @@ use crate::ossandbox::{Policy, PolicyUd};
 use mare_shared::exec_ctx;
 use mare_shared::lua::rt_err;
 
+const FROZEN_KEY: &str = "__mare_frozen_policy";
+const SOURCE_KEY: &str = "__mare_denial_sink";
+
+#[derive(Clone)]
+struct FrozenPolicy {
+    policy: Option<Policy>,
+    cwd: PathBuf,
+}
+impl mlua::UserData for FrozenPolicy {}
+
 pub struct Active {
     pub ctx: Table,
     pub policy: Policy,
@@ -39,6 +49,14 @@ fn ctx_cwd(lua: &Lua, ctx: &Table) -> PathBuf {
 /// sandbox applies (full access).
 pub fn active(lua: &Lua) -> mlua::Result<Option<Active>> {
     let Some(ctx) = exec_ctx::current(lua) else { return Ok(None) };
+    if let Some(frozen) = ctx.raw_get::<Option<mlua::AnyUserData>>(FROZEN_KEY)? {
+        let frozen = frozen.borrow::<FrozenPolicy>()?.clone();
+        return Ok(frozen.policy.map(|policy| Active { ctx, policy, cwd: frozen.cwd }));
+    }
+    resolve(lua, ctx)
+}
+
+fn resolve(lua: &Lua, ctx: Table) -> mlua::Result<Option<Active>> {
     let cwd = ctx_cwd(lua, &ctx);
     // `sandbox = false` in a context never means "off" (SPEC §5.9): a vote or tool can't switch
     // the sandbox off by omission or `false`; only an explicit danger-full-access policy (an
@@ -74,14 +92,72 @@ pub fn active(lua: &Lua) -> mlua::Result<Option<Active>> {
     Ok(policy.map(|policy| Active { ctx, policy, cwd }))
 }
 
+/// Copy the caller-owned context and freeze the effective policy before the tool starts.
+fn freeze(lua: &Lua, ctx: Table) -> mlua::Result<Table> {
+    let cwd = ctx_cwd(lua, &ctx);
+    let policy = resolve(lua, ctx.clone())?.map(|a| a.policy);
+    let snapshot = lua.create_table()?;
+    for pair in ctx.clone().pairs::<Value, Value>() {
+        let (key, value) = pair?;
+        snapshot.raw_set(key, value)?;
+    }
+    // Keep the denial sink private: the pipeline reads it only after a refusal occurs.
+    snapshot.raw_set(SOURCE_KEY, ctx)?;
+    snapshot.raw_set(FROZEN_KEY, lua.create_userdata(FrozenPolicy { policy, cwd })?)?;
+    Ok(snapshot)
+}
+
+/// The tool receives a detached read-only view, never the internal execution tag.
+fn public_current(lua: &Lua) -> mlua::Result<Option<Table>> {
+    let Some(ctx) = exec_ctx::current(lua) else { return Ok(None) };
+    let data = lua.create_table()?;
+    for key in ["tool", "call_id", "cwd", "unconfined"] {
+        data.raw_set(key, ctx.raw_get::<Value>(key)?)?;
+    }
+    if let Some(ud) = ctx.raw_get::<Option<mlua::AnyUserData>>(FROZEN_KEY)? {
+        let frozen = ud.borrow::<FrozenPolicy>()?;
+        let value = match &frozen.policy {
+            Some(policy) => Value::Table(policy.to_lua(lua)?),
+            None => Value::String(lua.create_string("danger-full-access")?),
+        };
+        data.raw_set("sandbox", value)?;
+    }
+    let sink = ctx.raw_get::<Option<Table>>(SOURCE_KEY)?.unwrap_or_else(|| ctx.clone());
+    if let Some(denials) = sink.raw_get::<Option<Table>>("denials")? {
+        let copy = lua.create_table()?;
+        for denial in denials.sequence_values::<Table>() {
+            let entry = lua.create_table()?;
+            for pair in denial?.pairs::<Value, Value>() {
+                let (key, value) = pair?;
+                entry.raw_set(key, value)?;
+            }
+            copy.push(entry)?;
+        }
+        data.raw_set("denials", copy)?;
+    }
+    let view = lua.create_table()?;
+    let mt = lua.create_table()?;
+    mt.set("__index", data)?;
+    mt.set(
+        "__newindex",
+        lua.create_function(|_, _: mlua::MultiValue| -> mlua::Result<()> {
+            Err(rt_err("execution context is read-only"))
+        })?,
+    )?;
+    mt.set("__metatable", false)?;
+    view.set_metatable(Some(mt))?;
+    Ok(Some(view))
+}
+
 fn record(lua: &Lua, a: &Active, d: &crate::ossandbox::Denial, op: &str) {
     let Ok(t) = d.to_lua(lua) else { return };
     let _ = t.set("op", op);
-    let list = match a.ctx.get::<Value>("denials") {
+    let sink = a.ctx.raw_get::<Option<Table>>(SOURCE_KEY).ok().flatten().unwrap_or_else(|| a.ctx.clone());
+    let list = match sink.get::<Value>("denials") {
         Ok(Value::Table(l)) => l,
         _ => match lua.create_table() {
             Ok(l) => {
-                let _ = a.ctx.set("denials", l.clone());
+                let _ = sink.set("denials", l.clone());
                 l
             }
             Err(_) => return,
@@ -174,7 +250,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             // reuses the outer call); a new call must have a durable start (crate::exec_gate)
             let ctx = match exec_ctx::current(&lua) {
                 Some(outer) => Ok(outer),
-                None => crate::exec_gate::admit(&lua, &ctx).map(|()| ctx),
+                None => crate::exec_gate::admit(&lua, &ctx).and_then(|()| freeze(&lua, ctx)),
             };
             let th = lua.create_thread(f);
             async move {
@@ -187,7 +263,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             }
         })?,
     )?;
-    t.set("current", lua.create_function(|lua, ()| Ok(exec_ctx::current(lua)))?)?;
+    t.set("current", lua.create_function(|lua, ()| public_current(lua))?)?;
     t.set("check", lua.create_function(|lua, (op, target): (String, String)| check(lua, &op, &target))?)?;
     t.set("refuse_unconfinable", lua.create_function(|lua, what: String| refuse_unconfinable(lua, &what))?)?;
     mare.set("exec", t.clone())?;
