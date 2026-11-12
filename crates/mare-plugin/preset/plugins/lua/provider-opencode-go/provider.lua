@@ -45,8 +45,8 @@ return function(D)
 
 	--- the address of `route`: its base and the wire's path (`describe`); nil while the wire
 	--- isn't registered
-	local function route_url(route, rc)
-		local d = llm:describe_wire(rc.wire)
+	local function route_url(route, rc, describe)
+		local d = describe or llm:describe_wire(rc.wire)
 		return d and (route_base(route, rc) .. (d.path or ""))
 	end
 
@@ -57,7 +57,7 @@ return function(D)
 			provider = NAME,
 			label = LABEL,
 			route = route,
-			url = route_url(route, rc),
+			url = route_url(route, rc, req._routes and req._routes.describe),
 			key = key,
 			auth = (req._routes and req._routes.auth) or rc.auth or "bearer",
 			transport = "auto",
@@ -134,13 +134,19 @@ return function(D)
 				kind = "auth",
 			})
 		end
-		local why = unavailable_for(req.model)
-		if why then
-			error({ message = why, retryable = false, kind = "invalid" })
+		local resolved = req._routes
+		local route, rc, wire
+		if resolved and resolved.config and resolved.stream then
+			route, rc, wire = resolved.gateway, resolved.config, resolved.stream
+		else
+			local why = unavailable_for(req.model)
+			if why then
+				error({ message = why, retryable = false, kind = "invalid" })
+			end
+			route = llm:route_of(req.model)
+			rc = routes()[route]
+			wire = llm:wire(rc.wire)
 		end
-		local route = req._routes and req._routes.gateway or llm:route_of(req.model)
-		local rc = routes()[route]
-		local wire = llm:wire(rc.wire)
 		local ok, msg = pcall(wire, endpoint(route, rc, req, key), req, sink)
 		if not ok then
 			error(map_error(msg), 0)

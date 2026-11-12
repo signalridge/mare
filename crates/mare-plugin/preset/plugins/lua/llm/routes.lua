@@ -65,6 +65,24 @@ return function(D)
 		return p.route, "provider default"
 	end
 
+	-- A request retains the selected route data and wire even if a plugin changes the registry
+	-- while the request is in flight. Configuration may contain nested tables.
+	local function snapshot(value, seen)
+		if type(value) ~= "table" then
+			return value
+		end
+		seen = seen or {}
+		if seen[value] then
+			return seen[value]
+		end
+		local out = {}
+		seen[value] = out
+		for k, v in pairs(value) do
+			out[snapshot(k, seen)] = snapshot(v, seen)
+		end
+		return out
+	end
+
 	--- Resolve the gateway route and the wire's parameter route together. The latter comes from
 	--- the registered wire, so a gateway may give its route any name.
 	function R.route_of(model)
@@ -109,10 +127,15 @@ return function(D)
 					)
 			end
 		end
-		return route, source, wire.describe.route, nil, auth
+		return route,
+			source,
+			wire.describe.route,
+			nil,
+			auth,
+			{ config = snapshot(rc), describe = snapshot(wire.describe), stream = wire.stream }
 	end
 
-	--- route_of(model?) -> gateway route, source, wire parameter route, error, auth
+	--- route_of(model?) -> gateway route, source, wire parameter route, error, auth, snapshot
 	function llm.route_of(self, caller, model)
 		model = model or self:current(caller)
 		return R.route_of(model)

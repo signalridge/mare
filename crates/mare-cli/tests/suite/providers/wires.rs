@@ -217,3 +217,29 @@ async fn gateway_defaults_to_the_selected_wires_first_auth_style() {
     })
     .await
 }
+
+#[tokio::test]
+async fn an_inflight_request_uses_the_wire_that_selected_its_parameters() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = wire_host(&mut env, &server, json!({})).await;
+        let text: String = eval(&h, r#"
+          mare.config.param_rules = { { route = "echo", define = { effort = { wire = { echo = { level = "$value" } } } } } }
+          LLM:register_wire(nil, "echo-alt", function()
+            return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "wrong wire" } } }
+          end, { route = "other", path = "/other", auth = { "bearer" } })
+          local p = LLM:provider(nil, "opencode-go")
+          local original = p.stream
+          p.stream = function(req, sink)
+            p.routes.echo.wire = "echo-alt" -- change the registry after llm resolved the request
+            return original(req, sink)
+          end
+          local m = LLM:resolve(nil, "opencode-go/crouton-alpha-free")
+          local msg = LLM:stream(nil, { model = m, messages = {}, no_fallback = true }, function() end)
+          return msg.content[1].text
+        "#).await;
+        assert_eq!(text, format!("{}/gw/x/echo/send bearer medium", server.base));
+        h.shutdown().await;
+    }).await
+}

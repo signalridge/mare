@@ -134,7 +134,7 @@ return function(D)
 				provider = model.provider,
 			}
 		end
-		local gateway, source, wire_route, route_error, auth = D.routes.route_of(model)
+		local gateway, source, wire_route, route_error, auth, resolved = D.routes.route_of(model)
 		if route_error then
 			return {
 				role = "assistant",
@@ -155,7 +155,15 @@ return function(D)
 			-- a provider with several routes: thinking from another route of the same model is not
 			-- replayed (a message without one went over the provider's default route)
 			local route = p.routes and gateway or nil
-			copy._routes = { gateway = gateway, source = source, wire = wire_route, auth = auth }
+			copy._routes = {
+				gateway = gateway,
+				source = source,
+				wire = wire_route,
+				auth = auth,
+				config = resolved and resolved.config,
+				describe = resolved and resolved.describe,
+				stream = resolved and resolved.stream,
+			}
 			copy.messages = transform_messages(req.messages or {}, model, req.tools, p.tool_id_policy, route, p.route)
 			-- every request of a session carries its id, auxiliary ones (summaries, titles)
 			-- included: providers key per-session headers on it (opencode Go `x-opencode-session`)
