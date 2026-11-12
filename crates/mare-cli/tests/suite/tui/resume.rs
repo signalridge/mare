@@ -131,7 +131,11 @@ async fn replayed_tool_calls_look_like_the_live_ones() {
             let c = row.find("(exit 2)")?;
             screen.cell(r, row[..c].chars().count() as u16 + 1).map(|x| x.fgcolor())
         });
-        assert!(matches!(red, Some(c) if c != vt100::Color::Default), "exit code uncolored: {red:?}");
+        if std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
+            assert_eq!(red, Some(vt100::Color::Default), "NO_COLOR must suppress the exit code color");
+        } else {
+            assert!(matches!(red, Some(c) if c != vt100::Color::Default), "exit code uncolored: {red:?}");
+        }
     })
     .await
 }
