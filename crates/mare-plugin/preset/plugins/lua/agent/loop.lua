@@ -131,6 +131,25 @@ return function(D)
 			req = ctx:waterfall("request/build", req) or req
 			local declared_tools, request_tools = ctx.tools:bind_declarations(req.tools)
 			req.tools = request_tools
+			-- A fallback is a new provider request and may enable different tools or produce a
+			-- different dynamic schema. Bind its actual declarations to its response, not to
+			-- the primary model's request.
+			req._rebuild_tool_declarations = function(fallback_req)
+				local model_snapshot = mare.json.encode_strict(fallback_req.model)
+				local fallback_model = mare.json.decode_lossless(model_snapshot)
+				fallback_req.model = fallback_model
+				fallback_req.tools = ctx.tools:definitions(fallback_model, opts.tools)
+				fallback_req = ctx:waterfall("request/build", fallback_req) or fallback_req
+				if
+					fallback_req.model ~= fallback_model
+					or mare.json.encode_strict(fallback_req.model) ~= model_snapshot
+				then
+					error("request/build changed the fallback model after tool declaration")
+				end
+				local bound, wire = ctx.tools:bind_declarations(fallback_req.tools)
+				fallback_req.tools, declared_tools = wire, bound
+				return fallback_req
+			end
 			-- Deltas are coalesced and emitted in chunks (≤ ~20/s), never per token: listeners
 			-- (UI, RPC, ACP) see the same text with far fewer calls into Lua (SPEC §3.1 / §6.2).
 			local pend, last_emit = nil, 0

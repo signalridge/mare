@@ -520,3 +520,73 @@ async fn a_request_interrupted_by_a_crash_is_retried_with_the_same_id_and_counte
     })
     .await
 }
+
+#[tokio::test]
+async fn fallback_rebuilds_dynamic_tool_declarations_for_the_actual_model() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).config(json!({ "fallback_models": ["r7-middle/m", "r7-fallback/m"] })).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, r#"RAN, FALLBACKS, MIDDLE_TYPE, SEEN_TYPE, SEEN_FALLBACK_ONLY, SEEN_PRIMARY_ONLY = 0, 0, '', '', false, false
+            L:register_provider(C, { name = "r7-primary", is_configured = function() return true end,
+                models = { { id = "m", context_window = 100000, max_output = 4096 } },
+                stream = function() error({ message = "quota exhausted", kind = "quota", retryable = false }) end })
+            L:register_provider(C, { name = "r7-middle", is_configured = function() return true end,
+                models = { { id = "m", context_window = 100000, max_output = 4096 } },
+                stream = function(req)
+                    for _, tool in ipairs(req.tools) do if tool.name == "dynamic_fallback" then MIDDLE_TYPE = tool.parameters.properties.v.type end end
+                    error({ message = "quota exhausted", kind = "quota", retryable = false })
+                end })
+            L:register_provider(C, { name = "r7-fallback", is_configured = function() return true end,
+                models = { { id = "m", context_window = 100000, max_output = 4096 } },
+                stream = function(req)
+                    FALLBACKS = FALLBACKS + 1
+                    if FALLBACKS == 1 then
+                        for _, tool in ipairs(req.tools) do
+                            if tool.name == "dynamic_fallback" then SEEN_TYPE = tool.parameters.properties.v.type end
+                            if tool.name == "fallback_only" then SEEN_FALLBACK_ONLY = true end
+                            if tool.name == "primary_only" then SEEN_PRIMARY_ONLY = true end
+                        end
+                        return { role = "assistant", stop_reason = "tool_use", content = { { type = "tool_call", id = "fallback-call", name = "dynamic_fallback", arguments = { v = "hello" } } } }
+                    end
+                    return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } } }
+                end })
+            T:register(C, "dynamic_fallback", { description = "probe", parameters = function(model)
+                return { type = "object", properties = { v = { type = model.provider == "r7-primary" and "integer" or model.provider == "r7-middle" and "boolean" or "string" } }, required = { "v" } }
+            end, execute = function(a) RAN = RAN + 1 return "ran:" .. a.v end })
+            T:register(C, "fallback_only", { description = "probe", enabled = function(m) return m.provider == "r7-fallback" end,
+                parameters = { type = "object" }, execute = function() return "ok" end })
+            T:register(C, "primary_only", { description = "probe", enabled = function(m) return m.provider == "r7-primary" end,
+                parameters = { type = "object" }, execute = function() return "ok" end })
+            L:set_model(nil, "r7-primary/m", { save = false })"#).await;
+        let result = h.prompt("go", json!({})).await.unwrap();
+        let (middle, kind, fallback, primary, ran): (String, String, bool, bool, i64) = eval(&h, "return MIDDLE_TYPE, SEEN_TYPE, SEEN_FALLBACK_ONLY, SEEN_PRIMARY_ONLY, RAN").await;
+        assert_eq!((middle.as_str(), kind.as_str(), fallback, primary, ran), ("boolean", "string", true, false, 1), "{result}");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn fallback_request_hook_cannot_change_model_after_declarations() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).config(json!({ "fallback_models": ["guard-fallback/m"] })).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, r#"SENT = 0
+            L:register_provider(C, { name = "guard-primary", is_configured = function() return true end,
+                models = { { id = "m", context_window = 100000, max_output = 4096 } },
+                stream = function() error({ message = "quota exhausted", kind = "quota", retryable = false }) end })
+            L:register_provider(C, { name = "guard-fallback", is_configured = function() return true end,
+                models = { { id = "m", context_window = 100000, max_output = 4096 } },
+                stream = function() SENT = SENT + 1 return { role = "assistant", stop_reason = "stop", content = {} } end })
+            C:on("request/build", function(req) if req.model.provider == "guard-fallback" then req.model.id = "changed" end return req end)
+            L:set_model(nil, "guard-primary/m", { save = false })"#).await;
+        let result = h.prompt("go", json!({})).await.unwrap();
+        assert_eq!(eval::<i64>(&h, "return SENT").await, 0, "{result}");
+        assert_eq!(eval::<String>(&h, "return L:resolve(nil, 'guard-fallback/m').id").await, "m", "fallback hook mutated the shared model");
+        assert!(result.to_string().contains("changed the fallback model"), "{result}");
+        h.shutdown().await;
+    }).await
+}

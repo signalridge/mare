@@ -451,7 +451,7 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 - **模型目录**：所有 provider 都能列出模型（OpenAI、Anthropic、Google、opencode Go 补上 `list_models`）；元数据从 models.dev 合并：价格、输入模态（`input = {"text","image"}`）、推理档位、上下文和输出上限（pi `model-catalog.ts`、Kimi `/provider`）；不认识的模型才用保守的默认值；刷新时机：启动后（缓存超过 24 小时）、`/login` 之后、打开 `/model` 时，另外有 `mare models refresh`；例外：用 ChatGPT 订阅登录时 OpenAI 继续用内置的模型列表（ChatGPT 后端没有列表接口）；
 - **`/model` 只列出有凭据的 provider 的模型**，没凭据的单独一组、标“需要登录”；
 - **模型别名**：`mare.model{ alias = "fast", ... }`，内置 `sonnet`、`opus`、`haiku` 这类常用别名指向各自的最新版本（Claude Code、Kimi `models.<别名>`）；内置别名 `sonnet`、`opus`、`haiku` 各自指向这个系列最新的模型；
-- **备用模型**：`fallback_models = { ... }`（最多 3 个，照 Claude Code `fallbackModel`）；遇到过载、模型不存在、额度用完时按顺序换下一个，状态栏和记录里如实标出换成了哪个；备用模型只对这一次请求生效，不改变当前模型；回答里记一个 `fallback_from`，并发 `llm/fallback` 事件和通知；
+- **备用模型**：`fallback_models = { ... }`（最多 3 个，照 Claude Code `fallbackModel`）；遇到过载、模型不存在、额度用完时按顺序换下一个，状态栏和记录里如实标出换成了哪个；备用模型只对这一次请求生效，不改变当前模型；回答里记一个 `fallback_from`，并发 `llm/fallback` 事件和通知；每个备用模型按自身模型和编辑模式重新生成启用工具与动态参数 schema，重新执行 `request/build` 并冻结绑定，响应里的调用只使用该次声明；钩子在生成声明后改变模型则拒绝该请求；
 - **首次运行**：没有任何可用凭据时都要引导，不能因为已经有 `init.lua` 就跳过；引导里除了登录，也说明可以用环境变量或命令提供 key；信任询问照第 3.3 节第四部分；当前模型的 provider 不需要 key、也没法登录（`ollama`、`faux`）时不触发；
 - **不做**：钥匙串存储（第 11 节的决定）；GitHub Copilot、Gemini CLI 等其他订阅的 OAuth（第 5.1 节）。
 

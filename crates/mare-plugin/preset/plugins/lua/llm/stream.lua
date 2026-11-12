@@ -499,6 +499,9 @@ return function(D)
 					r2[k] = v
 				end
 				r2.model = m
+				if r2._rebuild_tool_declarations then
+					r2 = r2._rebuild_tool_declarations(r2)
+				end
 				if r2.effort ~= nil then
 					r2.effort = llm.clamp_effort(llm, caller, m, r2.effort)
 				end
