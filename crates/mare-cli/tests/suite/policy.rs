@@ -126,6 +126,45 @@ async fn io_update_modes_require_read_and_write_before_opening() {
 }
 
 #[tokio::test]
+async fn image_load_obeys_tool_read_policy() {
+    local(async {
+        let env = TestEnv::new().await;
+        let outside_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let outside = dunce::canonicalize(outside_dir.path()).unwrap();
+        let secret = outside.join("secret.png");
+        let inside = env.cwd.join("inside.png");
+        let pixel = image::RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 255]));
+        pixel.save(&secret).unwrap();
+        pixel.save(&inside).unwrap();
+        let script = json!([{ "tool_calls": [{ "name": "image_policy", "arguments": {} }] }, { "text": "done" }]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        global(&h, "OUT", secret.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"
+            mare.proc.sandbox.set_current({ level = "workspace-write", restrict_read = true })
+            T:register(C, "image_policy", {
+                description = "x", parameters = { type = "object", properties = {} },
+                execute = function()
+                    local denied = pcall(mare.image.load, OUT)
+                    local allowed, img = pcall(mare.image.load, "inside.png")
+                    return "denied=" .. tostring(denied) .. ",allowed=" .. tostring(allowed and img and img.width == 1)
+                end,
+            })
+        "#,
+        )
+        .await;
+        let dump = h.prompt("go", json!({})).await.unwrap().to_string();
+        assert!(dump.contains("denied=false,allowed=true"), "{dump}");
+        let trusted: bool = eval(&h, "local img = mare.image.load(OUT) return img and img.width == 1").await;
+        assert!(trusted, "calls outside a tool context remain unrestricted");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn policy_hook_timeout_denies_the_tool() {
     local(async {
         let env = TestEnv::new().await;

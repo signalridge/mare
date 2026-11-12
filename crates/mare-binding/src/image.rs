@@ -69,10 +69,12 @@ pub fn install(lua: &Lua, mare: &Table, cwd: std::path::PathBuf) -> mlua::Result
     t.set(
         "load",
         lua.create_async_function(move |lua, (path, opts): (String, Option<Table>)| {
-            let cwd = cwd.clone();
+            let p = if Path::new(&path).is_absolute() { path.into() } else { cwd.join(&path) };
+            // Capture the tool's policy before entering the asynchronous blocking operation.
+            let checked = crate::exec_ctx::check(&lua, "read", &p.to_string_lossy());
             async move {
+                checked?;
                 let max = opts.and_then(|o| o.get::<Option<u32>>("max_dim").ok().flatten()).unwrap_or(2000);
-                let p = if Path::new(&path).is_absolute() { path.into() } else { cwd.join(&path) };
                 match tokio::task::spawn_blocking(move || load_path(&p, max)).await {
                     Ok(Ok(e)) => Ok(MultiValue::from_vec(vec![Value::Table(to_table(&lua, e)?)])),
                     Ok(Err(e)) => nil_err(&lua, e),
