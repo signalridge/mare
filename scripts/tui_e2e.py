@@ -83,6 +83,50 @@ def tiny_png():
     )
 
 
+def assert_read_image(messages):
+    """The PNG moves from the read result to the immediately following user image message."""
+    calls = [
+        part
+        for message in messages
+        if message.get("role") == "assistant"
+        for part in message.get("content", [])
+        if part.get("type") == "tool_call"
+    ]
+    read_ids = {
+        part.get("id")
+        for part in calls
+        if isinstance(part.get("id"), str)
+        and part.get("id")
+        and part.get("name") == "read"
+        and os.path.basename(part.get("arguments", {}).get("path", "")) == "dot.png"
+    }
+    observed = [(part.get("name"), part.get("arguments", {}).get("path")) for part in calls]
+    assert read_ids, f"the model never called read on dot.png (messages={len(messages)}, calls={observed})"
+    results = [
+        i
+        for i, message in enumerate(messages)
+        if message.get("role") == "tool_result"
+        and message.get("tool_call_id") in read_ids
+        and not message.get("is_error")
+    ]
+    assert results, "the read call did not return a successful tool result"
+    images = [
+        i
+        for i, message in enumerate(messages)
+        if i > results[-1]
+        and message.get("role") == "user"
+        and any(part.get("type") == "image" and part.get("mime") == "image/png" for part in message.get("content", []))
+    ]
+    assert images, "the read result did not produce a following PNG image message"
+    assert any(
+        "seen" in part.get("text", "").lower()
+        for message in messages[images[-1] + 1 :]
+        if message.get("role") == "assistant"
+        for part in message.get("content", [])
+        if part.get("type") == "text"
+    ), "no assistant reply after the image result"
+
+
 def main():
     if os.environ.get("HERDR_ENV") != "1" or not shutil.which("herdr"):
         print("skipped: not inside a herdr pane (HERDR_ENV=1) or herdr not installed")
@@ -130,7 +174,7 @@ def main():
             fn()
             results.append((name, True, time.monotonic() - t0, ""))
         except Exception as e:  # noqa: BLE001 — report and continue with the next scenario
-            results.append((name, False, time.monotonic() - t0, str(e)[:300]))
+            results.append((name, False, time.monotonic() - t0, str(e).replace(key, "[redacted]")[:300]))
 
     try:
         split = herdr_json("pane", "split", "--current", "--direction", "right", "--cwd", work, "--no-focus")
@@ -175,6 +219,10 @@ def main():
             send_line(pane, "/tree")
             wait_output(pane, "Session tree", 15_000, source="visible")
             herdr("pane", "send-keys", pane, "esc")
+            end = time.monotonic() + 15
+            while "Session tree" in read(pane, source="visible"):
+                assert time.monotonic() < end, "the tree overlay did not close"
+                time.sleep(0.05)
 
         scenario("/tree overlay", tree)
 
@@ -198,32 +246,7 @@ def main():
                                 entry = json.loads(line)
                                 if entry.get("type") == "message":
                                     messages.append(entry.get("message", {}))
-            read_ids = {
-                part.get("id")
-                for message in messages
-                if message.get("role") == "assistant"
-                for part in message.get("content", [])
-                if part.get("type") == "tool_call"
-                and part.get("name") == "read"
-                and os.path.basename(part.get("arguments", {}).get("path", "")) == "dot.png"
-            }
-            assert read_ids, "the model never called read on dot.png"
-            image_results = [
-                i
-                for i, message in enumerate(messages)
-                if message.get("role") == "tool_result"
-                and message.get("tool_call_id") in read_ids
-                and not message.get("is_error")
-                and any(part.get("type") == "image" and part.get("mime") == "image/png" for part in message.get("content", []))
-            ]
-            assert image_results, "the read call did not return a PNG image block"
-            assert any(
-                "seen" in part.get("text", "").lower()
-                for message in messages[image_results[-1] + 1 :]
-                if message.get("role") == "assistant"
-                for part in message.get("content", [])
-                if part.get("type") == "text"
-            ), "no assistant reply after the image result"
+            assert_read_image(messages)
             vis = read(pane, source="recent")
             assert "[image: dot.png]" not in vis, "text placeholder shown: no image protocol detected"
 
