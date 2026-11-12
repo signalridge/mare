@@ -231,6 +231,19 @@ impl<W: Write> Plain<'_, W> {
         }
     }
 
+    /// Nobody can answer once input has closed, including questions opened later.
+    fn cancel_pending(&mut self) {
+        match self.pending.take() {
+            Some(Pending::Input { reply }) => {
+                let _ = reply.send(None);
+            }
+            Some(Pending::Select { reply, .. }) => {
+                let _ = reply.send(None);
+            }
+            None => {}
+        }
+    }
+
     /// An input line answers the pending question; true when it did.
     fn answer(&mut self, line: &str) -> bool {
         let Some(p) = self.pending.take() else { return false };
@@ -339,8 +352,10 @@ pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
             Some(cmd) = rx.recv() => {
                 quiet_since = std::time::Instant::now();
                 p.handle(cmd);
+                if eof { p.cancel_pending(); }
                 while let Ok(c) = rx.try_recv() {
                     p.handle(c);
+                    if eof { p.cancel_pending(); }
                 }
             }
             line = lines.next_line(), if !eof => match line {
@@ -356,9 +371,7 @@ pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
                 _ => {
                     eof = true;
                     // nobody can answer a question any more
-                    if p.pending.is_some() {
-                        p.answer("q");
-                    }
+                    p.cancel_pending();
                 }
             },
             _ = sigint.recv(), if interactive => {
@@ -374,4 +387,68 @@ pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
     }
     let _ = host.abort().await;
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mare_shared::ui::Mode;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn eof_cancels_pending_and_later_questions() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let ui = UiShared::new();
+                let (tx, rx) = mpsc::unbounded_channel();
+                *ui.tx.write().unwrap() = Some(tx.clone());
+                let opts = HostOptions {
+                    cwd: dir.path().to_path_buf(),
+                    mode: Mode::Tui,
+                    config: serde_json::json!({}),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({}),
+                    no_user_plugins: true,
+                };
+                let host = Host::with_ui(opts, ui.clone()).await.unwrap();
+                let (input_tx, input_rx) = oneshot::channel();
+                tx.send(UiCmd::Input { title: "input".into(), placeholder: "".into(), secret: false, reply: input_tx })
+                    .unwrap();
+                let (select_tx, select_rx) = oneshot::channel();
+                let later = tokio::task::spawn_local(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    tx.send(UiCmd::Select {
+                        title: "select".into(),
+                        title_right: vec![],
+                        split: Default::default(),
+                        items: vec![],
+                        selected: 0,
+                        filter: String::new(),
+                        tabs: vec![],
+                        tab: 0,
+                        kind: "list".into(),
+                        keys: vec![],
+                        body: vec![],
+                        vim: false,
+                        highlight: None,
+                        reply: select_tx,
+                        token: 0,
+                    })
+                    .unwrap();
+                });
+                let mut out = Vec::new();
+                let finished = tokio::time::timeout(
+                    std::time::Duration::from_secs(3),
+                    drive(host.clone(), ui, rx, &b""[..], &mut out, None, false),
+                )
+                .await;
+                later.await.unwrap();
+                assert_eq!(input_rx.await.unwrap(), None, "EOF is not the input string q");
+                finished.expect("plain frontend stalled after EOF");
+                assert!(select_rx.await.unwrap().is_none(), "a question arriving after EOF must cancel");
+                host.shutdown().await;
+            })
+            .await;
+    }
 }
