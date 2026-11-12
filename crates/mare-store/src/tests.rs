@@ -652,6 +652,8 @@ fn new_session_requires_supported_header_before_first_append() {
     assert!(f.append(&json!({"type":"message"}), true).is_err());
     assert_eq!(std::fs::metadata(&p).unwrap().len(), 0);
     f.append(&json!({"type":"session","version":CURRENT_VERSION,"id":"s","future":{"x":1}}), true).unwrap();
+    drop(f);
+    let mut f = SessionFile::open(&p).unwrap();
     f.append(&json!({"type":"unrecognized","value":42}), true).unwrap();
     drop(f);
     let entries = read_entries(&p).unwrap();
