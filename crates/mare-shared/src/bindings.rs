@@ -104,6 +104,9 @@ pub struct Entry {
     /// a core action ("transcript"), a named Lua action, or a Lua function id ("fn:3")
     pub action: String,
     pub when: When,
+    /// a Lua action or function: it can decline (return `false`), so the key goes on to the
+    /// binding below it. Core actions and unregistered names take the key
+    pub declines: bool,
     /// order of binding across all keys (newest is highest): `keys_for` lists newest first
     pub seq: u64,
 }
@@ -178,7 +181,7 @@ impl Keymap {
     }
 
     /// The keys that run `action` in `layer`, newest binding first. A binding counts unless an
-    /// unconditional binding sits above it in its stack (then it can never fire).
+    /// unconditional binding that can't decline sits above it in its stack (then it can never fire).
     pub fn keys_for(&self, action: &str, layer: Layer) -> Vec<&str> {
         let mut found: Vec<(u64, &str)> = vec![];
         for (key, stack) in &self.layers[layer.index()].binds {
@@ -187,7 +190,7 @@ impl Keymap {
                     found.push((e.seq, key));
                     break;
                 }
-                if e.when.always() {
+                if e.when.always() && !e.declines {
                     break;
                 }
             }
@@ -237,11 +240,11 @@ mod tests {
     use super::*;
 
     fn e(action: &str, seq: u64) -> Entry {
-        Entry { action: action.into(), when: When::default(), seq }
+        Entry { action: action.into(), when: When::default(), declines: false, seq }
     }
 
     fn w(action: &str, seq: u64, when: &[&str]) -> Entry {
-        Entry { action: action.into(), when: When::parse(when.iter().copied()).unwrap(), seq }
+        Entry { action: action.into(), when: When::parse(when.iter().copied()).unwrap(), declines: false, seq }
     }
 
     #[test]
@@ -296,6 +299,17 @@ mod tests {
         km.set(Layer::Editor, "ctrl+k".into(), vec![e("background", 2), e("kill", 6)]);
         assert_eq!(km.keys_for("background", Layer::Editor), ["ctrl+j", "left", "ctrl+b"]);
         assert!(km.keys_for("background", Layer::Transcript).is_empty());
+    }
+
+    #[test]
+    fn a_declinable_lua_action_above_does_not_shadow_the_binding_below() {
+        let mut km = Keymap::default();
+        let lua = Entry { declines: true, ..e("agents.back", 2) };
+        km.set(Layer::Transcript, "esc".into(), vec![e("view.back", 1), lua]);
+        assert_eq!(km.keys_for("view.back", Layer::Transcript), ["esc"]);
+        // a core action above still hides it
+        km.set(Layer::Transcript, "esc".into(), vec![e("view.back", 1), e("view.close", 3)]);
+        assert!(km.keys_for("view.back", Layer::Transcript).is_empty());
     }
 
     #[test]

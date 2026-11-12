@@ -176,10 +176,7 @@ impl App {
     /// it is still bound to it (the header's usual wording), else the first key bound now.
     fn view_key_label(&self, action: &str, preferred: &str) -> Option<String> {
         let keys = self.keymap.keys_for(action, Layer::Transcript);
-        // a key whose stack holds the action still reaches it when the actions above decline
-        // (the agents plugin's Esc `agents.back` falls through to `view.back` outside its views)
-        let held = self.keymap.stack(Layer::Transcript, preferred).iter().any(|e| e.action == action);
-        let key = if held { preferred } else { keys.first().copied()? };
+        let key = if keys.contains(&preferred) { preferred } else { keys.first().copied()? };
         Some(match key {
             "up" => "↑".into(),
             "down" => "↓".into(),

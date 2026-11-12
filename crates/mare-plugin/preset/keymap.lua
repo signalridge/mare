@@ -32,7 +32,9 @@ local function rebind(key)
 		local list = {}
 		for _, e in ipairs(st or {}) do
 			if e.mode == layer then
-				list[#list + 1] = { action = e.action, seq = e.seq, all = e._all, none = e._none }
+				-- a Lua action or function can decline, so it doesn't hide the bindings below it
+				local lua = mare.keymap._fns[e.action] ~= nil or mare.keymap._actions[e.action] ~= nil
+				list[#list + 1] = { action = e.action, seq = e.seq, all = e._all, none = e._none, lua = lua }
 			end
 		end
 		ui._set_bindings(layer, key, list)
@@ -291,6 +293,19 @@ function mare.keymap.callback(id)
 	return mare.keymap._fns[id]
 end
 
+-- the core's copy says whether a binding's action is a Lua one: send the stacks that use `name`
+-- again when it is registered or removed
+local function rebind_users(name)
+	for key, st in pairs(mare.keymap._maps) do
+		for _, e in ipairs(st) do
+			if e.action == name then
+				rebind(key)
+				break
+			end
+		end
+	end
+end
+
 -- the newest registration of a named action
 local function named(name)
 	local st = mare.keymap._actions[name]
@@ -312,6 +327,7 @@ function mare.keymap.action(name, fn, opts)
 	mare.keymap._actions[name] = st
 	local a = { fn = fn, desc = opts and opts.desc }
 	st[#st + 1] = a
+	rebind_users(name)
 	local handle = { name = name }
 	function handle.remove()
 		local i = table.find(st, a)
@@ -321,6 +337,7 @@ function mare.keymap.action(name, fn, opts)
 		if #st == 0 and mare.keymap._actions[name] == st then
 			mare.keymap._actions[name] = nil
 		end
+		rebind_users(name)
 	end
 	return handle
 end
