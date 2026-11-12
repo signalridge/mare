@@ -257,6 +257,23 @@ mod bench {
         max.context("no plugin load rows in startuptime file")
     }
 
+    fn wait_for_plugin_max(pty: &mut Pty, path: &Path) -> Result<f64> {
+        // The first input frame is shown while plugins are still starting. On slower machines,
+        // the profile written after host startup can appear well after that frame.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            match plugin_max(path) {
+                Ok(max) => return Ok(max),
+                Err(err) if Instant::now() >= deadline => return Err(err).context("waiting for startup profile"),
+                Err(_) => {}
+            }
+            if let Some(status) = pty.term.as_mut().expect("terminal is open").try_wait()? {
+                bail!("mare exited with {status} before writing its startup profile");
+            }
+            pty.pump(Duration::from_millis(20))?;
+        }
+    }
+
     fn startup(bin: &Path, home: &Path, work: &Path, runs: usize) -> Result<(f64, f64, usize)> {
         let mut times = Vec::new();
         let mut max = 0.0_f64;
@@ -269,8 +286,8 @@ mod bench {
                 Ok(()) => {
                     times.push(start.elapsed().as_secs_f64() * 1000.0);
                     pty.drain(Duration::from_millis(150))?;
+                    max = max.max(wait_for_plugin_max(&mut pty, &file)?);
                     pty.stop()?;
-                    max = max.max(plugin_max(&file)?);
                 }
                 Err(err) => {
                     eprintln!("startup sample {}/{}: {err:#}", i + 1, runs);
