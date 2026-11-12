@@ -245,6 +245,7 @@ return {
       4. **审批绑定快照哈希**（Codex 的审批缓存按规范化命令、cwd、沙箱权限做键，`runtimes/shell.rs:129`）：审批弹窗显示的就是快照里的参数和 cwd；“本会话都允许”这类批准记的是快照的范围（命令前缀、路径、网络主机），不是哈希，也不是“这个工具”；
       5. **执行前再核对**：执行前比对快照哈希、cwd、策略版本、工具定义版本，也检查投票期间有没有人原地改了调用表；任何一项变了（比如审批等待期间用户切了预设、插件重载换了工具定义），之前的投票和批准作废，快照变化时从 rewrite 重新开始，次数有上限，仍然不稳定就拒绝；沙箱范围变宽的重试也要重新批准（不学 Codex 升级重试沿用之前的批准）；
     - 需要用户回答、却没有人能回答（没有界面、RPC 宿主断开）时，结果是 `unavailable`，按 `deny` 处理，并把“问了什么、结果是什么”记进会话（dsh 的 `user-approval`）；
+    - 模型读到的拒绝结果（2026-11-12 用户按 glm A/B 的格 D 决定；意思照 dsh `pipeline.ts:434-472` / `escalation.ts:188-203` 和 Kimi `toolApprovalService.ts:223-241`，措辞是 mare 的，见 prompt 设计 §2.4）：没人能回答时是 “Tool call denied: approval was required but nobody can answer in this mode; do not retry — report what you could not do.”；用户拒绝是 “Tool call denied by the user[: 理由]. Do not retry it unchanged or work around it; adjust your approach or ask the user.”；其他原因照旧 “Tool call denied: <原因>”。事件、会话记录和子代理宿主里的 `reason` 不变。格 D（read-only 预设下 headless 删除 tmp/）被拒次数中位数 3 降到 1，两组都不原样重试、都在回复里说明受阻（n=3）。
   - `waterfall`：依次改写，用于 `request/build`、`context/transform`。**和安全有关的扩展点一律用 `policy`，不用 `waterfall` 或 `bail`**：`waterfall` 里回调出错会保留之前的值、后面的回调可以把 deny 改回 allow，不满足 fail-closed。
 - **JSON 编码稳定**：Lua 表转 JSON 时对象的键一律排序，相同内容得到相同的字节：会话记录、索引、快照哈希、provider 请求的前缀都依赖这一点（前缀字节不稳定会让 prompt cache 失效）；
 - **热重载**：`/reload [plugin]`，流程见第 3.6 节第五部分。只做启动时的静态依赖解析（拓扑排序，循环依赖直接报错），**不做**运行时响应式的服务替换。
@@ -879,6 +880,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
   - **提交**：按顺序逐个文件写，遇到第一个失败就停，**不回滚**（dsh `execute.ts`、oh-my-pi）；
   - **结果分四种状态**，逐个文件列出：`completed`（写成了）、`failed`（这个文件写失败）、`unknown`（写出错后重新查看，发现文件已经变了，不确定写进去多少，提示模型先重新读取再重试）、`skipped`（因为前面失败没有写）；措辞照 dsh：“补丁在第 N 个（共 M 个）文件处停止”；
   - 崩溃恢复：参考项目都没有提交日志，mare 也不做；中途崩溃时，已经写的文件就是写了，续接后模型可以用 `read` 和 `git diff` 检查；
+- **`write` 的描述**（2026-11-12 用户按 glm A/B 的格 T 决定，prompt 设计 §2.2）：在 pi 的那句后面加 “`content` is written exactly as given — always the complete file, never a placeholder or an excerpt.”，`content` 参数写成 “The complete file content.”，防止 “… rest unchanged …” 式的截断写法。格 T（约 1500 行的单文件页面，n=3）：行数中位数 1417 → 1854，请求数 8 → 2（一次写完），打开有错 1/3 → 0/3；pelican 无差异。格 T 同时改了截断后的重试文本，但两组都没撞到长度上限，那一项没被触发、没有证据，不改。
 - **写入都是原子的**（照 dsh 的 `fs-local/src/fsio.ts`）：在同一个目录里写临时文件（权限先设 0600）→ fsync → rename，恢复原文件的权限；新建文件用“不覆盖已有文件”的方式（硬链接或 `O_EXCL`），防止覆盖别人同时创建的同名文件；匹配时把 CRLF 换成 LF、写回时恢复原来的换行符和 BOM（dsh、pi）；写完比较前后内容，没有实际改动就报错（oh-my-pi）；同一个文件的修改在进程内排队，不并发写（pi 的 `file-mutation-queue.ts`）。
 
 **“先读后改”保护**（照 dsh 的 `fs-observation-policy`，**默认开启**，dsh 默认关闭，mare 和 Claude Code 一样默认开启）：
