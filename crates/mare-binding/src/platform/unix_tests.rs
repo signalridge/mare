@@ -93,14 +93,19 @@ fn terminal_reports_exit_resizes_and_kills() {
 
 #[cfg(target_os = "linux")]
 fn gone(pid: libc::pid_t) -> bool {
-    if unsafe { libc::kill(pid, 0) } != 0 {
+    let missing =
+        || (unsafe { libc::kill(pid, 0) }) != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    if missing() {
         return true;
     }
-    // an orphan nobody reaped yet is dead too
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|s| s.rsplit_once(") ").map(|(_, rest)| rest.starts_with('Z')))
-        .unwrap_or(false)
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        // An orphan nobody has reaped yet is dead too.
+        Ok(stat) => stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z')),
+        // It can be reaped between kill(pid, 0) and reading /proc. Confirm it no longer exists;
+        // other read errors are not evidence that the process has ended.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) => missing(),
+        Err(_) => false,
+    }
 }
 
 /// Linux (SPEC §8.1): `kill -9` of the process owning the terminal ends the terminal's
