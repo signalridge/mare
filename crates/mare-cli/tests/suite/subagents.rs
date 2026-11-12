@@ -2,7 +2,6 @@
 //! parent's preset as its ceiling and may only be stricter; its approval requests bubble up to the
 //! parent's approval path, labelled with their origin, and are honoured; headless with nobody to
 //! answer denies.
-#![cfg(unix)]
 
 use crate::common::*;
 use serde_json::{Value, json};
