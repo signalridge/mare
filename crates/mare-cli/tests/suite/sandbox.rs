@@ -470,6 +470,35 @@ async fn tool_context_policy_cannot_be_widened_after_admission() {
     }).await
 }
 
+/// Raw Seatbelt text cannot replace or silently bypass an admitted tool policy.
+#[tokio::test]
+async fn a_tool_cannot_supply_an_opaque_seatbelt_profile() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let (restricted, unconfined, narrowed): (String, String, String) = eval(
+            &h,
+            r#"local function try(base)
+                 local ok, err = mare.exec.run({ sandbox = base }, function()
+                     return pcall(mare.proc.run, { cmd = "true", sandbox = {
+                         profile = "(version 1)(allow default)" } })
+                 end)
+                 return ok and "ran" or tostring(err)
+               end
+               local ok, err = mare.exec.run({ sandbox = { profile = "(version 1)(allow default)" } }, function()
+                   return pcall(mare.proc.run, { cmd = "true", sandbox = "read-only" })
+               end)
+               return try("read-only"), try("danger-full-access"), ok and "ran" or tostring(err)"#,
+        )
+        .await;
+        assert!(restricted.contains("profile") && restricted.contains("tool"), "{restricted}");
+        assert!(unconfined.contains("profile") && unconfined.contains("tool"), "{unconfined}");
+        assert!(narrowed.contains("profile") && narrowed.contains("narrow"), "{narrowed}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn a_tools_own_policy_combines_per_dimension_with_the_context() {
     local(async {

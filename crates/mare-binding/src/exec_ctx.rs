@@ -213,10 +213,27 @@ pub fn check_all<'a>(lua: &Lua, op: &str, targets: impl IntoIterator<Item = &'a 
 /// `sandbox = false`); otherwise the caller's own option stands.
 pub fn spawn_sandbox(t: &Table, requested: Value) -> mlua::Result<Value> {
     let Some(lua) = t.weak_lua().try_upgrade() else { return Ok(requested) };
+    if exec_ctx::current(&lua).is_some() {
+        let has_profile = match &requested {
+            Value::Table(spec) => !matches!(spec.get::<Value>("profile")?, Value::Nil),
+            Value::UserData(ud) if ud.is::<PolicyUd>() => ud.borrow::<PolicyUd>()?.0.profile.is_some(),
+            _ => false,
+        };
+        if has_profile {
+            return Err(rt_err("sandbox: raw profile is not allowed in a tool call"));
+        }
+    }
     let Some(a) = active(&lua)? else { return Ok(requested) };
+    if a.policy.profile.is_some() && !matches!(requested, Value::Nil | Value::Boolean(false)) {
+        return Err(rt_err("sandbox: cannot narrow an opaque session profile inside a tool call"));
+    }
     let policy = match requested {
         Value::Nil | Value::Boolean(false) => a.policy,
         req => match Policy::from_lua(&lua, &req, &a.cwd)? {
+            // A policy reference (such as "current") can also resolve to an opaque profile.
+            Some(own) if own.profile.is_some() => {
+                return Err(rt_err("sandbox: raw profile is not allowed in a tool call"));
+            }
             // the tool's own policy can only narrow the context's: per-dimension intersection
             Some(own) => a.policy.intersect(&own),
             None => a.policy,
