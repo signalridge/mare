@@ -6,6 +6,12 @@ use super::level::Level;
 use super::roots::passthrough_dirs;
 use super::{Network, Policy};
 
+pub(super) struct ProtectionPlan {
+    pub binds: Vec<PathBuf>,
+    pub masks: Vec<PathBuf>,
+    pub grants: Vec<PathBuf>,
+}
+
 pub(super) const BWRAP_BASE: &[&str] =
     &["--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--die-with-parent"];
 
@@ -20,10 +26,15 @@ impl Policy {
     /// (read-only) when a filtered network runs through it (`super::netns`): the namespace is
     /// then unshared too, so the bridge is the only way out.
     pub fn bwrap_args_with(&self, cwd: &Path, bridge: Option<&[&Path]>) -> Vec<String> {
-        self.bwrap_args_with_masks(cwd, bridge, &[])
+        self.bwrap_args_with_plan(cwd, bridge, None)
     }
 
-    pub(super) fn bwrap_args_with_masks(&self, cwd: &Path, bridge: Option<&[&Path]>, masks: &[PathBuf]) -> Vec<String> {
+    pub(super) fn bwrap_args_with_plan(
+        &self,
+        cwd: &Path,
+        bridge: Option<&[&Path]>,
+        plan: Option<&ProtectionPlan>,
+    ) -> Vec<String> {
         let mut a: Vec<String> = BWRAP_BASE.iter().map(|s| (*s).to_string()).collect();
         // restricted reads: an empty root with only the readable roots on it (crate::read_mask)
         let masked = crate::read_mask::visible(self).is_some_and(|v| crate::read_mask::bwrap_mask(&mut a, &v));
@@ -36,19 +47,28 @@ impl Policy {
             for r in self.workspace_roots() {
                 bind(&mut a, &r);
             }
-            // Existing paths are read-only; absent `.mare` paths use a read-only tmpfs mask.
-            let granted = self.granted_in_protected();
-            for p in self.protected_subpaths() {
-                if masks.contains(&p) {
-                    let s = p.to_string_lossy().into_owned();
-                    a.extend(["--perms".into(), "555".into(), "--tmpfs".into(), s.clone(), "--remount-ro".into(), s]);
-                } else if p.exists() {
-                    let s = p.to_string_lossy().into_owned();
-                    a.extend(["--ro-bind".into(), s.clone(), s]);
+            let dynamic;
+            let plan = match plan {
+                Some(plan) => plan,
+                None => {
+                    dynamic = ProtectionPlan {
+                        binds: self.protected_subpaths().into_iter().filter(|p| p.exists()).collect(),
+                        masks: vec![],
+                        grants: self.granted_in_protected(),
+                    };
+                    &dynamic
                 }
+            };
+            for p in &plan.masks {
+                let s = p.to_string_lossy().into_owned();
+                a.extend(["--perms".into(), "555".into(), "--tmpfs".into(), s.clone(), "--remount-ro".into(), s]);
             }
-            for g in granted {
-                bind(&mut a, &g);
+            for p in &plan.binds {
+                let s = p.to_string_lossy().into_owned();
+                a.extend(["--ro-bind".into(), s.clone(), s]);
+            }
+            for g in &plan.grants {
+                bind(&mut a, g);
             }
         }
         for d in passthrough_dirs() {

@@ -129,6 +129,19 @@ impl Drop for Writer {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_MASTER_CLONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn clone_master(master: &File) -> io::Result<File> {
+    #[cfg(test)]
+    if FAIL_MASTER_CLONE.with(|flag| flag.replace(false)) {
+        return Err(io::Error::other("injected PTY descriptor failure"));
+    }
+    master.try_clone()
+}
+
 impl Imp {
     pub fn spawn(
         c: super::TerminalCommand<'_>,
@@ -186,11 +199,13 @@ impl Imp {
                 Ok(())
             });
         }
+        // Prepare every fallible terminal descriptor before starting a child. If a clone fails,
+        // no process has been launched and the caller can safely release its sandbox resources.
+        let reader = clone_master(&master)?;
+        let writer = Writer(clone_master(&master)?);
         let child = cmd.spawn()?;
         // the slave copies were moved into `cmd`: drop it so only the child holds the slave
         drop(cmd);
-        let reader = master.try_clone()?;
-        let writer = Writer(master.try_clone()?);
         Ok((Self { master, child }, Box::new(reader), Box::new(writer)))
     }
     pub fn pid(&self) -> u32 {
@@ -208,5 +223,23 @@ impl Imp {
     }
     pub fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
         set_winsize(self.master.as_raw_fd(), cols, rows)
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+
+    #[test]
+    fn descriptor_failure_happens_before_starting_the_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().to_string();
+        let args = vec!["-c".to_string(), "touch continued".to_string()];
+        let command =
+            super::super::TerminalCommand { prog: "sh", args: &args, cwd: &cwd, env: vec![], cols: 80, rows: 24 };
+        FAIL_MASTER_CLONE.with(|flag| flag.set(true));
+        assert!(Imp::spawn(command, None).is_err());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!dir.path().join("continued").exists());
     }
 }

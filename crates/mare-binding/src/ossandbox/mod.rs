@@ -75,6 +75,19 @@ pub use msys::{
 pub use netns::{NETNS_ARG, NetnsBridge, probe as net_proxy_probe};
 #[cfg(target_os = "linux")]
 pub use netns_inner::netns_main;
+pub(crate) use prepared::ProtectionMonitor;
+/// Whether a failed spawn still has a live process in its original group. On Linux procfs lets
+/// us exclude zombies; when inspection is unavailable retain the conservative platform check.
+pub(crate) fn failed_spawn_tree_alive(pid: Option<u32>) -> bool {
+    #[cfg(target_os = "linux")]
+    if let Some(pid) = pid
+        && let Ok(live) = bwrap_guard::group_has_live_processes(pid)
+    {
+        return live;
+    }
+    crate::platform::tree_alive(pid)
+}
+
 pub use prepared::{Prepared, Wrapped, ensure_supported};
 pub use prexec::SocketBlock;
 #[cfg(target_os = "linux")]

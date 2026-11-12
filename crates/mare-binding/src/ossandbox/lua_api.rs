@@ -91,7 +91,6 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
             if super::backend::backend() == Backend::Bwrap
                 && Backend::Bwrap.caps().contains(&Cap::FsProtect)
                 && p.required().contains(&Cap::FsProtect)
-                && !p.bwrap_metadata_gap()
             {
                 return Ok(match super::bwrap_guard::prepare(&p) {
                     Ok(_) => (true, None),

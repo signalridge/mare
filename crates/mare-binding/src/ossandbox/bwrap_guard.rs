@@ -24,10 +24,20 @@ pub(super) fn registry_safe(policy: &Policy) -> bool {
     !policy.workspace_roots().iter().chain(super::roots::passthrough_dirs().iter()).any(|root| dir.starts_with(root))
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static FAIL_REGISTRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static FAIL_PROC_INSPECTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 struct RegistryLock(File);
 
 impl RegistryLock {
     fn acquire() -> Result<Self, String> {
+        #[cfg(test)]
+        if FAIL_REGISTRY.with(|flag| flag.get()) {
+            return Err("injected registry failure".into());
+        }
         let dir = registry()?;
         match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => (),
@@ -112,17 +122,141 @@ enum LeaseState {
     Unknown,
 }
 
-/// A stale lease is recoverable only when the recorded child is known to have exited. PID
-/// reuse can postpone recovery, but cannot cause a still-running original child to be removed.
-fn child_exited(pid: u32) -> bool {
-    use std::os::fd::{FromRawFd, OwnedFd};
-    let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) as i32 };
-    if raw < 0 {
-        return std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+/// Watch a child with pidfd, or with non-reaping waitid on older kernels.
+pub(super) enum ProcessWatch {
+    Pidfd { fd: std::os::fd::OwnedFd, pid: u32 },
+    Child { pid: u32 },
+    Exited { pid: u32 },
+}
+
+#[cfg(test)]
+fn proc_identity(pid: u32) -> std::io::Result<(char, u64)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
+    let rest = stat.rsplit_once(") ").ok_or_else(|| std::io::Error::other("invalid process stat"))?.1;
+    let fields: Vec<_> = rest.split_whitespace().collect();
+    let state =
+        fields.first().and_then(|s| s.chars().next()).ok_or_else(|| std::io::Error::other("missing process state"))?;
+    let started = fields
+        .get(19)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| std::io::Error::other("missing process start time"))?;
+    Ok((state, started))
+}
+
+/// `None` means still running; ECHILD means this child has already been reaped. PID reuse can
+/// make us wait for a newer child, but cannot make a live original child appear reaped.
+fn child_wait_status(pid: u32) -> std::io::Result<bool> {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let result = unsafe {
+        libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT)
+    };
+    if result == 0 {
+        return Ok(unsafe { info.si_pid() } != 0);
     }
-    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-    let mut p = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-    unsafe { libc::poll(&mut p, 1, 0) > 0 && p.revents & libc::POLLIN != 0 }
+    let e = std::io::Error::last_os_error();
+    if e.raw_os_error() == Some(libc::ECHILD) { Ok(true) } else { Err(e) }
+}
+
+impl ProcessWatch {
+    pub(super) fn open(pid: u32, force_waitid: bool) -> Result<Self, String> {
+        use std::os::fd::FromRawFd;
+        let raw = if force_waitid { -1 } else { unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) as i32 } };
+        if raw >= 0 {
+            return Ok(Self::Pidfd { fd: unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) }, pid });
+        }
+        match child_wait_status(pid) {
+            Ok(true) => Ok(Self::Exited { pid }),
+            Ok(false) => Ok(Self::Child { pid }),
+            Err(e) => Err(format!("sandbox: cannot monitor child process: {e}")),
+        }
+    }
+
+    pub(super) fn wait(self) {
+        let pid = match self {
+            Self::Exited { pid } => pid,
+            Self::Pidfd { fd, pid } => {
+                let mut p = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                loop {
+                    let ret = unsafe { libc::poll(&mut p, 1, -1) };
+                    if ret > 0 && p.revents & libc::POLLIN != 0 {
+                        break;
+                    }
+                    if ret < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    wait_child(pid);
+                    break;
+                }
+                pid
+            }
+            Self::Child { pid } => {
+                wait_child(pid);
+                pid
+            }
+        };
+        // Bubblewrap's namespace reaper remains in this group until all namespace descendants,
+        // including descendants that called setsid, have stopped. Ignore only zombie members.
+        loop {
+            if group_has_live_processes(pid).is_ok_and(|live| !live) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+fn wait_child(pid: u32) {
+    loop {
+        if child_wait_status(pid).is_ok_and(|done| done) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+pub(crate) fn group_has_live_processes(group: u32) -> std::io::Result<bool> {
+    #[cfg(test)]
+    if FAIL_PROC_INSPECTION.with(|flag| flag.get()) {
+        return Err(std::io::Error::other("injected procfs failure"));
+    }
+    for entry in std::fs::read_dir("/proc")? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().parse::<u32>().is_err() {
+            continue;
+        }
+        let stat = match std::fs::read_to_string(entry.path().join("stat")) {
+            Ok(s) => s,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied) => {
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let Some((_, rest)) = stat.rsplit_once(") ") else { continue };
+        let fields: Vec<_> = rest.split_whitespace().collect();
+        let Some(state) = fields.first() else { continue };
+        let Some(pgrp) = fields.get(2).and_then(|s| s.parse::<u32>().ok()) else { continue };
+        if pgrp == group && *state != "Z" && *state != "X" {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// A stale lease may name a process owned by another host. Never use waitid/ECHILD here.
+#[cfg(test)]
+fn child_exited_with(pid: u32, force_proc: bool) -> bool {
+    use std::os::fd::FromRawFd;
+    let raw = if force_proc { -1 } else { unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) as i32 } };
+    if raw >= 0 {
+        let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) };
+        let mut p = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        return unsafe { libc::poll(&mut p, 1, 0) > 0 && p.revents & libc::POLLIN != 0 };
+    }
+    match proc_identity(pid) {
+        Ok((state, _)) => state == 'Z' || state == 'X',
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => proc_identity(std::process::id()).is_ok(),
+        Err(_) => false,
+    }
 }
 
 fn state(entry: &Path, path: &Path) -> Result<LeaseState, String> {
@@ -149,17 +283,65 @@ fn state(entry: &Path, path: &Path) -> Result<LeaseState, String> {
             }
             return Err("sandbox: cannot inspect protection lease".into());
         }
-        let pid = std::fs::read_to_string(e.path()).ok().and_then(|s| s.strip_prefix("pid ")?.trim().parse().ok());
-        if pid.is_some_and(child_exited) {
-            let _ = std::fs::remove_file(e.path());
-        } else {
-            result = LeaseState::Unknown;
-        }
+        // A dead owner or wrapper does not prove that its sandbox descendants exited.
+        result = LeaseState::Unknown;
     }
     Ok(result)
 }
 
+/// After a trusted user has confirmed that all sandbox processes ended and removed the empty
+/// target, clear only unlocked abandoned records. Never disturb a live holder.
+fn reset_absent_target(entry: &Path) -> Result<(), String> {
+    for e in std::fs::read_dir(entry).map_err(|e| e.to_string())? {
+        let e = e.map_err(|e| e.to_string())?;
+        if !e.file_name().to_string_lossy().starts_with("lease-") {
+            continue;
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(e.path())
+            .map_err(|e| e.to_string())?;
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err("sandbox: an active sandbox still owns the missing protected target".into());
+        }
+        std::fs::remove_file(e.path()).map_err(|e| e.to_string())?;
+    }
+    match std::fs::remove_file(entry.join("identity")) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub(super) fn can_inspect_lifecycle() -> bool {
+    #[cfg(test)]
+    if FAIL_PROC_INSPECTION.with(|flag| flag.get()) {
+        return false;
+    }
+    std::fs::read_dir("/proc").is_ok() && std::fs::read_to_string("/proc/self/stat").is_ok()
+}
+
+pub(super) fn is_marked(path: &Path) -> bool {
+    identity(path).is_some()
+}
+
+/// A marked temporary target is safe only while a coordinated live owner still holds it.
+pub(super) fn live_or_unmarked(policy: &Policy, path: &Path) -> bool {
+    if identity(path).is_none() {
+        return true;
+    }
+    if !registry_safe(policy) {
+        return false;
+    }
+    let Ok(_lock) = RegistryLock::acquire() else { return false };
+    let Ok(dir) = entry(path) else { return false };
+    state(&dir, path).ok() == Some(LeaseState::Active)
+}
+
 /// An existing target belongs to a live call, or to a known-exited call that can be recovered.
+#[cfg(test)]
 pub(super) fn synthetic(policy: &Policy, path: &Path) -> bool {
     if !registry_safe(policy) {
         return false;
@@ -206,6 +388,10 @@ impl SyntheticMount {
         Some(&self.path)
     }
 
+    pub fn valid(&self) -> bool {
+        identity(&self.path).as_ref() == Some(&self.id)
+    }
+
     pub fn mark_child(&self, pid: u32) -> Result<(), String> {
         self.lease.set_len(0).map_err(|e| e.to_string())?;
         self.lease.write_all_at(format!("pid {pid}\n").as_bytes(), 0).map_err(|e| e.to_string())
@@ -228,39 +414,71 @@ impl Drop for SyntheticMount {
 }
 
 pub(super) fn prepare(policy: &Policy) -> Result<Vec<SyntheticMount>, String> {
+    prepare_paths(policy, &policy.protected_subpaths())
+}
+
+pub(super) fn prepare_paths(policy: &Policy, paths: &[PathBuf]) -> Result<Vec<SyntheticMount>, String> {
+    let grants: Vec<_> = policy.extra.iter().filter(|g| paths.iter().any(|p| g.starts_with(p))).collect();
+    let candidates: Vec<_> = paths
+        .iter()
+        .filter(|p| {
+            if p.file_name().is_none_or(|name| name != ".mare") || grants.iter().any(|g| p.starts_with(g)) {
+                return false;
+            }
+            match std::fs::symlink_metadata(p) {
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+                Ok(m) => m.is_dir() && identity(p).is_some(),
+            }
+        })
+        .cloned()
+        .collect();
+    if candidates.is_empty() {
+        return Ok(vec![]);
+    }
+    // Without procfs we cannot verify that the namespace reaper and its descendants have stopped.
+    group_has_live_processes(std::process::id())
+        .map_err(|e| format!("sandbox: cannot inspect process lifecycle: {e}"))?;
     if !registry_safe(policy) {
         return Err("sandbox: protection registry is sandbox-writable".into());
     }
     let mut mounts = Vec::new();
     let lock = RegistryLock::acquire()?;
     let result = (|| -> Result<(), String> {
-        let grants = policy.granted_in_protected();
-        for path in policy.protected_subpaths() {
-            if path.file_name().is_none_or(|name| name != ".mare") || grants.iter().any(|g| path.starts_with(g)) {
-                continue;
-            }
+        for path in candidates {
             let dir = entry(&path)?;
             let mut new_target = None;
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            match std::fs::symlink_metadata(&path) {
-                Ok(_) if state(&dir, &path)? != LeaseState::Active => continue,
-                Ok(_) => (),
+            let create = match std::fs::symlink_metadata(&path) {
+                Ok(_) => match state(&dir, &path)? {
+                    LeaseState::Active => false,
+                    LeaseState::Exited => {
+                        std::fs::remove_dir(&path)
+                            .map_err(|e| format!("sandbox: cannot recover protected target: {e}"))?;
+                        let _ = std::fs::remove_file(dir.join("identity"));
+                        true
+                    }
+                    LeaseState::Unknown => return Err("sandbox: a protected target was left by an unexpected shutdown; confirm no sandbox processes remain, then remove the empty target to recover".into()),
+                },
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    std::fs::create_dir(&path)
-                        .map_err(|e| format!("sandbox: cannot create protected mount target: {e}"))?;
-                    let id = match mark_target(&path) {
-                        Ok(id) => id,
-                        Err(e) => {
-                            let _ = std::fs::remove_dir(&path);
-                            return Err(e);
-                        }
-                    };
-                    new_target =
-                        Some(NewTarget { path: path.clone(), entry: dir.clone(), id: id.clone(), committed: false });
-                    std::fs::write(dir.join("identity"), format!("{} {} {}", id.0, id.1, id.2))
-                        .map_err(|e| e.to_string())?;
-                }
+                    reset_absent_target(&dir)?;
+                    true
+                },
                 Err(e) => return Err(e.to_string()),
+            };
+            if create {
+                std::fs::create_dir(&path)
+                    .map_err(|e| format!("sandbox: cannot create protected mount target: {e}"))?;
+                let id = match mark_target(&path) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        let _ = std::fs::remove_dir(&path);
+                        return Err(e);
+                    }
+                };
+                new_target =
+                    Some(NewTarget { path: path.clone(), entry: dir.clone(), id: id.clone(), committed: false });
+                std::fs::write(dir.join("identity"), format!("{} {} {}", id.0, id.1, id.2))
+                    .map_err(|e| e.to_string())?;
             }
             let id = identity(&path).ok_or("sandbox: protected mount target changed")?;
             let mut tmp = tempfile::Builder::new().prefix("lease-").tempfile_in(&dir).map_err(|e| e.to_string())?;
@@ -309,13 +527,14 @@ mod tests {
         let p = policy(dir.path());
         let prepared = Prepared::from_policy(p, dir.path()).unwrap();
         let wrapped = prepared.wrap("sh", &["-c".into(), "echo ready; read x".into()]);
+        let monitor = prepared.start_monitor().unwrap().unwrap();
         let mut child = std::process::Command::new(wrapped.prog)
             .args(wrapped.args)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        prepared.protect_process(Some(child.id())).unwrap();
+        monitor.attach(Some(child.id())).unwrap();
         use std::io::{BufRead, BufReader};
         let mut out = BufReader::new(child.stdout.take().unwrap());
         let mut line = String::new();
@@ -373,20 +592,84 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let prepared = Prepared::from_policy(policy(dir.path()), dir.path()).unwrap();
         let wrapped = prepared.wrap("/nonexistent/mare-test-command", &[]);
+        let monitor = prepared.start_monitor().unwrap().unwrap();
         let mut child = std::process::Command::new(wrapped.prog)
             .args(wrapped.args)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        prepared.protect_process(Some(child.id())).unwrap();
+        monitor.attach(Some(child.id())).unwrap();
         assert!(!child.wait().unwrap().success());
         wait_until(|| !dir.path().join(".mare").exists());
     }
 
+    #[tokio::test]
+    async fn exited_wrapper_retains_target_while_group_member_is_live() {
+        use crate::platform::{self, ProcessBackend};
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        if crate::ossandbox::backend::backend() != Backend::Bwrap {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let prepared = Prepared::from_policy(policy(dir.path()), dir.path()).unwrap();
+        let monitor = prepared.start_monitor().unwrap().unwrap();
+        let mut command = tokio::process::Command::new("sh");
+        command.args(["-c", "sleep 0.7 & echo ready"]).stdout(std::process::Stdio::piped()).kill_on_drop(true);
+        <platform::Process as ProcessBackend>::isolate(&mut command);
+        let mut child = platform::spawn(&mut command).unwrap();
+        let pid = child.id().unwrap();
+        monitor.attach(Some(pid)).unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).await.unwrap();
+        assert_eq!(line.trim(), "ready");
+        child.wait().await.unwrap();
+        assert!(group_has_live_processes(pid).unwrap(), "test requires a surviving group member");
+        assert!(dir.path().join(".mare").exists(), "a live group member keeps the target");
+        tokio::time::timeout(Duration::from_secs(3), monitor.finished()).await.unwrap();
+        assert!(!dir.path().join(".mare").exists());
+    }
+
     #[test]
-    fn stale_lease_is_recovered_only_after_recorded_child_exits() {
+    fn waitid_reused_pid_case_keeps_a_new_live_child() {
+        // If an old PID is reused by another child of this host, the observation is a live
+        // child: keep waiting conservatively instead of declaring it exited.
+        let mut newer = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = newer.id();
+        assert!(!child_wait_status(pid).unwrap());
+        newer.kill().unwrap();
+        newer.wait().unwrap();
+        assert!(child_wait_status(pid).unwrap(), "a reaped or non-child PID is complete");
+    }
+
+    #[test]
+    fn waitid_fallback_handles_already_reaped_child() {
+        let mut child = std::process::Command::new("sleep").arg("0.1").spawn().unwrap();
+        let watch = ProcessWatch::open(child.id(), true).unwrap();
+        assert!(matches!(watch, ProcessWatch::Child { .. }));
+        child.wait().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            watch.wait();
+            let _ = tx.send(());
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "ECHILD must finish monitoring after another waiter reaps"
+        );
+    }
+
+    #[test]
+    fn stale_lease_requires_manual_recovery_even_after_wrapper_exits() {
         use std::process::{Command, Stdio};
+        if let Some(root) = std::env::var_os("MARE_TEST_S7_PROBE_ROOT") {
+            let root = PathBuf::from(root);
+            let pid: u32 = std::env::var("MARE_TEST_S7_CRASH_PID").unwrap().parse().unwrap();
+            // This worker is not a child of this host; ECHILD must not be used to reclaim it.
+            assert!(!child_exited_with(pid, true));
+            assert!(prepare(&policy(&root)).is_err());
+            return;
+        }
         if let Some(root) = std::env::var_os("MARE_TEST_S7_CRASH_ROOT") {
             let root = PathBuf::from(root);
             let guard = prepare(&policy(&root)).unwrap();
@@ -403,7 +686,7 @@ mod tests {
             owner
                 .args([
                     "--exact",
-                    "ossandbox::bwrap_guard::tests::stale_lease_is_recovered_only_after_recorded_child_exits",
+                    "ossandbox::bwrap_guard::tests::stale_lease_requires_manual_recovery_even_after_wrapper_exits",
                 ])
                 .env("MARE_TEST_S7_CRASH_ROOT", dir.path())
                 .stdout(Stdio::null());
@@ -415,15 +698,32 @@ mod tests {
             let target = dir.path().join(".mare");
             assert!(!synthetic(&p, &target), "an unowned running child or unknown child must not be treated as safe");
             assert!(target.exists());
+            assert!(prepare(&p).is_err(), "a live or unknown stale child cannot be recovered");
+            if record_child {
+                let probe = Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "ossandbox::bwrap_guard::tests::stale_lease_requires_manual_recovery_even_after_wrapper_exits",
+                    ])
+                    .env("MARE_TEST_S7_PROBE_ROOT", dir.path())
+                    .env("MARE_TEST_S7_CRASH_PID", worker.id().to_string())
+                    .stdout(Stdio::null())
+                    .status()
+                    .unwrap();
+                assert!(probe.success(), "another host must retain an active non-child lease");
+            }
+            let pid = worker.id();
             worker.kill().unwrap();
             worker.wait().unwrap();
-            if record_child {
-                assert!(synthetic(&p, &target), "an exited recorded child can be recovered");
-                assert!(!target.exists());
-            } else {
-                assert!(!synthetic(&p, &target), "a missing child record remains uncertain");
-                assert!(target.exists());
-            }
+            assert!(child_exited_with(pid, true), "old-kernel recovery confirms exited children");
+            assert!(prepare(&p).is_err(), "a dead wrapper does not prove all descendants exited");
+            assert!(target.exists(), "abandoned targets require deliberate recovery");
+            // A trusted user first confirms all related sandbox processes have stopped.
+            std::fs::remove_dir(&target).unwrap();
+            let recovered = prepare(&p).expect("manual cleanup permits a new target");
+            assert_eq!(recovered.len(), 1);
+            drop(recovered);
+            assert!(!target.exists());
         }
     }
 

@@ -25,6 +25,12 @@ pub struct Wrapped {
     pub socket_block: SocketBlock,
 }
 
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    static BEFORE_PROTECTION_SNAPSHOT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
+    static MONITOR_FAULT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
 /// A parsed policy plus the proxy serving it, owned by the spawned process.
 pub struct Prepared {
     pub policy: Policy,
@@ -40,10 +46,108 @@ pub struct Prepared {
     protection_failure: Option<String>,
     required_caps: Vec<Cap>,
     missing_caps: Vec<Cap>,
+    bwrap_protection: super::bwrap::ProtectionPlan,
     /// Linux bubblewrap with a filtered network: the bridge from the command's loopback-only
     /// network namespace to `proxy` (SPEC §5.9 `net_proxy`; [`super::netns`])
     #[cfg(target_os = "linux")]
     pub netns: Option<super::netns::NetnsBridge>,
+}
+
+/// A prestarted lease owner; dropping it before attachment rolls back preparation.
+pub(crate) struct ProtectionMonitor {
+    #[cfg(target_os = "linux")]
+    tx: std::sync::mpsc::Sender<Option<u32>>,
+    #[cfg(target_os = "linux")]
+    ack: std::sync::mpsc::Receiver<Result<(), String>>,
+    #[cfg(target_os = "linux")]
+    done: tokio::sync::oneshot::Receiver<()>,
+    #[cfg(all(test, target_os = "linux"))]
+    fault: u8,
+}
+
+impl ProtectionMonitor {
+    #[cfg(target_os = "linux")]
+    fn start(mounts: Vec<std::sync::Arc<super::bwrap_guard::SyntheticMount>>) -> Result<Self, String> {
+        #[cfg(test)]
+        let fault = MONITOR_FAULT.with(|f| f.replace(0));
+        #[cfg(not(test))]
+        let fault = 0;
+        if fault == 1 {
+            return Err("injected monitor startup failure".into());
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (ack_tx, ack) = std::sync::mpsc::channel();
+        let (done_tx, done) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("mare-protection-wait".into())
+            .spawn(move || {
+                let Ok(Some(pid)) = rx.recv() else { return };
+                let status = (|| {
+                    if fault == 2 {
+                        return Err("injected child registration failure".into());
+                    }
+                    for mount in &mounts {
+                        mount.mark_child(pid)?;
+                    }
+                    super::bwrap_guard::ProcessWatch::open(pid, fault == 3)
+                })();
+                match status {
+                    Ok(watch) => {
+                        let _ = ack_tx.send(Ok(()));
+                        watch.wait();
+                    }
+                    Err(e) => {
+                        let _ = ack_tx.send(Err(e));
+                        // The caller owns the child and sends this only after kill + reap.
+                        let _ = rx.recv();
+                    }
+                }
+                drop(mounts);
+                let _ = done_tx.send(());
+            })
+            .map_err(|e| format!("sandbox: cannot start protection monitor: {e}"))?;
+        Ok(Self {
+            tx,
+            ack,
+            done,
+            #[cfg(test)]
+            fault,
+        })
+    }
+
+    pub(crate) fn attach(&self, pid: Option<u32>) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        {
+            #[cfg(test)]
+            if self.fault == 4 {
+                return Err("injected missing child PID".into());
+            }
+            if pid.is_none() {
+                return Err("sandbox: child PID unavailable".into());
+            }
+            self.tx.send(pid).map_err(|_| "sandbox: protection monitor ended".to_string())?;
+            self.ack.recv().map_err(|_| "sandbox: protection monitor ended".to_string())?
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = pid;
+            Ok(())
+        }
+    }
+
+    pub(crate) async fn finished(self) {
+        #[cfg(target_os = "linux")]
+        {
+            let _ = self.done.await;
+        }
+    }
+
+    pub(crate) fn after_kill(&self) {
+        #[cfg(target_os = "linux")]
+        {
+            let _ = self.tx.send(None);
+        }
+    }
 }
 
 impl Prepared {
@@ -56,6 +160,7 @@ impl Prepared {
 
     pub fn from_policy(policy: Policy, cwd: &Path) -> mlua::Result<Self> {
         let backend = ensure_supported(&policy)?;
+        let protected_paths = policy.protected_subpaths();
         policy.revalidate().map_err(rt_err)?;
         if backend == Backend::Bwrap {
             crate::read_mask::bwrap_check(&policy).map_err(rt_err)?;
@@ -116,13 +221,12 @@ impl Prepared {
         #[cfg(not(target_os = "linux"))]
         let protection_failure = None;
         #[cfg(target_os = "linux")]
-        let protected_mounts = if backend == Backend::Bwrap && backend.caps().contains(&Cap::FsProtect) {
-            match super::bwrap_guard::prepare(&policy) {
-                Ok(mounts) => {
-                    // A concurrently created symlink cannot become an unreported protection gap.
-                    ensure_supported(&policy)?;
-                    mounts.into_iter().map(std::sync::Arc::new).collect()
-                }
+        let protected_mounts = if backend == Backend::Bwrap
+            && policy.level == Level::WorkspaceWrite
+            && backend.caps().contains(&Cap::FsProtect)
+        {
+            match super::bwrap_guard::prepare_paths(&policy, &protected_paths) {
+                Ok(mounts) => mounts.into_iter().map(std::sync::Arc::new).collect(),
                 Err(e) if policy.accept_partial.contains(&Cap::FsProtect) => {
                     protection_failure = Some(e);
                     vec![]
@@ -132,8 +236,59 @@ impl Prepared {
         } else {
             vec![]
         };
-        let required_caps = policy.required();
-        let missing_caps = policy.missing(backend);
+        #[cfg(all(test, target_os = "linux"))]
+        BEFORE_PROTECTION_SNAPSHOT.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().take() {
+                hook();
+            }
+        });
+        let grants: Vec<PathBuf> =
+            policy.extra.iter().filter(|g| protected_paths.iter().any(|p| g.starts_with(p))).cloned().collect();
+        #[cfg(target_os = "linux")]
+        let masks: Vec<PathBuf> = protected_mounts
+            .iter()
+            .filter_map(|m: &std::sync::Arc<super::bwrap_guard::SyntheticMount>| {
+                m.valid().then(|| m.synthetic_path().map(Path::to_path_buf)).flatten()
+            })
+            .collect();
+        #[cfg(not(target_os = "linux"))]
+        let masks: Vec<PathBuf> = vec![];
+        let mut binds = Vec::new();
+        let mut protection_gap = protection_failure.is_some();
+        #[cfg(target_os = "linux")]
+        {
+            protection_gap |= protected_mounts.iter().any(|m| !m.valid());
+        }
+        if backend == Backend::Bwrap && policy.level == Level::WorkspaceWrite {
+            for path in &protected_paths {
+                if grants.iter().any(|g| path.starts_with(g)) {
+                    continue;
+                }
+                if masks.contains(path) {
+                    continue;
+                }
+                match std::fs::symlink_metadata(path) {
+                    Ok(m) if m.file_type().is_symlink() => {
+                        protection_gap = true;
+                    }
+                    Ok(_) => binds.push(path.clone()),
+                    Err(_) => {
+                        protection_gap = true;
+                    }
+                }
+            }
+        }
+        let required_caps = policy.required_for_paths(&protected_paths);
+        let available = backend.caps();
+        let missing_caps: Vec<Cap> = required_caps
+            .iter()
+            .copied()
+            .filter(|c| {
+                !available.contains(c) || (*c == Cap::FsProtect && (policy.profile.is_some() || protection_gap))
+            })
+            .collect();
+        check_supported(&policy, backend, &missing_caps)?;
+        let bwrap_protection = super::bwrap::ProtectionPlan { binds, masks, grants };
         Ok(Self {
             policy,
             proxy,
@@ -143,6 +298,7 @@ impl Prepared {
             protection_failure,
             required_caps,
             missing_caps,
+            bwrap_protection,
             #[cfg(target_os = "linux")]
             protected_mounts: std::sync::Mutex::new(protected_mounts),
             #[cfg(target_os = "linux")]
@@ -150,65 +306,20 @@ impl Prepared {
         })
     }
 
-    /// Keep mount leases until the bubblewrap process has actually exited, even if its Lua
-    /// owner is collected or its caller is cancelled. A failed monitor retains the lease until
-    /// process exit: early cleanup could otherwise expose a running sandbox.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn protect_process(&self, pid: Option<u32>) -> mlua::Result<()> {
-        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-        let mounts = std::mem::take(&mut *self.protected_mounts.lock().unwrap());
-        if mounts.is_empty() {
-            return Ok(());
-        }
-        let Some(pid) = pid else {
-            tracing::warn!("sandbox: retaining protection lease because child PID is unavailable");
-            std::mem::forget(mounts);
-            return Ok(());
-        };
-        for mount in &mounts {
-            if let Err(e) = mount.mark_child(pid) {
-                tracing::warn!("sandbox: retaining protection lease; cannot record child: {e}");
-                std::mem::forget(mounts);
-                return Ok(());
+    /// Start the lease owner before launching a child, so thread-creation failure is harmless.
+    pub(crate) fn start_monitor(&self) -> mlua::Result<Option<ProtectionMonitor>> {
+        #[cfg(target_os = "linux")]
+        {
+            let mounts = std::mem::take(&mut *self.protected_mounts.lock().unwrap());
+            if mounts.is_empty() {
+                return Ok(None);
             }
+            ProtectionMonitor::start(mounts).map(Some).map_err(rt_err)
         }
-        let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) as i32 };
-        if raw < 0 {
-            std::mem::forget(mounts);
-            return Err(rt_err(format!(
-                "sandbox: cannot monitor protected process: {}",
-                std::io::Error::last_os_error()
-            )));
+        #[cfg(not(target_os = "linux"))]
+        {
+            Ok(None)
         }
-        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-        let backup = mounts.clone();
-        let started = std::thread::Builder::new().name("mare-protection-wait".into()).spawn(move || {
-            let mut poll = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            loop {
-                let ret = unsafe { libc::poll(&mut poll, 1, -1) };
-                if ret > 0 {
-                    break;
-                }
-                if ret < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                    continue;
-                }
-                std::mem::forget(mounts);
-                return;
-            }
-            drop(mounts);
-        });
-        if let Err(err) = started {
-            tracing::warn!("sandbox: retaining protection lease; cannot start monitor: {err}");
-            std::mem::forget(backup);
-            return Ok(());
-        }
-        drop(backup);
-        Ok(())
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    pub(crate) fn protect_process(&self, _pid: Option<u32>) -> mlua::Result<()> {
-        Ok(())
     }
 
     /// Linux: the bridge's read-only mounts and the command line run through it, when the
@@ -239,17 +350,8 @@ impl Prepared {
                 let via_bridge = bridged.is_some();
                 let mounts: Option<Vec<&Path>> =
                     bridged.as_ref().map(|(m, _)| m.iter().map(PathBuf::as_path).collect());
-                #[cfg(target_os = "linux")]
-                let masks: Vec<PathBuf> = self
-                    .protected_mounts
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter_map(|m| m.synthetic_path().map(Path::to_path_buf))
-                    .collect();
-                #[cfg(not(target_os = "linux"))]
-                let masks: Vec<PathBuf> = vec![];
-                let mut a = self.policy.bwrap_args_with_masks(&self.cwd, mounts.as_deref(), &masks);
+                let mut a =
+                    self.policy.bwrap_args_with_plan(&self.cwd, mounts.as_deref(), Some(&self.bwrap_protection));
                 a.push("--".into());
                 match bridged {
                     Some((_, argv)) => a.extend(argv),
@@ -397,7 +499,13 @@ pub fn ensure_supported(policy: &Policy) -> mlua::Result<Backend> {
             if cfg!(windows) { " (Windows: the restricted-token backend could not be used on this host)" } else { "" }
         )));
     }
-    let refused: Vec<Cap> = policy.missing(b).into_iter().filter(|c| !policy.accept_partial.contains(c)).collect();
+    let missing = policy.missing(b);
+    check_supported(policy, b, &missing)?;
+    Ok(b)
+}
+
+fn check_supported(policy: &Policy, b: Backend, missing: &[Cap]) -> mlua::Result<()> {
+    let refused: Vec<Cap> = missing.iter().copied().filter(|c| !policy.accept_partial.contains(c)).collect();
     if policy.reads_pinned && refused.contains(&Cap::FsRead) {
         return Err(rt_err(crate::deny_read::refusal(b)));
     }
@@ -411,5 +519,147 @@ pub fn ensure_supported(policy: &Policy) -> mlua::Result<Backend> {
             refused.iter().map(|c| format!("\"{}\"", c.name())).collect::<Vec<_>>().join(", ")
         )));
     }
-    Ok(b)
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod snapshot_tests {
+    use super::*;
+    use mlua::Value;
+
+    #[test]
+    fn registry_failure_is_checked_only_when_synthetic_protection_is_needed() {
+        if backend() != Backend::Bwrap {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        super::super::bwrap_guard::FAIL_REGISTRY.with(|f| f.set(true));
+        let readonly = Policy::build(Level::ReadOnly, dir.path(), None, &Value::Boolean(true)).unwrap();
+        assert!(Prepared::from_policy(readonly, dir.path()).is_ok(), "read-only does not need the registry");
+        let workspace = Policy::build(Level::WorkspaceWrite, dir.path(), None, &Value::Boolean(true)).unwrap();
+        assert!(
+            Prepared::from_policy(workspace.clone(), dir.path()).is_err(),
+            "strict missing target must fail closed"
+        );
+        let mut accepted = workspace;
+        accepted.accept_partial.push(Cap::FsProtect);
+        let prepared = Prepared::from_policy(accepted, dir.path()).unwrap();
+        let lua = Lua::new();
+        assert_eq!(prepared.report(&lua).unwrap().get::<String>("enforcement").unwrap(), "partial");
+        assert!(prepared.bwrap_protection.masks.is_empty());
+        std::fs::create_dir(dir.path().join(".mare")).unwrap();
+        let existing = Policy::build(Level::WorkspaceWrite, dir.path(), None, &Value::Boolean(true)).unwrap();
+        let existing = Prepared::from_policy(existing, dir.path()).expect("existing paths need no synthetic registry");
+        assert_eq!(existing.report(&lua).unwrap().get::<String>("enforcement").unwrap(), "full");
+        super::super::bwrap_guard::FAIL_REGISTRY.with(|f| f.set(false));
+    }
+
+    #[test]
+    fn unavailable_lifecycle_inspection_requires_partial_acceptance() {
+        if backend() != Backend::Bwrap {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let policy = Policy::build(Level::WorkspaceWrite, dir.path(), None, &Value::Boolean(true)).unwrap();
+        super::super::bwrap_guard::FAIL_PROC_INSPECTION.with(|f| f.set(true));
+        assert!(policy.missing(Backend::Bwrap).contains(&Cap::FsProtect), "status must report the lifecycle gap");
+        assert!(Prepared::from_policy(policy.clone(), dir.path()).is_err());
+        let mut accepted = policy;
+        accepted.accept_partial.push(Cap::FsProtect);
+        let prepared = Prepared::from_policy(accepted, dir.path()).unwrap();
+        let lua = Lua::new();
+        assert_eq!(prepared.report(&lua).unwrap().get::<String>("enforcement").unwrap(), "partial");
+        super::super::bwrap_guard::FAIL_PROC_INSPECTION.with(|f| f.set(false));
+    }
+
+    #[tokio::test]
+    async fn monitor_faults_do_not_leak_or_leave_a_running_child() {
+        use crate::platform::{self, ProcessBackend};
+        if backend() != Backend::Bwrap {
+            return;
+        }
+        let mut workspaces = Vec::new();
+        for fault in [1, 2, 3, 4] {
+            let dir = tempfile::tempdir().unwrap();
+            let policy = Policy::build(Level::WorkspaceWrite, dir.path(), None, &Value::Boolean(true)).unwrap();
+            let prepared = Prepared::from_policy(policy, dir.path()).unwrap();
+            let wrapped = prepared.wrap("sh", &["-c".into(), "sleep 1; touch continued".into()]);
+            MONITOR_FAULT.with(|f| f.set(fault));
+            let started = prepared.start_monitor();
+            if fault == 1 {
+                assert!(started.is_err());
+            } else {
+                let monitor = started.unwrap().unwrap();
+                let mut cmd = tokio::process::Command::new(wrapped.prog);
+                cmd.args(wrapped.args).kill_on_drop(true);
+                <platform::Process as ProcessBackend>::isolate(&mut cmd);
+                let mut child = platform::spawn(&mut cmd).unwrap();
+                let result = crate::proc::attach_monitor(Some(monitor), &mut child);
+                if fault == 3 {
+                    assert!(result.is_ok(), "old-kernel /proc fallback must work");
+                    crate::proc::kill_group(child.id(), crate::platform::Signal::Kill);
+                    child.start_kill().unwrap();
+                    child.wait().await.unwrap();
+                } else {
+                    assert!(result.is_err(), "monitor attach fault must be reported");
+                    assert!(child.try_wait().unwrap().is_some(), "failed child must be reaped before return");
+                }
+            }
+            for _ in 0..200 {
+                if !dir.path().join(".mare").exists() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert!(!dir.path().join(".mare").exists(), "fault {fault} leaked a target");
+            workspaces.push((fault, dir));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        for (fault, dir) in workspaces {
+            assert!(!dir.path().join("continued").exists(), "fault {fault} let the child continue after return");
+        }
+    }
+
+    #[test]
+    fn changed_mount_target_is_rechecked_and_reported_consistently() {
+        if backend() != Backend::Bwrap {
+            return;
+        }
+        for accepted in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(".mare");
+            let old = dir.path().join("old-target");
+            let destination = dir.path().join("destination");
+            std::fs::create_dir(&destination).unwrap();
+            let mut policy = Policy::build(Level::WorkspaceWrite, dir.path(), None, &Value::Boolean(true)).unwrap();
+            if accepted {
+                policy.accept_partial.push(Cap::FsProtect);
+            }
+            BEFORE_PROTECTION_SNAPSHOT.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    std::fs::rename(&path, &old).unwrap();
+                    std::os::unix::fs::symlink(&destination, &path).unwrap();
+                }));
+            });
+            let result = Prepared::from_policy(policy, dir.path());
+            if accepted {
+                let prepared = result.unwrap();
+                let lua = Lua::new();
+                let report = prepared.report(&lua).unwrap();
+                assert_eq!(report.get::<String>("enforcement").unwrap(), "partial");
+                let missing = report.get::<Table>("unavailable").unwrap();
+                assert!(missing.sequence_values::<String>().any(|v| v.unwrap() == "fs_protect"));
+                assert!(prepared.bwrap_protection.masks.is_empty());
+                let wrapped = prepared.wrap("sh", &["-c".into(), "printf ok > ordinary".into()]);
+                let monitor = prepared.start_monitor().unwrap().unwrap();
+                let mut child = std::process::Command::new(wrapped.prog).args(wrapped.args).spawn().unwrap();
+                monitor.attach(Some(child.id())).unwrap();
+                assert!(child.wait().unwrap().success());
+                assert_eq!(std::fs::read_to_string(dir.path().join("ordinary")).unwrap(), "ok");
+                assert_eq!(prepared.report(&lua).unwrap().get::<String>("enforcement").unwrap(), "partial");
+            } else {
+                assert!(result.err().unwrap().to_string().contains("fs_protect"));
+            }
+        }
+    }
 }

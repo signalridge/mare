@@ -234,27 +234,36 @@ pub(crate) fn probe_unix() -> Backend {
 impl Policy {
     /// Whether bubblewrap cannot safely mount one of this policy's protected paths.
     pub(super) fn bwrap_metadata_gap(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        if !super::bwrap_guard::registry_safe(self) {
-            return true;
-        }
         let grants = self.granted_in_protected();
         self.protected_subpaths().iter().any(|p| {
-            let granted = grants.iter().any(|g| p.starts_with(g));
-            !granted
-                && match std::fs::symlink_metadata(p) {
-                    Ok(_) => {
-                        #[cfg(target_os = "linux")]
-                        {
-                            !super::bwrap_guard::synthetic(self, p)
-                        }
-                        #[cfg(not(target_os = "linux"))]
-                        {
-                            true
-                        }
+            if grants.iter().any(|g| p.starts_with(g)) {
+                return false;
+            }
+            match std::fs::symlink_metadata(p) {
+                Ok(meta) if meta.file_type().is_symlink() => true,
+                Ok(_) => {
+                    #[cfg(target_os = "linux")]
+                    {
+                        (super::bwrap_guard::is_marked(p) && !super::bwrap_guard::can_inspect_lifecycle())
+                            || !super::bwrap_guard::live_or_unmarked(self, p)
                     }
-                    Err(e) => e.kind() != std::io::ErrorKind::NotFound || p.file_name().is_none_or(|n| n != ".mare"),
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        false
+                    }
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && p.file_name().is_some_and(|n| n == ".mare") => {
+                    #[cfg(target_os = "linux")]
+                    {
+                        !super::bwrap_guard::registry_safe(self) || !super::bwrap_guard::can_inspect_lifecycle()
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        false
+                    }
+                }
+                Err(_) => true,
+            }
         })
     }
 

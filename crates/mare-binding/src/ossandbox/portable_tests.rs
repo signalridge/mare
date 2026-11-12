@@ -84,7 +84,7 @@ fn bubblewrap_masks_missing_mare_and_rejects_symlinked_metadata() {
     assert!(!p.bwrap_metadata_gap());
     std::fs::create_dir(dir.path().join(".git")).unwrap();
     assert!(p.required().contains(&Cap::FsProtect));
-    assert!(p.bwrap_metadata_gap());
+    assert!(!p.bwrap_metadata_gap());
     std::os::unix::fs::symlink(dir.path().join(".git"), dir.path().join(".mare")).unwrap();
     assert!(p.bwrap_metadata_gap());
     let readonly = Policy::build(Level::ReadOnly, dir.path(), None, &mlua::Value::Boolean(true)).unwrap();

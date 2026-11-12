@@ -214,6 +214,35 @@ fn spec(opts: &Table, default_cwd: &str) -> mlua::Result<Spec> {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_PTY_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn spawn_pty_worker<F>(name: &str, f: F) -> std::io::Result<std::thread::JoinHandle<()>>
+where
+    F: FnOnce() + Send + 'static,
+{
+    #[cfg(test)]
+    if FAIL_PTY_WORKER.with(|flag| flag.replace(false)) {
+        return Err(std::io::Error::other("injected PTY worker failure"));
+    }
+    std::thread::Builder::new().name(name.into()).spawn(f)
+}
+
+/// Never return a failed PTY initialization while its child is still running.
+fn stop_failed_terminal(term: &mut Terminal) {
+    let pid = Some(term.pid());
+    platform::signal_tree(pid, platform::Signal::Kill);
+    let _ = term.kill();
+    loop {
+        if matches!(term.try_wait(), Ok(Some(_))) && !super::ossandbox::failed_spawn_tree_alive(pid) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// A PTY mare opens and starts `prog args…` on ([`Terminal`]); output goes to `tx`.
 fn spawn_native(
     s: &Spec,
@@ -230,6 +259,7 @@ fn spawn_native(
         .chain(s.env.iter().chain(extra_env).map(|(k, v)| (k.into(), v.into())))
         .collect();
     let c = TerminalCommand { prog, args, cwd: &s.cwd, env, cols: s.cols, rows: s.rows };
+    let monitor = sandbox.map(|sb| sb.start_monitor()).transpose()?.flatten();
     #[cfg(unix)]
     let started = match restrict {
         Some(r) => Terminal::spawn_restricted(c, r),
@@ -240,40 +270,46 @@ fn spawn_native(
         Some(never) => match never {},
         None => Terminal::spawn(c),
     };
-    let (term, mut reader, mut w) = started.map_err(|e| rt_err(format!("spawn {prog}: {e}")))?;
-    if let Some(sb) = sandbox {
-        sb.protect_process(Some(term.pid()))?;
+    let (mut term, mut reader, mut w) = started.map_err(|e| rt_err(format!("spawn {prog}: {e}")))?;
+    if let Some(monitor) = monitor
+        && let Err(e) = monitor.attach(Some(term.pid()))
+    {
+        stop_failed_terminal(&mut term);
+        monitor.after_kill();
+        return Err(rt_err(e));
     }
     let (writer, input) = std::sync::mpsc::channel::<Vec<u8>>();
-    std::thread::Builder::new()
-        .name("mare-pty-writer".into())
-        .spawn(move || {
-            // ends when the terminal is dropped (sender gone) or the program closed it
-            while let Ok(data) = input.recv() {
-                if w.write_all(&data).and_then(|()| w.flush()).is_err() {
-                    break;
-                }
+    let writer_thread = spawn_pty_worker("mare-pty-writer", move || {
+        // ends when the terminal is dropped (sender gone) or the program closed it
+        while let Ok(data) = input.recv() {
+            if w.write_all(&data).and_then(|()| w.flush()).is_err() {
+                break;
             }
-        })
-        .map_err(rt_err)?;
-    std::thread::Builder::new()
-        .name("mare-pty".into())
-        .spawn(move || {
-            let mut buf = [0u8; 8192];
-            loop {
-                match reader.read(&mut buf) {
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    // EOF, or EIO once the program closed the slave (Linux)
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if tx.send(buf[..n].to_vec()).is_err() {
-                            break;
-                        }
+        }
+    });
+    if let Err(e) = writer_thread {
+        stop_failed_terminal(&mut term);
+        return Err(rt_err(e));
+    }
+    let reader_thread = spawn_pty_worker("mare-pty", move || {
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                // EOF, or EIO once the program closed the slave (Linux)
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
                     }
                 }
             }
-        })
-        .map_err(rt_err)?;
+        }
+    });
+    if let Err(e) = reader_thread {
+        stop_failed_terminal(&mut term);
+        return Err(rt_err(e));
+    }
     Ok(Inner::Native { term: Mutex::new(term), writer })
 }
 
@@ -423,5 +459,47 @@ mod windows_tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert!(!platform::tree_alive(pid), "the job (cmd + ping) outlived the kill");
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_failure_tests {
+    use super::*;
+    use crate::ossandbox::{Backend, Policy};
+
+    #[test]
+    fn worker_initialization_failure_stops_child_before_returning() {
+        if crate::ossandbox::backend() != Backend::Bwrap {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let lua = mlua::Lua::new();
+        let spec = lua.create_table().unwrap();
+        spec.set("level", "workspace-write").unwrap();
+        spec.set("network", true).unwrap();
+        let policy = Policy::from_lua(&lua, &mlua::Value::Table(spec), dir.path()).unwrap().unwrap();
+        let prepared = Prepared::from_policy(policy, dir.path()).unwrap();
+        let wrapped = prepared.wrap("sh", &["-c".into(), "sleep 1; touch continued".into()]);
+        let s = Spec {
+            cmd: "sh".into(),
+            args: vec![],
+            cwd: dir.path().to_string_lossy().into_owned(),
+            env: vec![],
+            env_policy: Default::default(),
+            cols: 80,
+            rows: 24,
+        };
+        let (tx, _) = mpsc::unbounded_channel();
+        FAIL_PTY_WORKER.with(|flag| flag.set(true));
+        assert!(spawn_native(&s, &wrapped.prog, &wrapped.args, &wrapped.env, None, tx, Some(&prepared)).is_err());
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert!(!dir.path().join("continued").exists(), "child continued after an error return");
+        for _ in 0..100 {
+            if !dir.path().join(".mare").exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!dir.path().join(".mare").exists());
     }
 }

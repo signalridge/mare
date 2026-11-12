@@ -786,35 +786,36 @@ async fn paths_resolve_like_the_kernel_and_protected_names_hold() {
     .await
 }
 
-/// Existing metadata requires an explicit protection downgrade on bubblewrap.
+/// Existing metadata retains path-level protection and does not require a downgrade.
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn existing_metadata_requires_acceptance_and_reports_partial() {
+async fn existing_metadata_runs_with_path_level_protection() {
     local(async {
         for metadata in [".git", ".mare"] {
-        let env = TestEnv::new().await;
-        std::fs::create_dir_all(env.cwd.join(metadata)).unwrap();
-        let h = host(&env).await;
-        if mechanism(&h).await != "bwrap" {
-            return h.shutdown().await;
-        }
-        let (strict, detail, code, enforcement, missing): (bool, String, i64, String, bool) = eval(
-            &h,
-            r#"
-            local strict, err = pcall(mare.proc.run, { cmd = "true", sandbox = {level = "workspace-write", network = true} })
-            local result = mare.proc.run({ cmd = "true", sandbox = {level = "workspace-write", network = true, accept_partial = {"fs_protect"}} })
-            local missing = false
-            for _, cap in ipairs(result.sandbox.unavailable or {}) do
-                if cap == "fs_protect" then missing = true end
-            end
-            return strict, tostring(err), result.code, result.sandbox.enforcement, missing
-            "#,
-        ).await;
-        assert!(!strict && detail.contains("fs_protect"), "strict={strict} detail={detail}");
-        assert_eq!(code, 0);
-        assert_eq!(enforcement, "partial");
-        assert!(missing);
-        h.shutdown().await;
+            let env = TestEnv::new().await;
+            std::fs::create_dir_all(env.cwd.join(metadata)).unwrap();
+            std::fs::write(env.cwd.join(metadata).join("state"), "original").unwrap();
+            let h = host(&env).await;
+            if mechanism(&h).await != "bwrap" { return h.shutdown().await; }
+            global(&h, "META", metadata.to_string());
+            let has_python = std::process::Command::new("python3").arg("--version").output().is_ok_and(|o| o.status.success());
+            global(&h, "HAS_PYTHON", has_python);
+            let (code, enforcement, link_code): (i64, String, i64) = eval(&h, r#"
+                local script = ("! ln %s/state alias 2>/dev/null && ! printf changed > %s/state 2>/dev/null && printf ok > ordinary"):format(META, META)
+                local result = mare.proc.run({cmd = "sh", args = {"-c", script}, sandbox = {level = "workspace-write", network = true}})
+                local code = ("import os,errno\ntry: os.link('%s/state','alias')\nexcept OSError as e: assert e.errno == errno.EXDEV, e\nelse: raise AssertionError('link unexpectedly succeeded')"):format(META)
+                local link_code = 0
+                if HAS_PYTHON then
+                    local link = mare.proc.run({cmd = "python3", args = {"-c", code}, sandbox = {level = "workspace-write", network = true}})
+                    link_code = link.code
+                end
+                return result.code, result.sandbox.enforcement, link_code
+            "#).await;
+            assert_eq!((code, enforcement.as_str(), link_code), (0, "full", 0), "{metadata}");
+            assert_eq!(std::fs::read_to_string(env.cwd.join(metadata).join("state")).unwrap(), "original");
+            assert_eq!(std::fs::read_to_string(env.cwd.join("ordinary")).unwrap(), "ok");
+            assert!(!env.cwd.join("alias").exists());
+            h.shutdown().await;
         }
     }).await
 }
@@ -899,6 +900,120 @@ async fn cancelled_run_and_stopped_job_keep_other_sandbox_protected() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert!(!env.cwd.join(".mare").exists());
+        h.shutdown().await;
+    }).await
+}
+
+/// Two separate mare hosts run real sandboxes against the same initially empty workspace.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn separate_hosts_keep_concurrent_sandboxes_protected() {
+    if let Some(root) = std::env::var_os("MARE_S7_SHARED_WORKSPACE") {
+        local(async {
+            let mut env = TestEnv::new().await;
+            env.cwd = std::path::PathBuf::from(root);
+            let label = std::env::var("MARE_S7_HOST_LABEL").unwrap();
+            let h = host(&env).await;
+            assert_eq!(mechanism(&h).await, "bwrap");
+            global(&h, "LABEL", label.clone());
+            if label == "crash" {
+                let _: i64 = eval(&h, r#"CRASH_CHILD = mare.proc.spawn({cmd = "sleep", args = {"0.3"}, sandbox = {level = "workspace-write", network = true}}); return CRASH_CHILD:pid()"#).await;
+                unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+                unreachable!("the crash fixture should be terminated");
+            }
+            let (code, enforcement): (i64, String) = eval(&h, r#"
+                local script = ("touch ready-%s; while [ ! -f release-%s ]; do sleep .02; done; if rm -rf .mare 2>/dev/null; then exit 7; fi; printf ok > wrote-%s"):format(LABEL, LABEL, LABEL)
+                local result = mare.proc.run({cmd = "sh", args = {"-c", script}, sandbox = {level = "workspace-write", network = true}})
+                return result.code, result.sandbox.enforcement
+            "#).await;
+            assert_eq!((code, enforcement.as_str()), (0, "full"));
+            if label == "b" {
+                for _ in 0..200 {
+                    if !env.cwd.join(".mare").exists() { break; }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                assert!(!env.cwd.join(".mare").exists());
+            }
+            h.shutdown().await;
+        }).await;
+        return;
+    }
+    let usable = std::process::Command::new("bwrap")
+        .args([
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--unshare-pid",
+            "--proc",
+            "/proc",
+            "--die-with-parent",
+            "--",
+            "true",
+        ])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !usable {
+        return;
+    }
+    let workspace = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(workspace.path()).unwrap();
+    let mut children = Vec::new();
+    for label in ["a", "b"] {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "suite::sandbox::separate_hosts_keep_concurrent_sandboxes_protected", "--nocapture"])
+            .env("MARE_S7_SHARED_WORKSPACE", &root)
+            .env("MARE_S7_HOST_LABEL", label)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        children.push(child);
+        for _ in 0..500 {
+            if root.join(format!("ready-{label}")).exists() {
+                break;
+            }
+            if let Some(status) = children.last_mut().unwrap().try_wait().unwrap() {
+                panic!("host {label} exited before ready: {status}");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(root.join(format!("ready-{label}")).exists());
+    }
+    std::fs::write(root.join("release-a"), "go").unwrap();
+    assert!(children[0].wait().unwrap().success());
+    assert!(root.join(".mare").is_dir(), "the second host still holds the target");
+    std::fs::write(root.join("release-b"), "go").unwrap();
+    assert!(children[1].wait().unwrap().success());
+    assert!(!root.join(".mare").exists());
+    for label in ["a", "b"] {
+        assert_eq!(std::fs::read_to_string(root.join(format!("wrote-{label}"))).unwrap(), "ok");
+    }
+}
+
+/// A sandboxed descendant that starts a new session must not outlive a mare stop.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn stopping_sandbox_also_ends_detached_session() {
+    local(async {
+        if std::process::Command::new("setsid").arg("--version").output().is_err() { return; }
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        if mechanism(&h).await != "bwrap" { return h.shutdown().await; }
+        let ready: bool = eval(&h, r#"
+            local script = "setsid sh -c 'touch detached-ready; sleep 1; touch detached-survived' & while [ ! -f detached-ready ]; do sleep .01; done; echo ready; wait"
+            local p = mare.proc.spawn({cmd = "sh", args = {"-c", script}, sandbox = {level = "workspace-write", network = true}})
+            local ready = p:read_line() == "ready"
+            p:kill("KILL")
+            p:wait()
+            p = nil
+            collectgarbage("collect")
+            return ready
+        "#).await;
+        assert!(ready);
+        tokio::time::sleep(std::time::Duration::from_millis(1300)).await;
+        assert!(!env.cwd.join("detached-survived").exists(), "detached sandbox descendant survived mare stop");
+        assert!(!env.cwd.join(".mare").exists(), "the last stopped sandbox releases its target");
         h.shutdown().await;
     }).await
 }

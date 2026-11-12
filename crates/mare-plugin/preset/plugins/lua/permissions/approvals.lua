@@ -23,14 +23,19 @@ return function(D)
 				policy = mare.proc.sandbox.policy(v.sandbox, call.cwd)
 			end
 			local gap = false
+			local protection_detail
 			for _, cap in ipairs(policy and policy.unavailable or {}) do
 				if cap == "fs_protect" then
 					gap = true
 				end
 			end
-			if policy and not gap then
-				local ok, protected = pcall(mare.proc.sandbox.preflight_protection, policy, call.cwd)
-				gap = not ok or protected ~= true
+			if policy then
+				local ok, protected, detail = pcall(mare.proc.sandbox.preflight_protection, policy, call.cwd)
+				local preflight_gap = not ok or protected ~= true
+				gap = gap or preflight_gap
+				if preflight_gap then
+					protection_detail = ok and detail or tostring(protected)
+				end
 			end
 			if gap then
 				local accepted = false
@@ -53,6 +58,9 @@ return function(D)
 					if v.decision ~= "allow" or not P.session_cache[key] then
 						local reason =
 							"This sandbox cannot protect .mare or existing .git paths; this command may modify them"
+						if protection_detail then
+							reason = reason .. " · " .. protection_detail
+						end
 						v.reason = v.reason and (v.reason .. " · " .. reason) or reason
 						v.decision = "ask"
 						v.original_key, v.key = v.key, key

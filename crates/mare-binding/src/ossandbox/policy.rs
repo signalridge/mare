@@ -74,10 +74,14 @@ impl Policy {
 
     /// Dimensions this policy needs enforced (SPEC §5.9 part one).
     pub fn required(&self) -> Vec<Cap> {
+        self.required_for_paths(&self.protected_subpaths())
+    }
+
+    pub(super) fn required_for_paths(&self, paths: &[PathBuf]) -> Vec<Cap> {
         let mut v = vec![Cap::FsWrite];
         if self.level == Level::WorkspaceWrite {
-            let grants = self.granted_in_protected();
-            if self.protected_subpaths().iter().any(|p| !grants.iter().any(|g| p.starts_with(g))) {
+            let grants: Vec<_> = self.extra.iter().filter(|g| paths.iter().any(|p| g.starts_with(p))).collect();
+            if paths.iter().any(|p| !grants.iter().any(|g| p.starts_with(g))) {
                 v.push(Cap::FsProtect);
             }
         }

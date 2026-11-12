@@ -155,6 +155,31 @@ pub(crate) async fn stop_tree(
     (status, confirmed)
 }
 
+/// A child whose protection monitor could not attach must not outlive an error return.
+pub(crate) fn attach_monitor(
+    monitor: Option<super::ossandbox::ProtectionMonitor>,
+    child: &mut Child,
+) -> mlua::Result<Option<super::ossandbox::ProtectionMonitor>> {
+    let Some(monitor) = monitor else { return Ok(None) };
+    let pid = child.id();
+    if let Err(e) = monitor.attach(pid) {
+        kill_group(pid, Signal::Kill);
+        let _ = child.start_kill();
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                _ => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        while super::ossandbox::failed_spawn_tree_alive(pid) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        monitor.after_kill();
+        return Err(rt_err(e));
+    }
+    Ok(Some(monitor))
+}
+
 pub struct Process {
     pid: Option<u32>,
     child: AsyncMutex<Child>,
@@ -313,12 +338,11 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
         "spawn",
         lua.create_function(move |lua, opts: Table| {
             let o = parse_opts(&opts)?;
-            let mut child =
-                platform::spawn(&mut build(lua, &o, &cwd2)?).map_err(|e| rt_err(format!("spawn {}: {e}", o.cmd)))?;
+            let mut cmd = build(lua, &o, &cwd2)?;
             let sandbox = o.prepared.take();
-            if let Some(sb) = &sandbox {
-                sb.protect_process(child.id())?;
-            }
+            let monitor = sandbox.as_ref().map(|sb| sb.start_monitor()).transpose()?.flatten();
+            let mut child = platform::spawn(&mut cmd).map_err(|e| rt_err(format!("spawn {}: {e}", o.cmd)))?;
+            let _ = attach_monitor(monitor, &mut child)?;
             Ok(Process {
                 sandbox,
                 pid: child.id(),
@@ -366,9 +390,10 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                 let so = SpawnOpts { stdin: input.is_some(), ..o };
                 let mut cmd = build(&lua, &so, &cwd)?;
                 let sandbox = so.prepared.take();
+                let monitor = sandbox.as_ref().map(|sb| sb.start_monitor()).transpose()?.flatten();
                 let mut child = platform::spawn(&mut cmd).map_err(|e| rt_err(format!("spawn: {e}")))?;
+                let monitor = attach_monitor(monitor, &mut child)?;
                 let pid = child.id();
-                if let Some(sb) = &sandbox { sb.protect_process(pid)?; }
                 // registered until the tree is gone: a run abandoned midway (its task aborted,
                 // the runtime shutting down) ends the whole tree, not only the root
                 let tree = super::trees::Tree::new(pid, Some(super::trees::Owner::of(&lua)));
@@ -503,6 +528,11 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                 }
                 if let Some(f) = spill.as_mut() {
                     let _ = f.flush().await;
+                }
+                // Wait for the lease cleanup only after confirmed process exit. An unconfirmed
+                // stop leaves the independent monitor responsible for the still-running child.
+                if !stop_unconfirmed && let Some(monitor) = monitor {
+                    monitor.finished().await;
                 }
                 // what the command left running in the background still ends with the host
                 tree.linger();

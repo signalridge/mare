@@ -135,7 +135,7 @@ impl Policy {
         if b == Backend::Bwrap && missing.contains(&Cap::FsProtect) {
             t.set(
                 "protected_paths",
-                "unavailable: existing metadata cannot be fully protected, a protected path is unavailable, or capability is narrowed",
+                "unavailable: a protected path cannot be safely mounted or capability is narrowed",
             )?;
         }
         // read-only `.git` / `.mare`: Seatbelt and bubblewrap carve them out of the writable

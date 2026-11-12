@@ -291,10 +291,10 @@ async fn a_missing_writable_root_is_reported_once_by_name() {
     .await
 }
 
-/// Real bubblewrap preflight is quiet for an empty workspace and asks for existing metadata.
+/// Real bubblewrap asks neither for an empty workspace nor for existing metadata.
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn bubblewrap_existing_metadata_requires_approval_but_empty_workspace_does_not() {
+async fn bubblewrap_existing_metadata_does_not_add_an_approval() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env, true, json!({ "network": true, "rules": [
@@ -306,36 +306,111 @@ async fn bubblewrap_existing_metadata_requires_approval_but_empty_workspace_does
         let empty: String = eval(&h, r#"return VOTE(BASH("printf ordinary")).decision"#).await;
         assert_eq!(empty, "allow");
         std::fs::create_dir(env.cwd.join(".git")).unwrap();
-        let (vote, denied, content, enforcement, count): (String, bool, String, String, i64) = eval(&h, r#"
+        let (vote, calls, enforcement): (String, i64, String) = eval(&h, r#"
             local vote = VOTE(BASH("printf ordinary")).decision
-            local count = 0
-            local function call(id, decision)
-                return T:execute(nil, { id = id, name = "bash", arguments = { command = "printf ordinary" } }, {
-                    approve = function() count = count + 1; return { decision = decision } end,
-                })
-            end
-            local no = call("s7-deny", "deny")
-            local yes = call("s7-allow", "allow")
-            return vote, no.refused == true, tostring(yes.content), tostring(yes.details and yes.details.sandbox and yes.details.sandbox.enforcement), count
-        "#).await;
-        assert_eq!(vote, "ask");
-        assert!(denied);
-        assert_eq!(count, 2);
-        assert_eq!(enforcement, "partial", "{content}");
-        assert!(content.contains("fs_protect"), "{content}");
-        h.shutdown().await;
-        let accepted = host(&env, true, json!({ "network": true, "accept_partial": ["fs_protect"], "rules": [
-            { "argv": ["printf", "ordinary"], "decision": "allow" }
-        ] }), json!({ "no_session": true })).await;
-        let (calls, enforcement): (i64, String) = eval(&accepted, r#"
             local calls = 0
-            local result = T:execute(nil, { id = "s7-accepted", name = "bash", arguments = { command = "printf ordinary" } }, {
+            local result = T:execute(nil, { id = "s7-existing", name = "bash", arguments = { command = "printf ordinary" } }, {
                 approve = function() calls = calls + 1; return { decision = "deny" } end,
             })
-            return calls, tostring(result.details and result.details.sandbox and result.details.sandbox.enforcement)
+            return vote, calls, tostring(result.details and result.details.sandbox and result.details.sandbox.enforcement)
         "#).await;
-        assert_eq!(calls, 0, "explicit acceptance must not add a prompt");
-        assert_eq!(enforcement, "partial");
-        accepted.shutdown().await;
+        assert_eq!(vote, "allow");
+        assert_eq!(calls, 0);
+        assert_eq!(enforcement, "full");
+        h.shutdown().await;
     }).await
+}
+
+#[cfg(target_os = "linux")]
+struct CrashSandboxCleanup(std::path::PathBuf);
+
+#[cfg(target_os = "linux")]
+impl Drop for CrashSandboxCleanup {
+    fn drop(&mut self) {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(entries) = std::fs::read_dir("/proc") else { return };
+        let root = self.0.as_os_str().as_bytes();
+        for entry in entries.flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else { continue };
+            let Ok(args) = std::fs::read(entry.path().join("cmdline")) else { continue };
+            let mut args = args.split(|b| *b == 0);
+            if args.next() == Some(b"bwrap".as_slice()) && args.any(|arg| arg == root) {
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+}
+
+/// An abandoned synthetic target is diagnosed and retained until deliberate recovery.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn abandoned_target_asks_with_recovery_diagnostic() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let workspace = tempfile::Builder::new().prefix("mare-s7-orphan-test-").tempdir().unwrap();
+        env.cwd = dunce::canonicalize(workspace.path()).unwrap();
+        let _cleanup = CrashSandboxCleanup(env.cwd.clone());
+        let usable = std::process::Command::new("bwrap")
+            .args([
+                "--ro-bind",
+                "/",
+                "/",
+                "--dev",
+                "/dev",
+                "--unshare-pid",
+                "--proc",
+                "/proc",
+                "--die-with-parent",
+                "--",
+                "true",
+            ])
+            .status()
+            .is_ok_and(|s| s.success());
+        if !usable {
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "suite::sandbox::separate_hosts_keep_concurrent_sandboxes_protected", "--nocapture"])
+            .env("MARE_S7_SHARED_WORKSPACE", &env.cwd)
+            .env("MARE_S7_HOST_LABEL", "crash")
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+        assert!(env.cwd.join(".mare").is_dir());
+        let h = host(
+            &env,
+            true,
+            json!({ "network": true, "rules": [
+            { "argv": ["printf", "ordinary"], "decision": "allow" }
+        ] }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        exec(&h, VOTE).await;
+        let (decision, reason, enforcement, unavailable): (String, String, String, bool) = eval(&h, r#"
+            local policy = mare.proc.sandbox.policy({level = "workspace-write", network = true})
+            local unavailable = false
+            for _, cap in ipairs(policy.unavailable or {}) do if cap == "fs_protect" then unavailable = true end end
+            local v = VOTE(BASH("printf ordinary"))
+            local result = T:execute(nil, { id = "orphan", name = "bash", arguments = { command = "printf ordinary" } }, {
+                approve = function() return { decision = "allow" } end,
+            })
+            return v.decision, tostring(v.reason), tostring(result.details and result.details.sandbox and result.details.sandbox.enforcement), unavailable
+        "#).await;
+        assert_eq!(decision, "ask");
+        assert!(unavailable, "status must report the abandoned-target gap");
+        assert_eq!(enforcement, "partial");
+        assert!(
+            reason.contains("unexpected shutdown") && reason.contains("confirm no sandbox processes remain"),
+            "{reason}"
+        );
+        assert!(env.cwd.join(".mare").is_dir(), "the target remains until deliberate recovery");
+        h.shutdown().await;
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    })
+    .await
 }
