@@ -295,6 +295,8 @@ async fn require_cannot_load_an_unreadable_absolute_module_path() {
         std::fs::create_dir_all(plugin.join("lua")).unwrap();
         std::fs::write(plugin.join("init.lua"), "return { name = 'require-probe', apply = function() end }").unwrap();
         std::fs::write(plugin.join("lua/allowed.lua"), "return 'allowed'").unwrap();
+        let stale = plugin.join("lua/stale.lua");
+        std::fs::write(&stale, "return 'old'").unwrap();
         let outside = tempfile::Builder::new().prefix("s8-module-").tempdir().unwrap();
         let module = outside.path().join("secret.lua");
         std::fs::write(&module, "return 'secret'").unwrap();
@@ -302,8 +304,15 @@ async fn require_cannot_load_an_unreadable_absolute_module_path() {
         let script = json!([{ "tool_calls": [{ "name": "require_policy", "arguments": {} }] }, { "text": "done" }]);
         let h = env.host().faux(script).user_plugins().no_session().build().await;
         expose(&h);
+        let old: String = eval(&h, "return require('stale')").await;
+        assert_eq!(old, "old");
+        exec(&h, "package.loaded.stale = nil").await;
+        let modified = std::fs::metadata(&stale).unwrap().modified().unwrap();
+        std::fs::write(&stale, "return 'new'").unwrap();
+        std::fs::File::options().write(true).open(&stale).unwrap().set_modified(modified).unwrap();
         global(&h, "MODULE", module_name.to_string_lossy().to_string());
         global(&h, "PLUGIN_ROOT", plugin.to_string_lossy().to_string());
+        global(&h, "ALLOWED_SOURCE", plugin.join("lua/allowed.lua").to_string_lossy().to_string());
         exec(
             &h,
             r#"
@@ -313,14 +322,17 @@ async fn require_cannot_load_an_unreadable_absolute_module_path() {
                 description = "x", parameters = { type = "object", properties = {} },
                 execute = function()
                     local allowed = require("allowed")
-                    return "allowed=" .. allowed .. ",require=" .. tostring(pcall(require, MODULE))
+                    local fresh = require("stale")
+                    return "allowed=" .. allowed .. ",fresh=" .. fresh .. ",require=" .. tostring(pcall(require, MODULE))
                 end,
             })
         "#,
         )
         .await;
         let dump = h.prompt("go", json!({})).await.unwrap().to_string();
-        assert!(dump.contains("allowed=allowed,require=false"), "{dump}");
+        assert!(dump.contains("allowed=allowed,fresh=new,require=false"), "{dump}");
+        let cached: usize = eval(&h, "return mare.loader.reset(ALLOWED_SOURCE)").await;
+        assert_eq!(cached, 0, "tool-context compilation must not write the host cache");
         let trusted: String = eval(&h, "return require(MODULE)").await;
         assert_eq!(trusted, "secret");
         h.shutdown().await;
