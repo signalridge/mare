@@ -412,7 +412,7 @@ async fn review_runs_a_read_only_session_over_uncommitted_changes_or_a_commit() 
         std::fs::write(env.cwd.join("tracked.txt"), "one\ntwo\n").unwrap();
         std::fs::write(env.cwd.join("brand-new.txt"), "untracked content\n").unwrap();
         // an empty script: the faux model echoes the prompt it got, so the reply shows the diff
-        let h = env.host().faux(json!(null)).build().await;
+        let h = env.host().faux(json!([])).build().await;
         expose(&h);
         global(&h, "R", h.service_table("review").unwrap());
         let text: String = eval(&h, r#"return R:run(nil, { kind = "uncommitted" })"#).await;

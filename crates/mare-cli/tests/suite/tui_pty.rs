@@ -61,7 +61,7 @@ impl Pty {
         std::fs::write(
             cfg.join("init.lua"),
             format!(
-                "mare.setup {{ model = \"faux/echo\", logo = false, {setup} }}\nmare.plugin(\"provider-faux\", {{ script = mare.json.decode([==[{script}]==]) }})\n{init_tail}"
+                "mare.setup {{ model = \"faux/echo\", logo = false, {setup} }}\nmare.plugin(\"provider-faux\", {{ script_json = [==[{script}]==] }})\n{init_tail}"
             ),
         )
         .unwrap();

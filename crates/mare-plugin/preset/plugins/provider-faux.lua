@@ -1,6 +1,6 @@
 -- faux: scripted provider for tests and offline demos.
 -- Script via env MARE_FAUX_SCRIPT (path to a JSON array of assistant turns) or config
--- [plugins.provider-faux] script = [...]. Each turn: {text=, thinking=, tool_calls={{name=, arguments={}}},
+-- [plugins.provider-faux] script_json = "[...]". Each turn: {text=, thinking=, tool_calls={{name=, arguments={}}},
 -- error=, retryable=, kind=, delay_ms= (pause per 8-byte chunk), stop= (stop_reason override)}.
 -- Without a script it echoes the last user message.
 return {
@@ -8,12 +8,25 @@ return {
 	inject = { "llm" },
 	-- a provider: the minimal profile keeps it (SPEC §3.5.1)
 	tags = { "provider" },
-	config = { script = nil },
+	config = { script_json = nil },
 	apply = function(ctx, cfg)
-		local script = cfg.script_json and mare.json.decode_lossless(cfg.script_json) or cfg.script
+		if cfg.script ~= nil then
+			error("provider-faux: script table configuration is not supported; use script_json or MARE_FAUX_SCRIPT")
+		end
+		local function decode_script(raw, source)
+			if type(raw) ~= "string" then
+				error("provider-faux: " .. source .. " must be a JSON string")
+			end
+			local value, err = mare.json.decode_lossless(raw)
+			if type(value) ~= "table" or not mare.json.is_array(value) then
+				error("provider-faux: " .. source .. " must contain a JSON array: " .. tostring(err or "invalid root"))
+			end
+			return value
+		end
+		local script = cfg.script_json ~= nil and decode_script(cfg.script_json, "script_json") or nil
 		local path = mare.env("MARE_FAUX_SCRIPT")
 		if path then
-			script = mare.json.decode_lossless(assert(mare.fs.read(path), "cannot read faux script"))
+			script = decode_script(assert(mare.fs.read(path), "cannot read faux script"), "MARE_FAUX_SCRIPT")
 		end
 		local turn = 0
 
@@ -35,7 +48,7 @@ return {
 			name = "faux",
 			default_model = "echo",
 			is_configured = function()
-				return mare.env("MARE_FAUX_SCRIPT") ~= nil or cfg.script ~= nil or cfg.script_json ~= nil
+				return mare.env("MARE_FAUX_SCRIPT") ~= nil or cfg.script_json ~= nil
 			end,
 			models = {
 				{

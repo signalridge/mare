@@ -508,7 +508,7 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 
 `mare doctor` 分别显示当前 `permissions` 服务的插件来源和会话沙箱状态；替代服务的存在不等于其权限保证已被验证，其他策略监听器也可能生效。
 
-`provider-faux`（按脚本返回固定响应的假 provider）只用于测试，只在测试构建里打包，不进正式版。
+`provider-faux`（按脚本返回固定响应的假 provider）只用于测试，只在测试构建里打包，不进正式版。脚本只接受 `script_json` JSON 字符串或 `MARE_FAUX_SCRIPT` 文件，根必须是数组；`script` 表配置明确拒绝，避免通用配置转换丢失嵌套 null。
 
 另有 `mare --clean`（照 Neovim 的 `nvim --clean`）：不读用户配置、不加载用户插件和包，只用内置插件的默认配置启动，用来排查问题。
 

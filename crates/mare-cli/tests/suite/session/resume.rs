@@ -7,7 +7,7 @@ async fn resume_restores_the_sessions_model_effort_and_queued_inputs() {
     local(async {
         let env = TestEnv::new().await;
         // no `model` in the host config: a config model would count as --model (which wins)
-        let cfg = json!({ "plugins": { "provider-faux": { "script": [{ "text": "a" }, { "text": "b" }] } } });
+        let cfg = json!({ "plugins": { "provider-faux": { "script_json": json!([{ "text": "a" }, { "text": "b" }]).to_string() } } });
         let h = env.host().config(cfg.clone()).build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());

@@ -47,10 +47,10 @@ async fn concurrent_child_policies_do_not_change_parent_or_siblings() {
                  { text = "done" },
                }
                local one = mare.agent.spawn({ prompt = "one", cwd = DIR1, no_session = true, permission = "read-only",
-                 config = { model = "faux/echo", plugins = { ["provider-faux"] = { script = script }, permissions = { enabled = true } } } })
+                 config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode_strict(script) }, permissions = { enabled = true } } } })
                local two = mare.agent.spawn({ prompt = "two", cwd = DIR2, no_session = true, permission = "full-access",
                  permission_ceiling = "full-access",
-                 config = { model = "faux/echo", plugins = { ["provider-faux"] = { script = script }, permissions = { enabled = false } } } })
+                 config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode_strict(script) }, permissions = { enabled = false } } } })
                mare.task.sleep(100)
                assert(P:set(nil, "read-only"))
                -- Exercise both the parent's file primitive and a sandboxed child process while
@@ -116,7 +116,7 @@ async fn child_cannot_remove_parent_sandbox_by_disabling_permissions() {
                }
                local child = mare.agent.spawn({ prompt = "try writes", cwd = CHILD_DIR, no_session = true,
                  permission = "full-access", permission_ceiling = "full-access",
-                 config = { model = "faux/echo", plugins = { ["provider-faux"] = { script = script }, permissions = { enabled = false } } } })
+                 config = { model = "faux/echo", plugins = { ["provider-faux"] = { script_json = mare.json.encode_strict(script) }, permissions = { enabled = false } } } })
                local result = child:wait()
                return P:preset(), mare.json.encode(result.messages)"#,
         )

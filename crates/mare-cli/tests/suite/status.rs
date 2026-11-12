@@ -13,10 +13,10 @@ mare.setup {{ model = "faux/echo" }}
 -- untrusted folder asks before every shell command (permissions/vote.lua `net_note`) and nobody
 -- answers here: the `bash` call below runs there only without the permissions plugin
 if mare.os == "windows" then mare.builtins.disable {{ "permissions" }} end
-mare.plugin("provider-faux", {{ script = {{
+mare.plugin("provider-faux", {{ script_json = mare.json.encode_strict({{
   {{ tool_calls = {{ {{ name = "bash", arguments = {{ command = "sleep 0.4" }} }} }} }},
   {{ text = "done" }},
-}} }})
+}}) }})
 mare._seen = {{}}
 mare.on("status/changed", function(s) table.insert(mare._seen, s.state .. "|" .. s.message) end)
 -- one line per run: $MARE_STATE <tab> state JSON (stdin)

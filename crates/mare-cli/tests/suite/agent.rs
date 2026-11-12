@@ -669,3 +669,21 @@ async fn primary_model_snapshot_preserves_function_valued_parameter_rules() {
         h.shutdown().await;
     }).await
 }
+
+#[tokio::test]
+async fn faux_provider_rejects_script_table_configuration_with_diagnostic() {
+    local(async {
+        let env = TestEnv::new().await;
+        let builder = env
+            .host()
+            .config(json!({"model":"faux/echo", "plugins":{"provider-faux":{"script":[{"text":"ok"}]}}}))
+            .no_session();
+        let h = mare_host::Host::new(builder.opts).await.unwrap();
+        let failures: String = eval(&h, "return mare.json.encode(mare.plugins.failures())").await;
+        assert!(failures.contains("provider-faux") && failures.contains("script_json"), "{failures}");
+        let result = h.prompt("go", json!({})).await.unwrap();
+        assert!(result["error"].is_string(), "{result}");
+        h.shutdown().await;
+    })
+    .await
+}

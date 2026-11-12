@@ -137,7 +137,9 @@ impl HostBuilder {
     /// Scripted faux model: each entry is one assistant turn (`text`, `thinking`, `tool_calls`,
     /// `error`/`retryable`/`kind`, `delay_ms`).
     pub fn faux(self, script: Value) -> Self {
-        self.config(json!({ "model": "faux/echo", "plugins": { "provider-faux": { "script": script } } }))
+        self.config(
+            json!({ "model": "faux/echo", "plugins": { "provider-faux": { "script_json": script.to_string() } } }),
+        )
     }
     pub fn args(mut self, v: Value) -> Self {
         self.opts.args = v;

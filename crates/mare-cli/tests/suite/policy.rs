@@ -827,7 +827,7 @@ async fn tool_json_null_and_empty_containers_reach_execution_intact() {
             { "tool_calls": [{ "name": "json_identity_probe", "arguments": { "null_value": null, "array": [], "object": {} } }] },
             { "text": "done" }
         ]);
-        let h = env.host().config(json!({ "model": "faux/echo", "plugins": { "provider-faux": { "script_json": script.to_string() } } })).no_session().build().await;
+        let h = env.host().faux(script).no_session().build().await;
         expose(&h);
         exec(&h, r#"SEEN = "never"
             T:register(C, "json_identity_probe", {
