@@ -134,3 +134,34 @@ fn grant_write_is_idempotent() {
 fn runner_refuses_bad_args() {
     assert_eq!(runner_main(&["--mode".into()]), RUNNER_FAILURE_EXIT);
 }
+
+/// The confined process's desktop is a private one in the runner's own window station (WinSta0
+/// interactively, `Service-0x0-…$` over SSH) — never a hard-coded `winsta0\default`.
+#[cfg(windows)]
+#[test]
+fn the_confined_desktop_is_private_and_in_the_runners_window_station() {
+    use windows_sys::Win32::System::StationsAndDesktops::{
+        GetProcessWindowStation, GetUserObjectInformationW, UOI_NAME,
+    };
+    if std::env::var("CI").is_err() && std::env::var("MARE_WIN_SANDBOX_TEST").is_err() {
+        return;
+    }
+    let mut buf = [0u16; 256];
+    let mut needed = 0u32;
+    let ok = unsafe {
+        GetUserObjectInformationW(
+            GetProcessWindowStation(),
+            UOI_NAME,
+            buf.as_mut_ptr().cast(),
+            (buf.len() * 2) as u32,
+            &mut needed,
+        )
+    };
+    assert_ne!(ok, 0);
+    let station = String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap()]);
+    let (user, logon) = win::current_sids().unwrap();
+    let d = desktop::LaunchDesktop::private(user.ptr(), logon.ptr()).unwrap();
+    let name = d.startup_name();
+    let name = String::from_utf16_lossy(&name[..name.len() - 1]);
+    assert!(name.starts_with(&format!("{station}\\mare-sandbox-")), "{name} (window station {station})");
+}

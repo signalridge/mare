@@ -78,6 +78,9 @@ windows-sys = { workspace = true, features = [
   "Win32_System_JobObjects",
   "Win32_System_Threading",
   "Win32_System_Console",
+  # default sandbox tier: the confined process's private desktop (winsandbox/desktop_win.rs)
+  "Win32_System_StationsAndDesktops",
+  "Win32_Graphics_Gdi",
   # enhanced sandbox tier (winsandbox_user): accounts, DPAPI, WFP, run-as-account, elevation
   "Win32_NetworkManagement_NetManagement",
   "Win32_NetworkManagement_WindowsFilteringPlatform",

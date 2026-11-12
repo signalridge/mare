@@ -28,6 +28,9 @@
 //! `runner_args`, `runner`, and `win` for Win32) and the enhanced tier in [`enhanced`]
 //! (`enhanced_win` for Win32), still reachable as `crate::winsandbox_user`.
 
+#[cfg(windows)]
+#[path = "desktop_win.rs"]
+mod desktop;
 pub mod enhanced;
 mod grants;
 mod runner;
