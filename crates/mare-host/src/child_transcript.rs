@@ -3,7 +3,7 @@ use std::{cell::RefCell, path::Path, rc::Rc};
 
 use crate::Host;
 use mare_shared::lua::{lua_to_json, rt_err};
-use mlua::{Table, Value};
+use mlua::Value;
 use serde_json::{Value as Json, json};
 
 pub struct Transcript {
@@ -73,12 +73,22 @@ impl Transcript {
     }
 }
 
-/// Hook the child persistence barrier itself; the bounded frontend event tap can drop messages.
+/// Record child messages through the agent event, not the bounded, lossy frontend tap.
+/// This transcript does not register a durable-start journal or provide tool recovery.
 pub fn install(host: &Host, transcript: Rc<RefCell<Transcript>>) -> mlua::Result<()> {
     let lua = host.lua();
-    let f = lua.create_function(move |lua, ev: Table| {
-        let message = lua_to_json(lua, ev.get::<Value>("message")?)?;
-        match transcript.borrow_mut().append(message) {
+    let f = lua.create_function(move |lua, ev: Value| {
+        // `bail` skips listeners that throw. Convert *every* input/serialization/write
+        // failure into a returned error, so the child recorder cannot fall back to the
+        // ephemeral in-memory session and pretend that this transcript was saved.
+        let saved = (|| -> anyhow::Result<()> {
+            let Value::Table(ev) = ev else { anyhow::bail!("record is not a table") };
+            let message = lua_to_json(lua, ev.get::<Value>("message")?)?;
+            let mut transcript =
+                transcript.try_borrow_mut().map_err(|_| anyhow::anyhow!("transcript writer is busy"))?;
+            transcript.append(message)
+        })();
+        match saved {
             Ok(()) => Ok(Value::Boolean(true)),
             Err(e) => {
                 let out = lua.create_table()?;

@@ -11,7 +11,9 @@ mare.agent = {}
 --- parent session's values, `effort` = `params.effort`, `params` wins. The parent's parameter
 --- rules (`mare.params{}`, `mare.model{ params = }`) reach it with their Lua functions.
 --- In a saved, writable parent session, the host creates and writes a child transcript and assigns
---- its identity. `run_id` and `seq` are optional grouping metadata, not binding credentials.
+--- its identity. This is a message transcript, not a recoverable tool-state journal: child
+--- mode retains its no durable-start/ack gate and no crash-recovery semantics.
+--- `run_id` and `seq` are optional grouping metadata, not binding credentials.
 --- An ephemeral or read-only parent does not record a child transcript. A direct tool call
 --- against an as-yet-unsaved writable parent fails; an ordinary agent turn saves the parent
 --- before it starts its tools.
