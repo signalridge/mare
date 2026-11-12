@@ -46,7 +46,8 @@ pub fn net_proxy_line() -> Option<(bool, String)> {
         };
         return Some((true, format!("{}: {how}", b.name())));
     }
-    let why = match b {
+    // annotated: off Linux every arm is a bare `.into()`, so nothing else fixes the type
+    let why: String = match b {
         #[cfg(target_os = "linux")]
         Backend::Bwrap => super::netns::probe().err().unwrap_or_else(|| "narrowed by MARE_SANDBOX_CAPS".into()),
         Backend::Landlock { .. } => {
