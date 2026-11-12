@@ -309,7 +309,7 @@ return {
 
 **不能推迟的**：核心插件、主题和快捷键（第一帧要用）、工具声明（第一次请求就要用，且要保证前缀稳定）。
 
-- **字节码**：内置插件在构建时由 `build.rs` 预编译成字节码嵌进二进制；用户插件和包里的插件，字节码缓存在 `~/.cache/mare/luac/`（照 Neovim 的 `vim.loader`），按修改时间、大小和 mare 的版本判断是否失效；
+- **字节码**：内置插件在构建时由 `build.rs` 预编译成字节码嵌进二进制；用户插件和包里的插件，字节码缓存在 `~/.cache/mare/luac/`（照 Neovim 的 `vim.loader`），按修改时间、大小和 mare 的版本判断是否失效；这个缓存和 `init.lua` 一样被信任（能写它的人也能改 `init.lua`，照 Neovim `vim.loader` 只按 mtime 和大小校验，`runtime/lua/vim/loader.lua:14-15`），插件和用户代码自己的 `load` 只接受文本；
 - **启动耗时分析**：`/profile` 按阶段和插件列出耗时；`mare --startuptime <文件>` 照 Neovim 的同名参数，把时间戳写进文件。
 
 ### 3.3 包管理和项目信任（核心）
