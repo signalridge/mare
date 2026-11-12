@@ -16,7 +16,7 @@ POST /og/responses
 
 # myresp/some-model default
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # anthropic/claude-sonnet-5-5 default
 POST /anthropic/v1/messages
@@ -172,31 +172,31 @@ POST /og/responses
 
 # myresp/some-model session off
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model session minimal
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model session low
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model session medium
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model session high
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model session xhigh
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model session max
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # anthropic/claude-sonnet-5-5 session off
 POST /anthropic/v1/messages
@@ -536,31 +536,31 @@ POST /og/responses
 
 # myresp/some-model request off
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"none"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model request minimal
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"minimal"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model request low
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model request medium
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"medium"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model request high
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"high"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model request xhigh
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"xhigh"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # myresp/some-model request max
 POST /myresp/responses
-{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","max_output_tokens":16384,"model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max"},"store":false,"stream":true,"tool_choice":"auto"}
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"hi","type":"input_text"}],"role":"user"}],"instructions":"S","model":"some-model","parallel_tool_calls":true,"prompt_cache_key":"sess-golden","reasoning":{"effort":"max"},"store":false,"stream":true,"tool_choice":"auto"}
 
 # anthropic/claude-sonnet-5-5 request off
 POST /anthropic/v1/messages

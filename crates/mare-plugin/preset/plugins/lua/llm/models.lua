@@ -26,6 +26,7 @@ return function(D)
 					ref = ref,
 					context_window = 128000,
 					max_output = 16384,
+					max_output_default = true,
 				}
 				models[ref] = apply_overrides(m)
 			end
@@ -186,6 +187,7 @@ return function(D)
 				ref = ref,
 				context_window = p.default_context or 128000,
 				max_output = p.default_max_output or 16384,
+				max_output_default = true,
 				reasoning = p.default_reasoning,
 			}
 			return apply_overrides(m)
