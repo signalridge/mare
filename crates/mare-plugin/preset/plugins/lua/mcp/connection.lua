@@ -124,10 +124,15 @@ return function(D)
 		if not tname or e.registered[tname] then
 			return tname
 		end
-		owned[tname] = e.name
-		local remove = ctx.tools:register(tname, {
-			description = ("[MCP %s] %s"):format(e.name, t.description or t.name),
-			parameters = type(t.inputSchema) == "table" and t.inputSchema or { type = "object" },
+		if t.__mare_schema_error then
+			local reason = ("MCP %s tool %s schema: %s"):format(e.name, tostring(t.name), t.__mare_schema_error)
+			mare.mcp.log(e.name, "warn", reason)
+			ctx:emit("mcp/error", { server = e.name, error = reason })
+			return nil
+		end
+		local ok, remove = pcall(ctx.tools.register, ctx.tools, tname, {
+			description = ("[MCP %s] %s"):format(e.name, type(t.description) == "string" and t.description or t.name),
+			parameters = t.inputSchema,
 			unconfined = true,
 			side_effect = (type(t.annotations) == "table" and t.annotations.readOnlyHint) and "read" or "external",
 			summary = function()
@@ -145,10 +150,17 @@ return function(D)
 				return { content = content_of(e.name, r), is_error = r.isError == true }
 			end,
 		})
+		if not ok then
+			local reason = ("MCP %s tool %s: %s"):format(e.name, tostring(t.name), tostring(remove))
+			mare.mcp.log(e.name, "warn", reason)
+			ctx:emit("mcp/error", { server = e.name, error = reason })
+			return nil
+		end
+		owned[tname] = e.name
 		e.registered[tname] = type(remove) == "function" and remove or function() end
 		-- Unlike the legacy approval hash, the definition fingerprint must preserve JSON
 		-- array/object distinctions (including empty arrays in schema defaults and enums).
-		e.registered_defs[tname] = mare.json.encode(t)
+		e.registered_defs[tname] = mare.json.encode_strict(t)
 		return tname
 	end
 	local function unregister(e, tname)
@@ -174,7 +186,7 @@ return function(D)
 		for tname in pairs(e.registered) do
 			if not keep[tname] then
 				unregister(e, tname)
-			elseif e.registered_defs[tname] ~= mare.json.encode(keep[tname]) then
+			elseif e.registered_defs[tname] ~= mare.json.encode_strict(keep[tname]) then
 				-- The name survived, but its schema, description or safety hints changed.
 				-- Re-register even a previously discovered deferred tool, so approval and
 				-- validation use the new definition instead of stale readOnlyHint data.

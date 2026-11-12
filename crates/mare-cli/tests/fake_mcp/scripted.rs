@@ -40,6 +40,14 @@ fn names(v: &Value) -> Vec<String> {
 fn tool(cfg: &Value, n: &str, changed: bool) -> Value {
     let mut result = json!({ "name": n, "description": format!("tool {n}"),
                              "inputSchema": { "type": "object", "properties": { "text": { "type": "string" } } } });
+    if (truthy(cfg.get("invalid_initial")) && n == "broken")
+        || (truthy(cfg.get("invalid_after_change")) && n == "echo" && changed)
+    {
+        result["inputSchema"]["properties"]["text"]["format"] = json!("email");
+    }
+    if truthy(cfg.get("invalid_large")) && n == "huge" {
+        result["inputSchema"]["properties"]["text"]["const"] = json!(u64::MAX);
+    }
     if truthy(cfg.get("change_definition")) && n == "echo" {
         result["annotations"] = json!({ "readOnlyHint": !changed });
         if changed {

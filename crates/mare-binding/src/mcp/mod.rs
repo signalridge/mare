@@ -32,7 +32,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mare_shared::lua::{json_to_lua, lua_to_json};
-use mlua::{Lua, Table, UserData, UserDataMethods, Value};
+use mlua::{Lua, LuaSerdeExt, Table, UserData, UserDataMethods, Value};
 
 pub use oauth::OAuthLogin;
 
@@ -53,7 +53,29 @@ impl UserData for McpClient {
         m.add_async_method("info", |lua, this, ()| async move { json_to_lua(&lua, &this.0.info().await) });
         m.add_async_method("status", |_, this, ()| async move { Ok(this.0.status().await) });
         m.add_method("stderr", |_, this, ()| Ok(this.0.stderr_tail()));
-        m.add_async_method("tools", |lua, this, ()| async move { json_to_lua(&lua, &this.0.listings().await.tools) });
+        m.add_async_method("tools", |lua, this, ()| async move {
+            let listing = this.0.listings().await.tools;
+            let tools = listing.as_array().ok_or_else(|| rt_err("MCP tool listing must be an array"))?;
+            let result = lua.create_table()?;
+            result.set_metatable(Some(lua.array_metatable()))?;
+            for (index, tool) in tools.iter().enumerate() {
+                let value = match mare_shared::lua::json_to_lua_lossless(&lua, tool) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        // Keep the name so the Lua adapter can diagnose this one tool, while
+                        // other tools from the same server remain usable.
+                        let item = lua.create_table()?;
+                        if let Some(name) = tool.get("name").and_then(serde_json::Value::as_str) {
+                            item.set("name", name)?;
+                        }
+                        item.set("__mare_schema_error", error.to_string())?;
+                        Value::Table(item)
+                    }
+                };
+                result.raw_set(index + 1, value)?;
+            }
+            Ok(result)
+        });
         // refresh(): list tools, resources and prompts again (after a list_changed
         // notification), bounded by the startup timeout
         m.add_async_method("refresh", |_, this, ()| async move { this.0.refresh().await.map_err(rt_err) });
@@ -69,10 +91,8 @@ impl UserData for McpClient {
         );
         m.add_async_method("call", |lua, this, (name, args, opts): (String, Value, Option<Table>)| async move {
             let timeout = opt_timeout(&opts, 120_000);
-            let args = match lua_to_json(&lua, args)? {
+            let args = match mare_shared::lua::strict_lua_to_json(&lua, args)? {
                 serde_json::Value::Object(o) => o,
-                serde_json::Value::Null => serde_json::Map::new(),
-                serde_json::Value::Array(a) if a.is_empty() => serde_json::Map::new(),
                 _ => return Err(rt_err("MCP tool arguments must be an object")),
             };
             let peer = this.0.peer().await.map_err(rt_err)?;

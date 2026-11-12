@@ -16,7 +16,7 @@ import sys
 import tempfile
 
 SCRIPT = [
-    {"tool_calls": [{"name": "lookup", "arguments": {"q": "answer"}}]},
+    {"tool_calls": [{"name": "lookup", "arguments": {"q": "answer", "n": None, "a": [], "o": {}}}]},
     {"tool_calls": [{"name": "bash", "arguments": {"command": "echo should-not-run"}}]},
     {"text": "done"},
     {"tool_calls": [{"name": "slow", "arguments": {}}]},
@@ -155,6 +155,18 @@ def main():
             else:
                 raise AssertionError(f"RPC accepted private hook {event}")
 
+        # Unsupported or missing schemas fail at registration and leave the connection usable.
+        for bad in (
+            {"name": "bad", "description": "bad", "parameters": {"type": "object", "properties": {"x": {"format": "email"}}}},
+            {"name": "missing", "description": "missing"},
+        ):
+            try:
+                c.call("tools.register", {"tools": [bad]})
+            except RuntimeError as error:
+                assert bad["name"] in str(error), error
+            else:
+                raise AssertionError(f"accepted invalid schema: {bad}")
+
         c.call(
             "tools.register",
             {
@@ -164,7 +176,9 @@ def main():
                         "description": "Look something up on the host",
                         "parameters": {
                             "type": "object",
-                            "properties": {"q": {"type": "string"}},
+                            "properties": {"q": {"type": "string"}, "n": {"const": None},
+                                           "a": {"type": "array"}, "o": {"type": "object"}},
+                            "required": ["q", "n", "a", "o"],
                         },
                         "readonly": True,
                     },
@@ -186,7 +200,7 @@ def main():
         result = r["result"]
         assert result.get("text") == "done", result
         assert [t["name"] for t in c.tool_calls] == ["lookup"], c.tool_calls
-        assert c.tool_calls[0]["arguments"] == {"q": "answer"}
+        assert c.tool_calls[0]["arguments"] == {"q": "answer", "n": None, "a": [], "o": {}}
         assert {h["args"][0]["name"] for h in c.hook_calls} == {"lookup", "bash"}, (
             c.hook_calls
         )

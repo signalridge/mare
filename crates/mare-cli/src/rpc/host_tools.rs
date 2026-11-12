@@ -9,9 +9,9 @@ pub(super) async fn register_tool(conn: &Rc<Conn>, t: proto::ToolSpec) -> mlua::
     let tools = host.service_table("tools").ok_or_else(|| mlua::Error::runtime("tools service not available"))?;
     let def = lua.create_table()?;
     def.set("description", t.description.clone())?;
-    let schema =
-        if t.parameters.is_null() { json!({ "type": "object", "properties": {} }) } else { t.parameters.clone() };
-    def.set("parameters", json_to_lua(lua, &schema)?)?;
+    let schema = mare_shared::lua::json_to_lua_lossless(lua, &t.parameters)
+        .map_err(|e| mlua::Error::runtime(format!("tool {} schema at $: {e}", t.name)))?;
+    def.set("parameters", schema)?;
     def.set("readonly", t.readonly)?;
     if let Some(s) = &t.snippet {
         def.set("snippet", s.clone())?;
@@ -35,7 +35,7 @@ pub(super) async fn register_tool(conn: &Rc<Conn>, t: proto::ToolSpec) -> mlua::
             let params = serde_json::to_value(proto::ToolCallParams {
                 name: name.clone(),
                 call_id,
-                arguments: lua_to_json(&lua, args)?,
+                arguments: mare_shared::lua::strict_lua_to_json(&lua, args)?,
             })
             .unwrap_or(J::Null);
             // abort (Esc / `abort`) cancels the wait

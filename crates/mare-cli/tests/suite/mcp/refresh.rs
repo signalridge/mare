@@ -292,3 +292,48 @@ async fn mcp_late_startup_waits_until_interrupted_turn_ends() {
     })
     .await
 }
+
+#[tokio::test]
+async fn mcp_invalid_schemas_are_isolated_and_refresh_withdraws_the_old_schema() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "invalid-schema");
+        let entry = fake.entry(json!({ "tools": ["echo", "change", "broken", "huge"],
+            "changed_tools": ["echo", "change", "broken", "huge"], "invalid_initial": true, "invalid_large": true, "invalid_after_change": true }));
+        let h = env
+            .host()
+            .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        wait_until(15, "valid tools survive an invalid schema", || {
+            let h = h.clone();
+            async move {
+                eval::<bool>(
+                    &h,
+                    "return T:get(nil, 'mcp__fake__echo') ~= nil and T:get(nil, 'mcp__fake__change') ~= nil",
+                )
+                .await
+            }
+        })
+        .await;
+        let bad_present: bool = eval(&h, "return T:get(nil, 'mcp__fake__broken') ~= nil or T:get(nil, 'mcp__fake__huge') ~= nil").await;
+        assert!(!bad_present);
+        exec(
+            &h,
+            r#"CHANGED = false C:on("mcp/changed", function() CHANGED = true end)
+            T:execute(nil, { id = "change", name = "mcp__fake__change", arguments = {} }, {})"#,
+        )
+        .await;
+        wait_until(15, "invalid replacement withdraws the prior schema", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return CHANGED and T:get(nil, 'mcp__fake__echo') == nil").await }
+        })
+        .await;
+        let unaffected: bool = eval(&h, "return T:get(nil, 'mcp__fake__change') ~= nil").await;
+        assert!(unaffected);
+        h.shutdown().await;
+    })
+    .await
+}

@@ -155,8 +155,12 @@ return {
 			return ("%s/%s.json"):format(cache_dir, sanitize(name))
 		end
 		local function load_cache(name)
-			local j = read_json(cache_path(name))
-			return type(j) == "table" and type(j.tools) == "table" and j.tools or nil
+			local ok, text = pcall(mare.fs.read, cache_path(name))
+			if not ok or type(text) ~= "string" then
+				return nil
+			end
+			local decoded, j = pcall(mare.json.decode_lossless, text)
+			return decoded and type(j) == "table" and j.version == 2 and type(j.tools) == "table" and j.tools or nil
 		end
 		-- written outside tool calls (a write from inside one goes through the sandbox and the
 		-- snapshot): queued here, flushed before the next request and at dispose
@@ -164,7 +168,12 @@ return {
 		local function flush_cache()
 			for name, tools in pairs(pending_cache) do
 				pending_cache[name] = nil
-				pcall(mare.fs.write, cache_path(name), mare.json.encode({ tools = tools }), { atomic = true })
+				pcall(
+					mare.fs.write,
+					cache_path(name),
+					mare.json.encode_strict({ version = 2, tools = tools }),
+					{ atomic = true }
+				)
 			end
 		end
 		ctx:on_dispose(flush_cache)
