@@ -34,9 +34,10 @@ async fn required_mcp_waits_until_tool_registration_finishes() {
               return {
                 info = function() return {} end,
                 status = function() return mare._test_mcp_status or 'connected' end,
+                tools_generation = function() return 0 end,
                 resources = function() return {} end,
                 resource_templates = function() return {} end,
-                tools = function() mare.task.sleep(300); return { { name = 'ready_tool', inputSchema = { type = 'object' } } } end,
+                tools = function() mare.task.sleep(300); return { { name = 'ready_tool', inputSchema = { type = 'object' } } }, 0 end,
                 prompts = function() return {} end,
                 close = function() end,
                 next_event = function() mare.task.sleep(5000); return nil end,
@@ -73,9 +74,10 @@ async fn slow_direct_mcp_does_not_delay_first_request_and_joins_later() {
               return {
                 info = function() return {} end,
                 status = function() return 'connected' end,
+                tools_generation = function() return 0 end,
                 resources = function() return {} end,
                 resource_templates = function() return {} end,
-                tools = function() while not RELEASE do mare.task.sleep(20) end; return { { name = 'late_tool', inputSchema = { type = 'object' } } } end,
+                tools = function() while not RELEASE do mare.task.sleep(20) end; return { { name = 'late_tool', inputSchema = { type = 'object' } } }, 0 end,
                 prompts = function() return {} end,
                 close = function() end,
                 next_event = function() mare.task.sleep(5000); return nil end,
@@ -221,6 +223,7 @@ async fn required_mcp_metadata_failure_never_marks_server_ready() {
               return {
                 info = function() return {} end,
                 status = function() return 'connected' end,
+                tools_generation = function() return 0 end,
                 resources = function() return {} end,
                 resource_templates = function() return {} end,
                 tools = function() error('metadata sentinel') end,

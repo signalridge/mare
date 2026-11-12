@@ -48,6 +48,9 @@ fn tool(cfg: &Value, n: &str, changed: bool) -> Value {
     if truthy(cfg.get("invalid_large")) && n == "huge" {
         result["inputSchema"]["properties"]["text"]["const"] = json!(u64::MAX);
     }
+    if truthy(cfg.get("initial_schema_required")) && n == "echo" {
+        result["inputSchema"]["required"] = json!(["text"]);
+    }
     if truthy(cfg.get("change_definition")) && n == "echo" {
         result["annotations"] = json!({ "readOnlyHint": !changed });
         if changed {
@@ -119,6 +122,12 @@ pub fn run(cfg_text: &str) {
                 )
             }
             "tools/list" => {
+                if changed && truthy(cfg.get("fail_refresh")) {
+                    print_line(
+                        &json!({ "jsonrpc":"2.0", "id":id, "error":{"code":-32603,"message":"refresh failed"} }),
+                    );
+                    continue;
+                }
                 let delay = cfg.get("list_delay").and_then(Value::as_f64).unwrap_or(0.0);
                 std::thread::sleep(Duration::from_secs_f64(delay));
                 let mut r = json!({ "tools": tools.iter().map(|n| tool(&cfg, n, changed)).collect::<Vec<_>>() });

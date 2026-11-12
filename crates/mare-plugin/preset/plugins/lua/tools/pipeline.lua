@@ -70,7 +70,18 @@ return function(D)
 	---   5. `on_state("started")` must be persisted, then the tool runs in a core execution
 	---      context with the voted sandbox (capability matching happens there).
 	--- Returns (result, frozen call, sandbox). Errors refused before running carry `refused`.
+	local function definition_current(def)
+		if not def._is_current then
+			return true
+		end
+		local ok, current = pcall(def._is_current)
+		return ok and current == true
+	end
+
 	local function guarded(call, opts, def, info)
+		if not definition_current(def) then
+			return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true }
+		end
 		local token = opts.declarations and opts.declarations[call.name] or nil
 		local record = token and D.registry.resolve_binding(token) or nil
 		if opts.declarations and (not record or record.definition ~= def or record.version ~= def._version) then
@@ -104,6 +115,9 @@ return function(D)
 		local pristine = clone(args)
 		local requested = opts.sandbox
 		for _ = 1, 3 do
+			if not definition_current(def) then
+				return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true }
+			end
 			local rewritten, rerr =
 				ctx:rewrite("tool/rewrite", { id = call.id, name = call.name, arguments = clone(pristine) })
 			if rerr then
@@ -143,7 +157,15 @@ return function(D)
 				approval_key = approval_key,
 				cwd = snap.cwd, -- permission rules with a `cwd` limit check this directory
 			}
+			if not definition_current(def) then
+				return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true },
+					frozen
+			end
 			local verdict = ctx:policy("tool/before", frozen, info)
+			if not definition_current(def) then
+				return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true },
+					frozen
+			end
 			-- Approval callbacks see `verdict`; keep the effective grant detached from it.
 			local sandbox = verdict.sandbox_grant ~= nil and clone(verdict.sandbox_grant) or nil
 			for _, constraint in ipairs(verdict.sandboxes or {}) do
@@ -218,10 +240,10 @@ return function(D)
 				tool_version = registry[call.name] and registry[call.name]._version,
 				schema = schema_fingerprint,
 			}
-			if snapshot_hash(cur) == snap.hash and registry[call.name] == def then
+			if snapshot_hash(cur) == snap.hash and registry[call.name] == def and definition_current(def) then
 				return nil, frozen, sandbox, snap.arguments, snap.hash, approval_key, schema_fingerprint
 			end
-			if registry[call.name] ~= def then
+			if registry[call.name] ~= def or not definition_current(def) then
 				return {
 					content = "Tool call blocked: declared tool definition changed",
 					is_error = true,
@@ -331,6 +353,7 @@ return function(D)
 		end
 		local function approval_current()
 			return registry[call.name] == def
+				and definition_current(def)
 				and snapshot_hash({
 						name = call.name,
 						arguments = frozen.arguments,

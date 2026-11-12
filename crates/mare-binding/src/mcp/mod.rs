@@ -11,7 +11,9 @@
 //!   `{ name, url, headers?, bearer_token?, oauth? = {key?, scopes?, client_id?, ...}, tls? =
 //!   {ca_bundle} }` (streamable HTTP). `type = "sse"` is a clear error (rmcp has no SSE client).
 //! - `client:tools()`, `client:resources()`, `client:resource_templates()`, `client:prompts()`:
-//!   the prefetched lists; `client:refresh()` lists them again (bounded by the startup timeout).
+//!   the prefetched lists; `client:tools()` also returns its notification generation, and
+//!   `client:tools_generation()` returns the current generation before notification debounce.
+//!   `client:refresh()` lists them again (bounded by the startup timeout).
 //! - `client:call(name, args, {timeout_ms})`: tools/call; progress resets the timeout; on
 //!   timeout or when the calling task is dropped `notifications/cancelled` is sent. A connection
 //!   that went away (stdio exit, HTTP session lost) is reopened before the call.
@@ -52,10 +54,11 @@ impl UserData for McpClient {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_async_method("info", |lua, this, ()| async move { json_to_lua(&lua, &this.0.info().await) });
         m.add_async_method("status", |_, this, ()| async move { Ok(this.0.status().await) });
+        m.add_method("tools_generation", |_, this, ()| Ok(this.0.tools_generation()));
         m.add_method("stderr", |_, this, ()| Ok(this.0.stderr_tail()));
         m.add_async_method("tools", |lua, this, ()| async move {
-            let listing = this.0.listings().await.tools;
-            let tools = listing.as_array().ok_or_else(|| rt_err("MCP tool listing must be an array"))?;
+            let listing = this.0.listings().await;
+            let tools = listing.tools.as_array().ok_or_else(|| rt_err("MCP tool listing must be an array"))?;
             let result = lua.create_table()?;
             result.set_metatable(Some(lua.array_metatable()))?;
             for (index, tool) in tools.iter().enumerate() {
@@ -74,7 +77,7 @@ impl UserData for McpClient {
                 };
                 result.raw_set(index + 1, value)?;
             }
-            Ok(result)
+            Ok((result, listing.tools_generation))
         });
         // refresh(): list tools, resources and prompts again (after a list_changed
         // notification), bounded by the startup timeout
@@ -95,7 +98,11 @@ impl UserData for McpClient {
                 serde_json::Value::Object(o) => o,
                 _ => return Err(rt_err("MCP tool arguments must be an object")),
             };
+            let expected = opts.as_ref().and_then(|o| o.get::<Option<u64>>("tools_generation").ok().flatten());
             let peer = this.0.peer().await.map_err(rt_err)?;
+            if expected.is_some_and(|g| this.0.tools_generation() != g) {
+                return Err(rt_err("MCP tool definition changed before dispatch"));
+            }
             let res = conn::call_tool(peer, name, args, timeout).await.map_err(rt_err)?;
             json_to_lua(&lua, &res)
         });

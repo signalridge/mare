@@ -18,14 +18,26 @@ async fn mcp_reconnects_after_a_stdio_server_crash() {
             async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__crash') ~= nil").await }
         })
         .await;
-        let (crashed, after): (bool, String) = eval(
+        let version: i64 = eval(&h, "return T:get(nil, 'mcp__fake__echo')._version").await;
+        let (crashed, refused): (bool, bool) = eval(
             &h,
             r#"local r = T:execute(nil, { id = "c1", name = "mcp__fake__crash", arguments = {} }, {})
                local e = T:execute(nil, { id = "c2", name = "mcp__fake__echo", arguments = { text = "back" } }, {})
-               return r.is_error == true, type(e.content) == "table" and e.content[1].text or tostring(e.content)"#,
+               return r.is_error == true, e.is_error == true"#,
         )
         .await;
-        assert!(crashed);
+        assert!(crashed && refused, "the old declaration must not survive reconnect");
+        wait_until(15, "the refreshed definition", || {
+            let h = h.clone();
+            async move { eval::<i64>(&h, "return T:get(nil, 'mcp__fake__echo')._version").await != version }
+        })
+        .await;
+        let after: String = eval(
+            &h,
+            r#"local e = T:execute(nil, { id = "c3", name = "mcp__fake__echo", arguments = { text = "back" } }, {})
+            return type(e.content) == "table" and e.content[1].text or tostring(e.content)"#,
+        )
+        .await;
         assert_eq!(after, "echo: back");
         assert_eq!(fake.count("start"), 2, "restarted once");
         h.shutdown().await;

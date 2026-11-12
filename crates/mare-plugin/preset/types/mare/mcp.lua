@@ -9,13 +9,16 @@ local McpClient = {}
 function McpClient:info() end
 --- Every tool, all pages, in MCP wire form ({name, description?, inputSchema, annotations?}).
 ---@async
----@return table[]
+---@return table[], integer generation
 function McpClient:tools() end
+--- Generation incremented immediately on a tools/list_changed notification or reconnect.
+---@return integer
+function McpClient:tools_generation() end
 --- `tools/call`; the `CallToolResult` in wire form ({content, structuredContent?, isError?}).
 ---@async
 ---@param name string
 ---@param args? table
----@param opts? {timeout_ms?: number}
+---@param opts? {timeout_ms?: number, tools_generation?: integer}
 ---@return table
 function McpClient:call(name, args, opts) end
 ---@async

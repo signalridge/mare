@@ -120,7 +120,7 @@ async fn mcp_refresh_detects_empty_array_versus_empty_object_in_schema() {
 }
 
 #[tokio::test]
-async fn mcp_refresh_with_unchanged_definitions_keeps_tool_generation() {
+async fn mcp_refresh_with_unchanged_definitions_reissues_revoked_generation() {
     local(async {
         let env = TestEnv::new().await;
         let fake = Fake::new(&env, "unchanged-definition");
@@ -150,7 +150,7 @@ async fn mcp_refresh_with_unchanged_definitions_keeps_tool_generation() {
         })
         .await;
         let unchanged: bool = eval(&h, "return BEFORE == T:generation(nil)").await;
-        assert!(unchanged, "an identical tool list must not invalidate cached definitions");
+        assert!(!unchanged, "the notification revokes prior declarations even when the refreshed schema is identical");
         h.shutdown().await;
     })
     .await
@@ -333,6 +333,229 @@ async fn mcp_invalid_schemas_are_isolated_and_refresh_withdraws_the_old_schema()
         .await;
         let unaffected: bool = eval(&h, "return T:get(nil, 'mcp__fake__change') ~= nil").await;
         assert!(unaffected);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn changed_mcp_tool_is_not_dispatched_after_refresh_during_model_stream() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "schema-during-stream");
+        let entry = fake.entry(json!({ "tools": ["echo", "change"], "changed_tools": ["echo", "change"], "change_definition": true }));
+        let script = json!([{ "text": "streaming ".repeat(80), "delay_ms": 30, "tool_calls": [{ "name": "mcp__fake__echo", "arguments": {} }] }, { "text": "done" }]);
+        let h = env.host().faux(script).config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) }))).no_session().build().await;
+        expose(&h);
+        wait_until(15, "the MCP tools", || { let h = h.clone(); async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__echo') ~= nil").await } }).await;
+        exec(&h, r#"CHANGED, STREAMING, VOTES = false, false, 0
+            C:on("agent/stream", function(ev) if ev.type == "text_delta" then STREAMING = true end end)
+            C:on("mcp/changed", function() CHANGED = true end)
+            C:on("tool/before", function(call) if call.name == "mcp__fake__echo" then VOTES = VOTES + 1 end end)"#).await;
+        let (result, ()) = tokio::join!(h.prompt("go", json!({})), async {
+            wait_until(10, "provider stream", || { let h = h.clone(); async move { eval::<bool>(&h, "return STREAMING").await } }).await;
+            exec(&h, r#"T:execute(nil, { id = "change", name = "mcp__fake__change", arguments = {} }, {})"#).await;
+            wait_until(10, "refresh observed while streaming", || { let h = h.clone(); async move { eval::<bool>(&h, "return CHANGED").await } }).await;
+        });
+        let result = result.unwrap();
+        let votes: i64 = eval(&h, "return VOTES").await;
+        assert_eq!(fake.count("tools/call"), 1, "only the change tool may reach the server: {result}");
+        assert_eq!(votes, 0, "stale schema must be rejected before voting: {result}");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn changed_mcp_tool_is_not_dispatched_after_approval_wait() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "schema-during-approval");
+        let entry = fake.entry(
+            json!({ "tools": ["echo", "change"], "changed_tools": ["echo", "change"], "change_definition": true }),
+        );
+        let script = json!([{ "tool_calls": [{ "name": "mcp__fake__echo", "arguments": {} }] }, { "text": "done" }]);
+        let h = env
+            .host()
+            .faux(script)
+            .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        wait_until(15, "the MCP tools", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__echo') ~= nil").await }
+        })
+        .await;
+        exec(
+            &h,
+            r#"CHANGED, ASKED = false, false
+            C:on("mcp/changed", function() CHANGED = true end)
+            C:on("tool/before", function(call) if call.name == "mcp__fake__echo" then return "ask" end end)
+            C:on("tool/approval", function(call)
+                if call.name == "mcp__fake__echo" then
+                    ASKED = true
+                    T:execute(nil, { id = "change", name = "mcp__fake__change", arguments = {} }, {})
+                    local deadline = mare.task.clock() + 5000
+                    while not CHANGED and mare.task.clock() < deadline do mare.task.sleep(10) end
+                    return { decision = "allow" }
+                end
+            end)"#,
+        )
+        .await;
+        let result = h.prompt("go", json!({})).await.unwrap();
+        let (asked, changed): (bool, bool) = eval(&h, "return ASKED, CHANGED").await;
+        assert!(asked && changed, "approval did not wait for refresh: {result}");
+        assert_eq!(fake.count("tools/call"), 1, "only the change tool may reach the server: {result}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cached_mcp_tool_rechecks_schema_when_first_connecting() {
+    local(async {
+        for changed in [false, true] {
+            let env = TestEnv::new().await;
+            let fake = Fake::new(&env, "cached-schema");
+            let first = fake.entry(json!({ "tools": ["echo"] }));
+            let h = env.host().config(servers(json!({ "fake": first }))).no_session().build().await;
+            expose(&h);
+            exec(
+                &h,
+                r#"T:execute(nil, { id = "search", name = "tool_search", arguments = { query = "select:echo" } }, {})"#,
+            )
+            .await;
+            h.shutdown().await;
+            let second = fake.entry(json!({ "tools": ["echo"], "initial_schema_required": changed }));
+            let h = env.host().config(servers(json!({ "fake": second }))).no_session().build().await;
+            expose(&h);
+            exec(
+                &h,
+                r#"T:execute(nil, { id = "search", name = "tool_search", arguments = { query = "select:echo" } }, {})"#,
+            )
+            .await;
+            assert_eq!(fake.count("start"), 1, "the second search must use the cache");
+            let (failed, content): (bool, String) = eval(
+                &h,
+                r#"local r = T:execute(nil, { id = "echo", name = "mcp__fake__echo", arguments = {} }, {})
+                return r.is_error == true, type(r.content) == "table" and r.content[1].text or tostring(r.content)"#,
+            )
+            .await;
+            if changed {
+                assert!(failed, "stale cached tool ran after its schema changed: {content}");
+                assert_eq!(fake.count("tools/call"), 0, "the stale call reached the server");
+            } else {
+                assert!(!failed && content.contains("echo"), "unchanged cached tool should run: {content}");
+                assert_eq!(fake.count("tools/call"), 1);
+            }
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn mcp_notification_invalidates_tool_before_debounced_refresh() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "notify-before-refresh");
+        let entry = fake.entry(
+            json!({ "tools": ["echo", "change"], "changed_tools": ["echo", "change"], "change_definition": true }),
+        );
+        let h = env
+            .host()
+            .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        wait_until(15, "MCP tool", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__echo') ~= nil").await }
+        })
+        .await;
+        let (before_refresh, refused): (bool, bool) = eval(
+            &h,
+            r#"local changed = false
+            C:on("mcp/changed", function() changed = true end)
+            C:emit("agent/turn-start", {})
+            T:execute(nil, { id = "change", name = "mcp__fake__change", arguments = {} }, {})
+            local d = T:get(nil, "mcp__fake__echo")
+            local deadline = mare.task.clock() + 3000
+            while d._is_current() and mare.task.clock() < deadline do mare.task.sleep(1) end
+            local before = not changed and not d._is_current()
+            local r = T:execute(nil, { id = "echo", name = "mcp__fake__echo", arguments = {} }, {})
+            return before, r.refused == true"#,
+        )
+        .await;
+        assert!(before_refresh, "generation did not change until after debounced refresh");
+        assert!(refused);
+        assert_eq!(fake.count("tools/call"), 1);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn failed_mcp_refresh_keeps_old_tool_revoked() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "refresh-failure");
+        let entry = fake.entry(json!({ "tools": ["echo", "change"], "changed_tools": ["echo", "change"], "fail_refresh": true }));
+        let h = env.host().config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) }))).no_session().build().await;
+        expose(&h);
+        wait_until(15, "MCP tool", || { let h = h.clone(); async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__echo') ~= nil").await } }).await;
+        exec(&h, r#"C:emit("agent/turn-start", {}) T:execute(nil, { id = "change", name = "mcp__fake__change", arguments = {} }, {})"#).await;
+        wait_until(10, "failed refresh", || { let fake = &fake; async move { fake.count("tools/list") >= 2 } }).await;
+        let refused: bool = eval(&h, r#"local r = T:execute(nil, { id = "echo", name = "mcp__fake__echo", arguments = {} }, {}) return r.refused == true"#).await;
+        assert!(refused, "a failed refresh must not make the old schema usable");
+        assert_eq!(fake.count("tools/call"), 1);
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn changed_mcp_tool_during_vote_does_not_prompt_for_approval() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "schema-during-vote");
+        let entry = fake.entry(
+            json!({ "tools": ["echo", "change"], "changed_tools": ["echo", "change"], "change_definition": true }),
+        );
+        let h = env
+            .host()
+            .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        wait_until(15, "MCP tool", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__echo') ~= nil").await }
+        })
+        .await;
+        let (refused, asks): (bool, i64) = eval(
+            &h,
+            r#"ASKS = 0
+            C:emit("agent/turn-start", {})
+            C:on("tool/before", function(call)
+                if call.name == "mcp__fake__echo" then
+                    T:execute(nil, { id = "change", name = "mcp__fake__change", arguments = {} }, {})
+                    local d = T:get(nil, "mcp__fake__echo")
+                    local deadline = mare.task.clock() + 3000
+                    while d._is_current() and mare.task.clock() < deadline do mare.task.sleep(1) end
+                    return "ask"
+                end
+            end)
+            C:on("tool/approval", function() ASKS = ASKS + 1 return { decision = "allow" } end)
+            local r = T:execute(nil, { id = "echo", name = "mcp__fake__echo", arguments = {} }, {})
+            return r.refused == true, ASKS"#,
+        )
+        .await;
+        assert!(refused);
+        assert_eq!(asks, 0);
+        assert_eq!(fake.count("tools/call"), 1);
         h.shutdown().await;
     })
     .await

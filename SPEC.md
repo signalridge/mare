@@ -824,7 +824,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 - **生命周期**：
   - initialize 和 tools/list 都受启动超时约束，tools/list 最多翻 16 页（dsh `mcp-client/src/probe.ts:38`）；等别人连接时有截止时间；
   - 断线、stdio 进程退出、HTTP 会话 404 时自动重连，initialize 遇到 408/429/5xx 退避重试，`/mcp reconnect <名字>` 手动重连（Codex `rmcp_client.rs:1136`、`streamable_http_retry.rs:25`，pi `mcp.md:100`）；
-  - 处理 `notifications/tools/list_changed`：重新列出工具，新增的加入、去掉的撤下、刷新缓存；同名工具的 schema、描述或安全提示变化时重新注册，已发现的 deferred 工具也更新，避免沿用旧的只读权限判断；轮次进行中到达的刷新以及延迟连上的后台服务器先暂存，在 `agent/turn-end` 应用，异常中断时在 `agent/end` 应用，失效连接的暂存结果丢弃；工具表照第 5.5 节只在两次请求之间变化（pi `mcp.md:100`、dsh）；
+  - 处理 `notifications/tools/list_changed`：收到通知时立即使该服务器旧工具声明失效（不等 300 ms 合并窗口）；投票前、审批后和 MCP 发包前都核对通知代次，避免刷新期间执行旧 schema。新列表及定义替换仍在 `agent/turn-end` 应用，异常中断时在 `agent/end` 应用；刷新失败或列表期间再次变化时旧定义保持失效，不能沿用。相同列表也重新颁发定义版本，已发现的 deferred 工具也更新；过期连接的暂存结果丢弃。缓存工具第一次连接后重核完整定义：相同才可执行，改变则拒绝旧调用并使用新声明；断线重连同样撤销旧调用。通知合并与工具表的正常添加仍保持第 5.5 节的回合边界（pi `mcp.md:100`、dsh）；
   - stdio server 用自己的进程组，退出时和 `mare.proc` 一样结束整个进程组；stderr 保留最后若干行，并写进 `mcp.log`；
 - **能力**：声明并实现 elicitation（界面里弹表单：接受、拒绝、取消；headless 下一律拒绝。Codex `rmcp_client.rs:70`、`:315`，Claude Code changelog）、roots（报告工作区根目录）、进度通知（收到进度就重置调用超时，pi `mcp.md:68`）、取消（超时或用户中断时发 `notifications/cancelled`）；**sampling 不做**（参考项目都没做）；
 - **resources**：`list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource` 三个工具（pi `mcp.md:240-250`、Codex `resource_client.rs:75`、`:99`、dsh `mcp-resources`）；

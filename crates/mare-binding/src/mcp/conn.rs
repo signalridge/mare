@@ -450,6 +450,7 @@ pub(crate) struct Listings {
     pub templates: serde_json::Value,
     pub prompts: serde_json::Value,
     pub truncated: Vec<&'static str>,
+    pub tools_generation: u64,
 }
 
 macro_rules! list_all {
@@ -610,7 +611,12 @@ impl Inner {
             // rmcp 3 caches list responses and serves stale ones on errors: a refresh must
             // really ask the server (Codex does the same)
             svc.peer().set_response_cache_config(ClientCacheConfig::disabled()).await;
-            let listings = prefetch(&svc, &self.spec.name).await?;
+            let generation = self.tools_generation();
+            let mut listings = prefetch(&svc, &self.spec.name).await?;
+            if self.tools_generation() != generation {
+                return Err("MCP tools changed while listing; retry the connection".to_string());
+            }
+            listings.tools_generation = generation;
             Ok::<_, String>((svc, proc, listings))
         };
         let (svc, proc, listings) = tokio::time::timeout(self.spec.startup, fut).await.map_err(|_| timeout_msg())??;
@@ -654,6 +660,7 @@ impl Inner {
         let had = conn.connects > 0;
         Self::teardown(&mut conn).await;
         if had {
+            self.gens[0].fetch_add(1, Ordering::SeqCst);
             mcp_log(&self.spec.name, "info", "connection lost; reconnecting");
         }
         self.open(&mut conn).await.map_err(|e| redact_str(&e))?;
@@ -666,6 +673,7 @@ impl Inner {
     /// `/mcp reconnect`: drop the connection and open a new one.
     pub(crate) async fn reconnect(&self) -> Result<(), String> {
         let mut conn = self.conn.lock().await;
+        self.gens[0].fetch_add(1, Ordering::SeqCst);
         Self::teardown(&mut conn).await;
         self.open(&mut conn).await.map_err(|e| redact_str(&e))?;
         let _ = self.tx.send(Event::Reconnected);
@@ -697,14 +705,24 @@ impl Inner {
         self.conn.lock().await.listings.clone()
     }
 
+    /// Changes immediately when a tools/list_changed notification is received, before debounce.
+    pub(crate) fn tools_generation(&self) -> u64 {
+        self.gens[0].load(Ordering::SeqCst)
+    }
+
     /// List everything again on the live connection (reconnecting first when needed).
     pub(crate) async fn refresh(&self) -> Result<(), String> {
         self.peer().await?;
         let mut conn = self.conn.lock().await;
         let Some(svc) = conn.svc.as_ref() else { return Err("MCP server is not connected".into()) };
-        let listings = tokio::time::timeout(self.spec.startup, prefetch(svc, &self.spec.name))
+        let generation = self.tools_generation();
+        let mut listings = tokio::time::timeout(self.spec.startup, prefetch(svc, &self.spec.name))
             .await
             .map_err(|_| format!("listing tools did not finish within {}ms", self.spec.startup.as_millis()))??;
+        if self.tools_generation() != generation {
+            return Err("MCP tools changed while listing; retry the refresh".into());
+        }
+        listings.tools_generation = generation;
         conn.listings = listings;
         Ok(())
     }

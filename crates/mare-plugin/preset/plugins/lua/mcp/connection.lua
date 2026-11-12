@@ -68,7 +68,7 @@ return function(D)
 		for _, u in ipairs(updates) do
 			local e = servers[u.name]
 			if e and e.client == u.update.client then
-				apply_tools(e, u.update.tools)
+				apply_tools(e, u.update.tools, u.update.generation)
 				-- the deferred tools are registered now: listeners that saw a server ready
 				-- with no tools (mcp/ready during a turn) learn about them
 				ctx:emit("mcp/changed", { server = u.name })
@@ -124,16 +124,29 @@ return function(D)
 		if not tname or e.registered[tname] then
 			return tname
 		end
+		if e.client and e.list_generation ~= e.client:tools_generation() then
+			mare.mcp.log(e.name, "warn", "refusing stale MCP tool list for " .. tostring(t.name))
+			return nil
+		end
 		if t.__mare_schema_error then
 			local reason = ("MCP %s tool %s schema: %s"):format(e.name, tostring(t.name), t.__mare_schema_error)
 			mare.mcp.log(e.name, "warn", reason)
 			ctx:emit("mcp/error", { server = e.name, error = reason })
 			return nil
 		end
-		local ok, remove = pcall(ctx.tools.register, ctx.tools, tname, {
+		local source = e.client
+		local generation = source and source:tools_generation() or nil
+		local remove
+		local function current()
+			return source == nil and e.client == nil
+				or source ~= nil and e.client == source and source:tools_generation() == generation
+		end
+		local ok
+		ok, remove = pcall(ctx.tools.register, ctx.tools, tname, {
 			description = ("[MCP %s] %s"):format(e.name, type(t.description) == "string" and t.description or t.name),
 			parameters = t.inputSchema,
 			unconfined = true,
+			_is_current = current,
 			side_effect = (type(t.annotations) == "table" and t.annotations.readOnlyHint) and "read" or "external",
 			summary = function()
 				return ("%s:%s"):format(e.name, t.name)
@@ -142,7 +155,18 @@ return function(D)
 				local timeout = e.srv.call_timeout_ms or cfg.call_timeout_ms
 				local cok, r = pcall(function()
 					local client = client_of(e.name)
-					return client:call(t.name, a or {}, { timeout_ms = timeout })
+					if
+						source == nil
+						and e.registered[tname] == remove
+						and e.list_generation == client:tools_generation()
+					then
+						-- A cached tool's first connection confirmed this exact definition.
+						source, generation = client, client:tools_generation()
+					end
+					if e.registered[tname] ~= remove or not current() then
+						error("MCP tool definition changed before dispatch")
+					end
+					return client:call(t.name, a, { timeout_ms = timeout, tools_generation = generation })
 				end)
 				if not cok then
 					return { content = ("MCP %s: %s"):format(e.name, tostring(r)), is_error = true }
@@ -158,6 +182,14 @@ return function(D)
 		end
 		owned[tname] = e.name
 		e.registered[tname] = type(remove) == "function" and remove or function() end
+		e.registered_stale[tname] = function()
+			return source ~= nil and not current()
+		end
+		e.registered_activate[tname] = function(client)
+			if source == nil and e.client == client and e.list_generation == client:tools_generation() then
+				source, generation = client, e.list_generation
+			end
+		end
 		-- Unlike the legacy approval hash, the definition fingerprint must preserve JSON
 		-- array/object distinctions (including empty arrays in schema defaults and enums).
 		e.registered_defs[tname] = mare.json.encode_strict(t)
@@ -168,13 +200,16 @@ return function(D)
 		if remove then
 			e.registered[tname] = nil
 			e.registered_defs[tname] = nil
+			e.registered_stale[tname] = nil
+			e.registered_activate[tname] = nil
 			owned[tname] = nil
 			pcall(remove)
 		end
 	end
 
 	--- a (new) tool list: add new tools, withdraw removed ones, refresh the cache
-	apply_tools = function(e, tools)
+	apply_tools = function(e, tools, generation)
+		e.list_generation = generation
 		tools = filter_tools(e, tools)
 		e.tools = tools
 		e.names = name_tools(e, tools)
@@ -186,11 +221,13 @@ return function(D)
 		for tname in pairs(e.registered) do
 			if not keep[tname] then
 				unregister(e, tname)
-			elseif e.registered_defs[tname] ~= mare.json.encode_strict(keep[tname]) then
+			elseif e.registered_defs[tname] ~= mare.json.encode_strict(keep[tname]) or e.registered_stale[tname]() then
 				-- The name survived, but its schema, description or safety hints changed.
 				-- Re-register even a previously discovered deferred tool, so approval and
 				-- validation use the new definition instead of stale readOnlyHint data.
 				replace[#replace + 1] = tname
+			elseif e.client then
+				e.registered_activate[tname](e.client)
 			end
 		end
 		for _, tname in ipairs(replace) do
@@ -230,11 +267,11 @@ return function(D)
 						rok, err = pcall(client.refresh, client)
 					end
 					if rok then
-						local tools = client:tools()
+						local tools, generation = client:tools()
 						if in_turn then
-							pending_tools[e.name] = { client = client, tools = tools }
+							pending_tools[e.name] = { client = client, tools = tools, generation = generation }
 						else
-							apply_tools(e, tools)
+							apply_tools(e, tools, generation)
 						end
 						apply_prompts(e, client:prompts())
 						e.resources = client:resources()
@@ -291,14 +328,14 @@ return function(D)
 			local iok, info = pcall(client.info, client)
 			local resources = client:resources()
 			local templates = client:resource_templates()
-			local tools = client:tools()
+			local tools, generation = client:tools()
 			local prompts = client:prompts()
 			e.client, e.info, e.resources, e.templates = client, iok and info or {}, resources, templates
 			local declared = {}
 			if in_turn and defer_if_busy then
-				pending_tools[e.name] = { client = client, tools = tools }
+				pending_tools[e.name] = { client = client, tools = tools, generation = generation }
 			else
-				declared = apply_tools(e, tools)
+				declared = apply_tools(e, tools, generation)
 			end
 			apply_prompts(e, prompts)
 			watch(e, client)

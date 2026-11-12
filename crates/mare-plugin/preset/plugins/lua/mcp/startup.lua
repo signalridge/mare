@@ -30,6 +30,8 @@ return function(D)
 			names = {},
 			registered = {},
 			registered_defs = {},
+			registered_stale = {},
+			registered_activate = {},
 			prompt_cmds = {},
 			prompts = {},
 			resources = {},
