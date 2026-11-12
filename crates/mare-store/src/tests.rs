@@ -676,3 +676,15 @@ fn replacement_after_validation_is_never_opened_or_created_over() {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), future);
     }
 }
+
+#[test]
+fn a_new_session_file_can_be_opened_written_and_reopened() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new-session.jsonl");
+    let mut file = SessionFile::open(&path).unwrap();
+    file.append(&json!({"type":"session", "version":CURRENT_VERSION, "id":"new"}), true).unwrap();
+    drop(file);
+    let file = SessionFile::open_existing(&path, None).unwrap();
+    assert_eq!(read_entries(&path).unwrap()[0]["id"], "new");
+    drop(file);
+}

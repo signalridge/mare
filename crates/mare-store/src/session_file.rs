@@ -2,7 +2,6 @@
 //! with rollback on failure.
 
 use super::*;
-use crate::lock::open_private;
 use crate::validate::validate;
 
 #[cfg(test)]
@@ -82,13 +81,13 @@ impl SessionFile {
         if let Some(hook) = AFTER_VALIDATION.with(|h| h.borrow_mut().take()) {
             hook();
         }
-        let mut options = OpenOptions::new();
-        options.read(true).write(true);
-        if !existed {
-            options.create_new(true);
+        let file = if existed {
+            OpenOptions::new().read(true).write(true).open(path)
+        } else {
+            // The exclusive private constructor performs a single create on every platform.
+            mare_shared::private::create_new(path)
         }
-        let file = open_private(&mut options, path, !existed)
-            .with_context(|| format!("opening session {}", path.display()))?;
+        .with_context(|| format!("opening session {}", path.display()))?;
         if validated_stamp.is_some_and(|expected| crate::stable::stamp_file(&file).ok() != Some(expected)) {
             anyhow::bail!("session file {} changed while it was opened; try again", path.display());
         }
