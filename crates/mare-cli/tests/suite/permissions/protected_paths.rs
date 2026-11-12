@@ -22,7 +22,7 @@ async fn git_and_mare_metadata_stay_read_only_until_write_git_is_granted() {
         assert!(!git, ".git is read-only inside the workspace");
         assert!(why.contains("write:.git"), "the denial names the scope to request: {why}");
         assert!(src, "the rest of the workspace stays writable");
-        assert!(mare_dir, "an absent .mare is not a protected path");
+        assert!(!mare_dir, "an absent .mare is still protected");
         assert!(granted, "an explicit write:.git grant makes it writable");
 
         // the kernel profile agrees (Seatbelt / bubblewrap carve-outs), not just the policy layer
@@ -55,7 +55,7 @@ async fn unavailable_protected_path_capability_requires_per_command_approval() {
         ] }), json!({ "no_session": true })).await;
         exec(&h, VOTE).await;
         let initial: String = eval(&h, r#"return VOTE(BASH("printf ordinary")).decision"#).await;
-        assert_eq!(initial, "allow", "an empty workspace remains usable without approval");
+        assert_eq!(initial, "ask", "an unprotected missing .mare requires approval even in an empty workspace");
         std::fs::create_dir(env.cwd.join(".git")).unwrap();
         let (first, reason, saved, same, other): (String, String, bool, String, String) = eval(&h, r#"
             local c = BASH("printf ordinary")
@@ -71,6 +71,31 @@ async fn unavailable_protected_path_capability_requires_per_command_approval() {
         assert!(reason.contains(".git") && reason.contains(".mare"), "{reason}");
         assert!(saved, "approved execution must explicitly accept the capability gap");
         assert_eq!((same.as_str(), other.as_str()), ("allow", "ask"));
+        h.shutdown().await;
+    }).await
+}
+
+/// Explicitly accepting fs_protect is an informed standing choice, so no extra prompt is needed.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn explicit_protected_path_downgrade_does_not_ask_and_reports_partial() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_SANDBOX_CAPS", "fs_read,fs_write,net_block,net_proxy,unix_socket");
+        std::fs::create_dir(env.cwd.join(".git")).unwrap();
+        let h = host(&env, true, json!({ "network": true, "accept_partial": ["fs_protect"], "rules": [
+                { "argv": ["git", "push"], "decision": "prompt" }
+            ] }),
+            json!({ "no_session": true })).await;
+        let (content, partial): (String, String) = eval(&h, r#"
+            local r = T:execute(nil, { id = "accepted", name = "bash", arguments = { command = "printf ok > accepted.txt" } }, {})
+            return tostring(r.content), tostring(r.details and r.details.sandbox and r.details.sandbox.enforcement)"#).await;
+        assert_eq!(std::fs::read_to_string(env.cwd.join("accepted.txt")).unwrap(), "ok", "{content}");
+        assert_eq!(partial, "partial", "{content}");
+        assert!(content.contains("[sandbox: PARTIAL") && content.contains("fs_protect"), "{content}");
+        exec(&h, VOTE).await;
+        let still_asked: String = eval(&h, r#"return VOTE(BASH("git push")).decision"#).await;
+        assert_eq!(still_asked, "ask", "accepting fs_protect must not bypass other approval rules");
         h.shutdown().await;
     }).await
 }
@@ -107,6 +132,31 @@ async fn approved_metadata_gap_runs_partial_and_denial_never_runs() {
         assert!(prompt.contains(".git") && prompt.contains(".mare"), "{prompt}");
         assert_eq!(background_partial, "partial", "{background}");
         assert!(background.contains("[sandbox: PARTIAL") && background.contains("fs_protect"), "{background}");
+        h.shutdown().await;
+    }).await
+}
+
+/// A filesystem that cannot host the synthetic mount is an approval gap, not a silent failure.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_uncreatable_mount_point_requires_approval_and_reports_partial() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({ "network": true }), json!({ "no_session": true })).await;
+        let mechanism: String = eval(&h, "return mare.proc.sandbox.capabilities().mechanism").await;
+        if mechanism != "bwrap" { return h.shutdown().await; }
+        exec(&h, VOTE).await;
+        let (decision, partial, prompt, content): (String, String, String, String) = eval(&h, r#"
+            mare.proc.sandbox.set_current({ level = "workspace-write", cwd = "/sys", network = true })
+            local v = VOTE(BASH("pwd"))
+            local result = T:execute(nil, { id = "fs-gap", name = "bash", arguments = { command = "pwd" } }, {
+              approve = function(_, _, verdict) PROMPT = verdict.reason; return { decision = "allow" } end,
+            })
+            return v.decision, tostring(result.details and result.details.sandbox and result.details.sandbox.enforcement), tostring(PROMPT), tostring(result.content)"#).await;
+        assert_eq!(decision, "ask");
+        assert_eq!(partial, "partial", "{content}");
+        assert!(content.contains("[sandbox: PARTIAL") && content.contains("fs_protect"), "{content}");
+        assert!(prompt.contains(".mare"), "{prompt}");
         h.shutdown().await;
     }).await
 }

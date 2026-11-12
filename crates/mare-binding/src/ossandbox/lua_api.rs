@@ -73,6 +73,35 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
             Policy::from_lua(lua, &spec, &c2(cwd))?.map(|p| p.to_lua(lua)).transpose()
         })?,
     )?;
+    // Check workspace-specific mount preparation before asking for approval. This can briefly
+    // create and remove an owned empty mount point, so it is not part of a status-only query.
+    let preflight_cwd = cwd_of.clone();
+    t.set(
+        "preflight_protection",
+        lua.create_function(move |lua, (spec, cwd): (Value, Option<String>)| {
+            if mare_shared::exec_ctx::current(lua).is_some() {
+                return Err(rt_err("sandbox: protection preflight is unavailable inside a tool call"));
+            }
+            let p = match spec {
+                Value::Nil | Value::Boolean(false) => current(lua),
+                v => Policy::from_lua(lua, &v, &preflight_cwd(cwd))?,
+            };
+            let Some(p) = p else { return Ok((true, None::<String>)) };
+            #[cfg(target_os = "linux")]
+            if super::backend::backend() == Backend::Bwrap
+                && Backend::Bwrap.caps().contains(&Cap::FsProtect)
+                && p.required().contains(&Cap::FsProtect)
+                && !p.bwrap_metadata_gap()
+            {
+                return Ok(match super::bwrap_guard::prepare(&p) {
+                    Ok(_) => (true, None),
+                    Err(e) => (false, Some(e)),
+                });
+            }
+            let _ = p;
+            Ok((true, None))
+        })?,
+    )?;
     // generation() -> integer, changes whenever the current policy changes
     t.set("generation", lua.create_function(|lua, ()| Ok(generation(lua)))?)?;
     // current() -> the session policy enforced inside tool calls | nil (unconfined)

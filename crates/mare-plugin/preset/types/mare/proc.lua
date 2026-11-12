@@ -196,6 +196,11 @@ function mare.proc.sandbox.policy(spec, cwd) end
 --- The session's current policy (enforced inside tool calls), nil = unconfined.
 ---@return mare.SandboxPolicy|nil
 function mare.proc.sandbox.current() end
+--- Check whether per-workspace protected mounts can be prepared; may briefly create an owned empty mount point.
+---@param spec? mare.SandboxSpec
+---@param cwd? string
+---@return boolean ok, string? reason
+function mare.proc.sandbox.preflight_protection(spec, cwd) end
 --- Changes whenever the current policy changes (approvals are bound to it).
 ---@return integer
 function mare.proc.sandbox.generation() end

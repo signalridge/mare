@@ -1,6 +1,6 @@
 //! Linux bubblewrap: a policy's arguments.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::level::Level;
 use super::roots::passthrough_dirs;
@@ -20,6 +20,10 @@ impl Policy {
     /// (read-only) when a filtered network runs through it (`super::netns`): the namespace is
     /// then unshared too, so the bridge is the only way out.
     pub fn bwrap_args_with(&self, cwd: &Path, bridge: Option<&[&Path]>) -> Vec<String> {
+        self.bwrap_args_with_masks(cwd, bridge, &[])
+    }
+
+    pub(super) fn bwrap_args_with_masks(&self, cwd: &Path, bridge: Option<&[&Path]>, masks: &[PathBuf]) -> Vec<String> {
         let mut a: Vec<String> = BWRAP_BASE.iter().map(|s| (*s).to_string()).collect();
         // restricted reads: an empty root with only the readable roots on it (crate::read_mask)
         let masked = crate::read_mask::visible(self).is_some_and(|v| crate::read_mask::bwrap_mask(&mut a, &v));
@@ -32,11 +36,13 @@ impl Policy {
             for r in self.workspace_roots() {
                 bind(&mut a, &r);
             }
-            // read-only subpaths over the writable binds (later mounts win); a missing `.mare`
-            // can't be mounted over — the policy layer still refuses creating it
+            // Existing paths are read-only; absent `.mare` paths use a read-only tmpfs mask.
             let granted = self.granted_in_protected();
             for p in self.protected_subpaths() {
-                if p.exists() {
+                if masks.contains(&p) {
+                    let s = p.to_string_lossy().into_owned();
+                    a.extend(["--perms".into(), "555".into(), "--tmpfs".into(), s.clone(), "--remount-ro".into(), s]);
+                } else if p.exists() {
                     let s = p.to_string_lossy().into_owned();
                     a.extend(["--ro-bind".into(), s.clone(), s]);
                 }

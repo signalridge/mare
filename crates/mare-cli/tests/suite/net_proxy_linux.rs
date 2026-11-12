@@ -153,7 +153,7 @@ async fn direct_connections_that_bypass_the_proxy_are_blocked() {
 #[tokio::test]
 async fn a_proxy_that_is_down_refuses_and_says_so() {
     local(async {
-        let (_env, h) = env_and_host().await;
+        let (env, h) = env_and_host().await;
         if !bridged(&h).await {
             return h.shutdown().await;
         }
@@ -166,12 +166,13 @@ async fn a_proxy_that_is_down_refuses_and_says_so() {
             )
             .eval()
             .unwrap();
-        let cwd = std::env::current_dir().unwrap();
-        let mut p = mare_binding::ossandbox::Prepared::new(&lua, &v, &cwd).unwrap().unwrap();
+        let cwd = &env.cwd;
+        let mut p = mare_binding::ossandbox::Prepared::new(&lua, &v, cwd).unwrap().unwrap();
         assert!(p.netns.is_some(), "the bridge is used");
         let w = p.wrap("curl", &["-sS".into(), "-m".into(), "20".into(), format!("http://allowed.test:{port}/")]);
         p.proxy = None; // the proxy stops; the bridge stays
-        let out = tokio::process::Command::new(&w.prog).args(&w.args).envs(w.env).output().await.unwrap();
+        let out =
+            tokio::process::Command::new(&w.prog).args(&w.args).envs(w.env).current_dir(cwd).output().await.unwrap();
         mare_binding::netauth::set_resolver_override(None);
         let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
         assert!(

@@ -33,6 +33,11 @@ pub struct Prepared {
     pub backend: Backend,
     /// Windows: capability SIDs granted on the writable roots (the runner restricts to them)
     pub win_sids: Vec<String>,
+    /// Missing `.mare` mount points owned by this prepared sandbox.
+    #[cfg(target_os = "linux")]
+    protected_mounts: Vec<super::bwrap_guard::SyntheticMount>,
+    /// A per-call protection failure accepted explicitly after preflight.
+    protection_failure: Option<String>,
     /// Linux bubblewrap with a filtered network: the bridge from the command's loopback-only
     /// network namespace to `proxy` (SPEC §5.9 `net_proxy`; [`super::netns`])
     #[cfg(target_os = "linux")]
@@ -104,12 +109,36 @@ impl Prepared {
                 rt_err(format!("{}granting the sandbox accounts: {e}", crate::winsandbox::RUNNER_SIGNATURE))
             })?;
         }
+        #[cfg(target_os = "linux")]
+        let mut protection_failure = None;
+        #[cfg(not(target_os = "linux"))]
+        let protection_failure = None;
+        #[cfg(target_os = "linux")]
+        let protected_mounts = if backend == Backend::Bwrap && backend.caps().contains(&Cap::FsProtect) {
+            match super::bwrap_guard::prepare(&policy) {
+                Ok(mounts) => {
+                    // A concurrently created symlink cannot become an unreported protection gap.
+                    ensure_supported(&policy)?;
+                    mounts
+                }
+                Err(e) if policy.accept_partial.contains(&Cap::FsProtect) => {
+                    protection_failure = Some(e);
+                    vec![]
+                }
+                Err(e) => return Err(rt_err(format!("{SANDBOX_INSUFFICIENT}: fs_protect: {e}"))),
+            }
+        } else {
+            vec![]
+        };
         Ok(Self {
             policy,
             proxy,
             cwd: cwd.to_path_buf(),
             backend,
             win_sids,
+            protection_failure,
+            #[cfg(target_os = "linux")]
+            protected_mounts,
             #[cfg(target_os = "linux")]
             netns,
         })
@@ -143,7 +172,12 @@ impl Prepared {
                 let via_bridge = bridged.is_some();
                 let mounts: Option<Vec<&Path>> =
                     bridged.as_ref().map(|(m, _)| m.iter().map(PathBuf::as_path).collect());
-                let mut a = self.policy.bwrap_args_with(&self.cwd, mounts.as_deref());
+                #[cfg(target_os = "linux")]
+                let masks: Vec<PathBuf> =
+                    self.protected_mounts.iter().filter_map(|m| m.synthetic_path().map(Path::to_path_buf)).collect();
+                #[cfg(not(target_os = "linux"))]
+                let masks: Vec<PathBuf> = vec![];
+                let mut a = self.policy.bwrap_args_with_masks(&self.cwd, mounts.as_deref(), &masks);
                 a.push("--".into());
                 match bridged {
                     Some((_, argv)) => a.extend(argv),
@@ -220,7 +254,26 @@ impl Prepared {
     }
 
     pub fn report(&self, lua: &Lua) -> mlua::Result<Table> {
-        self.policy.report(lua, self.proxy.as_ref())
+        let report = self.policy.report(lua, self.proxy.as_ref())?;
+        if let Some(reason) = &self.protection_failure {
+            let enforced = report.get::<Table>("enforced")?;
+            let filtered = lua.create_table()?;
+            for cap in enforced.sequence_values::<String>() {
+                let cap = cap?;
+                if cap != Cap::FsProtect.name() {
+                    filtered.push(cap)?;
+                }
+            }
+            let unavailable = report.get::<Table>("unavailable")?;
+            if !unavailable.clone().sequence_values::<String>().any(|v| v.is_ok_and(|v| v == Cap::FsProtect.name())) {
+                unavailable.push(Cap::FsProtect.name())?;
+            }
+            report.set("enforced", filtered)?;
+            report.set("accepted_partial", unavailable.clone())?;
+            report.set("enforcement", "partial")?;
+            report.set("protected_paths", reason.clone())?;
+        }
+        Ok(report)
     }
 
     /// The sandbox itself failed to start (as opposed to denying the command): the runner's own

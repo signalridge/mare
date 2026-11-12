@@ -62,12 +62,12 @@ fn windows_enhanced_does_not_claim_per_call_network_isolation() {
     assert!(!caps.contains(&Cap::NetProxy), "proxy policy is not bound to a call: {caps:?}");
 }
 
-/// Only existing protected workspace metadata requires process-level enforcement (S7).
+/// Missing .mare and existing .git require process-level enforcement (S7).
 #[test]
-fn existing_protected_paths_participate_in_capability_matching() {
+fn protected_paths_participate_in_capability_matching() {
     let dir = tempfile::tempdir().unwrap();
     let policy = Policy::build(Level::WorkspaceWrite, dir.path(), None, &mlua::Value::Boolean(true)).unwrap();
-    assert!(!policy.required().contains(&Cap::FsProtect), "an empty workspace has no protected metadata");
+    assert!(policy.required().contains(&Cap::FsProtect), "missing .mare still needs protection");
     std::fs::create_dir(dir.path().join(".git")).unwrap();
     assert!(policy.required().contains(&Cap::FsProtect));
     for backend in [Backend::Landlock { partial: false }, Backend::WinAcl, Backend::WinUser] {
@@ -77,15 +77,16 @@ fn existing_protected_paths_participate_in_capability_matching() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn bubblewrap_requires_safe_mounts_only_for_existing_protected_paths() {
+fn bubblewrap_masks_missing_mare_and_rejects_symlinked_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let p = Policy::build(Level::WorkspaceWrite, dir.path(), None, &mlua::Value::Boolean(true)).unwrap();
-    assert!(!p.required().contains(&Cap::FsProtect));
+    assert!(p.required().contains(&Cap::FsProtect));
+    assert!(!p.bwrap_metadata_gap());
     std::fs::create_dir(dir.path().join(".git")).unwrap();
     assert!(p.required().contains(&Cap::FsProtect));
-    assert!(!p.missing(Backend::Bwrap).contains(&Cap::FsProtect));
+    assert!(!p.bwrap_metadata_gap());
     std::os::unix::fs::symlink(dir.path().join(".git"), dir.path().join(".mare")).unwrap();
-    assert!(p.missing(Backend::Bwrap).contains(&Cap::FsProtect));
+    assert!(p.bwrap_metadata_gap());
     let readonly = Policy::build(Level::ReadOnly, dir.path(), None, &mlua::Value::Boolean(true)).unwrap();
     assert!(!readonly.required().contains(&Cap::FsProtect));
 }

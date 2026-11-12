@@ -190,8 +190,8 @@ impl Policy {
         Ok(())
     }
 
-    /// Existing read-only subpaths inside workspace roots (SPEC §5.9 part one): `<root>/.git`
-    /// (including a worktree pointer's gitdir) and `<root>/.mare`. Missing paths are not protected.
+    /// Read-only subpaths inside workspace roots: an existing `<root>/.git` (including a
+    /// worktree pointer's gitdir) and `<root>/.mare`, including before it exists.
     pub fn protected_subpaths(&self) -> Vec<PathBuf> {
         let mut out = vec![];
         for root in self.workspace_roots() {
@@ -206,12 +206,16 @@ impl Policy {
                 {
                     out.push(gitdir);
                 }
+                if std::fs::symlink_metadata(&git).is_ok_and(|m| m.file_type().is_symlink()) {
+                    out.push(resolve(&git));
+                }
                 out.push(git);
             }
             let mare = root.join(".mare");
-            if exists_or_unknown(&mare) {
-                out.push(mare);
+            if std::fs::symlink_metadata(&mare).is_ok_and(|m| m.file_type().is_symlink()) {
+                out.push(resolve(&mare));
             }
+            out.push(mare);
         }
         dedup(out)
     }

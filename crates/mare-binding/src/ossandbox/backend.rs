@@ -101,7 +101,10 @@ pub fn probe_caps(b: Backend) -> Vec<Cap> {
         }
         #[cfg(target_os = "linux")]
         Backend::Bwrap => {
-            caps.extend([FsWrite, FsProtect]);
+            caps.push(FsWrite);
+            if bwrap_protect_probe() {
+                caps.push(FsProtect);
+            }
             let mut args: Vec<&str> = BWRAP_BASE.to_vec();
             args.extend(["--unshare-net", "--", "true"]);
             if run_ok("bwrap", &args, SocketBlock::default()) {
@@ -142,6 +145,37 @@ pub fn probe_caps(b: Backend) -> Vec<Cap> {
         _ => {}
     }
     caps
+}
+
+/// Verify bubblewrap can mask a missing metadata directory without allowing writes through it.
+#[cfg(target_os = "linux")]
+fn bwrap_protect_probe() -> bool {
+    let Ok(dir) = tempfile::tempdir() else { return false };
+    let root = dir.path().to_string_lossy().into_owned();
+    let target = dir.path().join(".mare");
+    if std::fs::create_dir(&target).is_err() {
+        return false;
+    }
+    let target = target.to_string_lossy().into_owned();
+    let mut args: Vec<&str> = BWRAP_BASE.to_vec();
+    args.extend([
+        "--bind",
+        &root,
+        &root,
+        "--perms",
+        "555",
+        "--tmpfs",
+        &target,
+        "--remount-ro",
+        &target,
+        "--",
+        "sh",
+        "-c",
+        "test -d \"$1\" && ! touch \"$1/init.lua\"",
+        "--",
+        &target,
+    ]);
+    run_ok("bwrap", &args, SocketBlock::default())
 }
 
 /// Linux probe helper: run `prog args` with the seccomp socket filter (if any) applied in the
@@ -198,15 +232,23 @@ pub(crate) fn probe_unix() -> Backend {
 }
 
 impl Policy {
+    /// Whether bubblewrap cannot safely mount one of this policy's protected paths.
+    pub(super) fn bwrap_metadata_gap(&self) -> bool {
+        let grants = self.granted_in_protected();
+        self.protected_subpaths().iter().any(|p| {
+            let granted = grants.iter().any(|g| p.starts_with(g));
+            !granted
+                && match std::fs::symlink_metadata(p) {
+                    Ok(meta) => meta.file_type().is_symlink(),
+                    Err(e) => e.kind() != std::io::ErrorKind::NotFound || p.file_name().is_none_or(|n| n != ".mare"),
+                }
+        })
+    }
+
     /// Required dimensions `backend` can't enforce.
     pub fn missing(&self, backend: Backend) -> Vec<Cap> {
         let have = backend.caps();
-        let protect_unavailable = self.profile.is_some()
-            || (backend == Backend::Bwrap
-                && self.protected_subpaths().iter().any(|p| {
-                    let granted = self.granted_in_protected().iter().any(|g| p.starts_with(g));
-                    !granted && !std::fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink())
-                }));
+        let protect_unavailable = self.profile.is_some() || (backend == Backend::Bwrap && self.bwrap_metadata_gap());
         self.required()
             .into_iter()
             .filter(|c| !have.contains(c) || (*c == Cap::FsProtect && protect_unavailable))

@@ -168,10 +168,26 @@ fn link_dotdot_resolves_like_the_kernel_and_is_refused() {
         assert!(!p.can_write(&ws_dir.join(".GIT/config")));
     }
     assert!(!p.can_write(&ws_dir.join(".git/config")));
-    // The user chose to protect only existing metadata directories.
-    assert!(p.can_write(&ws_dir.join(".mare/init.lua")));
+    // .mare is protected before it exists and after it is created.
+    assert!(!p.can_write(&ws_dir.join(".mare/init.lua")));
     std::fs::create_dir(ws_dir.join(".mare")).unwrap();
     assert!(!p.can_write(&ws_dir.join(".mare/init.lua")));
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_metadata_is_protected_after_path_resolution() {
+    let d = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(d.path()).unwrap();
+    std::fs::create_dir(root.join("actual-mare")).unwrap();
+    std::fs::create_dir(root.join("actual-git")).unwrap();
+    std::os::unix::fs::symlink(root.join("actual-mare"), root.join(".mare")).unwrap();
+    std::os::unix::fs::symlink(root.join("actual-git"), root.join(".git")).unwrap();
+    let policy = ws(&root, &[]);
+    assert!(!policy.can_write(&root.join(".mare/init.lua")));
+    assert!(!policy.can_write(&root.join("actual-mare/init.lua")));
+    assert!(!policy.can_write(&root.join(".git/config")));
+    assert!(!policy.can_write(&root.join("actual-git/config")));
 }
 
 #[test]

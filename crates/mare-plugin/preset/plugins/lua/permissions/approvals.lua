@@ -28,31 +28,37 @@ return function(D)
 					gap = true
 				end
 			end
+			if policy and not gap then
+				local ok, protected = pcall(mare.proc.sandbox.preflight_protection, policy, call.cwd)
+				gap = not ok or protected ~= true
+			end
 			if gap then
-				local key = "fs-protect|"
-					.. mare.crypto.sha256(mare.json.encode({
-						name = call.name,
-						cwd = call.cwd or mare.cwd,
-						arguments = call.arguments or {},
-					}))
 				local accepted = false
-				policy.accept_partial = policy.accept_partial or {}
-				for _, cap in ipairs(policy.accept_partial) do
+				for _, cap in ipairs(policy.accept_partial or {}) do
 					if cap == "fs_protect" then
 						accepted = true
 					end
 				end
+				-- An explicit configuration already accepts this gap; preserve other approval rules.
 				if not accepted then
+					local key = "fs-protect|"
+						.. mare.crypto.sha256(mare.json.encode({
+							name = call.name,
+							cwd = call.cwd or mare.cwd,
+							arguments = call.arguments or {},
+						}))
+					policy.accept_partial = policy.accept_partial or {}
 					policy.accept_partial[#policy.accept_partial + 1] = "fs_protect"
-				end
-				v.sandbox = policy
-				if v.decision ~= "allow" or not P.session_cache[key] then
-					local reason = "This sandbox cannot protect existing .git/.mare paths; this command may modify them"
-					v.reason = v.reason and (v.reason .. " · " .. reason) or reason
-					v.decision = "ask"
-					v.original_key, v.key = v.key, key
-					-- A normal saved argv rule does not express acceptance of this capability gap.
-					v.amendment = nil
+					v.sandbox = policy
+					if v.decision ~= "allow" or not P.session_cache[key] then
+						local reason =
+							"This sandbox cannot protect .mare or existing .git paths; this command may modify them"
+						v.reason = v.reason and (v.reason .. " · " .. reason) or reason
+						v.decision = "ask"
+						v.original_key, v.key = v.key, key
+						-- A normal saved argv rule does not express acceptance of this capability gap.
+						v.amendment = nil
+					end
 				end
 			end
 		end

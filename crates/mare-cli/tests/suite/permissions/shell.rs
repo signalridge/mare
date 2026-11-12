@@ -76,7 +76,7 @@ async fn a_tier_without_network_control_runs_partial_unless_strict_is_configured
     local(async {
         let mut env = TestEnv::new().await;
         // the Windows default tier's capability set: writes (and sockets) only, no network control
-        env.set_var("MARE_SANDBOX_CAPS", "fs_write,unix_socket");
+        env.set_var("MARE_SANDBOX_CAPS", "fs_write,fs_protect,unix_socket");
         let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
         if eval::<String>(&h, "return mare.proc.sandbox.capabilities().mechanism").await == "none" {
             return h.shutdown().await;
@@ -153,7 +153,7 @@ async fn read_only_without_network_control_asks_before_every_shell_command() {
     local(async {
         let mut env = TestEnv::new().await;
         // Windows default tier: the network can't be blocked, accepted as partial by default
-        env.set_var("MARE_SANDBOX_CAPS", "fs_write,unix_socket");
+        env.set_var("MARE_SANDBOX_CAPS", "fs_write,fs_protect,unix_socket");
         let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
         if eval::<String>(&h, "return mare.proc.sandbox.capabilities().mechanism").await == "none" {
             return h.shutdown().await;

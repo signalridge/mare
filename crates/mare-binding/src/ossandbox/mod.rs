@@ -39,6 +39,8 @@ use crate::netproxy::NetPolicy;
 mod access;
 mod backend;
 mod bwrap;
+#[cfg(target_os = "linux")]
+mod bwrap_guard;
 mod caps;
 mod classify;
 pub mod deny_read;

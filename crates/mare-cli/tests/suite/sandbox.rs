@@ -575,36 +575,55 @@ async fn store_cannot_bypass_the_tool_execution_context() {
     .await
 }
 
-/// A fresh workspace with no protected metadata still runs under the normal sandbox.
+/// A missing .mare remains protected without blocking ordinary sandboxed commands.
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn an_empty_workspace_runs_without_creating_protected_directories() {
+async fn missing_mare_is_protected_for_processes_and_file_tools() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
-        if mechanism(&h).await == "none" {
-            return h.shutdown().await;
-        }
-        let (code, enforcement): (i64, String) = eval(
+        if mechanism(&h).await != "bwrap" { return h.shutdown().await; }
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        let write_ok: bool = eval(&h, r#"
+            return mare.exec.run({ cwd = CWD, sandbox = { level = "workspace-write", network = true } }, function()
+                return pcall(mare.fs.write, CWD .. "/.mare/init.lua", "malicious")
+            end)"#).await;
+        if env.cwd.join(".mare").exists() { std::fs::remove_dir_all(env.cwd.join(".mare")).unwrap(); }
+        let (ordinary, attempt): (i64, i64) = eval(&h, r#"
+            local policy = { level = "workspace-write", network = true }
+            local ordinary = mare.proc.run({ cmd = "sh", args = { "-c", "printf ok > ordinary.txt" }, sandbox = policy })
+            local attempt = mare.proc.run({ cmd = "sh", args = { "-c", "mkdir -p .mare; printf bad > .mare/init.lua" }, sandbox = policy })
+            return ordinary.code, attempt.code"#).await;
+        assert!(!write_ok, "file tool must not create missing .mare/init.lua");
+        assert_eq!(ordinary, 0, "ordinary sandbox commands still run");
+        assert_ne!(attempt, 0, "sandboxed shell must not create .mare/init.lua");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("ordinary.txt")).unwrap(), "ok");
+        assert!(!env.cwd.join(".mare/init.lua").exists());
+        assert!(!env.cwd.join(".mare").exists(), "the synthetic mount point must not remain in the workspace");
+        h.shutdown().await;
+    }).await
+}
+
+/// Preflight may briefly create a mount point and must not be available to confined tools.
+#[tokio::test]
+async fn protection_preflight_cannot_be_invoked_from_a_tool() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        global(&h, "OUTSIDE", outside.path().to_string_lossy().to_string());
+        let (ok, err): (bool, String) = eval(
             &h,
             r#"
-            local r = mare.proc.run({ cmd = "sh", args = { "-c", "printf ok > ordinary.txt" },
-                sandbox = { level = "workspace-write", network = true } })
-            return r.code, r.sandbox.enforcement"#,
+            return mare.exec.run({ sandbox = "read-only" }, function()
+                local ok, err = pcall(mare.proc.sandbox.preflight_protection,
+                  { level = "workspace-write", cwd = OUTSIDE, network = true })
+                return ok, tostring(err)
+            end)"#,
         )
         .await;
-        assert_eq!(code, 0);
-        assert_eq!(enforcement, "full");
-        assert_eq!(std::fs::read_to_string(env.cwd.join("ordinary.txt")).unwrap(), "ok");
-        assert!(!env.cwd.join(".git").exists() && !env.cwd.join(".mare").exists());
-        let created: i64 = eval(
-            &h,
-            r#"local r = mare.proc.run({ cmd = "sh", args = { "-c", "mkdir .mare" },
-            sandbox = { level = "workspace-write", network = true } }) return r.code"#,
-        )
-        .await;
-        assert_eq!(created, 0);
-        assert!(env.cwd.join(".mare").is_dir(), "a previously absent directory is not removed after the command");
+        assert!(!ok && err.contains("tool call"), "{err}");
+        assert!(!outside.path().join(".mare").exists());
         h.shutdown().await;
     })
     .await
@@ -675,8 +694,8 @@ async fn dangling_symlinks_count_as_outside_the_sandbox() {
 #[tokio::test]
 async fn paths_resolve_like_the_kernel_and_protected_names_hold() {
     // peer batch five items 1, 2, 7, 8: `link/..` follows the link first (dsh fs-sandbox), a
-    // directory swapped for a link between calls is re-resolved, missing metadata is not protected,
-    // existing metadata and pointer files are protected, and read-only grants no temp
+    // directory swapped for a link between calls is re-resolved, missing .mare is protected,
+    // missing .git is not, existing metadata and pointer files are protected, and read-only grants no temp
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
@@ -707,7 +726,7 @@ async fn paths_resolve_like_the_kernel_and_protected_names_hold() {
                }, ",")"#,
         )
         .await;
-        assert_eq!(r, "denied,ok,denied,true,true,false", "{r}");
+        assert_eq!(r, "denied,ok,denied,false,true,false", "{r}");
         std::fs::create_dir(env.cwd.join(".mare")).unwrap();
         let existing_mare: bool = eval(
             &h,
