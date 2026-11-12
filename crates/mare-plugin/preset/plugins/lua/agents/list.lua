@@ -48,7 +48,7 @@ return function(ctx, cfg, store, peers)
 		local what = m.activity or (not m.path and "no transcript" or nil)
 		local age = m.started and dur(mare.task.now() - m.started) or nil
 		local detail = word .. (what and (" · " .. what) or "") .. (age and (" · " .. age) or "")
-		local pad = math.max(0, (name_w or 0) - mare.text.width(name))
+		local pad = math.max(0, (name_w or 0) - 2 * depth - mare.text.width(name))
 		local spans = {
 			ui.Span(string.rep("  ", depth) .. sym .. " "):hl(hl),
 			ui.Span(name .. string.rep(" ", pad)),
@@ -97,11 +97,11 @@ return function(ctx, cfg, store, peers)
 			end
 			table.insert(by_run[r], m)
 		end
-		-- one name column for every member (Claude Code's list aligns its names), up to 28
+		-- one name column for every member (Claude Code's list aligns its names; room for a run's indent), up to 30
 		local name_w = 0
 		for _, m in ipairs(snap.members) do
 			local n = m.label .. (m.type and (" [" .. m.type .. "]") or "")
-			name_w = math.min(28, math.max(name_w, mare.text.width(n)))
+			name_w = math.min(30, math.max(name_w, mare.text.width(n) + 2))
 		end
 		for _, r in ipairs(run_order) do
 			local list = by_run[r]
@@ -128,7 +128,7 @@ return function(ctx, cfg, store, peers)
 					phase = m.phase
 					add({ label = "  " .. phase, header = true }, { header = true })
 				end
-				add(member_item(m, headed and 1 or 0, name_w - (headed and 2 or 0)), { member = m })
+				add(member_item(m, headed and 1 or 0, name_w), { member = m })
 			end
 		end
 		for _, j in ipairs(snap.jobs) do
@@ -225,7 +225,7 @@ return function(ctx, cfg, store, peers)
 		return {
 			title = "Agents",
 			title_right = right,
-			split = cfg.split or { ratio = 0.5, min = 72 },
+			split = cfg.split or { ratio = 0.5, min = 80 },
 			tabs = tabs,
 			tab = st.tab,
 			keys = { { key = "ctrl+g", label = "sessions (/resume)" } },

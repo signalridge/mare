@@ -280,7 +280,7 @@ return function(deps)
 		for i, kv in ipairs(out) do
 			lines[i] = ui.Line({
 				ui.Span(i == #out and "  └ " or "  │ "):hl("MareSubtle"),
-				ui.Span(("%-11s"):format(kv[1] .. ":")):hl("MareDim"),
+				ui.Span(("%-12s"):format(kv[1] .. ":")):hl("MareDim"),
 				ui.Span(kv[2]):hl("MareMuted"),
 			})
 		end
