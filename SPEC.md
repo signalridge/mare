@@ -112,7 +112,7 @@ strip = false
 | `mare-binding` | 暴露给 Lua 的原语：fs、http、proc、pty、task、text、store、image、workspace、sandbox | `yazi-binding` |
 | `mare-plugin` | Lua 运行时初始化；`preset/` 下放内置 Lua 插件、UI 组件和 `types/` | `yazi-plugin`（`preset/`） |
 | `mare-edit` | apply_patch 的解析和应用（纯函数，不碰文件系统，照 dsh 的 `fs-patch`）、字符串替换 | — |
-| `mare-store` | 会话 JSONL、格式迁移、崩溃安全的写入、会话元数据索引（SQLite，可重建） | — |
+| `mare-store` | 会话 JSONL、格式校验、崩溃安全的写入、会话元数据索引（SQLite，可重建） | — |
 | `mare-tui` | 渲染器、输入框、Markdown、高亮、diff、按键、样式、终端控制 | `yazi-tui`、`yazi-widgets`、`yazi-term` |
 | `mare-pkg` | 包管理（`mare pkg`） | `yazi-cli` 的 package 部分 |
 | `mare-host` | 把内核、插件和前端接起来；子代理运行器 | `yazi-core`、`yazi-boot` |
@@ -478,7 +478,7 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 |---|---|---|
 | 工具执行和权限 | 安全敏感，改动要先审契约 | 内置 Lua `tools:execute` 跑策略流水线，持久会话要求传 `on_state`。默认 agent 要求明确的持久化确认，收不到就阻止工具；它还负责持久化结果和完成标记。Rust 执行上下文在工具运行期间强制执行选定的策略。替换 Lua `tools` 服务、绕过它、传一个不做持久化的回调或虚报持久化，都可能绕过这些 Lua 层的保证。`--no-session` 和子代理模式没有持久的工具状态日志。见第 3.6 节和 `suite::plugins` 里的第三方工具契约测试。 |
 | 请求就绪 | 安全敏感，属于 Lua agent 的契约 | 内置 agent 用 `emit_checked` 发 `request/prepare`，遵守 fail-closed 的 `request/ready`，从组装请求到 provider 流结束一直持有宿主的请求租约。各项检查按第 3.6 节第六部分“就绪契约”的固定顺序进行（宿主、llm、mcp、context、第三方），结果统一是 “not sent: <原因>”。已定（2026-11-11）：每一段只由当前的服务提供者判断（Codex `model-provider/src/provider.rs:172-179`）；context 插件失败只警告，系统提示建不出来才拒绝（Codex `core/src/agents_md.rs:69-77`）；provider `prepare` 的临时失败先短暂重试（见第 3.6 节第六部分）。持有租约期间不能开始配置重载、完整重载或单个插件重载。替换的 agent 必须调用并遵守这些机制；宿主不会强制绕过它们的插件。 |
-| 会话 JSONL | 有版本的持久化格式 | 会话记录带版本；迁移和恢复必须保住数据，并用旧文件测试。写入成功不代表任何旧的或损坏的会话都能恢复。见 `mare-store` 和 `suite::session`。 |
+| 会话 JSONL | 有版本的持久化格式 | 会话记录带版本；只接受当前格式，不认识的版本明确拒绝，原文件和备份不变。写入成功不代表任何旧的或损坏的会话都能恢复。见 `mare-store` 和 `suite::session`。 |
 | provider 和传输 | 可替换，仍在演进 | `llm` 和 provider 钩子是公开的集成点；协议字段、取消、终止状态和错误语义每次改动都要有兼容测试。见 `suite::providers`；RPC 线上接口单独定版本，见 `docs/rpc.md`。 |
 | UI 组件和钩子 | 可替换，仍在演进 | 插件可以覆盖或包装组件、注册钩子。布局和呈现可以演进；保持文档里的签名或提供迁移，并用 `suite::render` 和 `suite::tui` 验证渲染结果。 |
 
@@ -597,22 +597,22 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
   - 进入“落盘故障”状态：继续纯对话，但所有工具调用（包括只读的，它们也要写 `prepared` 和结果）在执行前停下，报错并提示用户；
   - 恢复的条件是：**把故障期间缺的记录按顺序补写完，并同步到明确的落盘位置**（fsync 成功）；后面某一条写成功不能单独清除故障状态；
 - **会话锁**（照 dsh 的 `session-persistence-jsonl/src/lease.ts`、pi_agent_rust 的 `session.rs` 旁边的 `.lock` 文件）：
-  - 写入方对**旁边的锁文件**（`<会话>.lock`）加非阻塞的独占 `flock`，不锁会话文件本身（迁移会用 rename 换掉会话文件）；加锁后再检查一次锁文件的 inode 还是不是路径上的那个，不是就重试一次，仍不一致按被锁处理（dsh）；
-  - 顺序固定为：**取得锁 → 读取和校验 → 需要时迁移 → 持锁写入**；
-  - **读取方从不取锁**（dsh、Codex）：只读查看和分叉打开文件时先记下当时的文件末尾位置，只读到这个位置为止（Codex 的 `reverse_jsonl_scanner.rs` 冻结末尾位置）；最后一条没有换行结尾的记录不算；**只读查看从不迁移和改写文件**（Kimi minidb 的 `recovery.ts`）；
+  - 写入方对**旁边的锁文件**（`<会话>.lock`）加非阻塞的独占 `flock`，不锁会话文件本身；加锁后再检查一次锁文件的 inode 还是不是路径上的那个，不是就重试一次，仍不一致按被锁处理（dsh）；
+  - 顺序固定为：**取得锁 → 校验版本和内容 → 持锁写入**；
+  - **读取方从不取锁**（dsh、Codex）：只读查看和分叉打开文件时先记下当时的文件末尾位置，只读到这个位置为止（Codex 的 `reverse_jsonl_scanner.rs` 冻结末尾位置）；最后一条没有换行结尾的记录不算；**只读查看从不改写文件**（Kimi minidb 的 `recovery.ts`）；
   - **和写入方截断的关系**：写入方只会截掉**自己这一批没写成功的字节**，截断位置是加锁时记下的上一次提交的末尾（dsh `index.ts:1413-1450`、Kimi minidb 的 `wal.ts` poison 偏移、pi_agent_rust `session.rs:1848-1866`），已经提交的内容永远不会被截掉；读取方冻结的末尾可能落在随后被截掉的批次里，所以读前、读后各 stat 一次（inode、长度、修改时间；末尾不完整的那一行不算），不一致就重读一次，还不一致就**拒绝分叉**，只读查看照常显示但标成“不稳定”（dsh `storage.ts` 要求长度只增不减）；
   - 已经被别的进程打开时，提示用户选择“分叉成新会话”或“只读查看”；
   - **只读查看是一种平静的状态**，不是一连串故障（2026-11-11 实测：每轮都弹红色 “session write failed”，有副作用的工具报 “can't be saved”）。**锁保留**（dsh `lease.ts:96`、Codex thread-store `writer_lock.rs:66-69` 都是一个会话同一时刻一个写入方，读取方不取锁），不因为想“方便”而放宽：选“只读查看”（会话被别的进程占用，或文件损坏）后，状态栏左侧显示 `read-only` 标记（`statusline` 插件，`MareWarning` 胶囊，和 `--no-session` 的 `ephemeral` 同样位置和样式），进入时只提示一次 “read-only view — nothing is saved; tools with side effects won't run; /fork to continue in a new session”；之后的对话只留在内存里（`/fork` 把它带进新会话），不写会话文件也不写索引，**不再每轮弹 “session write failed”**；有副作用的工具由 `session` 插件在 `tool/before` 投票拒绝，工具结果写明这是只读查看、可以 `/fork` 到新会话继续（模型看得到，不会反复重试），只读工具照常运行。参照：Codex 对无法实时接续的子代理线程只回放、写一行提示（`tui/src/app/session_lifecycle.rs:540-546`），对父代理控制的子代理拒绝直接输入并说明原因（`tui/src/chatwidget.rs:1737-1744`）；dsh 会话被别的实例占用时整轮拒绝、只弹提示（`client/ui-conversation/src/client/skeleton/InputBar.tsx:134-135`）；pi 没有这个概念；三者都没有状态栏标记和 “fork 继续” 的指引，这两点是 mare 自己的；
 - **检查点**（性能优化，不是完整性校验；照 Kimi minidb `generation-loader.ts` 的锚点）：每次正常关闭和每次 compaction 后，在会话索引里（这个会话那一行的 `verified_len`、`verified_mtime` 两列）记下会话文件已校验的长度和修改时间；索引重建时检查点照旧保留，丢了也只是下次续接完整解析一遍；续接时长度和修改时间都对得上（文件变长时只要求不短于检查点）就只解析检查点之后的部分；对不上就完整解析一遍，通过之前不允许写入；不计算内容哈希。**信任范围**：它建立在“会话文件只由 mare 追加”的前提上，快速续接发现不了旧前缀被外部改过；`mare doctor` 做全量扫描；“坏行进只读”只对实际解析过的区域成立；合法 JSON 里的位翻转这类记录内容完整性不在保证范围内，交给文件系统；`mare doctor` 严格解析全部会话文件，列出损坏的会话；
-- **迁移**：只读打开旧格式的会话时只在内存里迁移，不写文件；写入打开时（已持锁）先把原文件保留成一份 `<会话>.v<N>.bak`（N 是旧版本号，只留最近一份），再写临时文件 → fsync → rename → fsync 目录；
+- **格式版本**（2026-11-13 MVP 决定）：会话头必须带当前版本 2；旧版、未来版、缺失或无效版本均明确拒绝，原文件和已有备份不改动，不提供迁移或分叉转换。读取、倒序读取、检查点续接和删除均检查版本；新文件首条写入必须是当前版本的会话头；
 - **记录内的版本**（不改文件头的版本、不触发迁移）：记录里某个字段换了形状、旧形状仍然读得懂时，这个字段自己带版本号，读的一方两种都认，旧文件一个字节都不改写；文件头的版本只留给必须改写旧记录的变化。照 Codex 按记录区分形状（rollout 里 `FileChange` 的 `Update { unified_diff }` 和 `Add/Delete { content }`，`protocol/src/protocol.rs:4179-4190`），dsh 的 `session-format-v*-to-v*` 是整文件迁移，这里不需要。目前只有一处：`edit` / `write` / `apply_patch` 工具结果的 `details`（为什么见第 6.7 节“I/O”）。没有 `version` 的是旧形状：`{ path, old, new }`（文件改前改后的全文；`apply_patch` 是每个 `changes[i]` 带 `old` / `new`）。`version = 2`：`{ path, diff, lines }`，`diff` 是 `mare.text.diff` 的统一差异（3 行上下文，就是差异视图显示的范围；每行都以换行结尾），`lines` 是改前改后较长一边的行数（行号栏宽度）；`apply_patch` 是 `{ version = 2, changes = { { path, move_to, kind, diff, lines } }, outcomes, exact }`，只有写成功的非删除文件带 `diff`；新建文件的 `write` 只有 `{ version, path }`（内容就是调用参数 `content`，不再存一份），覆盖的旧内容不是 UTF-8 时是 `{ version, path, replaced = true }`（没有文本差异，显示结果文字，和旧版本渲染失败时一样）。两种形状都能显示，同一处改动显示完全一样（`ui.Diff{unified=, path=, lines=}` 和 `ui.Diff{old=, new=, path=}` 逐行逐样式相同，`mare-tui` 的 `stored_unified_renders_like_the_texts`）；`/rewind`、`Ctrl+R` 读快照日志，不读工具结果，两种形状下结果相同（`suite::session::edit_results`）。差异带上下文、可以反向应用，但目前没有任何地方需要从结果里还原全文：恢复文件靠快照日志；
 - **续接时工作目录和会话记录的不一致**：照 Codex `tui/src/session_resume.rs`、`cwd_prompt.rs`：当前目录和会话记录的目录不同时，询问用“当前目录”还是“会话的目录”（`resume_cwd = "ask" | "current" | "session"`）；会话的目录已经不存在时（Codex 没有处理这种情况，采用 pi_agent_rust 的思路），不擅自替换，提示用户选择当前目录、别的目录或只读查看，原记录不改；
 - **落盘故障期间**：重试层、换凭据、换模型都不能自动进行（它们会重复已经发生的副作用，而记录已经过期）；
 - **会话切换的回合保护**：`session.new`、`session.load`、`session.fork` 在主回合运行时拒绝切换，包含 RPC 与插件直接调用；`/new` 保留先取消、限时等待旧回合结束再切换的行为。等待辅助请求排空或读取会话期间，提交切换前再次检查回合状态。
 - **执行上下文中的存储边界**：路径读取遵守当前工具的读取策略；会话打开、删除、列举、索引管理和句柄写入、刷新、激活、关闭等宿主管理操作在工具上下文内拒绝。句柄的路径及统计读取也遵守读取策略。插件在工具调用之外的会话管理不受此限制。工具体触发的 session 插件自身记录（如 shell 目录变更、后台任务状态）由 session 私有宿主写入队列处理，记录绑定发起会话，写入失败明确提示；不向工具开放绕过沙箱的通用写入或会话句柄。
-- **实现接口**：`mare.store.open(path)` 依次 取锁 → 校验（检查点对上时只校验其后部分）→ 迁移，失败时文件不动；同一进程里第二次打开同一个会话直接拒绝（进程内登记表）。`mare.store.read(path, { lenient })` 不取锁、冻结末尾位置；严格模式遇到坏记录报错；`lenient = true` 只给“只读查看”用，跳过坏记录并返回跳过了几条，界面上明确提示（不学 pi 静默跳过）；分叉仍然只带第一条坏记录之前的内容。`append_batch` 一次写多条，`sync = true` 时 fsync，失败就截回写之前的长度。句柄有 `close()`：立即释放锁和进程内登记（不等 Lua 回收），`session` 插件在切换、删除会话和插件卸载时调用；续接当前正打开的会话时先关闭再打开；同一进程第二次打开的错误含 `session is already open in this process`，界面按“已被打开”给出分叉或只读查看。
+- **实现接口**：`mare.store.open(path)` 依次 取锁 → 校验版本和内容（检查点对上时内容只校验其后部分），失败时文件不动；同一进程里第二次打开同一个会话直接拒绝（进程内登记表）。`mare.store.read(path, { lenient })` 不取锁、冻结末尾位置；严格模式遇到坏记录报错；`lenient = true` 只给“只读查看”用，跳过坏记录并返回跳过了几条，界面上明确提示（不学 pi 静默跳过）；分叉仍然只带第一条坏记录之前的内容。`append_batch` 一次写多条，`sync = true` 时 fsync，失败就截回写之前的长度。句柄有 `close()`：立即释放锁和进程内登记（不等 Lua 回收），`session` 插件在切换、删除会话和插件卸载时调用；续接当前正打开的会话时先关闭再打开；同一进程第二次打开的错误含 `session is already open in this process`，界面按“已被打开”给出分叉或只读查看。
 - **什么时候刷盘**（照 dsh 的 `session-checkpoint-policy`：在语义边界刷，不是每写一条就刷）：调用模型之前、有副作用的工具开始之前、每一步开始之前必须 fsync；同一时刻的多条记录合并成一批写；某一批写失败时把文件截回写之前的长度（dsh `index.ts:1413-1450`），进入落盘故障状态；**不学 Codex 只 flush 不 fsync**；
-- **替换文件**（迁移、索引、配置）一律：写临时文件 → fsync → rename → fsync 所在目录（dsh、Kimi）。
+- **替换文件**（索引、配置）一律：写临时文件 → fsync → rename → fsync 所在目录（dsh、Kimi）。
 
 #### 五、插件错误、看门狗和热重载
 
@@ -757,7 +757,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | `mare doctor` | 检查配置、登录状态、provider 连通性（只检查配置了的 provider）和插件加载错误；在所有平台上按静态表报告终端能力，并检查按键冲突；`mare doctor --fix` 建缺的 config、state、data、sessions、log 目录（0700），把 `auth.json` 和会话文件改成 0600、目录改成 0700（残留的锁和溢出文件启动时已经自动清理）；凭据文件对组或其他用户可读时提示 `chmod 600`（照 dsh `credentials-local`），**拒绝使用这样的凭据已经做了**（`llm.auth_get` 读到对组或其他用户可读的 `auth.json` 时报错并提示 `mare doctor --fix`，`lua/llm/auth_store.lua:40-44`，测试 `permissions/protected_paths.rs:79` 的 `credential_files_readable_by_others_are_refused`）；插件可以通过 `doctor` 事件补充自己的检查项（Kimi、jcode） |
 | `mare runtime`、`mare init` | 打印运行时目录；生成默认的 `init.lua` 和 `.luarc.json`（第 3.5 节） |
 | 注入环境变量 | 工具和 hook 运行时自动带上 `MARE_SESSION_ID`、`MARE_SESSION_MODEL`、`MARE_SESSION_EFFORT`、`MARE_CWD`（pi；名字避开配置层 `MARE_<选项名>`，见第 3.6 节第二部分第 6 条）；会话开了 peer socket 时再带 `MARE_PEER_SOCKET`（第 5.11 节） |
-| 会话格式版本和迁移 | 会话文件带格式版本号；读到旧版本时按迁移链升级，迁移前留一份 `.v<N>.bak`（第 3.6 节第四部分） |
+| 会话格式版本 | 会话文件带格式版本号；不认识的版本明确拒绝，文件和已有备份不改动（第 3.6 节第四部分） |
 | 崩溃安全的存储 | 模型请求和有副作用的工具调用之前，会话先落盘（追加写入加 fsync）；崩溃或被杀后用 `-c` 可以接着这一轮继续（dsh） |
 | 工作区目录列表 | 核心维护当前会话的工作区目录（默认只有 cwd），`@` 补全、项目信任和工具的路径提示都以它为准，供 `/add-dir` 使用（Kimi、Codex） |
 | 日志和崩溃记录 | 日志写进 `$XDG_STATE_HOME/mare/log`（轮转和脱敏见第 3.3.1 节）；panic 时先在内存里生成脱敏报告，只有 panic 真正结束 mare（主线程展开出 `main`，或展开经过 TUI 的 TermGuard）才写到 `$XDG_STATE_HOME/mare/crashes/<时间>/report.txt`；报告带版本、平台、堆栈和日志里最近的事件，过脱敏器（键名集合加正则，照 Kimi `_base/log/formatter.ts`，再加上 Codex `secrets/sanitizer.rs` 的 `sk-`、`AKIA`、`Bearer` 等模式），**从不自动上传**；被 mlua 转成 Lua 错误、有意恢复的 panic 不生成报告（pi；思路参考 pi_agent_rust `crash.rs`） |
@@ -2032,7 +2032,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
   - SSE、Responses API（HTTP 和 WebSocket）的解析，以及各 provider 的**终态映射**（截断时有工具调用也必须报 `length`）；
   - `apply_patch` 的解析和应用、字符串替换的唯一匹配、“先读后改”的版本检查；
   - 插件内核的生命周期（dispose 之后必须把东西回收干净）、服务覆盖和回落、热重载失败时的行为；
-  - 会话 JSONL 的读写往返、迁移、尾部半行修复；
+  - 会话 JSONL 的读写往返、版本拒绝、尾部半行修复；
   - 命令解析（`shell_parse`）的拆段和“无法分析”判定；
   - RPC 协议的 schema 快照。
 - 每个 provider 准备一份录制好的 SSE fixture，离线回放，不烧 token。

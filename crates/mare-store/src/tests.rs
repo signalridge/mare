@@ -1,3 +1,5 @@
+const SESSION: &str = "{\"type\":\"session\",\"id\":\"s\",\"version\":2}\n";
+
 use super::*;
 use crate::files::backup_path;
 use crate::lock::BETWEEN_OPEN_AND_LOCK;
@@ -14,7 +16,7 @@ fn session_lock_is_exclusive_across_handles() {
     // a second open in the same process is refused (in-process registry), never interleaved
     let err = SessionFile::open(&p).err().expect("second open refused").to_string();
     assert!(err.contains(OPEN_HERE), "{err}");
-    a.append(&json!({"type":"message","id":"a"}), true).unwrap();
+    a.append(&json!({"type":"session","version":CURRENT_VERSION,"id":"a"}), true).unwrap();
     drop(a);
     // once closed, it can be opened again
     drop(SessionFile::open(&p).unwrap());
@@ -59,42 +61,6 @@ fn roundtrip() {
     assert_eq!(list.len(), 1);
 }
 
-const V1: &str = "{\"type\":\"session\",\"id\":\"s\"}\n{\"type\":\"message\",\"id\":\"m\"}\n";
-
-#[test]
-fn migration_keeps_a_backup_and_rewrites_the_session_in_place() {
-    let dir = tempfile::tempdir().unwrap();
-    let p = dir.path().join("old.jsonl");
-    std::fs::write(&p, V1).unwrap();
-    let mut f = SessionFile::open(&p).unwrap(); // writers migrate (under the lock)
-    assert_eq!(f.path(), p.as_path(), "same file");
-    f.append(&json!({"type":"message","id":"m2"}), true).unwrap();
-    drop(f);
-    assert_eq!(std::fs::read_to_string(dir.path().join("old.jsonl.v1.bak")).unwrap(), V1, "backup of the original");
-    let back = read_entries(&p).unwrap();
-    assert_eq!(back[0]["version"], CURRENT_VERSION);
-    assert_eq!(back.len(), 3);
-    assert_eq!(list_sessions(dir.path()).len(), 1, "the backup isn't a session");
-    assert_eq!(session_files(&p).len(), 3, "session, lock and backup are deleted together");
-    assert!(
-        std::fs::read_dir(dir.path()).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains(".tmp"))
-    );
-}
-
-#[test]
-fn read_only_access_to_an_old_format_writes_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let p = dir.path().join("old.jsonl");
-    std::fs::write(&p, V1).unwrap();
-    let back = read_entries(&p).unwrap();
-    assert_eq!(back[0]["version"], CURRENT_VERSION, "migrated in memory");
-    let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name()).collect();
-    assert_eq!(names, vec![std::ffi::OsString::from("old.jsonl")], "no file written");
-}
-
-const SESSION: &str = "{\"type\":\"session\",\"id\":\"s\",\"version\":2}\n";
-
-/// Windows: private DACLs (`mare_shared::private`), below a directory open to everyone.
 #[test]
 fn session_dirs_and_files_are_private() {
     let dir = tempfile::tempdir().unwrap();
@@ -121,7 +87,8 @@ fn session_dirs_and_files_are_private() {
 fn lenient_read_reports_skipped_lines_and_the_intact_prefix() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("s.jsonl");
-    std::fs::write(&p, "{\"id\":\"a\"}\n{\"id\":\"b\"}\nnot json\n{\"id\":\"c\"}\n").unwrap();
+    std::fs::write(&p, "{\"type\":\"session\",\"version\":2,\"id\":\"a\"}\n{\"id\":\"b\"}\nnot json\n{\"id\":\"c\"}\n")
+        .unwrap();
     let (entries, skipped, intact) = read_entries_lenient(&p).unwrap();
     // the view shows everything readable and says how much was skipped; a fork copies only
     // what precedes the first bad line
@@ -171,26 +138,11 @@ fn torn_tail_is_ignored_by_readers_and_cut_before_the_next_append() {
 }
 
 #[test]
-fn migration_under_the_lock_keeps_the_lock_valid() {
-    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = tempfile::tempdir().unwrap();
-    let p = dir.path().join("old.jsonl");
-    std::fs::write(&p, "{\"type\":\"session\",\"id\":\"s\"}\n").unwrap();
-    let f = SessionFile::open(&p).unwrap(); // migrates: temp file + rename over the session
-    assert_eq!(read_header(&p).unwrap()["version"], CURRENT_VERSION);
-    // the lock lives on <session>.lock, so the rename did not drop it
-    let other = File::open(lock_path(&p)).unwrap();
-    assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
-    drop(f);
-    other.try_lock().unwrap();
-}
-
-#[test]
 fn reads_never_modify_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("old.jsonl");
-    // an old format, a torn tail: a writer would migrate and repair — readers must not
-    let body = "{\"type\":\"session\",\"id\":\"s\"}\n{\"type\":\"message\",\"id\":\"m\"}\n{\"ty";
+    // a torn tail: a writer would repair it — readers must not
+    let body = "{\"type\":\"session\",\"id\":\"s\",\"version\":2}\n{\"type\":\"message\",\"id\":\"m\"}\n{\"ty";
     std::fs::write(&p, body).unwrap();
     read_entries(&p).unwrap();
     read_entries_lenient(&p).unwrap();
@@ -223,8 +175,8 @@ fn one_writer_across_processes() {
     }
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("s.jsonl");
-    // an old-format file: whoever wins also migrates (rename) — the loser must still be refused
-    std::fs::write(&p, "{\"type\":\"session\",\"id\":\"s\"}\n").unwrap();
+    // Whoever wins takes the lock; the loser must still be refused
+    std::fs::write(&p, SESSION).unwrap();
     let exe = std::env::current_exe().unwrap();
     let children: Vec<_> = (0..2)
         .map(|_| {
@@ -255,7 +207,8 @@ fn one_writer_across_processes() {
 fn half_written_child() {
     let Ok(path) = std::env::var("MARE_HALF_CHILD") else { return };
     let mut f = SessionFile::open(Path::new(&path)).unwrap();
-    f.append_batch(&[json!({"type":"message","id":"m0"}), json!({"type":"message","id":"m1"})], true).unwrap();
+    f.append_batch(&[json!({"type":"session","version":2,"id":"m0"}), json!({"type":"message","id":"m1"})], true)
+        .unwrap();
     // an entry in flight: the first half reached the file, the rest hasn't yet
     let mut raw = OpenOptions::new().append(true).open(&path).unwrap();
     raw.write_all(b"{\"type\":\"message\",").unwrap();
@@ -470,25 +423,6 @@ fn resuming_a_missing_file_creates_nothing() {
 }
 
 #[test]
-fn migration_keeps_unknown_fields_and_entry_types() {
-    let dir = tempfile::tempdir().unwrap();
-    let p = dir.path().join("old.jsonl");
-    let body = "{\"type\":\"session\",\"id\":\"s\",\"future\":{\"x\":1}}\n\
-                {\"type\":\"hologram\",\"id\":\"h\",\"payload\":[1,2]}\n\
-                {\"type\":\"message\",\"id\":\"m\",\"extra\":\"kept\"}\n";
-    std::fs::write(&p, body).unwrap();
-    drop(SessionFile::open(&p).unwrap()); // migrates under the lock
-    let back = read_entries(&p).unwrap();
-    assert_eq!(back[0]["version"], CURRENT_VERSION);
-    assert_eq!(back[0]["future"]["x"], 1, "unknown header field kept");
-    assert_eq!(back[1]["type"], "hologram", "unknown entry type kept");
-    assert_eq!(back[1]["payload"][1], 2);
-    assert_eq!(back[2]["extra"], "kept");
-}
-
-/// `/delete`: under the lock — refused while another holder has the session; otherwise the
-/// session goes with everything that belongs to it, including its sub-agents' sessions.
-#[test]
 fn delete_takes_the_lock_and_removes_everything_of_the_session() {
     let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
@@ -506,8 +440,11 @@ fn delete_takes_the_lock_and_removes_everything_of_the_session() {
     std::fs::create_dir_all(&mine).unwrap();
     std::fs::create_dir_all(&shared).unwrap();
     let child = |d: &Path, n: &str, parent: &str| {
-        std::fs::write(d.join(n), format!("{{\"type\":\"session\",\"id\":\"{n}\",\"parent_session\":\"{parent}\"}}\n"))
-            .unwrap()
+        std::fs::write(
+            d.join(n),
+            format!("{{\"type\":\"session\",\"version\":2,\"id\":\"{n}\",\"parent_session\":\"{parent}\"}}\n"),
+        )
+        .unwrap()
     };
     child(&mine, "000-a.jsonl", "S1");
     child(&shared, "000-b.jsonl", "S1");
@@ -535,11 +472,14 @@ fn deleting_a_session_rejects_non_sessions_and_preserves_unrelated_child_files()
     assert!(delete_session(&ordinary).is_err());
     assert_eq!(std::fs::read_to_string(&ordinary).unwrap(), "keep me");
     let session = dir.path().join("session.jsonl");
-    std::fs::write(&session, "{\"type\":\"session\",\"id\":\"S\"}\n").unwrap();
+    std::fs::write(&session, "{\"type\":\"session\",\"version\":2,\"id\":\"S\"}\n").unwrap();
     let run = dir.path().join("agents/run");
     std::fs::create_dir_all(&run).unwrap();
-    std::fs::write(run.join("000-child.jsonl"), "{\"type\":\"session\",\"id\":\"C\",\"parent_session\":\"S\"}\n")
-        .unwrap();
+    std::fs::write(
+        run.join("000-child.jsonl"),
+        "{\"type\":\"session\",\"version\":2,\"id\":\"C\",\"parent_session\":\"S\"}\n",
+    )
+    .unwrap();
     std::fs::write(run.join("unrelated.txt"), "keep me too").unwrap();
     std::fs::write(run.join("unrelated.jsonl"), "{\"type\":\"other\",\"parent_session\":\"S\"}\n").unwrap();
     delete_session(&session).unwrap();
@@ -554,11 +494,11 @@ fn deleting_a_session_does_not_follow_an_agents_directory_symlink() {
     let dir = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     let session = dir.path().join("session.jsonl");
-    std::fs::write(&session, "{\"type\":\"session\",\"id\":\"S\"}\n").unwrap();
+    std::fs::write(&session, "{\"type\":\"session\",\"version\":2,\"id\":\"S\"}\n").unwrap();
     let run = outside.path().join("run");
     std::fs::create_dir(&run).unwrap();
     let child = run.join("child.jsonl");
-    std::fs::write(&child, "{\"type\":\"session\",\"id\":\"C\",\"parent_session\":\"S\"}\n").unwrap();
+    std::fs::write(&child, "{\"type\":\"session\",\"version\":2,\"id\":\"C\",\"parent_session\":\"S\"}\n").unwrap();
     std::os::unix::fs::symlink(outside.path(), dir.path().join("agents")).unwrap();
     delete_session(&session).unwrap();
     assert!(child.exists(), "an agents symlink must not make outside files part of the session");
@@ -629,4 +569,110 @@ fn deletion_refuses_a_child_created_after_its_snapshot() {
     worker.borrow_mut().take().unwrap().join().unwrap();
     delete_session(&parent).unwrap();
     assert!(!parent.exists() && !child.exists());
+}
+
+#[test]
+fn unsupported_session_version_cannot_be_opened_for_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("future.jsonl");
+    let body = "{\"type\":\"session\",\"id\":\"s\",\"version\":99}\n{\"type\":\"message\"}\n{\"torn\"";
+    std::fs::write(&p, body).unwrap();
+    std::fs::write(backup_path(&p, 1), "backup").unwrap();
+    let stamp = crate::stamp(&p).unwrap();
+    let checkpoint = Checkpoint { len: body.find("{\"torn\"").unwrap() as u64, mtime_ns: stamp.mtime_ns };
+    for result in
+        [SessionFile::open(&p), SessionFile::open_existing(&p, None), SessionFile::open_with(&p, Some(&checkpoint))]
+    {
+        assert!(result.is_err(), "unsupported version must be refused");
+    }
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), body);
+    assert_eq!(std::fs::read_to_string(backup_path(&p, 1)).unwrap(), "backup");
+}
+
+#[test]
+fn unsupported_versions_are_rejected_by_all_session_paths_without_mutation() {
+    let dir = tempfile::tempdir().unwrap();
+    for version in ["1", "0", "-1", "2.5", "\"2\"", "null", "18446744073709551616", "99", "missing"] {
+        let p = dir.path().join(format!("{version}.jsonl"));
+        let v = if version == "missing" { String::new() } else { format!(",\"version\":{version}") };
+        let body = format!("{{\"type\":\"session\",\"id\":\"s\"{v}}}\n{{\"type\":\"message\"}}\n{{\"torn\"");
+        std::fs::write(&p, &body).unwrap();
+        let backup = backup_path(&p, 1);
+        std::fs::write(&backup, "keep").unwrap();
+        let error = SessionFile::open_existing(&p, None).err().unwrap().to_string();
+        assert!(error.contains(UNSUPPORTED_VERSION), "{version}: {error}");
+        for result in [
+            read_entries(&p).map(|_| ()),
+            read_entries_stable(&p).map(|_| ()),
+            read_entries_lenient(&p).map(|_| ()),
+            read_entries_lenient_stable(&p).map(|_| ()),
+            reverse::read_from_compaction(&p).map(|_| ()),
+            reverse::read_tail(&p, 3).map(|_| ()),
+            reverse::read_head(&p, 3, 1000).map(|_| ()),
+            check_file(&p).map(|_| ()),
+            delete_session(&p),
+        ] {
+            assert!(result.unwrap_err().to_string().contains(UNSUPPORTED_VERSION), "{version}");
+        }
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), body);
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "keep");
+    }
+}
+
+#[test]
+fn new_session_requires_supported_header_before_first_append() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("new.jsonl");
+    let mut f = SessionFile::open(&p).unwrap();
+    assert!(
+        f.append(&json!({"type":"session","version":99}), true).unwrap_err().to_string().contains(UNSUPPORTED_VERSION)
+    );
+    assert!(f.append(&json!({"type":"message"}), true).is_err());
+    assert_eq!(std::fs::metadata(&p).unwrap().len(), 0);
+    f.append(&json!({"type":"session","version":CURRENT_VERSION,"id":"s","future":{"x":1}}), true).unwrap();
+    f.append(&json!({"type":"unrecognized","value":42}), true).unwrap();
+    drop(f);
+    let entries = read_entries(&p).unwrap();
+    assert_eq!(entries[0]["future"]["x"], 1);
+    assert_eq!(entries[1]["type"], "unrecognized");
+}
+
+#[test]
+fn unsupported_child_blocks_deleting_parent_and_all_backups() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("parent.jsonl");
+    let child = dir.path().join("agents/r/child.jsonl");
+    std::fs::create_dir_all(child.parent().unwrap()).unwrap();
+    std::fs::write(&parent, SESSION).unwrap();
+    let body = "{\"type\":\"session\",\"id\":\"c\",\"parent_session\":\"s\",\"version\":99}\n";
+    std::fs::write(&child, body).unwrap();
+    let backup = backup_path(&parent, 1);
+    std::fs::write(&backup, "keep").unwrap();
+    assert!(delete_session(&parent).unwrap_err().to_string().contains(UNSUPPORTED_VERSION));
+    assert_eq!(std::fs::read_to_string(&parent).unwrap(), SESSION);
+    assert_eq!(std::fs::read_to_string(&child).unwrap(), body);
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), "keep");
+}
+
+#[test]
+fn replacement_after_validation_is_never_opened_or_created_over() {
+    use crate::session_file::AFTER_VALIDATION;
+    let dir = tempfile::tempdir().unwrap();
+    for exists in [false, true] {
+        let p = dir.path().join(format!("{exists}.jsonl"));
+        if exists {
+            std::fs::write(&p, SESSION).unwrap();
+        }
+        let future = "{\"type\":\"session\",\"version\":99,\"id\":\"future\"}\n";
+        let path = p.clone();
+        AFTER_VALIDATION.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                let replacement = path.with_extension("replacement");
+                std::fs::write(&replacement, future).unwrap();
+                std::fs::rename(replacement, &path).unwrap();
+            }))
+        });
+        assert!(SessionFile::open(&p).is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), future);
+    }
 }

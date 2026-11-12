@@ -110,6 +110,7 @@ pub fn read_from_compaction(path: &Path) -> Result<Tail> {
 }
 
 fn read_from_compaction_once(path: &Path) -> Result<Tail> {
+    crate::format::check_file_header(path)?;
     let mut lines = ReverseLines::open(path)?;
     // drop an unterminated final entry: back the frozen end up to just after the last '\n'
     lines.pos = complete_end(&mut lines.file, lines.pos)?;
@@ -171,6 +172,7 @@ fn complete_end(file: &mut File, end: u64) -> Result<u64> {
 /// The last `n` parseable entries (file order). Lenient — index previews only, never used to
 /// load a session for writing.
 pub fn read_tail(path: &Path, n: usize) -> Result<Vec<Value>> {
+    crate::format::check_file_header(path)?;
     let mut out = Vec::with_capacity(n);
     for raw in ReverseLines::open(path)? {
         if let Some(v) = crate::parse_line(&raw?) {
@@ -186,6 +188,7 @@ pub fn read_tail(path: &Path, n: usize) -> Result<Vec<Value>> {
 
 /// The first `n` parseable entries. Lenient — index previews only.
 pub fn read_head(path: &Path, n: usize, max_bytes: usize) -> Result<Vec<Value>> {
+    crate::format::check_file_header(path)?;
     use std::io::BufRead;
     let f = File::open(path)?;
     let mut r = std::io::BufReader::new(f);
@@ -217,7 +220,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("s.jsonl");
         let mut f = std::io::BufWriter::new(File::create(&p).unwrap());
-        writeln!(f, "{}", json!({"type":"session","id":"s"})).unwrap();
+        writeln!(f, "{}", json!({"type":"session","id":"s","version":2})).unwrap();
         // lots of old history (> one chunk)
         for i in 0..3000 {
             writeln!(f, "{}", json!({"type":"message","id":format!("m{i}"),"message":{"pad":"x".repeat(40)}})).unwrap();

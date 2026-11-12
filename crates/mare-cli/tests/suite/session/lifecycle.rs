@@ -500,7 +500,7 @@ async fn deleting_a_session_takes_its_lock_and_writes_a_tombstone() {
         std::fs::create_dir_all(&run).unwrap();
         std::fs::write(
             run.join("000-a.jsonl"),
-            format!("{{\"type\":\"session\",\"id\":\"c\",\"parent_session\":\"{id}\"}}\n"),
+            format!("{{\"type\":\"session\",\"version\":2,\"id\":\"c\",\"parent_session\":\"{id}\"}}\n"),
         )
         .unwrap();
         // the kept session is open in "another process": the picker's delete is refused

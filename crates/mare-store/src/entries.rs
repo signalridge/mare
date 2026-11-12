@@ -2,7 +2,6 @@
 //! header alone, and `mare doctor`'s strict scan.
 
 use super::*;
-use crate::format::migrate_entries;
 use crate::validate::{blank, complete_lines, scan_file};
 
 /// Strict parse of the complete lines (end frozen when the read starts; an unterminated final
@@ -27,6 +26,7 @@ pub(crate) fn parse_lines(path: &Path) -> Result<Vec<Value>> {
 /// how many entries come before the first bad line (`intact`). Never silently lenient: callers
 /// show the skipped count, and a fork copies only the `intact` prefix (SPEC §3.6 part four).
 pub fn read_entries_lenient(path: &Path) -> Result<(Vec<Value>, usize, usize)> {
+    crate::format::check_file_header(path)?;
     let mut out = Vec::new();
     let mut skipped = 0usize;
     let mut intact = None;
@@ -48,12 +48,11 @@ pub fn read_entries_lenient(path: &Path) -> Result<(Vec<Value>, usize, usize)> {
 }
 
 /// Read all entries, strictly (an unterminated final entry is ignored; any other bad line is
-/// [`CORRUPT`]). Read-only and lock-free: never migrates or rewrites the file — old formats
-/// are upgraded in memory only.
+/// [`CORRUPT`]). Read-only and lock-free: never rewrites the file; unsupported versions
+/// are rejected.
 pub fn read_entries(path: &Path) -> Result<Vec<Value>> {
-    let mut e = parse_lines(path)?;
-    migrate_entries(&mut e);
-    Ok(e)
+    crate::format::check_file_header(path)?;
+    parse_lines(path)
 }
 
 /// `mare doctor`'s full strict scan of one session file (SPEC §3.6 part four): every complete
@@ -61,6 +60,7 @@ pub fn read_entries(path: &Path) -> Result<Vec<Value>> {
 /// without its '\n', cut by the next writer before it appends), 0 when the file ends cleanly.
 /// Read-only, lock-free, streamed (no whole-file buffer).
 pub fn check_file(path: &Path) -> Result<u64> {
+    crate::format::check_file_header(path)?;
     let (complete, end) = scan_file(path, 0)?;
     Ok(end - complete)
 }
@@ -68,9 +68,10 @@ pub fn check_file(path: &Path) -> Result<u64> {
 /// [`read_entries`] with a stat before and after ([`stable_read`]): `false` when the file still
 /// changed on the re-read — mark a read-only view "unstable", never fork from it.
 pub fn read_entries_stable(path: &Path) -> Result<(Vec<Value>, bool)> {
-    let (mut e, stable) = stable_read(path, || parse_lines(path))?;
-    migrate_entries(&mut e);
-    Ok((e, stable))
+    stable_read(path, || {
+        crate::format::check_file_header(path)?;
+        parse_lines(path)
+    })
 }
 
 /// [`read_entries_lenient`] with a stat before and after: `(entries, skipped, intact, stable)`.

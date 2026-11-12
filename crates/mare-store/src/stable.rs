@@ -14,9 +14,13 @@ pub struct FileStamp {
 
 /// [`FileStamp`] of the file at `path` now.
 pub fn stamp(path: &Path) -> std::io::Result<FileStamp> {
-    let f = File::open(path)?;
+    stamp_file(&File::open(path)?)
+}
+
+/// Stamp an already-open handle so validation can be bound to the file that is written.
+pub(crate) fn stamp_file(f: &File) -> std::io::Result<FileStamp> {
     let m = f.metadata()?;
-    let (dev, ino) = file_id(&f)?;
+    let (dev, ino) = file_id(f)?;
     let mtime_ns =
         m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
     Ok(FileStamp { dev, ino, len: m.len(), mtime_ns })

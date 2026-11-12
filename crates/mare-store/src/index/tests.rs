@@ -76,7 +76,7 @@ fn listing_filters_pages_and_counts() {
     append(&empty, &[header("idE", "/w")]);
     ix.update(&empty, None).unwrap();
     let agent = root.join("--s--/agents/r/000-a.jsonl");
-    append(&agent, &[json!({"type":"session","id":"ag","parent_session":"id0","cwd":"/w"})]);
+    append(&agent, &[json!({"type":"session","version":2,"id":"ag","parent_session":"id0","cwd":"/w"})]);
     ix.update(&agent, None).unwrap();
     append(&root.join("--s--/1.jsonl"), &[json!({"type":"archive","archived":true})]);
     ix.update(&root.join("--s--/1.jsonl"), None).unwrap();

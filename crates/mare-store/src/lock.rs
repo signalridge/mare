@@ -18,7 +18,7 @@ pub fn sync_dir(path: &Path) {
 }
 
 /// The lock file of a session: `<session>.jsonl.lock`. Separate from the session file so that
-/// rewriting the session (migration: temp file + rename) never invalidates the lock.
+/// replacing a session file never invalidates the lock.
 pub fn lock_path(path: &Path) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(".lock");
@@ -128,7 +128,7 @@ pub(crate) fn open_private(o: &mut OpenOptions, path: &Path, create: bool) -> st
 }
 
 /// Take the session's lock for writing. Order for writers (SPEC §3.6): lock → read / validate →
-/// migrate → write. A session this process already has open is refused ([`OPEN_HERE`]).
+/// write. A session this process already has open is refused ([`OPEN_HERE`]).
 pub fn lock_session(path: &Path) -> Result<LockGuard> {
     if let Some(dir) = path.parent() {
         private_dir(dir)?;

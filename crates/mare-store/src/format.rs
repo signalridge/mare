@@ -1,36 +1,34 @@
-//! The session format: current version, the header's version and the migration chain applied
-//! to entries in memory.
+//! Session file version validation.
 
 use super::*;
 
 /// Current session format version (written in the header by the session plugin).
 pub const CURRENT_VERSION: u64 = 2;
 
-type Migration = fn(&mut Vec<Value>);
-
-/// Migration chain: `MIGRATIONS[i]` upgrades version `i + 1` to `i + 2`.
-const MIGRATIONS: &[Migration] = &[
-    // v1 → v2: same entry layout; the header gains an explicit version.
-    |_entries| {},
-];
-
-pub(crate) fn header_version(entries: &[Value]) -> u64 {
-    entries
-        .first()
-        .filter(|h| h.get("type").and_then(|t| t.as_str()) == Some("session"))
-        .and_then(|h| h.get("version").and_then(|v| v.as_u64()))
-        .unwrap_or(1)
+/// Reject unknown versions before interpreting any entries or writing to the file.
+pub(crate) fn check_header(header: &Value) -> Result<()> {
+    if header.get("type").and_then(Value::as_str) != Some("session") {
+        anyhow::bail!("{CORRUPT}: missing session header");
+    }
+    let version = header.get("version");
+    if version.and_then(Value::as_u64) != Some(CURRENT_VERSION) {
+        anyhow::bail!(
+            "{UNSUPPORTED_VERSION}: found {}, expected {CURRENT_VERSION}",
+            version.map_or_else(|| "missing".to_string(), Value::to_string)
+        );
+    }
+    Ok(())
 }
 
-pub(crate) fn migrate_entries(entries: &mut Vec<Value>) -> u64 {
-    let from = header_version(entries);
-    if from < CURRENT_VERSION {
-        for m in &MIGRATIONS[(from as usize - 1).min(MIGRATIONS.len())..] {
-            m(entries);
-        }
-        if let Some(h) = entries.first_mut().filter(|h| h.get("type").and_then(|t| t.as_str()) == Some("session")) {
-            h["version"] = Value::from(CURRENT_VERSION);
-        }
+/// Check the first complete line, including on checkpoint and reverse-read paths.
+pub(crate) fn check_file_header(path: &Path) -> Result<()> {
+    let mut line = String::new();
+    let mut reader = BufReader::new(File::open(path)?);
+    reader.read_line(&mut line)?;
+    if !line.ends_with('\n') {
+        anyhow::bail!("{CORRUPT}: missing complete session header in {}", path.display());
     }
-    from
+    let header: Value = serde_json::from_str(&line)
+        .with_context(|| format!("{CORRUPT}: invalid session header in {}", path.display()))?;
+    check_header(&header)
 }

@@ -4,6 +4,7 @@
 use super::*;
 
 /// `<session>.v<N>.bak`: the copy of a session kept by its last format migration (from version N).
+#[cfg(test)]
 pub(crate) fn backup_path(path: &Path, v: u64) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(format!(".v{v}.bak"));
@@ -122,6 +123,7 @@ pub fn delete_session(path: &Path) -> Result<()> {
     if !is_session() {
         anyhow::bail!("not a session file: {}", path.display());
     }
+    crate::format::check_file_header(path)?;
     // A child can outlive the active parent session. Hold every child lock before
     // removing anything so deletion cannot unlink a transcript still being written.
     let mut children = child_session_files(path);
@@ -133,6 +135,7 @@ pub fn delete_session(path: &Path) -> Result<()> {
     let mut child_guards = Vec::new();
     for child in children.iter().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("jsonl") && p.is_file()) {
         child_guards.push(lock_session(child)?);
+        crate::format::check_file_header(child)?;
     }
     // Never delete from a later enumeration: only files whose child writers were
     // locked above belong to this deletion. The parent lock excludes conforming

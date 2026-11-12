@@ -252,7 +252,7 @@ async fn resuming_a_missing_file_or_a_stale_index_line_creates_nothing() {
             &dead,
             format!(
                 "{}\n{}\n",
-                json!({"type":"session","id":"dead0000-1111","cwd":"/w"}),
+                json!({"type":"session","version":2,"id":"dead0000-1111","cwd":"/w"}),
                 msg("m1", None, "user", "old")
             ),
         )
@@ -374,4 +374,41 @@ fn walk(d: &std::path::Path) -> Vec<std::path::PathBuf> {
         }
     }
     out
+}
+
+#[tokio::test]
+async fn unsupported_session_is_rejected_without_switching_or_modifying_it() {
+    local(async {
+        for ui in [false, true] {
+            let env = TestEnv::new().await;
+            let path = env.write_session("2026-01-01T00-00-00_future.jsonl", &[msg("m1", None, "user", "hello")]);
+            let original = std::fs::read_to_string(&path).unwrap().replacen("\"version\":2", "\"version\":99", 1);
+            assert!(original.contains("\"version\":99"));
+            std::fs::write(&path, &original).unwrap();
+            let mut backup = path.as_os_str().to_owned();
+            backup.push(".v1.bak");
+            std::fs::write(&backup, "keep backup").unwrap();
+            let h = env.host().build().await;
+            expose(&h);
+            if ui {
+                fake_ui(&h).await;
+            }
+            global(&h, "PATH", path.to_string_lossy().to_string());
+            let (ok, err, before, after): (bool, String, String, String) = eval(
+                &h,
+                r#"
+                local before = S:info(nil).id
+                local ok, e = pcall(S.load, S, nil, PATH)
+                return ok, tostring(e), before, S:info(nil).id
+            "#,
+            )
+            .await;
+            assert!(!ok && err.contains("unsupported session format version"), "{err}");
+            assert_eq!(before, after);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+            assert_eq!(std::fs::read_to_string(&backup).unwrap(), "keep backup");
+            h.shutdown().await;
+        }
+    })
+    .await
 }

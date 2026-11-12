@@ -257,7 +257,7 @@ fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
             if let Some(Value::String(id)) = &l.id {
                 row.id = id.clone();
             }
-            row.format_version = l.version.unwrap_or(1);
+            row.format_version = l.version.unwrap_or(crate::CURRENT_VERSION as i64);
             row.cwd = l.cwd.unwrap_or_default();
             row.created_at = num(&l.created).unwrap_or(0);
             row.parent_id = l.parent_session;
@@ -333,6 +333,10 @@ fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
 
 /// A full parse of a session file. `None`: no session header (empty or not a session).
 pub fn parse_full(path: &Path) -> Result<Option<Row>> {
+    if std::fs::metadata(path)?.len() == 0 {
+        return Ok(None);
+    }
+    crate::format::check_file_header(path)?;
     let (buf, _, mtime) = read_from(path, 0)?;
     let (agent, archive_dir) = place(path);
     let mut row = Row {
@@ -369,12 +373,13 @@ pub fn parse_full(path: &Path) -> Result<Option<Row>> {
 
 /// Continue a row from its watermark with what was appended since.
 pub fn catch_up(row: &mut Row, path: &Path) -> Result<Progress> {
+    crate::format::check_file_header(path)?;
     let from = row.indexed_len.max(0) as u64;
     if !at_line_start(path, from) {
         return Ok(Progress::NeedFull);
     }
-    // a migration rewrites the file under a newer header version
-    if crate::read_header(path).and_then(|h| h.get("version").and_then(Value::as_i64)).unwrap_or(1)
+    // a replaced file may have a different header version
+    if crate::read_header(path).and_then(|h| h.get("version").and_then(Value::as_i64)).unwrap_or(-1)
         != row.format_version
     {
         return Ok(Progress::NeedFull);
@@ -490,7 +495,7 @@ mod tests {
     fn a_catch_up_continues_from_the_watermark() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("--w--/s.jsonl");
-        write(&p, &[json!({"type":"session","id":"s","cwd":"/w"}), msg("u1", None, "user", "one", 1)]);
+        write(&p, &[json!({"type":"session","version":2,"id":"s","cwd":"/w"}), msg("u1", None, "user", "one", 1)]);
         let mut r = parse_full(&p).unwrap().unwrap();
         write(&p, &[msg("a1", Some("u1"), "assistant", "two", 2), json!({"type":"archive","archived":false})]);
         std::fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"{\"type\":\"mess").unwrap();
@@ -502,7 +507,7 @@ mod tests {
         f.write_all(b"age\"}\n").unwrap();
         write(&p, &[json!({"type":"label","target":"u1","label":"x"})]);
         assert!(matches!(catch_up(&mut r, &p).unwrap(), Progress::NeedFull));
-        std::fs::write(&p, "{\"type\":\"session\",\"id\":\"s\"}\n").unwrap();
+        std::fs::write(&p, "{\"type\":\"session\",\"version\":2,\"id\":\"s\"}\n").unwrap();
         assert!(matches!(catch_up(&mut r, &p).unwrap(), Progress::NeedFull));
     }
 
@@ -511,11 +516,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let agent = root.join("--w--/agents/r1/000-explore.jsonl");
-        write(&agent, &[json!({"type":"session","id":"c","parent_session":"p","run_id":"r1","label":"explore"})]);
+        write(
+            &agent,
+            &[json!({"type":"session","version":2,"id":"c","parent_session":"p","run_id":"r1","label":"explore"})],
+        );
         let fork = root.join("--w--/f.jsonl");
-        write(&fork, &[json!({"type":"session","id":"f","parent_session":"p"})]);
+        write(&fork, &[json!({"type":"session","version":2,"id":"f","parent_session":"p"})]);
         let old = root.join("--w--/archive/o.jsonl");
-        write(&old, &[json!({"type":"session","id":"o"})]);
+        write(&old, &[json!({"type":"session","version":2,"id":"o"})]);
         let a = parse_full(&agent).unwrap().unwrap();
         assert_eq!(
             (a.kind.as_str(), a.parent_id.as_deref(), a.run_id.as_deref(), a.title.as_deref()),

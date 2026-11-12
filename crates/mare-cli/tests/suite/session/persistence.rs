@@ -260,6 +260,9 @@ async fn acknowledgements_do_not_cross_journals_or_session_switches() {
                local a = mare.store.open(dir .. "/gate-a.jsonl")
                local b = mare.store.open(dir .. "/gate-b.jsonl")
                local aux = mare.store.open(dir .. "/gate-aux.jsonl", { auxiliary = true })
+               for _, f in ipairs({ a, b, aux }) do
+                 f:append({ type = "session", version = 2, id = "gate" })
+               end
                local function start(f, id)
                  return f:append({ type = "tool_state", state = "started", call_id = id }, { ack = id })
                end
@@ -306,6 +309,7 @@ async fn acknowledgement_requires_a_matching_started_record() {
             &h,
             r#"local path = mare.paths.state .. "/verified-start.jsonl"
                local f = mare.store.open(path)
+               f:append({ type = "session", version = 2, id = "verified-start" })
                local invalid = {
                  { type = "message", state = "started", call_id = "bad" },
                  { type = "tool_state", state = "prepared", call_id = "bad" },
@@ -342,8 +346,8 @@ async fn acknowledgement_requires_a_matching_started_record() {
             "{errors}"
         );
         assert!(denied.contains("EXEC_NOT_DURABLE"), "{denied}");
-        assert_eq!(before, 0, "rejected acknowledgements must not write any records");
-        assert_eq!(after, 4, "custom records and correctly acknowledged starts are retained");
+        assert_eq!(before, 1, "rejected acknowledgements must not write any records beyond the header");
+        assert_eq!(after, 5, "header, custom records and correctly acknowledged starts are retained");
         assert_eq!(runs, 2);
         h.shutdown().await;
     })

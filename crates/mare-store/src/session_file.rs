@@ -1,4 +1,4 @@
-//! The writer: `SessionFile` opens under the lock, validates, migrates, then appends batches
+//! The writer: `SessionFile` opens under the lock, validates, then appends batches
 //! with rollback on failure.
 
 use super::*;
@@ -8,6 +8,7 @@ use crate::validate::validate;
 #[cfg(test)]
 thread_local! {
     /// test seam: the next fsync on this thread fails (per thread: tests run concurrently)
+    pub(crate) static AFTER_VALIDATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static FAIL_NEXT_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -31,7 +32,7 @@ impl SessionFile {
         Self::open_with(path, None)
     }
 
-    /// Open a session for writing: lock first, then validate strictly, migrate an old format —
+    /// Open a session for writing: lock first, then validate the format and contents strictly —
     /// all under the lock (SPEC §3.6). A corrupt file ([`CORRUPT`]), one locked elsewhere
     /// ([`LOCKED`]) or already open in this process ([`OPEN_HERE`]) is refused and left
     /// untouched; a torn final write is cut before the first append. With the session's last
@@ -61,24 +62,36 @@ impl SessionFile {
         if must_exist && !existed {
             anyhow::bail!("{NOT_FOUND}: {}", path.display());
         }
+        let mut validated_stamp = None;
         if existed {
-            let (v, stable) = stable_read(path, || validate(path, checkpoint))?;
+            let ((v, file_stamp), stable) = stable_read(path, || {
+                crate::format::check_file_header(path)?;
+                let v = validate(path, checkpoint)?;
+                Ok((v, stamp(path)?))
+            })?;
             if !stable {
                 anyhow::bail!("session file {} keeps changing while it is opened; try again", path.display());
             }
             (len, torn_at, stats) = v;
-            if migrate(path)? {
-                // rewritten whole (the strict parse dropped any torn tail); checkpoints of the
-                // old bytes no longer apply
-                len = std::fs::metadata(path)?.len();
-                torn_at = None;
-            }
+            validated_stamp = Some(file_stamp);
         }
         // read + write, not O_APPEND: on Windows an append-only handle lacks FILE_WRITE_DATA, so
         // `set_len` (cutting a torn tail, rolling back a failed batch) fails with access denied.
         // We hold the lock, so every write seeks to the end of the complete lines itself.
-        let file = open_private(OpenOptions::new().truncate(false).read(true).write(true), path, !must_exist)
+        #[cfg(test)]
+        if let Some(hook) = AFTER_VALIDATION.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
+        if !existed {
+            options.create_new(true);
+        }
+        let file = open_private(&mut options, path, !existed)
             .with_context(|| format!("opening session {}", path.display()))?;
+        if validated_stamp.is_some_and(|expected| crate::stable::stamp_file(&file).ok() != Some(expected)) {
+            anyhow::bail!("session file {} changed while it was opened; try again", path.display());
+        }
         if !existed {
             // the new file's directory entry is durable before anything relies on it (dsh
             // generation.ts: fsync the parent after creating)
@@ -133,6 +146,9 @@ impl SessionFile {
     pub fn append_batch(&mut self, entries: &[Value], sync: bool) -> Result<()> {
         if self.poisoned {
             anyhow::bail!("session file has a partial write that could not be rolled back; reopen it");
+        }
+        if self.len == 0 && !entries.is_empty() {
+            crate::format::check_header(&entries[0])?;
         }
         if let Some(at) = self.torn_at {
             // cut the half-written line of an earlier crash before anything lands after it

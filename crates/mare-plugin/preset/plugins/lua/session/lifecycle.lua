@@ -41,11 +41,11 @@ return function(D)
 			error(drain_err, 0)
 		end
 		-- one writer per session (SPEC §3.6): take the lock first — `open` validates the file,
-		-- migrates an old format and repairs a torn tail under it — and only then read. A file
+		-- checks its format under the lock — and only then read. A file
 		-- locked elsewhere or damaged (a bad line that isn't a torn tail) is left untouched; the
 		-- user chooses a read-only view or a fork.
 		-- --no-session (and a child agent) persist nothing (SPEC §5.1): `open` would take the
-		-- lock, repair or migrate the file and the session would then append to it — refused
+		-- lock the file and the session would then append to it — refused
 		-- before anything touches the file
 		if disabled then
 			error(

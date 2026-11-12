@@ -5,7 +5,7 @@
 //! * a trailing entry without '\n' is a torn write: readers ignore it, the writer truncates it
 //!   before its next append (dsh `storage.ts`);
 //! * a '\n'-terminated line that does not parse is corruption: the file is never opened for
-//!   writing, migrated or rewritten (pi_agent_rust refuses appends; we don't skip like pi);
+//!   writing or rewritten (pi_agent_rust refuses appends; we don't skip like pi);
 //! * readers take no lock: they freeze the end offset when they start and read only complete
 //!   lines up to it (Codex `reverse_jsonl_scanner.rs`), with a stat before and after;
 //! * one writer, holding a non-blocking flock on the sibling `<session>.lock`, re-checked
@@ -13,9 +13,8 @@
 //!   session is open at most once (an in-process registry).
 //!
 //! Layout: `lock` (the writer's lock and private files), `stable` (stat-checked lock-free
-//! reads), `validate` (strict line scans), `format` (version and migration chain), `entries`
-//! (readers), `session_file` (the writer), `files` (a session's files, listing, deletion) and
-//! `migrate` (in-place upgrade).
+//! reads), `validate` (strict line scans), `format` (version validation), `entries`
+//! (readers), `session_file` (the writer), `files` (a session's files, listing, deletion).
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
@@ -31,7 +30,6 @@ mod entries;
 mod files;
 mod format;
 mod lock;
-mod migrate;
 mod session_file;
 mod stable;
 mod validate;
@@ -42,7 +40,6 @@ pub use entries::{
 pub use files::{SessionInfo, cwd_slug, delete_session, list_sessions, session_files};
 pub use format::CURRENT_VERSION;
 pub use lock::{LockGuard, file_identity, lock_path, lock_session, private_dir, sync_dir};
-pub use migrate::migrate;
 pub use session_file::SessionFile;
 pub use stable::{FileStamp, STABLE_READ_TRIES, stable_read, stamp};
 pub(crate) use validate::parse_line;
@@ -60,6 +57,9 @@ pub const OPEN_HERE: &str = "session is already open in this process";
 /// §3.6). The file is left byte-for-byte untouched.
 pub const CORRUPT: &str = "session file is corrupt";
 
+/// Error marker for an unsupported or missing session format version.
+pub const UNSUPPORTED_VERSION: &str = "unsupported session format version";
+
 /// Error marker for resuming a session whose file no longer exists (never re-created empty).
 pub const NOT_FOUND: &str = "session file not found";
 
@@ -70,18 +70,3 @@ pub(crate) static FORK_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod migrate_fast_path {
-    #[test]
-    fn current_version_is_not_parsed() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("s.jsonl");
-        // header says current version; the rest isn't even JSON — must not be read
-        let mut body = format!("{{\"type\":\"session\",\"version\":{}}}\n", super::CURRENT_VERSION);
-        body.push_str("not json at all\n");
-        std::fs::write(&p, &body).unwrap();
-        assert!(!super::migrate(&p).unwrap());
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), body, "file untouched");
-    }
-}
