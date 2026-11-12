@@ -919,7 +919,12 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                     all: e.get::<Option<u8>>("all")?.unwrap_or(0),
                     none: e.get::<Option<u8>>("none")?.unwrap_or(0),
                 };
-                entries.push(Entry { action: e.get("action")?, when, seq: e.get::<Option<u64>>("seq")?.unwrap_or(0) });
+                entries.push(Entry {
+                    action: e.get("action")?,
+                    when,
+                    declines: e.get::<Option<bool>>("lua")?.unwrap_or(false),
+                    seq: e.get::<Option<u64>>("seq")?.unwrap_or(0),
+                });
             }
             s.keymap.write().unwrap().set(layer, key.clone(), entries.clone());
             s.send(UiCmd::SetBindings { layer, key, entries });
