@@ -117,7 +117,6 @@ async fn every_entry_is_written_exactly_once() {
     .await
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn failed_session_write_blocks_side_effecting_tools() {
     local(async {
@@ -127,7 +126,7 @@ async fn failed_session_write_blocks_side_effecting_tools() {
         std::fs::write(env.home.path().join("state/sessions"), "").unwrap();
         let marker = env.cwd.join("tool-ran");
         let script = json!([
-            { "tool_calls": [{ "name": "bash", "arguments": { "command": format!("touch {}", marker.display()) } }] },
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": create_file_cmd(&marker) } }] },
             { "text": "done" }
         ]);
         let h = env.host().faux(script).build().await;
