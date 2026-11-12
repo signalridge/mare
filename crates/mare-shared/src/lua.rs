@@ -76,10 +76,10 @@ fn apply_property_order(v: &mut serde_json::Value) {
 // `mare.plugin("x", { on_done = function() end })` are swapped for a sentinel string that points
 // into a registry in the Lua state, and swapped back wherever config becomes Lua again.
 
-const FN_SENTINEL: &str = "\u{1}mare-fn:";
+pub(crate) const FN_SENTINEL: &str = "\u{1}mare-fn:";
 const FN_REGISTRY: &str = "mare.config_fns";
 
-fn fn_registry(lua: &Lua) -> mlua::Result<Table> {
+pub(crate) fn fn_registry(lua: &Lua) -> mlua::Result<Table> {
     match lua.named_registry_value::<Value>(FN_REGISTRY)? {
         Value::Table(t) => Ok(t),
         _ => {
@@ -160,7 +160,7 @@ pub fn begin_config_eval(lua: &Lua) -> mlua::Result<()> {
 struct ConfigFingerprintKey(std::collections::hash_map::RandomState);
 
 /// Read one upvalue without exposing Lua's unsafe debug library to configuration code.
-fn config_upvalue(lua: &Lua, f: &mlua::Function, index: usize) -> mlua::Result<(Value, String)> {
+pub(crate) fn config_upvalue(lua: &Lua, f: &mlua::Function, index: usize) -> mlua::Result<(Value, String)> {
     // SAFETY: `exec_raw` supplies a locked Lua state and a protected stack. The first argument is
     // the function, the second is an integer index, and `lua_getupvalue` pushes at most one value.
     // Copy the upvalue name onto the Lua stack before removing the two arguments; mlua converts

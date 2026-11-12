@@ -24,7 +24,7 @@ impl Host {
     }
 
     pub async fn with_ui(opts: HostOptions, ui: Arc<UiShared>) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, ui, None, None).await
+        Self::with_ui_inherited(opts, ui, None, None, None).await
     }
 
     /// For the interactive frontend: signal when package installation would start, then wait for
@@ -34,14 +34,15 @@ impl Host {
         ui: Arc<UiShared>,
         before_install: tokio::sync::oneshot::Sender<InstallStart>,
     ) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, ui, None, Some(before_install)).await
+        Self::with_ui_inherited(opts, ui, None, Some(before_install), None).await
     }
 
     pub(crate) async fn new_child(
         opts: HostOptions,
         ceiling: Option<mare_binding::ossandbox::Policy>,
+        carried: mare_shared::carry::Carried,
     ) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, UiShared::new(), Some(ceiling), None).await
+        Self::with_ui_inherited(opts, UiShared::new(), Some(ceiling), None, Some(carried)).await
     }
 
     async fn with_ui_inherited(
@@ -49,6 +50,7 @@ impl Host {
         ui: Arc<UiShared>,
         ceiling: Option<Option<mare_binding::ossandbox::Policy>>,
         before_install: Option<tokio::sync::oneshot::Sender<InstallStart>>,
+        carried: Option<mare_shared::carry::Carried>,
     ) -> Result<Arc<Self>> {
         let lua = lua::new_lua()?;
         let env = Env {
@@ -64,6 +66,14 @@ impl Host {
             mare_binding::ossandbox::set_inherited_ceiling(&lua, ceiling);
         }
         mare_shared::profile::mark("host: lua install");
+        // a sub-agent's parameter rules arrive with their functions (child_params.rs): back in
+        // `mare.config` before any plugin reads it
+        if let Some(carried) = carried.filter(|c| !c.is_empty()) {
+            for p in carried.install(&lua)? {
+                tracing::warn!("sub-agent: parameter mapping: {p}");
+            }
+            mare_shared::lua::restore_config_fns(&lua, mare.get::<mlua::Value>("config")?)?;
+        }
         agent::install(&lua, &mare)?;
         mare.set("trusted", opts.project_trusted)?;
         // --no-user-plugins: built-in plugins only; packages' skills, prompts, themes and types

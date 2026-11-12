@@ -569,6 +569,10 @@ return function(D)
 		local defs = P.defs(model, route)
 		local R = { params = {}, sources = {}, wanted = {}, notes = {}, defs = defs, route = route, model = model }
 		local mem
+		-- a sub-agent's selections (`mare.agent.spawn{ params = }`, with what its parent handed
+		-- down: llm.spawn_params)
+		local agent = mare.mode == "child" and type(mare.args) == "table" and mare.args.params
+		agent = type(agent) == "table" and agent or nil
 		for name, d in pairs(defs) do
 			if opts.only and not opts.only[name] then
 				goto continue
@@ -598,7 +602,6 @@ return function(D)
 				local sess = state.params[model.ref]
 				offer("session", 0, sess and sess[name], "session")
 			end
-			local agent = type(mare.config.agent_params) == "table" and mare.config.agent_params or nil
 			offer("agent", 0, agent and agent[name], "agent")
 			offer("request", 0, opts.request and opts.request[name], "request")
 			if best ~= nil then
