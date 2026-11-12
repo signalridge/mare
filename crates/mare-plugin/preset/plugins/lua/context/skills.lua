@@ -26,8 +26,9 @@ return function(D)
 	local function skill_roots()
 		local out = {}
 		for _, dir in ipairs(cfg.skill_dirs or {}) do
-			local c = string.sub(dir, 1, 1)
-			out[#out + 1] = { root = mare.fs.resolve(dir), project = c ~= "~" and c ~= "/" }
+			-- absolute on every platform: `~`, `/` and a Windows drive (`C:\`, `C:/`), as in slash.lua
+			local project = not dir:match("^~") and not dir:match("^/") and not dir:match("^%a:[/\\]")
+			out[#out + 1] = { root = mare.fs.resolve(dir), project = project }
 		end
 		for _, dir in ipairs(pkg_skill_dirs) do
 			out[#out + 1] = { root = dir, project = false }
@@ -55,7 +56,8 @@ return function(D)
 			if root then
 				break
 			end
-			d = string.match(d, "^(.*)/[^/]+$")
+			-- the parent: Windows paths use `\` (and may mix in `/`), as in instructions.lua
+			d = string.match(d, mare.os == "windows" and "^(.*)[/\\][^/\\]+$" or "^(.*)/[^/]+$")
 		end
 		for _, dir in ipairs(dirs) do
 			for _, name in ipairs(cfg.files) do
