@@ -21,7 +21,7 @@ use std::path::Path;
 #[path = "private_win.rs"]
 mod win;
 #[cfg(windows)]
-pub use win::{check, check_handle, restrict, testing};
+pub use win::{check, check_handle, check_owner_handle, restrict, testing, user_sid};
 
 /// Create `dir` and any missing parents; a directory created here is private (Unix: every
 /// created component 0700; Windows: the leaf, whose inheritable DACL covers its contents).

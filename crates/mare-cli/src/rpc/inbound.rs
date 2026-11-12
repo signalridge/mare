@@ -32,7 +32,7 @@ pub(super) async fn inbound_message(
         let claimed = display_str(mp.from.name.as_deref(), 64);
         // a `from` that disagrees with the socket's credentials is refused (mare-protocol
         // `PeerMessageParams`): another pid, or the name of a registered session that isn't the
-        // connecting process. Without credentials (Windows pipes) the claim stays display-only.
+        // connecting process. Without credentials the claim stays display-only.
         let entry = claimed.as_ref().and_then(|n| {
             mare_binding::peers::list().into_iter().find(|e| e.get("name").and_then(J::as_str) == Some(n.as_str()))
         });
