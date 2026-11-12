@@ -71,6 +71,15 @@ return {
 		require("session.children")(D)
 		require("session.compaction")(D)
 		require("session.fork")(D)
+		-- A damaged read-only view can contain records after the first corrupt line, and
+		-- later in-memory turns can depend on them. Do not silently discard or reparent them.
+		local fork = session.fork
+		session.fork = function(...)
+			if S.readonly and S.lenient then
+				error("Cannot fork a damaged read-only view; reopen the damaged session and choose Fork", 0)
+			end
+			return fork(...)
+		end
 		require("session.recorder")(D)
 		D.lifecycle = require("session.lifecycle")(D)
 		D.snapshots = require("session.snapshots")(D)
