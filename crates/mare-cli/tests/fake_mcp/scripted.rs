@@ -2,7 +2,7 @@
 //! receives is appended to `log` as `<method>` (`notify <method> <requestId>` for
 //! notifications), and it writes `start` on each launch.
 
-use crate::{append, die, is_request, messages, method, print_line, reply, text_arg};
+use crate::{append, die, grandchild, is_request, messages, method, print_line, reply, text_arg};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -59,6 +59,8 @@ pub fn run(cfg_text: &str) {
     for l in cfg.get("stderr").and_then(Value::as_array).into_iter().flatten() {
         eprintln!("{}", l.as_str().unwrap_or_else(|| die("stderr line")));
     }
+    // a child of its own holding the stdio pipes; its pid goes to this file
+    let _grandchild = cfg.get("grandchild").and_then(Value::as_str).map(grandchild);
     if truthy(cfg.get("env_dump")) {
         let env: serde_json::Map<String, Value> = std::env::vars_os()
             .map(|(k, v)| (k.to_string_lossy().into_owned(), Value::String(v.to_string_lossy().into_owned())))

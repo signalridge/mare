@@ -18,8 +18,8 @@ mod server_process;
 /// (`notify <method> <requestId>` for notifications), and it writes `start` on each launch.
 /// Options: `tools` (names), `pages` (always another cursor), `list_delay` (seconds before
 /// answering tools/list), `stderr` (lines printed at start), `env_dump` (file to write its
-/// environment to). Tools: `echo`, `crash` (exits), `slow` (answers after 10 min: never, within a
-/// test), `change` (switches to `changed_tools` and sends three list_changed), `big` (a 60 KB text,
+/// environment to), `grandchild` (file for the pid of a child it starts with its stdio). Tools:
+/// `echo`, `crash` (exits), `slow` (answers after 10 min: never, within a test), `change` (switches to `changed_tools` and sends three list_changed), `big` (a 60 KB text,
 /// a resource link, audio and structured content). `rich` adds a resource, a template and a `greet`
 /// prompt; `instructions` is sent in the initialize result.
 struct Fake {
