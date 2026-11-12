@@ -209,8 +209,9 @@ return function(D)
 		local function partial_content()
 			local out = {}
 			for _, b in ipairs(partial) do
-				if b.text ~= "" then
-					out[#out + 1] = { type = "text", text = b.text }
+				local text = b.buffer and b.buffer:snapshot() or b.text
+				if text ~= "" then
+					out[#out + 1] = { type = "text", text = text }
 				end
 			end
 			return out
@@ -310,10 +311,19 @@ return function(D)
 					if ev.type == "text_delta" then
 						local last = partial[#partial]
 						if not last or last.id ~= ev.id then
-							last = { id = ev.id, text = "" }
+							last = { id = ev.id, buffer = mare._stream_buffer() }
 							partial[#partial + 1] = last
 						end
-						last.text = last.text .. (ev.delta or "")
+						local delta = ev.delta or ""
+						if last.buffer and type(delta) == "string" then
+							last.buffer:append(delta)
+						else
+							-- Keep Lua concatenation behavior for an out-of-contract provider value.
+							if last.buffer then
+								last.text, last.buffer = last.buffer:snapshot(), nil
+							end
+							last.text = last.text .. delta
+						end
 					end
 					if sink then
 						sink(ev)
