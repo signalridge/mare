@@ -1615,7 +1615,9 @@ async fn failed_session_publication_keeps_the_old_gap() {
         let mut env = TestEnv::new().await;
         env.set_var("MARE_SANDBOX_CAPS", "fs_read,fs_write,net_block,net_proxy,unix_socket");
         let h = host(&env, true, json!({ "network": true }), json!({})).await;
-        let (before, switched, after): (bool, bool, bool) = eval(&h, r#"
+        let (before, switched, after): (bool, bool, bool) = eval(
+            &h,
+            r#"
           T:execute(nil, { id = 'old', name = 'bash', arguments = { command = 'printf old' } }, {
             on_state = function() return true end,
             approve = function(_, _, v) return { decision = 'allow_amend', amendment = v.amendment } end,
@@ -1624,8 +1626,11 @@ async fn failed_session_publication_keeps_the_old_gap() {
           A.adopt_session = function() error('injected adoption failure') end
           local switched = pcall(S.new, S, nil)
           return before, switched, mare.proc.sandbox._gap_has(mare.proc.sandbox.current())
-        "#).await;
+        "#,
+        )
+        .await;
         assert!(before && !switched && after);
         h.shutdown().await;
-    }).await
+    })
+    .await
 }

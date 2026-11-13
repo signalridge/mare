@@ -2255,13 +2255,18 @@ async fn fork_of_reloaded_persisted_image_refuses_unbound_attachment() {
         let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
         expose(&h);
         h.prompt("IMAGE", json!({"images":[{"type":"image", "mime":"image/png", "data":"SU1BR0U="}]})).await.unwrap();
-        let (ok, error): (bool, String) = eval(&h, r#"
+        let (ok, error): (bool, String) = eval(
+            &h,
+            r#"
           local path = S:info(nil).path
           S:load(nil, path)
           local ok, err = pcall(S.fork, S, nil, nil, true)
           return ok, tostring(err)
-        "#).await;
+        "#,
+        )
+        .await;
         assert!(!ok && error.contains("attachment"), "{error}");
         h.shutdown().await;
-    }).await
+    })
+    .await
 }
