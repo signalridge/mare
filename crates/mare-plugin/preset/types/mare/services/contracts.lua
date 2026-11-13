@@ -25,6 +25,22 @@ return {
 		},
 		optional = {},
 	},
+	["approvals"] = {
+		required = {
+			"policy",
+			"set",
+			"revision",
+			"version",
+			"gate",
+			"request",
+			"register_reviewer",
+			"admit",
+			"inheritance",
+			"review_required",
+			"delegation_services",
+		},
+		optional = {},
+	},
 	["changes"] = { required = { "turns", "rewind" }, optional = {} },
 	["commands"] = { required = { "register", "local_only", "alias", "run", "list" }, optional = {} },
 	["compact"] = {

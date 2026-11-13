@@ -3,6 +3,8 @@
 -- Point your editor at this directory (see .luarc.json).
 -- The namespaces live next to this file in mare/*.lua (one per namespace); point the
 -- library at the whole types/ directory.
+-- Independent approval policy/reviewer API: ctx.approvals (mare.ApprovalsService),
+-- defined in mare/services/approvals.lua and published with this entry.
 
 ---@class mare
 mare = {}

@@ -17,6 +17,12 @@ function ApprovalsService:version() end
 --- Services that delegation requires even when the child changes provider configuration.
 ---@return string[]
 function ApprovalsService:delegation_services() end
+---@return boolean
+function ApprovalsService:review_required() end
+--- Validate the selected reviewer before admitting a run that requires automatic review.
+---@return boolean? admitted
+---@return string? reason
+function ApprovalsService:admit() end
 --- All ancestor constraints plus this session's live policy, copied for delegation.
 ---@return mare.ApprovalPolicy[]
 function ApprovalsService:inheritance() end
