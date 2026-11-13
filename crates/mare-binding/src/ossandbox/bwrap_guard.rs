@@ -798,8 +798,9 @@ mod tests {
     }
 
     #[test]
-    fn unrelated_non_utf8_process_name_does_not_block_scanning() {
+    fn real_non_utf8_process_name_is_scanned_without_utf8_decoding() {
         use std::io::{BufRead, BufReader};
+        use std::os::unix::process::CommandExt;
         use std::process::{Child, Command, Stdio};
         struct Cleanup(Child);
         impl Drop for Cleanup {
@@ -813,13 +814,22 @@ mod tests {
             return;
         }
         let code = r#"import ctypes,time; assert ctypes.CDLL(None).prctl(15,b'\xff\xfe',0,0,0)==0; print('ready',flush=True); time.sleep(30)"#;
-        let mut child = Cleanup(Command::new("python3").args(["-c", code]).stdout(Stdio::piped()).spawn().unwrap());
+        let mut command = Command::new("python3");
+        command.args(["-c", code]).stdout(Stdio::piped()).process_group(0);
+        let mut child = Cleanup(command.spawn().unwrap());
         let mut line = String::new();
         BufReader::new(child.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
         assert_eq!(line.trim(), "ready");
-        let comm = std::fs::read(format!("/proc/{}/comm", child.0.id())).unwrap();
-        assert!(std::str::from_utf8(&comm).is_err(), "fixture must use a non-UTF-8 name");
-        assert!(group_has_live_processes(u32::MAX).is_ok(), "unrelated names are opaque bytes");
+        let pid = child.0.id();
+        let stat = std::fs::read(format!("/proc/{pid}/stat")).unwrap();
+        assert!(std::str::from_utf8(&stat).is_err(), "fixture must use a non-UTF-8 process name");
+        // Scan this real kernel stat record through an isolated proc root. Reading the entire
+        // host /proc here made the assertion depend on unrelated processes not exiting mid-scan.
+        let proc_root = tempfile::tempdir().unwrap();
+        let proc_entry = proc_root.path().join(pid.to_string());
+        std::fs::create_dir(&proc_entry).unwrap();
+        std::fs::write(proc_entry.join("stat"), stat).unwrap();
+        assert!(scan_process_group(proc_root.path(), pid).unwrap(), "the isolated child is live");
     }
 
     #[test]
