@@ -81,7 +81,14 @@ return function(D)
 			return failure
 		end
 		local id = new_id()
-		local e = { type = "message", id = id, parent = S.leaf, message = ev.message, timestamp = mare.task.now() }
+		local e = {
+			type = "message",
+			id = id,
+			parent = S.leaf,
+			message = ev.message,
+			queue_id = ev.message._queue_id,
+			timestamp = mare.task.now(),
+		}
 		S.ids[ev.message] = id
 		local ok, err = add(e, nil, ev.durable)
 		if not ok then
@@ -150,7 +157,16 @@ return function(D)
 	-- queued inputs (steer / follow-up) are logged so a crash doesn't lose them (dsh inbox);
 	-- written only once the session file exists
 	ctx:on("agent/queue", function(q)
+		if S.readonly then
+			return { error = "cannot durably queue input in a read-only session" }
+		end
+		q = D.store.copy_from_tool(q)
+		local ok, err =
+			add({ type = "custom", kind = "agent/queue", data = q, timestamp = mare.task.now() }, true, true)
+		if not ok then
+			return { error = "queue write failed: " .. tostring(err) }
+		end
 		S.queue = q
-		add({ type = "custom", kind = "agent/queue", data = q, timestamp = mare.task.now() }, S.file ~= nil)
+		return true
 	end)
 end

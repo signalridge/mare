@@ -365,8 +365,7 @@ return function(D)
 		local active = S
 		local S = D.store.new_snapshot()
 		local history = require("session.history")({ ctx = ctx, S = S, disabled = disabled, store = D.store })
-		local path_to, context_for, apply_entries, tail_covers_leaf =
-			history.path_to, history.context_for, history.apply_entries, history.tail_covers_leaf
+		local path_to, context_for, apply_entries = history.path_to, history.context_for, history.apply_entries
 		S.path = path
 		S.lenient = lenient or nil
 		S.partial = tail.partial
@@ -451,11 +450,9 @@ return function(D)
 			end
 		end
 		apply_entries(entries, fork_it)
-		-- The tail stops at the most recent compaction in *file order*, which need not be on
-		-- the current leaf's path (e.g. a compaction on another branch). Check that the leaf's
-		-- ancestry is complete back to a compaction on its own path (and that compaction's
-		-- first kept entry); otherwise read the whole file.
-		if S.partial and (readonly_opened or fork_it or not tail_covers_leaf()) then
+		-- Inbox snapshots and their message commits can precede the compaction tail.
+		-- Reconstruct them from the complete journal before acknowledging recovery.
+		if S.partial then
 			S.entries, S.list = {}, {}
 			local all, _, _, st
 			if opened then

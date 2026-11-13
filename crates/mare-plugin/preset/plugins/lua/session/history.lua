@@ -151,7 +151,16 @@ return function(D)
 	end
 
 	local function apply_entries(entries, defer_hydration)
+		local consumed = {}
+		for _, e in ipairs(S.list) do
+			if e.queue_id then
+				consumed[e.queue_id] = true
+			end
+		end
 		for _, e in ipairs(entries) do
+			if e.queue_id then
+				consumed[e.queue_id] = true
+			end
 			if not defer_hydration then
 				hydrate(e, S.path)
 			end
@@ -193,6 +202,17 @@ return function(D)
 			end
 			table.insert(S.list, e)
 			::next_entry::
+		end
+		if S.queue then
+			local q = { steer = {}, follow = {} }
+			for _, target in ipairs({ "steer", "follow" }) do
+				for _, e in ipairs(S.queue[target] or {}) do
+					if type(e) ~= "table" or not consumed[e.id] then
+						q[target][#q[target] + 1] = e
+					end
+				end
+			end
+			S.queue = q
 		end
 	end
 

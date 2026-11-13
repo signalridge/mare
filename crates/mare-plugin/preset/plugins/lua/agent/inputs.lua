@@ -8,24 +8,64 @@ return function(D)
 
 	--- queued inputs changed: listeners (the session) persist them so a crash doesn't lose
 	--- what the user typed while the agent was busy (dsh inbox)
+	A.claimed = {}
+	A.claim_order = {}
 	local function queue_changed()
-		local function texts(q)
-			local out = {}
-			for _, e in ipairs(q) do
-				out[#out + 1] = type(e) == "table" and e.text or e
+		A.persist_inflight = (A.persist_inflight or 0) + 1
+		local held <close> = setmetatable({}, {
+			__close = function()
+				A.persist_inflight = A.persist_inflight - 1
+			end,
+		})
+		local q = { steer = {}, follow = {} }
+		local live_claims, seen = {}, {}
+		for _, claim in ipairs(A.claim_order) do
+			local e = A.claimed[claim.id]
+			if e and not seen[claim.id] then
+				seen[claim.id] = true
+				q[claim.target][#q[claim.target] + 1] = e
+				live_claims[#live_claims + 1] = claim
 			end
-			return out
 		end
-		ctx:emit("agent/queue", { steer = texts(A.steer), follow = texts(A.follow) })
+		A.claim_order = live_claims
+		for _, target in ipairs({ "steer", "follow" }) do
+			for _, e in ipairs(A[target]) do
+				q[target][#q[target] + 1] = e
+			end
+		end
+		local r = ctx:bail("agent/queue", q)
+		if type(r) == "table" and r.error then
+			error(r.error, 0)
+		end
+		if r ~= true and not ((mare.args and mare.args.no_session) or mare.mode == "child") then
+			error("queue persistence was not acknowledged", 0)
+		end
 	end
 
 	local function drain(queue)
 		local out = {}
 		while #queue > 0 do
-			out[#out + 1] = table.remove(queue, 1)
+			local e = table.remove(queue, 1)
+			if queue == A.steer or queue == A.follow then
+				if type(e) == "string" then
+					e = { id = mare.crypto.random_hex(16), text = e }
+				end
+				e.id = e.id or mare.crypto.random_hex(16)
+				A.claimed[e.id] = e
+				A.claim_order[#A.claim_order + 1] = { id = e.id, target = queue == A.steer and "steer" or "follow" }
+			end
+			out[#out + 1] = e
 		end
+
 		if (queue == A.steer or queue == A.follow) and #out > 0 then
-			queue_changed()
+			local ok, err = pcall(queue_changed)
+			if not ok then
+				for i = #out, 1, -1 do
+					A.claimed[out[i].id] = nil
+					table.insert(queue, 1, out[i])
+				end
+				error(err, 0)
+			end
 		end
 		return out
 	end
@@ -41,7 +81,9 @@ return function(D)
 	-- queued entries are strings or {text=, images=}
 	local function build_queued(e)
 		if type(e) == "table" then
-			return build_user(e.text, e.images)
+			local msg = build_user(e.text, e.images)
+			msg._queue_id = e.id
+			return msg
 		end
 		return build_user(e)
 	end
@@ -55,10 +97,7 @@ return function(D)
 
 	--- steer(text, opts?) / follow_up(text, opts?) — opts.images: image blocks
 	local function entry(text, opts)
-		if opts and opts.images and #opts.images > 0 then
-			return { text = text, images = opts.images }
-		end
-		return text
+		return { id = mare.crypto.random_hex(16), text = text, images = opts and opts.images or nil }
 	end
 
 	return {

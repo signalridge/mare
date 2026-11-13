@@ -729,3 +729,85 @@ async fn faux_provider_rejects_script_table_configuration_with_diagnostic() {
     })
     .await
 }
+
+#[tokio::test]
+async fn durable_queue_claim_survives_restart_and_append_failure() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "done" }])).build().await;
+        expose(&h);
+        exec(&h, r#"
+            A:follow_up(nil, 'queued', {images={{type='image',data='AQID',mime_type='image/png'}}})
+            local q = A:queued(nil)
+            QUEUE_ID = q.follow[1].id
+            assert(type(QUEUE_ID)=='string')
+            -- Claim without appending, simulating termination in the claim/append gap.
+            local state = {steer={}, follow=q.follow}
+            local input = require('agent.inputs')({ctx=C,A=state})
+            CLAIMED = input.drain(state.follow)
+            assert(#CLAIMED==1 and #state.follow==0)
+        "#).await;
+        h.shutdown().await;
+        let h = env.host().faux(json!([{ "text": "done" }])).resume().build().await;
+        expose(&h);
+        let (count, text, image): (i64, String, String) = eval(&h, "local q=A:queued(nil).follow; return #q,q[1].text,q[1].images[1].data").await;
+        assert_eq!((count,text,image),(1,"queued".into(),"AQID".into()));
+        exec(&h, r#"
+            FAIL_QUEUE_APPEND=true
+            C:on('agent/persist',function(e) if FAIL_QUEUE_APPEND and e.message._queue_id then return {error='injected queue append failure'} end end,{priority=1000})
+        "#).await;
+        let result = h.prompt("trigger", json!({})).await.unwrap();
+        assert!(result["error"].is_string(), "{result}");
+        h.shutdown().await;
+        let h = env.host().faux(json!([{ "text": "done" }])).resume().build().await;
+        expose(&h);
+        let count: i64 = eval(&h,"return #A:queued(nil).follow").await;
+        assert_eq!(count,1,"failed message append must retain durable input");
+        let result = h.prompt("retry",json!({})).await.unwrap();
+        assert!(result["error"].is_null(),"{result}");
+        h.shutdown().await;
+        let h = env.host().faux(json!([])).resume().build().await;
+        expose(&h);
+        let (queued, delivered): (i64,i64) = eval(&h,"local n=0; for _,m in ipairs(A:messages(nil)) do if m._queue_id then n=n+1 end end; return #A:queued(nil).follow,n").await;
+        assert_eq!((queued,delivered),(0,1),"committed input must not reappear after restart");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn durable_queue_rejects_unacknowledged_enqueue() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        exec(&h,"C:on('agent/queue',function() return {error='injected queue failure'} end,{priority=1000})").await;
+        let (ok,error,count): (bool,String,i64) = eval(&h,"local ok,err=pcall(function() A:follow_up(nil,'must reject') end); return ok,tostring(err),#A:queued(nil).follow").await;
+        assert!(!ok && error.contains("injected queue failure"),"{error}");
+        assert_eq!(count,0);
+        exec(&h, "C:on('agent/start',function() REJECTED=A:prompt(nil,'busy reject') end)").await;
+        let _ = h.prompt("start",json!({})).await.unwrap();
+        let (queued,error): (bool,String) = eval(&h,"return REJECTED.queued==true,tostring(REJECTED.error)").await;
+        assert!(!queued && error.contains("injected queue failure"),"{error}");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn durable_queue_recovery_reads_claims_before_compaction_tail() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut committed = msg("delivered",None,"user","already delivered");
+        committed["queue_id"] = json!("done-id");
+        env.write_session("queue-before-compaction.jsonl",&[
+            committed,
+            json!({"type":"custom","kind":"agent/queue","data":{"steer":[],"follow":[{"id":"done-id","text":"already delivered"},{"id":"pending-id","text":"still pending"}]}}),
+            msg("kept",Some("delivered"),"assistant","retained"),
+            json!({"type":"compaction","id":"compact","parent":"kept","summary":"summary","first_kept":"kept"}),
+        ]);
+        let h = env.host().faux(json!([])).resume().build().await;
+        expose(&h);
+        let (count,text): (i64,String) = eval(&h,"local q=A:queued(nil).follow; return #q,q[1] and q[1].text or ''").await;
+        assert_eq!((count,text),(1,"still pending".into()),"replay must retain pending input and suppress committed input across compaction");
+        h.shutdown().await;
+    }).await
+}

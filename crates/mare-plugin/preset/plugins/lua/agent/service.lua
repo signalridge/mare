@@ -10,6 +10,22 @@ return function(D)
 	local wake_if_noted -- defined below (needs run)
 	local poison_reason = mare.task._session_poison_reason
 
+	local function enqueue(queue, text, opts)
+		local e = entry(text, opts)
+		table.insert(queue, e)
+		local ok, err = pcall(queue_changed)
+		if not ok then
+			for i, candidate in ipairs(queue) do
+				if candidate == e then
+					table.remove(queue, i)
+					break
+				end
+			end
+			return nil, tostring(err)
+		end
+		return true
+	end
+
 	local agent = {}
 	local function switching()
 		local session = ctx:inject("session")
@@ -40,8 +56,10 @@ return function(D)
 			return { error = "session switch in progress; retry" }
 		end
 		if A.busy then
-			table.insert(A.follow, entry(text, opts))
-			queue_changed()
+			local accepted, err = enqueue(A.follow, text, opts)
+			if not accepted then
+				return { error = err }
+			end
 			ctx:emit("agent/steer", { text = text })
 			return { queued = true }
 		end
@@ -123,20 +141,27 @@ return function(D)
 			error(failure, 0)
 		end
 		if A.busy then
-			table.insert(A.steer, entry(text, opts))
+			local ok, err = enqueue(A.steer, text, opts)
+			if not ok then
+				error(err, 0)
+			end
 			ctx:emit("agent/steer", { text = text })
 		else
-			table.insert(A.follow, entry(text, opts))
+			local ok, err = enqueue(A.follow, text, opts)
+			if not ok then
+				error(err, 0)
+			end
 		end
-		queue_changed()
 	end
 	function agent.follow_up(_, _, text, opts)
 		local failure = poison_reason()
 		if failure then
 			error(failure, 0)
 		end
-		table.insert(A.follow, entry(text, opts))
-		queue_changed()
+		local ok, err = enqueue(A.follow, text, opts)
+		if not ok then
+			error(err, 0)
+		end
 		if A.busy then
 			ctx:emit("agent/steer", { text = text })
 		end
@@ -325,6 +350,7 @@ return function(D)
 		for _, t in ipairs(queued) do
 			follow[#follow + 1] = t
 		end
+		A.claimed, A.claim_order = {}, {}
 		A.session_id = snapshot.id
 		A.messages = snapshot.messages
 		A.tool_states = snapshot.tool_states
@@ -404,6 +430,7 @@ return function(D)
 	end
 	--- restore queued inputs (session resume after a crash): they run as follow-ups
 	function agent.set_queued(_, _, q)
+		A.claimed, A.claim_order = {}, {}
 		A.steer, A.follow = {}, {}
 		for _, t in ipairs(q and q.steer or {}) do
 			A.follow[#A.follow + 1] = t
@@ -411,6 +438,10 @@ return function(D)
 		for _, t in ipairs(q and q.follow or {}) do
 			A.follow[#A.follow + 1] = t
 		end
+	end
+	function agent.persist_queued(_, _)
+		queue_changed()
+		return true
 	end
 	function agent.queued(_, _)
 		return { steer = A.steer, follow = A.follow }
