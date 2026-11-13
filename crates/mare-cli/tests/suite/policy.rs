@@ -875,25 +875,35 @@ async fn tool_schema_registration_and_snapshots_fail_closed() {
 }
 
 #[tokio::test]
-async fn rewrite_cannot_repair_invalid_original_arguments() {
+async fn rewrite_can_repair_schema_errors_but_invalid_final_arguments_are_refused() {
     local(async {
-        let (refused, rewritten, voted, ran): (bool, i64, i64, i64) = policy_eval(
+        let (repaired, refused, non_json_refused, rewritten, voted, ran): (bool, bool, bool, i64, i64, i64) = policy_eval(
             r#"
             REWRITTEN, VOTED, RAN = 0, 0, 0
             T:register(C, "original_probe", { parameters = { type = "object", properties = {
                 n = { type = "integer" },
-            }, required = { "n" } }, execute = function() RAN = RAN + 1 end })
+            }, required = { "n" } }, execute = function(args) RAN = RAN + 1; return tostring(args.n) end })
             C:on("tool/rewrite", function(call)
-                if call.name == "original_probe" then REWRITTEN = REWRITTEN + 1; return { n = 1 } end
+                if call.name == "original_probe" then
+                    REWRITTEN = REWRITTEN + 1
+                    return { n = call.arguments.n == 1.5 and 1 or 2.5 }
+                end
             end)
             C:on("tool/before", function(call) if call.name == "original_probe" then VOTED = VOTED + 1 end end)
-            local result = T:execute(nil, { id = "x", name = "original_probe", arguments = { n = 1.5 } }, {})
-            return result.refused == true and result.content:find("Invalid arguments", 1, true) ~= nil,
+            local good = T:execute(nil, { id = "x", name = "original_probe", arguments = { n = 1.5 } }, {})
+            local bad = T:execute(nil, { id = "y", name = "original_probe", arguments = { n = 3.5 } }, {})
+            local non_json = T:execute(nil, { id = "z", name = "original_probe", arguments = { n = function() end } }, {})
+            return good.content == "1" and not good.is_error,
+                bad.refused == true and bad.content:find("Invalid arguments", 1, true) ~= nil,
+                non_json.refused == true and non_json.content:find("Invalid arguments", 1, true) ~= nil,
                 REWRITTEN, VOTED, RAN
         "#,
         )
         .await;
-        assert!(refused && rewritten == 0 && voted == 0 && ran == 0, "{refused} {rewritten} {voted} {ran}");
+        assert!(
+            repaired && refused && non_json_refused && rewritten == 2 && voted == 1 && ran == 1,
+            "{repaired} {refused} {non_json_refused} {rewritten} {voted} {ran}"
+        );
     })
     .await
 }

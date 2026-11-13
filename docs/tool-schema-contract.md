@@ -21,8 +21,9 @@ omitted without preventing other tools from the server registering. MCP tool cac
 current format version; other cache versions are ignored and refreshed.
 
 `parameters` may be a function `(model, edit_mode) -> schema`. Mare evaluates and freezes it
-when constructing the request, and validates both the original and rewritten arguments against
-that request's snapshot before voting or execution. A direct call to a dynamic tool must carry the declaration
+when constructing the request, and validates rewritten arguments against that request's snapshot
+before voting or execution. Original arguments must be valid JSON values, but rewrite hooks may repair
+schema errors; invalid final arguments are refused. A direct call to a dynamic tool must carry the declaration
 binding associated with its request; direct calls to static tools use their registered snapshot.
 For example, an agent can retain `local bindings = ctx.tools:bind_declarations(declarations)`
 and supply `declarations = bindings` in its `execute` options for the corresponding response.

@@ -114,8 +114,12 @@ return function(D)
 				messages = history,
 				tools = (function()
 					local gen = ctx.tools.generation and ctx.tools:generation() or 0
-					if not tool_defs or tool_defs_model ~= (model and model.ref) or tool_defs_gen ~= gen then
-						tool_defs, tool_defs_model = ctx.tools:definitions(model, opts.tools), model and model.ref
+					if
+						not tool_defs
+						or not model_snapshot.equal(tool_defs_model, frozen_model)
+						or tool_defs_gen ~= gen
+					then
+						tool_defs, tool_defs_model = ctx.tools:definitions(model, opts.tools), frozen_model
 						tool_defs_gen = gen
 						local names = {}
 						for _, d in ipairs(tool_defs or {}) do

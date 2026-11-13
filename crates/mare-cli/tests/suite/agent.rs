@@ -570,6 +570,48 @@ async fn fallback_rebuilds_dynamic_tool_declarations_for_the_actual_model() {
 }
 
 #[tokio::test]
+async fn dynamic_declarations_follow_same_ref_model_changes_between_turns() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, r#"TURNS, RAN = 0, 0
+            SEEN, REQUEST_DEFS = {}, {}
+            L:register_provider(C, { name = "same-ref", is_configured = function() return true end,
+                models = { { id = "m", context_window = 100000, max_output = 4096, choice = { kind = "integer" },
+                    params = { custom = { default = true, wire = { responses = function() end } } } } },
+                stream = function(req)
+                    TURNS = TURNS + 1
+                    assert(type(req.model.params.custom.wire.responses) == "function")
+                    for _, tool in ipairs(req.tools) do
+                        if tool.name == "same_ref_probe" then SEEN[TURNS] = tool.parameters.properties.v.type end
+                    end
+                    if TURNS == 1 then
+                        return { role = "assistant", stop_reason = "tool_use", content = { { type = "tool_call", id = "change", name = "change_model", arguments = {} } } }
+                    elseif TURNS == 2 then
+                        return { role = "assistant", stop_reason = "tool_use", content = { { type = "tool_call", id = "probe", name = "same_ref_probe", arguments = { v = "hello" } } } }
+                    end
+                    return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } } }
+                end })
+            T:register(C, "change_model", { parameters = { type = "object" }, execute = function()
+                L:current(nil).choice.kind = "string"
+                return "changed"
+            end })
+            T:register(C, "same_ref_probe", { parameters = function(model)
+                return { type = "object", properties = { v = { type = model.choice.kind } }, required = { "v" } }
+            end, execute = function(a) RAN = RAN + 1 return a.v end })
+            C:on("request/build", function(req) REQUEST_DEFS[#REQUEST_DEFS + 1] = req.tools return req end)
+            L:set_model(nil, "same-ref/m", { save = false })"#).await;
+        let result = h.prompt("go", json!({})).await.unwrap();
+        let (first, second, third, rebuilt, reused, ran): (String, String, String, bool, bool, i64) =
+            eval(&h, "return SEEN[1], SEEN[2], SEEN[3], REQUEST_DEFS[1] ~= REQUEST_DEFS[2], REQUEST_DEFS[2] == REQUEST_DEFS[3], RAN").await;
+        assert_eq!((first.as_str(), second.as_str(), third.as_str(), rebuilt, reused, ran), ("integer", "string", "string", true, true, 1), "{result}");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
 async fn fallback_request_hook_cannot_change_model_after_declarations() {
     local(async {
         let env = TestEnv::new().await;
