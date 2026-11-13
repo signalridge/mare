@@ -99,6 +99,58 @@ fn snapshot_reads_the_held_file_through_a_path_replacement_and_restore() {
 }
 
 #[test]
+fn detached_reads_detect_concurrent_append_and_keep_session_locked_after_writer_drop() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    for tail in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let mut writer = SessionFile::create_new(&path).unwrap();
+        writer.append(&json!({"type":"session","version":2,"id":"old"}), true).unwrap();
+        let reader = writer.snapshot_reader().unwrap();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let task = std::thread::spawn(move || {
+            crate::session_file::BEFORE_SNAPSHOT_READ.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    ready_tx.send(()).unwrap();
+                    let _ = release_rx.recv_timeout(Duration::from_secs(3));
+                }));
+            });
+            if tail { reader.read_tail_snapshot().map(|_| ()) } else { reader.read_snapshot(None).map(|_| ()) }
+        });
+        ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        writer.append(&json!({"type":"state","state":"closed"}), true).unwrap();
+        drop(writer);
+        let reopen = SessionFile::open_existing(&path, None);
+        assert!(reopen.is_err(), "detached reader must keep the lock");
+        release_tx.send(()).unwrap();
+        let error = task.join().unwrap().unwrap_err();
+        assert!(error.to_string().contains("changed"), "{error}");
+        assert!(SessionFile::open_existing(&path, None).is_ok());
+        let entries = crate::read_entries(&path).unwrap();
+        assert_eq!(entries.last().unwrap()["state"], "closed");
+    }
+}
+
+#[test]
+fn detached_snapshot_rejects_concurrent_truncation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let mut writer = SessionFile::create_new(&path).unwrap();
+    writer.append(&json!({"type":"session","version":2,"id":"old"}), true).unwrap();
+    let reader = writer.snapshot_reader().unwrap();
+    let changed_path = path.clone();
+    crate::session_file::BEFORE_SNAPSHOT_READ.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            std::fs::OpenOptions::new().write(true).open(changed_path).unwrap().set_len(0).unwrap();
+        }));
+    });
+    assert!(reader.read_snapshot(None).is_err());
+}
+
+#[test]
 fn held_tail_revision_refuses_a_file_changed_before_full_read_or_publication() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.jsonl");

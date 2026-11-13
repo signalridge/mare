@@ -18,7 +18,7 @@ thread_local! {
 pub struct SessionFile {
     path: PathBuf,
     file: File,
-    _lock: LockGuard,
+    _lock: std::sync::Arc<LockGuard>,
     /// written but not yet fsynced (made durable at the next semantic boundary / flush)
     dirty: bool,
     /// a failed write could not be rolled back: no further appends until reopened
@@ -138,7 +138,16 @@ impl SessionFile {
             // generation.ts: fsync the parent after creating)
             sync_dir(path);
         }
-        Ok(Self { path: path.to_path_buf(), file, _lock: lock, dirty: false, poisoned: false, torn_at, len, stats })
+        Ok(Self {
+            path: path.to_path_buf(),
+            file,
+            _lock: std::sync::Arc::new(lock),
+            dirty: false,
+            poisoned: false,
+            torn_at,
+            len,
+            stats,
+        })
     }
 
     /// How this open validated the file.
@@ -156,76 +165,17 @@ impl SessionFile {
             && matches!((crate::lock::file_id(&self.file), crate::lock::path_id(path)), (Ok(a), Ok(b)) if a == b)
     }
 
-    /// Read the frozen complete lines from this locked handle, never by reopening its path.
-    /// Refuse if either handle's path identity or the file's metadata changes during the read.
-    pub fn read_snapshot(&mut self, expected: Option<FileStamp>) -> Result<Vec<Value>> {
-        use std::io::Read;
-        if !self.matches_path(&self.path) {
-            anyhow::bail!("session source file changed before it was read");
-        }
-        let before = crate::stable::stamp_file(&self.file)?;
-        if expected.is_some_and(|stamp| stamp != before) {
-            anyhow::bail!("session source file changed since the tail was read");
-        }
-        #[cfg(test)]
-        if let Some(hook) = BEFORE_SNAPSHOT_READ.with(|h| h.borrow_mut().take()) {
-            hook();
-        }
-        self.file.seek(SeekFrom::Start(0))?;
-        let mut reader = BufReader::new((&mut self.file).take(before.len));
-        let mut line = Vec::new();
-        let mut out = Vec::new();
-        let mut line_no = 0;
-        loop {
-            line.clear();
-            let n = reader.read_until(b'\n', &mut line)?;
-            if n == 0 || line.last() != Some(&b'\n') {
-                break;
-            }
-            line_no += 1;
-            let bytes = &line[..n - 1];
-            if line_no > 1 && crate::validate::blank(bytes) {
-                continue;
-            }
-            let value = parse_line(bytes).ok_or_else(|| anyhow::anyhow!("{CORRUPT}: line {line_no} does not parse"))?;
-            if line_no == 1 {
-                crate::format::check_header(&value)?;
-            }
-            out.push(value);
-        }
-        drop(reader);
-        #[cfg(test)]
-        if let Some(hook) = AFTER_SNAPSHOT_READ.with(|h| h.borrow_mut().take()) {
-            hook();
-        }
-        if out.is_empty() {
-            anyhow::bail!("{CORRUPT}: missing complete session header");
-        }
-        if crate::stable::stamp_file(&self.file)? != before || !self.matches_path(&self.path) {
-            anyhow::bail!("session source file changed while it was read");
-        }
-        Ok(out)
+    /// Clone the held identity and session lock without sharing a file cursor with readers.
+    pub fn snapshot_reader(&self) -> Result<SessionSnapshot> {
+        Ok(SessionSnapshot { held: self.file.try_clone()?, lock: self._lock.clone(), path: self.path.clone() })
     }
 
-    /// Read a header and compaction tail through this same held file description.
+    pub fn read_snapshot(&mut self, expected: Option<FileStamp>) -> Result<Vec<Value>> {
+        self.snapshot_reader()?.read_snapshot(expected)
+    }
+
     pub fn read_tail_snapshot(&mut self) -> Result<(crate::reverse::Tail, Value, FileStamp)> {
-        if !self.matches_path(&self.path) {
-            anyhow::bail!("session source file changed before it was read");
-        }
-        let before = crate::stable::stamp_file(&self.file)?;
-        #[cfg(test)]
-        if let Some(hook) = BEFORE_SNAPSHOT_READ.with(|h| h.borrow_mut().take()) {
-            hook();
-        }
-        let (tail, header) = crate::reverse::read_from_compaction_held(&mut self.file, &self.path)?;
-        #[cfg(test)]
-        if let Some(hook) = AFTER_SNAPSHOT_READ.with(|h| h.borrow_mut().take()) {
-            hook();
-        }
-        if crate::stable::stamp_file(&self.file)? != before || !self.matches_path(&self.path) {
-            anyhow::bail!("session source file changed while it was read");
-        }
-        Ok((tail, header, before))
+        self.snapshot_reader()?.read_tail_snapshot()
     }
 
     /// Confirm that the handle, lock and recorded bytes have not changed since a held read.
@@ -319,5 +269,117 @@ impl SessionFile {
 
     pub fn is_dirty(&self) -> bool {
         self.dirty
+    }
+}
+
+/// A detached snapshot source retains the original identity and exclusive session lock.
+/// Its independent read handle has its own file offset on Unix and Windows.
+pub struct SessionSnapshot {
+    held: File,
+    lock: std::sync::Arc<LockGuard>,
+    path: PathBuf,
+}
+
+impl SessionSnapshot {
+    fn matches_path(&self) -> bool {
+        self.lock.matches_path(&self.path)
+            && matches!((crate::lock::file_id(&self.held), crate::lock::path_id(&self.path)), (Ok(a), Ok(b)) if a == b)
+    }
+
+    fn open_reader(&self) -> Result<File> {
+        let file = File::open(&self.path)?;
+        if !self.matches_path()
+            || !matches!((crate::lock::file_id(&self.held), crate::lock::file_id(&file)), (Ok(a), Ok(b)) if a == b)
+        {
+            anyhow::bail!("session source file changed before it was read");
+        }
+        Ok(file)
+    }
+
+    /// Read the frozen complete lines from this locked handle, never by reopening its path.
+    /// Refuse if either handle's path identity or the file's metadata changes during the read.
+    pub fn read_snapshot(&self, expected: Option<FileStamp>) -> Result<Vec<Value>> {
+        use std::io::Read;
+        let mut file = self.open_reader()?;
+        let before = crate::stable::stamp_file(&file)?;
+        if expected.is_some_and(|stamp| stamp != before) {
+            anyhow::bail!("session source file changed since the tail was read");
+        }
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_SNAPSHOT_READ.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
+        file.seek(SeekFrom::Start(0))?;
+        let mut reader = BufReader::new((&mut file).take(before.len));
+        let mut line = Vec::new();
+        let mut out = Vec::new();
+        let mut line_no = 0;
+        loop {
+            line.clear();
+            let n = reader.read_until(b'\n', &mut line)?;
+            if n == 0 || line.last() != Some(&b'\n') {
+                break;
+            }
+            line_no += 1;
+            let bytes = &line[..n - 1];
+            if line_no > 1 && crate::validate::blank(bytes) {
+                continue;
+            }
+            let value = parse_line(bytes).ok_or_else(|| anyhow::anyhow!("{CORRUPT}: line {line_no} does not parse"))?;
+            if line_no == 1 {
+                crate::format::check_header(&value)?;
+            }
+            out.push(value);
+        }
+        drop(reader);
+        #[cfg(test)]
+        if let Some(hook) = AFTER_SNAPSHOT_READ.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
+        if out.is_empty() {
+            anyhow::bail!("{CORRUPT}: missing complete session header");
+        }
+        if crate::stable::stamp_file(&file)? != before || !self.matches_path() {
+            anyhow::bail!("session source file changed while it was read");
+        }
+        Ok(out)
+    }
+
+    /// Read a header and compaction tail through this same held file description.
+    pub fn read_tail_snapshot(&self) -> Result<(crate::reverse::Tail, Value, FileStamp)> {
+        let mut file = self.open_reader()?;
+        let before = crate::stable::stamp_file(&file)?;
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_SNAPSHOT_READ.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
+        let (tail, header) = crate::reverse::read_from_compaction_held(&mut file, &self.path)?;
+        #[cfg(test)]
+        if let Some(hook) = AFTER_SNAPSHOT_READ.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
+        if crate::stable::stamp_file(&file)? != before || !self.matches_path() {
+            anyhow::bail!("session source file changed while it was read");
+        }
+        Ok((tail, header, before))
+    }
+}
+
+#[cfg(test)]
+mod independent_snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_io_does_not_move_writer_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let mut writer = SessionFile::create_new(&path).unwrap();
+        writer.append(&serde_json::json!({"type":"session", "version":2, "id":"s"}), true).unwrap();
+        let reader = writer.snapshot_reader().unwrap();
+        writer.file.seek(SeekFrom::Start(3)).unwrap();
+        reader.read_snapshot(None).unwrap();
+        assert_eq!(writer.file.stream_position().unwrap(), 3);
+        reader.read_tail_snapshot().unwrap();
+        assert_eq!(writer.file.stream_position().unwrap(), 3);
     }
 }

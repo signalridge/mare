@@ -11,17 +11,18 @@ use mare_store::{SessionFile, list_sessions_with_unsupported};
 
 use std::sync::{
     Arc, Mutex, MutexGuard, TryLockError,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 struct SessionState {
     file: Mutex<Option<SessionFile>>,
     closed: AtomicBool,
+    generation: AtomicU64,
 }
 
 impl SessionState {
     fn new(file: SessionFile) -> Self {
-        Self { file: Mutex::new(Some(file)), closed: AtomicBool::new(false) }
+        Self { file: Mutex::new(Some(file)), closed: AtomicBool::new(false), generation: AtomicU64::new(0) }
     }
 
     fn lock(&self) -> anyhow::Result<MutexGuard<'_, Option<SessionFile>>> {
@@ -64,6 +65,25 @@ impl SessionState {
     }
 }
 
+fn read_session<T>(
+    state: &SessionState,
+    expected: Option<u64>,
+    read: impl FnOnce(&mut mare_store::SessionSnapshot) -> anyhow::Result<T>,
+) -> anyhow::Result<(T, u64)> {
+    let guard = state.lock()?;
+    let generation = state.generation.load(Ordering::Acquire);
+    if expected.is_some_and(|expected| expected != generation) {
+        anyhow::bail!("session source file changed since the tail was read");
+    }
+    let mut reader = guard.as_ref().ok_or_else(|| anyhow::anyhow!("session file is closed"))?.snapshot_reader()?;
+    drop(guard);
+    let result = read(&mut reader)?;
+    if state.generation.load(Ordering::Acquire) != generation {
+        anyhow::bail!("session source file changed while it was read");
+    }
+    Ok((result, generation))
+}
+
 /// A session file. Appends are plain O_APPEND writes; fsync happens only at the semantic
 /// boundaries the session plugin marks with `sync = true` (before a model call, before a
 /// side-effecting tool, at each step start — SPEC §3.6, dsh session-checkpoint-policy), at an
@@ -80,6 +100,7 @@ pub struct LuaSessionFile {
 struct SnapshotRevision {
     file: Arc<SessionState>,
     stamp: mare_store::FileStamp,
+    generation: u64,
 }
 
 impl UserData for SnapshotRevision {}
@@ -326,7 +347,10 @@ impl LuaSessionFile {
             }
         }
         let sync = ack.is_some() || matches!(opt("sync"), Some(Value::Boolean(true)));
-        self.file.lock().map_err(rt_err)?.as_mut().ok_or_else(closed)?.append_batch(&entries, sync).map_err(rt_err)?;
+        let mut file = self.file.lock().map_err(rt_err)?;
+        // Count attempts too: a failed write can be rolled back to the same length.
+        self.file.generation.fetch_add(1, Ordering::AcqRel);
+        file.as_mut().ok_or_else(closed)?.append_batch(&entries, sync).map_err(rt_err)?;
         if let Some(id) = ack {
             self.journal.ack(id)?;
         }
@@ -486,26 +510,26 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             }
         })?,
     )?;
-    // Read through the already locked writer rather than reopening a mutable pathname.
+    // Read via an independently opened handle verified against the locked writer.
     t.set(
         "_read_snapshot",
         lua.create_async_function(|lua, (file, revision): (mlua::AnyUserData, Option<mlua::AnyUserData>)| {
             let allowed = host_only(&lua, "read_snapshot");
             let file = file.borrow::<LuaSessionFile>().map(|f| f.file.clone());
-            let revision =
-                revision.map(|r| r.borrow::<SnapshotRevision>().map(|r| (r.file.clone(), r.stamp))).transpose();
+            let revision = revision
+                .map(|r| r.borrow::<SnapshotRevision>().map(|r| (r.file.clone(), r.stamp, r.generation)))
+                .transpose();
             async move {
                 allowed?;
                 let file = file?;
                 let revision = revision?;
-                if revision.as_ref().is_some_and(|(owner, _)| !Arc::ptr_eq(owner, &file)) {
+                if revision.as_ref().is_some_and(|(owner, _, _)| !Arc::ptr_eq(owner, &file)) {
                     return Err(rt_err("session snapshot belongs to another file"));
                 }
-                let entries = tokio::task::spawn_blocking(move || {
-                    file.lock()?
-                        .as_mut()
-                        .ok_or_else(|| anyhow::anyhow!("session file is closed"))?
-                        .read_snapshot(revision.map(|(_, stamp)| stamp))
+                let (entries, _) = tokio::task::spawn_blocking(move || {
+                    read_session(&file, revision.as_ref().map(|(_, _, generation)| *generation), |f| {
+                        f.read_snapshot(revision.map(|(_, stamp, _)| stamp))
+                    })
                 })
                 .await
                 .map_err(rt_err)?
@@ -523,22 +547,17 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 allowed?;
                 let file = file?;
                 let work_file = file.clone();
-                let (tail, header, stamp) = tokio::task::spawn_blocking(move || {
-                    work_file
-                        .lock()?
-                        .as_mut()
-                        .ok_or_else(|| anyhow::anyhow!("session file is closed"))?
-                        .read_tail_snapshot()
-                })
-                .await
-                .map_err(rt_err)?
-                .map_err(rt_err)?;
+                let ((tail, header, stamp), generation) =
+                    tokio::task::spawn_blocking(move || read_session(&work_file, None, |f| f.read_tail_snapshot()))
+                        .await
+                        .map_err(rt_err)?
+                        .map_err(rt_err)?;
                 let out = lua.create_table()?;
                 out.set("header", json_to_lua(&lua, &header)?)?;
                 out.set("entries", json_to_lua(&lua, &serde_json::Value::Array(tail.entries))?)?;
                 out.set("partial", tail.partial)?;
                 out.set("stable", true)?;
-                out.set("_revision", lua.create_userdata(SnapshotRevision { file, stamp })?)?;
+                out.set("_revision", lua.create_userdata(SnapshotRevision { file, stamp, generation })?)?;
                 Ok(out)
             }
         })?,
@@ -552,7 +571,9 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             if !Arc::ptr_eq(&file.file, &revision.file) {
                 return Ok(false);
             }
-            Ok(file.file.lock().map_err(rt_err)?.as_ref().is_some_and(|f| f.matches_snapshot(revision.stamp)))
+            let guard = file.file.lock().map_err(rt_err)?;
+            Ok(file.file.generation.load(Ordering::Acquire) == revision.generation
+                && guard.as_ref().is_some_and(|f| f.matches_snapshot(revision.stamp)))
         })?,
     )?;
     // A private, exclusively-created staging directory for a not-yet-published fork.
@@ -832,6 +853,60 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
 #[cfg(test)]
 mod staged_attachment_tests {
     use super::*;
+
+    #[test]
+    fn active_read_does_not_block_close_marker_or_identity_check() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let mut writer = SessionFile::create_new(&path).unwrap();
+        writer.append(&serde_json::json!({"type":"session", "version":2, "id":"old"}), true).unwrap();
+        let file = Arc::new(SessionState::new(writer));
+        let lua = Lua::new();
+        let handle = lua
+            .create_userdata(LuaSessionFile {
+                file: file.clone(),
+                journal: crate::exec_gate::JournalHold::new(&lua, true, false).unwrap(),
+                created_new: true,
+            })
+            .unwrap();
+        lua.globals().set("handle", handle).unwrap();
+        lua.globals().set("path", path.to_string_lossy().to_string()).unwrap();
+        let mare = lua.create_table().unwrap();
+        install(&lua, &mare).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        let revision = lua
+            .create_userdata(SnapshotRevision {
+                file: file.clone(),
+                stamp: mare_store::stamp(&path).unwrap(),
+                generation: 0,
+            })
+            .unwrap();
+        lua.globals().set("revision", revision).unwrap();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let reader_file = file.clone();
+        let reader = std::thread::spawn(move || {
+            read_session(&reader_file, None, |f| {
+                ready_tx.send(()).unwrap();
+                let _ = release_rx.recv_timeout(Duration::from_secs(2));
+                f.read_snapshot(None)
+            })
+        });
+        ready_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        let start = Instant::now();
+        lua.load("assert(handle:matches_path(path)); assert(mare.store._snapshot_matches(handle, revision)); handle:append({type='state', state='closed'}, {sync=true}); assert(not mare.store._snapshot_matches(handle, revision)); handle:close()").exec().unwrap();
+        let elapsed = start.elapsed();
+        assert!(SessionFile::open_existing(&path, None).is_err(), "the reader must retain the session lock");
+        let _ = release_tx.send(());
+        let read_error = reader.join().unwrap().unwrap_err();
+        assert!(read_error.to_string().contains("changed"), "{read_error}");
+        assert!(elapsed < Duration::from_secs(1), "identity check and marker blocked for {elapsed:?}");
+        assert!(SessionFile::open_existing(&path, None).is_ok(), "session must be released after reading");
+        let bytes = std::fs::read_to_string(&path).unwrap();
+        assert!(bytes.contains("\"state\":\"closed\""));
+    }
 
     #[test]
     fn close_during_blocking_read_returns_before_read_releases_session() {
