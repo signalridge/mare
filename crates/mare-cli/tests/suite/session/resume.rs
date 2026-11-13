@@ -2044,11 +2044,10 @@ async fn double_pre_mutation_sandbox_failure_reestablishes_the_known_default() {
             assert!(ok && !switching, "default_current={default_is_current}, {mode}: {err}");
             assert_eq!(level, "read-only", "the safe baseline was reasserted");
             let notices = notices(&h).await;
-            if default_is_current {
-                assert!(notices.contains("retained the known default policy"), "{notices}");
-            } else {
-                assert!(notices.contains("captured host setter"), "{notices}");
-            }
+            assert!(
+                notices.contains("captured host PolicyUd snapshot"),
+                "the host snapshot revalidates the baseline even when it equals the current policy: {notices}"
+            );
             assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
             h.shutdown().await;
         }
@@ -2429,6 +2428,46 @@ async fn unavailable_model_without_a_default_keeps_session_open_and_refuses_the_
 }
 
 #[tokio::test]
+async fn enabled_permissions_default_survives_resume_and_new_without_session_policy_records() {
+    local(async {
+        for (preset, expected) in [("auto", "workspace-write"), ("full-access", "")] {
+            let env = TestEnv::new().await;
+            let path = env.write_session("permissions-default.jsonl", &[msg("m1", None, "user", "HISTORY")]);
+            let mut builder = env
+                .host()
+                .faux(json!([{ "text": "OK" }]))
+                .args(json!({"trust":"trusted"}))
+                .config(json!({"permission":preset, "plugins":{"permissions":{"enabled":true}}}));
+            builder.opts.project_trusted = true;
+            let h = builder.build().await;
+            expose(&h);
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            let initial: String = eval(&h, "local p=mare.proc.sandbox.current(); return p and p.level or ''").await;
+            assert_eq!(initial, expected, "the enabled {preset} default is active at startup");
+            let (ok, err, switching, resumed): (bool, String, bool, String) = eval(
+                &h,
+                r#"
+                local ok, err = pcall(S.load, S, nil, TARGET)
+                local p = mare.proc.sandbox.current()
+                return ok, tostring(err), S:switching(nil), p and p.level or ''
+            "#,
+            )
+            .await;
+            assert!(ok && !switching, "{preset}: {err}");
+            assert_eq!(resumed, expected, "a session without policy records keeps the configured default");
+
+            exec(&h, r#"S:set_sandbox_mode(nil, 'read-only')"#).await;
+            assert_eq!(eval::<String>(&h, "return mare.proc.sandbox.current().level").await, "read-only");
+            exec(&h, r#"S:new(nil)"#).await;
+            let new_session: String = eval(&h, "local p=mare.proc.sandbox.current(); return p and p.level or ''").await;
+            assert_eq!(new_session, expected, "new restores {preset} after a session override");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
 async fn invalid_existing_sandbox_root_warns_and_falls_back_to_the_base_policy() {
     local(async {
         let env = TestEnv::new().await;
@@ -2441,14 +2480,19 @@ async fn invalid_existing_sandbox_root_warns_and_falls_back_to_the_base_policy()
                 json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write", "writable":[bad]}}),
             ],
         );
-        let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
+        let mut builder = env
+            .host()
+            .faux(json!([{ "text": "OK" }]))
+            .args(json!({"trust":"trusted"}))
+            .config(json!({"permission":"auto", "plugins":{"permissions":{"enabled":true}}}));
+        builder.opts.project_trusted = true;
+        let h = builder.build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "TARGET", path.to_string_lossy().to_string());
         let (ok, err, switching, level): (bool, String, bool, String) = eval(
             &h,
             r#"
-            mare.proc.sandbox.set_current({level='read-only'})
             local ok, err = pcall(S.load, S, nil, TARGET)
             local p = mare.proc.sandbox.current()
             return ok, tostring(err), S:switching(nil), p and p.level or ''
@@ -2456,7 +2500,7 @@ async fn invalid_existing_sandbox_root_warns_and_falls_back_to_the_base_policy()
         )
         .await;
         assert!(ok && !switching, "{err}");
-        assert_eq!(level, "read-only");
+        assert_eq!(level, "workspace-write", "invalid session roots fall back to the enabled permissions preset");
         assert!(notices(&h).await.contains("sandbox mode not restored"));
         assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
         h.shutdown().await;
@@ -2603,6 +2647,97 @@ async fn non_directory_sandbox_ancestor_falls_back_to_the_base_policy() {
         assert!(ok && !switching, "{err}");
         assert_eq!(level, "read-only");
         assert!(notices(&h).await.contains("sandbox mode not restored"));
+        assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn removed_root_in_captured_base_is_pruned_after_lua_setters_fail() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut default_roots = vec![env.cwd.clone()];
+        for path in [
+            Some(std::path::PathBuf::from("/tmp")),
+            Some(std::env::temp_dir()),
+            std::env::var_os("TMPDIR").map(Into::into),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Ok(path) = dunce::canonicalize(path) {
+                default_roots.push(path);
+            }
+        }
+        let mut candidates = vec![std::path::PathBuf::from("/var/tmp")];
+        if let Some(home) = std::env::var_os("HOME") {
+            candidates.push(home.into());
+        }
+        let parent = candidates
+            .into_iter()
+            .filter(|path| path.is_dir())
+            .map(|path| dunce::canonicalize(path).unwrap())
+            .find(|path| !default_roots.iter().any(|root| mare_binding::ossandbox::path_within(path, root)))
+            .expect("a temporary parent outside the default workspace/temp roots");
+        let outside = tempfile::Builder::new().prefix("mare-stale-extra-").tempdir_in(&parent).unwrap();
+        let extra = dunce::canonicalize(outside.path()).unwrap();
+        let extra_text = extra.to_string_lossy().to_string();
+        let mut builder = env
+            .host()
+            .faux(json!([{ "text": "OK" }]))
+            .args(json!({"trust":"trusted"}))
+            .config(json!({"permission":"auto", "plugins":{"permissions":{"enabled":true, "writable":[extra]}}}));
+        builder.opts.project_trusted = true;
+        let h = builder.build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        let current_roots: Vec<String> = eval(&h, "local p=mare.proc.sandbox.current(); return p.writable").await;
+        assert!(
+            current_roots.iter().any(|root| root == &extra_text),
+            "base preset must grant the configured extra: {current_roots:?}"
+        );
+        assert!(
+            !current_roots
+                .iter()
+                .map(std::path::PathBuf::from)
+                .filter(|root| root != &extra)
+                .any(|root| mare_binding::ossandbox::path_within(&extra, &root)),
+            "the extra must not be writable through a workspace/temp parent"
+        );
+        let session_path = env.write_session(
+            "stale-default-root.jsonl",
+            &[
+                msg("m1", None, "user", "TARGET"),
+                json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"read-only"}}),
+            ],
+        );
+        global(&h, "TARGET", session_path.to_string_lossy().to_string());
+        std::fs::remove_dir(&extra).unwrap();
+
+        let (ok, err, switching, level): (bool, String, bool, String) = eval(
+            &h,
+            r#"
+            local setter = mare.proc.sandbox.set_current
+            mare.proc.sandbox.set_current = function(spec)
+                if spec then return nil, 'injected setter failure before mutation' end
+                return setter(spec)
+            end
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            mare.proc.sandbox.set_current = setter
+            local p = mare.proc.sandbox.current()
+            return ok, tostring(err), S:switching(nil), p and p.level or ''
+        "#,
+        )
+        .await;
+        assert!(ok && !switching, "{err}");
+        assert_eq!(level, "workspace-write");
+        assert!(notices(&h).await.contains("no longer exists"));
+        std::fs::create_dir(&extra).unwrap();
+        global(&h, "OUTSIDE", extra.to_string_lossy().to_string());
+        let write_allowed: bool = eval(&h, "return mare.proc.sandbox.check('write', OUTSIDE .. '/new-file')").await;
+        assert!(!write_allowed, "a recreated root omitted during fallback must stay outside the policy");
         assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
         h.shutdown().await;
     })

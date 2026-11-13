@@ -116,7 +116,7 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
             if mare_shared::exec_ctx::current(lua).is_some() {
                 return Err(rt_err("sandbox: cannot snapshot the session policy inside a tool call"));
             }
-            let Some(mut policy) = current(lua) else {
+            let Some(mut policy) = super::session::enforce_ceiling(lua, current(lua)) else {
                 return Ok((Value::Boolean(false), Value::Boolean(false), lua.create_table()?));
             };
             let mut omitted = Vec::new();
@@ -129,9 +129,40 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
                 }
             });
             policy.writable = policy.compute_writable();
+            policy.revalidate().map_err(rt_err)?;
             let spec = Value::Table(policy.to_lua(lua)?);
             let snapshot = Value::UserData(lua.create_userdata(PolicyUd(policy))?);
             Ok((spec, snapshot, lua.create_sequence_from(omitted)?))
+        })?,
+    )?;
+    // _snapshot_policy(spec) -> normalized policy spec, opaque host Policy, and omitted missing
+    // roots. Permissions uses this optional internal session hook to set the configured default
+    // before applying its preset, even if the session service started first with no current policy.
+    let snapshot_cwd = cwd_of.clone();
+    t.set(
+        "_snapshot_policy",
+        lua.create_function(move |lua, spec: Value| {
+            if mare_shared::exec_ctx::current(lua).is_some() {
+                return Err(rt_err("sandbox: cannot snapshot a policy inside a tool call"));
+            }
+            let policy = Policy::from_lua(lua, &spec, &snapshot_cwd(None))?;
+            let Some(mut policy) = super::session::enforce_ceiling(lua, policy) else {
+                return Ok((Value::Boolean(false), Value::Boolean(false), lua.create_table()?));
+            };
+            let mut omitted = Vec::new();
+            policy.extra.retain(|root| {
+                if root_missing(root) {
+                    omitted.push(root.to_string_lossy().into_owned());
+                    false
+                } else {
+                    true
+                }
+            });
+            policy.writable = policy.compute_writable();
+            policy.revalidate().map_err(rt_err)?;
+            let normalized = Value::Table(policy.to_lua(lua)?);
+            let snapshot = Value::UserData(lua.create_userdata(PolicyUd(policy))?);
+            Ok((normalized, snapshot, lua.create_sequence_from(omitted)?))
         })?,
     )?;
     // _restore_snapshot(snapshot) -> normalized policy | false, omitted missing roots. Session

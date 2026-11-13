@@ -254,6 +254,7 @@ return function(D)
 		LIKE = LIKE,
 		win_default = win_default,
 		with_common = with_common,
+		spec_for = spec_for,
 		base_spec = base_spec,
 		is_partial = is_partial,
 		is_network_partial = is_network_partial,

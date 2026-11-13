@@ -6,6 +6,7 @@ return function(D)
 	local Pr = D.presets
 	local RANK, LEVEL, LABEL, DESC = Pr.RANK, Pr.LEVEL, Pr.LABEL, Pr.DESC
 	local emit, set_preset, initial_preset, win_default = Pr.emit, Pr.set_preset, Pr.initial_preset, Pr.win_default
+	local spec_for = Pr.spec_for
 	local SHELL_TOOLS = D.vote.SHELL_TOOLS
 
 	---------------------------------------------------------------------------
@@ -80,11 +81,31 @@ return function(D)
 		return false
 	end
 	local function start()
+		local default_name, default_source = initial_preset()
+		local spec = spec_for(default_name)
+		local watching, watch_err = pcall(ctx.with_service, ctx, "session", function(session)
+			local captured, capture_err = pcall(function()
+				return session:_set_sandbox_default(spec)
+			end)
+			if not captured then
+				ctx:log("warn", "permissions: default sandbox baseline was not captured: " .. tostring(capture_err))
+				if default_name ~= "read-only" then
+					local safe, safe_err = pcall(function()
+						return session:_set_sandbox_default(spec_for("read-only"))
+					end)
+					if not safe then
+						ctx:log("warn", "permissions: read-only sandbox baseline was not captured: " .. tostring(safe_err))
+					end
+				end
+			end
+		end)
+		if not watching then
+			ctx:log("warn", "permissions: session sandbox baseline watcher failed: " .. tostring(watch_err))
+		end
 		if restore_from_session() then
 			return
 		end
-		local name, src = initial_preset()
-		local ok, err = set_preset(name, { source = src })
+		local ok, err = set_preset(default_name, { source = default_source })
 		if not ok then
 			ctx:log("warn", "permissions: " .. tostring(err))
 			set_preset("read-only", { source = "fallback" })

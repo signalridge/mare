@@ -152,61 +152,50 @@ return function(D)
 						0
 					)
 				end
-				if same_state(current, sandbox_base or nil) then
-					pol = current
+				local host_generation = mare.proc.sandbox.generation()
+				local host_policy = mare.proc.sandbox.current()
+				local host_restored, host_fallback, omitted_default, host_snapshot =
+					pcall(restore_sandbox_base, sandbox_base_snapshot or false)
+				if not host_restored then
+					local after = mare.proc.sandbox.current()
+					if
+						mare.proc.sandbox.generation() ~= host_generation
+						or not same_state(host_policy, after)
+					then
+						error(
+							"host sandbox default restore failed after changing policy: " .. tostring(host_fallback),
+							0
+						)
+					end
+					if
+						not same_state(after, sandbox_base or nil)
+						or tostring(host_fallback):find("SANDBOX_INVALID_ROOT", 1, true)
+					then
+						error(
+							"sandbox default policy cannot be confirmed after both restore paths failed: " .. tostring(host_fallback),
+							0
+						)
+					end
+					pol = after
 					emit_changed = false
 					warn(
 						"session sandbox mode not restored: "
 							.. tostring(failure)
-							.. "; default setter failed before mutation; retained the known default policy: "
-							.. tostring(fallback)
+							.. "; Lua and host setters failed before mutation; retained the known default policy: "
+							.. tostring(host_fallback)
 					)
 				else
-					local host_generation = mare.proc.sandbox.generation()
-					local host_policy = mare.proc.sandbox.current()
-					local host_restored, host_fallback, omitted_default, host_snapshot =
-						pcall(restore_sandbox_base, sandbox_base_snapshot or false)
-					if not host_restored then
-						local after = mare.proc.sandbox.current()
-						if
-							mare.proc.sandbox.generation() ~= host_generation
-							or not same_state(host_policy, after)
-						then
-							error(
-								"host sandbox default restore failed after changing policy: " .. tostring(host_fallback),
-								0
-							)
-						end
-						if
-							not same_state(after, sandbox_base or nil)
-							or tostring(host_fallback):find("SANDBOX_INVALID_ROOT", 1, true)
-						then
-							error(
-								"sandbox default policy cannot be confirmed after both restore paths failed: " .. tostring(host_fallback),
-								0
-							)
-						end
-						pol = after
-						emit_changed = false
-						warn(
-							"session sandbox mode not restored: "
-								.. tostring(failure)
-								.. "; Lua and host setters failed before mutation; retained the known default policy: "
-								.. tostring(host_fallback)
-						)
-					else
-						pol = host_fallback
-						sandbox_base = host_fallback or false
-						sandbox_base_snapshot = host_snapshot or false
-						warn(
-							"session sandbox mode not restored: "
-								.. tostring(failure)
-								.. "; restored the default policy through the captured host setter after Lua fallback failed: "
-								.. tostring(fallback)
-						)
-						for _, path in ipairs(omitted_default or {}) do
-							warn("sandbox additional writable directory no longer exists: " .. path)
-						end
+					pol = host_fallback
+					sandbox_base = host_fallback or false
+					sandbox_base_snapshot = host_snapshot or false
+					warn(
+						"session sandbox mode not restored: "
+							.. tostring(failure)
+							.. "; restored the default policy through the captured host PolicyUd snapshot after Lua fallback failed: "
+							.. tostring(fallback)
+					)
+					for _, path in ipairs(omitted_default or {}) do
+						warn("sandbox additional writable directory no longer exists: " .. path)
 					end
 				end
 			else
@@ -731,6 +720,17 @@ return function(D)
 		)
 		ctx:emit("sandbox/changed", { policy = pol })
 		return pol
+	end
+	-- Optional internal hook for the permissions plugin: set the host's configured baseline before
+	-- applying its initial preset, even when the session service was loaded first with no policy.
+	function session._set_sandbox_default(_, _, spec)
+		local policy, snapshot, omitted = mare.proc.sandbox._snapshot_policy(spec)
+		sandbox_base = policy or false
+		sandbox_base_snapshot = snapshot or false
+		for _, path in ipairs(omitted) do
+			warn("sandbox additional writable directory no longer exists: " .. path)
+		end
+		return true
 	end
 	ctx:on("llm/model-changed", function(ev)
 		if S.file and ev.model and not restoring_model then
