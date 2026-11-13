@@ -515,7 +515,8 @@ return function(deps)
 			for t, l in ipairs(lists) do
 				local rows = picker_rows(l, st)
 				rowsets[t] = rows
-				local items, map = picker_items(rows, opts.fixed or t == 2, st.limit, false, more[t], look, unsupported[t])
+				local items, map =
+					picker_items(rows, opts.fixed or t == 2, st.limit, false, more[t], look, unsupported[t])
 				maps[t] = map
 				local sel = 1
 				for i, a in pairs(map) do
