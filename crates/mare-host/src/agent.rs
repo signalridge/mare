@@ -297,6 +297,11 @@ fn lift_approved(
 ///       messages = {...} (fork history), plugins_only = bool}
 fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
     let prompt: String = opts.get("prompt")?;
+    let (scope, reservation) = lua
+        .app_data_ref::<crate::agent_tree::Scope>()
+        .ok_or_else(|| rt_err("agent tree unavailable"))?
+        .reserve()
+        .map_err(rt_err)?;
     let cwd: PathBuf = opts.get::<Option<String>>("cwd")?.map(PathBuf::from).unwrap_or_else(|| {
         lua.globals()
             .get::<Table>("mare")
@@ -384,7 +389,7 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
         spec["agent_label"] = l;
     }
     let (steer_tx, mut steer_rx) = mpsc::unbounded_channel::<String>();
-    let cancel = CancellationToken::new();
+    let cancel = scope.cancel.clone();
     let cancel2 = cancel.clone();
     // A child agent gets its own VM, owned by its own thread + single-threaded runtime (the
     // actor model again); it talks to the parent only through Send channels.
@@ -394,9 +399,13 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
     std::thread::Builder::new()
         .name("mare-agent".into())
         .spawn(move || {
+            let _reservation = reservation;
             let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(rt) => rt,
                 Err(e) => {
+                    if let Some(mut transcript) = transcript {
+                        let _ = transcript.close(false);
+                    }
                     if let Some(tx) = &lifecycle {
                         let _ = tx.send(ChildEvent::End {
                             id: child_id,
@@ -411,8 +420,14 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
             };
             let local = tokio::task::LocalSet::new();
             let approvals = lifecycle.clone();
-            let res: Result<serde_json::Value, String> = local.block_on(&rt, async move {
-                let host = Host::new_child(
+            let cleanup_scope = scope.clone();
+            let transcript = transcript.map(|t| std::rc::Rc::new(std::cell::RefCell::new(t)));
+            let cleanup_transcript = transcript.clone();
+            let mut res: Result<serde_json::Value, String> = local.block_on(&rt, async move {
+                if cancel2.is_cancelled() {
+                    return Err("cancelled".into());
+                }
+                let startup = Host::new_child(
                     HostOptions {
                         cwd,
                         mode: mare_shared::ui::Mode::Child,
@@ -424,10 +439,13 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
                     },
                     parent_policy,
                     carried,
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-                let transcript = transcript.map(|t| std::rc::Rc::new(std::cell::RefCell::new(t)));
+                    scope.clone(),
+                );
+                let host = tokio::select! {
+                    biased;
+                    _ = cancel2.cancelled() => return Err("cancelled".into()),
+                    host = startup => host.map_err(|e| e.to_string())?,
+                };
                 if let Some(t) = &transcript {
                     crate::child_transcript::install(&host, t.clone()).map_err(|e| e.to_string())?;
                 }
@@ -456,11 +474,12 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
                     "tools": spec.get("tools").cloned().unwrap_or(serde_json::Value::Null),
                 });
                 let r = tokio::select! {
-                    r = host.prompt(&prompt, opts) => r.map_err(|e| e.to_string()),
+                    biased;
                     _ = cancel2.cancelled() => {
                         let _ = host.abort().await;
                         Err("cancelled".to_string())
-                    }
+                    },
+                    r = host.prompt(&prompt, opts) => r.map_err(|e| e.to_string()),
                 };
                 steer_task.abort();
                 let persist_error = host.service_table("agent").and_then(|svc| {
@@ -474,12 +493,17 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
                 if let Some(error) = persist_error {
                     return Err(format!("child transcript persistence failed: {error}"));
                 }
-                if let Some(t) = transcript {
-                    let ok = r.as_ref().is_ok_and(|v| v.get("error").is_none_or(serde_json::Value::is_null));
-                    t.borrow_mut().close(ok).map_err(|e| format!("closing child transcript: {e:#}"))?;
-                }
                 r
             });
+            local.block_on(&rt, cleanup_scope.drain());
+            if let Some(t) = cleanup_transcript {
+                let ok = res.as_ref().is_ok_and(|v| v.get("error").is_none_or(serde_json::Value::is_null));
+                if let Err(e) = t.borrow_mut().close(ok)
+                    && res.is_ok()
+                {
+                    res = Err(format!("closing child transcript: {e:#}"));
+                }
+            }
             if let Some(tx) = &lifecycle {
                 let ok = res.as_ref().is_ok_and(|v| v.get("error").is_none_or(serde_json::Value::is_null));
                 let _ = tx.send(ChildEvent::End {

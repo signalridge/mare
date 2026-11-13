@@ -13,6 +13,7 @@ use mare_plugin::Mode;
 use mare_shared::ui::UiShared;
 
 pub mod agent;
+mod agent_tree;
 mod approvals;
 mod child_params;
 mod child_transcript;

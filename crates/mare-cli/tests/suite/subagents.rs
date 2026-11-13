@@ -1850,3 +1850,85 @@ async fn cancelling_child_clears_its_pending_parent_approval() {
     })
     .await
 }
+
+#[tokio::test]
+async fn core_agent_admission_and_shutdown_cover_unawaited_children() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([{ "text": "done", "delay_ms": 60000 }]))
+            .config(json!({"agents":{"max_active":1,"max_depth":1}}))
+            .build()
+            .await;
+        let rejected: bool = eval(
+            &h,
+            r#"
+            CHILD = mare.agent.spawn({prompt="wait", no_session=true})
+            local ok, err = pcall(mare.agent.spawn, {prompt="over capacity", no_session=true})
+            return not ok and tostring(err):find("agent_capacity_limit", 1, true) ~= nil
+        "#,
+        )
+        .await;
+        assert!(rejected);
+        tokio::time::timeout(std::time::Duration::from_secs(10), h.shutdown()).await.unwrap();
+        let closed: bool = eval(
+            &h,
+            r#"
+            local ok, err = pcall(mare.agent.spawn, {prompt="after close", no_session=true})
+            return not ok and tostring(err):find("agent_tree_closed", 1, true) ~= nil
+        "#,
+        )
+        .await;
+        assert!(closed);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn shutdown_drains_real_grandchildren_and_child_config_cannot_raise_depth() {
+    local(async {
+        let env = TestEnv::new().await;
+        let pdir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(
+            pdir.join("tree-probe.lua"),
+            r#"
+          return {name="tree-probe", apply=function(ctx)
+            if mare.mode ~= "child" then return end
+            local depth = mare.config.probe_depth or 1
+            ctx:on("agent/start", function()
+              local ok, err = pcall(mare.agent.spawn, {prompt="descendant", no_session=true,
+                config={probe_depth=depth+1, agents={max_active=999,max_depth=999}}})
+              if not ok then
+                assert(tostring(err):find("agent_depth_limit",1,true))
+                assert(mare.fs.write(mare.cwd .. "/depth-rejected", "yes"))
+              end
+            end)
+            ctx:on("app/shutdown", function()
+              assert(mare.fs.write(mare.cwd .. "/closed-" .. depth, "yes"))
+            end)
+          end}
+        "#,
+        )
+        .unwrap();
+        let h = env
+            .host()
+            .faux(json!([{ "text": "done", "delay_ms": 60000 }]))
+            .config(json!({"agents":{"max_active":4,"max_depth":2}}))
+            .build()
+            .await;
+        exec(&h, "CHILD = mare.agent.spawn({prompt='root child',no_session=true})").await;
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !env.cwd.join("depth-rejected").exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), h.shutdown()).await.unwrap();
+        assert!(env.cwd.join("closed-1").exists());
+        assert!(env.cwd.join("closed-2").exists());
+    })
+    .await;
+}

@@ -24,7 +24,7 @@ impl Host {
     }
 
     pub async fn with_ui(opts: HostOptions, ui: Arc<UiShared>) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, ui, None, None, None).await
+        Self::with_ui_inherited(opts, ui, None, None, None, None).await
     }
 
     /// For the interactive frontend: signal when package installation would start, then wait for
@@ -34,15 +34,16 @@ impl Host {
         ui: Arc<UiShared>,
         before_install: tokio::sync::oneshot::Sender<InstallStart>,
     ) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, ui, None, Some(before_install), None).await
+        Self::with_ui_inherited(opts, ui, None, Some(before_install), None, None).await
     }
 
     pub(crate) async fn new_child(
         opts: HostOptions,
         ceiling: Option<mare_binding::ossandbox::Policy>,
         carried: mare_shared::carry::Carried,
+        scope: crate::agent_tree::Scope,
     ) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, UiShared::new(), Some(ceiling), None, Some(carried)).await
+        Self::with_ui_inherited(opts, UiShared::new(), Some(ceiling), None, Some(carried), Some(scope)).await
     }
 
     async fn with_ui_inherited(
@@ -51,6 +52,7 @@ impl Host {
         ceiling: Option<Option<mare_binding::ossandbox::Policy>>,
         before_install: Option<tokio::sync::oneshot::Sender<InstallStart>>,
         carried: Option<mare_shared::carry::Carried>,
+        scope: Option<crate::agent_tree::Scope>,
     ) -> Result<Arc<Self>> {
         let lua = lua::new_lua()?;
         let env = Env {
@@ -77,6 +79,7 @@ impl Host {
             }
             mare_shared::lua::restore_config_fns(&lua, mare.get::<mlua::Value>("config")?)?;
         }
+        lua.set_app_data(scope.unwrap_or_else(|| crate::agent_tree::Scope::root(&opts.config)));
         agent::install(&lua, &mare)?;
         mare.set("trusted", opts.project_trusted)?;
         // --no-user-plugins: built-in plugins only; packages' skills, prompts, themes and types
@@ -103,6 +106,9 @@ impl Host {
             opts.config.clone()
         };
         mare_shared::profile::record("init.lua", t_init.elapsed());
+        if let Some(scope) = lua.app_data_ref::<crate::agent_tree::Scope>() {
+            scope.configure(&config);
+        }
         // packages (SPEC §3.3): extras.json renames, missing packages installed before plugins
         // load; enabled packages that cannot load prevent an incomplete first request.
         let cancel = tokio_util::sync::CancellationToken::new();
@@ -277,6 +283,10 @@ impl Host {
     }
 
     pub async fn shutdown(&self) {
+        let scope = self.lua().app_data_ref::<crate::agent_tree::Scope>().map(|s| s.clone());
+        if let Some(scope) = scope {
+            scope.drain().await;
+        }
         // package operations (git) the host started stop now (SPEC §3.3: cancellable)
         self.cancel.cancel();
         self.kernel.emit("app/shutdown", MultiValue::new()).await;

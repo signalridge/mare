@@ -3,6 +3,12 @@
 
 mare.agent = {}
 --- Run an independent agent loop in a new VM + thread.
+--- Root config `agents.max_active` (default 16) bounds all live descendant threads, including
+--- startup/shutdown; `agents.max_depth` (default 4) bounds edges from the root (zero disables
+--- children). Descendants cannot override these limits. Admission errors contain
+--- `agent_capacity_limit`, `agent_depth_limit`, or `agent_tree_closed`.
+--- cancel() cancels this child and its descendants. Host shutdown closes admission and waits
+--- for all descendant cleanup; cancellation is cooperative, not forced OS-thread termination.
 --- The sub-agent's prompt (SPEC §5.5, its VM's agent layer): `persona` replaces the identity
 --- (interpolated), `sections` adds or shadows sections ({name, order, text, tag?, raw?,
 --- interpolate?, complete?}, text a string) for this sub-agent only, `system` is the whole prompt
