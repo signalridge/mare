@@ -50,6 +50,8 @@ pub struct CheckpointGeneration {
     pub lock_len: i64,
 }
 
+type CheckpointColumns = (Option<i64>, Option<i64>, i64, i64, i64, i64, i64, i64);
+
 #[cfg(test)]
 thread_local! {
     static AFTER_BUILD_SCAN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
@@ -637,7 +639,7 @@ impl Index {
             for path in &paths {
                 let key = norm(path);
                 let before = scan::source_generation(path).ok();
-                match scan::parse_full(&path) {
+                match scan::parse_full(path) {
                     Ok(Some(row)) => {
                         parsed_rows.push(row.clone());
                         if seen.insert(row.id.clone()) {
@@ -906,7 +908,7 @@ impl Index {
     /// The resume checkpoint recorded for a session file, bound to the generation whose prefix
     /// was verified. A stale checkpoint or one beyond the current indexed watermark is ignored.
     pub fn checkpoint(&self, path: &Path) -> Result<Option<crate::Checkpoint>> {
-        let r: Option<(Option<i64>, Option<i64>, i64, i64, i64, i64, i64, i64)> = self
+        let r: Option<CheckpointColumns> = self
             .conn
             .query_row(
                 "SELECT verified_len, verified_mtime, indexed_len, indexed_dev, indexed_ino, \
@@ -948,16 +950,15 @@ impl Index {
     ) -> Result<()> {
         self.update(path, None)?;
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(row) = by_path(&tx, &norm(path))? {
-            if checkpoint_anchor_holds(c.len, c.mtime_ns, &row)
-                && generation_matches_row(generation, &row)
-                && checkpoint_generation(path).is_ok_and(|current| current == generation)
-            {
-                tx.execute(
-                    "UPDATE sessions SET verified_len = ?2, verified_mtime = ?3 WHERE path = ?1",
-                    params![norm(path), c.len as i64, c.mtime_ns as i64],
-                )?;
-            }
+        if let Some(row) = by_path(&tx, &norm(path))?
+            && checkpoint_anchor_holds(c.len, c.mtime_ns, &row)
+            && generation_matches_row(generation, &row)
+            && checkpoint_generation(path).is_ok_and(|current| current == generation)
+        {
+            tx.execute(
+                "UPDATE sessions SET verified_len = ?2, verified_mtime = ?3 WHERE path = ?1",
+                params![norm(path), c.len as i64, c.mtime_ns as i64],
+            )?;
         }
         tx.commit()?;
         Ok(())
