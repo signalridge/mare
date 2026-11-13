@@ -183,6 +183,12 @@ impl<W: Write> Plain<'_, W> {
                 }
             }
             UiCmd::Select { title, items, selected, kind, body, reply, tabs, tab, .. } => {
+                if self.pending.is_some() {
+                    // Plain mode has one response slot. Don't drop an older question by
+                    // replacing it with a later dialog that arrived before EOF was observed.
+                    let _ = reply.send(None);
+                    return;
+                }
                 // a tabbed select asks about its first (or initial) tab's items
                 let items = if items.is_empty() {
                     tabs.into_iter().nth(tab).map(|t| t.items).unwrap_or_default()
@@ -218,6 +224,10 @@ impl<W: Write> Plain<'_, W> {
                 self.pending = Some(Pending::Select { n: items.len(), default: selected, confirm, reply });
             }
             UiCmd::Input { title, secret, reply, .. } => {
+                if self.pending.is_some() {
+                    let _ = reply.send(None);
+                    return;
+                }
                 if secret {
                     self.say("(this terminal can't hide what you type)");
                 }
@@ -395,7 +405,7 @@ mod tests {
     use mare_shared::ui::Mode;
 
     #[tokio::test(flavor = "current_thread")]
-    async fn eof_cancels_pending_and_later_questions() {
+    async fn eof_cancels_pending_and_queued_questions_without_losing_replies() {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let dir = tempfile::tempdir().unwrap();
@@ -416,34 +426,30 @@ mod tests {
                 tx.send(UiCmd::Input { title: "input".into(), placeholder: "".into(), secret: false, reply: input_tx })
                     .unwrap();
                 let (select_tx, select_rx) = oneshot::channel();
-                let later = tokio::task::spawn_local(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    tx.send(UiCmd::Select {
-                        title: "select".into(),
-                        title_right: vec![],
-                        split: Default::default(),
-                        items: vec![],
-                        selected: 0,
-                        filter: String::new(),
-                        tabs: vec![],
-                        tab: 0,
-                        kind: "list".into(),
-                        keys: vec![],
-                        body: vec![],
-                        vim: false,
-                        highlight: None,
-                        reply: select_tx,
-                        token: 0,
-                    })
-                    .unwrap();
-                });
+                tx.send(UiCmd::Select {
+                    title: "select".into(),
+                    title_right: vec![],
+                    split: Default::default(),
+                    items: vec![],
+                    selected: 0,
+                    filter: String::new(),
+                    tabs: vec![],
+                    tab: 0,
+                    kind: "list".into(),
+                    keys: vec![],
+                    body: vec![],
+                    vim: false,
+                    highlight: None,
+                    reply: select_tx,
+                    token: 0,
+                })
+                .unwrap();
                 let mut out = Vec::new();
                 let finished = tokio::time::timeout(
                     std::time::Duration::from_secs(3),
                     drive(host.clone(), ui, rx, &b""[..], &mut out, None, false),
                 )
                 .await;
-                later.await.unwrap();
                 assert_eq!(input_rx.await.unwrap(), None, "EOF is not the input string q");
                 finished.expect("plain frontend stalled after EOF");
                 assert!(select_rx.await.unwrap().is_none(), "a question arriving after EOF must cancel");
