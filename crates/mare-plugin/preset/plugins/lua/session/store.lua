@@ -632,7 +632,9 @@ return function(D)
 				end
 				if wrote then
 					local c = {}
-					for k, v in pairs(b) do c[k] = v end
+					for k, v in pairs(b) do
+						c[k] = v
+					end
 					c.data, c.attachment = nil, name
 					content[i], moved = c, true
 				end

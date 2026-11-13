@@ -366,7 +366,8 @@ return function(D)
 		then
 			return nil
 		end
-		local ref = state.default_model and self:resolve(caller, state.default_model) == m and state.default_model or m.ref
+		local ref = state.default_model and self:resolve(caller, state.default_model) == m and state.default_model
+			or m.ref
 		state.model = m.ref
 		if state.params[m.ref] then
 			state.params[m.ref].effort = nil

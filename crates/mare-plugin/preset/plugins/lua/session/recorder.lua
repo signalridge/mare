@@ -117,7 +117,8 @@ return function(D)
 			return true
 		end
 		local ok, err = add({
-			type = "custom", kind = "agent/run-end",
+			type = "custom",
+			kind = "agent/run-end",
 			data = { session_id = S.id, run_id = ev.run_id, leaf = S.leaf },
 			timestamp = mare.task.now(),
 		}, nil, true)

@@ -31,7 +31,12 @@ return function(D)
 				"agent/persist",
 				{ message = rec.msg, durable = durable or nil, _session_owner = record_owner }
 			)
-		elseif rec.kind == "request" or rec.kind == "request-end" or rec.kind == "request-aborted" or rec.kind == "run-end" then
+		elseif
+			rec.kind == "request"
+			or rec.kind == "request-end"
+			or rec.kind == "request-aborted"
+			or rec.kind == "run-end"
+		then
 			local p = table.copy(rec.payload)
 			p.durable = durable or nil
 			p._session_owner = record_owner
