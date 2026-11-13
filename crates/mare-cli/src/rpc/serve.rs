@@ -316,6 +316,9 @@ async fn serve_inner<R, W>(
             },
             _ = &mut term => {
                 signaled = true;
+                if primary {
+                    crate::signals::begin_forceable_shutdown(0);
+                }
                 break;
             }
         };

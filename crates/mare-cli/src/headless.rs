@@ -349,12 +349,13 @@ pub async fn run(
                     interrupts += 1;
                     forced = Some(Outcome::Interrupted);
                     if interrupts == 1 {
+                        crate::signals::begin_forceable_shutdown(130);
                         eprintln!("mare: interrupted — cancelling the turn (interrupt again to exit)");
                         if abort.is_none() {
                             abort = Some(schedule_abort(host.clone()));
                         }
                     } else {
-                        break Err(anyhow::anyhow!("interrupted"));
+                        crate::signals::force_exit_now(130);
                     }
                 }
                 // --timeout: cancel the turn like an interrupt, then report exit code 4
@@ -367,6 +368,7 @@ pub async fn run(
                 }
                 // SIGTERM/SIGHUP: stop the turn, then shut down normally (plugins get app/shutdown)
                 _ = &mut term => {
+                    crate::signals::begin_forceable_shutdown(1);
                     rx.close();
                     let _ = host.abort().await;
                     break Err(anyhow::anyhow!("terminated by signal"));

@@ -1351,7 +1351,7 @@ mare.plugin("permissions", {
 | RPC | 宿主收到 `status/changed` 通知 | 自己写的程序 |
 
 - **shell 回调的执行规则**：放在后台运行，不阻塞 agent；同一个 hook 的多次触发会合并，最多每 `throttle_ms` 执行一次，而且只执行最新的状态；状态和 `message` 都没变时不触发；超时就结束进程；失败只记日志；
-- **`exit` 一定会触发**：`/quit`、`Ctrl+D`、按两次 `Ctrl+C`、headless 跑完、收到 SIGTERM 或 SIGHUP 时都触发，并且会等 `exit` 回调执行完（有超时）再退出；
+- **`exit` 一定会触发**：正常退出时，`/quit`、`Ctrl+D`、按两次 `Ctrl+C`、headless 跑完、收到 SIGTERM 或 SIGHUP 都会触发 `exit`，并且会等 `exit` 回调执行完（有超时）再退出。进程收到 SIGINT 或 SIGTERM 后先走正常清理；清理期间再次收到其中一个信号就立即强退；从开始清理起最多等 5 秒，超时也强退。强退会跳过尚未完成的回调和析构，以保证阻塞输出或卡住的运行时不能挡住退出（照 Codex `app-server/src/lib.rs:195-240` 的 Forceable 信号升级和 dsh `apps/cli/src/process-shutdown.ts:1-77`）；
 - 回调都在 `init.lua` 里配置，可以用 Lua 写条件，比如只在 herdr 里启用。
 
 #### 三、例子：接入 herdr（只需要配置，不需要插件）
@@ -2017,13 +2017,13 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 | 9. compaction 进行中 | 取消压缩，会话保持原样，**不弹错误提示** | 同 Esc | 忽略 | Kimi `cancelCompaction`、Claude Code（取消压缩不再报错） |
 | 10. 有后台任务时退出 | — | 两次 Ctrl+C 不直接退出，而是弹窗列出后台任务：“全部停止并退出 / 取消” | 同样确认 | Claude Code（两次按键结束后台代理）、第 8.1 节 exit guard |
 | 11. 多行输入 | 同状态 2（不清空，不换行） | 同状态 2 | 向后删一个字符 | 不做 vi 模式（第 5.3 节以后再做） |
-| 12. headless 或 print 模式 | — | 第一次 SIGINT 结束本轮并写出 `settled`，第二次立即退出，退出码 130 | — | Codex `exec/src/lib.rs:881`、Claude Code `-p` |
+| 12. headless 或 print 模式 | — | 第一次 SIGINT 取消本轮，正常结束时写出 `settled` 并清理；清理期间第二次 SIGINT 立即强退，退出码 130 | — | Codex `exec/src/lib.rs:881`、Claude Code `-p`；清理升级照 Codex `app-server/src/lib.rs:195-240`、dsh `apps/cli/src/process-shutdown.ts:1-77` |
 
 **另外**：
 - **活动区有选区时 Ctrl+C 复制选区**，不清草稿、不中断（照 jcode `input.rs:2689`）；
 - **中断之后**：已经输出的半截回答保留并标成 `interrupted`，没跑完的工具调用补上“已中断”的结果；下一轮开头给模型一条 `<turn_aborted>` 说明（照 Codex `core/src/context/turn_aborted.rs:29`），**界面上不显示这条内部标记**（它所在的位置显示一行 `⎿ Interrupted`，实时和恢复会话重放时一样，每个被中断的轮次一行），也不显示 shell 的内部起止标记（2026-11-09 实测发现会漏出 `__MARE_BASH_START_…__` 和原始的 `<turn_aborted>` 标签）；
 - **底部提示**：模型输出期间显示 “esc to interrupt”；准备退出期间显示 “Press Ctrl+C again to exit”；停止工具期间显示 “stopping… (Ctrl+C again to force)”；
-- **卡住的子进程不能挡住退出**：退出时每个插件的退出钩子最多 2 秒，整体最多 4 秒；`job:stop` 等不到进程组清空就返回 `stop_unconfirmed`，照常退出并记日志（第 3.6 节第五部分）。
+- **卡住的子进程不能挡住退出**：退出时每个插件的退出钩子最多 2 秒，整体最多 4 秒；`job:stop` 等不到进程组清空就返回 `stop_unconfirmed`，照常退出并记日志（第 3.6 节第五部分）。进程级 SIGINT/SIGTERM 清理另有 5 秒截止；截止和再次信号都在运行时外强退，因此同步卡住的终端输出也不能挡住它。
 
 ## 7. 里程碑（只算核心）
 
