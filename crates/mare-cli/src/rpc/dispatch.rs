@@ -305,8 +305,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::HOOKS_SUBSCRIBE => {
             let hp: proto::HooksSubscribeParams = params_req(p).map_err(invalid)?;
-            if !conn.caps.borrow().hooks && hp.hooks.iter().any(|h| h.event == "net/approval") {
-                return Err(invalid("net/approval subscription requires capabilities.hooks".into()));
+            if !conn.caps.borrow().hooks && !hp.hooks.is_empty() {
+                return Err(invalid("hooks.subscribe requires capabilities.hooks".into()));
             }
             if let Some(h) = hp.hooks.iter().find(|h| mare_kernel::Kernel::is_private_event(&h.event)) {
                 return Err(invalid(format!("private provider hook cannot be subscribed over RPC: {}", h.event)));

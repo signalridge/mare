@@ -105,11 +105,7 @@ pub(super) fn subscribe_hook(conn: &Rc<Conn>, h: proto::HookSpec) -> mlua::Resul
                 return if policy { deny(&lua, "disconnected") } else { Ok(Value::Nil) };
             };
             if !conn.caps.borrow().hooks {
-                return if event == "net/approval" {
-                    deny(&lua, "capabilities.hooks is required")
-                } else {
-                    Ok(Value::Nil)
-                };
+                return if policy { deny(&lua, "capabilities.hooks is required") } else { Ok(Value::Nil) };
             }
             let mut jargs = vec![];
             for a in args {

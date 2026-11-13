@@ -470,6 +470,128 @@ mod tests {
         }).await;
     }
 
+    #[tokio::test]
+    async fn rpc_policy_hooks_require_the_hooks_capability_and_fail_closed_if_withdrawn() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let host = Host::new(mare_host::HostOptions {
+                    cwd: dir.path().to_owned(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
+                    load_init: false,
+                    project_trusted: false,
+                    args: json!({"no_session":true}),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+                let (client, server) = tokio::io::duplex(65536);
+                let (sr, sw) = tokio::io::split(server);
+                let h = host.clone();
+                let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
+                let (cr, mut cw) = tokio::io::split(client);
+                let mut cr = BufReader::new(cr);
+
+                rpc_send(
+                    &mut cw,
+                    json!({
+                        "jsonrpc":"2.0","id":1,"method":"initialize",
+                        "params":{"capabilities":{"hooks":false}}
+                    }),
+                )
+                .await;
+                loop {
+                    if rpc_read(&mut cr).await["id"] == 1 {
+                        break;
+                    }
+                }
+                let tool_before_listeners = host.kernel.listener_count("tool/before");
+
+                // No event name is a special case: a nonempty subscription requires the declared
+                // callback capability, including policy-class events other than net/approval.
+                rpc_send(
+                    &mut cw,
+                    json!({
+                        "jsonrpc":"2.0","id":2,"method":"hooks.subscribe",
+                        "params":{"hooks":[{"event":"tool/before","mode":"emit"}]}
+                    }),
+                )
+                .await;
+                loop {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["id"] == 2 {
+                        assert!(msg.get("error").is_some(), "{msg}");
+                        break;
+                    }
+                }
+                assert_eq!(host.kernel.listener_count("tool/before"), tool_before_listeners);
+
+                rpc_send(
+                    &mut cw,
+                    json!({
+                        "jsonrpc":"2.0","id":3,"method":"initialize",
+                        "params":{"capabilities":{"hooks":true}}
+                    }),
+                )
+                .await;
+                loop {
+                    if rpc_read(&mut cr).await["id"] == 3 {
+                        break;
+                    }
+                }
+                rpc_send(
+                    &mut cw,
+                    json!({
+                        "jsonrpc":"2.0","id":4,"method":"hooks.subscribe",
+                        "params":{"hooks":[{"event":"tool/before","mode":"emit"}]}
+                    }),
+                )
+                .await;
+                loop {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["id"] == 4 {
+                        assert!(msg.get("error").is_none(), "{msg}");
+                        break;
+                    }
+                }
+
+                // Revoking the capability after registration cannot turn the policy callback into
+                // `nil`/abstain; the listener must refuse the protected operation.
+                rpc_send(
+                    &mut cw,
+                    json!({
+                        "jsonrpc":"2.0","id":5,"method":"initialize",
+                        "params":{"capabilities":{"hooks":false}}
+                    }),
+                )
+                .await;
+                loop {
+                    if rpc_read(&mut cr).await["id"] == 5 {
+                        break;
+                    }
+                }
+                let lua = host.lua();
+                let call = mare_shared::lua::json_to_lua(
+                    &lua,
+                    &json!({"id":"c1","name":"bash","arguments":{"command":"true"}}),
+                )
+                .unwrap();
+                let info = mare_shared::lua::json_to_lua(&lua, &json!({"side_effect":"write"})).unwrap();
+                let verdict = mare_shared::lua::json_to_lua(&lua, &json!({"reason":"must be refused"})).unwrap();
+                let vote =
+                    host.kernel.policy("tool/before", MultiValue::from_vec(vec![call, info, verdict])).await.unwrap();
+                assert_eq!(vote.get::<String>("decision").unwrap(), "deny", "{vote:?}");
+                assert!(vote.get::<String>("reason").unwrap().contains("capabilities.hooks"), "{vote:?}");
+
+                drop(cw);
+                server_task.abort();
+                let _ = server_task.await;
+                host.shutdown().await;
+            })
+            .await;
+    }
+
     struct FlushFails;
     impl AsyncWrite for FlushFails {
         fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
