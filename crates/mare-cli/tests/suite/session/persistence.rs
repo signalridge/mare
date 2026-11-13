@@ -38,7 +38,8 @@ async fn pending_records_refuse_replay_after_session_provider_reload() {
         let h = env.host().faux(json!([{ "text": "OLD" }, { "text": "NEW" }])).build().await;
         expose(&h);
         h.prompt("OPEN-OLD", json!({})).await.unwrap();
-        let (old_path, old_generation): (String, String) = eval(&h, "local i = S:info(nil); return i.path, i.generation").await;
+        let (old_id, old_path, old_generation): (String, String, String) =
+            eval(&h, "local i = S:info(nil); return i.id, i.path, i.generation").await;
         exec(&h, r#"
             FAIL_OLD = true
             C:on('agent/persist', function() if FAIL_OLD then return {error='old disk failure'} end end, {priority=1000})
@@ -51,6 +52,12 @@ async fn pending_records_refuse_replay_after_session_provider_reload() {
         assert_ne!(old_generation, new_generation);
         exec(&h, "FAIL_OLD = false; assert(NEW_S:record(nil, 'probe', {}, {persist=true}))").await;
         let new_path: String = eval(&h, "return NEW_S:info(nil).path").await;
+        global(&h, "OLD_ID", old_id);
+        exec(&h, r#"
+            local generation = NEW_S:info(nil).generation
+            local replacement = setmetatable({info=function() return {id=OLD_ID, generation=generation} end}, {__index=NEW_S})
+            C:provide('session', replacement)
+        "#).await;
         h.prompt("NEXT", json!({})).await.unwrap();
         let error: String = eval(&h, "return tostring(A:persist_error(nil))").await;
         assert!(error.contains("different session generation"), "{error}");
