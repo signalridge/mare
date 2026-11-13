@@ -118,6 +118,7 @@ async fn unavailable_protection_is_partial_without_a_separate_approval() {
         )
         .await;
         exec(&h, VOTE).await;
+        global(&h, "J", h.service_table("jobs").unwrap());
         let (allow, ask, deny): (String, String, String) = eval(
             &h,
             r#"
@@ -126,24 +127,41 @@ async fn unavailable_protection_is_partial_without_a_separate_approval() {
         )
         .await;
         assert_eq!((allow.as_str(), ask.as_str(), deny.as_str()), ("allow", "ask", "deny"));
-        let (content, enforcement, prompts, background, background_enforcement): (String, String, i64, String, String) = eval(
-            &h,
-            r#"
+        let (content, enforcement, prompts, background, background_enforcement): (String, String, i64, String, String) =
+            eval(
+                &h,
+                r#"
+            local tool = mare.os == "windows" and "powershell" or "bash"
+            local foreground = mare.os == "windows"
+              and "Set-Content -NoNewline -Path partial-marker -Value ordinary"
+              or "printf ordinary > partial-marker"
+            local background = mare.os == "windows"
+              and "Set-Content -NoNewline -Path partial-background-marker -Value background"
+              or "printf background > partial-background-marker"
             local prompts = 0
-            local r = T:execute(nil, { id = "partial", name = "bash", arguments = { command = "printf ordinary > partial-marker" } }, {
+            local r = T:execute(nil, { id = "partial", name = tool, arguments = { command = foreground } }, {
               approve = function() prompts = prompts + 1; return { decision = "deny" } end,
             })
-            local bg = T:execute(nil, { id = "partial-bg", name = "bash", arguments = {
-              command = "printf background > partial-background-marker", run_in_background = true
+            local bg = T:execute(nil, { id = "partial-bg", name = tool, arguments = {
+              command = background, run_in_background = true
             } }, { approve = function() prompts = prompts + 1; return { decision = "deny" } end })
+            assert(r.details.code == 0, tostring(r.content))
+            local job = assert(J:get(nil, bg.details.job_id))
+            local done = job.handle:wait({ timeout_ms = 10000 })
+            assert(done.state == "exited" and done.code == 0, tostring(bg.content))
             return tostring(r.content), tostring(r.details.sandbox.enforcement), prompts,
               tostring(bg.content), tostring(bg.details.sandbox.enforcement)"#,
-        )
-        .await;
+            )
+            .await;
         assert_eq!(enforcement, "partial");
         assert!(content.contains("PARTIAL") && content.contains("fs_protect"), "{content}");
         assert_eq!(prompts, 0, "a protection gap does not request approval");
-        assert!(env.cwd.join("partial-marker").exists(), "{content}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("partial-marker")).unwrap(), "ordinary", "{content}");
+        assert_eq!(
+            std::fs::read_to_string(env.cwd.join("partial-background-marker")).unwrap(),
+            "background",
+            "{background}"
+        );
         assert!(background.contains("PARTIAL") && background.contains("fs_protect"), "{background}");
         assert_eq!(background_enforcement, "partial", "{background}");
         h.shutdown().await;

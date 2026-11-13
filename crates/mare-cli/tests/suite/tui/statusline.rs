@@ -214,10 +214,15 @@ async fn a_four_method_compact_replacement_preserves_the_statusline_after_a_repl
 async fn a_narrow_status_bar_keeps_the_mode_badge() {
     local(async {
         let mut t = Term::new(json!([]), 30, 12).await;
-        t.until("the status bar", |s| s.contains("READ")).await;
+        let label = if cfg!(windows) { "PARTIAL" } else { "READ" };
+        let capsule = format!(" {label} ");
+        t.until("the status bar", |s| {
+            s.lines().rfind(|l| !l.trim().is_empty()).is_some_and(|bar| bar.contains(&capsule))
+        })
+        .await;
         let s = t.screen();
         let last = s.lines().rfind(|l| !l.trim().is_empty()).unwrap_or_default();
-        assert!(last.contains("READ"), "{s}");
+        assert!(last.contains(&capsule), "{s}");
         assert!(mare_shared::style::str_width(last.trim_end()) <= 30, "{s}");
     })
     .await
@@ -246,15 +251,17 @@ async fn the_status_bar_shows_changed_files_from_git() {
     .await
 }
 
-/// /statusline toggles a segment and remembers it: hiding the mode capsule removes READ/AUTO
+/// /statusline toggles a segment and remembers it: hiding removes the platform mode capsule
 /// from the status bar. The bar is the bottom row: the welcome notice above it also names the
 /// permission mode and only fades after several seconds, so the whole screen can't be the judge.
 #[tokio::test]
 async fn statusline_picker_hides_a_segment_and_saves_it() {
     local(async {
+        let label = if cfg!(windows) { "PARTIAL" } else { "READ" };
+        let expected = format!(" {label} ");
         let capsule = |s: &str| {
             let bar = s.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("");
-            bar.contains("READ") || bar.contains("AUTO")
+            bar.contains(&expected)
         };
         let mut t = Term::new(json!([]), 90, 24).await;
         t.until("the mode capsule", capsule).await;

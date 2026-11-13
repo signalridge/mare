@@ -2,6 +2,8 @@
 
 use super::*;
 
+// Windows defaults to PARTIAL enforcement; retain its exact status bar and layout in snapshots.
+
 #[tokio::test]
 async fn an_overflowing_answer_commits_to_scrollback_once_and_keeps_the_input_box() {
     local(async {
@@ -18,6 +20,9 @@ async fn an_overflowing_answer_commits_to_scrollback_once_and_keeps_the_input_bo
         let screen = t.screen();
         assert!(!screen.contains("line 01"), "{screen}");
         assert!(screen.contains('╰'), "input box at the bottom:\n{screen}");
+        #[cfg(windows)]
+        insta::assert_snapshot!("overflow_screen_windows", t.snap().await);
+        #[cfg(not(windows))]
         insta::assert_snapshot!("overflow_screen", t.snap().await);
     })
     .await
@@ -68,6 +73,9 @@ async fn resizing_rewraps_history_and_a_resize_mid_stream_loses_nothing() {
         let words = hist.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(words.matches(para).count(), 2, "both answers must survive the resize:\n{hist}");
         assert_eq!(hist.matches("❯ second").count(), 1, "the second prompt must survive the resize:\n{hist}");
+        #[cfg(windows)]
+        insta::assert_snapshot!("after_resize_mid_stream_windows", screen);
+        #[cfg(not(windows))]
         insta::assert_snapshot!("after_resize_mid_stream", screen);
     })
     .await
@@ -149,6 +157,9 @@ async fn markdown_answers_render_with_the_styled_elements() {
         assert!(screen.contains("Title") && !screen.contains("# Title"), "headings without #:\n{screen}");
         assert!(screen.contains("rust"), "code card language label:\n{screen}");
         assert!(screen.contains('▎'), "quote bar:\n{screen}");
+        #[cfg(windows)]
+        insta::assert_snapshot!("markdown_answer_windows", t.snap().await);
+        #[cfg(not(windows))]
         insta::assert_snapshot!("markdown_answer", t.snap().await);
     })
     .await
@@ -338,6 +349,9 @@ async fn resizing_keeps_one_copy_of_the_conversation() {
         }
         t.vt.dismiss_notices();
         t.step().await;
+        #[cfg(windows)]
+        insta::assert_snapshot!("resize_full_replay_windows", trimmed(&t.history()));
+        #[cfg(not(windows))]
         insta::assert_snapshot!("resize_full_replay", trimmed(&t.history()));
     })
     .await
