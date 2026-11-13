@@ -257,13 +257,24 @@ return function(D)
 		ui.set_editor(user_text(e.message), { keep_draft = true })
 		ui.notify("Forked to new session")
 	end
+	local function refuse_readonly_fork()
+		if S.readonly and S.path then
+			ui.notify(
+				S.lenient and "Cannot fork a damaged session safely; back up or repair the source first"
+					or "Cannot fork a read-only session safely; close the other writer and reopen the session",
+				"warning"
+			)
+			return true
+		end
+		return false
+	end
 
 	reg("fork", {
 		description = "Fork into a new session from your latest message (/fork pick: choose one)",
 		args = "[pick]",
 		availability = { "idle", "session" },
 		run = function(args)
-			if refuse_busy("/fork") then
+			if refuse_busy("/fork") or refuse_readonly_fork() then
 				return
 			end
 			-- no argument: the latest message of yours on this branch (Codex /fork forks the
@@ -327,7 +338,7 @@ return function(D)
 		description = "Duplicate this session into a new one",
 		availability = { "idle", "session" },
 		run = function()
-			if refuse_busy("/clone") then
+			if refuse_busy("/clone") or refuse_readonly_fork() then
 				return
 			end
 			ensure_full()

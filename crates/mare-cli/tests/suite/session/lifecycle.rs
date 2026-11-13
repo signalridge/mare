@@ -1281,6 +1281,73 @@ async fn cancelling_partial_history_expansion_keeps_the_live_session() {
     .await
 }
 
+#[tokio::test]
+async fn expanding_partial_readonly_history_preserves_in_memory_turn() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "readonly-expand.jsonl",
+            &[
+                msg("m1", None, "user", "ORIGINAL"),
+                msg("m2", Some("m1"), "assistant", "ANSWER"),
+                json!({"type":"compaction", "id":"c1", "parent":"m2", "first_kept":"m2", "summary":"sum"}),
+                msg("m3", Some("c1"), "user", "LATEST"),
+            ],
+        );
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(mare_store::lock_path(&path))
+            .unwrap();
+        lock.try_lock().unwrap();
+        let h = env
+            .host()
+            .faux(json!([{ "text": "MEMORY ANSWER" }]))
+            .config(json!({"plugins":{"usage":{"enabled":false}}}))
+            .build()
+            .await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        exec(&h, "mare.ui.select = function() return 2 end; S:load(nil, TARGET)").await;
+        let reads: i64 = eval(
+            &h,
+            r#"
+            local read = mare.store.read
+            local n = 0
+            mare.store.read = function(...) n = n + 1; return read(...) end
+            CM:run(nil, '/fork')
+            CM:run(nil, '/clone')
+            mare.store.read = read
+            return n
+        "#,
+        )
+        .await;
+        assert_eq!(reads, 0, "read-only fork commands should refuse before expanding history");
+        assert!(notices(&h).await.contains("close the other writer and reopen"));
+        h.prompt("MEMORY PROMPT", json!({})).await.unwrap();
+        let (leaf, found, history): (String, bool, String) = eval(
+            &h,
+            r#"
+            local leaf = S:leaf(nil)
+            local entries = S:entries(nil)
+            local found = false
+            for _, entry in ipairs(entries) do if entry.id == leaf then found = true end end
+            return leaf, found, mare.json.encode(S:path_to(nil, leaf))
+        "#,
+        )
+        .await;
+        assert!(
+            found && history.contains("MEMORY PROMPT") && history.contains("MEMORY ANSWER"),
+            "leaf={leaf}: {history}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn readonly_partial_fork_refuses_before_reading_a_replaced_source() {

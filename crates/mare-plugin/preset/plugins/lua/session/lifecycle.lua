@@ -303,6 +303,8 @@ return function(D)
 		end
 		S.file = opened and f or nil
 		S.readonly = readonly or nil
+		-- Entries added after this point in a read-only view exist only in memory.
+		S.readonly_base = readonly and #S.list or nil
 		S.crashed = opened and not made_fork and S.last_state ~= "closed" or nil
 		D.store.publish(lease, S, revision, msgs)
 		S = active

@@ -216,6 +216,13 @@ return function(D)
 		end
 		local history = require("session.history")({ ctx = ctx, S = source, disabled = disabled, store = D.store })
 		history.apply_entries(entries)
+		if S.readonly_base then
+			local extra = {}
+			for i = S.readonly_base + 1, #S.list do
+				extra[#extra + 1] = S.list[i]
+			end
+			history.apply_entries(extra, true)
+		end
 		if not table_revision.unchanged(revision) then
 			error("Cannot expand session history: the active session changed; retry", 0)
 		end
@@ -224,6 +231,7 @@ return function(D)
 			source.labels, source.model_recs, source.prunes, source.tool_states
 		S.leaf = leaf
 		S.partial = false
+		S.readonly_base = nil
 	end
 
 	--- true when the loaded (partial) entries contain the leaf's whole context: walking
