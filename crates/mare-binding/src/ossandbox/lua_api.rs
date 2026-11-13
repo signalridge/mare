@@ -105,6 +105,21 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
     t.set("generation", lua.create_function(|lua, ()| Ok(generation(lua)))?)?;
     // current() -> the session policy enforced inside tool calls | nil (unconfined)
     t.set("current", lua.create_function(|lua, ()| current(lua).map(|p| p.to_lua(lua)).transpose())?)?;
+    // Session recovery may omit only roots that have actually disappeared.  Do not turn
+    // permission errors or other invalid roots into missing paths.
+    t.set(
+        "_root_missing",
+        lua.create_function(|lua, path: String| {
+            if mare_shared::exec_ctx::current(lua).is_some() {
+                return Err(mare_shared::lua::rt_err("sandbox: cannot inspect session roots inside a tool call"));
+            }
+            let path = std::path::Path::new(&path);
+            if !path.is_absolute() {
+                return Ok(false);
+            }
+            Ok(std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound))
+        })?,
+    )?;
     // set_current(spec|nil, cwd?) -> normalized policy | nil; validates (errors on a bad root);
     // takes effect from the next call
     let c3 = cwd_of.clone();

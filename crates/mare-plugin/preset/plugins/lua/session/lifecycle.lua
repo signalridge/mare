@@ -5,6 +5,14 @@ return function(D)
 	local ctx, cfg, S, disabled, session = D.ctx, D.cfg, D.S, D.disabled, D.session
 	local close_file, reset, changed, add = D.store.close_file, D.store.reset, D.store.changed, D.store.add
 	local restoring_model = false -- resume sets the model: not a new model record
+	local function warn(note)
+		ctx:log("warn", note)
+		if mare.ui.connected() then
+			ui.notify(note, "warning")
+		else
+			io.stderr:write("mare: " .. note .. "\n")
+		end
+	end
 	-- nil alone is a legitimate success for setters; false or nil accompanied by
 	-- an error is a reported failure and must not be mistaken for restoration.
 	local function critical_call(fn, ...)
@@ -23,9 +31,28 @@ return function(D)
 			sandbox_base = mare.proc.sandbox.current() or false
 		end
 		local target = mode or sandbox_base or nil
+		if mode and type(mode) == "table" then
+			target = {}
+			for k, v in pairs(mode) do
+				target[k] = v
+			end
+			for _, key in ipairs({ "writable", "write" }) do
+				if type(mode[key]) == "table" then
+					local roots = {}
+					for _, path in ipairs(mode[key]) do
+						if type(path) == "string" and mare.proc.sandbox._root_missing(path) then
+							warn("sandbox additional writable directory no longer exists: " .. path)
+						else
+							roots[#roots + 1] = path
+						end
+					end
+					target[key] = roots
+				end
+			end
+		end
 		local ok, pol = pcall(critical_call, mare.proc.sandbox.set_current, target)
 		if not ok then
-			-- e.g. an extra root that no longer exists: fall back to the default, and say so
+			-- A remaining validation or application failure still needs the recovery barrier.
 			local failure = pol
 			ctx:log("warn", "sandbox mode not restored: " .. tostring(failure))
 			pcall(mare.proc.sandbox.set_current, sandbox_base or nil)
@@ -108,25 +135,28 @@ return function(D)
 					0
 				)
 			end
+			local items = {
+				{
+					label = "View read-only",
+					detail = corrupt and "unreadable lines are skipped; nothing is written"
+						or "nothing is written; tools with side effects won't run",
+				},
+			}
+			if locked then
+				table.insert(
+					items,
+					1,
+					{ label = "Fork into a new session", detail = "close the other writer and reopen first" }
+				)
+			end
 			local i = ui.select({
 				title = hint,
-				items = {
-					{
-						label = "Fork into a new session",
-						detail = locked and "close the other writer and reopen first"
-							or "back up or repair the source first",
-					},
-					{
-						label = "View read-only",
-						detail = corrupt and "unreadable lines are skipped; nothing is written"
-							or "nothing is written; tools with side effects won't run",
-					},
-				},
+				items = items,
 			})
 			if i == nil then
 				error("session switch cancelled", 0)
 			end
-			if i == 1 then
+			if locked and i == 1 then
 				if locked then
 					error("Cannot fork a locked session safely; close the other writer and reopen the session", 0)
 				end
@@ -358,11 +388,48 @@ return function(D)
 								restoring_model = false
 							end,
 						})
+						local model_ok = true
 						if rec.model then
-							critical_call(ctx.llm.set_model, ctx.llm, rec.model, { save = false })
+							local ok, err = pcall(function()
+								local m = ctx.llm:resolve(rec.model)
+								local provider = m and ctx.llm:provider(m.provider)
+								if
+									not m
+									or m.unavailable
+									or not provider
+									or (provider.is_configured and not provider.is_configured())
+									or (provider.unavailable_for and provider.unavailable_for(m))
+								then
+									error("model unavailable: " .. rec.model, 0)
+								end
+								critical_call(ctx.llm.set_model, ctx.llm, rec.model, { save = false })
+							end)
+							if not ok then
+								model_ok = false
+								warn("session model not restored: " .. tostring(err))
+								if not ctx.llm:reset_session_model() then
+									warn("no available default model; configure one before the next turn")
+								end
+							end
 						end
-						if rec.effort then
-							critical_call(ctx.llm.set_effort, ctx.llm, rec.effort, { save = false })
+						if model_ok and rec.effort then
+							local ok, err = pcall(function()
+								local options = ctx.llm:effort_options() or {}
+								local found = false
+								for _, v in ipairs(options) do
+									if v == rec.effort then
+										found = true
+									end
+								end
+								if not found then
+									error("effort unavailable: " .. rec.effort, 0)
+								end
+								critical_call(ctx.llm.set_effort, ctx.llm, rec.effort, { save = false })
+							end)
+							if not ok then
+								ctx.llm:reset_session_effort()
+								warn("session effort not restored: " .. tostring(err))
+							end
 						end
 					end
 				end

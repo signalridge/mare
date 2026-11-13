@@ -229,6 +229,7 @@ return function(D)
 			end
 		end
 		if not (opts and opts.save == false) then
+			state.default_model = m.ref
 			lib.save_state(ctx, "model", m.ref, true)
 			-- most recent first, at most 8 (the model-cycle key's list without favorites)
 			local recent = { m.ref }
@@ -291,6 +292,56 @@ return function(D)
 	function llm.raw_effort(self, caller)
 		local m = self:current(caller)
 		return m and params.select(m, { only = { effort = true } }).wanted.effort or nil
+	end
+	-- Drop only the transient choice; remembered/configured defaults stay intact.
+	function llm.reset_session_effort(self, caller)
+		local m = self:current(caller)
+		if m and state.params[m.ref] then
+			state.params[m.ref].effort = nil
+		end
+	end
+	function llm.reset_session_model(self, caller)
+		state.model = state.default_model
+		local m = self:current(caller)
+		local p = m and providers[m.provider]
+		if
+			not m
+			or m.unavailable
+			or not p
+			or (p.is_configured and not p.is_configured())
+			or (p.unavailable_for and p.unavailable_for(m))
+		then
+			state.model = nil
+			m = nil
+			for _, candidate in ipairs(self:providers(caller)) do
+				if candidate.default_model and (not candidate.is_configured or candidate.is_configured()) then
+					local model = self:resolve(caller, candidate.name .. "/" .. candidate.default_model)
+					if
+						model
+						and not model.unavailable
+						and (not candidate.unavailable_for or not candidate.unavailable_for(model))
+					then
+						m, p, state.model = model, candidate, model.ref
+						break
+					end
+				end
+			end
+		end
+		if
+			not m
+			or m.unavailable
+			or not p
+			or (p.is_configured and not p.is_configured())
+			or (p.unavailable_for and p.unavailable_for(m))
+		then
+			return nil
+		end
+		if m then
+			self:reset_session_effort(caller)
+			ctx:emit("llm/model-changed", { model = m, effort = self:effort(caller) })
+			ctx:emit("model/changed", { model = m, ref = m.ref, provider = m.provider, id = m.id })
+		end
+		return m
 	end
 	function llm.set_effort(self, caller, e, opts)
 		local m = self:current(caller)

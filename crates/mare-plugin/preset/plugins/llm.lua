@@ -132,6 +132,7 @@ return {
 		local overrides = (mare.config.models or {})
 		local state = {
 			model = mare.config.model,
+			default_model = mare.config.model,
 			-- parameters chosen in this session, per model ref (`llm:set_param`)
 			params = {},
 			-- state.json `model_params` (remembered per model, below init.lua's values)

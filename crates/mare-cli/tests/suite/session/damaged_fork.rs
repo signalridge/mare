@@ -17,7 +17,7 @@ async fn damaged_readonly_fork_refuses_without_losing_the_in_memory_conversation
         expose(&h);
         fake_ui(&h).await;
         global(&h, "TARGET", path.to_string_lossy().to_string());
-        exec(&h, "mare.ui.select = function() return 2 end; S:load(nil, TARGET)").await;
+        exec(&h, r#"mare.ui.select = function(o) assert(#o.items == 1 and o.items[1].label == "View read-only"); return 1 end; S:load(nil, TARGET)"#).await;
         assert_eq!(h.prompt("READONLY-QUESTION", json!({})).await.unwrap()["text"], "READONLY-REPLY");
         let (before_id, before_messages): (String, String) =
             eval(&h, "return S:info(nil).id, mare.json.encode(A:messages(nil))").await;
@@ -32,16 +32,6 @@ async fn damaged_readonly_fork_refuses_without_losing_the_in_memory_conversation
         assert!(!ok && err.contains("damaged read-only") && err.contains("back up or repair"), "{err}");
         assert_eq!((after_id, after_messages), (before_id, before_messages));
         assert!(std::fs::read_to_string(&path).unwrap() == body);
-        let (ok, err): (bool, String) = eval(
-            &h,
-            r#"
-            mare.ui.select = function() return 1 end
-            local ok, err = pcall(S.load, S, nil, TARGET)
-            return ok, tostring(err)
-        "#,
-        )
-        .await;
-        assert!(!ok && err.contains("back up or repair"), "{err}");
         h.shutdown().await;
         assert_eq!(std::fs::read_to_string(path).unwrap(), body);
     })

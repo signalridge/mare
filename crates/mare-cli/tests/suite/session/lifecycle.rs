@@ -1592,7 +1592,7 @@ async fn initial_damaged_fork_refuses_before_reading_a_replaced_source() {
         exec(
             &h,
             r#"
-            mare.ui.select = function() return 1 end
+            mare.ui.select = function(o) assert(#o.items == 1 and o.items[1].label == 'View read-only'); return nil end
             READ_CALLED = false
             local read = mare.store.read
             mare.store.read = function(...) READ_CALLED = true; return read(...) end
@@ -1609,7 +1609,7 @@ async fn initial_damaged_fork_refuses_before_reading_a_replaced_source() {
         "#,
         )
         .await;
-        assert!(!ok && error.contains("back up or repair") && !read, "{error}");
+        assert!(!ok && error.contains("cancelled") && !read, "{error}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), replacement);
         h.shutdown().await;
     })
