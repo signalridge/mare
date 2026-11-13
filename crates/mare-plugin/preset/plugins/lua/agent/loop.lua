@@ -179,41 +179,56 @@ return function(D)
 					ctx:emit("agent/stream", ev)
 				end
 			end
+			local function fallback()
+				pend = native:take_pending()
+				legacy = true
+			end
 			local function sink(ev)
 				local t = ev.type
 				if t == "text_delta" or t == "thinking_delta" or t == "tool_call_delta" then
-					local delta = ev.delta or ""
-					-- Preserve Lua's full equality/concatenation semantics for out-of-contract custom
-					-- provider events, including table IDs with __eq and values with __concat.
-					if not legacy and ((ev.id ~= nil and type(ev.id) ~= "string") or type(delta) ~= "string") then
-						pend = native:take_pending()
-						legacy = true
+					-- Preserve Lua equality and concatenation for custom providers' unusual values.
+					if not legacy and (getmetatable(ev) ~= nil or (ev.id ~= nil and type(ev.id) ~= "string")) then
+						fallback()
 					end
 					if not legacy then
-						if not native:append(t, ev.id, delta) then
-							flush()
-							if not legacy then
-								native:append_after_flush(t, ev.id, delta)
-							else
-								-- A synchronous listener can re-enter the sink during flush.
-								pend = pend or { type = t, id = ev.id, delta = "" }
-								pend.delta = pend.delta .. delta
+						local delta = ev.delta or ""
+						if type(delta) ~= "string" then
+							fallback()
+						else
+							if not native:append(t, ev.id, delta) then
+								flush()
+								-- A synchronous listener may mutate this event or reenter the sink.
+								if not legacy and getmetatable(ev) ~= nil then
+									fallback()
+								end
+								if not legacy then
+									delta = ev.delta or ""
+									if (ev.id ~= nil and type(ev.id) ~= "string") or type(delta) ~= "string" then
+										fallback()
+									else
+										native:append_after_flush(t, ev.id, delta)
+									end
+								end
+								if legacy then
+									pend = pend or { type = t, id = ev.id, delta = "" }
+									pend.delta = pend.delta .. (ev.delta or "")
+								end
 							end
-						end
-						if legacy then
-							if mare.task.clock() - last_emit >= 50 then
+							if legacy then
+								if mare.task.clock() - last_emit >= 50 then
+									flush()
+								end
+							elseif native:due(mare.task.clock()) then
 								flush()
 							end
-						elseif native:due(mare.task.clock()) then
-							flush()
+							return
 						end
-						return
 					end
 					if pend and (pend.type ~= t or pend.id ~= ev.id) then
 						flush()
 					end
 					pend = pend or { type = t, id = ev.id, delta = "" }
-					pend.delta = pend.delta .. delta
+					pend.delta = pend.delta .. (ev.delta or "")
 					if mare.task.clock() - last_emit >= 50 then
 						flush()
 					end
