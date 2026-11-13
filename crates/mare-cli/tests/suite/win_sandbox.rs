@@ -42,7 +42,7 @@ async fn inner() {
         &h,
         r#"
         local function run(args)
-            return mare.proc.run({ cmd = "cmd.exe", args = args, cwd = CWD, sandbox = { level = "workspace-write", network = true }, timeout_ms = 60000 })
+            return mare.proc.run({ cmd = "cmd.exe", args = args, cwd = CWD, sandbox = { level = "workspace-write", network = true, accept_partial = { "fs_protect" } }, timeout_ms = 60000 })
         end
         local inside = run({ "/c", "echo in> inside.txt" })
         local outside = run({ "/c", "echo out> " .. OUTSIDE })
@@ -50,8 +50,10 @@ async fn inner() {
         local ps = mare.proc.run({
             cmd = "powershell.exe",
             args = { "-NoProfile", "-NonInteractive", "-Command", "1..3 | ForEach-Object { $_ * 2 } | Out-String" },
-            cwd = CWD, sandbox = { level = "workspace-write", network = true }, timeout_ms = 120000,
+            cwd = CWD, sandbox = { level = "workspace-write", network = true, accept_partial = { "fs_protect" } }, timeout_ms = 120000,
         })
+        assert(table.concat(inside.sandbox.enforced, ","):find("fs_write", 1, true))
+        assert(table.concat(inside.sandbox.unavailable, ","):find("fs_protect", 1, true))
         return inside.sandbox.mechanism, inside.sandbox.enforcement, inside.code, outside.code, temp.code,
             ps.stdout, inside.sandbox_failed or outside.sandbox_failed or ps.sandbox_failed
     "#,
@@ -59,8 +61,8 @@ async fn inner() {
     .await;
     assert_eq!(failed, None, "the sandbox failed to start");
     assert_eq!(mech, "windows-acl");
-    // open network + writes: everything this policy requires is enforced by the default tier
-    assert_eq!(enforcement, "full", "writes are enforced; nothing else was required");
+    // File writes are confined; metadata protection is the explicitly accepted default-tier gap.
+    assert_eq!(enforcement, "partial", "the metadata protection gap must remain visible");
     assert_eq!(inside_code, 0, "a write inside the workspace must succeed");
     assert!(cwd.join("inside.txt").exists());
     assert_ne!(outside_code, 0, "a write outside the workspace must fail");
@@ -77,7 +79,7 @@ async fn inner() {
     let (seen, mech): (String, String) = eval(
         &h,
         r#"
-        local p = mare.pty.spawn({ cmd = "cmd.exe", cols = 100, rows = 30, sandbox = { level = "workspace-write", network = true } })
+        local p = mare.pty.spawn({ cmd = "cmd.exe", cols = 100, rows = 30, sandbox = { level = "workspace-write", network = true, accept_partial = { "fs_protect" } } })
         p:resize(120, 40)
         p:write("echo ok> in-pty.txt\r\n")
         p:write("echo x> " .. PTY_OUTSIDE .. "\r\n")
@@ -275,7 +277,10 @@ async fn an_approved_write_lands_in_a_workspace_containing_temp() {
         let (code, note, failed): (i64, String, Option<String>) = eval(
             &h,
             r#"local r = mare.proc.run({ cmd = "cmd.exe", args = { "/c", "echo t> %TEMP%\\t.txt && type %TEMP%\\t.txt" },
-                 cwd = mare.cwd, sandbox = { level = "workspace-write", network = true }, timeout_ms = 60000 })
+                 cwd = mare.cwd, sandbox = { level = "workspace-write", network = true, accept_partial = { "fs_protect" } }, timeout_ms = 60000 })
+               assert(r.sandbox.enforcement == "partial")
+               assert(table.concat(r.sandbox.enforced, ","):find("fs_write", 1, true))
+               assert(table.concat(r.sandbox.unavailable, ","):find("fs_protect", 1, true))
                return r.code, tostring(r.sandbox and r.sandbox.temp), r.sandbox_failed"#,
         )
         .await;
