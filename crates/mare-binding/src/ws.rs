@@ -179,6 +179,7 @@ pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
                         }
                     }
                 }
+                crate::exec_gate::check_unpoisoned(&lua)?;
                 let s = connect(&url, headers, timeout).await.map_err(rt_err)?;
                 Ok(Ws { inner: Arc::new(AsyncMutex::new(Some(s))) })
             }

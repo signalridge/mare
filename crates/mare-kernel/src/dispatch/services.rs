@@ -34,6 +34,9 @@ local function make_proxy(name, caller)
   local bound = {}
   p = setmetatable({}, {
     __index = function(_, k)
+      -- A provider's __index may run arbitrary Lua. Check before resolving it, not only
+      -- when the bound function is called.
+      if type(k) == "string" then check(name, k) end
       local v = current(name)[k]
       if type(v) ~= "function" then return v end
       local b = bound[k]

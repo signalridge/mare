@@ -468,6 +468,7 @@ async fn send_authorized(
         .map_err(rt_err)?;
         // credentials never follow a cross-host redirect
         let rb = builder(&client, p, url.as_str(), method.clone(), with_body, host != first_host);
+        crate::exec_gate::check_unpoisoned(lua)?;
         let resp = send(rb, p, tok).await?;
         let status = resp.status();
         if !status.is_redirection() {
@@ -516,6 +517,7 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
                 client()?
             };
             let rb = builder(c, &p, &url, p.method.clone(), true, false);
+            crate::exec_gate::check_unpoisoned(&lua)?;
             send(rb, &p, &tok).await?
         }
     };
