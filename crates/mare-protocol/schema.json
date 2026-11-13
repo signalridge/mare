@@ -1800,6 +1800,7 @@
                 "default": null
               },
               "disabled": {
+                "description": "Visible and searchable, but a conforming UI must not select this item.",
                 "type": [
                   "boolean",
                   "null"
