@@ -47,6 +47,15 @@ return function(D)
 			msgs = new
 		end
 		local snapshot = table.copy(msgs)
+		-- A shallow snapshot alone cannot detect plugins editing message content in place.
+		-- Fail closed if we cannot fingerprint the selected input before yielding.
+		local hash_ok, snapshot_hash = pcall(function()
+			return mare.crypto.sha256(mare.json.encode(msgs))
+		end)
+		if not hash_ok then
+			st.stop = "cannot verify the conversation before compaction; result discarded"
+			return false, st.stop
+		end
 		local res, err, kind = ctx.llm:compact_remote({
 			model = model,
 			system = ctx.context and ctx.context:system_prompt(model) or "",
@@ -73,6 +82,12 @@ return function(D)
 			if now[i] ~= m then
 				return false, "the conversation changed during compaction; result discarded"
 			end
+		end
+		local now_hash_ok, now_hash = pcall(function()
+			return mare.crypto.sha256(mare.json.encode(now))
+		end)
+		if not now_hash_ok or now_hash ~= snapshot_hash then
+			return false, "the conversation changed during compaction; result discarded"
 		end
 		local size = tokens(res.items)
 		local tokens_before = estimate(msgs)

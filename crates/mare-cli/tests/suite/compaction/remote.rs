@@ -190,3 +190,98 @@ async fn a_compact_focus_skips_remote_compaction() {
     })
     .await
 }
+
+/// The provider yields while another task edits the same message table. Identity and count
+/// remain unchanged, but installing the old response would lose the new content.
+#[tokio::test]
+async fn remote_compaction_discards_an_async_in_place_history_change() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([]))
+            .config(json!({ "plugins": { "compact": { "stages": ["remote"] } } }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, compact_history()).await;
+        let (ok, err, before, after, calls): (bool, String, String, String, i64) = eval(
+            &h,
+            r#"
+            local requested, changed, calls = false, false, 0
+            L.supports_remote_compact = function() return true end
+            L.compact_remote = function()
+                calls = calls + 1
+                requested = true
+                while not changed do mare.task.sleep(1) end
+                return { provider = "openai", model = "test", items = {
+                    { type = "compaction", encrypted_content = "STALE-REMOTE" }
+                } }
+            end
+            local expected
+            local editor = mare.task.spawn(function()
+                while not requested do mare.task.sleep(1) end
+                A:messages(nil)[2].content[1].text = "NEW-CONTENT-IN-PLACE"
+                expected = mare.json.encode(A:messages(nil))
+                changed = true
+            end)
+            local ok, err = K:run(nil)
+            editor:wait()
+            return ok == true, tostring(err), expected, mare.json.encode(A:messages(nil)), calls
+        "#,
+        )
+        .await;
+        assert!(!ok && err.contains("conversation changed during compaction"), "{err}");
+        assert_eq!(calls, 1, "the request really ran and yielded to the editor");
+        assert_eq!(after, before, "the edited history remains intact");
+        assert!(after.contains("NEW-CONTENT-IN-PLACE"));
+        assert!(!after.contains("STALE-REMOTE"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn remote_compaction_rejects_unverifiable_input_before_requesting() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([]))
+            .config(json!({ "plugins": { "compact": { "stages": ["remote"] } } }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, compact_history()).await;
+        let (ok, err, same, after, called): (bool, String, bool, String, bool) = eval(
+            &h,
+            r#"
+            local called = false
+            L.supports_remote_compact = function() return true end
+            L.compact_remote = function() called = true error("must not request") end
+            -- Simulate a failed fingerprint primitive; verification must fail closed.
+            local hash = mare.crypto.sha256
+            mare.crypto.sha256 = function() error("fingerprint unavailable") end
+            local original = A:messages(nil)[1]
+            local ok, err = K:run(nil)
+            local same = A:messages(nil)[1] == original
+            mare.crypto.sha256 = hash
+            local after = mare.json.encode(A:messages(nil))
+            return ok == true, tostring(err), same, after, called
+        "#,
+        )
+        .await;
+        assert!(!ok && err.contains("cannot verify the conversation"), "{err}");
+        assert!(!called);
+        assert!(same, "the original message table remains live");
+        assert!(after.contains("first answer"));
+        h.shutdown().await;
+    })
+    .await
+}
