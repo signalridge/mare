@@ -51,7 +51,12 @@ async fn local(future: impl Future<Output = ()>) {
                 }
                 for cleanup in pending {
                     if let Err(error) = cleanup.await {
-                        cleanup_panic.get_or_insert_with(|| error.into_panic());
+                        let failure = error.try_into_panic().unwrap_or_else(|error| {
+                            let message = format!("virtual terminal teardown failed: {error}");
+                            eprintln!("{message}");
+                            Box::new(message) as Box<dyn std::any::Any + Send>
+                        });
+                        cleanup_panic.get_or_insert(failure);
                     }
                 }
             }
