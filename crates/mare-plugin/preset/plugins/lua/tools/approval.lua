@@ -193,7 +193,7 @@ return function(D)
 	-- one approval at a time: concurrent calls never stack prompts
 	local approval_tx, approval_rx = mare.task.channel()
 	approval_tx:send(true)
-	local function approve(call, info, verdict, custom, cancel, version)
+	local function approve(call, info, verdict, custom, cancel, version, declaration)
 		if cancel then
 			while not approval_rx:try_recv() do
 				if not mare.task.sleep(25, cancel) then
@@ -225,18 +225,25 @@ return function(D)
 			return { decision = "retry" }
 		end
 		local ok, a = pcall(function()
+			local copy = require("mare_lib").copy_deep
+			-- The compiled declaration is private to the execution pipeline. Policy observers
+			-- receive their own call.schema copy and cannot rewrite what the reviewer sees.
+			local review_call = copy(call)
+			review_call.schema = copy(declaration)
 			local service = ctx:inject("approvals")
 			local answer = function()
+				-- Forward the authoritative schema through ordinary user/RPC/child answerers too.
+				call.schema = copy(declaration)
 				return (custom or approve_now)(call, info, verdict, cancel)
 			end
 			if not service then
 				return answer()
 			end
 			return service:request("tool", {
-				call = call,
+				call = review_call,
 				info = info,
 				verdict = verdict,
-				schema = call.schema,
+				schema = copy(declaration),
 				history = ctx:inject("agent") and ctx:inject("agent"):messages() or {},
 			}, answer, cancel)
 		end)

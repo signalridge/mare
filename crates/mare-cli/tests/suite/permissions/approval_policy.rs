@@ -487,3 +487,35 @@ async fn explicit_cli_never_overrides_saved_ask_on_resume() {
     })
     .await
 }
+
+#[tokio::test]
+async fn reviewer_uses_private_execution_declaration_after_listener_schema_mutation() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().config(json!({"plugins":{"approvals":{"reviewer":"fixture"}}})).build().await;
+        expose(&h);
+        exec(&h, SETUP).await;
+        let (schema, nested_schema, ran): (String, String, i64) = eval(
+            &h,
+            r#"
+            local observed,nested
+            Q:register_reviewer("fixture",function(action)
+                observed=action.schema.type
+                nested=action.call.schema.type
+                return {decision="deny",reason="capture declaration without executing"}
+            end)
+            C:on("tool/before",function(call)
+                if call.name=="effect" then call.schema.type="string" end
+            end,{priority=10000})
+            assert(RUN().refused)
+            return observed,nested,ran
+        "#,
+        )
+        .await;
+        assert_eq!(schema, "object", "reviewer must see the compiled declaration used to validate execution");
+        assert_eq!(nested_schema, "object", "nested call declaration must agree with the authoritative schema");
+        assert_eq!(ran, 0);
+        h.shutdown().await;
+    })
+    .await
+}

@@ -173,7 +173,8 @@ return function(D)
 					sandbox = mare.proc.sandbox.intersect(sandbox, requested) or sandbox
 				end
 				if verdict.decision == "ask" then
-					local a = approve(frozen, info, verdict, opts.approve, opts.cancel, snap.policy_version)
+					local a =
+						approve(frozen, info, verdict, opts.approve, opts.cancel, snap.policy_version, schema:value())
 					if a.decision == "retry" then
 						goto retry
 					end
@@ -407,7 +408,6 @@ return function(D)
 			tool = call.name,
 			call_id = call.id,
 			approval_key = approval_key,
-			schema = schema:value(),
 			approval_snapshot = approved_hash,
 			cwd = mare.cwd,
 			sandbox = sandbox,
