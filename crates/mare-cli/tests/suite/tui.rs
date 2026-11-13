@@ -3,7 +3,13 @@
 //! `packages/tui/test/virtual-terminal.ts`). Offline model (`provider-faux`); assertions and
 //! snapshots are on screen text, never raw bytes.
 
+use std::cell::RefCell;
+use std::future::Future;
 use std::num::NonZeroU16;
+use std::ops::{Deref, DerefMut};
+use std::panic::{AssertUnwindSafe, resume_unwind};
+
+use futures_util::FutureExt;
 use std::time::{Duration, Instant};
 
 use mare_cli::testkit::Vt;
@@ -28,13 +34,107 @@ mod statusline;
 /// machine finishes first, and a real hang still fails with the screen in the message.
 const WAIT: Duration = Duration::from_secs(60);
 
+tokio::task_local! {
+    static CLEANUPS: RefCell<Vec<tokio::task::JoinHandle<()>>>;
+}
+
+/// Keep Lua's LocalSet alive through asynchronous fixture teardown, even after an assertion.
+async fn local(future: impl Future<Output = ()>) {
+    tokio::task::LocalSet::new()
+        .run_until(CLEANUPS.scope(RefCell::new(Vec::new()), async {
+            let result = AssertUnwindSafe(future).catch_unwind().await;
+            let mut cleanup_panic = None;
+            loop {
+                let pending = CLEANUPS.with(|cleanups| std::mem::take(&mut *cleanups.borrow_mut()));
+                if pending.is_empty() {
+                    break;
+                }
+                for cleanup in pending {
+                    if let Err(error) = cleanup.await {
+                        cleanup_panic.get_or_insert_with(|| error.into_panic());
+                    }
+                }
+            }
+            if let Err(error) = result {
+                resume_unwind(error);
+            }
+            if let Some(error) = cleanup_panic {
+                resume_unwind(error);
+            }
+        }))
+        .await;
+}
+
+struct VtResources {
+    vt: Vt,
+    _env: TestEnv,
+}
+
+impl Deref for VtResources {
+    type Target = Vt;
+    fn deref(&self) -> &Vt {
+        &self.vt
+    }
+}
+
+impl DerefMut for VtResources {
+    fn deref_mut(&mut self) -> &mut Vt {
+        &mut self.vt
+    }
+}
+
+struct OwnedVt(Option<VtResources>);
+
+impl OwnedVt {
+    async fn new(env: TestEnv, opts: mare_host::HostOptions, w: u16, h: u16) -> Self {
+        let vt = Vt::new(opts, w, h).await.unwrap();
+        Self(Some(VtResources { vt, _env: env }))
+    }
+}
+
+impl Deref for OwnedVt {
+    type Target = VtResources;
+    fn deref(&self) -> &VtResources {
+        self.0.as_ref().unwrap()
+    }
+}
+
+impl DerefMut for OwnedVt {
+    fn deref_mut(&mut self) -> &mut VtResources {
+        self.0.as_mut().unwrap()
+    }
+}
+
+impl Drop for OwnedVt {
+    fn drop(&mut self) {
+        let Some(mut resources) = self.0.take() else { return };
+        let cleanup = tokio::task::spawn_local(async move {
+            resources.vt.shutdown().await;
+            drop(resources);
+        });
+        CLEANUPS.with(|cleanups| cleanups.borrow_mut().push(cleanup));
+    }
+}
+
 /// The app plus a virtual terminal with scrollback.
 struct Term {
-    vt: Vt,
+    owned: OwnedVt,
     parser: vt100::Parser,
     /// turns ended before the last submit
     ended: usize,
-    _env: TestEnv,
+}
+
+impl Deref for Term {
+    type Target = VtResources;
+    fn deref(&self) -> &VtResources {
+        &self.owned
+    }
+}
+
+impl DerefMut for Term {
+    fn deref_mut(&mut self) -> &mut VtResources {
+        &mut self.owned
+    }
 }
 
 impl Term {
@@ -70,8 +170,8 @@ impl Term {
             .config(config)
             .args(args);
         b.opts.mode = Mode::Tui;
-        let vt = Vt::new(b.opts, w, h).await.unwrap();
-        let mut t = Self { vt, parser: vt100::Parser::new(nz(h), nz(w), 2000), ended: 0, _env: env };
+        let owned = OwnedVt::new(env, b.opts, w, h).await;
+        let mut t = Self { owned, parser: vt100::Parser::new(nz(h), nz(w), 2000), ended: 0 };
         t.step().await;
         t
     }
@@ -358,4 +458,21 @@ async fn pump_until(vt: &mut Vt, parser: &mut vt100::Parser, what: &str, mut don
 async fn crate_resume_error(vt: &Vt) -> Option<String> {
     global(&vt.host, "SS", vt.host.service_table("session").unwrap());
     eval::<Option<String>>(&vt.host, "return SS:info(nil).resume_error").await
+}
+
+#[tokio::test]
+async fn virtual_terminal_teardown_drains_after_a_body_panic() {
+    let paths = std::rc::Rc::new(RefCell::new(None));
+    let observed = paths.clone();
+    let result = AssertUnwindSafe(local(async move {
+        let term = Term::new(json!([]), 80, 20).await;
+        *observed.borrow_mut() = Some((term._env.home.path().to_path_buf(), term._env.work.path().to_path_buf()));
+        panic!("original virtual terminal body failure");
+    }))
+    .catch_unwind()
+    .await;
+    let error = result.expect_err("the original assertion must be preserved");
+    assert_eq!(error.downcast_ref::<&str>().copied(), Some("original virtual terminal body failure"));
+    let (home, work) = paths.borrow_mut().take().unwrap();
+    assert!(!home.exists() && !work.exists(), "fixture files must be released after async shutdown");
 }

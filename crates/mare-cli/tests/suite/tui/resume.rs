@@ -246,7 +246,7 @@ async fn resume_with_text_opens_the_picker_searching_it() {
         write_two_sessions(&env);
         let mut opts = env.host().faux(json!([])).args(json!({ "resume": "nosuchtext" })).opts;
         opts.mode = Mode::Tui;
-        let mut vt = Vt::new(opts, 100, 24).await.unwrap();
+        let mut vt = OwnedVt::new(env, opts, 100, 24).await;
         let mut parser = vt100::Parser::new(nz(24), nz(100), 2000);
         pump_until(&mut vt, &mut parser, "the empty search", |_, s| s.contains("(no matches)")).await;
         let screen = parser.screen().contents();
@@ -274,7 +274,7 @@ async fn resume_with_text_lists_the_matches_and_resumes_one() {
         write_two_sessions(&env);
         let mut opts = env.host().faux(json!([])).args(json!({ "resume": "flaky" })).opts;
         opts.mode = Mode::Tui;
-        let mut vt = Vt::new(opts, 100, 24).await.unwrap();
+        let mut vt = OwnedVt::new(env, opts, 100, 24).await;
         let mut parser = vt100::Parser::new(nz(24), nz(100), 2000);
         pump_until(&mut vt, &mut parser, "the matching list", |_, s| {
             s.contains("fix the flaky test") && !s.contains("refactor the parser")
@@ -298,7 +298,7 @@ async fn resume_with_a_full_id_skips_the_picker() {
         write_two_sessions(&env);
         let mut opts = env.host().faux(json!([])).args(json!({ "resume": "sa" })).opts;
         opts.mode = Mode::Tui;
-        let mut vt = Vt::new(opts, 100, 24).await.unwrap();
+        let mut vt = OwnedVt::new(env, opts, 100, 24).await;
         let mut parser = vt100::Parser::new(nz(24), nz(100), 2000);
         pump_until(&mut vt, &mut parser, "startup did not finish", |vt, _| !vt.starting()).await;
         assert!(!parser.screen().contents().contains("Resume session"), "{}", parser.screen().contents());

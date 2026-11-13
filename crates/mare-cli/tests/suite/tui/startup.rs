@@ -13,7 +13,7 @@ async fn startup_input_stays_in_the_editor_until_the_resume_picker_settles() {
         );
         let mut opts = env.host().faux(json!([])).args(json!({ "resume": "" })).opts;
         opts.mode = Mode::Tui;
-        let mut vt = Vt::new(opts, 80, 24).await.unwrap();
+        let mut vt = OwnedVt::new(env, opts, 80, 24).await;
         vt.type_str("typed early");
         vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
         let mut parser = vt100::Parser::new(nz(24), nz(80), 2000);
@@ -44,7 +44,7 @@ async fn startup_input_is_not_sent_while_project_trust_is_undecided() {
         std::fs::write(env.cwd.join(".mare/init.lua"), "mare.setup { notify = 'never' }").unwrap();
         let mut opts = env.host().faux(json!([])).args(json!({ "trust_pending": true })).opts;
         opts.mode = Mode::Tui;
-        let mut vt = Vt::new(opts, 80, 24).await.unwrap();
+        let mut vt = OwnedVt::new(env, opts, 80, 24).await;
         vt.type_str("typed while trusting");
         vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
         let mut parser = vt100::Parser::new(nz(24), nz(80), 2000);
@@ -72,7 +72,7 @@ async fn startup_input_is_not_sent_when_resume_fails() {
         let env = TestEnv::new().await;
         let mut opts = env.host().faux(json!([])).args(json!({ "continue": true })).opts;
         opts.mode = Mode::Tui;
-        let mut vt = Vt::new(opts, 80, 24).await.unwrap();
+        let mut vt = OwnedVt::new(env, opts, 80, 24).await;
         vt.type_str("must not be sent");
         vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
         let mut parser = vt100::Parser::new(nz(24), nz(80), 2000);
@@ -95,7 +95,7 @@ async fn startup_input_is_not_sent_when_trusted_project_config_fails() {
         std::fs::write(env.cwd.join(".mare/init.lua"), "this is not valid lua!").unwrap();
         let mut opts = env.host().user_config(false).faux(json!([])).args(json!({ "trust_pending": true })).opts;
         opts.mode = Mode::Tui;
-        let mut vt = Vt::new(opts, 80, 24).await.unwrap();
+        let mut vt = OwnedVt::new(env, opts, 80, 24).await;
         vt.type_str("must wait for trust");
         vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
         let mut parser = vt100::Parser::new(nz(24), nz(80), 2000);
@@ -165,7 +165,7 @@ async fn cancelled_resume_picker_starts_a_new_session() {
         );
         let mut opts = env.host().faux(json!([])).args(json!({ "resume": "" })).opts;
         opts.mode = Mode::Tui;
-        let mut vt = Vt::new(opts, 80, 24).await.unwrap();
+        let mut vt = OwnedVt::new(env, opts, 80, 24).await;
         vt.type_str("after cancel");
         let mut parser = vt100::Parser::new(nz(24), nz(80), 2000);
         pump_until(&mut vt, &mut parser, "resume picker did not open", |_, s| s.contains("Resume session")).await;
@@ -189,7 +189,7 @@ async fn resume_picker_without_sessions_starts_a_new_session() {
         let env = TestEnv::new().await;
         let mut opts = env.host().faux(json!([])).args(json!({ "resume": "" })).opts;
         opts.mode = Mode::Tui;
-        let mut vt = Vt::new(opts, 80, 24).await.unwrap();
+        let mut vt = OwnedVt::new(env, opts, 80, 24).await;
         let mut parser = vt100::Parser::new(nz(24), nz(80), 2000);
         pump_until(&mut vt, &mut parser, "startup did not finish", |vt, _| !vt.starting()).await;
         vt.type_str("nothing to resume");
@@ -211,7 +211,7 @@ async fn blocked_startup_runs_slash_commands_and_new_unblocks_it() {
         let env = TestEnv::new().await;
         let mut opts = env.host().faux(json!([])).args(json!({ "continue": true })).opts;
         opts.mode = Mode::Tui;
-        let mut vt = Vt::new(opts, 80, 24).await.unwrap();
+        let mut vt = OwnedVt::new(env, opts, 80, 24).await;
         let mut parser = vt100::Parser::new(nz(24), nz(80), 2000);
         pump_until(&mut vt, &mut parser, "missing startup error", |_, s| s.contains("Startup blocked")).await;
         vt.type_str("refused prompt");
@@ -259,8 +259,8 @@ async fn the_welcome_banner_is_shown_once_with_the_model() {
         .unwrap();
         let mut opts = env.host().user_config(false).args(json!({ "trust_pending": true })).opts;
         opts.mode = Mode::Tui;
-        let vt = Vt::new(opts, 100, 40).await.unwrap();
-        let mut t = Term { vt, parser: vt100::Parser::new(nz(40), nz(100), 2000), ended: 0, _env: env };
+        let vt = OwnedVt::new(env, opts, 100, 40).await;
+        let mut t = Term { owned: vt, parser: vt100::Parser::new(nz(40), nz(100), 2000), ended: 0 };
         while t.vt.starting() {
             t.step().await;
             tokio::time::sleep(Duration::from_millis(10)).await;

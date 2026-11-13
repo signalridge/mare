@@ -7,6 +7,7 @@ pub struct Vt {
     app_rx: mpsc::UnboundedReceiver<AppMsg>,
     pub host: Arc<Host>,
     started: bool,
+    startup: Option<tokio::task::JoinHandle<()>>,
     taps: mpsc::Receiver<mare_kernel::TapEvent>,
     turns_ended: usize,
     _lock: std::sync::MutexGuard<'static, ()>,
@@ -39,7 +40,7 @@ impl Vt {
         // read every typed line + Enter as a pasted newline. Its timing has its own tests
         // (`mare_tui::paste`)
         app.burst_enabled = false;
-        Ok(Self { app, ui, ui_rx, app_rx, host, started: false, taps, turns_ended: 0, _lock: lock })
+        Ok(Self { app, ui, ui_rx, app_rx, host, started: false, startup: None, taps, turns_ended: 0, _lock: lock })
     }
 
     /// Run queued UI commands and app messages, let Lua tasks progress, and draw one frame.
@@ -56,7 +57,7 @@ impl Vt {
             self.app.publish_caps(&Default::default());
             let h = self.host.clone();
             let tx = self.app.app_tx.clone();
-            tokio::task::spawn_local(async move {
+            self.startup = Some(tokio::task::spawn_local(async move {
                 if let Err(error) = settle_and_ask_trust(&h).await {
                     let _ = tx.send(AppMsg::StartupFailed(format!("{error:#}"), StartupFailure::Trust));
                     return;
@@ -68,7 +69,7 @@ impl Vt {
                 }
                 let _ = tx.send(AppMsg::StartupReady);
                 h.emit_json("ui/ready", serde_json::json!({})).await;
-            });
+            }));
             for _ in 0..4 {
                 tokio::task::yield_now().await;
                 self.drain();
@@ -76,6 +77,16 @@ impl Vt {
             self.drain();
             self.app.render();
         }
+    }
+
+    /// End the virtual app's producers and drain the Host before its files are released.
+    pub async fn shutdown(&mut self) {
+        if let Some(startup) = self.startup.take() {
+            startup.abort();
+            let _ = startup.await;
+        }
+        let _ = self.host.abort().await;
+        self.host.shutdown().await;
     }
 
     /// How many agent runs have ended (`agent/end`) so far.
@@ -220,6 +231,9 @@ impl Vt {
 
 impl Drop for Vt {
     fn drop(&mut self) {
+        if let Some(startup) = self.startup.take() {
+            startup.abort();
+        }
         let _ = mare_tui::out::capture(false);
     }
 }
