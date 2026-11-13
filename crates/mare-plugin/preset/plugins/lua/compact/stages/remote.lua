@@ -21,11 +21,15 @@ return function(D)
 		if st.instructions and st.instructions:find("%S") then
 			return false, "skipped: a focus needs the local summary"
 		end
-		local msgs = ctx.agent:messages()
+		local msgs = D.messages()
 		if #msgs < 2 then
 			return false, "nothing to compact"
 		end
 		local model = ctx.llm:current()
+		-- Opaque state belongs to its source model; a switch needs a portable text summary.
+		if D.S.target_model then
+			return false, "model switches require a text summary"
+		end
 		-- only a provider with a compaction endpoint gets this far: offloading first would
 		-- replace even the latest turn's images for a request that is never sent
 		if ctx.llm.supports_remote_compact and not ctx.llm:supports_remote_compact(model) then
@@ -74,7 +78,7 @@ return function(D)
 			st.stop = "compaction cancelled"
 			return false, st.stop
 		end
-		local now = ctx.agent:messages()
+		local now = D.messages()
 		if #now ~= #snapshot then
 			return false, "the conversation changed during compaction; result discarded"
 		end

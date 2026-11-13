@@ -8,6 +8,23 @@ return function(deps)
 
 	local function persist_projection(map, n, method, msgs)
 		local before = estimate(msgs)
+		local tx = deps.S and deps.S.transaction
+		if tx then
+			local new = {}
+			for _, m in ipairs(msgs) do
+				if map[m] then
+					local copy = table.copy(m)
+					copy.content, copy.pruned = map[m], true
+					local origin = tx.origins[m] or m
+					tx.origins[copy], tx.projections[origin] = origin, map[m]
+					new[#new + 1] = copy
+				else
+					new[#new + 1] = m
+				end
+			end
+			tx.messages = new
+			return new, before, estimate(new)
+		end
 		local new
 		if ctx.session and ctx.session.append_prune then
 			local err
@@ -41,7 +58,7 @@ return function(deps)
 	--- the cached prefix is touched only when that isn't enough and the context is over the
 	--- threshold anyway (a summary would break the cache entirely).
 	function stage_impl.prune(st)
-		local msgs = ctx.agent:messages()
+		local msgs = deps.messages()
 		local acc, protect_from = 0, #msgs + 1
 		for i = #msgs, 1, -1 do
 			acc = acc + msg_tokens(msgs[i])
@@ -181,7 +198,7 @@ return function(deps)
 	--- offload: images older than the most recent `offload_keep_images` → attachment files
 	--- (`st.keep_images` overrides it: a provider's image-limit error offloads more)
 	function stage_impl.offload(st)
-		local msgs = ctx.agent:messages()
+		local msgs = deps.messages()
 		local map, n = offload_plan(msgs, st.keep_images or cfg.offload_keep_images)
 		if n == 0 then
 			return false, "no older images to offload"

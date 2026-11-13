@@ -19,11 +19,18 @@ return function(D)
 	--- append_compaction(...) -> new context | nil, err. The compaction is committed in memory
 	--- (leaf moved) only after it was durably written.
 	--- `extra` (SPEC §5.5.1 record): {method, range = {from_msg, to_msg}, tokens_after,
-	--- preserved = {user messages kept verbatim}, remote = {provider, model, items}}
+	--- preserved = {user messages kept verbatim}, remote = {provider, model, items},
+	--- projections = {[original_message] = replacement_content} (committed with a model-switch summary)}
 	function session.append_compaction(_, _, summary, first_kept_msg, tokens_before, details, extra)
 		extra = extra or {}
 		local live_msgs = ctx.agent:messages()
 		local live_tracked = all_tracked(live_msgs)
+		local projections = {}
+		for msg, content in pairs(extra.projections or {}) do
+			if S.ids[msg] then
+				projections[S.ids[msg]] = content
+			end
+		end
 		local id = new_id()
 		local range = extra.range and { from = S.ids[extra.range[1]] or nil, to = S.ids[extra.range[2]] or nil } or nil
 		local ok, err = add({
@@ -39,6 +46,7 @@ return function(D)
 			range = range,
 			preserved = extra.preserved,
 			remote = extra.remote,
+			projections = next(projections) and projections or nil,
 			timestamp = mare.task.now(),
 		})
 		if not ok then
@@ -51,6 +59,9 @@ return function(D)
 				end
 			end
 			return nil, "session write failed: " .. tostring(err)
+		end
+		for target, content in pairs(projections) do
+			S.prunes[target] = content
 		end
 		S.leaf = id
 		-- resume reads from the latest compaction: repeat the sandbox mode after it
@@ -104,7 +115,12 @@ return function(D)
 				end
 			end
 			for i = start, #live_msgs do
-				head[#head + 1] = live_msgs[i]
+				local m = live_msgs[i]
+				if extra.projections and extra.projections[m] then
+					m = table.copy(m)
+					m.content, m.pruned = extra.projections[live_msgs[i]], true
+				end
+				head[#head + 1] = m
 			end
 			new = head
 		end

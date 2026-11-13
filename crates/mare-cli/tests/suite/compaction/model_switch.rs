@@ -1,0 +1,636 @@
+//! Model admission uses the target budget before changing the live model or its defaults.
+use super::*;
+use mare_host::Host;
+
+fn switch_config(base: i64) -> serde_json::Value {
+    json!({ "plugins": { "compact": {
+        "auto": false, "headroom_tokens": 1000, "threshold_tokens": base + 20000,
+        "keep_recent_tokens": 1, "recent_user_tokens": 0,
+        "model_thresholds": { "faux/echo2": { "tokens": base + 1800 } }
+    } } })
+}
+
+async fn setup(h: &Host, base: i64) {
+    expose(h);
+    global(h, "L", h.service_table("llm").unwrap());
+    global(h, "K", h.service_table("compact").unwrap());
+    global(h, "BASE", base);
+    exec(
+        h,
+        r#"
+        local target = L:resolve(nil, "faux/echo2")
+        target.context_window, target.max_output = BASE + 12000, 1024
+        REQUEST_MODELS, CHANGES = {}, 0
+        local provider = L:provider(nil, "faux")
+        local stream = provider.stream
+        provider.stream = function(req, sink)
+            REQUEST_MODELS[#REQUEST_MODELS + 1] = req.model.ref
+            return stream(req, sink)
+        end
+        C:on("model/changed", function() CHANGES = CHANGES + 1 end)
+    "#,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn smaller_model_switch_summarizes_with_old_model_before_a_real_target_request() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = super::stages::overhead(&env).await;
+        let script = json!([
+            { "text": "original answer" },
+            { "text": "SWITCH-SUMMARY: original request recorded" },
+            { "text": "target reply" }
+        ]);
+        let cfg = switch_config(base);
+        let h = env.host().faux(script.clone()).config(cfg.clone()).build().await;
+        setup(&h, base).await;
+        h.prompt(&"ORIGINAL-DETAIL ".repeat(2000), json!({})).await.unwrap();
+        let selected: String = eval(&h, r#"return L:set_model(nil, "faux/echo2").ref"#).await;
+        assert_eq!(selected, "faux/echo2");
+        assert_eq!(eval::<i64>(&h, "return CHANGES").await, 1);
+        let (models, messages, used): (String, String, i64) =
+            eval(&h, "return table.concat(REQUEST_MODELS, ','), mare.json.encode(A:messages(nil)), K:measure(nil)")
+                .await;
+        assert_eq!(models, "faux/echo,faux/echo", "the old model must do the summary");
+        assert!(messages.contains("SWITCH-SUMMARY"), "{messages}");
+        assert!(!messages.contains("ORIGINAL-DETAIL"), "{messages}");
+        assert!(used < base + 1800, "target budget was not met: {used}");
+        let result = h.prompt("continue", json!({})).await.unwrap();
+        assert!(result["error"].is_null(), "{result}");
+        assert_eq!(result["text"], "target reply");
+        assert_eq!(
+            eval::<String>(&h, "return table.concat(REQUEST_MODELS, ',')").await,
+            "faux/echo,faux/echo,faux/echo2"
+        );
+        h.shutdown().await;
+
+        let h = env.host().faux(script).config(cfg).config(json!({ "model": "faux/echo2" })).resume().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo2");
+        let messages: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        assert!(messages.contains("SWITCH-SUMMARY") && messages.contains("target reply"), "{messages}");
+        assert!(!messages.contains("ORIGINAL-DETAIL"), "{messages}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn failed_model_switch_discards_projected_prunes_and_preserves_model_context_and_defaults() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = super::stages::overhead(&env).await;
+        let mut cfg = switch_config(base);
+        cfg["plugins"]["compact"]["prune_protect_tokens"] = json!(0);
+        cfg["plugins"]["compact"]["prune_min_saving_tokens"] = json!(1);
+        cfg["plugins"]["compact"]["prune_tool_result_chars"] = json!(100);
+        cfg["plugins"]["compact"]["prune_head_chars"] = json!(10);
+        cfg["plugins"]["compact"]["prune_tail_chars"] = json!(10);
+        let h = env
+            .host()
+            .faux(json!([
+                { "tool_calls": [{ "name": "read", "arguments": { "path": "large.txt" } }] },
+                { "text": "original answer" },
+                { "error": "summary unavailable", "retryable": false, "kind": "invalid" },
+                { "text": "old model still works" }
+            ]))
+            .config(cfg)
+            .build()
+            .await;
+        std::fs::write(env.cwd.join("large.txt"), "TOOL-ORIGINAL ".repeat(1500)).unwrap();
+        setup(&h, base).await;
+        h.prompt(&"USER-ORIGINAL ".repeat(1500), json!({})).await.unwrap();
+        let (path, before, effort, recent): (String, String, String, String) = eval(
+            &h,
+            r#"
+            L:set_effort(nil, "high")
+            return S:info(nil).path, mare.json.encode(A:messages(nil)), L:effort(nil), mare.json.encode(L:recent(nil))
+        "#,
+        )
+        .await;
+        let default_before: String = eval(&h, "return L:_restore_snapshot(nil).default_model").await;
+        let log_before = std::fs::read(&path).unwrap();
+        let (ok, err): (bool, String) = eval(
+            &h,
+            r#"
+            local ok, err = pcall(L.set_model, L, nil, "faux/echo2")
+            return ok, tostring(err)
+        "#,
+        )
+        .await;
+        assert!(!ok && err.contains("summary unavailable"), "{ok}: {err}");
+        assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo");
+        assert_eq!(eval::<String>(&h, "return L:effort(nil)").await, effort);
+        assert_eq!(eval::<String>(&h, "return L:_restore_snapshot(nil).default_model").await, default_before);
+        assert_eq!(eval::<String>(&h, "return mare.json.encode(L:recent(nil))").await, recent);
+        assert_eq!(eval::<String>(&h, "return mare.json.encode(A:messages(nil))").await, before);
+        assert_eq!(std::fs::read(&path).unwrap(), log_before, "failed admission must not persist prunes or a summary");
+        assert_eq!(eval::<i64>(&h, "return CHANGES").await, 0);
+        assert_eq!(
+            eval::<String>(&h, "return table.concat(REQUEST_MODELS, ',')").await,
+            "faux/echo,faux/echo,faux/echo",
+            "no target request may escape failed admission"
+        );
+        let result = h.prompt("continue on the old model", json!({})).await.unwrap();
+        assert!(result["error"].is_null(), "{result}");
+        assert_eq!(result["text"], "old model still works");
+        assert_eq!(eval::<String>(&h, "return REQUEST_MODELS[#REQUEST_MODELS]").await, "faux/echo");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn model_switch_prunes_then_remeasures_without_a_summary_request() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = super::stages::overhead(&env).await;
+        let mut cfg = switch_config(base);
+        cfg["plugins"]["compact"]["prune_protect_tokens"] = json!(0);
+        cfg["plugins"]["compact"]["prune_min_saving_tokens"] = json!(1);
+        cfg["plugins"]["compact"]["prune_tool_result_chars"] = json!(100);
+        cfg["plugins"]["compact"]["prune_head_chars"] = json!(10);
+        cfg["plugins"]["compact"]["prune_tail_chars"] = json!(10);
+        let script = json!([
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "large.txt" } }] },
+            { "text": "done reading" },
+            { "text": "target reply" }
+        ]);
+        let h = env.host().faux(script.clone()).config(cfg.clone()).build().await;
+        std::fs::write(env.cwd.join("large.txt"), "PRUNABLE ".repeat(2000)).unwrap();
+        setup(&h, base).await;
+        h.prompt("read large.txt", json!({})).await.unwrap();
+        exec(&h, r#"L:set_model(nil, "faux/echo2")"#).await;
+        assert_eq!(
+            eval::<String>(&h, "return table.concat(REQUEST_MODELS, ',')").await,
+            "faux/echo,faux/echo",
+            "model-free recovery must avoid a summary request"
+        );
+        let (used, before_resume): (i64, String) =
+            eval(&h, "return K:measure(nil), mare.json.encode(A:messages(nil))").await;
+        assert!(used < base + 1800, "{used}");
+        assert!(before_resume.contains("tool result middle pruned"), "{before_resume}");
+        let result = h.prompt("continue", json!({})).await.unwrap();
+        assert_eq!(result["text"], "target reply");
+        h.shutdown().await;
+        let h = env.host().faux(script).config(cfg).resume().build().await;
+        expose(&h);
+        let messages: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        assert!(messages.contains("tool result middle pruned"), "the projection must survive resume: {messages}");
+        assert!(!messages.contains(&"PRUNABLE ".repeat(100)), "{messages}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn impossible_target_budget_rejects_before_any_summary_or_target_request() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = super::stages::overhead(&env).await;
+        let h = env.host().faux(json!([{ "text": "old reply" }])).config(switch_config(base)).build().await;
+        setup(&h, base).await;
+        let (ok, err): (bool, String) = eval(
+            &h,
+            r#"
+            L:resolve(nil, "faux/echo2").context_window = 100
+            local ok, err = pcall(L.set_model, L, nil, "faux/echo2")
+            return ok, tostring(err)
+        "#,
+        )
+        .await;
+        assert!(!ok && err.contains("leaving no message budget"), "{ok}: {err}");
+        assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo");
+        assert_eq!(eval::<i64>(&h, "return #REQUEST_MODELS").await, 0);
+        assert_eq!(eval::<i64>(&h, "return CHANGES").await, 0);
+        assert_eq!(h.prompt("hello", json!({})).await.unwrap()["text"], "old reply");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn summary_and_image_projections_commit_together_and_survive_resume() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = super::stages::overhead(&env).await;
+        let mut cfg = switch_config(base);
+        cfg["plugins"]["compact"]["offload_keep_images"] = json!(0);
+        cfg["plugins"]["compact"]["recent_user_tokens"] = json!(1000);
+        let script = json!([{ "text": "original answer" }, { "text": "IMAGE-SWITCH-SUMMARY" }]);
+        let h = env.host().faux(script.clone()).config(cfg.clone()).build().await;
+        setup(&h, base).await;
+        let image = json!({ "type": "image", "mime": "image/png", "data": "UE5HLVNXSVRDSA==" });
+        h.prompt(&"IMAGE-ORIGINAL ".repeat(2000), json!({ "images": [image] })).await.unwrap();
+        let path: String = eval(&h, "return S:info(nil).path").await;
+        exec(&h, r#"L:set_model(nil, "faux/echo2")"#).await;
+        let messages: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        assert!(messages.contains("IMAGE-SWITCH-SUMMARY"), "{messages}");
+        assert!(!messages.contains("UE5HLVNXSVRDSA=="), "inline image survived offload: {messages}");
+        let records: Vec<serde_json::Value> =
+            std::fs::read_to_string(&path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        let checkpoint = records.iter().find(|r| r["type"] == "compaction").expect("summary checkpoint");
+        assert!(!checkpoint["projections"].as_object().unwrap().is_empty(), "{checkpoint}");
+        assert!(
+            !records.iter().any(|r| r["type"] == "prune" && r["method"] == "offload"),
+            "offload must not persist before the summary is accepted"
+        );
+        h.shutdown().await;
+        let h = env.host().faux(script).config(cfg).config(json!({ "model": "faux/echo2" })).resume().build().await;
+        expose(&h);
+        let resumed: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        assert_eq!(resumed, messages, "summary and candidate projections must replay identically");
+        h.shutdown().await;
+    })
+    .await
+}
+
+fn process_config(home: &std::path::Path) {
+    let plugins = home.join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        home.join("config/init.lua"),
+        r#"
+        mare.setup {
+            models = { ["faux/echo2"] = { context_window = 70000, max_output = 1024 } },
+            plugins = { compact = { auto = false, headroom_tokens = 1000,
+                threshold_tokens = 90000, keep_recent_tokens = 1, recent_user_tokens = 0,
+                model_thresholds = { ["faux/echo2"] = { tokens = 50000 } } } }
+        }
+    "#,
+    )
+    .unwrap();
+    std::fs::write(
+        plugins.join("switch-trace.lua"),
+        r#"
+        return { name = "switch-trace", inject = { "llm" }, apply = function(ctx)
+            local models = {}
+            local provider = ctx.llm:provider("faux")
+            local stream = provider.stream
+            provider.stream = function(req, sink)
+                models[#models + 1] = req.model.ref
+                mare.fs.write(mare.cwd .. "/requests.json", mare.json.encode(models))
+                return stream(req, sink)
+            end
+        end }
+    "#,
+    )
+    .unwrap();
+}
+
+fn traced_models(home: &std::path::Path) -> Vec<String> {
+    serde_json::from_slice(&std::fs::read(home.join("requests.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn rpc_model_switch_waits_for_admission_and_returns_failure_without_a_target_request() {
+    use std::{
+        io::BufReader,
+        process::{Command, Stdio},
+    };
+    for succeeds in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        process_config(home.path());
+        let script = home.path().join("faux.json");
+        let summary = if succeeds {
+            json!({ "text": "RPC-SWITCH-SUMMARY" })
+        } else {
+            json!({ "error": "rpc summary failed", "retryable": false, "kind": "invalid" })
+        };
+        std::fs::write(&script, json!([{ "text": "seed answer" }, summary, { "text": "next reply" }]).to_string())
+            .unwrap();
+        let mut child = Command::new(mare_bin())
+            .args(["--rpc", "--yolo", "--model", "faux/echo"])
+            .env("MARE_HOME", home.path())
+            .env("MARE_FAUX_SCRIPT", &script)
+            .current_dir(home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+        rpc.call("initialize", json!({}), |_| json!(null));
+        let seed = rpc.call("prompt", json!({ "text": "HISTORY ".repeat(35000), "wait": true }), |_| json!(null));
+        assert!(seed["error"].is_null(), "{seed}");
+        let before = rpc.call("session.messages", json!({}), |_| json!(null));
+        let options_before = rpc.call("options.get", json!({}), |_| json!(null));
+        let effort = if options_before["result"]["effort"] == "high" { "low" } else { "high" };
+        let values = if succeeds {
+            json!({ "model": "faux/echo2" })
+        } else {
+            json!({ "model": "faux/echo2", "effort": effort })
+        };
+        let switched = rpc.call("options.set", json!({ "values": values }), |_| json!(null));
+        assert_eq!(switched["error"].is_null(), succeeds, "{switched}");
+        let current = rpc.call("options.get", json!({}), |_| json!(null));
+        assert_eq!(current["result"]["model"], if succeeds { "faux/echo2" } else { "faux/echo" }, "{current}");
+        if !succeeds {
+            assert_eq!(
+                current["result"]["effort"], options_before["result"]["effort"],
+                "a rejected model in the same options.set must not apply effort first"
+            );
+        }
+        assert_eq!(traced_models(home.path()), ["faux/echo", "faux/echo"]);
+        let after = rpc.call("session.messages", json!({}), |_| json!(null));
+        if succeeds {
+            assert!(after.to_string().contains("RPC-SWITCH-SUMMARY"), "{after}");
+            assert!(!after.to_string().contains(&"HISTORY ".repeat(100)), "{after}");
+        } else {
+            assert!(switched["error"]["message"].as_str().unwrap().contains("rpc summary failed"), "{switched}");
+            assert_eq!(after["result"], before["result"], "rejected switch changed the context");
+        }
+        let next = rpc.call("prompt", json!({ "text": "continue", "wait": true }), |_| json!(null));
+        assert!(next["error"].is_null(), "{next}");
+        assert_eq!(
+            traced_models(home.path()),
+            ["faux/echo", "faux/echo", if succeeds { "faux/echo2" } else { "faux/echo" }]
+        );
+        rpc.call("shutdown", json!({}), |_| json!(null));
+        assert!(child.wait().unwrap().success());
+    }
+}
+
+#[test]
+fn headless_resume_model_override_uses_the_same_admission_gate() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    for succeeds in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        process_config(home.path());
+        let script = home.path().join("faux.json");
+        std::fs::write(&script, json!([{ "text": "seed answer" }]).to_string()).unwrap();
+        let mut seed_process = Command::new(mare_bin())
+            .args(["--json", "--yolo", "--model", "faux/echo"])
+            .env("MARE_HOME", home.path())
+            .env("MARE_FAUX_SCRIPT", &script)
+            .current_dir(home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        seed_process.stdin.take().unwrap().write_all("HISTORY ".repeat(35000).as_bytes()).unwrap();
+        let seed = seed_process.wait_with_output().unwrap();
+        assert!(seed.status.success(), "{}", String::from_utf8_lossy(&seed.stderr));
+        let summary = if succeeds {
+            json!({ "text": "HEADLESS-SWITCH-SUMMARY" })
+        } else {
+            json!({ "error": "headless summary failed", "retryable": false, "kind": "invalid" })
+        };
+        std::fs::write(&script, json!([summary, { "text": "target reply" }]).to_string()).unwrap();
+        let resumed = Command::new(mare_bin())
+            .args(["--json", "--yolo", "-c", "--model", "faux/echo2", "continue"])
+            .env("MARE_HOME", home.path())
+            .env("MARE_FAUX_SCRIPT", &script)
+            .current_dir(home.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(
+            resumed.status.success(),
+            succeeds,
+            "stdout={} stderr={}",
+            String::from_utf8_lossy(&resumed.stdout),
+            String::from_utf8_lossy(&resumed.stderr)
+        );
+        assert_eq!(
+            traced_models(home.path()),
+            if succeeds { vec!["faux/echo", "faux/echo2"] } else { vec!["faux/echo"] }
+        );
+        if succeeds {
+            let records: Vec<serde_json::Value> = String::from_utf8(resumed.stdout)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(records.last().unwrap()["type"], "settled");
+            assert_eq!(records.last().unwrap()["data"]["text"], "target reply");
+        } else {
+            let output =
+                format!("{}{}", String::from_utf8_lossy(&resumed.stdout), String::from_utf8_lossy(&resumed.stderr));
+            assert!(output.contains("headless summary failed"), "{output}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn child_fork_to_a_smaller_model_passes_admission_before_its_first_request() {
+    local(async {
+        for succeeds in [true, false] {
+            let env = TestEnv::new().await;
+            let base = super::stages::overhead(&env).await;
+            let summary = if succeeds {
+                json!({ "text": "CHILD-SWITCH-SUMMARY" })
+            } else {
+                json!({ "error": "child summary failed", "retryable": false, "kind": "invalid" })
+            };
+            let plugins = env.config_dir().join("plugins");
+            std::fs::create_dir_all(&plugins).unwrap();
+            std::fs::write(plugins.join("child-switch-trace.lua"), r#"
+                return { name = "child-switch-trace", inject = { "llm" }, apply = function(ctx)
+                    local provider = ctx.llm:provider("faux")
+                    local stream = provider.stream
+                    provider.stream = function(req, sink)
+                        ctx:emit("probe/provider-request", { model = req.model.ref, messages = req.messages })
+                        return stream(req, sink)
+                    end
+                end }
+            "#).unwrap();
+            let cfg = switch_config(base);
+            let h = env
+                .host()
+                .faux(json!([summary, { "text": "child target reply" }]))
+                .config(cfg)
+                .no_session()
+                .build()
+                .await;
+            setup(&h, base).await;
+            // The child inherits its own smaller model metadata through config.
+            global(&h, "TARGET_WINDOW", base + 12000);
+            global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+            let (ok, text, requests, target_request): (bool, String, String, String) = eval(
+                &h,
+                r#"
+                local history = {
+                    { role = "user", content = { { type = "text", text = string.rep("CHILD-ORIGINAL ", 2000) } } },
+                    { role = "assistant", content = { { type = "text", text = "old answer" } } },
+                }
+                local a = mare.agent.spawn({ model = "faux/echo2", cwd = CWD, no_session = true,
+                    messages = history, prompt = "continue", config = {
+                        models = { ["faux/echo2"] = { context_window = TARGET_WINDOW, max_output = 1024 } }
+                    } })
+                local requests, target_request = {}, ""
+                while true do
+                    local event = a:next_event()
+                    if not event then break end
+                    if event.name == "probe/provider-request" then
+                        requests[#requests + 1] = event.payload.model
+                        if event.payload.model == "faux/echo2" then target_request = mare.json.encode(event.payload.messages) end
+                    end
+                    -- shutdown is the completed request boundary; VM references can outlive wait().
+                    if event.name == "app/shutdown" then break end
+                end
+                local ok, result = pcall(a.wait, a)
+                return ok and not result.error, ok and mare.json.encode(result) or tostring(result), table.concat(requests, ","), target_request
+            "#,
+            )
+            .await;
+            assert_eq!(ok, succeeds, "{text}");
+            assert_eq!(requests, if succeeds { "faux/echo,faux/echo2" } else { "faux/echo" },
+                "failed child admission must never send a target request");
+            if succeeds {
+                assert!(text.contains("child target reply"), "{text}");
+                assert!(target_request.contains("CHILD-SWITCH-SUMMARY"), "{target_request}");
+                assert!(!target_request.contains(&"CHILD-ORIGINAL ".repeat(100)), "{target_request}");
+            } else {
+                assert!(text.contains("child summary failed"), "{text}");
+            }
+            assert_eq!(
+                eval::<String>(&h, "return L:current(nil).ref").await,
+                "faux/echo",
+                "child admission must not change its parent"
+            );
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn resume_explicit_model_record_wins_over_conflicting_assistant_metadata() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = super::stages::overhead(&env).await;
+        let mut assistant = msg("a1", Some("u1"), "assistant", "answer from a different routed model");
+        assistant["message"]["provider"] = json!("faux");
+        assistant["message"]["model"] = json!("echo2");
+        let path = env.write_session(
+            "model-source-conflict.jsonl",
+            &[
+                msg("u1", None, "user", &"SOURCE-DETAIL ".repeat(2000)),
+                assistant,
+                json!({ "type": "model", "model": "faux/echo", "at": "a1" }),
+            ],
+        );
+        let h = env
+            .host()
+            .user_config(true)
+            .faux(json!([{ "text": "AUTHORITATIVE-SOURCE-SUMMARY" }, { "text": "target reply" }]))
+            .config(switch_config(base))
+            .config(json!({ "model": "faux/echo2", "plugins": { "permissions": { "enabled": false } } }))
+            .build()
+            .await;
+        setup(&h, base).await;
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        exec(&h, "S:load(nil, TARGET)").await;
+        assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo2");
+        assert_eq!(
+            eval::<String>(&h, "return table.concat(REQUEST_MODELS, ',')").await,
+            "faux/echo",
+            "the explicit source record must choose the old summarization model"
+        );
+        let context: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        assert!(context.contains("AUTHORITATIVE-SOURCE-SUMMARY"), "{context}");
+        let result = h.prompt("continue", json!({})).await.unwrap();
+        assert_eq!(result["text"], "target reply");
+        assert_eq!(eval::<String>(&h, "return table.concat(REQUEST_MODELS, ',')").await, "faux/echo,faux/echo2");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn resume_without_a_source_admits_only_history_already_below_the_target_budget() {
+    local(async {
+        for fits in [true, false] {
+            let env = TestEnv::new().await;
+            let base = super::stages::overhead(&env).await;
+            let text = if fits { "small history".to_string() } else { "UNSOURCED-DETAIL ".repeat(2000) };
+            let path = env.write_session("no-model-source.jsonl", &[msg("u1", None, "user", &text)]);
+            let h = env
+                .host()
+                .user_config(true)
+                .faux(json!([{ "text": "target reply" }]))
+                .config(switch_config(base))
+                .config(json!({ "model": "faux/echo2", "plugins": { "permissions": { "enabled": false } } }))
+                .build()
+                .await;
+            setup(&h, base).await;
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            let (ok, error): (bool, String) =
+                eval(&h, "local ok, err = pcall(S.load, S, nil, TARGET); return ok, tostring(err)").await;
+            assert_eq!(ok, fits, "{error}");
+            assert_eq!(
+                eval::<i64>(&h, "return #REQUEST_MODELS").await,
+                0,
+                "no source must never cause a guessed summary request"
+            );
+            if fits {
+                assert_eq!(h.prompt("continue", json!({})).await.unwrap()["text"], "target reply");
+                assert_eq!(eval::<String>(&h, "return table.concat(REQUEST_MODELS, ',')").await, "faux/echo2");
+            } else {
+                assert!(error.contains("no source model is recorded"), "{error}");
+                let context: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+                assert!(context.contains(&"UNSOURCED-DETAIL ".repeat(100)), "{context}");
+                assert!(h.prompt("must not send", json!({})).await.is_err());
+                assert_eq!(eval::<i64>(&h, "return #REQUEST_MODELS").await, 0);
+            }
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn failed_summary_persistence_preserves_the_model_defaults_and_live_context() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = super::stages::overhead(&env).await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "text": "original answer" }, { "text": "UNCOMMITTED-SUMMARY" }, { "text": "old model reply" }
+            ]))
+            .config(switch_config(base))
+            .build()
+            .await;
+        setup(&h, base).await;
+        h.prompt(&"ORIGINAL-DETAIL ".repeat(2000), json!({})).await.unwrap();
+        let (state, context, path): (String, String, String) = eval(
+            &h,
+            "return mare.json.encode(L:_restore_snapshot(nil)), mare.json.encode(A:messages(nil)), S:info(nil).path",
+        )
+        .await;
+        let (accepted, error): (bool, String) = eval(
+            &h,
+            r#"
+            local append = S.append_compaction
+            S.append_compaction = function() return nil, "injected durable write failure" end
+            local accepted, error = pcall(L.set_model, L, nil, "faux/echo2")
+            S.append_compaction = append
+            return accepted, tostring(error)
+        "#,
+        )
+        .await;
+        assert!(!accepted && error.contains("injected durable write failure"), "{accepted}: {error}");
+        assert_eq!(eval::<String>(&h, "return mare.json.encode(L:_restore_snapshot(nil))").await, state);
+        assert_eq!(eval::<String>(&h, "return mare.json.encode(A:messages(nil))").await, context);
+        let records: Vec<serde_json::Value> =
+            std::fs::read_to_string(path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert!(!records.iter().any(|record| record["type"] == "compaction"));
+        assert_eq!(eval::<String>(&h, "return table.concat(REQUEST_MODELS, ',')").await, "faux/echo,faux/echo");
+        assert_eq!(h.prompt("continue", json!({})).await.unwrap()["text"], "old model reply");
+        assert_eq!(
+            eval::<String>(&h, "return table.concat(REQUEST_MODELS, ',')").await,
+            "faux/echo,faux/echo,faux/echo"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

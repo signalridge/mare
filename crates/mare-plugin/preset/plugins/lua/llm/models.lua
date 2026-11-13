@@ -249,6 +249,11 @@ return function(D)
 		if not m then
 			error("unknown model: " .. tostring(ref))
 		end
+		ctx:emit_checked("llm/model-changing", {
+			previous = self:current(caller),
+			model = m,
+			restoring = opts and opts.restoring,
+		})
 		state.model = m.ref
 		-- an alias with pinned parameters (`mare.model{ alias =, params = { effort = "deep" } }`)
 		-- sets them for this session

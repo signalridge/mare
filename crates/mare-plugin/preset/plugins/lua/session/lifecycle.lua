@@ -551,31 +551,57 @@ return function(D)
 					for _, e in ipairs(path_to(S.leaf)) do
 						on_path[e.id] = true
 					end
-					local rec
+					local rec, source_model
 					for i = #S.model_recs, 1, -1 do
 						local m = S.model_recs[i]
 						if m.at == nil or on_path[m.at] then
-							rec = m
-							break
+							rec = rec or m
+							source_model = source_model or m.model
+							if rec and source_model then
+								break
+							end
 						end
 					end
 					local src = mare.config_sources and (mare.config_sources() or {}).model
-					if rec and not (src and src.layer == "cli") then
+					local requested = src and src.layer == "cli" and mare.config.model or nil
+					if not source_model and requested then
+						-- An explicit model record on this path is authoritative. With none,
+						-- the last assistant's current-format metadata identifies the source.
+						local path = path_to(S.leaf)
+						for i = #path, 1, -1 do
+							local message = path[i].type == "message" and path[i].message
+							if message and message.role == "assistant" and message.model and message.provider then
+								source_model = message.provider .. "/" .. message.model
+								break
+							end
+						end
+					end
+					if requested and not source_model and #msgs > 0 then
+						ctx:emit_checked("llm/model-changing", { model = ctx.llm:current(), source_unknown = true })
+					end
+					if rec or source_model then
+						rec = rec or {}
 						restoring_model = true
 						local restoring <close> = setmetatable({}, {
 							__close = function()
 								restoring_model = false
 							end,
 						})
-						if rec.model then
+						if source_model then
 							local restored, err = recoverable_llm_call(
 								ctx.llm.set_model,
 								ctx.llm,
-								rec.model,
-								{ save = false, checked = true }
+								source_model,
+								{ save = false, checked = true, restoring = true }
 							)
 							if not restored then
 								warn("session model not restored: " .. tostring(err))
+								if requested then
+									ctx:emit_checked(
+										"llm/model-changing",
+										{ model = ctx.llm:current(), source_unknown = true }
+									)
+								end
 								restore_default_model()
 							end
 						end
@@ -589,6 +615,12 @@ return function(D)
 							if not restored then
 								restore_default_effort("session effort not restored: " .. tostring(err))
 							end
+						end
+						if requested then
+							-- CLI/child overrides must pass the same budget gate as Lua and RPC.
+							-- Failure leaves the restored model in place and blocks startup requests.
+							restoring_model = false
+							critical_call(ctx.llm.set_model, ctx.llm, requested, { save = false, checked = true })
 						end
 					end
 				end
@@ -605,7 +637,7 @@ return function(D)
 				end
 			end)
 			attempt(function()
-				ctx:emit("agent/messages-replaced", { messages = msgs })
+				ctx:emit("agent/messages-replaced", { messages = ctx.agent:messages() })
 			end)
 			-- a request that never got a reply (crash mid-request): the agent records `aborted`
 			-- and retries it with the same request id (SPEC §3.6 part four)
@@ -626,7 +658,13 @@ return function(D)
 				changed(made_fork and "fork" or "resume")
 			end)
 			attempt(function()
-				ctx:emit("session/loaded", { messages = msgs, path = path, name = S.name, shell_cwd = S.shell_cwd })
+				ctx:emit("session/loaded", {
+					messages = ctx.agent:messages(),
+					path = path,
+					name = S.name,
+					shell_cwd = S.shell_cwd,
+					compacted = ctx.agent:messages() ~= msgs or nil,
+				})
 			end)
 			attempt(function()
 				if ctx.agent:interrupted() and mare.ui.connected() then

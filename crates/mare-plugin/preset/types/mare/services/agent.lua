@@ -113,7 +113,7 @@ function ToolsService:process_env() end
 local AgentService = {}
 ---@async
 ---@param text string
----@param opts? {images?: table[], system?: string, tools?: string[], messages?: mare.Message[]}
+---@param opts? {images?: table[], system?: string, tools?: string[], messages?: mare.Message[], history_model?: string}
 ---@return {text: string, messages: mare.Message[], usage: table, error?: string}
 function AgentService:prompt(text, opts) end
 ---@param text string

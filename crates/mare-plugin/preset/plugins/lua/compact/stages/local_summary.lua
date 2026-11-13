@@ -93,7 +93,7 @@ return function(D)
 
 	--- Select one tier using a lower bound before any summary request.
 	local function plan_candidate(st)
-		local msgs = ctx.agent:messages()
+		local msgs = D.messages()
 		if #msgs == 0 then
 			return nil, "nothing to compact"
 		end
@@ -334,7 +334,7 @@ return function(D)
 			return false, "summarization failed"
 		end
 		-- Kimi: the history changed while summarizing (e.g. the user stepped in) → discard
-		local now = ctx.agent:messages()
+		local now = D.messages()
 		if #now ~= #snapshot then
 			return false, "the conversation changed during compaction; result discarded"
 		end

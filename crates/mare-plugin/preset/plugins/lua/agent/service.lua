@@ -45,7 +45,7 @@ return function(D)
 	end
 
 	--- prompt(text, opts) -> {text, messages, usage, error}
-	--- opts: {images=, system=, tools={names}, messages={history to start from}, source=}
+	--- opts: {images=, system=, tools={names}, messages={history to start from}, history_model=, source=}
 	function agent.prompt(_, _, text, opts)
 		opts = opts or {}
 		local failure = poison_reason()
@@ -65,6 +65,16 @@ return function(D)
 		end
 		if opts.messages then
 			A.messages = opts.messages
+			local target = ctx.llm:current()
+			if opts.history_model and target and opts.history_model ~= target.ref then
+				local ok, err = pcall(function()
+					ctx.llm:set_model(opts.history_model, { save = false, restoring = true, checked = true })
+					ctx.llm:set_model(target.ref, { save = false, checked = true })
+				end)
+				if not ok then
+					return { text = "", messages = A.messages, usage = {}, error = tostring(err) }
+				end
+			end
 		end
 		-- a new prompt abandons an interrupted request: it won't be retried, its crash mark ends
 		if A.resume_request then

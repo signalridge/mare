@@ -102,18 +102,25 @@ return {
 		--- what every request carries besides the messages: the system prompt and the tool
 		--- declarations (Codex history.rs estimate_token_count adds the base instructions). Tool
 		--- declarations can change in place, so count the actual definitions on every measurement.
-		local function overhead(model)
+		local function overhead(model, strict)
 			if not model then
 				local okm, m = pcall(ctx.llm.current, ctx.llm)
 				model = okm and m or nil
 			end
+			model = S.target_model or model
 			local system, defs = "", {}
 			if ctx.context then
 				local ok, sp = pcall(ctx.context.system_prompt, ctx.context, model)
+				if not ok and (strict or S.target_model) then
+					error(sp)
+				end
 				system = ok and type(sp) == "string" and sp or ""
 			end
 			if ctx.tools then
 				local ok, d = pcall(ctx.tools.definitions, ctx.tools, model)
+				if not ok and (strict or S.target_model) then
+					error(d)
+				end
 				defs = ok and type(d) == "table" and d or {}
 			end
 			local breakdown = { system = tokens(system), tools = #defs > 0 and tokens(defs) or 0 }
@@ -125,8 +132,9 @@ return {
 		--- tool declarations — after a compaction the provider's number is void, and the estimate
 		--- alone must not leave those out
 		local function measure(msgs)
-			local used = estimate(msgs or ctx.agent:messages()) + overhead()
-			if ctx.usage and S.usage_version == S.version then
+			local used = estimate(msgs or (S.transaction and S.transaction.messages) or ctx.agent:messages())
+				+ overhead()
+			if not S.transaction and ctx.usage and S.usage_version == S.version then
 				used = math.max(used, ctx.usage:context_tokens() or 0)
 			end
 			return used
@@ -136,8 +144,10 @@ return {
 				S.usage_version = S.version
 			end
 		end)
-		ctx:on("session/loaded", function()
-			S.usage_version = S.version
+		ctx:on("session/loaded", function(ev)
+			-- A CLI override may already have compacted the loaded history. Its old provider
+			-- usage must not become current again when session restoration completes.
+			S.usage_version = ev and ev.compacted and -1 or S.version
 		end)
 		local function changed(new)
 			S.version = S.version + 1 -- older usage is void until a request reports on this context
@@ -149,7 +159,7 @@ return {
 		--- budgets(model) -> {limit, window, reserved, message, pressure} | nil, configuration error
 		--- (dsh compaction-basic config.ts:172-190)
 		local function budgets(model)
-			model = model or ctx.llm:current()
+			model = model or S.target_model or ctx.llm:current()
 			local window = model and model.context_window or 128000
 			local name = model and (model.ref or model.id) or "the model"
 			local per = model and cfg.model_thresholds and cfg.model_thresholds[model.ref or ""] or {}
@@ -192,6 +202,9 @@ return {
 			}
 		end
 		local function threshold(model)
+			if S.target_model and (not model or model.ref == S.target_model.ref) then
+				return S.target_limit
+			end
 			local b, err = budgets(model)
 			return b and b.limit or nil, err
 		end
@@ -335,6 +348,69 @@ return {
 			return I().run(instructions, opts)
 		end
 		ctx:provide("compact", compact)
+
+		-- Admission precedes changes to the model, pinned parameters and saved defaults.
+		ctx:on("llm/model-changing", function(ev)
+			-- The loaded context already belongs to the restored model. An explicit override
+			-- is admitted separately, after restoring that model as the summarization source.
+			if ev.restoring then
+				return
+			end
+			if S.busy or S.target_model then
+				error("cannot switch models while compacting")
+			end
+			if not ev.source_unknown and (not ev.previous or ev.previous.ref == ev.model.ref) then
+				return
+			end
+			local b, err = budgets(ev.model)
+			if not b then
+				check_model(ev.model)
+				error(err)
+			end
+			-- An explicit auto threshold cannot waive the target request pressure budget.
+			b.limit = math.min(b.limit, b.pressure)
+			if estimate(ctx.agent:messages()) + overhead(ev.model, true) < b.limit then
+				return
+			end
+			if ev.source_unknown then
+				error(
+					"Cannot switch to "
+						.. ev.model.ref
+						.. ": context exceeds the target budget and no source model is recorded; select a larger context window or restore an explicit source model first"
+				)
+			end
+			local original = ctx.agent:messages()
+			local hash = mare.crypto.sha256(mare.json.encode(original))
+			local cleanup <close> = setmetatable({}, {
+				__close = function()
+					if S.token then
+						S.token:cancel()
+					end
+					S.target_model, S.target_limit, S.transaction, S.token, S.busy = nil, nil, nil, nil, false
+				end,
+			})
+			S.target_model, S.target_limit = ev.model, b.limit
+			S.transaction = {
+				messages = table.copy(original),
+				original = table.copy(original),
+				hash = hash,
+				origins = {},
+				projections = {},
+			}
+			local called, ok, why = pcall(compact.run, compact, ctx, nil, { reason = "model_switch" })
+			if called and ok and estimate(ctx.agent:messages()) + overhead(ev.model, true) >= b.limit then
+				ok, why = nil, "the context is still above the target model threshold"
+			end
+			if not called or not ok then
+				error(
+					"Cannot switch to "
+						.. ev.model.ref
+						.. ": context compaction failed: "
+						.. tostring(called and why or ok)
+						.. ". The previous model is preserved; retry or select a larger context window."
+				)
+			end
+		end, { timeout_ms = false })
 
 		-- after a failed auto-compaction, wait before trying again (doubling backoff)
 		local fail_backoff, retry_at = nil, 0

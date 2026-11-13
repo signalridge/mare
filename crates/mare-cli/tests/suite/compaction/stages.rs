@@ -4,7 +4,7 @@ use super::*;
 
 /// What every request carries besides the messages (system prompt + tool declarations): the
 /// compaction estimate counts it (Codex history.rs), so token thresholds in tests sit above it.
-async fn overhead(env: &TestEnv) -> i64 {
+pub(super) async fn overhead(env: &TestEnv) -> i64 {
     let h = env.host().faux(json!([])).no_session().build().await;
     global(&h, "K", h.service_table("compact").unwrap());
     let o: i64 = eval(&h, "return K:measure()").await;
@@ -357,9 +357,18 @@ async fn a_model_without_a_pressure_budget_is_a_configuration_error() {
         assert!(!ok);
         assert!(err.contains("no pressure budget") && err.contains("headroom"), "{err}");
         // selecting the model reports it right away
-        let notices: Vec<String> =
-            eval(&h, r#"L:set_model(nil, "faux/echo2") mare.task.sleep(10) return NOTICES"#).await;
+        let (notices, accepted, selected): (Vec<String>, bool, String) = eval(
+            &h,
+            r#"
+            local accepted = pcall(L.set_model, L, nil, "faux/echo2")
+            mare.task.sleep(10)
+            return NOTICES, accepted, L:current(nil).ref
+        "#,
+        )
+        .await;
         assert!(notices.iter().any(|n| n.contains("no pressure budget")), "{notices:?}");
+        assert!(!accepted, "invalid pressure budgets must reject model admission");
+        assert_eq!(selected, "faux/echo");
         h.shutdown().await;
     })
     .await
@@ -781,14 +790,14 @@ async fn a_previous_summary_can_be_recompressed_with_a_durable_recovery_range() 
             &h,
             r#"
             local first, first_error = K:run(nil)
-            L:set_model(nil, "faux/echo2")
             local replies, complete = {}, L.complete
             L.complete = function(self, caller, req)
                 local res = complete(self, caller, req)
                 replies[#replies + 1] = #(L:text_of(nil, res) or "")
                 return res
             end
-            local second, second_error = K:run(nil)
+            -- A smaller target now recompresses the checkpoint during model admission.
+            local second, second_error = pcall(L.set_model, L, nil, "faux/echo2")
             return first == true, tostring(first_error), second == true, tostring(second_error), S:info(nil).path, mare.json.encode(replies)"#,
         )
         .await;

@@ -17,10 +17,36 @@ return function(D)
 	local stages = D.stages
 	local SUMMARY_STAGES = D.SUMMARY_STAGES
 
+	local function messages()
+		return S.transaction and S.transaction.messages or ctx.agent:messages()
+	end
+	local function original(m)
+		return S.transaction and S.transaction.origins[m] or m
+	end
+	local function unchanged()
+		local tx = S.transaction
+		if not tx then
+			return true
+		end
+		local now = ctx.agent:messages()
+		if #now ~= #tx.original then
+			return false
+		end
+		for i, m in ipairs(tx.original) do
+			if now[i] ~= m then
+				return false
+			end
+		end
+		return mare.crypto.sha256(mare.json.encode(now)) == tx.hash
+	end
+
 	-- structural submodules (lua/compact/stages/), loaded here in dependency order. They get
 	-- their own wiring table: D is shared with the entry (and already has D.stages)
 	local SD = {
 		ctx = ctx,
+		messages = messages,
+		original = original,
+		unchanged = unchanged,
 		cfg = cfg,
 		S = S,
 		tokens = tokens,
@@ -44,6 +70,9 @@ return function(D)
 	-- the stages (the remote and local stages offload images through it too)
 	local projection = require("compact.projection")({
 		ctx = ctx,
+		messages = messages,
+		original = original,
+		unchanged = unchanged,
 		cfg = cfg,
 		estimate = estimate,
 		changed = changed,
@@ -54,6 +83,7 @@ return function(D)
 		cp_tail = cp_tail,
 		id_of = id_of,
 		session_path = session_path,
+		S = S,
 		usage_current = function()
 			return S.usage_version == S.version
 		end,
@@ -102,7 +132,7 @@ return function(D)
 			return summary, { dropped = #(dropped or {}) }
 		end
 		local reason = opts.reason or "manual"
-		local model = ctx.llm:current()
+		local model = S.target_model or ctx.llm:current()
 		local limit, cerr = threshold(model)
 		if not limit then
 			return nil, cerr
@@ -154,7 +184,7 @@ return function(D)
 					if st.stop then
 						break
 					end
-					if reason == "auto" and ta <= limit then
+					if (reason == "auto" and ta <= limit) or (reason == "model_switch" and ta < limit) then
 						break
 					end
 					if reason ~= "auto" and summarized then
@@ -163,7 +193,6 @@ return function(D)
 				end
 			end
 		end)
-		S.busy = false
 		-- Esc / Ctrl+C (SPEC §6.8.1 row 9): the session stays as it was and nothing is reported
 		-- as an error
 		local cancelled = S.token:is_cancelled()
@@ -173,7 +202,25 @@ return function(D)
 		end
 		local after = measure()
 		local success
-		if reason == "auto" then
+		if reason == "model_switch" then
+			success = not cancelled and ok and after < limit
+			if success and not summarized then
+				if not unchanged() then
+					success = false
+					errs[#errs + 1] = "the conversation changed during compaction; result discarded"
+				else
+					local tx = S.transaction
+					-- The model-free pass also has one durable commit, after target admission.
+					S.transaction = nil
+					local new, err = persist_projection(tx.projections, 0, "model_switch", ctx.agent:messages())
+					S.transaction = tx
+					if not new then
+						success = false
+						errs[#errs + 1] = tostring(err)
+					end
+				end
+			end
+		elseif reason == "auto" then
 			-- below the threshold, or a summary was written (what's left is the kept tail)
 			success = after <= limit or summarized
 		else
@@ -209,6 +256,7 @@ return function(D)
 			})
 			ctx.agent:halt(text)
 		end
+		S.busy = false
 		ctx:emit("compact/end", {
 			summary = st.summary,
 			tokens_before = before,

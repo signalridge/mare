@@ -195,6 +195,11 @@ return function(D)
 			elseif e.type == "tool_state" and e.call_id then
 				S.tool_states[e.call_id] = { state = e.state, side_effect = e.side_effect, idempotent = e.idempotent }
 			elseif e.id then
+				if e.type == "compaction" then
+					for id, content in pairs(e.projections or {}) do
+						S.prunes[id] = content
+					end
+				end
 				S.entries[e.id] = e
 				S.leaf = e.id
 				if e.type == "message" and e.message and e.message.role == "assistant" then

@@ -58,12 +58,15 @@ pub(super) async fn options_get(host: &Host, keys: Option<Vec<String>>) -> Resul
 }
 
 pub(super) async fn options_set(host: &Host, values: serde_json::Map<String, J>) -> Result<()> {
+    // Model admission can compact or fail. Do it before effort or other settings mutate so a
+    // rejected model switch cannot leave half of the requested settings behind.
+    if let Some(model) = values.get("model") {
+        call_service(host, "llm", "set_model", vec![model.clone()]).await?;
+    }
     for (k, v) in values {
         match k.as_str() {
             // model / effort go through the llm service (validation, state.json, events)
-            "model" => {
-                call_service(host, "llm", "set_model", vec![v]).await?;
-            }
+            "model" => {}
             "effort" => {
                 call_service(host, "llm", "set_effort", vec![v]).await?;
             }

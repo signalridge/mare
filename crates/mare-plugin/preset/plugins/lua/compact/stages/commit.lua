@@ -7,10 +7,20 @@ return function(D)
 
 	--- commit a summary stage's result atomically: persisted first, then swapped in
 	local function commit(summary_text, kept, tokens_before, details, extra)
+		if not D.unchanged() then
+			return nil, "the conversation changed during compaction; result discarded"
+		end
+		local tx = D.S.transaction
+		if tx then
+			extra.projections = tx.projections
+			if extra.range then
+				extra.range = { D.original(extra.range[1]), D.original(extra.range[2]) }
+			end
+		end
 		local new
 		if ctx.session then
 			local err
-			new, err = ctx.session:append_compaction(summary_text, kept[1], tokens_before, details, extra)
+			new, err = ctx.session:append_compaction(summary_text, D.original(kept[1]), tokens_before, details, extra)
 			if not new then
 				return nil, err
 			end
@@ -40,6 +50,9 @@ return function(D)
 			for _, m in ipairs(kept) do
 				new[#new + 1] = m
 			end
+		end
+		if tx then
+			tx.messages = new
 		end
 		ctx.agent:set_messages(new)
 		changed(new)

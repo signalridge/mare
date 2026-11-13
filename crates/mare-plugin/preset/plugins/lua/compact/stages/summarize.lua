@@ -26,7 +26,7 @@ return function(D)
 		return mare.text.cut(s, n, { keep = "tail", unit = "chars" })
 	end
 	local function id_of(m)
-		return ctx.session and ctx.session:id_of(m) or nil
+		return ctx.session and ctx.session:id_of(D.original(m)) or nil
 	end
 	local function session_path()
 		return ctx.session and ctx.session:info().path or nil
@@ -34,8 +34,10 @@ return function(D)
 
 	-- ---- summary requests ---------------------------------------------------------------
 
+	-- A switch summarizes with its committed source; a configured helper may itself have
+	-- too small a window. Other compactions keep the configured summary-model policy.
 	local function summary_model()
-		return cfg.summary_model and ctx.llm:resolve(cfg.summary_model) or ctx.llm:current()
+		return not S.target_model and cfg.summary_model and ctx.llm:resolve(cfg.summary_model) or ctx.llm:current()
 	end
 
 	--- one summary request; checks the result (empty / truncated / longer than its input, dsh)

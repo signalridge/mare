@@ -7,6 +7,7 @@ use crate::common::*;
 use serde_json::json;
 
 mod images;
+mod model_switch;
 mod remote;
 mod stages;
 mod summary;

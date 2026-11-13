@@ -340,6 +340,23 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
         }
     }
     inherit_params(lua, &mut spec, &config);
+    // Forked history must be priced before the child switches from its source model.
+    // This is runtime state: the parent may have selected a session-only model.
+    let history_model =
+        if spec.get("messages").and_then(serde_json::Value::as_array).is_some_and(|messages| !messages.is_empty()) {
+            let host = lua
+                .app_data_ref::<ParentHost>()
+                .and_then(|p| p.0.upgrade())
+                .ok_or_else(|| rt_err("cannot identify the source model of forked history"))?;
+            let svc = host
+                .service_table("llm")
+                .ok_or_else(|| rt_err("cannot identify the source model of forked history"))?;
+            let current: Function = svc.get("current")?;
+            let model: Table = current.call((svc, Value::Nil))?;
+            Some(model.get::<String>("ref")?)
+        } else {
+            None
+        };
     let (ev_tx, ev_rx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
     let (res_tx, res_rx) = watch::channel(None);
     let child_id = NEXT_CHILD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -473,6 +490,7 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
                 });
                 let opts = serde_json::json!({
                     "messages": spec.get("messages").cloned().unwrap_or(serde_json::Value::Null),
+                    "history_model": history_model,
                     "system": spec.get("system").cloned().unwrap_or(serde_json::Value::Null),
                     "tools": spec.get("tools").cloned().unwrap_or(serde_json::Value::Null),
                 });

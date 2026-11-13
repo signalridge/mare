@@ -151,9 +151,12 @@ function LlmService:models() end
 function LlmService:resolve(ref) end
 ---@return mare.Model|nil
 function LlmService:current() end
+--- Admit the target budget before changing model/defaults; a compaction error preserves the old selection.
+---@async
 ---@param ref string
+---@param opts? {save?: boolean}
 ---@return mare.Model
-function LlmService:set_model(ref) end
+function LlmService:set_model(ref, opts) end
 ---@return string|nil effort clamped to the current model
 function LlmService:effort() end
 ---@return string|nil
