@@ -801,13 +801,42 @@ async fn cancelled_fork_during_attachment_preparation_keeps_old_session() {
             &h,
             r#"
             WRITE_WAITING = false
+            local entered_tx, entered_rx = mare.task.channel()
+            local read_tx, read_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            local blocked = mare.task.token()
+            local read = mare.store._read_fork_snapshot
             local reserve = mare.store._reserve_staging_attachments
+            -- Hold an earlier phase behind a barrier: cancellation must wait for _write.
+            mare.store._read_fork_snapshot = function(...)
+                assert(read_tx:send(true))
+                assert(release_rx:recv())
+                return read(...)
+            end
             mare.store._reserve_staging_attachments = function(...)
                 local stage = reserve(...)
-                return { _write = function(_, ...) WRITE_WAITING = true; mare.task.sleep(500); return stage:_write(...) end,
+                return { _write = function(_, ...)
+                             WRITE_WAITING = true
+                             assert(entered_tx:send(true))
+                             blocked:wait()
+                             return stage:_write(...)
+                         end,
                          close = function() return stage:close() end }
             end
-            local finished = mare.task.timeout(40, function() S:fork(nil, nil, true) end)
+            local winner = mare.task.select(
+                function() S:fork(nil, nil, true) end,
+                function()
+                    assert(read_rx:recv())
+                    assert(not WRITE_WAITING and S:switching(nil))
+                    assert(entered_rx:try_recv() == nil)
+                    assert(release_tx:send(true))
+                    assert(entered_rx:recv())
+                    return false
+                end
+            )
+            -- select aborts and joins the fork before we inspect its lease and artifacts.
+            local finished = winner == 1
+            mare.store._read_fork_snapshot = read
             mare.store._reserve_staging_attachments = reserve
             return finished, WRITE_WAITING, S:switching(nil), S:info(nil).id
         "#,
