@@ -9,23 +9,76 @@ use mare_shared::lua::{json_to_lua, lua_to_json, rt_err};
 use mare_store::index::{Kinds, Query};
 use mare_store::{SessionFile, list_sessions_with_unsupported};
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex, MutexGuard, TryLockError,
+    atomic::{AtomicBool, Ordering},
+};
+
+struct SessionState {
+    file: Mutex<Option<SessionFile>>,
+    closed: AtomicBool,
+}
+
+impl SessionState {
+    fn new(file: SessionFile) -> Self {
+        Self { file: Mutex::new(Some(file)), closed: AtomicBool::new(false) }
+    }
+
+    fn lock(&self) -> anyhow::Result<MutexGuard<'_, Option<SessionFile>>> {
+        if self.closed.load(Ordering::Acquire) {
+            anyhow::bail!("session file is closed");
+        }
+        let guard = self.file.lock().unwrap();
+        // A queued operation may have passed the first check before close claimed the handle.
+        if self.closed.load(Ordering::Acquire) {
+            anyhow::bail!("session file is closed");
+        }
+        Ok(guard)
+    }
+
+    fn close(self: &Arc<Self>, checkpoint: bool) {
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let finish = move |mut file: Option<SessionFile>| {
+            if let Some(f) = file.as_mut()
+                && checkpoint
+                && record_checkpoint(f).is_err()
+            {
+                let _ = f.flush();
+            }
+        };
+        match self.file.try_lock() {
+            Ok(mut guard) => finish(guard.take()),
+            Err(TryLockError::WouldBlock) => {
+                // Detached blocking tasks retain the file lock. Keep their session exclusively
+                // owned through checkpointing, without blocking Lua's cancellation cleanup.
+                let state = Arc::clone(self);
+                std::thread::spawn(move || {
+                    let file = state.file.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    finish(file);
+                });
+            }
+            Err(TryLockError::Poisoned(e)) => finish(e.into_inner().take()),
+        }
+    }
+}
 
 /// A session file. Appends are plain O_APPEND writes; fsync happens only at the semantic
 /// boundaries the session plugin marks with `sync = true` (before a model call, before a
 /// side-effecting tool, at each step start — SPEC §3.6, dsh session-checkpoint-policy), at an
 /// explicit `flush()`, and on close. No timer-based group commit.
 pub struct LuaSessionFile {
-    /// `None` once closed (`close()`): the session's lock and in-process registry entry are
-    /// released at once, not whenever Lua collects the handle
-    file: Arc<Mutex<Option<SessionFile>>>,
+    /// Closing invalidates the handle immediately. An in-flight operation retains the session
+    /// lock and registry entry until it finishes, then releases them after checkpointing.
+    file: Arc<SessionState>,
     /// an open journal arms the durable-start gate for tool calls in this VM (SPEC §3.6)
     journal: crate::exec_gate::JournalHold,
     created_new: bool,
 }
 
 struct SnapshotRevision {
-    file: Arc<Mutex<Option<SessionFile>>>,
+    file: Arc<SessionState>,
     stamp: mare_store::FileStamp,
 }
 
@@ -143,7 +196,7 @@ fn host_only(lua: &Lua, operation: &str) -> mlua::Result<()> {
 }
 
 fn check_handle_read(lua: &Lua, file: &LuaSessionFile) -> mlua::Result<()> {
-    let path = file.file.lock().unwrap().as_ref().ok_or_else(closed)?.path().to_string_lossy().into_owned();
+    let path = file.file.lock().map_err(rt_err)?.as_ref().ok_or_else(closed)?.path().to_string_lossy().into_owned();
     crate::exec_ctx::check(lua, "read", &path)
 }
 
@@ -174,7 +227,7 @@ impl UserData for LuaSessionFile {
         });
         m.add_method("flush", |lua, this, ()| {
             host_only(lua, "flush")?;
-            this.file.lock().unwrap().as_mut().ok_or_else(closed)?.flush().map_err(rt_err)
+            this.file.lock().map_err(rt_err)?.as_mut().ok_or_else(closed)?.flush().map_err(rt_err)
         });
         // Select this writable journal as the session whose tool starts gate execution.
         m.add_method("activate", |lua, this, ()| {
@@ -188,7 +241,7 @@ impl UserData for LuaSessionFile {
             let file = this.file.clone();
             async move {
                 allowed?;
-                tokio::task::spawn_blocking(move || match file.lock().unwrap().as_mut() {
+                tokio::task::spawn_blocking(move || match file.lock()?.as_mut() {
                     Some(f) => record_checkpoint(f),
                     None => Ok(false),
                 })
@@ -198,7 +251,7 @@ impl UserData for LuaSessionFile {
             }
         });
         // close(): flush, record a checkpoint and release the session (lock + in-process registry)
-        // now; idempotent. A second open of a session in this process is refused until then.
+        // when idle; otherwise defer cleanup until in-flight work completes. Idempotent.
         m.add_method("close", |lua, this, ()| {
             host_only(lua, "close")?;
             #[cfg(debug_assertions)]
@@ -206,12 +259,7 @@ impl UserData for LuaSessionFile {
                 return Err(rt_err("injected journal close failure"));
             }
             this.journal.release();
-            if let Some(mut f) = this.file.lock().unwrap().take()
-                && !this.journal.is_poisoned()
-                && record_checkpoint(&mut f).is_err()
-            {
-                let _ = f.flush();
-            }
+            this.file.close(!this.journal.is_poisoned());
             Ok(())
         });
         // Transfer prepared attachments into a newly-created session's exclusive directory.
@@ -221,7 +269,7 @@ impl UserData for LuaSessionFile {
                 return Err(rt_err("attachments can only be installed for a newly created session"));
             }
             let stage = stage.borrow::<AttachmentStage>()?.acquire()?;
-            let guard = this.file.lock().unwrap();
+            let guard = this.file.lock().map_err(rt_err)?;
             let path = guard.as_ref().ok_or_else(closed)?.path();
             let entries =
                 std::fs::read_dir(&stage.path).map_err(rt_err)?.collect::<std::io::Result<Vec<_>>>().map_err(rt_err)?;
@@ -240,7 +288,7 @@ impl UserData for LuaSessionFile {
         // stats() -> {scanned_from, checkpoint_mismatch, torn_bytes}: how open validated the file
         m.add_method("stats", |lua, this, ()| {
             check_handle_read(lua, this)?;
-            let st = this.file.lock().unwrap().as_ref().ok_or_else(closed)?.stats();
+            let st = this.file.lock().map_err(rt_err)?.as_ref().ok_or_else(closed)?.stats();
             let t = lua.create_table()?;
             t.set("scanned_from", st.scanned_from)?;
             t.set("checkpoint_mismatch", st.checkpoint_mismatch)?;
@@ -249,11 +297,11 @@ impl UserData for LuaSessionFile {
         });
         m.add_method("path", |lua, this, ()| {
             check_handle_read(lua, this)?;
-            Ok(this.file.lock().unwrap().as_ref().ok_or_else(closed)?.path().to_string_lossy().into_owned())
+            Ok(this.file.lock().map_err(rt_err)?.as_ref().ok_or_else(closed)?.path().to_string_lossy().into_owned())
         });
         m.add_method("matches_path", |lua, this, path: String| {
             host_only(lua, "matches_path")?;
-            Ok(this.file.lock().unwrap().as_ref().ok_or_else(closed)?.matches_path(Path::new(&path)))
+            Ok(this.file.lock().map_err(rt_err)?.as_ref().ok_or_else(closed)?.matches_path(Path::new(&path)))
         });
     }
 }
@@ -278,7 +326,7 @@ impl LuaSessionFile {
             }
         }
         let sync = ack.is_some() || matches!(opt("sync"), Some(Value::Boolean(true)));
-        self.file.lock().unwrap().as_mut().ok_or_else(closed)?.append_batch(&entries, sync).map_err(rt_err)?;
+        self.file.lock().map_err(rt_err)?.as_mut().ok_or_else(closed)?.append_batch(&entries, sync).map_err(rt_err)?;
         if let Some(id) = ack {
             self.journal.ack(id)?;
         }
@@ -300,16 +348,8 @@ fn record_checkpoint(f: &mut SessionFile) -> anyhow::Result<bool> {
 }
 
 impl Drop for LuaSessionFile {
-    // a clean close: flush and record a checkpoint (a crash records none, so the next open
-    // validates everything after the previous checkpoint)
     fn drop(&mut self) {
-        if !self.journal.is_poisoned()
-            && let Ok(mut g) = self.file.lock()
-            && let Some(f) = g.as_mut()
-            && record_checkpoint(f).is_err()
-        {
-            let _ = f.flush();
-        }
+        self.file.close(!self.journal.is_poisoned());
     }
 }
 
@@ -401,7 +441,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             } else {
                 SessionFile::open_with(Path::new(&p), cp.as_ref())
             };
-            let file = Arc::new(Mutex::new(Some(f.map_err(rt_err)?)));
+            let file = Arc::new(SessionState::new(f.map_err(rt_err)?));
             let defer_activation = opts
                 .as_ref()
                 .map(|o| o.get::<Option<bool>>("defer_activation"))
@@ -462,8 +502,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                     return Err(rt_err("session snapshot belongs to another file"));
                 }
                 let entries = tokio::task::spawn_blocking(move || {
-                    file.lock()
-                        .unwrap()
+                    file.lock()?
                         .as_mut()
                         .ok_or_else(|| anyhow::anyhow!("session file is closed"))?
                         .read_snapshot(revision.map(|(_, stamp)| stamp))
@@ -486,8 +525,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 let work_file = file.clone();
                 let (tail, header, stamp) = tokio::task::spawn_blocking(move || {
                     work_file
-                        .lock()
-                        .unwrap()
+                        .lock()?
                         .as_mut()
                         .ok_or_else(|| anyhow::anyhow!("session file is closed"))?
                         .read_tail_snapshot()
@@ -514,7 +552,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             if !Arc::ptr_eq(&file.file, &revision.file) {
                 return Ok(false);
             }
-            Ok(file.file.lock().unwrap().as_ref().is_some_and(|f| f.matches_snapshot(revision.stamp)))
+            Ok(file.file.lock().map_err(rt_err)?.as_ref().is_some_and(|f| f.matches_snapshot(revision.stamp)))
         })?,
     )?;
     // A private, exclusively-created staging directory for a not-yet-published fork.
@@ -794,6 +832,52 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
 #[cfg(test)]
 mod staged_attachment_tests {
     use super::*;
+
+    #[test]
+    fn close_during_blocking_read_returns_before_read_releases_session() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let file = Arc::new(SessionState::new(SessionFile::create_new(&path).unwrap()));
+        let lua = Lua::new();
+        let handle = lua
+            .create_userdata(LuaSessionFile {
+                file: file.clone(),
+                journal: crate::exec_gate::JournalHold::new(&lua, true, false).unwrap(),
+                created_new: true,
+            })
+            .unwrap();
+        lua.globals().set("handle", handle).unwrap();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let worker_file = file.clone();
+        let worker = std::thread::spawn(move || {
+            let _guard = worker_file.file.lock().unwrap();
+            ready_tx.send(()).unwrap();
+            // Bound the regression even if close incorrectly waits for this lock.
+            let _ = release_rx.recv_timeout(Duration::from_secs(2));
+        });
+        ready_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        let start = Instant::now();
+        lua.load("handle:close()").exec().unwrap();
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_secs(1), "close blocked for {elapsed:?}");
+        assert!(file.lock().is_err(), "closed handle must reject new work immediately");
+        lua.load("assert(not pcall(function() handle:matches_path('unused') end)); handle:close()").exec().unwrap();
+        assert!(SessionFile::open_with(&path, None).is_err(), "read still owns session lock");
+        release_tx.send(()).unwrap();
+        worker.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if SessionFile::open_with(&path, None).is_ok() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "session was not released after read completed");
+            std::thread::yield_now();
+        }
+    }
 
     #[cfg(unix)]
     #[test]
