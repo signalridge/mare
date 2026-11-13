@@ -165,8 +165,10 @@ async fn unix_socket_checks_the_process_cwd_it_connects_to() {
         let process_cwd = std::env::current_dir().unwrap();
         let dir = tempfile::Builder::new().prefix("mare-s8-sock-").tempdir_in(&process_cwd).unwrap();
         let socket = dir.path().join("listener.sock");
-        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         let rel = socket.strip_prefix(&process_cwd).unwrap().to_string_lossy().to_string();
+        // Bind the same process-cwd-relative path passed to the tool; an absolute
+        // checkout path can exceed the Unix socket address length limit.
+        let _listener = std::os::unix::net::UnixListener::bind(&rel).unwrap();
         let h = host(&env).await;
         global(&h, "CWD", env.cwd.to_string_lossy().to_string());
         global(&h, "REL", rel);
