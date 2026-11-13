@@ -86,13 +86,17 @@ fn err_result(lua: &mlua::Lua, msg: &str) -> mlua::Result<Table> {
 /// Kernel events dispatched with `policy` (fail-closed) — see SPEC §3.6.
 const POLICY_EVENTS: &[&str] = &["tool/before", "tool/approval", "net/approval"];
 
+pub(super) fn is_policy_hook(event: &str, mode: proto::HookMode) -> bool {
+    mode == proto::HookMode::Policy || POLICY_EVENTS.contains(&event)
+}
+
 /// Subscribe a host hook as a kernel listener on the connection ctx.
 pub(super) fn subscribe_hook(conn: &Rc<Conn>, h: proto::HookSpec) -> mlua::Result<()> {
     let lua = conn.host.lua();
     let weak = Rc::downgrade(conn);
     let event = h.event.clone();
     // security events are fail-closed whatever mode the host asked for (SPEC §3.6)
-    let policy = h.mode == proto::HookMode::Policy || POLICY_EVENTS.contains(&h.event.as_str());
+    let policy = is_policy_hook(&h.event, h.mode);
     let mode = if policy { proto::HookMode::Policy } else { h.mode };
     let f = lua.create_async_function(move |lua, args: MultiValue| {
         let weak = weak.clone();

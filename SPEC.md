@@ -1114,7 +1114,7 @@ mare.tool.command {
 | 回调 | 作用 | 对应的 SDK 能力 |
 |---|---|---|
 | `tools.register`（宿主调用）加 `tool.call`（mare 回调） | 宿主用自己的语言定义工具：先注册名字、描述和 schema，模型调用时 mare 转发给宿主执行、等结果。无法解析的回包成为工具错误，不能变成空成功。和内置工具完全平等 | Claude Agent SDK 的自定义工具 |
-| `hooks.subscribe`（宿主调用）加 `hook.call`（mare 回调） | 非空订阅要求 `initialize.capabilities.hooks = true`；未声明或撤回能力时，所有策略类 hook 一律拒绝，观察类 hook 不干预。宿主订阅内核事件（比如 `tool/before`、`request/build`、`agent/turn-stopping`），mare 按插件内核同样规则等待结果：bail 是第一个返回值生效，waterfall 是依次改写 | Claude Agent SDK 的 hooks |
+| `hooks.subscribe`（宿主调用）加 `hook.call`（mare 回调） | 策略类订阅要求 `initialize.capabilities.hooks = true`；未声明或撤回能力时，所有策略类 hook 一律拒绝，观察类 hook 不干预。宿主订阅内核事件（比如 `tool/before`、`request/build`、`agent/turn-stopping`），mare 按插件内核同样规则等待宿主的结果：bail 是第一个返回值生效，waterfall 是依次改写 | Claude Agent SDK 的 hooks |
 | `approval.request`（mare 回调） | 工具调用或网络主机需要审批时发给宿主（宿主在 `initialize` 声明 `capabilities.approvals`，只限主连接）：带调用 id、工具、命令或 diff、主机、工作目录、理由；宿主回答上面五种决定之一；默认等到回答，不设期限；回合取消、连接断开或 `shutdown` 时立即结束等待并按拒绝处理，无效回答也按拒绝处理；`initialize.approvalTimeoutMs` 可以另设期限 | Codex 的 `item/*/requestApproval`、dsh 的 `approval/request` |
 | `ui.select` / `ui.input` / `ui.confirm` / `ui.notify`（mare 回调） | 插件或 agent 需要交互时，转发给宿主显示 | pi 的 `rpc-extension-ui`、Kimi 的 reverse-rpc |
 

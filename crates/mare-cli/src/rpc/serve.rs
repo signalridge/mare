@@ -508,8 +508,8 @@ mod tests {
                 }
                 let tool_before_listeners = host.kernel.listener_count("tool/before");
 
-                // No event name is a special case: a nonempty subscription requires the declared
-                // callback capability, including policy-class events other than net/approval.
+                // Forced-policy events are classified through the same registry as explicit
+                // policy mode; they fail registration without the capability.
                 rpc_send(
                     &mut cw,
                     json!({
@@ -527,30 +527,50 @@ mod tests {
                 }
                 assert_eq!(host.kernel.listener_count("tool/before"), tool_before_listeners);
 
+                // An observational hook remains a no-op without the callback capability; the
+                // registration guard is specific to policy semantics, not all hook names.
+                let status_listeners = host.kernel.listener_count("status/changed");
                 rpc_send(
                     &mut cw,
                     json!({
-                        "jsonrpc":"2.0","id":3,"method":"initialize",
+                        "jsonrpc":"2.0","id":3,"method":"hooks.subscribe",
+                        "params":{"hooks":[{"event":"status/changed","mode":"emit"}]}
+                    }),
+                )
+                .await;
+                loop {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["id"] == 3 {
+                        assert!(msg.get("error").is_none(), "{msg}");
+                        break;
+                    }
+                }
+                assert_eq!(host.kernel.listener_count("status/changed"), status_listeners + 1);
+
+                rpc_send(
+                    &mut cw,
+                    json!({
+                        "jsonrpc":"2.0","id":4,"method":"initialize",
                         "params":{"capabilities":{"hooks":true}}
                     }),
                 )
                 .await;
                 loop {
-                    if rpc_read(&mut cr).await["id"] == 3 {
+                    if rpc_read(&mut cr).await["id"] == 4 {
                         break;
                     }
                 }
                 rpc_send(
                     &mut cw,
                     json!({
-                        "jsonrpc":"2.0","id":4,"method":"hooks.subscribe",
+                        "jsonrpc":"2.0","id":5,"method":"hooks.subscribe",
                         "params":{"hooks":[{"event":"tool/before","mode":"emit"}]}
                     }),
                 )
                 .await;
                 loop {
                     let msg = rpc_read(&mut cr).await;
-                    if msg["id"] == 4 {
+                    if msg["id"] == 5 {
                         assert!(msg.get("error").is_none(), "{msg}");
                         break;
                     }
@@ -561,13 +581,13 @@ mod tests {
                 rpc_send(
                     &mut cw,
                     json!({
-                        "jsonrpc":"2.0","id":5,"method":"initialize",
+                        "jsonrpc":"2.0","id":6,"method":"initialize",
                         "params":{"capabilities":{"hooks":false}}
                     }),
                 )
                 .await;
                 loop {
-                    if rpc_read(&mut cr).await["id"] == 5 {
+                    if rpc_read(&mut cr).await["id"] == 6 {
                         break;
                     }
                 }
