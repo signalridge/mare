@@ -1072,6 +1072,58 @@ fn reconcile_removes_stale_row_when_session_becomes_unsupported() {
     assert_eq!(std::fs::read(&changed).unwrap(), original);
 }
 
+#[cfg(unix)]
+#[test]
+fn rebuilding_retries_when_an_unsupported_path_is_atomically_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let path = root.join("--w--/session.jsonl");
+    append(&path, &[header("old-id", "/old"), user("1", "old row", 1)]);
+    let shared = ready(&root).unwrap();
+    std::fs::write(&path, "{\"type\":\"session\",\"version\":99,\"id\":\"future\"}\n").unwrap();
+
+    let replacement = path.with_extension("replacement");
+    append(&replacement, &[header("new-id", "/new"), user("1", "replacement row", 2)]);
+    let source = path.clone();
+    after_next_build_scan(move || std::fs::rename(&replacement, &source).unwrap());
+
+    let rebuilt = shared.lock().unwrap().rebuild().unwrap();
+    assert_eq!(rebuilt, 1);
+    let index = shared.lock().unwrap();
+    let rows = all(&index);
+    assert_eq!(ids(&rows), ["new-id"]);
+    assert_eq!(rows[0].preview.as_deref(), Some("replacement row"));
+    assert!(index.unsupported().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn reconcile_does_not_delete_a_new_row_after_an_unsupported_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let path = root.join("--w--/session.jsonl");
+    append(&path, &[header("old-id", "/old"), user("1", "old row", 1)]);
+    let shared = ready(&root).unwrap();
+    std::fs::write(&path, "{\"type\":\"session\",\"version\":99,\"id\":\"future\"}\n").unwrap();
+
+    let replacement = path.with_extension("replacement");
+    append(&replacement, &[header("new-id", "/new"), user("1", "replacement row", 2)]);
+    let path_for_hook = path.clone();
+    let shared_for_hook = shared.clone();
+    after_next_unsupported_update(move || {
+        std::fs::rename(&replacement, &path_for_hook).unwrap();
+        shared_for_hook.lock().unwrap().update(&path_for_hook, None).unwrap();
+    });
+
+    let result = reconcile(&shared).unwrap();
+    let index = shared.lock().unwrap();
+    let rows = all(&index);
+    assert_eq!(ids(&rows), ["new-id"]);
+    assert_eq!(rows[0].preview.as_deref(), Some("replacement row"));
+    assert!(index.unsupported().is_empty());
+    assert_eq!(result.removed, 0, "the scan must not delete the replacement's row");
+}
+
 #[test]
 fn listing_checks_a_stale_page_before_reconcile() {
     let dir = tempfile::tempdir().unwrap();

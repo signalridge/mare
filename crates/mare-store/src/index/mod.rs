@@ -53,6 +53,7 @@ pub struct CheckpointGeneration {
 #[cfg(test)]
 thread_local! {
     static AFTER_BUILD_SCAN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    static AFTER_UNSUPPORTED_UPDATE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(all(test, unix))]
@@ -60,9 +61,23 @@ pub(super) fn after_next_build_scan(hook: impl FnOnce() + 'static) {
     AFTER_BUILD_SCAN.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
 }
 
+#[cfg(all(test, unix))]
+pub(super) fn after_next_unsupported_update(hook: impl FnOnce() + 'static) {
+    AFTER_UNSUPPORTED_UPDATE.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
 #[cfg(test)]
 fn build_scan_complete() {
     AFTER_BUILD_SCAN.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().take() {
+            hook();
+        }
+    });
+}
+
+#[cfg(test)]
+fn unsupported_update_complete() {
+    AFTER_UNSUPPORTED_UPDATE.with(|slot| {
         if let Some(hook) = slot.borrow_mut().take() {
             hook();
         }
@@ -609,18 +624,45 @@ impl Index {
     fn build(&mut self, initial: bool) -> Result<usize> {
         for _ in 0..SOURCE_CHECK_TRIES {
             // Parse outside the write lock (the slow part); ids seen twice keep the newest file.
+            let paths = session_files(&self.root);
+            let inventory: HashSet<String> = paths.iter().map(|path| norm(path)).collect();
             let mut seen = HashSet::new();
             let mut rows = Vec::new();
+            let mut parsed_rows = Vec::new();
             let mut unsupported = BTreeSet::new();
+            let mut unsupported_generations = HashMap::new();
+            let mut empty_generations = HashMap::new();
+            let mut unresolved: HashMap<String, Option<scan::SourceGeneration>> = HashMap::new();
             let mut rollback_pending = false;
-            for path in session_files(&self.root) {
+            for path in &paths {
+                let key = norm(path);
+                let before = scan::source_generation(path).ok();
                 match scan::parse_full(&path) {
-                    Ok(Some(row)) if seen.insert(row.id.clone()) => rows.push(row),
+                    Ok(Some(row)) => {
+                        parsed_rows.push(row.clone());
+                        if seen.insert(row.id.clone()) {
+                            rows.push(row);
+                        }
+                    }
+                    Ok(None) => {
+                        if let Some(generation) = before {
+                            empty_generations.insert(key, generation);
+                        } else {
+                            unresolved.insert(key, None);
+                        }
+                    }
                     Err(e) if e.to_string().contains(crate::UNSUPPORTED_VERSION) => {
                         unsupported.insert(path.to_string_lossy().into_owned());
+                        if let Some(generation) = before {
+                            unsupported_generations.insert(key, generation);
+                        } else {
+                            unresolved.insert(key, None);
+                        }
                     }
                     Err(e) if e.to_string().contains(crate::ROLLBACK_IN_PROGRESS) => rollback_pending = true,
-                    _ => {}
+                    Err(_) => {
+                        unresolved.insert(key, before);
+                    }
                 }
             }
             #[cfg(test)]
@@ -638,6 +680,14 @@ impl Index {
                 let mut st = tx.prepare(&format!("SELECT {COLS} FROM sessions ORDER BY seq"))?;
                 st.query_map([], row_of)?.collect::<rusqlite::Result<_>>()?
             };
+            let known_by_path: HashMap<String, Row> = known.iter().cloned().map(|r| (r.path.clone(), r)).collect();
+            for key in unresolved.keys() {
+                if let Some(row) = known_by_path.get(key)
+                    && !rows.iter().any(|candidate| candidate.id == row.id)
+                {
+                    rows.push(row.clone());
+                }
+            }
             assign_seq(&mut rows, &known);
             let known: HashMap<String, Row> = known.into_iter().map(|r| (r.path.clone(), r)).collect();
             for r in &mut rows {
@@ -660,9 +710,29 @@ impl Index {
             kv_set(&tx, "built", now_ms())?;
             // The scan and SQLite commit cannot be one filesystem transaction. Recheck every
             // candidate after writing the derived rows but before commit; a replacement during
-            // scanning or the SQLite write rolls this transaction back and retries. A replacement
-            // after this final check is caught by each row's stored file identity on read/reconcile.
-            if !rows.iter().all(|r| scan::source_matches(Path::new(&r.path), r).is_ok_and(|same| same)) {
+            // scanning or the SQLite write rolls this transaction back and retries. Also check
+            // paths excluded from `rows`: a replacement of an unsupported or unreadable source
+            // must not make the rebuild commit a table with that still-valid row missing.
+            let inventory_unchanged: HashSet<String> =
+                session_files(&self.root).iter().map(|path| norm(path)).collect();
+            let rows_unchanged =
+                parsed_rows.iter().all(|row| scan::source_matches(Path::new(&row.path), row).is_ok_and(|same| same));
+            let unsupported_unchanged = unsupported_generations.iter().all(|(path, expected)| {
+                scan::source_generation(Path::new(path)).is_ok_and(|actual| actual == *expected)
+            });
+            let empty_unchanged = empty_generations.iter().all(|(path, expected)| {
+                scan::source_generation(Path::new(path)).is_ok_and(|actual| actual == *expected)
+            });
+            let unresolved_unchanged = unresolved.iter().all(|(path, expected)| match expected {
+                Some(expected) => scan::source_generation(Path::new(path)).is_ok_and(|actual| actual == *expected),
+                None => scan::source_generation(Path::new(path)).is_err(),
+            });
+            if inventory_unchanged != inventory
+                || !rows_unchanged
+                || !unsupported_unchanged
+                || !empty_unchanged
+                || !unresolved_unchanged
+            {
                 drop(tx);
                 continue;
             }
@@ -821,7 +891,20 @@ impl Index {
         Ok(removed)
     }
 
-    /// The resume checkpoint recorded for a session file.
+    fn remove_path_if_watermark(&mut self, path: &Path, expected: SessionWatermark) -> Result<usize> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let removed = tx.execute(
+            "DELETE FROM sessions WHERE path = ?1 AND indexed_len = ?2 AND indexed_mtime = ?3 \
+             AND indexed_dev = ?4 AND indexed_ino = ?5 AND indexed_lock_dev = ?6 \
+             AND indexed_lock_ino = ?7 AND indexed_lock_len = ?8",
+            params![norm(path), expected.0, expected.1, expected.2, expected.3, expected.4, expected.5, expected.6],
+        )?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    /// The resume checkpoint recorded for a session file, bound to the generation whose prefix
+    /// was verified. A stale checkpoint or one beyond the current indexed watermark is ignored.
     pub fn checkpoint(&self, path: &Path) -> Result<Option<crate::Checkpoint>> {
         let r: Option<(Option<i64>, Option<i64>, i64, i64, i64, i64, i64, i64)> = self
             .conn
@@ -924,11 +1007,25 @@ impl Index {
                 }) {
                     continue;
                 }
+                let observed = scan::source_generation(path).ok();
                 match self.update_with_change(path, None) {
                     Ok(outcome) => changed |= outcome.changed(),
                     Err(e) if e.to_string().contains(crate::UNSUPPORTED_VERSION) => {
-                        self.remove_with_change(None, Some(path))?;
-                        self.unsupported.insert(row.path.clone());
+                        if observed.is_some() && scan::source_generation(path).ok() == observed {
+                            self.unsupported.insert(row.path.clone());
+                            self.remove_path_if_watermark(
+                                path,
+                                (
+                                    row.indexed_len,
+                                    row.indexed_mtime,
+                                    row.indexed_dev,
+                                    row.indexed_ino,
+                                    row.indexed_lock_dev,
+                                    row.indexed_lock_ino,
+                                    row.indexed_lock_len,
+                                ),
+                            )?;
+                        }
                         changed = true;
                     }
                     Err(_) => changed = true,
@@ -1044,10 +1141,9 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
     for f in session_files(&root) {
         out.files += 1;
         let key = norm(&f);
-        let Ok(st) = crate::stamp(&f) else { continue };
         on_disk.insert(key.clone());
-        let rollback = match scan::rollback_revision(&f) {
-            Ok(revision) => revision,
+        let source = match scan::source_generation(&f) {
+            Ok(source) => source,
             Err(e) if e.to_string().contains(crate::ROLLBACK_IN_PROGRESS) => {
                 out.pending += 1;
                 continue;
@@ -1057,6 +1153,8 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
                 continue;
             }
         };
+        let st = source.stamp;
+        let rollback = source.rollback;
         if marks.get(&key).is_some_and(|&(len, m, dev, ino, lock_dev, lock_ino, lock_len)| {
             len == st.len as i64
                 && m == st.mtime_ns as i64
@@ -1073,9 +1171,42 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
                 out.removed += outcome.removed;
             }
             Err(e) if e.to_string().contains(crate::UNSUPPORTED_VERSION) => {
-                unsupported.insert(f.to_string_lossy().into_owned());
-                if marks.contains_key(&key) {
-                    out.removed += lock().remove_with_change(None, Some(&f))?;
+                #[cfg(test)]
+                unsupported_update_complete();
+                if scan::source_generation(&f).is_ok_and(|current| current == source) {
+                    unsupported.insert(f.to_string_lossy().into_owned());
+                    if let Some(&expected) = marks.get(&key) {
+                        let removed = lock().remove_path_if_watermark(&f, expected)?;
+                        out.removed += removed;
+                        // The filesystem and SQLite cannot share a transaction. If the path was
+                        // replaced just after the generation check, immediately rebuild its row.
+                        if removed > 0 && scan::source_generation(&f).is_ok_and(|current| current != source) {
+                            out.removed -= removed;
+                            match lock().update_with_change(&f, None) {
+                                Ok(outcome) => {
+                                    out.updated += outcome.updated;
+                                    out.removed += outcome.removed;
+                                }
+                                Err(error) if error.to_string().contains(crate::ROLLBACK_IN_PROGRESS) => {
+                                    out.pending += 1;
+                                }
+                                Err(_) => out.failed += 1,
+                            }
+                        }
+                    }
+                } else {
+                    // A valid replacement may have appeared after this scan's error. Retry it
+                    // while preserving any newer row already committed by another reconciler.
+                    match lock().update_with_change(&f, None) {
+                        Ok(outcome) => {
+                            out.updated += outcome.updated;
+                            out.removed += outcome.removed;
+                        }
+                        Err(error) if error.to_string().contains(crate::ROLLBACK_IN_PROGRESS) => {
+                            out.pending += 1;
+                        }
+                        Err(_) => out.failed += 1,
+                    }
                 }
             }
             Err(e) if e.to_string().contains(crate::ROLLBACK_IN_PROGRESS) => out.pending += 1,
