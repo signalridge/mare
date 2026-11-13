@@ -61,16 +61,18 @@ async fn loser_cleanup_keeps_the_inherited_tool_context() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().no_session().build().await;
-        let (index, context): (i64, String) = eval(&h, r#"
+        let (index, before_context, closed_context): (i64, String, String) = eval(&h, r#"
             CLOSED_CONTEXT = 'not closed'
             local index = mare.exec.run({tool='select-probe'}, function()
                 return mare.task.select(
                     function() BEFORE_CONTEXT = (mare.exec.current() or {}).tool or 'none'; local s <close> = setmetatable({}, {__close=function() CLOSED_CONTEXT = (mare.exec.current() or {}).tool or 'none' end}); mare.task.sleep(1000) end,
                     function() mare.task.sleep(30); return 'winner' end)
             end)
-            return index, tostring(BEFORE_CONTEXT) .. '/' .. CLOSED_CONTEXT
+            return index, BEFORE_CONTEXT, CLOSED_CONTEXT
         "#).await;
-        assert_eq!((index, context.as_str()), (2, "select-probe/select-probe"));
+        assert_eq!(index, 2);
+        assert_eq!(before_context, "select-probe", "the running branch inherits the tool context");
+        assert_eq!(closed_context, "select-probe", "the cancelled branch retains its context while closing");
         h.shutdown().await;
     }).await
 }
