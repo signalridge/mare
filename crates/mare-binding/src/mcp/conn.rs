@@ -684,13 +684,16 @@ impl Inner {
 
     /// The peer of a live connection, reconnecting first when the server went away (stdio
     /// process exited, HTTP session gone and not recoverable).
-    pub(crate) async fn peer(&self) -> Result<Peer<RoleClient>, String> {
+    pub(crate) async fn peer(&self, allow_reconnect: bool) -> Result<Peer<RoleClient>, String> {
         if self.closed.is_cancelled() {
             return Err("MCP client is closed".into());
         }
         let mut conn = self.conn.lock().await;
         if Self::alive(&conn) {
             return Ok(conn.svc.as_ref().map(|s| s.peer().clone()).expect("alive"));
+        }
+        if !allow_reconnect {
+            return Err("sandbox: MCP reconnect cannot be safely confined with deny_read".into());
         }
         let had = conn.connects > 0;
         Self::teardown(&mut conn).await;
@@ -751,7 +754,7 @@ impl Inner {
 
     /// List everything again on the live connection (reconnecting first when needed).
     pub(crate) async fn refresh(&self) -> Result<(), String> {
-        self.peer().await?;
+        self.peer(true).await?;
         let mut conn = self.conn.lock().await;
         let Some(svc) = conn.svc.as_ref() else { return Err("MCP server is not connected".into()) };
         let generation = self.tools_generation();

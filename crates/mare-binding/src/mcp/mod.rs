@@ -48,6 +48,10 @@ fn opt_timeout(opts: &Option<Table>, default: u64) -> Duration {
     )
 }
 
+fn allow_reconnect(lua: &Lua) -> mlua::Result<bool> {
+    Ok(!crate::exec_ctx::active(lua)?.is_some_and(|a| !a.policy.deny_read.is_empty()))
+}
+
 pub struct McpClient(Arc<conn::Inner>);
 
 impl UserData for McpClient {
@@ -81,7 +85,11 @@ impl UserData for McpClient {
         });
         // refresh(): list tools, resources and prompts again (after a list_changed
         // notification), bounded by the startup timeout
-        m.add_async_method("refresh", |_, this, ()| async move { this.0.refresh().await.map_err(rt_err) });
+        m.add_async_method("refresh", |lua, this, ()| async move {
+            // Prefetch may itself write host logs, even when the connection is alive.
+            crate::exec_ctx::refuse_deny_read(&lua, "mare.mcp.refresh")?;
+            this.0.refresh().await.map_err(rt_err)
+        });
         m.add_async_method("resources", |lua, this, ()| async move {
             json_to_lua(&lua, &this.0.listings().await.resources)
         });
@@ -99,13 +107,13 @@ impl UserData for McpClient {
                 _ => return Err(rt_err("MCP tool arguments must be an object")),
             };
             let expected = opts.as_ref().and_then(|o| o.get::<Option<u64>>("tools_generation").ok().flatten());
-            let peer = this.0.peer().await.map_err(rt_err)?;
+            let peer = this.0.peer(allow_reconnect(&lua)?).await.map_err(rt_err)?;
             let res = conn::call_tool(peer, name, args, timeout, &this.0, expected).await.map_err(rt_err)?;
             json_to_lua(&lua, &res)
         });
         m.add_async_method("read_resource", |lua, this, (uri, opts): (String, Option<Table>)| async move {
             let timeout = opt_timeout(&opts, 120_000);
-            let peer = this.0.peer().await.map_err(rt_err)?;
+            let peer = this.0.peer(allow_reconnect(&lua)?).await.map_err(rt_err)?;
             let params = serde_json::from_value(serde_json::json!({ "uri": uri })).map_err(rt_err)?;
             let r = tokio::time::timeout(timeout, peer.read_resource(params))
                 .await
@@ -119,7 +127,7 @@ impl UserData for McpClient {
                 serde_json::Value::Object(o) => serde_json::Value::Object(o),
                 _ => serde_json::Value::Null,
             };
-            let peer = this.0.peer().await.map_err(rt_err)?;
+            let peer = this.0.peer(allow_reconnect(&lua)?).await.map_err(rt_err)?;
             let params =
                 serde_json::from_value(serde_json::json!({ "name": name, "arguments": args })).map_err(rt_err)?;
             let r = tokio::time::timeout(timeout, peer.get_prompt(params))

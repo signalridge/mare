@@ -2,6 +2,64 @@
 
 use super::*;
 
+#[tokio::test]
+async fn disconnected_client_does_not_restart_inside_deny_read_tool() {
+    local(async {
+        let env = TestEnv::new().await;
+        let secret = env.cwd.join("secret");
+        std::fs::write(&secret, "secret").unwrap();
+        let fake = Fake::new(&env, "deny-reconnect");
+        let spec =
+            with(fake.entry(json!({"tools": ["echo", "crash"], "rich": true})), json!({"name": "deny-reconnect"}));
+        let h = env.host().no_session().build().await;
+        global(&h, "SPEC", mare_shared::lua::json_to_lua(h.lua(), &spec).unwrap());
+        global(&h, "SECRET", secret.to_string_lossy().to_string());
+        exec(&h, "CL = mare.mcp.connect(SPEC)").await;
+        let live: bool = eval(
+            &h,
+            r#"return mare.exec.run({sandbox = {level = "read-only", network = true,
+            deny_read = {SECRET}, accept_partial = {"fs_deny_read"}}}, function()
+            return pcall(function() CL:call("echo", {text = "live"}) end)
+        end)"#,
+        )
+        .await;
+        assert!(live, "an already connected external IPC client should remain usable");
+        exec(&h, "pcall(function() CL:call('crash', {}) end)").await;
+        wait_until(10, "MCP server disconnect", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return CL:status() == 'disconnected'").await }
+        })
+        .await;
+        let failures: String = eval(
+            &h,
+            r#"return mare.exec.run({sandbox = {level = "read-only", network = true,
+            deny_read = {SECRET}, accept_partial = {"fs_deny_read"}}}, function()
+            local bad = {}
+            local probes = {
+                refresh = function() return CL:refresh() end,
+                call = function() return CL:call("echo", {text = "x"}) end,
+                resource = function() return CL:read_resource("test://one") end,
+                prompt = function() return CL:get_prompt("greet", {}) end,
+            }
+            for name, f in pairs(probes) do
+                local ok, e = pcall(f)
+                if ok or not tostring(e):find("deny_read", 1, true) then bad[#bad + 1] = name end
+            end
+            return table.concat(bad, ",")
+        end)"#,
+        )
+        .await;
+        assert_eq!(failures, "");
+        assert_eq!(fake.count("start"), 1, "tool methods must not reopen the client");
+        let recovered: bool =
+            eval(&h, "CL:reconnect(); return pcall(function() CL:call('echo', {text = 'back'}) end)").await;
+        assert!(recovered);
+        assert_eq!(fake.count("start"), 2);
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// A stdio server that exits is restarted on the next call.
 #[tokio::test]
 async fn mcp_reconnects_after_a_stdio_server_crash() {
