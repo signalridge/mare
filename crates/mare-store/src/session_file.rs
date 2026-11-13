@@ -273,7 +273,7 @@ impl SessionFile {
 }
 
 /// A detached snapshot source retains the original identity and exclusive session lock.
-/// Its independent read handle has its own file offset on Unix and Windows.
+/// The held clone retains identity; each read opens and verifies a separate cursor.
 pub struct SessionSnapshot {
     held: File,
     lock: std::sync::Arc<LockGuard>,
@@ -296,7 +296,7 @@ impl SessionSnapshot {
         Ok(file)
     }
 
-    /// Read the frozen complete lines from this locked handle, never by reopening its path.
+    /// Read frozen complete lines from an independent handle verified against the held identity.
     /// Refuse if either handle's path identity or the file's metadata changes during the read.
     pub fn read_snapshot(&self, expected: Option<FileStamp>) -> Result<Vec<Value>> {
         use std::io::Read;

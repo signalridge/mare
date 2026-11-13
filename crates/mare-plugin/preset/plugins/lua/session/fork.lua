@@ -127,7 +127,11 @@ return function(D)
 		local lease <close> = D.store.begin_switch()
 		D.store.require_idle()
 		if S.readonly and S.path then
-			error("Cannot fork a read-only session safely; close the other writer and reopen the session", 0)
+			error(
+				S.lenient and "Cannot fork a damaged read-only view; back up or repair the source first"
+					or "Cannot fork a read-only session safely; close the other writer and reopen the session",
+				0
+			)
 		end
 		local owner = S.id
 		local drained, err = D.store.drain_side(nil, owner)

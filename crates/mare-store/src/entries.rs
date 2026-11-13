@@ -4,6 +4,12 @@
 use super::*;
 use crate::validate::{blank, complete_lines, scan_file};
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BEFORE_BOUND_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static AFTER_BOUND_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Strict parse of the complete lines (end frozen when the read starts; an unterminated final
 /// entry is still being written or torn and never counts — Codex frozen tail): any line that
 /// does not parse is [`CORRUPT`]. Streams the file.
@@ -78,6 +84,48 @@ pub fn read_entries_stable(path: &Path) -> Result<(Vec<Value>, bool)> {
 pub fn read_entries_lenient_stable(path: &Path) -> Result<(Vec<Value>, usize, usize, bool)> {
     let ((e, s, i), stable) = stable_read(path, || read_entries_lenient(path))?;
     Ok((e, s, i, stable))
+}
+
+/// Read a complete read-only view through one handle, refusing a changing source.
+pub fn read_entries_bound(path: &Path, lenient: bool) -> Result<(Vec<Value>, usize)> {
+    let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let before = crate::stable::stamp_file(&file)?;
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_BOUND_READ.with(|h| h.borrow_mut().take()) {
+        hook();
+    }
+    let mut entries = Vec::new();
+    let mut skipped = 0;
+    crate::validate::complete_lines_held(&mut file, 0, |n, line| {
+        if n == 1 {
+            let header = parse_line(line).ok_or_else(|| anyhow::anyhow!("{CORRUPT}: invalid session header"))?;
+            crate::format::check_header(&header)?;
+            entries.push(header);
+        } else if !blank(line) {
+            if let Some(value) = parse_line(line) {
+                entries.push(value);
+            } else if lenient {
+                skipped += 1;
+            } else {
+                anyhow::bail!("{CORRUPT}: line {n} of {} does not parse", path.display());
+            }
+        }
+        Ok(())
+    })?;
+    #[cfg(test)]
+    if let Some(hook) = AFTER_BOUND_READ.with(|h| h.borrow_mut().take()) {
+        hook();
+    }
+    if entries.is_empty() {
+        anyhow::bail!("{CORRUPT}: missing complete session header");
+    }
+    if crate::stable::stamp_file(&file)? != before
+        || crate::stable::stamp(path).ok() != Some(before)
+        || crate::stable::forced_unstable(path)
+    {
+        anyhow::bail!("session file {} changed while it was read; try again", path.display());
+    }
+    Ok((entries, skipped))
 }
 
 /// Read only the first entry (session header) cheaply.

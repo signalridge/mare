@@ -215,18 +215,17 @@ async fn forking_a_session_that_is_still_being_written_is_refused() {
         )
         .await;
         assert!(!ok && err.contains("close the other writer and reopen"), "{err}");
-        // the read-only view still opens, marked unstable (SPEC §3.6 part four)
-        let (ok, err, unstable, readonly): (bool, String, bool, bool) = eval(
+        // A read-only view whose source keeps changing is refused without switching.
+        let (ok, err, readonly): (bool, String, bool) = eval(
             &h,
             r#"mare.ui.select = function() return 2 end
                local ok, e = pcall(S.load, S, nil, PATH)
                local info = S:info(nil)
-               return ok, tostring(e), info.unstable == true, info.readonly == true"#,
+               return ok, tostring(e), info.readonly == true"#,
         )
         .await;
         unsafe { std::env::remove_var("MARE_TEST_UNSTABLE_READ") };
-        assert!(ok, "{err}");
-        assert!(unstable && readonly, "read-only view marked unstable");
+        assert!(!ok && err.contains("changed") && !readonly, "{err}");
         drop(lock);
         h.shutdown().await;
     })

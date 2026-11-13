@@ -43,7 +43,7 @@ pub(crate) fn complete_lines(path: &Path, from: u64, f: impl FnMut(usize, &[u8])
     complete_lines_held(&mut file, from, f)
 }
 
-fn complete_lines_held(
+pub(crate) fn complete_lines_held(
     file: &mut File,
     from: u64,
     mut f: impl FnMut(usize, &[u8]) -> Result<()>,

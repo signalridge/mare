@@ -510,6 +510,21 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             }
         })?,
     )?;
+    t.set(
+        "_read_bound",
+        lua.create_async_function(|lua, (p, lenient): (String, bool)| {
+            let allowed = host_only(&lua, "read_snapshot");
+            async move {
+                allowed?;
+                let (entries, skipped) =
+                    tokio::task::spawn_blocking(move || mare_store::read_entries_bound(Path::new(&p), lenient))
+                        .await
+                        .map_err(rt_err)?
+                        .map_err(rt_err)?;
+                Ok((json_to_lua(&lua, &serde_json::Value::Array(entries))?, skipped))
+            }
+        })?,
+    )?;
     // Read via an independently opened handle verified against the locked writer.
     t.set(
         "_read_snapshot",

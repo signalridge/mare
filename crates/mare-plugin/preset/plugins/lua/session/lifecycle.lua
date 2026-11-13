@@ -145,23 +145,14 @@ return function(D)
 		-- lock-free reads (another writer, or a damaged file) are stat-checked: a file that keeps
 		-- changing may still roll back its last batch (SPEC §3.6 part four)
 		local stable = true
-		if lenient then
-			local all, nskipped, intact, st = mare.store.read(path, { lenient = true })
+		if not opened then
+			local all, nskipped = mare.store._read_bound(path, lenient)
 			skipped = nskipped or 0
-			stable = st ~= false
-			-- a fork copies only what comes before the first bad line (SPEC §3.6 part four)
-			if fork_it and intact and intact < #all then
-				all = table.move(all, 1, intact, 1, {})
-			end
 			local h = all[1]
 			tail = { entries = all, partial = false, header = (h and h.type == "session") and h or nil }
 		else
-			if opened then
-				tail = mare.store._read_tail_snapshot(f)
-				lease.target_revision = tail._revision
-			else
-				tail = mare.store.read_from_compaction(path)
-			end
+			tail = mare.store._read_tail_snapshot(f)
+			lease.target_revision = tail._revision
 			stable = tail.stable ~= false
 		end
 		if not opened and not stable and fork_it then
@@ -303,8 +294,6 @@ return function(D)
 		end
 		S.file = opened and f or nil
 		S.readonly = readonly or nil
-		-- Entries added after this point in a read-only view exist only in memory.
-		S.readonly_base = readonly and #S.list or nil
 		S.crashed = opened and not made_fork and S.last_state ~= "closed" or nil
 		D.store.publish(lease, S, revision, msgs)
 		S = active

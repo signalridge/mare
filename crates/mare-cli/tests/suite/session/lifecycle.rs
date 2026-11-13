@@ -1350,6 +1350,40 @@ async fn expanding_partial_readonly_history_preserves_in_memory_turn() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn readonly_history_uses_bound_snapshot_after_source_replacement() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("readonly-replaced.jsonl", &[
+            msg("m1", None, "user", "ORIGINAL"),
+            msg("m2", Some("m1"), "assistant", "ANSWER"),
+            json!({"type":"compaction", "id":"c1", "parent":"m2", "first_kept":"m2", "summary":"sum"}),
+            msg("m3", Some("c1"), "user", "LATEST"),
+        ]);
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true)
+            .open(mare_store::lock_path(&path)).unwrap();
+        lock.try_lock().unwrap();
+        let h = env.host().faux(json!([{ "text": "MEMORY ANSWER" }])).config(json!({"plugins":{"usage":{"enabled":false}}})).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        exec(&h, "mare.ui.select = function() return 2 end; S:load(nil, TARGET)").await;
+        h.prompt("MEMORY PROMPT", json!({})).await.unwrap();
+        let before: (String, String, String) = eval(&h, "return S:info(nil).id, S:leaf(nil), mare.json.encode(A:messages(nil))").await;
+        let replacement = std::fs::read_to_string(&path).unwrap().replace("ORIGINAL", "FORGED").replace("LATEST", "FORGED LATEST");
+        std::fs::rename(&path, path.with_extension("moved")).unwrap();
+        std::fs::write(&path, replacement).unwrap();
+        let (ok, history, id, leaf, messages): (bool, String, String, String, String) = eval(&h, r#"
+            local ok, err = pcall(S.entries, S, nil)
+            return ok, ok and mare.json.encode(err) or tostring(err), S:info(nil).id, S:leaf(nil), mare.json.encode(A:messages(nil))
+        "#).await;
+        assert!(ok && history.contains("ORIGINAL") && !history.contains("FORGED"), "{history}");
+        assert_eq!((id, leaf, messages), before);
+        h.shutdown().await;
+    }).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn readonly_partial_fork_refuses_before_reading_a_replaced_source() {
     local(async {
         let env = TestEnv::new().await;

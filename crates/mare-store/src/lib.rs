@@ -35,7 +35,8 @@ mod stable;
 mod validate;
 
 pub use entries::{
-    check_file, read_entries, read_entries_lenient, read_entries_lenient_stable, read_entries_stable, read_header,
+    check_file, read_entries, read_entries_bound, read_entries_lenient, read_entries_lenient_stable,
+    read_entries_stable, read_header,
 };
 pub use files::{SessionInfo, cwd_slug, delete_session, list_sessions, list_sessions_with_unsupported, session_files};
 pub use format::CURRENT_VERSION;

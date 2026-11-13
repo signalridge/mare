@@ -1,6 +1,58 @@
 const SESSION: &str = "{\"type\":\"session\",\"id\":\"s\",\"version\":2}\n";
 
 use super::*;
+
+#[cfg(unix)]
+#[test]
+fn readonly_bound_read_keeps_original_through_path_aba_and_refuses_changes() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("view.jsonl");
+    let old = dir.path().join("old.jsonl");
+    let forged = dir.path().join("forged.jsonl");
+    std::fs::write(&path, "{\"type\":\"session\",\"version\":2,\"id\":\"original\"}\n").unwrap();
+    std::fs::write(&forged, "{\"type\":\"session\",\"version\":2,\"id\":\"forged\"}\n").unwrap();
+    let (a, b, c) = (path.clone(), old.clone(), forged.clone());
+    crate::entries::BEFORE_BOUND_READ.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || {
+            std::fs::rename(&a, &b).unwrap();
+            std::fs::rename(&c, &a).unwrap();
+        }))
+    });
+    let (a, b, c) = (path.clone(), old.clone(), forged.clone());
+    crate::entries::AFTER_BOUND_READ.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || {
+            std::fs::rename(&a, &c).unwrap();
+            std::fs::rename(&b, &a).unwrap();
+        }))
+    });
+    assert_eq!(read_entries_bound(&path, false).unwrap().0[0]["id"], "original");
+    let changed = path.clone();
+    crate::entries::AFTER_BOUND_READ.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || {
+            writeln!(std::fs::OpenOptions::new().append(true).open(changed).unwrap(), "{{\"type\":\"name\"}}").unwrap();
+        }))
+    });
+    assert!(read_entries_bound(&path, false).unwrap_err().to_string().contains("changed"));
+}
+
+#[test]
+fn readonly_bound_read_validates_header_and_leniently_skips_damaged_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("damaged.jsonl");
+    std::fs::write(
+        &path,
+        "{\"type\":\"session\",\"version\":2,\"id\":\"s\"}\ninvalid\n{\"type\":\"name\",\"name\":\"ok\"}\n{\"torn\"",
+    )
+    .unwrap();
+    assert!(read_entries_bound(&path, false).is_err());
+    let (entries, skipped) = read_entries_bound(&path, true).unwrap();
+    assert_eq!(skipped, 1);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[1]["name"], "ok");
+    std::fs::write(&path, "{\"type\":\"session\",\"version\":99,\"id\":\"s\"}\n").unwrap();
+    assert!(read_entries_bound(&path, true).is_err());
+}
 use crate::files::backup_path;
 use crate::lock::BETWEEN_OPEN_AND_LOCK;
 use crate::session_file::FAIL_NEXT_SYNC;

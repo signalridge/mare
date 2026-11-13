@@ -201,6 +201,9 @@ return function(D)
 		if not S.partial or not S.path then
 			return
 		end
+		if S.readonly and not S.file then
+			error("Cannot expand a partial read-only session safely; close the other writer and reopen the session", 0)
+		end
 		-- Reads and attachment hydration can yield. Build a detached history and only
 		-- install it if the live session and all of its nested state are unchanged.
 		local table_revision = require("mare_lib.table_revision")
@@ -216,13 +219,6 @@ return function(D)
 		end
 		local history = require("session.history")({ ctx = ctx, S = source, disabled = disabled, store = D.store })
 		history.apply_entries(entries)
-		if S.readonly_base then
-			local extra = {}
-			for i = S.readonly_base + 1, #S.list do
-				extra[#extra + 1] = S.list[i]
-			end
-			history.apply_entries(extra, true)
-		end
 		if not table_revision.unchanged(revision) then
 			error("Cannot expand session history: the active session changed; retry", 0)
 		end
@@ -231,7 +227,6 @@ return function(D)
 			source.labels, source.model_recs, source.prunes, source.tool_states
 		S.leaf = leaf
 		S.partial = false
-		S.readonly_base = nil
 	end
 
 	--- true when the loaded (partial) entries contain the leaf's whole context: walking
