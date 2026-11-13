@@ -367,14 +367,12 @@ return function(D)
 					0
 				)
 			end
-			-- A read-only conversion has no target writer to adopt. Release its inactive
-			-- reservation now, while publication still owns cleanup and after the last
-			-- source check, rather than depending on completion work being scheduled.
-			if lease.discard_target and lease.target and lease.target ~= target then
-				checked_call(lease.target._discard, lease.target)
-				lease.target = nil
-			end
-			if target and target == S.file then
+			local deferred_old = lease.source_file and rawequal(lease.source_file, S.file) and S.file or nil
+			if deferred_old then
+				-- A source that is also the active writer must retain its lock until the
+				-- new state is installed; retire that writer immediately afterwards.
+				S.file = nil
+			elseif target and target == S.file then
 				S.file = nil
 			end
 			local closed, close_err = close_file()
@@ -382,11 +380,46 @@ return function(D)
 				poison("session publication failed: " .. tostring(close_err))
 				error("session publication failed: " .. tostring(close_err), 0)
 			end
+			local checked, matches = pcall(function()
+				return target_matches() and source_matches()
+			end)
+			if not checked or not matches then
+				if deferred_old then
+					S.file = deferred_old
+				end
+				local err = "session publication failed: source or target changed during old session close"
+				poison(err .. (not checked and ": " .. tostring(matches) or ""))
+				error(err, 0)
+			end
 			for k in pairs(S) do
 				S[k] = nil
 			end
 			for k, v in pairs(snapshot) do
 				S[k] = v
+			end
+			if deferred_old then
+				local marked, marker_err = pcall(
+					checked_call,
+					deferred_old.append,
+					deferred_old,
+					{ type = "state", state = "closed", timestamp = mare.task.now() },
+					{ sync = true }
+				)
+				local retired, retire_err = pcall(checked_call, deferred_old.close, deferred_old)
+				if not marked or not retired then
+					local err = not marked and marker_err or retire_err
+					poison("session publication failed: old session close failed: " .. tostring(err))
+					error("session publication failed: old session close failed: " .. tostring(err), 0)
+				end
+			end
+			-- Keep the source lock until the new live state is installed, then discard
+			-- its inactive reservation before completion can fail to start.
+			if lease.discard_target and lease.target and lease.target ~= target then
+				local discarded, discard_err = pcall(checked_call, lease.target._discard, lease.target)
+				if not discarded then
+					poison("session publication failed: target discard failed: " .. tostring(discard_err))
+					error("session publication failed: target discard failed: " .. tostring(discard_err), 0)
+				end
 			end
 			lease.target = nil
 		end)

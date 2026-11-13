@@ -14,6 +14,14 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
+#[cfg(debug_assertions)]
+static BEFORE_CLOSE_MARKER: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+#[cfg(debug_assertions)]
+pub fn before_close_marker(hook: impl FnOnce() + Send + 'static) {
+    *BEFORE_CLOSE_MARKER.lock().unwrap() = Some(Box::new(hook));
+}
+
 struct SessionState {
     file: Mutex<Option<SessionFile>>,
     closed: AtomicBool,
@@ -288,6 +296,10 @@ impl UserData for LuaSessionFile {
             host_only(lua, "close")?;
             this.journal.release();
             this.file.close(false);
+            #[cfg(debug_assertions)]
+            if crate::exec_gate::take_close_failure(lua) {
+                return Err(rt_err("injected target discard failure"));
+            }
             Ok(())
         });
         // Transfer prepared attachments into a newly-created session's exclusive directory.
@@ -354,6 +366,14 @@ impl LuaSessionFile {
             }
         }
         let sync = ack.is_some() || matches!(opt("sync"), Some(Value::Boolean(true)));
+        #[cfg(debug_assertions)]
+        if entries.iter().any(|e| {
+            e.get("type").and_then(|v| v.as_str()) == Some("state")
+                && e.get("state").and_then(|v| v.as_str()) == Some("closed")
+        }) && let Some(hook) = BEFORE_CLOSE_MARKER.lock().unwrap().take()
+        {
+            hook();
+        }
         let mut file = self.file.lock().map_err(rt_err)?;
         // Count attempts too: a failed write can be rolled back to the same length.
         self.file.generation.fetch_add(1, Ordering::AcqRel);

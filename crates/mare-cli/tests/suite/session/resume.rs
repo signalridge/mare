@@ -393,6 +393,190 @@ async fn readonly_target_is_discarded_before_completion_can_fail() {
     .await
 }
 
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn readonly_target_discard_failure_poison_barrier_preserves_index_and_unlocks() {
+    local(async {
+        let env = TestEnv::new().await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = dunce::canonicalize(elsewhere.path()).unwrap();
+        let path = env.write_session("readonly-discard-error.jsonl", &[msg("m1", None, "user", "TARGET")]);
+        let body = std::fs::read_to_string(&path).unwrap().replacen(
+            &serde_json::to_string(&env.cwd).unwrap(),
+            &serde_json::to_string(&other).unwrap(),
+            1,
+        );
+        std::fs::write(&path, &body).unwrap();
+        let h = env.host().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let rows_before = index_rows();
+        let ix = mare_store::index::ready(&mare_shared::paths::sessions_dir()).unwrap();
+        let checkpoint_before = ix.lock().unwrap().checkpoint(&path).unwrap();
+        mare_binding::exec_gate::fail_session_journal_ops(h.lua(), 0, false, true);
+        let (ok, error, switching): (bool, String, bool) = eval(
+            &h,
+            r#"
+            mare.ui.select = function() return 3 end
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            return ok, tostring(err), S:switching(nil)
+        "#,
+        )
+        .await;
+        assert!(!ok && error.contains("discard failed"), "{error}");
+        assert!(switching, "discard failure after agent adoption must poison the barrier");
+        assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        assert_eq!(index_rows(), rows_before);
+        assert_eq!(ix.lock().unwrap().checkpoint(&path).unwrap(), checkpoint_before);
+        assert!(mare_store::SessionFile::open_existing(&path, None).is_ok());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn readonly_source_lock_survives_old_session_close_until_publication() {
+    local(async {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let env = TestEnv::new().await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = dunce::canonicalize(elsewhere.path()).unwrap();
+        let path = env.write_session("readonly-publish-lock.jsonl", &[msg("m1", None, "user", "TARGET")]);
+        let body = std::fs::read_to_string(&path).unwrap().replacen(
+            &serde_json::to_string(&env.cwd).unwrap(),
+            &serde_json::to_string(&other).unwrap(),
+            1,
+        );
+        std::fs::write(&path, &body).unwrap();
+        let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        h.prompt("OLD", json!({})).await.unwrap();
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        mare_binding::store::before_close_marker(move || {
+            ready_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        });
+        let target = path.clone();
+        let observer = std::thread::spawn(move || {
+            ready_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            let blocked = mare_store::SessionFile::open_existing(&target, None).is_err();
+            release_tx.send(()).unwrap();
+            blocked
+        });
+        exec(&h, "mare.ui.select = function() return 3 end; S:load(nil, TARGET)").await;
+        assert!(observer.join().unwrap(), "the source lock was released before state installation");
+        assert!(eval::<bool>(&h, "return S:info(nil).readonly == true").await);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn readonly_source_change_during_old_close_poison_barrier() {
+    local(async {
+        use std::io::Write;
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let env = TestEnv::new().await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = dunce::canonicalize(elsewhere.path()).unwrap();
+        let path = env.write_session("readonly-publish-change.jsonl", &[msg("m1", None, "user", "TARGET")]);
+        let body = std::fs::read_to_string(&path).unwrap().replacen(
+            &serde_json::to_string(&env.cwd).unwrap(),
+            &serde_json::to_string(&other).unwrap(),
+            1,
+        );
+        std::fs::write(&path, &body).unwrap();
+        let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        h.prompt("OLD", json!({})).await.unwrap();
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        mare_binding::store::before_close_marker(move || {
+            ready_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        });
+        let target = path.clone();
+        let external = std::thread::spawn(move || {
+            ready_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            writeln!(
+                std::fs::OpenOptions::new().append(true).open(target).unwrap(),
+                "{{\"type\":\"name\",\"name\":\"external\"}}"
+            )
+            .unwrap();
+            release_tx.send(()).unwrap();
+        });
+        let (ok, err, switching): (bool, String, bool) = eval(
+            &h,
+            r#"
+            mare.ui.select = function() return 3 end
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            return ok, tostring(err), S:switching(nil)
+        "#,
+        )
+        .await;
+        external.join().unwrap();
+        assert!(!ok && err.contains("changed") && switching, "{err}; switching={switching}");
+        assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn readonly_choice_can_retire_reused_current_writer() {
+    local(async {
+        let env = TestEnv::new().await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = dunce::canonicalize(elsewhere.path()).unwrap();
+        let path = env.write_session(
+            "readonly-reuse.jsonl",
+            &[
+                msg("m1", None, "user", "ORIGINAL"),
+                msg("m2", Some("m1"), "assistant", "ANSWER"),
+                json!({"type":"compaction", "id":"c1", "parent":"m2", "first_kept":"m2", "summary":"sum"}),
+                msg("m3", Some("c1"), "user", "LATEST"),
+            ],
+        );
+        let body = std::fs::read_to_string(&path).unwrap().replacen(
+            &serde_json::to_string(&env.cwd).unwrap(),
+            &serde_json::to_string(&other).unwrap(),
+            1,
+        );
+        std::fs::write(&path, body).unwrap();
+        let h = env.host().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ok, err, readonly, entries): (bool, String, bool, String) = eval(
+            &h,
+            r#"
+            mare.ui.select = function() return 2 end
+            S:load(nil, TARGET)
+            mare.ui.select = function() return 3 end
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            return ok, tostring(err), S:info(nil).readonly == true, mare.json.encode(S:entries(nil))
+        "#,
+        )
+        .await;
+        assert!(ok && readonly && entries.contains("ORIGINAL"), "{err}: {entries}");
+        assert!(mare_store::SessionFile::open_existing(&path, None).is_ok());
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn readonly_choice_rejects_source_replacement_during_full_read() {
