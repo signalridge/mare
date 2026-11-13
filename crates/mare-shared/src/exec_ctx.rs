@@ -52,7 +52,9 @@ impl ThreadGuard {
 
 impl Drop for ThreadGuard {
     fn drop(&mut self) {
-        if self.thread.status() == mlua::thread::ThreadStatus::Resumable {
+        if matches!(self.thread.status(), mlua::thread::ThreadStatus::Resumable | mlua::thread::ThreadStatus::Error) {
+            // On error Lua closes the scope and returns the original/closing error; reset
+            // therefore leaves an errored thread dead instead of installing the noop.
             let _ = self.thread.reset(self.noop.clone());
         }
         let _ = bind(&self.lua, &self.thread, None);
@@ -138,18 +140,29 @@ pub fn install_coroutine_inheritance(lua: &Lua) -> mlua::Result<()> {
     // wrap(f) = a function resuming a (context-inheriting) coroutine, re-raising its errors
     let wrap = lua
         .load(
-            r#"local create, resume = ...
+            r#"local create, resume, close, status = ...
             return function(f)
               local co = create(f)
               return function(...)
                 local r = table.pack(resume(co, ...))
-                if not r[1] then error(r[2], 2) end
+                if not r[1] then
+                  if status(co) == "dead" then
+                    local ok, err = close(co)
+                    if not ok then r[2] = err end
+                  end
+                  error(r[2], 2)
+                end
                 return table.unpack(r, 2, r.n)
               end
             end"#,
         )
         .set_name("=coroutine.wrap")
-        .call::<Function>((co.get::<Function>("create")?, wrap_resume))?;
+        .call::<Function>((
+            co.get::<Function>("create")?,
+            wrap_resume,
+            co.get::<Function>("close")?,
+            co.get::<Function>("status")?,
+        ))?;
     co.set("wrap", wrap)?;
     Ok(())
 }

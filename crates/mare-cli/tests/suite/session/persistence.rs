@@ -1191,3 +1191,74 @@ async fn nested_coroutine_yields_and_cancelled_closers_keep_tool_policy() {
         h.shutdown().await;
     }).await
 }
+
+#[tokio::test]
+async fn failed_tool_and_wrapped_coroutines_close_scopes_under_their_policy() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "DENIED_PATH", env.cwd.join("error-close-escape").to_string_lossy().to_string());
+        let (direct, nested, closer, manual, dead, errors): (bool, bool, bool, bool, bool, bool) = eval(
+            &h,
+            r#"
+            mare.proc.sandbox.set_current('read-only')
+            local direct, nested, closer, manual, confined = false, false, false, false, true
+            local thread
+            local function scope(mark, fail)
+              return setmetatable({}, {__close=function()
+                mark()
+                confined = confined and mare.exec.current() ~= nil and not pcall(mare.fs.write, DENIED_PATH, 'unsafe')
+                if fail then error('closer-error') end
+              end})
+            end
+            local ok1, err1 = pcall(mare.exec.run, {tool='probe'}, function()
+              thread = coroutine.running()
+              local guard <close> = scope(function() direct = true end)
+              mare.task.sleep(1)
+              error('direct-error')
+            end)
+            local dead = coroutine.status(thread) == 'dead'
+            local direct_closer, failed_thread = false, nil
+            local ok4, err4 = pcall(mare.exec.run, {tool='probe'}, function()
+              failed_thread = coroutine.running()
+              local guard <close> = scope(function() direct_closer = true end, true)
+              error('direct-before-close-error')
+            end)
+            dead = dead and coroutine.status(failed_thread) == 'dead'
+            local ok2, err2 = pcall(mare.exec.run, {tool='probe'}, function()
+              coroutine.wrap(function()
+                local guard <close> = scope(function() nested = true end)
+                mare.task.sleep(1)
+                error('nested-error')
+              end)()
+            end)
+            local ok3, err3 = pcall(mare.exec.run, {tool='probe'}, function()
+              coroutine.wrap(function()
+                local guard <close> = scope(function() closer = true end, true)
+                error('before-close-error')
+              end)()
+            end)
+            mare.exec.run({tool='probe'}, function()
+              local co = coroutine.create(function()
+                local guard <close> = scope(function() manual = true end)
+                error('manual-error')
+              end)
+              local ok = coroutine.resume(co)
+              assert(not ok and not manual, 'resume must leave error scope for explicit close')
+              coroutine.close(co)
+            end)
+            return direct and direct_closer and confined, nested and confined, closer and confined, manual, dead,
+              not ok4 and tostring(err4):find('direct%-before%-close%-error') ~= nil and
+              not ok1 and tostring(err1):find('direct%-error') ~= nil and
+              not ok2 and tostring(err2):find('nested%-error') ~= nil and
+              not ok3 and tostring(err3):find('closer%-error') ~= nil
+        "#,
+        )
+        .await;
+        assert_eq!((direct, nested, closer, manual, dead, errors), (true, true, true, true, true, true));
+        assert!(!env.cwd.join("error-close-escape").exists());
+        h.shutdown().await;
+    })
+    .await
+}
