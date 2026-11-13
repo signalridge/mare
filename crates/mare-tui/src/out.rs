@@ -277,7 +277,12 @@ pub fn guard(b: &[u8], origin: Origin) -> (Vec<u8>, usize) {
                         dropped += 1;
                         break;
                     };
-                    let ok = (0x40..=0x7e).contains(&f) && (FRAME_CSI.contains(&f) || (own && OWN_CSI.contains(&f)));
+                    // The image-protocol/cell-size probe needs these exact queries. Keep
+                    // other `q`/`t` forms (cursor style/window operations) out of both origins.
+                    let parameters = &b[i + 2..j];
+                    let own_probe = own && ((f == b'q' && parameters == b">") || (f == b't' && parameters == b"16"));
+                    let ok = (0x40..=0x7e).contains(&f)
+                        && (FRAME_CSI.contains(&f) || (own && OWN_CSI.contains(&f)) || own_probe);
                     if ok {
                         out.extend_from_slice(&b[i..=j]);
                     } else {
@@ -615,6 +620,7 @@ mod tests {
         for ok in [
             "\x1b]2;mare\x07",
             "\x1b[>1u\x1b[?u\x1b[6n\x1b[c\x1b[?2026$p",
+            "\x1b[>q\x1b[16t",
             "\x1bP+q524742\x1b\\",
             "\x1bPtmux;\x1b\x1b]9;done\x07\x1b\\",
             "\x1b]11;?\x1b\\",
@@ -626,6 +632,12 @@ mod tests {
         assert_eq!(g("\x1bPtmux;\x1b\x1b]2;x\x1b\x1bPq\x1b\x1b\\\x1b\\", Origin::Own).1, 1);
         // frames can't use own-only forms
         assert_eq!(g("\x1b[6n", Origin::Frame).1, 1);
+        for query in ["\x1b[>q", "\x1b[16t"] {
+            assert_eq!(g(query, Origin::Frame).1, 1);
+        }
+        for operation in ["\x1b[8;40;100t", "\x1b[2q"] {
+            assert_eq!(g(operation, Origin::Own).1, 1);
+        }
     }
 
     #[test]
