@@ -75,6 +75,7 @@ return function(D)
 			opened, f = pcall(mare.store.open, path, { existing = true, defer_activation = true })
 			if opened then
 				lease.target = f
+				lease.discard_target = true
 			end
 		end
 		-- Anything failing before handing the opened handle to S.file releases it now.
@@ -299,11 +300,6 @@ return function(D)
 		D.store.publish(lease, S, revision, msgs)
 		S = active
 		return D.store.finish_switch(lease, function(attempt)
-			if readonly_opened and not reuse then
-				attempt(function()
-					critical_call(f._discard, f)
-				end, true)
-			end
 			attempt(function()
 				for _, note in ipairs(preparation_warnings) do
 					ctx:log("warn", note)

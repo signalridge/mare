@@ -367,6 +367,13 @@ return function(D)
 					0
 				)
 			end
+			-- A read-only conversion has no target writer to adopt. Release its inactive
+			-- reservation now, while publication still owns cleanup and after the last
+			-- source check, rather than depending on completion work being scheduled.
+			if lease.discard_target and lease.target and lease.target ~= target then
+				checked_call(lease.target._discard, lease.target)
+				lease.target = nil
+			end
 			if target and target == S.file then
 				S.file = nil
 			end

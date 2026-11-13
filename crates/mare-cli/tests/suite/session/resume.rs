@@ -290,6 +290,109 @@ async fn readonly_choice_for_other_directory_keeps_complete_bound_history() {
     .await
 }
 
+#[tokio::test]
+async fn cancelling_directory_choice_discards_unactivated_target_without_checkpoint() {
+    local(async {
+        let env = TestEnv::new().await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = dunce::canonicalize(elsewhere.path()).unwrap();
+        let path = env.write_session("cancel-other.jsonl", &[msg("m1", None, "user", "ORIGINAL")]);
+        let body = std::fs::read_to_string(&path).unwrap().replacen(
+            &serde_json::to_string(&env.cwd).unwrap(),
+            &serde_json::to_string(&other).unwrap(),
+            1,
+        );
+        std::fs::write(&path, &body).unwrap();
+        let h = env.host().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let rows_before = index_rows();
+        let ix = mare_store::index::ready(&mare_shared::paths::sessions_dir()).unwrap();
+        let checkpoint_before = ix.lock().unwrap().checkpoint(&path).unwrap();
+        let before: String = eval(&h, "return S:info(nil).id").await;
+        let finished: bool = eval(
+            &h,
+            r#"
+            mare.ui.select = function() mare.task.sleep(200); return 3 end
+            return mare.task.timeout(40, function() S:load(nil, TARGET) end)
+        "#,
+        )
+        .await;
+        assert!(!finished);
+        assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, before);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        assert_eq!(index_rows(), rows_before);
+        assert_eq!(ix.lock().unwrap().checkpoint(&path).unwrap(), checkpoint_before);
+        assert!(mare_store::SessionFile::open_existing(&path, None).is_ok());
+        let (ok, err): (bool, String) = eval(
+            &h,
+            r#"
+            local read = mare.store._read_tail_snapshot
+            mare.store._read_tail_snapshot = function() error('injected tail failure') end
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            mare.store._read_tail_snapshot = read
+            return ok, tostring(err)
+        "#,
+        )
+        .await;
+        assert!(!ok && err.contains("injected tail failure"), "{err}");
+        assert_eq!(index_rows(), rows_before);
+        assert_eq!(ix.lock().unwrap().checkpoint(&path).unwrap(), checkpoint_before);
+        assert!(mare_store::SessionFile::open_existing(&path, None).is_ok());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn readonly_target_is_discarded_before_completion_can_fail() {
+    local(async {
+        for after_registration in [false, true] {
+            let env = TestEnv::new().await;
+            let elsewhere = tempfile::tempdir().unwrap();
+            let other = dunce::canonicalize(elsewhere.path()).unwrap();
+            let path = env.write_session("readonly-completion.jsonl", &[msg("m1", None, "user", "ORIGINAL")]);
+            let body = std::fs::read_to_string(&path).unwrap().replacen(
+                &serde_json::to_string(&env.cwd).unwrap(),
+                &serde_json::to_string(&other).unwrap(),
+                1,
+            );
+            std::fs::write(&path, &body).unwrap();
+            let h = env.host().build().await;
+            expose(&h);
+            fake_ui(&h).await;
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            let rows_before = index_rows();
+            let ix = mare_store::index::ready(&mare_shared::paths::sessions_dir()).unwrap();
+            let checkpoint_before = ix.lock().unwrap().checkpoint(&path).unwrap();
+            if after_registration {
+                mare_binding::exec_gate::fail_next_session_completion_wrap(h.lua());
+            } else {
+                mare_binding::exec_gate::fail_next_session_completion(h.lua());
+            }
+            let (ok, err): (bool, String) = eval(
+                &h,
+                r#"
+                mare.ui.select = function() return 3 end
+                local ok, err = pcall(S.load, S, nil, TARGET)
+                collectgarbage('collect')
+                return ok, tostring(err)
+            "#,
+            )
+            .await;
+            assert!(!ok && err.contains("completion"), "{err}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+            assert_eq!(index_rows(), rows_before);
+            assert_eq!(ix.lock().unwrap().checkpoint(&path).unwrap(), checkpoint_before);
+            assert!(mare_store::SessionFile::open_existing(&path, None).is_ok(), "target lock remains held");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn readonly_choice_rejects_source_replacement_during_full_read() {
