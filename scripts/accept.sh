@@ -8,7 +8,11 @@
 set -u
 cd "$(dirname "$0")/.." || exit 2
 
-# arch Linux: cargo goes through the mbx shim when it exists (harmless elsewhere)
+# Keep acceptance on its explicit build disk. The mbx shim otherwise remaps the target
+# and can place its cache-agent socket beyond the Unix socket path limit.
+export MBX_DISABLE=1
+
+# Arch Linux may resolve cargo through the mbx shim; MBX_DISABLE makes it pass through.
 [ -d "$HOME/.local/share/mbx/bin" ] && PATH="$HOME/.local/share/mbx/bin:$PATH"
 export PATH
 export CARGO_INCREMENTAL=0

@@ -28,16 +28,28 @@ class AcceptanceTempTests(unittest.TestCase):
                         command = commands / name
                         command.write_text(
                             "#!/bin/sh\n"
-                            'printf "%s|%s|%s\\n" "$CARGO_TARGET_DIR" "$TMPDIR" "$TEMP" >> "$LOG"\n'
+                            'printf "%s|%s|%s|%s|%s\\n" "$CARGO_TARGET_DIR" "$TMPDIR" "$TEMP" "$TMP" "$MBX_DISABLE" >> "$LOG"\n'
                             'if [ "$MAKE_LEAK" = 1 ]; then mkdir -p "$RESIDUE"; fi\n'
                         )
                         command.chmod(0o755)
+                    # Model the installed shim: acceptance must explicitly disable its
+                    # target remapping even if the caller enabled it.
+                    shim = root / "home" / ".local" / "share" / "mbx" / "bin" / "cargo"
+                    shim.parent.mkdir(parents=True)
+                    shim.write_text(
+                        "#!/bin/sh\n"
+                        '[ "$MBX_DISABLE" = 1 ] || exit 90\n'
+                        'exec "$REAL_CARGO" "$@"\n'
+                    )
+                    shim.chmod(0o755)
                     residue = f"{old}-new"
                     env = dict(
                         os.environ,
                         HOME=str(root / "home"),
                         PATH=f"{commands}:{os.environ['PATH']}",
                         CARGO_TARGET_DIR="build",
+                        MBX_DISABLE="0",
+                        REAL_CARGO=str(commands / "cargo"),
                         MARE_ACCEPT_MIN_FREE_GB="0",
                         LOG=str(root / "log"),
                         MAKE_LEAK=str(int(leak)),
@@ -61,10 +73,15 @@ class AcceptanceTempTests(unittest.TestCase):
                             "new /tmp residue:" in result.stdout + result.stderr, leak
                         )
                         for line in (root / "log").read_text().splitlines():
-                            target, tmp, windows_tmp = line.split("|")
+                            target, tmp, windows_temp, windows_tmp, mbx_disable = (
+                                line.split("|")
+                            )
                             self.assertEqual(target, str(root / "build"))
                             self.assertEqual(tmp, str(root / "build" / "tmp"))
+                            self.assertEqual(windows_temp, tmp)
                             self.assertEqual(windows_tmp, tmp)
+                            self.assertEqual(mbx_disable, "1")
+                        self.assertFalse((root / "target").exists())
                         self.assertFalse(
                             list((root / "build" / "tmp").glob("mare-accept.*"))
                         )
