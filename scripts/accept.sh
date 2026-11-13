@@ -28,10 +28,7 @@ export CARGO_TARGET_DIR="$target_dir"
 # long Cargo target paths while avoiding the system /tmp filesystem.
 temp_root="$HOME/mare-tmp"
 (umask 077; mkdir -p "$temp_root") || exit 2
-TMPDIR=$(cd "$temp_root" && pwd -P) || exit 2
-export TMPDIR
-# Rust on Windows also consults TEMP/TMP; keep every acceptance child on disk.
-export TEMP="$TMPDIR" TMP="$TMPDIR"
+temp_root=$(cd "$temp_root" && pwd -P) || exit 2
 free_kb=$(df -Pk "$target_dir" 2>/dev/null | awk 'NR==2 {print $4}')
 if [ -n "${free_kb:-}" ] && [ "$free_kb" -lt $((min_gb * 1024 * 1024)) ]; then
 	echo "accept: only $((free_kb / 1024 / 1024)) GB free under $target_dir (need $min_gb GB);" \
@@ -44,13 +41,17 @@ outdir="$HOME/.cache/mare-dev/acceptance"
 mkdir -p "$outdir"
 day=$(date +%Y-%m-%d)
 report="$outdir/$day.md"
-work=$(mktemp -d "${TMPDIR:-/tmp}/mare-accept.XXXXXX")
+work=$(mktemp -d "$temp_root/mare-accept.XXXXXX") || exit 2
 case "$work" in */mare-accept.*) ;; *)
 	echo "unexpected temp dir: $work" >&2
 	exit 2
 	;;
 esac
-trap 'rm -rf "$work"' EXIT
+trap 'rm -rf "$work" "${run_tmp:-}"' EXIT
+# Own a short namespace: siblings may belong to concurrent acceptance or dev work.
+# Keep report bookkeeping outside it so every leftover child resource is a failure.
+run_tmp=$(mktemp -d "$temp_root/XXXXXX") || exit 2
+export TMPDIR="$run_tmp" TEMP="$run_tmp" TMP="$run_tmp"
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -65,6 +66,11 @@ snapshot_tmp >"$work/tmp-before"
 # shellcheck disable=SC2329
 check_tmp_leaks() {
 	leaked=0
+	for entry in "$run_tmp"/* "$run_tmp"/.[!.]* "$run_tmp"/..?*; do
+		[ -e "$entry" ] || [ -L "$entry" ] || continue
+		echo "accept: owned temporary residue: $entry" >&2
+		leaked=1
+	done
 	for entry in /tmp/mare-*; do
 		[ -e "$entry" ] || [ -L "$entry" ] || continue
 		if ! grep -Fqx -- "$entry" "$work/tmp-before"; then
@@ -126,6 +132,11 @@ if have stylua; then
 else
 	skip "stylua --check" "stylua not installed"
 fi
+step "acceptance selftests" python3 scripts/test_accept.py
+case "$(uname -s)" in
+	MINGW*|MSYS*|CYGWIN*|Windows_NT) skip "PTY cleanup selftests" "Unix PTY only" ;;
+	*) step "PTY cleanup selftests" python3 crates/mare-cli/tests/test_pty_cleanup.py ;;
+esac
 step "check_test_flags" sh scripts/check_test_flags.sh
 step "clippy -D warnings" cargo clippy --workspace --all-targets -- -D warnings
 if have cargo-nextest; then
