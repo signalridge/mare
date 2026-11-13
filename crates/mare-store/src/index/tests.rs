@@ -1228,3 +1228,88 @@ fn failing_to_remove_index_sidecar_is_reported_without_touching_files() {
     assert_eq!(std::fs::read_to_string(&db).unwrap(), "derived index");
     assert_eq!(std::fs::read_to_string(&session).unwrap(), "session bytes");
 }
+
+#[cfg(unix)]
+#[test]
+fn listing_preserves_a_valid_replacement_in_the_unsupported_delete_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("--w--/session.jsonl");
+    append(&path, &[header("same", "/w"), user("1", "valid", 1)]);
+    let mut index = Index::open(dir.path()).unwrap();
+    index.ensure_built().unwrap();
+    index.set_checkpoint(&path, &checkpoint(&path)).unwrap();
+    let before = all(&index);
+    let bytes = std::fs::read(&path).unwrap();
+    let replacement = path.with_extension("replacement");
+    std::fs::rename(&path, &replacement).unwrap();
+    append(&path, &[json!({"type":"session","version":99,"id":"future"})]);
+    let source = path.clone();
+    BEFORE_STALE_DELETE.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move || {
+            std::fs::rename(replacement, source).unwrap();
+        }))
+    });
+    let (rows, total) = index.list_checked(&Query::default()).unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(rows, before, "the restored source retains order and checkpoint");
+    assert!(index.unsupported().is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+}
+
+#[cfg(unix)]
+#[test]
+fn reconcile_preserves_a_writer_in_the_missing_delete_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("--w--/session.jsonl");
+    append(&path, &[header("same", "/w"), user("1", "valid", 1)]);
+    let shared = ready(dir.path()).unwrap();
+    let replacement = path.with_extension("replacement");
+    std::fs::rename(&path, &replacement).unwrap();
+    let source = path.clone();
+    let other = shared.clone();
+    let expected = Arc::new(Mutex::new(Vec::new()));
+    let saved = expected.clone();
+    BEFORE_STALE_DELETE.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move || {
+            std::fs::rename(replacement, &source).unwrap();
+            append(&source, &[user("2", "writer update", 2)]);
+            let mut index = other.lock().unwrap();
+            index.update(&source, None).unwrap();
+            index.set_checkpoint(&source, &checkpoint(&source)).unwrap();
+            *saved.lock().unwrap() = all(&index);
+        }))
+    });
+    let result = reconcile(&shared).unwrap();
+    assert_eq!(result.removed, 0);
+    assert_eq!(all(&shared.lock().unwrap()), *expected.lock().unwrap());
+    assert!(shared.lock().unwrap().checkpoint(&path).unwrap().is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn stale_deletion_rolls_back_if_the_source_returns_after_sql_delete() {
+    for unsupported in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("--w--/session.jsonl");
+        append(&path, &[header("same", "/w"), user("1", "valid", 1)]);
+        let shared = ready(dir.path()).unwrap();
+        shared.lock().unwrap().set_checkpoint(&path, &checkpoint(&path)).unwrap();
+        let before = all(&shared.lock().unwrap());
+        let replacement = path.with_extension("replacement");
+        std::fs::rename(&path, &replacement).unwrap();
+        if unsupported {
+            append(&path, &[json!({"type":"session","version":99,"id":"future"})]);
+        }
+        let source = path.clone();
+        AFTER_STALE_DELETE.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move || std::fs::rename(replacement, source).unwrap()));
+        });
+        if unsupported {
+            assert_eq!(shared.lock().unwrap().list_checked(&Query::default()).unwrap(), (before.clone(), 1));
+        } else {
+            assert_eq!(reconcile(&shared).unwrap().removed, 0);
+        }
+        assert_eq!(all(&shared.lock().unwrap()), before);
+        assert!(shared.lock().unwrap().unsupported().is_empty());
+    }
+}

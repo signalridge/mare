@@ -54,6 +54,8 @@ type CheckpointColumns = (Option<i64>, Option<i64>, i64, i64, i64, i64, i64, i64
 
 #[cfg(test)]
 thread_local! {
+    static AFTER_STALE_DELETE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    static BEFORE_STALE_DELETE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     static AFTER_BUILD_SCAN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     static AFTER_UNSUPPORTED_UPDATE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
@@ -80,6 +82,15 @@ fn build_scan_complete() {
 #[cfg(test)]
 fn unsupported_update_complete() {
     AFTER_UNSUPPORTED_UPDATE.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().take() {
+            hook();
+        }
+    });
+}
+
+#[cfg(test)]
+fn before_stale_delete() {
+    BEFORE_STALE_DELETE.with(|slot| {
         if let Some(hook) = slot.borrow_mut().take() {
             hook();
         }
@@ -893,7 +904,14 @@ impl Index {
         Ok(removed)
     }
 
-    fn remove_path_if_watermark(&mut self, path: &Path, expected: SessionWatermark) -> Result<usize> {
+    /// Delete only the observed row while its source remains unsupported or absent.
+    /// `None` means the source changed and the deletion was rolled back; callers retry it.
+    fn remove_path_if_watermark(
+        &mut self,
+        path: &Path,
+        expected: SessionWatermark,
+        source: Option<scan::SourceGeneration>,
+    ) -> Result<Option<usize>> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let removed = tx.execute(
             "DELETE FROM sessions WHERE path = ?1 AND indexed_len = ?2 AND indexed_mtime = ?3 \
@@ -901,8 +919,23 @@ impl Index {
              AND indexed_lock_ino = ?7 AND indexed_lock_len = ?8",
             params![norm(path), expected.0, expected.1, expected.2, expected.3, expected.4, expected.5, expected.6],
         )?;
+        #[cfg(test)]
+        AFTER_STALE_DELETE.with(|slot| {
+            if let Some(hook) = slot.borrow_mut().take() {
+                hook();
+            }
+        });
+        // Keep the old row, including its order and checkpoint, if the source changed
+        // during deletion. A separate index writer is fenced by the watermark predicate.
+        let unchanged = match source {
+            Some(expected) => scan::source_generation(path).is_ok_and(|current| current == expected),
+            None => path.metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+        };
+        if !unchanged {
+            return Ok(None); // dropping the transaction restores the old row
+        }
         tx.commit()?;
-        Ok(removed)
+        Ok(Some(removed))
     }
 
     /// The resume checkpoint recorded for a session file, bound to the generation whose prefix
@@ -1013,8 +1046,9 @@ impl Index {
                     Ok(outcome) => changed |= outcome.changed(),
                     Err(e) if e.to_string().contains(crate::UNSUPPORTED_VERSION) => {
                         if observed.is_some() && scan::source_generation(path).ok() == observed {
-                            self.unsupported.insert(row.path.clone());
-                            self.remove_path_if_watermark(
+                            #[cfg(test)]
+                            before_stale_delete();
+                            let removed = self.remove_path_if_watermark(
                                 path,
                                 (
                                     row.indexed_len,
@@ -1025,7 +1059,14 @@ impl Index {
                                     row.indexed_lock_ino,
                                     row.indexed_lock_len,
                                 ),
+                                observed,
                             )?;
+                            if removed.is_some() && scan::source_generation(path).ok() == observed {
+                                self.unsupported.insert(row.path.clone());
+                            } else {
+                                self.unsupported.remove(&row.path);
+                                self.update_with_change(path, None)?;
+                            }
                         }
                         changed = true;
                     }
@@ -1177,12 +1218,13 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
                 if scan::source_generation(&f).is_ok_and(|current| current == source) {
                     unsupported.insert(f.to_string_lossy().into_owned());
                     if let Some(&expected) = marks.get(&key) {
-                        let removed = lock().remove_path_if_watermark(&f, expected)?;
-                        out.removed += removed;
+                        let removed = lock().remove_path_if_watermark(&f, expected, Some(source))?;
+                        out.removed += removed.unwrap_or(0);
                         // The filesystem and SQLite cannot share a transaction. If the path was
                         // replaced just after the generation check, immediately rebuild its row.
-                        if removed > 0 && scan::source_generation(&f).is_ok_and(|current| current != source) {
-                            out.removed -= removed;
+                        if removed.is_none() || scan::source_generation(&f).is_ok_and(|current| current != source) {
+                            unsupported.remove(&f.to_string_lossy().into_owned());
+                            out.removed -= removed.unwrap_or(0);
                             match lock().update_with_change(&f, None) {
                                 Ok(outcome) => {
                                     out.updated += outcome.updated;
@@ -1216,7 +1258,23 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
     }
     for path in marks.keys() {
         if !on_disk.contains(path) && !Path::new(path).exists() {
-            out.removed += lock().remove_with_change(None, Some(Path::new(path)))?;
+            #[cfg(test)]
+            before_stale_delete();
+            let source = Path::new(path);
+            let removed = lock().remove_path_if_watermark(source, marks[path], None)?;
+            out.removed += removed.unwrap_or(0);
+            if removed.is_none() || source.exists() {
+                // Recreated after inventory or deletion: catch up from the surviving row.
+                out.removed -= removed.unwrap_or(0);
+                match lock().update_with_change(source, None) {
+                    Ok(outcome) => {
+                        out.updated += outcome.updated;
+                        out.removed += outcome.removed;
+                    }
+                    Err(error) if error.to_string().contains(crate::ROLLBACK_IN_PROGRESS) => out.pending += 1,
+                    Err(_) => out.failed += 1,
+                }
+            }
         }
     }
     let mut ix = lock();
